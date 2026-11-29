@@ -7,6 +7,7 @@
 #include "settings/basic_gameplay_settings.h"
 
 #include "game/fleet.h"
+#include "game/inventory.h"
 #include "game/ui.h"
 
 #include <il2cpp/hook.h>
@@ -48,23 +49,29 @@ struct CanvasUiScaleScrollerRefresh {
 };
 std::vector<CanvasUiScaleScrollerRefresh> ui_scale_scroller_refreshes;
 
-void QueueCanvasUiScaleScrollerRefresh(CanvasController* canvas)
+bool QueueCanvasUiScaleScrollerRefresh(CanvasController* canvas)
 {
   const auto found =
       std::ranges::find_if(ui_scale_canvases, [canvas](const auto& entry) { return entry.owner.Get() == canvas; });
   if (found == ui_scale_canvases.end() || found->hud
       || (ui_scale_menu_factor == ui_scale_hud_factor && found->ratio == 1.0f))
-    return;
+    return false;
   for (auto& work : ui_scale_scroller_refreshes)
     if (work.owner.Get() == canvas) {
-      work.sampled  = false;
-      work.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      return;
+      // A data rebuild can replace a canvas's scroller descendants while older work is settling.
+      work.scrollers.clear();
+      work.previous.clear();
+      work.discovered = false;
+      work.sampled    = false;
+      work.deadline   = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      return true;
     }
   auto owner = il2cpp::GcHandle::Weak(canvas);
-  if (owner)
-    ui_scale_scroller_refreshes.push_back(
-        {std::move(owner), {}, {}, std::chrono::steady_clock::now() + std::chrono::seconds(5)});
+  if (!owner)
+    return false;
+  ui_scale_scroller_refreshes.push_back(
+      {std::move(owner), {}, {}, std::chrono::steady_clock::now() + std::chrono::seconds(5)});
+  return true;
 }
 
 bool UiScaleScrollerNear(const ui_scroller_game::Snapshot& a, const ui_scroller_game::Snapshot& b)
@@ -87,11 +94,15 @@ void RefreshCanvasUiScaleScrollers()
   for (auto& work : pending) {
     auto  owner  = il2cpp::GcHandle::Strong(work.owner.Get());
     auto* canvas = owner.Get<CanvasController>();
-    if (!unity::Alive(canvas) || std::chrono::steady_clock::now() >= work.deadline)
+    if (!unity::Alive(canvas) || std::chrono::steady_clock::now() >= work.deadline) {
+      spdlog::debug("[UiScale] recycler refresh cancelled: owner unavailable or deadline reached");
       continue;
+    }
     // Show can retain yesterday's Hidden state until LateUpdate; the request is the cancellation authority.
-    if (!canvas->Field<"m_visible", bool>())
+    if (!canvas->Field<"m_visible", bool>()) {
+      spdlog::debug("[UiScale] recycler refresh cancelled: canvas hidden");
       continue;
+    }
     const auto transition = canvas->TryCall<"get_InTransition", bool>();
     if (!transition)
       continue;
@@ -116,6 +127,8 @@ void RefreshCanvasUiScaleScrollers()
         }
       work.discovered = true;
       work.previous.resize(work.scrollers.size());
+      if (work.scrollers.empty())
+        spdlog::debug("[UiScale] recycler refresh found no owned active scrollers");
     }
     std::vector<ui_scroller_game::Snapshot> snapshots;
     std::vector<il2cpp::GcHandle>           roots;
@@ -139,8 +152,10 @@ void RefreshCanvasUiScaleScrollers()
                    || std::abs(observed.value.screen_height - observed.value.viewport_rect.height) > 0.01f;
       }
     }
-    if (unavailable)
+    if (unavailable) {
+      spdlog::debug("[UiScale] recycler refresh cancelled: scroller readiness unavailable");
       continue;
+    }
     bool stable = work.sampled && snapshots.size() == work.previous.size();
     for (size_t i = 0; stable && i < snapshots.size(); ++i)
       stable &= UiScaleScrollerNear(snapshots[i], work.previous[i]);
@@ -163,7 +178,9 @@ void RefreshCanvasUiScaleScrollers()
       const auto current = ui_scroller_game::ReadReady(scroller);
       if (!current || !current.value.Idle() || !UiScaleScrollerNear(current.value, snapshots[i]))
         break;
-      (void)ui_scroller_game::NotifyPosition(scroller, current.value.normalized_position);
+      const auto notified = ui_scroller_game::NotifyPosition(scroller, current.value.normalized_position);
+      spdlog::debug("[UiScale] recycler refresh notified={} position=({}, {})", notified,
+                    current.value.normalized_position.x, current.value.normalized_position.y);
     }
   }
 }
@@ -395,6 +412,9 @@ void CanvasController_Show_Hook(auto original, CanvasController* _this, int32_t 
   QueueCanvasUiScaleScrollerRefresh(_this);
 }
 
+bool InstallUiScaleCatalogRefresh()
+{ return EnsureShopCatalogRegeneration(); }
+
 bool InstallUiScale()
 {
   il2cpp::HookSet hooks("UiScale");
@@ -406,6 +426,19 @@ bool InstallUiScale()
   return hooks.Commit();
 }
 } // namespace
+
+// Claims rebuild an already visible catalog and silently restore its scroll position. The shared native hook
+// queues the same settled correction used after menu Show, without owning another detour or moving the viewport.
+void UiScaleCatalogRegenerated(ShopListScrollerViewController* controller)
+{
+  if (!Config::Get().patches.uiscalehooks)
+    return;
+  const auto observed = CanvasController::TryOf(controller);
+  auto       canvas   = il2cpp::GcHandle::Strong(observed ? observed.value : nullptr);
+  if (canvas && unity::Alive(canvas.Get<CanvasController>())
+      && QueueCanvasUiScaleScrollerRefresh(canvas.Get<CanvasController>()))
+    spdlog::debug("[UiScaleCatalogRefresh] catalog regenerated; recycler refresh queued");
+}
 
 void AdjustUiScale(bool up)
 {
@@ -465,3 +498,5 @@ bool SetUiShipScale(float value)
 
 const Feature kUiScale{"UiScale", &Config::Patches::uiscalehooks, InstallUiScale,
                        nullptr,   InstallRequirement::kOptional,  ResetUiScaleState};
+const Feature kUiScaleCatalogRefresh{"UiScaleCatalogRefresh", &Config::Patches::uiscalehooks,
+                                     InstallUiScaleCatalogRefresh};

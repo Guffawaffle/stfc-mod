@@ -699,6 +699,127 @@ void UiScaleNativeCases(std::string_view mode)
     Require(smart.notifications == 2 && smart.first_row == 5,
             "coalesced refreshes notify once after spawning and viewport metrics settle");
 
+    // Bulk claims can rebuild a still-visible catalog without calling Canvas.Show or changing its geometry.
+    // The fake scroller also supplies the controller's public component/parent observation for this callback.
+    auto*      catalog                 = reinterpret_cast<ShopListScrollerViewController*>(&smart);
+    int        native_catalog_rebuilds = 0;
+    bool       native_catalog_flag     = false;
+    const auto rebuild_catalog         = [&](auto* receiver, bool flag) {
+      Require(receiver == catalog, "catalog rebuild preserves the original receiver");
+      ++native_catalog_rebuilds;
+      native_catalog_flag = flag;
+      smart.current_index = smart.first_row = 0;
+      content.position.y                    = 0;
+      content.position.y                    = 3435.58545f;
+    };
+    const bool scaling_hook_before                = Config::Get().patches.uiscalehooks;
+    const bool store_hook_before                  = Config::Get().patches.alliancegamesstorehooks;
+    const bool store_ready_before                 = alliance_store_catalog_ready;
+    const auto store_epoch_before                 = alliance_store_work.epoch;
+    const bool store_pending_before               = alliance_store_work.pending;
+    Config::Get().patches.uiscalehooks            = false;
+    Config::Get().patches.alliancegamesstorehooks = false;
+    alliance_store_catalog_ready                  = true;
+    ShopListScrollerViewController_RegenerateSortedBundles_Hook(rebuild_catalog, catalog, true);
+    root_pass();
+    root_pass();
+    Require(native_catalog_rebuilds == 1 && native_catalog_flag && smart.notifications == 2
+                && ui_scale_scroller_refreshes.empty() && alliance_store_work.epoch == store_epoch_before
+                && alliance_store_work.pending == store_pending_before,
+            "disabled scaling leaves shared catalog regeneration native-only without queuing either consumer");
+    Config::Get().patches.uiscalehooks = true;
+    native_catalog_rebuilds            = 0;
+    // Keep the independently installed AT consumer disabled while exercising the scaling observer.
+    ShopListScrollerViewController_RegenerateSortedBundles_Hook(rebuild_catalog, catalog, true);
+    Require(native_catalog_rebuilds == 1 && native_catalog_flag && smart.current_index == 0 && smart.notifications == 2
+                && ui_scale_scroller_refreshes.size() == 1,
+            "in-place catalog rebuild calls native once and schedules correction without an immediate scroll event");
+    root_pass();
+    Require(smart.notifications == 2, "in-place catalog correction waits for a second settled observation");
+    root_pass();
+    Require(smart.notifications == 3 && smart.current_index == 7 && smart.first_row == 5
+                && UiScaleNear(content.position, {0, 3435.58545f}),
+            "in-place rebuild restores the pooled bottom rows without consuming another claim or moving the viewport");
+    Require(UiScaleNear(list_rect.transform.scale, shown_scale) && UiScaleNear(list_rect.delta, shown_delta)
+                && list_rect.transform.writes + list_rect.delta_writes == shown_writes,
+            "catalog correction preserves the already-correct menu geometry");
+    const auto catalog_scans = ui_scale_scroller_scans, catalog_reads = ui_scale_position_reads;
+    for (int pass = 0; pass < 8; ++pass)
+      root_pass();
+    Require(ui_scale_scroller_scans == catalog_scans && ui_scale_position_reads == catalog_reads
+                && smart.notifications == 3,
+            "completed in-place catalog correction stops scanning and notifying");
+
+    smart.spawning = &spawning;
+    ShopListScrollerViewController_RegenerateSortedBundles_Hook(rebuild_catalog, catalog, false);
+    for (int pass = 0; pass < 3; ++pass)
+      root_pass();
+    Require(native_catalog_rebuilds == 2 && !native_catalog_flag && smart.notifications == 3,
+            "in-place catalog rebuild preserves the native argument and waits for lazy card spawning");
+    smart.spawning = nullptr;
+    root_pass();
+    root_pass();
+    Require(smart.notifications == 4 && smart.first_row == 5,
+            "in-place catalog correction notifies once when lazy spawning settles");
+
+    // A second rebuild can replace the descendant after the first request already discovered its old recycler.
+    ShopListScrollerViewController_RegenerateSortedBundles_Hook(rebuild_catalog, catalog, false);
+    root_pass();
+    UiScaleScrollerObject replacement = smart;
+    replacement.notifications         = 0;
+    replacement.current_index = replacement.first_row = 0;
+    children.values[0]                                = &replacement.header;
+    ShopListScrollerViewController_RegenerateSortedBundles_Hook(
+        [&](auto* receiver, bool flag) {
+          Require(receiver == catalog && !flag, "replacement rebuild preserves the native call");
+          ++native_catalog_rebuilds;
+          content.position.y = 3435.58545f;
+        },
+        catalog, false);
+    root_pass();
+    root_pass();
+    Require(
+        smart.notifications == 4 && replacement.notifications == 1 && replacement.first_row == 5,
+        "a coalesced content rebuild rediscovers and corrects the replacement recycler rather than its old instance");
+    children.values[0] = &smart.header;
+
+    // Native callbacks may close the canvas or destroy the controller before the post-native observation.
+    const auto notifications_before_cancel = smart.notifications;
+    ShopListScrollerViewController_RegenerateSortedBundles_Hook(
+        [&](auto* receiver, bool) {
+          Require(receiver == catalog, "closing rebuild still invokes the native callback");
+          ++native_catalog_rebuilds;
+          list_canvas.requested_visible = false;
+          list_canvas.visible           = false;
+          list_canvas.state             = VisibilityState::Hidden;
+        },
+        catalog, false);
+    root_pass();
+    list_canvas.requested_visible = true;
+    list_canvas.visible           = true;
+    list_canvas.state             = VisibilityState::Visible;
+    root_pass();
+    root_pass();
+    Require(smart.notifications == notifications_before_cancel && ui_scale_scroller_refreshes.empty(),
+            "a canvas closed by native catalog rebuild cannot revive deferred correction after reopening");
+    ShopListScrollerViewController_RegenerateSortedBundles_Hook(
+        [&](auto* receiver, bool) {
+          Require(receiver == catalog, "destroying rebuild still invokes the native callback");
+          ++native_catalog_rebuilds;
+          visual_dead_object = &smart.header;
+        },
+        catalog, false);
+    visual_dead_object = nullptr;
+    root_pass();
+    root_pass();
+    Require(smart.notifications == notifications_before_cancel && ui_scale_scroller_refreshes.empty(),
+            "a controller destroyed by native catalog rebuild cannot queue a later correction");
+    Require(alliance_store_work.epoch == store_epoch_before && alliance_store_work.pending == store_pending_before,
+            "disabled AT compatibility does not acquire catalog work while the scaling observer operates");
+    Config::Get().patches.uiscalehooks            = scaling_hook_before;
+    Config::Get().patches.alliancegamesstorehooks = store_hook_before;
+    alliance_store_catalog_ready                  = store_ready_before;
+
     QueueCanvasUiScaleScrollerRefresh(list_owner);
     list_canvas.requested_visible = false;
     list_canvas.visible           = false;
@@ -709,14 +830,15 @@ void UiScaleNativeCases(std::string_view mode)
     list_canvas.state             = VisibilityState::Visible;
     root_pass();
     root_pass();
-    Require(smart.notifications == 2, "hiding a canvas cancels its pending correction instead of reviving it later");
+    Require(smart.notifications == notifications_before_cancel,
+            "hiding a canvas cancels its pending correction instead of reviving it later");
     QueueCanvasUiScaleScrollerRefresh(list_owner);
     visual_dead_object = &list_canvas.header;
     root_pass();
     visual_dead_object = nullptr;
     root_pass();
     root_pass();
-    Require(smart.notifications == 2, "destroyed canvas ownership cancels queued recycling");
+    Require(smart.notifications == notifications_before_cancel, "destroyed canvas ownership cancels queued recycling");
     ResetUiScaleState();
     tow_runtime_invoke_override = invoke_before;
     extra_value_box             = box_before;
