@@ -181,7 +181,7 @@ enum ProfileCoordinator {
     let reply = try await call([
       "launch", "--profile", profile.id, "--game", gameDirectory.path, "--runtime", runtime.path,
     ] + browser.arguments)
-    guard reply.readiness == "ready", let pid = reply.processId, pid > 0 else {
+    guard reply.readiness == "ready", let pid = reply.processId, pid > 0, reply.profile?.id == profile.id else {
       throw failure("The game did not confirm profile isolation. Check whether it is still running before retrying.")
     }
     return reply
@@ -403,6 +403,9 @@ struct ProfilesPreviewView: View {
       }
       do {
         let reply = try await ProfileCoordinator.launch(profile: profile, gameApp: app)
+        if let updated = reply.profile, let index = profiles.firstIndex(where: { $0.id == updated.id }) {
+          profiles[index] = updated
+        }
         labelWarning = reply.labelWarning ?? ""
         guard let pid = reply.processId else {
           throw ProfileCoordinator.failure("The game did not return its process ID.")

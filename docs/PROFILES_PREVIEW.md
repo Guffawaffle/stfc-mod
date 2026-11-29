@@ -108,6 +108,8 @@ If a launch reports a process-inspection error, expand **Diagnostic details** an
 identify the startup step, process and macOS inspection results. A successful retry does not explain the initial
 failure; include whether a game window appeared when reporting it. The launcher does not retry or treat an
 uninspectable process as safely stopped.
+If the game exits before it can return a diagnostic response, the same process details are retained in the Mac
+system log under `stfc-community-mod`. Console can show those early startup messages.
 
 If the game needs loader entitlements, the launcher uses its normal authorization flow to prepare
 the selected app. Quit games using that installation before allowing it to change the game signature or update.

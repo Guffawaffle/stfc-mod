@@ -147,6 +147,18 @@ void Prepare() noexcept
       stfc::profiles::community_mod::PrepareProfile(state.catalog_root, state.selected_id, mode, *state.session);
 #endif
     });
+#if STFC_PROFILES_HOST
+  } catch (const stfc::profiles::CatalogError& error) {
+    try {
+      if (const auto& diagnostic = error.ProcessDiagnostic()) {
+        const auto reason = std::string(error.what()) + "\nProfile ID: " + std::string(Id())
+                            + "\n" + diagnostic->Description();
+        Abort(reason.c_str());
+      }
+    } catch (...) {
+    }
+    Abort(error.what());
+#endif
   } catch (const std::exception& error) {
     Abort(error.what());
   } catch (...) {
