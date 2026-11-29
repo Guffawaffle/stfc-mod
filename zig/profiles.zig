@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 const Ctx = @import("ctx.zig").Ctx;
 const Lib = @import("ctx.zig").Lib;
 
-pub const revision = "5515386d40bd543f74cc5e90b5c8dff19a77362d";
+pub const revision = "c0250915f5aad6f27a0aaaeca0633e2d1a1024f9";
 
 pub const Component = struct {
     source: std.Build.LazyPath,
@@ -176,7 +176,7 @@ fn coreLibrary(ctx: *const Ctx, source: std.Build.LazyPath, json: Lib, archive: 
     archive.includeInto(module);
     module.addCSourceFiles(.{
         .root = source,
-        .files = &.{ "src/component.cc", "src/catalog.cc", "src/prefs_store.cc", "src/installation.cc" },
+        .files = &.{ "src/component.cc", "src/catalog.cc", "src/profile_label.cc", "src/prefs_store.cc", "src/installation.cc" },
         .flags = ctx.cxxFlags("c++23", &.{}),
     });
     module.addCSourceFiles(.{
