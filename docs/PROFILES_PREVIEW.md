@@ -12,20 +12,14 @@ launcher name). Use the black arrow beside it to choose another profile; the who
 **View → View Mod Folder** opens the same folder. Named profiles use their own
 `config.toml`. Ordinary play uses `community_patch_settings.toml`.
 
-For a normal downstream DEV release, use its **stfc-community-mod-installer.dmg** on Mac.
-Open it and drag the app to Applications, keeping your ordinary launcher available.
-The DEV app includes AAI, Profiles and the matching helper; open **Profiles…** to test accounts.
-See [DEV releases](development-releases.md) for the complete package contents.
-
 Profiles-enabled packages combine downstream mod code with the pinned Profiles component and its matching
-helper. Standalone CI previews include `manifest.json` with source and file hashes. Normal DEV releases
-include AAI and publish `dev-release.json` plus `SHA256SUMS` alongside their download assets.
-These test builds do not establish that every game subsystem is isolated. PlayerPrefs and the normal sign-in browser are
-separated; shared game caches and other SDK storage are outside that guarantee. The opt-in Incognito test below shares
-the browser's private session and does not provide per-profile browser isolation.
+helper. Keep this package's runtime and helper together. Profiles separates PlayerPrefs, mod settings, logs and the
+sign-in browser's storage. Shared game caches and other SDK storage are outside that guarantee. A profile's name
+identifies its local saved setup, not the Scopely account currently signed in.
 
-Start with two new test profiles. Importing an existing Windows user's saved login is a separate feature and
-is not needed for these checks. Keep this package's runtime and helper together.
+Normal DEV packages also include AAI and publish `dev-release.json` plus `SHA256SUMS` alongside their downloads.
+See [DEV releases](development-releases.md) for their complete contents. The standard Pre and Release packages
+include Profiles without the development extras.
 
 ## Windows
 
@@ -68,10 +62,15 @@ Normal Pre and Release installers use Developer ID signing and notarization. Raw
 are signed ad hoc and are not notarized; macOS may require explicit approval to open those test apps.
 Keep your ordinary launcher available so you can return to it afterward.
 
-Open the preview launcher and choose **Profiles** below the launch button or in the View menu (Command–Shift–P). Choose
-the exact `Star Trek Fleet Command.app` to test, create `Net test A` and `Net test B`, then use **Launch
-Profile** for each. The helper, runtime and browser guardian are bundled; Terminal is optional. Normal
-**Launch Default** continues to launch ordinary play when **Default** is selected in the launch dropdown.
+1. Open **Profiles** below the launch button or in the View menu (Command–Shift–P).
+2. Enter a profile name and choose **Create**. New profiles start fresh; they do not copy your existing login.
+3. Check the selected game app. Use **Choose Game…** if the launcher did not find the intended
+   `Star Trek Fleet Command.app`.
+4. Choose **Launch Profile**, pick a sign-in browser when prompted, then sign in to the account you want.
+   Later launches use that profile's saved game login and settings.
+
+Choose the profile from the arrow beside the main launch button for quick access afterward. Normal
+**Launch Default** continues to launch your existing setup when **Default** is selected.
 Choose **Rename ordinary game…** from that dropdown or **Mod settings** to give your existing login a
 recognizable launcher name. The name is saved between launches; leave it blank to restore the default.
 
@@ -84,17 +83,14 @@ the launcher does not silently switch browsers. It remembers the choice for that
 **Profiles → Sign-in Browser…** to change it before the next launch. Normal sign-in uses separate storage for each
 profile and browser, preserving any older sign-in folder.
 
-To compare private-window login, select **Try Incognito / InPrivate (experimental)** in that dialog on a test profile.
-This opens the chosen browser's usual private session. Other private windows can share its login; game profiles still
-keep their separate saved game login and settings. Check that the chosen account returns to the intended game, repeat
-with another test profile and an already-open private window, then restart the games in reverse order. Report any wrong
-account or failed return. Switch the option off to return to separate browser storage on the next launch.
+If you saved a private-window choice in an earlier test build, the launcher asks you to choose a browser again.
+The release launcher uses separate browser storage; the private-window experiment is no longer offered.
 
 Finder's ordinary `.DS_Store` files no longer produce invalid-profile-ID warnings. Other catalog issues appear separately
 from operation failures, with the affected entry named; valid profiles remain usable.
 
 Use **Archive Profile…** to remove a profile from quick launch while keeping its saved login, browser data, settings
-and logs. Choose **Archived profiles** to restore it. **Delete Permanently…** requires typing the displayed profile
+and logs. Choose **Archived** to restore it. **Delete Permanently…** requires typing the displayed profile
 name and removes the archived profile's local data. Quit that profile's game and isolated sign-in browser before
 archiving, restoring or deleting it; the helper checks whether its files are still in use.
 
@@ -135,6 +131,9 @@ does not reserve the installation. See the pinned component's C API for that lea
 
 ## Check separation
 
+These optional checks help when testing a new setup or reporting a problem. Start with two new test profiles;
+importing an existing Windows user's saved login is a separate feature and is not required.
+
 1. Sign profile A and B into distinct test accounts. Verify the account and server in each game window and
    verify the browser sign-in returns to its intended game. Both profiles should remain usable concurrently.
 2. Choose distinguishable local settings and bookmarks in each. Switch between windows and confirm they
@@ -143,8 +142,8 @@ does not reserve the installation. See the pinned component's C API for that lea
 4. Quit both games and their isolated sign-in browser windows. Restart B, then A; verify each retains its own
    account and local state. Also check your ordinary game setup is unchanged.
 
-On Mac, also check your ordinary launch from the preview launcher. Launch and update operations must refuse
-overlap on the same installation, including from another preview launcher window. Leave that update check
+On Mac, also check your ordinary launch from the launcher. Launch and update operations must refuse
+overlap on the same installation, including from another launcher window. Leave that update check
 pending if no game update is available; do not force an update to test it.
 
 On failure, record the package manifest, OS/architecture, game version, command/error or panel message,
@@ -154,6 +153,6 @@ Do not remove catalog files or use `--root` to work around a failed live launch.
 
 ## Build selection
 
-Profiles support is an explicit `-Dprofiles=true` build option. Normal DEV packages select it alongside AAI;
-ordinary core/release builds keep their existing selection. This separate CI preview includes the downstream core without AAI.
-The Mac app retains the downstream version/channel display and ordinary launch path.
+Profiles support is an explicit `-Dprofiles=true` build option. Downstream CI selects it for the standard core
+packages used by Pre and Release signing. Normal DEV packages also select it alongside AAI. Other local or
+upstream builds can omit Profiles. The Mac app retains its version/channel display and ordinary launch path.

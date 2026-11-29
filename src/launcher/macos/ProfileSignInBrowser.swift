@@ -20,15 +20,13 @@ enum ProfileSignInBrowser: String, Codable, CaseIterable, Sendable {
 struct ProfileSignInChoice: Codable, Sendable {
   enum Mode: String, Codable, Sendable {
     case isolated
-    case incognitoTest = "incognito-test"
+    // Decode prior test preferences so choosing the replacement browser is explicit.
+    case retiredPrivate = "incognito-test"
   }
   let browser: ProfileSignInBrowser
   let mode: Mode
 
-  var arguments: [String] { ["--browser", browser.rawValue, "--browser-mode", mode.rawValue] }
-  var description: String {
-    "\(browser.name) · \(mode == .isolated ? "separate sign-in" : "Incognito test")"
-  }
+  var arguments: [String] { ["--browser", browser.rawValue, "--browser-mode", Mode.isolated.rawValue] }
 }
 
 @MainActor
@@ -41,7 +39,9 @@ enum ProfileBrowserPrompt {
   }
 
   static func summary(for profileID: String) -> String {
-    saved(for: profileID)?.description ?? "Choose a sign-in browser on first launch."
+    guard let choice = saved(for: profileID) else { return "Choose a sign-in browser on first launch." }
+    guard choice.mode == .isolated else { return "Choose a browser to replace private sign-in." }
+    return "\(choice.browser.name) · separate sign-in"
   }
 
   static func forget(profileID: String) {
@@ -50,7 +50,7 @@ enum ProfileBrowserPrompt {
 
   static func choice(for profile: LaunchProfile, configure: Bool = false) throws -> ProfileSignInChoice? {
     let previous = saved(for: profile.id)
-    if !configure, let previous, previous.browser.isInstalled { return previous }
+    if !configure, let previous, previous.mode == .isolated, previous.browser.isInstalled { return previous }
 
     let available = ProfileSignInBrowser.allCases.filter(\.isInstalled)
     guard !available.isEmpty else {
@@ -67,30 +67,24 @@ enum ProfileBrowserPrompt {
 
     let alert = NSAlert()
     alert.messageText = "Sign-in browser for \(profile.name)"
-    alert.informativeText = defaultBrowser != nil
-      ? "Your default browser is \(defaultName). Profile sign-in normally uses separate browser data so accounts stay apart. Your usual browser profile is not changed."
-      : "Your default browser is \(defaultName). Profile sign-in currently supports Chrome and Edge installed in Applications. Choose which one to use."
+    let browserSupport = defaultBrowser != nil
+      ? "Your default browser is \(defaultName)."
+      : "Your default browser is \(defaultName). Choose Chrome or Edge installed in Applications."
+    let previousChoice = previous?.mode == .retiredPrivate
+      ? "Private sign-in testing has ended. Choose a browser to continue.\n\n" : ""
+    alert.informativeText = previousChoice + browserSupport
+      + " Each game profile uses separate browser data to keep its sign-in apart. Your usual browser profile is unchanged."
     alert.addButton(withTitle: "Save choice")
     alert.addButton(withTitle: "Cancel")
 
-    let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 150))
-    let browser = NSPopUpButton(frame: NSRect(x: 0, y: 116, width: 420, height: 26), pullsDown: false)
+    let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 32))
+    let browser = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 26), pullsDown: false)
     browser.addItems(withTitles: available.map { $0.name + ($0 == defaultBrowser ? " (default browser)" : "") })
     let initial = previous?.browser ?? defaultBrowser ?? available[0]
     browser.selectItem(at: available.firstIndex(of: initial) ?? 0)
     browser.setAccessibilityLabel("Sign-in browser")
     accessory.addSubview(browser)
 
-    let incognito = NSButton(checkboxWithTitle: "Try Incognito / InPrivate (experimental)", target: nil, action: nil)
-    incognito.frame = NSRect(x: 0, y: 78, width: 420, height: 24)
-    incognito.state = previous?.mode == .incognitoTest ? .on : .off
-    accessory.addSubview(incognito)
-    let explanation = NSTextField(wrappingLabelWithString:
-      "The experiment uses your usual browser's private session. Other private windows can share its login. Game logins and settings still belong to this game profile.")
-    explanation.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-    explanation.textColor = .secondaryLabelColor
-    explanation.frame = NSRect(x: 0, y: 0, width: 420, height: 66)
-    accessory.addSubview(explanation)
     alert.accessoryView = accessory
 
     guard alert.runModal() == .alertFirstButtonReturn else { return nil }
@@ -98,7 +92,7 @@ enum ProfileBrowserPrompt {
       throw ProfileCoordinator.failure("Choose an available sign-in browser.")
     }
     let choice = ProfileSignInChoice(browser: available[browser.indexOfSelectedItem],
-                                     mode: incognito.state == .on ? .incognitoTest : .isolated)
+                                     mode: .isolated)
     UserDefaults.standard.set(try JSONEncoder().encode(choice), forKey: key(profile.id))
     return choice
   }

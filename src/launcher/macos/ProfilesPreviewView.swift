@@ -101,7 +101,7 @@ enum ProfileCoordinator {
   private static func run(_ arguments: [String]) throws -> ProfileReply {
     let helper = directory.appendingPathComponent("stfc-profiles")
     guard FileManager.default.isExecutableFile(atPath: helper.path) else {
-      throw failure("The profiles helper is missing. Install the complete Profiles preview app.")
+      throw failure("The profiles helper is missing. Reinstall the complete STFC Mod app.")
     }
     let process = Process()
     process.executableURL = helper
@@ -173,7 +173,7 @@ enum ProfileCoordinator {
     guard FileManager.default.fileExists(atPath: runtime.path),
       FileManager.default.isExecutableFile(atPath: directory.appendingPathComponent("stfc-profiles").path)
     else {
-      throw failure("The profiles helper or runtime is missing. Install the complete Profiles preview app.")
+      throw failure("The profiles helper or runtime is missing. Reinstall the complete STFC Mod app.")
     }
     guard let browser = try ProfileBrowserPrompt.choice(for: profile) else { throw CancellationError() }
     try await prepareGame(gameApp)
@@ -214,7 +214,6 @@ struct ProfilesPreviewView: View {
           .frame(maxWidth: .infinity, alignment: .leading)
       }
       HStack {
-        Text("Profiles preview").font(.caption).foregroundStyle(.secondary)
         Spacer()
         Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
       }
@@ -233,7 +232,8 @@ struct ProfilesPreviewView: View {
   private var profileControls: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Profiles").font(.title2)
-      Text("Each profile has its own game login and settings. New profiles start fresh.")
+      Text("Keep separate game logins and settings. Your existing login stays available in the launch menu.")
+        .foregroundStyle(.secondary)
       HStack {
         TextField("New profile name", text: $newName)
           .onSubmit { if !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { createProfile() } }
@@ -241,10 +241,12 @@ struct ProfilesPreviewView: View {
           .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
       profileSelection
-      HStack {
-        Text(browserDescription).font(.caption).foregroundStyle(.secondary)
-        Spacer(minLength: 0)
-        Button("Sign-in Browser…") { configureBrowser() }.disabled(selected == nil || showArchived)
+      if !showArchived {
+        HStack {
+          Text(browserDescription).font(.caption).foregroundStyle(.secondary)
+          Spacer(minLength: 0)
+          Button("Sign-in Browser…") { configureBrowser() }.disabled(selected == nil)
+        }
       }
       HStack {
         Text("Game")
@@ -264,8 +266,10 @@ struct ProfilesPreviewView: View {
         }
       }
       profileManagement
-      Text("Select your existing login in the launcher's menu for ordinary play. Profile sign-in uses your chosen Chrome or Edge in Applications. Browser changes apply the next time you launch this profile.")
-        .font(.caption).foregroundStyle(.secondary)
+      if !showArchived {
+        Text("New profiles start fresh. Sign-in uses your chosen Chrome or Edge with separate browser storage. Browser changes apply on the next launch.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
       operationFeedback
     }
   }
@@ -278,8 +282,8 @@ struct ProfilesPreviewView: View {
         busy = true
         Task { await refresh() }
       })) {
-        Text("Active profiles").tag(false)
-        Text("Archived profiles").tag(true)
+        Text("Active").tag(false)
+        Text("Archived").tag(true)
       }
       .pickerStyle(.segmented)
       Picker("Profile", selection: $selectedID) {
@@ -407,10 +411,10 @@ struct ProfilesPreviewView: View {
           profiles[index] = updated
         }
         labelWarning = reply.labelWarning ?? ""
-        guard let pid = reply.processId else {
+        guard reply.processId != nil else {
           throw ProfileCoordinator.failure("The game did not return its process ID.")
         }
-        status = "\(profile.name) is ready (PID \(pid)). Sign in to the account you want in its browser window."
+        status = "\(profile.name) is running."
       } catch is CancellationError {
         status = ""
       } catch {
