@@ -3,6 +3,7 @@
 // camera's own hooks in camera.cc report the zoom here. Streamer Mode can temporarily use compact player labels.
 
 #include "config.h"
+#include "features/ability_timer_science.h"
 #include "features/features.h"
 #include "features/galaxy.h"
 #include "features/ship_shortcut_badges.h"
@@ -44,6 +45,26 @@ public:
   { installed_ = bases_installed_ = true; }
   bool FleetsInstalled() const
   { return fleets_installed_; }
+
+  il2cpp::GcHandle ScienceLabel(int64_t fleet_id) const
+  {
+    // Copy rooted candidates before getters: a native call may rebind the registry.
+    std::vector<il2cpp::GcHandle> candidates;
+    for (const auto& [key, binding] : widgets_)
+      if (!binding.base)
+        candidates.push_back(il2cpp::GcHandle::Strong(binding.widget.Get()));
+    for (auto& candidate : candidates) {
+      auto* widget = candidate.Get<NavigationFleetWidget>();
+      if (!widget || !unity::Alive(widget))
+        continue;
+      const auto context = widget->TryCall<"get_Context", FleetDeployedData*>();
+      auto       root    = il2cpp::GcHandle::Strong(context ? context.value : nullptr);
+      const auto id      = root ? root.Get<FleetDeployedData>()->TryId() : il2cpp::CallResult<int64_t>{};
+      if (id && id.value == fleet_id)
+        return std::move(candidate);
+    }
+    return {};
+  }
 
   // Settings writers do no managed work. The next live system camera update owns the refresh.
   void Refresh()
@@ -716,6 +737,9 @@ void RefreshFleetLabelControls()
 
 bool streamer_mode::CompactPlayerShipLabelsAvailable()
 { return Config::Get().patches.streamermodehooks && fleet_labels.FleetsInstalled(); }
+
+il2cpp::GcHandle AbilityTimerScienceLabel(int64_t fleet_id)
+{ return fleet_labels.ScienceLabel(fleet_id); }
 
 const Feature kFleetLabels{"FleetLabels", &Config::Patches::zoomhooks,   InstallFleetLabels,
                            nullptr,       InstallRequirement::kOptional, ResetFleetLabels};

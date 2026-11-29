@@ -164,6 +164,7 @@ constexpr const Feature* kFeatures[] = {
     &kQueueSwitch,
     &kFleetActionMaintenance,
     &kAbilityButtons,
+    &kAbilityTimerScience,
     &kInstantRepairButton,
     // fleet_notifications.cc: independent polling and depletion-hook availability.
     &kFleetNotifications,

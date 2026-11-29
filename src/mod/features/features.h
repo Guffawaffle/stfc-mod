@@ -97,6 +97,9 @@ extern const Feature kSystemShipCounter;
 // hyperthermic_decay.cc: player-wide Beam Amplifier buffs and their native values.
 extern const Feature kHyperthermicDecay;
 
+// ability_timer_science.cc: passive, bounded capture in this science branch only.
+extern const Feature kAbilityTimerScience;
+
 // audio.cc
 extern const Feature kAudio;
 
