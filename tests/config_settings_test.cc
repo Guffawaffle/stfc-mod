@@ -128,7 +128,7 @@ bool Checking()
 { return false; }
 void             CheckNow() {}
 std::string_view InstalledVersion()
-{ return "1.1.9.5-guffa.9 · Release"; }
+{ return "1.1.9.5-guffa.9 Â· Release"; }
 std::string Status()
 { return "Update checks unavailable"; }
 bool HasRelease()
@@ -180,6 +180,8 @@ const std::string& DefaultConfig()
 { return config_name; }
 const std::string& Vars()
 { return vars_name; }
+std::string ProfileHeader()
+{ return {}; }
 std::filesystem::path Path(std::string_view name, bool)
 {
   ++path_reads;
@@ -575,7 +577,7 @@ int main()
   Config::Get().ui.streamer_hide_my_alliance = false;
   Check(privacy_page->summary() == "On", "the available compact protection is ready");
   compact_player_ship_labels_available = false;
-  Check(privacy_page->summary() == "On · Check protections", "selected unavailable compact protection is reported");
+  Check(privacy_page->summary() == "On Â· Check protections", "selected unavailable compact protection is reported");
   compact_player_ship_labels_available       = true;
   Config::Get().ui.streamer_hide_player_id   = true;
   Config::Get().ui.streamer_hide_account_id  = true;
@@ -763,7 +765,7 @@ int main()
   for (const auto* key : {"graphics.system_pan_speed", "graphics.galaxy_pan_speed"}) {
     auto* control = Find<SliderSetting>(catalog, key);
     Check(control && control->minimum() == .1f && control->maximum() == 3.0f
-              && control->state().label().find("Slider: 0.1–3 · Edit: 0.1–10") != std::string::npos,
+              && control->state().label().find("Slider: 0.1â€“3 Â· Edit: 0.1â€“10") != std::string::npos,
           "pan sliders publish their real bounds separately from the exact-entry bounds");
     NativeViewState view(*control);
     view.Bind();

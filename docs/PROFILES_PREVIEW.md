@@ -93,6 +93,22 @@ account or failed return. Switch the option off to return to separate browser st
 Finder's ordinary `.DS_Store` files no longer produce invalid-profile-ID warnings. Other catalog issues appear separately
 from operation failures, with the affected entry named; valid profiles remain usable.
 
+Use **Archive Profile…** to remove a profile from quick launch while keeping its saved login, browser data, settings
+and logs. Choose **Archived profiles** to restore it. **Delete Permanently…** requires typing the displayed profile
+name and removes the archived profile's local data. Quit that profile's game and isolated sign-in browser before
+archiving, restoring or deleting it; the helper checks whether its files are still in use.
+
+**Open Profile Folder** refreshes a readable `Profile - NAME.txt` label before opening Finder. New profiles and profile
+renames also update that label. The immutable folder ID and `metadata.json` remain authoritative; the label is a
+convenience for recognizing the folder. `config.toml` and `runtime.toml` keep their filenames and show the admitted
+profile's name and ID in advisory comments. The mod's startup log identifies that same profile. These names identify
+the local launch profile, not an authenticated game account.
+
+If a launch reports a process-inspection error, expand **Diagnostic details** and use **Copy details**. The details
+identify the startup step, process and macOS inspection results. A successful retry does not explain the initial
+failure; include whether a game window appeared when reporting it. The launcher does not retry or treat an
+uninspectable process as safely stopped.
+
 If the game needs loader entitlements, the launcher uses its normal authorization flow to prepare
 the selected app. Quit games using that installation before allowing it to change the game signature or update.
 

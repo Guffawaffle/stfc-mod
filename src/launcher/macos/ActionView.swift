@@ -417,12 +417,13 @@ struct ActionView: View {
     Task { @MainActor in
       defer { profileLaunching = false }
       do {
-        _ = try await ProfileCoordinator.launch(profile: profile, gameApp: app)
+        let reply = try await ProfileCoordinator.launch(profile: profile, gameApp: app)
+        if let warning = reply.labelWarning, !warning.isEmpty { profileListWarning = warning }
         profileActivity = .running
         launchStatus = ""
       } catch is CancellationError {
         launchStatus = ""
-      } catch { launchStatus = ""; showError(error.localizedDescription) }
+      } catch { launchStatus = ""; showError(ProfileCoordinator.failureDescription(error)) }
     }
   }
   #endif

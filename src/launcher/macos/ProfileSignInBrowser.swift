@@ -44,6 +44,10 @@ enum ProfileBrowserPrompt {
     saved(for: profileID)?.description ?? "Choose a sign-in browser on first launch."
   }
 
+  static func forget(profileID: String) {
+    UserDefaults.standard.removeObject(forKey: key(profileID))
+  }
+
   static func choice(for profile: LaunchProfile, configure: Bool = false) throws -> ProfileSignInChoice? {
     let previous = saved(for: profile.id)
     if !configure, let previous, previous.browser.isInstalled { return previous }

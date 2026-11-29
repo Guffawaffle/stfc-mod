@@ -12,6 +12,8 @@ struct LaunchProfile: Decodable, Identifiable, Sendable {
   let kind: String
   let directory: String
   let configPath: String?
+  let revision: String
+  let state: String
 
   var modFiles: ModFiles? {
     guard directory.hasPrefix("/") else { return nil }
@@ -23,9 +25,36 @@ struct LaunchProfile: Decodable, Identifiable, Sendable {
 }
 
 struct ProfileReply: Decodable, Sendable {
+  struct ProcessDiagnostic: Decodable, Sendable {
+    struct Observation: Decodable, Sendable {
+      let result: Int
+      let errno: Int
+      let expectedBytes: Int?
+    }
+    let schemaVersion: Int
+    let platform: String
+    let stage: String
+    let processId: Int
+    let procPidinfo: Observation?
+    let kill: Observation?
+    let procPidpath: Observation?
+
+    var text: String {
+      var lines = ["Process inspection v\(schemaVersion) (\(platform))", "Step: \(stage)", "Process: \(processId)"]
+      for (name, observation) in [("proc_pidinfo", procPidinfo), ("kill(pid, 0)", kill), ("proc_pidpath", procPidpath)] {
+        guard let observation else { continue }
+        var line = "\(name): result=\(observation.result), errno=\(observation.errno)"
+        if let expected = observation.expectedBytes { line += ", expectedBytes=\(expected)" }
+        lines.append(line)
+      }
+      return lines.joined(separator: "\n")
+    }
+  }
   struct Problem: Decodable, Sendable {
     let id: String?
+    let code: String?
     let message: String
+    let diagnostics: ProcessDiagnostic?
   }
   struct Session: Decodable, Sendable { let id: String }
   let ok: Bool
@@ -36,6 +65,7 @@ struct ProfileReply: Decodable, Sendable {
   let processId: Int?
   let readiness: String?
   let sessions: [Session]?
+  let labelWarning: String?
 
   var catalogWarningText: String {
     issues?.map { issue in
@@ -52,8 +82,18 @@ enum ProfileActivity: Equatable, Sendable {
 enum ProfileCoordinator {
   static var directory: URL { Bundle.main.bundleURL.appendingPathComponent("Contents", isDirectory: true) }
 
-  static func failure(_ message: String) -> NSError {
-    NSError(domain: "STFCProfilesPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+  static func failure(_ message: String, diagnostics: String = "") -> NSError {
+    NSError(domain: "STFCProfilesPreview", code: 1,
+            userInfo: [NSLocalizedDescriptionKey: message, "STFCProfileDiagnostic": diagnostics])
+  }
+
+  static func diagnosticDetails(_ error: Error) -> String {
+    (error as NSError).userInfo["STFCProfileDiagnostic"] as? String ?? ""
+  }
+
+  static func failureDescription(_ error: Error) -> String {
+    let details = diagnosticDetails(error)
+    return error.localizedDescription + (details.isEmpty ? "" : "\n\n\(details)")
   }
 
   // The coordinator returns structured failures on stdout. Reading that pipe while it runs also lets the
@@ -78,7 +118,10 @@ enum ProfileCoordinator {
       throw failure("The profiles helper did not return a valid response. Check whether its game is still running before retrying.")
     }
     guard process.terminationReason == .exit, process.terminationStatus == 0, reply.ok else {
-      throw failure(reply.error?.message ?? "The profile operation failed.")
+      let details = reply.error?.diagnostics.map { diagnostic in
+        "Code: \(reply.error?.code ?? "process_unobservable")\n\(diagnostic.text)"
+      } ?? ""
+      throw failure(reply.error?.message ?? "The profile operation failed.", diagnostics: details)
     }
     return reply
   }
@@ -155,8 +198,11 @@ struct ProfilesPreviewView: View {
   @State private var busy = true
   @State private var status = ""
   @State private var problem = ""
+  @State private var diagnostics = ""
   @State private var catalogWarning = ""
+  @State private var labelWarning = ""
   @State private var browserDescription = ""
+  @State private var showArchived = false
 
   private var selected: LaunchProfile? { profiles.first { $0.id == selectedID } }
   private var gameDirectory: URL? { gameApp?.appendingPathComponent("Contents/MacOS", isDirectory: true) }
@@ -174,7 +220,7 @@ struct ProfilesPreviewView: View {
       }
     }
     .padding(24)
-    .frame(width: 590, height: 480)
+    .frame(width: 590, height: 560)
     .disabled(busy)
     .interactiveDismissDisabled(busy)
     .task {
@@ -194,14 +240,11 @@ struct ProfilesPreviewView: View {
         Button("Create") { createProfile() }
           .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
-      Picker("Profile", selection: $selectedID) {
-        Text(profiles.isEmpty ? "Create a profile to begin" : "Choose a profile").tag("")
-        ForEach(profiles) { profile in Text(profile.name).tag(profile.id) }
-      }
+      profileSelection
       HStack {
         Text(browserDescription).font(.caption).foregroundStyle(.secondary)
         Spacer(minLength: 0)
-        Button("Sign-in Browser…") { configureBrowser() }.disabled(selected == nil)
+        Button("Sign-in Browser…") { configureBrowser() }.disabled(selected == nil || showArchived)
       }
       HStack {
         Text("Game")
@@ -213,18 +256,71 @@ struct ProfilesPreviewView: View {
       }
       HStack {
         Button("Launch Profile") { launchProfile() }
-          .disabled(selected == nil || gameDirectory == nil)
+          .disabled(selected == nil || gameDirectory == nil || showArchived)
         Button("Open Profile Folder") { openProfileFolder() }.disabled(selected == nil)
         Button("Refresh") {
           busy = true
           Task { await refresh() }
         }
       }
+      profileManagement
       Text("Select your existing login in the launcher's menu for ordinary play. Profile sign-in uses your chosen Chrome or Edge in Applications. Browser changes apply the next time you launch this profile.")
         .font(.caption).foregroundStyle(.secondary)
+      operationFeedback
+    }
+  }
+
+  private var profileSelection: some View {
+    Group {
+      Picker("Show", selection: Binding(get: { showArchived }, set: { archived in
+        showArchived = archived
+        selectedID = ""
+        busy = true
+        Task { await refresh() }
+      })) {
+        Text("Active profiles").tag(false)
+        Text("Archived profiles").tag(true)
+      }
+      .pickerStyle(.segmented)
+      Picker("Profile", selection: $selectedID) {
+        Text(profiles.isEmpty ? (showArchived ? "No archived profiles" : "Create a profile to begin") : "Choose a profile").tag("")
+        ForEach(profiles) { profile in Text(profile.name).tag(profile.id) }
+      }
+    }
+  }
+
+  private var profileManagement: some View {
+    Group {
+      HStack {
+        if showArchived {
+          Button("Restore Profile") { changeProfile(.restore) }.disabled(selected == nil)
+          Button("Delete Permanently…", role: .destructive) { changeProfile(.delete) }.disabled(selected == nil)
+        } else {
+          Button("Archive Profile…") { changeProfile(.archive) }.disabled(selected == nil)
+        }
+      }
+      Text(showArchived
+        ? "Archived profiles keep their login, settings and files. Restore one to launch it, or delete it permanently."
+        : "Archive removes a profile from quick launch while keeping its login, settings and files. You can restore it later.")
+        .font(.caption).foregroundStyle(.secondary)
+    }
+  }
+
+  private var operationFeedback: some View {
+    Group {
       if busy { ProgressView().controlSize(.small) }
       if !status.isEmpty { Text(status).textSelection(.enabled) }
       if !problem.isEmpty { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+      if !diagnostics.isEmpty {
+        DisclosureGroup("Diagnostic details") {
+          Text(diagnostics).font(.caption.monospaced()).textSelection(.enabled)
+          Button("Copy details") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString("\(problem)\n\n\(diagnostics)", forType: .string)
+          }
+        }
+      }
+      if !labelWarning.isEmpty { Text(labelWarning).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
       if !catalogWarning.isEmpty {
         VStack(alignment: .leading, spacing: 4) {
           Label("Some profiles need attention", systemImage: "exclamationmark.triangle")
@@ -238,16 +334,17 @@ struct ProfilesPreviewView: View {
   @MainActor private func refresh() async {
     busy = true
     problem = ""
+    diagnostics = ""
     catalogWarning = ""
     defer { busy = false }
     do {
-      let reply = try await ProfileCoordinator.call(["list"])
+      let reply = try await ProfileCoordinator.call(["list"] + (showArchived ? ["--archived"] : []))
       guard let listed = reply.profiles else { throw ProfileCoordinator.failure("The profiles list was missing.") }
       profiles = listed.filter { $0.kind == "isolated" }
       if !profiles.contains(where: { $0.id == selectedID }) { selectedID = profiles.first?.id ?? "" }
       refreshBrowserDescription()
       catalogWarning = reply.catalogWarningText
-    } catch { problem = error.localizedDescription }
+    } catch { report(error) }
   }
 
   private func createProfile() {
@@ -256,16 +353,20 @@ struct ProfilesPreviewView: View {
     busy = true
     status = ""
     problem = ""
+    diagnostics = ""
+    labelWarning = ""
     Task { @MainActor in
       do {
         let reply = try await ProfileCoordinator.call(["create", name])
         guard let created = reply.profile else { throw ProfileCoordinator.failure("The new profile was missing from the reply.") }
         selectedID = created.id
+        showArchived = false
         newName = ""
         status = "Created \(created.name)."
+        labelWarning = reply.labelWarning ?? ""
         await refresh()
       } catch {
-        problem = error.localizedDescription
+        report(error)
         busy = false
       }
     }
@@ -286,18 +387,23 @@ struct ProfilesPreviewView: View {
     gameApp = app
     status = ""
     problem = ""
+    diagnostics = ""
   }
 
   private func launchProfile() {
-    guard let profile = selected, let app = gameApp, !busy else { return }
+    guard let profile = selected, profile.state == "active", let app = gameApp, !busy else { return }
     busy = true
     problem = ""
+    diagnostics = ""
     status = "Waiting for \(profile.name) to start…"
     Task { @MainActor in
-      defer { busy = false }
+      defer {
+        busy = false
+        refreshBrowserDescription()
+      }
       do {
         let reply = try await ProfileCoordinator.launch(profile: profile, gameApp: app)
-        refreshBrowserDescription()
+        labelWarning = reply.labelWarning ?? ""
         guard let pid = reply.processId else {
           throw ProfileCoordinator.failure("The game did not return its process ID.")
         }
@@ -306,19 +412,89 @@ struct ProfilesPreviewView: View {
         status = ""
       } catch {
         status = ""
-        problem = error.localizedDescription
+        report(error, profile: profile)
       }
     }
   }
 
   private func openProfileFolder() {
-    guard let directoryURL = selected?.modFiles?.directoryURL else {
+    guard let profile = selected, let directoryURL = profile.modFiles?.directoryURL, !busy else {
       problem = "Could not locate the profile folder."
       return
     }
-    if !NSWorkspace.shared.open(directoryURL) {
-      problem = "Could not open the profile folder in Finder."
+    busy = true
+    problem = ""
+    diagnostics = ""
+    labelWarning = ""
+    Task { @MainActor in
+      defer { busy = false }
+      do {
+        let reply = try await ProfileCoordinator.call([
+          "label", "--profile", profile.id, "--expected-revision", profile.revision,
+        ] + (profile.state == "archived" ? ["--archived"] : []))
+        labelWarning = reply.labelWarning ?? ""
+        if !NSWorkspace.shared.open(directoryURL) { problem = "Could not open the profile folder in Finder." }
+      } catch { report(error, profile: profile) }
     }
+  }
+
+  private enum LifecycleAction: Equatable { case archive, restore, delete }
+
+  private func changeProfile(_ action: LifecycleAction) {
+    guard let profile = selected, !busy else { return }
+    let archived = profile.state == "archived"
+    guard (action == .archive && !archived) || (action != .archive && archived) else { return }
+    if action != .restore {
+      let alert = NSAlert()
+      alert.alertStyle = .warning
+      alert.messageText = action == .delete ? "Permanently delete \(profile.name)?" : "Archive \(profile.name)?"
+      alert.informativeText = action == .delete
+        ? "This permanently removes this profile's local saved login, settings, logs and separate sign-in browser data. Type the profile name to confirm. This cannot be undone."
+        : "This removes the profile from quick launch and keeps its saved login, settings, logs and separate sign-in browser data. Restore it from Archived profiles whenever you need it."
+      alert.informativeText += "\n\nProfile ID: \(profile.id)"
+      alert.addButton(withTitle: action == .delete ? "Delete Permanently" : "Archive Profile")
+      alert.addButton(withTitle: "Cancel")
+      alert.buttons[0].keyEquivalent = ""
+      alert.buttons[1].keyEquivalent = "\r"
+      let name = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+      if action == .delete {
+        name.placeholderString = profile.name
+        name.setAccessibilityLabel("Profile name to confirm permanent deletion")
+        alert.accessoryView = name
+        alert.window.initialFirstResponder = name
+      }
+      guard alert.runModal() == .alertFirstButtonReturn else { return }
+      if action == .delete && name.stringValue != profile.name {
+        problem = "The name did not match. The profile was not deleted."
+        return
+      }
+    }
+    busy = true
+    problem = ""
+    diagnostics = ""
+    labelWarning = ""
+    status = ""
+    Task { @MainActor in
+      defer { busy = false }
+      let operation = action == .archive ? "archive" : (action == .restore ? "restore" : "delete")
+      do {
+        let reply = try await ProfileCoordinator.call([
+          operation, "--profile", profile.id, "--expected-revision", profile.revision,
+        ] + (action == .delete ? ["--archived", "--permanent"] : []))
+        if action == .delete { ProfileBrowserPrompt.forget(profileID: profile.id) }
+        labelWarning = reply.labelWarning ?? ""
+        showArchived = action == .archive || action == .delete
+        selectedID = action == .delete ? "" : profile.id
+        await refresh()
+        status = action == .archive ? "Archived \(profile.name)." : (action == .restore ? "Restored \(profile.name)." : "Deleted \(profile.name).")
+      } catch { report(error, profile: profile) }
+    }
+  }
+
+  private func report(_ error: Error, profile: LaunchProfile? = nil) {
+    problem = error.localizedDescription
+    let detail = ProfileCoordinator.diagnosticDetails(error)
+    diagnostics = detail.isEmpty ? "" : (profile.map { "Profile: \($0.name)\nProfile ID: \($0.id)\n" } ?? "") + detail
   }
 
   private func refreshBrowserDescription() {
@@ -326,7 +502,7 @@ struct ProfilesPreviewView: View {
   }
 
   private func configureBrowser() {
-    guard let profile = selected, !busy else { return }
+    guard let profile = selected, profile.state == "active", !busy else { return }
     do {
       _ = try ProfileBrowserPrompt.choice(for: profile, configure: true)
       refreshBrowserDescription()
