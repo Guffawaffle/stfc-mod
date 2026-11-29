@@ -13,9 +13,10 @@
 
 namespace
 {
-namespace store_game                   = alliance_store_game;
-using Clock                            = std::chrono::steady_clock;
-constexpr int kResearchRefreshAttempts = 4;
+namespace store_game                       = alliance_store_game;
+using Clock                                = std::chrono::steady_clock;
+constexpr int kResearchRefreshAttempts     = 4;
+bool          alliance_store_catalog_ready = false;
 
 struct AllianceStoreWork {
   il2cpp::GcHandle  source;
@@ -422,9 +423,15 @@ void AllianceStoreScroller_OnAboutToReleaseCanvasContext_Hook(auto original, All
 void ShopListScrollerViewController_RegenerateSortedBundles_Hook(auto original, ShopListScrollerViewController* self,
                                                                  bool instant)
 {
+  auto owner = il2cpp::GcHandle::Strong(self);
   original(self, instant);
-  if (store_game::IsStore(self) && !alliance_store_work.refreshing_currency)
-    QueueStore(reinterpret_cast<AllianceStoreScroller*>(self), true);
+  auto* controller = owner.Get<ShopListScrollerViewController>();
+  if (!controller || !unity::Alive(controller))
+    return;
+  UiScaleCatalogRegenerated(controller);
+  if (alliance_store_catalog_ready && Config::Get().patches.alliancegamesstorehooks && store_game::IsStore(controller)
+      && !alliance_store_work.refreshing_currency)
+    QueueStore(reinterpret_cast<AllianceStoreScroller*>(controller), true);
 }
 
 void BundleDataWidget_OnAboutToReleaseContext_Hook(auto original, BundleDataWidget* self)
@@ -650,24 +657,37 @@ void AllianceStoreFrame()
 
 bool InstallAllianceGamesStore()
 {
-  if (!store_game::Members().Resolve())
+  if (!store_game::Members().Resolve() || !EnsureShopCatalogRegeneration())
     return false;
   il2cpp::HookSet hooks("AllianceGamesStore");
   IL2CPP_STAGE(hooks, AllianceStoreScroller::Class::Method<void()>("OnDidBindCanvasContext"),
                AllianceStoreScroller_OnDidBindCanvasContext_Hook);
   IL2CPP_STAGE(hooks, AllianceStoreScroller::Class::Method<void()>("OnAboutToReleaseCanvasContext"),
                AllianceStoreScroller_OnAboutToReleaseCanvasContext_Hook);
-  IL2CPP_STAGE(hooks, ShopListScrollerViewController::Class::Method<void(bool)>("RegenerateSortedBundles"),
-               ShopListScrollerViewController_RegenerateSortedBundles_Hook);
   IL2CPP_STAGE(hooks, BundleDataWidget::Class::Method<void(Bundle*)>("RefreshBundle"),
                BundleDataWidget_RefreshBundle_Hook);
   IL2CPP_STAGE(hooks, BundleDataWidget::Class::Method<void()>("OnAboutToReleaseContext"),
                BundleDataWidget_OnAboutToReleaseContext_Hook);
   IL2CPP_STAGE(hooks, BundleDataWidget::Class::Method<void()>("OnDidBindContext"),
                BundleDataWidget_OnDidBindContext_Hook);
-  return hooks.Commit();
+  alliance_store_catalog_ready = hooks.Commit();
+  return alliance_store_catalog_ready;
 }
 } // namespace
+
+bool EnsureShopCatalogRegeneration()
+{
+  // Either feature can request this owner. A failed AT-specific binding leaves the menu observer independent.
+  static const bool installed = [] {
+    il2cpp::HookSet hooks("ShopCatalogRegeneration");
+    IL2CPP_STAGE_AT(
+        hooks,
+        il2cpp::CheckedEntry(ShopListScrollerViewController::Class::Method<void(bool)>("RegenerateSortedBundles")),
+        ShopListScrollerViewController_RegenerateSortedBundles_Hook);
+    return hooks.Commit();
+  }();
+  return installed;
+}
 
 const Feature kAllianceGamesStore{"AllianceGamesStore", &Config::Patches::alliancegamesstorehooks,
                                   InstallAllianceGamesStore, AllianceStoreFrame};

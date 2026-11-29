@@ -11,6 +11,7 @@
 #include <span>
 
 struct NavigationZoom;
+struct ShopListScrollerViewController;
 enum class NodeDepth : int32_t;
 
 // What mod.cc installs. Only the [patches] groups decide what is installed, so a clash with another mod or a game
@@ -302,6 +303,10 @@ extern const Feature kObjectTracker;
 
 // ui_scale.cc
 extern const Feature kUiScale;
+extern const Feature kUiScaleCatalogRefresh;
+// AT and compensated menus observe the same native catalog rebuild through one terminal hook owner.
+bool EnsureShopCatalogRegeneration();
+void UiScaleCatalogRegenerated(ShopListScrollerViewController* controller);
 // Steps and saves the HUD, ship or viewer scale by ui_scale_step (the viewer by a quarter of it).
 void AdjustUiScale(bool up);
 void AdjustUiShipScale(bool up);
