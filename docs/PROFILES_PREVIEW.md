@@ -71,7 +71,7 @@ Keep your ordinary launcher available so you can return to it afterward.
 Open the preview launcher and choose **Profiles** below the launch button or in the View menu (Command–Shift–P). Choose
 the exact `Star Trek Fleet Command.app` to test, create `Net test A` and `Net test B`, then use **Launch
 Profile** for each. The helper, runtime and browser guardian are bundled; Terminal is optional. Normal
-**Launch game** continues to launch ordinary play when **Ordinary game** is selected in the launch dropdown.
+**Launch Default** continues to launch ordinary play when **Default** is selected in the launch dropdown.
 Choose **Rename ordinary game…** from that dropdown or **Mod settings** to give your existing login a
 recognizable launcher name. The name is saved between launches; leave it blank to restore the default.
 
