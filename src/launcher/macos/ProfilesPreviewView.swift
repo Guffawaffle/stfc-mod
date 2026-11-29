@@ -36,6 +36,13 @@ struct ProfileReply: Decodable, Sendable {
   let processId: Int?
   let readiness: String?
   let sessions: [Session]?
+
+  var catalogWarningText: String {
+    issues?.map { issue in
+      guard let id = issue.id, !id.isEmpty else { return issue.message }
+      return "\(id): \(issue.message)"
+    }.joined(separator: "\n") ?? ""
+  }
 }
 
 enum ProfileActivity: Equatable, Sendable {
@@ -118,18 +125,19 @@ enum ProfileCoordinator {
 
   // Both launcher entry points use the same exact game selection, bundled runtime and isolation handshake.
   // The coordinator owns the installation reservation through the launched session; the UI does not acquire one.
-  static func launch(profile: LaunchProfile, gameApp: URL) async throws -> ProfileReply {
+  @MainActor static func launch(profile: LaunchProfile, gameApp: URL) async throws -> ProfileReply {
     let runtime = directory.appendingPathComponent("libstfc-community-mod.dylib")
     guard FileManager.default.fileExists(atPath: runtime.path),
       FileManager.default.isExecutableFile(atPath: directory.appendingPathComponent("stfc-profiles").path)
     else {
       throw failure("The profiles helper or runtime is missing. Install the complete Profiles preview app.")
     }
+    guard let browser = try ProfileBrowserPrompt.choice(for: profile) else { throw CancellationError() }
     try await prepareGame(gameApp)
     let gameDirectory = gameApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
     let reply = try await call([
       "launch", "--profile", profile.id, "--game", gameDirectory.path, "--runtime", runtime.path,
-    ])
+    ] + browser.arguments)
     guard reply.readiness == "ready", let pid = reply.processId, pid > 0 else {
       throw failure("The game did not confirm profile isolation. Check whether it is still running before retrying.")
     }
@@ -137,6 +145,7 @@ enum ProfileCoordinator {
   }
 }
 
+@MainActor
 struct ProfilesPreviewView: View {
   @Environment(\.dismiss) private var dismiss
   @State private var profiles: [LaunchProfile] = []
@@ -146,6 +155,8 @@ struct ProfilesPreviewView: View {
   @State private var busy = true
   @State private var status = ""
   @State private var problem = ""
+  @State private var catalogWarning = ""
+  @State private var browserDescription = ""
 
   private var selected: LaunchProfile? { profiles.first { $0.id == selectedID } }
   private var gameDirectory: URL? { gameApp?.appendingPathComponent("Contents/MacOS", isDirectory: true) }
@@ -170,12 +181,13 @@ struct ProfilesPreviewView: View {
       gameApp = ProfileCoordinator.installedGameApp()
       await refresh()
     }
+    .onChange(of: selectedID) { _ in refreshBrowserDescription() }
   }
 
   private var profileControls: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Profiles").font(.title2)
-      Text("Each profile has its own game login, settings and sign-in browser. New profiles start fresh.")
+      Text("Each profile has its own game login and settings. New profiles start fresh.")
       HStack {
         TextField("New profile name", text: $newName)
           .onSubmit { if !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { createProfile() } }
@@ -185,6 +197,11 @@ struct ProfilesPreviewView: View {
       Picker("Profile", selection: $selectedID) {
         Text(profiles.isEmpty ? "Create a profile to begin" : "Choose a profile").tag("")
         ForEach(profiles) { profile in Text(profile.name).tag(profile.id) }
+      }
+      HStack {
+        Text(browserDescription).font(.caption).foregroundStyle(.secondary)
+        Spacer(minLength: 0)
+        Button("Sign-in Browser…") { configureBrowser() }.disabled(selected == nil)
       }
       HStack {
         Text("Game")
@@ -203,24 +220,33 @@ struct ProfilesPreviewView: View {
           Task { await refresh() }
         }
       }
-      Text("Select your existing login in the launcher's menu for ordinary play. Profile sign-in needs Chrome or Edge in Applications. Quit a profile's game and sign-in browser before opening it again.")
+      Text("Select your existing login in the launcher's menu for ordinary play. Profile sign-in uses your chosen Chrome or Edge in Applications. Browser changes apply the next time you launch this profile.")
         .font(.caption).foregroundStyle(.secondary)
       if busy { ProgressView().controlSize(.small) }
       if !status.isEmpty { Text(status).textSelection(.enabled) }
       if !problem.isEmpty { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+      if !catalogWarning.isEmpty {
+        VStack(alignment: .leading, spacing: 4) {
+          Label("Some profiles need attention", systemImage: "exclamationmark.triangle")
+          Text(catalogWarning).font(.caption).textSelection(.enabled)
+        }
+        .foregroundStyle(.orange)
+      }
     }
   }
 
   @MainActor private func refresh() async {
     busy = true
     problem = ""
+    catalogWarning = ""
     defer { busy = false }
     do {
       let reply = try await ProfileCoordinator.call(["list"])
       guard let listed = reply.profiles else { throw ProfileCoordinator.failure("The profiles list was missing.") }
       profiles = listed.filter { $0.kind == "isolated" }
       if !profiles.contains(where: { $0.id == selectedID }) { selectedID = profiles.first?.id ?? "" }
-      problem = reply.issues?.map(\.message).joined(separator: "\n") ?? ""
+      refreshBrowserDescription()
+      catalogWarning = reply.catalogWarningText
     } catch { problem = error.localizedDescription }
   }
 
@@ -271,10 +297,13 @@ struct ProfilesPreviewView: View {
       defer { busy = false }
       do {
         let reply = try await ProfileCoordinator.launch(profile: profile, gameApp: app)
+        refreshBrowserDescription()
         guard let pid = reply.processId else {
           throw ProfileCoordinator.failure("The game did not return its process ID.")
         }
         status = "\(profile.name) is ready (PID \(pid)). Sign in to the account you want in its browser window."
+      } catch is CancellationError {
+        status = ""
       } catch {
         status = ""
         problem = error.localizedDescription
@@ -290,6 +319,18 @@ struct ProfilesPreviewView: View {
     if !NSWorkspace.shared.open(directoryURL) {
       problem = "Could not open the profile folder in Finder."
     }
+  }
+
+  private func refreshBrowserDescription() {
+    browserDescription = selected.map { ProfileBrowserPrompt.summary(for: $0.id) } ?? ""
+  }
+
+  private func configureBrowser() {
+    guard let profile = selected, !busy else { return }
+    do {
+      _ = try ProfileBrowserPrompt.choice(for: profile, configure: true)
+      refreshBrowserDescription()
+    } catch { problem = error.localizedDescription }
   }
 }
 #endif

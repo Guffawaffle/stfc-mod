@@ -8,6 +8,8 @@
 // The coordinator checks this data before launching, without loading the dylib or running its constructor.
 extern "C" __attribute__((visibility("default"), used, section("__DATA,__stfc_profile")))
 const unsigned int STFCProfilesExplicitLaunchContractV1 = 1;
+extern "C" __attribute__((visibility("default"), used, section("__DATA,__stfc_browser")))
+const unsigned int STFCProfilesBrowserLaunchContractV1 = 1;
 #endif
 
 // Before the mod's log exists, failures go to the system log: the game's stderr goes nowhere a user can see.

@@ -2,11 +2,12 @@
 
 Normal downstream Pre and Release installers include Profiles and its matching
 helper. On Mac, install the DMG app in Applications and use **Profiles** or the
-slim arrow beside **Launch game**. Ordinary launch keeps your existing login and
+arrow beside the launch button. Ordinary launch keeps your existing login and
 settings. The Windows Profiles ZIP includes the CLI; the standard DLL-only ZIP
 remains available for ordinary installs and existing updaters.
 
-On Mac, choose the launch target using the arrow beside **Launch game**.
+On Mac, the launch button names the selected target, including **Default** for your existing login (or its custom
+launcher name). Use the black arrow beside it to choose another profile; the whole arrow section opens the menu.
 **Mod settings → Open TOML** and **Open Config Folder** use that selection.
 **View → View Mod Folder** opens the same folder. Named profiles use their own
 `config.toml`. Ordinary play uses `community_patch_settings.toml`.
@@ -19,8 +20,9 @@ See [DEV releases](development-releases.md) for the complete package contents.
 Profiles-enabled packages combine downstream mod code with the pinned Profiles component and its matching
 helper. Standalone CI previews include `manifest.json` with source and file hashes. Normal DEV releases
 include AAI and publish `dev-release.json` plus `SHA256SUMS` alongside their download assets.
-These test builds do not establish that every game subsystem is isolated. PlayerPrefs and the sign-in browser are separated;
-shared game caches and other SDK storage are outside that guarantee.
+These test builds do not establish that every game subsystem is isolated. PlayerPrefs and the normal sign-in browser are
+separated; shared game caches and other SDK storage are outside that guarantee. The opt-in Incognito test below shares
+the browser's private session and does not provide per-profile browser isolation.
 
 Start with two new test profiles. Importing an existing Windows user's saved login is a separate feature and
 is not needed for these checks. Keep this package's runtime and helper together.
@@ -76,8 +78,22 @@ recognizable launcher name. The name is saved between launches; leave it blank t
 Drag the launcher's window edges to resize it. It starts at 560 × 520 and can shrink to 360 × 360;
 controls stack and the middle section scrolls when needed, while the version stays visible below.
 
-Install Chrome or Edge in `/Applications` for isolated sign-in. Safari/default-browser fallback is deliberately
-not used. If the game needs loader entitlements, the launcher uses its normal authorization flow to prepare
+Install Chrome or Edge in `/Applications` for profile sign-in. The first launch asks which browser to use and highlights
+your macOS default when it is supported. If your default is another browser, choose an installed Chrome or Edge;
+the launcher does not silently switch browsers. It remembers the choice for that game profile. Use
+**Profiles → Sign-in Browser…** to change it before the next launch. Normal sign-in uses separate storage for each
+profile and browser, preserving any older sign-in folder.
+
+To compare private-window login, select **Try Incognito / InPrivate (experimental)** in that dialog on a test profile.
+This opens the chosen browser's usual private session. Other private windows can share its login; game profiles still
+keep their separate saved game login and settings. Check that the chosen account returns to the intended game, repeat
+with another test profile and an already-open private window, then restart the games in reverse order. Report any wrong
+account or failed return. Switch the option off to return to separate browser storage on the next launch.
+
+Finder's ordinary `.DS_Store` files no longer produce invalid-profile-ID warnings. Other catalog issues appear separately
+from operation failures, with the affected entry named; valid profiles remain usable.
+
+If the game needs loader entitlements, the launcher uses its normal authorization flow to prepare
 the selected app. Quit games using that installation before allowing it to change the game signature or update.
 
 For another launcher's integration, the same helper accepts JSON commands. No shell parsing is required;

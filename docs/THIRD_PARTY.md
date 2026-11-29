@@ -18,7 +18,7 @@ vendor source is modified. The standalone TOML producer retains the owning
 repository's license and its component third-party notices.
 
 `-Dprofiles=true` enables GPL-3.0 Profiles source at
-`5515386d40bd543f74cc5e90b5c8dff19a77362d`, pinned by URL and Zig content hash.
+`c38a9e861916e72207ec3ec2219c6ee280ac8a5b`, pinned by URL and Zig content hash.
 It links the downstream isolation adapter into the existing bootstrap and installs the matching CLI.
 The Mac launcher links a separate catalog/C API archive against the SDK's libc++ headers.
 The Profiles standalone bootstrap and vendored SPUD are not built.

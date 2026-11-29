@@ -18,6 +18,7 @@ struct ActionView: View {
   @State private var profileLaunching = false
   @State private var profileActivity: ProfileActivity?
   @State private var profileListProblem = ""
+  @State private var profileListWarning = ""
   #endif
   private let gameUpdater = XsollaUpdater(gameName: "Star Trek Fleet Command")
   @State private var gameVersion = 0
@@ -101,13 +102,13 @@ struct ActionView: View {
       Button("OK", role: .cancel) {}
     } message: { Text(errorMessage) }
     .alert("Rename ordinary game", isPresented: $showingOrdinaryGameRename) {
-      TextField("Ordinary game", text: $ordinaryGameNameDraft)
+      TextField("Default", text: $ordinaryGameNameDraft)
       Button("Save") {
         ordinaryGameName = ordinaryGameNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
       }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("Choose a launcher name for your existing login and settings. Leave it blank to use Ordinary game.")
+      Text("Choose a launcher name for your existing login and settings. Leave it blank to use Default.")
     }
   }
 
@@ -155,7 +156,7 @@ struct ActionView: View {
   }
 
   private var ordinaryLaunchName: String {
-    ordinaryGameName.isEmpty ? "Ordinary game" : ordinaryGameName
+    ordinaryGameName.isEmpty ? "Default" : ordinaryGameName
   }
 
   private func renameOrdinaryGame() {
@@ -167,22 +168,20 @@ struct ActionView: View {
     #if PROFILES_PREVIEW
     if let profile = selectedProfile { return "\(profile.name) · Separate login and settings." }
     #endif
-    return ordinaryGameName.isEmpty
-      ? "Your existing login and normal settings."
-      : "\(ordinaryLaunchName) · Your existing login and normal settings."
+    return "\(ordinaryLaunchName) · Your existing login and normal settings."
   }
 
   private var launchTitle: String {
     #if PROFILES_PREVIEW
-    if profileLaunching { return "Launching…" }
+    if profileLaunching, let profile = selectedProfile { return "Launching \(profile.name)…" }
     if let profile = selectedProfile {
-      if profileActivity == nil { return "Checking…" }
+      if profileActivity == nil { return "Checking \(profile.name)…" }
       if profileActivity == .running { return "\(profile.name) running" }
       return "Launch \(profile.name)"
     }
     #endif
-    if gameRunning { return "Game running" }
-    return ordinaryGameName.isEmpty ? "Launch game" : "Launch \(ordinaryLaunchName)"
+    if gameRunning { return "\(ordinaryLaunchName) running" }
+    return "Launch \(ordinaryLaunchName)"
   }
 
   private var launchDisabled: Bool {
@@ -213,7 +212,7 @@ struct ActionView: View {
       .buttonStyle(.plain).disabled(launchDisabled)
       .help(launchHelp)
       #if PROFILES_PREVIEW
-      Rectangle().fill(LauncherPalette.onAccent.opacity(0.23)).frame(width: 1, height: 48)
+      Rectangle().fill(Color.black.opacity(0.25)).frame(width: 1, height: 48)
       Menu {
         Button { selectProfile(nil) } label: {
           if selectedProfileID == nil { Label(ordinaryLaunchName, systemImage: "checkmark") }
@@ -230,16 +229,23 @@ struct ActionView: View {
           Text("Profiles unavailable").disabled(true)
           Button("Retry loading profiles") { Task { await refreshProfiles() } }
         }
+        if !profileListWarning.isEmpty {
+          Divider()
+          Button("Some profiles need attention…") { showingProfiles = true }
+        }
         Divider()
         Button("Rename ordinary game…", action: renameOrdinaryGame)
         Button("Manage profiles…") { showingProfiles = true }
       } label: {
-        Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
-          .frame(width: 36, height: 48).contentShape(Rectangle())
+        Image(systemName: "chevron.down").font(.system(size: 14, weight: .bold))
+          .foregroundStyle(Color.black)
+          .frame(width: 44, height: 48).contentShape(Rectangle())
+          .background(Color.black.opacity(0.08))
       }
       .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+      .foregroundStyle(Color.black).tint(.black)
       .accessibilityLabel("Choose launch target")
-      .help("Choose ordinary play or a profile. Selection does not launch the game.")
+      .help("Choose Default or a named profile. Selection does not launch the game.")
       .disabled(updating || profileLaunching)
       #endif
     }
@@ -389,12 +395,16 @@ struct ActionView: View {
       let reply = try await ProfileCoordinator.call(["list"])
       guard let listed = reply.profiles else { throw ProfileCoordinator.failure("The profiles list was missing.") }
       profiles = listed.filter { $0.kind == "isolated" }
-      profileListProblem = reply.issues?.map(\.message).joined(separator: "\n") ?? ""
+      profileListProblem = ""
+      profileListWarning = reply.catalogWarningText
       if let id = selectedProfileID, !profiles.contains(where: { $0.id == id }) {
         selectProfile(nil)
         launchStatus = "The selected profile is no longer available. \(ordinaryLaunchName) is selected."
       }
-    } catch { profileListProblem = error.localizedDescription }
+    } catch {
+      profileListWarning = ""
+      profileListProblem = error.localizedDescription
+    }
   }
 
   private func launchProfile(_ profile: LaunchProfile) {
@@ -409,6 +419,8 @@ struct ActionView: View {
       do {
         _ = try await ProfileCoordinator.launch(profile: profile, gameApp: app)
         profileActivity = .running
+        launchStatus = ""
+      } catch is CancellationError {
         launchStatus = ""
       } catch { launchStatus = ""; showError(error.localizedDescription) }
     }
