@@ -107,14 +107,14 @@ struct UiScaleScrollerObject {
   Il2CppObject *        spawning = nullptr, *initializing = nullptr;
   unity::RectTransform *viewport = nullptr, *content = nullptr;
   float                 screen_width = 1425, screen_height = 1109;
-  int                   notifications = 0, current_index = 0, first_row = 0;
+  int                   notifications = 0, current_index = 0, first_row = 0, position_reads = 0;
   CanvasController*     canvas = nullptr;
 };
 struct UiScaleScrollerArray {
   Il2CppObject        header;
   Il2CppArrayBounds*  bounds = nullptr;
   il2cpp_array_size_t length = 1;
-  Il2CppObject*       values[1]{};
+  Il2CppObject*       values[3]{};
 };
 struct UiScaleVector2Box {
   Il2CppObject   header;
@@ -133,6 +133,7 @@ Il2CppObject* UiScaleScrollerInvoke(const MethodInfo* method, void* target, void
   auto* content = reinterpret_cast<UiScaleRectObject*>(smart->content);
   if (method == ui_scale_normalized_method) {
     ++ui_scale_position_reads;
+    ++smart->position_reads;
     ui_scale_position_box.value = {1, 1 - content->position.y / 3435.58545f};
     return &ui_scale_position_box.header;
   }
@@ -782,6 +783,97 @@ void UiScaleNativeCases(std::string_view mode)
         smart.notifications == 4 && replacement.notifications == 1 && replacement.first_row == 5,
         "a coalesced content rebuild rediscovers and corrects the replacement recycler rather than its old instance");
     children.values[0] = &smart.header;
+
+    // A visible faction canvas can also own an unused, uninitialized scroller and another still spawning.
+    // Their lifecycle must not hold the ready catalog's restored bottom rows behind a canvas-wide barrier.
+    UiScaleRectObject     dormant_content = content, spawning_content = content;
+    UiScaleScrollerObject dormant = smart, spawning_sibling = smart;
+    dormant.notifications = dormant.position_reads = dormant.current_index = dormant.first_row = 0;
+    dormant.initialized                                                                        = false;
+    dormant.content                = reinterpret_cast<unity::RectTransform*>(&dormant_content);
+    spawning_sibling.notifications = spawning_sibling.position_reads = spawning_sibling.current_index =
+        spawning_sibling.first_row                                   = 0;
+    spawning_sibling.spawning                                        = &spawning;
+    spawning_sibling.content       = reinterpret_cast<unity::RectTransform*>(&spawning_content);
+    children.length                = 3;
+    children.values[1]             = &dormant.header;
+    children.values[2]             = &spawning_sibling.header;
+    const auto multi_notifications = smart.notifications;
+    const auto multi_rebuilds      = native_catalog_rebuilds;
+    ShopListScrollerViewController_RegenerateSortedBundles_Hook(rebuild_catalog, catalog, false);
+    root_pass();
+    Require(smart.notifications == multi_notifications,
+            "each ready recycler still needs its own second settled observation");
+    root_pass();
+    Require(smart.notifications == multi_notifications + 1 && smart.first_row == 5 && dormant.notifications == 0
+                && spawning_sibling.notifications == 0 && !ui_scale_scroller_refreshes.empty(),
+            "ready catalog rows recover while uninitialized and spawning sibling recyclers remain pending");
+    const auto target_reads_after_correction = smart.position_reads;
+    for (int pass = 0; pass < 3; ++pass)
+      root_pass();
+    Require(
+        smart.position_reads == target_reads_after_correction && smart.notifications == multi_notifications + 1
+            && dormant.notifications == 0 && spawning_sibling.notifications == 0,
+        "completed recyclers stop polling and notifying while pending siblings retain their native readiness guards");
+
+    // A genuinely new native rebuild must invalidate even descendants completed by the previous request.
+    ShopListScrollerViewController_RegenerateSortedBundles_Hook(rebuild_catalog, catalog, false);
+    root_pass();
+    root_pass();
+    Require(
+        native_catalog_rebuilds == multi_rebuilds + 2 && smart.notifications == multi_notifications + 2
+            && smart.first_row == 5 && dormant.notifications == 0 && spawning_sibling.notifications == 0,
+        "a new catalog data event rediscovers and corrects the completed target once without bypassing busy siblings");
+    const auto target_reads_after_rebuild = smart.position_reads;
+    dormant.initialized                   = true;
+    root_pass();
+    Require(dormant.notifications == 0, "a newly initialized sibling starts its own settled observation instead of "
+                                        "borrowing another recycler's sample");
+    root_pass();
+    Require(dormant.notifications == 1 && dormant.first_row == 5 && spawning_sibling.notifications == 0
+                && smart.notifications == multi_notifications + 2 && smart.position_reads == target_reads_after_rebuild
+                && !ui_scale_scroller_refreshes.empty(),
+            "a sibling that initializes later corrects once without polling or notifying the completed catalog again");
+    const auto dormant_reads_after_correction = dormant.position_reads;
+    spawning_sibling.spawning                 = nullptr;
+    root_pass();
+    root_pass();
+    Require(
+        spawning_sibling.notifications == 1 && spawning_sibling.first_row == 5 && dormant.notifications == 1
+            && dormant.position_reads == dormant_reads_after_correction
+            && smart.notifications == multi_notifications + 2 && smart.position_reads == target_reads_after_rebuild
+            && ui_scale_scroller_refreshes.empty(),
+        "the final spawned sibling corrects once and retires the whole request without revisiting completed siblings");
+    const auto multi_scans_done = ui_scale_scroller_scans, multi_reads_done = ui_scale_position_reads;
+    for (int pass = 0; pass < 8; ++pass)
+      root_pass();
+    Require(ui_scale_scroller_scans == multi_scans_done && ui_scale_position_reads == multi_reads_done,
+            "a completed multi-scroller request leaves no continuing discovery or readiness polling");
+    Require(UiScaleNear(content.position, {0, 3435.58545f}) && UiScaleNear(dormant_content.position, content.position)
+                && UiScaleNear(spawning_content.position, content.position)
+                && list_rect.transform.writes + list_rect.delta_writes == shown_writes,
+            "independent sibling corrections preserve every restored viewport and the existing menu geometry");
+
+    // Closing a partially completed canvas must also retire the sibling still waiting for initialization.
+    children.length     = 2;
+    dormant.initialized = false;
+    QueueCanvasUiScaleScrollerRefresh(list_owner);
+    root_pass();
+    root_pass();
+    const auto partially_completed_notifications = smart.notifications;
+    list_canvas.requested_visible = list_canvas.visible = false;
+    list_canvas.state                                   = VisibilityState::Hidden;
+    root_pass();
+    dormant.initialized           = true;
+    list_canvas.requested_visible = list_canvas.visible = true;
+    list_canvas.state                                   = VisibilityState::Visible;
+    root_pass();
+    root_pass();
+    Require(ui_scale_scroller_refreshes.empty() && dormant.notifications == 1
+                && smart.notifications == partially_completed_notifications,
+            "hiding a partially completed canvas cancels its pending sibling rather than reviving it on reopen");
+    children.length    = 1;
+    children.values[1] = children.values[2] = nullptr;
 
     // Native callbacks may close the canvas or destroy the controller before the post-native observation.
     const auto notifications_before_cancel = smart.notifications;
