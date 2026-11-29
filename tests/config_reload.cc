@@ -1,8 +1,10 @@
 // Real reloads against an isolated filesystem boundary, including readers that outlive a settings replacement.
 #include "config.h"
+#include "config_save.h"
 #include "config_save_fixture.h"
 #include "file.h"
 #include "keyboard_layout_test_host.h"
+#include "profile_label.h"
 #include "runtime_config_no_host.h"
 
 #include <spdlog/spdlog.h>
@@ -26,6 +28,7 @@ const ConfigSaveFixtureDirectory fixture_directory;
 const auto                       directory   = fixture_directory.Root();
 const std::string                config_name = "settings.toml", vars_name = "runtime.vars";
 bool                             fail_vars                 = false;
+bool                             named_profile             = false;
 bool                             check_capture_before_read = false;
 std::size_t                      expected_capture_count    = 0;
 bool                             clear_snapshot_at_read    = false;
@@ -52,6 +55,8 @@ const std::string& DefaultConfig()
 { return config_name; }
 const std::string& Vars()
 { return vars_name; }
+std::string ProfileHeader()
+{ return named_profile ? profile_label::Header("Quasel \xc3\xa9", "0123456789abcdef0123456789abcdef") : std::string{}; }
 std::filesystem::path Path(std::string_view name, bool)
 {
   if (name == config_name && check_capture_before_read) {
@@ -116,12 +121,16 @@ int StartupPrimaryCase(bool malformed)
     if (malformed) {
       Check(actual == original_bytes, "startup overwrote malformed primary bytes, unknown keys or comments");
     } else {
+      Check(!named_profile || actual.starts_with(File::ProfileHeader()),
+            "new named-profile primary did not contain its advisory label");
       const auto generated = toml::parse(actual);
       Check(generated["sync"]["resolver_cache_ttl"].value<int>() == 300,
             "missing-primary creation did not produce the expected valid defaults");
       Check(!generated.contains("keyboard_mapping"), "generated primary must not contain runtime keyboard diagnostics");
     }
     const auto vars = toml::parse_file((directory / vars_name).string());
+    Check(!named_profile || ReadConfigText(directory / vars_name).starts_with(File::ProfileHeader()),
+          "startup runtime output did not contain its named-profile label");
     Check(vars["sync"]["resolver_cache_ttl"].value<int>() == 300,
           "startup runtime vars did not contain the active defaults");
     Check(vars["keyboard_mapping"]["status"].value<std::string>() == "physical"
@@ -169,8 +178,48 @@ int StartupWatcherCase()
   }
 }
 
+int StartupProfileCase()
+{
+  try {
+    named_profile = true;
+    Write("# Keep this primary text and unrelated settings\n[graphics]\nui_scale = 1.25\n"
+          "[unrelated.plugin]\nunknown = 'preserve exactly'\n");
+    const auto path     = directory / config_name;
+    const auto original = ReadConfigText(path);
+    Check(Config::Get().graphics.ui_scale == 1.25f, "named startup did not activate the existing settings");
+    const auto labeled = ReadConfigText(path);
+    Check(labeled == File::ProfileHeader() + original, "named startup reserialized primary bytes or lost its label");
+    Check(ReadConfigText(directory / vars_name).starts_with(File::ProfileHeader()),
+          "generated runtime output did not contain its named-profile label");
+    const auto stamp = std::filesystem::last_write_time(path);
+    Config::ReloadIfChanged();
+    Config::ReloadIfChanged();
+    Check(ReadConfigText(path) == labeled && std::filesystem::last_write_time(path) == stamp,
+          "unchanged labeled primary was rewritten by the watcher");
+    Check(Config::Reload(), "named explicit reload failed");
+    Check(ReadConfigText(path) == labeled && ReadConfigText(directory / vars_name).starts_with(File::ProfileHeader()),
+          "runtime regeneration removed its label or rewrote primary settings");
+    std::cout << "Named profile primary preservation and runtime labels passed\n";
+    return 0;
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}
+
 int main(int argc, char** argv)
 {
+  if (argc == 2
+      && (std::string_view(argv[1]) == "startup-profile-invalid-primary"
+          || std::string_view(argv[1]) == "startup-profile-missing-primary")) {
+    spdlog::set_level(spdlog::level::off);
+    named_profile = true;
+    return StartupPrimaryCase(std::string_view(argv[1]) == "startup-profile-invalid-primary");
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "startup-profile-label") {
+    spdlog::set_level(spdlog::level::off);
+    return StartupProfileCase();
+  }
   if (argc == 2 && std::string_view(argv[1]) == "startup-before-first-poll") {
     spdlog::set_level(spdlog::level::off);
     return StartupWatcherCase();

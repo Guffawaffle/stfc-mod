@@ -180,6 +180,8 @@ const std::string& DefaultConfig()
 { return config_name; }
 const std::string& Vars()
 { return vars_name; }
+std::string ProfileHeader()
+{ return {}; }
 std::filesystem::path Path(std::string_view name, bool)
 {
   ++path_reads;

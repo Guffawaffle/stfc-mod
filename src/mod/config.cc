@@ -9,6 +9,7 @@
 #include "features/notification_audio.h"
 #include "file.h"
 #include "keyboard_layout.h"
+#include "profile_label.h"
 #include "runtime_config.h"
 #include "shortcuts.h"
 #include "text.h"
@@ -523,7 +524,8 @@ bool Save(const toml::table& table, const std::string& name, bool warning_header
 {
   try {
     const auto header =
-        warning_header ? std::format(kVarsHeader, File::DefaultConfig(), File::Config()) : std::string{};
+        File::ProfileHeader()
+        + (warning_header ? std::format(kVarsHeader, File::DefaultConfig(), File::Config()) : std::string{});
     const auto path = File::Path(name, true);
     if (startup) {
       std::string error;
@@ -624,6 +626,29 @@ bool SaveEffective(const toml::table& effective, bool startup)
   spdlog::info("writing the settings in effect to {}", File::Vars());
   SaveRuntimeVars(effective, startup);
   return created_primary;
+}
+
+// Label existing primary bytes before the first parse. A stale observation or
+// invalid/read-only document is left alone; labels never prevent activation.
+void LabelNamedPrimary() noexcept
+{
+  try {
+    const auto header = File::ProfileHeader();
+    if (header.empty())
+      return;
+    const auto path = File::Path(File::Config());
+    if (!std::filesystem::exists(path))
+      return;
+    const auto original = ReadConfigText(path);
+    const auto labeled  = profile_label::WithHeader(original, header);
+    if (labeled != original && !ReplaceConfigText(path, labeled, original))
+      ReportStartupSaveFailure(File::Config(),
+                               "the settings changed while adding the profile label; kept the newer text");
+  } catch (const std::exception& error) {
+    ReportStartupSaveFailure(File::Config(), error.what());
+  } catch (...) {
+    ReportStartupSaveFailure(File::Config(), "could not prepare the advisory profile label");
+  }
 }
 } // namespace
 
@@ -759,6 +784,7 @@ Config& Config::Get()
   // only logged when they came from the file.
   if (!current_config) {
     File::MigrateLegacyFiles();
+    LabelNamedPrimary();
     auto        file   = ReadSettingsFile("using the default settings", checked_settings_time);
     const bool  loaded = file.has_value();
     toml::table effective;

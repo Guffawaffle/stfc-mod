@@ -2,28 +2,24 @@
 
 Normal downstream Pre and Release installers include Profiles and its matching
 helper. On Mac, install the DMG app in Applications and use **Profiles** or the
-slim arrow beside **Launch game**. Ordinary launch keeps your existing login and
+arrow beside the launch button. Ordinary launch keeps your existing login and
 settings. The Windows Profiles ZIP includes the CLI; the standard DLL-only ZIP
 remains available for ordinary installs and existing updaters.
 
-On Mac, choose the launch target using the arrow beside **Launch game**.
+On Mac, the launch button names the selected target, including **Default** for your existing login (or its custom
+launcher name). Use the black arrow beside it to choose another profile; the whole arrow section opens the menu.
 **Mod settings → Open TOML** and **Open Config Folder** use that selection.
 **View → View Mod Folder** opens the same folder. Named profiles use their own
 `config.toml`. Ordinary play uses `community_patch_settings.toml`.
 
-For a normal downstream DEV release, use its **stfc-community-mod-installer.dmg** on Mac.
-Open it and drag the app to Applications, keeping your ordinary launcher available.
-The DEV app includes AAI, Profiles and the matching helper; open **Profiles…** to test accounts.
-See [DEV releases](development-releases.md) for the complete package contents.
-
 Profiles-enabled packages combine downstream mod code with the pinned Profiles component and its matching
-helper. Standalone CI previews include `manifest.json` with source and file hashes. Normal DEV releases
-include AAI and publish `dev-release.json` plus `SHA256SUMS` alongside their download assets.
-These test builds do not establish that every game subsystem is isolated. PlayerPrefs and the sign-in browser are separated;
-shared game caches and other SDK storage are outside that guarantee.
+helper. Keep this package's runtime and helper together. Profiles separates PlayerPrefs, mod settings, logs and the
+sign-in browser's storage. Shared game caches and other SDK storage are outside that guarantee. A profile's name
+identifies its local saved setup, not the Scopely account currently signed in.
 
-Start with two new test profiles. Importing an existing Windows user's saved login is a separate feature and
-is not needed for these checks. Keep this package's runtime and helper together.
+Normal DEV packages also include AAI and publish `dev-release.json` plus `SHA256SUMS` alongside their downloads.
+See [DEV releases](development-releases.md) for their complete contents. The standard Pre and Release packages
+include Profiles without the development extras.
 
 ## Windows
 
@@ -66,18 +62,52 @@ Normal Pre and Release installers use Developer ID signing and notarization. Raw
 are signed ad hoc and are not notarized; macOS may require explicit approval to open those test apps.
 Keep your ordinary launcher available so you can return to it afterward.
 
-Open the preview launcher and choose **Profiles** below the launch button or in the View menu (Command–Shift–P). Choose
-the exact `Star Trek Fleet Command.app` to test, create `Net test A` and `Net test B`, then use **Launch
-Profile** for each. The helper, runtime and browser guardian are bundled; Terminal is optional. Normal
-**Launch game** continues to launch ordinary play when **Ordinary game** is selected in the launch dropdown.
+1. Open **Profiles** below the launch button or in the View menu (Command–Shift–P).
+2. Enter a profile name and choose **Create**. New profiles start fresh; they do not copy your existing login.
+3. Check the selected game app. Use **Choose Game…** if the launcher did not find the intended
+   `Star Trek Fleet Command.app`.
+4. Choose **Launch Profile**, pick a sign-in browser when prompted, then sign in to the account you want.
+   Later launches use that profile's saved game login and settings.
+
+Choose the profile from the arrow beside the main launch button for quick access afterward. Normal
+**Launch Default** continues to launch your existing setup when **Default** is selected.
 Choose **Rename ordinary game…** from that dropdown or **Mod settings** to give your existing login a
 recognizable launcher name. The name is saved between launches; leave it blank to restore the default.
 
 Drag the launcher's window edges to resize it. It starts at 560 × 520 and can shrink to 360 × 360;
 controls stack and the middle section scrolls when needed, while the version stays visible below.
 
-Install Chrome or Edge in `/Applications` for isolated sign-in. Safari/default-browser fallback is deliberately
-not used. If the game needs loader entitlements, the launcher uses its normal authorization flow to prepare
+Install Chrome or Edge in `/Applications` for profile sign-in. The first launch asks which browser to use and highlights
+your macOS default when it is supported. If your default is another browser, choose an installed Chrome or Edge;
+the launcher does not silently switch browsers. It remembers the choice for that game profile. Use
+**Profiles → Sign-in Browser…** to change it before the next launch. Normal sign-in uses separate storage for each
+profile and browser, preserving any older sign-in folder.
+
+If you saved a private-window choice in an earlier test build, the launcher asks you to choose a browser again.
+The release launcher uses separate browser storage; the private-window experiment is no longer offered.
+
+Finder's ordinary `.DS_Store` files no longer produce invalid-profile-ID warnings. Other catalog issues appear separately
+from operation failures, with the affected entry named; valid profiles remain usable.
+
+Use **Archive Profile…** to remove a profile from quick launch while keeping its saved login, browser data, settings
+and logs. Choose **Archived** to restore it. **Delete Permanently…** requires typing the displayed profile
+name and removes the archived profile's local data. Quit that profile's game and isolated sign-in browser before
+archiving, restoring or deleting it; the helper checks whether its files are still in use.
+
+**Open Profile Folder** refreshes a readable `Profile - NAME.txt` label before opening Finder. New profiles and profile
+renames also update that label. The immutable folder ID and `metadata.json` remain authoritative; the label is a
+convenience for recognizing the folder. `config.toml` and `runtime.toml` keep their filenames and show the admitted
+profile's name and ID in advisory comments. The mod's startup log identifies that same profile. These names identify
+the local launch profile, not an authenticated game account.
+
+If a launch reports a process-inspection error, expand **Diagnostic details** and use **Copy details**. The details
+identify the startup step, process and macOS inspection results. A successful retry does not explain the initial
+failure; include whether a game window appeared when reporting it. The launcher does not retry or treat an
+uninspectable process as safely stopped.
+If the game exits before it can return a diagnostic response, the same process details are retained in the Mac
+system log under `stfc-community-mod`. Console can show those early startup messages.
+
+If the game needs loader entitlements, the launcher uses its normal authorization flow to prepare
 the selected app. Quit games using that installation before allowing it to change the game signature or update.
 
 For another launcher's integration, the same helper accepts JSON commands. No shell parsing is required;
@@ -101,6 +131,9 @@ does not reserve the installation. See the pinned component's C API for that lea
 
 ## Check separation
 
+These optional checks help when testing a new setup or reporting a problem. Start with two new test profiles;
+importing an existing Windows user's saved login is a separate feature and is not required.
+
 1. Sign profile A and B into distinct test accounts. Verify the account and server in each game window and
    verify the browser sign-in returns to its intended game. Both profiles should remain usable concurrently.
 2. Choose distinguishable local settings and bookmarks in each. Switch between windows and confirm they
@@ -109,8 +142,8 @@ does not reserve the installation. See the pinned component's C API for that lea
 4. Quit both games and their isolated sign-in browser windows. Restart B, then A; verify each retains its own
    account and local state. Also check your ordinary game setup is unchanged.
 
-On Mac, also check your ordinary launch from the preview launcher. Launch and update operations must refuse
-overlap on the same installation, including from another preview launcher window. Leave that update check
+On Mac, also check your ordinary launch from the launcher. Launch and update operations must refuse
+overlap on the same installation, including from another launcher window. Leave that update check
 pending if no game update is available; do not force an update to test it.
 
 On failure, record the package manifest, OS/architecture, game version, command/error or panel message,
@@ -120,6 +153,6 @@ Do not remove catalog files or use `--root` to work around a failed live launch.
 
 ## Build selection
 
-Profiles support is an explicit `-Dprofiles=true` build option. Normal DEV packages select it alongside AAI;
-ordinary core/release builds keep their existing selection. This separate CI preview includes the downstream core without AAI.
-The Mac app retains the downstream version/channel display and ordinary launch path.
+Profiles support is an explicit `-Dprofiles=true` build option. Downstream CI selects it for the standard core
+packages used by Pre and Release signing. Normal DEV packages also select it alongside AAI. Other local or
+upstream builds can omit Profiles. The Mac app retains its version/channel display and ordinary launch path.
