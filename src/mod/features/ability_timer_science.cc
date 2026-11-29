@@ -230,7 +230,7 @@ namespace ability_timer_probe
     auto* glyph = roots.Keep(observed);
     Ui(event, "glyph", glyph, roots);
     if (glyph) {
-      const auto text = glyph->TryCall<"CurrentText", Il2CppString*>();
+      const auto text = glyph->template TryCall<"CurrentText", Il2CppString*>();
       event.fields.push_back(
           {"text", text && text.value ? diagnostics::Scalar{il2cpp::ToUtf8(text.value)} : diagnostics::Scalar{}});
     }
