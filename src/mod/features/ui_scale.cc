@@ -94,8 +94,25 @@ void RefreshCanvasUiScaleScrollers()
   for (auto& work : pending) {
     auto  owner  = il2cpp::GcHandle::Strong(work.owner.Get());
     auto* canvas = owner.Get<CanvasController>();
-    if (!unity::Alive(canvas) || std::chrono::steady_clock::now() >= work.deadline) {
-      spdlog::debug("[UiScale] recycler refresh cancelled: owner unavailable or deadline reached");
+    if (!unity::Alive(canvas)) {
+      spdlog::debug("[UiScale] recycler refresh cancelled: owner unavailable");
+      continue;
+    }
+    if (std::chrono::steady_clock::now() >= work.deadline) {
+      const auto transition = canvas->TryCall<"get_InTransition", bool>();
+      spdlog::debug("[UiScale] recycler refresh deadline: canvas={} visible={} transition_known={} transition={} "
+                    "discovered={} scrollers={} samples={}",
+                    il2cpp::ToUtf8(canvas->name()), canvas->Visible(), transition.succeeded, transition.value,
+                    work.discovered, work.scrollers.size(), work.previous.size());
+      for (size_t i = 0; i < work.previous.size(); ++i) {
+        const auto& sample = work.previous[i];
+        spdlog::debug("[UiScale] recycler last sample {}: initialized={} ready={} regenerating={} spawning={} "
+                      "initializing={} idle={} cached=({}, {}) viewport=({}, {}) position=({}, {}) normal=({}, {})",
+                      i, sample.initialized, sample.ready, sample.regenerating, sample.spawning, sample.initializing,
+                      sample.Idle(), sample.screen_width, sample.screen_height, sample.viewport_rect.width,
+                      sample.viewport_rect.height, sample.content_position.x, sample.content_position.y,
+                      sample.normalized_position.x, sample.normalized_position.y);
+      }
       continue;
     }
     // Show can retain yesterday's Hidden state until LateUpdate; the request is the cancellation authority.
@@ -437,7 +454,8 @@ void UiScaleCatalogRegenerated(ShopListScrollerViewController* controller)
   auto       canvas   = il2cpp::GcHandle::Strong(observed ? observed.value : nullptr);
   if (canvas && unity::Alive(canvas.Get<CanvasController>())
       && QueueCanvasUiScaleScrollerRefresh(canvas.Get<CanvasController>()))
-    spdlog::debug("[UiScaleCatalogRefresh] catalog regenerated; recycler refresh queued");
+    spdlog::debug("[UiScaleCatalogRefresh] catalog regenerated; recycler refresh queued for {}",
+                  il2cpp::ToUtf8(canvas.Get<CanvasController>()->name()));
 }
 
 void AdjustUiScale(bool up)
