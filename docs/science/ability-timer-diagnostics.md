@@ -14,6 +14,6 @@ Normal capture locations:
 
 Named profiles and custom mod-data directories use their corresponding `science/ability-timers/` folder. Include the complete folder with `manifest.json` and `events-*.jsonl` files. The recorder starts automatically, runs for at most 45 minutes per launch, and retains at most 16 MiB. Reproduce the issue soon after launching so the useful observations are captured before that limit.
 
-The selected ship is sampled once per second; its system-label state is sampled every five seconds. The recording distinguishes unavailable observations from zero/false, and includes internal fleet/ability IDs, timer text, game time, and visibility flags. It does not dump network responses or chat.
+The selected ship is sampled once per second; its system-label state is sampled every five seconds. Checked observations distinguish unavailable values from zero/false. Missing field bindings are also reported in `community_patch.log`, which should accompany the recording. It includes internal fleet/ability IDs, timer text, game time, and active/visibility flags. These flags do not prove final pixel visibility, so the screenshot remains useful. It does not dump network responses or chat.
 
 Return to your regular release package after testing. This diagnostic build is for gathering evidence; it does not yet fix the missing timer.

@@ -229,6 +229,11 @@ namespace ability_timer_probe
     event.fields.push_back({"readable", static_cast<bool>(observed)});
     auto* glyph = roots.Keep(observed);
     Ui(event, "glyph", glyph, roots);
+    if (glyph) {
+      const auto text = glyph->TryCall<"CurrentText", Il2CppString*>();
+      event.fields.push_back(
+          {"text", text && text.value ? diagnostics::Scalar{il2cpp::ToUtf8(text.value)} : diagnostics::Scalar{}});
+    }
     ability_timer_science::Submit(std::move(event));
   }
 
@@ -289,12 +294,23 @@ namespace ability_timer_probe
       Ui(row, "widget", widget, roots);
       ability_timer_science::Submit(std::move(row));
       if (widget) {
+        TimerWidgets(roots, widget, "system_label");
         Glyph<"_supportStatusGlyph">(roots, widget, "support");
         Glyph<"_regularSysWideBuffStatusGlyph">(roots, widget, "system_buff");
         Glyph<"_supremeSysWideBuffStatusGlyph">(roots, widget, "supreme_buff");
         Glyph<"_warShieldStatusGlyph">(roots, widget, "war_shield");
         Glyph<"_autoBuffsStatusGlyph">(roots, widget, "auto_buffs");
         Glyph<"_enhancedStatusGlyph">(roots, widget, "enhanced");
+        auto*                        deployed = roots.Keep(widget->TryCall<"get_Context", FleetDeployedData*>());
+        il2cpp::List<StatusEffect*>* deployed_effects = nullptr;
+        const auto                   found =
+            deployed
+                ? deployed->TryCall<"TryGetActiveStatusEffects", bool(il2cpp::List<StatusEffect*>*&)>(deployed_effects)
+                : il2cpp::CallResult<bool>{};
+        auto model = Make("system_model");
+        Value(model, "found", found);
+        ability_timer_science::Submit(std::move(model));
+        Effects(roots, found ? roots.Keep(deployed_effects) : nullptr, "system_model");
       }
     }
     auto  end                = Make("snapshot_end");
