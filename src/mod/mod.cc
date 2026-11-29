@@ -245,6 +245,7 @@ constexpr const Feature* kFeatures[] = {
     &kToasts,
     // ui_scale.cc
     &kUiScale,
+    &kUiScaleCatalogRefresh,
 // window.cc
 #if _WIN32
     &kFreeResize,
