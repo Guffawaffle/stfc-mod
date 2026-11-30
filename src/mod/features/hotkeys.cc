@@ -21,6 +21,7 @@
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <utility>
 
 #if _WIN32
 #include <Windows.h>
@@ -79,10 +80,14 @@ struct SettingShortcut {
   bool held = false;
 };
 
+struct ScaleShortcutPress {
+  Action         action;
+  UiScaleContext context;
+};
+std::optional<ScaleShortcutPress> scale_shortcut_press;
+
 // Shortcuts that change a setting. The game sees their keys too. The first pressed one runs.
 constexpr SettingShortcut kSettingShortcuts[] = {
-    {Action::kUiScaleUp, [] { AdjustUiScale(true); }, true},
-    {Action::kUiScaleDown, [] { AdjustUiScale(false); }, true},
     {Action::kUiShipScaleUp, [] { AdjustUiShipScale(true); }, true},
     {Action::kUiShipScaleDown, [] { AdjustUiShipScale(false); }, true},
     {Action::kUiViewerScaleUp, [] { AdjustUiViewerScale(true); }, true},
@@ -111,8 +116,19 @@ constexpr SettingShortcut kSettingShortcuts[] = {
     {Action::kReloadSettings, [] { Config::Reload(); }},
 };
 
-bool SettingShortcuts()
+bool SettingShortcuts(const std::optional<ScaleShortcutPress>& previous)
 {
+  for (const auto action : {Action::kUiScaleUp, Action::kUiScaleDown}) {
+    if (!Shortcut::IsPressed(action))
+      continue;
+    const auto context = CurrentUiScaleContext();
+    if (context.group != UiScaleGroup::None
+        && (Shortcut::IsDown(action) || (previous && previous->action == action && previous->context == context))) {
+      scale_shortcut_press = ScaleShortcutPress{action, context};
+      AdjustUiScale(action == Action::kUiScaleUp, context.group);
+    }
+    return true;
+  }
   for (const auto& setting : kSettingShortcuts) {
     if (setting.held ? Shortcut::IsPressed(setting.shortcut) : Shortcut::IsDown(setting.shortcut)) {
       setting.run();
@@ -505,6 +521,9 @@ void ShowSettings()
 
 bool HandleShortcuts()
 {
+  // Only uninterrupted, eligible dispatch retains a held scale key. Any other input owner retires it;
+  // opening/closing a screen or leaving a text field requires a fresh press to acquire that screen.
+  const auto previous_scale_press = std::exchange(scale_shortcut_press, std::nullopt);
   // Capture also owns mode toggles, awaited buttons, ship selection and Escape. Let native UI keep its Update.
   if (Shortcut::CaptureBlocksShortcuts()) {
     RetireEscapeInput();
@@ -600,15 +619,22 @@ bool HandleShortcuts()
       return true;
     // Frozen PLAY puts Manage Ships after the entire settings else-if chain.
     // Both keep native Update; a shared chord must still execute only the first.
-    if (!SettingShortcuts())
+    if (!SettingShortcuts(previous_scale_press))
       LateScreenShortcut();
   }
 
   return FleetActionShortcuts() || SwallowEscape();
 }
 
-const Feature kHotkeys{"Hotkeys", &Config::Patches::hotkeyhooks, InstallHotkeys,
-                       nullptr,   InstallRequirement::kOptional, ResetHotkeys};
+const Feature kHotkeys{"Hotkeys",
+                       &Config::Patches::hotkeyhooks,
+                       InstallHotkeys,
+                       nullptr,
+                       InstallRequirement::kOptional,
+                       [] {
+                         ResetHotkeys();
+                         scale_shortcut_press.reset();
+                       }};
 const Feature kKeyboardConfirm{"KeyboardConfirm", &Config::Patches::hotkeyhooks, InstallKeyboardConfirm};
 const Feature kSettingsTutorialInput{"SettingsTutorialInput",       &Config::Patches::hotkeyhooks,
                                      InstallSettingsTutorialInput,  SettingsTutorialInputFrame,

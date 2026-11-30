@@ -62,9 +62,9 @@ namespace
           {.title = "Settings file",
            .value = path,
            .help = "This is the settings file selected by the current launch/profile. Saving a setting keeps unrelated "
-                   "comments and values. Settings reload after external edits; pending or session-only changes retain "
-                   "their "
-                   "existing conflict rules. This dialog does not move files or change the active profile.",
+                   "comments and values. Manual TOML edits still load while saving is off: editing a key replaces its "
+                   "temporary value, while unrelated edits keep other temporary values. Pending saves retain their "
+                   "conflict protection. This dialog does not move files or change the active profile.",
            .commit      = [](std::string_view) { return true; },
            .read_only   = true,
            .apply_label = "Close"});
@@ -162,7 +162,9 @@ void RegisterMaintenanceTools(PageCatalog& catalog)
   state.root       = catalog.RegisteredPages().front().id;
   RegisterConfigurationHelp(catalog);
   const auto before = catalog.RegisteredPages().size();
-  RegisterMaintenancePages(catalog); // Preserved prepare/current/apply/reset and per-key retry contracts.
+  RegisterMaintenancePages(catalog, [](const SettingMetadata& metadata) {
+    return runtime_config::CanSaveSetting(metadata.section.c_str(), metadata.key.c_str());
+  }); // Preserve reset/retry custody; temporary values can be saved explicitly after saving is enabled.
   QualifyMaintenanceDialogs(catalog, before);
 
   // The native root-page header owns search input; only its results need rows.
@@ -213,8 +215,13 @@ void RegisterMaintenanceTools(PageCatalog& catalog)
   notice->identity = notice_id;
   notice->label    = "Save notice";
   notice->read     = [](std::size_t) {
-    return ActionSetting::Presentation{"Some changes were not saved. See Defaults & Help.", "", "", false,
-                                       runtime_config::HasSaveFailures()};
+    const auto enabled = runtime_config::SavingEnabled();
+    auto       text    = SaveStatusMarkup(enabled ? "Saving enabled — new changes go to TOML."
+                                                  : "Session only — changes won't be saved.",
+                                          enabled ? SaveState::Saved : SaveState::SessionOnly);
+    if (runtime_config::HasSaveFailures())
+      text += "\n" + SaveStatusMarkup("Some changes were not saved. See Defaults & Help.", SaveState::Failed);
+    return ActionSetting::Presentation{std::move(text), "", "", false};
   };
   notice->invoke = [](std::size_t) {};
   state.notice   = notice.get();

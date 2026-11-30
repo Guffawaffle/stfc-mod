@@ -14,7 +14,7 @@
 namespace mod_settings
 {
 enum class Availability { Known, Unavailable, Unsupported };
-enum class UnavailableReason { Retry, OutsideRange, InvalidValue, ProtectionUnavailable };
+enum class UnavailableReason { Retry, OutsideRange, InvalidValue, ProtectionUnavailable, SavingDisabled };
 template <typename T> struct ValueReadResult {
   Availability           availability = Availability::Unavailable;
   std::optional<T>       value;
@@ -36,7 +36,7 @@ template <typename T> struct ValueDefinition {
   SettingMetadata                              metadata;
   std::optional<T>                             default_value;
   // Called only for an explicit, verified user intent, never by Observe/render.
-  std::function<void(const T&)> persist;
+  std::function<void(const T&)>       persist;
   std::function<SaveStatus(const T&)> save_status;
   // Restart-only adapters expose their still-active value independently from
   // the requested value returned by read.
@@ -103,7 +103,7 @@ public:
       return false;
     }
   }
-  std::string status_text()
+  std::string status_text(SaveStatusTextStyle style = SaveStatusTextStyle::Full)
   {
     CheckThread();
     // A historical save completion must never imply that an unavailable live
@@ -113,33 +113,37 @@ public:
     const auto  status          = save_status();
     const bool  restart         = metadata().timing == ApplyTiming::Restart;
     const bool  pending_restart = restart_pending();
+    const bool  compact         = style == SaveStatusTextStyle::Compact;
     std::string text;
-    switch (status.state) {
-      case SaveState::SessionOnly:
-        text = "Applied for this session; not saved";
-        break;
-      case SaveState::Pending:
-        text = restart ? "Saving..." : "Applied; saving...";
-        break;
-      case SaveState::Saved:
-        text = restart ? "Saved" : "Applied and saved";
-        break;
-      case SaveState::Conflict:
-        text = restart ? "Not saved; file changed externally" : "Applied; file changed externally";
-        break;
-      case SaveState::Failed:
-        text = restart ? "Saving failed" : "Applied; saving failed";
-        break;
-      case SaveState::Unavailable:
-        text = restart ? "Saving unavailable" : "Applied for this session; saving unavailable";
-        break;
-      default:
-        break;
-    }
+    if (compact)
+      text = SaveStatusText(status, style);
+    else
+      switch (status.state) {
+        case SaveState::SessionOnly:
+          text = "Applied for this session; not saved";
+          break;
+        case SaveState::Pending:
+          text = restart ? "Saving..." : "Applied; saving...";
+          break;
+        case SaveState::Saved:
+          text = restart ? "Saved" : "Applied and saved";
+          break;
+        case SaveState::Conflict:
+          text = restart ? "Not saved; file changed externally" : "Applied; file changed externally";
+          break;
+        case SaveState::Failed:
+          text = restart ? "Saving failed" : "Applied; saving failed";
+          break;
+        case SaveState::Unavailable:
+          text = restart ? "Saving unavailable" : "Applied for this session; saving unavailable";
+          break;
+        default:
+          break;
+      }
     if (pending_restart)
       text += text.empty() ? "Restart required" : "; restart required";
     else if (metadata().timing == ApplyTiming::ReopenView && status.state != SaveState::None)
-      text += "; reopen the affected view";
+      text += compact ? "; reopen view" : "; reopen the affected view";
     return text;
   }
 
@@ -322,12 +326,12 @@ private:
   const std::uint64_t                      identity_ = next_identity_.fetch_add(1);
   const std::thread::id                    thread_   = std::this_thread::get_id();
   Snapshot                                 current_;
-  std::uint64_t                            epoch_              = 1;
-  unsigned                                 render_depth_       = 0;
-  bool                                     applying_           = false;
-  bool                                     observing_          = false;
+  std::uint64_t                            epoch_        = 1;
+  unsigned                                 render_depth_ = 0;
+  bool                                     applying_     = false;
+  bool                                     observing_    = false;
   std::optional<T>                         persistence_failed_;
-  void (*change_observer_)()                                   = nullptr;
+  void (*change_observer_)() = nullptr;
 };
 
 template <typename T> PreparedSettingAction PrepareReset(ValueSetting<T>& setting)

@@ -306,8 +306,16 @@ extern const Feature kUiScaleCatalogRefresh;
 // AT and compensated menus observe the same native catalog rebuild through one terminal hook owner.
 bool EnsureShopCatalogRegeneration();
 void UiScaleCatalogRegenerated(ShopListScrollerViewController* controller);
-// Steps and saves the HUD, ship or viewer scale by ui_scale_step (the viewer by a quarter of it).
-void AdjustUiScale(bool up);
+// Value-only ownership keeps held shortcuts on one activity or modal until released.
+enum class UiScaleGroup { None, Hud, Menu };
+struct UiScaleContext {
+  UiScaleGroup group   = UiScaleGroup::None;
+  int32_t      section = 0, canvas_id = 0;
+  bool         operator==(const UiScaleContext&) const = default;
+};
+UiScaleContext CurrentUiScaleContext();
+// Steps and saves the chosen HUD/menu, ship or viewer scale (the viewer by a quarter step).
+void AdjustUiScale(bool up, UiScaleGroup group = UiScaleGroup::Hud);
 void AdjustUiShipScale(bool up);
 void AdjustUiViewerScale(bool up);
 // Exact Settings edits use the same loaded-model refresh as the ship-scale shortcut. Persistence remains with caller.

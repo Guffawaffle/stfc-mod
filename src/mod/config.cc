@@ -467,6 +467,7 @@ std::unique_ptr<Config> current_config;
 std::optional<toml::table> accepted_effective;
 // Anchor polling to the file read at startup, rather than the first frame's later observation.
 std::optional<std::filesystem::file_time_type> checked_settings_time;
+bool                                           reload_deferred_for_save = false;
 std::optional<uint64_t>                        saved_keyboard_generation;
 bool                                           reported_keyboard_save_failure = false;
 // Detached sync workers can still read during static teardown, so the publication slot lives until process exit.
@@ -805,6 +806,8 @@ bool Config::Reload()
   std::unique_ptr<Config>                        next;
   toml::table                                    effective;
   std::optional<std::filesystem::file_time_type> observed_time;
+  runtime_config::ReloadAcceptancePlan           acceptance;
+  reload_deferred_for_save = false;
   try {
     // Capture before opening/parsing: acknowledgement crossing the read must
     // not let older file bytes replace a pending/session-only live intent.
@@ -812,6 +815,13 @@ bool Config::Reload()
     auto       file     = ReadSettingsFile("keeping the current settings", observed_time);
     if (!file)
       return false;
+    // Keep the raw file distinct from the candidate's temporary overlays. A busy
+    // same-key save defers acceptance without changing live values or baselines.
+    acceptance = runtime_config::PrepareReloadAcceptance(*file, snapshot);
+    if (!acceptance) {
+      reload_deferred_for_save = true;
+      return false;
+    }
     runtime_config::ApplyReloadSnapshot(*file, snapshot);
     spdlog::info("reloading settings from {}", File::Config());
     next = Parse(*file, effective, true);
@@ -823,14 +833,20 @@ bool Config::Reload()
     for (const auto& [key, member] : kPatches)
       active_patches->insert_or_assign(key, next->patches.*member);
     SaveEffective(effective, false);
+    Activate(std::move(next));
   } catch (const std::exception& e) {
     spdlog::error("could not apply {}: {}; keeping the current settings", File::Config(), e.what());
     return false;
   }
-  Activate(std::move(next));
+  const bool accepted   = runtime_config::CommitReloadAcceptance(acceptance);
   checked_settings_time = observed_time;
   accepted_effective    = std::move(effective);
   RefreshKeyboardDiagnostics();
+  if (!accepted) {
+    // Activation succeeded; do not claim the previous settings are still live.
+    reload_deferred_for_save = true;
+    spdlog::warn("Settings loaded, but file-save reconciliation was deferred; the file will be checked again");
+  }
   return true;
 }
 
@@ -854,6 +870,8 @@ void Config::ReloadIfChanged()
     return;
   if (checked_settings_time == time) {
     pending.reset();
+    if (reload_deferred_for_save)
+      Reload(); // A completed/conflicted write need not change the file's timestamp.
     return;
   }
   if (pending != time) {
@@ -877,6 +895,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
     r.Read("patches", key, patches.*member);
 
   // [control] comes next: enable_experimental and hotkeys_extended decide which other settings are read.
+  r.Read("control", "save_settings", control.save_settings);
   r.Read("control", "kirshara_fixes", control.kirshara_fixes);
   // Once kirshara_fixes is set, leftover queue keys are not worth a warning.
   if (!r.Node("control", "kirshara_fixes"))

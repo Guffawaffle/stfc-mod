@@ -18,6 +18,20 @@ bool OpenTextEntry(TextEntryRequest request)
 int main()
 {
   using namespace mod_settings;
+  const SettingMetadata help_metadata{"graphics", "ui_scale_viewer", "Size of ship and officer viewers.", "multiplier",
+                                      ApplyTiming::ReopenView};
+  const auto            help = SettingHelpText(help_metadata, "1.2× (120%)", "Allowed range: 0–3.");
+  assert(help.starts_with(help_metadata.description));
+  const auto extra_position   = help.find("Allowed range: 0–3.");
+  const auto default_position = help.find("Default: 1.2× (120%)");
+  const auto timing_position  = help.find("Reopen the affected screen after changing this setting.");
+  const auto key_position     = help.find("Configuration key: graphics.ui_scale_viewer");
+  assert(extra_position < default_position && default_position < timing_position && timing_position < key_position);
+  assert(timing_position != std::string::npos
+         && help.find("Reopen the affected screen", timing_position + 1) == std::string::npos);
+  assert(help.ends_with("Configuration key: graphics.ui_scale_viewer"));
+  assert(SettingHelpText({}, "").find("Default: (empty)") != std::string::npos);
+  assert(SettingHelpText({}, "").find("Configuration key:") == std::string::npos);
   unsigned              writes = 0, saves = 0;
   bool                  enabled = true, available = true;
   bool                  numeric_available = true;
@@ -114,8 +128,12 @@ int main()
   auto* details = std::get<ActionSetting*>(page->items[1]);
   enabled       = true;
   details->invoke(0);
+  assert(editor->help.starts_with("Feature help"));
   assert(editor->help.find("ui.enabled") != std::string::npos);
   assert(editor->help.find("Default: Off") != std::string::npos);
+  assert(editor->help.find("Default: Off") < editor->help.find("Configuration key: ui.enabled"));
+  assert(editor->help.ends_with("Configuration key: ui.enabled"));
+  assert(writes == 2 && saves == 2); // Formatting and opening help never changes or saves a setting.
   toggle.InvalidateSession();
   assert(!editor->commit("") && enabled && writes == 2);
 
