@@ -135,6 +135,18 @@ std::string Status()
 bool HasRelease()
 { return false; }
 void ViewRelease() {}
+bool DownloadAvailable()
+{ return false; }
+std::string DownloadStatus()
+{ return "Not downloaded"; }
+bool DownloadDetailsAvailable()
+{ return false; }
+void ViewDownloadDetails() {}
+void DownloadUpdate() {}
+void DownloadScienceRelease() {}
+bool InstallAvailable()
+{ return false; }
+void ConfirmInstall() {}
 bool Ignored()
 { return false; }
 bool IgnoreAvailable()
