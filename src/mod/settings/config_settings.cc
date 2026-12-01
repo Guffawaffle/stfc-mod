@@ -854,7 +854,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
   update_download->identity = "community_mod.updates.download";
   update_download->label = "Download update (science)";
   update_download->read = [](size_t) {
-    return ActionSetting::Presentation{"Signed mod update", "Download", mod_updates::DownloadStatus(),
+    return ActionSetting::Presentation{"Signed mod update", "Download", "Selected channel",
       mod_updates::DownloadAvailable() && mod_updates::HasRelease()};
   };
   update_download->invoke = [](size_t) { mod_updates::DownloadUpdate(); };
@@ -863,7 +863,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
   science_download->identity = "community_mod.updates.science-download";
   science_download->label = "Download current Release (science)";
   science_download->read = [](size_t) {
-    return ActionSetting::Presentation{"Test the current signed Release", "Download", mod_updates::DownloadStatus(),
+    return ActionSetting::Presentation{"Test the current signed Release", "Download", "Current Release",
                                        mod_updates::DownloadAvailable()};
   };
   science_download->invoke = [](size_t) { mod_updates::DownloadScienceRelease(); };
@@ -872,11 +872,20 @@ void RegisterConfigSettings(PageCatalog& catalog)
   update_install->identity = "community_mod.updates.install";
   update_install->label = "Install downloaded update (science)";
   update_install->read = [](size_t) {
-    return ActionSetting::Presentation{"Prepared update", "Install", mod_updates::DownloadStatus(),
+    return ActionSetting::Presentation{"Prepared update", "Install", "Restart to install",
                                        mod_updates::InstallAvailable()};
   };
   update_install->invoke = [](size_t) { mod_updates::ConfirmInstall(); };
   catalog.AddAction("community_mod.updates", *update_install);
+  auto update_status = Keep<ActionSetting>();
+  update_status->identity = "community_mod.updates.status";
+  update_status->label = "Update status";
+  update_status->read = [](size_t) {
+    return ActionSetting::Presentation{"Update status", "Details", mod_updates::DownloadStatus(),
+                                       mod_updates::DownloadDetailsAvailable()};
+  };
+  update_status->invoke = [](size_t) { mod_updates::ViewDownloadDetails(); };
+  catalog.AddAction("community_mod.updates", *update_status);
 #endif
   Definition ignore_update{"community_mod.updates.ignore", "Ignore this version",
                            [] {

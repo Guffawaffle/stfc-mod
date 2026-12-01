@@ -23,6 +23,11 @@ hosts, checks the release manifest, hashes the bytes, verifies the pinned Window
 publisher and timestamp, and checks the PE source/version identity. Downloading
 does not replace the active mod or close the game.
 
+Once a package is staged, Download stays disabled and Install remains available.
+The Updates page shows one short status row; its Details button uses the existing
+scrollable read-only popup for verification information and complete errors.
+An unsuccessful restart remains visible and can be retried with the staged package.
+
 The restart operation acknowledges a ready worker before closing the game. The
 worker waits for the exact originating process to exit, acquires the existing
 Profiles exclusive installation lease, rechecks the prepared files, and atomically

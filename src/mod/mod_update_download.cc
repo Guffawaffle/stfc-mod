@@ -63,6 +63,7 @@ namespace
   struct DownloadState {
     std::future<std::string> pending;
     std::string              status;
+    std::string              details;
     bool                     close_when_ready = false;
   };
 
@@ -70,6 +71,13 @@ namespace
   {
     static auto* state = new DownloadState;
     return *state;
+  }
+
+  void SetDownloadStatus(std::string status, std::string details = {})
+  {
+    auto& state   = Download();
+    state.status  = std::move(status);
+    state.details = std::move(details);
   }
 
 #if _WIN32
@@ -95,7 +103,7 @@ namespace
     const auto installed = IdentifyRelease(InstalledVersion());
     const auto channel   = science ? Channel::Release : installed ? installed->channel : Channel::Release;
     auto&      state     = Download();
-    state.status         = "Downloading and verifying…";
+    SetDownloadStatus("Downloading…", "Downloading and verifying the signed mod package.");
     try {
       std::packaged_task<std::string()> task([science, channel, installed] {
         auto current = installed;
@@ -122,7 +130,7 @@ namespace
       std::thread(std::move(task)).detach();
       state.pending = std::move(result);
     } catch (const std::exception& error) {
-      state.status = error.what();
+      SetDownloadStatus("Download failed", error.what());
     }
     mod_settings::native::RequestPageRefresh();
   }
@@ -132,7 +140,8 @@ namespace
 bool DownloadAvailable()
 {
 #if _WIN32
-  return UpdateFrameAvailable() && !Downloading() && !windows::InstalledDll().empty();
+  return UpdateFrameAvailable() && !Downloading() && !Download().close_when_ready && !windows::Staged()
+         && !windows::InstalledDll().empty();
 #else
   return false;
 #endif
@@ -145,11 +154,26 @@ std::string DownloadStatus()
 {
 #if _WIN32
   if (!UpdateFrameAvailable())
-    return "Update controls are unavailable on this client.";
-  return Download().status;
+    return "Unavailable";
+  return Download().status.empty() ? "Not downloaded" : Download().status;
 #else
   return "Use Mod update in the Mac launcher.";
 #endif
+}
+
+bool DownloadDetailsAvailable()
+{ return UpdateFrameAvailable() && !Download().details.empty(); }
+
+void ViewDownloadDetails()
+{
+  if (!DownloadDetailsAvailable())
+    return;
+  mod_settings::OpenTextEntry({.title       = "Mod update details",
+                               .value       = "",
+                               .help        = DownloadStatus() + "\n\n" + Download().details,
+                               .commit      = [](std::string_view) { return true; },
+                               .read_only   = true,
+                               .apply_label = "Close"});
 }
 
 void DownloadUpdate()
@@ -170,7 +194,7 @@ void DownloadScienceRelease()
 bool InstallAvailable()
 {
 #if _WIN32
-  return UpdateFrameAvailable() && !Downloading() && windows::Staged();
+  return UpdateFrameAvailable() && !Downloading() && !Download().close_when_ready && windows::Staged();
 #else
   return false;
 #endif
@@ -187,7 +211,7 @@ void ConfirmInstall()
        .value = "",
        .help  = "Install " + tag
                 + ". The game will close and relaunch with the same profile. "
-          "A recovery copy will be kept. Other sessions using this installation must be closed.",
+                  "A recovery copy will be kept. Other sessions using this installation must be closed.",
        .commit =
            [tag](std::string_view) {
              if (!InstallAvailable() || windows::StagedTag() != tag)
@@ -199,9 +223,9 @@ void ConfirmInstall()
                std::thread(std::move(task)).detach();
                state.pending          = std::move(result);
                state.close_when_ready = true;
-               state.status           = "Preparing restart…";
+               SetDownloadStatus("Preparing restart…", "Verifying the staged package and starting the restart worker.");
              } catch (const std::exception& error) {
-               state.status = error.what();
+               SetDownloadStatus("Restart blocked", error.what());
                return false;
              }
              mod_settings::native::RequestPageRefresh();
@@ -218,21 +242,30 @@ void DownloadFrame()
   if (!state.pending.valid() || state.pending.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
     return;
   try {
-    state.status = state.pending.get();
+    auto completed = state.pending.get();
 #if _WIN32
-    if (state.close_when_ready && state.status.empty()) {
-      state.status = "Update ready. Closing the game…";
-      spdlog::info("[ModUpdates] Signed update host is ready; closing this session for installation");
-      runtime_config::ForceClose();
-      return;
+    if (state.close_when_ready) {
+      if (completed.empty()) {
+        SetDownloadStatus("Restarting…");
+        spdlog::info("[ModUpdates] Signed update host is ready; closing this session for installation");
+        runtime_config::ForceClose();
+        return;
+      }
+      SetDownloadStatus("Restart blocked", std::move(completed));
+      spdlog::warn("[ModUpdates] {}", state.details);
+    } else {
+      SetDownloadStatus("Ready to install", std::move(completed));
+      spdlog::info("[ModUpdates] {}", state.details);
     }
+#else
+    SetDownloadStatus("Download complete", std::move(completed));
 #endif
-    spdlog::info("[ModUpdates] {}", state.status);
   } catch (const std::exception& error) {
-    state.status = error.what();
-    spdlog::warn("[ModUpdates] Download refused: {}", state.status);
+    SetDownloadStatus(state.close_when_ready ? "Restart blocked" : "Download failed", error.what());
+    spdlog::warn("[ModUpdates] {}: {}", state.status, state.details);
   } catch (...) {
-    state.status = "Update preparation failed. The installed mod is unchanged.";
+    SetDownloadStatus(state.close_when_ready ? "Restart blocked" : "Download failed",
+                      "Update preparation failed. The installed mod is unchanged.");
   }
   state.close_when_ready = false;
   mod_settings::native::RequestPageRefresh();

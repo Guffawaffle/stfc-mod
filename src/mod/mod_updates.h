@@ -21,6 +21,8 @@ void                     ViewRelease();
 bool                     DownloadAvailable();
 bool                     Downloading();
 std::string              DownloadStatus();
+bool                     DownloadDetailsAvailable();
+void                     ViewDownloadDetails();
 void                     DownloadUpdate();
 void                     DownloadScienceRelease();
 bool                     InstallAvailable();
