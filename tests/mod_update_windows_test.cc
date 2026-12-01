@@ -27,6 +27,12 @@ const std::vector<std::string>& ProcessArguments()
 int Cases(int argc, char** argv)
 {
   using namespace mod_updates::windows;
+  assert(DamagedSignatureStatus(TRUST_E_NOSIGNATURE));
+  assert(DamagedSignatureStatus(TRUST_E_BAD_DIGEST));
+  assert(DamagedSignatureStatus(TRUST_E_SUBJECT_FORM_UNKNOWN));
+  for (const auto status :
+       {ERROR_SUCCESS, CERT_E_UNTRUSTEDROOT, CERT_E_EXPIRED, CRYPT_E_REVOCATION_OFFLINE, TRUST_E_PROVIDER_UNKNOWN})
+    assert(!DamagedSignatureStatus(status));
   const Package released{"v2.5.0", "2.5.0", "dfc6fdd3b31311c0f1484b6015c2707df932fabc",
                          "507f6002e508a97f6882e914b293e959bcd94eaf16568c8107bef9f23d4d7553",
                          STFC_PROFILES_SOURCE_REVISION};
@@ -244,8 +250,9 @@ int Cases(int argc, char** argv)
     writer             = Handle{};
     auto commit_handle = MutationFile(commit_fixture);
     VerifyCandidate(commit_fixture, commit_handle.Get(), released);
-    const auto signed_bytes       = ReadBytes(signed_file.Get(), mod_updates::max_windows_update_bytes);
-    const auto recovery_directory = folder / L"recovery-installation";
+    const auto                 signed_bytes = ReadBytes(signed_file.Get(), mod_updates::max_windows_update_bytes);
+    std::optional<std::string> other_signed_bytes;
+    const auto                 recovery_directory = folder / L"recovery-installation";
     assert(std::filesystem::create_directory(recovery_directory));
     Installation recovery_installation;
     recovery_installation.directory = recovery_directory;
@@ -302,6 +309,9 @@ int Cases(int argc, char** argv)
       const Package prior_package{asset->tag, asset->version, asset->source_commit, asset->sha256,
                                   asset->profiles_revision};
       rejects([&] { VerifyCandidate(prior_fixture, prior_source.Get(), prior_package); });
+      SignatureTrust other_signer(prior_fixture, prior_source.Get());
+      assert(other_signer.status == ERROR_SUCCESS); // A valid signature remains distinct from our restore pin.
+      other_signed_bytes = ReadBytes(prior_source.Get(), mod_updates::max_windows_update_bytes);
       std::cout << "The older certificate release is refused without extending production publisher pins.\n";
     }
     // PE CheckSum is outside Authenticode's image digest. This disposable same-version variant exercises
@@ -361,6 +371,13 @@ int Cases(int argc, char** argv)
     const auto publish_repair = [&](const nlohmann::json& record) {
       PublishRecovery(recovery_directory, recovery_installation.identity, record);
     };
+    if (other_signed_bytes) {
+      write_fixture(recovery_installation.dll, *other_signed_bytes);
+      rejects([&] { offline_selection(); });
+      auto unchanged = OpenRegular(recovery_installation.dll);
+      assert(ReadBytes(unchanged.Get(), mod_updates::max_windows_update_bytes) == *other_signed_bytes);
+    }
+    write_fixture(recovery_installation.dll, signed_bytes);
     const auto fail_publication = [](const nlohmann::json&) { throw std::runtime_error("fixture receipt failure"); };
     const auto read_target      = [&] {
       auto target = OpenRegular(recovery_installation.dll);

@@ -87,6 +87,8 @@ separate admission for a damaged or missing installed DLL: it must still verify
 the installation and previous signed package, bind the observed target or its
 absence, and preserve changed files rather than treating them as trusted code.
 Links, redirected paths, stale selections and unverified backups are refused.
+A different signed installed image or uncertain certificate trust is preserved;
+neither is treated as proof that the installed DLL is damaged.
 
 Recovery requires a successful setup and a usable verified backup. Missing or
 damaged recovery files require a manual download. The retained recovery DLL

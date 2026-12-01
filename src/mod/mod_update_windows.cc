@@ -399,31 +399,43 @@ namespace
             "The update must be a Windows x64 DLL.");
   }
 
+  struct SignatureTrust {
+    WINTRUST_FILE_INFO input{sizeof(input)};
+    GUID               policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_DATA      state{sizeof(state)};
+    LONG               status = TRUST_E_FAIL;
+    SignatureTrust(const std::filesystem::path& path, HANDLE file)
+    {
+      input.pcwszFilePath       = path.c_str();
+      input.hFile               = file;
+      state.dwUIChoice          = WTD_UI_NONE;
+      state.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+      state.dwUnionChoice       = WTD_CHOICE_FILE;
+      state.pFile               = &input;
+      state.dwStateAction       = WTD_STATEACTION_VERIFY;
+      state.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_DISABLE_MD2_MD4;
+      status            = WinVerifyTrust(nullptr, &policy, &state);
+    }
+    ~SignatureTrust()
+    {
+      state.dwStateAction = WTD_STATEACTION_CLOSE;
+      WinVerifyTrust(nullptr, &policy, &state);
+    }
+    SignatureTrust(const SignatureTrust&) = delete;
+  };
+
+  bool DamagedSignatureStatus(LONG status)
+  {
+    // A different valid signer or unavailable certificate/revocation evidence is not proof of damage.
+    return status == TRUST_E_NOSIGNATURE || status == TRUST_E_BAD_DIGEST || status == TRUST_E_SUBJECT_FORM_UNKNOWN;
+  }
+
   void VerifySignature(const std::filesystem::path& path, HANDLE file)
   {
-    WINTRUST_FILE_INFO input{sizeof(input)};
-    input.pcwszFilePath  = path.c_str();
-    input.hFile          = file;
-    GUID          policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    WINTRUST_DATA trust{sizeof(trust)};
-    trust.dwUIChoice          = WTD_UI_NONE;
-    trust.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
-    trust.dwUnionChoice       = WTD_CHOICE_FILE;
-    trust.pFile               = &input;
-    trust.dwStateAction       = WTD_STATEACTION_VERIFY;
-    trust.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_DISABLE_MD2_MD4;
-    struct CloseTrust {
-      GUID&          policy;
-      WINTRUST_DATA& trust;
-      ~CloseTrust()
-      {
-        trust.dwStateAction = WTD_STATEACTION_CLOSE;
-        WinVerifyTrust(nullptr, &policy, &trust);
-      }
-    } close{policy, trust};
-    Require(WinVerifyTrust(nullptr, &policy, &trust) == ERROR_SUCCESS,
+    SignatureTrust trust(path, file);
+    Require(trust.status == ERROR_SUCCESS,
             "Windows could not verify the update's Authenticode chain using cached revocation evidence.");
-    auto* data   = WTHelperProvDataFromStateData(trust.hWVTStateData);
+    auto* data   = WTHelperProvDataFromStateData(trust.state.hWVTStateData);
     auto* signer = data ? WTHelperGetProvSignerFromChain(data, 0, FALSE, 0) : nullptr;
     Require(signer && !signer->dwError && signer->csCertChain && signer->pasCertChain && signer->pasCertChain[0].pCert,
             "Windows returned no verified publisher certificate.");
@@ -1286,14 +1298,10 @@ namespace
       VerifyCandidate(installation.dll, result.file.Get(), history.current_package);
       result.verified_current = true;
     } else {
-      bool signed_other = false;
-      try {
-        VerifySignature(installation.dll, result.file.Get());
-        signed_other = true;
-      } catch (const std::exception&) {
-      }
-      Require(!signed_other, "A different signed DLL is installed. This older recovery record cannot replace it; use "
-                             "the official downloads.");
+      SignatureTrust signature(installation.dll, result.file.Get());
+      Require(DamagedSignatureStatus(signature.status),
+              "A different signed DLL is installed, or Windows cannot establish damage. This older recovery record "
+              "cannot replace it; use the official downloads.");
     }
     return result;
   }
