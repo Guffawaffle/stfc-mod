@@ -267,8 +267,9 @@ int Cases(int argc, char** argv)
     auto       signed_file = OpenRegular(fixture);
     VerifyCandidate(fixture, signed_file.Get(), released);
     // The Pre signing contract retains the CI DLL's core ProductVersion and zero fourth numeric component.
-    // This checks that resource policy using the existing signed Release fixture; it is not a published Pre artifact.
-    VerifyCandidate(fixture, signed_file.Get(), prerelease);
+    // Its numeric resource may match a Pre, but its authenticated label must not.
+    VerifyVersion(fixture, prerelease);
+    rejects([&] { VerifyCandidate(fixture, signed_file.Get(), prerelease); });
     auto wrong_pre    = prerelease;
     wrong_pre.tag     = "v2.6.0-rc.2";
     wrong_pre.version = "2.6.0-rc.2";
@@ -370,19 +371,14 @@ int Cases(int argc, char** argv)
     auto cross_channel                  = recovery_record;
     cross_channel["current"]["package"] = PackageJson(prerelease);
     PublishRecovery(recovery_directory, recovery_installation.identity, cross_channel);
-    {
-      auto ready = ReadRecovery(recovery_installation);
-      assert(ready.current_package.tag == prerelease.tag && ready.previous_package.tag == released.tag);
-    }
+    // Cross-channel metadata is allowed, but each retained payload must authenticate its exact label.
+    rejects([&] { ReadRecovery(recovery_installation); });
     auto prior_pre    = prior_package;
     prior_pre.tag     = prerelease.tag;
     prior_pre.version = prerelease.version;
     cross_channel     = make_record(prior_pre);
     PublishRecovery(recovery_directory, recovery_installation.identity, cross_channel);
-    {
-      auto ready = ReadRecovery(recovery_installation);
-      assert(ready.current_package.tag == released.tag && ready.previous_package.tag == prerelease.tag);
-    }
+    rejects([&] { ReadRecovery(recovery_installation); });
     PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
     std::string confirmed_identity;
     {

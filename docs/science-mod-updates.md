@@ -40,7 +40,8 @@ Profiles helper. DEV and incompatible helper revisions remain manual installs.
 
 Preparation bounds downloads, restricts redirects to known GitHub HTTPS asset
 hosts, checks the release manifest, hashes the bytes, verifies the pinned Windows
-publisher and timestamp, and checks the PE source/version identity. Downloading
+publisher and timestamp, and checks the PE source/version identity plus the exact
+authenticated Release/Pre version label. Downloading
 does not replace the active mod or close the game.
 
 The Updates page combines the installed version and short status with one action:

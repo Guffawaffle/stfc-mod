@@ -6,6 +6,7 @@
 #include <vector>
 
 #if _WIN32
+#include "windows_signed_description.h"
 #include <Windows.h>
 #include <cstring>
 #include <wincrypt.h>
@@ -35,46 +36,6 @@ namespace
         CertCloseStore(store, 0);
     }
   };
-
-  std::string ProgramDescription(const CRYPT_ATTR_BLOB& value, DWORD encoding)
-  {
-    DWORD size = 0;
-    if (!value.pbData || !value.cbData
-        || !CryptDecodeObjectEx(encoding, SPC_SP_OPUS_INFO_OBJID, value.pbData, value.cbData, 0, nullptr, nullptr,
-                                &size)
-        || size < sizeof(SPC_SP_OPUS_INFO) || size > 1024 * 1024)
-      return {};
-    std::vector<BYTE> decoded(size);
-    if (!CryptDecodeObjectEx(encoding, SPC_SP_OPUS_INFO_OBJID, value.pbData, value.cbData, 0, nullptr, decoded.data(),
-                             &size)
-        || size < sizeof(SPC_SP_OPUS_INFO) || size > decoded.size())
-      return {};
-    const auto* info = reinterpret_cast<const SPC_SP_OPUS_INFO*>(decoded.data());
-    if (!info->pwszProgramName)
-      return {};
-    // With copying decode flags, pointed-to strings occupy the returned buffer.
-    // Keep a malformed/nonterminated description from becoming an unbounded read.
-    const auto begin = reinterpret_cast<uintptr_t>(decoded.data());
-    const auto name  = reinterpret_cast<uintptr_t>(info->pwszProgramName);
-    if (name < begin || name >= begin + size || name % alignof(wchar_t))
-      return {};
-    const auto available = (begin + size - name) / sizeof(wchar_t);
-    int        length    = 0;
-    while (length <= 180 && static_cast<std::size_t>(length) < available && info->pwszProgramName[length])
-      ++length;
-    if (!length || length > 180 || static_cast<std::size_t>(length) == available)
-      return {};
-    const auto bytes =
-        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, info->pwszProgramName, length, nullptr, 0, nullptr, nullptr);
-    if (!bytes || bytes > 200)
-      return {};
-    std::string result(static_cast<std::size_t>(bytes), '\0');
-    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, info->pwszProgramName, length, result.data(), bytes,
-                               nullptr, nullptr)
-                   == bytes
-               ? result
-               : std::string{};
-  }
 
   std::wstring ModulePath()
   {
@@ -123,20 +84,7 @@ namespace
     if (!CryptMsgGetParam(objects.message, CMSG_SIGNER_INFO_PARAM, 0, signer.data(), &signer_size))
       return {};
     const auto* info = reinterpret_cast<const CMSG_SIGNER_INFO*>(signer.data());
-    if (info->AuthAttrs.cAttr && !info->AuthAttrs.rgAttr)
-      return {};
-    bool        found = false;
-    std::string result;
-    for (DWORD index = 0; index < info->AuthAttrs.cAttr; ++index) {
-      const auto& attribute = info->AuthAttrs.rgAttr[index];
-      if (!attribute.pszObjId || std::strcmp(attribute.pszObjId, SPC_SP_OPUS_INFO_OBJID) != 0)
-        continue;
-      if (found || attribute.cValue != 1 || !attribute.rgValue)
-        return {};
-      found  = true;
-      result = ProgramDescription(attribute.rgValue[0], encoding);
-    }
-    return result;
+    return windows::SignatureDescription(info->AuthAttrs, encoding);
   }
 #elif __APPLE__
   std::string EnvironmentValue(const char* name, std::size_t limit)

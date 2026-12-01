@@ -35,7 +35,7 @@ struct ActionView: View {
   @State private var launchStatus = ""
   @State private var showsKeyboardFocus = false
   @State private var focusMonitor: Any?
-  @StateObject private var modUpdate = ModUpdateController()
+  @EnvironmentObject private var modUpdate: ModUpdateController
   @State private var showingModUpdate = false
 
   var body: some View {

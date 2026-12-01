@@ -6,6 +6,7 @@
 #include "profile_bootstrap.h"
 #include "release_package.h"
 #include "version.h"
+#include "windows_signed_description.h"
 
 #if STFC_PROFILES_HOST
 #include <stfc_profiles/catalog.h>
@@ -441,7 +442,7 @@ namespace
     return status == TRUST_E_NOSIGNATURE || status == TRUST_E_BAD_DIGEST || status == TRUST_E_SUBJECT_FORM_UNKNOWN;
   }
 
-  void VerifySignature(const std::filesystem::path& path, HANDLE file)
+  void VerifySignature(const std::filesystem::path& path, HANDLE file, std::string_view expected_description = {})
   {
     SignatureTrust trust(path, file);
     Require(trust.status == ERROR_SUCCESS,
@@ -466,6 +467,12 @@ namespace
                    && (counter.sftVerifyAsOf.dwLowDateTime || counter.sftVerifyAsOf.dwHighDateTime);
     }
     Require(timestamp, "Windows did not retain a valid timestamp certificate chain.");
+    if (!expected_description.empty()) {
+      Require(signer->psSigner
+                  && build_identity::windows::SignatureDescription(signer->psSigner->AuthAttrs, data->dwEncoding)
+                         == expected_description,
+              "The authenticated DLL version/channel differs from the selected package.");
+    }
   }
 
   class VersionResource
@@ -550,7 +557,9 @@ namespace
     RegularFile(file);
     VerifyPe(file);
     Require(HashFile(file) == package.sha256, "The staged DLL SHA-256 differs from the selected release manifest.");
-    VerifySignature(path, file);
+    const auto expected_description = "STFC Community Mod | " + package.version
+                                      + (PublishedChannel(package.tag) == Channel::Pre ? " · Pre" : " · Release");
+    VerifySignature(path, file, expected_description);
     VerifyProfilesMarker(file);
     VerifyVersion(path, package);
   }
