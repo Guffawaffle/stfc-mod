@@ -1,9 +1,11 @@
-# Manual mod update study
+# Mod update preview
 
-Branch: `science/in-mod-updates`, based on PLAY after 2.5.0.
+Candidate: `2.6.0-rc.1`, prepared from `science/in-mod-updates` after 2.5.0.
 
-This is a science prototype, not a published updater. Published release assets
-and feed entries are unchanged; automatic checks keep their existing opt-in.
+These are preview update controls. Published release assets and feed entries
+advance separately through the release workflow; automatic checks keep their
+existing opt-in. See [installation](INSTALL.md#updating-and-recovery) for the
+player instructions.
 
 ## Update channels and availability
 
@@ -31,9 +33,10 @@ Players can continue to install `version.dll` manually. The proposed restart
 worker is code inside that same DLL, hosted from an owned temporary copy; it
 does not require another player download or a separate updater application.
 
-The Updates page can explicitly download and inspect the current signed Release
-even from a local science build. Ordinary update selection retains the installed
-subscription and rejects downgrades. The Windows native study accepts signed
+Local builds can inspect the current signed Release when it is not older than
+their compiled base version. The 2.6 candidate therefore refuses an install of
+stable 2.5.0 through that route. Ordinary update selection uses the chosen
+subscription and rejects downgrades. The Windows updater accepts signed
 independent Release and Pre DLLs, with the currently pinned Profiles revision.
 It refuses a package that would require changing the separately installed
 Profiles helper. DEV and incompatible helper revisions remain manual installs.

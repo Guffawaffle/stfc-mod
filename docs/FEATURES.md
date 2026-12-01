@@ -7,6 +7,17 @@ See [installation](INSTALL.md#change-settings) for file locations and [keyboard 
 
 Features depend on the game client. A client update can break a hook until the mod is updated.
 
+## Mod updates and recovery (2.6 preview)
+
+Windows can download a verified mod update from Mod Settings and restart the
+same profile to install it. Mac updates the complete app through the launcher's
+Mod update panel. Choose stable Release updates or Pre-release updates, which
+also include newer stable releases. A verified previous version can be restored;
+Windows also provides a recovery shortcut beside the game.
+
+See [updating and recovery](INSTALL.md#updating-and-recovery) for controls,
+compatibility limits and the manual-download fallback.
+
 ## Display and camera
 
 | Area | Controls |
