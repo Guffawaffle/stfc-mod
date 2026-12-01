@@ -83,6 +83,18 @@ struct ModUpdateCandidate: Sendable {
     URL(string: "https://github.com/\(Self.repository)/releases/download/\(tag)/\(Self.asset)")!
   }
 
+  static func releasePageURL(tag: String, channel: ModUpdateChannel?) -> URL? {
+    guard let channel, let version = try? ModUpdateVersion(tag: tag, channel: channel), !version.legacy else { return nil }
+    return URL(string: "https://github.com/\(repository)/releases/tag/\(tag)")
+  }
+
+  static func officialDownloadsURL(candidateTag: String?, candidateChannel: ModUpdateChannel?,
+    installedTag: String, installedChannel: ModUpdateChannel?) -> URL {
+    if let candidateTag, let url = releasePageURL(tag: candidateTag, channel: candidateChannel) { return url }
+    if let url = releasePageURL(tag: installedTag, channel: installedChannel) { return url }
+    return URL(string: "https://github.com/\(repository)/releases")!
+  }
+
   static func hex(_ value: String, count: Int) -> Bool {
     value.count == count && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
       && value.contains(where: { $0 != "0" })
@@ -863,11 +875,13 @@ enum ModUpdateSystem {
   }
   var primaryEnabled: Bool { !busy && (installed || !inspected || canApply) }
   var releaseNotesURL: URL? {
-    let tag = candidate?.tag ?? installedTag
-    let selected = candidate?.channel ?? channel
-    guard let selected, (try? ModUpdateVersion(tag: tag, channel: selected)) != nil else { return nil }
-    return URL(string: "https://github.com/\(ModUpdateCandidate.repository)/releases/tag/\(tag)")
+    ModUpdateCandidate.releasePageURL(tag: candidate?.tag ?? installedTag, channel: candidate?.channel ?? channel)
   }
+  var officialDownloadsURL: URL {
+    ModUpdateCandidate.officialDownloadsURL(candidateTag: candidate?.tag, candidateChannel: candidate?.channel,
+      installedTag: installedTag, installedChannel: channel)
+  }
+  var needsOfficialDownloads: Bool { previous == nil || !recoveryProblem.isEmpty || !applyProblem.isEmpty }
 
   private func report(_ status: String, _ details: String) {
     self.status = status; self.details = details
@@ -1025,7 +1039,10 @@ enum ModUpdateSystem {
         target: target, resolveGame: resolveGame)
       installed = true
       report("Restored \(copy.release.tag)", "Reopen the launcher to use it. The replaced version is kept at \(backup.path).")
-    } catch { report("Restore blocked", error.localizedDescription) }
+    } catch {
+      recoveryProblem = error.localizedDescription
+      report("Restore blocked", error.localizedDescription)
+    }
   }
 
   func reopen() {
@@ -1099,6 +1116,11 @@ struct ModUpdatePanel: View {
             } else {
               Text("No previous verified version").fontWeight(.medium)
               Text(update.recoveryProblem).font(.caption).foregroundStyle(.secondary)
+            }
+            if update.needsOfficialDownloads {
+              Link("Official downloads", destination: update.officialDownloadsURL)
+              Text("If local restore is unavailable, download and reinstall a signed launcher. Your profiles are stored separately.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
           }.padding(.top, 8)
         }.frame(maxHeight: 280)

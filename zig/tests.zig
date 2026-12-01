@@ -69,7 +69,7 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
             module.addCMacro("STFC_PROFILES_SOURCE_REVISION", b.fmt("\"{s}\"", .{@import("profiles.zig").revision}));
             deps.nlohmannJson(ctx).includeInto(module);
             module.addCSourceFile(.{ .file = b.path("tests/mod_update_windows_test.cc"), .flags = ctx.cxxFlags("c++23", &.{"-UNDEBUG"}) });
-            inline for (.{ "bcrypt", "crypt32", "wintrust", "version", "advapi32", "user32", "shell32" }) |lib| module.linkSystemLibrary(lib, .{});
+            inline for (.{ "bcrypt", "crypt32", "wintrust", "version", "advapi32", "user32", "shell32", "ole32", "uuid", "gdi32" }) |lib| module.linkSystemLibrary(lib, .{});
             addFixture(ctx, check, check, "mod-update-windows-tests", module);
         } else {
             check.dependOn(&b.addFail("The native update fixture requires Windows").step);

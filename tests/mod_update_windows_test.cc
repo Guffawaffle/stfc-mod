@@ -1,6 +1,14 @@
 // Standalone Windows fixture. It never stages into an installation or launches a game/helper.
+#include "../src/mod/build_identity.h"
 #include <string>
 #include <vector>
+namespace build_identity
+{
+std::string_view CompiledProvenance()
+{ return "fixture-local"; }
+std::string_view CompiledChannel()
+{ return "local"; }
+} // namespace build_identity
 #define STFC_PROFILES_HOST 0
 #ifndef STFC_PROFILES_SOURCE_REVISION
 #define STFC_PROFILES_SOURCE_REVISION "c0250915f5aad6f27a0aaaeca0633e2d1a1024f9"
@@ -229,6 +237,7 @@ int Cases(int argc, char** argv)
     const auto fixture     = FromUtf8Path(argv[1]);
     auto       signed_file = OpenRegular(fixture);
     VerifyCandidate(fixture, signed_file.Get(), released);
+    rejects([&] { VerifyRecoveryExports(signed_file.Get()); }); // A valid restore DLL need not be a recovery host.
     const auto commit_fixture = folder / L"signed-candidate.dll";
     auto       writer         = CreateRegular(commit_fixture);
     CopyFileBytes(signed_file.Get(), writer.Get());
@@ -339,6 +348,86 @@ int Cases(int argc, char** argv)
     assert(MoveFileW(recovery_installation.dll.c_str(), saved_current.c_str()));
     write_fixture(recovery_installation.dll, signed_bytes);
     rejects([&] { ReadRecovery(recovery_installation); }); // Same bytes with a new identity invalidate stale history.
+
+    // Offline admission is intentionally separate: damaged or missing current bytes can be repaired,
+    // while the retained previous DLL still receives the complete production verification above.
+    recovery_record = make_record(prior_package);
+    PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+    const auto offline_selection = [&] {
+      auto history = ReadRecoveryHistory(recovery_installation);
+      auto target  = ReadOfflineTarget(recovery_installation, history);
+      return OfflineSelectionIdentity(history, target);
+    };
+    const auto publish_repair = [&](const nlohmann::json& record) {
+      PublishRecovery(recovery_directory, recovery_installation.identity, record);
+    };
+    const auto fail_publication = [](const nlohmann::json&) { throw std::runtime_error("fixture receipt failure"); };
+    const auto read_target      = [&] {
+      auto target = OpenRegular(recovery_installation.dll);
+      return ReadBytes(target.Get(), mod_updates::max_windows_update_bytes);
+    };
+    auto selected = offline_selection();
+    rejects([&] { CommitOfflineRepair(recovery_installation, selected, fail_publication); });
+    assert(read_target() == signed_bytes);
+    {
+      auto history = ReadRecovery(recovery_installation);
+      assert(history.current_package.sha256 == released.sha256);
+    }
+
+    write_fixture(recovery_installation.dll, "damaged original bytes, retained exactly");
+    rejects([&] { ReadRecovery(recovery_installation); });
+    selected = offline_selection();
+    write_fixture(recovery_installation.dll, "different damaged bytes after selection");
+    rejects([&] { CommitOfflineRepair(recovery_installation, selected, publish_repair); });
+    assert(read_target() == "different damaged bytes after selection");
+    selected = offline_selection();
+    rejects([&] { CommitOfflineRepair(recovery_installation, selected, fail_publication); });
+    assert(read_target() == "different damaged bytes after selection");
+    CommitOfflineRepair(recovery_installation, offline_selection(), publish_repair);
+    assert(read_target() == prior_bytes);
+    {
+      auto receipt = OpenRegular(recovery_root / RecoveryFilename());
+      auto record  = UnprotectRecovery(ReadBytes(receipt.Get(), 128 * 1024), recovery_installation.identity);
+      assert(record.at("previous").is_null());
+      auto damaged = OpenRegular(recovery_root / Wide(record.at("transaction").get<std::string>()) / L"damaged.dll");
+      assert(ReadBytes(damaged.Get(), 1024) == "different damaged bytes after selection");
+    }
+
+    write_fixture(recovery_installation.dll, signed_bytes);
+    recovery_record = make_record(prior_package);
+    PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+    assert(DeleteFileW(recovery_installation.dll.c_str()));
+    selected = offline_selection();
+    write_fixture(recovery_installation.dll, "a file appeared after selecting an absent target");
+    rejects([&] { CommitOfflineRepair(recovery_installation, selected, publish_repair); });
+    assert(read_target() == "a file appeared after selecting an absent target");
+    assert(DeleteFileW(recovery_installation.dll.c_str()));
+    rejects([&] { CommitOfflineRepair(recovery_installation, offline_selection(), fail_publication); });
+    assert(!std::filesystem::exists(recovery_installation.dll));
+    CommitOfflineRepair(recovery_installation, offline_selection(), publish_repair);
+    assert(read_target() == prior_bytes);
+
+    write_fixture(recovery_installation.dll, signed_bytes);
+    recovery_record = make_record(prior_package);
+    PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+    const auto alias = recovery_directory / L"linked-active.dll";
+    assert(CreateHardLinkW(alias.c_str(), recovery_installation.dll.c_str(), nullptr));
+    rejects([&] { offline_selection(); });
+    assert(DeleteFileW(alias.c_str()));
+    // A distinct valid signed byte image is a stale manual installation, not damaged-current admission.
+    write_fixture(recovery_installation.dll, prior_bytes);
+    rejects([&] { offline_selection(); });
+    write_fixture(recovery_installation.dll, signed_bytes);
+    std::cout << "Offline damaged/missing repair, injected atomic rollback, stale target, hardlink and signed "
+                 "replacement refusal passed.\n";
+
+    const auto entry_record = nlohmann::json{{"schema", recovery_entry_schema}, {"workerSha256", released.sha256}};
+    const auto entry_protected =
+        ProtectLocalRecord(entry_record, recovery_installation.identity, recovery_entry_schema);
+    assert(UnprotectLocalRecord(entry_protected, recovery_installation.identity, recovery_entry_schema)
+           == entry_record);
+    rejects([&] { UnprotectRecovery(entry_protected, recovery_installation.identity); });
+    rejects([&] { ReadRecoveryEntry(fixture, false); });
     std::cout << "Synthetic same-version recovery history, receipt refresh, tampered backup and stale active identity "
                  "fixtures passed.\n";
     const auto recovery_path = recovery_root / RecoveryFilename();

@@ -32,6 +32,13 @@ RecoveryInfo InspectRecovery();
 // Copies a freshly verified prior payload through the normal stage/apply path, capturing this launch's context.
 std::string StageRecovery(std::string_view expected_identity);
 
+struct RecoveryEntryInfo {
+  std::string shortcut, details;
+};
+// Worker-thread only. Retains this recovery host and creates the installation's local repair shortcut.
+// Never changes the installed DLL, configuration, or running game sessions.
+RecoveryEntryInfo PrepareRecoveryEntry();
+
 // Worker-thread only. Starts the staged same-DLL helper; empty means its verified READY handshake completed.
 // Never closes the game itself. The caller may request normal game shutdown only after this succeeds.
 std::string ApplyStaged();

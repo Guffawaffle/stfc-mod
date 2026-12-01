@@ -64,8 +64,38 @@ replacement. It captures the current profile, working directory and log routing.
 It never selects the profile that happened to be active during an earlier update.
 An older signed version may not include these update controls.
 
-This study implements one previous version. Release selection and recovery that
-can run while the game is closed remain separate work.
+This study implements one previous version. Selecting arbitrary older releases
+remains separate work.
+
+## Windows recovery without starting the game
+
+The recovery entry keeps the single-DLL manual download. A successful setup
+retains a separate copy of the recovery code and creates a clearly named
+recovery shortcut beside the game. The shortcut uses Windows' system DLL host;
+it does not start the game or install another updater application.
+An existing shortcut that cannot be authenticated for this Windows user is
+preserved; setup reports the conflict instead of replacing another user's entry.
+
+The recovery window shows the installation and any verified previous version.
+Close every game session using that installation before restoring. Recovery
+rechecks the signed backup and takes the same exclusive installation reservation
+as the updater. It preserves the replaced bytes, does not change TOML or account
+data, and leaves launching the game to the player afterward.
+
+Ordinary in-game Restore requires an intact installed DLL. Offline repair has
+separate admission for a damaged or missing installed DLL: it must still verify
+the installation and previous signed package, bind the observed target or its
+absence, and preserve changed files rather than treating them as trusted code.
+Links, redirected paths, stale selections and unverified backups are refused.
+
+Recovery requires a successful setup and a usable verified backup. Missing or
+damaged recovery files require a manual download. The retained recovery DLL
+still depends on the installed game's native libraries; it does not repair a
+damaged game installation. The shortcut is a local recovery entry, not a claim
+that its cached code can survive arbitrary corruption or malicious modification.
+Restoring local bytes needs no download, but Windows must still validate the
+signature using its cached certificate and revocation evidence. Missing or
+expired trust evidence is a refusal, not a reason to skip verification.
 
 ## Mac: use the existing launcher
 
@@ -83,6 +113,13 @@ Unsigned/local/CI launchers may inspect packages but cannot replace themselves.
 Reopening the installed launcher is an explicit action. There are no silent
 background installs.
 
+If the game will not open, use Restore in the launcher's Mod update panel. When
+no verified local restore is available, More options links to the official
+release download. If the launcher itself will not open, download and reinstall
+the complete signed launcher; keep the existing profile folders and TOML files.
+Repairing a broken launcher from a separate installer recovery mode remains
+future work.
+
 ## Local checks
 
 The metadata policy fixture is an explicit local target, outside existing CI
@@ -94,9 +131,12 @@ zig build test-update-windows -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFas
 ```
 
 The Windows fixture uses disposable files for atomic replacement/rollback and
-directory retention. An optional sole argument to `mod-update-windows-tests.exe`
-selects the published 2.5.0 DLL for the real publisher/timestamp/version fixture.
-It never launches the game or updater and never modifies an installation.
+directory retention. Its first optional argument selects the published 2.5.0
+DLL for the real publisher/timestamp/version fixture. Two further optional
+arguments select the 2.4.0 DLL and its manifest for old-certificate refusal.
+The distinct-byte recovery fixture uses an Authenticode-valid checksum variant
+of 2.5.0; that is not evidence of rollback between two published versions.
+The fixture never launches the game or updater and never modifies an installation.
 
 On a Mac, the standalone launcher parsing/policy fixture can be built with:
 

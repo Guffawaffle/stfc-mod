@@ -13,6 +13,7 @@
 #include <future>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 
 #if _WIN32
 #include "mod_update_windows.h"
@@ -69,9 +70,12 @@ namespace
     UpdateWork               operation = UpdateWork::Download;
     bool                     closing   = false;
 #if _WIN32
-    std::future<windows::RecoveryInfo> inspection;
-    windows::RecoveryInfo              previous;
-    bool                               inspected = false;
+    std::future<windows::RecoveryInfo>      inspection;
+    windows::RecoveryInfo                   previous;
+    bool                                    inspected = false;
+    std::future<windows::RecoveryEntryInfo> entry_setup;
+    windows::RecoveryEntryInfo              entry;
+    bool                                    entry_started = false;
 #endif
   };
 
@@ -101,6 +105,14 @@ namespace
     return "Update failed";
   }
 
+  template <class Task> auto RunBackground(Task work)
+  {
+    std::packaged_task<std::invoke_result_t<Task>()> task(std::move(work));
+    auto                                             result = task.get_future();
+    std::thread(std::move(task)).detach();
+    return result;
+  }
+
   template <class Task> void StartWork(UpdateWork operation, std::string status, std::string details, Task work)
   {
     auto& state = Download();
@@ -108,9 +120,7 @@ namespace
       return;
     SetDownloadStatus(std::move(status), std::move(details));
     try {
-      std::packaged_task<std::string()> task(std::move(work));
-      auto                              result = task.get_future();
-      std::thread(std::move(task)).detach();
+      auto result     = RunBackground(std::move(work));
       state.operation = operation;
       state.pending   = std::move(result);
     } catch (const std::exception& error) {
@@ -191,13 +201,23 @@ namespace
     if (state.inspected || Downloading() || state.closing)
       return;
     try {
-      std::packaged_task<windows::RecoveryInfo()> task([] { return windows::InspectRecovery(); });
-      auto                                        result = task.get_future();
-      std::thread(std::move(task)).detach();
-      state.inspection = std::move(result);
+      state.inspection = RunBackground([] { return windows::InspectRecovery(); });
     } catch (const std::exception& error) {
       state.inspected = true;
       state.previous  = {{}, error.what(), {}};
+    }
+  }
+
+  void PrepareRecoveryEntry()
+  {
+    auto& state = Download();
+    if (state.entry_started || state.closing || Downloading())
+      return;
+    state.entry_started = true;
+    try {
+      state.entry_setup = RunBackground([] { return windows::PrepareRecoveryEntry(); });
+    } catch (const std::exception& error) {
+      state.entry = {{}, std::string("Recovery shortcut setup failed: ") + error.what()};
     }
   }
 #endif
@@ -217,7 +237,7 @@ bool Downloading()
 {
   const auto& state = Download();
 #if _WIN32
-  return state.pending.valid() || state.inspection.valid();
+  return state.pending.valid() || state.inspection.valid() || state.entry_setup.valid();
 #else
   return state.pending.valid();
 #endif
@@ -228,6 +248,8 @@ std::string DownloadStatus()
 #if _WIN32
   if (!UpdateFrameAvailable())
     return "Unavailable";
+  if (Download().entry_setup.valid())
+    return "Preparing recovery…";
   if (Download().inspection.valid())
     return "Checking…";
   return Download().status.empty() ? "Not downloaded" : Download().status;
@@ -243,14 +265,17 @@ void ViewDownloadDetails()
 {
   if (!DownloadDetailsAvailable())
     return;
-  mod_settings::OpenTextEntry({.title = "Mod update details",
-                               .value = "",
-                               .help  = "Installed: " + std::string(InstalledVersion()) + "\n\n" + Status() + "\n"
-                                        + DownloadStatus() + "\n\n" + Download().details
+  auto details = "Installed: " + std::string(InstalledVersion()) + "\n\n" + Status() + "\n" + DownloadStatus() + "\n\n"
+                 + Download().details;
 #if _WIN32
-                                       + "\n\nPrevious version:\n" + Download().previous.details
+  details += "\n\nPrevious version:\n" + Download().previous.details + "\n\nRecovery outside the game:\n"
+             + Download().entry.details;
+  if (!Download().entry.shortcut.empty())
+    details += "\n" + Download().entry.shortcut;
 #endif
-                               ,
+  mod_settings::OpenTextEntry({.title       = "Mod update details",
+                               .value       = "",
+                               .help        = std::move(details),
                                .commit      = [](std::string_view) { return true; },
                                .read_only   = true,
                                .apply_label = "Close"});
@@ -416,6 +441,20 @@ void DownloadFrame()
 {
   auto& state = Download();
 #if _WIN32
+  if (state.entry_setup.valid() && state.entry_setup.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
+    try {
+      state.entry = state.entry_setup.get();
+    } catch (const std::exception& error) {
+      state.entry = {{}, std::string("Recovery shortcut setup failed: ") + error.what()};
+    } catch (...) {
+      state.entry = {{}, "Recovery shortcut setup failed. Download a signed release manually if needed."};
+    }
+    if (state.entry.shortcut.empty())
+      spdlog::warn("[ModUpdates] {}", state.entry.details);
+    else
+      spdlog::info("[ModUpdates] Recovery shortcut ready: {}", state.entry.shortcut);
+    mod_settings::native::RequestPageRefresh();
+  }
   if (state.inspection.valid() && state.inspection.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
     try {
       state.previous = state.inspection.get();
@@ -427,6 +466,7 @@ void DownloadFrame()
     state.inspected = true;
     mod_settings::native::RequestPageRefresh();
   }
+  PrepareRecoveryEntry();
   InspectPrevious();
 #endif
   if (!state.pending.valid() || state.pending.wait_for(std::chrono::seconds{0}) != std::future_status::ready)

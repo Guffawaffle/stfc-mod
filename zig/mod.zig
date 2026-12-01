@@ -112,7 +112,7 @@ pub fn add(ctx: *const Ctx, libs: []const Lib, development_package: bool) void {
             .flags = rc_flags,
             .include_paths = &.{ b.path("src/mod"), b.path("src/platform/windows") },
         });
-        inline for (.{ "shell32", "user32", "ole32", "oleaut32" }) |lib| entry.linkSystemLibrary(lib, .{});
+        inline for (.{ "shell32", "user32", "ole32", "oleaut32", "uuid", "gdi32" }) |lib| entry.linkSystemLibrary(lib, .{});
     }
     b.installArtifact(library);
     if (ctx.isMacos()) addLoader(ctx, flags);

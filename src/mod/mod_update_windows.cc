@@ -2,6 +2,7 @@
 
 #if _WIN32
 #include "arguments.h"
+#include "build_identity.h"
 #include "profile_bootstrap.h"
 #include "release_package.h"
 #include "version.h"
@@ -14,6 +15,7 @@
 #include <Windows.h>
 #include <bcrypt.h>
 #include <sddl.h>
+#include <shlobj.h>
 #include <softpub.h>
 #include <tlhelp32.h>
 #include <wincrypt.h>
@@ -44,8 +46,10 @@ namespace
 #else
   constexpr std::string_view update_profiles_revision{};
 #endif
-  constexpr std::string_view update_certificate = "fe10adb7d5c7905389fbff08594ca3e658e30705";
-  constexpr wchar_t          update_folder[]    = L".stfc-mod-update-science";
+  constexpr std::string_view update_certificate  = "fe10adb7d5c7905389fbff08594ca3e658e30705";
+  constexpr wchar_t          update_folder[]     = L".stfc-mod-update-science";
+  constexpr wchar_t          recovery_shortcut[] = L"Recover STFC Mod.lnk";
+  constexpr wchar_t          recovery_hosts[]    = L"recovery-hosts";
 
   [[noreturn]] void Refuse(const char* reason)
   { throw std::runtime_error(reason); }
@@ -680,8 +684,8 @@ namespace
     return result;
   }
 
-  // Inspect the exported DATA contract without loading or executing the downloaded image.
-  size_t ProfilesMarkerOffset(std::string_view image)
+  // Inspect named local exports without loading or executing an input image.
+  size_t PeExportOffset(std::string_view image, std::string_view export_name, bool data_contract)
   {
     const auto span = [&](uint64_t offset, uint64_t count) {
       Require(offset <= image.size() && count <= image.size() - offset, "The Profiles PE contract is out of bounds.");
@@ -757,7 +761,7 @@ namespace
       const auto                          text = span(name.offset, std::min<size_t>(name.available, 256));
       const auto                          end  = text.find('\0');
       Require(end != std::string_view::npos, "The Profiles PE export name is unterminated or oversized.");
-      if (text.substr(0, end) != "STFCProfilesExplicitLaunchContractV1")
+      if (text.substr(0, end) != export_name)
         continue;
       Require(!found, "The Profiles launch contract is exported more than once.");
       const auto ordinal = read.template operator()<WORD>(ordinals.offset + i * sizeof(WORD));
@@ -766,17 +770,23 @@ namespace
       Require(value_rva < exports.VirtualAddress
                   || uint64_t{value_rva} >= uint64_t{exports.VirtualAddress} + exports.Size,
               "The Profiles launch contract must be local DATA, not a forwarded export.");
-      const auto value = raw(value_rva, sizeof(DWORD));
-      Require((value.characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA)
-                  && !(value.characteristics & IMAGE_SCN_MEM_EXECUTE)
-                  && read.template operator()<DWORD>(value.offset) == 1,
-              "The update must declare the supported Profiles launch DATA contract value 1.");
+      const auto value = raw(value_rva, data_contract ? sizeof(DWORD) : 1);
+      if (data_contract)
+        Require((value.characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA)
+                    && !(value.characteristics & IMAGE_SCN_MEM_EXECUTE)
+                    && read.template operator()<DWORD>(value.offset) == 1,
+                "The update must declare the supported Profiles launch DATA contract value 1.");
+      else
+        Require(value.characteristics & IMAGE_SCN_MEM_EXECUTE, "The recovery entry is not a local executable export.");
       marker_offset = value.offset;
       found         = true;
     }
-    Require(found, "The update lacks the required Profiles explicit-launch DATA contract.");
+    Require(found, "The DLL lacks a required local exported contract or recovery entry.");
     return marker_offset;
   }
+
+  size_t ProfilesMarkerOffset(std::string_view image)
+  { return PeExportOffset(image, "STFCProfilesExplicitLaunchContractV1", true); }
 
   void VerifyProfilesMarker(HANDLE file)
   { (void)ProfilesMarkerOffset(ReadBytes(file, max_windows_update_bytes)); }
@@ -828,6 +838,9 @@ namespace
     return name;
   }
 
+  std::wstring RecoveryEntryFilename()
+  { return L"entry-" + RecoveryFilename(); }
+
   struct LocalBlob {
     DATA_BLOB value{};
     ~LocalBlob()
@@ -845,14 +858,12 @@ namespace
     return {static_cast<DWORD>(bytes.size()), reinterpret_cast<BYTE*>(const_cast<char*>(bytes.data()))};
   }
 
-  std::string RecoveryEntropy(const FileIdentity& installation)
-  { return "stfc-mod-verified-recovery/v1:" + IdentityJson(installation).dump(); }
-
-  std::string ProtectRecovery(const nlohmann::json& record, const FileIdentity& installation)
+  std::string ProtectLocalRecord(const nlohmann::json& record, const FileIdentity& installation,
+                                 std::string_view purpose)
   {
     const auto clear = record.dump();
     Require(clear.size() <= 64 * 1024, "The recovery record exceeds its supported bound.");
-    const auto entropy_text = RecoveryEntropy(installation);
+    const auto entropy_text = std::string(purpose) + ":" + IdentityJson(installation).dump();
     auto       input = Blob(clear), entropy = Blob(entropy_text);
     LocalBlob  output;
     Require(CryptProtectData(&input, L"STFC verified mod recovery", &entropy, nullptr, nullptr,
@@ -862,17 +873,26 @@ namespace
     return {reinterpret_cast<const char*>(output.value.pbData), output.value.cbData};
   }
 
-  nlohmann::json UnprotectRecovery(std::string_view bytes, const FileIdentity& installation)
+  nlohmann::json UnprotectLocalRecord(std::string_view bytes, const FileIdentity& installation,
+                                      std::string_view purpose)
   {
     Require(!bytes.empty() && bytes.size() <= 128 * 1024, "The protected recovery record is missing or oversized.");
-    const auto entropy_text = RecoveryEntropy(installation);
+    const auto entropy_text = std::string(purpose) + ":" + IdentityJson(installation).dump();
     auto       input = Blob(bytes), entropy = Blob(entropy_text);
     LocalBlob  output;
     Require(CryptUnprotectData(&input, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output.value),
             "Windows could not authenticate the recovery record for this user and installation.");
     Require(output.value.cbData && output.value.cbData <= 64 * 1024,
             "The authenticated recovery record exceeds its supported bound.");
-    auto record = ParseDescriptor({reinterpret_cast<const char*>(output.value.pbData), output.value.cbData});
+    return ParseDescriptor({reinterpret_cast<const char*>(output.value.pbData), output.value.cbData});
+  }
+
+  std::string ProtectRecovery(const nlohmann::json& record, const FileIdentity& installation)
+  { return ProtectLocalRecord(record, installation, "stfc-mod-verified-recovery/v1"); }
+
+  nlohmann::json UnprotectRecovery(std::string_view bytes, const FileIdentity& installation)
+  {
+    auto record = UnprotectLocalRecord(bytes, installation, "stfc-mod-verified-recovery/v1");
     Require(record.at("schema") == "stfc-mod-verified-recovery/v1"
                 && record.at("installationIdentity") == IdentityJson(installation)
                 && LowerHex(record.at("transaction").get<std::string>(), 32) && record.at("current").is_object()
@@ -887,9 +907,10 @@ namespace
     Package               current_package, previous_package;
     std::filesystem::path previous_path;
     std::string           identity;
+    nlohmann::json        record;
   };
 
-  RecoverySnapshot ReadRecovery(const Installation& installation)
+  RecoverySnapshot ReadRecoveryHistory(const Installation& installation)
   {
     RecoverySnapshot result;
     const auto       root = installation.directory / update_folder;
@@ -903,10 +924,6 @@ namespace
     result.previous_package = PackageFromJson(record.at("previous").at("package"));
     Require(result.previous_package.sha256 != result.current_package.sha256,
             "The previous version uses the same payload as the installed version.");
-    result.current = OpenRegular(installation.dll);
-    Require(IdentityJson(result.current.Get()) == record.at("current").at("identity"),
-            "The installed DLL changed after the recovery record was written. Check for updates again.");
-    VerifyCandidate(installation.dll, result.current.Get(), result.current_package);
     const auto directory = root / Wide(record.at("transaction").get<std::string>());
     result.ancestry.push_back(OpenDirectory(directory));
     result.previous_path = directory / L"previous.dll";
@@ -915,6 +932,17 @@ namespace
             "The retained previous DLL was replaced after the update.");
     VerifyCandidate(result.previous_path, result.previous.Get(), result.previous_package);
     result.identity = HashFile(result.receipt.Get());
+    result.record   = record;
+    return result;
+  }
+
+  RecoverySnapshot ReadRecovery(const Installation& installation)
+  {
+    auto result    = ReadRecoveryHistory(installation);
+    result.current = OpenRegular(installation.dll);
+    Require(IdentityJson(result.current.Get()) == result.record.at("current").at("identity"),
+            "The installed DLL changed after the recovery record was written. Check for updates again.");
+    VerifyCandidate(installation.dll, result.current.Get(), result.current_package);
     return result;
   }
 
@@ -1146,7 +1174,7 @@ namespace
     return file;
   }
 
-  void AtomicReplaceFile(HANDLE file, HANDLE destination_directory, std::wstring_view filename)
+  void AtomicReplaceFile(HANDLE file, HANDLE destination_directory, std::wstring_view filename, bool replace = true)
   {
     // Direct replacement keeps the proxy name occupied across helper termination. No two-move fallback.
     // The absolute target comes from a retained physical directory, never from an input path.
@@ -1156,14 +1184,16 @@ namespace
                                   FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     Require(length && length < directory.size(), "Could not resolve the retained rename destination.");
     directory.resize(length);
-    Require(filename == L"version.dll" || filename == RecoveryFilename(), "The atomic update filename is not allowed.");
+    Require(filename == L"version.dll" || filename == RecoveryFilename() || filename == RecoveryEntryFilename()
+                || filename == recovery_shortcut || filename == L"recovery.dll",
+            "The atomic update filename is not allowed.");
     const auto destination = (std::filesystem::path(directory) / filename).native();
     const auto size =
         static_cast<DWORD>(offsetof(FILE_RENAME_INFO, FileName) + (destination.size() + 1) * sizeof(wchar_t));
     std::vector<unsigned char> bytes(size);
     auto*                      info = reinterpret_cast<FILE_RENAME_INFO*>(bytes.data());
     // FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS, documented for FileRenameInfoEx.
-    info->Flags          = 0x00000001 | 0x00000002;
+    info->Flags          = replace ? 0x00000001 | 0x00000002 : 0;
     info->RootDirectory  = nullptr;
     info->FileNameLength = static_cast<DWORD>(destination.size() * sizeof(wchar_t));
     std::memcpy(info->FileName, destination.data(), info->FileNameLength);
@@ -1229,6 +1259,625 @@ namespace
     auto published = ReplacementBaseline(root / RecoveryFilename());
     Require(Identity(published.Get()) == written_identity && HashFile(published.Get()) == written_hash,
             "The protected recovery record could not be confirmed after publication.");
+  }
+
+  struct OfflineTarget {
+    Handle       file;
+    std::string  hash;
+    FileIdentity identity;
+    bool         verified_current = false;
+  };
+
+  OfflineTarget ReadOfflineTarget(const Installation& installation, const RecoverySnapshot& history)
+  {
+    OfflineTarget result;
+    const auto    attributes = GetFileAttributesW(installation.dll.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+      Require(GetLastError() == ERROR_FILE_NOT_FOUND, "The installed DLL cannot be inspected safely.");
+      return result;
+    }
+    result.file = ReplacementBaseline(installation.dll);
+    Require(FileSize(result.file.Get()) <= max_windows_update_bytes, "The damaged DLL exceeds the repair size bound.");
+    result.hash     = HashFile(result.file.Get());
+    result.identity = Identity(result.file.Get());
+    if (result.hash == history.current_package.sha256) {
+      Require(IdentityJson(result.identity) == history.record.at("current").at("identity"),
+              "The installed DLL was replaced since this recovery history was recorded. Use the official downloads.");
+      VerifyCandidate(installation.dll, result.file.Get(), history.current_package);
+      result.verified_current = true;
+    } else {
+      bool signed_other = false;
+      try {
+        VerifySignature(installation.dll, result.file.Get());
+        signed_other = true;
+      } catch (const std::exception&) {
+      }
+      Require(!signed_other, "A different signed DLL is installed. This older recovery record cannot replace it; use "
+                             "the official downloads.");
+    }
+    return result;
+  }
+
+  std::string OfflineSelectionIdentity(const RecoverySnapshot& history, const OfflineTarget& target)
+  {
+    Sha256 digest;
+    digest.Add(nlohmann::json{{"receipt", history.identity},
+                              {"present", bool(target.file)},
+                              {"identity", target.file ? IdentityJson(target.identity) : nlohmann::json(nullptr)},
+                              {"sha256", target.hash}}
+                   .dump());
+    return digest.Finish();
+  }
+
+  void RequireOfflineTargetUnchanged(const Installation& installation, const OfflineTarget& target)
+  {
+    if (!target.file) {
+      const auto attributes = GetFileAttributesW(installation.dll.c_str());
+      Require(attributes == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND,
+              "A DLL appeared after recovery was selected. Close and reopen recovery before trying again.");
+      return;
+    }
+    auto observed = ReplacementBaseline(installation.dll);
+    Require(Identity(observed.Get()) == target.identity && HashFile(observed.Get()) == target.hash,
+            "The installed DLL changed after recovery was selected. No repair was applied.");
+  }
+
+  void RemoveExactRepair(const Installation& installation, HANDLE candidate)
+  {
+    auto observed = ReplacementBaseline(installation.dll);
+    Require(Identity(observed.Get()) == Identity(candidate) && HashFile(observed.Get()) == HashFile(candidate),
+            "The repair target changed; removing another file was refused.");
+    FILE_DISPOSITION_INFO_EX disposition{};
+    disposition.Flags = 0x00000001 | 0x00000002; // DELETE | POSIX_SEMANTICS, on this retained file only.
+    Require(SetFileInformationByHandle(candidate, FileDispositionInfoEx, &disposition, sizeof(disposition)),
+            "The failed repair could not restore the original absent DLL state.");
+  }
+
+  // The caller owns the exclusive Profiles installation lease. This core also runs against disposable
+  // fixture directories; every payload still passes the production publisher/source/version checks.
+  template <typename Publish>
+  void CommitOfflineRepair(const Installation& installation, std::string_view expected_selection, Publish&& publish)
+  {
+    auto history = ReadRecoveryHistory(installation);
+    auto target  = ReadOfflineTarget(installation, history);
+    Require(OfflineSelectionIdentity(history, target) == expected_selection,
+            "Recovery availability or the installed DLL changed. Close and reopen recovery before trying again.");
+    const auto root      = installation.directory / update_folder;
+    const auto nonce     = NewTransactionId();
+    const auto directory = root / Wide(nonce);
+    Require(CreateDirectoryW(directory.c_str(), nullptr), "Could not create an exclusive offline repair transaction.");
+    auto       directory_pin  = OpenDirectory(directory);
+    auto       destination    = MutationDirectory(installation.directory, installation.identity);
+    const auto candidate_path = directory / L"candidate.dll";
+    auto       writer         = CreateRegular(candidate_path);
+    CopyFileBytes(history.previous.Get(), writer.Get());
+    const auto candidate_identity = Identity(writer.Get());
+    writer                        = Handle{};
+    auto candidate                = MutationFile(candidate_path);
+    Require(Identity(candidate.Get()) == candidate_identity,
+            "The offline repair candidate changed before verification.");
+    VerifyCandidate(candidate_path, candidate.Get(), history.previous_package);
+    Handle damaged, restore;
+    if (target.file) {
+      const auto damaged_path = directory / (target.verified_current ? L"previous.dll" : L"damaged.dll");
+      writer                  = CreateRegular(damaged_path);
+      CopyFileBytes(target.file.Get(), writer.Get());
+      damaged = RetainReadOnly(writer, damaged_path);
+      Require(HashFile(damaged.Get()) == target.hash, "Could not retain the exact damaged DLL before repair.");
+      if (target.verified_current)
+        VerifyCandidate(damaged_path, damaged.Get(), history.current_package);
+      const auto restore_path = directory / L"rollback.dll";
+      writer                  = CreateRegular(restore_path);
+      CopyFileBytes(damaged.Get(), writer.Get());
+      const auto restore_identity = Identity(writer.Get());
+      writer                      = Handle{};
+      restore                     = MutationFile(restore_path);
+      Require(Identity(restore.Get()) == restore_identity && HashFile(restore.Get()) == target.hash,
+              "The offline rollback copy does not match the exact damaged baseline.");
+    }
+    auto       original_record = history.record;
+    const auto record          = nlohmann::json{
+        {"schema", "stfc-mod-verified-recovery/v1"},
+        {"installationIdentity", IdentityJson(installation.identity)},
+        {"transaction", nonce},
+        {"current", {{"package", PackageJson(history.previous_package)}, {"identity", IdentityJson(candidate.Get())}}},
+        {"previous", target.verified_current ? nlohmann::json{{"package", PackageJson(history.current_package)},
+                                                              {"identity", IdentityJson(damaged.Get())}}
+                                             : nlohmann::json(nullptr)},
+        {"previousUnavailableReason",
+         "Offline repair retained the damaged file as evidence; it is not a verified restore package."}};
+    auto       ledger = CreateRegular(directory / L"offline-repair.jsonl");
+    const auto phase  = [&](const char* value) {
+      WriteBytes(ledger.Get(), nlohmann::json{{"schema", "stfc-mod-offline-repair/v1"},
+                                              {"phase", value},
+                                              {"originalPresent", bool(target.file)},
+                                              {"originalSha256", target.hash},
+                                              {"candidateSha256", history.previous_package.sha256}}
+                                       .dump()
+                                   + "\n");
+    };
+    // Read-only history custody is released only after its exact binding has been captured. The exclusive
+    // installation lease remains held; publication itself reauthenticates the destination receipt.
+    history.receipt = Handle{};
+    RequireOfflineTargetUnchanged(installation, target);
+    phase("prepared-under-profiles-exclusive-lease");
+    bool installed = false, receipt_attempted = false;
+    try {
+      AtomicReplaceFile(candidate.Get(), destination.Get(), L"version.dll", bool(target.file));
+      installed     = true;
+      auto observed = ReplacementBaseline(installation.dll);
+      Require(Identity(observed.Get()) == candidate_identity
+                  && HashFile(observed.Get()) == history.previous_package.sha256,
+              "The exact verified repair could not be confirmed after replacement.");
+      receipt_attempted = true;
+      publish(record);
+      phase("committed-no-game-relaunch");
+    } catch (...) {
+      try {
+        if (installed) {
+          auto observed = ReplacementBaseline(installation.dll);
+          Require(Identity(observed.Get()) == candidate_identity
+                      && HashFile(observed.Get()) == history.previous_package.sha256,
+                  "The installed repair changed; automatic rollback refused to overwrite another file.");
+          if (target.file) {
+            Require(HashFile(restore.Get()) == target.hash, "The retained damaged baseline changed.");
+            AtomicReplaceDll(restore.Get(), destination.Get());
+            original_record["current"]["identity"] = IdentityJson(restore.Get());
+          } else {
+            RemoveExactRepair(installation, candidate.Get());
+            candidate = Handle{};
+          }
+        }
+        if (receipt_attempted)
+          PublishRecovery(installation.directory, installation.identity, original_record);
+        phase("rolled-back-to-exact-original-bytes-or-absence");
+      } catch (...) {
+        phase("recovery-required-original-evidence-retained");
+        throw;
+      }
+      throw;
+    }
+  }
+
+  void RestoreOffline(const Installation& installation, std::string_view expected_selection)
+  {
+#if !STFC_PROFILES_HOST
+    (void)installation;
+    (void)expected_selection;
+    Refuse("Offline repair requires the canonical Profiles installation owner.");
+#else
+    stfc::profiles::InstallationLease lease(stfc::profiles::DefaultCatalogRoot(), installation.directory, true);
+    Require(lease.Owns(), "Close every game using this installation before restoring the mod.");
+    stfc::profiles::CheckInstallationReady(lease.Root(), lease.Directory());
+    RequireNoOtherGames(installation.directory, installation.identity);
+    auto executable = OpenRegular(installation.directory / L"prime.exe");
+    auto assembly   = OpenRegular(installation.directory / L"GameAssembly.dll");
+    CommitOfflineRepair(installation, expected_selection, [&](const nlohmann::json& record) {
+      PublishRecovery(installation.directory, installation.identity, record);
+    });
+#endif
+  }
+
+  struct RecoveryEntry {
+    Installation        installation;
+    std::vector<Handle> ancestry;
+    Handle              host, record;
+    bool                signed_host = false;
+  };
+
+  constexpr std::string_view recovery_entry_schema = "stfc-mod-recovery-entry/v1";
+
+  bool LocalRecoveryChannel(std::string_view channel)
+  { return channel == "local" || channel == "study"; }
+
+  void VerifyRecoveryExports(HANDLE host)
+  { (void)PeExportOffset(ReadBytes(host, max_windows_update_bytes), "STFCModRecoveryV1W", false); }
+
+  void VerifyWorkerIdentity(const std::filesystem::path& path)
+  {
+    const auto size = GetFileVersionInfoSizeW(path.c_str(), nullptr);
+    Require(size && size <= 1024 * 1024, "The recovery worker has no bounded compiled identity resource.");
+    std::vector<unsigned char> resource(size);
+    Require(GetFileVersionInfoW(path.c_str(), 0, size, resource.data()),
+            "The recovery worker identity cannot be read.");
+    struct Translation {
+      WORD language, codepage;
+    };
+    Translation* translations = nullptr;
+    UINT         count        = 0;
+    Require(
+        VerQueryValueW(resource.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&translations), &count)
+            && translations && count && count % sizeof(Translation) == 0,
+        "The recovery worker identity language table is unavailable.");
+    for (size_t i = 0; i < count / sizeof(Translation); ++i) {
+      wchar_t query[128]{};
+      swprintf_s(query, L"\\StringFileInfo\\%04x%04x\\Comments", translations[i].language, translations[i].codepage);
+      wchar_t* comments = nullptr;
+      UINT     length   = 0;
+      Require(VerQueryValueW(resource.data(), query, reinterpret_cast<void**>(&comments), &length) && comments && length
+                  && comments[length - 1] == L'\0'
+                  && std::wstring_view(comments, length - 1) == Wide(build_identity::CompiledProvenance()),
+              "The DLL on disk differs from this loaded recovery worker's compiled source identity.");
+    }
+  }
+
+  RecoveryEntry ReadRecoveryEntry(const std::filesystem::path& host_path, bool loaded_worker)
+  {
+    const auto directory = host_path.parent_path();
+    const auto hash_name = Utf8Path(directory.filename());
+    Require(host_path.is_absolute() && host_path.filename() == L"recovery.dll" && LowerHex(hash_name, 64)
+                && directory.parent_path().filename() == recovery_hosts
+                && directory.parent_path().parent_path().filename() == update_folder,
+            "The recovery host is outside its fixed installation cache layout.");
+    RecoveryEntry result;
+    result.ancestry                = RetainDirectoryChain(directory);
+    result.installation.directory  = directory.parent_path().parent_path().parent_path();
+    result.installation.dll        = result.installation.directory / L"version.dll";
+    result.installation.executable = result.installation.directory / L"prime.exe";
+    result.installation.ancestry   = RetainDirectoryChain(result.installation.directory);
+    result.installation.identity   = Identity(result.installation.ancestry.back().Get());
+    result.host                    = OpenRegular(host_path);
+    result.record                  = OpenRegular(directory / RecoveryEntryFilename());
+    const auto record = UnprotectLocalRecord(ReadBytes(result.record.Get(), 128 * 1024), result.installation.identity,
+                                             recovery_entry_schema);
+    Require(record.at("schema").get<std::string>() == recovery_entry_schema
+                && record.at("installationIdentity") == IdentityJson(result.installation.identity)
+                && record.at("workerIdentity") == IdentityJson(result.host.Get())
+                && record.at("workerSha256") == hash_name && HashFile(result.host.Get()) == hash_name
+                && record.at("profilesRevision").get<std::string>() == update_profiles_revision,
+            "The recovery cache changed or belongs to a different installation or Profiles revision.");
+    VerifyPe(result.host.Get());
+    VerifyProfilesMarker(result.host.Get());
+    VerifyRecoveryExports(result.host.Get());
+    result.signed_host = record.at("signedPublisher").get<bool>();
+    if (result.signed_host)
+      VerifySignature(host_path, result.host.Get());
+    else
+      Require(record.at("sourceIdentity").get<std::string>().ends_with(";channel=local")
+                  || record.at("sourceIdentity").get<std::string>().ends_with(";channel=study"),
+              "An unsigned recovery host is allowed only for an explicitly local science build.");
+    if (loaded_worker) {
+      Require(record.at("sourceIdentity").get<std::string>() == build_identity::CompiledProvenance()
+                  && (result.signed_host || LocalRecoveryChannel(build_identity::CompiledChannel())),
+              "The loaded recovery worker does not match its recorded signed or local-science identity.");
+      VerifyWorkerIdentity(host_path);
+    }
+    return result;
+  }
+
+  struct ComApartment {
+    HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    ComApartment()
+    { Require(SUCCEEDED(result), "Windows shortcut services could not start on the recovery setup worker."); }
+    ~ComApartment()
+    { CoUninitialize(); }
+  };
+
+  template <typename T> struct ComObject {
+    T* value = nullptr;
+    ~ComObject()
+    {
+      if (value)
+        value->Release();
+    }
+  };
+
+  std::wstring RecoveryArguments(const std::filesystem::path& host)
+  { return QuoteArgument(host.native()) + L",STFCModRecoveryV1"; }
+
+  void CheckRecoveryShortcut(const std::filesystem::path&                path,
+                             const std::optional<std::filesystem::path>& exact_host = {})
+  {
+    auto                   custody = ReplacementBaseline(path);
+    ComObject<IShellLinkW> link;
+    Require(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
+                                       reinterpret_cast<void**>(&link.value))),
+            "Windows could not inspect the recovery shortcut.");
+    ComObject<IPersistFile> persisted;
+    Require(SUCCEEDED(link.value->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&persisted.value)))
+                && SUCCEEDED(persisted.value->Load(path.c_str(), STGM_READ)),
+            "The existing recovery shortcut is not a readable owned shortcut; it was preserved.");
+    std::array<wchar_t, 32768> target{}, arguments{}, working{};
+    Require(SUCCEEDED(link.value->GetPath(target.data(), static_cast<int>(target.size()), nullptr, SLGP_RAWPATH))
+                && SUCCEEDED(link.value->GetArguments(arguments.data(), static_cast<int>(arguments.size())))
+                && SUCCEEDED(link.value->GetWorkingDirectory(working.data(), static_cast<int>(working.size())))
+                && SamePath(target.data(), SystemHost()),
+            "The existing recovery shortcut is not our fixed Windows-host shortcut; it was preserved.");
+    constexpr std::wstring_view suffix = L",STFCModRecoveryV1";
+    const std::wstring_view     text(arguments.data());
+    Require(text.ends_with(suffix), "The existing recovery shortcut has different arguments; it was preserved.");
+    const auto quoted_path = std::wstring(text.substr(0, text.size() - suffix.size()));
+    int        count       = 0;
+    auto       argv        = CommandLineToArgvW(quoted_path.c_str(), &count);
+    Require(argv && count == 1, "The existing recovery shortcut target is ambiguous; it was preserved.");
+    const std::filesystem::path host(argv[0]);
+    LocalFree(argv);
+    Require(RecoveryArguments(host) == text && (!exact_host || host == *exact_host),
+            "The existing recovery shortcut does not select the exact owned cache; it was preserved.");
+    auto entry = ReadRecoveryEntry(host, false);
+    Require(SamePath(entry.installation.directory, working.data())
+                && SamePath(entry.installation.directory, path.parent_path()),
+            "The recovery shortcut belongs to another installation; it was preserved.");
+  }
+
+  RecoveryEntryInfo CreateRecoveryEntry()
+  {
+#if !STFC_PROFILES_HOST
+    Refuse("Recovery shortcut setup requires the canonical Profiles host build.");
+#else
+    auto installation = ResolveInstallation();
+    auto source       = OpenRegular(installation.dll);
+    VerifyPe(source.Get());
+    VerifyProfilesMarker(source.Get());
+    VerifyRecoveryExports(source.Get());
+    VerifyWorkerIdentity(installation.dll);
+    bool signed_host = false;
+    try {
+      VerifySignature(installation.dll, source.Get());
+      signed_host = true;
+    } catch (const std::exception&) {
+      Require(LocalRecoveryChannel(build_identity::CompiledChannel()),
+              "A published recovery host must have the trusted publisher signature. Use the official downloads.");
+    }
+    const auto hash = HashFile(source.Get());
+    const auto root = installation.directory / update_folder;
+    Require(CreateDirectoryW(root.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS,
+            "Could not create the installation recovery cache.");
+    auto       root_pin = OpenDirectory(root);
+    const auto hosts    = root / recovery_hosts;
+    Require(CreateDirectoryW(hosts.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS,
+            "Could not create the recovery-host cache.");
+    auto       hosts_pin = OpenDirectory(hosts);
+    const auto directory = hosts / Wide(hash);
+    Require(CreateDirectoryW(directory.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS,
+            "Could not retain this version of the recovery host.");
+    auto       directory_pin      = OpenDirectory(directory);
+    auto       mutation_directory = MutationDirectory(directory, Identity(directory_pin.Get()));
+    const auto host_path          = directory / L"recovery.dll";
+    if (GetFileAttributesW(host_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      Require(GetLastError() == ERROR_FILE_NOT_FOUND, "Could not inspect the recovery cache safely.");
+      const auto incoming = directory / (Wide(NewTransactionId()) + L".writing");
+      auto       writer   = CreateRegular(incoming);
+      CopyFileBytes(source.Get(), writer.Get());
+      const auto identity = Identity(writer.Get());
+      writer              = Handle{};
+      auto file           = MutationFile(incoming);
+      Require(Identity(file.Get()) == identity && HashFile(file.Get()) == hash,
+              "The retained recovery host copy changed before publication.");
+      AtomicReplaceFile(file.Get(), mutation_directory.Get(), L"recovery.dll", false);
+    }
+    auto cached = OpenRegular(host_path);
+    Require(HashFile(cached.Get()) == hash, "The existing recovery cache is damaged; it was preserved for inspection.");
+    const auto record      = nlohmann::json{{"schema", recovery_entry_schema},
+                                            {"installationIdentity", IdentityJson(installation.identity)},
+                                            {"workerIdentity", IdentityJson(cached.Get())},
+                                            {"workerSha256", hash},
+                                            {"profilesRevision", update_profiles_revision},
+                                            {"sourceIdentity", build_identity::CompiledProvenance()},
+                                            {"signedPublisher", signed_host}};
+    const auto record_path = directory / RecoveryEntryFilename();
+    if (GetFileAttributesW(record_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      Require(GetLastError() == ERROR_FILE_NOT_FOUND, "Could not inspect the recovery entry record safely.");
+      const auto incoming = directory / (Wide(NewTransactionId()) + L".writing");
+      auto       writer   = CreateRegular(incoming);
+      WriteBytes(writer.Get(), ProtectLocalRecord(record, installation.identity, recovery_entry_schema));
+      const auto identity = Identity(writer.Get());
+      const auto digest   = HashFile(writer.Get());
+      writer              = Handle{};
+      auto file           = MutationFile(incoming);
+      Require(Identity(file.Get()) == identity && HashFile(file.Get()) == digest,
+              "The recovery entry record changed before publication.");
+      AtomicReplaceFile(file.Get(), mutation_directory.Get(), RecoveryEntryFilename(), false);
+    }
+    auto                  entry = ReadRecoveryEntry(host_path, true);
+    ComApartment          apartment;
+    const auto            shortcut = installation.directory / recovery_shortcut;
+    std::optional<Handle> old_shortcut;
+    const auto            attributes = GetFileAttributesW(shortcut.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES) {
+      old_shortcut.emplace(ReplacementBaseline(shortcut));
+      CheckRecoveryShortcut(shortcut);
+    } else
+      Require(GetLastError() == ERROR_FILE_NOT_FOUND, "Could not inspect the existing recovery shortcut safely.");
+    ComObject<IShellLinkW> link;
+    Require(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
+                                       reinterpret_cast<void**>(&link.value))),
+            "Windows could not create the recovery shortcut.");
+    Require(
+        SUCCEEDED(link.value->SetPath(SystemHost().c_str()))
+            && SUCCEEDED(link.value->SetArguments(RecoveryArguments(host_path).c_str()))
+            && SUCCEEDED(link.value->SetWorkingDirectory(installation.directory.c_str()))
+            && SUCCEEDED(link.value->SetDescription(signed_host ? L"Restore the previous verified STFC Mod version"
+                                                                : L"STFC Mod recovery - unsigned local science test")),
+        "Windows could not configure the fixed recovery shortcut.");
+    ComObject<IPersistFile> persisted;
+    Require(SUCCEEDED(link.value->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&persisted.value))),
+            "Windows could not save the recovery shortcut.");
+    const auto incoming          = installation.directory / (L".stfc-recovery-" + Wide(NewTransactionId()) + L".lnk");
+    auto       reserve           = CreateRegular(incoming);
+    const auto shortcut_identity = Identity(reserve.Get());
+    reserve                      = Handle{};
+    Require(SUCCEEDED(persisted.value->Save(incoming.c_str(), TRUE)), "Windows could not write the recovery shortcut.");
+    CheckRecoveryShortcut(incoming, host_path);
+    auto file = MutationFile(incoming);
+    Require(Identity(file.Get()) == shortcut_identity, "The recovery shortcut changed while Windows saved it.");
+    auto destination = MutationDirectory(installation.directory, installation.identity);
+    AtomicReplaceFile(file.Get(), destination.Get(), recovery_shortcut, bool(old_shortcut));
+    return {
+        Utf8Path(shortcut),
+        signed_host
+            ? "Recovery shortcut ready beside the game. Close all game sessions before using it."
+            : "Recovery shortcut ready (unsigned local science host). Only a verified signed backup can be restored."};
+#endif
+  }
+
+  void OpenRecoveryDownloads()
+  {
+    ShellExecuteW(nullptr, L"open", L"https://github.com/Guffawaffle/stfc-mod/releases/latest", nullptr, nullptr,
+                  SW_SHOWNORMAL);
+  }
+
+  std::wstring InstalledVersionLabel(const std::filesystem::path& path)
+  {
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
+      return GetLastError() == ERROR_FILE_NOT_FOUND ? L"Missing" : L"Unavailable";
+    const auto size = GetFileVersionInfoSizeW(path.c_str(), nullptr);
+    if (!size || size > 1024 * 1024)
+      return L"Unreadable / damaged";
+    std::vector<unsigned char> resource(size);
+    VS_FIXEDFILEINFO*          fixed = nullptr;
+    UINT                       count = 0;
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, resource.data())
+        || !VerQueryValueW(resource.data(), L"\\", reinterpret_cast<void**>(&fixed), &count) || !fixed
+        || count < sizeof(*fixed) || fixed->dwSignature != 0xFEEF04BD)
+      return L"Unreadable / damaged";
+    return std::to_wstring(HIWORD(fixed->dwFileVersionMS)) + L"." + std::to_wstring(LOWORD(fixed->dwFileVersionMS))
+           + L"." + std::to_wstring(HIWORD(fixed->dwFileVersionLS)) + L" (version information only)";
+  }
+
+  struct OfflineWindow {
+    RecoveryEntry entry;
+    std::string   selection, previous_version, result;
+    std::wstring  text;
+    HWND          label = nullptr, restore = nullptr;
+    std::thread   worker;
+    bool          busy = false;
+  };
+
+  LRESULT CALLBACK RecoveryWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+  {
+    auto* state = reinterpret_cast<OfflineWindow*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+      state = static_cast<OfflineWindow*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
+      SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+    }
+    if (!state)
+      return DefWindowProcW(window, message, wparam, lparam);
+    if (message == WM_CREATE) {
+      const auto control = [&](const wchar_t* kind, const wchar_t* text, DWORD style, int x, int y, int width,
+                               int height, int id) {
+        const auto child =
+            CreateWindowExW(0, kind, text, WS_CHILD | WS_VISIBLE | style, x, y, width, height, window,
+                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        return child;
+      };
+      state->label   = control(L"STATIC", state->text.c_str(), SS_LEFT, 18, 16, 584, 232, 0);
+      state->restore = control(L"BUTTON", L"Restore previous version", BS_PUSHBUTTON | WS_TABSTOP, 18, 264, 198, 34, 1);
+      control(L"BUTTON", L"Open official downloads", BS_PUSHBUTTON | WS_TABSTOP, 232, 264, 198, 34, 2);
+      control(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, 446, 264, 152, 34, 3);
+      EnableWindow(state->restore, !state->selection.empty());
+      return 0;
+    }
+    if (message == WM_COMMAND && HIWORD(wparam) == BN_CLICKED) {
+      if (LOWORD(wparam) == 2) {
+        OpenRecoveryDownloads();
+        return 0;
+      }
+      if (LOWORD(wparam) == 3)
+        SendMessageW(window, WM_CLOSE, 0, 0);
+      if (LOWORD(wparam) == 1 && !state->busy && !state->selection.empty()) {
+        const auto prompt =
+            L"Restore verified version " + Wide(state->previous_version)
+            + L"?\n\nClose all games using this installation first. Your settings and profiles are kept."
+              L"\n\nThe game will not launch automatically.";
+        if (MessageBoxW(window, prompt.c_str(), L"Restore STFC Mod", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2)
+            != IDYES)
+          return 0;
+        state->busy = true;
+        EnableWindow(state->restore, FALSE);
+        SetWindowTextW(state->label,
+                       L"Verifying and restoring the previous signed mod version...\nPlease keep this window open.");
+        try {
+          state->worker = std::thread([state, window] {
+            try {
+              RestoreOffline(state->entry.installation, state->selection);
+              state->result =
+                  "Restored verified version " + state->previous_version
+                  + ".\n\nStart the game normally when you are ready. Your profiles and settings were not changed.";
+            } catch (const std::exception& error) {
+              state->result = std::string("Recovery stopped: ") + error.what()
+                              + "\n\nLocal evidence was retained. Use the official downloads if needed.";
+            } catch (...) {
+              state->result = "Recovery stopped. Local evidence was retained. Use the official downloads if needed.";
+            }
+            PostMessageW(window, WM_APP + 1, 0, 0);
+          });
+        } catch (...) {
+          state->busy = false;
+          SetWindowTextW(
+              state->label,
+              L"The recovery worker could not start. Close recovery and try again, or use the official downloads.");
+        }
+      }
+      return 0;
+    }
+    if (message == WM_APP + 1) {
+      if (state->worker.joinable())
+        state->worker.join();
+      state->busy = false;
+      state->selection.clear();
+      SetWindowTextW(state->label, Wide(state->result).c_str());
+      return 0;
+    }
+    if (message == WM_CLOSE) {
+      if (!state->busy)
+        DestroyWindow(window);
+      return 0;
+    }
+    if (message == WM_DESTROY) {
+      PostQuitMessage(0);
+      return 0;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+  }
+
+  void RunRecoveryWindow()
+  {
+    Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
+            "Recovery must run through the fixed Windows system DLL host.");
+    HMODULE module = nullptr;
+    Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
+            "Could not identify the loaded recovery worker.");
+    OfflineWindow state;
+    state.entry = ReadRecoveryEntry(ModulePath(module), true);
+    state.text  = L"Installation:\n" + state.entry.installation.directory.native() + L"\n\nInstalled: "
+                  + InstalledVersionLabel(state.entry.installation.dll);
+    try {
+      auto history           = ReadRecoveryHistory(state.entry.installation);
+      auto target            = ReadOfflineTarget(state.entry.installation, history);
+      state.selection        = OfflineSelectionIdentity(history, target);
+      state.previous_version = history.previous_package.version;
+      state.text += L"\nVerified previous version: " + Wide(state.previous_version)
+                    + L"\n\nClose every game using this installation before restoring. No automatic relaunch.";
+    } catch (const std::exception& error) {
+      state.text +=
+          L"\n\nRestore unavailable: " + Wide(error.what()) + L"\n\nUse the official downloads to reinstall the mod.";
+    }
+    if (!state.entry.signed_host)
+      state.text += L"\n\nUnsigned local science recovery host; restore still requires a signed, verified package.";
+    WNDCLASSW type{};
+    type.lpfnWndProc   = &RecoveryWindowProc;
+    type.hInstance     = GetModuleHandleW(nullptr);
+    type.hCursor       = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    type.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    type.lpszClassName = L"STFCModRecoveryV1";
+    Require(RegisterClassW(&type), "Windows could not create the recovery window class.");
+    auto window = CreateWindowExW(WS_EX_APPWINDOW, type.lpszClassName, L"Recover STFC Mod",
+                                  WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT,
+                                  CW_USEDEFAULT, 636, 350, nullptr, nullptr, type.hInstance, &state);
+    Require(window, "Windows could not create the recovery window.");
+    ShowWindow(window, SW_SHOWNORMAL);
+    MSG message{};
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+      if (!IsDialogMessageW(window, &message)) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+      }
+    }
+    if (state.worker.joinable())
+      state.worker.join();
   }
 
   void ApplyAfterExit(const std::filesystem::path& directory, const nlohmann::json& descriptor, Handle& candidate,
@@ -1456,6 +2105,17 @@ std::filesystem::path InstalledDll()
   }
 }
 
+RecoveryEntryInfo PrepareRecoveryEntry()
+{
+  try {
+    return CreateRecoveryEntry();
+  } catch (const std::exception& error) {
+    return {{}, std::string("Recovery shortcut unavailable: ") + error.what()};
+  } catch (...) {
+    return {{}, "Recovery shortcut unavailable. Use the official downloads if the game cannot start."};
+  }
+}
+
 RecoveryInfo InspectRecovery()
 {
   try {
@@ -1669,14 +2329,40 @@ std::filesystem::path StagedJournal()
 }
 } // namespace mod_updates::windows
 
+extern "C" __declspec(dllexport) void CALLBACK STFCModRecoveryV1W(HWND, HINSTANCE, LPWSTR command, int)
+{
+  // No installation selector, arbitrary arguments, launch context, or network URL is accepted.
+  if (command && *command)
+    return;
+  try {
+    mod_updates::windows::RunRecoveryWindow();
+  } catch (const std::exception& error) {
+    const auto text =
+        mod_updates::windows::Wide(std::string("Recovery could not start: ") + error.what()
+                                   + "\n\nOpen the official mod downloads? The local cache and game files were kept.");
+    if (MessageBoxW(nullptr, text.c_str(), L"Recover STFC Mod", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES)
+      mod_updates::windows::OpenRecoveryDownloads();
+  } catch (...) {
+    MessageBoxW(nullptr, L"Recovery could not start. Reinstall the mod from its official GitHub downloads.",
+                L"Recover STFC Mod", MB_OK | MB_ICONWARNING);
+  }
+}
+
 extern "C" __declspec(dllexport) void CALLBACK STFCModUpdateHostV1W(HWND, HINSTANCE, LPWSTR command, int)
 {
   if (command && std::wstring_view(command) == L"--science-probe") {
     try {
       // Exact, read-only callback-load probe. It cannot target another process or installation.
       if (mod_updates::windows::SamePath(mod_updates::windows::ProcessPath(GetCurrentProcess()),
-                                         mod_updates::windows::SystemHost()))
+                                         mod_updates::windows::SystemHost())) {
+        HMODULE module = nullptr;
+        mod_updates::windows::Require(
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&mod_updates::windows::UpdateModuleAnchor), &module),
+            "Could not identify the science probe's loaded worker.");
+        mod_updates::windows::VerifyWorkerIdentity(mod_updates::windows::ModulePath(module));
         ExitProcess(mod_updates::windows::kScienceProbeExitCode);
+      }
     } catch (...) {
     }
     return;

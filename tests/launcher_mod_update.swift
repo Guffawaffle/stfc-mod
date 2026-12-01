@@ -52,6 +52,20 @@ import Darwin
     }
     let candidate = try parse(fixture)
     try require(candidate.downloadURL.absoluteString == "https://github.com/Guffawaffle/stfc-mod/releases/download/v2.5.0/stfc-community-mod-installer.dmg", "Fixed repository/asset URL")
+    let releasesURL = "https://github.com/Guffawaffle/stfc-mod/releases"
+    let downloads = ModUpdateCandidate.officialDownloadsURL(candidateTag: candidate.tag, candidateChannel: candidate.channel,
+      installedTag: "v2.4.0", installedChannel: .release)
+    try require(downloads.absoluteString == releasesURL + "/tag/v2.5.0", "Official download fallback prefers the selected release")
+    try require(ModUpdateCandidate.officialDownloadsURL(candidateTag: nil, candidateChannel: nil,
+      installedTag: "v2.4.0", installedChannel: .release).absoluteString == releasesURL + "/tag/v2.4.0", "Installed release fallback")
+    try require(ModUpdateCandidate.officialDownloadsURL(candidateTag: "../foreign", candidateChannel: .release,
+      installedTag: "v2.4.0", installedChannel: .release).absoluteString == releasesURL + "/tag/v2.4.0", "Invalid candidate cannot override the installed release")
+    try require(ModUpdateCandidate.releasePageURL(tag: "v2.6.0-rc.1", channel: .pre)?.absoluteString == releasesURL + "/tag/v2.6.0-rc.1", "Canonical Pre release page")
+    for unsafe in ["https://example.invalid/", "../../foreign", "v2.5.0?redirect=foreign", "v2.5.0\r\nheader", "v2.6.0-rc.1", "v1.1.9.5-guffa.13"] {
+      let fallback = ModUpdateCandidate.officialDownloadsURL(candidateTag: unsafe, candidateChannel: .release,
+        installedTag: "local-study", installedChannel: nil)
+      try require(fallback.absoluteString == releasesURL && fallback.scheme == "https" && fallback.host == "github.com", "Unrecognized versions stay on the fixed official Releases page")
+    }
     for (key, value) in [("repository", "Other/fork"), ("tag", "v2.4.0"), ("sourceCommit", "../unsafe"), ("profilesRevision", ""), ("sourceBranch", "play"), ("buildRun", "0")] {
       var invalid = fixture; invalid[key] = value
       try rejects(key) { _ = try parse(invalid) }
