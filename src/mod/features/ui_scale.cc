@@ -55,12 +55,15 @@ struct CanvasUiScaleScrollerRefresh {
 };
 std::vector<CanvasUiScaleScrollerRefresh> ui_scale_scroller_refreshes;
 
-bool QueueCanvasUiScaleScrollerRefresh(CanvasController* canvas)
+bool QueueCanvasUiScaleScrollerRefresh(CanvasController* canvas, bool catalog_rebuilt = false)
 {
   const auto found =
       std::ranges::find_if(ui_scale_canvases, [canvas](const auto& entry) { return entry.owner.Get() == canvas; });
-  if (found == ui_scale_canvases.end() || found->hud
-      || (ui_scale_menu_factor == ui_scale_hud_factor && found->ratio == 1.0f))
+  if (found == ui_scale_canvases.end() || found->hud)
+    return false;
+  // A faction claim can leave stale pooled rows at the restored scroll position even without scale compensation.
+  if (ui_scale_menu_factor == ui_scale_hud_factor && found->ratio == 1.0f
+      && !(catalog_rebuilt && il2cpp::Equals(canvas->name(), "Factions_Canvas")))
     return false;
   for (auto& work : ui_scale_scroller_refreshes)
     if (work.owner.Get() == canvas) {
@@ -532,7 +535,7 @@ void UiScaleCatalogRegenerated(ShopListScrollerViewController* controller)
   const auto observed = CanvasController::TryOf(controller);
   auto       canvas   = il2cpp::GcHandle::Strong(observed ? observed.value : nullptr);
   if (canvas && unity::Alive(canvas.Get<CanvasController>())
-      && QueueCanvasUiScaleScrollerRefresh(canvas.Get<CanvasController>()))
+      && QueueCanvasUiScaleScrollerRefresh(canvas.Get<CanvasController>(), /*catalog_rebuilt=*/true))
     spdlog::debug("[UiScaleCatalogRefresh] catalog regenerated; recycler refresh queued for {}",
                   il2cpp::ToUtf8(canvas.Get<CanvasController>()->name()));
 }

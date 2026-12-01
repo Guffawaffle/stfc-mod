@@ -1089,6 +1089,32 @@ void UiScaleNativeCases(std::string_view mode)
     root_pass();
     root_pass();
     Require(smart.notifications == notifications_before_cancel, "destroyed canvas ownership cancels queued recycling");
+
+    Config::Get().graphics.ui_scale = Config::Get().graphics.ui_scale_menu = 1.0f;
+    root_pass();
+    ObserveCanvasUiScale(list_owner);
+    const auto before_equal_scale_rebuild = smart.notifications;
+    const auto equal_scale_writes        = list_rect.transform.writes + list_rect.delta_writes;
+    Config::Get().patches.uiscalehooks    = true;
+    ShopListScrollerViewController_RegenerateSortedBundles_Hook(rebuild_catalog, catalog, false);
+    Require(ui_scale_scroller_refreshes.empty() && smart.current_index == 0,
+            "uncompensated catalogs outside the Faction Store keep native-only rebuild behavior");
+
+    list_canvas.name = InstantWarpString("Factions_Canvas");
+    Require(!QueueCanvasUiScaleScrollerRefresh(list_owner),
+            "equal scales do not schedule a generic Faction Store geometry refresh");
+    ShopListScrollerViewController_RegenerateSortedBundles_Hook(rebuild_catalog, catalog, false);
+    Require(ui_scale_scroller_refreshes.size() == 1 && smart.current_index == 0,
+            "a Faction Store catalog rebuild queues the row correction even with equal scales");
+    root_pass();
+    Require(smart.notifications == before_equal_scale_rebuild, "equal scales still require two settled samples");
+    root_pass();
+    Require(smart.notifications == before_equal_scale_rebuild + 1 && smart.first_row == 5
+                && UiScaleNear(content.position, {0, 3435.58545f})
+                && list_rect.transform.writes + list_rect.delta_writes == equal_scale_writes
+                && ui_scale_scroller_refreshes.empty(),
+            "the Faction Store repopulates restored rows without moving or resizing the viewport");
+    Config::Get().patches.uiscalehooks = scaling_hook_before;
     ResetUiScaleState();
     tow_runtime_invoke_override = invoke_before;
     extra_value_box             = box_before;
