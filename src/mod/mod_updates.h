@@ -10,12 +10,22 @@ namespace mod_updates
 {
 void                     Prepare();
 bool                     Available();
+bool                     UpdateFrameAvailable();
 bool                     Checking();
 void                     CheckNow();
 std::string_view         InstalledVersion();
 std::string              Status();
 bool                     HasRelease();
 void                     ViewRelease();
+// Manual science study. Download never changes the installed mod or closes the game.
+bool                     DownloadAvailable();
+bool                     Downloading();
+std::string              DownloadStatus();
+void                     DownloadUpdate();
+void                     DownloadScienceRelease();
+bool                     InstallAvailable();
+void                     ConfirmInstall();
+void                     DownloadFrame();
 bool                     Ignored();
 bool                     IgnoreAvailable();
 uint64_t                 ReleaseGeneration();

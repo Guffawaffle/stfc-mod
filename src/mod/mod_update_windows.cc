@@ -1,0 +1,1472 @@
+#include "mod_update_windows.h"
+
+#if _WIN32
+#include "arguments.h"
+#include "profile_bootstrap.h"
+#include "release_package.h"
+#include "version.h"
+
+#if STFC_PROFILES_HOST
+#include <stfc_profiles/catalog.h>
+#include <stfc_profiles/installation.h>
+#endif
+
+#include <Windows.h>
+#include <bcrypt.h>
+#include <sddl.h>
+#include <softpub.h>
+#include <tlhelp32.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <winver.h>
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cstdint>
+#include <cstring>
+#include <cwchar>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace mod_updates::windows
+{
+namespace
+{
+#if defined(STFC_PROFILES_SOURCE_REVISION)
+  constexpr std::string_view update_profiles_revision = STFC_PROFILES_SOURCE_REVISION;
+#else
+  constexpr std::string_view update_profiles_revision{};
+#endif
+  constexpr std::string_view update_certificate = "fe10adb7d5c7905389fbff08594ca3e658e30705";
+  constexpr wchar_t          update_folder[]    = L".stfc-mod-update-science";
+
+  [[noreturn]] void Refuse(const char* reason)
+  { throw std::runtime_error(reason); }
+
+  void Require(bool condition, const char* reason)
+  {
+    if (!condition)
+      Refuse(reason);
+  }
+
+  class Handle
+  {
+  public:
+    explicit Handle(HANDLE value = INVALID_HANDLE_VALUE)
+        : value_(value)
+    {
+    }
+    ~Handle()
+    {
+      if (*this)
+        CloseHandle(value_);
+    }
+    Handle(const Handle&)            = delete;
+    Handle& operator=(const Handle&) = delete;
+    Handle(Handle&& other) noexcept
+        : value_(std::exchange(other.value_, INVALID_HANDLE_VALUE))
+    {
+    }
+    Handle& operator=(Handle&& other) noexcept
+    {
+      if (this != &other) {
+        if (*this)
+          CloseHandle(value_);
+        value_ = std::exchange(other.value_, INVALID_HANDLE_VALUE);
+      }
+      return *this;
+    }
+    explicit operator bool() const
+    { return value_ != INVALID_HANDLE_VALUE && value_ != nullptr; }
+    HANDLE Get() const
+    { return value_; }
+
+  private:
+    HANDLE value_;
+  };
+
+  std::string Hex(const void* bytes, size_t size)
+  {
+    constexpr char digits[] = "0123456789abcdef";
+    const auto*    data     = static_cast<const unsigned char*>(bytes);
+    std::string    result(size * 2, '0');
+    for (size_t i = 0; i < size; ++i) {
+      result[i * 2]     = digits[data[i] >> 4];
+      result[i * 2 + 1] = digits[data[i] & 15];
+    }
+    return result;
+  }
+
+  struct FileIdentity {
+    uint64_t                      volume = 0;
+    std::array<unsigned char, 16> file{};
+    bool                          operator==(const FileIdentity&) const = default;
+  };
+
+  FileIdentity Identity(HANDLE handle)
+  {
+    FILE_ID_INFO value{};
+    Require(GetFileInformationByHandleEx(handle, FileIdInfo, &value, sizeof(value)),
+            "Could not identify the physical update resource.");
+    FileIdentity result{value.VolumeSerialNumber};
+    std::memcpy(result.file.data(), value.FileId.Identifier, result.file.size());
+    return result;
+  }
+
+  nlohmann::json IdentityJson(const FileIdentity& value)
+  { return {{"volume", value.volume}, {"fileId", Hex(value.file.data(), value.file.size())}}; }
+  nlohmann::json IdentityJson(HANDLE handle)
+  { return IdentityJson(Identity(handle)); }
+
+  void RegularFile(HANDLE file)
+  {
+    FILE_ATTRIBUTE_TAG_INFO attributes{};
+    FILE_STANDARD_INFO      standard{};
+    Require(GetFileInformationByHandleEx(file, FileAttributeTagInfo, &attributes, sizeof(attributes))
+                && GetFileInformationByHandleEx(file, FileStandardInfo, &standard, sizeof(standard))
+                && !(attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+                && standard.NumberOfLinks == 1 && !standard.DeletePending,
+            "Update files must be ordinary files without links or pending deletion.");
+  }
+
+  Handle OpenRegular(const std::filesystem::path& path)
+  {
+    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    Require(bool(file), "Could not retain the exact update input without write/delete sharing.");
+    RegularFile(file.Get());
+    return file;
+  }
+
+  Handle CreateRegular(const std::filesystem::path& path)
+  {
+    Handle file(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW,
+                            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH, nullptr));
+    Require(bool(file), "Could not create a new protected update file; existing files are not overwritten.");
+    RegularFile(file.Get());
+    return file;
+  }
+
+  Handle OpenDirectory(const std::filesystem::path& path)
+  {
+    Handle                  directory(CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                                                  FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                                  FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    FILE_ATTRIBUTE_TAG_INFO info{};
+    Require(bool(directory) && GetFileInformationByHandleEx(directory.Get(), FileAttributeTagInfo, &info, sizeof(info))
+                && (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                && !(info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT),
+            "The update directory or its ancestry is unavailable, redirected, or not a directory.");
+    return directory;
+  }
+
+  std::vector<Handle> RetainDirectoryChain(const std::filesystem::path& path)
+  {
+    Require(path.is_absolute(), "The physical installation path must be absolute.");
+    std::vector<Handle> result;
+    auto                current = path.root_path();
+    result.push_back(OpenDirectory(current));
+    for (const auto& component : path.relative_path()) {
+      Require(component != L"." && component != L"..", "Installation path contains traversal components.");
+      current /= component;
+      result.push_back(OpenDirectory(current));
+    }
+    return result;
+  }
+
+  std::filesystem::path ModulePath(HMODULE module)
+  {
+    std::wstring path(32768, L'\0');
+    const auto   size = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+    Require(size && size < path.size(), "Could not observe the current process/module path.");
+    path.resize(size);
+    return path;
+  }
+
+  void UpdateModuleAnchor() {}
+
+  struct Installation {
+    std::filesystem::path dll, directory, executable;
+    std::vector<Handle>   ancestry;
+    FileIdentity          identity;
+  };
+
+  Installation ResolveInstallation()
+  {
+    HMODULE module = nullptr;
+    Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
+            "Could not identify the updater's loaded module.");
+    const auto dll        = std::filesystem::canonical(ModulePath(module));
+    const auto executable = std::filesystem::canonical(ModulePath(nullptr));
+    Require(CompareStringOrdinal(dll.filename().c_str(), -1, L"version.dll", -1, TRUE) == CSTR_EQUAL
+                && CompareStringOrdinal(executable.filename().c_str(), -1, L"prime.exe", -1, TRUE) == CSTR_EQUAL,
+            "Updates require version.dll loaded by the intended prime.exe game process.");
+    Installation result;
+    result.dll             = dll;
+    result.directory       = dll.parent_path();
+    result.executable      = executable;
+    result.ancestry        = RetainDirectoryChain(result.directory);
+    result.identity        = Identity(result.ancestry.back().Get());
+    auto executable_parent = OpenDirectory(executable.parent_path());
+    Require(result.identity == Identity(executable_parent.Get()),
+            "The loaded DLL and game executable do not belong to the same physical installation.");
+    return result;
+  }
+
+  void SeekStart(HANDLE file)
+  { Require(SetFilePointerEx(file, {}, nullptr, FILE_BEGIN), "Could not rewind a protected update file."); }
+
+  void WriteBytes(HANDLE file, std::string_view bytes)
+  {
+    while (!bytes.empty()) {
+      const auto count   = static_cast<DWORD>(std::min<size_t>(bytes.size(), 1024 * 1024));
+      DWORD      written = 0;
+      Require(WriteFile(file, bytes.data(), count, &written, nullptr) && written == count,
+              "Could not write the complete staged update; the installed mod is unchanged.");
+      bytes.remove_prefix(written);
+    }
+    Require(FlushFileBuffers(file), "Could not durably flush the staged update.");
+  }
+
+  class Sha256
+  {
+  public:
+    Sha256()
+    {
+      try {
+        Require(BCryptOpenAlgorithmProvider(&algorithm_, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0,
+                "Windows SHA-256 provider is unavailable.");
+        DWORD size = 0, received = 0;
+        Require(BCryptGetProperty(algorithm_, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&size), sizeof(size),
+                                  &received, 0)
+                    >= 0,
+                "Could not size Windows SHA-256 state.");
+        state_.resize(size);
+        Require(BCryptCreateHash(algorithm_, &hash_, state_.data(), size, nullptr, 0, 0) >= 0,
+                "Could not create Windows SHA-256 state.");
+      } catch (...) {
+        if (hash_)
+          BCryptDestroyHash(hash_);
+        if (algorithm_)
+          BCryptCloseAlgorithmProvider(algorithm_, 0);
+        throw;
+      }
+    }
+    ~Sha256()
+    {
+      if (hash_)
+        BCryptDestroyHash(hash_);
+      if (algorithm_)
+        BCryptCloseAlgorithmProvider(algorithm_, 0);
+    }
+    Sha256(const Sha256&) = delete;
+    void Add(std::string_view bytes)
+    {
+      while (!bytes.empty()) {
+        const auto size = static_cast<ULONG>(std::min<size_t>(bytes.size(), 1024 * 1024));
+        Require(BCryptHashData(hash_, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())), size, 0) >= 0,
+                "Could not hash the update bytes.");
+        bytes.remove_prefix(size);
+      }
+    }
+    std::string Finish()
+    {
+      std::array<unsigned char, 32> bytes{};
+      Require(BCryptFinishHash(hash_, bytes.data(), static_cast<ULONG>(bytes.size()), 0) >= 0,
+              "Could not finish update SHA-256.");
+      return Hex(bytes.data(), bytes.size());
+    }
+
+  private:
+    BCRYPT_ALG_HANDLE          algorithm_ = nullptr;
+    BCRYPT_HASH_HANDLE         hash_      = nullptr;
+    std::vector<unsigned char> state_;
+  };
+
+  std::string HashFile(HANDLE file)
+  {
+    SeekStart(file);
+    Sha256                      hash;
+    std::array<char, 64 * 1024> buffer{};
+    for (;;) {
+      DWORD read = 0;
+      Require(ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr),
+              "Could not read the retained update bytes.");
+      if (!read)
+        break;
+      hash.Add({buffer.data(), read});
+    }
+    return hash.Finish();
+  }
+
+  uint64_t FileSize(HANDLE file)
+  {
+    LARGE_INTEGER size{};
+    Require(GetFileSizeEx(file, &size) && size.QuadPart >= 0, "Could not observe update file size.");
+    return static_cast<uint64_t>(size.QuadPart);
+  }
+
+  void ValidatePackage(const Package& package)
+  {
+    const auto version = ParseReleaseTag(package.tag, Channel::Release);
+    Require(version && version->family == mod_version::Family::Independent && package.tag == "v" + package.version,
+            "This Windows prototype accepts only canonical independent signed Release packages.");
+    Require(std::ranges::all_of(version->base, [](uint64_t value) { return value <= 65535; }),
+            "The update version exceeds the Windows version-resource range.");
+    Require(LowerHex(package.source_commit, 40) && LowerHex(package.sha256, 64),
+            "The update source or SHA-256 is not an exact lowercase hexadecimal identity.");
+    Require(!update_profiles_revision.empty() && package.profiles_revision == update_profiles_revision,
+            "The package requires a different Profiles helper revision; updating helpers is outside this prototype.");
+  }
+
+  bool PositiveNumber(std::string_view text)
+  { return mod_version::Number(text, mod_version::max_build_number).has_value(); }
+
+  void VerifyComments(std::wstring_view comments, const Package& package)
+  {
+    const std::string  expected_prefix = "stfc-identity-v1;distribution=" STFC_DISTRIBUTION_ID ";source=git:"
+                                         + package.source_commit + ";base=" + package.source_commit + ";build=github:";
+    const std::wstring prefix(expected_prefix.begin(), expected_prefix.end());
+    constexpr std::wstring_view suffix = L":windows;mode=release;channel=ci";
+    Require(comments.size() >= prefix.size() + suffix.size() && comments.starts_with(prefix)
+                && comments.ends_with(suffix),
+            "The signed DLL's compiled source, distribution, mode or channel differs from the selected package.");
+    const auto build = comments.substr(prefix.size(), comments.size() - prefix.size() - suffix.size());
+    const auto colon = build.find(L':');
+    Require(colon != std::wstring_view::npos && build.find(L':', colon + 1) == std::wstring_view::npos,
+            "The signed DLL's build identity is malformed.");
+    std::string run, attempt;
+    for (const wchar_t character : build.substr(0, colon)) {
+      Require(character >= L'0' && character <= L'9', "The signed DLL's producer identity is malformed.");
+      run += static_cast<char>(character);
+    }
+    for (const wchar_t character : build.substr(colon + 1)) {
+      Require(character >= L'0' && character <= L'9', "The signed DLL's attempt identity is malformed.");
+      attempt += static_cast<char>(character);
+    }
+    Require(PositiveNumber(run) && PositiveNumber(attempt), "The signed DLL's producer run/attempt is invalid.");
+  }
+
+  void VerifyPe(HANDLE file)
+  {
+    const auto size = FileSize(file);
+    Require(size >= sizeof(IMAGE_DOS_HEADER) && size <= max_windows_update_bytes, "Update DLL size is invalid.");
+    SeekStart(file);
+    IMAGE_DOS_HEADER dos{};
+    DWORD            read = 0;
+    Require(ReadFile(file, &dos, sizeof(dos), &read, nullptr) && read == sizeof(dos)
+                && dos.e_magic == IMAGE_DOS_SIGNATURE && dos.e_lfanew >= static_cast<LONG>(sizeof(dos))
+                && static_cast<uint64_t>(dos.e_lfanew) + sizeof(IMAGE_NT_HEADERS64) <= size,
+            "The update is not a bounded Windows PE image.");
+    LARGE_INTEGER offset{};
+    offset.QuadPart = dos.e_lfanew;
+    IMAGE_NT_HEADERS64 header{};
+    Require(SetFilePointerEx(file, offset, nullptr, FILE_BEGIN)
+                && ReadFile(file, &header, sizeof(header), &read, nullptr) && read == sizeof(header)
+                && header.Signature == IMAGE_NT_SIGNATURE && header.FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64
+                && (header.FileHeader.Characteristics & IMAGE_FILE_DLL)
+                && header.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC,
+            "The update must be a Windows x64 DLL.");
+  }
+
+  void VerifySignature(const std::filesystem::path& path, HANDLE file)
+  {
+    WINTRUST_FILE_INFO input{sizeof(input)};
+    input.pcwszFilePath  = path.c_str();
+    input.hFile          = file;
+    GUID          policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_DATA trust{sizeof(trust)};
+    trust.dwUIChoice          = WTD_UI_NONE;
+    trust.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+    trust.dwUnionChoice       = WTD_CHOICE_FILE;
+    trust.pFile               = &input;
+    trust.dwStateAction       = WTD_STATEACTION_VERIFY;
+    trust.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_DISABLE_MD2_MD4;
+    struct CloseTrust {
+      GUID&          policy;
+      WINTRUST_DATA& trust;
+      ~CloseTrust()
+      {
+        trust.dwStateAction = WTD_STATEACTION_CLOSE;
+        WinVerifyTrust(nullptr, &policy, &trust);
+      }
+    } close{policy, trust};
+    Require(WinVerifyTrust(nullptr, &policy, &trust) == ERROR_SUCCESS,
+            "Windows could not verify the update's Authenticode chain using cached revocation evidence.");
+    auto* data   = WTHelperProvDataFromStateData(trust.hWVTStateData);
+    auto* signer = data ? WTHelperGetProvSignerFromChain(data, 0, FALSE, 0) : nullptr;
+    Require(signer && !signer->dwError && signer->csCertChain && signer->pasCertChain && signer->pasCertChain[0].pCert,
+            "Windows returned no verified publisher certificate.");
+    std::array<unsigned char, 20> fingerprint{};
+    DWORD                         length = static_cast<DWORD>(fingerprint.size());
+    Require(CertGetCertificateContextProperty(signer->pasCertChain[0].pCert, CERT_SHA1_HASH_PROP_ID, fingerprint.data(),
+                                              &length)
+                && length == fingerprint.size() && Hex(fingerprint.data(), fingerprint.size()) == update_certificate,
+            "The signed DLL's publisher certificate does not match the reviewed update certificate.");
+    Require(signer->csCounterSigners && signer->pasCounterSigners,
+            "The update has no Windows-verified signing timestamp.");
+    bool timestamp = false;
+    for (DWORD i = 0; i < signer->csCounterSigners; ++i) {
+      const auto& counter = signer->pasCounterSigners[i];
+      timestamp |= counter.dwError == ERROR_SUCCESS && (counter.dwSignerType & SGNR_TYPE_TIMESTAMP)
+                   && counter.csCertChain && counter.pasCertChain && counter.pasCertChain[0].pCert
+                   && (counter.sftVerifyAsOf.dwLowDateTime || counter.sftVerifyAsOf.dwHighDateTime);
+    }
+    Require(timestamp, "Windows did not retain a valid timestamp certificate chain.");
+  }
+
+  void VerifyVersion(const std::filesystem::path& path, const Package& package)
+  {
+    const auto size = GetFileVersionInfoSizeW(path.c_str(), nullptr);
+    Require(size && size <= 16 * 1024 * 1024, "The update has no bounded Windows version resource.");
+    std::vector<unsigned char> resource(size);
+    Require(GetFileVersionInfoW(path.c_str(), 0, size, resource.data()),
+            "Could not inspect the signed DLL version resource.");
+    VS_FIXEDFILEINFO* fixed      = nullptr;
+    UINT              fixed_size = 0;
+    Require(VerQueryValueW(resource.data(), L"\\", reinterpret_cast<void**>(&fixed), &fixed_size) && fixed
+                && fixed_size >= sizeof(*fixed) && fixed->dwSignature == 0xFEEF04BD,
+            "The update's fixed Windows version is missing.");
+    const auto expected = ParseReleaseTag(package.tag, Channel::Release);
+    Require(expected && HIWORD(fixed->dwFileVersionMS) == expected->base[0]
+                && LOWORD(fixed->dwFileVersionMS) == expected->base[1]
+                && HIWORD(fixed->dwFileVersionLS) == expected->base[2] && LOWORD(fixed->dwFileVersionLS) == 0
+                && fixed->dwProductVersionMS == fixed->dwFileVersionMS
+                && fixed->dwProductVersionLS == fixed->dwFileVersionLS,
+            "The signed DLL's numeric file/product version differs from its selected Release tag.");
+    struct Translation {
+      WORD language, codepage;
+    };
+    Translation* translations     = nullptr;
+    UINT         translation_size = 0;
+    Require(VerQueryValueW(resource.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&translations),
+                           &translation_size)
+                && translations && translation_size && translation_size % sizeof(Translation) == 0,
+            "The signed DLL's version language tables are missing.");
+    for (size_t i = 0; i < translation_size / sizeof(Translation); ++i) {
+      const auto read = [&](const wchar_t* field) {
+        wchar_t query[256]{};
+        swprintf_s(query, L"\\StringFileInfo\\%04x%04x\\%ls", translations[i].language, translations[i].codepage,
+                   field);
+        wchar_t* value = nullptr;
+        UINT     count = 0;
+        Require(VerQueryValueW(resource.data(), query, reinterpret_cast<void**>(&value), &count) && value && count
+                    && value[count - 1] == L'\0' && std::wcslen(value) == count - 1,
+                "A required signed Windows version string is missing or malformed.");
+        return std::wstring_view(value, count - 1);
+      };
+      Require(read(L"ProductVersion") == std::wstring(package.version.begin(), package.version.end())
+                  && read(L"OriginalFilename") == L"version.dll" && read(L"InternalName") == L"version.dll",
+              "The signed DLL's product version or original filename differs from the selected mod.");
+      VerifyComments(read(L"Comments"), package);
+    }
+  }
+
+  void VerifyProfilesMarker(HANDLE file);
+
+  void VerifyCandidate(const std::filesystem::path& path, HANDLE file, const Package& package)
+  {
+    ValidatePackage(package);
+    RegularFile(file);
+    VerifyPe(file);
+    Require(HashFile(file) == package.sha256, "The staged DLL SHA-256 differs from the selected release manifest.");
+    VerifySignature(path, file);
+    VerifyProfilesMarker(file);
+    VerifyVersion(path, package);
+  }
+
+  std::string NewTransactionId()
+  {
+    std::array<unsigned char, 16> bytes{};
+    Require(BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+                >= 0,
+            "Windows could not create an unpredictable staging identity.");
+    return Hex(bytes.data(), bytes.size());
+  }
+
+  std::string Utf8Path(const std::filesystem::path& path)
+  {
+    const auto text = path.u8string();
+    return {reinterpret_cast<const char*>(text.data()), text.size()};
+  }
+
+  std::filesystem::path FromUtf8Path(std::string_view value)
+  { return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(value.data()), value.size())); }
+
+  struct WorkingDirectory {
+    std::filesystem::path path;
+    std::vector<Handle>   ancestry;
+  };
+
+  WorkingDirectory CapturedWorkingDirectory()
+  {
+    WorkingDirectory result;
+    result.path     = std::filesystem::canonical(std::filesystem::current_path());
+    result.ancestry = RetainDirectoryChain(result.path);
+    return result;
+  }
+
+  WorkingDirectory RetainWorkingDirectory(const nlohmann::json& descriptor)
+  {
+    WorkingDirectory result;
+    result.path     = FromUtf8Path(descriptor.at("path").get<std::string>());
+    result.ancestry = RetainDirectoryChain(result.path);
+    Require(
+        IdentityJson(result.ancestry.back().Get()) == descriptor.at("identity"),
+        "The parent's captured working directory changed; its configuration route was preserved by refusing relaunch.");
+    return result;
+  }
+
+  uint64_t ProcessCreation(HANDLE process)
+  {
+    FILETIME created{}, exited{}, kernel{}, user{};
+    Require(GetProcessTimes(process, &created, &exited, &kernel, &user),
+            "Could not retain exact process creation identity.");
+    return (static_cast<uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+  }
+
+  std::filesystem::path ProcessPath(HANDLE process)
+  {
+    std::wstring path(32768, L'\0');
+    DWORD        size = static_cast<DWORD>(path.size());
+    Require(QueryFullProcessImageNameW(process, 0, path.data(), &size),
+            "Could not inspect the captured process executable.");
+    path.resize(size);
+    return std::filesystem::canonical(path);
+  }
+
+  std::vector<std::string> RelaunchArguments()
+  {
+    std::vector<std::string> result;
+    bool                     profile = false, ccm = false;
+    const auto&              arguments = ProcessArguments();
+    for (size_t i = 0; i < arguments.size(); ++i) {
+      if (arguments[i] != "-stfc-profile" && arguments[i] != "-ccm")
+        continue;
+      const auto flag = arguments[i];
+      Require(i + 1 < arguments.size(), "A relaunch profile/configuration argument has no operand.");
+      const auto& value = arguments[++i];
+      if (flag == "-stfc-profile") {
+        Require(!profile && profile_bootstrap::IsProfileId(value),
+                "The relaunch profile ID is missing, duplicated or invalid.");
+        profile = true;
+      } else {
+        Require(!ccm && !value.empty() && value.size() <= 4096
+                    && value.find_first_of("\0\r\n", 0, 3) == std::string::npos,
+                "The relaunch configuration argument is missing, duplicated or invalid.");
+        ccm = true;
+      }
+      result.push_back(flag);
+      result.push_back(value);
+    }
+    return result;
+  }
+
+  void ValidateRelaunchArguments(const std::vector<std::string>& arguments)
+  {
+    Require(arguments.size() <= 4 && arguments.size() % 2 == 0, "Unexpected helper relaunch arguments.");
+    bool profile = false, ccm = false;
+    for (size_t i = 0; i < arguments.size(); i += 2) {
+      const auto& value = arguments[i + 1];
+      if (arguments[i] == "-stfc-profile") {
+        Require(!profile && profile_bootstrap::IsProfileId(value), "Invalid helper profile request.");
+        profile = true;
+      } else {
+        Require(arguments[i] == "-ccm" && !ccm && !value.empty() && value.size() <= 4096
+                    && value.find_first_of("\0\r\n", 0, 3) == std::string::npos,
+                "The helper refuses non-allowlisted relaunch flags.");
+        ccm = true;
+      }
+    }
+  }
+
+  std::wstring QuoteArgument(std::wstring_view value)
+  {
+    Require(value.find_first_of(L"\0\r\n", 0, 3) == std::wstring_view::npos, "Invalid native argument characters.");
+    std::wstring result  = L"\"";
+    size_t       slashes = 0;
+    for (const auto character : value) {
+      if (character == L'\\') {
+        ++slashes;
+        continue;
+      }
+      result.append(slashes * (character == L'\"' ? 2 : 1), L'\\');
+      slashes = 0;
+      if (character == L'\"')
+        result += L'\\';
+      result += character;
+    }
+    result.append(slashes * 2, L'\\');
+    return result + L'\"';
+  }
+
+  std::wstring Wide(std::string_view value)
+  {
+    Require(value.size() <= 32768, "Native argument exceeds the supported bound.");
+    const int size =
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()), nullptr, 0);
+    Require(size > 0 || value.empty(), "Native argument is not valid UTF-8.");
+    std::wstring result(static_cast<size_t>(size), L'\0');
+    Require(value.empty()
+                || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()),
+                                       result.data(), size)
+                       == size,
+            "Could not retain native argument text.");
+    return result;
+  }
+
+  void CopyFileBytes(HANDLE source, HANDLE target)
+  {
+    SeekStart(source);
+    std::array<char, 64 * 1024> buffer{};
+    for (;;) {
+      DWORD read = 0, written = 0;
+      Require(ReadFile(source, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr),
+              "Could not read retained update input.");
+      if (!read)
+        break;
+      Require(WriteFile(target, buffer.data(), read, &written, nullptr) && written == read,
+              "Could not retain complete update bytes.");
+    }
+    Require(FlushFileBuffers(target), "Could not flush retained update bytes.");
+  }
+
+  Handle RetainReadOnly(Handle& writer, const std::filesystem::path& path)
+  {
+    const auto identity = Identity(writer.Get());
+    writer              = Handle{};
+    auto reader         = OpenRegular(path);
+    Require(Identity(reader.Get()) == identity, "A newly written update file was replaced before retention.");
+    return reader;
+  }
+
+  std::string ReadBytes(HANDLE file, uint64_t maximum)
+  {
+    const auto size = FileSize(file);
+    Require(size <= maximum, "Retained update metadata exceeds its bound.");
+    SeekStart(file);
+    std::string result(static_cast<size_t>(size), '\0');
+    size_t      position = 0;
+    while (position < result.size()) {
+      DWORD read = 0;
+      Require(ReadFile(file, result.data() + position, static_cast<DWORD>(result.size() - position), &read, nullptr)
+                  && read,
+              "Could not read retained update metadata.");
+      position += read;
+    }
+    return result;
+  }
+
+  // Inspect the exported DATA contract without loading or executing the downloaded image.
+  size_t ProfilesMarkerOffset(std::string_view image)
+  {
+    const auto span = [&](uint64_t offset, uint64_t count) {
+      Require(offset <= image.size() && count <= image.size() - offset, "The Profiles PE contract is out of bounds.");
+      return image.substr(static_cast<size_t>(offset), static_cast<size_t>(count));
+    };
+    const auto read = [&]<typename T>(uint64_t offset) {
+      T          result{};
+      const auto bytes = span(offset, sizeof(T));
+      std::memcpy(&result, bytes.data(), sizeof(T));
+      return result;
+    };
+    const auto dos = read.template operator()<IMAGE_DOS_HEADER>(0);
+    Require(dos.e_magic == IMAGE_DOS_SIGNATURE && dos.e_lfanew >= static_cast<LONG>(sizeof(dos)),
+            "The Profiles PE contract has no valid DOS header.");
+    const auto nt_offset = static_cast<uint64_t>(dos.e_lfanew);
+    const auto nt        = read.template operator()<IMAGE_NT_HEADERS64>(nt_offset);
+    Require(nt.Signature == IMAGE_NT_SIGNATURE && nt.FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64
+                && (nt.FileHeader.Characteristics & IMAGE_FILE_DLL)
+                && nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC
+                && nt.FileHeader.SizeOfOptionalHeader == sizeof(IMAGE_OPTIONAL_HEADER64)
+                && nt.FileHeader.NumberOfSections && nt.FileHeader.NumberOfSections <= 96
+                && nt.OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_EXPORT,
+            "The Profiles PE export layout is invalid.");
+    std::vector<IMAGE_SECTION_HEADER> sections;
+    const auto                        section_offset =
+        nt_offset + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) + nt.FileHeader.SizeOfOptionalHeader;
+    for (uint64_t i = 0; i < nt.FileHeader.NumberOfSections; ++i)
+      sections.push_back(
+          read.template operator()<IMAGE_SECTION_HEADER>(section_offset + i * sizeof(IMAGE_SECTION_HEADER)));
+    struct RawSpan {
+      size_t offset, available;
+      DWORD  characteristics;
+    };
+    const auto raw = [&](uint64_t rva, uint64_t count) {
+      RawSpan  result{};
+      unsigned matches = 0;
+      Require(count && rva <= UINT32_MAX && count <= UINT32_MAX - rva + uint64_t{1}, "The Profiles PE RVA is invalid.");
+      if (rva < nt.OptionalHeader.SizeOfHeaders && count <= uint64_t{nt.OptionalHeader.SizeOfHeaders} - rva) {
+        span(rva, count);
+        result = {static_cast<size_t>(rva),
+                  static_cast<size_t>(std::min<uint64_t>(nt.OptionalHeader.SizeOfHeaders, image.size()) - rva), 0};
+        ++matches;
+      }
+      for (const auto& section : sections) {
+        if (rva < section.VirtualAddress || rva - section.VirtualAddress >= section.SizeOfRawData
+            || count > uint64_t{section.SizeOfRawData} - (rva - section.VirtualAddress))
+          continue;
+        const uint64_t offset    = uint64_t{section.PointerToRawData} + rva - section.VirtualAddress;
+        const uint64_t available = section.SizeOfRawData - (rva - section.VirtualAddress);
+        span(offset, available);
+        result = {static_cast<size_t>(offset), static_cast<size_t>(available), section.Characteristics};
+        ++matches;
+      }
+      Require(matches == 1, "The Profiles PE RVA is missing or ambiguously mapped.");
+      return result;
+    };
+    const auto exports = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    Require(exports.VirtualAddress && exports.Size >= sizeof(IMAGE_EXPORT_DIRECTORY),
+            "The update lacks Profiles exports.");
+    const auto table     = raw(exports.VirtualAddress, exports.Size);
+    const auto directory = read.template operator()<IMAGE_EXPORT_DIRECTORY>(table.offset);
+    Require(directory.NumberOfFunctions && directory.NumberOfFunctions <= 65536 && directory.NumberOfNames
+                && directory.NumberOfNames <= directory.NumberOfFunctions,
+            "The Profiles PE export count is invalid.");
+    const auto names         = raw(directory.AddressOfNames, uint64_t{directory.NumberOfNames} * sizeof(DWORD));
+    const auto ordinals      = raw(directory.AddressOfNameOrdinals, uint64_t{directory.NumberOfNames} * sizeof(WORD));
+    const auto functions     = raw(directory.AddressOfFunctions, uint64_t{directory.NumberOfFunctions} * sizeof(DWORD));
+    size_t     marker_offset = 0;
+    bool       found         = false;
+    for (uint64_t i = 0; i < directory.NumberOfNames; ++i) {
+      const auto name_rva                      = read.template operator()<DWORD>(names.offset + i * sizeof(DWORD));
+      const auto                          name = raw(name_rva, 1);
+      const auto                          text = span(name.offset, std::min<size_t>(name.available, 256));
+      const auto                          end  = text.find('\0');
+      Require(end != std::string_view::npos, "The Profiles PE export name is unterminated or oversized.");
+      if (text.substr(0, end) != "STFCProfilesExplicitLaunchContractV1")
+        continue;
+      Require(!found, "The Profiles launch contract is exported more than once.");
+      const auto ordinal = read.template operator()<WORD>(ordinals.offset + i * sizeof(WORD));
+      Require(ordinal < directory.NumberOfFunctions, "The Profiles launch contract ordinal is invalid.");
+      const auto value_rva = read.template operator()<DWORD>(functions.offset + uint64_t{ordinal} * sizeof(DWORD));
+      Require(value_rva < exports.VirtualAddress
+                  || uint64_t{value_rva} >= uint64_t{exports.VirtualAddress} + exports.Size,
+              "The Profiles launch contract must be local DATA, not a forwarded export.");
+      const auto value = raw(value_rva, sizeof(DWORD));
+      Require((value.characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA)
+                  && !(value.characteristics & IMAGE_SCN_MEM_EXECUTE)
+                  && read.template operator()<DWORD>(value.offset) == 1,
+              "The update must declare the supported Profiles launch DATA contract value 1.");
+      marker_offset = value.offset;
+      found         = true;
+    }
+    Require(found, "The update lacks the required Profiles explicit-launch DATA contract.");
+    return marker_offset;
+  }
+
+  void VerifyProfilesMarker(HANDLE file)
+  { (void)ProfilesMarkerOffset(ReadBytes(file, max_windows_update_bytes)); }
+
+  nlohmann::json ParseDescriptor(std::string_view text)
+  {
+    std::vector<std::set<std::string>> keys;
+    return nlohmann::json::parse(text, [&](int, nlohmann::json::parse_event_t event, nlohmann::json& value) {
+      if (event == nlohmann::json::parse_event_t::object_start)
+        keys.emplace_back();
+      else if (event == nlohmann::json::parse_event_t::object_end)
+        keys.pop_back();
+      else if (event == nlohmann::json::parse_event_t::key)
+        Require(!keys.empty() && keys.back().insert(value.get<std::string>()).second,
+                "Duplicate update descriptor property.");
+      return true;
+    });
+  }
+
+  struct PrivateSecurity {
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    SECURITY_ATTRIBUTES  attributes{sizeof(attributes), nullptr, FALSE};
+    PrivateSecurity()
+    {
+      HANDLE raw = nullptr;
+      Require(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw), "Could not identify the helper IPC owner.");
+      Handle token(raw);
+      DWORD  size = 0;
+      GetTokenInformation(token.Get(), TokenUser, nullptr, 0, &size);
+      std::vector<unsigned char> bytes(size);
+      Require(size && GetTokenInformation(token.Get(), TokenUser, bytes.data(), size, &size),
+              "Could not read the helper IPC owner.");
+      LPWSTR sid = nullptr;
+      Require(ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(bytes.data())->User.Sid, &sid),
+              "Could not bind helper IPC to its owner.");
+      const std::wstring sddl = std::wstring(L"D:P(A;;GA;;;SY)(A;;GA;;;") + sid + L")";
+      LocalFree(sid);
+      Require(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr),
+              "Could not create private helper IPC security.");
+      attributes.lpSecurityDescriptor = descriptor;
+    }
+    ~PrivateSecurity()
+    {
+      if (descriptor)
+        LocalFree(descriptor);
+    }
+    PrivateSecurity(const PrivateSecurity&) = delete;
+  };
+
+  std::wstring PipeName(DWORD parent, std::string_view nonce)
+  { return L"\\\\.\\pipe\\stfc-mod-update-" + std::to_wstring(parent) + L"-" + Wide(nonce); }
+
+  void CompleteIo(HANDLE file, OVERLAPPED& operation, bool immediate, DWORD initial_error, DWORD& transferred)
+  {
+    if (immediate)
+      return;
+    Require(initial_error == ERROR_IO_PENDING, "The helper handshake could not start.");
+    if (WaitForSingleObject(operation.hEvent, 15000) != WAIT_OBJECT_0) {
+      CancelIoEx(file, &operation);
+      GetOverlappedResult(file, &operation, &transferred, TRUE);
+      Refuse("The helper READY handshake timed out; the game remains running.");
+    }
+    Require(GetOverlappedResult(file, &operation, &transferred, FALSE),
+            "The helper handshake ended before completion.");
+  }
+
+  void WritePipe(HANDLE pipe, std::string_view message)
+  {
+    Require(message.size() <= 512, "Helper protocol message is oversized.");
+    Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    Require(bool(event), "Could not create a bounded helper handshake event.");
+    OVERLAPPED operation{};
+    operation.hEvent       = event.Get();
+    DWORD      transferred = 0;
+    const bool immediate =
+        WriteFile(pipe, message.data(), static_cast<DWORD>(message.size()), &transferred, &operation);
+    const auto error = GetLastError();
+    CompleteIo(pipe, operation, immediate, error, transferred);
+    Require(transferred == message.size(), "The helper protocol message was truncated.");
+  }
+
+  std::string ReadPipe(HANDLE pipe)
+  {
+    std::array<char, 512> bytes{};
+    Handle                event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    Require(bool(event), "Could not create a bounded helper handshake event.");
+    OVERLAPPED operation{};
+    operation.hEvent       = event.Get();
+    DWORD      transferred = 0;
+    const bool immediate   = ReadFile(pipe, bytes.data(), static_cast<DWORD>(bytes.size()), &transferred, &operation);
+    const auto error       = GetLastError();
+    CompleteIo(pipe, operation, immediate, error, transferred);
+    Require(transferred
+                && std::all_of(bytes.begin(), bytes.begin() + transferred,
+                               [](unsigned char value) { return value >= 32 && value <= 126; }),
+            "Invalid helper protocol bytes.");
+    return {bytes.data(), transferred};
+  }
+
+  struct StagedUpdate {
+    Package               package;
+    Installation          installation;
+    WorkingDirectory      working_directory;
+    std::filesystem::path directory, journal;
+    Handle                candidate, previous, descriptor, host, helper_process;
+    std::string           nonce, descriptor_hash;
+  };
+  struct UpdateState {
+    std::mutex                    mutex;
+    bool                          staging = false;
+    std::unique_ptr<StagedUpdate> staged;
+  };
+  UpdateState& State()
+  {
+    static UpdateState state;
+    return state;
+  }
+
+  std::filesystem::path SystemHost()
+  {
+    std::wstring path(32768, L'\0');
+    const auto   size = GetSystemDirectoryW(path.data(), static_cast<UINT>(path.size()));
+    Require(size && size < path.size(), "Could not locate the trusted Windows system host.");
+    path.resize(size);
+    return std::filesystem::canonical(std::filesystem::path(path) / L"rundll32.exe");
+  }
+
+  bool SamePath(const std::filesystem::path& a, const std::filesystem::path& b)
+  { return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL; }
+
+  Handle StartHelper(StagedUpdate& update)
+  {
+#if !STFC_PROFILES_HOST
+    (void)update;
+    Refuse("Applying an update requires the linked Profiles host and its installation exclusion API.");
+#else
+    if (update.helper_process && WaitForSingleObject(update.helper_process.Get(), 0) == WAIT_TIMEOUT)
+      Refuse("The exact staged helper is already waiting for this game to close.");
+    Require(HashFile(update.descriptor.Get()) == update.descriptor_hash, "The protected update descriptor changed.");
+    const auto descriptor = ParseDescriptor(ReadBytes(update.descriptor.Get(), 64 * 1024));
+    const auto host_hash  = descriptor.at("host").at("sha256").get<std::string>();
+    Require(HashFile(update.host.Get()) == host_hash, "The retained local helper copy changed.");
+    VerifyCandidate(update.directory / L"candidate.dll", update.candidate.Get(), update.package);
+    PrivateSecurity security;
+    Handle pipe(CreateNamedPipeW(PipeName(GetCurrentProcessId(), update.nonce).c_str(),
+                                 PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                 PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
+                                 1024, 1024, 1000, &security.attributes));
+    Require(bool(pipe), "A private update handshake already exists or could not be created.");
+    const auto   system_host = SystemHost();
+    std::wstring command     = QuoteArgument(system_host.native()) + L" "
+                               + QuoteArgument((update.directory / L"host.dll").native()) + L",STFCModUpdateHostV1 "
+                               + Wide(update.nonce) + L" " + std::to_wstring(GetCurrentProcessId()) + L" "
+                               + std::to_wstring(ProcessCreation(GetCurrentProcess()));
+    STARTUPINFOW startup{sizeof(startup)};
+    startup.dwFlags     = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION process{};
+    Require(CreateProcessW(system_host.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                           update.installation.directory.c_str(), &startup, &process),
+            "The staged same-DLL Windows host could not start; the game remains running.");
+    Handle child(process.hProcess), thread(process.hThread);
+    try {
+      Require(SamePath(ProcessPath(child.Get()), system_host), "The update child is not the trusted system host.");
+      Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+      Require(bool(event), "Could not create helper connection custody.");
+      OVERLAPPED operation{};
+      operation.hEvent         = event.Get();
+      const bool immediate     = ConnectNamedPipe(pipe.Get(), &operation);
+      const auto connect_error = GetLastError();
+      DWORD      transferred   = 0;
+      if (!immediate && connect_error != ERROR_PIPE_CONNECTED)
+        CompleteIo(pipe.Get(), operation, false, connect_error, transferred);
+      ULONG client = 0;
+      Require(GetNamedPipeClientProcessId(pipe.Get(), &client) && client == process.dwProcessId,
+              "The helper handshake came from a different process.");
+      WritePipe(pipe.Get(), "INIT " + update.descriptor_hash + " " + host_hash);
+      Require(ReadPipe(pipe.Get()) == "READY " + update.nonce + " " + update.package.sha256,
+              "The staged host did not verify the exact candidate and parent before READY.");
+      Require(WaitForSingleObject(child.Get(), 0) == WAIT_TIMEOUT, "The staged host exited before shutdown handoff.");
+      return child;
+    } catch (...) {
+      // Parent is still alive and holds its Profiles shared lease: this admitted child cannot have started a swap.
+      TerminateProcess(child.Get(), 192);
+      WaitForSingleObject(child.Get(), 5000);
+      throw;
+    }
+#endif
+  }
+
+  struct HostRequest {
+    std::string nonce;
+    DWORD       parent  = 0;
+    uint64_t    created = 0;
+  };
+
+  HostRequest ParseHostRequest(std::wstring_view command)
+  {
+    Require(command.size() <= 128 && std::ranges::all_of(command, [](wchar_t c) { return c >= 32 && c <= 126; }),
+            "Invalid helper entry syntax.");
+    const std::string  ascii(command.begin(), command.end());
+    std::istringstream input(ascii);
+    std::string        nonce, pid, created, extra;
+    Require(bool(input >> nonce >> pid >> created) && !(input >> extra) && LowerHex(nonce, 32),
+            "Invalid helper entry syntax.");
+    const auto process  = mod_version::Number(pid, MAXDWORD);
+    const auto creation = mod_version::Number(created, UINT64_MAX);
+    Require(process && creation, "Invalid helper parent identity.");
+    return {nonce, static_cast<DWORD>(*process), *creation};
+  }
+
+  Package DescriptorPackage(const nlohmann::json& descriptor)
+  {
+    const auto& value = descriptor.at("package");
+    Package     package{value.at("tag").get<std::string>(), value.at("version").get<std::string>(),
+                        value.at("sourceCommit").get<std::string>(), value.at("sha256").get<std::string>(),
+                        value.at("profilesRevision").get<std::string>()};
+    ValidatePackage(package);
+    return package;
+  }
+
+  void RequireNoOtherGames(const std::filesystem::path& installation, const FileIdentity& identity)
+  {
+    (void)installation;
+    Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    Require(bool(snapshot), "Could not prove the installation has no other game sessions.");
+    PROCESSENTRY32W entry{sizeof(entry)};
+    Require(Process32FirstW(snapshot.Get(), &entry), "Could not enumerate game sessions before update.");
+    do {
+      if (CompareStringOrdinal(entry.szExeFile, -1, L"prime.exe", -1, TRUE) != CSTR_EQUAL)
+        continue;
+      Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, entry.th32ProcessID));
+      Require(bool(process), "A game process cannot be inspected; the staged update has been preserved.");
+      if (WaitForSingleObject(process.Get(), 0) == WAIT_OBJECT_0)
+        continue;
+      auto directory = OpenDirectory(ProcessPath(process.Get()).parent_path());
+      Require(Identity(directory.Get()) != identity, "Another game instance still uses this physical installation.");
+    } while (Process32NextW(snapshot.Get(), &entry));
+    Require(GetLastError() == ERROR_NO_MORE_FILES, "Game-session enumeration did not complete.");
+  }
+
+  Handle MutationFile(const std::filesystem::path& path)
+  {
+    // Mutation begins only after the exclusive Profiles lease. Delete sharing lets a verified restore
+    // atomically replace this handle's installed candidate while both byte identities remain retained.
+    Handle file(CreateFileW(path.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH, nullptr));
+    Require(bool(file), "The exact update file is busy or cannot be retained for a safe rename.");
+    RegularFile(file.Get());
+    return file;
+  }
+
+  void AtomicReplaceDll(HANDLE file, HANDLE destination_directory)
+  {
+    // Direct replacement keeps the proxy name occupied across helper termination. No two-move fallback.
+    // The absolute target comes from a retained physical directory, never from an input path.
+    std::wstring directory(32768, L'\0');
+    const auto   length =
+        GetFinalPathNameByHandleW(destination_directory, directory.data(), static_cast<DWORD>(directory.size()),
+                                  FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    Require(length && length < directory.size(), "Could not resolve the retained rename destination.");
+    directory.resize(length);
+    const auto destination = (std::filesystem::path(directory) / L"version.dll").native();
+    const auto size =
+        static_cast<DWORD>(offsetof(FILE_RENAME_INFO, FileName) + (destination.size() + 1) * sizeof(wchar_t));
+    std::vector<unsigned char> bytes(size);
+    auto*                      info = reinterpret_cast<FILE_RENAME_INFO*>(bytes.data());
+    // FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS, documented for FileRenameInfoEx.
+    info->Flags          = 0x00000001 | 0x00000002;
+    info->RootDirectory  = nullptr;
+    info->FileNameLength = static_cast<DWORD>(destination.size() * sizeof(wchar_t));
+    std::memcpy(info->FileName, destination.data(), info->FileNameLength);
+    if (!SetFileInformationByHandle(file, FileRenameInfoEx, info, size))
+      throw std::runtime_error("Atomic DLL replacement is unavailable (Windows error " + std::to_string(GetLastError())
+                               + "); the existing target was not deliberately moved or removed.");
+  }
+
+  Handle ReplacementBaseline(const std::filesystem::path& path)
+  {
+    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                            FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    Require(bool(file), "Could not retain the exact replacement baseline.");
+    RegularFile(file.Get());
+    return file;
+  }
+
+  Handle MutationDirectory(const std::filesystem::path& path, const FileIdentity& expected)
+  {
+    Handle directory(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | FILE_ADD_FILE | FILE_TRAVERSE,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    Require(bool(directory) && Identity(directory.Get()) == expected, "The captured update directory changed.");
+    return directory;
+  }
+
+  void ApplyAfterExit(const std::filesystem::path& directory, const nlohmann::json& descriptor, Handle& candidate,
+                      const Package& package)
+  {
+#if !STFC_PROFILES_HOST
+    (void)directory;
+    (void)descriptor;
+    (void)candidate;
+    (void)package;
+    Refuse("The helper requires the linked canonical Profiles installation owner.");
+#else
+    const auto installation = directory.parent_path().parent_path();
+    auto       ancestry     = RetainDirectoryChain(installation);
+    const auto identity     = Identity(ancestry.back().Get());
+    Require(IdentityJson(identity) == descriptor.at("installationIdentity"),
+            "The physical installation changed before apply.");
+    auto       stage_anchor      = OpenDirectory(directory);
+    auto       target_directory  = MutationDirectory(installation, identity);
+    auto       working_directory = RetainWorkingDirectory(descriptor.at("workingDirectory"));
+    const auto executable_path   = installation / L"prime.exe";
+    auto       executable        = OpenRegular(executable_path);
+    Require(IdentityJson(executable.Get()) == descriptor.at("parent").at("executableIdentity")
+                && HashFile(executable.Get()) == descriptor.at("parent").at("executableSha256").get<std::string>(),
+            "The exact game executable changed; relaunch/apply was refused.");
+    auto arguments = descriptor.at("parent").at("arguments").get<std::vector<std::string>>();
+    ValidateRelaunchArguments(arguments);
+    auto lease =
+        std::make_unique<stfc::profiles::InstallationLease>(stfc::profiles::DefaultCatalogRoot(), installation, true);
+    Require(lease->Owns(), "The Profiles exclusive installation lease is busy.");
+    stfc::profiles::CheckInstallationReady(lease->Root(), lease->Directory());
+    RequireNoOtherGames(installation, identity);
+    auto       backup     = OpenRegular(directory / L"previous.dll");
+    const auto prior_hash = descriptor.at("previous").at("sha256").get<std::string>();
+    Require(HashFile(backup.Get()) == prior_hash
+                && IdentityJson(backup.Get()) == descriptor.at("previous").at("identity"),
+            "The protected rollback backup changed.");
+    auto original = ReplacementBaseline(installation / L"version.dll");
+    Require(IdentityJson(original.Get()) == descriptor.at("previous").at("originalIdentity")
+                && HashFile(original.Get()) == prior_hash,
+            "The installed DLL differs from the exact staged baseline; no update was applied.");
+    const auto candidate_identity = Identity(candidate.Get());
+    candidate                     = Handle{};
+    candidate                     = MutationFile(directory / L"candidate.dll");
+    Require(Identity(candidate.Get()) == candidate_identity, "The staged candidate was replaced before commit.");
+    VerifyCandidate(directory / L"candidate.dll", candidate.Get(), package);
+    // Retain an independently verified restore file before touching the target. The durable previous.dll remains.
+    const auto restore_path   = directory / (L"rollback-" + Wide(NewTransactionId()) + L".dll");
+    auto       restore_writer = CreateRegular(restore_path);
+    CopyFileBytes(backup.Get(), restore_writer.Get());
+    const auto restore_identity = Identity(restore_writer.Get());
+    restore_writer              = Handle{};
+    auto restore                = MutationFile(restore_path);
+    Require(Identity(restore.Get()) == restore_identity && HashFile(restore.Get()) == prior_hash,
+            "The atomic rollback copy does not match retained prior bytes.");
+    auto ledger = CreateRegular(
+        directory / (L"apply-" + std::to_wstring(GetCurrentProcessId()) + L"-" + Wide(NewTransactionId()) + L".jsonl"));
+    const auto phase = [&](const char* value) {
+      WriteBytes(ledger.Get(), nlohmann::json{{"schema", "stfc-mod-windows-update-apply/v1"},
+                                              {"phase", value},
+                                              {"candidateSha256", package.sha256},
+                                              {"previousSha256", prior_hash},
+                                              {"restoreFile", Utf8Path(restore_path.filename())}}
+                                       .dump()
+                                   + "\n");
+    };
+    phase("prepared-under-profiles-exclusive-lease");
+    bool candidate_installed = false;
+    try {
+      AtomicReplaceDll(candidate.Get(), target_directory.Get());
+      candidate_installed = true;
+      Require(HashFile(candidate.Get()) == package.sha256, "Installed candidate bytes changed during commit.");
+      phase("committed");
+    } catch (...) {
+      try {
+        Require(HashFile(original.Get()) == prior_hash && HashFile(restore.Get()) == prior_hash,
+                "Rollback refused because retained prior bytes changed.");
+        if (candidate_installed) {
+          Require(HashFile(candidate.Get()) == package.sha256, "Rollback refused because installed bytes changed.");
+          AtomicReplaceDll(restore.Get(), target_directory.Get());
+          Require(HashFile(restore.Get()) == prior_hash, "Atomic rollback bytes differ from the retained baseline.");
+        }
+        phase("rolled-back");
+      } catch (...) {
+        phase("recovery-required");
+        throw;
+      }
+      throw;
+    }
+    candidate = Handle{};
+    original  = Handle{};
+    lease.reset();
+    std::wstring command = QuoteArgument(executable_path.native());
+    for (const auto& argument : arguments)
+      command += L" " + QuoteArgument(Wide(argument));
+    STARTUPINFOW        startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(executable_path.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                        working_directory.path.c_str(), &startup, &process)) {
+      phase("committed-relaunch-failed");
+      Refuse("The verified update is installed, but the exact game could not restart. Start it normally; backups were "
+             "retained.");
+    }
+    Handle child(process.hProcess), thread(process.hThread);
+    phase("relaunch-started-not-runtime-qualified");
+#endif
+  }
+
+  void RunHost(const HostRequest& request)
+  {
+    Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
+            "The update export requires the trusted Windows system host.");
+    Handle parent(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, request.parent));
+    Require(bool(parent) && ProcessCreation(parent.Get()) == request.created
+                && WaitForSingleObject(parent.Get(), 0) == WAIT_TIMEOUT,
+            "The captured parent game is no longer the requested process.");
+    HMODULE module = nullptr;
+    Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
+            "Could not bind the local host module.");
+    const auto host_path = std::filesystem::canonical(ModulePath(module));
+    const auto directory = host_path.parent_path();
+    Require(host_path.filename() == L"host.dll" && directory.filename() == Wide(request.nonce)
+                && directory.parent_path().filename() == update_folder,
+            "The host is not in its captured nonce staging directory.");
+    auto       ancestry     = RetainDirectoryChain(directory);
+    const auto installation = directory.parent_path().parent_path();
+    const auto parent_path  = ProcessPath(parent.Get());
+    Require(CompareStringOrdinal(parent_path.filename().c_str(), -1, L"prime.exe", -1, TRUE) == CSTR_EQUAL,
+            "The helper parent is not prime.exe.");
+    auto parent_directory       = OpenDirectory(parent_path.parent_path());
+    auto installation_directory = OpenDirectory(installation);
+    Require(Identity(parent_directory.Get()) == Identity(installation_directory.Get()),
+            "The helper parent targets another installation.");
+    const auto pipe_name = PipeName(request.parent, request.nonce);
+    Require(WaitNamedPipeW(pipe_name.c_str(), 15000), "The captured parent handshake is unavailable.");
+    Handle pipe(CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                            FILE_FLAG_OVERLAPPED, nullptr));
+    Require(bool(pipe), "Could not connect to the captured parent handshake.");
+    ULONG server = 0;
+    Require(GetNamedPipeServerProcessId(pipe.Get(), &server) && server == request.parent,
+            "The helper handshake belongs to another process.");
+    DWORD mode = PIPE_READMODE_MESSAGE;
+    Require(SetNamedPipeHandleState(pipe.Get(), &mode, nullptr, nullptr),
+            "Could not establish message-bound helper IPC.");
+    const auto         initialization = ReadPipe(pipe.Get());
+    std::istringstream input(initialization);
+    std::string        verb, descriptor_hash, host_hash, extra;
+    Require(bool(input >> verb >> descriptor_hash >> host_hash) && !(input >> extra) && verb == "INIT"
+                && LowerHex(descriptor_hash, 64) && LowerHex(host_hash, 64),
+            "Invalid helper initialization.");
+    auto host            = OpenRegular(host_path);
+    auto descriptor_file = OpenRegular(directory / L"journal.json");
+    Require(HashFile(host.Get()) == host_hash && HashFile(descriptor_file.Get()) == descriptor_hash,
+            "The same-DLL host or exact descriptor differs from its parent binding.");
+    const auto descriptor = ParseDescriptor(ReadBytes(descriptor_file.Get(), 64 * 1024));
+    Require(descriptor.at("schema") == "stfc-mod-windows-update-stage/v1" && descriptor.at("phase") == "verified-staged"
+                && descriptor.at("transaction") == request.nonce && descriptor.at("parent").at("pid") == request.parent
+                && descriptor.at("parent").at("created") == request.created && descriptor.at("target") == "version.dll"
+                && descriptor.at("host").at("sha256") == host_hash
+                && FromUtf8Path(descriptor.at("installation").get<std::string>()) == installation
+                && descriptor.at("installationIdentity") == IdentityJson(installation_directory.Get()),
+            "The captured helper descriptor is out of scope.");
+    const auto package   = DescriptorPackage(descriptor);
+    auto       candidate = OpenRegular(directory / L"candidate.dll");
+    Require(IdentityJson(candidate.Get()) == descriptor.at("candidate").at("identity"),
+            "The helper candidate identity changed.");
+    VerifyCandidate(directory / L"candidate.dll", candidate.Get(), package);
+    ValidateRelaunchArguments(descriptor.at("parent").at("arguments").get<std::vector<std::string>>());
+    auto   working_directory = RetainWorkingDirectory(descriptor.at("workingDirectory"));
+    Handle transaction(CreateFileW((directory / L"host.lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                   OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    Require(bool(transaction), "Another helper owns the staged transaction.");
+    RegularFile(transaction.Get());
+    WritePipe(pipe.Get(), "READY " + request.nonce + " " + package.sha256);
+    Require(WaitForSingleObject(parent.Get(), 120000) == WAIT_OBJECT_0,
+            "The exact parent did not exit; no installed files were changed.");
+    ApplyAfterExit(directory, descriptor, candidate, package);
+  }
+} // namespace
+
+std::filesystem::path InstalledDll()
+{
+  try {
+    return ResolveInstallation().dll;
+  } catch (...) {
+    return {};
+  }
+}
+
+std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& package)
+{
+  auto& state = State();
+  {
+    std::lock_guard lock(state.mutex);
+    if (state.staging || state.staged)
+      return "An update is already staging or staged; its protected files have been preserved.";
+    state.staging = true;
+  }
+  struct Finish {
+    UpdateState& state;
+    ~Finish()
+    {
+      std::lock_guard lock(state.mutex);
+      state.staging = false;
+    }
+  } finish{state};
+  try {
+    ValidatePackage(package);
+    Require(!downloaded_bytes.empty() && downloaded_bytes.size() <= max_windows_update_bytes,
+            "The downloaded DLL is empty or exceeds the 128 MiB update limit.");
+    Sha256 download_hash;
+    download_hash.Add(downloaded_bytes);
+    Require(download_hash.Finish() == package.sha256, "The downloaded DLL SHA-256 differs from the selected release.");
+    auto update               = std::make_unique<StagedUpdate>();
+    update->package           = package;
+    update->installation      = ResolveInstallation();
+    update->working_directory = CapturedWorkingDirectory();
+    const auto root           = update->installation.directory / update_folder;
+    Require(CreateDirectoryW(root.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS,
+            "Could not create the installation's isolated science staging folder.");
+    update->installation.ancestry.push_back(OpenDirectory(root));
+    const auto id     = NewTransactionId();
+    update->nonce     = id;
+    update->directory = root / id;
+    Require(CreateDirectoryW(update->directory.c_str(), nullptr),
+            "Could not create a new isolated update transaction.");
+    update->installation.ancestry.push_back(OpenDirectory(update->directory));
+    const auto candidate_path = update->directory / L"candidate.dll";
+    update->candidate         = CreateRegular(candidate_path);
+    WriteBytes(update->candidate.Get(), downloaded_bytes);
+    update->candidate = RetainReadOnly(update->candidate, candidate_path);
+    VerifyCandidate(candidate_path, update->candidate.Get(), package);
+
+    // Backup current disk bytes only. This does not qualify the already mapped in-memory module.
+    auto       installed     = OpenRegular(update->installation.dll);
+    const auto previous_hash = HashFile(installed.Get());
+    update->previous         = CreateRegular(update->directory / L"previous.dll");
+    CopyFileBytes(installed.Get(), update->previous.Get());
+    update->previous = RetainReadOnly(update->previous, update->directory / L"previous.dll");
+    Require(HashFile(update->previous.Get()) == previous_hash,
+            "The durable rollback backup does not match the retained current disk bytes.");
+    update->host = CreateRegular(update->directory / L"host.dll");
+    CopyFileBytes(installed.Get(), update->host.Get());
+    update->host = RetainReadOnly(update->host, update->directory / L"host.dll");
+    Require(HashFile(update->host.Get()) == previous_hash,
+            "The local same-DLL helper copy differs from the current module's disk bytes.");
+    auto       executable      = OpenRegular(update->installation.executable);
+    const auto executable_hash = HashFile(executable.Get());
+    const auto package_json    = nlohmann::json{{"tag", package.tag},
+                                                {"version", package.version},
+                                                {"sourceCommit", package.source_commit},
+                                                {"sha256", package.sha256},
+                                                {"profilesRevision", package.profiles_revision}};
+    const auto descriptor =
+        nlohmann::json{{"schema", "stfc-mod-windows-update-stage/v1"},
+                       {"phase", "verified-staged"},
+                       {"transaction", id},
+                       {"processId", GetCurrentProcessId()},
+                       {"installation", Utf8Path(update->installation.directory)},
+                       {"installationIdentity", IdentityJson(update->installation.identity)},
+                       {"target", "version.dll"},
+                       {"package", package_json},
+                       {"workingDirectory",
+                        {{"path", Utf8Path(update->working_directory.path)},
+                         {"identity", IdentityJson(update->working_directory.ancestry.back().Get())}}},
+                       {"parent",
+                        {{"pid", GetCurrentProcessId()},
+                         {"created", ProcessCreation(GetCurrentProcess())},
+                         {"executableSha256", executable_hash},
+                         {"executableIdentity", IdentityJson(executable.Get())},
+                         {"arguments", RelaunchArguments()}}},
+                       {"host",
+                        {{"file", "host.dll"},
+                         {"sha256", previous_hash},
+                         {"identity", IdentityJson(update->host.Get())},
+                         {"trust", "local-current-module-copy-not-downloaded-payload"}}},
+                       {"candidate",
+                        {{"file", "candidate.dll"},
+                         {"sha256", package.sha256},
+                         {"bytes", FileSize(update->candidate.Get())},
+                         {"identity", IdentityJson(update->candidate.Get())}}},
+                       {"previous",
+                        {{"file", "previous.dll"},
+                         {"sha256", previous_hash},
+                         {"bytes", FileSize(update->previous.Get())},
+                         {"identity", IdentityJson(update->previous.Get())},
+                         {"originalIdentity", IdentityJson(installed.Get())}}},
+                       {"apply", "same-dll-host-after-exact-parent-exit-and-profiles-exclusive-lease"},
+                       {"activeFilesChanged", false},
+                       {"mappedImageQualified", false}};
+    update->journal    = update->directory / L"journal.json";
+    update->descriptor = CreateRegular(update->journal);
+    WriteBytes(update->descriptor.Get(), descriptor.dump(2) + "\n");
+    update->descriptor      = RetainReadOnly(update->descriptor, update->journal);
+    update->descriptor_hash = HashFile(update->descriptor.Get());
+    std::lock_guard lock(state.mutex);
+    state.staged = std::move(update);
+    return {};
+  } catch (const std::exception& error) {
+    return std::string("Windows update was not staged: ") + error.what();
+  } catch (...) {
+    return "Windows update was not staged: native verification failed. The installed mod is unchanged.";
+  }
+}
+
+std::string ApplyStaged()
+{
+  auto&         state  = State();
+  StagedUpdate* update = nullptr;
+  {
+    std::lock_guard lock(state.mutex);
+    if (state.staging || !state.staged)
+      return state.staging ? "The update is still being verified or handed off."
+                           : "No verified Windows update is staged.";
+    state.staging = true;
+    update        = state.staged.get();
+  }
+  struct Finish {
+    UpdateState& state;
+    ~Finish()
+    {
+      std::lock_guard lock(state.mutex);
+      state.staging = false;
+    }
+  } finish{state};
+  try {
+    update->helper_process = StartHelper(*update);
+    return {};
+  } catch (const std::exception& error) {
+    return std::string("Windows update handoff was refused: ") + error.what();
+  } catch (...) {
+    return "Windows update handoff failed; the current game and staged files are unchanged.";
+  }
+}
+
+bool Staged()
+{
+  auto&           state = State();
+  std::lock_guard lock(state.mutex);
+  return bool(state.staged);
+}
+
+std::string StagedTag()
+{
+  auto&           state = State();
+  std::lock_guard lock(state.mutex);
+  return state.staged ? state.staged->package.tag : std::string{};
+}
+
+std::filesystem::path StagedJournal()
+{
+  auto&           state = State();
+  std::lock_guard lock(state.mutex);
+  return state.staged ? state.staged->journal : std::filesystem::path{};
+}
+} // namespace mod_updates::windows
+
+extern "C" __declspec(dllexport) void CALLBACK STFCModUpdateHostV1W(HWND, HINSTANCE, LPWSTR command, int)
+{
+  if (command && std::wstring_view(command) == L"--science-probe") {
+    try {
+      // Exact, read-only callback-load probe. It cannot target another process or installation.
+      if (mod_updates::windows::SamePath(mod_updates::windows::ProcessPath(GetCurrentProcess()),
+                                         mod_updates::windows::SystemHost()))
+        ExitProcess(mod_updates::windows::kScienceProbeExitCode);
+    } catch (...) {
+    }
+    return;
+  }
+  // Rundll32 callbacks must pump their host window while a worker waits for the game.
+  // Invalid entry syntax exits without touching the installation or staging directory.
+  mod_updates::windows::HostRequest request;
+  try {
+    if (!command)
+      return;
+    request = mod_updates::windows::ParseHostRequest(command);
+  } catch (...) {
+    return;
+  }
+  HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (!done)
+    return;
+  try {
+    std::thread worker([request, done] {
+      try {
+        mod_updates::windows::RunHost(request);
+      } catch (const std::exception& error) {
+        // No argv, account tokens or arbitrary commands are logged. Errors remain local to the updater UI.
+        const auto message = mod_updates::windows::Wide(error.what());
+        MessageBoxW(nullptr, message.c_str(), L"Community Mod update paused", MB_OK | MB_ICONERROR);
+      } catch (...) {
+        MessageBoxW(nullptr, L"The update was stopped. The staged files and recovery backups were retained.",
+                    L"Community Mod update paused", MB_OK | MB_ICONERROR);
+      }
+      SetEvent(done);
+    });
+    for (;;) {
+      const auto result = MsgWaitForMultipleObjects(1, &done, FALSE, INFINITE, QS_ALLINPUT);
+      if (result == WAIT_OBJECT_0)
+        break;
+      if (result == WAIT_FAILED)
+        break;
+      MSG message{};
+      while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+      }
+    }
+    worker.join();
+  } catch (...) {
+  }
+  CloseHandle(done);
+}
+#endif

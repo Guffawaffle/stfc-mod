@@ -849,6 +849,35 @@ void RegisterConfigSettings(PageCatalog& catalog)
   };
   update_release->invoke = [](size_t) { mod_updates::ViewRelease(); };
   catalog.AddAction("community_mod.updates", *update_release);
+#if _WIN32
+  auto update_download = Keep<ActionSetting>();
+  update_download->identity = "community_mod.updates.download";
+  update_download->label = "Download update (science)";
+  update_download->read = [](size_t) {
+    return ActionSetting::Presentation{"Signed mod update", "Download", mod_updates::DownloadStatus(),
+      mod_updates::DownloadAvailable() && mod_updates::HasRelease()};
+  };
+  update_download->invoke = [](size_t) { mod_updates::DownloadUpdate(); };
+  catalog.AddAction("community_mod.updates", *update_download);
+  auto science_download = Keep<ActionSetting>();
+  science_download->identity = "community_mod.updates.science-download";
+  science_download->label = "Download current Release (science)";
+  science_download->read = [](size_t) {
+    return ActionSetting::Presentation{"Test the current signed Release", "Download", mod_updates::DownloadStatus(),
+                                       mod_updates::DownloadAvailable()};
+  };
+  science_download->invoke = [](size_t) { mod_updates::DownloadScienceRelease(); };
+  catalog.AddAction("community_mod.updates", *science_download);
+  auto update_install = Keep<ActionSetting>();
+  update_install->identity = "community_mod.updates.install";
+  update_install->label = "Install downloaded update (science)";
+  update_install->read = [](size_t) {
+    return ActionSetting::Presentation{"Prepared update", "Install", mod_updates::DownloadStatus(),
+                                       mod_updates::InstallAvailable()};
+  };
+  update_install->invoke = [](size_t) { mod_updates::ConfirmInstall(); };
+  catalog.AddAction("community_mod.updates", *update_install);
+#endif
   Definition ignore_update{"community_mod.updates.ignore", "Ignore this version",
                            [] {
                              return mod_updates::IgnoreAvailable()

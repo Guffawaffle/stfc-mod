@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MARKER = "stfc-identity-v1;distribution=netniv.stfc-community-mod;"
 CRT_PREFIXES = ("msvcp", "vcruntime", "ucrtbase", "api-ms-win-crt-")
 PROFILES_EXPORTS = {"STFCProfilesBrowserLaunchW", "STFCProfilesExplicitLaunchContractV1"}
+UPDATER_EXPORTS = {"STFCModUpdateHostV1W"}
 
 
 def definition_exports(path: Path) -> set[str]:
@@ -85,14 +86,14 @@ def main() -> None:
     name_table = offset(u32(export_directory + 32))
     exports = {string(u32(name_table + i * 4)) for i in range(name_count)}
     expected = definition_exports(ROOT / "src/platform/windows/version.def")
-    if len(expected) != 16:
-        raise SystemExit("The base Windows proxy must declare exactly 16 exports")
+    if not UPDATER_EXPORTS <= expected or len(expected - UPDATER_EXPORTS) != 16:
+        raise SystemExit("The Windows proxy must declare its 16 forwarding exports and exact update-host entry")
     if args.profiles_host:
         expected |= PROFILES_EXPORTS
         host_definition = definition_exports(ROOT / "src/platform/windows/profiles-version.def")
         if host_definition != expected:
             raise SystemExit(
-                "Profiles host export declaration must contain the base 16 and exactly its two contract exports"
+                "Profiles host export declaration must contain the proxy/update-host surface and exactly its two contract exports"
             )
     if exports != expected:
         raise SystemExit(f"Export mismatch: missing={expected - exports}, extra={exports - expected}")

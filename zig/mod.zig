@@ -69,6 +69,7 @@ pub fn add(ctx: *const Ctx, libs: []const Lib, development_package: bool) void {
     // translation units compile alongside its dependencies instead of after them.
     const module = ctx.createModule(true);
     module.addIncludePath(b.path("src/mod"));
+    module.addCMacro("STFC_PROFILES_SOURCE_REVISION", b.fmt("\"{s}\"", .{@import("profiles.zig").revision}));
     module.addCMacro("STFC_DEVELOPMENT_PACKAGE", if (development_package) "1" else "0");
     if (ctx.options.moddbg) module.addCMacro("_MODDBG", "1");
     // As in PLAY's image producer, an explicit embedded image overrides the
@@ -139,7 +140,7 @@ fn addModSources(ctx: *const Ctx, module: *std.Build.Module, flags: []const []co
         module.linkFramework("Cocoa", .{});
         module.linkFramework("UserNotifications", .{});
     } else if (ctx.isWindows()) {
-        inline for (.{ "winmm", "rpcrt4", "runtimeobject", "mfuuid", "shlwapi", "ole32", "crypt32" }) |lib| module.linkSystemLibrary(lib, .{});
+        inline for (.{ "winmm", "rpcrt4", "runtimeobject", "mfuuid", "shlwapi", "ole32", "crypt32", "bcrypt", "wintrust", "version" }) |lib| module.linkSystemLibrary(lib, .{});
     }
 }
 

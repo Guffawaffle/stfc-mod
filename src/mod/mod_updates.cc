@@ -8,10 +8,10 @@
 #include "game/player_profile.h"
 #include "mod_state.h"
 #include "release_index.h"
+#include "release_package.h"
 #include "settings/native_boolean_callback.h"
 #include "settings/native_controls.h"
 
-#include <cpr/cpr.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -385,24 +385,11 @@ namespace
 
   CheckResult FetchIndex(const InstalledRelease& installed)
   {
-    std::string body;
-    body.reserve(max_index_bytes);
-    cpr::Session http;
-    http.SetUrl(cpr::Url{index_url});
-    http.SetUserAgent("STFC Community Mod update check");
-    http.SetConnectTimeout(cpr::ConnectTimeout{3000});
-    http.SetTimeout(cpr::Timeout{8000});
-    http.SetRedirect(cpr::Redirect{0, false});
-    http.SetWriteCallback(cpr::WriteCallback{[&body](std::string_view chunk, intptr_t) {
-      if (chunk.size() > max_index_bytes - body.size())
-        return false;
-      body.append(chunk);
-      return true;
-    }});
-    const auto response = http.Get();
-    if (response.error || response.status_code != 200)
+    try {
+      return CheckIndex(FetchReleaseBody(index_url, max_index_bytes), installed);
+    } catch (const std::exception&) {
       return {};
-    return CheckIndex(body, installed);
+    }
   }
 
   const nlohmann::json* FindChannelState(const nlohmann::json& state, std::string_view channel)
@@ -533,6 +520,7 @@ namespace
 
   void UpdateCheckFrame()
   {
+    DownloadFrame();
     auto&      state   = State();
     const bool enabled = Config::Get().ui.check_for_mod_updates;
     if (state.pending.valid()) {
@@ -575,6 +563,9 @@ void Prepare()
 
 bool Available()
 { return Installed() && State().registered && FrameDeliveryAvailable(); }
+
+bool UpdateFrameAvailable()
+{ return State().registered && FrameDeliveryAvailable(); }
 
 bool Checking()
 { return State().pending.valid(); }

@@ -1,0 +1,249 @@
+// Standalone Windows fixture. It never stages into an installation or launches a game/helper.
+#include <string>
+#include <vector>
+#define STFC_PROFILES_HOST 0
+#ifndef STFC_PROFILES_SOURCE_REVISION
+#define STFC_PROFILES_SOURCE_REVISION "c0250915f5aad6f27a0aaaeca0633e2d1a1024f9"
+#endif
+const std::vector<std::string>& ProcessArguments()
+{
+  static const std::vector<std::string> arguments;
+  return arguments;
+}
+#include "../src/mod/mod_update_windows.cc"
+#include <cassert>
+#include <iostream>
+#undef assert
+#define assert(condition) mod_updates::windows::Require(bool(condition), "Fixture failed: " #condition)
+
+int Cases(int argc, char** argv)
+{
+  using namespace mod_updates::windows;
+  const Package released{"v2.5.0", "2.5.0", "dfc6fdd3b31311c0f1484b6015c2707df932fabc",
+                         "507f6002e508a97f6882e914b293e959bcd94eaf16568c8107bef9f23d4d7553",
+                         STFC_PROFILES_SOURCE_REVISION};
+  const auto    rejects = [](auto&& action) {
+    bool rejected = false;
+    try {
+      action();
+    } catch (const std::exception&) {
+      rejected = true;
+    }
+    assert(rejected);
+  };
+  ValidatePackage(released);
+  for (int mutation = 0; mutation < 5; ++mutation) {
+    auto package = released;
+    if (mutation == 0)
+      package.tag = "v2.5.0/../../version.dll";
+    if (mutation == 1)
+      package.version = "2.5.0-rc.1";
+    if (mutation == 2)
+      package.source_commit = std::string(40, 'G');
+    if (mutation == 3)
+      package.sha256 = "https://untrusted.invalid/payload";
+    if (mutation == 4)
+      package.profiles_revision = std::string(40, '0');
+    rejects([&] { ValidatePackage(package); });
+  }
+  Sha256 hash;
+  hash.Add("abc");
+  assert(hash.Finish() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  const std::string identity =
+      "stfc-identity-v1;distribution=netniv.stfc-community-mod;source=git:" + released.source_commit
+      + ";base=" + released.source_commit + ";build=github:46568755389:1:windows;mode=release;channel=ci";
+  VerifyComments(Wide(identity), released);
+  rejects([&] { VerifyComments(Wide(identity + ";source=other"), released); });
+  rejects([&] { VerifyComments(L"stfc-identity-v1;build=github:", released); });
+  const std::wstring nonce(32, L'a');
+  assert(ParseHostRequest(nonce + L" 123 456").parent == 123);
+  for (const auto* input : {L"", L"../stage 123 456", L"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 01 456",
+                            L"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 123 456 extra"})
+    rejects([&] { ParseHostRequest(input); });
+  assert(QuoteArgument(L"C:\\path\\") == L"\"C:\\path\\\\\"");
+  rejects([] { ParseDescriptor(R"({"schema":1,"schema":2})"); });
+  rejects([] { ValidateRelaunchArguments({"--password", "secret"}); });
+  rejects([] { ValidateRelaunchArguments({"-stfc-profile", "display-name"}); });
+  ValidateRelaunchArguments({"-stfc-profile", std::string(32, 'a'), "-ccm", "test settings.toml"});
+  assert(!Staged() && !ApplyStaged().empty());
+  assert(!VerifyAndStage({}, released).empty() && !Staged());
+
+  // A raw PE fixture exercises the DATA export without executing an image or bypassing production trust.
+  std::string pe(0x800, '\0');
+  const auto  put = [&]<typename T>(size_t offset, const T& value) {
+    std::memcpy(pe.data() + offset, &value, sizeof(value));
+  };
+  IMAGE_DOS_HEADER dos{};
+  dos.e_magic  = IMAGE_DOS_SIGNATURE;
+  dos.e_lfanew = 0x80;
+  put(0, dos);
+  IMAGE_NT_HEADERS64 nt{};
+  nt.Signature                                                  = IMAGE_NT_SIGNATURE;
+  nt.FileHeader.Machine                                         = IMAGE_FILE_MACHINE_AMD64;
+  nt.FileHeader.Characteristics                                 = IMAGE_FILE_DLL;
+  nt.FileHeader.SizeOfOptionalHeader                            = sizeof(IMAGE_OPTIONAL_HEADER64);
+  nt.FileHeader.NumberOfSections                                = 1;
+  nt.OptionalHeader.Magic                                       = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+  nt.OptionalHeader.SizeOfHeaders                               = 0x200;
+  nt.OptionalHeader.NumberOfRvaAndSizes                         = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+  nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT] = {0x1000, 0x100};
+  put(0x80, nt);
+  IMAGE_SECTION_HEADER section{};
+  section.VirtualAddress   = 0x1000;
+  section.PointerToRawData = 0x200;
+  section.SizeOfRawData    = 0x600;
+  section.Characteristics  = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ;
+  put(0x80 + sizeof(nt), section);
+  IMAGE_EXPORT_DIRECTORY exports{};
+  exports.NumberOfFunctions = exports.NumberOfNames = 1;
+  exports.AddressOfNames                            = 0x1040;
+  exports.AddressOfNameOrdinals                     = 0x1044;
+  exports.AddressOfFunctions                        = 0x1048;
+  put(0x200, exports);
+  put(0x240, DWORD{0x1050});
+  put(0x244, WORD{0});
+  put(0x248, DWORD{0x1180});
+  constexpr char marker[] = "STFCProfilesExplicitLaunchContractV1";
+  std::memcpy(pe.data() + 0x250, marker, sizeof(marker));
+  put(0x380, DWORD{1});
+  assert(ProfilesMarkerOffset(pe) == 0x380);
+  const auto valid_pe = pe;
+  for (int mutation = 0; mutation < 6; ++mutation) {
+    pe = valid_pe;
+    if (mutation == 0)
+      pe[0x250] = 'X'; // absent marker
+    if (mutation == 1)
+      put(0x380, DWORD{0});
+    if (mutation == 2)
+      put(0x248, DWORD{0x1050}); // forwarded marker
+    if (mutation == 3)
+      put(0x244, WORD{1}); // out-of-range ordinal
+    if (mutation == 4)
+      pe.resize(0x300);
+    if (mutation == 5) {
+      section.Characteristics |= IMAGE_SCN_MEM_EXECUTE;
+      put(0x80 + sizeof(nt), section);
+    }
+    rejects([&] { ProfilesMarkerOffset(pe); });
+  }
+
+  const auto folder = std::filesystem::temp_directory_path() / ("stfc-mod-update-test-" + NewTransactionId());
+  assert(std::filesystem::create_directory(folder));
+  const auto path = folder / L"candidate.dll";
+  auto       file = CreateRegular(path);
+  WriteBytes(file.Get(), "synthetic fixture bytes");
+  file = RetainReadOnly(file, path);
+  Handle refused(CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, OPEN_EXISTING, 0, nullptr));
+  assert(!refused && GetLastError() == ERROR_SHARING_VIOLATION);
+  assert(!DeleteFileW(path.c_str()));
+  const auto fixture_hash     = HashFile(file.Get());
+  auto       unsigned_package = released;
+  unsigned_package.sha256     = fixture_hash;
+  rejects([&] { VerifyCandidate(path, file.Get(), unsigned_package); });
+  const auto file_identity = Identity(file.Get());
+  file                     = Handle{};
+  file                     = MutationFile(path);
+  const auto target_folder = folder / L"installation";
+  assert(std::filesystem::create_directory(target_folder));
+  const auto target_path  = target_folder / L"version.dll";
+  auto       prior_writer = CreateRegular(target_path);
+  WriteBytes(prior_writer.Get(), "synthetic prior proxy bytes");
+  prior_writer              = Handle{};
+  auto       prior          = ReplacementBaseline(target_path);
+  const auto prior_hash     = HashFile(prior.Get());
+  auto       anchor         = OpenDirectory(target_folder);
+  auto       destination    = MutationDirectory(target_folder, Identity(anchor.Get()));
+  const auto restore_path   = folder / L"rollback-copy.dll";
+  auto       restore_writer = CreateRegular(restore_path);
+  CopyFileBytes(prior.Get(), restore_writer.Get());
+  restore_writer = Handle{};
+  auto restore   = MutationFile(restore_path);
+  AtomicReplaceDll(file.Get(), destination.Get());
+  assert(std::filesystem::exists(target_path) && !std::filesystem::exists(path));
+  assert(Identity(file.Get()) == file_identity && HashFile(file.Get()) == fixture_hash);
+  assert(HashFile(prior.Get()) == prior_hash);
+  auto observed = ReplacementBaseline(target_path);
+  assert(Identity(observed.Get()) == file_identity && HashFile(observed.Get()) == fixture_hash);
+  AtomicReplaceDll(restore.Get(), destination.Get());
+  assert(std::filesystem::exists(target_path) && HashFile(file.Get()) == fixture_hash);
+  auto restored = ReplacementBaseline(target_path);
+  assert(HashFile(restored.Get()) == prior_hash && HashFile(prior.Get()) == prior_hash);
+  const auto linked_path   = folder / L"ordinary.dll";
+  auto       linked_writer = CreateRegular(linked_path);
+  WriteBytes(linked_writer.Get(), "hardlink fixture");
+  linked_writer = Handle{};
+  assert(CreateHardLinkW((folder / L"linked.dll").c_str(), linked_path.c_str(), nullptr));
+  rejects([&] { OpenRegular(linked_path); });
+
+  const auto working_parent = folder / L"working-route-parent";
+  const auto working_folder = working_parent / L"non-install-working-directory";
+  assert(std::filesystem::create_directories(working_folder));
+  const auto old_working = std::filesystem::current_path();
+  std::filesystem::current_path(working_folder);
+  auto captured_working = CapturedWorkingDirectory();
+  std::filesystem::current_path(old_working);
+  const nlohmann::json working_descriptor{{"path", Utf8Path(captured_working.path)},
+                                          {"identity", IdentityJson(captured_working.ancestry.back().Get())}};
+  auto                 retained_working = RetainWorkingDirectory(working_descriptor);
+  assert(retained_working.path == std::filesystem::canonical(working_folder));
+  assert(!MoveFileExW(working_folder.c_str(), (working_parent / L"moved-leaf").c_str(), MOVEFILE_WRITE_THROUGH));
+  assert(!MoveFileExW(working_parent.c_str(), (folder / L"moved-parent").c_str(), MOVEFILE_WRITE_THROUGH));
+  assert(std::filesystem::is_directory(working_folder));
+  auto changed_working                  = working_descriptor;
+  changed_working["identity"]["volume"] = 0;
+  rejects([&] { RetainWorkingDirectory(changed_working); });
+  if (argc == 2) {
+    const auto fixture     = FromUtf8Path(argv[1]);
+    auto       signed_file = OpenRegular(fixture);
+    VerifyCandidate(fixture, signed_file.Get(), released);
+    const auto commit_fixture = folder / L"signed-candidate.dll";
+    auto       writer         = CreateRegular(commit_fixture);
+    CopyFileBytes(signed_file.Get(), writer.Get());
+    writer             = Handle{};
+    auto commit_handle = MutationFile(commit_fixture);
+    VerifyCandidate(commit_fixture, commit_handle.Get(), released);
+    const auto signed_bytes  = ReadBytes(signed_file.Get(), mod_updates::max_windows_update_bytes);
+    const auto marker_offset = ProfilesMarkerOffset(signed_bytes);
+    for (const auto missing : {false, true}) {
+      auto damaged = signed_bytes;
+      if (missing) {
+        const auto name = damaged.find(marker);
+        assert(name != std::string::npos);
+        damaged[name] = 'X';
+      } else
+        std::memset(damaged.data() + marker_offset, 0, sizeof(DWORD));
+      const auto damaged_path   = folder / (missing ? L"missing-contract.dll" : L"zero-contract.dll");
+      auto       damaged_writer = CreateRegular(damaged_path);
+      WriteBytes(damaged_writer.Get(), damaged);
+      auto damaged_reader = RetainReadOnly(damaged_writer, damaged_path);
+      rejects([&] { VerifyProfilesMarker(damaged_reader.Get()); });
+    }
+    for (const auto wrong_source : {false, true}) {
+      auto mismatch = released;
+      if (wrong_source)
+        mismatch.source_commit = std::string(40, '0');
+      else {
+        mismatch.tag     = "v2.4.0";
+        mismatch.version = "2.4.0";
+      }
+      rejects([&] { VerifyCandidate(fixture, signed_file.Get(), mismatch); });
+    }
+    std::cout
+        << "Signed release hash, publisher, timestamp, PE version/source and Profiles DATA contract fixture passed.\n";
+  }
+  std::cout
+      << "Windows update validation, sharing, atomic replacement/rollback and captured-cwd fixtures passed. Retained: "
+      << folder.string() << '\n';
+  return 0;
+}
+
+int main(int argc, char** argv)
+{
+  try {
+    return Cases(argc, argv);
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}
