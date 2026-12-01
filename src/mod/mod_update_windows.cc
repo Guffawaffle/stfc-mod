@@ -925,8 +925,16 @@ namespace
   RecoverySnapshot ReadRecoveryHistory(const Installation& installation)
   {
     RecoverySnapshot result;
-    const auto       root = installation.directory / update_folder;
+    const auto       root    = installation.directory / update_folder;
+    const auto       missing = [](const std::filesystem::path& path) {
+      if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+        return false;
+      const auto error = GetLastError();
+      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    };
+    Require(!missing(root), "No verified previous version recorded yet.");
     result.ancestry.push_back(OpenDirectory(root));
+    Require(!missing(root / RecoveryFilename()), "No verified previous version recorded yet.");
     result.receipt    = OpenRegular(root / RecoveryFilename());
     const auto record = UnprotectRecovery(ReadBytes(result.receipt.Get(), 128 * 1024), installation.identity);
     Require(
