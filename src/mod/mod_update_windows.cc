@@ -543,50 +543,47 @@ namespace
     return std::filesystem::canonical(path);
   }
 
-  std::vector<std::string> RelaunchArguments()
-  {
-    std::vector<std::string> result;
-    bool                     profile = false, ccm = false;
-    const auto&              arguments = ProcessArguments();
-    for (size_t i = 0; i < arguments.size(); ++i) {
-      if (arguments[i] != "-stfc-profile" && arguments[i] != "-ccm")
-        continue;
-      const auto flag = arguments[i];
-      Require(i + 1 < arguments.size(), "A relaunch profile/configuration argument has no operand.");
-      const auto& value = arguments[++i];
-      if (flag == "-stfc-profile") {
-        Require(!profile && profile_bootstrap::IsProfileId(value),
-                "The relaunch profile ID is missing, duplicated or invalid.");
-        profile = true;
-      } else {
-        Require(!ccm && !value.empty() && value.size() <= 4096
-                    && value.find_first_of("\0\r\n", 0, 3) == std::string::npos,
-                "The relaunch configuration argument is missing, duplicated or invalid.");
-        ccm = true;
-      }
-      result.push_back(flag);
-      result.push_back(value);
-    }
-    return result;
-  }
-
   void ValidateRelaunchArguments(const std::vector<std::string>& arguments)
   {
-    Require(arguments.size() <= 4 && arguments.size() % 2 == 0, "Unexpected helper relaunch arguments.");
-    bool profile = false, ccm = false;
+    Require(arguments.size() <= 6 && arguments.size() % 2 == 0, "Unexpected helper relaunch arguments.");
+    bool profile = false, ccm = false, log = false;
     for (size_t i = 0; i < arguments.size(); i += 2) {
       const auto& value = arguments[i + 1];
       if (arguments[i] == "-stfc-profile") {
         Require(!profile && profile_bootstrap::IsProfileId(value), "Invalid helper profile request.");
         profile = true;
       } else {
-        Require(arguments[i] == "-ccm" && !ccm && !value.empty() && value.size() <= 4096
+        const bool config_flag = arguments[i] == "-ccm";
+        const bool log_flag    = arguments[i] == "-logFile";
+        Require(((config_flag && !ccm) || (log_flag && !log)) && !value.empty() && value.size() <= 4096
                     && value.find_first_of("\0\r\n", 0, 3) == std::string::npos,
-                "The helper refuses non-allowlisted relaunch flags.");
-        ccm = true;
+                "The helper refuses invalid or non-allowlisted relaunch flags.");
+        if (config_flag)
+          ccm = true;
+        else
+          log = true;
       }
     }
   }
+
+  std::vector<std::string> RelaunchArguments(const std::vector<std::string>& arguments)
+  {
+    std::vector<std::string> result;
+    for (size_t i = 0; i < arguments.size(); ++i) {
+      if (arguments[i] != "-stfc-profile" && arguments[i] != "-ccm" && arguments[i] != "-logFile")
+        continue;
+      const auto flag = arguments[i];
+      Require(i + 1 < arguments.size(), "A relaunch profile/configuration/log argument has no operand.");
+      const auto& value = arguments[++i];
+      result.push_back(flag);
+      result.push_back(value);
+    }
+    ValidateRelaunchArguments(result);
+    return result;
+  }
+
+  std::vector<std::string> RelaunchArguments()
+  { return RelaunchArguments(ProcessArguments()); }
 
   std::wstring QuoteArgument(std::wstring_view value)
   {

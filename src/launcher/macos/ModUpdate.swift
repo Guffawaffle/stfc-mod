@@ -154,7 +154,7 @@ private struct ModUpdateFileIdentity: Equatable, Sendable {
 }
 
 // An exclusive private parent owns partial copies too. A replaced path is never cleaned up as ours.
-struct ModUpdateOwnedDirectory {
+struct ModUpdateOwnedDirectory: Sendable {
   let url: URL
   private let identity: ModUpdateFileIdentity
 
@@ -170,6 +170,21 @@ struct ModUpdateOwnedDirectory {
   func removeIfOwned() throws {
     guard try identity.matches(url) else { return }
     try FileManager.default.removeItem(at: url)
+  }
+}
+
+// Swap the two names in one filesystem operation; unsupported volumes fail closed.
+// Foundation uses this same Darwin primitive for replacement where swap is supported.
+func ModUpdateExchange(_ first: URL, _ second: URL) throws {
+  let failure: Int32 = first.withUnsafeFileSystemRepresentation { firstPath in
+    guard let firstPath else { return EINVAL }
+    return second.withUnsafeFileSystemRepresentation { secondPath in
+      guard let secondPath else { return EINVAL }
+      return renameatx_np(AT_FDCWD, firstPath, AT_FDCWD, secondPath, UInt32(RENAME_SWAP)) == 0 ? 0 : errno
+    }
+  }
+  guard failure == 0 else {
+    throw ModUpdateFailure("Atomic app replacement is unavailable (macOS error \(failure)). The current launcher was not moved aside.")
   }
 }
 
@@ -256,7 +271,7 @@ private final class ModUpdateTransfer: NSObject, URLSessionDownloadDelegate, @un
 }
 
 private struct ModUpdatePrepared: Sendable {
-  let root: URL
+  let workspace: ModUpdateOwnedDirectory
   let app: URL
   let candidate: ModUpdateCandidate
   let team: String
@@ -427,7 +442,7 @@ private enum ModUpdateSystem {
       guard detachAndConfirm() else { throw ModUpdateFailure("The disk image could not be confirmed detached.") }
       detachRequired = false
       cleanupFinished = true
-      return ModUpdatePrepared(root: root, app: copied, candidate: candidate, team: team)
+      return ModUpdatePrepared(workspace: workspace, app: copied, candidate: candidate, team: team)
     } catch {
       if (error as? ModUpdateToolFailure)?.processStillRunning == true { processUncertain = true }
       // A failed attach can leave DiskImages service work outstanding after hdiutil exits.
@@ -470,10 +485,10 @@ private enum ModUpdateSystem {
     }
     try await checkGameClosed()
     let parent = app.deletingLastPathComponent()
-    let staging = try ModUpdateOwnedDirectory(parent: parent, prefix: ".STFC-Mod-update-")
-    defer { try? staging.removeIfOwned() }
+    let staging = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
+    var retainRecovery = false
+    defer { if !retainRecovery { try? staging.removeIfOwned() } }
     let staged = staging.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
-    let backup = parent.appendingPathComponent(app.deletingPathExtension().lastPathComponent + ".previous-" + UUID().uuidString + ".app", isDirectory: true)
     try FileManager.default.copyItem(at: prepared.app, to: staged)
     try safeTree(staged)
     try validateContents(staged, candidate: prepared.candidate, team: prepared.team)
@@ -483,23 +498,25 @@ private enum ModUpdateSystem {
       throw ModUpdateFailure("The update target changed while staging.")
     }
     try await checkGameClosed()
-    try FileManager.default.moveItem(at: app, to: backup)
+    try ModUpdateExchange(staged, app)
+    // The original now occupies the staged name. Keep this owned directory across success,
+    // process interruption, and failed rollback; the normal app path always stays occupied.
+    retainRecovery = true
     do {
-      try FileManager.default.moveItem(at: staged, to: app)
-      try validateContents(app, candidate: prepared.candidate, team: prepared.team)
-      return backup
-    } catch {
-      // Restore only objects owned by this transaction; retain a failed replacement for inspection.
-      if try original.sameObject(backup) {
-        if FileManager.default.fileExists(atPath: app.path) {
-          guard try stagedIdentity.sameObject(app) else {
-            throw ModUpdateFailure("A concurrent app change prevented rollback. The previous launcher is at \(backup.path).")
-          }
-          let failed = parent.appendingPathComponent("STFC-Mod-failed-" + UUID().uuidString + ".app")
-          try FileManager.default.moveItem(at: app, to: failed)
-        }
-        try FileManager.default.moveItem(at: backup, to: app)
+      guard try original.sameObject(staged), try stagedIdentity.sameObject(app) else {
+        throw ModUpdateFailure("The app identities changed during atomic replacement. Recovery files were retained at \(staging.url.path).")
       }
+      try validateContents(app, candidate: prepared.candidate, team: prepared.team)
+      return staged
+    } catch {
+      guard try original.sameObject(staged), try stagedIdentity.sameObject(app) else {
+        throw ModUpdateFailure("A concurrent app change prevented rollback. Recovery files were retained at \(staging.url.path).")
+      }
+      try ModUpdateExchange(staged, app)
+      guard try original.sameObject(app), try stagedIdentity.sameObject(staged) else {
+        throw ModUpdateFailure("Rollback identity could not be confirmed. Recovery files were retained at \(staging.url.path).")
+      }
+      retainRecovery = false
       throw error
     }
     #else
@@ -530,7 +547,7 @@ private enum ModUpdateSystem {
   func check(inspectChannel: ModUpdateChannel, gameApp: URL?) async {
     guard !busy, !installed else { return }
     busy = true; defer { busy = false; progress = nil }
-    if let prepared { try? FileManager.default.removeItem(at: prepared.root) }
+    if let prepared { try? prepared.workspace.removeIfOwned() }
     prepared = nil; candidate = nil; inspected = false; applyProblem = ""
     target = gameApp.flatMap { try? ModUpdateFileIdentity($0) }
     status = "Checking \(inspectChannel.rawValue == "pre" ? "Pre" : "Release") mod updates…"

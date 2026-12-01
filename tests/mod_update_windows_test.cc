@@ -65,6 +65,16 @@ int Cases(int argc, char** argv)
   rejects([] { ValidateRelaunchArguments({"--password", "secret"}); });
   rejects([] { ValidateRelaunchArguments({"-stfc-profile", "display-name"}); });
   ValidateRelaunchArguments({"-stfc-profile", std::string(32, 'a'), "-ccm", "test settings.toml"});
+  const std::vector<std::string> profile_arguments{"-stfc-profile", std::string(32, 'a'), "-logFile",
+                                                   "C:\\Profiles\\Test name\\logs\\Player.log"};
+  auto                           launch = std::vector<std::string>{"C:\\game\\prime.exe"};
+  launch.insert(launch.end(), profile_arguments.begin(), profile_arguments.end());
+  assert(RelaunchArguments(launch) == profile_arguments);
+  assert(RelaunchArguments({"prime.exe", "-ccm", "relative settings.toml", "-logFile", "relative Player.log"})
+         == (std::vector<std::string>{"-ccm", "relative settings.toml", "-logFile", "relative Player.log"}));
+  rejects([] { RelaunchArguments({"prime.exe", "-logFile"}); });
+  rejects([] { ValidateRelaunchArguments({"-logFile", "first.log", "-logFile", "second.log"}); });
+  rejects([] { ValidateRelaunchArguments({"-logFile", "bad\npath"}); });
   assert(!Staged() && !ApplyStaged().empty());
   assert(!VerifyAndStage({}, released).empty() && !Staged());
 

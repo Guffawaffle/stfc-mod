@@ -28,7 +28,7 @@ worker waits for the exact originating process to exit, acquires the existing
 Profiles exclusive installation lease, rechecks the prepared files, and atomically
 replaces the DLL while retaining the previous bytes for recovery. A concurrent
 session prevents replacement. The relaunch preserves the captured working
-directory and profile/configuration arguments. Configuration, profile stores and
+directory and profile/configuration/Unity log arguments. Configuration, profile stores and
 account preferences are outside the transaction.
 
 Applying requires a Profiles-enabled build (`-Dprofiles=true`). The replacement
@@ -51,8 +51,10 @@ downloads the complete installer DMG, verifies its digest and the signed,
 notarized app, and compares its source, build and Profiles metadata. Applying
 requires a trusted installed launcher on a writable local volume, the selected
 game to be closed, and exclusive installation admission. The whole app is
-replaced with a retained previous app and guarded rollback; profile data stays
-in its existing folders.
+exchanged atomically with a verified staged app. The previous app stays in a
+visible `STFC-Mod-recovery-*` folder, with atomic rollback if validation fails;
+profile data stays in its existing folders. Inspection folders retain their
+ownership identity through retirement.
 
 Unsigned/local/CI launchers may inspect packages but cannot replace themselves.
 Reopening the installed launcher is an explicit action. There are no silent

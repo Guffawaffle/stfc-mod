@@ -3,6 +3,9 @@
 //   src/launcher/macos/ModUpdate.swift tests/launcher_mod_update.swift -o /tmp/mod-update-tests && /tmp/mod-update-tests
 // Linux Swift: swiftc -parse-as-library src/launcher/macos/ModUpdate.swift tests/launcher_mod_update.swift -o /tmp/mod-update-tests
 import Foundation
+#if os(macOS)
+import Darwin
+#endif
 
 @main struct ModUpdateTests {
   static func require(_ value: Bool, _ message: String) throws {
@@ -15,6 +18,13 @@ import Foundation
   }
 
   static func main() throws {
+    #if os(macOS)
+    if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--exchange-child" {
+      if CommandLine.arguments[2] == "before" { _exit(71) }
+      try ModUpdateExchange(URL(fileURLWithPath: CommandLine.arguments[3]), URL(fileURLWithPath: CommandLine.arguments[4]))
+      _exit(72) // Deliberate abrupt exit: no Swift/Foundation cleanup after activation.
+    }
+    #endif
     let release = try ModUpdateVersion(tag: "v2.5.0", channel: .release)
     try require(try ModUpdateVersion(tag: "v2.4.99", channel: .release) < release, "Numeric release ordering")
     try require(try ModUpdateVersion(tag: "v2.5.0-rc.2", channel: .pre) < release, "RC precedes final release")
@@ -78,6 +88,28 @@ import Foundation
     try Data("keep".utf8).write(to: foreign)
     try replaced.removeIfOwned()
     try require(files.fileExists(atPath: foreign.path), "Cleanup must not remove a concurrent replacement of its owned folder")
+    for point in ["before", "after"] {
+      let recovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "recovery-")
+      let staged = recovery.url.appendingPathComponent("Previous.app")
+      let installed = parent.appendingPathComponent("Installed-\(point).app")
+      try files.createDirectory(at: staged, withIntermediateDirectories: false)
+      try files.createDirectory(at: installed, withIntermediateDirectories: false)
+      try Data("new".utf8).write(to: staged.appendingPathComponent("payload"))
+      try Data("old".utf8).write(to: installed.appendingPathComponent("payload"))
+      let child = Process()
+      child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+      child.arguments = ["--exchange-child", point, staged.path, installed.path]
+      try child.run(); child.waitUntilExit()
+      try require(child.terminationStatus == (point == "before" ? 71 : 72), "Controlled interruption reached its boundary")
+      let expected = point == "before" ? "old" : "new"
+      try require(try String(contentsOf: installed.appendingPathComponent("payload"), encoding: .utf8) == expected,
+        "Normal app path survives interruption at \(point)")
+      if point == "after" {
+        try require(try String(contentsOf: staged.appendingPathComponent("payload"), encoding: .utf8) == "old", "Recovery keeps prior bytes")
+        try ModUpdateExchange(staged, installed)
+        try require(try String(contentsOf: installed.appendingPathComponent("payload"), encoding: .utf8) == "old", "Atomic rollback restores old app")
+      }
+    }
     #endif
     print("PASS: mod update feed, manifest, channel/version and self-path policy")
   }
