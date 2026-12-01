@@ -880,6 +880,11 @@ enum ModUpdateSystem {
   }
 }
 
+struct ModUpdateInstallChoice: Equatable, Sendable {
+  let identity: UUID
+  let tag: String
+}
+
 @MainActor final class ModUpdateController: ObservableObject {
   @Published private(set) var subscription = ModUpdatePreferences.channel()
   @Published private(set) var busy = false
@@ -892,7 +897,10 @@ enum ModUpdateSystem {
   @Published private(set) var applyProblem = ""
   @Published private(set) var previous: ModUpdateRecoveryChoice?
   @Published private(set) var recoveryProblem = "No previous verified version is recorded."
-  private var prepared: ModUpdatePrepared?
+  private var preparationIdentity = UUID()
+  private var prepared: ModUpdatePrepared? {
+    didSet { preparationIdentity = UUID() }
+  }
   private var target: ModUpdateFileIdentity?
   private let app = Bundle.main.bundleURL.standardizedFileURL
   private var original: ModUpdateFileIdentity?
@@ -904,6 +912,10 @@ enum ModUpdateSystem {
   private let installedRun = Bundle.main.object(forInfoDictionaryKey: "STFCBuildRunID") as? String ?? ""
 
   var canApply: Bool { inspected && !busy && !installed && applyProblem.isEmpty }
+  var installChoice: ModUpdateInstallChoice? {
+    guard canApply, let prepared else { return nil }
+    return ModUpdateInstallChoice(identity: preparationIdentity, tag: prepared.release.tag)
+  }
   var updateAvailable: Bool { candidate != nil && !installed }
   var canChangeSubscription: Bool { !busy && !installed && prepared == nil }
   var primaryLabel: String {
@@ -1056,7 +1068,12 @@ enum ModUpdateSystem {
       }.value
   }
 
-  func apply(resolveGame: @escaping @MainActor () throws -> URL) async {
+  func apply(_ expected: ModUpdateInstallChoice, resolveGame: @escaping @MainActor () throws -> URL) async {
+    guard !busy, !installed else { return }
+    guard installChoice == expected else {
+      report("Review update", "The prepared update changed. Review it and choose Install again.")
+      return
+    }
     guard canApply, let prepared, let original, let originalInfoHash, let target else { return }
     busy = true; defer { busy = false }
     report("Installing…", "Installing the verified launcher.")
@@ -1111,6 +1128,7 @@ struct ModUpdatePanel: View {
   @ObservedObject var update: ModUpdateController
   let gameApp: @MainActor () throws -> URL
   @State private var confirmApply = false
+  @State private var installSelection: ModUpdateInstallChoice?
   @State private var restoreSelection: ModUpdateRecoveryChoice?
   @State private var moreOptions = false
 
@@ -1125,7 +1143,11 @@ struct ModUpdatePanel: View {
         Spacer()
         Button(update.primaryLabel) {
           if update.installed { update.reopen() }
-          else if update.inspected { restoreSelection = nil; confirmApply = true }
+          else if update.inspected {
+            restoreSelection = nil
+            installSelection = update.installChoice
+            confirmApply = installSelection != nil
+          }
           else if update.candidate != nil { Task { await update.download() } }
           else { Task { await update.check(gameApp: try? gameApp()) } }
         }.disabled(!update.primaryEnabled).keyboardShortcut(.defaultAction)
@@ -1162,6 +1184,7 @@ struct ModUpdatePanel: View {
                 Text("Previous: \(previous.tag)")
                 Spacer()
                 Button("Restore…") {
+                  installSelection = nil
                   restoreSelection = previous
                   confirmApply = true
                 }.disabled(update.busy || update.installed)
@@ -1182,11 +1205,11 @@ struct ModUpdatePanel: View {
     }
     .padding(24).frame(width: 560)
     .task { await update.refreshRecovery(gameApp: try? gameApp()) }
-    .alert(restoreSelection.map { "Restore \($0.tag)?" } ?? "Install the verified mod update?", isPresented: $confirmApply) {
+    .alert(restoreSelection.map { "Restore \($0.tag)?" } ?? installSelection.map { "Install \($0.tag)?" } ?? "Install the verified mod update?", isPresented: $confirmApply) {
       if let selection = restoreSelection {
         Button("Restore") { Task { await update.restore(selection, resolveGame: gameApp) } }
-      } else {
-        Button("Install") { Task { await update.apply(resolveGame: gameApp) } }
+      } else if let selection = installSelection {
+        Button("Install") { Task { await update.apply(selection, resolveGame: gameApp) } }
       }
       Button("Cancel", role: .cancel) {}
     } message: {
