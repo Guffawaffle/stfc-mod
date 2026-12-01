@@ -119,7 +119,9 @@ verified backup without starting the game. It does not relaunch the game for
 you. If a verified restore is unavailable, reinstall an official download using
 the platform steps above. Keep your existing profile folders and TOML files.
 
-Updates that require a different Profiles component and DEV builds remain
+Windows updates that require a different Profiles component remain manual
+installs. Mac replaces its bundled component with the complete app; a revision
+change can make the previous app unavailable through Restore. DEV builds remain
 manual installs. The Windows single-DLL manual download remains supported.
 Interruption and power-loss recovery are still being qualified in this preview;
 atomic replacement alone does not guarantee usable restore history.
