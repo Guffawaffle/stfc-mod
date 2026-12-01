@@ -14,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 
@@ -64,7 +65,12 @@ int main()
     assert(registered.emplace(key.section, key.name).second);
     return writer.Register(key.section, key.name, Initial(startup, key));
   }));
-  assert(registered.size() == 20);
+  assert(registered.size() == 21);
+  assert(registered.contains({"graphics", "ui_scale_menu"}));
+  const auto& menu_definition = gameplay_settings::scales.at(static_cast<std::size_t>(gameplay_settings::Scale::Menu));
+  assert(std::string_view(menu_definition.identity.section) == "graphics"
+         && std::string_view(menu_definition.identity.name) == "ui_scale_menu"
+         && menu_definition.identity.delay == 250ms);
   assert(writer.Submit("graphics", "not_registered", 1.0) == 0);
   std::map<std::pair<std::string, std::string>, Value> desired;
   std::size_t                                          submissions = 0;
@@ -86,6 +92,7 @@ int main()
   const auto before_native = submissions;
   assert(!gameplay_settings::AdjustScale(native, 0.05f, true, gameplay_settings::Scale::Interface, submit).applied);
   assert(!gameplay_settings::AdjustScale(native, 0.05f, true, gameplay_settings::Scale::Viewer, submit).applied);
+  assert(!gameplay_settings::AdjustScale(native, 0.05f, true, gameplay_settings::Scale::Menu, submit).applied);
   assert(native == 0 && submissions == before_native);
   auto ship = gameplay_settings::AdjustScale(native, 0.05f, true, gameplay_settings::Scale::Ship, submit);
   assert(ship.applied && native == 0.1f); // Ship zero does not share the native-scale exemption.
@@ -95,6 +102,57 @@ int main()
   assert(viewed.value == 1.0f + 0.05f * 0.25f);
   assert(gameplay_settings::AdjustScale(model, 0.2f, true, gameplay_settings::Scale::Ship, submit).value == 20.0f);
   assert(gameplay_settings::AdjustScale(model, 100.0f, false, gameplay_settings::Scale::Ship, submit).value == 0.1f);
+  float menu = 0.6f;
+  assert(gameplay_settings::AdjustScale(menu, 0.2f, true, gameplay_settings::Scale::Menu, submit).value == 0.8f);
+  assert(desired.at({"graphics", "ui_scale_menu"}) == Value{0.8});
+  for (const auto [option, maximum] :
+       {std::pair{gameplay_settings::Scale::Interface, 2.0f}, std::pair{gameplay_settings::Scale::Viewer, 2.0f},
+        std::pair{gameplay_settings::Scale::Ship, 20.0f}, std::pair{gameplay_settings::Scale::Menu, 2.0f}}) {
+    const auto infinity = std::numeric_limits<float>::infinity();
+    const auto nan      = std::numeric_limits<float>::quiet_NaN();
+    for (const auto up : {false, true}) {
+      for (const auto step : {nan, infinity, -infinity, -0.05f, 0.0f}) {
+        float      value  = 1.2f;
+        const auto before = submissions;
+        const auto change = gameplay_settings::AdjustScale(value, step, up, option, submit);
+        assert(!change.applied && value == 1.2f && change.value == 1.2f && submissions == before);
+      }
+      for (const auto initial : {nan, infinity, -infinity}) {
+        auto       value  = initial;
+        const auto before = submissions;
+        const auto change =
+            gameplay_settings::AdjustScale(value, std::numeric_limits<float>::max(), up, option, submit);
+        assert(!change.applied && std::bit_cast<uint32_t>(value) == std::bit_cast<uint32_t>(initial)
+               && submissions == before);
+      }
+    }
+    {
+      auto       value  = std::numeric_limits<float>::max();
+      const auto before = submissions;
+      const auto change = gameplay_settings::AdjustScale(value, value, true, option, submit);
+      assert(!change.applied && value == std::numeric_limits<float>::max() && submissions == before);
+    }
+    for (const auto [initial, up] : {std::pair{maximum, true}, std::pair{0.1f, false}, std::pair{maximum + 1.25f, true},
+                                     std::pair{0.05f, false}}) {
+      auto       value  = initial;
+      const auto before = submissions;
+      const auto change = gameplay_settings::AdjustScale(value, 0.05f, up, option, submit);
+      assert(!change.applied && value == initial && change.value == initial && submissions == before);
+    }
+    for (const auto [initial, up] : {std::pair{maximum + 1.25f, false}, std::pair{0.05f, true}}) {
+      const auto tiny_step = up ? 1e-12f : 1e-8f;
+      for (const auto step : {0.0f, tiny_step}) {
+        auto       value  = initial;
+        const auto before = submissions;
+        const auto change = gameplay_settings::AdjustScale(value, step, up, option, submit);
+        assert(!change.applied && value == initial && change.value == initial && submissions == before);
+      }
+    }
+  }
+  menu                         = 1.95f;
+  const auto before_menu_limit = submissions;
+  const auto menu_limit = gameplay_settings::AdjustScale(menu, 0.05f, true, gameplay_settings::Scale::Menu, submit);
+  assert(menu_limit.applied && menu == 2.0f && submissions == before_menu_limit + 1);
   // The native consumer separately asserts its actual enum has this ordering.
   int mode = 0;
   assert(gameplay_settings::CycleWarp(mode, submit) && mode == 1);
@@ -156,10 +214,17 @@ int main()
   config_edit::RuntimeConfigWriter number_writer(number_path);
   assert(number_writer.Register("graphics", "threshold", Value{0.5}));
   bool first_number = true;
-  for (const auto [value, token] : std::initializer_list<std::pair<float, const char*>>{
-           {.55f, "0.55"}, {.7f, "0.7"}, {.26f, "0.26"}, {.1234567f, "0.1234567"},
-           {std::numeric_limits<float>::denorm_min(), nullptr}, {std::numeric_limits<float>::max(), nullptr},
-           {-0.0f, "-0.0"}, {.55f, "0.55"}, {.55f, "0.55"}, {.7f, "0.7"}}) {
+  for (const auto [value, token] :
+       std::initializer_list<std::pair<float, const char*>>{{.55f, "0.55"},
+                                                            {.7f, "0.7"},
+                                                            {.26f, "0.26"},
+                                                            {.1234567f, "0.1234567"},
+                                                            {std::numeric_limits<float>::denorm_min(), nullptr},
+                                                            {std::numeric_limits<float>::max(), nullptr},
+                                                            {-0.0f, "-0.0"},
+                                                            {.55f, "0.55"},
+                                                            {.55f, "0.55"},
+                                                            {.7f, "0.7"}}) {
     if (!first_number)
       assert(number_writer.Resume());
     first_number = false;
@@ -168,7 +233,7 @@ int main()
     assert(!number_writer.HasFailures());
     const auto number_text = ReadConfigText(number_path);
     const auto number_file = toml::parse(number_text);
-    const auto restored = number_file["graphics"]["threshold"].value<float>();
+    const auto restored    = number_file["graphics"]["threshold"].value<float>();
     assert(restored && std::bit_cast<uint32_t>(*restored) == std::bit_cast<uint32_t>(value));
     const auto status = number_writer.GetStatus("graphics", "threshold");
     assert(status.outcome == config_edit::Outcome::Saved || status.outcome == config_edit::Outcome::AlreadySaved);
@@ -176,9 +241,8 @@ int main()
       assert(number_text.find(std::string("threshold = ") + token + " # keep") != number_text.npos);
     assert(number_file["unrelated"]["value"].value<std::string>() == "untouched");
   }
-  const auto before_external_number = ReadConfigText(number_path);
-  const std::string external_number =
-      "[graphics]\nthreshold = 0.45 # external\n[unrelated]\nvalue = 'untouched'\n";
+  const auto        before_external_number = ReadConfigText(number_path);
+  const std::string external_number = "[graphics]\nthreshold = 0.45 # external\n[unrelated]\nvalue = 'untouched'\n";
   assert(ReplaceConfigText(number_path, external_number, before_external_number));
   assert(number_writer.Resume());
   assert(number_writer.Submit("graphics", "threshold", config_number::ForToml(.26f)));

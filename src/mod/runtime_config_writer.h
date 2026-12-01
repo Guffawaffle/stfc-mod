@@ -10,13 +10,16 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <span>
 #include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace config_edit
 {
 // One owner for the configured file. Registration retains the startup semantic
-// value, even when another key has already started the worker.
+// value; an explicitly accepted external reload can later adopt a new base.
 class RuntimeConfigWriter
 {
 public:
@@ -32,6 +35,25 @@ public:
     bool                 registered = false;
     std::optional<Value> subject; // Value described by this revision, including pending/failed attempts.
   };
+  struct ReloadObservation {
+    bool                              registered = false, busy = false;
+    std::uint64_t                     version = 0;
+    std::optional<Value>              acknowledged;
+    bool                              acknowledged_representable = true;
+    std::vector<std::optional<Value>> owned_values;
+    std::uint64_t                     acknowledgement = 1;
+    Status                            status;
+  };
+  struct ReloadVersion {
+    std::pair<std::string, std::string> identity;
+    std::uint64_t                       version = 0;
+  };
+  struct ExternalValue {
+    std::pair<std::string, std::string> identity;
+    std::uint64_t                       version = 0;
+    std::optional<Value>                value;
+    bool                                representable = true;
+  };
   explicit RuntimeConfigWriter(std::filesystem::path path, Reporter report = nullptr);
   ~RuntimeConfigWriter(); // Tests/explicit owners only; game adapter has process lifetime.
   // Idempotent for known keys: a repeated registration never rebases its value.
@@ -40,9 +62,18 @@ public:
   std::uint64_t Submit(std::string section, std::string key, Value desired, std::chrono::milliseconds delay = {});
   void          Stop(bool cancel_pending);
   // Publish force-close cancellation before native deadline setup, without a lock.
-  void          RequestCancelPending();
-  Completion    LastCompletion();
-  Status        GetStatus(std::string_view section, std::string_view key);
+  void       RequestCancelPending();
+  Completion LastCompletion();
+  Status     GetStatus(std::string_view section, std::string_view key);
+  // Read-only receipts for a reload captured before disk I/O. Owned values
+  // distinguish our earlier queued/in-flight writes from external edits.
+  ReloadObservation ObserveReload(std::string_view section, std::string_view key);
+  // The caller supplies only manually changed values accepted by its reload
+  // transaction. Check before activation; commit afterwards, without I/O or
+  // allocation. Both reject affected work and stale per-key versions atomically.
+  bool CanAdoptExternal(std::span<const ExternalValue> values,
+                        std::span<const ReloadVersion> observations = {}) noexcept;
+  bool AdoptExternal(std::span<ExternalValue> values, std::span<const ReloadVersion> observations = {}) noexcept;
   std::uint64_t StatusSequence() const
   { return status_sequence_.load(); }
   bool HasWork() const
@@ -74,7 +105,11 @@ private:
     std::optional<Value> value;
     bool                 failed = false;
     Status               status;
+    bool                 representable   = true;
+    std::uint64_t        version         = 1;
+    std::uint64_t        acknowledgement = 1;
   };
+  bool CanAdoptExternalLocked(std::span<const ExternalValue> values, std::span<const ReloadVersion> observations) const;
   std::map<Key, Saved>       saved_;
   Reporter                   report_;
   TomlEditor                 editor_;
@@ -82,6 +117,7 @@ private:
   std::condition_variable    wake_;
   std::thread                worker_;
   std::map<Key, Pending>     pending_;
+  std::optional<Pending>     in_flight_;
   Completion                 completion_;
   std::uint64_t              revision_ = 0;
   bool                       stopping_ = false;

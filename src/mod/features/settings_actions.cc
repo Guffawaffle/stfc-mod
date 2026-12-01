@@ -697,6 +697,17 @@ void RebindActionPresentation(SettingsActionWidget* widget, const std::shared_pt
   }
   ReleaseAction(widget);
 }
+ActionSetting::Presentation ReadSettingsActionPresentation(ActionSetting& action, size_t index)
+{
+  auto presentation = action.Read(index);
+  if (!presentation.visible || !action.status || !action.save_status)
+    return presentation;
+  // The native value donor truncates at one line. Keep its multiplier/value
+  // intact and put status inline with the wider label, without changing pooled layout.
+  presentation.label += SaveStatusSuffix(action.status(), action.save_status().state,
+                                         presentation.label.empty() ? "" : " — ");
+  return presentation;
+}
 void RenderAction(SettingsActionWidget* widget, const std::shared_ptr<SettingsActionView>& view)
 {
   if (!SameAction(widget, view) || view->rendering || view->invoking)
@@ -717,7 +728,7 @@ void RenderAction(SettingsActionWidget* widget, const std::shared_ptr<SettingsAc
     RebindActionPresentation(widget, view);
     return false;
   };
-  const auto presentation = view->action->Read(view->index);
+  const auto presentation = ReadSettingsActionPresentation(*view->action, view->index);
   if (!current())
     return;
   const std::array text{presentation.label, presentation.button, presentation.value};
@@ -967,7 +978,7 @@ void InvokeAction(Il2CppObject* token, const MethodInfo*)
       { flag = false; }
     } done{view->invoking};
     try {
-      const auto presentation = view->action->Read(view->index);
+      const auto presentation = ReadSettingsActionPresentation(*view->action, view->index);
       const bool enabled = presentation.actionable()
                            && view->applied == std::array{presentation.label, presentation.button, presentation.value};
       if (enabled && view->action->invoke && SameAction(widget, view)

@@ -21,9 +21,24 @@ inline void ResumeAfterQuitVeto()
 #include <map>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
+
+struct Config {
+  struct Control {
+    bool save_settings = true;
+  } control;
+  inline static unsigned reads = 0;
+  static Config&         Get()
+  {
+    ++reads;
+    static Config config;
+    return config;
+  }
+};
 
 namespace spdlog
 {
@@ -39,12 +54,97 @@ struct RuntimeConfigWriter {
     bool                 pending = false, registered = true;
     std::optional<Value> subject;
   };
-  std::uint64_t StatusSequence() const
+  struct ReloadObservation {
+    bool                              registered = false, busy = false;
+    std::uint64_t                     version = 0;
+    std::optional<Value>              acknowledged;
+    bool                              acknowledged_representable = true;
+    std::vector<std::optional<Value>> owned_values;
+    bool                              neutral         = false;
+    std::uint64_t                     acknowledgement = 1;
+    Status                            status;
+  };
+  struct ExternalValue {
+    std::pair<std::string, std::string> identity;
+    std::uint64_t                       version;
+    std::optional<Value>                value;
+    bool                                representable = true;
+  };
+  struct ReloadVersion {
+    std::pair<std::string, std::string> identity;
+    std::uint64_t                       version;
+  };
+  std::map<std::pair<std::string, std::string>, ReloadObservation> reload;
+  std::uint64_t                                                    StatusSequence() const
   { return submissions; }
-  bool Register(std::string, std::string, std::optional<Value>)
-  { return !stopped; }
-  Status GetStatus(std::string_view, std::string_view) const
-  { return {submissions, failures ? Outcome::IoError : Outcome::Saved, work, true, desired}; }
+  bool Register(std::string section, std::string key, std::optional<Value> initial)
+  {
+    if (stopped)
+      return false;
+    reload.try_emplace({std::move(section), std::move(key)},
+                       ReloadObservation{true, false, 1, initial, true, {initial}});
+    return true;
+  }
+  Status GetStatus(std::string_view section, std::string_view key) const
+  {
+    if (const auto found = reload.find({std::string(section), std::string(key)});
+        found != reload.end() && found->second.neutral)
+      return {0, Outcome::AlreadySaved, false, true, {}};
+    return {submissions, failures ? Outcome::IoError : Outcome::Saved, work, true, desired};
+  }
+  ReloadObservation ObserveReload(std::string_view section, std::string_view key)
+  {
+    const auto found = reload.find({std::string(section), std::string(key)});
+    if (found == reload.end()) {
+      ReloadObservation result;
+      result.status = GetStatus(section, key);
+      return result;
+    }
+    auto& result = found->second;
+    if (result.busy && !work) {
+      result.busy = false;
+      if (!failures) {
+        result.acknowledged = result.owned_values.back();
+        ++result.acknowledgement;
+      }
+      result.owned_values = {result.acknowledged};
+      ++result.version;
+    }
+    result.status = GetStatus(section, key);
+    return result;
+  }
+  bool CanAdoptExternal(std::span<const ExternalValue> values,
+                        std::span<const ReloadVersion> observations = {}) noexcept
+  {
+    if ((stopped || cancelled) && (!values.empty() || !observations.empty()))
+      return false;
+    for (const auto& observation : observations) {
+      const auto found = reload.find(observation.identity);
+      if (found == reload.end() || found->second.busy || found->second.version != observation.version)
+        return false;
+    }
+    for (const auto& value : values) {
+      const auto found = reload.find(value.identity);
+      if (found == reload.end() || found->second.busy || found->second.version != value.version)
+        return false;
+    }
+    return true;
+  }
+  bool AdoptExternal(std::span<ExternalValue> values, std::span<const ReloadVersion> observations = {}) noexcept
+  {
+    if (!CanAdoptExternal(values, observations))
+      return false;
+    for (auto& value : values) {
+      auto& target                      = reload.find(value.identity)->second;
+      target.acknowledged               = std::move(value.value);
+      target.acknowledged_representable = value.representable;
+      target.owned_values.clear();
+      target.neutral = true;
+      ++target.version;
+      ++target.acknowledgement;
+    }
+    return true;
+  }
   std::optional<Value> desired;
   bool                 failures = false;
   bool                 HasFailures() const
@@ -84,8 +184,20 @@ struct RuntimeConfigWriter {
   { return handle; }
   unsigned Submit(const char*)
   { return stopped || failures ? 0 : ++submissions; }
-  unsigned Submit(const char*, const char*, Value value, std::chrono::milliseconds)
+  unsigned Submit(const char* section, const char* key, Value value, std::chrono::milliseconds)
   {
+    if (const auto found = reload.find({section, key}); found != reload.end() && !stopped && !failures) {
+      auto& observed        = found->second;
+      observed.busy         = work;
+      observed.neutral      = false;
+      observed.owned_values = {observed.acknowledged, value};
+      if (!work) {
+        observed.acknowledged = value;
+        ++observed.acknowledgement;
+        observed.owned_values = {value}; // A completed write is no longer an in-flight candidate.
+      }
+      ++observed.version;
+    }
     desired = std::move(value);
     return Submit("");
   }

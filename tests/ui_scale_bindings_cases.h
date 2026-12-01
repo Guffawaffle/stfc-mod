@@ -28,9 +28,10 @@ HCURSOR UiScaleFixtureSetCursor(HCURSOR)
 #endif
 } // namespace
 
-// The top-level shortcut fixture already defines these three exports as sinks.
+// The top-level shortcut fixture already defines these exports as sinks.
 // Compile this feature's actual definitions under private fixture names.
 #define AdjustUiScale UiScaleConsumerAdjust
+#define CurrentUiScaleContext UiScaleConsumerContext
 #define AdjustUiViewerScale UiScaleConsumerAdjustViewer
 #define AdjustUiShipScale UiScaleConsumerAdjustShip
 #define SetUiShipScale UiScaleConsumerSetShip
@@ -52,6 +53,7 @@ HCURSOR UiScaleFixtureSetCursor(HCURSOR)
 #undef AdjustUiShipScale
 #undef AdjustUiViewerScale
 #undef AdjustUiScale
+#undef CurrentUiScaleContext
 
 namespace
 {
@@ -83,6 +85,11 @@ struct UiScaleCanvasObject {
   bool               in_transition     = false;
   VisibilityState    state             = VisibilityState::Visible;
   bool               requested_visible = true;
+  il2cpp::Object*    context           = nullptr;
+  int32_t            instance_id       = visual_id;
+  bool               exclusive         = false;
+  bool               active            = true;
+  bool               fail_active       = false;
 };
 struct UiScaleRectObject {
   UiScaleTransformObject transform;
@@ -120,8 +127,30 @@ struct UiScaleVector2Box {
   Il2CppObject   header;
   unity::Vector2 value{};
 } ui_scale_position_box;
-const MethodInfo *ui_scale_normalized_method = nullptr, *ui_scale_notify_method = nullptr;
-int               ui_scale_scroller_scans = 0, ui_scale_position_reads = 0;
+const MethodInfo *               ui_scale_normalized_method = nullptr, *ui_scale_notify_method = nullptr;
+int                              ui_scale_scroller_scans = 0, ui_scale_position_reads = 0;
+Il2CppObject                     ui_scale_sections{};
+SectionID                        ui_scale_section          = SectionID::Navigation_System;
+bool                             ui_scale_section_changing = false;
+std::array<CanvasController*, 7> ui_scale_foreground{};
+std::vector<int32_t>             ui_scale_foreground_queries;
+int32_t                          ui_scale_foreground_failure = -1;
+
+Il2CppObject* UiScaleSections(const MethodInfo*)
+{ return &ui_scale_sections; }
+SectionID UiScaleSection(Il2CppObject*, const MethodInfo*)
+{ return ui_scale_section; }
+bool UiScaleSectionChanging(Il2CppObject*, const MethodInfo*)
+{ return ui_scale_section_changing; }
+CanvasController* UiScaleForeground(int32_t priority, bool visible_only, const MethodInfo*)
+{
+  Require(visible_only && priority >= 0 && priority < 7,
+          "foreground context queries a known visible-only native layer");
+  ui_scale_foreground_queries.push_back(priority);
+  if (priority == ui_scale_foreground_failure)
+    throw Il2CppExceptionWrapper(&thrown);
+  return ui_scale_foreground[priority];
+}
 
 Il2CppObject* UiScaleScrollerInvoke(const MethodInfo* method, void* target, void** args, Il2CppException**,
                                     bool& handled)
@@ -169,10 +198,21 @@ unity::Transform* UiScaleCanvasTransform(unity::Component* canvas, const MethodI
 { return reinterpret_cast<UiScaleCanvasObject*>(canvas)->transform; }
 Il2CppString* UiScaleCanvasName(CanvasController* canvas, const MethodInfo*)
 { return reinterpret_cast<UiScaleCanvasObject*>(canvas)->name; }
+int32_t UiScaleCanvasId(CanvasController* canvas, const MethodInfo*)
+{ return reinterpret_cast<UiScaleCanvasObject*>(canvas)->instance_id; }
 bool UiScaleCanvasVisible(CanvasController* canvas, const MethodInfo*)
 { return reinterpret_cast<UiScaleCanvasObject*>(canvas)->visible; }
-il2cpp::Object* UiScaleCanvasContext(CanvasController*, const MethodInfo*)
-{ return nullptr; }
+bool UiScaleCanvasExclusive(CanvasController* canvas, const MethodInfo*)
+{ return reinterpret_cast<UiScaleCanvasObject*>(canvas)->exclusive; }
+bool UiScaleCanvasActive(CanvasController* canvas, const MethodInfo*)
+{
+  auto* value = reinterpret_cast<UiScaleCanvasObject*>(canvas);
+  if (value->fail_active)
+    throw Il2CppExceptionWrapper(&thrown);
+  return value->active;
+}
+il2cpp::Object* UiScaleCanvasContext(CanvasController* canvas, const MethodInfo*)
+{ return reinterpret_cast<UiScaleCanvasObject*>(canvas)->context; }
 unity::Transform* UiScaleParent(unity::Transform* transform, const MethodInfo*)
 { return reinterpret_cast<UiScaleRectObject*>(transform)->parent; }
 unity::Vector2 UiScaleDelta(unity::RectTransform* transform, const MethodInfo*)
@@ -235,16 +275,28 @@ void UiScaleNativeCases(std::string_view mode)
   ResetUiScaleState();
   const bool missing_local = mode == "scale-missing-local";
   Require(missing_local || mode == "scale-native", "unknown scale fixture mode");
-  auto& transform_class      = Define("UnityEngine", "Transform", IL2CPP_TYPE_CLASS, &unity_object_class);
-  auto& rect_transform_class = Define("UnityEngine", "RectTransform", IL2CPP_TYPE_CLASS, &transform_class);
-  auto& vector2_class        = Define("UnityEngine", "Vector2", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(unity::Vector2));
-  auto& rect_class           = Define("UnityEngine", "Rect", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(unity::Rect));
-  auto& selector_class       = Define("Digit.Prime.Navigation", "FleetMeshSelector", IL2CPP_TYPE_CLASS, &object_class);
-  auto& screen_class         = Define("Digit.Client.UI", "ScreenManager", IL2CPP_TYPE_CLASS, &unity_object_class);
-  auto& canvas_class         = Define("Digit.Client.UI", "CanvasController", IL2CPP_TYPE_CLASS, &component_class);
-  auto& scaler_class         = Define("UnityEngine.UI", "CanvasScaler", IL2CPP_TYPE_CLASS, &unity_object_class);
-  auto& loaded = AddMethod(selector_class, "get_LoadedObject", reinterpret_cast<void*>(&UiScaleLoadedObject),
-                           T(game_object_class), {});
+  auto&       transform_class      = Define("UnityEngine", "Transform", IL2CPP_TYPE_CLASS, &unity_object_class);
+  auto&       rect_transform_class = Define("UnityEngine", "RectTransform", IL2CPP_TYPE_CLASS, &transform_class);
+  auto&       vector2_class  = Define("UnityEngine", "Vector2", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(unity::Vector2));
+  auto&       rect_class     = Define("UnityEngine", "Rect", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(unity::Rect));
+  auto&       selector_class = Define("Digit.Prime.Navigation", "FleetMeshSelector", IL2CPP_TYPE_CLASS, &object_class);
+  auto&       screen_class   = Define("Digit.Client.UI", "ScreenManager", IL2CPP_TYPE_CLASS, &unity_object_class);
+  auto&       behaviour_class = Define("UnityEngine", "Behaviour", IL2CPP_TYPE_CLASS, &component_class);
+  auto&       canvas_class    = Define("Digit.Client.UI", "CanvasController", IL2CPP_TYPE_CLASS, &behaviour_class);
+  auto&       hub_class       = Define("Digit.Client.Core", "Hub", IL2CPP_TYPE_CLASS, &object_class);
+  auto&       sections_class  = Define("Digit.Client.Sections", "SectionManager", IL2CPP_TYPE_CLASS, &object_class);
+  const auto& sections_get    = AddMethod(hub_class, "get_SectionManager", reinterpret_cast<void*>(&UiScaleSections),
+                                          T(sections_class), {}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddProperty(hub_class, "SectionManager", &sections_get);
+  AddMethod(sections_class, "get_CurrentSection", reinterpret_cast<void*>(&UiScaleSection), T(int_class), {});
+  AddMethod(sections_class, "get_IsSectionChangeInProgress", reinterpret_cast<void*>(&UiScaleSectionChanging),
+            T(bool_class), {});
+  AddMethod(screen_class, "GetTopCanvas", reinterpret_cast<void*>(&UiScaleForeground), T(canvas_class),
+            {T(int_class), T(bool_class)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  ui_scale_sections.klass = &sections_class.klass;
+  auto& scaler_class      = Define("UnityEngine.UI", "CanvasScaler", IL2CPP_TYPE_CLASS, &unity_object_class);
+  auto& loaded            = AddMethod(selector_class, "get_LoadedObject", reinterpret_cast<void*>(&UiScaleLoadedObject),
+                                      T(game_object_class), {});
   AddProperty(selector_class, "LoadedObject", &loaded);
   auto& object_transform = AddMethod(game_object_class, "get_transform",
                                      reinterpret_cast<void*>(&UiScaleObjectTransform), T(transform_class), {});
@@ -267,9 +319,14 @@ void UiScaleNativeCases(std::string_view mode)
   auto& canvas_name =
       AddMethod(canvas_class, "get_name", reinterpret_cast<void*>(&UiScaleCanvasName), T(string_class), {});
   AddProperty(canvas_class, "name", &canvas_name);
+  AddMethod(canvas_class, "GetInstanceID", reinterpret_cast<void*>(&UiScaleCanvasId), T(int_class), {});
   auto& canvas_visible =
       AddMethod(canvas_class, "get_Visible", reinterpret_cast<void*>(&UiScaleCanvasVisible), T(bool_class), {});
   AddProperty(canvas_class, "Visible", &canvas_visible);
+  AddMethod(canvas_class, "get_ExclusiveInput", reinterpret_cast<void*>(&UiScaleCanvasExclusive), T(bool_class), {});
+  const auto& canvas_active = AddMethod(behaviour_class, "get_isActiveAndEnabled",
+                                        reinterpret_cast<void*>(&UiScaleCanvasActive), T(bool_class), {});
+  AddProperty(behaviour_class, "isActiveAndEnabled", &canvas_active);
   auto& canvas_context =
       AddMethod(canvas_class, "get_Context", reinterpret_cast<void*>(&UiScaleCanvasContext), T(object_class), {});
   AddProperty(canvas_class, "Context", &canvas_context);
@@ -499,6 +556,107 @@ void UiScaleNativeCases(std::string_view mode)
   menu_rect.delta           = {-20, -40};
   UiScaleCanvasObject menu{
       {&canvas_class.klass}, InstantWarpString("Store_Canvas"), reinterpret_cast<unity::Transform*>(&menu_rect)};
+  UiScaleCanvasObject dialog{
+      {&canvas_class.klass}, InstantWarpString("RewardDialog_Canvas"), reinterpret_cast<unity::Transform*>(&menu_rect)};
+  Il2CppObject        navigation_context{&warp_context_class.klass};
+  UiScaleCanvasObject interaction{
+      {&canvas_class.klass}, InstantWarpString("Generic_Canvas"), reinterpret_cast<unity::Transform*>(&menu_rect)};
+  interaction.context = reinterpret_cast<il2cpp::Object*>(&navigation_context);
+  Require(IsHudScaleCanvas(reinterpret_cast<CanvasController*>(&interaction),
+                           reinterpret_cast<unity::RectTransform*>(&menu_rect)),
+          "the map interaction context uses HUD rendering even under a generic canvas name");
+  interaction.name    = InstantWarpString("NavigationInteractionUI");
+  interaction.context = nullptr;
+  Require(IsHudScaleCanvas(reinterpret_cast<CanvasController*>(&interaction),
+                           reinterpret_cast<unity::RectTransform*>(&menu_rect)),
+          "native map interaction rendering remains HUD when its transient context is cleared");
+  UiScaleCanvasObject loading{
+      {&canvas_class.klass}, InstantWarpString("Loading_Canvas"), reinterpret_cast<unity::Transform*>(&menu_rect)};
+  UiScaleCanvasObject banner{
+      {&canvas_class.klass}, InstantWarpString("SystemInfo_Canvas"), reinterpret_cast<unity::Transform*>(&menu_rect)};
+  ui_scale_foreground[0] = reinterpret_cast<CanvasController*>(&banner);
+  ui_scale_foreground[1] = reinterpret_cast<CanvasController*>(&loading);
+  ui_scale_foreground[2] = reinterpret_cast<CanvasController*>(&dialog);
+  for (const auto section : {SectionID::Navigation_System, SectionID::Navigation_Galaxy, SectionID::Starbase_Interior,
+                             SectionID::Starbase_Exterior}) {
+    ui_scale_section = section;
+    ui_scale_foreground_queries.clear();
+    const auto foreground = UiScaleConsumerContext();
+    Require(foreground.group == UiScaleGroup::Hud && foreground.canvas_id == 0,
+            "loading, entry banners and passive dialogs cannot change map/station shortcut ownership");
+  }
+  Require(ui_scale_foreground_queries == std::vector<int32_t>{5, 2},
+          "scale routing inspects modal layers without querying the loading or entry-banner layers");
+  ui_scale_section = SectionID::Navigation_System;
+  dialog.exclusive = true;
+  auto foreground  = UiScaleConsumerContext();
+  Require(foreground.group == UiScaleGroup::Menu && foreground.canvas_id == dialog.instance_id,
+          "an active visible exclusive dialog owns menu scaling above the current map activity");
+  dialog.active = false;
+  foreground    = UiScaleConsumerContext();
+  Require(foreground.group == UiScaleGroup::Hud && foreground.canvas_id == 0,
+          "an inactive exclusive dialog cannot take scale shortcut ownership");
+  dialog.active      = true;
+  dialog.fail_active = true;
+  Require(UiScaleConsumerContext().group == UiScaleGroup::None,
+          "an unavailable canonical Behaviour activity observation cannot be treated as confirmed inactivity");
+  dialog.fail_active = false;
+  dialog.visible     = false;
+  foreground         = UiScaleConsumerContext();
+  Require(foreground.group == UiScaleGroup::Hud && foreground.canvas_id == 0,
+          "a hidden exclusive dialog cannot take scale shortcut ownership");
+  dialog.visible       = true;
+  dialog.in_transition = true;
+  Require(UiScaleConsumerContext().group == UiScaleGroup::None,
+          "a transitioning exclusive dialog declines shortcut ownership until its input state is stable");
+  dialog.in_transition = false;
+  UiScaleCanvasObject error{
+      {&canvas_class.klass}, InstantWarpString("Error_Canvas"), reinterpret_cast<unity::Transform*>(&menu_rect)};
+  error.exclusive        = true;
+  error.instance_id      = 303;
+  ui_scale_foreground[5] = reinterpret_cast<CanvasController*>(&error);
+  ui_scale_foreground_queries.clear();
+  foreground = UiScaleConsumerContext();
+  Require(foreground.group == UiScaleGroup::Menu && foreground.canvas_id == error.instance_id
+              && ui_scale_foreground_queries == std::vector<int32_t>{5},
+          "an exclusive error modal takes precedence over an exclusive dialog");
+  ui_scale_foreground[5] = nullptr;
+  dialog.exclusive       = false;
+  menu.name              = InstantWarpString("ShipManagement_Canvas");
+  ui_scale_section       = SectionID::ShipManagement_Details;
+  ui_scale_foreground[0] = reinterpret_cast<CanvasController*>(&menu);
+  ui_scale_foreground_queries.clear();
+  foreground = UiScaleConsumerContext();
+  Require(
+      !IsHudScaleCanvas(reinterpret_cast<CanvasController*>(&menu), reinterpret_cast<unity::RectTransform*>(&menu_rect))
+          && foreground.group == UiScaleGroup::Menu && foreground.canvas_id == 0,
+      "Ship Management remains a menu while passive notifications are visible");
+  ui_scale_section = SectionID::GameSettings;
+  Require(UiScaleConsumerContext().group == UiScaleGroup::Menu,
+          "Settings keeps menu shortcut ownership independently of permanent canvases");
+  ui_scale_section          = SectionID::Navigation_System;
+  ui_scale_section_changing = true;
+  ui_scale_foreground_queries.clear();
+  Require(UiScaleConsumerContext().group == UiScaleGroup::None && ui_scale_foreground_queries.empty(),
+          "a section transition cannot choose a shortcut target from outgoing canvases");
+  ui_scale_section_changing = false;
+  ui_scale_section          = SectionID::AppInit;
+  Require(UiScaleConsumerContext().group == UiScaleGroup::None && ui_scale_foreground_queries.empty(),
+          "startup has no activity scale target");
+  ui_scale_section            = SectionID::Navigation_System;
+  ui_scale_foreground_failure = 5;
+  Require(UiScaleConsumerContext().group == UiScaleGroup::None
+              && ui_scale_foreground_queries == std::vector<int32_t>{5},
+          "an unavailable error-layer observation cannot be treated as a confirmed empty layer");
+  ui_scale_foreground_queries.clear();
+  ui_scale_foreground_failure = 2;
+  Require(UiScaleConsumerContext().group == UiScaleGroup::None
+              && ui_scale_foreground_queries == std::vector<int32_t>{5, 2},
+          "an unavailable dialog-layer observation cannot be treated as a confirmed empty layer");
+  ui_scale_foreground_failure = -1;
+  ui_scale_foreground.fill(nullptr);
+  ui_scale_foreground_queries.clear();
+  Require(warp_roots.size() == roots, "foreground observation retains no game objects after returning a value target");
   CanvasUiScaleState state;
   state.owner = il2cpp::GcHandle::Strong(&menu.header);
   state.rect  = il2cpp::GcHandle::Strong(&menu_rect.transform.header);
@@ -945,17 +1103,17 @@ void UiScaleNativeCases(std::string_view mode)
   Config::Get().graphics.ui_scale        = 0;
   Config::Get().graphics.ui_scale_viewer = 0;
   Config::Get().graphics.ui_scale_step   = 0.2f;
-  UiScaleConsumerAdjust(true);
+  UiScaleConsumerAdjust(true, UiScaleGroup::Hud);
   UiScaleConsumerAdjustViewer(true);
   Require(fleet_native_save_calls == saved && Config::Get().graphics.ui_scale == 0,
           "HUD shortcut without native-size evidence and zero viewer shortcut do not persist guesses");
   ui_scale_native_factor = .75f;
-  UiScaleConsumerAdjust(true);
+  UiScaleConsumerAdjust(true, UiScaleGroup::Hud);
   Require(UiScaleNear(Config::Get().graphics.ui_scale, .7f) && fleet_native_save_calls == saved + 1
               && fleet_native_saved_key == "ui_scale" && Config::Get().graphics.ui_scale_menu == .8f,
           "HUD shortcut starts from native pixels divided by DPI and persists without changing menus");
   Config::Get().graphics.ui_scale = 1.95f;
-  UiScaleConsumerAdjust(true);
+  UiScaleConsumerAdjust(true, UiScaleGroup::Hud);
   Require(Config::Get().graphics.ui_scale == 2 && fleet_native_saved_key == "ui_scale"
               && std::get<double>(fleet_native_saved_any) == double(2.0f) && ui_scale_fixture_dpi_refreshes == 2,
           "HUD shortcut clamps at two and submits the canonical setting with a DPI refresh");
@@ -968,6 +1126,79 @@ void UiScaleNativeCases(std::string_view mode)
   Require(Config::Get().graphics.ui_scale_ship == 20 && fleet_native_saved_key == "ui_scale_ship"
               && std::get<double>(fleet_native_saved_any) == double(20.0f),
           "ship shortcut retains its independent upper limit and persisted float");
+  const auto capped_ship_saved  = fleet_native_save_calls;
+  const auto capped_ship_writes = model.writes;
+  UiScaleConsumerAdjustShip(true);
+  Require(Config::Get().graphics.ui_scale_ship == 20 && fleet_native_save_calls == capped_ship_saved
+              && model.writes == capped_ship_writes,
+          "a ship shortcut at its upper limit neither saves nor rewrites loaded model scales");
+  const auto menu_saved                = fleet_native_save_calls;
+  const auto hud_scale                 = Config::Get().graphics.ui_scale;
+  ui_scale_fixture_dpi                 = 1.5f;
+  ui_scale_native_factor               = 0.0f;
+  Config::Get().graphics.ui_scale_menu = 0.0f;
+  UiScaleConsumerAdjust(true, UiScaleGroup::Menu);
+  Require(fleet_native_save_calls == menu_saved && Config::Get().graphics.ui_scale_menu == 0.0f
+              && Config::Get().graphics.ui_scale == hud_scale,
+          "menu shortcut without native-size evidence cannot persist a guess or change the HUD");
+  ui_scale_native_factor = .75f;
+  UiScaleConsumerAdjust(true, UiScaleGroup::Menu);
+  Require(UiScaleNear(Config::Get().graphics.ui_scale_menu, .7f) && fleet_native_save_calls == menu_saved + 1
+              && fleet_native_saved_section == "graphics" && fleet_native_saved_key == "ui_scale_menu"
+              && Config::Get().graphics.ui_scale == hud_scale,
+          "menu shortcut starts from native pixels divided by DPI and persists independently of the HUD");
+  Config::Get().graphics.ui_scale_menu = 1.95f;
+  UiScaleConsumerAdjust(true, UiScaleGroup::Menu);
+  Require(Config::Get().graphics.ui_scale_menu == 2.0f && fleet_native_save_calls == menu_saved + 2
+              && fleet_native_saved_key == "ui_scale_menu" && std::get<double>(fleet_native_saved_any) == double(2.0f)
+              && Config::Get().graphics.ui_scale == hud_scale,
+          "menu shortcut clamps at two and saves the menu identity without replacing the HUD preference");
+  UiScaleConsumerAdjust(true, UiScaleGroup::None);
+  Require(fleet_native_save_calls == menu_saved + 2 && Config::Get().graphics.ui_scale == hud_scale
+              && Config::Get().graphics.ui_scale_menu == 2.0f,
+          "an unavailable scale group cannot change or save either preference");
+  const auto bounded_saved             = fleet_native_save_calls;
+  Config::Get().graphics.ui_scale_step = 0.05f;
+  for (const auto [initial, up] :
+       {std::pair{3.25f, true}, std::pair{0.05f, false}, std::pair{2.0f, true}, std::pair{0.1f, false}}) {
+    Config::Get().graphics.ui_scale_menu = initial;
+    UiScaleConsumerAdjust(up, UiScaleGroup::Menu);
+    Require(Config::Get().graphics.ui_scale_menu == initial && Config::Get().graphics.ui_scale == hud_scale
+                && fleet_native_save_calls == bounded_saved,
+            "a menu shortcut cannot reverse direction or save a no-op at the shortcut limits");
+  }
+  Config::Get().graphics.ui_scale = Config::Get().graphics.ui_scale_menu = 0.0f;
+  for (const auto group : {UiScaleGroup::Hud, UiScaleGroup::Menu}) {
+    for (const auto [native_factor, up] : {std::pair{4.875f, true}, std::pair{0.075f, false}}) {
+      ui_scale_native_factor = native_factor;
+      UiScaleConsumerAdjust(up, group);
+      Require(Config::Get().graphics.ui_scale == 0.0f && Config::Get().graphics.ui_scale_menu == 0.0f
+                  && fleet_native_save_calls == bounded_saved,
+              "an ineligible native-scale step preserves both canonical native preferences without saving");
+    }
+  }
+  ui_scale_native_factor               = 4.875f;
+  Config::Get().graphics.ui_scale_step = 1e-8f;
+  for (const auto group : {UiScaleGroup::Hud, UiScaleGroup::Menu}) {
+    UiScaleConsumerAdjust(false, group);
+    Require(Config::Get().graphics.ui_scale == 0.0f && Config::Get().graphics.ui_scale_menu == 0.0f
+                && fleet_native_save_calls == bounded_saved,
+            "a rounded-away inward step cannot materialize or save a bounded native-scale override");
+  }
+  ui_scale_native_factor = .75f;
+  for (const auto step : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                          -std::numeric_limits<float>::infinity(), -0.05f}) {
+    Config::Get().graphics.ui_scale_step = step;
+    for (const auto initial : {0.0f, 1.2f}) {
+      Config::Get().graphics.ui_scale_menu = initial;
+      for (const auto up : {false, true}) {
+        UiScaleConsumerAdjust(up, UiScaleGroup::Menu);
+        Require(Config::Get().graphics.ui_scale_menu == initial && Config::Get().graphics.ui_scale == 0.0f
+                    && fleet_native_save_calls == bounded_saved,
+                "invalid loaded steps cannot corrupt Menu scale, materialize a native override or submit a save");
+      }
+    }
+  }
   ResetUiScaleState();
   Require(warp_roots.size() == roots, "scale reset releases any managed custody retained during layout observation");
   fleet_native_widgets.clear();

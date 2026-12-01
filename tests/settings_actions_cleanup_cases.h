@@ -142,6 +142,15 @@ void SettingsActionCleanupCases()
   Require(label.clears == 1 && button.clears == 1 && object.sets == 1 && object.active && state.views.empty(),
           "normal release restores owned overrides and retires the view");
   arm();
+  label.text =
+      "Setting\n<size=75%>"
+      + mod_settings::SaveStatusMarkup("Applied for this session; not saved", mod_settings::SaveState::SessionOnly)
+      + "</size>";
+  view->applied[0] = label.text;
+  ReleaseAction(native_widget);
+  Require(label.clears == 1 && label.text == "native" && !label.overridden && state.views.empty(),
+          "pooled release clears persistence tint with its owned text override and leaves no separate color state");
+  arm();
   widget.context = reinterpret_cast<SettingsActionContext*>(&replacement);
   ReleaseAction(native_widget);
   Require(label.clears == 0 && button.clears == 0 && object.sets == 0 && state.views.empty(),

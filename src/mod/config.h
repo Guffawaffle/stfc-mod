@@ -187,6 +187,7 @@ public:
   } patches;
 
   struct Control {
+    bool        save_settings                   = true;
     bool        primary_requires_visible_target = false;
     bool        primary_protects_queue          = false;
     bool        kirshara_fixes                  = true;

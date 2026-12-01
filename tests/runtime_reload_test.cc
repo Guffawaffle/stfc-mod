@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 
 namespace
 {
@@ -85,6 +86,44 @@ void InvalidSnapshots()
                              std::numeric_limits<double>::quiet_NaN()})
     Refused(input, {{"ui", "first", true}, {"ui", "value", value}});
 }
+
+void ConditionalFilePrecedence()
+{
+  for (const auto& [raw_text, temporary, replacement] :
+       std::initializer_list<std::tuple<const char*, runtime_config::ReloadScalar, const char*>>{
+           {"[ui]\nvalue = true\n", false, "[ui]\nvalue = false\n"},
+           {"[ui]\nvalue = 1\n", std::int64_t{2}, "[ui]\nvalue = 0\n"},
+           {"[ui]\nvalue = 'old'\n", std::string{"temporary"}, "[ui]\nvalue = ''\n"},
+           {"[ui]\nvalue = 'F8'\n", std::string{"F9"}, "[ui]\nvalue = 'NONE'\n"}}) {
+    const auto                  original = toml::parse(raw_text);
+    runtime_config::ReloadValue value{"ui", "value", temporary};
+    value.disk_baseline = runtime_config::ReadReloadDiskValue(original, "ui", "value");
+    auto unrelated      = original;
+    unrelated.insert_or_assign("other", 42);
+    runtime_config::ApplyReloadSnapshot(unrelated, {value});
+    Check(unrelated["other"].value<int>() == 42, "conditional protection changed unrelated data");
+    Check(runtime_config::ReadReloadDiskValue(unrelated, "ui", "value")
+              == runtime_config::ReloadDiskScalar(std::optional{temporary}),
+          "an unrelated file edit discarded a temporary setting");
+    auto       changed  = toml::parse(replacement);
+    const auto expected = changed;
+    runtime_config::ApplyReloadSnapshot(changed, {value});
+    Check(changed == expected, "explicit file value did not win over temporary intent");
+    toml::table deleted;
+    runtime_config::ApplyReloadSnapshot(deleted, {value});
+    Check(deleted.empty(), "an explicit deletion was replaced with a temporary value");
+  }
+  auto                        nan_raw = toml::parse("[ui]\nvalue = nan\n");
+  runtime_config::ReloadValue value{"ui", "value", false};
+  value.disk_baseline = runtime_config::ReadReloadDiskValue(nan_raw, "ui", "value");
+  runtime_config::ApplyReloadSnapshot(nan_raw, {value});
+  Check(nan_raw["ui"]["value"].value<bool>() == false, "unchanged raw NaN was mistaken for a manual edit");
+  value.disk_baseline     = runtime_config::ReloadDiskScalar(runtime_config::ReloadScalar{std::int64_t{1}});
+  value.owned_file_values = {runtime_config::ReloadScalar{std::int64_t{2}}};
+  auto own_write          = toml::parse("[ui]\nvalue = 2\n");
+  runtime_config::ApplyReloadSnapshot(own_write, {value});
+  Check(own_write["ui"]["value"].value<bool>() == false, "earlier own write erased a temporary intent");
+}
 } // namespace
 
 int main()
@@ -93,6 +132,7 @@ int main()
     ProtectedValues();
     LiteralSegments();
     InvalidSnapshots();
+    ConditionalFilePrecedence();
     std::cout
         << "Runtime reload overlay passed: owned exact values, literal identities, unrelated data and rejection\n";
     return 0;

@@ -5,6 +5,7 @@
 #include <iterator>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace
 {
@@ -24,6 +25,10 @@ void                             Reset()
   adapter_status_sequence  = 0;
   unavailable_settings.clear();
   requested_settings.clear();
+  registered_settings.clear();
+  accepted_raw_values = std::make_shared<const toml::table>();
+  accepted_raw_acknowledgements.reset();
+  next_intent_token       = 0;
   save_status_changed     = nullptr;
   fixture_update_callback = nullptr;
   draining = stopped = resume = false;
@@ -32,10 +37,150 @@ void                             Reset()
   request_quit                = [](int) { ++resumes; };
   mod_state::draining         = false;
   mod_state::settled          = true;
+
+  Config::Get().control.save_settings = true;
+  Config::reads                       = 0;
 }
 } // namespace
 int main(int argc, char** argv)
 {
+  if (argc == 1) {
+    // Accepted raw input and current writer receipts distinguish manual key
+    // changes from unrelated reloads and earlier writes crossing the read.
+    const auto raw  = toml::parse("[graphics]\namount = 1\nother = 0\n");
+    const auto seed = [&] {
+      Reset();
+      auto plan = runtime_config::PrepareReloadAcceptance(raw, runtime_config::CaptureReload());
+      assert(plan && runtime_config::CommitReloadAcceptance(plan));
+      assert(runtime_config::RegisterSetting("graphics", "amount"));
+    };
+    seed();
+    Config::Get().control.save_settings = false;
+    runtime_config::SaveSetting("graphics", "amount", std::int64_t{2});
+    auto captured  = runtime_config::CaptureReload();
+    auto unrelated = toml::parse("[graphics]\namount = 1\nother = 9\n");
+    auto plan      = runtime_config::PrepareReloadAcceptance(unrelated, captured);
+    assert(plan);
+    runtime_config::ApplyReloadSnapshot(unrelated, captured);
+    assert(unrelated["graphics"]["amount"].value<int>() == 2);
+    assert(runtime_config::CommitReloadAcceptance(plan) && requested_settings.size() == 1);
+    auto manual = toml::parse("[graphics]\namount = 3\nother = 9\n");
+    captured    = runtime_config::CaptureReload();
+    plan        = runtime_config::PrepareReloadAcceptance(manual, captured);
+    assert(plan);
+    runtime_config::ApplyReloadSnapshot(manual, captured);
+    assert(manual["graphics"]["amount"].value<int>() == 3);
+    assert(requested_settings.size() == 1); // Preparation/cancel/output failure cannot retire the intent.
+    assert(runtime_config::CommitReloadAcceptance(plan) && requested_settings.empty());
+    assert(runtime_config::CaptureReload().empty());
+    assert(runtime_config::GetSaveStatus("graphics", "amount", std::int64_t{3}).state == mod_settings::SaveState::None);
+    Config::Get().control.save_settings = true;
+    runtime_config::SaveSetting("graphics", "amount", std::int64_t{4});
+    assert(fixture.ObserveReload("graphics", "amount").acknowledged == config_edit::Value{std::int64_t{4}});
+
+    // An old acknowledged history entry must not revive after neutral adoption;
+    // the current ack also distinguishes a manual revert to an older raw value.
+    seed();
+    runtime_config::SaveSetting("graphics", "amount", std::int64_t{2});
+    assert(runtime_config::CaptureReload().empty());
+    plan = runtime_config::PrepareReloadAcceptance(raw, runtime_config::CaptureReload());
+    assert(plan && runtime_config::CommitReloadAcceptance(plan) && requested_settings.empty());
+    assert(fixture.ObserveReload("graphics", "amount").acknowledged == config_edit::Value{std::int64_t{1}});
+    assert(runtime_config::CaptureReload().empty());
+
+    seed();
+    fixture.work = true;
+    runtime_config::SaveSetting("graphics", "amount", std::int64_t{2});
+    Config::Get().control.save_settings = false;
+    runtime_config::SaveSetting("graphics", "amount", std::int64_t{3});
+    captured      = runtime_config::CaptureReload();
+    auto crossing = toml::parse("[graphics]\namount = 2\n");
+    runtime_config::ApplyReloadSnapshot(crossing, captured);
+    assert(crossing["graphics"]["amount"].value<int>() == 3);
+    manual = toml::parse("[graphics]\namount = 4\n");
+    assert(!runtime_config::PrepareReloadAcceptance(manual, captured)); // Busy same-key adoption is deferred.
+    fixture.work = false;
+    captured     = runtime_config::CaptureReload();
+    plan         = runtime_config::PrepareReloadAcceptance(manual, captured);
+    assert(plan);
+    runtime_config::SaveSetting("graphics", "amount", std::int64_t{5}); // Newer intent before acceptance.
+    assert(runtime_config::CommitReloadAcceptance(plan) && requested_settings.size() == 1);
+    auto protected_newer = manual;
+    runtime_config::ApplyReloadSnapshot(protected_newer, runtime_config::CaptureReload());
+    assert(protected_newer["graphics"]["amount"].value<int>() == 5);
+
+    seed();
+    runtime_config::RetainSessionIntent("graphics", "amount", std::int64_t{9});
+    captured       = runtime_config::CaptureReload();
+    auto automatic = manual;
+    runtime_config::ApplyReloadSnapshot(automatic, captured);
+    assert(automatic["graphics"]["amount"].value<int>() == 9);
+    plan = runtime_config::PrepareReloadAcceptance(manual, captured);
+    assert(plan && runtime_config::CommitReloadAcceptance(plan) && requested_settings.size() == 1);
+  }
+  Reset();
+  assert(runtime_config::SavingEnabled());
+  Config::Get().control.save_settings = false;
+  assert(!runtime_config::SavingEnabled());
+  const auto policy_reads = Config::reads;
+  assert(runtime_config::CanSaveSetting("control", "save_settings"));
+  assert(!runtime_config::CanSaveSetting(nullptr, "invalid") && !runtime_config::CanSaveSetting("", "invalid")
+         && !runtime_config::CanSaveSetting("ui", ""));
+  assert(Config::reads == policy_reads); // Invalid identities and the self exception need no config lookup.
+  assert(!runtime_config::CanSaveSetting("ui", "toggle"));
+  runtime_config::SaveSetting("ui", "toggle", false, {});
+  assert(fixture.submissions == 0 && !runtime_config::HasSaveFailures());
+  assert(runtime_config::GetSaveStatus("ui", "toggle", false).state == mod_settings::SaveState::SessionOnly);
+  const auto temporary = runtime_config::CaptureReload();
+  assert(temporary.size() == 1 && temporary[0].value == config_edit::Value{false});
+  runtime_config::SaveSetting("control", "save_settings", false, {});
+  assert(fixture.submissions == 1 && fixture.desired == config_edit::Value{false});
+  assert(runtime_config::GetSaveStatus("control", "save_settings", false).state == mod_settings::SaveState::Saved);
+  for (const auto [section, key] :
+       {std::pair{"controls", "save_settings"}, std::pair{"control", "save_settings_extra"}}) {
+    runtime_config::SaveSetting(section, key, false, {});
+    assert(fixture.submissions == 1
+           && runtime_config::GetSaveStatus(section, key, false).state == mod_settings::SaveState::SessionOnly);
+  }
+  const auto  session_count = runtime_config::CaptureReload().size();
+  const auto  mode_reads    = Config::reads;
+  std::thread rejected_mode_request([] { runtime_config::SaveSetting("ui", "foreign", true, {}); });
+  rejected_mode_request.join();
+  runtime_config::SaveSetting(nullptr, "invalid", true, {});
+  assert(Config::reads == mode_reads && fixture.submissions == 1
+         && runtime_config::CaptureReload().size() == session_count);
+  Config::Get().control.save_settings = true;
+  assert(runtime_config::SavingEnabled() && fixture.submissions == 1);
+  assert(runtime_config::GetSaveStatus("ui", "toggle", false).state == mod_settings::SaveState::SessionOnly);
+  runtime_config::SaveSetting("control", "save_settings", true, {});
+  assert(fixture.submissions == 2 && runtime_config::CaptureReload().size() == session_count);
+  runtime_config::SaveSetting("ui", "toggle", true, {});
+  assert(fixture.submissions == 3
+         && runtime_config::GetSaveStatus("ui", "toggle", true).state == mod_settings::SaveState::Saved);
+  const auto after_explicit_save = runtime_config::CaptureReload();
+  assert(std::ranges::none_of(after_explicit_save,
+                              [](const auto& value) { return value.section == "ui" && value.key == "toggle"; }));
+  assert(std::ranges::any_of(after_explicit_save, [](const auto& value) {
+    return value.section == "controls" && value.key == "save_settings" && value.value == config_edit::Value{false};
+  }));
+  Reset();
+  fixture.work = true;
+  runtime_config::SaveSetting("ui", "toggle", true, {});
+  Config::Get().control.save_settings = false;
+  runtime_config::SaveSetting("ui", "toggle", false, {});
+  assert(fixture.submissions == 1 && fixture.work && !fixture.stopped && !fixture.cancelled);
+  fixture.work = false; // An older in-flight completion cannot acknowledge the newer temporary value.
+  assert(runtime_config::GetSaveStatus("ui", "toggle", false).state == mod_settings::SaveState::SessionOnly);
+  assert(runtime_config::CaptureReload().size() == 1
+         && runtime_config::CaptureReload()[0].value == config_edit::Value{false});
+  Reset();
+  writer                              = nullptr;
+  available                           = false;
+  Config::Get().control.save_settings = false;
+  runtime_config::SaveSetting("ui", "toggle", false, {});
+  assert(fixture.submissions == 0 && !runtime_config::HasSaveFailures());
+  assert(runtime_config::GetSaveStatus("ui", "toggle", false).state == mod_settings::SaveState::SessionOnly);
+  assert(runtime_config::CaptureReload().size() == 1);
   Reset();
   // Idle TOML does not permit exit while an admitted state edit is still executing.
   mod_state::settled = false;

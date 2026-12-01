@@ -111,15 +111,18 @@ template <typename T> il2cpp::Array<T*>* FindObjectsOfType()
 
 // Behaviour.isActiveAndEnabled for any MonoBehaviour. The getter resolves once on Behaviour itself, so bindings
 // resolved on their runtime class, such as Widget`1, can share it. It goes through the managed getter rather than an
-// internal call: Unity 6 registers only get_isActiveAndEnabled_Injected, which takes the native object pointer. False
-// when the getter is missing, like any other binding.
-inline bool ActiveAndEnabled(il2cpp::Object* behaviour)
+// internal call: Unity 6 registers only get_isActiveAndEnabled_Injected, which takes the native object pointer.
+// Preserve unavailable observations for callers whose decisions distinguish them from confirmed inactivity.
+inline il2cpp::CallResult<bool> TryActiveAndEnabled(il2cpp::Object* behaviour)
 {
   using BehaviourClass      = il2cpp::Class<"UnityEngine.CoreModule", "UnityEngine", "Behaviour">;
   static const auto* getter = il2cpp::detail::ResolveProperty(BehaviourClass::Raw(), "isActiveAndEnabled",
                                                               il2cpp::detail::SlotOf<bool>(), false, false);
-  return il2cpp::detail::Invoke<bool>(getter, behaviour);
+  return il2cpp::detail::TryInvoke<bool>(getter, behaviour);
 }
+// False when the getter is unavailable, preserving the ordinary binding's bool contract.
+inline bool ActiveAndEnabled(il2cpp::Object* behaviour)
+{ return TryActiveAndEnabled(behaviour).value; }
 
 struct Transform;
 

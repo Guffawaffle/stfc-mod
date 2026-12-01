@@ -23,7 +23,10 @@ std::span<const FeatureInstallation> HotkeyFixtureInstallations()
 
 namespace
 {
-int  hotkey_order_scale = 0;
+int            hotkey_order_scale      = 0;
+int            hotkey_order_menu_scale = 0;
+UiScaleContext hotkey_order_context{UiScaleGroup::Hud, 1, 0};
+
 void KeyboardConfirmFocusNativeCases()
 {
   has_event_system = has_input_field = true;
@@ -673,6 +676,70 @@ void HotkeyOrderNativeCases()
             "native-hotkey mode leaves mod setting and late screen routes inactive");
     Config::Get().control.use_scopely_hotkeys = false;
     fleet_native_keys.clear();
+    HandleShortcuts();
+    fleet_native_down_keys = std::vector<Action>{Action::kUiScaleUp};
+    fleet_native_keys      = {Action::kUiScaleUp};
+    HandleShortcuts();
+    const auto hud_after_press = hotkey_order_scale;
+    fleet_native_down_keys->clear();
+    HandleShortcuts();
+    Require(hotkey_order_scale == hud_after_press + 1, "eligible held shortcut repeats on the same HUD");
+    hotkey_order_context = {UiScaleGroup::Menu, 2, 20};
+    HandleShortcuts();
+    Require(hotkey_order_menu_scale == 0, "held HUD press cannot resize an opening menu");
+    hotkey_order_context = {UiScaleGroup::Hud, 1, 0};
+    HandleShortcuts();
+    Require(hotkey_order_scale == hud_after_press + 1, "a retired press cannot reacquire its old screen while held");
+    fleet_native_keys.clear();
+    HandleShortcuts();
+    hotkey_order_context   = {UiScaleGroup::Menu, 2, 20};
+    fleet_native_down_keys = std::vector<Action>{Action::kUiScaleDown};
+    fleet_native_keys      = {Action::kUiScaleDown};
+    HandleShortcuts();
+    Require(hotkey_order_menu_scale == -1 && hotkey_order_scale == hud_after_press + 1,
+            "fresh menu press changes only Menu scale");
+    fleet_native_down_keys->clear();
+    hotkey_order_context = {UiScaleGroup::None, 2, 0};
+    HandleShortcuts();
+    hotkey_order_context = {UiScaleGroup::Menu, 2, 20};
+    HandleShortcuts();
+    Require(hotkey_order_menu_scale == -1, "unavailable foreground retires held ownership");
+    fleet_native_down_keys = std::vector<Action>{Action::kUiScaleUp};
+    fleet_native_keys      = {Action::kUiScaleUp};
+    HandleShortcuts();
+    fleet_native_down_keys->clear();
+    fleet_native_capture = true;
+    HandleShortcuts();
+    fleet_native_capture = false;
+    HandleShortcuts();
+    Require(hotkey_order_menu_scale == 0, "capture release cannot rearm a held menu shortcut");
+    for (const auto [original, replacement] :
+         {std::pair{UiScaleContext{UiScaleGroup::Menu, 2, 0}, UiScaleContext{UiScaleGroup::Menu, 3, 0}},
+          std::pair{UiScaleContext{UiScaleGroup::Menu, 2, 20}, UiScaleContext{UiScaleGroup::Menu, 2, 30}}}) {
+      fleet_native_keys.clear();
+      fleet_native_down_keys->clear();
+      HandleShortcuts();
+      hotkey_order_context = original;
+      const auto before = hotkey_order_menu_scale;
+      fleet_native_keys = {Action::kUiScaleUp};
+      *fleet_native_down_keys = fleet_native_keys;
+      HandleShortcuts();
+      fleet_native_down_keys->clear();
+      hotkey_order_context = replacement;
+      HandleShortcuts();
+      Require(hotkey_order_menu_scale == before + 1,
+              "a held menu press cannot cross a menu activity or modal-owner replacement");
+      fleet_native_keys.clear();
+      HandleShortcuts();
+      fleet_native_keys = {Action::kUiScaleUp};
+      *fleet_native_down_keys = fleet_native_keys;
+      HandleShortcuts();
+      Require(hotkey_order_menu_scale == before + 2,
+              "the replacement menu or modal accepts a fresh press after release");
+    }
+    fleet_native_keys.clear();
+    fleet_native_down_keys.reset();
+    hotkey_order_context = {UiScaleGroup::Hud, 1, 0};
     EscapeTimingNativeCases();
     SettingsTutorialNativeCases();
   });
@@ -680,8 +747,13 @@ void HotkeyOrderNativeCases()
 }
 } // namespace
 
-void AdjustUiScale(bool up)
-{ hotkey_order_scale += up ? 1 : -1; }
+UiScaleContext CurrentUiScaleContext()
+{ return hotkey_order_context; }
+void AdjustUiScale(bool up, UiScaleGroup group)
+{
+  Require(group != UiScaleGroup::None, "the shortcut dispatcher never submits an unavailable scale group");
+  (group == UiScaleGroup::Menu ? hotkey_order_menu_scale : hotkey_order_scale) += up ? 1 : -1;
+}
 namespace fleet_watch
 {
 void InstallRuntimeProbe()

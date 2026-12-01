@@ -469,18 +469,29 @@ void SettingsActionConsumerCases()
   account_label.identifier = il2cpp::NewString("game_settings_option_1");
   Require(AccountIdRow(row) == AccountIdRowKind::None, "ordinary action rows remain outside the account value mask");
   context.label = nullptr;
-  SettingsConsumerWidget        widget{{&widget_class.klass}, row};
-  auto*                         native_widget = reinterpret_cast<SettingsActionWidget*>(&widget);
-  int                           invoked       = 0;
-  std::function<void()>         on_read;
-  ActionSetting                 action;
+  SettingsConsumerWidget widget{{&widget_class.klass}, row};
+  auto*                  native_widget = reinterpret_cast<SettingsActionWidget*>(&widget);
+  int                    invoked       = 0;
+  std::function<void()>  on_read;
+  SaveStatus             action_save;
+  ActionSetting          action;
   action.identity = "fixture.defaults.details";
   action.label    = "Defaults and Help";
   action.read     = [&](size_t) {
     if (on_read)
       std::exchange(on_read, {})();
-    return ActionSetting::Presentation{"Setting details", "Details", "Saved"};
+    return ActionSetting::Presentation{"Setting details", "Details", "1.2"};
   };
+  action.status      = [&] { return SaveStatusText(action_save); };
+  action.save_status = [&] { return action_save; };
+  Require(ReadSettingsActionPresentation(action, 0).value == "1.2",
+          "an exact row without a save receipt stays neutral rather than claiming Saved");
+  action_save = {SaveState::Saved, 1};
+  const auto presented = ReadSettingsActionPresentation(action, 0);
+  Require(action.Read(0).value == "1.2" && presented.value == "1.2"
+              && presented.label == "Setting details — <size=75%><color=#A8DEF0>Saved</color></size>"
+              && presented.label.find('\n') == std::string::npos,
+          "native exact-row status stays on one label line and leaves the canonical value readout unchanged");
   action.invoke = [&](size_t index) {
     Require(index == 0 && native::InvokingActionWidget() == native_widget,
             "actual command retains its index and synchronous invoking-widget custody");
@@ -505,7 +516,7 @@ void SettingsActionConsumerCases()
   view->action  = &action;
   view->visit   = settings_consumer_visit;
   view->ready   = true;
-  view->applied = {"Setting details", "Details", "Saved"};
+  view->applied = {"Setting details — <size=75%><color=#A8DEF0>Saved</color></size>", "Details", "1.2"};
   state.views.emplace(native_widget, view);
   InvokeAction(&token, nullptr);
   Require(invoked == 1 && !native::InvokingActionWidget() && !view->invoking && settings_consumer_refreshes == 1,
@@ -536,16 +547,24 @@ void SettingsActionConsumerCases()
   InvokeAction(&token, nullptr);
   Require(invoked == 1 && state.rows.empty(), "row retirement during final context observation blocks invocation");
   state.rows.emplace(row, record);
-  view->applied[2] = "Saving...";
+  action_save = {SaveState::Pending, 2};
   InvokeAction(&token, nullptr);
   Require(invoked == 1, "changed save-status presentation requires a fresh render before invoking");
-  view->applied[2]     = "Saved";
+  view->applied[0] = "Setting details — <size=75%><color=#D5DDF2>Saving...</color></size>";
+  InvokeAction(&token, nullptr);
+  Require(invoked == 2, "an exact row accepts its command after its displayed Pending status is current");
+  action_save = {SaveState::SessionOnly, 3};
+  InvokeAction(&token, nullptr);
+  Require(invoked == 2, "a Pending-to-session-only transition revokes the previously rendered click presentation");
+  view->applied[0] = "Setting details — <size=75%><color=#F3D28B>Applied for this session; not saved</color></size>";
+  InvokeAction(&token, nullptr);
+  Require(invoked == 3, "an explicitly labeled session-only exact row remains actionable after a fresh render");
   callbacks.entries[0] = reinterpret_cast<Il2CppObject*>(&foreign);
   InvokeAction(&token, nullptr);
-  Require(invoked == 1, "foreign callback ownership cannot invoke a mod command");
+  Require(invoked == 3, "foreign callback ownership cannot invoke a mod command");
   callbacks.entries[0] = reinterpret_cast<Il2CppObject*>(&click);
   InvokeAction(&token, nullptr);
-  Require(invoked == 2 && !native::InvokingActionWidget(), "original owned row remains usable after refused inputs");
+  Require(invoked == 4 && !native::InvokingActionWidget(), "original owned row remains usable after refused inputs");
   state.views.clear();
   state.rows.clear();
   view.reset();

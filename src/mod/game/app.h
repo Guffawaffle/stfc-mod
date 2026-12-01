@@ -320,12 +320,14 @@ struct Hub {
                                  CurrentSection());
   }
 
-  static bool IsInSystemOrGalaxyOrStarbase()
+  static bool IsInSystemOrGalaxyOrStarbase(SectionID section)
   {
     return std::ranges::contains(std::array{SectionID::Navigation_Galaxy, SectionID::Navigation_System,
                                             SectionID::Starbase_Interior, SectionID::Starbase_Exterior},
-                                 CurrentSection());
+                                 section);
   }
+  static bool IsInSystemOrGalaxyOrStarbase()
+  { return IsInSystemOrGalaxyOrStarbase(CurrentSection()); }
 };
 
 // Fabric.EventManager, the game's sound middleware. Its shorter PostEvent overloads funnel into the

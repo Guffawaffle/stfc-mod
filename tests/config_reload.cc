@@ -45,6 +45,14 @@ void Write(std::string_view settings)
   file.exceptions(std::ios::failbit | std::ios::badbit);
   file << settings;
 }
+runtime_config::ReloadValue Temporary(const toml::table& baseline, std::string section, std::string key,
+                                      runtime_config::ReloadScalar value, std::uint64_t token)
+{
+  runtime_config::ReloadValue result{std::move(section), std::move(key), std::move(value)};
+  result.disk_baseline = runtime_config::ReadReloadDiskValue(baseline, result.section, result.key);
+  result.intent_token  = token;
+  return result;
+}
 } // namespace
 
 namespace File
@@ -207,6 +215,133 @@ int StartupProfileCase()
   }
 }
 
+void ManualTemporaryReloadCases()
+{
+  const std::string baseline_text = "[control]\nsave_settings=false\n"
+                                    "[graphics]\nui_scale_menu=0.8\nui_scale=1.25\nloader_image='base.png'\n"
+                                    "[ui]\nshow_player_cargo=true\n[shortcuts]\nquit='F2'\n"
+                                    "[sync]\nresolver_cache_ttl=234\n";
+  const auto        baseline      = toml::parse(baseline_text);
+  const std::string manual_text   = "[control]\nsave_settings=false\n"
+                                    "[graphics]\nui_scale_menu=0.0\nui_scale=0.3\nloader_image=''\n"
+                                    "[ui]\nshow_player_cargo=false\n[shortcuts]\nquit='NONE'\n"
+                                    "[sync]\nresolver_cache_ttl=345\n";
+  runtime_config_fixture::Reset();
+  runtime_config_fixture::SetReloadSnapshot({
+      Temporary(baseline, "graphics", "ui_scale_menu", 1.5, 101),
+      Temporary(baseline, "ui", "show_player_cargo", false, 102),
+      Temporary(baseline, "graphics", "loader_image", std::string("temporary.png"), 103),
+      Temporary(baseline, "shortcuts", "quit", std::string("F8"), 104),
+      {"graphics", "ui_scale", 2.25}, // An ordinary pending/failed save stays unconditional.
+  });
+  bool committed_after_activation = false;
+  runtime_config_fixture::SetCommitObserver([&](const toml::table& raw) {
+    committed_after_activation = Config::Get().graphics.ui_scale_menu == 1.5f
+                                 && raw["graphics"]["ui_scale_menu"].value<double>() == .8
+                                 && Config::Sync::Get()->resolver_cache_ttl == 234;
+  });
+  Write(baseline_text);
+  Check(Config::Reload() && committed_after_activation && runtime_config_fixture::CommitCount() == 1,
+        "raw reload acceptance commits only after the actual candidate has activated");
+  runtime_config_fixture::SetCommitObserver({});
+  Check(Config::Get().graphics.ui_scale_menu == 1.5f && !Config::Get().ui.show_player_cargo
+            && Config::Get().graphics.loader_image == "temporary.png"
+            && Shortcut::Read(Action::kQuit).alternatives == std::vector<std::string>{"F8"}
+            && Config::Get().graphics.ui_scale == 2.25f,
+        "unchanged file keys preserve temporary settings and ordinary protection together");
+  Check(runtime_config_fixture::AcceptedRaw()["graphics"]["ui_scale_menu"].value<double>() == .8
+            && runtime_config_fixture::AcceptedRaw()["graphics"]["loader_image"].value<std::string>() == "base.png",
+        "the acceptance boundary retains raw file values rather than temporary effective overlays");
+
+  const auto accepted_before = runtime_config_fixture::AcceptedRaw();
+  const auto commits_before  = runtime_config_fixture::CommitCount();
+  Write(manual_text);
+  fail_vars = true;
+  Check(!Config::Reload(), "runtime output failure rejects a manually superseding candidate");
+  fail_vars = false;
+  Check(runtime_config_fixture::CommitCount() == commits_before
+            && runtime_config_fixture::AcceptedRaw() == accepted_before && Config::Get().graphics.ui_scale_menu == 1.5f,
+        "failed output cannot retire temporary intentions or advance the accepted raw baseline");
+  runtime_config_fixture::SetPrepareFailure(true);
+  const auto output_before_prepare_failure = vars_path_attempts;
+  Check(!Config::Reload() && vars_path_attempts == output_before_prepare_failure
+            && runtime_config_fixture::CommitCount() == commits_before,
+        "acceptance preparation failure occurs before output and activation");
+  runtime_config_fixture::SetPrepareFailure(false);
+  Write("[broken");
+  const auto prepares_before_invalid = runtime_config_fixture::PrepareCount();
+  Check(!Config::Reload() && runtime_config_fixture::PrepareCount() == prepares_before_invalid
+            && runtime_config_fixture::CommitCount() == commits_before
+            && runtime_config_fixture::AcceptedRaw() == accepted_before,
+        "malformed input does not prepare or commit external adoption");
+  Write(baseline_text);
+  Check(Config::Reload() && Config::Get().graphics.ui_scale_menu == 1.5f,
+        "a failed manual edit cannot remove protection from the following unrelated reload");
+
+  Write(manual_text);
+  const auto manual_bytes = ReadConfigText(directory / config_name);
+  Check(Config::Reload() && Config::Get().graphics.ui_scale_menu == 0.0f && !Config::Get().ui.show_player_cargo
+            && Config::Get().graphics.loader_image.empty() && Shortcut::Read(Action::kQuit).alternatives.empty()
+            && Config::Get().graphics.ui_scale == 2.25f,
+        "explicit zero/false/empty/NONE values replace temporary keys while ordinary pending protection remains");
+  Check(ReadConfigText(directory / config_name) == manual_bytes
+            && runtime_config_fixture::AcceptedRaw()["shortcuts"]["quit"].value<std::string>() == "NONE",
+        "manual adoption leaves primary bytes intact and records the unmodified incoming TOML");
+  Write(baseline_text);
+  Check(Config::Reload() && Config::Get().graphics.ui_scale_menu == .8f && Config::Get().ui.show_player_cargo
+            && Config::Get().graphics.loader_image == "base.png"
+            && Shortcut::Read(Action::kQuit).alternatives == std::vector<std::string>{"F2"},
+        "successfully superseded temporary intentions cannot revive when the file is changed back");
+
+  runtime_config_fixture::SetReloadSnapshot({Temporary(baseline, "graphics", "ui_scale_menu", 1.75, 201),
+                                             Temporary(baseline, "ui", "show_player_cargo", false, 202)});
+  Write("[control]\nsave_settings=false\n[graphics]\nui_scale=1.25\n[ui]\nshow_player_cargo=true\n");
+  Check(Config::Reload() && Config::Get().graphics.ui_scale_menu == 0.0f && !Config::Get().ui.show_player_cargo,
+        "deleting one file key restores its parsed default without discarding another unchanged temporary value");
+
+  runtime_config_fixture::SetReloadSnapshot({Temporary(baseline, "graphics", "ui_scale_menu", 1.5, 301)});
+  runtime_config_fixture::SetCommitObserver([&](const toml::table& raw) {
+    Config::Get().graphics.ui_scale_menu = 2.0f;
+    runtime_config_fixture::SetReloadSnapshot({Temporary(raw, "graphics", "ui_scale_menu", 2.0, 302)});
+  });
+  Write(manual_text);
+  Check(Config::Reload() && Config::Get().graphics.ui_scale_menu == 2.0f,
+        "a newer owner intention can survive acceptance of an older captured intention");
+  runtime_config_fixture::SetCommitObserver({});
+  Check(Config::Reload() && Config::Get().graphics.ui_scale_menu == 2.0f,
+        "committing an old plan cannot retire the newer intention's reload protection");
+
+  // Exercise the actual watcher, not a direct Reload retry. Busy storage can
+  // finish without changing the file timestamp (for example after a conflict).
+  runtime_config_fixture::SetReloadSnapshot({});
+  const auto previous_menu = Config::Get().graphics.ui_scale_menu;
+  const auto watcher_path  = directory / config_name;
+  Write("[control]\nsave_settings=false\n[graphics]\nui_scale_menu=0.65\n");
+  const auto watcher_time = std::filesystem::file_time_type::clock::now() + std::chrono::seconds(5);
+  std::filesystem::last_write_time(watcher_path, watcher_time);
+  const auto watcher_bytes = ReadConfigText(watcher_path);
+  const auto busy_prepares = runtime_config_fixture::PrepareCount();
+  const auto busy_commits  = runtime_config_fixture::CommitCount();
+  runtime_config_fixture::SetPrepareDeferred(true);
+  const auto tick = [] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    Config::ReloadIfChanged();
+  };
+  for (int pass = 0; pass < 4 && runtime_config_fixture::PrepareCount() == busy_prepares; ++pass)
+    tick();
+  Check(runtime_config_fixture::PrepareCount() > busy_prepares && runtime_config_fixture::CommitCount() == busy_commits
+            && Config::Get().graphics.ui_scale_menu == previous_menu,
+        "a busy acceptance defers the actual watcher before activation and commit");
+  runtime_config_fixture::SetPrepareDeferred(false);
+  for (int pass = 0; pass < 4 && Config::Get().graphics.ui_scale_menu != .65f; ++pass)
+    tick();
+  Check(Config::Get().graphics.ui_scale_menu == .65f && runtime_config_fixture::CommitCount() > busy_commits
+            && std::filesystem::last_write_time(watcher_path) == watcher_time
+            && ReadConfigText(watcher_path) == watcher_bytes,
+        "a transient busy watcher rejection retries without requiring another edit or timestamp change");
+  runtime_config_fixture::Reset();
+}
+
 int main(int argc, char** argv)
 {
   if (argc == 2
@@ -265,6 +400,9 @@ int main(int argc, char** argv)
           "startup activation");
     fail_vars = false;
     Check(read_primary() == primary_before, "startup rewrote existing primary settings, unknown keys or comments");
+    Check(!runtime_config_fixture::AcceptedRaw().contains("control")
+              && runtime_config_fixture::AcceptedRaw()["sync"]["resolver_cache_ttl"].value<int>() == 123,
+          "startup acceptance receives the raw primary rather than a generated effective/default table");
     if (fail_startup_output) {
       Check(!std::filesystem::exists(directory / vars_name),
             "startup output failure unexpectedly created a runtime-vars file");
@@ -437,6 +575,7 @@ int main(int argc, char** argv)
                 && Config::Get().control.keyboard_layout_mode == "layout" && read_primary() == rejected_primary,
             "diagnostic refresh must use accepted settings after a rejected reload without editing the primary");
     }
+    ManualTemporaryReloadCases();
     // Accepted queue-policy transitions retire correlations even if no native queue callback ran while off.
     // This exercises production Config::Reload/Activate; only the reset sink is substituted.
     runtime_config_fixture::SetReloadSnapshot({});

@@ -12,6 +12,16 @@
 #if _WIN32
 #include <Windows.h>
 #endif
+struct Config {
+  struct Control {
+    bool save_settings = true;
+  } control;
+  static Config& Get()
+  {
+    static Config config;
+    return config;
+  }
+};
 namespace spdlog
 {
 template <class... Args> void warn(const char*, Args&&...) {}
