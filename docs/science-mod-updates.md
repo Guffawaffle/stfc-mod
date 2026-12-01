@@ -23,10 +23,11 @@ hosts, checks the release manifest, hashes the bytes, verifies the pinned Window
 publisher and timestamp, and checks the PE source/version identity. Downloading
 does not replace the active mod or close the game.
 
-Once a package is staged, Download stays disabled and Install remains available.
-The Updates page shows one short status row; its Details button uses the existing
-scrollable read-only popup for verification information and complete errors.
-An unsuccessful restart remains visible and can be retried with the staged package.
+The Updates page combines the installed version and short status with one action:
+Check, Download or Restart. Automatic checks keep their existing preference.
+More options contains release notes, full details and the previous verified
+version. Details uses the existing scrollable read-only popup. An unsuccessful
+restart remains visible and can be retried with the staged package.
 
 The restart operation acknowledges a ready worker before closing the game. The
 worker waits for the exact originating process to exit, acquires the existing
@@ -48,6 +49,23 @@ leave the current game running. Do not infer this result from compilation.
 
 Transaction descriptors and retained files are operational update state, not
 science trace logs. Keep them separate from log cleanup.
+
+## Restore the previous verified version
+
+The user-facing restore option requires a durable update record for the exact
+installation and intact, publisher-verified previous bytes. Raw emergency copies,
+including unsigned science builds, are retained without being offered as trusted
+versions. A manual replacement, changed backup, incompatible Profiles revision,
+or incomplete record makes restore unavailable.
+
+Restore prepares the retained package through the same verification and staging
+path. Installing it uses the normal confirmation, exclusive admission and atomic
+replacement. It captures the current profile, working directory and log routing.
+It never selects the profile that happened to be active during an earlier update.
+An older signed version may not include these update controls.
+
+This study implements one previous version. Release selection and recovery that
+can run while the game is closed remain separate work.
 
 ## Mac: use the existing launcher
 

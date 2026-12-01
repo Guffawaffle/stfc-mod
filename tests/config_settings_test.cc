@@ -146,7 +146,15 @@ void DownloadUpdate() {}
 void DownloadScienceRelease() {}
 bool InstallAvailable()
 { return false; }
-void ConfirmInstall() {}
+void                                      ConfirmInstall() {}
+mod_settings::ActionSetting::Presentation PrimaryUpdateAction()
+{ return {"Mod update", "Check", "Unavailable", false}; }
+void        RunPrimaryUpdateAction() {}
+std::string PreviousVersionStatus()
+{ return "No verified backup"; }
+bool RestoreAvailable()
+{ return false; }
+void ConfirmRestore() {}
 bool Ignored()
 { return false; }
 bool IgnoreAvailable()
@@ -429,6 +437,14 @@ int main()
   auto* auto_update = Find<BooleanSetting>(catalog, "ui.check_for_mod_updates");
   Check(auto_update && auto_update->default_value() == false && !auto_update->Observe().state.known(),
         "automatic update checks default off and require an eligible package");
+  const auto& update_pages = catalog.RegisteredPages();
+  const auto  update_page  = std::ranges::find(update_pages, "community_mod.updates", &PageCatalog::Page::id);
+  const auto  update_more  = std::ranges::find(update_pages, "community_mod.updates.more", &PageCatalog::Page::id);
+  Check(update_page != update_pages.end() && update_page->ControlRows() == 2 && update_more != update_pages.end()
+            && update_more->parent == "community_mod.updates"
+            && std::ranges::any_of(update_page->Controls<ActionSetting>(),
+                                   [](const auto* row) { return row->id() == "community_mod.updates.action"; }),
+        "Updates keeps one primary action and automatic checks, with secondary options on a child page");
   Check(registered.contains("control.hotkeys_extended") && registered.contains("audio.alert_fleet_miner_opc")
             && registered.contains("graphics.galaxy_label_minor_threshold"),
         "original control keys register with the existing writer");

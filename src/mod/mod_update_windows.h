@@ -3,6 +3,7 @@
 #if _WIN32
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -18,7 +19,18 @@ std::filesystem::path InstalledDll();
 
 // Worker-thread only. Empty means success; otherwise the returned text describes the refusal.
 // Creates and verifies its own exclusive candidate file; never changes the installed DLL or configuration.
-std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& package);
+std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& package,
+                           std::optional<Package> previous_package = {});
+
+struct RecoveryInfo {
+  // Empty when no signed, intact previous package is bound to this exact installation.
+  std::string version, details, identity;
+};
+
+// Worker-thread only. Revalidates the installation, current payload and retained prior payload.
+RecoveryInfo InspectRecovery();
+// Copies a freshly verified prior payload through the normal stage/apply path, capturing this launch's context.
+std::string StageRecovery(std::string_view expected_identity);
 
 // Worker-thread only. Starts the staged same-DLL helper; empty means its verified READY handshake completed.
 // Never closes the game itself. The caller may request normal game shutdown only after this succeeds.

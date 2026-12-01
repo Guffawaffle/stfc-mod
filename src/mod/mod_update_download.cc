@@ -60,11 +60,19 @@ std::string FetchReleaseBody(std::string url, size_t limit, bool asset_redirects
 
 namespace
 {
+  enum class UpdateWork { Download, Restore, Install };
+
   struct DownloadState {
     std::future<std::string> pending;
     std::string              status;
     std::string              details;
-    bool                     close_when_ready = false;
+    UpdateWork               operation = UpdateWork::Download;
+    bool                     closing   = false;
+#if _WIN32
+    std::future<windows::RecoveryInfo> inspection;
+    windows::RecoveryInfo              previous;
+    bool                               inspected = false;
+#endif
   };
 
   DownloadState& Download()
@@ -80,17 +88,68 @@ namespace
     state.details = std::move(details);
   }
 
-#if _WIN32
-  std::string StageRelease(std::string tag, Channel channel)
+  std::string FailureStatus(UpdateWork operation)
   {
-    const auto manifest = FetchReleaseBody(std::string(package_release_root) + tag + "/release-manifest.json",
-                                           max_package_manifest_bytes, true);
-    const auto package  = SelectReleaseAsset(manifest, tag, channel, "version.dll");
+    switch (operation) {
+      case UpdateWork::Download:
+        return "Download failed";
+      case UpdateWork::Restore:
+        return "Restore blocked";
+      case UpdateWork::Install:
+        return "Restart blocked";
+    }
+    return "Update failed";
+  }
+
+  template <class Task> void StartWork(UpdateWork operation, std::string status, std::string details, Task work)
+  {
+    auto& state = Download();
+    if (!UpdateFrameAvailable() || Downloading() || state.closing)
+      return;
+    SetDownloadStatus(std::move(status), std::move(details));
+    try {
+      std::packaged_task<std::string()> task(std::move(work));
+      auto                              result = task.get_future();
+      std::thread(std::move(task)).detach();
+      state.operation = operation;
+      state.pending   = std::move(result);
+    } catch (const std::exception& error) {
+      SetDownloadStatus(FailureStatus(operation), error.what());
+    }
+    mod_settings::native::RequestPageRefresh();
+  }
+
+#if _WIN32
+  std::optional<windows::Package> PublishedPackage(std::string_view tag, Channel channel)
+  {
+    const auto manifest =
+        FetchReleaseBody(std::string(package_release_root) + std::string(tag) + "/release-manifest.json",
+                         max_package_manifest_bytes, true);
+    const auto package = SelectReleaseAsset(manifest, tag, channel, "version.dll");
+    if (!package)
+      return {};
+    return windows::Package{package->tag, package->version, package->source_commit, package->sha256,
+                            package->profiles_revision};
+  }
+
+  std::string StageRelease(std::string tag, Channel channel, const std::optional<InstalledRelease>& installed)
+  {
+    const auto package = PublishedPackage(tag, channel);
     if (!package)
       throw std::runtime_error("The release metadata does not match this signed package/channel.");
-    const auto body  = FetchReleaseBody(package->Url(), max_windows_update_bytes, true);
-    const auto error = windows::VerifyAndStage(
-        body, {package->tag, package->version, package->source_commit, package->sha256, package->profiles_revision});
+    std::optional<windows::Package> previous;
+    if (installed && installed->channel == Channel::Release) {
+      const auto display   = InstalledVersion();
+      const auto delimiter = display.rfind(" · ");
+      try {
+        previous = PublishedPackage("v" + std::string(display.substr(0, delimiter)), Channel::Release);
+      } catch (
+          const std::exception&) { /* The native adapter keeps a raw backup without offering unverified recovery. */
+      }
+    }
+    const auto body =
+        FetchReleaseBody(std::string(package_release_root) + tag + "/version.dll", max_windows_update_bytes, true);
+    const auto error = windows::VerifyAndStage(body, *package, previous);
     if (!error.empty())
       throw std::runtime_error(error);
     return "Verified and staged · " + package->version;
@@ -102,37 +161,44 @@ namespace
       return;
     const auto installed = IdentifyRelease(InstalledVersion());
     const auto channel   = science ? Channel::Release : installed ? installed->channel : Channel::Release;
-    auto&      state     = Download();
-    SetDownloadStatus("Downloading…", "Downloading and verifying the signed mod package.");
+    StartWork(UpdateWork::Download, "Downloading…", "Downloading and verifying the signed mod package.",
+              [science, channel, installed] {
+                auto current = installed;
+                if (science) {
+                  const auto version = ParseReleaseTag("v" VER_FORK_VERSION_STR, Channel::Release);
+                  if (!version)
+                    throw std::runtime_error("This study has no comparable independent version.");
+                  current = InstalledRelease{Channel::Release, *version};
+                }
+                if (!current || channel == Channel::Dev)
+                  throw std::runtime_error("Only signed Release and Pre packages are supported by this study.");
+                const auto index = FetchReleaseBody(
+                    "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json",
+                    max_index_bytes);
+                const auto selected = CheckIndex(index, *current);
+                if (selected.status == CheckStatus::Failed || selected.tag.empty())
+                  throw std::runtime_error("The release feed is unavailable or invalid.");
+                const auto target = ParseReleaseTag(selected.tag, channel);
+                if (!target || *target < current->version || (!science && *target == current->version))
+                  throw std::runtime_error("No newer signed update is available on this channel.");
+                return StageRelease(selected.tag, channel, installed);
+              });
+  }
+
+  void InspectPrevious()
+  {
+    auto& state = Download();
+    if (state.inspected || Downloading() || state.closing)
+      return;
     try {
-      std::packaged_task<std::string()> task([science, channel, installed] {
-        auto current = installed;
-        if (science) {
-          const auto version = ParseReleaseTag("v" VER_FORK_VERSION_STR, Channel::Release);
-          if (!version)
-            throw std::runtime_error("This study has no comparable independent version.");
-          current = InstalledRelease{Channel::Release, *version};
-        }
-        if (!current || channel == Channel::Dev)
-          throw std::runtime_error("Only signed Release and Pre packages are supported by this study.");
-        const auto index = FetchReleaseBody(
-            "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json",
-            max_index_bytes);
-        const auto selected = CheckIndex(index, *current);
-        if (selected.status == CheckStatus::Failed || selected.tag.empty())
-          throw std::runtime_error("The release feed is unavailable or invalid.");
-        const auto target = ParseReleaseTag(selected.tag, channel);
-        if (!target || *target < current->version || (!science && *target == current->version))
-          throw std::runtime_error("No newer signed update is available on this channel.");
-        return StageRelease(selected.tag, channel);
-      });
-      auto                              result = task.get_future();
+      std::packaged_task<windows::RecoveryInfo()> task([] { return windows::InspectRecovery(); });
+      auto                                        result = task.get_future();
       std::thread(std::move(task)).detach();
-      state.pending = std::move(result);
+      state.inspection = std::move(result);
     } catch (const std::exception& error) {
-      SetDownloadStatus("Download failed", error.what());
+      state.inspected = true;
+      state.previous  = {{}, error.what(), {}};
     }
-    mod_settings::native::RequestPageRefresh();
   }
 #endif
 } // namespace
@@ -140,7 +206,7 @@ namespace
 bool DownloadAvailable()
 {
 #if _WIN32
-  return UpdateFrameAvailable() && !Downloading() && !Download().close_when_ready && !windows::Staged()
+  return UpdateFrameAvailable() && !Downloading() && !Download().closing && !windows::Staged()
          && !windows::InstalledDll().empty();
 #else
   return false;
@@ -148,13 +214,22 @@ bool DownloadAvailable()
 }
 
 bool Downloading()
-{ return Download().pending.valid(); }
+{
+  const auto& state = Download();
+#if _WIN32
+  return state.pending.valid() || state.inspection.valid();
+#else
+  return state.pending.valid();
+#endif
+}
 
 std::string DownloadStatus()
 {
 #if _WIN32
   if (!UpdateFrameAvailable())
     return "Unavailable";
+  if (Download().inspection.valid())
+    return "Checking…";
   return Download().status.empty() ? "Not downloaded" : Download().status;
 #else
   return "Use Mod update in the Mac launcher.";
@@ -162,15 +237,20 @@ std::string DownloadStatus()
 }
 
 bool DownloadDetailsAvailable()
-{ return UpdateFrameAvailable() && !Download().details.empty(); }
+{ return UpdateFrameAvailable(); }
 
 void ViewDownloadDetails()
 {
   if (!DownloadDetailsAvailable())
     return;
-  mod_settings::OpenTextEntry({.title       = "Mod update details",
-                               .value       = "",
-                               .help        = DownloadStatus() + "\n\n" + Download().details,
+  mod_settings::OpenTextEntry({.title = "Mod update details",
+                               .value = "",
+                               .help  = "Installed: " + std::string(InstalledVersion()) + "\n\n" + Status() + "\n"
+                                        + DownloadStatus() + "\n\n" + Download().details
+#if _WIN32
+                                       + "\n\nPrevious version:\n" + Download().previous.details
+#endif
+                               ,
                                .commit      = [](std::string_view) { return true; },
                                .read_only   = true,
                                .apply_label = "Close"});
@@ -194,7 +274,7 @@ void DownloadScienceRelease()
 bool InstallAvailable()
 {
 #if _WIN32
-  return UpdateFrameAvailable() && !Downloading() && !Download().close_when_ready && windows::Staged();
+  return UpdateFrameAvailable() && !Downloading() && !Download().closing && windows::Staged();
 #else
   return false;
 #endif
@@ -216,36 +296,147 @@ void ConfirmInstall()
            [tag](std::string_view) {
              if (!InstallAvailable() || windows::StagedTag() != tag)
                return false;
-             auto& state = Download();
-             try {
-               std::packaged_task<std::string()> task([] { return windows::ApplyStaged(); });
-               auto                              result = task.get_future();
-               std::thread(std::move(task)).detach();
-               state.pending          = std::move(result);
-               state.close_when_ready = true;
-               SetDownloadStatus("Preparing restart…", "Verifying the staged package and starting the restart worker.");
-             } catch (const std::exception& error) {
-               SetDownloadStatus("Restart blocked", error.what());
-               return false;
-             }
-             mod_settings::native::RequestPageRefresh();
-             return true;
+             StartWork(UpdateWork::Install, "Preparing…",
+                       "Verifying the staged package and starting the restart worker.",
+                       [] { return windows::ApplyStaged(); });
+             return Download().pending.valid();
            },
        .read_only   = true,
-       .apply_label = "Restart and install"});
+       .apply_label = "Install"});
 #endif
+}
+
+std::string PreviousVersion()
+{
+#if _WIN32
+  return Download().previous.version;
+#else
+  return {};
+#endif
+}
+
+std::string PreviousVersionStatus()
+{
+#if _WIN32
+  if (Download().inspection.valid())
+    return "Checking…";
+  return PreviousVersion().empty() ? "No verified backup" : PreviousVersion();
+#else
+  return "Use the launcher";
+#endif
+}
+
+bool RestoreAvailable()
+{
+#if _WIN32
+  return DownloadAvailable() && !Download().previous.version.empty() && !Download().previous.identity.empty();
+#else
+  return false;
+#endif
+}
+
+void ConfirmRestore()
+{
+#if _WIN32
+  if (!RestoreAvailable())
+    return;
+  const auto previous = Download().previous;
+  mod_settings::OpenTextEntry(
+      {.title = "Restore previous version",
+       .value = "",
+       .help  = "Prepare the verified previous version " + previous.version
+                + ". Your current profile and settings will be kept. Choose Restart afterward to install it. "
+                  "An older version may not have these update controls.",
+       .commit =
+           [previous](std::string_view) {
+             if (!RestoreAvailable() || Download().previous.identity != previous.identity)
+               return false;
+             StartWork(UpdateWork::Restore, "Preparing…", "Verifying the retained previous version.", [previous] {
+               const auto error = windows::StageRecovery(previous.identity);
+               if (!error.empty())
+                 throw std::runtime_error(error);
+               return "Verified previous version · " + previous.version;
+             });
+             return Download().pending.valid();
+           },
+       .read_only   = true,
+       .apply_label = "Prepare"});
+#endif
+}
+
+mod_settings::ActionSetting::Presentation PrimaryUpdateAction()
+{
+  if (!UpdateFrameAvailable())
+    return {"Mod update", "", "Unavailable", false};
+  auto& state      = Download();
+  auto  version    = InstalledVersion();
+  version          = version.substr(0, version.find(" · "));
+  const auto value = [&](std::string status) { return std::string(version) + " · " + std::move(status); };
+  if (state.closing)
+    return {"Mod update", "", value("Restarting…"), false};
+  if (Downloading())
+    return {"Mod update", "", value(DownloadStatus()), false};
+  if (Checking())
+    return {"Mod update", "Check", value("Checking…"), false};
+#if _WIN32
+  if (InstallAvailable())
+    return {"Mod update", "Restart", value(state.status.empty() ? "Ready" : state.status), true};
+  if (HasRelease())
+    return {"Mod update", "Download", value(state.status.empty() ? "Update available" : state.status),
+            DownloadAvailable()};
+  if (!IdentifyRelease(InstalledVersion()))
+    return {"Mod update", "Download", value(state.status.empty() ? "Current Release" : state.status),
+            DownloadAvailable()};
+#endif
+  const auto status  = Status();
+  const auto summary = !state.status.empty()                  ? state.status
+                       : status == "Up to date"               ? std::string("Current")
+                       : status.starts_with("Couldn’t check") ? std::string("Check failed")
+                                                              : std::string("Ready");
+  return {"Mod update", "Check", value(summary), Available()};
+}
+
+void RunPrimaryUpdateAction()
+{
+  if (!PrimaryUpdateAction().enabled)
+    return;
+#if _WIN32
+  if (InstallAvailable())
+    return ConfirmInstall();
+  if (HasRelease())
+    return DownloadUpdate();
+  if (!IdentifyRelease(InstalledVersion()))
+    return DownloadScienceRelease();
+#endif
+  SetDownloadStatus({});
+  CheckNow();
 }
 
 void DownloadFrame()
 {
   auto& state = Download();
+#if _WIN32
+  if (state.inspection.valid() && state.inspection.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
+    try {
+      state.previous = state.inspection.get();
+    } catch (const std::exception& error) {
+      state.previous = {{}, error.what(), {}};
+    } catch (...) {
+      state.previous = {{}, "Previous version could not be verified.", {}};
+    }
+    state.inspected = true;
+    mod_settings::native::RequestPageRefresh();
+  }
+  InspectPrevious();
+#endif
   if (!state.pending.valid() || state.pending.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
     return;
   try {
     auto completed = state.pending.get();
 #if _WIN32
-    if (state.close_when_ready) {
+    if (state.operation == UpdateWork::Install) {
       if (completed.empty()) {
+        state.closing = true;
         SetDownloadStatus("Restarting…");
         spdlog::info("[ModUpdates] Signed update host is ready; closing this session for installation");
         runtime_config::ForceClose();
@@ -254,20 +445,22 @@ void DownloadFrame()
       SetDownloadStatus("Restart blocked", std::move(completed));
       spdlog::warn("[ModUpdates] {}", state.details);
     } else {
-      SetDownloadStatus("Ready to install", std::move(completed));
+      SetDownloadStatus("Ready", std::move(completed));
       spdlog::info("[ModUpdates] {}", state.details);
     }
 #else
     SetDownloadStatus("Download complete", std::move(completed));
 #endif
   } catch (const std::exception& error) {
-    SetDownloadStatus(state.close_when_ready ? "Restart blocked" : "Download failed", error.what());
+    SetDownloadStatus(FailureStatus(state.operation), error.what());
     spdlog::warn("[ModUpdates] {}: {}", state.status, state.details);
   } catch (...) {
-    SetDownloadStatus(state.close_when_ready ? "Restart blocked" : "Download failed",
-                      "Update preparation failed. The installed mod is unchanged.");
+    SetDownloadStatus(FailureStatus(state.operation), "Update preparation failed. The installed mod is unchanged.");
   }
-  state.close_when_ready = false;
+#if _WIN32
+  if (state.operation == UpdateWork::Restore && !windows::Staged())
+    state.inspected = false;
+#endif
   mod_settings::native::RequestPageRefresh();
 }
 } // namespace mod_updates

@@ -64,6 +64,55 @@ import Darwin
     for path in ["/Volumes/Installer/STFC Community Mod.app", "/private/var/folders/test/AppTranslocation/ID/d/STFC Community Mod.app", "/Applications/Outer.app/Contents/Inner.app", "relative.app", "/Applications/not-an-app"] {
       try require(!ModUpdateCandidate.supportedInstalledPath(path), "Unsafe self path: " + path)
     }
+    let appPath = "/Applications/STFC Community Mod.app"
+    let gamePath = "/Applications/Star Trek Fleet Command.app"
+    let recoveryName = "STFC-Mod-recovery-9B027C1D-1211-473A-981A-E72E2DD4C224"
+    let oldRelease = candidate.release
+    let newRelease = ModUpdateReleaseIdentity(tag: "v2.6.0", channel: .release, source: String(repeating: "d", count: 40),
+      profilesRevision: oldRelease.profilesRevision, buildRun: "46568755390")
+    let recovery = ModUpdateRecoveryRecord(schema: 1, repository: ModUpdateCandidate.repository,
+      game: ModUpdateFileIdentity(path: gamePath, device: 7, inode: 88),
+      current: ModUpdateStoredApp(identity: ModUpdateFileIdentity(path: appPath, device: 7, inode: 101),
+        release: newRelease, sha256: String(repeating: "a", count: 64)),
+      previous: ModUpdateStoredApp(identity: ModUpdateFileIdentity(path: "/Applications/" + recoveryName + "/STFC Community Mod.app", device: 7, inode: 102),
+        release: oldRelease, sha256: String(repeating: "b", count: 64)),
+      recoveryDirectory: recoveryName, team: "TQ48U9ZBBH")
+    let encodedRecovery = try JSONEncoder().encode(recovery)
+    try require(try ModUpdateRecoveryRecord.read(encodedRecovery, appPath: appPath, gamePath: gamePath) == recovery,
+      "Recovery metadata survives a fresh decode")
+    let recoveryObject = try JSONSerialization.jsonObject(with: encodedRecovery) as! [String: Any]
+    for mutation in 0..<8 {
+      var invalid = recoveryObject
+      switch mutation {
+      case 0: invalid["schema"] = 2
+      case 1: invalid["repository"] = "Other/fork"
+      case 2: invalid["recoveryDirectory"] = "../foreign"
+      case 3:
+        var current = invalid["current"] as! [String: Any]
+        current["sha256"] = "not-a-hash"; invalid["current"] = current
+      case 4:
+        var previous = invalid["previous"] as! [String: Any]
+        var identity = previous["identity"] as! [String: Any]
+        identity["path"] = "/Applications/Foreign.app"; previous["identity"] = identity; invalid["previous"] = previous
+      case 5:
+        var previous = invalid["previous"] as! [String: Any]
+        var release = previous["release"] as! [String: Any]
+        release["profilesRevision"] = String(repeating: "e", count: 40); previous["release"] = release; invalid["previous"] = previous
+      case 6:
+        var previous = invalid["previous"] as! [String: Any]
+        var release = previous["release"] as! [String: Any]
+        release["channel"] = "ci"; previous["release"] = release; invalid["previous"] = previous
+      default:
+        var game = invalid["game"] as! [String: Any]
+        game["path"] = "/Applications/Another Game.app"; invalid["game"] = game
+      }
+      try rejects("recovery mutation \(mutation)") {
+        _ = try ModUpdateRecoveryRecord.read(JSONSerialization.data(withJSONObject: invalid), appPath: appPath, gamePath: gamePath)
+      }
+    }
+    try rejects("oversized recovery record") {
+      _ = try ModUpdateRecoveryRecord.read(Data(repeating: 32, count: ModUpdateRecoveryRecord.maximumBytes + 1), appPath: appPath, gamePath: gamePath)
+    }
     #if os(macOS)
     let files = FileManager.default
     let parent = files.temporaryDirectory.appendingPathComponent("mod-update-failure-test-" + UUID().uuidString)
@@ -88,6 +137,30 @@ import Darwin
     try Data("keep".utf8).write(to: foreign)
     try replaced.removeIfOwned()
     try require(files.fileExists(atPath: foreign.path), "Cleanup must not remove a concurrent replacement of its owned folder")
+    let testApp = parent.appendingPathComponent("Installed.app", isDirectory: true)
+    let testGame = parent.appendingPathComponent("Game.app", isDirectory: true)
+    let testRecovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
+    let previousApp = testRecovery.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
+    for directory in [testApp, testGame, previousApp] { try files.createDirectory(at: directory, withIntermediateDirectories: false) }
+    let stored = ModUpdateRecoveryRecord(schema: 1, repository: ModUpdateCandidate.repository,
+      game: try ModUpdateFileIdentity(testGame),
+      current: ModUpdateStoredApp(identity: try ModUpdateFileIdentity(testApp), release: newRelease, sha256: String(repeating: "a", count: 64)),
+      previous: ModUpdateStoredApp(identity: try ModUpdateFileIdentity(previousApp), release: oldRelease, sha256: String(repeating: "b", count: 64)),
+      recoveryDirectory: testRecovery.url.lastPathComponent, team: "TQ48U9ZBBH")
+    try ModUpdateSystem.publishRecovery(stored, app: testApp)
+    let recordURL = ModUpdateSystem.recoveryURL(testApp)
+    let restoredRecord = try ModUpdateRecoveryRecord.read(ModUpdateSystem.readRecoveryData(recordURL), appPath: testApp.path, gamePath: testGame.path)
+    try require(restoredRecord == stored, "Atomically published receipt is readable after reopening")
+    let linkCopy = parent.appendingPathComponent("held-record")
+    try files.linkItem(at: recordURL, to: linkCopy)
+    try rejects("hardlinked receipt") { _ = try ModUpdateSystem.readRecoveryData(recordURL) }
+    try files.removeItem(at: recordURL)
+    let foreignRecord = parent.appendingPathComponent("foreign-record")
+    try Data("foreign sentinel".utf8).write(to: foreignRecord)
+    try files.createSymbolicLink(at: recordURL, withDestinationURL: foreignRecord)
+    try rejects("symlinked receipt") { _ = try ModUpdateSystem.readRecoveryData(recordURL) }
+    try rejects("foreign receipt replacement") { try ModUpdateSystem.publishRecovery(stored, app: testApp) }
+    try require(try String(contentsOf: foreignRecord, encoding: .utf8) == "foreign sentinel", "Foreign receipt content is preserved")
     for point in ["before", "after"] {
       let recovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "recovery-")
       let staged = recovery.url.appendingPathComponent("Previous.app")

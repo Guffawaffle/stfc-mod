@@ -824,22 +824,22 @@ void RegisterConfigSettings(PageCatalog& catalog)
     }
   };
   catalog.AddAction("community_mod.loading", *image_action);
+  constexpr auto update_more = "community_mod.updates.more";
+  catalog.AddPage(update_more, "More options", "community_mod.updates");
+  catalog.SetSummary("community_mod.updates", [] { return std::string(mod_updates::InstalledVersion()); });
+  auto update_action      = Keep<ActionSetting>();
+  update_action->identity = "community_mod.updates.action";
+  update_action->label    = "Mod update";
+  update_action->read     = [](size_t) { return mod_updates::PrimaryUpdateAction(); };
+  update_action->invoke   = [](size_t) { mod_updates::RunPrimaryUpdateAction(); };
+  catalog.AddAction("community_mod.updates", *update_action);
   auto update_version      = Keep<ActionSetting>();
   update_version->identity = "community_mod.updates.version";
   update_version->label    = "Installed mod";
   update_version->read     = [](size_t) {
     return ActionSetting::Presentation{"Installed mod", "", std::string(mod_updates::InstalledVersion()), false};
   };
-  catalog.AddAction("community_mod.updates", *update_version);
-  auto update_check      = Keep<ActionSetting>();
-  update_check->identity = "community_mod.updates.check";
-  update_check->label    = "Check for updates";
-  update_check->read     = [](size_t) {
-    return ActionSetting::Presentation{"Check for updates", "Check now", mod_updates::Status(),
-                                       mod_updates::Available() && !mod_updates::Checking()};
-  };
-  update_check->invoke = [](size_t) { mod_updates::CheckNow(); };
-  catalog.AddAction("community_mod.updates", *update_check);
+  catalog.AddAction(update_more, *update_version);
   auto update_release      = Keep<ActionSetting>();
   update_release->identity = "community_mod.updates.release";
   update_release->label    = "View release";
@@ -848,44 +848,26 @@ void RegisterConfigSettings(PageCatalog& catalog)
     return ActionSetting::Presentation{"Available update", "View release", "", available, available};
   };
   update_release->invoke = [](size_t) { mod_updates::ViewRelease(); };
-  catalog.AddAction("community_mod.updates", *update_release);
+  catalog.AddAction(update_more, *update_release);
 #if _WIN32
-  auto update_download = Keep<ActionSetting>();
-  update_download->identity = "community_mod.updates.download";
-  update_download->label = "Download update (science)";
-  update_download->read = [](size_t) {
-    return ActionSetting::Presentation{"Signed mod update", "Download", "Selected channel",
-      mod_updates::DownloadAvailable() && mod_updates::HasRelease()};
+  auto restore      = Keep<ActionSetting>();
+  restore->identity = "community_mod.updates.restore";
+  restore->label    = "Previous version";
+  restore->read     = [](size_t) {
+    return ActionSetting::Presentation{"Previous version", "Restore", mod_updates::PreviousVersionStatus(),
+                                       mod_updates::RestoreAvailable()};
   };
-  update_download->invoke = [](size_t) { mod_updates::DownloadUpdate(); };
-  catalog.AddAction("community_mod.updates", *update_download);
-  auto science_download = Keep<ActionSetting>();
-  science_download->identity = "community_mod.updates.science-download";
-  science_download->label = "Download current Release (science)";
-  science_download->read = [](size_t) {
-    return ActionSetting::Presentation{"Test the current signed Release", "Download", "Current Release",
-                                       mod_updates::DownloadAvailable()};
-  };
-  science_download->invoke = [](size_t) { mod_updates::DownloadScienceRelease(); };
-  catalog.AddAction("community_mod.updates", *science_download);
-  auto update_install = Keep<ActionSetting>();
-  update_install->identity = "community_mod.updates.install";
-  update_install->label = "Install downloaded update (science)";
-  update_install->read = [](size_t) {
-    return ActionSetting::Presentation{"Prepared update", "Install", "Restart to install",
-                                       mod_updates::InstallAvailable()};
-  };
-  update_install->invoke = [](size_t) { mod_updates::ConfirmInstall(); };
-  catalog.AddAction("community_mod.updates", *update_install);
-  auto update_status = Keep<ActionSetting>();
+  restore->invoke = [](size_t) { mod_updates::ConfirmRestore(); };
+  catalog.AddAction(update_more, *restore);
+  auto update_status      = Keep<ActionSetting>();
   update_status->identity = "community_mod.updates.status";
-  update_status->label = "Update status";
-  update_status->read = [](size_t) {
-    return ActionSetting::Presentation{"Update status", "Details", mod_updates::DownloadStatus(),
+  update_status->label    = "Update details";
+  update_status->read     = [](size_t) {
+    return ActionSetting::Presentation{"Update details", "Details", "Verification & recovery",
                                        mod_updates::DownloadDetailsAvailable()};
   };
   update_status->invoke = [](size_t) { mod_updates::ViewDownloadDetails(); };
-  catalog.AddAction("community_mod.updates", *update_status);
+  catalog.AddAction(update_more, *update_status);
 #endif
   Definition ignore_update{"community_mod.updates.ignore", "Ignore this version",
                            [] {
@@ -898,7 +880,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
                                                                                : ApplyResult::Rejected;
                            }};
   ignore_update.save_status = [](bool) { return mod_updates::IgnoreSaveStatus(); };
-  catalog.AddBoolean("community_mod.updates", *Keep<BooleanSetting>(std::move(ignore_update)),
+  catalog.AddBoolean(update_more, *Keep<BooleanSetting>(std::move(ignore_update)),
                      mod_updates::IgnoreAvailable);
   BOOL("updates", ui, check_for_mod_updates, "Check automatically", mod_updates::Available, Live,
        "Check GitHub for a new Community Mod release on this channel once a day.");

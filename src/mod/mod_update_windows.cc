@@ -327,6 +327,24 @@ namespace
             "The package requires a different Profiles helper revision; updating helpers is outside this prototype.");
   }
 
+  nlohmann::json PackageJson(const Package& package)
+  {
+    return {{"tag", package.tag},
+            {"version", package.version},
+            {"sourceCommit", package.source_commit},
+            {"sha256", package.sha256},
+            {"profilesRevision", package.profiles_revision}};
+  }
+
+  Package PackageFromJson(const nlohmann::json& value)
+  {
+    Package package{value.at("tag").get<std::string>(), value.at("version").get<std::string>(),
+                    value.at("sourceCommit").get<std::string>(), value.at("sha256").get<std::string>(),
+                    value.at("profilesRevision").get<std::string>()};
+    ValidatePackage(package);
+    return package;
+  }
+
   bool PositiveNumber(std::string_view text)
   { return mod_version::Number(text, mod_version::max_build_number).has_value(); }
 
@@ -778,24 +796,134 @@ namespace
     });
   }
 
+  std::wstring CurrentUserSid()
+  {
+    HANDLE raw = nullptr;
+    Require(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw), "Could not identify the updater's Windows user.");
+    Handle token(raw);
+    DWORD  size = 0;
+    GetTokenInformation(token.Get(), TokenUser, nullptr, 0, &size);
+    std::vector<unsigned char> bytes(size);
+    Require(size && GetTokenInformation(token.Get(), TokenUser, bytes.data(), size, &size),
+            "Could not read the updater's Windows user.");
+    LPWSTR sid = nullptr;
+    Require(ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(bytes.data())->User.Sid, &sid),
+            "Could not bind updater state to its Windows user.");
+    struct SidOwner {
+      LPWSTR value;
+      ~SidOwner()
+      { LocalFree(value); }
+    } owner{sid};
+    return std::wstring(owner.value);
+  }
+
+  const std::wstring& RecoveryFilename()
+  {
+    static const auto name = [] {
+      const auto sid = CurrentUserSid();
+      Sha256     digest;
+      digest.Add(std::string(sid.begin(), sid.end()));
+      return L"recovery-" + Wide(digest.Finish()) + L".dat";
+    }();
+    return name;
+  }
+
+  struct LocalBlob {
+    DATA_BLOB value{};
+    ~LocalBlob()
+    {
+      if (value.pbData)
+        LocalFree(value.pbData);
+    }
+    LocalBlob()                 = default;
+    LocalBlob(const LocalBlob&) = delete;
+  };
+
+  DATA_BLOB Blob(std::string_view bytes)
+  {
+    Require(bytes.size() <= MAXDWORD, "The recovery record is too large for Windows protection.");
+    return {static_cast<DWORD>(bytes.size()), reinterpret_cast<BYTE*>(const_cast<char*>(bytes.data()))};
+  }
+
+  std::string RecoveryEntropy(const FileIdentity& installation)
+  { return "stfc-mod-verified-recovery/v1:" + IdentityJson(installation).dump(); }
+
+  std::string ProtectRecovery(const nlohmann::json& record, const FileIdentity& installation)
+  {
+    const auto clear = record.dump();
+    Require(clear.size() <= 64 * 1024, "The recovery record exceeds its supported bound.");
+    const auto entropy_text = RecoveryEntropy(installation);
+    auto       input = Blob(clear), entropy = Blob(entropy_text);
+    LocalBlob  output;
+    Require(CryptProtectData(&input, L"STFC verified mod recovery", &entropy, nullptr, nullptr,
+                             CRYPTPROTECT_UI_FORBIDDEN, &output.value),
+            "Windows could not protect the installation recovery record.");
+    Require(output.value.cbData && output.value.cbData <= 128 * 1024, "Windows returned an oversized recovery record.");
+    return {reinterpret_cast<const char*>(output.value.pbData), output.value.cbData};
+  }
+
+  nlohmann::json UnprotectRecovery(std::string_view bytes, const FileIdentity& installation)
+  {
+    Require(!bytes.empty() && bytes.size() <= 128 * 1024, "The protected recovery record is missing or oversized.");
+    const auto entropy_text = RecoveryEntropy(installation);
+    auto       input = Blob(bytes), entropy = Blob(entropy_text);
+    LocalBlob  output;
+    Require(CryptUnprotectData(&input, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output.value),
+            "Windows could not authenticate the recovery record for this user and installation.");
+    Require(output.value.cbData && output.value.cbData <= 64 * 1024,
+            "The authenticated recovery record exceeds its supported bound.");
+    auto record = ParseDescriptor({reinterpret_cast<const char*>(output.value.pbData), output.value.cbData});
+    Require(record.at("schema") == "stfc-mod-verified-recovery/v1"
+                && record.at("installationIdentity") == IdentityJson(installation)
+                && LowerHex(record.at("transaction").get<std::string>(), 32) && record.at("current").is_object()
+                && (record.at("previous").is_null() || record.at("previous").is_object()),
+            "The authenticated recovery record does not belong to this installation or protocol.");
+    return record;
+  }
+
+  struct RecoverySnapshot {
+    std::vector<Handle>   ancestry;
+    Handle                receipt, current, previous;
+    Package               current_package, previous_package;
+    std::filesystem::path previous_path;
+    std::string           identity;
+  };
+
+  RecoverySnapshot ReadRecovery(const Installation& installation)
+  {
+    RecoverySnapshot result;
+    const auto       root = installation.directory / update_folder;
+    result.ancestry.push_back(OpenDirectory(root));
+    result.receipt    = OpenRegular(root / RecoveryFilename());
+    const auto record = UnprotectRecovery(ReadBytes(result.receipt.Get(), 128 * 1024), installation.identity);
+    Require(
+        record.at("previous").is_object(),
+        record.value("previousUnavailableReason", "No signed previous version was recorded for this update.").c_str());
+    result.current_package  = PackageFromJson(record.at("current").at("package"));
+    result.previous_package = PackageFromJson(record.at("previous").at("package"));
+    Require(result.previous_package.sha256 != result.current_package.sha256,
+            "The previous version uses the same payload as the installed version.");
+    result.current = OpenRegular(installation.dll);
+    Require(IdentityJson(result.current.Get()) == record.at("current").at("identity"),
+            "The installed DLL changed after the recovery record was written. Check for updates again.");
+    VerifyCandidate(installation.dll, result.current.Get(), result.current_package);
+    const auto directory = root / Wide(record.at("transaction").get<std::string>());
+    result.ancestry.push_back(OpenDirectory(directory));
+    result.previous_path = directory / L"previous.dll";
+    result.previous      = OpenRegular(result.previous_path);
+    Require(IdentityJson(result.previous.Get()) == record.at("previous").at("identity"),
+            "The retained previous DLL was replaced after the update.");
+    VerifyCandidate(result.previous_path, result.previous.Get(), result.previous_package);
+    result.identity = HashFile(result.receipt.Get());
+    return result;
+  }
+
   struct PrivateSecurity {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     SECURITY_ATTRIBUTES  attributes{sizeof(attributes), nullptr, FALSE};
     PrivateSecurity()
     {
-      HANDLE raw = nullptr;
-      Require(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw), "Could not identify the helper IPC owner.");
-      Handle token(raw);
-      DWORD  size = 0;
-      GetTokenInformation(token.Get(), TokenUser, nullptr, 0, &size);
-      std::vector<unsigned char> bytes(size);
-      Require(size && GetTokenInformation(token.Get(), TokenUser, bytes.data(), size, &size),
-              "Could not read the helper IPC owner.");
-      LPWSTR sid = nullptr;
-      Require(ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(bytes.data())->User.Sid, &sid),
-              "Could not bind helper IPC to its owner.");
-      const std::wstring sddl = std::wstring(L"D:P(A;;GA;;;SY)(A;;GA;;;") + sid + L")";
-      LocalFree(sid);
+      const std::wstring sddl = std::wstring(L"D:P(A;;GA;;;SY)(A;;GA;;;") + CurrentUserSid() + L")";
       Require(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr),
               "Could not create private helper IPC security.");
       attributes.lpSecurityDescriptor = descriptor;
@@ -877,6 +1005,10 @@ namespace
     return state;
   }
 
+  std::optional<Package> PreviousPackage(const nlohmann::json& descriptor);
+  std::optional<Handle>  ExistingRecoveryReceipt(const std::filesystem::path& installation,
+                                                 const FileIdentity&          identity);
+
   std::filesystem::path SystemHost()
   {
     std::wstring path(32768, L'\0');
@@ -902,6 +1034,9 @@ namespace
     const auto host_hash  = descriptor.at("host").at("sha256").get<std::string>();
     Require(HashFile(update.host.Get()) == host_hash, "The retained local helper copy changed.");
     VerifyCandidate(update.directory / L"candidate.dll", update.candidate.Get(), update.package);
+    if (const auto previous = PreviousPackage(descriptor))
+      VerifyCandidate(update.directory / L"previous.dll", update.previous.Get(), *previous);
+    auto recovery_receipt = ExistingRecoveryReceipt(update.installation.directory, update.installation.identity);
     PrivateSecurity security;
     Handle pipe(CreateNamedPipeW(PipeName(GetCurrentProcessId(), update.nonce).c_str(),
                                  PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -971,13 +1106,13 @@ namespace
   }
 
   Package DescriptorPackage(const nlohmann::json& descriptor)
+  { return PackageFromJson(descriptor.at("package")); }
+
+  std::optional<Package> PreviousPackage(const nlohmann::json& descriptor)
   {
-    const auto& value = descriptor.at("package");
-    Package     package{value.at("tag").get<std::string>(), value.at("version").get<std::string>(),
-                        value.at("sourceCommit").get<std::string>(), value.at("sha256").get<std::string>(),
-                        value.at("profilesRevision").get<std::string>()};
-    ValidatePackage(package);
-    return package;
+    const auto& previous = descriptor.at("previous");
+    const auto  found    = previous.find("package");
+    return found == previous.end() || found->is_null() ? std::nullopt : std::optional{PackageFromJson(*found)};
   }
 
   void RequireNoOtherGames(const std::filesystem::path& installation, const FileIdentity& identity)
@@ -1011,7 +1146,7 @@ namespace
     return file;
   }
 
-  void AtomicReplaceDll(HANDLE file, HANDLE destination_directory)
+  void AtomicReplaceFile(HANDLE file, HANDLE destination_directory, std::wstring_view filename)
   {
     // Direct replacement keeps the proxy name occupied across helper termination. No two-move fallback.
     // The absolute target comes from a retained physical directory, never from an input path.
@@ -1021,7 +1156,8 @@ namespace
                                   FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     Require(length && length < directory.size(), "Could not resolve the retained rename destination.");
     directory.resize(length);
-    const auto destination = (std::filesystem::path(directory) / L"version.dll").native();
+    Require(filename == L"version.dll" || filename == RecoveryFilename(), "The atomic update filename is not allowed.");
+    const auto destination = (std::filesystem::path(directory) / filename).native();
     const auto size =
         static_cast<DWORD>(offsetof(FILE_RENAME_INFO, FileName) + (destination.size() + 1) * sizeof(wchar_t));
     std::vector<unsigned char> bytes(size);
@@ -1035,6 +1171,9 @@ namespace
       throw std::runtime_error("Atomic DLL replacement is unavailable (Windows error " + std::to_string(GetLastError())
                                + "); the existing target was not deliberately moved or removed.");
   }
+
+  void AtomicReplaceDll(HANDLE file, HANDLE destination_directory)
+  { AtomicReplaceFile(file, destination_directory, L"version.dll"); }
 
   Handle ReplacementBaseline(const std::filesystem::path& path)
   {
@@ -1052,6 +1191,44 @@ namespace
                                  FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     Require(bool(directory) && Identity(directory.Get()) == expected, "The captured update directory changed.");
     return directory;
+  }
+
+  std::optional<Handle> ExistingRecoveryReceipt(const std::filesystem::path& installation, const FileIdentity& identity)
+  {
+    const auto path       = installation / update_folder / RecoveryFilename();
+    const auto attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+      const auto error = GetLastError();
+      Require(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND,
+              "The existing recovery record could not be inspected safely.");
+      return {};
+    }
+    auto existing = ReplacementBaseline(path);
+    (void)UnprotectRecovery(ReadBytes(existing.Get(), 128 * 1024), identity);
+    return existing;
+  }
+
+  void PublishRecovery(const std::filesystem::path& installation, const FileIdentity& identity,
+                       const nlohmann::json& record)
+  {
+    const auto root        = installation / update_folder;
+    auto       anchor      = OpenDirectory(root);
+    auto       destination = MutationDirectory(root, Identity(anchor.Get()));
+    // A foreign, redirected or unauthenticated occupant is never overwritten as our state.
+    auto       existing = ExistingRecoveryReceipt(installation, identity);
+    const auto path     = root / (L"recovery-" + Wide(NewTransactionId()) + L".writing");
+    auto       writer   = CreateRegular(path);
+    WriteBytes(writer.Get(), ProtectRecovery(record, identity));
+    const auto written_identity = Identity(writer.Get());
+    const auto written_hash     = HashFile(writer.Get());
+    writer                      = Handle{};
+    auto mutation               = MutationFile(path);
+    Require(Identity(mutation.Get()) == written_identity && HashFile(mutation.Get()) == written_hash,
+            "The protected recovery record changed before publication.");
+    AtomicReplaceFile(mutation.Get(), destination.Get(), RecoveryFilename());
+    auto published = ReplacementBaseline(root / RecoveryFilename());
+    Require(Identity(published.Get()) == written_identity && HashFile(published.Get()) == written_hash,
+            "The protected recovery record could not be confirmed after publication.");
   }
 
   void ApplyAfterExit(const std::filesystem::path& directory, const nlohmann::json& descriptor, Handle& candidate,
@@ -1089,6 +1266,9 @@ namespace
     Require(HashFile(backup.Get()) == prior_hash
                 && IdentityJson(backup.Get()) == descriptor.at("previous").at("identity"),
             "The protected rollback backup changed.");
+    const auto prior_package = PreviousPackage(descriptor);
+    if (prior_package)
+      VerifyCandidate(directory / L"previous.dll", backup.Get(), *prior_package);
     auto original = ReplacementBaseline(installation / L"version.dll");
     Require(IdentityJson(original.Get()) == descriptor.at("previous").at("originalIdentity")
                 && HashFile(original.Get()) == prior_hash,
@@ -1118,12 +1298,27 @@ namespace
                                        .dump()
                                    + "\n");
     };
+    std::optional<nlohmann::json> original_recovery;
+    if (auto receipt = ExistingRecoveryReceipt(installation, identity))
+      original_recovery = UnprotectRecovery(ReadBytes(receipt->Get(), 128 * 1024), identity);
+    const auto recovery_record =
+        nlohmann::json{{"schema", "stfc-mod-verified-recovery/v1"},
+                       {"installationIdentity", IdentityJson(identity)},
+                       {"transaction", descriptor.at("transaction")},
+                       {"previousUnavailableReason", descriptor.at("previous").value("unavailable", std::string{})},
+                       {"current", {{"package", PackageJson(package)}, {"identity", IdentityJson(candidate.Get())}}},
+                       {"previous", prior_package ? nlohmann::json{{"package", PackageJson(*prior_package)},
+                                                                   {"identity", IdentityJson(backup.Get())}}
+                                                  : nlohmann::json(nullptr)}};
     phase("prepared-under-profiles-exclusive-lease");
     bool candidate_installed = false;
+    bool recovery_attempted  = false;
     try {
       AtomicReplaceDll(candidate.Get(), target_directory.Get());
       candidate_installed = true;
       Require(HashFile(candidate.Get()) == package.sha256, "Installed candidate bytes changed during commit.");
+      recovery_attempted = true;
+      PublishRecovery(installation, identity, recovery_record);
       phase("committed");
     } catch (...) {
       try {
@@ -1133,6 +1328,18 @@ namespace
           Require(HashFile(candidate.Get()) == package.sha256, "Rollback refused because installed bytes changed.");
           AtomicReplaceDll(restore.Get(), target_directory.Get());
           Require(HashFile(restore.Get()) == prior_hash, "Atomic rollback bytes differ from the retained baseline.");
+        }
+        if (recovery_attempted) {
+          // Restoring the prior receipt is part of recovery. If there was no history, publish an
+          // authenticated disabled record rather than leave a new record pointing at restored old bytes.
+          auto restored_record = original_recovery.value_or(
+              nlohmann::json{{"schema", "stfc-mod-verified-recovery/v1"},
+                             {"installationIdentity", IdentityJson(identity)},
+                             {"transaction", descriptor.at("transaction")},
+                             {"current", {{"package", nullptr}, {"identity", IdentityJson(restore.Get())}}},
+                             {"previous", nullptr}});
+          restored_record["current"]["identity"] = IdentityJson(candidate_installed ? restore.Get() : original.Get());
+          PublishRecovery(installation, identity, restored_record);
         }
         phase("rolled-back");
       } catch (...) {
@@ -1221,6 +1428,13 @@ namespace
             "The helper candidate identity changed.");
     VerifyCandidate(directory / L"candidate.dll", candidate.Get(), package);
     ValidateRelaunchArguments(descriptor.at("parent").at("arguments").get<std::vector<std::string>>());
+    if (const auto previous = PreviousPackage(descriptor)) {
+      auto backup = OpenRegular(directory / L"previous.dll");
+      Require(IdentityJson(backup.Get()) == descriptor.at("previous").at("identity"),
+              "The helper's verified previous payload identity changed.");
+      VerifyCandidate(directory / L"previous.dll", backup.Get(), *previous);
+    }
+    auto   recovery_receipt  = ExistingRecoveryReceipt(installation, Identity(installation_directory.Get()));
     auto   working_directory = RetainWorkingDirectory(descriptor.at("workingDirectory"));
     Handle transaction(CreateFileW((directory / L"host.lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                    OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -1242,7 +1456,39 @@ std::filesystem::path InstalledDll()
   }
 }
 
-std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& package)
+RecoveryInfo InspectRecovery()
+{
+  try {
+    auto installation = ResolveInstallation();
+    auto recovery     = ReadRecovery(installation);
+    return {recovery.previous_package.version,
+            "A signed previous version is verified and retained for this exact installation.", recovery.identity};
+  } catch (const std::exception& error) {
+    return {{}, std::string("Restore is unavailable: ") + error.what(), {}};
+  } catch (...) {
+    return {{}, "Restore is unavailable: the previous version could not be verified.", {}};
+  }
+}
+
+std::string StageRecovery(std::string_view expected_identity)
+{
+  try {
+    Require(LowerHex(expected_identity, 64), "The confirmed restore identity is missing or malformed.");
+    auto installation = ResolveInstallation();
+    auto recovery     = ReadRecovery(installation);
+    Require(recovery.identity == expected_identity,
+            "The previous-version selection changed. Inspect it again before restoring.");
+    const auto bytes = ReadBytes(recovery.previous.Get(), max_windows_update_bytes);
+    return VerifyAndStage(bytes, recovery.previous_package, recovery.current_package);
+  } catch (const std::exception& error) {
+    return std::string("The previous version was not prepared: ") + error.what();
+  } catch (...) {
+    return "The previous version was not prepared: native verification failed. The installed mod is unchanged.";
+  }
+}
+
+std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& package,
+                           std::optional<Package> previous_package)
 {
   auto& state = State();
   {
@@ -1287,9 +1533,25 @@ std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& pac
     VerifyCandidate(candidate_path, update->candidate.Get(), package);
 
     // Backup current disk bytes only. This does not qualify the already mapped in-memory module.
-    auto       installed     = OpenRegular(update->installation.dll);
-    const auto previous_hash = HashFile(installed.Get());
-    update->previous         = CreateRegular(update->directory / L"previous.dll");
+    auto        installed            = OpenRegular(update->installation.dll);
+    const auto  previous_hash        = HashFile(installed.Get());
+    std::string previous_unavailable = "The previous installation has no verified signed release metadata.";
+    if (previous_package && previous_package->sha256 == package.sha256) {
+      previous_unavailable = "The previous installation uses the same payload as the installed version.";
+      previous_package.reset();
+    }
+    if (previous_package) {
+      try {
+        VerifyCandidate(update->installation.dll, installed.Get(), *previous_package);
+        previous_unavailable.clear();
+      } catch (const std::exception&) {
+        // An unsigned/development or otherwise mismatched baseline remains an emergency byte backup,
+        // never an advertised previous release. It does not weaken candidate verification.
+        previous_package.reset();
+        previous_unavailable = "The previous installation could not be verified as a compatible signed release.";
+      }
+    }
+    update->previous = CreateRegular(update->directory / L"previous.dll");
     CopyFileBytes(installed.Get(), update->previous.Get());
     update->previous = RetainReadOnly(update->previous, update->directory / L"previous.dll");
     Require(HashFile(update->previous.Get()) == previous_hash,
@@ -1301,11 +1563,6 @@ std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& pac
             "The local same-DLL helper copy differs from the current module's disk bytes.");
     auto       executable      = OpenRegular(update->installation.executable);
     const auto executable_hash = HashFile(executable.Get());
-    const auto package_json    = nlohmann::json{{"tag", package.tag},
-                                                {"version", package.version},
-                                                {"sourceCommit", package.source_commit},
-                                                {"sha256", package.sha256},
-                                                {"profilesRevision", package.profiles_revision}};
     const auto descriptor =
         nlohmann::json{{"schema", "stfc-mod-windows-update-stage/v1"},
                        {"phase", "verified-staged"},
@@ -1314,7 +1571,7 @@ std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& pac
                        {"installation", Utf8Path(update->installation.directory)},
                        {"installationIdentity", IdentityJson(update->installation.identity)},
                        {"target", "version.dll"},
-                       {"package", package_json},
+                       {"package", PackageJson(package)},
                        {"workingDirectory",
                         {{"path", Utf8Path(update->working_directory.path)},
                          {"identity", IdentityJson(update->working_directory.ancestry.back().Get())}}},
@@ -1336,6 +1593,8 @@ std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& pac
                          {"identity", IdentityJson(update->candidate.Get())}}},
                        {"previous",
                         {{"file", "previous.dll"},
+                         {"package", previous_package ? PackageJson(*previous_package) : nlohmann::json(nullptr)},
+                         {"unavailable", previous_unavailable},
                          {"sha256", previous_hash},
                          {"bytes", FileSize(update->previous.Get())},
                          {"identity", IdentityJson(update->previous.Get())},
