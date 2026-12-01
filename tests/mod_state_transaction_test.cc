@@ -285,7 +285,8 @@ void RunTransaction()
     data["mod_update_checks"]["release"]["ignored_tag"] = "v1.1.9.5-guffa.9";
   }));
   const auto pre = mod_updates::Channel::Pre;
-  Check(mod_state::QueueUpdateIgnore("mod_update_checks", pre, "v1.1.9.5-guffa.7"));
+  Check(!mod_state::QueueUpdateIgnore("mod_update_checks", mod_updates::Channel::Release, "v2.6.0-rc.1"));
+  Check(mod_state::QueueUpdateIgnore("mod_update_checks", pre, "v2.6.0"));
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
   while ((mod_state::Status(mod_state::Group::ShipPins).outcome == mod_state::SaveOutcome::Pending
           || mod_state::Status(mod_state::Group::OfficerOrder).outcome == mod_state::SaveOutcome::Pending
@@ -303,7 +304,7 @@ void RunTransaction()
   Check(saved->at("pinned_ship_ids") == nlohmann::json::array({"7", "8"}));
   Check(mod_state::Status(mod_state::Group::UpdateIgnore).outcome == mod_state::SaveOutcome::Saved);
   Check(saved->at("mod_update_checks").at("pre").at("last_attempt") == 17);
-  Check(saved->at("mod_update_checks").at("pre").at("ignored_tag") == "v1.1.9.5-guffa.7");
+  Check(saved->at("mod_update_checks").at("pre").at("ignored_tag") == "v2.6.0");
   Check(saved->at("mod_update_checks").at("release").at("ignored_tag") == "v1.1.9.5-guffa.9");
   Check(saved->at("mod_update_checks").at("pre").at("last_available_tag") == "v1.1.9.5-guffa.8");
   Check(mod_state::QueueUpdateIgnore("mod_update_checks", pre, ""));

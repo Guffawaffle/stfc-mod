@@ -36,10 +36,48 @@ import Darwin
     try rejects("RC on Release") { _ = try ModUpdateVersion(tag: "v2.5.0-rc.1", channel: .release) }
     try rejects("final on Pre") { _ = try ModUpdateVersion(tag: "v2.5.0", channel: .pre) }
     let index = Data(#"{"schema":1,"channels":{"release":"v2.5.0","pre":"v2.5.0-rc.1"}}"#.utf8)
-    try require(try ModUpdateCandidate.tag(in: index, channel: .release) == "v2.5.0", "Exact channel selection")
-    try rejects("wrong index schema") {
-      _ = try ModUpdateCandidate.tag(in: Data(#"{"schema":2,"channels":{"release":"v2.5.0"}}"#.utf8), channel: .release)
+    try require(try ModUpdateCandidate.select(in: index, subscription: .release).tag == "v2.5.0", "Release selects stable only")
+    let stableOverPre = try ModUpdateCandidate.select(in: index, subscription: .pre)
+    try require(stableOverPre.tag == "v2.5.0" && stableOverPre.channel == .release,
+      "Pre subscription selects stable when it overtakes its previous release candidate")
+    try require(stableOverPre.isNewer(than: "v2.5.0-rc.1", channel: .pre), "Stable announces an update for an installed older Pre build")
+    try require(!stableOverPre.isNewer(than: "v2.5.0", channel: .release), "Equal installed stable is current on Pre subscription")
+    try require(!stableOverPre.isNewer(than: "v2.6.0-rc.1", channel: .pre), "Switching to Release cannot downgrade a newer installed Pre")
+    func feed(_ release: String, _ pre: Any? = nil) throws -> Data {
+      var channels: [String: Any] = ["release": release]
+      if let pre { channels["pre"] = pre }
+      return try JSONSerialization.data(withJSONObject: ["schema": 1, "channels": channels])
     }
+    let newerPre = try ModUpdateCandidate.select(in: feed("v2.5.0", "v2.6.0-rc.2"), subscription: .pre)
+    try require(newerPre.tag == "v2.6.0-rc.2" && newerPre.channel == .pre,
+      "Pre selects a newer preview while retaining the package's actual channel")
+    try require(newerPre.isNewer(than: "v2.5.0", channel: .release), "Stable install can move forward to an opted-in preview")
+    try require(!newerPre.isNewer(than: "v2.6.0", channel: .release), "Pre subscription cannot downgrade a newer installed stable")
+    let equalLegacy = try ModUpdateCandidate.select(in: feed("v1.1.9.5-guffa.13", "v1.1.9.5-guffa.13"), subscription: .pre)
+    try require(equalLegacy.channel == .release, "Stable wins equal feed versions")
+    for absent in [nil, ""] as [String?] {
+      try require(try ModUpdateCandidate.select(in: feed("v2.5.0", absent), subscription: .pre).channel == .release,
+        "Missing or empty Pre falls back to stable")
+    }
+    try require(try ModUpdateCandidate.select(in: feed("v2.5.0", 17), subscription: .release).tag == "v2.5.0",
+      "Release ignores malformed unsubscribed Pre metadata")
+    for malformed in ["v2.5.0-dev.1", "v2.5.0", "../foreign", 17] as [Any] {
+      try rejects("malformed subscribed Pre") { _ = try ModUpdateCandidate.select(in: feed("v2.5.0", malformed), subscription: .pre) }
+    }
+    try rejects("Pre requires valid stable") { _ = try ModUpdateCandidate.select(in: feed("invalid", "v2.6.0-rc.1"), subscription: .pre) }
+    try rejects("wrong index schema") {
+      _ = try ModUpdateCandidate.select(in: Data(#"{"schema":2,"channels":{"release":"v2.5.0"}}"#.utf8), subscription: .release)
+    }
+    let preferenceDomain = "mod-update-channel-tests-" + UUID().uuidString
+    guard let preferences = UserDefaults(suiteName: preferenceDomain) else { throw ModUpdateFailure("Create isolated update preferences") }
+    defer { preferences.removePersistentDomain(forName: preferenceDomain) }
+    try require(ModUpdatePreferences.channel(in: preferences) == .release, "Every new subscription defaults to stable Release")
+    ModUpdatePreferences.save(.pre, in: preferences)
+    try require(ModUpdatePreferences.channel(in: UserDefaults(suiteName: preferenceDomain)!) == .pre, "Preview opt-in survives preference reopening")
+    ModUpdatePreferences.save(.release, in: preferences)
+    try require(ModUpdatePreferences.channel(in: preferences) == .release, "Returning to Release is saved independently of installed identity")
+    preferences.set("dev", forKey: ModUpdatePreferences.channelKey)
+    try require(ModUpdatePreferences.channel(in: preferences) == .release, "Unknown subscriptions default to stable")
     let fixture: [String: Any] = [
       "repository": "Guffawaffle/stfc-mod", "tag": "v2.5.0", "sourceBranch": "main",
       "sourceCommit": String(repeating: "a", count: 40), "profilesRevision": String(repeating: "b", count: 40),
@@ -51,6 +89,14 @@ import Darwin
       try ModUpdateCandidate.read(JSONSerialization.data(withJSONObject: object), tag: "v2.5.0", channel: .release)
     }
     let candidate = try parse(fixture)
+    var preManifest = fixture
+    preManifest["tag"] = newerPre.tag; preManifest["sourceBranch"] = "play"; preManifest["prerelease"] = true
+    let previewCandidate = try ModUpdateCandidate.read(JSONSerialization.data(withJSONObject: preManifest), tag: newerPre.tag, channel: newerPre.channel)
+    try require(previewCandidate.channel == .pre && previewCandidate.version == newerPre.version,
+      "Preview manifest retains its actual release identity after subscription selection")
+    try rejects("Pre manifest under stable identity") {
+      _ = try ModUpdateCandidate.read(JSONSerialization.data(withJSONObject: preManifest), tag: newerPre.tag, channel: .release)
+    }
     try require(candidate.downloadURL.absoluteString == "https://github.com/Guffawaffle/stfc-mod/releases/download/v2.5.0/stfc-community-mod-installer.dmg", "Fixed repository/asset URL")
     let releasesURL = "https://github.com/Guffawaffle/stfc-mod/releases"
     let downloads = ModUpdateCandidate.officialDownloadsURL(candidateTag: candidate.tag, candidateChannel: candidate.channel,
@@ -94,6 +140,22 @@ import Darwin
     let encodedRecovery = try JSONEncoder().encode(recovery)
     try require(try ModUpdateRecoveryRecord.read(encodedRecovery, appPath: appPath, gamePath: gamePath) == recovery,
       "Recovery metadata survives a fresh decode")
+    let priorPre = ModUpdateReleaseIdentity(tag: "v2.6.0-rc.2", channel: .pre, source: oldRelease.source,
+      profilesRevision: oldRelease.profilesRevision, buildRun: oldRelease.buildRun)
+    let crossChannel = ModUpdateRecoveryRecord(schema: recovery.schema, repository: recovery.repository,
+      game: recovery.game, current: recovery.current,
+      previous: ModUpdateStoredApp(identity: recovery.previous!.identity, release: priorPre, sha256: recovery.previous!.sha256),
+      recoveryDirectory: recovery.recoveryDirectory, team: recovery.team)
+    try require(try ModUpdateRecoveryRecord.read(JSONEncoder().encode(crossChannel), appPath: appPath, gamePath: gamePath) == crossChannel,
+      "Previous verified Pre remains restorable after moving to stable with the same Profiles revision")
+    let currentPre = ModUpdateReleaseIdentity(tag: "v2.7.0-rc.1", channel: .pre, source: newRelease.source,
+      profilesRevision: newRelease.profilesRevision, buildRun: newRelease.buildRun)
+    let previewRecovery = ModUpdateRecoveryRecord(schema: recovery.schema, repository: recovery.repository,
+      game: recovery.game,
+      current: ModUpdateStoredApp(identity: recovery.current.identity, release: currentPre, sha256: recovery.current.sha256),
+      previous: recovery.previous, recoveryDirectory: recovery.recoveryDirectory, team: recovery.team)
+    try require(try ModUpdateRecoveryRecord.read(JSONEncoder().encode(previewRecovery), appPath: appPath, gamePath: gamePath) == previewRecovery,
+      "Previous verified stable remains restorable after moving to Pre with the same Profiles revision")
     let recoveryObject = try JSONSerialization.jsonObject(with: encodedRecovery) as! [String: Any]
     for mutation in 0..<8 {
       var invalid = recoveryObject

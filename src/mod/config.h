@@ -386,6 +386,7 @@ public:
     FleetNotificationMask notify_fleet_events           = 0;
 
     bool check_for_mod_updates = false;
+    std::string mod_update_channel    = "release";
   } ui;
 
   struct Sync {

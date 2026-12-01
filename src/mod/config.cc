@@ -1048,6 +1048,12 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.ReadRenamed("ui", "streamer_hide_chat_alliances", old_chat, u.streamer_hide_chat_alliances);
   r.Read("ui", "streamer_compact_player_ship_labels", u.streamer_compact_player_ship_labels);
   r.Read("ui", "check_for_mod_updates", u.check_for_mod_updates);
+  r.Read("ui", "mod_update_channel", u.mod_update_channel);
+  if (u.mod_update_channel != "release" && u.mod_update_channel != "pre") {
+    spdlog::warn("config ui.mod_update_channel: '{}' treated as release", u.mod_update_channel);
+    u.mod_update_channel = "release";
+    r.Record("ui", "mod_update_channel", u.mod_update_channel);
+  }
   r.Read("ui", "disable_escape_exit", u.disable_escape_exit);
   r.Read("ui", "disable_escape_exit_timer", u.disable_escape_exit_timer);
   if (u.disable_escape_exit_timer < 0) {

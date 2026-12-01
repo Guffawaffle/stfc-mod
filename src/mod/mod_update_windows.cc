@@ -320,12 +320,20 @@ namespace
     return static_cast<uint64_t>(size.QuadPart);
   }
 
+  ReleaseVersion PackageVersion(const Package& package)
+  {
+    auto version = ParseReleaseTag(package.tag, Channel::Release);
+    if (!version)
+      version = ParseReleaseTag(package.tag, Channel::Pre);
+    Require(version && version->family == mod_version::Family::Independent && package.tag == "v" + package.version,
+            "Windows updates require a canonical independent signed Release or Pre package.");
+    return *version;
+  }
+
   void ValidatePackage(const Package& package)
   {
-    const auto version = ParseReleaseTag(package.tag, Channel::Release);
-    Require(version && version->family == mod_version::Family::Independent && package.tag == "v" + package.version,
-            "This Windows prototype accepts only canonical independent signed Release packages.");
-    Require(std::ranges::all_of(version->base, [](uint64_t value) { return value <= 65535; }),
+    const auto version = PackageVersion(package);
+    Require(std::ranges::all_of(version.base, [](uint64_t value) { return value <= 65535; }),
             "The update version exceeds the Windows version-resource range.");
     Require(LowerHex(package.source_commit, 40) && LowerHex(package.sha256, 64),
             "The update source or SHA-256 is not an exact lowercase hexadecimal identity.");
@@ -359,6 +367,7 @@ namespace
     const std::string  expected_prefix = "stfc-identity-v1;distribution=" STFC_DISTRIBUTION_ID ";source=git:"
                                          + package.source_commit + ";base=" + package.source_commit + ";build=github:";
     const std::wstring prefix(expected_prefix.begin(), expected_prefix.end());
+    // Named Release and Pre signing both consume this exact CI-produced DLL without restamping its resource.
     constexpr std::wstring_view suffix = L":windows;mode=release;channel=ci";
     Require(comments.size() >= prefix.size() + suffix.size() && comments.starts_with(prefix)
                 && comments.ends_with(suffix),
@@ -516,15 +525,16 @@ namespace
   {
     const VersionResource resource(path, 16 * 1024 * 1024);
     const auto&           fixed    = resource.Fixed();
-    const auto            expected = ParseReleaseTag(package.tag, Channel::Release);
-    Require(expected && HIWORD(fixed.dwFileVersionMS) == expected->base[0]
-                && LOWORD(fixed.dwFileVersionMS) == expected->base[1]
-                && HIWORD(fixed.dwFileVersionLS) == expected->base[2] && LOWORD(fixed.dwFileVersionLS) == 0
+    const auto            expected = PackageVersion(package);
+    Require(HIWORD(fixed.dwFileVersionMS) == expected.base[0] && LOWORD(fixed.dwFileVersionMS) == expected.base[1]
+                && HIWORD(fixed.dwFileVersionLS) == expected.base[2] && LOWORD(fixed.dwFileVersionLS) == 0
                 && fixed.dwProductVersionMS == fixed.dwFileVersionMS
                 && fixed.dwProductVersionLS == fixed.dwFileVersionLS,
-            "The signed DLL's numeric file/product version differs from its selected Release tag.");
+            "The signed DLL's numeric file/product version differs from its selected package tag.");
+    // The signed Windows resource contains the three-part core version; rc.N belongs to release metadata.
+    const auto product_version = package.version.substr(0, package.version.find('-'));
     for (const auto& table : resource.Translations()) {
-      Require(resource.String(table, L"ProductVersion") == std::wstring(package.version.begin(), package.version.end())
+      Require(resource.String(table, L"ProductVersion") == std::wstring(product_version.begin(), product_version.end())
                   && resource.String(table, L"OriginalFilename") == L"version.dll"
                   && resource.String(table, L"InternalName") == L"version.dll",
               "The signed DLL's product version or original filename differs from the selected mod.");
@@ -1583,7 +1593,7 @@ namespace
   void CheckRecoveryShortcut(const std::filesystem::path&                path,
                              const std::optional<std::filesystem::path>& exact_host = {})
   {
-    auto                   custody = ReplacementBaseline(path);
+    auto                                custody = ReplacementBaseline(path);
     Microsoft::WRL::ComPtr<IShellLinkW> link;
     Require(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))),
             "Windows could not inspect the recovery shortcut.");
@@ -1671,8 +1681,8 @@ namespace
       const auto incoming = directory / (Wide(NewTransactionId()) + L".writing");
       auto       writer   = CreateRegular(incoming);
       WriteBytes(writer.Get(), ProtectLocalRecord(record, installation.identity, recovery_entry_schema));
-      const auto digest   = HashFile(writer.Get());
-      auto       file     = RetainForMutation(writer, incoming);
+      const auto digest = HashFile(writer.Get());
+      auto       file   = RetainForMutation(writer, incoming);
       Require(HashFile(file.Get()) == digest, "The recovery entry record changed before publication.");
       AtomicReplaceFile(file.Get(), mutation_directory.Get(), RecoveryEntryFilename(), false);
     }

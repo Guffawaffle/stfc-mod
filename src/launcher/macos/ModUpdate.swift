@@ -5,6 +5,18 @@ enum ModUpdateChannel: String, Codable, Sendable {
   case release, pre
 }
 
+enum ModUpdatePreferences {
+  static let channelKey = "launcher.modUpdateChannel"
+
+  static func channel(in defaults: UserDefaults = .standard) -> ModUpdateChannel {
+    defaults.string(forKey: channelKey).flatMap(ModUpdateChannel.init(rawValue:)) ?? .release
+  }
+
+  static func save(_ channel: ModUpdateChannel, in defaults: UserDefaults = .standard) {
+    defaults.set(channel.rawValue, forKey: channelKey)
+  }
+}
+
 struct ModUpdateFailure: LocalizedError {
   let message: String
   var errorDescription: String? { message }
@@ -100,14 +112,34 @@ struct ModUpdateCandidate: Sendable {
       && value.contains(where: { $0 != "0" })
   }
 
-  static func tag(in data: Data, channel: ModUpdateChannel) throws -> String {
-    struct Index: Decodable { let schema: Int; let channels: [String: String] }
-    let index = try JSONDecoder().decode(Index.self, from: data)
-    guard index.schema == 1, let tag = index.channels[channel.rawValue] else {
-      throw ModUpdateFailure("The mod update index does not contain this channel.")
+  struct Selection: Sendable {
+    let tag: String
+    let channel: ModUpdateChannel
+    let version: ModUpdateVersion
+
+    func isNewer(than installedTag: String, channel installedChannel: ModUpdateChannel?) -> Bool {
+      guard let installedChannel,
+        let installed = try? ModUpdateVersion(tag: installedTag, channel: installedChannel) else { return true }
+      return version > installed
     }
-    _ = try ModUpdateVersion(tag: tag, channel: channel)
-    return tag
+  }
+
+  static func select(in data: Data, subscription: ModUpdateChannel) throws -> Selection {
+    struct Entry: Decodable {
+      let tag: String?
+      init(from decoder: Decoder) throws { tag = try? decoder.singleValueContainer().decode(String.self) }
+    }
+    struct Index: Decodable { let schema: Int; let channels: [String: Entry] }
+    let index = try JSONDecoder().decode(Index.self, from: data)
+    guard index.schema == 1, let stableTag = index.channels["release"]?.tag else {
+      throw ModUpdateFailure("The mod update index does not contain a valid Release channel.")
+    }
+    let stable = Selection(tag: stableTag, channel: .release, version: try ModUpdateVersion(tag: stableTag, channel: .release))
+    guard subscription == .pre, let entry = index.channels["pre"] else { return stable }
+    guard let preTag = entry.tag else { throw ModUpdateFailure("The Pre-release channel is invalid.") }
+    guard !preTag.isEmpty else { return stable }
+    let pre = Selection(tag: preTag, channel: .pre, version: try ModUpdateVersion(tag: preTag, channel: .pre))
+    return pre.version > stable.version ? pre : stable
   }
 
   static func read(_ data: Data, tag: String, channel: ModUpdateChannel) throws -> Self {
@@ -213,7 +245,6 @@ struct ModUpdateRecoveryRecord: Codable, Equatable, Sendable {
         .appendingPathComponent("STFC Community Mod.app", isDirectory: true).path
       guard previous.identity.path == expected, previous.identity.inode != 0,
         previous.identity.device == current.identity.device,
-        previous.release.channel == current.release.channel,
         previous.release.profilesRevision == current.release.profilesRevision,
         ModUpdateCandidate.hex(previous.sha256, count: 64) else {
         throw ModUpdateFailure("The retained version is not compatible with this installation.")
@@ -821,8 +852,7 @@ enum ModUpdateSystem {
       let previousDigest = try bundleHash(staged)
       guard previousDigest == oldDigest else { throw ModUpdateFailure("The retained previous app changed during installation.") }
       var previous: ModUpdateStoredApp?
-      if let oldRelease, oldRelease.channel == prepared.release.channel,
-        oldRelease.profilesRevision == prepared.release.profilesRevision {
+      if let oldRelease, oldRelease.profilesRevision == prepared.release.profilesRevision {
         try validateContents(staged, release: oldRelease, team: prepared.team)
         previous = ModUpdateStoredApp(identity: try ModUpdateFileIdentity(staged), release: oldRelease, sha256: previousDigest)
       }
@@ -851,6 +881,7 @@ enum ModUpdateSystem {
 }
 
 @MainActor final class ModUpdateController: ObservableObject {
+  @Published private(set) var subscription = ModUpdatePreferences.channel()
   @Published private(set) var busy = false
   @Published private(set) var status = "Not checked"
   @Published private(set) var details = "Check for a complete signed launcher update."
@@ -873,6 +904,8 @@ enum ModUpdateSystem {
   private let installedRun = Bundle.main.object(forInfoDictionaryKey: "STFCBuildRunID") as? String ?? ""
 
   var canApply: Bool { inspected && !busy && !installed && applyProblem.isEmpty }
+  var updateAvailable: Bool { candidate != nil && !installed }
+  var canChangeSubscription: Bool { !busy && !installed && prepared == nil }
   var primaryLabel: String {
     if installed { return "Reopen" }
     if busy { return "Working…" }
@@ -891,6 +924,15 @@ enum ModUpdateSystem {
 
   private func report(_ status: String, _ details: String) {
     self.status = status; self.details = details
+  }
+
+  func setSubscription(_ value: ModUpdateChannel) {
+    guard canChangeSubscription, subscription != value else { return }
+    ModUpdatePreferences.save(value)
+    subscription = value
+    candidate = nil; inspected = false; applyProblem = ""
+    target = nil; original = nil; originalInfoHash = nil; trustedTeam = nil
+    report("Not checked", "Check for updates on the selected channel.")
   }
 
   private func validateRunningRelease(_ choice: ModUpdateRecoveryChoice) throws {
@@ -918,27 +960,28 @@ enum ModUpdateSystem {
     } catch { recoveryProblem = error.localizedDescription }
   }
 
-  func check(inspectChannel: ModUpdateChannel, gameApp: URL?) async {
+  func check(gameApp: URL?) async {
     guard !busy, !installed else { return }
     busy = true; defer { busy = false; progress = nil }
     if let prepared { try? await Task.detached { try prepared.workspace.removeIfOwned() }.value }
     prepared = nil; candidate = nil; inspected = false; applyProblem = ""
+    original = nil; originalInfoHash = nil; trustedTeam = nil
     target = gameApp.flatMap { try? ModUpdateFileIdentity($0) }
-    report("Checking…", "Checking the \(inspectChannel.rawValue == "pre" ? "Pre" : "Release") channel.")
+    report("Checking…", "Checking the \(subscription == .pre ? "Pre-release" : "Release") channel.")
     do {
       let feedURL = URL(string: "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json")!
       let feed = try await metadata(feedURL, limit: 4096)
-      let tag = try ModUpdateCandidate.tag(in: feed, channel: inspectChannel)
-      let manifestURL = URL(string: "https://github.com/Guffawaffle/stfc-mod/releases/download/\(tag)/release-manifest.json")!
-      let update = try ModUpdateCandidate.read(await metadata(manifestURL), tag: tag, channel: inspectChannel)
-      if channel == inspectChannel, let current = try? ModUpdateVersion(tag: installedTag, channel: inspectChannel), update.version <= current {
-        report("Up to date", "\(LauncherBuildIdentity.displayVersion) is the current version on this channel.")
+      let selection = try ModUpdateCandidate.select(in: feed, subscription: subscription)
+      if !selection.isNewer(than: installedTag, channel: channel) {
+        report("Up to date", "No newer version is available on this subscription. Installed: \(LauncherBuildIdentity.displayVersion).")
         return
       }
+      let manifestURL = URL(string: "https://github.com/Guffawaffle/stfc-mod/releases/download/\(selection.tag)/release-manifest.json")!
+      let update = try ModUpdateCandidate.read(await metadata(manifestURL), tag: selection.tag, channel: selection.channel)
       candidate = update
       do {
-        guard channel == inspectChannel, (try? ModUpdateVersion(tag: installedTag, channel: inspectChannel)) != nil else {
-          throw ModUpdateFailure("Inspection only: this build has no installed Release/Pre identity for the selected channel.")
+        guard let channel, (try? ModUpdateVersion(tag: installedTag, channel: channel)) != nil else {
+          throw ModUpdateFailure("Inspection only: this build has no installed Release or Pre identity.")
         }
         try ModUpdateSystem.writableSelf(app)
         let currentInfo = try ModUpdateSystem.info(app)
@@ -956,7 +999,7 @@ enum ModUpdateSystem {
         throw ModUpdateFailure("This build has no installation reservation support. Inspection is available; applying is blocked.")
         #endif
       } catch { applyProblem = error.localizedDescription; trustedTeam = nil }
-      report("\(update.tag) available", "Download to verify the complete launcher before installing.")
+      report("Update available · \(update.tag)", "Download to verify the complete launcher before installing.")
     } catch { report("Check failed", error.localizedDescription) }
   }
 
@@ -1067,7 +1110,6 @@ struct ModUpdatePanel: View {
   @Environment(\.dismiss) private var dismiss
   @ObservedObject var update: ModUpdateController
   let gameApp: @MainActor () throws -> URL
-  @State private var inspectPre = false
   @State private var confirmApply = false
   @State private var restoreSelection: ModUpdateRecoveryChoice?
   @State private var moreOptions = false
@@ -1085,9 +1127,15 @@ struct ModUpdatePanel: View {
           if update.installed { update.reopen() }
           else if update.inspected { restoreSelection = nil; confirmApply = true }
           else if update.candidate != nil { Task { await update.download() } }
-          else { Task { await update.check(inspectChannel: update.channel ?? (inspectPre ? .pre : .release), gameApp: try? gameApp()) } }
+          else { Task { await update.check(gameApp: try? gameApp()) } }
         }.disabled(!update.primaryEnabled).keyboardShortcut(.defaultAction)
       }
+      Picker("Update channel", selection: Binding(get: { update.subscription }, set: { update.setSubscription($0) })) {
+        Text("Release").tag(ModUpdateChannel.release)
+        Text("Pre-release").tag(ModUpdateChannel.pre)
+      }.pickerStyle(.segmented).disabled(!update.canChangeSubscription)
+      Text(update.subscription == .pre ? "Includes stable releases and newer previews." : "Stable releases only.")
+        .font(.caption).foregroundStyle(.secondary)
       if let value = update.progress { ProgressView(value: value) }
       else if update.busy { ProgressView().controlSize(.small) }
       Text("Quit the selected game before installing. Profile data and settings are preserved.")
@@ -1101,11 +1149,10 @@ struct ModUpdatePanel: View {
               if let url = update.releaseNotesURL { Link("Release notes", destination: url) }
               Spacer()
               Button("Check again") {
-                Task { await update.check(inspectChannel: update.channel ?? (inspectPre ? .pre : .release), gameApp: try? gameApp()) }
+                Task { await update.check(gameApp: try? gameApp()) }
               }.disabled(update.busy || update.installed)
             }
             if update.channel == nil {
-              Toggle("Inspect the Pre channel", isOn: $inspectPre).disabled(update.busy || update.candidate != nil)
               Text("Local, CI and DEV builds can inspect signed packages. Applying requires an installed signed Release or Pre launcher.")
                 .font(.caption).foregroundStyle(.secondary)
             }

@@ -45,6 +45,19 @@ inline std::optional<ReleaseVersion> ParseReleaseTag(std::string_view tag, Chann
   return version->stage == expected ? version : std::nullopt;
 }
 
+// A package's published track is separate from the player's update subscription.
+// Legacy labels and development packages do not identify a supported signed-package track.
+inline std::optional<Channel> PublishedChannel(std::string_view tag)
+{
+  if (const auto version = ParseReleaseTag(tag, Channel::Release);
+      version && version->family == mod_version::Family::Independent)
+    return Channel::Release;
+  if (const auto version = ParseReleaseTag(tag, Channel::Pre);
+      version && version->family == mod_version::Family::Independent)
+    return Channel::Pre;
+  return {};
+}
+
 struct InstalledRelease {
   Channel        channel;
   ReleaseVersion version;
@@ -83,21 +96,86 @@ inline CheckResult RestoreCheck(std::string_view tag, const InstalledRelease& in
   return {*available > installed.version ? CheckStatus::Available : CheckStatus::Current, std::string(tag)};
 }
 
+// Pre subscriptions include final releases. Compare against the installed version
+// even when the player changes tracks; selecting another track never offers a downgrade.
+inline std::optional<ReleaseVersion> ParseSubscribedTag(std::string_view tag, Channel subscription)
+{
+  auto available = ParseReleaseTag(tag, subscription);
+  if (!available && subscription == Channel::Pre)
+    available = ParseReleaseTag(tag, Channel::Release);
+  return available;
+}
+
+inline CheckResult RestoreCheck(std::string_view tag, const InstalledRelease& installed, Channel subscription)
+{
+  const auto available = ParseSubscribedTag(tag, subscription);
+  if (!available)
+    return {CheckStatus::Idle, {}};
+  return {*available > installed.version ? CheckStatus::Available : CheckStatus::Current, std::string(tag)};
+}
+
 inline constexpr size_t max_index_bytes = 4096;
+
+namespace detail
+{
+  inline nlohmann::json IndexChannels(std::string_view body)
+  {
+    if (body.empty() || body.size() > max_index_bytes)
+      return {};
+    auto index = nlohmann::json::parse(body, nullptr, false);
+    if (!index.is_object() || !index.contains("schema") || !index["schema"].is_number_integer() || index["schema"] != 1
+        || !index.contains("channels") || !index["channels"].is_object())
+      return {};
+    return std::move(index["channels"]);
+  }
+} // namespace detail
 
 inline CheckResult CheckIndex(std::string_view body, const InstalledRelease& installed)
 {
-  if (body.empty() || body.size() > max_index_bytes)
+  const auto channels = detail::IndexChannels(body);
+  if (!channels.is_object())
     return {};
-  const auto index = nlohmann::json::parse(body, nullptr, false);
-  if (!index.is_object() || !index.contains("schema") || !index["schema"].is_number_integer() || index["schema"] != 1
-      || !index.contains("channels") || !index["channels"].is_object())
-    return {};
-  const auto& channels = index["channels"];
-  const auto  entry    = channels.find(ChannelKey(installed.channel));
+  const auto entry = channels.find(ChannelKey(installed.channel));
   if (entry == channels.end() || !entry->is_string())
     return {};
   auto result = RestoreCheck(entry->get_ref<const std::string&>(), installed);
   return result.status == CheckStatus::Idle ? CheckResult{} : std::move(result);
+}
+
+inline CheckResult CheckIndex(std::string_view body, const InstalledRelease& installed, Channel subscription)
+{
+  if (subscription == Channel::Dev)
+    return CheckIndex(body, InstalledRelease{Channel::Dev, installed.version});
+  if (subscription != Channel::Release && subscription != Channel::Pre)
+    return {};
+  const auto channels = detail::IndexChannels(body);
+  if (!channels.is_object())
+    return {};
+  const auto release = channels.find(ChannelKey(Channel::Release));
+  if (release == channels.end() || !release->is_string())
+    return {};
+  auto tag       = release->get<std::string>();
+  auto available = ParseReleaseTag(tag, Channel::Release);
+  if (!available)
+    return {};
+  if (subscription == Channel::Pre) {
+    const auto pre = channels.find(ChannelKey(Channel::Pre));
+    if (pre != channels.end()) {
+      if (!pre->is_string())
+        return {};
+      const auto& pre_tag = pre->get_ref<const std::string&>();
+      if (!pre_tag.empty()) {
+        const auto preview = ParseReleaseTag(pre_tag, Channel::Pre);
+        if (!preview)
+          return {};
+        // Keep the Release entry on ties, including historical identical channel tags.
+        if (*preview > *available) {
+          available = preview;
+          tag       = pre_tag;
+        }
+      }
+    }
+  }
+  return {*available > installed.version ? CheckStatus::Available : CheckStatus::Current, std::move(tag)};
 }
 } // namespace mod_updates

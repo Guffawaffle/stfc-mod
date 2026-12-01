@@ -833,6 +833,28 @@ void RegisterConfigSettings(PageCatalog& catalog)
   update_action->read     = [](size_t) { return mod_updates::PrimaryUpdateAction(); };
   update_action->invoke   = [](size_t) { mod_updates::RunPrimaryUpdateAction(); };
   catalog.AddAction("community_mod.updates", *update_action);
+#if __APPLE__
+  auto update_channel      = Keep<ActionSetting>();
+  update_channel->identity = "community_mod.updates.channel";
+  update_channel->label    = "Update channel";
+  update_channel->read     = [](size_t) {
+    return ActionSetting::Presentation{"Update channel", "", "Choose in Mac launcher", false};
+  };
+  catalog.AddAction("community_mod.updates", *update_channel);
+#else
+  Choice(
+      catalog, "community_mod.updates", "ui", "mod_update_channel", "Update channel", 0,
+      [] { return Config::Get().ui.mod_update_channel == "pre" ? 1 : 0; },
+      [](int value) {
+        Config::Get().ui.mod_update_channel = value == 1 ? "pre" : "release";
+        mod_updates::ChannelPreferenceChanged();
+        return true;
+      },
+      mod_updates::ChannelSelectionAvailable, Timing::Live,
+      "Release offers stable updates. Pre-release includes stable releases and previews, whichever is newer. "
+      "Changing channels never silently downgrades your installed version.",
+      {"Release", "Pre-release"}, {"release", "pre"});
+#endif
   auto update_version      = Keep<ActionSetting>();
   update_version->identity = "community_mod.updates.version";
   update_version->label    = "Installed mod";
@@ -883,7 +905,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
   catalog.AddBoolean(update_more, *Keep<BooleanSetting>(std::move(ignore_update)),
                      mod_updates::IgnoreAvailable);
   BOOL("updates", ui, check_for_mod_updates, "Check automatically", mod_updates::Available, Live,
-       "Check GitHub for a new Community Mod release on this channel once a day.");
+       "Check GitHub once a day for a newer Community Mod version on your selected update channel.");
   BOOL("galaxy", graphics, galaxy_extended_selection, "Extended system selection", galaxy_controls::SelectionAvailable,
        Live, "Extend supported Far-tier Galaxy selection.");
   Boolean(catalog, "community_mod.galaxy", "graphics", "galaxy_station_housing", "Station housing",

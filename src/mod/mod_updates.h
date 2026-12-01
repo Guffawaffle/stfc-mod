@@ -8,6 +8,11 @@
 
 namespace mod_updates
 {
+enum class Channel;
+Channel          SelectedChannel();
+bool             ChannelSelectionAvailable();
+void             ChannelPreferenceChanged();
+void             ResetDownloadSelection();
 void             Prepare();
 bool             Available();
 bool             UpdateFrameAvailable();

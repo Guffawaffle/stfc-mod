@@ -283,9 +283,20 @@ struct ActionView: View {
     Button {
       guard !modUpdateDisabled else { return }
       showingModUpdate = true
-    } label: { Label("Mod update", systemImage: "arrow.triangle.2.circlepath") }
+    } label: {
+      Label {
+        ZStack {
+          Text("Mod update").hidden().accessibilityHidden(true)
+          Text("Update mod").hidden().accessibilityHidden(true)
+          Text(modUpdate.updateAvailable ? "Update mod" : "Mod update")
+        }
+      } icon: {
+        Image(systemName: modUpdate.updateAvailable ? "arrow.down.circle" : "arrow.triangle.2.circlepath")
+      }
+    }
       .disabled(modUpdateDisabled)
-      .help("Check manually for a complete mod launcher update.")
+      .accessibilityValue(modUpdate.updateAvailable ? modUpdate.status : "")
+      .help(modUpdate.updateAvailable ? modUpdate.status : "Check manually for a complete mod launcher update.")
     let showsUpdateCheckmark = !updating && gameInstalled && gameUpToDate && !gameUpdateAvailable
     let updateStatus = if updating {
       updateSubAction.isEmpty ? updateAction : "\(updateAction) · \(updateSubAction)"

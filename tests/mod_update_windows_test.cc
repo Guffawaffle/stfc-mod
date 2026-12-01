@@ -46,6 +46,27 @@ int Cases(int argc, char** argv)
     assert(rejected);
   };
   ValidatePackage(released);
+  auto prerelease    = released;
+  prerelease.tag     = "v2.5.0-rc.2";
+  prerelease.version = "2.5.0-rc.2";
+  ValidatePackage(prerelease);
+  assert(PackageVersion(prerelease).stage == mod_version::Stage::Rc);
+  assert(PackageVersion(prerelease).sequence == 2);
+  for (const auto& package : {released, prerelease}) {
+    const auto serialized = PackageJson(package);
+    assert(!serialized.contains("channel")); // Existing receipts infer their channel from the canonical tag.
+    const auto restored = PackageFromJson(serialized);
+    assert(restored.tag == package.tag && restored.version == package.version
+           && restored.source_commit == package.source_commit && restored.sha256 == package.sha256
+           && restored.profiles_revision == package.profiles_revision);
+  }
+  for (const auto* version : {"2.5.0-rc.0", "2.5.0-rc.01", "2.5.0-rc.4294967296", "2.5.0-dev.1", "2.5.0-ci.1.1",
+                              "2.5.0-rc.2-extra", "2.65536.0-rc.1", "1.1.9.5-guffa.13"}) {
+    auto invalid    = prerelease;
+    invalid.version = version;
+    invalid.tag     = "v" + invalid.version;
+    rejects([&] { ValidatePackage(invalid); });
+  }
   for (int mutation = 0; mutation < 5; ++mutation) {
     auto package = released;
     if (mutation == 0)
@@ -67,6 +88,8 @@ int Cases(int argc, char** argv)
       "stfc-identity-v1;distribution=netniv.stfc-community-mod;source=git:" + released.source_commit
       + ";base=" + released.source_commit + ";build=github:46568755389:1:windows;mode=release;channel=ci";
   VerifyComments(Wide(identity), released);
+  VerifyComments(Wide(identity), prerelease);
+  rejects([&] { VerifyComments(Wide(identity.substr(0, identity.find(";channel=")) + ";channel=pre"), prerelease); });
   rejects([&] { VerifyComments(Wide(identity + ";source=other"), released); });
   rejects([&] { VerifyComments(L"stfc-identity-v1;build=github:", released); });
   const std::wstring nonce(32, L'a');
@@ -243,6 +266,15 @@ int Cases(int argc, char** argv)
     const auto fixture     = FromUtf8Path(argv[1]);
     auto       signed_file = OpenRegular(fixture);
     VerifyCandidate(fixture, signed_file.Get(), released);
+    // The Pre signing contract retains the CI DLL's core ProductVersion and zero fourth numeric component.
+    // This checks that resource policy using the existing signed Release fixture; it is not a published Pre artifact.
+    VerifyCandidate(fixture, signed_file.Get(), prerelease);
+    auto wrong_pre    = prerelease;
+    wrong_pre.tag     = "v2.6.0-rc.2";
+    wrong_pre.version = "2.6.0-rc.2";
+    rejects([&] { VerifyVersion(fixture, wrong_pre); });
+    wrong_pre.source_commit = std::string(40, '0');
+    rejects([&] { VerifyComments(Wide(identity), wrong_pre); });
     rejects([&] { VerifyRecoveryExports(signed_file.Get()); }); // A valid restore DLL need not be a recovery host.
     const auto commit_fixture = folder / L"signed-candidate.dll";
     auto       writer         = CreateRegular(commit_fixture);
@@ -334,7 +366,23 @@ int Cases(int argc, char** argv)
       auto prior_reader = OpenRegular(prior_path);
       VerifyCandidate(prior_path, prior_reader.Get(), prior_package);
     }
-    recovery_record = make_record(prior_package);
+    recovery_record                     = make_record(prior_package);
+    auto cross_channel                  = recovery_record;
+    cross_channel["current"]["package"] = PackageJson(prerelease);
+    PublishRecovery(recovery_directory, recovery_installation.identity, cross_channel);
+    {
+      auto ready = ReadRecovery(recovery_installation);
+      assert(ready.current_package.tag == prerelease.tag && ready.previous_package.tag == released.tag);
+    }
+    auto prior_pre    = prior_package;
+    prior_pre.tag     = prerelease.tag;
+    prior_pre.version = prerelease.version;
+    cross_channel     = make_record(prior_pre);
+    PublishRecovery(recovery_directory, recovery_installation.identity, cross_channel);
+    {
+      auto ready = ReadRecovery(recovery_installation);
+      assert(ready.current_package.tag == released.tag && ready.previous_package.tag == prerelease.tag);
+    }
     PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
     std::string confirmed_identity;
     {

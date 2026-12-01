@@ -2,8 +2,28 @@
 
 Branch: `science/in-mod-updates`, based on PLAY after 2.5.0.
 
-This is a science prototype, not a published updater. Existing release assets,
-channels and automatic-check preferences are unchanged.
+This is a science prototype, not a published updater. Published release assets
+and feed entries are unchanged; automatic checks keep their existing opt-in.
+
+## Update channels and availability
+
+Choose Release for stable versions or Pre-release for stable versions plus
+previews, whichever is newer. A stale Pre feed cannot hide a newer stable
+release: `2.6.0` is offered over `2.6.0-rc.1` on either subscription. Selecting
+Release while running a newer preview waits for stable to catch up; ordinary
+checks never offer a downgrade. Restore remains an explicit, verified action.
+
+Windows Mod Settings saves the choice as `[ui] mod_update_channel = "release"`
+or `"pre"` through the existing settings writer, including session-only mode.
+On Mac, choose the channel in the launcher's update panel; the in-game checker
+reads that same launcher preference. The Windows TOML choice is ignored on Mac.
+Both default to Release; installed package identity remains separate from the choice.
+
+The existing in-game update badge and Updates status report newer eligible
+versions. Automatic checks still require the existing opt-in; Check remains
+available manually. After a Mac launcher check finds a newer package, its main
+Mod update control also says Update mod. No new automatic-download behavior is
+introduced.
 
 ## Windows: keep the single-DLL download
 
@@ -13,8 +33,8 @@ does not require another player download or a separate updater application.
 
 The Updates page can explicitly download and inspect the current signed Release
 even from a local science build. Ordinary update selection retains the installed
-channel and rejects downgrades. The first Windows native study accepts signed
-independent Release DLLs only, with the currently pinned Profiles revision.
+subscription and rejects downgrades. The Windows native study accepts signed
+independent Release and Pre DLLs, with the currently pinned Profiles revision.
 It refuses a package that would require changing the separately installed
 Profiles helper. DEV and incompatible helper revisions remain manual installs.
 

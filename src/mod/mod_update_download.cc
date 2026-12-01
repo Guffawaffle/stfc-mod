@@ -139,11 +139,11 @@ namespace
     if (!package)
       throw std::runtime_error("The release metadata does not match this signed package/channel.");
     std::optional<windows::Package> previous;
-    if (installed && installed->channel == Channel::Release) {
+    if (installed && installed->channel != Channel::Dev) {
       const auto display   = InstalledVersion();
       const auto delimiter = display.rfind(" · ");
       try {
-        previous = PublishedPackage("v" + std::string(display.substr(0, delimiter)), Channel::Release);
+        previous = PublishedPackage("v" + std::string(display.substr(0, delimiter)), installed->channel);
       } catch (
           const std::exception&) { /* The native adapter keeps a raw backup without offering unverified recovery. */
       }
@@ -161,7 +161,7 @@ namespace
     if (!DownloadAvailable())
       return;
     const auto installed = IdentifyRelease(InstalledVersion());
-    const auto channel   = science ? Channel::Release : installed ? installed->channel : Channel::Release;
+    const auto channel   = science ? Channel::Release : SelectedChannel();
     StartWork(UpdateWork::Download, "Downloading…", "Downloading and verifying the signed mod package.",
               [science, channel, installed] {
                 auto current = installed;
@@ -176,13 +176,14 @@ namespace
                 const auto index = FetchReleaseBody(
                     "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json",
                     max_index_bytes);
-                const auto selected = CheckIndex(index, *current);
+                const auto selected = CheckIndex(index, *current, channel);
                 if (selected.status == CheckStatus::Failed || selected.tag.empty())
                   throw std::runtime_error("The release feed is unavailable or invalid.");
-                const auto target = ParseReleaseTag(selected.tag, channel);
+                const auto actual_channel = PublishedChannel(selected.tag);
+                const auto target = actual_channel ? ParseReleaseTag(selected.tag, *actual_channel) : std::nullopt;
                 if (!target || *target < current->version || (!science && *target == current->version))
                   throw std::runtime_error("No newer signed update is available on this channel.");
-                return StageRelease(selected.tag, channel, installed);
+                return StageRelease(selected.tag, *actual_channel, installed);
               });
   }
 
@@ -278,6 +279,14 @@ void DownloadUpdate()
   if (HasRelease())
     StartDownload(false);
 #endif
+}
+
+void ResetDownloadSelection()
+{
+  // A prepared transaction remains immutable until its explicit install; channel
+  // preferences apply to future downloads and never rewrite that transaction.
+  if (!Downloading() && !InstallAvailable() && !Download().closing)
+    SetDownloadStatus({});
 }
 
 void DownloadScienceRelease()
