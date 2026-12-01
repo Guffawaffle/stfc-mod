@@ -35,6 +35,8 @@ struct ActionView: View {
   @State private var launchStatus = ""
   @State private var showsKeyboardFocus = false
   @State private var focusMonitor: Any?
+  @StateObject private var modUpdate = ModUpdateController()
+  @State private var showingModUpdate = false
 
   var body: some View {
     VStack(spacing: 0) {
@@ -81,6 +83,9 @@ struct ActionView: View {
     .onAppear(perform: startMonitoringFocusInput)
     .onDisappear(perform: stopMonitoringFocusInput)
     .focusedSceneValue(\.modFolderAction, openConfigFolder)
+    .sheet(isPresented: $showingModUpdate) {
+      ModUpdatePanel(update: modUpdate, gameApp: modUpdateGameApp)
+    }
     .task {
       // Check installed data and available updates once a minute, never on redraw.
       repeat {
@@ -185,7 +190,7 @@ struct ActionView: View {
   }
 
   private var launchDisabled: Bool {
-    if updating || !gameInstalled { return true }
+    if updating || modUpdate.busy || modUpdate.installed || !gameInstalled { return true }
     #if PROFILES_PREVIEW
     if profileLaunching { return true }
     if selectedProfile != nil { return profileActivity == nil || profileActivity == .running }
@@ -246,7 +251,7 @@ struct ActionView: View {
       .foregroundStyle(Color.black).tint(.black)
       .accessibilityLabel("Choose launch target")
       .help("Choose Default or a named profile. Selection does not launch the game.")
-      .disabled(updating || profileLaunching)
+      .disabled(updating || modUpdate.busy || modUpdate.installed || profileLaunching)
       #endif
     }
     .foregroundStyle(LauncherPalette.onAccent)
@@ -265,7 +270,7 @@ struct ActionView: View {
   @ViewBuilder private var utilityControls: some View {
     #if PROFILES_PREVIEW
     Button { showingProfiles = true } label: { Label("Profiles", systemImage: "square.3.layers.3d") }
-      .disabled(updating || profileLaunching)
+      .disabled(updating || modUpdate.busy || modUpdate.installed || profileLaunching)
     #endif
     Menu {
       Button("Open web configuration", action: openConfigSite)
@@ -275,6 +280,12 @@ struct ActionView: View {
       Button("Rename ordinary game…", action: renameOrdinaryGame)
     } label: { Label("Mod settings", systemImage: "slider.horizontal.3") }
     .help("Open configuration files for the selected launch target.")
+    Button {
+      guard !modUpdateDisabled else { return }
+      showingModUpdate = true
+    } label: { Label("Mod update", systemImage: "arrow.triangle.2.circlepath") }
+      .disabled(modUpdateDisabled)
+      .help("Check manually for a complete mod launcher update.")
     let showsUpdateCheckmark = !updating && gameInstalled && gameUpToDate && !gameUpdateAvailable
     let updateStatus = if updating {
       updateSubAction.isEmpty ? updateAction : "\(updateAction) · \(updateSubAction)"
@@ -324,7 +335,7 @@ struct ActionView: View {
   }
 
   private func requestUpdate() {
-    guard gameInstalled, !updating, !gameRunning else { return }
+    guard gameInstalled, !updating, !modUpdate.busy, !modUpdate.installed, !gameRunning else { return }
     #if PROFILES_PREVIEW
     guard !profileLaunching else { return }
     #endif
@@ -357,7 +368,30 @@ struct ActionView: View {
     #if PROFILES_PREVIEW
     if profileLaunching { return true }
     #endif
-    return updating || gameRunning || !gameInstalled
+    return updating || modUpdate.busy || modUpdate.installed || gameRunning || !gameInstalled
+  }
+
+  // Quick Launch uses this same configured installation for ordinary and named profiles.
+  private func modUpdateGameApp() throws -> URL {
+    guard !updating else { throw ModUpdateFailure("Wait for the game update to finish first.") }
+    #if PROFILES_PREVIEW
+    guard !profileLaunching else { throw ModUpdateFailure("Wait for the selected profile launch to finish first.") }
+    #endif
+    let install = try gameUpdater.gamePath()
+    let app = URL(fileURLWithPath: install)
+      .appendingPathComponent("Star Trek Fleet Command.app", isDirectory: true)
+      .resolvingSymlinksInPath().standardizedFileURL
+    guard FileManager.default.isExecutableFile(atPath: app.appendingPathComponent("Contents/MacOS/Star Trek Fleet Command").path) else {
+      throw ModUpdateFailure("The configured game installation is unavailable. Select it in the game launcher first.")
+    }
+    return app
+  }
+
+  private var modUpdateDisabled: Bool {
+    #if PROFILES_PREVIEW
+    if profileLaunching { return true }
+    #endif
+    return updating || modUpdate.busy
   }
 
   private func launchSelected() {
