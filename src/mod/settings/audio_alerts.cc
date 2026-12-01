@@ -9,7 +9,7 @@
 #include "features/fleet_notification_settings.h"
 
 #include "audio_file_picker.h"
-#include "file_picker_task.h"
+#include "background_task.h"
 #include "frame.h"
 #include "native_controls.h"
 #include "runtime_config.h"
@@ -122,7 +122,7 @@ namespace
           RefreshAudioPage();
           return;
         }
-        s_loading    = RunFilePickerTask([path = std::move(path)] { return LoadNotificationAudio(path, {}); });
+        s_loading    = mod_tasks::RunBackground([path = std::move(path)] { return LoadNotificationAudio(path, {}); });
         alert.status = "Loading sound...";
         RefreshAudioPage();
       }

@@ -156,6 +156,12 @@ import Darwin
     let testRecovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
     let previousApp = testRecovery.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
     for directory in [testApp, testGame, previousApp] { try files.createDirectory(at: directory, withIntermediateDirectories: false) }
+    let profilesReceipt = testApp.appendingPathComponent("Contents/Resources/notices/profiles/source.txt")
+    try files.createDirectory(at: profilesReceipt.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("Guffawaffle/stfc-profiles\n\(newRelease.profilesRevision)\n".utf8).write(to: profilesReceipt)
+    try require(try ModUpdateSystem.profilesRevision(testApp) == newRelease.profilesRevision, "Read bounded Profiles source identity")
+    try Data(repeating: 32, count: 1025).write(to: profilesReceipt)
+    try rejects("oversized Profiles source identity") { _ = try ModUpdateSystem.profilesRevision(testApp) }
     let stored = ModUpdateRecoveryRecord(schema: 1, repository: ModUpdateCandidate.repository,
       game: try ModUpdateFileIdentity(testGame),
       current: ModUpdateStoredApp(identity: try ModUpdateFileIdentity(testApp), release: newRelease, sha256: String(repeating: "a", count: 64)),
@@ -165,6 +171,38 @@ import Darwin
     let recordURL = ModUpdateSystem.recoveryURL(testApp)
     let restoredRecord = try ModUpdateRecoveryRecord.read(ModUpdateSystem.readRecoveryData(recordURL), appPath: testApp.path, gamePath: testGame.path)
     try require(restoredRecord == stored, "Atomically published receipt is readable after reopening")
+    let priorReceipt = try ModUpdateSystem.readRecoveryData(recordURL)
+    let replacement = ModUpdateRecoveryRecord(schema: stored.schema, repository: stored.repository, game: stored.game,
+      current: ModUpdateStoredApp(identity: stored.current.identity, release: stored.current.release, sha256: String(repeating: "d", count: 64)),
+      previous: stored.previous, recoveryDirectory: stored.recoveryDirectory, team: stored.team)
+    // Warm Foundation's codecs before exhausting file descriptors in this standalone fixture.
+    _ = try ModUpdateRecoveryRecord.read(JSONEncoder().encode(replacement), appPath: testApp.path, gamePath: testGame.path)
+    func publishWithOneFreeDescriptor() throws -> String? {
+      var saved = rlimit()
+      try require(getrlimit(RLIMIT_NOFILE, &saved) == 0, "Read descriptor limit")
+      var limited = saved
+      limited.rlim_cur = min(saved.rlim_cur, rlim_t(64))
+      try require(setrlimit(RLIMIT_NOFILE, &limited) == 0, "Bound descriptor exhaustion fixture")
+      var held: [Int32] = []
+      defer {
+        for descriptor in held { close(descriptor) }
+        _ = setrlimit(RLIMIT_NOFILE, &saved)
+      }
+      while true {
+        let descriptor = open("/dev/null", O_RDONLY | O_CLOEXEC)
+        if descriptor < 0 { break }
+        held.append(descriptor)
+      }
+      try require(errno == EMFILE && !held.isEmpty, "Reach per-process descriptor exhaustion")
+      close(held.removeLast()) // Existing receipt inspection releases this slot; the temporary record then retains it.
+      do {
+        try ModUpdateSystem.publishRecovery(replacement, app: testApp)
+        return nil
+      } catch { return error.localizedDescription }
+    }
+    let publicationFailure = try publishWithOneFreeDescriptor()
+    try require(publicationFailure == "The recovery record directory is unavailable.", "Reach parent acquisition before receipt commit")
+    try require(try ModUpdateSystem.readRecoveryData(recordURL) == priorReceipt, "A failed publication preserves exact prior recovery history")
     let linkCopy = parent.appendingPathComponent("held-record")
     try files.linkItem(at: recordURL, to: linkCopy)
     try rejects("hardlinked receipt") { _ = try ModUpdateSystem.readRecoveryData(recordURL) }

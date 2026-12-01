@@ -1,5 +1,6 @@
 // Downstream package discovery and [ui] check_for_mod_updates.
 #include "mod_updates.h"
+#include "background_task.h"
 #include "build_identity.h"
 #include "community_badge.h"
 #include "config.h"
@@ -23,7 +24,6 @@
 #include <stop_token>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <utility>
 
 #if _WIN32
@@ -505,12 +505,9 @@ namespace
                                       ? std::optional{state.ignored_tag}
                                       : std::nullopt;
       state.stop                = automatic ? std::stop_source{} : std::stop_source{std::nostopstate};
-      std::packaged_task<WorkResult()> task(
+      state.pending             = mod_tasks::RunBackground(
           [installed = *Installed(), automatic, stop = state.stop.get_token(),
            session_ignore = std::move(session_ignore)] { return Check(installed, automatic, stop, session_ignore); });
-      auto pending = task.get_future();
-      std::thread(std::move(task)).detach();
-      state.pending = std::move(pending);
     } catch (const std::system_error& error) {
       state.check_failed = true;
       spdlog::warn("[ModUpdates] Could not start the update check: {}", error.what());

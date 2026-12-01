@@ -21,6 +21,7 @@
 #include <wincrypt.h>
 #include <wintrust.h>
 #include <winver.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
@@ -31,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -211,7 +213,7 @@ namespace
     const auto dll        = std::filesystem::canonical(ModulePath(module));
     const auto executable = std::filesystem::canonical(ModulePath(nullptr));
     Require(CompareStringOrdinal(dll.filename().c_str(), -1, L"version.dll", -1, TRUE) == CSTR_EQUAL
-                && CompareStringOrdinal(executable.filename().c_str(), -1, L"prime.exe", -1, TRUE) == CSTR_EQUAL,
+                && profile_bootstrap::IsPrimeExecutable(executable.native()),
             "Updates require version.dll loaded by the intended prime.exe game process.");
     Installation result;
     result.dll             = dll;
@@ -457,50 +459,76 @@ namespace
     Require(timestamp, "Windows did not retain a valid timestamp certificate chain.");
   }
 
-  void VerifyVersion(const std::filesystem::path& path, const Package& package)
+  class VersionResource
   {
-    const auto size = GetFileVersionInfoSizeW(path.c_str(), nullptr);
-    Require(size && size <= 16 * 1024 * 1024, "The update has no bounded Windows version resource.");
-    std::vector<unsigned char> resource(size);
-    Require(GetFileVersionInfoW(path.c_str(), 0, size, resource.data()),
-            "Could not inspect the signed DLL version resource.");
-    VS_FIXEDFILEINFO* fixed      = nullptr;
-    UINT              fixed_size = 0;
-    Require(VerQueryValueW(resource.data(), L"\\", reinterpret_cast<void**>(&fixed), &fixed_size) && fixed
-                && fixed_size >= sizeof(*fixed) && fixed->dwSignature == 0xFEEF04BD,
-            "The update's fixed Windows version is missing.");
-    const auto expected = ParseReleaseTag(package.tag, Channel::Release);
-    Require(expected && HIWORD(fixed->dwFileVersionMS) == expected->base[0]
-                && LOWORD(fixed->dwFileVersionMS) == expected->base[1]
-                && HIWORD(fixed->dwFileVersionLS) == expected->base[2] && LOWORD(fixed->dwFileVersionLS) == 0
-                && fixed->dwProductVersionMS == fixed->dwFileVersionMS
-                && fixed->dwProductVersionLS == fixed->dwFileVersionLS,
-            "The signed DLL's numeric file/product version differs from its selected Release tag.");
+  public:
     struct Translation {
       WORD language, codepage;
     };
-    Translation* translations     = nullptr;
-    UINT         translation_size = 0;
-    Require(VerQueryValueW(resource.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&translations),
-                           &translation_size)
-                && translations && translation_size && translation_size % sizeof(Translation) == 0,
-            "The signed DLL's version language tables are missing.");
-    for (size_t i = 0; i < translation_size / sizeof(Translation); ++i) {
-      const auto read = [&](const wchar_t* field) {
-        wchar_t query[256]{};
-        swprintf_s(query, L"\\StringFileInfo\\%04x%04x\\%ls", translations[i].language, translations[i].codepage,
-                   field);
-        wchar_t* value = nullptr;
-        UINT     count = 0;
-        Require(VerQueryValueW(resource.data(), query, reinterpret_cast<void**>(&value), &count) && value && count
-                    && value[count - 1] == L'\0' && std::wcslen(value) == count - 1,
-                "A required signed Windows version string is missing or malformed.");
-        return std::wstring_view(value, count - 1);
-      };
-      Require(read(L"ProductVersion") == std::wstring(package.version.begin(), package.version.end())
-                  && read(L"OriginalFilename") == L"version.dll" && read(L"InternalName") == L"version.dll",
+
+    VersionResource(const std::filesystem::path& path, DWORD maximum)
+    {
+      const auto size = GetFileVersionInfoSizeW(path.c_str(), nullptr);
+      Require(size && size <= maximum, "The DLL has no bounded Windows version resource.");
+      bytes_.resize(size);
+      Require(GetFileVersionInfoW(path.c_str(), 0, size, bytes_.data()),
+              "Could not read the DLL's Windows version resource.");
+    }
+
+    const VS_FIXEDFILEINFO& Fixed() const
+    {
+      VS_FIXEDFILEINFO* fixed = nullptr;
+      UINT              size  = 0;
+      Require(VerQueryValueW(bytes_.data(), L"\\", reinterpret_cast<void**>(&fixed), &size) && fixed
+                  && size >= sizeof(*fixed) && fixed->dwSignature == 0xFEEF04BD,
+              "The DLL's fixed Windows version is missing.");
+      return *fixed;
+    }
+
+    std::span<const Translation> Translations() const
+    {
+      Translation* tables = nullptr;
+      UINT         size   = 0;
+      Require(VerQueryValueW(bytes_.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&tables), &size)
+                  && tables && size && size % sizeof(Translation) == 0,
+              "The DLL's version language tables are missing.");
+      return {tables, size / sizeof(Translation)};
+    }
+
+    std::wstring_view String(const Translation& translation, const wchar_t* field) const
+    {
+      wchar_t query[256]{};
+      swprintf_s(query, L"\\StringFileInfo\\%04x%04x\\%ls", translation.language, translation.codepage, field);
+      wchar_t* value = nullptr;
+      UINT     count = 0;
+      Require(VerQueryValueW(bytes_.data(), query, reinterpret_cast<void**>(&value), &count) && value && count
+                  && value[count - 1] == L'\0'
+                  && std::wstring_view(value, count - 1).find(L'\0') == std::wstring_view::npos,
+              "A required Windows version string is missing or malformed.");
+      return {value, count - 1};
+    }
+
+  private:
+    std::vector<unsigned char> bytes_;
+  };
+
+  void VerifyVersion(const std::filesystem::path& path, const Package& package)
+  {
+    const VersionResource resource(path, 16 * 1024 * 1024);
+    const auto&           fixed    = resource.Fixed();
+    const auto            expected = ParseReleaseTag(package.tag, Channel::Release);
+    Require(expected && HIWORD(fixed.dwFileVersionMS) == expected->base[0]
+                && LOWORD(fixed.dwFileVersionMS) == expected->base[1]
+                && HIWORD(fixed.dwFileVersionLS) == expected->base[2] && LOWORD(fixed.dwFileVersionLS) == 0
+                && fixed.dwProductVersionMS == fixed.dwFileVersionMS
+                && fixed.dwProductVersionLS == fixed.dwFileVersionLS,
+            "The signed DLL's numeric file/product version differs from its selected Release tag.");
+    for (const auto& table : resource.Translations()) {
+      Require(resource.String(table, L"ProductVersion") == std::wstring(package.version.begin(), package.version.end())
+                  && resource.String(table, L"OriginalFilename") == L"version.dll"
+                  && resource.String(table, L"InternalName") == L"version.dll",
               "The signed DLL's product version or original filename differs from the selected mod.");
-      VerifyComments(read(L"Comments"), package);
+      VerifyComments(resource.String(table, L"Comments"), package);
     }
   }
 
@@ -670,14 +698,17 @@ namespace
     Require(FlushFileBuffers(target), "Could not flush retained update bytes.");
   }
 
-  Handle RetainReadOnly(Handle& writer, const std::filesystem::path& path)
+  template <typename Open> Handle RetainWrittenFile(Handle& writer, const std::filesystem::path& path, Open open)
   {
     const auto identity = Identity(writer.Get());
     writer              = Handle{};
-    auto reader         = OpenRegular(path);
+    auto reader         = open(path);
     Require(Identity(reader.Get()) == identity, "A newly written update file was replaced before retention.");
     return reader;
   }
+
+  Handle RetainReadOnly(Handle& writer, const std::filesystem::path& path)
+  { return RetainWrittenFile(writer, path, OpenRegular); }
 
   std::string ReadBytes(HANDLE file, uint64_t maximum)
   {
@@ -1171,7 +1202,7 @@ namespace
     PROCESSENTRY32W entry{sizeof(entry)};
     Require(Process32FirstW(snapshot.Get(), &entry), "Could not enumerate game sessions before update.");
     do {
-      if (CompareStringOrdinal(entry.szExeFile, -1, L"prime.exe", -1, TRUE) != CSTR_EQUAL)
+      if (!profile_bootstrap::IsPrimeExecutable(entry.szExeFile))
         continue;
       Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, entry.th32ProcessID));
       Require(bool(process), "A game process cannot be inspected; the staged update has been preserved.");
@@ -1193,6 +1224,9 @@ namespace
     RegularFile(file.Get());
     return file;
   }
+
+  Handle RetainForMutation(Handle& writer, const std::filesystem::path& path)
+  { return RetainWrittenFile(writer, path, MutationFile); }
 
   void AtomicReplaceFile(HANDLE file, HANDLE destination_directory, std::wstring_view filename, bool replace = true)
   {
@@ -1271,10 +1305,8 @@ namespace
     WriteBytes(writer.Get(), ProtectRecovery(record, identity));
     const auto written_identity = Identity(writer.Get());
     const auto written_hash     = HashFile(writer.Get());
-    writer                      = Handle{};
-    auto mutation               = MutationFile(path);
-    Require(Identity(mutation.Get()) == written_identity && HashFile(mutation.Get()) == written_hash,
-            "The protected recovery record changed before publication.");
+    auto       mutation         = RetainForMutation(writer, path);
+    Require(HashFile(mutation.Get()) == written_hash, "The protected recovery record changed before publication.");
     AtomicReplaceFile(mutation.Get(), destination.Get(), RecoveryFilename());
     auto published = ReplacementBaseline(root / RecoveryFilename());
     Require(Identity(published.Get()) == written_identity && HashFile(published.Get()) == written_hash,
@@ -1367,11 +1399,8 @@ namespace
     const auto candidate_path = directory / L"candidate.dll";
     auto       writer         = CreateRegular(candidate_path);
     CopyFileBytes(history.previous.Get(), writer.Get());
-    const auto candidate_identity = Identity(writer.Get());
-    writer                        = Handle{};
-    auto candidate                = MutationFile(candidate_path);
-    Require(Identity(candidate.Get()) == candidate_identity,
-            "The offline repair candidate changed before verification.");
+    auto       candidate          = RetainForMutation(writer, candidate_path);
+    const auto candidate_identity = Identity(candidate.Get());
     VerifyCandidate(candidate_path, candidate.Get(), history.previous_package);
     Handle damaged, restore;
     if (target.file) {
@@ -1385,10 +1414,8 @@ namespace
       const auto restore_path = directory / L"rollback.dll";
       writer                  = CreateRegular(restore_path);
       CopyFileBytes(damaged.Get(), writer.Get());
-      const auto restore_identity = Identity(writer.Get());
-      writer                      = Handle{};
-      restore                     = MutationFile(restore_path);
-      Require(Identity(restore.Get()) == restore_identity && HashFile(restore.Get()) == target.hash,
+      restore = RetainForMutation(writer, restore_path);
+      Require(HashFile(restore.Get()) == target.hash,
               "The offline rollback copy does not match the exact damaged baseline.");
     }
     auto       original_record = history.record;
@@ -1491,28 +1518,9 @@ namespace
 
   void VerifyWorkerIdentity(const std::filesystem::path& path)
   {
-    const auto size = GetFileVersionInfoSizeW(path.c_str(), nullptr);
-    Require(size && size <= 1024 * 1024, "The recovery worker has no bounded compiled identity resource.");
-    std::vector<unsigned char> resource(size);
-    Require(GetFileVersionInfoW(path.c_str(), 0, size, resource.data()),
-            "The recovery worker identity cannot be read.");
-    struct Translation {
-      WORD language, codepage;
-    };
-    Translation* translations = nullptr;
-    UINT         count        = 0;
-    Require(
-        VerQueryValueW(resource.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&translations), &count)
-            && translations && count && count % sizeof(Translation) == 0,
-        "The recovery worker identity language table is unavailable.");
-    for (size_t i = 0; i < count / sizeof(Translation); ++i) {
-      wchar_t query[128]{};
-      swprintf_s(query, L"\\StringFileInfo\\%04x%04x\\Comments", translations[i].language, translations[i].codepage);
-      wchar_t* comments = nullptr;
-      UINT     length   = 0;
-      Require(VerQueryValueW(resource.data(), query, reinterpret_cast<void**>(&comments), &length) && comments && length
-                  && comments[length - 1] == L'\0'
-                  && std::wstring_view(comments, length - 1) == Wide(build_identity::CompiledProvenance()),
+    const VersionResource resource(path, 1024 * 1024);
+    for (const auto& table : resource.Translations()) {
+      Require(resource.String(table, L"Comments") == Wide(build_identity::CompiledProvenance()),
               "The DLL on disk differs from this loaded recovery worker's compiled source identity.");
     }
   }
@@ -1569,15 +1577,6 @@ namespace
     { CoUninitialize(); }
   };
 
-  template <typename T> struct ComObject {
-    T* value = nullptr;
-    ~ComObject()
-    {
-      if (value)
-        value->Release();
-    }
-  };
-
   std::wstring RecoveryArguments(const std::filesystem::path& host)
   { return QuoteArgument(host.native()) + L",STFCModRecoveryV1"; }
 
@@ -1585,18 +1584,16 @@ namespace
                              const std::optional<std::filesystem::path>& exact_host = {})
   {
     auto                   custody = ReplacementBaseline(path);
-    ComObject<IShellLinkW> link;
-    Require(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
-                                       reinterpret_cast<void**>(&link.value))),
+    Microsoft::WRL::ComPtr<IShellLinkW> link;
+    Require(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))),
             "Windows could not inspect the recovery shortcut.");
-    ComObject<IPersistFile> persisted;
-    Require(SUCCEEDED(link.value->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&persisted.value)))
-                && SUCCEEDED(persisted.value->Load(path.c_str(), STGM_READ)),
+    Microsoft::WRL::ComPtr<IPersistFile> persisted;
+    Require(SUCCEEDED(link.As(&persisted)) && SUCCEEDED(persisted->Load(path.c_str(), STGM_READ)),
             "The existing recovery shortcut is not a readable owned shortcut; it was preserved.");
     std::array<wchar_t, 32768> target{}, arguments{}, working{};
-    Require(SUCCEEDED(link.value->GetPath(target.data(), static_cast<int>(target.size()), nullptr, SLGP_RAWPATH))
-                && SUCCEEDED(link.value->GetArguments(arguments.data(), static_cast<int>(arguments.size())))
-                && SUCCEEDED(link.value->GetWorkingDirectory(working.data(), static_cast<int>(working.size())))
+    Require(SUCCEEDED(link->GetPath(target.data(), static_cast<int>(target.size()), nullptr, SLGP_RAWPATH))
+                && SUCCEEDED(link->GetArguments(arguments.data(), static_cast<int>(arguments.size())))
+                && SUCCEEDED(link->GetWorkingDirectory(working.data(), static_cast<int>(working.size())))
                 && SamePath(target.data(), SystemHost()),
             "The existing recovery shortcut is not our fixed Windows-host shortcut; it was preserved.");
     constexpr std::wstring_view suffix = L",STFCModRecoveryV1";
@@ -1655,11 +1652,8 @@ namespace
       const auto incoming = directory / (Wide(NewTransactionId()) + L".writing");
       auto       writer   = CreateRegular(incoming);
       CopyFileBytes(source.Get(), writer.Get());
-      const auto identity = Identity(writer.Get());
-      writer              = Handle{};
-      auto file           = MutationFile(incoming);
-      Require(Identity(file.Get()) == identity && HashFile(file.Get()) == hash,
-              "The retained recovery host copy changed before publication.");
+      auto file = RetainForMutation(writer, incoming);
+      Require(HashFile(file.Get()) == hash, "The retained recovery host copy changed before publication.");
       AtomicReplaceFile(file.Get(), mutation_directory.Get(), L"recovery.dll", false);
     }
     auto cached = OpenRegular(host_path);
@@ -1677,12 +1671,9 @@ namespace
       const auto incoming = directory / (Wide(NewTransactionId()) + L".writing");
       auto       writer   = CreateRegular(incoming);
       WriteBytes(writer.Get(), ProtectLocalRecord(record, installation.identity, recovery_entry_schema));
-      const auto identity = Identity(writer.Get());
       const auto digest   = HashFile(writer.Get());
-      writer              = Handle{};
-      auto file           = MutationFile(incoming);
-      Require(Identity(file.Get()) == identity && HashFile(file.Get()) == digest,
-              "The recovery entry record changed before publication.");
+      auto       file     = RetainForMutation(writer, incoming);
+      Require(HashFile(file.Get()) == digest, "The recovery entry record changed before publication.");
       AtomicReplaceFile(file.Get(), mutation_directory.Get(), RecoveryEntryFilename(), false);
     }
     auto                  entry = ReadRecoveryEntry(host_path, true);
@@ -1695,25 +1686,22 @@ namespace
       CheckRecoveryShortcut(shortcut);
     } else
       Require(GetLastError() == ERROR_FILE_NOT_FOUND, "Could not inspect the existing recovery shortcut safely.");
-    ComObject<IShellLinkW> link;
-    Require(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
-                                       reinterpret_cast<void**>(&link.value))),
+    Microsoft::WRL::ComPtr<IShellLinkW> link;
+    Require(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))),
             "Windows could not create the recovery shortcut.");
-    Require(
-        SUCCEEDED(link.value->SetPath(SystemHost().c_str()))
-            && SUCCEEDED(link.value->SetArguments(RecoveryArguments(host_path).c_str()))
-            && SUCCEEDED(link.value->SetWorkingDirectory(installation.directory.c_str()))
-            && SUCCEEDED(link.value->SetDescription(signed_host ? L"Restore the previous verified STFC Mod version"
-                                                                : L"STFC Mod recovery - unsigned local science test")),
-        "Windows could not configure the fixed recovery shortcut.");
-    ComObject<IPersistFile> persisted;
-    Require(SUCCEEDED(link.value->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&persisted.value))),
-            "Windows could not save the recovery shortcut.");
+    Require(SUCCEEDED(link->SetPath(SystemHost().c_str()))
+                && SUCCEEDED(link->SetArguments(RecoveryArguments(host_path).c_str()))
+                && SUCCEEDED(link->SetWorkingDirectory(installation.directory.c_str()))
+                && SUCCEEDED(link->SetDescription(signed_host ? L"Restore the previous verified STFC Mod version"
+                                                              : L"STFC Mod recovery - unsigned local science test")),
+            "Windows could not configure the fixed recovery shortcut.");
+    Microsoft::WRL::ComPtr<IPersistFile> persisted;
+    Require(SUCCEEDED(link.As(&persisted)), "Windows could not save the recovery shortcut.");
     const auto incoming          = installation.directory / (L".stfc-recovery-" + Wide(NewTransactionId()) + L".lnk");
     auto       reserve           = CreateRegular(incoming);
     const auto shortcut_identity = Identity(reserve.Get());
     reserve                      = Handle{};
-    Require(SUCCEEDED(persisted.value->Save(incoming.c_str(), TRUE)), "Windows could not write the recovery shortcut.");
+    Require(SUCCEEDED(persisted->Save(incoming.c_str(), TRUE)), "Windows could not write the recovery shortcut.");
     CheckRecoveryShortcut(incoming, host_path);
     auto file = MutationFile(incoming);
     Require(Identity(file.Get()) == shortcut_identity, "The recovery shortcut changed while Windows saved it.");
@@ -1737,18 +1725,14 @@ namespace
   {
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
       return GetLastError() == ERROR_FILE_NOT_FOUND ? L"Missing" : L"Unavailable";
-    const auto size = GetFileVersionInfoSizeW(path.c_str(), nullptr);
-    if (!size || size > 1024 * 1024)
+    try {
+      const VersionResource resource(path, 1024 * 1024);
+      const auto&           fixed = resource.Fixed();
+      return std::to_wstring(HIWORD(fixed.dwFileVersionMS)) + L"." + std::to_wstring(LOWORD(fixed.dwFileVersionMS))
+             + L"." + std::to_wstring(HIWORD(fixed.dwFileVersionLS)) + L" (version information only)";
+    } catch (const std::exception&) {
       return L"Unreadable / damaged";
-    std::vector<unsigned char> resource(size);
-    VS_FIXEDFILEINFO*          fixed = nullptr;
-    UINT                       count = 0;
-    if (!GetFileVersionInfoW(path.c_str(), 0, size, resource.data())
-        || !VerQueryValueW(resource.data(), L"\\", reinterpret_cast<void**>(&fixed), &count) || !fixed
-        || count < sizeof(*fixed) || fixed->dwSignature != 0xFEEF04BD)
-      return L"Unreadable / damaged";
-    return std::to_wstring(HIWORD(fixed->dwFileVersionMS)) + L"." + std::to_wstring(LOWORD(fixed->dwFileVersionMS))
-           + L"." + std::to_wstring(HIWORD(fixed->dwFileVersionLS)) + L" (version information only)";
+    }
   }
 
   struct OfflineWindow {
@@ -1938,20 +1922,14 @@ namespace
     Require(IdentityJson(original.Get()) == descriptor.at("previous").at("originalIdentity")
                 && HashFile(original.Get()) == prior_hash,
             "The installed DLL differs from the exact staged baseline; no update was applied.");
-    const auto candidate_identity = Identity(candidate.Get());
-    candidate                     = Handle{};
-    candidate                     = MutationFile(directory / L"candidate.dll");
-    Require(Identity(candidate.Get()) == candidate_identity, "The staged candidate was replaced before commit.");
+    candidate = RetainForMutation(candidate, directory / L"candidate.dll");
     VerifyCandidate(directory / L"candidate.dll", candidate.Get(), package);
     // Retain an independently verified restore file before touching the target. The durable previous.dll remains.
     const auto restore_path   = directory / (L"rollback-" + Wide(NewTransactionId()) + L".dll");
     auto       restore_writer = CreateRegular(restore_path);
     CopyFileBytes(backup.Get(), restore_writer.Get());
-    const auto restore_identity = Identity(restore_writer.Get());
-    restore_writer              = Handle{};
-    auto restore                = MutationFile(restore_path);
-    Require(Identity(restore.Get()) == restore_identity && HashFile(restore.Get()) == prior_hash,
-            "The atomic rollback copy does not match retained prior bytes.");
+    auto restore = RetainForMutation(restore_writer, restore_path);
+    Require(HashFile(restore.Get()) == prior_hash, "The atomic rollback copy does not match retained prior bytes.");
     auto ledger = CreateRegular(
         directory / (L"apply-" + std::to_wstring(GetCurrentProcessId()) + L"-" + Wide(NewTransactionId()) + L".jsonl"));
     const auto phase = [&](const char* value) {
@@ -2052,8 +2030,7 @@ namespace
     auto       ancestry     = RetainDirectoryChain(directory);
     const auto installation = directory.parent_path().parent_path();
     const auto parent_path  = ProcessPath(parent.Get());
-    Require(CompareStringOrdinal(parent_path.filename().c_str(), -1, L"prime.exe", -1, TRUE) == CSTR_EQUAL,
-            "The helper parent is not prime.exe.");
+    Require(profile_bootstrap::IsPrimeExecutable(parent_path.native()), "The helper parent is not prime.exe.");
     auto parent_directory       = OpenDirectory(parent_path.parent_path());
     auto installation_directory = OpenDirectory(installation);
     Require(Identity(parent_directory.Get()) == Identity(installation_directory.Get()),

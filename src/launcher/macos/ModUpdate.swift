@@ -483,9 +483,7 @@ enum ModUpdateSystem {
         throw ModUpdateFailure("A required launcher component is not executable.")
       }
     }
-    let receipt = try String(contentsOf: app.appendingPathComponent("Contents/Resources/notices/profiles/source.txt"), encoding: .utf8)
-      .split(whereSeparator: \.isNewline).map(String.init)
-    guard receipt == ["Guffawaffle/stfc-profiles", release.profilesRevision] else {
+    guard try profilesRevision(app) == release.profilesRevision else {
       throw ModUpdateFailure("The bundled Profiles component does not match the release manifest.")
     }
     try verify(app, team: team)
@@ -502,6 +500,20 @@ enum ModUpdateSystem {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
   }
 
+  static func profilesRevision(_ app: URL) throws -> String {
+    let receipt = try FileHandle(forReadingFrom: app.appendingPathComponent("Contents/Resources/notices/profiles/source.txt"))
+    defer { try? receipt.close() }
+    let data = try receipt.read(upToCount: 1025) ?? Data()
+    guard data.count <= 1024, let text = String(data: data, encoding: .utf8) else {
+      throw ModUpdateFailure("The bundled Profiles identity is unavailable or too large.")
+    }
+    let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+    guard lines.count == 2, lines[0] == "Guffawaffle/stfc-profiles" else {
+      throw ModUpdateFailure("The bundled Profiles identity is invalid.")
+    }
+    return lines[1]
+  }
+
   static func installedRelease(_ app: URL, team: String) throws -> ModUpdateReleaseIdentity {
     guard team == officialTeam else { throw ModUpdateFailure("The previous app has no recognized release publisher.") }
     try verify(app, team: team)
@@ -513,16 +525,8 @@ enum ModUpdateSystem {
       let run = metadata["STFCBuildRunID"] as? String else {
       throw ModUpdateFailure("The previous app is not an identified signed Release or Pre build.")
     }
-    let receiptPath = app.appendingPathComponent("Contents/Resources/notices/profiles/source.txt")
-    guard let size = try receiptPath.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 1024 else {
-      throw ModUpdateFailure("The previous Profiles identity is unavailable.")
-    }
-    let lines = try String(contentsOf: receiptPath, encoding: .utf8).split(whereSeparator: \.isNewline).map(String.init)
-    guard lines.count == 2, lines[0] == "Guffawaffle/stfc-profiles" else {
-      throw ModUpdateFailure("The previous Profiles identity is invalid.")
-    }
     let release = ModUpdateReleaseIdentity(tag: tag, channel: channel, source: source,
-      profilesRevision: lines[1], buildRun: run)
+      profilesRevision: try profilesRevision(app), buildRun: run)
     try validateContents(app, release: release, team: team)
     return release
   }
@@ -631,12 +635,14 @@ enum ModUpdateSystem {
       guard count > 0 else { throw ModUpdateFailure("The new recovery record could not be written completely.") }
       position += count
     }
-    guard fsync(descriptor) == 0, rename(temporary.path, target.path) == 0 else {
-      throw ModUpdateFailure("The new recovery record could not be published atomically.")
-    }
+    // Acquire every fallible publication resource before replacing the record.
+    // A reported failure must leave the prior receipt intact for app rollback.
     let parent = open(target.deletingLastPathComponent().path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
     guard parent >= 0 else { throw ModUpdateFailure("The recovery record directory is unavailable.") }
     defer { close(parent) }
+    guard fsync(descriptor) == 0, rename(temporary.path, target.path) == 0 else {
+      throw ModUpdateFailure("The new recovery record could not be published atomically.")
+    }
     // Some Darwin filesystems do not implement directory fsync. The bounded file
     // is flushed before its atomic rename; power-loss durability is a separate check.
     _ = fsync(parent)

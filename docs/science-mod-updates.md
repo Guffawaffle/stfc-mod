@@ -149,6 +149,11 @@ xcrun swiftc -parse-as-library src/launcher/macos/LauncherBuildIdentity.swift \
 /tmp/mod-update-tests
 ```
 
+Atomic replacement keeps the installed filename occupied. An interruption
+between payload activation and recovery-record publication can still make
+automatic restore unavailable; retained backup bytes then need manual recovery.
+Abrupt termination and power-loss recovery remain unqualified.
+
 Native signature, installation, interruption recovery, concurrent-session and
 same-profile restart checks require exact-artifact results. This document does
 not assert they have passed. Public portal copy remains tied to published 2.5.0

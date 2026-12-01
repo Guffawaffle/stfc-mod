@@ -1,5 +1,6 @@
 // Manual signed-package download study. Windows file ownership and signatures
 // belong to its platform adapter; Mac updates belong to the existing launcher.
+#include "background_task.h"
 #include "mod_updates.h"
 #include "release_package.h"
 #include "settings/native_controls.h"
@@ -12,8 +13,6 @@
 #include <chrono>
 #include <future>
 #include <stdexcept>
-#include <thread>
-#include <type_traits>
 
 #if _WIN32
 #include "mod_update_windows.h"
@@ -105,14 +104,6 @@ namespace
     return "Update failed";
   }
 
-  template <class Task> auto RunBackground(Task work)
-  {
-    std::packaged_task<std::invoke_result_t<Task>()> task(std::move(work));
-    auto                                             result = task.get_future();
-    std::thread(std::move(task)).detach();
-    return result;
-  }
-
   template <class Task> void StartWork(UpdateWork operation, std::string status, std::string details, Task work)
   {
     auto& state = Download();
@@ -120,7 +111,7 @@ namespace
       return;
     SetDownloadStatus(std::move(status), std::move(details));
     try {
-      auto result     = RunBackground(std::move(work));
+      auto result     = mod_tasks::RunBackground(std::move(work));
       state.operation = operation;
       state.pending   = std::move(result);
     } catch (const std::exception& error) {
@@ -201,7 +192,7 @@ namespace
     if (state.inspected || Downloading() || state.closing)
       return;
     try {
-      state.inspection = RunBackground([] { return windows::InspectRecovery(); });
+      state.inspection = mod_tasks::RunBackground([] { return windows::InspectRecovery(); });
     } catch (const std::exception& error) {
       state.inspected = true;
       state.previous  = {{}, error.what(), {}};
@@ -215,7 +206,7 @@ namespace
       return;
     state.entry_started = true;
     try {
-      state.entry_setup = RunBackground([] { return windows::PrepareRecoveryEntry(); });
+      state.entry_setup = mod_tasks::RunBackground([] { return windows::PrepareRecoveryEntry(); });
     } catch (const std::exception& error) {
       state.entry = {{}, std::string("Recovery shortcut setup failed: ") + error.what()};
     }
