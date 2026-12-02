@@ -1,6 +1,7 @@
 #pragma once
 #include "value_view.h"
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace mod_settings
@@ -27,6 +28,17 @@ public:
   { return labels_; }
   bool multiple() const
   { return mode_ == ChoiceMode::Multiple; }
+  // Single choices place one receipt on their selected row. Multi-selects save
+  // one bitmask, so their shared heading owns the receipt, including an all-off value.
+  std::string StatusText(std::optional<int> row, SaveStatusTextStyle style = SaveStatusTextStyle::Full)
+  {
+    if (multiple())
+      return row ? std::string{} : state_.status_text(style);
+    if (!row)
+      return {};
+    const auto current = state_.Observe();
+    return current.state.known() && Contains(*current.state.value, *row) ? state_.status_text(style) : std::string{};
+  }
   // An optional presentation effect after a verified native selection. Model
   // reset/retry, observation and rendering do not constitute a selection.
   void NotifySelection() const noexcept

@@ -104,9 +104,10 @@ int main()
     choiceDisk.state = status;
     const auto label = styled.presentation_label();
     assert(label.find(SaveStatusText({status}, SaveStatusTextStyle::Compact)) != std::string::npos);
-    assert(label.starts_with("First — <size=75%><color=")); // Text remains present for every tint.
-    assert(label.find('\n') == std::string::npos);          // Native choice/toggle donors truncate a second line.
-    assert(label.ends_with("</color></size>"));
+    assert(label.starts_with("First — <size=75%>"));
+    assert(label.find("<color=") == std::string::npos); // Native selection highlights own the contrasting text color.
+    assert(label.find('\n') == std::string::npos);      // Native choice/toggle donors truncate a second line.
+    assert(label.ends_with("</size>"));
     assert(other.presentation_label() == "Second"); // Alternatives did not save a separate value.
   }
   choiceDisk.state = SaveState::Saved;
@@ -120,8 +121,28 @@ int main()
   assert(styled.presentation_label().starts_with("First — "));
   assert(other.presentation_label() == "Second");
   choiceDisk.state = SaveState::SessionOnly;
-  assert(styled.presentation_label() == "First — <size=75%><color=#F3D28B>Session only</color></size>");
+  assert(styled.presentation_label() == "First — <size=75%>Session only</size>");
   assert(choice.state().status_text() == "Applied for this session; not saved");
+  int                  mask = 3;
+  ValueDefinition<int> bits{"bits", "Factions", [&] { return ValueReadResult<int>::Known(mask, 1); },
+                            [&](int value, std::uint64_t) {
+                              mask = value;
+                              return ApplyResult::Applied;
+                            }};
+  bits.save_status = [](int) { return SaveStatus{SaveState::Saved}; };
+  ChoiceSetting   multiple(std::move(bits), {"First", "Second"}, ChoiceMode::Multiple);
+  NativeViewState first_bit(multiple, 0), second_bit(multiple, 1);
+  first_bit.Bind();
+  second_bit.Bind();
+  assert(first_bit.presentation_label() == "First" && second_bit.presentation_label() == "Second");
+  assert(multiple.StatusText(std::nullopt, SaveStatusTextStyle::Compact) == "Saved");
+  assert(first_bit.Request(false) == Outcome::AppliedVerified);
+  second_bit.Bind();
+  assert(second_bit.Request(false) == Outcome::AppliedVerified && mask == 0);
+  assert(multiple.StatusText(std::nullopt, SaveStatusTextStyle::Compact) == "Saved");
+  assert(first_bit.presentation_label() == "First" && second_bit.presentation_label() == "Second");
+  mask = -1;
+  assert(multiple.StatusText(std::nullopt, SaveStatusTextStyle::Compact).empty());
   ValueDefinition<int> reopened{"reopened", "Reopened", [&] { return ValueReadResult<int>::Known(0, 1); },
                                 [](int, std::uint64_t) { return ApplyResult::Rejected; }};
   reopened.metadata.timing = ApplyTiming::ReopenView;

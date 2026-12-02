@@ -134,15 +134,8 @@ public:
   }
   std::string status_text(SaveStatusTextStyle style = SaveStatusTextStyle::Full) const
   {
-    if (choice_ && !group_->multiple()) {
-      // A save receipt describes the group's current value, not every alternative.
-      // Read the model rather than a row's older snapshot during a selection refresh.
-      const auto current = choice_->setting().Observe();
-      if (!current.state.known() || !group_->Contains(*current.state.value, index_))
-        return {};
-    }
     return boolean_  ? boolean_->setting().status_text(style)
-           : choice_ ? choice_->setting().status_text(style)
+           : choice_ ? group_->StatusText(index_, style)
                      : slider_->setting().status_text(style);
   }
   SaveStatus save_status() const
@@ -162,8 +155,11 @@ public:
       text += " — " + std::string(disabledReason());
     // Native toggle/choice labels have one fixed-width line. Keep their receipt
     // concise; Details retains the full explanation. Slider donors allow overflow.
+    // Selection donors invert their foreground on a light highlight; inherit it
+    // so pale status colors cannot erase the receipt on the selected row.
     text += SaveStatusSuffix(status_text(slider_ ? SaveStatusTextStyle::Full : SaveStatusTextStyle::Compact),
-                             save_status().state, slider_ ? "\n" : " — ");
+                             save_status().state, slider_ ? "\n" : " — ",
+                             choice_ ? SaveStatusTint::Inherit : SaveStatusTint::Status);
     return text;
   }
   class RenderScope

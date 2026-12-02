@@ -36,6 +36,7 @@ struct SettingsPageBinding {
   std::string                 id, label;
   bool                        category = false;
   std::string                 category_label;
+  ChoiceSetting*              choice = nullptr;
 };
 struct SettingsPageTree {
   il2cpp::GcHandle                      settings, director, parent, root;
@@ -495,6 +496,9 @@ void RenderPageWidget(il2cpp::Object* widget, SettingsPageLabelKind kind)
       if (!summary.empty())
         text += " — " + summary;
     }
+  } else if (record.choice) {
+    text += SaveStatusSuffix(record.choice->StatusText(std::nullopt, SaveStatusTextStyle::Compact),
+                             record.choice->state().save_status().state, " — ");
   } else if (record.category && record.page && record.page->summary) {
     const auto summary = record.page->summary();
     if (!summary.empty())
@@ -632,7 +636,7 @@ Il2CppString* PageText(Il2CppObject*, const MethodInfo*)
 bool AddPageText(const std::shared_ptr<SettingsPageTree>& tree, SettingsSectionDirector* director,
                  SettingsPageContext* settings, SettingsContainerContext* parent, const PageCatalog::Page& page,
                  std::string id, std::string label, const PageCatalog::Heading* heading = nullptr,
-                 std::string canonical = {})
+                 std::string canonical = {}, ChoiceSetting* choice = nullptr)
 {
   auto query  = il2cpp::GcHandle::Strong(SettingsPageContext::CategoryDelegate(director, NativePages().query.method()));
   auto getter = il2cpp::GcHandle::Strong(SettingsPageContext::TextDelegate(director, NativePages().text.method()));
@@ -661,8 +665,15 @@ bool AddPageText(const std::shared_ptr<SettingsPageTree>& tree, SettingsSectionD
   }
   if (!found)
     return false;
-  tree->bindings.push_back({il2cpp::GcHandle::Weak(found), il2cpp::GcHandle::Weak(query.Get()), &page, heading,
-                            canonical.empty() ? std::move(id) : std::move(canonical), std::move(label), false});
+  tree->bindings.push_back({il2cpp::GcHandle::Weak(found),
+                            il2cpp::GcHandle::Weak(query.Get()),
+                            &page,
+                            heading,
+                            canonical.empty() ? std::move(id) : std::move(canonical),
+                            std::move(label),
+                            false,
+                            {},
+                            choice});
   return bool(tree->bindings.back().context) && bool(tree->bindings.back().query);
 }
 SettingsCategoryContext* AddPageCategory(const std::shared_ptr<SettingsPageTree>& tree,
@@ -743,7 +754,7 @@ bool PopulateSettingsPage(const std::shared_ptr<SettingsPageTree>& tree, Setting
     } else {
       if (auto* const* choice = std::get_if<ChoiceSetting*>(&item))
         if (!AddPageText(tree, director, settings, category, page, (*choice)->title_id(), (*choice)->state().label(),
-                         nullptr, (*choice)->state().id()))
+                         nullptr, (*choice)->state().id(), *choice))
           return failed();
       const auto kind = PageItemFamily(item);
       if (!kind || !NativePages().adapters[static_cast<std::size_t>(*kind)].append(director, settings, category, item))

@@ -61,6 +61,7 @@ struct PreparedSettingAction {
 };
 
 enum class SaveStatusTextStyle { Full, Compact };
+enum class SaveStatusTint { Status, Inherit };
 inline const char* SaveStatusText(SaveStatus status, SaveStatusTextStyle style = SaveStatusTextStyle::Full)
 {
   const bool compact = style == SaveStatusTextStyle::Compact;
@@ -112,9 +113,12 @@ inline std::string SaveStatusMarkup(std::string_view text, SaveState state)
   return std::string("<color=") + color + ">" + std::string(text) + "</color>";
 }
 
-inline std::string SaveStatusSuffix(std::string_view text, SaveState state, std::string_view separator)
+inline std::string SaveStatusSuffix(std::string_view text, SaveState state, std::string_view separator,
+                                    SaveStatusTint tint = SaveStatusTint::Status)
 {
-  return text.empty() ? std::string{}
-                      : std::string(separator) + "<size=75%>" + SaveStatusMarkup(text, state) + "</size>";
+  return text.empty()
+             ? std::string{}
+             : std::string(separator) + "<size=75%>"
+                   + (tint == SaveStatusTint::Inherit ? std::string(text) : SaveStatusMarkup(text, state)) + "</size>";
 }
 } // namespace mod_settings
