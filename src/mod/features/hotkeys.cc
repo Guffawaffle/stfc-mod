@@ -82,8 +82,6 @@ struct SettingShortcut {
 constexpr SettingShortcut kSettingShortcuts[] = {
     {Action::kUiShipScaleUp, [] { AdjustUiShipScale(true); }},
     {Action::kUiShipScaleDown, [] { AdjustUiShipScale(false); }},
-    {Action::kUiViewerScaleUp, [] { AdjustUiViewerScale(true); }},
-    {Action::kUiViewerScaleDown, [] { AdjustUiViewerScale(false); }},
     {Action::kToggleAutoConfirmInstantWarp, CycleInstantWarpConfirmation},
     {Action::kTogglePreviewLocate,
      ToggleSetting<&Config::ui, &Config::Ui::disable_preview_locate, gameplay_settings::Boolean::PreviewLocate>},

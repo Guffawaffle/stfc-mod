@@ -21,7 +21,10 @@ compatibility limits and the manual-download fallback.
 
 | Area | Controls |
 | --- | --- |
-| UI scale | `graphics.ui_scale` controls the map HUD, target cards and docked chat. `graphics.ui_scale_menu` controls menus, Settings and store cards. Both default to `0.0`, the game's normal size. Page Up and Page Down adjust the scale for the current view. A wider chat panel can change the space available for store columns. Object viewers and system-view ship models have their own scale controls. |
+| HUD scale | `graphics.ui_scale` controls map controls, target cards and docked chat. Page Up and Page Down adjust it in map views. `0.0` uses the game's HUD size. |
+| Menu scale | `graphics.ui_scale_menu` controls menus, Settings and stores. Page Up and Page Down adjust it in menu views. `0.0` uses the game's menu size. A wider docked chat panel can change the available space for store columns. |
+| Ship scale | `graphics.ui_scale_ship` controls 3D ship hulls in System View. Ctrl+Page Up and Ctrl+Page Down adjust it. `1.0` uses the game's hull size. |
+| System backdrop layer scale | `graphics.system_backdrop_scale` adjusts one authored scenery layer in System View to cover more of the screen at far zoom. The layer varies by system. Find it in Mod Settings → Camera. `1.0` uses the authored size and `2.0` doubles it. Restart to apply the change. Older TOMLs can use `graphics.fr_scale` when the new key is absent. |
 | System zoom | Set the maximum range, entry zoom, keyboard speed, and five presets. Save a preset or the current zoom as the default. |
 | Camera movement | Pan with configurable keys and set momentum falloff. Keyboard panning can be disabled. The camera can also stop following a selected target, so you can pan away from it. |
 | Station interior | Zoom further out inside the station. `graphics.interior_zoom_scale` multiplies the native distance; `1.0` keeps it. |
@@ -31,7 +34,6 @@ compatibility limits and the manual-download fallback.
 | Anomaly timer | Show the remaining time in a Galactic Anomaly system. Enabled by default. |
 | Mirror Space timer | Show the earliest active ship countdown in the viewed Mirror system below Help All, Engage and Claim. Enabled by default; change `graphics.mirror_space_timer` in Settings or TOML. A Mirror countdown takes priority over the Anomaly timer in their shared panel. |
 
-`fr_scale` scales system-view backdrop renderables.
 The code reads `transition_time`, `system_pan_momentum`, and `borderless_fullscreen`, but does not currently apply them.
 F11 does not toggle borderless mode in this build.
 

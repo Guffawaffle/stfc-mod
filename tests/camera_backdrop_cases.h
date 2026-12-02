@@ -106,7 +106,7 @@ void Cases(std::string_view mode)
   ViewObject      view{{&view_class.klass}, nullptr, reinterpret_cast<unity::Component*>(&renderable)};
   auto*           component       = reinterpret_cast<unity::Component*>(&renderable);
   auto*           receiver        = reinterpret_cast<PlanetViewUtils*>(&view);
-  Config::Get().graphics.fr_scale = 2;
+  Config::Get().graphics.system_backdrop_scale = 2;
   tow_runtime_invoke_override     = Invoke;
 
   if (missing || foreign) {
@@ -189,21 +189,21 @@ void Cases(std::string_view mode)
     Require(model.writes == 1 && Equal(model.scale, {8, 10, 12}),
             "recycled transform address cannot inherit the previous managed object's scale observation");
   } else if (mode == "camera-backdrop-nonfinite") {
-    Config::Get().graphics.fr_scale = std::numeric_limits<float>::infinity();
+    Config::Get().graphics.system_backdrop_scale = std::numeric_limits<float>::infinity();
     ScaleFlatRenderable(component, false);
     Require(model.attempts == 0 && Equal(model.scale, {2, 3, 4}), "infinite multiplier cannot write infinite scales");
-    Config::Get().graphics.fr_scale = 2;
-    model.scale.y                   = std::numeric_limits<float>::infinity();
+    Config::Get().graphics.system_backdrop_scale = 2;
+    model.scale.y                                = std::numeric_limits<float>::infinity();
     ScaleFlatRenderable(component, false);
     Require(model.attempts == 0 && model.scale.x == 2, "nonfinite authored scale is not a usable scaling observation");
   } else if (mode == "camera-backdrop-native") {
     ScaleFlatRenderable(nullptr, false);
     for (const float factor : {0.0f, -2.0f, 1.0f, std::numeric_limits<float>::quiet_NaN()}) {
-      Config::Get().graphics.fr_scale = factor;
+      Config::Get().graphics.system_backdrop_scale = factor;
       ScaleFlatRenderable(component, false);
     }
     Require(model.attempts == 0 && model.reads == 0, "off, native and NaN choices leave authored scales alone");
-    Config::Get().graphics.fr_scale = 2;
+    Config::Get().graphics.system_backdrop_scale = 2;
     ScaleFlatRenderable(component, false);
     ScaleFlatRenderable(component, false);
     Require(model.writes == 1 && Equal(model.scale, {4, 6, 8}), "repeated getter use does not compound one transform");

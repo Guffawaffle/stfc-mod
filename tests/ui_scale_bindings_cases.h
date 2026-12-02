@@ -32,7 +32,6 @@ HCURSOR UiScaleFixtureSetCursor(HCURSOR)
 // Compile this feature's actual definitions under private fixture names.
 #define AdjustUiScale UiScaleConsumerAdjust
 #define CurrentUiScaleContext UiScaleConsumerContext
-#define AdjustUiViewerScale UiScaleConsumerAdjustViewer
 #define AdjustUiShipScale UiScaleConsumerAdjustShip
 #define SetUiShipScale UiScaleConsumerSetShip
 #define WindowDpiScale UiScaleFixtureDpi
@@ -51,7 +50,6 @@ HCURSOR UiScaleFixtureSetCursor(HCURSOR)
 #undef WindowDpiScale
 #undef SetUiShipScale
 #undef AdjustUiShipScale
-#undef AdjustUiViewerScale
 #undef AdjustUiScale
 #undef CurrentUiScaleContext
 
@@ -75,6 +73,7 @@ struct UiScaleSelectorObject {
 struct UiScaleScreenObject {
   Il2CppObject         header;
   unity::CanvasScaler* scaler = nullptr;
+  UIFrameManager*      frames = nullptr;
 };
 struct UiScaleCanvasObject {
   Il2CppObject       header;
@@ -100,6 +99,19 @@ struct UiScaleRectObject {
   bool                   dynamic_rect   = false;
   float*                 applied_factor = nullptr;
   unity::Vector2         position{};
+};
+struct UiScaleDockResizerObject {
+  Il2CppObject   header;
+  unity::Vector2 desired{};
+  bool           dragging = false;
+};
+struct UiScaleDockManagerObject {
+  Il2CppObject          header;
+  UIFrameComponent*     side;
+  UIFrameResizeHandler* resizer;
+  unity::RectTransform* root;
+  UiScaleRectObject*    main;
+  int                   writes = 0;
 };
 struct UiScaleScalerObject {
   Il2CppObject header;
@@ -237,6 +249,21 @@ unity::Rect UiScaleBounds(unity::RectTransform* transform, const MethodInfo*)
   }
   return bounds;
 }
+unity::RectTransform* UiScaleDockRect(UIFrameComponent* side, const MethodInfo*)
+{ return reinterpret_cast<unity::RectTransform*>(reinterpret_cast<UiScaleCanvasObject*>(side)->transform); }
+unity::Vector2 UiScaleDockDesiredSize(UIFrameResizeHandler* resizer, const MethodInfo*)
+{ return reinterpret_cast<UiScaleDockResizerObject*>(resizer)->desired; }
+void UiScaleDockResize(UIFrameManager* frames, float desired, const MethodInfo*)
+{
+  auto*      manager = reinterpret_cast<UiScaleDockManagerObject*>(frames);
+  auto*      side    = reinterpret_cast<UiScaleRectObject*>(UiScaleDockRect(manager->side, nullptr));
+  const auto root    = UiScaleBounds(manager->root, nullptr).width;
+  // Native writes paired anchors after applying the side minimum, side preferred width and main minimum.
+  const auto fraction         = std::clamp(desired, 120.0f, std::min(850.0f, root - 350.0f)) / root;
+  side->anchor_max.x          = fraction;
+  manager->main->anchor_min.x = fraction;
+  ++manager->writes;
+}
 unity::Vector2 UiScaleAnchorMin(unity::RectTransform* transform, const MethodInfo*)
 { return reinterpret_cast<UiScaleRectObject*>(transform)->anchor_min; }
 unity::Vector2 UiScaleAnchorMax(unity::RectTransform* transform, const MethodInfo*)
@@ -295,6 +322,9 @@ void UiScaleNativeCases(std::string_view mode)
             {T(int_class), T(bool_class)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
   ui_scale_sections.klass = &sections_class.klass;
   auto& scaler_class      = Define("UnityEngine.UI", "CanvasScaler", IL2CPP_TYPE_CLASS, &unity_object_class);
+  auto& frame_class       = Define("Digit.Client.UI", "UIFrameComponent", IL2CPP_TYPE_CLASS, &behaviour_class);
+  auto& resizer_class     = Define("Digit.Client.UI", "UIFrameResizeHandler", IL2CPP_TYPE_CLASS, &behaviour_class);
+  auto& frame_manager     = Define("Digit.Client.UI", "UIFrameManager", IL2CPP_TYPE_CLASS, &object_class);
   auto& loaded            = AddMethod(selector_class, "get_LoadedObject", reinterpret_cast<void*>(&UiScaleLoadedObject),
                                       T(game_object_class), {});
   AddProperty(selector_class, "LoadedObject", &loaded);
@@ -316,6 +346,17 @@ void UiScaleNativeCases(std::string_view mode)
   AddMethod(scaler_class, "SetScaleFactor", reinterpret_cast<void*>(&UiScaleApplyFactor), T(void_class),
             {T(float_class)});
   AddField(screen_class, "m_canvasRootScaler", scaler_class, offsetof(UiScaleScreenObject, scaler));
+  AddField(screen_class, "_frameManager", frame_manager, offsetof(UiScaleScreenObject, frames));
+  AddField(frame_manager, "_sideFrame", frame_class, offsetof(UiScaleDockManagerObject, side));
+  AddField(frame_manager, "_sideFrameResizer", resizer_class, offsetof(UiScaleDockManagerObject, resizer));
+  AddField(frame_manager, "_canvasRoot", rect_transform_class, offsetof(UiScaleDockManagerObject, root));
+  AddField(resizer_class, "_isDragging", bool_class, offsetof(UiScaleDockResizerObject, dragging));
+  auto& frame_rect = AddMethod(frame_class, "get_RectTransform", reinterpret_cast<void*>(&UiScaleDockRect),
+                               T(rect_transform_class), {});
+  AddProperty(frame_class, "RectTransform", &frame_rect);
+  AddMethod(resizer_class, "get_DesiredSize", reinterpret_cast<void*>(&UiScaleDockDesiredSize), T(vector2_class), {});
+  AddMethod(frame_manager, "ResizeSideFrame", reinterpret_cast<void*>(&UiScaleDockResize), T(void_class),
+            {T(float_class)});
   auto& canvas_name =
       AddMethod(canvas_class, "get_name", reinterpret_cast<void*>(&UiScaleCanvasName), T(string_class), {});
   AddProperty(canvas_class, "name", &canvas_name);
@@ -516,45 +557,107 @@ void UiScaleNativeCases(std::string_view mode)
   Require(ui_scale_fixture_cursor_sets == 1, "cursor restoration remains scoped to disabled native cursor changes");
 #endif
 
-  UiScaleTransformObject viewer_transform{{&transform_class.klass}};
-  UiScaleCanvasObject    viewer{{&canvas_class.klass},
-                                InstantWarpString("ObjectViewerTemplate_Canvas"),
-                                reinterpret_cast<unity::Transform*>(&viewer_transform)};
-  auto*                  viewer_canvas = reinterpret_cast<CanvasController*>(&viewer);
-  int                    shows         = 0;
-  const auto             show_original = [&](auto*, int32_t entry, bool instant) {
-    ++shows;
-    Require(entry == 7 && instant, "viewer forwards native Show arguments");
-    Require(UiScaleNear(viewer_transform.scale, {1.25f, 1.25f, 1.25f}),
-            "native Show observes the viewer scale already applied");
-    viewer_transform.scale = {4.0f, 5.0f, 6.0f};
-  };
-  Config::Get().graphics.ui_scale_viewer = 1.25f;
-  CanvasController_Show_Hook(show_original, viewer_canvas, 7, true);
-  Require(shows == 1 && UiScaleNear(viewer_transform.scale, {1.25f, 1.25f, 1.25f}),
-          "matching viewer preserves its override when native Show resets the scale");
-  Config::Get().graphics.ui_scale_viewer = .8f;
-  ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
-  Require(UiScaleNear(viewer_transform.scale, {.8f, .8f, .8f}), "an open viewer resizes without another Show");
-  Config::Get().graphics.ui_scale_viewer = 0;
-  RefreshCanvasUiScales();
-  Require(UiScaleNear(viewer_transform.scale, {4.0f, 5.0f, 6.0f}), "zero restores the reused viewer's native scale");
-  const auto viewer_writes = viewer_transform.writes;
-  const auto native_show   = [&](auto*, int32_t, bool) { ++shows; };
-  CanvasController_Show_Hook(native_show, viewer_canvas, 7, true);
-  Config::Get().graphics.ui_scale_viewer = 2;
-  viewer.name                            = InstantWarpString("Other_Canvas");
-  CanvasController_Show_Hook(native_show, viewer_canvas, 7, true);
-  viewer.name      = InstantWarpString("ObjectViewerTemplate_Canvas");
-  viewer.transform = nullptr;
-  CanvasController_Show_Hook(native_show, viewer_canvas, 7, true);
-  Require(shows == 4 && viewer_transform.writes == viewer_writes,
-          "zero, unrelated canvas and missing transform always keep native Show without an override");
-
   Require(UiScaleRenderFactor(0, .75f, 1.5f) == .75f && UiScaleRenderFactor(10, .75f, 1.5f) == 5
               && UiScaleRenderFactor(-1, .75f, 1.5f) == .1f
               && UiScaleRenderFactor(std::numeric_limits<float>::quiet_NaN(), .75f, 1.5f) == 1,
           "native scaling, render limits and invalid-number fallback remain shared by both preferences");
+  {
+    UiScaleRectObject root{{{&rect_transform_class.klass}}}, dock{{{&rect_transform_class.klass}}},
+        main_frame{{{&rect_transform_class.klass}}};
+    root.bounds         = {0, 0, 1200, 900};
+    root.applied_factor = &scaler.applied_factor;
+    dock.parent         = reinterpret_cast<unity::Transform*>(&root);
+    dock.dynamic_rect   = true;
+    dock.anchor_max.x = main_frame.anchor_min.x = .4f;
+    UiScaleGameObject   frame_object{{&game_object_class.klass}};
+    UiScaleCanvasObject frame{{&frame_class.klass}, nullptr, reinterpret_cast<unity::Transform*>(&dock)};
+    frame.object = reinterpret_cast<unity::GameObject*>(&frame_object);
+    UiScaleDockResizerObject resizer{{&resizer_class.klass}};
+    UiScaleDockManagerObject manager{{&frame_manager.klass},
+                                     reinterpret_cast<UIFrameComponent*>(&frame),
+                                     reinterpret_cast<UIFrameResizeHandler*>(&resizer),
+                                     reinterpret_cast<unity::RectTransform*>(&root),
+                                     &main_frame};
+    screen.frames = reinterpret_cast<UIFrameManager*>(&manager);
+
+    auto&      settings    = Config::Get().graphics;
+    const auto before_hud  = settings.ui_scale;
+    const auto before_menu = settings.ui_scale_menu;
+    const auto before_dpi  = ui_scale_fixture_dpi;
+    const auto dock_rect   = reinterpret_cast<unity::RectTransform*>(&dock);
+    const auto update      = [&] {
+      ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
+    };
+    const auto scale_hud = [&](float value) {
+      settings.ui_scale = value;
+      update();
+    };
+    const auto has_width = [&](float logical, float physical) {
+      const auto observed = UiScaleBounds(dock_rect, nullptr).width;
+      return UiScaleNear(observed, logical) && UiScaleNear(observed * scaler.applied_factor, physical)
+             && UiScaleNear(dock.anchor_max.x, main_frame.anchor_min.x);
+    };
+
+    ui_scale_fixture_dpi = 1.0f;
+    scale_hud(1.0f);
+    Require(has_width(480, 480), "the dock begins at its native width at 1.0");
+    scale_hud(1.2f);
+    Require(has_width(480, 576) && manager.writes == 1,
+            "HUD scaling recomputes both anchors at the same logical width");
+    scale_hud(1.0f);
+    Require(has_width(480, 480) && manager.writes == 2, "returning to 1.0 shrinks the dock to its starting width");
+    scale_hud(1.2f);
+    resizer.desired.x = 650;
+    UiScaleDockResize(screen.frames, resizer.desired.x, nullptr);
+    const auto drag_writes = manager.writes;
+    settings.ui_scale_menu = 1.5f;
+    update();
+    Require(has_width(650, 780) && manager.writes == drag_writes, "menu-only scaling leaves a dragged dock alone");
+    scale_hud(1.0f);
+    Require(has_width(650, 650), "HUD scaling preserves a width dragged at 1.2 in logical units");
+    scale_hud(2.0f);
+    Require(has_width(250, 500), "native width limits still apply when HUD scaling reduces the logical root");
+    scale_hud(1.0f);
+    Require(has_width(650, 650), "the width chosen by dragging survives a temporary native clamp");
+
+    visual_active            = false;
+    main_frame.anchor_min.x  = 0;
+    const auto hidden_writes = manager.writes;
+    scale_hud(1.2f);
+    Require(manager.writes == hidden_writes && main_frame.anchor_min.x == 0,
+            "changing HUD scale while the dock is hidden leaves the main frame at full width");
+    visual_active = true;
+    UiScaleDockResize(screen.frames, UiScaleBounds(dock_rect, nullptr).width, nullptr); // Native ShowSideFrame.
+    update();
+    Require(has_width(650, 780), "reopening restores the dragged width using the current HUD scale");
+
+    resizer.dragging       = true;
+    const auto before_drag = manager.writes;
+    scale_hud(1.0f);
+    Require(manager.writes == before_drag, "a HUD change leaves both anchors to a drag that is still in progress");
+    resizer.desired.x = 575;
+    UiScaleDockResize(screen.frames, resizer.desired.x, nullptr);
+    resizer.dragging = false;
+    update();
+    scale_hud(1.2f);
+    Require(has_width(575, 690), "a drag that finishes after a HUD change supplies the next preferred width");
+
+    visual_active = false;
+    scale_hud(1.0f);
+    visual_active = true;
+    UiScaleDockResize(screen.frames, 510, nullptr);
+    UiScaleChatWidthInitialized();
+    update();
+    Require(has_width(510, 510), "a configured startup width replaces an older deferred HUD resize");
+    scale_hud(1.2f);
+    Require(has_width(510, 612), "the next HUD change preserves the configured startup width");
+
+    screen.frames          = nullptr;
+    ui_scale_dock_width    = {};
+    settings.ui_scale_menu = before_menu;
+    ui_scale_fixture_dpi   = before_dpi;
+    scale_hud(before_hud);
+  }
   const auto stretched = UiScaleViewportDelta({0, 0}, {1600, 900}, {0, 0}, {1, 1}, .5f);
   Require(UiScaleNear(stretched, {1600, 900}),
           "shrinking a stretched root expands its logical viewport instead of moving edge-anchored controls inward");
@@ -710,16 +813,39 @@ void UiScaleNativeCases(std::string_view mode)
   ApplyCanvasUiScale(ui_scale_canvases.back());
   Require(UiScaleNear(menu_rect.transform.scale, {1, 1, 1}) && UiScaleNear(menu_rect.delta, {-20, -40}),
           "matching menu and HUD scales restores the native transform and offsets");
-  menu.name                              = InstantWarpString("ObjectViewerTemplate_Canvas");
-  ui_scale_menu_factor                   = 1.0f;
-  Config::Get().graphics.ui_scale_viewer = .75f;
-  CanvasController_Show_Hook([](auto*, int32_t, bool) {}, reinterpret_cast<CanvasController*>(&menu), 7, true);
-  Require(UiScaleNear(menu_rect.transform.scale, {1.5f, 1.5f, 1.5f}),
-          "the viewer override composes with split canvas compensation exactly once");
-  Config::Get().graphics.ui_scale_viewer = 0.0f;
+
+  UiScaleRectObject card_rect{{{&rect_transform_class.klass}}};
+  card_rect.parent          = reinterpret_cast<unity::Transform*>(&menu_rect);
+  card_rect.transform.scale = {};
+  UiScaleCanvasObject card{{&canvas_class.klass},
+                           InstantWarpString("ObjectViewerTemplate_Canvas"),
+                           reinterpret_cast<unity::Transform*>(&card_rect)};
+  auto*               card_canvas = reinterpret_cast<CanvasController*>(&card);
+  int                 shows       = 0;
+  const auto          show_card   = [&](auto* receiver, int32_t entry, bool instant) {
+    ++shows;
+    Require(receiver == card_canvas && entry == 7 && instant, "target card forwards native Show arguments");
+    Require(UiScaleNear(card_rect.transform.scale, {}), "native Show sees the card's authored hidden scale");
+    card_rect.transform.scale = {2, 3, 4};
+  };
+  CanvasController_Show_Hook(show_card, card_canvas, 7, true);
+  Require(shows == 1 && UiScaleNear(card_rect.transform.scale, {2, 3, 4}) && card_rect.transform.writes == 0
+              && card_rect.delta_writes == 0,
+          "equal factors leave the target card's native Show geometry alone");
+
+  ui_scale_menu_factor = 1.0f;
   RefreshCanvasUiScales();
-  Require(UiScaleNear(menu_rect.transform.scale, {2, 2, 2}) && UiScaleNear(menu_rect.delta, {-810, -470}),
-          "resetting an open viewer removes only its own override and preserves split viewport geometry");
+  Require(UiScaleNear(menu_rect.transform.scale, {2, 2, 2}) && UiScaleNear(card_rect.transform.scale, {1, 1.5f, 2})
+              && UiScaleNear(card_rect.transform.scale.x * menu_rect.transform.scale.x * ui_scale_hud_factor, 1.0f),
+          "the exact target card template follows the HUD even without context and under a scaled menu");
+  ui_scale_hud_factor = .8f;
+  RefreshCanvasUiScales();
+  Require(UiScaleNear(card_rect.transform.scale.x * menu_rect.transform.scale.x * ui_scale_hud_factor, 1.6f),
+          "changing HUD scale changes the nested target card's rendered scale");
+  ui_scale_menu_factor = ui_scale_hud_factor;
+  RefreshCanvasUiScales();
+  Require(UiScaleNear(card_rect.transform.scale, {2, 3, 4}) && UiScaleNear(card_rect.delta, {}),
+          "restoring equal factors releases the target card's geometry back to native Show");
   ResetUiScaleState();
   Require(warp_roots.size() == roots, "layout reset releases both observed canvas handles");
 
@@ -1129,7 +1255,7 @@ void UiScaleNativeCases(std::string_view mode)
     root_pass();
     ObserveCanvasUiScale(list_owner);
     const auto before_equal_scale_rebuild = smart.notifications;
-    const auto equal_scale_writes        = list_rect.transform.writes + list_rect.delta_writes;
+    const auto equal_scale_writes         = list_rect.transform.writes + list_rect.delta_writes;
     Config::Get().patches.uiscalehooks    = true;
     ShopListScrollerViewController_RegenerateSortedBundles_Hook(rebuild_catalog, catalog, false);
     Require(ui_scale_scroller_refreshes.empty() && smart.current_index == 0,
@@ -1159,15 +1285,13 @@ void UiScaleNativeCases(std::string_view mode)
   Config::Get().graphics = opening_graphics;
   ui_scale_fixture_dpi   = opening_dpi;
 
-  const auto saved                       = fleet_native_save_calls;
-  ui_scale_native_factor                 = 0;
-  Config::Get().graphics.ui_scale        = 0;
-  Config::Get().graphics.ui_scale_viewer = 0;
-  Config::Get().graphics.ui_scale_step   = 0.2f;
+  const auto saved                     = fleet_native_save_calls;
+  ui_scale_native_factor               = 0;
+  Config::Get().graphics.ui_scale      = 0;
+  Config::Get().graphics.ui_scale_step = 0.2f;
   UiScaleConsumerAdjust(true, UiScaleGroup::Hud);
-  UiScaleConsumerAdjustViewer(true);
   Require(fleet_native_save_calls == saved && Config::Get().graphics.ui_scale == 0,
-          "HUD shortcut without native-size evidence and zero viewer shortcut do not persist guesses");
+          "HUD shortcut without native-size evidence does not persist a guess");
   ui_scale_native_factor = .75f;
   UiScaleConsumerAdjust(true, UiScaleGroup::Hud);
   Require(UiScaleNear(Config::Get().graphics.ui_scale, .7f) && fleet_native_save_calls == saved + 1
@@ -1178,10 +1302,6 @@ void UiScaleNativeCases(std::string_view mode)
   Require(Config::Get().graphics.ui_scale == 2 && fleet_native_saved_key == "ui_scale"
               && std::get<double>(fleet_native_saved_any) == double(2.0f) && ui_scale_fixture_dpi_refreshes == 2,
           "HUD shortcut clamps at two and submits the canonical setting with a DPI refresh");
-  Config::Get().graphics.ui_scale_viewer = 1.0f;
-  UiScaleConsumerAdjustViewer(true);
-  Require(Config::Get().graphics.ui_scale_viewer == 1.05f && fleet_native_saved_key == "ui_scale_viewer",
-          "viewer shortcut retains quarter-step arithmetic and persistence identity");
   Config::Get().graphics.ui_scale_ship = 19.95f;
   UiScaleConsumerAdjustShip(true);
   Require(Config::Get().graphics.ui_scale_ship == 20 && fleet_native_saved_key == "ui_scale_ship"
@@ -1193,6 +1313,21 @@ void UiScaleNativeCases(std::string_view mode)
   Require(Config::Get().graphics.ui_scale_ship == 20 && fleet_native_save_calls == capped_ship_saved
               && model.writes == capped_ship_writes,
           "a ship shortcut at its upper limit neither saves nor rewrites loaded model scales");
+  Config::Get().graphics.ui_scale_ship = 0.0f;
+  Config::Get().graphics.ui_scale_step = 0.0f;
+  UiScaleConsumerAdjustShip(true);
+  Require(Config::Get().graphics.ui_scale_ship == 0.0f && fleet_native_save_calls == capped_ship_saved,
+          "an ineligible ship step preserves a legacy zero setting without saving");
+  Config::Get().graphics.ui_scale_step = 0.05f;
+  UiScaleConsumerAdjustShip(true);
+  Require(UiScaleNear(Config::Get().graphics.ui_scale_ship, 1.05f) && fleet_native_save_calls == capped_ship_saved + 1
+              && fleet_native_saved_key == "ui_scale_ship",
+          "ship scale up from legacy zero starts at the displayed native size");
+  Config::Get().graphics.ui_scale_ship = -1.0f;
+  UiScaleConsumerAdjustShip(false);
+  Require(UiScaleNear(Config::Get().graphics.ui_scale_ship, 0.95f) && fleet_native_save_calls == capped_ship_saved + 2,
+          "ship scale down from a negative multiplier starts at the displayed native size");
+  Config::Get().graphics.ui_scale_step = 0.2f;
   const auto menu_saved                = fleet_native_save_calls;
   const auto hud_scale                 = Config::Get().graphics.ui_scale;
   ui_scale_fixture_dpi                 = 1.5f;

@@ -737,9 +737,8 @@ void HotkeyOrderNativeCases()
       Require(hotkey_order_menu_scale == before + 2,
               "the replacement menu or modal accepts a fresh press after release");
     }
-    for (const auto [action, setting] : {std::pair{Action::kUiShipScaleUp, &Config::Graphics::ui_scale_ship},
-                                         std::pair{Action::kUiViewerScaleDown, &Config::Graphics::ui_scale_viewer}}) {
-      auto&      value        = Config::Get().graphics.*setting;
+    for (const auto action : {Action::kUiShipScaleUp, Action::kUiShipScaleDown}) {
+      auto&      value        = Config::Get().graphics.ui_scale_ship;
       const auto before       = value;
       fleet_native_keys       = {action};
       *fleet_native_down_keys = fleet_native_keys;
@@ -747,7 +746,8 @@ void HotkeyOrderNativeCases()
       const auto after = value;
       fleet_native_down_keys->clear();
       HandleShortcuts();
-      Require(after != before && value == after, "ship and viewer chords apply exactly one step while held");
+      Require(after == before + (action == Action::kUiShipScaleUp ? 1 : -1) && value == after,
+              "ship chords apply exactly one step while held");
       value = before;
     }
     fleet_native_keys.clear();
@@ -774,8 +774,6 @@ void InstallRuntimeProbe()
 } // namespace fleet_watch
 void AdjustUiShipScale(bool up)
 { Config::Get().graphics.ui_scale_ship += up ? 1 : -1; }
-void AdjustUiViewerScale(bool up)
-{ Config::Get().graphics.ui_scale_viewer += up ? 1 : -1; }
 void InstallKeybindBadges() {}
 bool ToggleKeybindBadges()
 { return false; }

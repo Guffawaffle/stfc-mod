@@ -618,9 +618,8 @@ void NavigationZoom_SetDepth_Hook(auto original, NavigationZoom* _this, NodeDept
   EnterDepth(original, _this, depth, radius ? radius.value : 0.0f, depth);
 }
 
-// Planet flat renderables (the 2D planet sprites) are scaled by fr_scale. The game reuses them and asks for them on
-// every zoom, so each transform remembers the size it was scaled to and is left alone while it still has it.
-// Planets differ in base size, so this is per transform: one shared value made two planets rescale each other.
+// system_backdrop_scale changes the scenery layer returned by PlanetViewUtils::FlatRenderable. The game reuses
+// these layers across zoom events, so each transform remembers its applied size to avoid multiplying it again.
 //
 // A backdrop that was just created or reloaded has its authored scale again and is always scaled. The getter is
 // hooked, so ScaleAuthoredBackdrop asks for the renderable with authored_backdrop set; backdrop_revision counts
@@ -669,8 +668,8 @@ auto& BackdropScales()
 
 void ScaleFlatRenderable(unity::Component* renderable, bool authored)
 {
-  const float factor = Config::Get().graphics.fr_scale;
-  // Written so a NaN fr_scale, which the reader accepts, skips scaling too.
+  const float factor = Config::Get().graphics.system_backdrop_scale;
+  // The reader accepts NaN and infinity; neither should change the scenery.
   if (!renderable || !std::isfinite(factor) || !(factor > 0.0f) || factor == 1.0f)
     return;
   auto component = il2cpp::GcHandle::Strong(renderable);
@@ -684,7 +683,7 @@ void ScaleFlatRenderable(unity::Component* renderable, bool authored)
     return;
   const auto observed = transform->TryLocalScale();
   if (!observed || !std::isfinite(observed.value.x) || !std::isfinite(observed.value.y)
-      || !std::isfinite(observed.value.z) || Config::Get().graphics.fr_scale != factor)
+      || !std::isfinite(observed.value.z) || Config::Get().graphics.system_backdrop_scale != factor)
     return;
   auto& cache = BackdropScales();
   cache.Prune();

@@ -207,11 +207,10 @@ public:
   } control;
 
   struct Graphics {
-    float ui_scale        = 0.0f;
-    float ui_scale_menu   = 0.0f;
-    float ui_scale_step   = 0.05f;
-    float ui_scale_ship   = 1.0f;
-    float ui_scale_viewer = 1.2f;
+    float ui_scale      = 0.0f;
+    float ui_scale_menu = 0.0f;
+    float ui_scale_step = 0.05f;
+    float ui_scale_ship = 1.0f;
     // Show the active mod ship shortcut on local-player fleet labels in system view.
     bool                         ship_hotkey_badges        = true;
     bool                         galaxy_extended_selection = true;
@@ -229,8 +228,8 @@ public:
     bool system_camera_orbit     = true;
     bool station_camera_orbit = true;
     // A multiple of the station interior's own zoom-out distance, at least 1.
-    float             interior_zoom_scale = 2.0f;
-    float             fr_scale            = 2.0f;
+    float             interior_zoom_scale   = 2.0f;
+    float             system_backdrop_scale = 2.0f;
     FleetLabelProfile zoom_label_player;
     FleetLabelProfile zoom_label_non_player;
     FleetLabelProfile zoom_label_base;
