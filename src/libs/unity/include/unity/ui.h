@@ -277,6 +277,13 @@ struct Toggle : Behaviour {
   }
 };
 
+struct TMP_FontAsset : Object {
+  using Class = il2cpp::Class<"Unity.TextMeshPro", "TMPro", "TMP_FontAsset">;
+
+  il2cpp::CallResult<bool> TryHasCharacter(int32_t codepoint)
+  { return TryCall<"HasCharacter", bool(int32_t)>(codepoint); }
+};
+
 struct TMP_Text : Behaviour {
   using Class = il2cpp::Class<"Unity.TextMeshPro", "TMPro", "TMP_Text">;
 

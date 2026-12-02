@@ -5,6 +5,7 @@
 #include "config.h"
 #include "features/features.h"
 #include "game/settings_search.h"
+#include "runtime_config.h"
 #include "settings/maintenance_pages.h"
 #include "settings/mod_pages.h"
 #include "settings/native_boolean_callback.h"
@@ -97,6 +98,8 @@ struct NativePagesState {
   PageVisitObserver                                                                  observer = nullptr;
   NativeCallback<int>                                                                query;
   NativeCallback<Il2CppString*>                                                      text;
+  il2cpp::GcHandle                                                                   saving_font;
+  bool                                                                               saving_icons = false;
   std::thread::id                                                                    thread;
   uint64_t                                                                           navigation = 0;
   bool                                                                               active = false, refresh = false;
@@ -439,6 +442,28 @@ void RepairCompletePageList(const std::shared_ptr<SettingsPageVisit>& visit)
     visit->has_shown = false;
   }
 }
+std::string SavingModeTitleSuffix(TextLocalizer* label)
+{
+  const bool enabled = runtime_config::SavingEnabled();
+  auto&      state   = NativePages();
+  auto       target = il2cpp::GcHandle::Strong(label ? label->TryCall<"get_Target", il2cpp::Object*>().value : nullptr);
+  auto*      text   = target ? target.Get<il2cpp::Object>()->As<unity::TMP_Text>() : nullptr;
+  auto       font   = il2cpp::GcHandle::Strong(text ? text->TryCall<"get_font", il2cpp::Object*>().value : nullptr);
+  if (!font || font.Get() != state.saving_font.Get()) {
+    state.saving_font  = il2cpp::GcHandle::Weak(font.Get());
+    state.saving_icons = false;
+    if (auto* asset = font ? font.Get<il2cpp::Object>()->As<unity::TMP_FontAsset>() : nullptr) {
+      // These are full Unicode codepoints, not the adjacent 16-bit Char overload.
+      const auto locked   = asset->TryHasCharacter(0x1F512);
+      const auto unlocked = asset->TryHasCharacter(0x1F513);
+      state.saving_icons  = locked && locked.value && unlocked && unlocked.value;
+    }
+  }
+  std::string status = enabled ? "Saving on" : "Session only";
+  if (state.saving_icons)
+    status = std::string(enabled ? "\xF0\x9F\x94\x93 " : "\xF0\x9F\x94\x92 ") + status;
+  return SaveStatusSuffix(status, enabled ? SaveState::Saved : SaveState::SessionOnly, "  ·  ");
+}
 void RenderPageWidget(il2cpp::Object* widget, SettingsPageLabelKind kind)
 {
   auto widget_root = il2cpp::GcHandle::Strong(widget);
@@ -479,6 +504,8 @@ void RenderPageWidget(il2cpp::Object* widget, SettingsPageLabelKind kind)
       kind == SettingsPageLabelKind::Category ? reinterpret_cast<SettingsCategoryWidget*>(widget)->Label()
       : kind == SettingsPageLabelKind::Text   ? reinterpret_cast<SettingsTextWidget*>(widget)->Label()
                                               : reinterpret_cast<SettingsPageController*>(widget)->Title();
+  if (kind == SettingsPageLabelKind::Title)
+    text += SavingModeTitleSuffix(label);
   ApplyPageLabel(widget, context, label, std::move(text), kind);
 }
 void SettingsCategoryWidget_OnDidBindContext_Hook(auto original, SettingsCategoryWidget* widget)

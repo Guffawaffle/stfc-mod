@@ -5,6 +5,7 @@
 #include "runtime_config.h"
 #include "settings/audio_alerts.h"
 #include "settings/audio_file_picker.h"
+#include "settings/native_view_state.h"
 #include <atomic>
 #include <condition_variable>
 #include <iostream>
@@ -74,9 +75,10 @@ NotificationAudioCue LoadNotificationAudio(std::string_view path, const std::fil
   cue.data = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{1});
   return cue;
 }
-void PlayNotificationSound(const NotificationAudioCue&)
+void PlayNotificationSound(const NotificationAudioCue&, std::optional<AudioCoalescing> policy)
 {
   Check(std::this_thread::get_id() == owner_thread, "preview owner");
+  Check(policy == AudioCoalescing::None, "explicit audition was coalesced with alerts");
   ++previews;
 }
 AudioCoalescing NotificationAudioCoalescing()
@@ -171,9 +173,24 @@ int main()
     if (auto p = std::get_if<ActionSetting*>(&item); p && (*p)->identity.ends_with(".custom"))
       custom = *p;
   }
+  Check(previews == 0, "registration, observation or model resets auditioned sounds");
+  NativeViewState warning(*choice, static_cast<int>(NotificationSound::kWarning));
+  warning.Bind();
+  Check(warning.Request(true) == Outcome::AppliedVerified && previews == 1,
+        "selecting a different built-in sound did not audition it once");
+  warning.Bind();
+  Check(warning.Request(true) == Outcome::Unchanged && previews == 1,
+        "a same-value refresh replayed the selected sound");
+  NativeViewState off(*choice, static_cast<int>(NotificationSound::kNone));
+  off.Bind();
+  Check(off.Request(true) == Outcome::AppliedVerified && previews == 1, "selecting Off played a sound");
+  choice->state().Reset(choice->state().Observe());
+  Check(previews == 1, "model reset replayed sound");
+  const auto before_custom = previews;
   nextPath = "first.wav";
   custom->invoke(0);
   Drain([] { return Config::Get().audio.alert_victory.source == "first.wav"; });
+  Check(previews == before_custom + 1, "completed custom selection did not audition once");
   auto reset = PrepareReset(choice->state());
   Check(reset.current(), "prepared reset unavailable");
   nextPath = "second.wav";
@@ -207,10 +224,13 @@ int main()
     if (auto p = std::get_if<ActionSetting*>(&item); p && (*p)->identity.ends_with(".preview"))
       preview = *p;
   Check(preview && preview->Read(0).actionable(), "prepared cue preview unavailable");
+  const auto before_manual_preview = previews;
   preview->invoke(0);
-  Check(previews == 1 && loads.load() == before_preview_loads, "preview decoded/reopened a file");
+  Check(previews == before_manual_preview + 1 && loads.load() == before_preview_loads,
+        "preview did not replay the prepared clip or decoded/reopened a file");
   choice->state().Reset(choice->state().Observe());
   const auto before_cancel = saved;
+  const auto before_canceled_previews = previews;
   defer_picker             = true;
   custom->invoke(0);
   const auto once = opens;
@@ -278,5 +298,6 @@ int main()
   Check(opens == no_delivery_opens && !custom->Read(0).actionable(), "unavailable host admitted a file dialog");
   delivery_ready = true;
   Check(registrations == 1, "each file choice re-registered the shared frame callback");
+  Check(previews == before_canceled_previews, "a canceled, stale or failed custom selection auditioned sound");
   std::cout << "Audio settings passed: built-ins, defaults, save status, asynchronous files and stale reset guards\n";
 }

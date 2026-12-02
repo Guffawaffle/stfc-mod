@@ -92,7 +92,9 @@ int main()
   choiceDefinition.save_status = [&](int) { return choiceDisk; };
   ChoiceSetting   choice(std::move(choiceDefinition), {"First", "Second"});
   NativeViewState styled(choice, 0);
+  NativeViewState other(choice, 1);
   styled.Bind();
+  other.Bind();
   assert(SaveStatusMarkup("", SaveState::Saved).empty());
   assert(SaveStatusMarkup("Unchanged", SaveState::None) == "Unchanged");
   choiceDisk.state = SaveState::None;
@@ -105,7 +107,18 @@ int main()
     assert(label.starts_with("First — <size=75%><color=")); // Text remains present for every tint.
     assert(label.find('\n') == std::string::npos);          // Native choice/toggle donors truncate a second line.
     assert(label.ends_with("</color></size>"));
+    assert(other.presentation_label() == "Second"); // Alternatives did not save a separate value.
   }
+  choiceDisk.state = SaveState::Saved;
+  assert(other.Request(true) == Outcome::AppliedVerified);
+  // The old row's view still holds its prior snapshot until the native refresh.
+  // Its group's live receipt already belongs to the new selection.
+  assert(styled.presentation_label() == "First");
+  assert(other.presentation_label().starts_with("Second — "));
+  styled.Bind();
+  assert(styled.Request(true) == Outcome::AppliedVerified);
+  assert(styled.presentation_label().starts_with("First — "));
+  assert(other.presentation_label() == "Second");
   choiceDisk.state = SaveState::SessionOnly;
   assert(styled.presentation_label() == "First — <size=75%><color=#F3D28B>Session only</color></size>");
   assert(choice.state().status_text() == "Applied for this session; not saved");

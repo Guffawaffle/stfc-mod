@@ -1,5 +1,6 @@
 #pragma once
 #include "value_view.h"
+#include <functional>
 #include <vector>
 
 namespace mod_settings
@@ -9,10 +10,12 @@ enum class ChoiceMode { Single, Multiple };
 class ChoiceSetting
 {
 public:
-  ChoiceSetting(ValueDefinition<int> definition, std::vector<std::string> labels, ChoiceMode mode = ChoiceMode::Single)
+  ChoiceSetting(ValueDefinition<int> definition, std::vector<std::string> labels, ChoiceMode mode = ChoiceMode::Single,
+                std::function<void()> on_selection = {})
       : labels_(std::move(labels))
       , mode_(mode)
       , state_(Checked(std::move(definition), labels_.size(), mode))
+      , on_selection_(std::move(on_selection))
   {
     for (const auto& label : labels_)
       if (label.empty())
@@ -24,6 +27,17 @@ public:
   { return labels_; }
   bool multiple() const
   { return mode_ == ChoiceMode::Multiple; }
+  // An optional presentation effect after a verified native selection. Model
+  // reset/retry, observation and rendering do not constitute a selection.
+  void NotifySelection() const noexcept
+  {
+    try {
+      if (on_selection_)
+        on_selection_();
+    } catch (...) {
+      // A failed presentation effect cannot undo the already committed value.
+    }
+  }
   bool Contains(int selected, int index) const
   {
     return index >= 0 && index < static_cast<int>(labels_.size())
@@ -72,5 +86,6 @@ private:
   std::vector<std::string> labels_;
   ChoiceMode               mode_;
   ValueSetting<int>        state_;
+  std::function<void()>    on_selection_;
 };
 } // namespace mod_settings

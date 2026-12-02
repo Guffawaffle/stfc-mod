@@ -168,15 +168,11 @@ int main()
   AppendMaintenanceNotices(pages);
   auto&      save_notice   = Action(pages, "community_mod.save_notice");
   const auto normal_notice = save_notice.Read(0);
-  Check(normal_notice.visible && !normal_notice.actionable()
-            && normal_notice.label.find("Saving enabled") != std::string::npos
-            && normal_notice.label.find("<color=") != std::string::npos
-            && normal_notice.label.find("All changes saved") == std::string::npos,
-        "the normal mode notice is explicit, tinted and noninteractive without claiming every value was saved");
+  Check(!normal_notice.visible && !normal_notice.actionable(), "normal saving mode adds no banner row to Mod Settings");
   for (const auto& page : pages) {
     const auto* first = page.items.empty() ? nullptr : std::get_if<ActionSetting*>(&page.items.front());
-    Check(first && *first == &save_notice && (*first)->Read(0).visible,
-          "the same mode notice leads every surviving Mod Settings page");
+    Check(first && *first == &save_notice && !(*first)->Read(0).visible,
+          "every surviving page retains an initially hidden failure notice");
   }
   const auto defaults = std::ranges::find(pages, "camera.defaults", &PageCatalog::Page::id);
   Check(defaults != pages.end() && defaults->items.size() == 6,
@@ -272,23 +268,16 @@ int main()
   save_enabled                       = false;
   const auto temporary_failed_notice = save_notice.Read(0);
   Check(temporary_failed_notice.visible && !temporary_failed_notice.actionable()
-            && temporary_failed_notice.label.find("Session only") != std::string::npos
             && (temporary_failed_notice.label + temporary_failed_notice.value).find("not saved") != std::string::npos,
         "session-only mode does not conceal a save failure already recorded by the owner");
   save_failure                = false;
   const auto temporary_notice = save_notice.Read(0);
-  Check(temporary_notice.visible && !temporary_notice.actionable()
-            && temporary_notice.label.find("Session only") != std::string::npos
-            && temporary_notice.label.find("changes won't be saved") != std::string::npos
-            && temporary_notice.label.find("<color=") != std::string::npos
-            && temporary_notice.label != normal_notice.label,
-        "temporary mode has distinct tint and explicit text so its meaning never depends on color alone");
+  Check(!temporary_notice.visible && !temporary_notice.actionable(),
+        "session-only mode also adds no permanent banner row");
   save_enabled               = true;
   const auto restored_notice = save_notice.Read(0);
-  Check(restored_notice.visible && !restored_notice.actionable()
-            && restored_notice.label.find("Saving enabled") != std::string::npos
-            && restored_notice.label.find("All changes saved") == std::string::npos && writes == 2 && saves == 3,
-        "returning to save mode restores the mode cue without silently saving prior experiments");
+  Check(!restored_notice.visible && !restored_notice.actionable() && writes == 2 && saves == 3,
+        "returning to save mode neither inserts a banner nor silently saves prior experiments");
   const auto location = Action(pages, "community_mod.configuration.location").Read(0);
   Check(location.value.find("/fixture/profiles/catalog/settings.toml") != std::string::npos && path_reads == 1,
         "configuration help reads only the launch's existing scoped path on explicit presentation");

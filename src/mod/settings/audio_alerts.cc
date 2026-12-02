@@ -65,6 +65,12 @@ namespace
       alert.custom = cue;
   }
 
+  void PreviewAlert(Alert& alert)
+  {
+    if (s_pending != &alert && alert.available() && alert.cue().enabled())
+      PlayNotificationSound(alert.cue(), AudioCoalescing::None);
+  }
+
   void RefreshAudioPage()
   {
 #if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
@@ -145,6 +151,7 @@ namespace
         if (alert.fleet)
           RefreshFleetNotificationAudio();
         runtime_config::SaveSetting("audio", alert.key.c_str(), alert.cue().source);
+        PreviewAlert(alert);
       } else {
         alert.status = "Selection discarded; the alert changed or became unavailable";
       }
@@ -221,17 +228,15 @@ namespace
         s_discard_pending = true;
       persist(value);
     };
-    alert.choice  = std::make_unique<ChoiceSetting>(std::move(definition), std::move(labels));
+    alert.choice  = std::make_unique<ChoiceSetting>(std::move(definition), std::move(labels), ChoiceMode::Single,
+                                                    [&alert] { PreviewAlert(alert); });
     alert.preview = {page + ".preview", "Preview sound",
                      [&alert](std::size_t) {
                        return ActionSetting::Presentation{"Preview sound", "Play", "",
                                                           s_pending != &alert && alert.available()
                                                               && alert.cue().enabled()};
                      },
-                     [&alert](std::size_t) {
-                       if (s_pending != &alert && alert.available() && alert.cue().enabled())
-                         PlayNotificationSound(alert.cue());
-                     }};
+                     [&alert](std::size_t) { PreviewAlert(alert); }};
     alert.choose  = {page + ".custom", "Custom sound",
                      [&alert](std::size_t) {
                       std::string value = alert.status;

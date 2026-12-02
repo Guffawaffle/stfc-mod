@@ -107,8 +107,12 @@ public:
       return boolean_->Request(desired).outcome;
     if (!choice_)
       return Outcome::Rejected;
-    if (!group_->multiple())
-      return desired ? choice_->Request(index_).outcome : Outcome::Unchanged;
+    if (!group_->multiple()) {
+      const auto outcome = desired ? choice_->Request(index_).outcome : Outcome::Unchanged;
+      if (outcome == Outcome::AppliedVerified)
+        group_->NotifySelection();
+      return outcome;
+    }
     const auto selected = choice_->value();
     if (!selected)
       return Outcome::Rejected;
@@ -130,6 +134,13 @@ public:
   }
   std::string status_text(SaveStatusTextStyle style = SaveStatusTextStyle::Full) const
   {
+    if (choice_ && !group_->multiple()) {
+      // A save receipt describes the group's current value, not every alternative.
+      // Read the model rather than a row's older snapshot during a selection refresh.
+      const auto current = choice_->setting().Observe();
+      if (!current.state.known() || !group_->Contains(*current.state.value, index_))
+        return {};
+    }
     return boolean_  ? boolean_->setting().status_text(style)
            : choice_ ? choice_->setting().status_text(style)
                      : slider_->setting().status_text(style);

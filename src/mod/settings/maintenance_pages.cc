@@ -213,15 +213,12 @@ void RegisterMaintenanceTools(PageCatalog& catalog)
   KeepCommand(catalog, state.root, std::move(results));
   auto notice      = std::make_shared<ActionSetting>();
   notice->identity = notice_id;
-  notice->label    = "Save notice";
+  notice->label    = "Save warning";
   notice->read     = [](std::size_t) {
-    const auto enabled = runtime_config::SavingEnabled();
-    auto       text    = SaveStatusMarkup(enabled ? "Saving enabled — new changes go to TOML."
-                                                  : "Session only — changes won't be saved.",
-                                          enabled ? SaveState::Saved : SaveState::SessionOnly);
-    if (runtime_config::HasSaveFailures())
-      text += "\n" + SaveStatusMarkup("Some changes were not saved. See Defaults & Help.", SaveState::Failed);
-    return ActionSetting::Presentation{std::move(text), "", "", false};
+    const auto failed = runtime_config::HasSaveFailures();
+    return ActionSetting::Presentation{
+        SaveStatusMarkup("Some changes were not saved. See Defaults & Help.", SaveState::Failed), "", "", false,
+        failed};
   };
   notice->invoke = [](std::size_t) {};
   state.notice   = notice.get();
