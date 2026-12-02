@@ -217,15 +217,17 @@ int StartupProfileCase()
 
 void ManualTemporaryReloadCases()
 {
-  const std::string baseline_text = "[control]\nsave_settings=false\n"
-                                    "[graphics]\nui_scale_menu=0.8\nui_scale=1.25\nloader_image='base.png'\n"
-                                    "[ui]\nshow_player_cargo=true\n[shortcuts]\nquit='F2'\n"
-                                    "[sync]\nresolver_cache_ttl=234\n";
-  const auto        baseline      = toml::parse(baseline_text);
-  const std::string manual_text   = "[control]\nsave_settings=false\n"
-                                    "[graphics]\nui_scale_menu=0.0\nui_scale=0.3\nloader_image=''\n"
-                                    "[ui]\nshow_player_cargo=false\n[shortcuts]\nquit='NONE'\n"
-                                    "[sync]\nresolver_cache_ttl=345\n";
+  const auto        startup_scale     = Config::Startup().graphics.ui_scale;
+  const auto        activation_before = Config::ActivationGeneration();
+  const std::string baseline_text     = "[control]\nsave_settings=false\n"
+                                        "[graphics]\nui_scale_menu=0.8\nui_scale=1.25\nloader_image='base.png'\n"
+                                        "[ui]\nshow_player_cargo=true\n[shortcuts]\nquit='F2'\n"
+                                        "[sync]\nresolver_cache_ttl=234\n";
+  const auto        baseline          = toml::parse(baseline_text);
+  const std::string manual_text       = "[control]\nsave_settings=false\n"
+                                        "[graphics]\nui_scale_menu=0.0\nui_scale=0.3\nloader_image=''\n"
+                                        "[ui]\nshow_player_cargo=false\n[shortcuts]\nquit='NONE'\n"
+                                        "[sync]\nresolver_cache_ttl=345\n";
   runtime_config_fixture::Reset();
   runtime_config_fixture::SetReloadSnapshot({
       Temporary(baseline, "graphics", "ui_scale_menu", 1.5, 101),
@@ -243,6 +245,8 @@ void ManualTemporaryReloadCases()
   Write(baseline_text);
   Check(Config::Reload() && committed_after_activation && runtime_config_fixture::CommitCount() == 1,
         "raw reload acceptance commits only after the actual candidate has activated");
+  Check(Config::ActivationGeneration() == activation_before + 1 && Config::Startup().graphics.ui_scale == startup_scale,
+        "accepted activation advances identity while the startup snapshot stays immutable");
   runtime_config_fixture::SetCommitObserver({});
   Check(Config::Get().graphics.ui_scale_menu == 1.5f && !Config::Get().ui.show_player_cargo
             && Config::Get().graphics.loader_image == "temporary.png"
@@ -253,11 +257,14 @@ void ManualTemporaryReloadCases()
             && runtime_config_fixture::AcceptedRaw()["graphics"]["loader_image"].value<std::string>() == "base.png",
         "the acceptance boundary retains raw file values rather than temporary effective overlays");
 
-  const auto accepted_before = runtime_config_fixture::AcceptedRaw();
-  const auto commits_before  = runtime_config_fixture::CommitCount();
+  const auto accepted_before             = runtime_config_fixture::AcceptedRaw();
+  const auto commits_before              = runtime_config_fixture::CommitCount();
+  const auto generation_before_rejection = Config::ActivationGeneration();
   Write(manual_text);
   fail_vars = true;
   Check(!Config::Reload(), "runtime output failure rejects a manually superseding candidate");
+  Check(Config::ActivationGeneration() == generation_before_rejection,
+        "rejected reload cannot invalidate editor activation identity");
   fail_vars = false;
   Check(runtime_config_fixture::CommitCount() == commits_before
             && runtime_config_fixture::AcceptedRaw() == accepted_before && Config::Get().graphics.ui_scale_menu == 1.5f,

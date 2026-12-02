@@ -462,7 +462,10 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
 
 // --- Files and activation ---
 
-std::unique_ptr<Config> current_config;
+std::unique_ptr<Config>    current_config;
+std::unique_ptr<Config>    startup_config;
+std::optional<toml::table> startup_effective;
+std::uint64_t              activation_generation = 0;
 // The vars document follows accepted settings, never a rejected parse or the primary editor's write queue.
 std::optional<toml::table> accepted_effective;
 // Anchor polling to the file read at startup, rather than the first frame's later observation.
@@ -777,6 +780,7 @@ void Config::Activate(std::unique_ptr<Config> next)
           || current_config->control.kirshara_fixes != next->control.kirshara_fixes))
     ResetQueueRecoveryTracking();
   current_config = std::move(next);
+  ++activation_generation;
 }
 
 Config& Config::Get()
@@ -794,12 +798,26 @@ Config& Config::Get()
     // Preserve original semantic disk values. A missing key is not its default;
     // only a successfully created complete primary supplies effective defaults.
     runtime_config::Configure(file ? *file : created ? effective : toml::table{});
+    startup_effective = effective;
     Activate(std::move(config));
     accepted_effective = std::move(effective);
     RefreshKeyboardDiagnostics();
   }
   return *current_config;
 }
+
+const Config& Config::Startup()
+{
+  (void)Get();
+  if (!startup_config) {
+    toml::table unused;
+    startup_config = Parse(*startup_effective, unused, false);
+  }
+  return *startup_config;
+}
+
+std::uint64_t Config::ActivationGeneration() noexcept
+{ return activation_generation; }
 
 bool Config::Reload()
 {

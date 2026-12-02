@@ -1756,8 +1756,15 @@ namespace
     std::wstring  text;
     HWND          label = nullptr, restore = nullptr;
     std::thread   worker;
-    bool          busy = false;
+    bool          busy = false, completed = false;
   };
+
+  RecoveryInfo InspectOfflineSelection(const Installation& installation)
+  {
+    auto history = ReadRecoveryHistory(installation);
+    auto target  = ReadOfflineTarget(installation, history);
+    return {history.previous_package.version, {}, OfflineSelectionIdentity(history, target)};
+  }
 
   LRESULT CALLBACK RecoveryWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
   {
@@ -1777,11 +1784,13 @@ namespace
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         return child;
       };
-      state->label   = control(L"STATIC", state->text.c_str(), SS_LEFT, 18, 16, 584, 232, 0);
-      state->restore = control(L"BUTTON", L"Restore previous version", BS_PUSHBUTTON | WS_TABSTOP, 18, 264, 198, 34, 1);
+      state->label =
+          control(L"EDIT", state->text.c_str(), ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP,
+                  18, 16, 584, 232, 0);
+      state->restore = control(L"BUTTON", state->selection.empty() ? L"Check again" : L"Restore previous version",
+                               BS_PUSHBUTTON | WS_TABSTOP, 18, 264, 198, 34, 1);
       control(L"BUTTON", L"Open official downloads", BS_PUSHBUTTON | WS_TABSTOP, 232, 264, 198, 34, 2);
       control(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, 446, 264, 152, 34, 3);
-      EnableWindow(state->restore, !state->selection.empty());
       return 0;
     }
     if (message == WM_COMMAND && HIWORD(wparam) == BN_CLICKED) {
@@ -1791,38 +1800,57 @@ namespace
       }
       if (LOWORD(wparam) == 3)
         SendMessageW(window, WM_CLOSE, 0, 0);
-      if (LOWORD(wparam) == 1 && !state->busy && !state->selection.empty()) {
+      if (LOWORD(wparam) == 1 && !state->busy && !state->completed) {
+        const bool inspect = state->selection.empty();
         const auto prompt =
             L"Restore verified version " + Wide(state->previous_version)
             + L"?\n\nClose all games using this installation first. Your settings and profiles are kept."
               L"\n\nThe game will not launch automatically.";
-        if (MessageBoxW(window, prompt.c_str(), L"Restore STFC Mod", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2)
-            != IDYES)
+        if (!inspect
+            && MessageBoxW(window, prompt.c_str(), L"Restore STFC Mod", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2)
+                   != IDYES)
           return 0;
         state->busy = true;
         EnableWindow(state->restore, FALSE);
-        SetWindowTextW(state->label,
-                       L"Verifying and restoring the previous signed mod version...\nPlease keep this window open.");
+        SetWindowTextW(
+            state->label,
+            inspect ? L"Checking the retained backup and current installation..."
+                    : L"Verifying and restoring the previous signed mod version...\nPlease keep this window open.");
         try {
-          state->worker = std::thread([state, window] {
+          state->worker = std::thread([state, window, inspect] {
             try {
-              RestoreOffline(state->entry.installation, state->selection);
-              state->result =
-                  "Restored verified version " + state->previous_version
-                  + ".\n\nStart the game normally when you are ready. Your profiles and settings were not changed.";
+              if (inspect) {
+                const auto fresh        = InspectOfflineSelection(state->entry.installation);
+                state->selection        = fresh.identity;
+                state->previous_version = fresh.version;
+                state->result = "Verified previous version " + fresh.version
+                                + ".\n\nClose all games using this installation, then choose Restore previous version.";
+              } else {
+                RestoreOffline(state->entry.installation, state->selection);
+                state->completed = true;
+                state->selection.clear();
+                state->result =
+                    "Restored verified version " + state->previous_version
+                    + ".\n\nStart the game normally when you are ready. Your profiles and settings were not changed.";
+              }
             } catch (const std::exception& error) {
+              state->selection.clear();
               state->result = std::string("Recovery stopped: ") + error.what()
-                              + "\n\nLocal evidence was retained. Use the official downloads if needed.";
+                              + "\n\nFix the issue, then choose Check again. Local evidence was retained. Use the "
+                                "official downloads if needed.";
             } catch (...) {
-              state->result = "Recovery stopped. Local evidence was retained. Use the official downloads if needed.";
+              state->selection.clear();
+              state->result = "Recovery stopped. Choose Check again to revalidate, or use the official downloads.";
             }
             PostMessageW(window, WM_APP + 1, 0, 0);
           });
         } catch (...) {
           state->busy = false;
-          SetWindowTextW(
-              state->label,
-              L"The recovery worker could not start. Close recovery and try again, or use the official downloads.");
+          state->selection.clear();
+          SetWindowTextW(state->restore, L"Check again");
+          EnableWindow(state->restore, TRUE);
+          SetWindowTextW(state->label,
+                         L"The recovery worker could not start. Choose Check again, or use the official downloads.");
         }
       }
       return 0;
@@ -1831,7 +1859,8 @@ namespace
       if (state->worker.joinable())
         state->worker.join();
       state->busy = false;
-      state->selection.clear();
+      SetWindowTextW(state->restore, state->selection.empty() ? L"Check again" : L"Restore previous version");
+      EnableWindow(state->restore, !state->completed);
       SetWindowTextW(state->label, Wide(state->result).c_str());
       return 0;
     }
@@ -1860,10 +1889,9 @@ namespace
     state.text  = L"Installation:\n" + state.entry.installation.directory.native() + L"\n\nInstalled: "
                   + InstalledVersionLabel(state.entry.installation.dll);
     try {
-      auto history           = ReadRecoveryHistory(state.entry.installation);
-      auto target            = ReadOfflineTarget(state.entry.installation, history);
-      state.selection        = OfflineSelectionIdentity(history, target);
-      state.previous_version = history.previous_package.version;
+      const auto fresh       = InspectOfflineSelection(state.entry.installation);
+      state.selection        = fresh.identity;
+      state.previous_version = fresh.version;
       state.text += L"\nVerified previous version: " + Wide(state.previous_version)
                     + L"\n\nClose every game using this installation before restoring. No automatic relaunch.";
     } catch (const std::exception& error) {

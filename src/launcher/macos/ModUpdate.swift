@@ -343,11 +343,16 @@ private struct ModUpdateToolFailure: LocalizedError {
 }
 
 // URLSession writes to disk off the UI thread. A serial delegate enforces hard byte limits, including unknown lengths.
-private final class ModUpdateTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+final class ModUpdateTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
   private var continuation: CheckedContinuation<URL, Error>?
   private var session: URLSession?
   private let limit: Int64
   private let progress: @Sendable (Double) -> Void
+  private let queue: OperationQueue = {
+    let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1; return queue
+  }()
+  // Registration, cancellation and delegate completion all run on this one queue.
+  private var cancelled = false, terminal = false
   private let destination = FileManager.default.temporaryDirectory.appendingPathComponent("stfc-mod-download-" + UUID().uuidString)
 
   init(limit: Int64, progress: @escaping @Sendable (Double) -> Void = { _ in }) {
@@ -363,16 +368,28 @@ private final class ModUpdateTransfer: NSObject, URLSessionDownloadDelegate, @un
   func fetch(_ url: URL) async throws -> URL {
     guard Self.allowed(url) else { throw ModUpdateFailure("The download URL is not an approved HTTPS endpoint.") }
     return try await withCheckedThrowingContinuation { continuation in
-      self.continuation = continuation
-      let configuration = URLSessionConfiguration.ephemeral
-      configuration.timeoutIntervalForRequest = 60
-      configuration.timeoutIntervalForResource = 900
-      let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
-      let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
-      self.session = session
-      var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-      request.setValue("STFC-Community-Mod-Launcher", forHTTPHeaderField: "User-Agent")
-      session.downloadTask(with: request).resume()
+      queue.addOperation {
+        guard !self.cancelled, !self.terminal else {
+          continuation.resume(throwing: CancellationError()); return
+        }
+        self.continuation = continuation
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 900
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: self.queue)
+        self.session = session
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("STFC-Community-Mod-Launcher", forHTTPHeaderField: "User-Agent")
+        session.downloadTask(with: request).resume()
+      }
+    }
+  }
+
+  func cancel() {
+    queue.addOperation {
+      guard !self.terminal else { return } // A completed file already belongs to the awaiting caller.
+      self.cancelled = true
+      self.finish(.failure(CancellationError()))
     }
   }
 
@@ -409,9 +426,14 @@ private final class ModUpdateTransfer: NSObject, URLSessionDownloadDelegate, @un
 
   private func finish(_ result: Result<URL, Error>) {
     guard let continuation else { return }
+    terminal = true
     self.continuation = nil
     continuation.resume(with: result)
-    session?.finishTasksAndInvalidate(); session = nil
+    switch result {
+    case .success: session?.finishTasksAndInvalidate()
+    case .failure: session?.invalidateAndCancel()
+    }
+    session = nil
   }
 }
 
@@ -895,6 +917,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
 @MainActor final class ModUpdateController: ObservableObject {
   @Published private(set) var subscription = ModUpdatePreferences.channel()
   @Published private(set) var busy = false
+  @Published private(set) var canCancel = false
   @Published private(set) var status = "Not checked"
   @Published private(set) var details = "Check for a complete signed launcher update."
   @Published private(set) var progress: Double?
@@ -905,6 +928,9 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   @Published private(set) var previous: ModUpdateRecoveryChoice?
   @Published private(set) var recoveryProblem = "No previous verified version is recorded."
   private var preparationIdentity = UUID()
+  private var activeTransfer: ModUpdateTransfer?
+  private var transferIdentity: UUID?
+  private var cancelRequested = false
   private var prepared: ModUpdatePrepared? {
     didSet { preparationIdentity = UUID() }
   }
@@ -945,6 +971,36 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     self.status = status; self.details = details
   }
 
+  func cancel() {
+    guard busy, canCancel, let activeTransfer else { return }
+    cancelRequested = true; canCancel = false; progress = nil
+    report("Cancelling…", "Stopping the transfer. The installed launcher is unchanged.")
+    activeTransfer.cancel()
+  }
+
+  private func fetch(_ url: URL, limit: Int64, showProgress: Bool = false) async throws -> URL {
+    let identity = UUID()
+    let transfer = ModUpdateTransfer(limit: limit) { [weak self] value in
+      guard showProgress else { return }
+      Task { @MainActor in
+        guard let self, self.transferIdentity == identity, self.canCancel else { return }
+        self.progress = value
+      }
+    }
+    transferIdentity = identity; activeTransfer = transfer; canCancel = true
+    defer {
+      if transferIdentity == identity {
+        transferIdentity = nil; activeTransfer = nil; canCancel = false
+      }
+    }
+    let file = try await transfer.fetch(url)
+    if cancelRequested {
+      try? FileManager.default.removeItem(at: file) // Successful fetch transferred this exact file to us.
+      throw CancellationError()
+    }
+    return file
+  }
+
   func setSubscription(_ value: ModUpdateChannel) {
     guard canChangeSubscription, subscription != value else { return }
     ModUpdatePreferences.save(value)
@@ -982,6 +1038,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   func check(gameApp: URL?) async {
     guard !busy, !installed else { return }
     busy = true; defer { busy = false; progress = nil }
+    cancelRequested = false
     if let prepared { try? await Task.detached { try prepared.workspace.removeIfOwned() }.value }
     prepared = nil; candidate = nil; inspected = false; applyProblem = ""
     original = nil; originalInfoHash = nil; trustedTeam = nil
@@ -1019,11 +1076,12 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
         #endif
       } catch { applyProblem = error.localizedDescription; trustedTeam = nil }
       report("Update available · \(update.tag)", "Download to verify the complete launcher before installing.")
-    } catch { report("Check failed", error.localizedDescription) }
+    } catch is CancellationError { report("Check cancelled", "Choose Check to try again. The installed launcher is unchanged.") }
+    catch { report("Check failed", error.localizedDescription) }
   }
 
   private func metadata(_ url: URL, limit: Int64 = 131_072) async throws -> Data {
-    let file = try await ModUpdateTransfer(limit: limit).fetch(url)
+    let file = try await fetch(url, limit: limit)
     defer { try? FileManager.default.removeItem(at: file) }
     return try Data(contentsOf: file)
   }
@@ -1031,18 +1089,18 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   func download() async {
     guard !busy, !installed, let candidate else { return }
     busy = true; defer { busy = false; progress = nil }
+    cancelRequested = false
     report("Downloading…", "Downloading \(candidate.tag)."); progress = 0
     do {
-      let file = try await ModUpdateTransfer(limit: 1_073_741_824) { [weak self] value in
-        Task { @MainActor in self?.progress = value }
-      }.fetch(candidate.downloadURL)
+      let file = try await fetch(candidate.downloadURL, limit: 1_073_741_824, showProgress: true)
       report("Verifying…", "Checking the download, notarization and bundled components."); progress = nil
       let team = trustedTeam ?? ModUpdateSystem.officialTeam
       prepared = try await Task.detached { try ModUpdateSystem.prepare(file, candidate: candidate, team: team) }.value
       inspected = true
       report(applyProblem.isEmpty ? "Ready to install" : "Inspection only",
         "\(candidate.tag) verified. Quit the selected game before installing.\n\n" + applyProblem)
-    } catch { report("Download failed", error.localizedDescription) }
+    } catch is CancellationError { report("Download cancelled", "Choose Download to try again. The installed launcher is unchanged.") }
+    catch { report("Download failed", error.localizedDescription) }
   }
 
   private func performInstall(_ prepared: ModUpdatePrepared, original: ModUpdateFileIdentity,
@@ -1210,7 +1268,12 @@ struct ModUpdatePanel: View {
           }.padding(.top, 8)
         }.frame(maxHeight: 280)
       }
-      HStack { Spacer(); Button("Done") { dismiss() }.disabled(update.busy).keyboardShortcut(.cancelAction) }
+      HStack {
+        if update.canCancel { Button("Cancel transfer") { update.cancel() }.keyboardShortcut(.cancelAction) }
+        Spacer()
+        if update.busy { Button("Done") {}.disabled(true) }
+        else { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
+      }
     }
     .padding(24).frame(width: 560)
     .task { await update.refreshRecovery(gameApp: try? gameApp()) }

@@ -17,12 +17,22 @@ import Darwin
     throw ModUpdateFailure("Accepted invalid input: " + message)
   }
 
-  static func main() throws {
+  static func main() async throws {
     #if os(macOS)
     if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--exchange-child" {
       if CommandLine.arguments[2] == "before" { _exit(71) }
       try ModUpdateExchange(URL(fileURLWithPath: CommandLine.arguments[3]), URL(fileURLWithPath: CommandLine.arguments[4]))
       _exit(72) // Deliberate abrupt exit: no Swift/Foundation cleanup after activation.
+    }
+    // Cancellation stays sticky across registration and repeated requests.
+    let cancelled = ModUpdateTransfer(limit: 4096)
+    cancelled.cancel(); cancelled.cancel()
+    for _ in 0..<2 {
+      do {
+        _ = try await cancelled.fetch(URL(string: "https://github.com/Guffawaffle/stfc-mod/releases")!)
+        throw ModUpdateFailure("A cancelled transfer resumed successfully")
+      } catch is CancellationError { }
+      cancelled.cancel()
     }
     #endif
     let release = try ModUpdateVersion(tag: "v2.5.0", channel: .release)

@@ -12,9 +12,9 @@
 namespace mod_settings
 {
 // Change + Remove per binding, Add, status/Undo, Restore, optional explanation
-// and save notice. Retain the established binding limit with three spare slots.
+// and save notice, including the shared maintenance notice added at publication.
 // Oversized player-authored lists stay live; the editor presents their prefix.
-inline constexpr std::size_t ShortcutFixedRowLimit       = 8;
+inline constexpr std::size_t ShortcutFixedRowLimit       = 9;
 inline constexpr std::size_t ShortcutBindingDisplayLimit = (PageCatalog::NativeChildLimit - ShortcutFixedRowLimit) / 2;
 constexpr std::size_t        VisibleShortcutBindingCount(std::size_t count)
 { return std::min(count, ShortcutBindingDisplayLimit); }

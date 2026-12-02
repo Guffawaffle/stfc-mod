@@ -665,6 +665,9 @@ bool HasRelease()
   return !Checking() && State().result.status == CheckStatus::Available;
 }
 
+std::string AvailableVersion()
+{ return HasRelease() ? State().result.tag.substr(1) : std::string{}; }
+
 void ViewRelease()
 {
   if (Available() && HasRelease())

@@ -14,6 +14,7 @@
 #include "settings/config_settings.h"
 #include "settings/confirmation_settings.h"
 #include "settings/image_file_picker.h"
+#include "settings/maintenance_pages.h"
 #include "settings/mod_pages.h"
 #include "settings/native_controls.h"
 #include "settings/native_view_state.h"
@@ -61,6 +62,7 @@ mod_settings::ShortcutCapture::Keys            raw_held{}, raw_down{};
 size_t                                         raw_queries    = 0;
 ScreenManagerUpdateCallback                    image_poll     = nullptr;
 bool                                           frame_delivery = false, admit_image_poll = true;
+runtime_config::ReloadSnapshot                 reload_snapshot;
 bool                                           update_channels_available = false;
 size_t                                         update_channel_refreshes  = 0;
 size_t                                         frame_queries = 0, frame_registrations = 0, picker_opens = 0;
@@ -138,6 +140,8 @@ std::string_view InstalledVersion()
 { return "1.1.9.5-guffa.9 · Release"; }
 std::string Status()
 { return "Update checks unavailable"; }
+std::string AvailableVersion()
+{ return {}; }
 bool HasRelease()
 { return false; }
 void ViewRelease() {}
@@ -326,7 +330,7 @@ struct ReloadAcceptance {
 };
 void           Configure(const toml::table&) {}
 ReloadSnapshot CaptureReload()
-{ return {}; }
+{ return reload_snapshot; }
 ReloadAcceptancePlan PrepareReloadAcceptance(const toml::table&, const ReloadSnapshot&)
 { return std::make_shared<ReloadAcceptance>(); }
 bool CommitReloadAcceptance(const ReloadAcceptancePlan& plan) noexcept
@@ -409,6 +413,33 @@ bool QueueSettingsPage(std::string_view, std::string_view, bool)
 int main()
 {
   using namespace mod_settings;
+  {
+    using namespace mod_updates;
+    PrimaryUpdateState state;
+    Check(!DecidePrimaryUpdate(state).presentation.actionable(), "unavailable updater offers no command");
+    state.frame_available = state.can_check = state.can_download = state.has_release = true;
+    state.installed                                                                  = "2.5.0 · Release";
+    state.available_version                                                          = "2.6.0";
+    auto choice                                                                      = DecidePrimaryUpdate(state);
+    Check(choice.command == PrimaryUpdateCommand::ViewRelease && choice.presentation.actionable()
+              && choice.presentation.label.find("Mac launcher") != std::string::npos
+              && choice.presentation.value == "2.6.0",
+          "Mac available updates preserve version and launcher guidance");
+    state.windows = true;
+    Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::Download,
+          "eligible Windows releases offer the download execution path");
+    state.channel = Channel::Dev;
+    Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::ViewRelease,
+          "DEV updates offer manual release viewing rather than a guaranteed download refusal");
+    state.staged = true;
+    Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::Restart,
+          "an immutable staged package takes precedence over a later subscription");
+    state.checking = true;
+    Check(!DecidePrimaryUpdate(state).presentation.actionable(), "checking cannot issue another command");
+    state.closing = true;
+    Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::None,
+          "restart admission closes all primary commands");
+  }
   spdlog::set_level(spdlog::level::off);
   {
     std::ofstream settings(directory.Root() / config_name);
@@ -975,7 +1006,7 @@ int main()
       {"graphics.ui_scale", 0, 2, 0, "0"},
       {"graphics.ui_scale_menu", 0, 2, 0, "0"},
       {"graphics.ui_scale_viewer", 0, 3, 1.2f, "1.2× (120%)"},
-      {"graphics.ui_scale_ship", .05f, 3, 1, "1× (100%)"},
+      {"graphics.ui_scale_ship", .05f, 20, 1, "1× (100%)"},
       {"graphics.ui_scale_step", .01f, .5f, .05f, "0.05× (5%)"},
       {"graphics.fr_scale", .1f, 4, 2, "2× (200%)"},
       {"graphics.loader_logo_scale", .1f, 3, 1, "1× (100%)"},
@@ -1029,7 +1060,7 @@ int main()
   auto*      ship             = Number<float>("graphics.ui_scale_ship");
   const auto ship_scale_saves = save_calls;
   Check(ship && ship->SetFromUser(.049f, ship->Observe()).outcome == Outcome::Rejected
-            && ship->SetFromUser(3.01f, ship->Observe()).outcome == Outcome::Rejected && ship_rescales == 0
+            && ship->SetFromUser(20.01f, ship->Observe()).outcome == Outcome::Rejected && ship_rescales == 0
             && save_calls == ship_scale_saves,
         "out-of-range ship scale edits never rescale loaded models or save");
   Check(ship && ship->SetFromUser(1.5f, ship->Observe()).outcome == Outcome::AppliedVerified && ship_rescales == 1,
@@ -1463,12 +1494,14 @@ int main()
   Config::Get().control.use_scopely_hotkeys = true;
   Check(!shortcuts->Observe().state.known(), "native shortcut mode disables mod shortcut editing");
   Config::Get().control.use_scopely_hotkeys = false;
-  for (const auto& page : catalog.Build()) {
+  auto published_pages                      = catalog.Build();
+  AppendMaintenanceNotices(published_pages);
+  for (const auto& page : published_pages) {
     size_t rows = page.ControlRows();
     for (auto* action : page.Controls<ActionSetting>())
       rows += action->Count() ? action->Count() - 1 : 0;
     Check(rows <= PageCatalog::NativeChildLimit,
-          "catalog pages including repeated shortcut actions fit the native child budget");
+          "final published pages including oversized shortcuts and shared notices fit the native child budget");
   }
 #if !__APPLE__
   if constexpr (mod_updates::kChannelSelectionEnabled) {
@@ -1483,5 +1516,46 @@ int main()
           "reset returns to stable subscriptions and refreshes discovery");
   }
 #endif
+  {
+    auto*      ship   = Number<float>("graphics.ui_scale_ship");
+    const auto before = ship->Observe();
+    Check(ship->SetFromUser(4.f, before).outcome == Outcome::AppliedVerified,
+          "ship exact editor admits existing shortcut-supported scales above the convenience slider");
+    Check(ship->SetFromUser(*before.state.value, ship->Observe()).outcome == Outcome::AppliedVerified,
+          "ship scale fixture restores its original value");
+
+    const auto initial     = Config::Startup().graphics.loader_logo_scale;
+    const auto captured    = restart_number->Observe();
+    const auto reload_logo = [&](float value) {
+      {
+        std::ofstream file(directory.Root() / config_name);
+        file << "[graphics]\nloader_logo_scale=" << value << "\n";
+      }
+      Check(Config::Reload(), "accept synthetic manual restart-setting edit");
+    };
+    reload_logo(1.5f);
+    Check(restart_number->Observe().state.value == 1.5f
+              && restart_number->SetFromUser(2.f, captured).outcome == Outcome::Conflict
+              && restart_number->restart_pending(),
+          "accepted TOML value replaces cached restart intent and rejects a stale editor");
+    Check(Config::Startup().graphics.loader_logo_scale == initial, "startup-active settings remain immutable");
+    reload_logo(initial);
+    const auto at_initial = restart_number->Observe();
+    reload_logo(1.25f);
+    reload_logo(initial); // No intervening observation may erase this accepted change's identity.
+    Check(restart_number->SetFromUser(1.75f, at_initial).outcome == Outcome::Conflict
+              && !restart_number->restart_pending(),
+          "A-to-B-to-A reload rejects stale restart drafts");
+    Check(restart_number->SetFromUser(2.f, restart_number->Observe()).outcome == Outcome::AppliedVerified,
+          "prepare unsaved restart intent");
+    reload_snapshot = {{"graphics", "loader_logo_scale", 2.0}};
+    reload_logo(initial);
+    Check(restart_number->Observe().state.value == 2.f && restart_number->restart_pending(),
+          "an unrelated accepted reload preserves the persistence owner's protected restart intent");
+    reload_snapshot.clear();
+    reload_logo(initial);
+    Check(restart_number->Observe().state.value == initial && !restart_number->restart_pending(),
+          "an authoritative external return to startup retires the future restart request");
+  }
   std::cout << "Production configuration catalog ownership, range, restart and persistence checks passed\n";
 }

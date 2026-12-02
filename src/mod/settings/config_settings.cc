@@ -1,6 +1,7 @@
 // PLAY's configuration controls, adapted to the foundation's nested Config and existing feature/save owners.
 // Shared settings catalog; shortcut and custom-file workflows have their own adapters.
 #include "config_settings.h"
+#include "basic_gameplay_settings.h"
 #include "config.h"
 #include "config_filters.h"
 #include "config_number.h"
@@ -93,31 +94,52 @@ namespace
                                           const char* unit, Serialize serialize)
   {
     // Lazy initialization avoids reading Config or the game during catalog construction.
-    auto               requested = std::make_shared<std::optional<T>>();
+    struct Requested {
+      std::optional<T> value;
+      uint64_t         generation = 0;
+    };
+    auto       requested = std::make_shared<Requested>();
+    const auto current   = [read] {
+      if constexpr (std::is_invocable_v<Read, const Config&>)
+        return read(Config::Get());
+      else
+        return read();
+    };
     ValueDefinition<T> definition{
         std::string("community_mod.") + section + "." + key, label,
-        [read, requested, available, timing] {
+        [current, requested, available, timing] {
           if (!available())
             return ValueReadResult<T>{};
           if (timing == Timing::Restart && !runtime_config::SavingEnabled())
             return ValueReadResult<T>{Availability::Unavailable, {}, 0, UnavailableReason::SavingDisabled};
-          if (timing == Timing::Restart && !*requested)
-            *requested = read();
-          return ValueReadResult<T>::Known(timing == Timing::Restart ? **requested : read(), 1);
+          const auto value = current();
+          if (timing != Timing::Restart)
+            return ValueReadResult<T>::Known(value, 1);
+          const auto generation = Config::ActivationGeneration();
+          if (!requested->value || requested->generation != generation) {
+            requested->value      = value;
+            requested->generation = generation;
+          }
+          return ValueReadResult<T>::Known(*requested->value, generation);
         },
         [write, requested, available, timing](T value, uint64_t generation) {
-          if (generation != 1 || !available() || (timing == Timing::Restart && !runtime_config::SavingEnabled()))
+          if (generation != (timing == Timing::Restart ? Config::ActivationGeneration() : 1) || !available()
+              || (timing == Timing::Restart && !runtime_config::SavingEnabled()))
             return ApplyResult::Rejected;
           if (timing == Timing::Restart)
-            *requested = std::move(value);
+            requested->value = std::move(value);
           else if (!write(value))
             return ApplyResult::Rejected;
           return ApplyResult::Applied;
         }};
     definition.metadata      = {section, key, help, unit, timing};
     definition.default_value = std::move(default_value);
-    if (timing == Timing::Restart)
-      definition.active_value = [read]() -> std::optional<T> { return read(); };
+    if (timing == Timing::Restart) {
+      if constexpr (std::is_invocable_v<Read, const Config&>)
+        definition.active_value = [read]() -> std::optional<T> { return read(Config::Startup()); };
+      else
+        throw std::invalid_argument("restart setting requires a configuration reader");
+    }
     runtime_config::RegisterSetting(section, key);
     definition.persist = [section, key, serialize](const T& value) {
       runtime_config::RegisterSetting(section, key);
@@ -146,7 +168,7 @@ namespace
                UnavailableReason unavailable = UnavailableReason::Retry)
   {
     auto definition = MakeConfigDefinition<bool>(
-        section, key, label, access(Defaults()), [access] { return access(Config::Get()); },
+        section, key, label, access(Defaults()), [access](const Config& config) { return access(config); },
         [access, changed](bool value) {
           const bool different  = access(Config::Get()) != value;
           access(Config::Get()) = value;
@@ -357,7 +379,7 @@ namespace
               Available slider_enabled = {})
   {
     auto definition = MakeConfigDefinition<T>(
-        section, key, label, access(Defaults()), [access] { return access(Config::Get()); },
+        section, key, label, access(Defaults()), [access](const Config& config) { return access(config); },
         [access, minimum, maximum, apply](T value) {
           if (value < minimum || value > maximum)
             return false;
@@ -632,8 +654,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
         "multiplier", .01f, .5f, .5f, .01f);
   Number<float>(catalog, "community_mod.interface", "graphics", "ui_scale_ship", "Ship scale",
                 ACCESS(graphics, ui_scale_ship), scale, Timing::Live,
-                "Scale ship models, including ships already loaded. 1.0× = 100%, 0.5× = 50%.", "multiplier", .05f, 3, 3,
-                .05f, SetUiShipScale);
+                "Scale ship models, including ships already loaded. 1.0× = 100%, 0.5× = 50%.", "multiplier", .05f,
+                gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::Ship)].maximum, 3, .05f,
+                SetUiShipScale);
   FLOAT("interface", graphics, ui_scale_viewer, "Viewer scale", scale, ReopenView,
         "Scale models in ship and officer viewers. 1.0× = 100%, 1.2× = 120%. Zero leaves viewer scaling to the game.",
         "multiplier", 0, 3, 3, .05f);
@@ -782,7 +805,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
         "Scale the loading-screen logo. 1.0× = 100%, 0.5× = 50%.", "multiplier", .1f, 3, 3, .1f);
   auto image                  = Keep<ValueSetting<std::string>>(MakeConfigDefinition<std::string>(
       "graphics", "loader_image", "Loading image path", Defaults().graphics.loader_image,
-      [] { return Config::Get().graphics.loader_image; },
+      [](const Config& config) { return config.graphics.loader_image; },
       [](const std::string& path) {
         Config::Get().graphics.loader_image = path;
         return true;
@@ -835,26 +858,26 @@ void RegisterConfigSettings(PageCatalog& catalog)
   catalog.AddAction("community_mod.updates", *update_action);
   if constexpr (mod_updates::kChannelSelectionEnabled) {
 #if __APPLE__
-  auto update_channel      = Keep<ActionSetting>();
-  update_channel->identity = "community_mod.updates.channel";
-  update_channel->label    = "Update channel";
-  update_channel->read     = [](size_t) {
-    return ActionSetting::Presentation{"Update channel", "", "Choose in Mac launcher", false};
-  };
-  catalog.AddAction("community_mod.updates", *update_channel);
+    auto update_channel      = Keep<ActionSetting>();
+    update_channel->identity = "community_mod.updates.channel";
+    update_channel->label    = "Update channel";
+    update_channel->read     = [](size_t) {
+      return ActionSetting::Presentation{"Update channel", "", "Choose in Mac launcher", false};
+    };
+    catalog.AddAction("community_mod.updates", *update_channel);
 #else
-  Choice(
-      catalog, "community_mod.updates", "ui", "mod_update_channel", "Update channel", 0,
-      [] { return Config::Get().ui.mod_update_channel == "pre" ? 1 : 0; },
-      [](int value) {
-        Config::Get().ui.mod_update_channel = value == 1 ? "pre" : "release";
-        mod_updates::ChannelPreferenceChanged();
-        return true;
-      },
-      mod_updates::ChannelSelectionAvailable, Timing::Live,
-      "Release offers stable updates. Pre-release includes stable releases and previews, whichever is newer. "
-      "Changing channels never silently downgrades your installed version.",
-      {"Release", "Pre-release"}, {"release", "pre"});
+    Choice(
+        catalog, "community_mod.updates", "ui", "mod_update_channel", "Update channel", 0,
+        [] { return Config::Get().ui.mod_update_channel == "pre" ? 1 : 0; },
+        [](int value) {
+          Config::Get().ui.mod_update_channel = value == 1 ? "pre" : "release";
+          mod_updates::ChannelPreferenceChanged();
+          return true;
+        },
+        mod_updates::ChannelSelectionAvailable, Timing::Live,
+        "Release offers stable updates. Pre-release includes stable releases and previews, whichever is newer. "
+        "Changing channels never silently downgrades your installed version.",
+        {"Release", "Pre-release"}, {"release", "pre"});
 #endif
   }
   auto update_version      = Keep<ActionSetting>();
@@ -883,6 +906,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
   };
   restore->invoke = [](size_t) { mod_updates::ConfirmRestore(); };
   catalog.AddAction(update_more, *restore);
+#endif
   auto update_status      = Keep<ActionSetting>();
   update_status->identity = "community_mod.updates.status";
   update_status->label    = "Update details";
@@ -892,7 +916,6 @@ void RegisterConfigSettings(PageCatalog& catalog)
   };
   update_status->invoke = [](size_t) { mod_updates::ViewDownloadDetails(); };
   catalog.AddAction(update_more, *update_status);
-#endif
   Definition ignore_update{"community_mod.updates.ignore", "Ignore this version",
                            [] {
                              return mod_updates::IgnoreAvailable()
@@ -904,8 +927,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
                                                                                : ApplyResult::Rejected;
                            }};
   ignore_update.save_status = [](bool) { return mod_updates::IgnoreSaveStatus(); };
-  catalog.AddBoolean(update_more, *Keep<BooleanSetting>(std::move(ignore_update)),
-                     mod_updates::IgnoreAvailable);
+  catalog.AddBoolean(update_more, *Keep<BooleanSetting>(std::move(ignore_update)), mod_updates::IgnoreAvailable);
   BOOL("updates", ui, check_for_mod_updates, "Check automatically", mod_updates::Available, Live,
        "Check GitHub once a day for a newer Community Mod version on your selected update channel.");
   BOOL("galaxy", graphics, galaxy_extended_selection, "Extended system selection", galaxy_controls::SelectionAvailable,
