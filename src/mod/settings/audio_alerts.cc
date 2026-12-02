@@ -67,7 +67,7 @@ namespace
 
   void PreviewAlert(Alert& alert)
   {
-    if (s_pending != &alert && alert.available() && alert.cue().enabled())
+    if (alert.available() && alert.cue().enabled())
       PlayNotificationSound(alert.cue(), AudioCoalescing::None);
   }
 
@@ -236,7 +236,10 @@ namespace
                                                           s_pending != &alert && alert.available()
                                                               && alert.cue().enabled()};
                      },
-                     [&alert](std::size_t) { PreviewAlert(alert); }};
+                     [&alert](std::size_t) {
+                       if (s_pending != &alert)
+                         PreviewAlert(alert);
+                     }};
     alert.choose  = {page + ".custom", "Custom sound",
                      [&alert](std::size_t) {
                       std::string value = alert.status;

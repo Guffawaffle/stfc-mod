@@ -269,6 +269,11 @@ int main()
     std::unique_lock lock(load_mutex);
     Check(load_wake.wait_for(lock, std::chrono::seconds(2), [] { return load_entered; }), "load never entered");
   }
+  const auto before_pending_selection = previews;
+  NativeViewState alarm(*choice, static_cast<int>(NotificationSound::kAlarm));
+  alarm.Bind();
+  Check(alarm.Request(true) == Outcome::AppliedVerified && previews == before_pending_selection + 1,
+        "a newly selected built-in did not audition while obsolete custom decoding drained");
   choice->state().Reset(choice->state().Observe());
   const auto after_load_reset = saved;
   {
@@ -298,6 +303,7 @@ int main()
   Check(opens == no_delivery_opens && !custom->Read(0).actionable(), "unavailable host admitted a file dialog");
   delivery_ready = true;
   Check(registrations == 1, "each file choice re-registered the shared frame callback");
-  Check(previews == before_canceled_previews, "a canceled, stale or failed custom selection auditioned sound");
+  Check(previews == before_canceled_previews + 1,
+        "a canceled, stale or failed custom selection auditioned sound beyond the explicit built-in selection");
   std::cout << "Audio settings passed: built-ins, defaults, save status, asynchronous files and stale reset guards\n";
 }
