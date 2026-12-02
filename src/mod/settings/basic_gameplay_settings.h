@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -46,18 +47,16 @@ inline constexpr std::array<Key, static_cast<std::size_t>(Boolean::Count)> boole
 inline constexpr const Key&                                                Identity(Boolean option)
 { return booleans.at(static_cast<std::size_t>(option)); }
 
-enum class Scale : std::size_t { Interface, Viewer, Ship, Menu, Count };
+enum class Scale : std::size_t { Interface, Ship, Menu, Count };
 struct ScaleDefinition {
   Key   identity;
   float maximum;
-  float step_multiplier;
   bool  zero_is_native;
 };
 inline constexpr std::array<ScaleDefinition, static_cast<std::size_t>(Scale::Count)> scales{{
-    {{"graphics", "ui_scale", std::chrono::milliseconds(250)}, 2.0f, 1.0f, true},
-    {{"graphics", "ui_scale_viewer", std::chrono::milliseconds(250)}, 2.0f, 0.25f, true},
-    {{"graphics", "ui_scale_ship", std::chrono::milliseconds(250)}, 20.0f, 1.0f, false},
-    {{"graphics", "ui_scale_menu", std::chrono::milliseconds(250)}, 2.0f, 1.0f, true},
+    {{"graphics", "ui_scale", std::chrono::milliseconds(250)}, 2.0f, true},
+    {{"graphics", "ui_scale_ship", std::chrono::milliseconds(250)}, 20.0f, false},
+    {{"graphics", "ui_scale_menu", std::chrono::milliseconds(250)}, 2.0f, true},
 }};
 struct ScaleChange {
   bool  applied;
@@ -71,10 +70,16 @@ template <class Submit> ScaleChange AdjustScale(float& value, float step, bool u
     return {false, previous, previous, previous};
   if (definition.zero_is_native && value == 0.0f)
     return {false, previous, previous, previous};
-  const auto requested = value + (up ? 1.0f : -1.0f) * step * definition.step_multiplier;
+  const auto requested = value + (up ? step : -step);
   if (!std::isfinite(requested) || requested == previous)
     return {false, previous, requested, previous};
-  const auto bounded = std::clamp(requested, 0.1f, definition.maximum);
+  // Crossing 100% takes one step, even when the starting scale is between the usual increments. Allow a few
+  // float rounding units so revisiting 100% can save exactly 1.0 after earlier arithmetic.
+  constexpr float unity_scale   = 1.0f;
+  constexpr float rounding      = 4.0f * std::numeric_limits<float>::epsilon();
+  const bool      reaches_unity = up ? previous < unity_scale && requested >= unity_scale - rounding
+                                     : previous > unity_scale && requested <= unity_scale + rounding;
+  const auto      bounded       = std::clamp(reaches_unity ? unity_scale : requested, 0.1f, definition.maximum);
   // Exact settings can exceed shortcut limits. A bound must never reverse the requested direction.
   if (bounded == previous || (up ? bounded < previous : bounded > previous))
     return {false, previous, requested, previous};

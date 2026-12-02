@@ -298,6 +298,11 @@ void DefaultBindings()
     for (const auto& [tier, entries] : fixture) {
       const bool enabled = tier == "always" || (extended && (tier == "extended" || experimental));
       for (const auto& [key, expected] : *entries.as_table()) {
+        if (key == "ui_scaleviewerup" || key == "ui_scaleviewerdown") {
+          Check(!parsed["shortcuts"][key.str()] && !parsed["shortcuts_source"][key.str()],
+                "retired viewer chords are absent from effective shortcuts");
+          continue;
+        }
         if (enabled) {
           Check(Value(parsed, "shortcuts", key.str()) == expected.value_or(std::string{}),
                 "default chord compatibility");
@@ -544,6 +549,30 @@ void HudMenuScaleSettings()
   const auto menu_only = Config::Parse(toml::parse("[graphics]\nui_scale_menu = 0.9"), effective, false);
   Check(menu_only->graphics.ui_scale == 0.0f && menu_only->graphics.ui_scale_menu == 0.9f,
         "a menu override can coexist with native HUD scaling");
+  const auto legacy_viewer_file = toml::parse(R"(
+    [graphics]
+    ui_scale = 0.65
+    ui_scale_menu = 1.1
+    ui_scale_ship = 0.8
+    ui_scale_viewer = 1.2
+    [shortcuts]
+    ui_scaleviewerup = "ALT-F12"
+    ui_scaleviewerdown = "ALT-F11"
+  )");
+  const auto legacy_viewer = Config::Parse(legacy_viewer_file, effective, false);
+  Check(legacy_viewer->graphics.ui_scale == 0.65f && legacy_viewer->graphics.ui_scale_menu == 1.1f
+            && legacy_viewer->graphics.ui_scale_ship == 0.8f && !effective["graphics"]["ui_scale_viewer"],
+        "a retired viewer override coexists with independent HUD, menu and ship scales");
+  Check(!effective["shortcuts"]["ui_scaleviewerup"] && !effective["shortcuts"]["ui_scaleviewerdown"]
+            && Value(effective, "shortcuts", "ui_scaleup") == "PGUP"
+            && Value(effective, "shortcuts", "ui_scaledown") == "PGDOWN"
+            && Value(effective, "shortcuts", "ui_scaleshipup") == "CTRL-PGUP"
+            && Value(effective, "shortcuts", "ui_scaleshipdown") == "CTRL-PGDOWN",
+        "retired custom viewer chords do not route to the active scale actions");
+  const auto viewer_only = Config::Parse(toml::parse("[graphics]\nui_scale_viewer = 1.2"), effective, false);
+  Check(viewer_only->graphics.ui_scale == 0.0f && viewer_only->graphics.ui_scale_menu == 0.0f
+            && viewer_only->graphics.ui_scale_ship == 1.0f && !effective["graphics"]["ui_scale_viewer"],
+        "a viewer-only TOML retains the native HUD, menu and ship defaults");
 }
 
 // The English example documents every setting. Each key it sets must be one the mod reads, and none may be
@@ -872,6 +901,10 @@ void FrozenSettingsDefaults()
     allow_officer_preset_reordering = true
   )");
   auto       expected   = legacy;
+  auto&      graphics   = *expected["graphics"].as_table();
+  graphics.erase("ui_scale_viewer"); // Retired in favor of HUD scale.
+  graphics.insert("system_backdrop_scale", *legacy["graphics"]["fr_scale"].node());
+  graphics.erase("fr_scale");
   for (const auto& [section, values] : downstream)
     for (const auto& [key, value] : *values.as_table())
       expected[section].as_table()->insert_or_assign(key.str(), value);
@@ -1115,6 +1148,7 @@ void RenamedSettings()
     }
   };
   check_alias("graphics", "ui_scale_step", "graphics", "ui_scale_adjust", 0.05f, 0.1f, 0.0f);
+  check_alias("graphics", "system_backdrop_scale", "graphics", "fr_scale", 2.0f, 1.0f, 1.5f);
   check_alias("ui", "format_cargo_values", "ui", "cargo_format", true, false, true);
   check_alias("ui", "disable_exchange_all", "ui", "hide_artifact_exchange_all", false, true, false);
   check_alias("ui", "focus_search", "patches", "focussearch", true, false, true);
@@ -1129,6 +1163,7 @@ void RenamedSettings()
   const auto  old_names = Config::Parse(toml::parse(R"(
     [graphics]
     ui_scale_adjust = 0.1
+    fr_scale = 1.0
     [ui]
     cargo_format = false
     hide_artifact_exchange_all = true
@@ -1137,6 +1172,7 @@ void RenamedSettings()
   )"),
                                         effective, false);
   Check(old_names->graphics.ui_scale_step == 0.1f, "ui_scale_adjust still sets the UI scale step");
+  Check(old_names->graphics.system_backdrop_scale == 1.0f, "fr_scale still sets the system backdrop scale");
   Check(!old_names->ui.format_cargo_values, "cargo_format still sets format_cargo_values");
   Check(old_names->ui.disable_exchange_all, "hide_artifact_exchange_all still sets disable_exchange_all");
   Check(effective["ui"]["disable_exchange_all"].value_or(false), "the vars file records the new name");
@@ -1146,9 +1182,14 @@ void RenamedSettings()
     [graphics]
     ui_scale_step = 0.2
     ui_scale_adjust = 0.1
+    system_backdrop_scale = 1.5
+    fr_scale = 1.0
   )"),
                                   effective, false);
   Check(both->graphics.ui_scale_step == 0.2f, "the new name wins over the old one");
+  Check(both->graphics.system_backdrop_scale == 1.5f, "system_backdrop_scale wins over fr_scale");
+  const auto backdrop = Config::Parse(toml::parse("[graphics]\nsystem_backdrop_scale = 1.25"), effective, false);
+  Check(backdrop->graphics.system_backdrop_scale == 1.25f, "system_backdrop_scale works without fr_scale");
   const auto old_focus = Config::Parse(toml::parse("[patches]\nfocussearch=false"), effective, false);
   Check(!old_focus->ui.focus_search, "cross-section focussearch=false remains effective");
   const auto canonical_focus =
@@ -1261,8 +1302,12 @@ void Matching()
   Hold({});
   Check(!Shortcut::IsPressed(Action::kMoveDown), "released key");
 
-  // Releasing the modifier first must not turn a held CTRL-PGUP into PGUP.
   Load(""); // ui_scaleup = "PGUP", ui_scaleshipup = "CTRL-PGUP"
+  Hold({unity::KeyCode::LeftShift, unity::KeyCode::PageUp});
+  Check(!Shortcut::IsPressed(Action::kUiScaleUp) && !Shortcut::IsPressed(Action::kUiShipScaleUp)
+            && !Shortcut::Owns(unity::KeyCode::PageUp),
+        "the former Viewer Scale chord neither adjusts the HUD or ship nor claims Page Up");
+  // Releasing the modifier first must not turn a held CTRL-PGUP into PGUP.
   Hold({unity::KeyCode::LeftControl, unity::KeyCode::PageUp});
   Check(Shortcut::IsPressed(Action::kUiShipScaleUp), "modified chord");
   Check(!Shortcut::IsPressed(Action::kUiScaleUp), "plain chord blocked while modified");

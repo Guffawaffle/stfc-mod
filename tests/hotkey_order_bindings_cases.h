@@ -683,20 +683,20 @@ void HotkeyOrderNativeCases()
     const auto hud_after_press = hotkey_order_scale;
     fleet_native_down_keys->clear();
     HandleShortcuts();
-    Require(hotkey_order_scale == hud_after_press + 1, "eligible held shortcut repeats on the same HUD");
+    Require(hotkey_order_scale == hud_after_press, "holding the key applies no second HUD step");
     hotkey_order_context = {UiScaleGroup::Menu, 2, 20};
     HandleShortcuts();
     Require(hotkey_order_menu_scale == 0, "held HUD press cannot resize an opening menu");
     hotkey_order_context = {UiScaleGroup::Hud, 1, 0};
     HandleShortcuts();
-    Require(hotkey_order_scale == hud_after_press + 1, "a retired press cannot reacquire its old screen while held");
+    Require(hotkey_order_scale == hud_after_press, "returning to the HUD while holding the key applies no step");
     fleet_native_keys.clear();
     HandleShortcuts();
     hotkey_order_context   = {UiScaleGroup::Menu, 2, 20};
     fleet_native_down_keys = std::vector<Action>{Action::kUiScaleDown};
     fleet_native_keys      = {Action::kUiScaleDown};
     HandleShortcuts();
-    Require(hotkey_order_menu_scale == -1 && hotkey_order_scale == hud_after_press + 1,
+    Require(hotkey_order_menu_scale == -1 && hotkey_order_scale == hud_after_press,
             "fresh menu press changes only Menu scale");
     fleet_native_down_keys->clear();
     hotkey_order_context = {UiScaleGroup::None, 2, 0};
@@ -737,6 +737,19 @@ void HotkeyOrderNativeCases()
       Require(hotkey_order_menu_scale == before + 2,
               "the replacement menu or modal accepts a fresh press after release");
     }
+    for (const auto action : {Action::kUiShipScaleUp, Action::kUiShipScaleDown}) {
+      auto&      value        = Config::Get().graphics.ui_scale_ship;
+      const auto before       = value;
+      fleet_native_keys       = {action};
+      *fleet_native_down_keys = fleet_native_keys;
+      HandleShortcuts();
+      const auto after = value;
+      fleet_native_down_keys->clear();
+      HandleShortcuts();
+      Require(after == before + (action == Action::kUiShipScaleUp ? 1 : -1) && value == after,
+              "ship chords apply exactly one step while held");
+      value = before;
+    }
     fleet_native_keys.clear();
     fleet_native_down_keys.reset();
     hotkey_order_context = {UiScaleGroup::Hud, 1, 0};
@@ -759,8 +772,8 @@ namespace fleet_watch
 void InstallRuntimeProbe()
 { Require(false, "the input fixture must not install a native fleet probe"); }
 } // namespace fleet_watch
-void AdjustUiShipScale(bool) {}
-void AdjustUiViewerScale(bool) {}
+void AdjustUiShipScale(bool up)
+{ Config::Get().graphics.ui_scale_ship += up ? 1 : -1; }
 void InstallKeybindBadges() {}
 bool ToggleKeybindBadges()
 { return false; }

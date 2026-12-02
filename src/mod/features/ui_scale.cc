@@ -1,5 +1,5 @@
 // [graphics] ui_scale and ui_scale_menu independently size the HUD and menus. Zero uses native scaling.
-// Ship models and object viewers retain their separate overrides. Scale shortcuts start at the observed native size.
+// Map target cards and docked chat are part of the HUD. Ship models have a separate scale in System View.
 
 #include "config.h"
 #include "features/features.h"
@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -31,16 +32,24 @@
 namespace
 {
 struct CanvasUiScaleState {
-  il2cpp::GcHandle owner, rect;
+  il2cpp::GcHandle owner, transform;
   unity::Vector3   native_scale{}, applied_scale{};
   unity::Vector2   native_delta{}, applied_delta{};
-  float            ratio       = 1.0f;
-  bool             initialized = false;
+  float            ratio = 1.0f;
   bool             hud = false, side_chat = false;
   int32_t          depth = 0;
 };
 std::vector<CanvasUiScaleState> ui_scale_canvases;
 float                           ui_scale_native_factor = 0.0f, ui_scale_menu_factor = 0.0f, ui_scale_hud_factor = 0.0f;
+std::optional<float>            ui_scale_loaded_ship_multiplier;
+
+struct UiScaleDockWidth {
+  il2cpp::GcHandle frame;
+  float            preferred = 0.0f, applied = 0.0f, root_width = 0.0f, drag_request = 0.0f;
+  bool             pending = false;
+};
+// Reset releases the weak owner while the runtime is available.
+auto& ui_scale_dock_width = *new UiScaleDockWidth;
 
 struct UiScaleScrollerRefresh {
   il2cpp::GcHandle           owner;
@@ -229,6 +238,87 @@ float UiScaleRenderFactor(float setting, float native, float dpi)
   return std::isnan(factor) ? 1.0f : std::clamp(factor, 0.1f, 5.0f);
 }
 
+struct UiScaleDockLayout {
+  il2cpp::GcHandle frame, rect;
+  float            width, root_width, drag_request;
+  bool             visible, dragging;
+};
+
+std::optional<float> UiScaleRectWidth(unity::RectTransform* rect)
+{
+  if (!unity::Alive(rect))
+    return {};
+  const auto bounds = rect->TryCall<"get_rect", unity::Rect>();
+  if (!bounds || !std::isfinite(bounds.value.width) || bounds.value.width <= 0.0f)
+    return {};
+  return bounds.value.width;
+}
+
+std::optional<UiScaleDockLayout> ObserveUiScaleDockLayout(UIFrameManager* frames)
+{
+  if (!frames)
+    return {};
+  auto  frame   = il2cpp::GcHandle::Strong(frames->sideFrame());
+  auto* side    = frame.Get<UIFrameComponent>();
+  auto* resizer = frames->sideFrameResizer();
+  if (!unity::Alive(side) || !unity::Alive(resizer))
+    return {};
+  auto       rect       = il2cpp::GcHandle::Strong(side->rectTransform());
+  auto*      object     = side->gameObject();
+  const auto visible    = object ? object->TryActiveInHierarchy() : il2cpp::CallResult<bool>{};
+  const auto width      = UiScaleRectWidth(rect.Get<unity::RectTransform>());
+  const auto root_width = UiScaleRectWidth(frames->canvasRoot());
+  const auto drag       = resizer->TryDesiredSize();
+  const auto dragging   = resizer->TryDragging();
+  if (!rect || !visible || !width || !root_width || !drag || !std::isfinite(drag.value.x) || !dragging)
+    return {};
+  return UiScaleDockLayout{std::move(frame), std::move(rect), *width,        *root_width,
+                           drag.value.x,     visible.value,   dragging.value};
+}
+
+void CaptureUiScaleDockWidth(const UiScaleDockLayout& layout)
+{
+  auto& state = ui_scale_dock_width;
+  if (state.frame.Get() != layout.frame.Get()) {
+    state       = {};
+    state.frame = il2cpp::GcHandle::Weak(layout.frame.Get());
+    if (!state.frame)
+      return;
+    state.preferred = layout.width;
+  } else if (state.drag_request != layout.drag_request
+             || (!state.pending && UiScaleNear(state.root_width, layout.root_width)
+                 && !UiScaleNear(state.applied, layout.width))) {
+    // A native drag or an explicit resize on the same layout supplies a new width. A viewport clamp does not.
+    state.preferred = layout.width;
+  }
+  state.drag_request = layout.drag_request;
+  state.pending      = true;
+}
+
+void ApplyUiScaleDockWidth(UIFrameManager* frames, const UiScaleDockLayout& layout,
+                           const std::optional<UiScaleDockLayout>& before)
+{
+  auto& state = ui_scale_dock_width;
+  if (state.frame.Get() != layout.frame.Get()) {
+    state = {};
+    return;
+  }
+  // Resizing a hidden side frame moves the main frame. A drag owns both anchors until it finishes.
+  if (!layout.visible || layout.dragging || (before && UiScaleNear(before->root_width, layout.root_width)))
+    return;
+  if (state.drag_request != layout.drag_request)
+    state.preferred = layout.width;
+  else if (!UiScaleNear(state.preferred, layout.width) && !frames->ResizeSideFrame(state.preferred))
+    return;
+  const auto applied = UiScaleRectWidth(layout.rect.Get<unity::RectTransform>());
+  if (!applied || state.frame.Get() != layout.frame.Get())
+    return;
+  state.applied      = *applied;
+  state.root_width   = layout.root_width;
+  state.drag_request = layout.drag_request;
+  state.pending      = false;
+}
+
 // Increasing the logical viewport as its content shrinks preserves the native edge anchors and click geometry.
 unity::Vector2 UiScaleViewportDelta(unity::Vector2 native_delta, unity::Vector2 parent_size, unity::Vector2 anchor_min,
                                     unity::Vector2 anchor_max, float ratio)
@@ -241,9 +331,9 @@ unity::Vector2 UiScaleViewportDelta(unity::Vector2 native_delta, unity::Vector2 
 bool IsHudScaleCanvas(CanvasController* canvas, unity::RectTransform* rect)
 {
   const auto name = il2cpp::ToUtf8(canvas->name());
-  // Native keeps this map interaction owner visible after dismissing GO/target cards, even with no Context.
-  // Group the shared navigation family with the HUD rather than enumerating individual target-card types.
-  if (name.starts_with("HUD") || name.starts_with("Hud") || name == "NavigationInteractionUI")
+  // The navigation owner and its target-card template belong to the HUD even with no bound context.
+  if (name.starts_with("HUD") || name.starts_with("Hud") || name == "NavigationInteractionUI"
+      || name == "ObjectViewerTemplate_Canvas")
     return true;
   auto* context = canvas->Context();
   if (context
@@ -305,24 +395,25 @@ void SaveUiScaleValue(const gameplay_settings::Key& key, double value)
 void ApplyCanvasUiScale(CanvasUiScaleState& state, bool opening = false)
 {
   auto* canvas = state.owner.Get<CanvasController>();
-  auto* rect   = state.rect.Get<unity::RectTransform>();
-  if (!unity::Alive(canvas) || !unity::Alive(rect) || (!opening && !canvas->Visible()) || ui_scale_menu_factor <= 0.0f
-      || ui_scale_hud_factor <= 0.0f)
+  auto* rect   = state.transform.Get<unity::RectTransform>();
+  if (!unity::Alive(canvas) || !unity::Alive(rect) || (!opening && !canvas->Visible()))
     return;
+
   auto* parent      = rect->parent();
   auto* parent_rect = parent ? parent->As<unity::RectTransform>() : nullptr;
-  if (!parent_rect)
+  if (!parent_rect || ui_scale_hud_factor <= 0.0f || ui_scale_menu_factor <= 0.0f)
     return;
   float inherited = 1.0f;
   for (auto* ancestor = parent; ancestor; ancestor = ancestor->parent())
     for (const auto& other : ui_scale_canvases)
-      if (&other != &state && other.rect.Get() == ancestor)
+      if (&other != &state && other.transform.Get() == ancestor)
         inherited *= other.ratio;
   auto*      parent_object = state.side_chat ? parent->gameObject() : nullptr;
   const auto hud           = state.side_chat ? parent_object && parent_object->NameIs("SideFrame") : state.hud;
   const auto desired       = hud ? ui_scale_hud_factor : ui_scale_menu_factor;
   const auto ratio         = desired / ui_scale_hud_factor / inherited;
-  if (!std::isfinite(ratio) || ratio <= 0.0f || (ratio == 1.0f && state.ratio == 1.0f))
+  const bool compensated   = state.ratio != 1.0f;
+  if (!std::isfinite(ratio) || ratio <= 0.0f || (ratio == 1.0f && !compensated))
     return;
   const auto scale  = rect->TryCall<"get_localScale", unity::Vector3>();
   const auto delta  = rect->TryCall<"get_sizeDelta", unity::Vector2>();
@@ -331,73 +422,85 @@ void ApplyCanvasUiScale(CanvasUiScaleState& state, bool opening = false)
   const auto max    = rect->TryCall<"get_anchorMax", unity::Vector2>();
   if (!scale || !delta || !bounds || !min || !max || bounds.value.width <= 0 || bounds.value.height <= 0)
     return;
-  const auto first = !state.initialized;
-  // Native layout/animation may update only one axis. Keep untouched axes on their unmodified baseline.
-  const auto baseline = [first](float current, float applied, float& native) {
-    if (first || !UiScaleNear(current, applied))
-      native = current;
-  };
-  baseline(scale.value.x, state.applied_scale.x, state.native_scale.x);
-  baseline(scale.value.y, state.applied_scale.y, state.native_scale.y);
-  baseline(scale.value.z, state.applied_scale.z, state.native_scale.z);
-  baseline(delta.value.x, state.applied_delta.x, state.native_delta.x);
-  baseline(delta.value.y, state.applied_delta.y, state.native_delta.y);
-  state.initialized = true;
 
-  const auto next_scale = state.native_scale * ratio;
-  const auto next_delta =
-      UiScaleViewportDelta(state.native_delta, {bounds.value.width, bounds.value.height}, min.value, max.value, ratio);
-  if (!std::isfinite(next_delta.x) || !std::isfinite(next_delta.y))
+  // Native layout/animation may update only one axis. Keep untouched axes on their unmodified baseline.
+  const auto baseline = [compensated](float current, float applied, float native) {
+    return compensated && UiScaleNear(current, applied) ? native : current;
+  };
+  const unity::Vector3 native_scale{baseline(scale.value.x, state.applied_scale.x, state.native_scale.x),
+                                    baseline(scale.value.y, state.applied_scale.y, state.native_scale.y),
+                                    baseline(scale.value.z, state.applied_scale.z, state.native_scale.z)};
+  const unity::Vector2 native_delta{baseline(delta.value.x, state.applied_delta.x, state.native_delta.x),
+                                    baseline(delta.value.y, state.applied_delta.y, state.native_delta.y)};
+  const auto           next_scale = native_scale * ratio;
+  const auto           next_delta =
+      UiScaleViewportDelta(native_delta, {bounds.value.width, bounds.value.height}, min.value, max.value, ratio);
+  if (!std::isfinite(next_scale.x) || !std::isfinite(next_scale.y) || !std::isfinite(next_scale.z)
+      || !std::isfinite(next_delta.x) || !std::isfinite(next_delta.y))
     return;
-  if (!UiScaleNear(scale.value, next_scale) || !UiScaleNear(delta.value, next_delta))
+  const bool write_scale = !UiScaleNear(scale.value, next_scale);
+  const bool write_delta = !UiScaleNear(delta.value, next_delta);
+  if (write_scale || write_delta)
     QueueCanvasUiScaleScrollerRefresh(canvas);
-  if (!UiScaleNear(scale.value, next_scale))
-    rect->SetLocalScale(next_scale);
-  if (!UiScaleNear(delta.value, next_delta))
-    rect->Set<"sizeDelta">(next_delta);
-  state.applied_scale = next_scale;
+  state.native_delta  = native_delta;
   state.applied_delta = next_delta;
+  state.native_scale  = native_scale;
+  state.applied_scale = next_scale;
   state.ratio         = ratio;
+  if (write_scale)
+    rect->SetLocalScale(next_scale);
+  if (write_delta)
+    rect->Set<"sizeDelta">(next_delta);
+}
+
+void RetireUiScaleCanvases()
+{
+  std::erase_if(ui_scale_canvases, [](const CanvasUiScaleState& state) {
+    return !unity::Alive(state.owner.Get<CanvasController>()) || !unity::Alive(state.transform.Get<unity::Transform>());
+  });
 }
 
 void RefreshCanvasUiScales(CanvasController* opening = nullptr)
 {
-  if (ui_scale_hud_factor <= 0.0f || ui_scale_menu_factor <= 0.0f)
+  const bool split       = !UiScaleNear(ui_scale_hud_factor, ui_scale_menu_factor);
+  const auto needs_scale = [split](const CanvasUiScaleState& state) { return split || state.ratio != 1.0f; };
+  if (std::ranges::none_of(ui_scale_canvases, needs_scale))
     return;
-  if (UiScaleNear(ui_scale_hud_factor, ui_scale_menu_factor)
-      && std::ranges::all_of(ui_scale_canvases, [](const CanvasUiScaleState& state) { return state.ratio == 1.0f; }))
-    return;
-  std::erase_if(ui_scale_canvases, [](const CanvasUiScaleState& state) {
-    return !unity::Alive(state.owner.Get<CanvasController>()) || !unity::Alive(state.rect.Get<unity::RectTransform>());
-  });
+  RetireUiScaleCanvases();
   for (auto& state : ui_scale_canvases)
-    ApplyCanvasUiScale(state, opening && state.owner.Get() == opening);
+    if (needs_scale(state))
+      ApplyCanvasUiScale(state, opening && state.owner.Get() == opening);
 }
 
 void ObserveCanvasUiScale(CanvasController* canvas)
 {
-  // Also retire closed screens when both scales are native and the regular refresh is a no-op.
-  std::erase_if(ui_scale_canvases, [](const CanvasUiScaleState& state) {
-    return !unity::Alive(state.owner.Get<CanvasController>()) || !unity::Alive(state.rect.Get<unity::RectTransform>());
-  });
-  auto* transform = canvas->transform();
-  auto* rect      = transform ? transform->As<unity::RectTransform>() : nullptr;
-  if (!rect)
-    return;
-  const auto found = std::ranges::find_if(
+  RetireUiScaleCanvases();
+  const auto name      = il2cpp::ToUtf8(canvas->name());
+  auto*      transform = canvas->transform();
+  auto*      rect      = transform ? transform->As<unity::RectTransform>() : nullptr;
+  const auto found     = std::ranges::find_if(
       ui_scale_canvases, [canvas](const CanvasUiScaleState& state) { return state.owner.Get() == canvas; });
+  if (!rect) {
+    if (found != ui_scale_canvases.end())
+      ui_scale_canvases.erase(found);
+    return;
+  }
   int32_t depth = 0;
   for (auto* parent = rect->parent(); parent; parent = parent->parent())
     ++depth;
-  if (found == ui_scale_canvases.end()) {
+  if (found == ui_scale_canvases.end() || found->transform.Get() != transform) {
     CanvasUiScaleState state;
     state.owner     = il2cpp::GcHandle::Weak(canvas);
-    state.rect      = il2cpp::GcHandle::Weak(rect);
+    state.transform = il2cpp::GcHandle::Weak(transform);
     state.hud       = IsHudScaleCanvas(canvas, rect);
-    state.side_chat = il2cpp::Equals(canvas->name(), "MainChatScreen_Canvas");
+    state.side_chat = name == "MainChatScreen_Canvas";
     state.depth     = depth;
-    if (state.owner && state.rect)
-      ui_scale_canvases.push_back(std::move(state));
+    if (state.owner && state.transform) {
+      if (found == ui_scale_canvases.end())
+        ui_scale_canvases.push_back(std::move(state));
+      else
+        *found = std::move(state);
+    }
   } else {
     found->hud   = IsHudScaleCanvas(canvas, rect);
     found->depth = depth;
@@ -410,6 +513,8 @@ void ResetUiScaleState()
 {
   ui_scale_canvases.clear();
   ui_scale_scroller_refreshes.clear();
+  ui_scale_loaded_ship_multiplier.reset();
+  ui_scale_dock_width = {};
   ui_scale_native_factor = ui_scale_menu_factor = ui_scale_hud_factor = 0.0f;
 }
 
@@ -421,7 +526,7 @@ void RescaleLoadedShips(float old_multiplier, float new_multiplier)
     return;
 
   const auto ratio = new_multiplier / old_multiplier;
-  if (!std::isfinite(ratio) || ratio <= 0.0f)
+  if (!std::isfinite(ratio) || ratio <= 0.0f || ratio == 1.0f)
     return;
   for (auto* selector : unity::Instances<FleetMeshSelector>()) {
     auto* object    = selector->LoadedObject();
@@ -429,19 +534,37 @@ void RescaleLoadedShips(float old_multiplier, float new_multiplier)
     if (!transform)
       continue;
     const auto local_scale = transform->TryCall<"get_localScale", unity::Vector3>();
-    if (local_scale)
-      transform->SetLocalScale(local_scale.value * ratio);
+    if (local_scale) {
+      const auto next = local_scale.value * ratio;
+      if (std::isfinite(next.x) && std::isfinite(next.y) && std::isfinite(next.z))
+        transform->SetLocalScale(next);
+    }
   }
+}
+
+float UiScaleShipMultiplier(float setting)
+{ return std::isfinite(setting) && setting > 0.0f ? setting : 1.0f; }
+
+void UiScaleShipFrame()
+{
+  const auto next     = UiScaleShipMultiplier(Config::Get().graphics.ui_scale_ship);
+  const auto previous = std::exchange(ui_scale_loaded_ship_multiplier, next);
+  if (previous && *previous != next)
+    RescaleLoadedShips(*previous, next);
 }
 
 // The scale a ship model is loaded with; ships loaded earlier are handled by RescaleLoadedShips.
 bool SystemViewShip_TryGetShipAssetBundleResource_Hook(auto original, il2cpp::Object* _this, float* scale,
                                                        void** asset_bundle_resource)
 {
-  const auto result     = original(_this, scale, asset_bundle_resource);
-  const auto multiplier = Config::Get().graphics.ui_scale_ship;
-  if (result && scale && multiplier > 0.0f)
-    *scale *= multiplier;
+  const auto result = original(_this, scale, asset_bundle_resource);
+  if (result && scale) {
+    // If the loader runs before our frame callback after a settings change, reconcile the loaded models first.
+    UiScaleShipFrame();
+    const auto next = *scale * ui_scale_loaded_ship_multiplier.value_or(1.0f);
+    if (std::isfinite(next))
+      *scale = next;
+  }
   return result;
 }
 
@@ -462,29 +585,36 @@ void ScreenManager_UpdateCanvasRootScaleFactor_Hook(auto original, ScreenManager
   const auto native = scaler->scaleFactor();
   if (!std::isfinite(native) || native <= 0.0f)
     return;
-  const auto& graphics   = Config::Get().graphics;
-  const auto  dpi        = WindowDpiScale();
+  const auto  dpi         = WindowDpiScale();
+  const auto& graphics    = Config::Get().graphics;
+  const auto  hud         = UiScaleRenderFactor(graphics.ui_scale, native, dpi);
+  const auto  menu        = UiScaleRenderFactor(graphics.ui_scale_menu, native, dpi);
+  const bool  hud_changed = ui_scale_hud_factor > 0.0f && !UiScaleNear(ui_scale_hud_factor, hud);
+  auto  frames = il2cpp::GcHandle::Strong(hud_changed || ui_scale_dock_width.pending ? _this->frameManager() : nullptr);
+  auto* manager = frames.Get<UIFrameManager>();
+  // The original updates the scaler's requested factor. Its canvas still uses the old logical width until Apply.
+  const auto before = hud_changed ? ObserveUiScaleDockLayout(manager) : std::nullopt;
+  if (before)
+    CaptureUiScaleDockWidth(*before);
   ui_scale_native_factor = native;
-  ui_scale_menu_factor   = UiScaleRenderFactor(graphics.ui_scale_menu, native, dpi);
-  ui_scale_hud_factor    = UiScaleRenderFactor(graphics.ui_scale, native, dpi);
-  // Retain the native frame widths and HUD coordinate space. Menus compensate inside their own canvases.
+  ui_scale_menu_factor   = menu;
+  ui_scale_hud_factor    = hud;
   scaler->SetScaleFactor(ui_scale_hud_factor);
   scaler->ApplyScaleFactor(ui_scale_hud_factor);
+  if (ui_scale_dock_width.pending)
+    if (const auto layout = ObserveUiScaleDockLayout(manager))
+      ApplyUiScaleDockWidth(manager, *layout, before);
   RefreshCanvasUiScales();
   RefreshCanvasUiScaleScrollers();
 }
 
 void CanvasController_Show_Hook(auto original, CanvasController* _this, int32_t entry_point, bool instant)
 {
-  const auto viewer_scale = Config::Get().graphics.ui_scale_viewer;
-  if (viewer_scale != 0.0f && il2cpp::Equals(_this->name(), "ObjectViewerTemplate_Canvas"))
-    if (auto* transform = _this->transform())
-      transform->SetLocalScale({viewer_scale, viewer_scale, viewer_scale});
   // Native AboutToShow can build a grid from this viewport while Visible still describes its previous state.
   // Set the geometry before that setup, then reconcile any native layout changes made during Show.
   ObserveCanvasUiScale(_this);
   original(_this, entry_point, instant);
-  RefreshCanvasUiScales(_this);
+  ObserveCanvasUiScale(_this);
   QueueCanvasUiScaleScrollerRefresh(_this);
 }
 
@@ -523,7 +653,8 @@ UiScaleContext CurrentUiScaleContext()
     if (dialog.value != 0)
       return {UiScaleGroup::Menu, section, dialog.value};
   }
-  return {Hub::IsInSystemOrGalaxyOrStarbase(current.value) ? UiScaleGroup::Hud : UiScaleGroup::Menu, section, 0};
+  const bool hud = Hub::IsInSystemOrGalaxyOrStarbase(current.value) || current.value == SectionID::Starbase_Planetary;
+  return {hud ? UiScaleGroup::Hud : UiScaleGroup::Menu, section, 0};
 }
 
 // Claims rebuild an already visible catalog and silently restore its scroll position. The shared native hook
@@ -564,39 +695,36 @@ void AdjustUiScale(bool up, UiScaleGroup group)
                change.value, change.requested, WindowDpiScale(true));
 }
 
-void AdjustUiViewerScale(bool up)
-{
-  auto&      graphics = Config::Get().graphics;
-  const auto change   = gameplay_settings::AdjustScale(graphics.ui_scale_viewer, graphics.ui_scale_step, up,
-                                                       gameplay_settings::Scale::Viewer, SaveUiScaleValue);
-  if (!change.applied)
-    return;
-  spdlog::info("[UiScale] viewer scale {} -> {} (asked {})", change.previous, change.value, change.requested);
-}
-
 void AdjustUiShipScale(bool up)
 {
-  auto&      graphics = Config::Get().graphics;
-  const auto change   = gameplay_settings::AdjustScale(graphics.ui_scale_ship, graphics.ui_scale_step, up,
-                                                       gameplay_settings::Scale::Ship, SaveUiScaleValue);
+  if (!ui_scale_loaded_ship_multiplier)
+    UiScaleShipFrame();
+  const auto& graphics = Config::Get().graphics;
+  auto        next     = UiScaleShipMultiplier(graphics.ui_scale_ship);
+  const auto  change = gameplay_settings::AdjustScale(next, graphics.ui_scale_step, up, gameplay_settings::Scale::Ship,
+                                                      SaveUiScaleValue);
   if (!change.applied)
     return;
+  Config::Get().graphics.ui_scale_ship = next;
   spdlog::info("[UiScale] ship scale {} -> {} (asked {})", change.previous, change.value, change.requested);
-  RescaleLoadedShips(change.previous, change.value);
+  UiScaleShipFrame();
 }
 
 bool SetUiShipScale(float value)
 {
-  auto& current = Config::Get().graphics.ui_scale_ship;
   if (!std::isfinite(value) || value <= 0.0f)
     return false;
-  const auto previous = current;
-  current             = value;
-  RescaleLoadedShips(previous, value);
+  if (!ui_scale_loaded_ship_multiplier)
+    UiScaleShipFrame();
+  Config::Get().graphics.ui_scale_ship = value;
+  UiScaleShipFrame();
   return true;
 }
 
-const Feature kUiScale{"UiScale", &Config::Patches::uiscalehooks, InstallUiScale,
-                       nullptr,   InstallRequirement::kOptional,  ResetUiScaleState};
+void UiScaleChatWidthInitialized()
+{ ui_scale_dock_width = {}; }
+
+const Feature kUiScale{"UiScale",        &Config::Patches::uiscalehooks, InstallUiScale,
+                       UiScaleShipFrame, InstallRequirement::kOptional,  ResetUiScaleState};
 const Feature kUiScaleCatalogRefresh{"UiScaleCatalogRefresh", &Config::Patches::uiscalehooks,
                                      InstallUiScaleCatalogRefresh};

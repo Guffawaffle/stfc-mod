@@ -535,10 +535,15 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Zero disables repeated-press locate. Larger values allow slower presses but may recenter ordinary repeats.",
       "ms", 0, integer);
 
-  FLOAT("camera", graphics, keyboard_zoom_speed, "Keyboard zoom speed", zoom, Live, "Speed of keyboard zoom.",
-        "distance/s", 0, largest, 1000, 25);
+  FLOAT("camera", graphics, keyboard_zoom_speed, "Keyboard zoom speed", zoom, Live,
+        "Controls the size of each Q/E zoom step. Holding a key applies one step per press.", "distance/s", 0, largest,
+        1000, 25);
   FLOAT("camera", graphics, zoom, "System zoom-out distance", zoom, Live, "Maximum system-camera distance.", "distance",
         positive, largest, 10000, 250);
+  FLOAT("camera", graphics, system_backdrop_scale, "System backdrop layer scale", zoom, Restart,
+        "Resize one scenery layer in System View to extend its coverage when zoomed far out. The affected layer "
+        "varies by system. 1.0× uses the game's size and 2.0× doubles it.",
+        "multiplier", .1f, 4, 4, .1f);
   FLOAT("camera", graphics, haven_zoom, "Haven zoom-out distance", Owner("HavenZoom"), Live,
         "Zero uses the native Haven limit.", "distance", 0, largest, 6000, 250);
   FLOAT("camera", graphics, interior_zoom_scale, "Station interior zoom-out", Owner("InteriorZoom"), Live,
@@ -641,7 +646,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
           ACCESS(ui, streamer_compact_player_ship_labels), streamer_mode::CompactPlayerShipLabelsAvailable,
           "Use Compact for player ship labels in System view. The Compact layout omits names and alliance tags.");
   FLOAT("interface", graphics, ui_scale, "HUD scale", scale, Live,
-        "Scale the map HUD and side chat independently of menus. Scale shortcuts adjust this in map views. Zero uses "
+        "Scale the map HUD, target cards and side chat independently of menus. Scale shortcuts adjust this in map "
+        "views. Zero uses "
         "native scaling. Values are multipliers: 1.0 = 100%, 0.8 = 80%. Choose a value, then Apply.",
         "multiplier", 0, 2, 0, .05f);
   FLOAT("interface", graphics, ui_scale_menu, "Menu scale", scale, Live,
@@ -649,19 +655,15 @@ void RegisterConfigSettings(PageCatalog& catalog)
         "uses native scaling. Values are multipliers: 1.0 = 100%, 0.8 = 80%. Choose a value, then Apply.",
         "multiplier", 0, 2, 0, .05f);
   FLOAT("interface", graphics, ui_scale_step, "Scale shortcut step", scale, Live,
-        "Shared step for HUD and Menu scale shortcuts. Ship shortcuts use the same step; viewer shortcuts use a "
-        "quarter step. 0.05 changes the multiplier by five percentage points per step.",
+        "Shared step for the HUD, Menu and Ship scale shortcuts. 0.05 changes the multiplier by five percentage "
+        "points. A press that would cross 1.0 stops at 100%.",
         "multiplier", .01f, .5f, .5f, .01f);
   Number<float>(catalog, "community_mod.interface", "graphics", "ui_scale_ship", "Ship scale",
                 ACCESS(graphics, ui_scale_ship), scale, Timing::Live,
-                "Scale ship models, including ships already loaded. 1.0× = 100%, 0.5× = 50%.", "multiplier", .05f,
+                "Scale 3D ship hulls in System View, including ships already loaded. 1.0× = 100%, 0.5× = 50%.",
+                "multiplier", .05f,
                 gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::Ship)].maximum, 3, .05f,
                 SetUiShipScale);
-  FLOAT("interface", graphics, ui_scale_viewer, "Viewer scale", scale, ReopenView,
-        "Scale models in ship and officer viewers. 1.0× = 100%, 1.2× = 120%. Zero leaves viewer scaling to the game.",
-        "multiplier", 0, 3, 3, .05f);
-  FLOAT("interface", graphics, fr_scale, "Planet backdrop scale", zoom, Restart,
-        "Scale planet backdrops. 1.0× = 100%, 2.0× = 200%.", "multiplier", .1f, 4, 4, .1f);
 #if _WIN32
   BOOL("interface", graphics, allow_cursor, "Allow cursor changes", Either(scale, Owner("Cursor")), Live,
        "Allow the game to change the cursor.");

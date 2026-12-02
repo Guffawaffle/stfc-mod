@@ -193,15 +193,17 @@ galaxy_label_minor_threshold = 0.5
 # Subgroup: Display
 # -----------------
 
-# Scale of the flat planet sprites in System View; 1.0 = 100%, 2.0 = 200% (default).
-# In-game Edit accepts 0.1 to 4.0. Restart after changing this setting.
-fr_scale = 2.0
+# Resize a System View scenery layer for more coverage when zoomed out. The layer varies by system.
+# 1.0 uses the authored size. 2.0 doubles it (default). Mod Settings → Camera accepts 0.1 to 4.0.
+# Restart after changing this setting. Older TOMLs can still use fr_scale when this key is absent.
+system_backdrop_scale = 2.0
 
 # Amount of time to spend between transitions. Currently read but not applied
 transition_time = 0.01
 
 # Map HUD scale override; 0.0 keeps the game's own HUD scale.
-# Scale shortcuts (Page Up/Down by default) adjust this in map views, including docked side chat.
+# Includes map target cards and docked side chat. Page Up/Down adjusts the scale in map views.
+# The dock keeps the logical width you set by dragging and resizes with the HUD.
 # Values are multipliers: 1.0 = 100%, 0.8 = 80%. In-game Edit accepts 0.0 to 2.0; Apply confirms the change.
 ui_scale = 0.0
 
@@ -210,16 +212,12 @@ ui_scale = 0.0
 # Values are multipliers, not percentages. In-game Edit accepts 0.0 to 2.0; Apply confirms the change.
 ui_scale_menu = 0.0
 
-# Ship-model scale multiplier in System View; 1.0 = 100% (default). In-game Edit accepts 0.05 to 3.0.
+# Size of 3D ship hulls in System View. 1.0 uses the game's size. In-game Edit accepts 0.05 to 20.0.
 ui_scale_ship = 1.0
 
-# Shared scale-shortcut step; 0.05 changes HUD/Menu/Ship scale by five percentage points (default).
-# Viewer shortcuts use a quarter step. In-game Edit accepts 0.01 to 0.5.
+# Shared shortcut step for HUD, Menu and Ship scale. 0.05 changes the multiplier by five percentage points.
+# Each press applies one step. A step toward 100% stops at exactly 1.0. In-game Edit accepts 0.01 to 0.5.
 ui_scale_step = 0.05
-
-# Ship/officer viewer model multiplier; 1.2 = 120% (default), 0.0 leaves scaling to the game.
-# In-game Edit accepts 0.0 to 3.0. Reopen the viewer after changing this setting.
-ui_scale_viewer = 1.2
 
 # Replace local-player system fleet letters with their current mod ship shortcuts.
 # Native hotkey mode and disabling this option restore the game's labels.
@@ -261,7 +259,7 @@ zoom_label_base_threshold = 0.5
 # Subgroup: Keyboard
 # ------------------
 
-# This controls the zoom speed when using Q/E in System View, defaults to 350
+# Controls the size of a single Q/E zoom step in System View. The step is 1/60 of this value.
 keyboard_zoom_speed = 350.0
 
 # Controls mouse/touch and keyboard panning speed in System view only.
@@ -786,12 +784,6 @@ ui_scaleshipup = "CTRL-PGUP"
 
 # Increase the active HUD or menu size
 ui_scaleup = "PGUP"
-
-# SHIFT-PGDOWN
-ui_scaleviewerdown = "SHIFT-PGDOWN"
-
-# SHIFT-PGUP
-ui_scaleviewerup = "SHIFT-PGUP"
 
 # Subgroup: Zoom & Presets
 # ------------------------

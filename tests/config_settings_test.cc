@@ -815,10 +815,10 @@ int main()
   auto* restart_number = Number<float>("graphics.loader_logo_scale");
   auto* restart_editor = Exact("graphics.loader_logo_scale");
   auto* live_timer     = Number<int>("control.select_timer");
-  auto* reopen_viewer  = Number<float>("graphics.ui_scale_viewer");
+  auto* live_scale     = Number<float>("graphics.ui_scale_step");
   Check(save_settings->Observe().state.value == true && runtime_config::SavingEnabled() && extended && restart_number
-            && restart_editor && live_timer && reopen_viewer,
-        "the root save mode and representative Live, Reopen and Restart controls are available to the catalog");
+            && restart_editor && live_timer && live_scale && live_scale->metadata().timing == ApplyTiming::Live,
+        "the root save mode and representative Live and Restart controls are available to the catalog");
   const auto extended_before_mode = extended->Observe();
   const auto restart_before_mode  = restart_number->Observe();
   const auto active_logo          = Config::Get().graphics.loader_logo_scale;
@@ -854,15 +854,15 @@ int main()
   Check(!editor && Config::Get().graphics.loader_logo_scale == active_logo && save_calls == mode_off_saves,
         "a direct Restart editor invocation cannot open an actionable draft while saving is disabled");
 #endif
-  const auto active_timer  = Config::Get().control.select_timer;
-  const auto active_viewer = Config::Get().graphics.ui_scale_viewer;
+  const auto active_timer = Config::Get().control.select_timer;
+  const auto active_scale = Config::Get().graphics.ui_scale_step;
   Check(live_timer->SetFromUser(active_timer + 1, live_timer->Observe()).outcome == Outcome::AppliedVerified
             && Config::Get().control.select_timer == active_timer + 1
-            && reopen_viewer->SetFromUser(1.25f, reopen_viewer->Observe()).outcome == Outcome::AppliedVerified
-            && Config::Get().graphics.ui_scale_viewer == 1.25f,
-        "session mode keeps Live and Reopen controls usable through their existing mutation adapters");
+            && live_scale->SetFromUser(.125f, live_scale->Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().graphics.ui_scale_step == .125f,
+        "session mode keeps Live scales and timers usable through their existing mutation adapters");
   Check(live_timer->SetFromUser(active_timer, live_timer->Observe()).outcome == Outcome::AppliedVerified
-            && reopen_viewer->SetFromUser(active_viewer, reopen_viewer->Observe()).outcome == Outcome::AppliedVerified
+            && live_scale->SetFromUser(active_scale, live_scale->Observe()).outcome == Outcome::AppliedVerified
             && save_settings->SetFromUser(true, save_settings->Observe()).outcome == Outcome::AppliedVerified
             && Config::Get().control.save_settings && runtime_config::SavingEnabled()
             && std::get<bool>(saved.at("control.save_settings")) == true && extended->Observe().state.value == true
@@ -1005,10 +1005,9 @@ int main()
   const ScaleControl scale_controls[]{
       {"graphics.ui_scale", 0, 2, 0, "0"},
       {"graphics.ui_scale_menu", 0, 2, 0, "0"},
-      {"graphics.ui_scale_viewer", 0, 3, 1.2f, "1.2× (120%)"},
       {"graphics.ui_scale_ship", .05f, 20, 1, "1× (100%)"},
       {"graphics.ui_scale_step", .01f, .5f, .05f, "0.05× (5%)"},
-      {"graphics.fr_scale", .1f, 4, 2, "2× (200%)"},
+      {"graphics.system_backdrop_scale", .1f, 4, 2, "2× (200%)"},
       {"graphics.loader_logo_scale", .1f, 3, 1, "1× (100%)"},
       {"graphics.interior_zoom_scale", 1, 4, 2, "2× (200%)"},
   };
@@ -1065,13 +1064,19 @@ int main()
         "out-of-range ship scale edits never rescale loaded models or save");
   Check(ship && ship->SetFromUser(1.5f, ship->Observe()).outcome == Outcome::AppliedVerified && ship_rescales == 1,
         "ship scale calls its loaded-model owner");
-  auto* backdrop = Number<float>("graphics.fr_scale");
-  Check(backdrop
+  auto* backdrop = Number<float>("graphics.system_backdrop_scale");
+  Check(backdrop && backdrop->metadata().timing == ApplyTiming::Restart
+            && backdrop->metadata().description.find("scenery layer in System View") != std::string::npos
             && backdrop->SetFromUser(std::numeric_limits<float>::quiet_NaN(), backdrop->Observe()).outcome
                    == Outcome::Rejected
             && backdrop->SetFromUser(0, backdrop->Observe()).outcome == Outcome::Rejected
             && backdrop->SetFromUser(4.01f, backdrop->Observe()).outcome == Outcome::Rejected,
         "restart numeric requests validate finite values and the canonical allowed range");
+  Check(backdrop && backdrop->SetFromUser(1.25f, backdrop->Observe()).outcome == Outcome::AppliedVerified
+            && backdrop->restart_pending() && Config::Get().graphics.system_backdrop_scale == 2.0f
+            && std::get<double>(saved.at("graphics.system_backdrop_scale")) == 1.25
+            && !saved.contains("graphics.fr_scale"),
+        "backdrop edits persist the new key and keep the running value until restart");
   auto* interval = Number<int>("control.select_timer");
   Check(interval && !Find<SliderSetting>(catalog, "control.select_timer")
             && interval->SetFromUser(321, interval->Observe()).outcome == Outcome::AppliedVerified
@@ -1173,19 +1178,9 @@ int main()
   Check(canonical->Reset(canonical->Observe()).outcome == Outcome::AppliedVerified
             && Config::Get().graphics.ui_scale == 0.0f,
         "Reset recovers native HUD size from an advanced loaded scale");
-  auto* viewer = Exact("graphics.ui_scale_viewer");
-  viewer->invoke(0);
   const std::string reopen = "Reopen the affected screen after changing this setting.";
-  Check(editor && viewer->metadata && editor->help.starts_with(viewer->metadata->description)
-            && viewer->metadata->description.find("ship") != std::string::npos
-            && viewer->metadata->description.find("officer") != std::string::npos
-            && viewer->metadata->description.find("Reopen") == std::string::npos
-            && editor->help.find("Default: 1.2× (120%)") != std::string::npos
-            && editor->help.find(reopen) != std::string::npos
-            && editor->help.find(reopen, editor->help.find(reopen) + reopen.size()) == std::string::npos
-            && editor->help.ends_with("Configuration key: graphics.ui_scale_viewer"),
-        "Viewer help explains its purpose first, uses a human default and gives one reopen instruction before the "
-        "config key");
+  Check(!Number<float>("graphics.ui_scale_viewer") && !Exact("graphics.ui_scale_viewer"),
+        "map target cards are included in HUD scale without a separate viewer control");
   Check(interval->SetFromUser(std::numeric_limits<int>::max(), interval->Observe()).outcome == Outcome::AppliedVerified
             && exact->Read(0).value == "2147483647",
         "integer readouts retain every digit");

@@ -489,7 +489,9 @@ std::optional<toml::table> ReadSettingsFile(std::string_view                    
     const auto path = settings_path.u8string();
     return toml::parse_file(std::string_view(reinterpret_cast<const char*>(path.data()), path.size()));
   } catch (const toml::parse_error& e) {
-    spdlog::warn("could not parse {}: {}; {}", File::Config(), e.description(), instead);
+    const auto position = e.source().begin;
+    spdlog::warn("could not parse {} at line {}, column {}: {}; {}", File::Config(), position.line, position.column,
+                 e.description(), instead);
   } catch (const std::exception& e) {
     spdlog::warn("could not read {}: {}; {}", File::Config(), e.what(), instead);
   }
@@ -944,7 +946,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("graphics", "ui_scale_menu", g.ui_scale_menu);
   r.ReadRenamed("graphics", "ui_scale_step", "ui_scale_adjust", g.ui_scale_step);
   r.Read("graphics", "ui_scale_ship", g.ui_scale_ship);
-  r.Read("graphics", "ui_scale_viewer", g.ui_scale_viewer);
+  r.Retired("graphics.ui_scale_viewer", "use graphics.ui_scale for map card size");
   r.Read("graphics", "ship_hotkey_badges", g.ship_hotkey_badges);
   r.Read("graphics", "galaxy_extended_selection", g.galaxy_extended_selection);
   r.Read("graphics", "galaxy_multi_select", g.galaxy_multi_select);
@@ -975,7 +977,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("graphics", "station_camera_orbit", g.station_camera_orbit);
   r.ReadValid("graphics", "interior_zoom_scale", g.interior_zoom_scale,
               [](float v) { return std::isfinite(v) && v >= 1.0f; });
-  r.Read("graphics", "fr_scale", g.fr_scale);
+  r.ReadRenamed("graphics", "system_backdrop_scale", "fr_scale", g.system_backdrop_scale);
   const auto read_label = [&r](const std::string& prefix, FleetLabelProfile& profile) {
     r.Choose("graphics", prefix + "_detail", profile.detail, kFleetLabelDetail);
     r.ReadValid("graphics", prefix + "_threshold", profile.zoom_threshold,
@@ -1175,6 +1177,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("config", "settings_url", game.settings_url);
   r.Read("config", "assets_url_override", game.assets_url_override);
 
+  r.Retired("shortcuts.ui_scaleviewerup", "use shortcuts.ui_scaleup for HUD and menu scaling");
+  r.Retired("shortcuts.ui_scaleviewerdown", "use shortcuts.ui_scaledown for HUD and menu scaling");
   shortcuts_ = Shortcut::Parse(file, effective, control.hotkeys_extended, control.enable_experimental);
   sync_      = std::move(sync);
 }

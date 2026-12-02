@@ -53,6 +53,7 @@ int main()
                                         "[control]\nhotkeys_enabled = true # switch\n"
                                         "[ui]\nauto_confirm_instant_warp = 'none' # travel\n"
                                         "[graphics]\nui_scale = 0.6 # exact native action\ndefault_system_zoom = 1750.0\n"
+                                        "ui_scale_viewer = 1.2 # legacy preference\n"
                                         "[unrelated.plugin]\nunknown = 'keep me'\n";
   {
     std::ofstream file(path, std::ios::binary);
@@ -65,8 +66,9 @@ int main()
     assert(registered.emplace(key.section, key.name).second);
     return writer.Register(key.section, key.name, Initial(startup, key));
   }));
-  assert(registered.size() == 21);
+  assert(registered.size() == 20);
   assert(registered.contains({"graphics", "ui_scale_menu"}));
+  assert(!registered.contains({"graphics", "ui_scale_viewer"}));
   const auto& menu_definition = gameplay_settings::scales.at(static_cast<std::size_t>(gameplay_settings::Scale::Menu));
   assert(std::string_view(menu_definition.identity.section) == "graphics"
          && std::string_view(menu_definition.identity.name) == "ui_scale_menu"
@@ -91,23 +93,21 @@ int main()
   float      native        = 0.0f;
   const auto before_native = submissions;
   assert(!gameplay_settings::AdjustScale(native, 0.05f, true, gameplay_settings::Scale::Interface, submit).applied);
-  assert(!gameplay_settings::AdjustScale(native, 0.05f, true, gameplay_settings::Scale::Viewer, submit).applied);
   assert(!gameplay_settings::AdjustScale(native, 0.05f, true, gameplay_settings::Scale::Menu, submit).applied);
   assert(native == 0 && submissions == before_native);
   auto ship = gameplay_settings::AdjustScale(native, 0.05f, true, gameplay_settings::Scale::Ship, submit);
   assert(ship.applied && native == 0.1f); // Ship zero does not share the native-scale exemption.
-  float ui = 1.95f, viewer = 1.0f, model = 19.99f;
+  float ui = 1.95f, model = 19.99f;
   assert(gameplay_settings::AdjustScale(ui, 0.2f, true, gameplay_settings::Scale::Interface, submit).value == 2.0f);
-  const auto viewed = gameplay_settings::AdjustScale(viewer, 0.05f, true, gameplay_settings::Scale::Viewer, submit);
-  assert(viewed.value == 1.0f + 0.05f * 0.25f);
   assert(gameplay_settings::AdjustScale(model, 0.2f, true, gameplay_settings::Scale::Ship, submit).value == 20.0f);
+  assert(gameplay_settings::AdjustScale(model, 100.0f, false, gameplay_settings::Scale::Ship, submit).value == 1.0f);
   assert(gameplay_settings::AdjustScale(model, 100.0f, false, gameplay_settings::Scale::Ship, submit).value == 0.1f);
   float menu = 0.6f;
   assert(gameplay_settings::AdjustScale(menu, 0.2f, true, gameplay_settings::Scale::Menu, submit).value == 0.8f);
   assert(desired.at({"graphics", "ui_scale_menu"}) == Value{0.8});
   for (const auto [option, maximum] :
-       {std::pair{gameplay_settings::Scale::Interface, 2.0f}, std::pair{gameplay_settings::Scale::Viewer, 2.0f},
-        std::pair{gameplay_settings::Scale::Ship, 20.0f}, std::pair{gameplay_settings::Scale::Menu, 2.0f}}) {
+       {std::pair{gameplay_settings::Scale::Interface, 2.0f}, std::pair{gameplay_settings::Scale::Ship, 20.0f},
+        std::pair{gameplay_settings::Scale::Menu, 2.0f}}) {
     const auto infinity = std::numeric_limits<float>::infinity();
     const auto nan      = std::numeric_limits<float>::quiet_NaN();
     for (const auto up : {false, true}) {
@@ -153,6 +153,41 @@ int main()
   const auto before_menu_limit = submissions;
   const auto menu_limit = gameplay_settings::AdjustScale(menu, 0.05f, true, gameplay_settings::Scale::Menu, submit);
   assert(menu_limit.applied && menu == 2.0f && submissions == before_menu_limit + 1);
+
+  // Preserve the off-grid step until it reaches 100%. Each adjacent step away from 100% can be undone in one press.
+  constexpr float stored_step = 0.1999999881f;
+  float           off_grid    = 0.6999999f;
+  const auto      partial =
+      gameplay_settings::AdjustScale(off_grid, stored_step, true, gameplay_settings::Scale::Ship, submit);
+  assert(partial.applied && off_grid == 0.6999999f + stored_step && off_grid < 1.0f);
+  assert(gameplay_settings::AdjustScale(off_grid, stored_step, true, gameplay_settings::Scale::Ship, submit).applied
+         && off_grid == 1.0f);
+  off_grid = 0.87999994f;
+  const auto upper_crossing =
+      gameplay_settings::AdjustScale(off_grid, stored_step, true, gameplay_settings::Scale::Ship, submit);
+  assert(upper_crossing.applied && upper_crossing.requested > 1.0f && off_grid == 1.0f);
+  off_grid = 1.1200001f;
+  const auto lower_crossing =
+      gameplay_settings::AdjustScale(off_grid, stored_step, false, gameplay_settings::Scale::Ship, submit);
+  assert(lower_crossing.applied && lower_crossing.requested < 1.0f && off_grid == 1.0f);
+  assert(desired.at({"graphics", "ui_scale_ship"}) == Value{1.0});
+
+  for (std::size_t i = 0; i < gameplay_settings::scales.size(); ++i) {
+    const auto      option    = static_cast<gameplay_settings::Scale>(i);
+    const auto      save      = [](const gameplay_settings::Key&, double) {};
+    constexpr float increment = 0.05f;
+    for (const bool up : {false, true}) {
+      float value = 1.0f;
+      assert(gameplay_settings::AdjustScale(value, increment, up, option, save).applied);
+      assert(value == 1.0f + (up ? increment : -increment));
+      assert(gameplay_settings::AdjustScale(value, increment, !up, option, save).applied && value == 1.0f);
+      // A previously saved float can be a rounding unit farther from 100% than an exact nominal step.
+      const auto drift = 2.0f * std::numeric_limits<float>::epsilon();
+      value            = 1.0f + (up ? -increment - drift : increment + drift);
+      const auto near  = gameplay_settings::AdjustScale(value, increment, up, option, save);
+      assert(near.applied && (up ? near.requested < 1.0f : near.requested > 1.0f) && value == 1.0f);
+    }
+  }
   // The native consumer separately asserts its actual enum has this ordering.
   int mode = 0;
   assert(gameplay_settings::CycleWarp(mode, submit) && mode == 1);
@@ -194,6 +229,8 @@ int main()
   auto saved = toml::parse(text);
   assert(text.starts_with("# SYNTHETIC primary: keep comments and unknown data\n"));
   assert(text.find("# switch") != text.npos && text.find("# travel") != text.npos);
+  assert(text.find("ui_scale_ship = 1.0") != text.npos && saved["graphics"]["ui_scale_ship"].value<float>() == 1.0f);
+  assert(text.find("ui_scale_viewer = 1.2 # legacy preference") != text.npos);
   assert(saved["unrelated"]["plugin"]["unknown"].value<std::string>() == "keep me");
   for (const auto& [key, value] : desired) {
     const auto status = writer.GetStatus(key.first, key.second);

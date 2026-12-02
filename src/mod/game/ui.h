@@ -475,8 +475,34 @@ struct TabBarViewController : il2cpp::Object {
   { return Field<"_tabBar", TabBar*>(); }
 };
 
+struct UIFrameComponent : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "UIFrameComponent">;
+
+  unity::RectTransform* rectTransform()
+  { return Get<"RectTransform", unity::RectTransform*>(); }
+};
+
+struct UIFrameResizeHandler : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "UIFrameResizeHandler">;
+
+  il2cpp::CallResult<unity::Vector2> TryDesiredSize()
+  { return TryCall<"get_DesiredSize", unity::Vector2>(); }
+  il2cpp::CallResult<bool> TryDragging()
+  {
+    static const bool available = Class::HasField<"_isDragging", bool>();
+    return available ? il2cpp::CallResult<bool>{true, Field<"_isDragging", bool>()} : il2cpp::CallResult<bool>{};
+  }
+};
+
 struct UIFrameManager : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "UIFrameManager">;
+
+  UIFrameComponent* sideFrame()
+  { return Field<"_sideFrame", UIFrameComponent*>(); }
+  UIFrameResizeHandler* sideFrameResizer()
+  { return Field<"_sideFrameResizer", UIFrameResizeHandler*>(); }
+  unity::RectTransform* canvasRoot()
+  { return Field<"_canvasRoot", unity::RectTransform*>(); }
 
   // Native code clamps width to the side frame's minimum and the available canvas space.
   bool ResizeSideFrame(float width)
