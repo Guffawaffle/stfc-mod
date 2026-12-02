@@ -39,6 +39,7 @@ pub fn add(ctx: *const Ctx, development_package: bool, profiles_source: ?std.Bui
     const src = b.path("src/launcher/macos");
     const swift = b.addSystemCommand(&.{ "xcrun", "swiftc", "-parse-as-library" });
     swift.addArgs(&.{ "-module-name", "macOSLauncher" });
+    if (ctx.options.update_channel_selection) swift.addArgs(&.{ "-D", "STFC_UPDATE_CHANNEL_SELECTION" });
     if (profiles_source) |source| {
         swift.addArgs(&.{ "-D", "PROFILES_PREVIEW", "-Xcc" });
         swift.addPrefixedDirectoryArg("-I", source.path(b, "include"));

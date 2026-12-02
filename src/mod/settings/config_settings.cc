@@ -833,6 +833,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
   update_action->read     = [](size_t) { return mod_updates::PrimaryUpdateAction(); };
   update_action->invoke   = [](size_t) { mod_updates::RunPrimaryUpdateAction(); };
   catalog.AddAction("community_mod.updates", *update_action);
+  if constexpr (mod_updates::kChannelSelectionEnabled) {
 #if __APPLE__
   auto update_channel      = Keep<ActionSetting>();
   update_channel->identity = "community_mod.updates.channel";
@@ -855,6 +856,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Changing channels never silently downgrades your installed version.",
       {"Release", "Pre-release"}, {"release", "pre"});
 #endif
+  }
   auto update_version      = Keep<ActionSetting>();
   update_version->identity = "community_mod.updates.version";
   update_version->label    = "Installed mod";

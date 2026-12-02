@@ -594,16 +594,16 @@ Channel SelectedChannel()
   if (Installed() && Installed()->channel == Channel::Dev)
     return Channel::Dev;
 #if __APPLE__
-  return ReadModPreReleaseUpdatesMac() ? Channel::Pre : Channel::Release;
+  return EffectiveUpdateSubscription(ReadModPreReleaseUpdatesMac() ? Channel::Pre : Channel::Release);
 #else
-  return Config::Get().ui.mod_update_channel == "pre" ? Channel::Pre : Channel::Release;
+  return EffectiveUpdateSubscription(Config::Get().ui.mod_update_channel == "pre" ? Channel::Pre : Channel::Release);
 #endif
 }
 
 bool ChannelSelectionAvailable()
 {
-  return UpdateFrameAvailable() && (!Installed() || Installed()->channel != Channel::Dev) && !Checking()
-         && !Downloading() && !InstallAvailable();
+  return kChannelSelectionEnabled && UpdateFrameAvailable() && (!Installed() || Installed()->channel != Channel::Dev)
+         && !Checking() && !Downloading() && !InstallAvailable();
 }
 
 void ChannelPreferenceChanged()

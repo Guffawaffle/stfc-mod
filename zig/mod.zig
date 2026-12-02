@@ -71,6 +71,7 @@ pub fn add(ctx: *const Ctx, libs: []const Lib, development_package: bool) void {
     module.addIncludePath(b.path("src/mod"));
     module.addCMacro("STFC_PROFILES_SOURCE_REVISION", b.fmt("\"{s}\"", .{@import("profiles.zig").revision}));
     module.addCMacro("STFC_DEVELOPMENT_PACKAGE", if (development_package) "1" else "0");
+    if (ctx.options.update_channel_selection) module.addCMacro("STFC_UPDATE_CHANNEL_SELECTION", "1");
     if (ctx.options.moddbg) module.addCMacro("_MODDBG", "1");
     // As in PLAY's image producer, an explicit embedded image overrides the
     // original-background build preference; runtime image selection is separate.
@@ -280,6 +281,7 @@ pub fn addUniversal(b: *std.Build, optimize: std.builtin.OptimizeMode, options: 
             b.fmt("-Duse_original_bg={}", .{options.use_original_bg}),
         });
         if (options.profiles) child.addArg("-Dprofiles=true");
+        if (options.update_channel_selection) child.addArg("-Dupdate-channel-selection=true");
         if (options.bg_image.len != 0) child.addArg(b.fmt("-Dbg_image={s}", .{options.bg_image}));
         if (options.macos_sdk) |sdk| child.addArg(b.fmt("-Dmacos-sdk={s}", .{sdk}));
         if (aai_options.host) {

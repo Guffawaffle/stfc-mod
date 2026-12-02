@@ -96,10 +96,9 @@ The one exception is Shift+click pinning in the ship dock, which rewrites only t
 ## Updating and recovery
 
 The 2.6 preview adds manual mod installation from **Settings → Mod Settings →
-Updates** on Windows and **Mod update** in the Mac launcher. Choose **Release**
-for stable versions or **Pre-release** for stable versions plus previews,
-whichever is newer. A newer stable release is still offered when the Pre feed
-lags behind. Changing channels does not silently downgrade an installed version.
+Updates** on Windows and **Mod update** in the Mac launcher. Checks follow stable
+Release versions. An installed preview waits for a newer stable release;
+ordinary checks never offer a downgrade.
 
 On Windows, choose **Download**, then **Restart** once the signed package is
 verified. The game closes and restarts with the same profile and settings. Close
@@ -108,9 +107,8 @@ the complete signed launcher, quit the selected game, install, then reopen the
 launcher. The game updater remains a separate control.
 
 Automatic checks keep their existing opt-in; they do not download or install
-updates automatically. Windows saves its channel choice as
-`[ui] mod_update_channel = "release"` or `"pre"`. Mac uses the channel selected
-in the launcher for both launcher and in-game checks.
+updates automatically. Channel selection is reserved for a later rollout.
+Existing saved channel choices are retained but inactive in this release.
 
 **More options → Previous version → Restore** is available when a retained
 previous package passes verification. Windows also creates **Recover STFC
@@ -125,6 +123,8 @@ change can make the previous app unavailable through Restore. DEV builds remain
 manual installs. The Windows single-DLL manual download remains supported.
 Interruption and power-loss recovery are still being qualified in this preview;
 atomic replacement alone does not guarantee usable restore history.
+Mac update and restore still need a player check. Restore between two different
+published releases is also awaiting verification.
 
 ## Fix installation problems
 

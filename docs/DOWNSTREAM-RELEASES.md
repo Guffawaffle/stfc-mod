@@ -130,8 +130,11 @@ Legacy tags select `releases/update-index.json`. Merge that
 index change into `play` to publish it. Advance the DEV entry from `play` after
 the DEV workflow publishes the exact `-dev.N` tag.
 
-Players can check from **Settings → Mod Settings → Updates**. The selected
-subscription defaults to **Release** (stable versions). **Pre-release** includes
+Players can check from **Settings → Mod Settings → Updates**. The first updater
+release always follows **Release** (stable versions), with channel controls hidden.
+Existing saved preferences are retained but inactive. The default-off build option
+`-Dupdate-channel-selection=true` restores selection in both the mod and Mac launcher.
+With selection enabled, **Pre-release** includes
 stable versions and previews, whichever is newer, so an older preview still
 receives the final release. Selecting another channel never silently downgrades
 the installed version. Windows saves this choice in `[ui] mod_update_channel`;

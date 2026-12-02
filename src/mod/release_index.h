@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mod_update_channel.h"
 #include "release_version.h"
 
 #include <nlohmann/json.hpp>
@@ -12,8 +13,6 @@
 
 namespace mod_updates
 {
-enum class Channel { Release, Pre, Dev };
-
 inline std::string_view ChannelKey(Channel channel)
 {
   switch (channel) {
