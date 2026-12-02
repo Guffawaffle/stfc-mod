@@ -5,6 +5,10 @@
 int main()
 {
   using namespace mod_updates;
+  static_assert(EffectiveUpdateSubscription(Channel::Release) == Channel::Release);
+  static_assert(EffectiveUpdateSubscription(Channel::Dev) == Channel::Dev);
+  static_assert(EffectiveUpdateSubscription(Channel::Pre)
+                == (kChannelSelectionEnabled ? Channel::Pre : Channel::Release));
   constexpr auto index   = R"({"schema":1,"channels":{
     "release":"v1.1.9.5-guffa.10",
     "pre":"v1.1.9.5-guffa.8",

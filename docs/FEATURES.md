@@ -11,8 +11,7 @@ Features depend on the game client. A client update can break a hook until the m
 
 Windows can download a verified mod update from Mod Settings and restart the
 same profile to install it. Mac updates the complete app through the launcher's
-Mod update panel. Choose stable Release updates or Pre-release updates, which
-also include newer stable releases. A verified previous version can be restored;
+Mod update panel. Update checks follow stable Release versions. A verified previous version can be restored;
 Windows also provides a recovery shortcut beside the game.
 
 See [updating and recovery](INSTALL.md#updating-and-recovery) for controls,

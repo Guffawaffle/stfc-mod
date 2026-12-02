@@ -73,9 +73,17 @@ import Darwin
     defer { preferences.removePersistentDomain(forName: preferenceDomain) }
     try require(ModUpdatePreferences.channel(in: preferences) == .release, "Every new subscription defaults to stable Release")
     ModUpdatePreferences.save(.pre, in: preferences)
-    try require(ModUpdatePreferences.channel(in: UserDefaults(suiteName: preferenceDomain)!) == .pre, "Preview opt-in survives preference reopening")
+    try require(ModUpdatePreferences.channel(in: UserDefaults(suiteName: preferenceDomain)!) == (ModUpdatePreferences.channelSelectionEnabled ? .pre : .release),
+      "Preview opt-in follows the feature flag")
+    preferences.set("pre", forKey: ModUpdatePreferences.channelKey)
+    try require(ModUpdatePreferences.channel(in: UserDefaults(suiteName: preferenceDomain)!) == (ModUpdatePreferences.channelSelectionEnabled ? .pre : .release),
+      "A prior preference follows the policy")
+    try require(preferences.string(forKey: ModUpdatePreferences.channelKey) == "pre",
+      "Reading leaves the stored value")
     ModUpdatePreferences.save(.release, in: preferences)
-    try require(ModUpdatePreferences.channel(in: preferences) == .release, "Returning to Release is saved independently of installed identity")
+    try require(ModUpdatePreferences.channel(in: preferences) == .release, "The effective subscription returns to Release")
+    try require(preferences.string(forKey: ModUpdatePreferences.channelKey) == (ModUpdatePreferences.channelSelectionEnabled ? "release" : "pre"),
+      "Disabled saving leaves the old value")
     preferences.set("dev", forKey: ModUpdatePreferences.channelKey)
     try require(ModUpdatePreferences.channel(in: preferences) == .release, "Unknown subscriptions default to stable")
     let fixture: [String: Any] = [

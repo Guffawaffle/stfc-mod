@@ -6,13 +6,20 @@ enum ModUpdateChannel: String, Codable, Sendable {
 }
 
 enum ModUpdatePreferences {
+  #if STFC_UPDATE_CHANNEL_SELECTION
+  static let channelSelectionEnabled = true
+  #else
+  static let channelSelectionEnabled = false
+  #endif
   static let channelKey = "launcher.modUpdateChannel"
 
   static func channel(in defaults: UserDefaults = .standard) -> ModUpdateChannel {
-    defaults.string(forKey: channelKey).flatMap(ModUpdateChannel.init(rawValue:)) ?? .release
+    guard channelSelectionEnabled else { return .release }
+    return defaults.string(forKey: channelKey).flatMap(ModUpdateChannel.init(rawValue:)) ?? .release
   }
 
   static func save(_ channel: ModUpdateChannel, in defaults: UserDefaults = .standard) {
+    guard channelSelectionEnabled else { return }
     defaults.set(channel.rawValue, forKey: channelKey)
   }
 }
@@ -917,7 +924,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     return ModUpdateInstallChoice(identity: preparationIdentity, tag: prepared.release.tag)
   }
   var updateAvailable: Bool { candidate != nil && !installed }
-  var canChangeSubscription: Bool { !busy && !installed && prepared == nil }
+  var canChangeSubscription: Bool { ModUpdatePreferences.channelSelectionEnabled && !busy && !installed && prepared == nil }
   var primaryLabel: String {
     if installed { return "Reopen" }
     if busy { return "Working…" }
@@ -1152,12 +1159,14 @@ struct ModUpdatePanel: View {
           else { Task { await update.check(gameApp: try? gameApp()) } }
         }.disabled(!update.primaryEnabled).keyboardShortcut(.defaultAction)
       }
-      Picker("Update channel", selection: Binding(get: { update.subscription }, set: { update.setSubscription($0) })) {
-        Text("Release").tag(ModUpdateChannel.release)
-        Text("Pre-release").tag(ModUpdateChannel.pre)
-      }.pickerStyle(.segmented).disabled(!update.canChangeSubscription)
-      Text(update.subscription == .pre ? "Includes stable releases and newer previews." : "Stable releases only.")
-        .font(.caption).foregroundStyle(.secondary)
+      if ModUpdatePreferences.channelSelectionEnabled {
+        Picker("Update channel", selection: Binding(get: { update.subscription }, set: { update.setSubscription($0) })) {
+          Text("Release").tag(ModUpdateChannel.release)
+          Text("Pre-release").tag(ModUpdateChannel.pre)
+        }.pickerStyle(.segmented).disabled(!update.canChangeSubscription)
+        Text(update.subscription == .pre ? "Includes stable releases and newer previews." : "Stable releases only.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
       if let value = update.progress { ProgressView(value: value) }
       else if update.busy { ProgressView().controlSize(.small) }
       Text("Quit the selected game before installing. Profile data and settings are preserved.")

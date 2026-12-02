@@ -1,6 +1,7 @@
 #pragma once
 
 // Game-thread interface for the downstream release check. Network and cadence state live on the worker.
+#include "mod_update_channel.h"
 #include "settings/action_setting.h"
 #include <cstdint>
 #include <string>
@@ -8,7 +9,6 @@
 
 namespace mod_updates
 {
-enum class Channel;
 Channel          SelectedChannel();
 bool             ChannelSelectionAvailable();
 void             ChannelPreferenceChanged();

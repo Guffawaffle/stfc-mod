@@ -1,6 +1,6 @@
 # Mod update preview
 
-Candidate: `2.6.0-rc.1`, prepared from `science/in-mod-updates` after 2.5.0.
+Candidate: `2.6.0-rc.1`, prepared after 2.5.0.
 
 These are preview update controls. Published release assets and feed entries
 advance separately through the release workflow; automatic checks keep their
@@ -8,6 +8,15 @@ existing opt-in. See [installation](INSTALL.md#updating-and-recovery) for the
 player instructions.
 
 ## Update channels and availability
+
+The first updater release always follows stable Release versions. Channel controls
+are hidden, and existing saved choices remain intact but inactive. Installed Pre
+identity and version ordering are preserved, so previews can advance to a newer
+stable release without offering a downgrade.
+
+Channel selection is retained behind the default-off build option
+`-Dupdate-channel-selection=true`. It enables the mod and Mac launcher together,
+including universal-build children and the existing native fixtures. When enabled:
 
 Choose Release for stable versions or Pre-release for stable versions plus
 previews, whichever is newer. A stale Pre feed cannot hide a newer stable
