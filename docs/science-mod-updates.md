@@ -168,7 +168,11 @@ zig build test-update-windows -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFas
 The Windows fixture uses disposable files for atomic replacement/rollback and
 directory retention. Its first optional argument selects the published 2.5.0
 DLL for the real publisher/timestamp/version fixture. Two further optional
-arguments select the 2.4.0 DLL and its manifest for old-certificate refusal.
+arguments select the 2.4.0 DLL and its manifest to check the same signing profile
+across certificate renewals. Alternatively, supply a rotated DLL followed by its
+explicit tag, version, source commit and SHA256 to check admission and disposable
+current/previous recovery across two signing certificates. The updater pins the
+Microsoft root and our Artifact Signing profile, rather than a short-lived leaf.
 The distinct-byte recovery fixture uses an Authenticode-valid checksum variant
 of 2.5.0; that is not evidence of rollback between two published versions.
 The fixture never launches the game or updater and never modifies an installation.
