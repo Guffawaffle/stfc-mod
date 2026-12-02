@@ -93,6 +93,39 @@ Changes under `[patches]` require a game restart.
 Shortcuts that adjust settings during play do not save those changes to your TOML file.
 The one exception is Shift+click pinning in the ship dock, which rewrites only the `pinned_ships` line under `[ui]`.
 
+## Updating and recovery
+
+The 2.6 preview adds manual mod installation from **Settings → Mod Settings →
+Updates** on Windows and **Mod update** in the Mac launcher. Choose **Release**
+for stable versions or **Pre-release** for stable versions plus previews,
+whichever is newer. A newer stable release is still offered when the Pre feed
+lags behind. Changing channels does not silently downgrade an installed version.
+
+On Windows, choose **Download**, then **Restart** once the signed package is
+verified. The game closes and restarts with the same profile and settings. Close
+other game sessions using that installation first. On Mac, download and verify
+the complete signed launcher, quit the selected game, install, then reopen the
+launcher. The game updater remains a separate control.
+
+Automatic checks keep their existing opt-in; they do not download or install
+updates automatically. Windows saves its channel choice as
+`[ui] mod_update_channel = "release"` or `"pre"`. Mac uses the channel selected
+in the launcher for both launcher and in-game checks.
+
+**More options → Previous version → Restore** is available when a retained
+previous package passes verification. Windows also creates **Recover STFC
+Mod.lnk** beside `prime.exe`: close all game sessions, open it, and restore a
+verified backup without starting the game. It does not relaunch the game for
+you. If a verified restore is unavailable, reinstall an official download using
+the platform steps above. Keep your existing profile folders and TOML files.
+
+Windows updates that require a different Profiles component remain manual
+installs. Mac replaces its bundled component with the complete app; a revision
+change can make the previous app unavailable through Restore. DEV builds remain
+manual installs. The Windows single-DLL manual download remains supported.
+Interruption and power-loss recovery are still being qualified in this preview;
+atomic replacement alone does not guarantee usable restore history.
+
 ## Fix installation problems
 
 Start with the log and runtime values.

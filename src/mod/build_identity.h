@@ -175,5 +175,8 @@ std::string_view DisplayVersion();
 // defines. Reading it here avoids recompiling all mod sources per invocation.
 std::string_view CompiledInvocation();
 std::string_view CompiledDevelopmentTag();
+// Exact entry-module identity shared with the Windows resource; descriptive until authenticated separately.
+std::string_view CompiledProvenance();
+std::string_view CompiledChannel();
 #endif
 } // namespace build_identity

@@ -8,3 +8,9 @@ std::string_view build_identity::CompiledInvocation()
 
 std::string_view build_identity::CompiledDevelopmentTag()
 { return STFC_DEVELOPMENT_TAG; }
+
+std::string_view build_identity::CompiledProvenance()
+{ return STFC_IDENTITY_COMMENT_STR; }
+
+std::string_view build_identity::CompiledChannel()
+{ return STFC_BUILD_CHANNEL; }

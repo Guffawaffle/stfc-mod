@@ -8,6 +8,15 @@ namespace
 int           settings_page_untyped_calls = 0, settings_page_typed_calls = 0, settings_page_category_calls = 0;
 int           settings_widget_base_bind_calls = 0, settings_widget_base_release_calls = 0;
 bool          settings_page_bind_throws = false, settings_page_category_throws = false;
+int32_t       settings_font_codepoint = 0;
+bool          settings_font_has_glyph = true, settings_font_throws = false;
+bool          SettingsFontHasCharacter(Il2CppObject*, int32_t codepoint, const MethodInfo*)
+{
+  settings_font_codepoint = codepoint;
+  if (settings_font_throws)
+    throw Il2CppExceptionWrapper(&thrown);
+  return settings_font_has_glyph;
+}
 Il2CppObject  settings_page_category{};
 Il2CppObject* settings_page_seen_parent = nullptr;
 Il2CppObject* settings_page_seen_query  = nullptr;
@@ -98,6 +107,24 @@ SettingsCategoryContext* SettingsPageAddCategory(Il2CppObject*, SettingsContaine
 }
 void SettingsPageBindingObservations()
 {
+  auto& font_class = Define("TMPro", "TMP_FontAsset", IL2CPP_TYPE_CLASS, &object_class);
+  AddMethod(font_class, "HasCharacter", reinterpret_cast<void*>(&SettingsFontHasCharacter), T(bool_class),
+            {T(int_class)});
+  Il2CppObject font_object{&font_class.klass};
+  auto*        font   = reinterpret_cast<unity::TMP_FontAsset*>(&font_object);
+  const auto   locked = font->TryHasCharacter(0x1F512);
+  Require(locked && locked.value && settings_font_codepoint == 0x1F512,
+          "optional title padlock lookup preserves the full Int32 codepoint");
+  settings_font_has_glyph = false;
+  const auto absent_glyph = font->TryHasCharacter(0x1F513);
+  Require(absent_glyph && !absent_glyph.value && settings_font_codepoint == 0x1F513,
+          "an unsupported title glyph is reported without inventing font support");
+  settings_font_throws = true;
+  Require(!font->TryHasCharacter(0x1F512), "a glyph lookup exception permits a text-only title fallback");
+  settings_font_throws = false;
+  Il2CppObject missing_font{&object_class.klass};
+  Require(!reinterpret_cast<il2cpp::Object*>(&missing_font)->As<unity::TMP_FontAsset>(),
+          "an unrelated object is rejected before the optional typed font probe");
   auto& provider  = Define("Digit.Client.UI", "IDataContextProvider", IL2CPP_TYPE_CLASS, &object_class);
   auto& widget    = Define("Digit.Client.UI", "Widget", IL2CPP_TYPE_CLASS, &object_class);
   auto& generic   = Define("Digit.Client.UI", "Widget`1", IL2CPP_TYPE_CLASS, &widget);

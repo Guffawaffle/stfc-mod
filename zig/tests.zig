@@ -51,6 +51,31 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
         addFixture(ctx, build_tests, test_mod, "release-index-tests", module);
     }
 
+    // Explicit local science check, outside the existing CI test aggregates.
+    {
+        const check = b.step("test-update-packages", "Run the signed-update metadata policy study");
+        const module = ctx.createModule(true);
+        module.addIncludePath(b.path("src/mod"));
+        deps.nlohmannJson(ctx).includeInto(module);
+        module.addCSourceFile(.{ .file = b.path("tests/release_package_test.cc"), .flags = ctx.cxxFlags("c++23", &.{"-UNDEBUG"}) });
+        addFixture(ctx, check, check, "release-package-tests", module);
+    }
+
+    {
+        const check = b.step("test-update-windows", "Run isolated Windows update verification and protocol checks");
+        if (ctx.isWindows()) {
+            const module = ctx.createModule(true);
+            module.addIncludePath(b.path("src/mod"));
+            module.addCMacro("STFC_PROFILES_SOURCE_REVISION", b.fmt("\"{s}\"", .{@import("profiles.zig").revision}));
+            deps.nlohmannJson(ctx).includeInto(module);
+            module.addCSourceFile(.{ .file = b.path("tests/mod_update_windows_test.cc"), .flags = ctx.cxxFlags("c++23", &.{"-UNDEBUG"}) });
+            inline for (.{ "bcrypt", "crypt32", "wintrust", "version", "advapi32", "user32", "shell32", "ole32", "uuid", "gdi32" }) |lib| module.linkSystemLibrary(lib, .{});
+            addFixture(ctx, check, check, "mod-update-windows-tests", module);
+        } else {
+            check.dependOn(&b.addFail("The native update fixture requires Windows").step);
+        }
+    }
+
     {
         const module = ctx.createModule(true);
         module.addIncludePath(b.path("src/mod"));

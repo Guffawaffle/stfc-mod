@@ -130,13 +130,24 @@ Legacy tags select `releases/update-index.json`. Merge that
 index change into `play` to publish it. Advance the DEV entry from `play` after
 the DEV workflow publishes the exact `-dev.N` tag.
 
-Players can check from **Settings → Mod Settings → Updates**. Manual and
-optional daily checks use the installed package's channel. **View release**
+Players can check from **Settings → Mod Settings → Updates**. The selected
+subscription defaults to **Release** (stable versions). **Pre-release** includes
+stable versions and previews, whichever is newer, so an older preview still
+receives the final release. Selecting another channel never silently downgrades
+the installed version. Windows saves this choice in `[ui] mod_update_channel`;
+on Mac, the launcher owns the choice and the in-game checker follows it.
+
+Manual and optional daily checks use that subscription. Windows offers
+**Download**, then **Restart** after verification. Mac installs the complete
+signed app through the launcher's **Mod update** panel. **View release**
 opens the release notes in the browser. A manual or automatic check can show
 the mod badge across from the level on the HUD portrait. The mod icon in your
 **Player Profile** opens **Updates** while an update is flagged and opens
 **Mod Settings** otherwise. **Ignore this version** hides the indicator for
-the available release on that channel. A newer release brings it back.
+the available version on that subscription. A newer version brings it back.
+**More options** offers Restore only when the retained previous package can be
+verified. See [updating and recovery](INSTALL.md#updating-and-recovery) for the
+manual fallback and Windows recovery shortcut.
 On macOS the app supplies the installed
 package identity when launching the game. A standalone dylib without that
 identity has no published update channel.

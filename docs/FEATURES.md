@@ -7,6 +7,17 @@ See [installation](INSTALL.md#change-settings) for file locations and [keyboard 
 
 Features depend on the game client. A client update can break a hook until the mod is updated.
 
+## Mod updates and recovery (2.6 preview)
+
+Windows can download a verified mod update from Mod Settings and restart the
+same profile to install it. Mac updates the complete app through the launcher's
+Mod update panel. Choose stable Release updates or Pre-release updates, which
+also include newer stable releases. A verified previous version can be restored;
+Windows also provides a recovery shortcut beside the game.
+
+See [updating and recovery](INSTALL.md#updating-and-recovery) for controls,
+compatibility limits and the manual-download fallback.
+
 ## Display and camera
 
 | Area | Controls |
@@ -77,6 +88,7 @@ Other options show the newest Haven help-history entries first, limit ads to the
 - Hide selected banner types or use the experimental global banner switch.
 - Send desktop notifications for selected banners on Windows.
 - Play optional victory, defeat, and Armada sounds on Windows and macOS.
+- In the 2.6 preview, selecting an alert sound auditions it once; **Play** repeats the preview. A chosen custom file previews after it loads.
 - Suppress named audio events, or use `All` to block named events that start or resume audio.
 - Log audio event names to help build a suppression list.
 

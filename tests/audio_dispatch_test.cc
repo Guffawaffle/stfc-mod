@@ -41,15 +41,19 @@ int main()
   SetNotificationAudioCoalescing(AudioCoalescing::All);
   PlayNotificationSound(b);
   Check(calls == 4);
+  PlayNotificationSound(b, AudioCoalescing::None);
+  Check(calls == 5 && NotificationAudioCoalescing() == AudioCoalescing::All);
+  PlayNotificationSound(a);
+  Check(calls == 5); // Auditioning did not change the alert policy.
   SetNotificationAudioCoalescing(AudioCoalescing::None);
   result = AudioPlaybackResult::Started;
   PlayNotificationSound(a);
   PlayNotificationSound(a);
-  Check(calls == 6);
+  Check(calls == 7);
   // The player borrows bytes asynchronously. Config replacement must not release its active buffer.
   std::weak_ptr<const std::vector<uint8_t>> active = a.data;
   a.data.reset();
   Check(!active.expired());
   PlayNotificationSound(NotificationSound::kPing);
-  Check(calls == 7 && active.expired());
+  Check(calls == 8 && active.expired());
 }

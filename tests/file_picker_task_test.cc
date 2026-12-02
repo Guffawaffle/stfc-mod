@@ -1,4 +1,4 @@
-#include "settings/file_picker_task.h"
+#include "background_task.h"
 #include <chrono>
 #include <iostream>
 #include <memory>
@@ -7,7 +7,7 @@
 void Check(bool value)
 {
   if (!value)
-    throw std::runtime_error("file picker task ownership failed");
+    throw std::runtime_error("background task ownership failed");
 }
 int main()
 {
@@ -19,7 +19,7 @@ int main()
   auto               started = entered.get_future(), done = finished.get_future();
   const auto         before = std::chrono::steady_clock::now();
   {
-    auto result = mod_settings::RunFilePickerTask([released, &entered, &finished, owner] {
+    auto result = mod_tasks::RunBackground([released, &entered, &finished, owner] {
       Check(std::this_thread::get_id() != owner);
       entered.set_value();
       if (released.wait_for(3s) != std::future_status::ready)
@@ -34,8 +34,7 @@ int main()
   Check(std::chrono::steady_clock::now() - before < 1s);
   release->set_value();
   Check(done.wait_for(1s) == std::future_status::ready);
-  auto failed =
-      mod_settings::RunFilePickerTask([]() -> std::string { throw std::runtime_error("dialog unavailable"); });
+  auto failed = mod_tasks::RunBackground([]() -> std::string { throw std::runtime_error("dialog unavailable"); });
   Check(failed.wait_for(1s) == std::future_status::ready);
   bool caught = false;
   try {
@@ -44,5 +43,7 @@ int main()
     caught = true;
   }
   Check(caught);
-  std::cout << "File picker task: owned worker, nonjoining future and exception delivery passed\n";
+  auto owned = mod_tasks::RunBackground([input = std::make_unique<int>(42)] { return *input; });
+  Check(owned.get() == 42);
+  std::cout << "Background task: owned worker, nonjoining future and exception delivery passed\n";
 }

@@ -107,8 +107,12 @@ public:
       return boolean_->Request(desired).outcome;
     if (!choice_)
       return Outcome::Rejected;
-    if (!group_->multiple())
-      return desired ? choice_->Request(index_).outcome : Outcome::Unchanged;
+    if (!group_->multiple()) {
+      const auto outcome = desired ? choice_->Request(index_).outcome : Outcome::Unchanged;
+      if (outcome == Outcome::AppliedVerified)
+        group_->NotifySelection();
+      return outcome;
+    }
     const auto selected = choice_->value();
     if (!selected)
       return Outcome::Rejected;
@@ -131,7 +135,7 @@ public:
   std::string status_text(SaveStatusTextStyle style = SaveStatusTextStyle::Full) const
   {
     return boolean_  ? boolean_->setting().status_text(style)
-           : choice_ ? choice_->setting().status_text(style)
+           : choice_ ? group_->StatusText(index_, style)
                      : slider_->setting().status_text(style);
   }
   SaveStatus save_status() const
@@ -151,8 +155,11 @@ public:
       text += " — " + std::string(disabledReason());
     // Native toggle/choice labels have one fixed-width line. Keep their receipt
     // concise; Details retains the full explanation. Slider donors allow overflow.
+    // Selection donors invert their foreground on a light highlight; inherit it
+    // so pale status colors cannot erase the receipt on the selected row.
     text += SaveStatusSuffix(status_text(slider_ ? SaveStatusTextStyle::Full : SaveStatusTextStyle::Compact),
-                             save_status().state, slider_ ? "\n" : " — ");
+                             save_status().state, slider_ ? "\n" : " — ",
+                             choice_ ? SaveStatusTint::Inherit : SaveStatusTint::Status);
     return text;
   }
   class RenderScope

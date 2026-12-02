@@ -824,22 +824,44 @@ void RegisterConfigSettings(PageCatalog& catalog)
     }
   };
   catalog.AddAction("community_mod.loading", *image_action);
+  constexpr auto update_more = "community_mod.updates.more";
+  catalog.AddPage(update_more, "More options", "community_mod.updates");
+  catalog.SetSummary("community_mod.updates", [] { return std::string(mod_updates::InstalledVersion()); });
+  auto update_action      = Keep<ActionSetting>();
+  update_action->identity = "community_mod.updates.action";
+  update_action->label    = "Mod update";
+  update_action->read     = [](size_t) { return mod_updates::PrimaryUpdateAction(); };
+  update_action->invoke   = [](size_t) { mod_updates::RunPrimaryUpdateAction(); };
+  catalog.AddAction("community_mod.updates", *update_action);
+#if __APPLE__
+  auto update_channel      = Keep<ActionSetting>();
+  update_channel->identity = "community_mod.updates.channel";
+  update_channel->label    = "Update channel";
+  update_channel->read     = [](size_t) {
+    return ActionSetting::Presentation{"Update channel", "", "Choose in Mac launcher", false};
+  };
+  catalog.AddAction("community_mod.updates", *update_channel);
+#else
+  Choice(
+      catalog, "community_mod.updates", "ui", "mod_update_channel", "Update channel", 0,
+      [] { return Config::Get().ui.mod_update_channel == "pre" ? 1 : 0; },
+      [](int value) {
+        Config::Get().ui.mod_update_channel = value == 1 ? "pre" : "release";
+        mod_updates::ChannelPreferenceChanged();
+        return true;
+      },
+      mod_updates::ChannelSelectionAvailable, Timing::Live,
+      "Release offers stable updates. Pre-release includes stable releases and previews, whichever is newer. "
+      "Changing channels never silently downgrades your installed version.",
+      {"Release", "Pre-release"}, {"release", "pre"});
+#endif
   auto update_version      = Keep<ActionSetting>();
   update_version->identity = "community_mod.updates.version";
   update_version->label    = "Installed mod";
   update_version->read     = [](size_t) {
     return ActionSetting::Presentation{"Installed mod", "", std::string(mod_updates::InstalledVersion()), false};
   };
-  catalog.AddAction("community_mod.updates", *update_version);
-  auto update_check      = Keep<ActionSetting>();
-  update_check->identity = "community_mod.updates.check";
-  update_check->label    = "Check for updates";
-  update_check->read     = [](size_t) {
-    return ActionSetting::Presentation{"Check for updates", "Check now", mod_updates::Status(),
-                                       mod_updates::Available() && !mod_updates::Checking()};
-  };
-  update_check->invoke = [](size_t) { mod_updates::CheckNow(); };
-  catalog.AddAction("community_mod.updates", *update_check);
+  catalog.AddAction(update_more, *update_version);
   auto update_release      = Keep<ActionSetting>();
   update_release->identity = "community_mod.updates.release";
   update_release->label    = "View release";
@@ -848,7 +870,27 @@ void RegisterConfigSettings(PageCatalog& catalog)
     return ActionSetting::Presentation{"Available update", "View release", "", available, available};
   };
   update_release->invoke = [](size_t) { mod_updates::ViewRelease(); };
-  catalog.AddAction("community_mod.updates", *update_release);
+  catalog.AddAction(update_more, *update_release);
+#if _WIN32
+  auto restore      = Keep<ActionSetting>();
+  restore->identity = "community_mod.updates.restore";
+  restore->label    = "Previous version";
+  restore->read     = [](size_t) {
+    return ActionSetting::Presentation{"Previous version", "Restore", mod_updates::PreviousVersionStatus(),
+                                       mod_updates::RestoreAvailable()};
+  };
+  restore->invoke = [](size_t) { mod_updates::ConfirmRestore(); };
+  catalog.AddAction(update_more, *restore);
+  auto update_status      = Keep<ActionSetting>();
+  update_status->identity = "community_mod.updates.status";
+  update_status->label    = "Update details";
+  update_status->read     = [](size_t) {
+    return ActionSetting::Presentation{"Update details", "Details", "Verification & recovery",
+                                       mod_updates::DownloadDetailsAvailable()};
+  };
+  update_status->invoke = [](size_t) { mod_updates::ViewDownloadDetails(); };
+  catalog.AddAction(update_more, *update_status);
+#endif
   Definition ignore_update{"community_mod.updates.ignore", "Ignore this version",
                            [] {
                              return mod_updates::IgnoreAvailable()
@@ -860,10 +902,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
                                                                                : ApplyResult::Rejected;
                            }};
   ignore_update.save_status = [](bool) { return mod_updates::IgnoreSaveStatus(); };
-  catalog.AddBoolean("community_mod.updates", *Keep<BooleanSetting>(std::move(ignore_update)),
+  catalog.AddBoolean(update_more, *Keep<BooleanSetting>(std::move(ignore_update)),
                      mod_updates::IgnoreAvailable);
   BOOL("updates", ui, check_for_mod_updates, "Check automatically", mod_updates::Available, Live,
-       "Check GitHub for a new Community Mod release on this channel once a day.");
+       "Check GitHub once a day for a newer Community Mod version on your selected update channel.");
   BOOL("galaxy", graphics, galaxy_extended_selection, "Extended system selection", galaxy_controls::SelectionAvailable,
        Live, "Extend supported Far-tier Galaxy selection.");
   Boolean(catalog, "community_mod.galaxy", "graphics", "galaxy_station_housing", "Station housing",

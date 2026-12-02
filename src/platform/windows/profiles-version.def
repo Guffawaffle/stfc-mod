@@ -17,5 +17,7 @@ VerLanguageNameA
 VerLanguageNameW
 VerQueryValueA
 VerQueryValueW
+STFCModUpdateHostV1W
+STFCModRecoveryV1W
 STFCProfilesExplicitLaunchContractV1 DATA
 STFCProfilesBrowserLaunchW

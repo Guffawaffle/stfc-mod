@@ -1,5 +1,6 @@
 // Downstream package discovery and [ui] check_for_mod_updates.
 #include "mod_updates.h"
+#include "background_task.h"
 #include "build_identity.h"
 #include "community_badge.h"
 #include "config.h"
@@ -8,10 +9,10 @@
 #include "game/player_profile.h"
 #include "mod_state.h"
 #include "release_index.h"
+#include "release_package.h"
 #include "settings/native_boolean_callback.h"
 #include "settings/native_controls.h"
 
-#include <cpr/cpr.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -23,7 +24,6 @@
 #include <stop_token>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <utility>
 
 #if _WIN32
@@ -32,6 +32,7 @@
 #include <shellapi.h>
 #elif __APPLE__
 bool OpenModReleaseMac(std::string_view url);
+bool ReadModPreReleaseUpdatesMac();
 #endif
 
 namespace mod_updates
@@ -71,6 +72,9 @@ namespace
     bool                    registered = false;
     bool                    writer_ready = false;
     bool                    check_failed = false;
+    std::optional<Channel>  subscription;
+    uint64_t                subscription_generation = 0, pending_generation = 0;
+    bool                    force_check = false;
     std::string             ignored_tag, ignore_edit_tag;
     uint64_t                ignore_revision = 0, release_generation = 1;
   };
@@ -81,8 +85,34 @@ namespace
     return state;
   }
 
+  void SyncSubscription()
+  {
+    auto&      state    = State();
+    const auto selected = SelectedChannel();
+    if (!state.subscription) {
+      state.subscription = selected;
+      return;
+    }
+    if (*state.subscription == selected)
+      return;
+    state.subscription = selected;
+    ++state.subscription_generation;
+    state.stop.request_stop();
+    state.result       = {CheckStatus::Idle, {}};
+    state.check_failed = false;
+    state.ignored_tag.clear();
+    state.ignore_edit_tag.clear();
+    state.ignore_revision = 0;
+    ++state.release_generation;
+    state.force_check = true;
+    state.next_check  = Clock::now();
+    ResetDownloadSelection();
+    mod_settings::native::RequestPageRefresh();
+  }
+
   bool UpdatePending()
   {
+    SyncSubscription();
     const auto& state = State();
     return state.result.status == CheckStatus::Available && !IsIgnoredUpdate(state.result, state.ignored_tag);
   }
@@ -383,26 +413,13 @@ namespace
     profile->Show(profile_section, pending);
   }
 
-  CheckResult FetchIndex(const InstalledRelease& installed)
+  CheckResult FetchIndex(const InstalledRelease& installed, Channel subscription)
   {
-    std::string body;
-    body.reserve(max_index_bytes);
-    cpr::Session http;
-    http.SetUrl(cpr::Url{index_url});
-    http.SetUserAgent("STFC Community Mod update check");
-    http.SetConnectTimeout(cpr::ConnectTimeout{3000});
-    http.SetTimeout(cpr::Timeout{8000});
-    http.SetRedirect(cpr::Redirect{0, false});
-    http.SetWriteCallback(cpr::WriteCallback{[&body](std::string_view chunk, intptr_t) {
-      if (chunk.size() > max_index_bytes - body.size())
-        return false;
-      body.append(chunk);
-      return true;
-    }});
-    const auto response = http.Get();
-    if (response.error || response.status_code != 200)
+    try {
+      return CheckIndex(FetchReleaseBody(index_url, max_index_bytes), installed, subscription);
+    } catch (const std::exception&) {
       return {};
-    return CheckIndex(body, installed);
+    }
   }
 
   const nlohmann::json* FindChannelState(const nlohmann::json& state, std::string_view channel)
@@ -445,25 +462,26 @@ namespace
     return entry != channel.end() && entry->is_string() ? entry->get<std::string>() : std::string{};
   }
 
-  WorkResult ReadCheckState(const InstalledRelease& installed, const std::optional<std::string>& session_ignore)
+  WorkResult ReadCheckState(const InstalledRelease& installed, Channel subscription,
+                            const std::optional<std::string>& session_ignore)
   {
     WorkResult work{{}, 0s, session_ignore.value_or("")};
     if (const auto snapshot = mod_state::Read()) {
-      if (const auto* channel = FindChannelState(*snapshot, ChannelKey(installed.channel))) {
+      if (const auto* channel = FindChannelState(*snapshot, ChannelKey(subscription))) {
         if (!session_ignore)
           work.ignored_tag = StoredTag(*channel, "ignored_tag");
         const auto entry = channel->find(available_key);
         if (entry != channel->end() && entry->is_string())
-          work.cached = RestoreCheck(entry->get_ref<const std::string&>(), installed);
+          work.cached = RestoreCheck(entry->get_ref<const std::string&>(), installed, subscription);
       }
     }
     return work;
   }
 
-  WorkResult Check(const InstalledRelease& installed, bool automatic, std::stop_token stop,
+  WorkResult Check(const InstalledRelease& installed, Channel subscription, bool automatic, std::stop_token stop,
                    const std::optional<std::string>& session_ignore)
   {
-    const auto channel = ChannelKey(installed.channel);
+    const auto channel = ChannelKey(subscription);
     if (automatic) {
       const auto now =
           std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -481,7 +499,7 @@ namespace
         });
       }
       if (remaining > 0s) {
-        auto work       = ReadCheckState(installed, session_ignore);
+        auto work        = ReadCheckState(installed, subscription, session_ignore);
         work.retry_after = remaining;
         work.result      = work.cached;
         return work;
@@ -490,7 +508,7 @@ namespace
     if (stop.stop_requested())
       return {};
 
-    auto result = FetchIndex(installed);
+    auto result = FetchIndex(installed, subscription);
     if (stop.stop_requested())
       return {};
     // Keep the most recent successful result so the badge can return after a restart without another GET.
@@ -499,13 +517,14 @@ namespace
         if (!stop.stop_requested())
           ChannelState(state, channel)[available_key] = result.tag;
       });
-    auto work   = ReadCheckState(installed, session_ignore);
+    auto work   = ReadCheckState(installed, subscription, session_ignore);
     work.result = std::move(result);
     return work;
   }
 
   void Start(bool automatic)
   {
+    SyncSubscription();
     auto& state = State();
     if (state.pending.valid() || !Installed())
       return;
@@ -518,12 +537,13 @@ namespace
                                       ? std::optional{state.ignored_tag}
                                       : std::nullopt;
       state.stop                = automatic ? std::stop_source{} : std::stop_source{std::nostopstate};
-      std::packaged_task<WorkResult()> task(
-          [installed = *Installed(), automatic, stop = state.stop.get_token(),
-           session_ignore = std::move(session_ignore)] { return Check(installed, automatic, stop, session_ignore); });
-      auto pending = task.get_future();
-      std::thread(std::move(task)).detach();
-      state.pending = std::move(pending);
+      state.pending_generation  = state.subscription_generation;
+      state.force_check         = false;
+      state.pending =
+          mod_tasks::RunBackground([installed = *Installed(), subscription = SelectedChannel(), automatic,
+                                    stop = state.stop.get_token(), session_ignore = std::move(session_ignore)] {
+            return Check(installed, subscription, automatic, stop, session_ignore);
+          });
     } catch (const std::system_error& error) {
       state.check_failed = true;
       spdlog::warn("[ModUpdates] Could not start the update check: {}", error.what());
@@ -533,6 +553,8 @@ namespace
 
   void UpdateCheckFrame()
   {
+    DownloadFrame();
+    SyncSubscription();
     auto&      state   = State();
     const bool enabled = Config::Get().ui.check_for_mod_updates;
     if (state.pending.valid()) {
@@ -541,7 +563,7 @@ namespace
       if (state.pending.wait_for(0s) == std::future_status::ready) {
         try {
           auto completed = state.pending.get();
-          if (!state.stop.stop_requested()) {
+          if (!state.stop.stop_requested() && state.pending_generation == state.subscription_generation) {
             if (completed.retry_after > 0s)
               state.next_check = Clock::now() + completed.retry_after;
             state.check_failed = completed.result.status == CheckStatus::Failed;
@@ -553,7 +575,7 @@ namespace
             ++state.release_generation;
           }
         } catch (const std::exception& error) {
-          if (!state.stop.stop_requested())
+          if (!state.stop.stop_requested() && state.pending_generation == state.subscription_generation)
             state.check_failed = true;
           spdlog::warn("[ModUpdates] Update check failed: {}", error.what());
         }
@@ -561,10 +583,31 @@ namespace
       }
     }
     if (enabled && Installed() && Clock::now() >= state.next_check)
-      Start(true);
+      Start(!state.force_check);
     RefreshHudAndProfile(UpdatePending());
   }
 } // namespace
+
+Channel SelectedChannel()
+{
+  // Development packages keep their existing discovery channel and manual-install contract.
+  if (Installed() && Installed()->channel == Channel::Dev)
+    return Channel::Dev;
+#if __APPLE__
+  return ReadModPreReleaseUpdatesMac() ? Channel::Pre : Channel::Release;
+#else
+  return Config::Get().ui.mod_update_channel == "pre" ? Channel::Pre : Channel::Release;
+#endif
+}
+
+bool ChannelSelectionAvailable()
+{
+  return UpdateFrameAvailable() && (!Installed() || Installed()->channel != Channel::Dev) && !Checking()
+         && !Downloading() && !InstallAvailable();
+}
+
+void ChannelPreferenceChanged()
+{ SyncSubscription(); }
 
 void Prepare()
 {
@@ -575,6 +618,9 @@ void Prepare()
 
 bool Available()
 { return Installed() && State().registered && FrameDeliveryAvailable(); }
+
+bool UpdateFrameAvailable()
+{ return State().registered && FrameDeliveryAvailable(); }
 
 bool Checking()
 { return State().pending.valid(); }
@@ -590,6 +636,7 @@ std::string_view InstalledVersion()
 
 std::string Status()
 {
+  SyncSubscription();
   if (!Installed())
     return "No published update channel";
   if (!Available())
@@ -613,7 +660,10 @@ std::string Status()
 }
 
 bool HasRelease()
-{ return !Checking() && State().result.status == CheckStatus::Available; }
+{
+  SyncSubscription();
+  return !Checking() && State().result.status == CheckStatus::Available;
+}
 
 void ViewRelease()
 {
@@ -635,7 +685,7 @@ bool SetIgnored(bool value, uint64_t generation)
   if (!IgnoreAvailable() || generation != state.release_generation || !Installed())
     return false;
   auto       tag      = value ? state.result.tag : std::string{};
-  const auto revision = mod_state::QueueUpdateIgnore(state_key, Installed()->channel, tag);
+  const auto revision = mod_state::QueueUpdateIgnore(state_key, SelectedChannel(), tag);
   if (!revision)
     return false;
   state.ignore_revision = revision;

@@ -1,0 +1,540 @@
+// Standalone Windows fixture. It never stages into an installation or launches a game/helper.
+#include "../src/mod/build_identity.h"
+#include <string>
+#include <vector>
+namespace build_identity
+{
+std::string_view CompiledProvenance()
+{ return "fixture-local"; }
+std::string_view CompiledChannel()
+{ return "local"; }
+} // namespace build_identity
+#define STFC_PROFILES_HOST 0
+#ifndef STFC_PROFILES_SOURCE_REVISION
+#define STFC_PROFILES_SOURCE_REVISION "c0250915f5aad6f27a0aaaeca0633e2d1a1024f9"
+#endif
+const std::vector<std::string>& ProcessArguments()
+{
+  static const std::vector<std::string> arguments;
+  return arguments;
+}
+#include "../src/mod/mod_update_windows.cc"
+#include <cassert>
+#include <iostream>
+#undef assert
+#define assert(condition) mod_updates::windows::Require(bool(condition), "Fixture failed: " #condition)
+
+int Cases(int argc, char** argv)
+{
+  using namespace mod_updates::windows;
+  assert(DamagedSignatureStatus(TRUST_E_NOSIGNATURE));
+  assert(DamagedSignatureStatus(TRUST_E_BAD_DIGEST));
+  assert(DamagedSignatureStatus(TRUST_E_SUBJECT_FORM_UNKNOWN));
+  for (const auto status :
+       {ERROR_SUCCESS, CERT_E_UNTRUSTEDROOT, CERT_E_EXPIRED, CRYPT_E_REVOCATION_OFFLINE, TRUST_E_PROVIDER_UNKNOWN})
+    assert(!DamagedSignatureStatus(status));
+  const Package released{"v2.5.0", "2.5.0", "dfc6fdd3b31311c0f1484b6015c2707df932fabc",
+                         "507f6002e508a97f6882e914b293e959bcd94eaf16568c8107bef9f23d4d7553",
+                         STFC_PROFILES_SOURCE_REVISION};
+  const auto    rejects = [](auto&& action) {
+    bool rejected = false;
+    try {
+      action();
+    } catch (const std::exception&) {
+      rejected = true;
+    }
+    assert(rejected);
+  };
+  ValidatePackage(released);
+  auto prerelease    = released;
+  prerelease.tag     = "v2.5.0-rc.2";
+  prerelease.version = "2.5.0-rc.2";
+  ValidatePackage(prerelease);
+  assert(PackageVersion(prerelease).stage == mod_version::Stage::Rc);
+  assert(PackageVersion(prerelease).sequence == 2);
+  for (const auto& package : {released, prerelease}) {
+    const auto serialized = PackageJson(package);
+    assert(!serialized.contains("channel")); // Existing receipts infer their channel from the canonical tag.
+    const auto restored = PackageFromJson(serialized);
+    assert(restored.tag == package.tag && restored.version == package.version
+           && restored.source_commit == package.source_commit && restored.sha256 == package.sha256
+           && restored.profiles_revision == package.profiles_revision);
+  }
+  for (const auto* version : {"2.5.0-rc.0", "2.5.0-rc.01", "2.5.0-rc.4294967296", "2.5.0-dev.1", "2.5.0-ci.1.1",
+                              "2.5.0-rc.2-extra", "2.65536.0-rc.1", "1.1.9.5-guffa.13"}) {
+    auto invalid    = prerelease;
+    invalid.version = version;
+    invalid.tag     = "v" + invalid.version;
+    rejects([&] { ValidatePackage(invalid); });
+  }
+  for (int mutation = 0; mutation < 5; ++mutation) {
+    auto package = released;
+    if (mutation == 0)
+      package.tag = "v2.5.0/../../version.dll";
+    if (mutation == 1)
+      package.version = "2.5.0-rc.1";
+    if (mutation == 2)
+      package.source_commit = std::string(40, 'G');
+    if (mutation == 3)
+      package.sha256 = "https://untrusted.invalid/payload";
+    if (mutation == 4)
+      package.profiles_revision = std::string(40, '0');
+    rejects([&] { ValidatePackage(package); });
+  }
+  Sha256 hash;
+  hash.Add("abc");
+  assert(hash.Finish() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  const std::string identity =
+      "stfc-identity-v1;distribution=netniv.stfc-community-mod;source=git:" + released.source_commit
+      + ";base=" + released.source_commit + ";build=github:46568755389:1:windows;mode=release;channel=ci";
+  VerifyComments(Wide(identity), released);
+  VerifyComments(Wide(identity), prerelease);
+  rejects([&] { VerifyComments(Wide(identity.substr(0, identity.find(";channel=")) + ";channel=pre"), prerelease); });
+  rejects([&] { VerifyComments(Wide(identity + ";source=other"), released); });
+  rejects([&] { VerifyComments(L"stfc-identity-v1;build=github:", released); });
+  const std::wstring nonce(32, L'a');
+  assert(ParseHostRequest(nonce + L" 123 456").parent == 123);
+  for (const auto* input : {L"", L"../stage 123 456", L"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 01 456",
+                            L"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 123 456 extra"})
+    rejects([&] { ParseHostRequest(input); });
+  assert(QuoteArgument(L"C:\\path\\") == L"\"C:\\path\\\\\"");
+  rejects([] { ParseDescriptor(R"({"schema":1,"schema":2})"); });
+  rejects([] { ValidateRelaunchArguments({"--password", "secret"}); });
+  rejects([] { ValidateRelaunchArguments({"-stfc-profile", "display-name"}); });
+  ValidateRelaunchArguments({"-stfc-profile", std::string(32, 'a'), "-ccm", "test settings.toml"});
+  const std::vector<std::string> profile_arguments{"-stfc-profile", std::string(32, 'a'), "-logFile",
+                                                   "C:\\Profiles\\Test name\\logs\\Player.log"};
+  auto                           launch = std::vector<std::string>{"C:\\game\\prime.exe"};
+  launch.insert(launch.end(), profile_arguments.begin(), profile_arguments.end());
+  assert(RelaunchArguments(launch) == profile_arguments);
+  assert(RelaunchArguments({"prime.exe", "-ccm", "relative settings.toml", "-logFile", "relative Player.log"})
+         == (std::vector<std::string>{"-ccm", "relative settings.toml", "-logFile", "relative Player.log"}));
+  rejects([] { RelaunchArguments({"prime.exe", "-logFile"}); });
+  rejects([] { ValidateRelaunchArguments({"-logFile", "first.log", "-logFile", "second.log"}); });
+  rejects([] { ValidateRelaunchArguments({"-logFile", "bad\npath"}); });
+  assert(!Staged() && !ApplyStaged().empty());
+  assert(!VerifyAndStage({}, released).empty() && !Staged());
+  assert(InspectRecovery().version.empty());
+  assert(!StageRecovery("not-a-confirmation-identity").empty());
+
+  FileIdentity protection_installation{17};
+  protection_installation.file[0] = 3;
+  const nlohmann::json protected_record{{"schema", "stfc-mod-verified-recovery/v1"},
+                                        {"installationIdentity", IdentityJson(protection_installation)},
+                                        {"transaction", std::string(32, 'a')},
+                                        {"current", nlohmann::json::object()},
+                                        {"previous", nullptr}};
+  const auto           protected_bytes = ProtectRecovery(protected_record, protection_installation);
+  assert(UnprotectRecovery(protected_bytes, protection_installation) == protected_record);
+  auto corrupted_record = protected_bytes;
+  corrupted_record[corrupted_record.size() / 2] ^= 1;
+  rejects([&] { UnprotectRecovery(corrupted_record, protection_installation); });
+  auto other_installation = protection_installation;
+  other_installation.file[0] ^= 1;
+  rejects([&] { UnprotectRecovery(protected_bytes, other_installation); });
+  auto invalid_record           = protected_record;
+  invalid_record["transaction"] = "../outside";
+  rejects(
+      [&] { UnprotectRecovery(ProtectRecovery(invalid_record, protection_installation), protection_installation); });
+
+  // A raw PE fixture exercises the DATA export without executing an image or bypassing production trust.
+  std::string pe(0x800, '\0');
+  const auto  put = [&]<typename T>(size_t offset, const T& value) {
+    std::memcpy(pe.data() + offset, &value, sizeof(value));
+  };
+  IMAGE_DOS_HEADER dos{};
+  dos.e_magic  = IMAGE_DOS_SIGNATURE;
+  dos.e_lfanew = 0x80;
+  put(0, dos);
+  IMAGE_NT_HEADERS64 nt{};
+  nt.Signature                                                  = IMAGE_NT_SIGNATURE;
+  nt.FileHeader.Machine                                         = IMAGE_FILE_MACHINE_AMD64;
+  nt.FileHeader.Characteristics                                 = IMAGE_FILE_DLL;
+  nt.FileHeader.SizeOfOptionalHeader                            = sizeof(IMAGE_OPTIONAL_HEADER64);
+  nt.FileHeader.NumberOfSections                                = 1;
+  nt.OptionalHeader.Magic                                       = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+  nt.OptionalHeader.SizeOfHeaders                               = 0x200;
+  nt.OptionalHeader.NumberOfRvaAndSizes                         = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+  nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT] = {0x1000, 0x100};
+  put(0x80, nt);
+  IMAGE_SECTION_HEADER section{};
+  section.VirtualAddress   = 0x1000;
+  section.PointerToRawData = 0x200;
+  section.SizeOfRawData    = 0x600;
+  section.Characteristics  = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ;
+  put(0x80 + sizeof(nt), section);
+  IMAGE_EXPORT_DIRECTORY exports{};
+  exports.NumberOfFunctions = exports.NumberOfNames = 1;
+  exports.AddressOfNames                            = 0x1040;
+  exports.AddressOfNameOrdinals                     = 0x1044;
+  exports.AddressOfFunctions                        = 0x1048;
+  put(0x200, exports);
+  put(0x240, DWORD{0x1050});
+  put(0x244, WORD{0});
+  put(0x248, DWORD{0x1180});
+  constexpr char marker[] = "STFCProfilesExplicitLaunchContractV1";
+  std::memcpy(pe.data() + 0x250, marker, sizeof(marker));
+  put(0x380, DWORD{1});
+  assert(ProfilesMarkerOffset(pe) == 0x380);
+  const auto valid_pe = pe;
+  for (int mutation = 0; mutation < 6; ++mutation) {
+    pe = valid_pe;
+    if (mutation == 0)
+      pe[0x250] = 'X'; // absent marker
+    if (mutation == 1)
+      put(0x380, DWORD{0});
+    if (mutation == 2)
+      put(0x248, DWORD{0x1050}); // forwarded marker
+    if (mutation == 3)
+      put(0x244, WORD{1}); // out-of-range ordinal
+    if (mutation == 4)
+      pe.resize(0x300);
+    if (mutation == 5) {
+      section.Characteristics |= IMAGE_SCN_MEM_EXECUTE;
+      put(0x80 + sizeof(nt), section);
+    }
+    rejects([&] { ProfilesMarkerOffset(pe); });
+  }
+
+  const auto folder = std::filesystem::temp_directory_path() / ("stfc-mod-update-test-" + NewTransactionId());
+  assert(std::filesystem::create_directory(folder));
+  const auto path = folder / L"candidate.dll";
+  auto       file = CreateRegular(path);
+  WriteBytes(file.Get(), "synthetic fixture bytes");
+  file = RetainReadOnly(file, path);
+  Handle refused(CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, OPEN_EXISTING, 0, nullptr));
+  assert(!refused && GetLastError() == ERROR_SHARING_VIOLATION);
+  assert(!DeleteFileW(path.c_str()));
+  const auto fixture_hash     = HashFile(file.Get());
+  auto       unsigned_package = released;
+  unsigned_package.sha256     = fixture_hash;
+  rejects([&] { VerifyCandidate(path, file.Get(), unsigned_package); });
+  const auto file_identity = Identity(file.Get());
+  file                     = Handle{};
+  file                     = MutationFile(path);
+  const auto target_folder = folder / L"installation";
+  assert(std::filesystem::create_directory(target_folder));
+  const auto target_path  = target_folder / L"version.dll";
+  auto       prior_writer = CreateRegular(target_path);
+  WriteBytes(prior_writer.Get(), "synthetic prior proxy bytes");
+  prior_writer              = Handle{};
+  auto       prior          = ReplacementBaseline(target_path);
+  const auto prior_hash     = HashFile(prior.Get());
+  auto       anchor         = OpenDirectory(target_folder);
+  auto       destination    = MutationDirectory(target_folder, Identity(anchor.Get()));
+  const auto restore_path   = folder / L"rollback-copy.dll";
+  auto       restore_writer = CreateRegular(restore_path);
+  CopyFileBytes(prior.Get(), restore_writer.Get());
+  restore_writer = Handle{};
+  auto restore   = MutationFile(restore_path);
+  AtomicReplaceDll(file.Get(), destination.Get());
+  assert(std::filesystem::exists(target_path) && !std::filesystem::exists(path));
+  assert(Identity(file.Get()) == file_identity && HashFile(file.Get()) == fixture_hash);
+  assert(HashFile(prior.Get()) == prior_hash);
+  auto observed = ReplacementBaseline(target_path);
+  assert(Identity(observed.Get()) == file_identity && HashFile(observed.Get()) == fixture_hash);
+  AtomicReplaceDll(restore.Get(), destination.Get());
+  assert(std::filesystem::exists(target_path) && HashFile(file.Get()) == fixture_hash);
+  auto restored = ReplacementBaseline(target_path);
+  assert(HashFile(restored.Get()) == prior_hash && HashFile(prior.Get()) == prior_hash);
+  const auto linked_path   = folder / L"ordinary.dll";
+  auto       linked_writer = CreateRegular(linked_path);
+  WriteBytes(linked_writer.Get(), "hardlink fixture");
+  linked_writer = Handle{};
+  assert(CreateHardLinkW((folder / L"linked.dll").c_str(), linked_path.c_str(), nullptr));
+  rejects([&] { OpenRegular(linked_path); });
+
+  const auto working_parent = folder / L"working-route-parent";
+  const auto working_folder = working_parent / L"non-install-working-directory";
+  assert(std::filesystem::create_directories(working_folder));
+  const auto old_working = std::filesystem::current_path();
+  std::filesystem::current_path(working_folder);
+  auto captured_working = CapturedWorkingDirectory();
+  std::filesystem::current_path(old_working);
+  const nlohmann::json working_descriptor{{"path", Utf8Path(captured_working.path)},
+                                          {"identity", IdentityJson(captured_working.ancestry.back().Get())}};
+  auto                 retained_working = RetainWorkingDirectory(working_descriptor);
+  assert(retained_working.path == std::filesystem::canonical(working_folder));
+  assert(!MoveFileExW(working_folder.c_str(), (working_parent / L"moved-leaf").c_str(), MOVEFILE_WRITE_THROUGH));
+  assert(!MoveFileExW(working_parent.c_str(), (folder / L"moved-parent").c_str(), MOVEFILE_WRITE_THROUGH));
+  assert(std::filesystem::is_directory(working_folder));
+  auto changed_working                  = working_descriptor;
+  changed_working["identity"]["volume"] = 0;
+  rejects([&] { RetainWorkingDirectory(changed_working); });
+  if (argc >= 2) {
+    const auto fixture     = FromUtf8Path(argv[1]);
+    auto       signed_file = OpenRegular(fixture);
+    VerifyCandidate(fixture, signed_file.Get(), released);
+    // The Pre signing contract retains the CI DLL's core ProductVersion and zero fourth numeric component.
+    // Its numeric resource may match a Pre, but its authenticated label must not.
+    VerifyVersion(fixture, prerelease);
+    rejects([&] { VerifyCandidate(fixture, signed_file.Get(), prerelease); });
+    auto wrong_pre    = prerelease;
+    wrong_pre.tag     = "v2.6.0-rc.2";
+    wrong_pre.version = "2.6.0-rc.2";
+    rejects([&] { VerifyVersion(fixture, wrong_pre); });
+    wrong_pre.source_commit = std::string(40, '0');
+    rejects([&] { VerifyComments(Wide(identity), wrong_pre); });
+    rejects([&] { VerifyRecoveryExports(signed_file.Get()); }); // A valid restore DLL need not be a recovery host.
+    const auto commit_fixture = folder / L"signed-candidate.dll";
+    auto       writer         = CreateRegular(commit_fixture);
+    CopyFileBytes(signed_file.Get(), writer.Get());
+    writer             = Handle{};
+    auto commit_handle = MutationFile(commit_fixture);
+    VerifyCandidate(commit_fixture, commit_handle.Get(), released);
+    const auto                 signed_bytes = ReadBytes(signed_file.Get(), mod_updates::max_windows_update_bytes);
+    std::optional<std::string> other_signed_bytes;
+    const auto                 recovery_directory = folder / L"recovery-installation";
+    assert(std::filesystem::create_directory(recovery_directory));
+    Installation recovery_installation;
+    recovery_installation.directory = recovery_directory;
+    recovery_installation.dll       = recovery_directory / L"version.dll";
+    recovery_installation.ancestry  = RetainDirectoryChain(recovery_directory);
+    recovery_installation.identity  = Identity(recovery_installation.ancestry.back().Get());
+    const auto recovery_root        = recovery_directory / update_folder;
+    assert(std::filesystem::create_directory(recovery_root));
+    const std::string recovery_nonce(32, 'b');
+    const auto        retained_directory = recovery_root / Wide(recovery_nonce);
+    assert(std::filesystem::create_directory(retained_directory));
+    const auto prior_path    = retained_directory / L"previous.dll";
+    const auto write_fixture = [](const std::filesystem::path& target, std::string_view bytes) {
+      Handle handle(CreateFileW(target.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH, nullptr));
+      assert(bool(handle));
+      RegularFile(handle.Get());
+      WriteBytes(handle.Get(), bytes);
+    };
+    write_fixture(recovery_installation.dll, signed_bytes);
+    write_fixture(prior_path, signed_bytes);
+    auto make_record = [&](const Package& previous_package) {
+      auto current  = OpenRegular(recovery_installation.dll);
+      auto previous = OpenRegular(prior_path);
+      return nlohmann::json{
+          {"schema", "stfc-mod-verified-recovery/v1"},
+          {"installationIdentity", IdentityJson(recovery_installation.identity)},
+          {"transaction", recovery_nonce},
+          {"current", {{"package", PackageJson(released)}, {"identity", IdentityJson(current.Get())}}},
+          {"previous", {{"package", PackageJson(previous_package)}, {"identity", IdentityJson(previous.Get())}}}};
+    };
+    const auto other_user_receipt = recovery_root / L"recovery-other-user.dat";
+    assert(other_user_receipt.filename() != RecoveryFilename());
+    write_fixture(other_user_receipt, "foreign user record must remain untouched");
+    auto recovery_record = make_record(released);
+    PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+    rejects([&] { ReadRecovery(recovery_installation); }); // Same payload is not a meaningful restore.
+    auto no_previous        = recovery_record;
+    no_previous["previous"] = nullptr;
+    PublishRecovery(recovery_directory, recovery_installation.identity, no_previous);
+    rejects([&] { ReadRecovery(recovery_installation); });
+    {
+      auto foreign = OpenRegular(other_user_receipt);
+      assert(ReadBytes(foreign.Get(), 1024) == "foreign user record must remain untouched");
+    }
+    if (argc == 4) {
+      const auto prior_fixture = FromUtf8Path(argv[2]);
+      auto       prior_source  = OpenRegular(prior_fixture);
+      auto       manifest_file = OpenRegular(FromUtf8Path(argv[3]));
+      const auto asset =
+          mod_updates::SelectReleaseAsset(ReadBytes(manifest_file.Get(), mod_updates::max_package_manifest_bytes),
+                                          "v2.4.0", mod_updates::Channel::Release, "version.dll");
+      assert(asset);
+      const Package prior_package{asset->tag, asset->version, asset->source_commit, asset->sha256,
+                                  asset->profiles_revision};
+      rejects([&] { VerifyCandidate(prior_fixture, prior_source.Get(), prior_package); });
+      SignatureTrust other_signer(prior_fixture, prior_source.Get());
+      assert(other_signer.status == ERROR_SUCCESS); // A valid signature remains distinct from our restore pin.
+      other_signed_bytes = ReadBytes(prior_source.Get(), mod_updates::max_windows_update_bytes);
+      std::cout << "The older certificate release is refused without extending production publisher pins.\n";
+    }
+    // PE CheckSum is outside Authenticode's image digest. This disposable same-version variant exercises
+    // distinct byte identities while still requiring real WinTrust/source/version/Profiles verification.
+    // It is not a second released version and is never executed or installed into a game.
+    auto             prior_bytes = signed_bytes;
+    IMAGE_DOS_HEADER signed_dos{};
+    std::memcpy(&signed_dos, prior_bytes.data(), sizeof(signed_dos));
+    const auto checksum_offset = static_cast<size_t>(signed_dos.e_lfanew) + offsetof(IMAGE_NT_HEADERS64, OptionalHeader)
+                                 + offsetof(IMAGE_OPTIONAL_HEADER64, CheckSum);
+    assert(checksum_offset + sizeof(DWORD) <= prior_bytes.size());
+    prior_bytes[checksum_offset] ^= 1;
+    auto   prior_package = released;
+    Sha256 prior_digest;
+    prior_digest.Add(prior_bytes);
+    prior_package.sha256 = prior_digest.Finish();
+    assert(prior_package.sha256 != released.sha256);
+    write_fixture(prior_path, prior_bytes);
+    {
+      auto prior_reader = OpenRegular(prior_path);
+      VerifyCandidate(prior_path, prior_reader.Get(), prior_package);
+    }
+    recovery_record                     = make_record(prior_package);
+    auto cross_channel                  = recovery_record;
+    cross_channel["current"]["package"] = PackageJson(prerelease);
+    PublishRecovery(recovery_directory, recovery_installation.identity, cross_channel);
+    // Cross-channel metadata is allowed, but each retained payload must authenticate its exact label.
+    rejects([&] { ReadRecovery(recovery_installation); });
+    auto prior_pre    = prior_package;
+    prior_pre.tag     = prerelease.tag;
+    prior_pre.version = prerelease.version;
+    cross_channel     = make_record(prior_pre);
+    PublishRecovery(recovery_directory, recovery_installation.identity, cross_channel);
+    rejects([&] { ReadRecovery(recovery_installation); });
+    PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+    std::string confirmed_identity;
+    {
+      auto ready = ReadRecovery(recovery_installation);
+      assert(ready.previous_package.tag == "v2.5.0" && ready.current_package.tag == "v2.5.0");
+      assert(ready.previous_package.sha256 != ready.current_package.sha256);
+      confirmed_identity = ready.identity;
+      assert(mod_updates::LowerHex(confirmed_identity, 64));
+    }
+    PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+    {
+      auto changed = ReadRecovery(recovery_installation);
+      assert(changed.identity != confirmed_identity);
+    }
+    write_fixture(prior_path, "unsigned replacement");
+    rejects([&] { ReadRecovery(recovery_installation); });
+    write_fixture(prior_path, prior_bytes);
+    recovery_record = make_record(prior_package);
+    PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+    const auto saved_current = recovery_directory / L"manual-install-saved.dll";
+    assert(MoveFileW(recovery_installation.dll.c_str(), saved_current.c_str()));
+    write_fixture(recovery_installation.dll, signed_bytes);
+    rejects([&] { ReadRecovery(recovery_installation); }); // Same bytes with a new identity invalidate stale history.
+
+    // Offline admission is intentionally separate: damaged or missing current bytes can be repaired,
+    // while the retained previous DLL still receives the complete production verification above.
+    recovery_record = make_record(prior_package);
+    PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+    const auto offline_selection = [&] {
+      auto history = ReadRecoveryHistory(recovery_installation);
+      auto target  = ReadOfflineTarget(recovery_installation, history);
+      return OfflineSelectionIdentity(history, target);
+    };
+    const auto publish_repair = [&](const nlohmann::json& record) {
+      PublishRecovery(recovery_directory, recovery_installation.identity, record);
+    };
+    if (other_signed_bytes) {
+      write_fixture(recovery_installation.dll, *other_signed_bytes);
+      rejects([&] { offline_selection(); });
+      auto unchanged = OpenRegular(recovery_installation.dll);
+      assert(ReadBytes(unchanged.Get(), mod_updates::max_windows_update_bytes) == *other_signed_bytes);
+    }
+    write_fixture(recovery_installation.dll, signed_bytes);
+    const auto fail_publication = [](const nlohmann::json&) { throw std::runtime_error("fixture receipt failure"); };
+    const auto read_target      = [&] {
+      auto target = OpenRegular(recovery_installation.dll);
+      return ReadBytes(target.Get(), mod_updates::max_windows_update_bytes);
+    };
+    auto selected = offline_selection();
+    rejects([&] { CommitOfflineRepair(recovery_installation, selected, fail_publication); });
+    assert(read_target() == signed_bytes);
+    {
+      auto history = ReadRecovery(recovery_installation);
+      assert(history.current_package.sha256 == released.sha256);
+    }
+
+    write_fixture(recovery_installation.dll, "damaged original bytes, retained exactly");
+    rejects([&] { ReadRecovery(recovery_installation); });
+    selected = offline_selection();
+    write_fixture(recovery_installation.dll, "different damaged bytes after selection");
+    rejects([&] { CommitOfflineRepair(recovery_installation, selected, publish_repair); });
+    assert(read_target() == "different damaged bytes after selection");
+    selected = offline_selection();
+    rejects([&] { CommitOfflineRepair(recovery_installation, selected, fail_publication); });
+    assert(read_target() == "different damaged bytes after selection");
+    CommitOfflineRepair(recovery_installation, offline_selection(), publish_repair);
+    assert(read_target() == prior_bytes);
+    {
+      auto receipt = OpenRegular(recovery_root / RecoveryFilename());
+      auto record  = UnprotectRecovery(ReadBytes(receipt.Get(), 128 * 1024), recovery_installation.identity);
+      assert(record.at("previous").is_null());
+      auto damaged = OpenRegular(recovery_root / Wide(record.at("transaction").get<std::string>()) / L"damaged.dll");
+      assert(ReadBytes(damaged.Get(), 1024) == "different damaged bytes after selection");
+    }
+
+    write_fixture(recovery_installation.dll, signed_bytes);
+    recovery_record = make_record(prior_package);
+    PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+    assert(DeleteFileW(recovery_installation.dll.c_str()));
+    selected = offline_selection();
+    write_fixture(recovery_installation.dll, "a file appeared after selecting an absent target");
+    rejects([&] { CommitOfflineRepair(recovery_installation, selected, publish_repair); });
+    assert(read_target() == "a file appeared after selecting an absent target");
+    assert(DeleteFileW(recovery_installation.dll.c_str()));
+    rejects([&] { CommitOfflineRepair(recovery_installation, offline_selection(), fail_publication); });
+    assert(!std::filesystem::exists(recovery_installation.dll));
+    CommitOfflineRepair(recovery_installation, offline_selection(), publish_repair);
+    assert(read_target() == prior_bytes);
+
+    write_fixture(recovery_installation.dll, signed_bytes);
+    recovery_record = make_record(prior_package);
+    PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+    const auto alias = recovery_directory / L"linked-active.dll";
+    assert(CreateHardLinkW(alias.c_str(), recovery_installation.dll.c_str(), nullptr));
+    rejects([&] { offline_selection(); });
+    assert(DeleteFileW(alias.c_str()));
+    // A distinct valid signed byte image is a stale manual installation, not damaged-current admission.
+    write_fixture(recovery_installation.dll, prior_bytes);
+    rejects([&] { offline_selection(); });
+    write_fixture(recovery_installation.dll, signed_bytes);
+    std::cout << "Offline damaged/missing repair, injected atomic rollback, stale target, hardlink and signed "
+                 "replacement refusal passed.\n";
+
+    const auto entry_record = nlohmann::json{{"schema", recovery_entry_schema}, {"workerSha256", released.sha256}};
+    const auto entry_protected =
+        ProtectLocalRecord(entry_record, recovery_installation.identity, recovery_entry_schema);
+    assert(UnprotectLocalRecord(entry_protected, recovery_installation.identity, recovery_entry_schema)
+           == entry_record);
+    rejects([&] { UnprotectRecovery(entry_protected, recovery_installation.identity); });
+    rejects([&] { ReadRecoveryEntry(fixture, false); });
+    std::cout << "Synthetic same-version recovery history, receipt refresh, tampered backup and stale active identity "
+                 "fixtures passed.\n";
+    const auto recovery_path = recovery_root / RecoveryFilename();
+    write_fixture(recovery_path, corrupted_record);
+    rejects([&] { ReadRecovery(recovery_installation); });
+    rejects([&] { PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record); });
+    const auto marker_offset = ProfilesMarkerOffset(signed_bytes);
+    for (const auto missing : {false, true}) {
+      auto damaged = signed_bytes;
+      if (missing) {
+        const auto name = damaged.find(marker);
+        assert(name != std::string::npos);
+        damaged[name] = 'X';
+      } else
+        std::memset(damaged.data() + marker_offset, 0, sizeof(DWORD));
+      const auto damaged_path   = folder / (missing ? L"missing-contract.dll" : L"zero-contract.dll");
+      auto       damaged_writer = CreateRegular(damaged_path);
+      WriteBytes(damaged_writer.Get(), damaged);
+      auto damaged_reader = RetainReadOnly(damaged_writer, damaged_path);
+      rejects([&] { VerifyProfilesMarker(damaged_reader.Get()); });
+    }
+    for (const auto wrong_source : {false, true}) {
+      auto mismatch = released;
+      if (wrong_source)
+        mismatch.source_commit = std::string(40, '0');
+      else {
+        mismatch.tag     = "v2.4.0";
+        mismatch.version = "2.4.0";
+      }
+      rejects([&] { VerifyCandidate(fixture, signed_file.Get(), mismatch); });
+    }
+    std::cout
+        << "Signed release hash, publisher, timestamp, PE version/source and Profiles DATA contract fixture passed.\n";
+  }
+  std::cout
+      << "Windows update validation, sharing, atomic replacement/rollback and captured-cwd fixtures passed. Retained: "
+      << folder.string() << '\n';
+  return 0;
+}
+
+int main(int argc, char** argv)
+{
+  try {
+    return Cases(argc, argv);
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}
