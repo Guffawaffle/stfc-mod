@@ -815,10 +815,10 @@ int main()
   auto* restart_number = Number<float>("graphics.loader_logo_scale");
   auto* restart_editor = Exact("graphics.loader_logo_scale");
   auto* live_timer     = Number<int>("control.select_timer");
-  auto* reopen_viewer  = Number<float>("graphics.ui_scale_viewer");
+  auto* live_viewer    = Number<float>("graphics.ui_scale_viewer");
   Check(save_settings->Observe().state.value == true && runtime_config::SavingEnabled() && extended && restart_number
-            && restart_editor && live_timer && reopen_viewer,
-        "the root save mode and representative Live, Reopen and Restart controls are available to the catalog");
+            && restart_editor && live_timer && live_viewer && live_viewer->metadata().timing == ApplyTiming::Live,
+        "the root save mode and representative Live and Restart controls are available to the catalog");
   const auto extended_before_mode = extended->Observe();
   const auto restart_before_mode  = restart_number->Observe();
   const auto active_logo          = Config::Get().graphics.loader_logo_scale;
@@ -858,11 +858,11 @@ int main()
   const auto active_viewer = Config::Get().graphics.ui_scale_viewer;
   Check(live_timer->SetFromUser(active_timer + 1, live_timer->Observe()).outcome == Outcome::AppliedVerified
             && Config::Get().control.select_timer == active_timer + 1
-            && reopen_viewer->SetFromUser(1.25f, reopen_viewer->Observe()).outcome == Outcome::AppliedVerified
+            && live_viewer->SetFromUser(1.25f, live_viewer->Observe()).outcome == Outcome::AppliedVerified
             && Config::Get().graphics.ui_scale_viewer == 1.25f,
-        "session mode keeps Live and Reopen controls usable through their existing mutation adapters");
+        "session mode keeps Live scales and timers usable through their existing mutation adapters");
   Check(live_timer->SetFromUser(active_timer, live_timer->Observe()).outcome == Outcome::AppliedVerified
-            && reopen_viewer->SetFromUser(active_viewer, reopen_viewer->Observe()).outcome == Outcome::AppliedVerified
+            && live_viewer->SetFromUser(active_viewer, live_viewer->Observe()).outcome == Outcome::AppliedVerified
             && save_settings->SetFromUser(true, save_settings->Observe()).outcome == Outcome::AppliedVerified
             && Config::Get().control.save_settings && runtime_config::SavingEnabled()
             && std::get<bool>(saved.at("control.save_settings")) == true && extended->Observe().state.value == true
@@ -1181,11 +1181,9 @@ int main()
             && viewer->metadata->description.find("officer") != std::string::npos
             && viewer->metadata->description.find("Reopen") == std::string::npos
             && editor->help.find("Default: 1.2× (120%)") != std::string::npos
-            && editor->help.find(reopen) != std::string::npos
-            && editor->help.find(reopen, editor->help.find(reopen) + reopen.size()) == std::string::npos
+            && editor->help.find(reopen) == std::string::npos
             && editor->help.ends_with("Configuration key: graphics.ui_scale_viewer"),
-        "Viewer help explains its purpose first, uses a human default and gives one reopen instruction before the "
-        "config key");
+        "Live viewer help explains its purpose and presents the default and config key");
   Check(interval->SetFromUser(std::numeric_limits<int>::max(), interval->Observe()).outcome == Outcome::AppliedVerified
             && exact->Read(0).value == "2147483647",
         "integer readouts retain every digit");

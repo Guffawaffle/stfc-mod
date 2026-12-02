@@ -425,6 +425,13 @@ void UiScaleNativeCases(std::string_view mode)
           "repeated setting changes preserve original model proportions");
   Require(UiScaleConsumerSetShip(1.0f) && model.scale.x == 2 && model.scale.y == 3 && model.scale.z == 4,
           "resetting the ship multiplier restores loaded model proportions");
+  Config::Get().graphics.ui_scale_ship = .5f;
+  UiScaleShipFrame();
+  Require(UiScaleNear(model.scale, {1.0f, 1.5f, 2.0f}), "a TOML reload rescales already loaded ships");
+  const auto reload_writes = model.writes;
+  UiScaleShipFrame();
+  Require(model.writes == reload_writes, "unchanged ship configuration applies the ratio only once");
+  Require(UiScaleConsumerSetShip(1.0f), "restore the ship fixture scale");
   const auto writes = model.writes;
   for (const auto invalid_previous : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN()}) {
     Config::Get().graphics.ui_scale_ship = invalid_previous;
@@ -509,30 +516,39 @@ void UiScaleNativeCases(std::string_view mode)
   Require(ui_scale_fixture_cursor_sets == 1, "cursor restoration remains scoped to disabled native cursor changes");
 #endif
 
-  UiScaleCanvasObject viewer{{&canvas_class.klass},
-                             InstantWarpString("ObjectViewerTemplate_Canvas"),
-                             reinterpret_cast<unity::Transform*>(&model)};
-  int                 shows         = 0;
-  const auto          show_original = [&](auto*, int32_t entry, bool instant) {
+  UiScaleTransformObject viewer_transform{{&transform_class.klass}};
+  UiScaleCanvasObject    viewer{{&canvas_class.klass},
+                                InstantWarpString("ObjectViewerTemplate_Canvas"),
+                                reinterpret_cast<unity::Transform*>(&viewer_transform)};
+  auto*                  viewer_canvas = reinterpret_cast<CanvasController*>(&viewer);
+  int                    shows         = 0;
+  const auto             show_original = [&](auto*, int32_t entry, bool instant) {
     ++shows;
     Require(entry == 7 && instant, "viewer forwards native Show arguments");
-    Require(model.scale.x == 1.25f && model.scale.y == 1.25f && model.scale.z == 1.25f,
+    Require(UiScaleNear(viewer_transform.scale, {1.25f, 1.25f, 1.25f}),
             "native Show observes the viewer scale already applied");
+    viewer_transform.scale = {4.0f, 5.0f, 6.0f};
   };
   Config::Get().graphics.ui_scale_viewer = 1.25f;
-  CanvasController_Show_Hook(show_original, reinterpret_cast<CanvasController*>(&viewer), 7, true);
-  Require(shows == 1 && model.scale.x == 1.25f && model.scale.y == 1.25f && model.scale.z == 1.25f,
-          "matching viewer canvas scales every axis before native Show");
-  const auto viewer_writes               = model.writes;
+  CanvasController_Show_Hook(show_original, viewer_canvas, 7, true);
+  Require(shows == 1 && UiScaleNear(viewer_transform.scale, {1.25f, 1.25f, 1.25f}),
+          "matching viewer preserves its override when native Show resets the scale");
+  Config::Get().graphics.ui_scale_viewer = .8f;
+  ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
+  Require(UiScaleNear(viewer_transform.scale, {.8f, .8f, .8f}), "an open viewer resizes without another Show");
   Config::Get().graphics.ui_scale_viewer = 0;
-  CanvasController_Show_Hook(show_original, reinterpret_cast<CanvasController*>(&viewer), 7, true);
+  RefreshCanvasUiScales();
+  Require(UiScaleNear(viewer_transform.scale, {4.0f, 5.0f, 6.0f}), "zero restores the reused viewer's native scale");
+  const auto viewer_writes = viewer_transform.writes;
+  const auto native_show   = [&](auto*, int32_t, bool) { ++shows; };
+  CanvasController_Show_Hook(native_show, viewer_canvas, 7, true);
   Config::Get().graphics.ui_scale_viewer = 2;
   viewer.name                            = InstantWarpString("Other_Canvas");
-  CanvasController_Show_Hook(show_original, reinterpret_cast<CanvasController*>(&viewer), 7, true);
+  CanvasController_Show_Hook(native_show, viewer_canvas, 7, true);
   viewer.name      = InstantWarpString("ObjectViewerTemplate_Canvas");
   viewer.transform = nullptr;
-  CanvasController_Show_Hook(show_original, reinterpret_cast<CanvasController*>(&viewer), 7, true);
-  Require(shows == 4 && model.writes == viewer_writes,
+  CanvasController_Show_Hook(native_show, viewer_canvas, 7, true);
+  Require(shows == 4 && viewer_transform.writes == viewer_writes,
           "zero, unrelated canvas and missing transform always keep native Show without an override");
 
   Require(UiScaleRenderFactor(0, .75f, 1.5f) == .75f && UiScaleRenderFactor(10, .75f, 1.5f) == 5
@@ -570,6 +586,15 @@ void UiScaleNativeCases(std::string_view mode)
   Require(IsHudScaleCanvas(reinterpret_cast<CanvasController*>(&interaction),
                            reinterpret_cast<unity::RectTransform*>(&menu_rect)),
           "native map interaction rendering remains HUD when its transient context is cleared");
+  interaction.name     = InstantWarpString("Generic_Canvas");
+  ui_scale_hud_factor  = .5f;
+  ui_scale_menu_factor = 1.0f;
+  CanvasController_Show_Hook(
+      [&](auto*, int32_t, bool) { interaction.context = reinterpret_cast<il2cpp::Object*>(&navigation_context); },
+      reinterpret_cast<CanvasController*>(&interaction), 7, true);
+  Require(UiScaleNear(menu_rect.transform.scale, {1, 1, 1}) && UiScaleNear(menu_rect.delta, {-20, -40}),
+          "a target canvas that acquires its navigation context during Show takes the HUD scale immediately");
+  ResetUiScaleState();
   UiScaleCanvasObject loading{
       {&canvas_class.klass}, InstantWarpString("Loading_Canvas"), reinterpret_cast<unity::Transform*>(&menu_rect)};
   UiScaleCanvasObject banner{
@@ -578,7 +603,7 @@ void UiScaleNativeCases(std::string_view mode)
   ui_scale_foreground[1] = reinterpret_cast<CanvasController*>(&loading);
   ui_scale_foreground[2] = reinterpret_cast<CanvasController*>(&dialog);
   for (const auto section : {SectionID::Navigation_System, SectionID::Navigation_Galaxy, SectionID::Starbase_Interior,
-                             SectionID::Starbase_Exterior}) {
+                             SectionID::Starbase_Exterior, SectionID::Starbase_Planetary}) {
     ui_scale_section = section;
     ui_scale_foreground_queries.clear();
     const auto foreground = UiScaleConsumerContext();
@@ -658,8 +683,8 @@ void UiScaleNativeCases(std::string_view mode)
   ui_scale_foreground_queries.clear();
   Require(warp_roots.size() == roots, "foreground observation retains no game objects after returning a value target");
   CanvasUiScaleState state;
-  state.owner = il2cpp::GcHandle::Strong(&menu.header);
-  state.rect  = il2cpp::GcHandle::Strong(&menu_rect.transform.header);
+  state.owner     = il2cpp::GcHandle::Strong(&menu.header);
+  state.transform = il2cpp::GcHandle::Strong(&menu_rect.transform.header);
   ui_scale_canvases.push_back(std::move(state));
   ui_scale_hud_factor  = .5f;
   ui_scale_menu_factor = 1.0f;
@@ -685,6 +710,16 @@ void UiScaleNativeCases(std::string_view mode)
   ApplyCanvasUiScale(ui_scale_canvases.back());
   Require(UiScaleNear(menu_rect.transform.scale, {1, 1, 1}) && UiScaleNear(menu_rect.delta, {-20, -40}),
           "matching menu and HUD scales restores the native transform and offsets");
+  menu.name                              = InstantWarpString("ObjectViewerTemplate_Canvas");
+  ui_scale_menu_factor                   = 1.0f;
+  Config::Get().graphics.ui_scale_viewer = .75f;
+  CanvasController_Show_Hook([](auto*, int32_t, bool) {}, reinterpret_cast<CanvasController*>(&menu), 7, true);
+  Require(UiScaleNear(menu_rect.transform.scale, {1.5f, 1.5f, 1.5f}),
+          "the viewer override composes with split canvas compensation exactly once");
+  Config::Get().graphics.ui_scale_viewer = 0.0f;
+  RefreshCanvasUiScales();
+  Require(UiScaleNear(menu_rect.transform.scale, {2, 2, 2}) && UiScaleNear(menu_rect.delta, {-810, -470}),
+          "resetting an open viewer removes only its own override and preserves split viewport geometry");
   ResetUiScaleState();
   Require(warp_roots.size() == roots, "layout reset releases both observed canvas handles");
 

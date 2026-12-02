@@ -201,7 +201,7 @@ fr_scale = 2.0
 transition_time = 0.01
 
 # Map HUD scale override; 0.0 keeps the game's own HUD scale.
-# Scale shortcuts (Page Up/Down by default) adjust this in map views, including docked side chat.
+# Includes map target cards and docked side chat. Page Up/Down adjusts the scale in map views.
 # Values are multipliers: 1.0 = 100%, 0.8 = 80%. In-game Edit accepts 0.0 to 2.0; Apply confirms the change.
 ui_scale = 0.0
 
@@ -214,11 +214,11 @@ ui_scale_menu = 0.0
 ui_scale_ship = 1.0
 
 # Shared scale-shortcut step; 0.05 changes HUD/Menu/Ship scale by five percentage points (default).
-# Viewer shortcuts use a quarter step. In-game Edit accepts 0.01 to 0.5.
+# Each press applies one step. Viewer shortcuts use a quarter step. In-game Edit accepts 0.01 to 0.5.
 ui_scale_step = 0.05
 
-# Ship/officer viewer model multiplier; 1.2 = 120% (default), 0.0 leaves scaling to the game.
-# In-game Edit accepts 0.0 to 3.0. Reopen the viewer after changing this setting.
+# Ship/officer viewer scale; 1.2 = 120% (default), 0.0 restores the game's scale.
+# In-game Edit accepts 0.0 to 3.0. Changes apply to open viewers too.
 ui_scale_viewer = 1.2
 
 # Replace local-player system fleet letters with their current mod ship shortcuts.
@@ -261,7 +261,7 @@ zoom_label_base_threshold = 0.5
 # Subgroup: Keyboard
 # ------------------
 
-# This controls the zoom speed when using Q/E in System View, defaults to 350
+# Controls the size of a single Q/E zoom step in System View. The step is 1/60 of this value.
 keyboard_zoom_speed = 350.0
 
 # Controls mouse/touch and keyboard panning speed in System view only.

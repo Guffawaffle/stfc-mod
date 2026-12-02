@@ -489,7 +489,9 @@ std::optional<toml::table> ReadSettingsFile(std::string_view                    
     const auto path = settings_path.u8string();
     return toml::parse_file(std::string_view(reinterpret_cast<const char*>(path.data()), path.size()));
   } catch (const toml::parse_error& e) {
-    spdlog::warn("could not parse {}: {}; {}", File::Config(), e.description(), instead);
+    const auto position = e.source().begin;
+    spdlog::warn("could not parse {} at line {}, column {}: {}; {}", File::Config(), position.line, position.column,
+                 e.description(), instead);
   } catch (const std::exception& e) {
     spdlog::warn("could not read {}: {}; {}", File::Config(), e.what(), instead);
   }

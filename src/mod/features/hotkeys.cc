@@ -76,22 +76,14 @@ template <spdlog::level::level_enum Level> void SetLogLevel()
 struct SettingShortcut {
   Action shortcut;
   void (*run)();
-  // Held shortcuts repeat every frame while the keys are down; the rest fire once per press.
-  bool held = false;
 };
-
-struct ScaleShortcutPress {
-  Action         action;
-  UiScaleContext context;
-};
-std::optional<ScaleShortcutPress> scale_shortcut_press;
 
 // Shortcuts that change a setting. The game sees their keys too. The first pressed one runs.
 constexpr SettingShortcut kSettingShortcuts[] = {
-    {Action::kUiShipScaleUp, [] { AdjustUiShipScale(true); }, true},
-    {Action::kUiShipScaleDown, [] { AdjustUiShipScale(false); }, true},
-    {Action::kUiViewerScaleUp, [] { AdjustUiViewerScale(true); }, true},
-    {Action::kUiViewerScaleDown, [] { AdjustUiViewerScale(false); }, true},
+    {Action::kUiShipScaleUp, [] { AdjustUiShipScale(true); }},
+    {Action::kUiShipScaleDown, [] { AdjustUiShipScale(false); }},
+    {Action::kUiViewerScaleUp, [] { AdjustUiViewerScale(true); }},
+    {Action::kUiViewerScaleDown, [] { AdjustUiViewerScale(false); }},
     {Action::kToggleAutoConfirmInstantWarp, CycleInstantWarpConfirmation},
     {Action::kTogglePreviewLocate,
      ToggleSetting<&Config::ui, &Config::Ui::disable_preview_locate, gameplay_settings::Boolean::PreviewLocate>},
@@ -116,21 +108,18 @@ constexpr SettingShortcut kSettingShortcuts[] = {
     {Action::kReloadSettings, [] { Config::Reload(); }},
 };
 
-bool SettingShortcuts(const std::optional<ScaleShortcutPress>& previous)
+bool SettingShortcuts()
 {
   for (const auto action : {Action::kUiScaleUp, Action::kUiScaleDown}) {
-    if (!Shortcut::IsPressed(action))
+    if (!Shortcut::IsDown(action))
       continue;
     const auto context = CurrentUiScaleContext();
-    if (context.group != UiScaleGroup::None
-        && (Shortcut::IsDown(action) || (previous && previous->action == action && previous->context == context))) {
-      scale_shortcut_press = ScaleShortcutPress{action, context};
+    if (context.group != UiScaleGroup::None)
       AdjustUiScale(action == Action::kUiScaleUp, context.group);
-    }
     return true;
   }
   for (const auto& setting : kSettingShortcuts) {
-    if (setting.held ? Shortcut::IsPressed(setting.shortcut) : Shortcut::IsDown(setting.shortcut)) {
+    if (Shortcut::IsDown(setting.shortcut)) {
       setting.run();
       return true;
     }
@@ -521,9 +510,6 @@ void ShowSettings()
 
 bool HandleShortcuts()
 {
-  // Only uninterrupted, eligible dispatch retains a held scale key. Any other input owner retires it;
-  // opening/closing a screen or leaving a text field requires a fresh press to acquire that screen.
-  const auto previous_scale_press = std::exchange(scale_shortcut_press, std::nullopt);
   // Capture also owns mode toggles, awaited buttons, ship selection and Escape. Let native UI keep its Update.
   if (Shortcut::CaptureBlocksShortcuts()) {
     RetireEscapeInput();
@@ -619,22 +605,15 @@ bool HandleShortcuts()
       return true;
     // Frozen PLAY puts Manage Ships after the entire settings else-if chain.
     // Both keep native Update; a shared chord must still execute only the first.
-    if (!SettingShortcuts(previous_scale_press))
+    if (!SettingShortcuts())
       LateScreenShortcut();
   }
 
   return FleetActionShortcuts() || SwallowEscape();
 }
 
-const Feature kHotkeys{"Hotkeys",
-                       &Config::Patches::hotkeyhooks,
-                       InstallHotkeys,
-                       nullptr,
-                       InstallRequirement::kOptional,
-                       [] {
-                         ResetHotkeys();
-                         scale_shortcut_press.reset();
-                       }};
+const Feature kHotkeys{"Hotkeys", &Config::Patches::hotkeyhooks, InstallHotkeys,
+                       nullptr,   InstallRequirement::kOptional, ResetHotkeys};
 const Feature kKeyboardConfirm{"KeyboardConfirm", &Config::Patches::hotkeyhooks, InstallKeyboardConfirm};
 const Feature kSettingsTutorialInput{"SettingsTutorialInput",       &Config::Patches::hotkeyhooks,
                                      InstallSettingsTutorialInput,  SettingsTutorialInputFrame,
