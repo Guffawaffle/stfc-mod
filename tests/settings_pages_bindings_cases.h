@@ -123,8 +123,8 @@ void SettingsPageBindingObservations()
   Require(!font->TryHasCharacter(0x1F512), "a glyph lookup exception permits a text-only title fallback");
   settings_font_throws = false;
   Il2CppObject missing_font{&object_class.klass};
-  Require(!reinterpret_cast<unity::TMP_FontAsset*>(&missing_font)->TryHasCharacter(0x1F512),
-          "a missing optional glyph method permits a text-only title fallback");
+  Require(!reinterpret_cast<il2cpp::Object*>(&missing_font)->As<unity::TMP_FontAsset>(),
+          "an unrelated object is rejected before the optional typed font probe");
   auto& provider  = Define("Digit.Client.UI", "IDataContextProvider", IL2CPP_TYPE_CLASS, &object_class);
   auto& widget    = Define("Digit.Client.UI", "Widget", IL2CPP_TYPE_CLASS, &object_class);
   auto& generic   = Define("Digit.Client.UI", "Widget`1", IL2CPP_TYPE_CLASS, &widget);
