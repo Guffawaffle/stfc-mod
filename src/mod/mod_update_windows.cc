@@ -1766,6 +1766,17 @@ namespace
     return {history.previous_package.version, {}, OfflineSelectionIdentity(history, target)};
   }
 
+  void SetRecoveryText(HWND control, std::wstring_view text)
+  {
+    std::wstring display;
+    for (const auto character : text) {
+      if (character == L'\n' && (display.empty() || display.back() != L'\r'))
+        display += L'\r';
+      display += character;
+    }
+    SetWindowTextW(control, display.c_str());
+  }
+
   LRESULT CALLBACK RecoveryWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
   {
     auto* state = reinterpret_cast<OfflineWindow*>(GetWindowLongPtrW(window, GWLP_USERDATA));
@@ -1784,21 +1795,21 @@ namespace
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         return child;
       };
-      state->label =
-          control(L"EDIT", state->text.c_str(), ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP,
-                  18, 16, 584, 232, 0);
+      state->label = control(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, 18,
+                             16, 584, 232, 0);
+      SetRecoveryText(state->label, state->text);
       state->restore = control(L"BUTTON", state->selection.empty() ? L"Check again" : L"Restore previous version",
                                BS_PUSHBUTTON | WS_TABSTOP, 18, 264, 198, 34, 1);
-      control(L"BUTTON", L"Open official downloads", BS_PUSHBUTTON | WS_TABSTOP, 232, 264, 198, 34, 2);
-      control(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, 446, 264, 152, 34, 3);
+      control(L"BUTTON", L"Open official downloads", BS_PUSHBUTTON | WS_TABSTOP, 232, 264, 198, 34, 4);
+      control(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, 446, 264, 152, 34, IDCANCEL);
       return 0;
     }
     if (message == WM_COMMAND && HIWORD(wparam) == BN_CLICKED) {
-      if (LOWORD(wparam) == 2) {
+      if (LOWORD(wparam) == 4) {
         OpenRecoveryDownloads();
         return 0;
       }
-      if (LOWORD(wparam) == 3)
+      if (LOWORD(wparam) == IDCANCEL)
         SendMessageW(window, WM_CLOSE, 0, 0);
       if (LOWORD(wparam) == 1 && !state->busy && !state->completed) {
         const bool inspect = state->selection.empty();
@@ -1812,7 +1823,7 @@ namespace
           return 0;
         state->busy = true;
         EnableWindow(state->restore, FALSE);
-        SetWindowTextW(
+        SetRecoveryText(
             state->label,
             inspect ? L"Checking the retained backup and current installation..."
                     : L"Verifying and restoring the previous signed mod version...\nPlease keep this window open.");
@@ -1849,8 +1860,8 @@ namespace
           state->selection.clear();
           SetWindowTextW(state->restore, L"Check again");
           EnableWindow(state->restore, TRUE);
-          SetWindowTextW(state->label,
-                         L"The recovery worker could not start. Choose Check again, or use the official downloads.");
+          SetRecoveryText(state->label,
+                          L"The recovery worker could not start. Choose Check again, or use the official downloads.");
         }
       }
       return 0;
@@ -1861,7 +1872,7 @@ namespace
       state->busy = false;
       SetWindowTextW(state->restore, state->selection.empty() ? L"Check again" : L"Restore previous version");
       EnableWindow(state->restore, !state->completed);
-      SetWindowTextW(state->label, Wide(state->result).c_str());
+      SetRecoveryText(state->label, Wide(state->result));
       return 0;
     }
     if (message == WM_CLOSE) {

@@ -68,6 +68,7 @@ struct HiddenRecoveryWindow {
         MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
     }
     assert(!state.busy && !state.completed && IsWindowEnabled(state.restore));
+    assert(SendMessageW(state.label, EM_GETLINECOUNT, 0, 0) >= 3);
   }
 };
 
@@ -531,7 +532,11 @@ int Cases(int argc, char** argv)
     {
       const auto           original_selection = selected;
       HiddenRecoveryWindow recovery;
+      recovery.state.text = L"Installation:\nC:\\fixture\\game\n\nInstalled: 2.5.0";
       recovery.Create(recovery_directory);
+      assert(SendMessageW(recovery.state.label, EM_GETLINECOUNT, 0, 0) == 4);
+      SetRecoveryText(recovery.state.label, L"Already\r\nWindows\nlines");
+      assert(SendMessageW(recovery.state.label, EM_GETLINECOUNT, 0, 0) == 3);
       write_fixture(prior_path, "damaged disposable backup");
       recovery.CheckAgain();
       assert(recovery.state.selection.empty() && recovery.state.result.starts_with("Recovery stopped:"));
@@ -553,6 +558,10 @@ int Cases(int argc, char** argv)
       assert(read_target() == "changed damaged target, retained exactly");
       auto previous = OpenRegular(prior_path);
       assert(ReadBytes(previous.Get(), mod_updates::max_windows_update_bytes) == prior_bytes);
+      assert(GetDlgItem(recovery.window, IDCANCEL) && GetDlgItem(recovery.window, 4));
+      SendMessageW(recovery.window, WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), 0);
+      assert(!IsWindow(recovery.window));
+      recovery.window = nullptr;
       std::cout << "Hidden recovery window: failed inspection, enabled retry and fresh selection passed.\n";
     }
     write_fixture(recovery_installation.dll, signed_bytes);
