@@ -266,6 +266,26 @@ int Cases(int argc, char** argv)
     const auto fixture     = FromUtf8Path(argv[1]);
     auto       signed_file = OpenRegular(fixture);
     VerifyCandidate(fixture, signed_file.Get(), released);
+    SignatureTrust publisher_trust(fixture, signed_file.Get());
+    auto*          publisher_data = WTHelperProvDataFromStateData(publisher_trust.state.hWVTStateData);
+    auto*          publisher      = WTHelperGetProvSignerFromChain(publisher_data, 0, FALSE, 0);
+    assert(build_identity::windows::IsUpdatePublisher(publisher));
+    assert(!build_identity::windows::IsUpdatePublisher(nullptr));
+    auto wrong_publisher    = *publisher;
+    wrong_publisher.dwError = TRUST_E_FAIL;
+    assert(!build_identity::windows::IsUpdatePublisher(&wrong_publisher));
+    wrong_publisher             = *publisher;
+    wrong_publisher.csCertChain = 1;
+    assert(!build_identity::windows::IsUpdatePublisher(&wrong_publisher));
+    auto wrong_chain =
+        std::vector<CRYPT_PROVIDER_CERT>(publisher->pasCertChain, publisher->pasCertChain + publisher->csCertChain);
+    wrong_chain.back().pCert     = publisher->pasCertChain[0].pCert;
+    wrong_publisher              = *publisher;
+    wrong_publisher.pasCertChain = wrong_chain.data();
+    assert(!build_identity::windows::IsUpdatePublisher(&wrong_publisher));
+    assert(!build_identity::windows::HasCertificateUsage(publisher->pasCertChain[0].pCert, "1.2.3.4"));
+    assert(!build_identity::windows::HasCertificateUsage(publisher->pasCertChain[publisher->csCertChain - 1].pCert,
+                                                         build_identity::windows::update_profile_eku));
     // The Pre signing contract retains the CI DLL's core ProductVersion and zero fourth numeric component.
     // Its numeric resource may match a Pre, but its authenticated label must not.
     VerifyVersion(fixture, prerelease);
@@ -341,11 +361,44 @@ int Cases(int argc, char** argv)
       assert(asset);
       const Package prior_package{asset->tag, asset->version, asset->source_commit, asset->sha256,
                                   asset->profiles_revision};
-      rejects([&] { VerifyCandidate(prior_fixture, prior_source.Get(), prior_package); });
+      VerifyCandidate(prior_fixture, prior_source.Get(), prior_package);
       SignatureTrust other_signer(prior_fixture, prior_source.Get());
-      assert(other_signer.status == ERROR_SUCCESS); // A valid signature remains distinct from our restore pin.
+      assert(other_signer.status == ERROR_SUCCESS);
       other_signed_bytes = ReadBytes(prior_source.Get(), mod_updates::max_windows_update_bytes);
-      std::cout << "The older certificate release is refused without extending production publisher pins.\n";
+      std::cout << "The older certificate release retains its verified publisher profile.\n";
+    }
+    // Optional rotated fixture plus explicit tag, version, source and SHA256. These
+    // are supplied by the caller's retained receipt, never inferred from the DLL.
+    if (argc == 7) {
+      const auto    rotated_path = FromUtf8Path(argv[2]);
+      auto          rotated_file = OpenRegular(rotated_path);
+      const Package rotated{argv[3], argv[4], argv[5], argv[6], STFC_PROFILES_SOURCE_REVISION};
+      VerifyCandidate(rotated_path, rotated_file.Get(), rotated);
+      SignatureTrust rotated_trust(rotated_path, rotated_file.Get());
+      auto*          rotated_data   = WTHelperProvDataFromStateData(rotated_trust.state.hWVTStateData);
+      auto*          rotated_signer = WTHelperGetProvSignerFromChain(rotated_data, 0, FALSE, 0);
+      assert(build_identity::windows::IsUpdatePublisher(rotated_signer));
+      const auto fingerprint = [](PCCERT_CONTEXT certificate) {
+        std::array<BYTE, 32> value{};
+        DWORD                length = static_cast<DWORD>(value.size());
+        assert(CryptHashCertificate2(L"SHA256", 0, nullptr, certificate->pbCertEncoded, certificate->cbCertEncoded,
+                                     value.data(), &length)
+               && length == value.size());
+        return value;
+      };
+      assert(fingerprint(publisher->pasCertChain[0].pCert) != fingerprint(rotated_signer->pasCertChain[0].pCert));
+      const auto rotated_bytes = ReadBytes(rotated_file.Get(), mod_updates::max_windows_update_bytes);
+      write_fixture(recovery_installation.dll, rotated_bytes);
+      auto rotated_record                  = make_record(released);
+      rotated_record["current"]["package"] = PackageJson(rotated);
+      PublishRecovery(recovery_directory, recovery_installation.identity, rotated_record);
+      {
+        auto ready = ReadRecovery(recovery_installation);
+        assert(ready.current_package.sha256 == rotated.sha256 && ready.previous_package.sha256 == released.sha256);
+      }
+      write_fixture(recovery_installation.dll, signed_bytes);
+      other_signed_bytes = rotated_bytes;
+      std::cout << "Rotated signer admission and current/previous recovery across certificate renewals passed.\n";
     }
     // PE CheckSum is outside Authenticode's image digest. This disposable same-version variant exercises
     // distinct byte identities while still requiring real WinTrust/source/version/Profiles verification.

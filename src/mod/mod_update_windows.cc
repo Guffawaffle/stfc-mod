@@ -7,6 +7,7 @@
 #include "release_package.h"
 #include "version.h"
 #include "windows_signed_description.h"
+#include "windows_signed_publisher.h"
 
 #if STFC_PROFILES_HOST
 #include <stfc_profiles/catalog.h>
@@ -49,10 +50,9 @@ namespace
 #else
   constexpr std::string_view update_profiles_revision{};
 #endif
-  constexpr std::string_view update_certificate  = "fe10adb7d5c7905389fbff08594ca3e658e30705";
-  constexpr wchar_t          update_folder[]     = L".stfc-mod-update-science";
-  constexpr wchar_t          recovery_shortcut[] = L"Recover STFC Mod.lnk";
-  constexpr wchar_t          recovery_hosts[]    = L"recovery-hosts";
+  constexpr wchar_t update_folder[]     = L".stfc-mod-update-science";
+  constexpr wchar_t recovery_shortcut[] = L"Recover STFC Mod.lnk";
+  constexpr wchar_t recovery_hosts[]    = L"recovery-hosts";
 
   [[noreturn]] void Refuse(const char* reason)
   { throw std::runtime_error(reason); }
@@ -451,12 +451,8 @@ namespace
     auto* signer = data ? WTHelperGetProvSignerFromChain(data, 0, FALSE, 0) : nullptr;
     Require(signer && !signer->dwError && signer->csCertChain && signer->pasCertChain && signer->pasCertChain[0].pCert,
             "Windows returned no verified publisher certificate.");
-    std::array<unsigned char, 20> fingerprint{};
-    DWORD                         length = static_cast<DWORD>(fingerprint.size());
-    Require(CertGetCertificateContextProperty(signer->pasCertChain[0].pCert, CERT_SHA1_HASH_PROP_ID, fingerprint.data(),
-                                              &length)
-                && length == fingerprint.size() && Hex(fingerprint.data(), fingerprint.size()) == update_certificate,
-            "The signed DLL's publisher certificate does not match the reviewed update certificate.");
+    Require(build_identity::windows::IsUpdatePublisher(signer),
+            "The signed DLL does not match the reviewed Microsoft signing profile and publisher.");
     Require(signer->csCounterSigners && signer->pasCounterSigners,
             "The update has no Windows-verified signing timestamp.");
     bool timestamp = false;
