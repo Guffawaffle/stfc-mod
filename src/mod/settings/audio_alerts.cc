@@ -9,7 +9,7 @@
 #include "features/fleet_notification_settings.h"
 
 #include "audio_file_picker.h"
-#include "file_picker_task.h"
+#include "background_task.h"
 #include "frame.h"
 #include "native_controls.h"
 #include "runtime_config.h"
@@ -63,6 +63,12 @@ namespace
     alert.observed_known = true;
     if (!NotificationSoundFromName(cue.source))
       alert.custom = cue;
+  }
+
+  void PreviewAlert(Alert& alert)
+  {
+    if (alert.available() && alert.cue().enabled())
+      PlayNotificationSound(alert.cue(), AudioCoalescing::None);
   }
 
   void RefreshAudioPage()
@@ -122,7 +128,7 @@ namespace
           RefreshAudioPage();
           return;
         }
-        s_loading    = RunFilePickerTask([path = std::move(path)] { return LoadNotificationAudio(path, {}); });
+        s_loading    = mod_tasks::RunBackground([path = std::move(path)] { return LoadNotificationAudio(path, {}); });
         alert.status = "Loading sound...";
         RefreshAudioPage();
       }
@@ -145,6 +151,7 @@ namespace
         if (alert.fleet)
           RefreshFleetNotificationAudio();
         runtime_config::SaveSetting("audio", alert.key.c_str(), alert.cue().source);
+        PreviewAlert(alert);
       } else {
         alert.status = "Selection discarded; the alert changed or became unavailable";
       }
@@ -221,7 +228,8 @@ namespace
         s_discard_pending = true;
       persist(value);
     };
-    alert.choice  = std::make_unique<ChoiceSetting>(std::move(definition), std::move(labels));
+    alert.choice  = std::make_unique<ChoiceSetting>(std::move(definition), std::move(labels), ChoiceMode::Single,
+                                                    [&alert] { PreviewAlert(alert); });
     alert.preview = {page + ".preview", "Preview sound",
                      [&alert](std::size_t) {
                        return ActionSetting::Presentation{"Preview sound", "Play", "",
@@ -229,8 +237,8 @@ namespace
                                                               && alert.cue().enabled()};
                      },
                      [&alert](std::size_t) {
-                       if (s_pending != &alert && alert.available() && alert.cue().enabled())
-                         PlayNotificationSound(alert.cue());
+                       if (s_pending != &alert)
+                         PreviewAlert(alert);
                      }};
     alert.choose  = {page + ".custom", "Custom sound",
                      [&alert](std::size_t) {

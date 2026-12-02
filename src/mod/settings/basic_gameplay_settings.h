@@ -46,7 +46,7 @@ inline constexpr std::array<Key, static_cast<std::size_t>(Boolean::Count)> boole
 inline constexpr const Key&                                                Identity(Boolean option)
 { return booleans.at(static_cast<std::size_t>(option)); }
 
-enum class Scale : std::size_t { Interface, Viewer, Ship, Count };
+enum class Scale : std::size_t { Interface, Viewer, Ship, Menu, Count };
 struct ScaleDefinition {
   Key   identity;
   float maximum;
@@ -57,6 +57,7 @@ inline constexpr std::array<ScaleDefinition, static_cast<std::size_t>(Scale::Cou
     {{"graphics", "ui_scale", std::chrono::milliseconds(250)}, 2.0f, 1.0f, true},
     {{"graphics", "ui_scale_viewer", std::chrono::milliseconds(250)}, 2.0f, 0.25f, true},
     {{"graphics", "ui_scale_ship", std::chrono::milliseconds(250)}, 20.0f, 1.0f, false},
+    {{"graphics", "ui_scale_menu", std::chrono::milliseconds(250)}, 2.0f, 1.0f, true},
 }};
 struct ScaleChange {
   bool  applied;
@@ -66,10 +67,18 @@ template <class Submit> ScaleChange AdjustScale(float& value, float step, bool u
 {
   const auto& definition = scales.at(static_cast<std::size_t>(option));
   const auto  previous   = value;
+  if (!std::isfinite(previous) || !std::isfinite(step) || step <= 0.0f)
+    return {false, previous, previous, previous};
   if (definition.zero_is_native && value == 0.0f)
     return {false, previous, previous, previous};
   const auto requested = value + (up ? 1.0f : -1.0f) * step * definition.step_multiplier;
-  value                = std::clamp(requested, 0.1f, definition.maximum);
+  if (!std::isfinite(requested) || requested == previous)
+    return {false, previous, requested, previous};
+  const auto bounded = std::clamp(requested, 0.1f, definition.maximum);
+  // Exact settings can exceed shortcut limits. A bound must never reverse the requested direction.
+  if (bounded == previous || (up ? bounded < previous : bounded > previous))
+    return {false, previous, requested, previous};
+  value = bounded;
   submit(definition.identity, config_number::ForToml(value)); // Lossless float; no display rounding.
   return {true, previous, requested, value};
 }

@@ -90,8 +90,44 @@ The English example tracks the current code. Translations can lag behind.
 
 Settings reload after you save the file. To reload manually, press `CTRL-SHIFT-F6`.
 Changes under `[patches]` require a game restart.
-Shortcuts that adjust settings during play do not save those changes to your TOML file.
-The one exception is Shift+click pinning in the ship dock, which rewrites only the `pinned_ships` line under `[ui]`.
+Mod Settings and supported adjustment shortcuts use the current saving mode.
+Session-only mode keeps new edits in memory; switching back to saving applies
+only to later edits. Manual TOML edits still reload in either mode.
+
+## Updating and recovery
+
+Version 2.6 adds manual mod installation from **Settings → Mod Settings →
+Updates** on Windows and **Mod update** in the Mac launcher. Checks follow stable
+Release versions. An installed preview waits for a newer stable release;
+ordinary checks never offer a downgrade.
+
+On Windows, choose **Download**, then **Restart** once the signed package is
+verified. The game closes and restarts with the same profile and settings. Close
+other game sessions using that installation first. On Mac, download and verify
+the complete signed launcher, quit the selected game, install, then reopen the
+launcher. Checks and downloads offer **Cancel transfer** until verification
+starts. The game updater remains a separate control.
+
+Automatic checks keep their existing opt-in; they do not download or install
+updates automatically. Channel selection is reserved for a later rollout.
+Existing saved channel choices are retained but inactive in this release.
+
+**More options → Previous version → Restore** is available when a retained
+previous package passes verification. Windows also creates **Recover STFC
+Mod.lnk** beside `prime.exe`: close all game sessions, open it, and restore a
+verified backup without starting the game. After a refusal, fix the reported
+issue and choose **Check again** to revalidate. It does not relaunch the game for
+you. If a verified restore is unavailable, reinstall an official download using
+the platform steps above. Keep your existing profile folders and TOML files.
+
+Windows updates that require a different Profiles component remain manual
+installs. Mac replaces its bundled component with the complete app; a revision
+change can make the previous app unavailable through Restore. DEV builds remain
+manual installs. The Windows single-DLL manual download remains supported.
+Interruption and power-loss recovery are still being qualified;
+atomic replacement alone does not guarantee usable restore history.
+Mac update and restore still need a player check. Restore between two different
+published releases is also awaiting verification.
 
 ## Fix installation problems
 

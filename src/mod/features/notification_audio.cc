@@ -137,7 +137,7 @@ void SetNotificationAudioCoalescing(AudioCoalescing mode)
 void PlayNotificationSound(NotificationSound sound)
 { PlayNotificationSound(NotificationAudioCue(sound)); }
 
-void PlayNotificationSound(const NotificationAudioCue& cue)
+void PlayNotificationSound(const NotificationAudioCue& cue, std::optional<AudioCoalescing> coalescing)
 {
   // The native asynchronous player can borrow these bytes beyond this call and a settings reload.
   static std::mutex                                  playback_mutex;
@@ -145,7 +145,7 @@ void PlayNotificationSound(const NotificationAudioCue& cue)
   static NotificationSound                           current_sound = NotificationSound::kNone;
   static AudioCoalescingWindow                       window;
   std::scoped_lock                                   lock(playback_mutex);
-  const auto                                         mode = NotificationAudioCoalescing();
+  const auto                                         mode = coalescing.value_or(NotificationAudioCoalescing());
   const auto                                         now  = AudioCoalescingWindow::Clock::now();
   if (window.Suppress(mode, false, now))
     return;

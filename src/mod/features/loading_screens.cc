@@ -322,7 +322,8 @@ void ShowLoginWelcome(LoginSequence* sequence)
   auto* label  = rect && object ? object->AddComponent<unity::TextMeshProUGUI>() : nullptr;
   if (!label || rect->parent() != parent)
     return;
-  rect->Place({0.12f, 0.22f}, {0.88f, 0.30f}, {0.5f, 0.5f}, {0, 0}, {0, 0});
+  // Keep a separate, wrapping band above the native loading-tip card.
+  rect->Place({0.12f, 0.40f}, {0.88f, 0.52f}, {0.5f, 0.5f}, {0, 0}, {0, 0});
   if (!label->TryCall<"set_font">(font.Get<il2cpp::Object>()) || !label->TryCall<"set_fontSize">(20.0f)
       || !label->TryCall<"set_alignment">(unity::TMP_Text::Alignment::Center)
       || !label->TryCall<"set_color">(unity::Color{1, 1, 1, 1}) || !label->TryCall<"set_raycastTarget">(false)

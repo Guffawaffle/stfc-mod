@@ -1,6 +1,7 @@
 // PLAY's configuration controls, adapted to the foundation's nested Config and existing feature/save owners.
 // Shared settings catalog; shortcut and custom-file workflows have their own adapters.
 #include "config_settings.h"
+#include "basic_gameplay_settings.h"
 #include "config.h"
 #include "config_filters.h"
 #include "config_number.h"
@@ -93,29 +94,52 @@ namespace
                                           const char* unit, Serialize serialize)
   {
     // Lazy initialization avoids reading Config or the game during catalog construction.
-    auto               requested = std::make_shared<std::optional<T>>();
-    ValueDefinition<T> definition{std::string("community_mod.") + section + "." + key, label,
-                                  [read, requested, available, timing] {
-                                    if (!available())
-                                      return ValueReadResult<T>{};
-                                    if (timing == Timing::Restart && !*requested)
-                                      *requested = read();
-                                    return ValueReadResult<T>::Known(timing == Timing::Restart ? **requested : read(),
-                                                                     1);
-                                  },
-                                  [write, requested, available, timing](T value, uint64_t generation) {
-                                    if (generation != 1 || !available())
-                                      return ApplyResult::Rejected;
-                                    if (timing == Timing::Restart)
-                                      *requested = std::move(value);
-                                    else if (!write(value))
-                                      return ApplyResult::Rejected;
-                                    return ApplyResult::Applied;
-                                  }};
+    struct Requested {
+      std::optional<T> value;
+      uint64_t         generation = 0;
+    };
+    auto       requested = std::make_shared<Requested>();
+    const auto current   = [read] {
+      if constexpr (std::is_invocable_v<Read, const Config&>)
+        return read(Config::Get());
+      else
+        return read();
+    };
+    ValueDefinition<T> definition{
+        std::string("community_mod.") + section + "." + key, label,
+        [current, requested, available, timing] {
+          if (!available())
+            return ValueReadResult<T>{};
+          if (timing == Timing::Restart && !runtime_config::SavingEnabled())
+            return ValueReadResult<T>{Availability::Unavailable, {}, 0, UnavailableReason::SavingDisabled};
+          const auto value = current();
+          if (timing != Timing::Restart)
+            return ValueReadResult<T>::Known(value, 1);
+          const auto generation = Config::ActivationGeneration();
+          if (!requested->value || requested->generation != generation) {
+            requested->value      = value;
+            requested->generation = generation;
+          }
+          return ValueReadResult<T>::Known(*requested->value, generation);
+        },
+        [write, requested, available, timing](T value, uint64_t generation) {
+          if (generation != (timing == Timing::Restart ? Config::ActivationGeneration() : 1) || !available()
+              || (timing == Timing::Restart && !runtime_config::SavingEnabled()))
+            return ApplyResult::Rejected;
+          if (timing == Timing::Restart)
+            requested->value = std::move(value);
+          else if (!write(value))
+            return ApplyResult::Rejected;
+          return ApplyResult::Applied;
+        }};
     definition.metadata      = {section, key, help, unit, timing};
     definition.default_value = std::move(default_value);
-    if (timing == Timing::Restart)
-      definition.active_value = [read]() -> std::optional<T> { return read(); };
+    if (timing == Timing::Restart) {
+      if constexpr (std::is_invocable_v<Read, const Config&>)
+        definition.active_value = [read]() -> std::optional<T> { return read(Config::Startup()); };
+      else
+        throw std::invalid_argument("restart setting requires a configuration reader");
+    }
     runtime_config::RegisterSetting(section, key);
     definition.persist = [section, key, serialize](const T& value) {
       runtime_config::RegisterSetting(section, key);
@@ -144,7 +168,7 @@ namespace
                UnavailableReason unavailable = UnavailableReason::Retry)
   {
     auto definition = MakeConfigDefinition<bool>(
-        section, key, label, access(Defaults()), [access] { return access(Config::Get()); },
+        section, key, label, access(Defaults()), [access](const Config& config) { return access(config); },
         [access, changed](bool value) {
           const bool different  = access(Config::Get()) != value;
           access(Config::Get()) = value;
@@ -187,6 +211,40 @@ namespace
     return ExactNumberText(value);
   }
 
+  template <class T> std::string SettingNumberText(T value, std::string_view unit)
+  {
+    auto text = NumberDisplayText(value);
+    if constexpr (std::is_floating_point_v<T>) {
+      if (unit == "multiplier" && value != 0) {
+        text += "×";
+        const T percent = value * T{100};
+        if (std::isfinite(percent))
+          text += " (" + NumberDisplayText(percent) + "%)";
+      }
+    }
+    return text;
+  }
+
+  template <class T> std::string NumberRangeText(T minimum, T maximum)
+  {
+    if constexpr (std::is_floating_point_v<T>) {
+      // Type limits are validation details, not useful player-facing scale suggestions.
+      const bool positive_only = minimum == std::numeric_limits<T>::min();
+      if (maximum == std::numeric_limits<T>::max())
+        return positive_only ? "Enter a finite value greater than zero."
+                             : "Enter a finite value of at least " + NumberDisplayText(minimum) + ".";
+      if (positive_only)
+        return "Enter a value greater than zero and no more than " + NumberDisplayText(maximum) + ".";
+    }
+    auto range = "Allowed range: " + NumberDisplayText(minimum) + " to " + NumberDisplayText(maximum) + ".";
+    if constexpr (std::is_integral_v<T>)
+      range += " Whole numbers only.";
+    return range;
+  }
+
+  const char* UnavailableSettingText(UnavailableReason reason)
+  { return reason == UnavailableReason::SavingDisabled ? "Enable saving for restart-only settings" : "Unavailable"; }
+
   // The PLAY ExactEntry workflow, reusing the current host's page custody.
   template <class Parse>
   void ExactText(PageCatalog& catalog, const char* page, const std::shared_ptr<ValueSetting<std::string>>& setting,
@@ -204,12 +262,9 @@ namespace
     action->default_label = [setting] { return setting->default_value().value_or(""); };
     action->read          = [setting](size_t) {
       const auto observed = setting->Observe();
-      auto       text     = observed.state.known() ? *observed.state.value : "Unavailable";
+      auto       text = observed.state.known() ? *observed.state.value : UnavailableSettingText(observed.state.reason);
       if (text.empty())
         text = "(empty)";
-      const auto status = setting->status_text();
-      if (!status.empty())
-        text += "\n" + status;
       return ActionSetting::Presentation{setting->label(), "Edit", std::move(text), observed.state.known()};
     };
     action->invoke = [setting, parse](size_t) {
@@ -218,9 +273,7 @@ namespace
       if (!observed.state.known() || !native::IsPageVisitCurrent(visit))
         return;
       const auto initial = *observed.state.value;
-      auto       help    = setting->metadata().description;
-      if (const auto value = setting->default_value())
-        help += "\nDefault: " + (value->empty() ? std::string("(empty)") : *value);
+      auto       help    = SettingHelpText(setting->metadata(), setting->default_value().value_or(""));
       OpenTextEntry({.title = setting->label(),
                      .value = initial,
                      .help  = std::move(help),
@@ -269,42 +322,41 @@ namespace
   std::shared_ptr<ActionSetting> ExactNumber(PageCatalog& catalog, const char* page,
                                              const std::shared_ptr<ValueSetting<T>>& setting, T minimum, T maximum)
   {
-    auto action           = Keep<ActionSetting>();
-    action->identity      = setting->id() + ".exact";
-    action->label         = setting->label();
-    action->metadata      = &setting->metadata();
-    action->prepare_reset = [setting] { return PrepareReset(*setting); };
-    action->reset         = [setting] { setting->Reset(setting->Observe()); };
-    action->retry         = [setting] { setting->RetrySave(setting->Observe()); };
-    action->status        = [setting] { return setting->status_text(); };
-    action->save_status   = [setting] { return setting->save_status(); };
-    action->default_label = [setting] {
-      return setting->default_value() ? NumberDisplayText(*setting->default_value()) : "";
+    auto action              = Keep<ActionSetting>();
+    action->identity         = setting->id() + ".exact";
+    action->label            = setting->label();
+    action->metadata         = &setting->metadata();
+    action->prepare_reset    = [setting] { return PrepareReset(*setting); };
+    action->reset            = [setting] { setting->Reset(setting->Observe()); };
+    action->retry            = [setting] { setting->RetrySave(setting->Observe()); };
+    action->status           = [setting] { return setting->status_text(); };
+    action->save_status      = [setting] { return setting->save_status(); };
+    const auto default_label = [setting] {
+      return setting->default_value() ? SettingNumberText(*setting->default_value(), setting->metadata().unit) : "";
     };
-    action->read = [setting](size_t) {
+    action->default_label = default_label;
+    action->read          = [setting](size_t) {
       const auto state = setting->Observe().state;
-      return ActionSetting::Presentation{
-          setting->label(), "Edit", state.known() ? NumberDisplayText(*state.value) : "Unavailable", state.known()};
+      return ActionSetting::Presentation{setting->label(), "Edit",
+                                         state.known() ? SettingNumberText(*state.value, setting->metadata().unit)
+                                                       : UnavailableSettingText(state.reason),
+                                         state.known()};
     };
-    action->invoke = [setting, minimum, maximum](size_t) {
+    action->invoke = [setting, minimum, maximum, default_label](size_t) {
       const auto snapshot = setting->Observe();
       const auto visit    = native::CurrentPageVisit();
       if (!snapshot.state.known() || !native::IsPageVisitCurrent(visit))
         return;
       const auto initial = ExactNumberText(*snapshot.state.value);
-      auto       help    = setting->metadata().description + "\nMinimum: " + ExactNumberText(minimum)
-                           + ". Maximum: " + ExactNumberText(maximum) + ".";
-      if constexpr (std::is_integral_v<T>)
-        help += " Whole numbers only.";
+      const auto range   = NumberRangeText(minimum, maximum);
+      auto       help    = SettingHelpText(setting->metadata(), default_label(), range);
       OpenTextEntry(
           {.title = setting->label(),
            .value = initial,
            .help  = std::move(help),
            .validate =
-               [minimum, maximum](std::string_view text) {
-                 return ParseExactNumber<T>(text, minimum, maximum)
-                            ? std::string{}
-                            : std::string("Enter a valid number in the allowed range.");
+               [minimum, maximum, range](std::string_view text) {
+                 return ParseExactNumber<T>(text, minimum, maximum) ? std::string{} : "Enter a valid number. " + range;
                },
            .commit =
                [setting, snapshot, visit, initial, minimum, maximum](std::string_view text) {
@@ -327,7 +379,7 @@ namespace
               Available slider_enabled = {})
   {
     auto definition = MakeConfigDefinition<T>(
-        section, key, label, access(Defaults()), [access] { return access(Config::Get()); },
+        section, key, label, access(Defaults()), [access](const Config& config) { return access(config); },
         [access, minimum, maximum, apply](T value) {
           if (value < minimum || value > maximum)
             return false;
@@ -419,6 +471,14 @@ void RegisterConfigSettings(PageCatalog& catalog)
                                                                   {"audio", "Audio Alerts"}})
     catalog.AddPage(std::string("community_mod.") + id, label, root);
 
+  Boolean(
+      catalog, root, "control", "save_settings", "Save changes to TOML",
+      [](auto& value) -> auto& { return value.control.save_settings; }, [] { return true; }, Timing::Live,
+      "Save new setting and shortcut changes to the settings file. Turn off for temporary changes that last until "
+      "the game closes. Manual TOML edits still load and replace temporary values for the keys you edit; unrelated "
+      "edits keep other temporary values. This switch always saves itself. Turning saving back on affects future "
+      "edits only; it does not save previous temporary changes. Restart-only settings require saving.");
+
   const auto hotkeys = Owner("Hotkeys"), zoom = Owner("Zoom"), pan = Owner("Pan"), scale = Owner("UiScale");
   const auto controls = Either(hotkeys, Either(zoom, pan)), extended = Either(hotkeys, zoom);
   const auto protections =
@@ -482,7 +542,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
   FLOAT("camera", graphics, haven_zoom, "Haven zoom-out distance", Owner("HavenZoom"), Live,
         "Zero uses the native Haven limit.", "distance", 0, largest, 6000, 250);
   FLOAT("camera", graphics, interior_zoom_scale, "Station interior zoom-out", Owner("InteriorZoom"), Live,
-        "A multiplier of one uses the native interior limit.", "multiplier", 1, largest, 4, .1f);
+        "Extend the station interior's zoom-out limit. 1.0× (100%) uses the native limit; 2.0× (200%) doubles it.",
+        "multiplier", 1, 4, 4, .1f);
   BOOL("camera", graphics, station_camera_orbit, "Station interior orbit", Owner("InteriorZoom"), Live,
        "Uses the Haven orbit shortcuts. By default, hold middle-mouse and drag to orbit; Alt + middle-mouse resets.");
   FLOAT("camera", graphics, default_system_zoom, "Default system zoom", zoom, Live,
@@ -580,21 +641,27 @@ void RegisterConfigSettings(PageCatalog& catalog)
           ACCESS(ui, streamer_compact_player_ship_labels), streamer_mode::CompactPlayerShipLabelsAvailable,
           "Use Compact for player ship labels in System view. The Compact layout omits names and alliance tags.");
   FLOAT("interface", graphics, ui_scale, "HUD scale", scale, Live,
-        "Scale the map HUD independently of menus. Zero uses native HUD scaling.",
-        "multiplier", 0, largest, 2, .05f);
+        "Scale the map HUD and side chat independently of menus. Scale shortcuts adjust this in map views. Zero uses "
+        "native scaling. Values are multipliers: 1.0 = 100%, 0.8 = 80%. Choose a value, then Apply.",
+        "multiplier", 0, 2, 0, .05f);
   FLOAT("interface", graphics, ui_scale_menu, "Menu scale", scale, Live,
-        "Scale menus and store cards independently of the HUD. Zero uses native menu scaling.",
-        "multiplier", 0, largest, 2, .05f);
+        "Scale menus and store cards independently of the HUD. Scale shortcuts adjust this with a menu in front. Zero "
+        "uses native scaling. Values are multipliers: 1.0 = 100%, 0.8 = 80%. Choose a value, then Apply.",
+        "multiplier", 0, 2, 0, .05f);
   FLOAT("interface", graphics, ui_scale_step, "Scale shortcut step", scale, Live,
-        "Amount added or removed by scale shortcuts.", "multiplier", positive, largest, .5f, .01f);
+        "Shared step for HUD and Menu scale shortcuts. Ship shortcuts use the same step; viewer shortcuts use a "
+        "quarter step. 0.05 changes the multiplier by five percentage points per step.",
+        "multiplier", .01f, .5f, .5f, .01f);
   Number<float>(catalog, "community_mod.interface", "graphics", "ui_scale_ship", "Ship scale",
                 ACCESS(graphics, ui_scale_ship), scale, Timing::Live,
-                "Multiplier for ship models, including ships already loaded.", "multiplier", positive, largest, 3, .05f,
+                "Scale ship models, including ships already loaded. 1.0× = 100%, 0.5× = 50%.", "multiplier", .05f,
+                gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::Ship)].maximum, 3, .05f,
                 SetUiShipScale);
   FLOAT("interface", graphics, ui_scale_viewer, "Viewer scale", scale, ReopenView,
-        "Reopen ship and officer viewers after changing their scale.", "multiplier", 0, largest, 3, .05f);
+        "Scale models in ship and officer viewers. 1.0× = 100%, 1.2× = 120%. Zero leaves viewer scaling to the game.",
+        "multiplier", 0, 3, 3, .05f);
   FLOAT("interface", graphics, fr_scale, "Planet backdrop scale", zoom, Restart,
-        "Restart to avoid rescaling already modified backdrops.", "multiplier", positive, largest, 4, .1f);
+        "Scale planet backdrops. 1.0× = 100%, 2.0× = 200%.", "multiplier", .1f, 4, 4, .1f);
 #if _WIN32
   BOOL("interface", graphics, allow_cursor, "Allow cursor changes", Either(scale, Owner("Cursor")), Live,
        "Allow the game to change the cursor.");
@@ -739,11 +806,11 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("loading", graphics, loader_tip_enabled, "Loading tips", Owner("LoadingTips"), Restart,
        "Show loading tips on supported screens.");
   FLOAT("loading", graphics, loader_logo_scale, "Loading logo scale",
-        Either(Owner("LoginScreen"), Owner("TransitionScreen")), Restart, "Multiplier for the loading-screen logo.",
-        "multiplier", positive, largest, 3, .1f);
+        Either(Owner("LoginScreen"), Owner("TransitionScreen")), Restart,
+        "Scale the loading-screen logo. 1.0× = 100%, 0.5× = 50%.", "multiplier", .1f, 3, 3, .1f);
   auto image                  = Keep<ValueSetting<std::string>>(MakeConfigDefinition<std::string>(
       "graphics", "loader_image", "Loading image path", Defaults().graphics.loader_image,
-      [] { return Config::Get().graphics.loader_image; },
+      [](const Config& config) { return config.graphics.loader_image; },
       [](const std::string& path) {
         Config::Get().graphics.loader_image = path;
         return true;
@@ -763,8 +830,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
   image_action->default_label = [image] { return *image->default_value(); };
   image_action->read          = [image](size_t) {
     const auto value = image->Observe();
-    return ActionSetting::Presentation{image->label(), "Edit", value.state.known() ? *value.state.value : "Unavailable",
-                                       value.state.known()};
+    return ActionSetting::Presentation{
+        image->label(), "Edit", value.state.known() ? *value.state.value : UnavailableSettingText(value.state.reason),
+        value.state.known()};
   };
   loading_image_picker    = Keep<ImageFileSetting>(image, *image_action);
   const auto choose_image = image_action->invoke;
@@ -784,22 +852,46 @@ void RegisterConfigSettings(PageCatalog& catalog)
     }
   };
   catalog.AddAction("community_mod.loading", *image_action);
+  constexpr auto update_more = "community_mod.updates.more";
+  catalog.AddPage(update_more, "More options", "community_mod.updates");
+  catalog.SetSummary("community_mod.updates", [] { return std::string(mod_updates::InstalledVersion()); });
+  auto update_action      = Keep<ActionSetting>();
+  update_action->identity = "community_mod.updates.action";
+  update_action->label    = "Mod update";
+  update_action->read     = [](size_t) { return mod_updates::PrimaryUpdateAction(); };
+  update_action->invoke   = [](size_t) { mod_updates::RunPrimaryUpdateAction(); };
+  catalog.AddAction("community_mod.updates", *update_action);
+  if constexpr (mod_updates::kChannelSelectionEnabled) {
+#if __APPLE__
+    auto update_channel      = Keep<ActionSetting>();
+    update_channel->identity = "community_mod.updates.channel";
+    update_channel->label    = "Update channel";
+    update_channel->read     = [](size_t) {
+      return ActionSetting::Presentation{"Update channel", "", "Choose in Mac launcher", false};
+    };
+    catalog.AddAction("community_mod.updates", *update_channel);
+#else
+    Choice(
+        catalog, "community_mod.updates", "ui", "mod_update_channel", "Update channel", 0,
+        [] { return Config::Get().ui.mod_update_channel == "pre" ? 1 : 0; },
+        [](int value) {
+          Config::Get().ui.mod_update_channel = value == 1 ? "pre" : "release";
+          mod_updates::ChannelPreferenceChanged();
+          return true;
+        },
+        mod_updates::ChannelSelectionAvailable, Timing::Live,
+        "Release offers stable updates. Pre-release includes stable releases and previews, whichever is newer. "
+        "Changing channels never silently downgrades your installed version.",
+        {"Release", "Pre-release"}, {"release", "pre"});
+#endif
+  }
   auto update_version      = Keep<ActionSetting>();
   update_version->identity = "community_mod.updates.version";
   update_version->label    = "Installed mod";
   update_version->read     = [](size_t) {
     return ActionSetting::Presentation{"Installed mod", "", std::string(mod_updates::InstalledVersion()), false};
   };
-  catalog.AddAction("community_mod.updates", *update_version);
-  auto update_check      = Keep<ActionSetting>();
-  update_check->identity = "community_mod.updates.check";
-  update_check->label    = "Check for updates";
-  update_check->read     = [](size_t) {
-    return ActionSetting::Presentation{"Check for updates", "Check now", mod_updates::Status(),
-                                       mod_updates::Available() && !mod_updates::Checking()};
-  };
-  update_check->invoke = [](size_t) { mod_updates::CheckNow(); };
-  catalog.AddAction("community_mod.updates", *update_check);
+  catalog.AddAction(update_more, *update_version);
   auto update_release      = Keep<ActionSetting>();
   update_release->identity = "community_mod.updates.release";
   update_release->label    = "View release";
@@ -808,7 +900,27 @@ void RegisterConfigSettings(PageCatalog& catalog)
     return ActionSetting::Presentation{"Available update", "View release", "", available, available};
   };
   update_release->invoke = [](size_t) { mod_updates::ViewRelease(); };
-  catalog.AddAction("community_mod.updates", *update_release);
+  catalog.AddAction(update_more, *update_release);
+#if _WIN32
+  auto restore      = Keep<ActionSetting>();
+  restore->identity = "community_mod.updates.restore";
+  restore->label    = "Previous version";
+  restore->read     = [](size_t) {
+    return ActionSetting::Presentation{"Previous version", "Restore", mod_updates::PreviousVersionStatus(),
+                                       mod_updates::RestoreAvailable()};
+  };
+  restore->invoke = [](size_t) { mod_updates::ConfirmRestore(); };
+  catalog.AddAction(update_more, *restore);
+#endif
+  auto update_status      = Keep<ActionSetting>();
+  update_status->identity = "community_mod.updates.status";
+  update_status->label    = "Update details";
+  update_status->read     = [](size_t) {
+    return ActionSetting::Presentation{"Update details", "Details", "Verification & recovery",
+                                       mod_updates::DownloadDetailsAvailable()};
+  };
+  update_status->invoke = [](size_t) { mod_updates::ViewDownloadDetails(); };
+  catalog.AddAction(update_more, *update_status);
   Definition ignore_update{"community_mod.updates.ignore", "Ignore this version",
                            [] {
                              return mod_updates::IgnoreAvailable()
@@ -820,10 +932,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
                                                                                : ApplyResult::Rejected;
                            }};
   ignore_update.save_status = [](bool) { return mod_updates::IgnoreSaveStatus(); };
-  catalog.AddBoolean("community_mod.updates", *Keep<BooleanSetting>(std::move(ignore_update)),
-                     mod_updates::IgnoreAvailable);
+  catalog.AddBoolean(update_more, *Keep<BooleanSetting>(std::move(ignore_update)), mod_updates::IgnoreAvailable);
   BOOL("updates", ui, check_for_mod_updates, "Check automatically", mod_updates::Available, Live,
-       "Check GitHub for a new Community Mod release on this channel once a day.");
+       "Check GitHub once a day for a newer Community Mod version on your selected update channel.");
   BOOL("galaxy", graphics, galaxy_extended_selection, "Extended system selection", galaxy_controls::SelectionAvailable,
        Live, "Extend supported Far-tier Galaxy selection.");
   Boolean(catalog, "community_mod.galaxy", "graphics", "galaxy_station_housing", "Station housing",
@@ -1029,8 +1140,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
           return true;
         },
         Owner("InstantWarp"), Timing::ReopenView,
-        "Comma-separated ship names, or * for every ship. Always ask wins, then jump, then warp, then the default. "
-        "Reopen fleet management after changing them."));
+        "Choose confirmation rules for fleet management using comma-separated ship names, or * for every ship. "
+        "Always ask wins, then jump, then warp, then the default."));
     ExactText(catalog, filter_page, setting, [](std::string_view text) -> std::optional<std::string> {
       ShipFilter value;
       return ParseShipFilter(text, value) ? std::optional{FormatShipFilter(value)} : std::nullopt;

@@ -10,6 +10,7 @@
 #include "frame_callbacks.h"
 #include "installation.h"
 #include "mod_updates.h"
+#include "profile_label.h"
 #include "profile_launch.h"
 #include "reload.h"
 #include "runtime_config.h"
@@ -94,6 +95,8 @@ void LogBanner()
     spdlog::info("Initializing STFC Community Mod ({})", VER_PRODUCT_VERSION_STR);
   spdlog::info("");
   spdlog::info("{}", File::Profile().empty() ? "Using standard names" : "Using custom names");
+  if (profile_launch::Requested())
+    spdlog::info("  Profile: {} [{}]", profile_label::SingleLine(File::ProfileDisplayName()), File::Profile());
   spdlog::info("  Log: {}", File::Log());
   spdlog::info("  Cfg: {}", File::Config());
   spdlog::info("  Var: {}", File::Vars());

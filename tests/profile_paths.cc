@@ -259,6 +259,8 @@ bool Requested() noexcept
 { return named; }
 std::string_view Id() noexcept
 { return id; }
+std::string_view DisplayName() noexcept
+{ return "Quasel \xc3\xa9"; }
 const std::filesystem::path& Directory()
 { return directory; }
 } // namespace profile_launch
@@ -326,6 +328,8 @@ try {
             "unavailable named context fell back to ordinary or partial file names");
   } else {
     File::Init();
+    Require(named || (File::ProfileDisplayName().empty() && File::ProfileHeader().empty()),
+            "ordinary or -ccm routing acquired a named-profile label");
     if (mode == "ordinary" || mode == "custom-empty-first" || mode == "custom-missing") {
       Require(File::Config() == "community_patch_settings.toml" && File::Vars() == "community_patch_runtime.vars"
                   && File::Log() == "community_patch.log" && File::Battles() == "patch_battlelogs_sent.json"
@@ -358,6 +362,10 @@ try {
                   && File::Path(File::Battles()) == directory / "logs" / "battles.log" && File::Profile() == id
                   && File::HasCustomNames(),
               "named namespace, precedence or logs directory changed");
+      Require(File::ProfileDisplayName() == profile_launch::DisplayName()
+                  && File::ProfileHeader().find("# Name: Quasel \xc3\xa9\n") != std::string::npos
+                  && File::ProfileHeader().find(std::string("# ID: ") + std::string(id) + "\n") != std::string::npos,
+              "named file labels lost the catalog display-name snapshot or immutable ID");
       auto state = File::Path(File::Config());
       state.replace_extension(".state.json");
       Require(state == directory / "config.state.json", "existing derived state namespace changed");

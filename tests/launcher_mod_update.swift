@@ -1,0 +1,321 @@
+// Feed/manifest/version/path policy and owned temporary staging failures; no network, signing, game or app mutations.
+// macOS: xcrun swiftc -parse-as-library src/launcher/macos/LauncherBuildIdentity.swift
+//   src/launcher/macos/ModUpdate.swift tests/launcher_mod_update.swift -o /tmp/mod-update-tests && /tmp/mod-update-tests
+// Linux Swift: swiftc -parse-as-library src/launcher/macos/ModUpdate.swift tests/launcher_mod_update.swift -o /tmp/mod-update-tests
+import Foundation
+#if os(macOS)
+import Darwin
+#endif
+
+@main struct ModUpdateTests {
+  static func require(_ value: Bool, _ message: String) throws {
+    if !value { throw ModUpdateFailure(message) }
+  }
+
+  static func rejects(_ message: String, _ operation: () throws -> Void) throws {
+    do { try operation() } catch { return }
+    throw ModUpdateFailure("Accepted invalid input: " + message)
+  }
+
+  static func main() async throws {
+    #if os(macOS)
+    if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--exchange-child" {
+      if CommandLine.arguments[2] == "before" { _exit(71) }
+      try ModUpdateExchange(URL(fileURLWithPath: CommandLine.arguments[3]), URL(fileURLWithPath: CommandLine.arguments[4]))
+      _exit(72) // Deliberate abrupt exit: no Swift/Foundation cleanup after activation.
+    }
+    // Cancellation stays sticky across registration and repeated requests.
+    let cancelled = ModUpdateTransfer(limit: 4096)
+    cancelled.cancel(); cancelled.cancel()
+    for _ in 0..<2 {
+      do {
+        _ = try await cancelled.fetch(URL(string: "https://github.com/Guffawaffle/stfc-mod/releases")!)
+        throw ModUpdateFailure("A cancelled transfer resumed successfully")
+      } catch is CancellationError { }
+      cancelled.cancel()
+    }
+    #endif
+    let release = try ModUpdateVersion(tag: "v2.5.0", channel: .release)
+    try require(try ModUpdateVersion(tag: "v2.4.99", channel: .release) < release, "Numeric release ordering")
+    try require(try ModUpdateVersion(tag: "v2.5.0-rc.2", channel: .pre) < release, "RC precedes final release")
+    try require(try ModUpdateVersion(tag: "v1.1.9.5-guffa.13", channel: .release) < release, "Compatibility Release precedes independent versions")
+    try require(try ModUpdateVersion(tag: "v1.1.9.5-guffa.12", channel: .pre) < ModUpdateVersion(tag: "v2.2.0-rc.1", channel: .pre), "Compatibility Pre upgrade")
+    for tag in ["v2.5.0/../other", "v02.5.0", "v2.5", "v2.5.0-dev.1", "v2.5.0-rc.0", "v2.5.0-rc.01"] {
+      try rejects(tag) { _ = try ModUpdateVersion(tag: tag, channel: .pre) }
+    }
+    try rejects("RC on Release") { _ = try ModUpdateVersion(tag: "v2.5.0-rc.1", channel: .release) }
+    try rejects("final on Pre") { _ = try ModUpdateVersion(tag: "v2.5.0", channel: .pre) }
+    let index = Data(#"{"schema":1,"channels":{"release":"v2.5.0","pre":"v2.5.0-rc.1"}}"#.utf8)
+    try require(try ModUpdateCandidate.select(in: index, subscription: .release).tag == "v2.5.0", "Release selects stable only")
+    let stableOverPre = try ModUpdateCandidate.select(in: index, subscription: .pre)
+    try require(stableOverPre.tag == "v2.5.0" && stableOverPre.channel == .release,
+      "Pre subscription selects stable when it overtakes its previous release candidate")
+    try require(stableOverPre.isNewer(than: "v2.5.0-rc.1", channel: .pre), "Stable announces an update for an installed older Pre build")
+    try require(!stableOverPre.isNewer(than: "v2.5.0", channel: .release), "Equal installed stable is current on Pre subscription")
+    try require(!stableOverPre.isNewer(than: "v2.6.0-rc.1", channel: .pre), "Switching to Release cannot downgrade a newer installed Pre")
+    func feed(_ release: String, _ pre: Any? = nil) throws -> Data {
+      var channels: [String: Any] = ["release": release]
+      if let pre { channels["pre"] = pre }
+      return try JSONSerialization.data(withJSONObject: ["schema": 1, "channels": channels])
+    }
+    let newerPre = try ModUpdateCandidate.select(in: feed("v2.5.0", "v2.6.0-rc.2"), subscription: .pre)
+    try require(newerPre.tag == "v2.6.0-rc.2" && newerPre.channel == .pre,
+      "Pre selects a newer preview while retaining the package's actual channel")
+    try require(newerPre.isNewer(than: "v2.5.0", channel: .release), "Stable install can move forward to an opted-in preview")
+    try require(!newerPre.isNewer(than: "v2.6.0", channel: .release), "Pre subscription cannot downgrade a newer installed stable")
+    let equalLegacy = try ModUpdateCandidate.select(in: feed("v1.1.9.5-guffa.13", "v1.1.9.5-guffa.13"), subscription: .pre)
+    try require(equalLegacy.channel == .release, "Stable wins equal feed versions")
+    for absent in [nil, ""] as [String?] {
+      try require(try ModUpdateCandidate.select(in: feed("v2.5.0", absent), subscription: .pre).channel == .release,
+        "Missing or empty Pre falls back to stable")
+    }
+    try require(try ModUpdateCandidate.select(in: feed("v2.5.0", 17), subscription: .release).tag == "v2.5.0",
+      "Release ignores malformed unsubscribed Pre metadata")
+    for malformed in ["v2.5.0-dev.1", "v2.5.0", "../foreign", 17] as [Any] {
+      try rejects("malformed subscribed Pre") { _ = try ModUpdateCandidate.select(in: feed("v2.5.0", malformed), subscription: .pre) }
+    }
+    try rejects("Pre requires valid stable") { _ = try ModUpdateCandidate.select(in: feed("invalid", "v2.6.0-rc.1"), subscription: .pre) }
+    try rejects("wrong index schema") {
+      _ = try ModUpdateCandidate.select(in: Data(#"{"schema":2,"channels":{"release":"v2.5.0"}}"#.utf8), subscription: .release)
+    }
+    let preferenceDomain = "mod-update-channel-tests-" + UUID().uuidString
+    guard let preferences = UserDefaults(suiteName: preferenceDomain) else { throw ModUpdateFailure("Create isolated update preferences") }
+    defer { preferences.removePersistentDomain(forName: preferenceDomain) }
+    try require(ModUpdatePreferences.channel(in: preferences) == .release, "Every new subscription defaults to stable Release")
+    ModUpdatePreferences.save(.pre, in: preferences)
+    try require(ModUpdatePreferences.channel(in: UserDefaults(suiteName: preferenceDomain)!) == (ModUpdatePreferences.channelSelectionEnabled ? .pre : .release),
+      "Preview opt-in follows the feature flag")
+    preferences.set("pre", forKey: ModUpdatePreferences.channelKey)
+    try require(ModUpdatePreferences.channel(in: UserDefaults(suiteName: preferenceDomain)!) == (ModUpdatePreferences.channelSelectionEnabled ? .pre : .release),
+      "A prior preference follows the policy")
+    try require(preferences.string(forKey: ModUpdatePreferences.channelKey) == "pre",
+      "Reading leaves the stored value")
+    ModUpdatePreferences.save(.release, in: preferences)
+    try require(ModUpdatePreferences.channel(in: preferences) == .release, "The effective subscription returns to Release")
+    try require(preferences.string(forKey: ModUpdatePreferences.channelKey) == (ModUpdatePreferences.channelSelectionEnabled ? "release" : "pre"),
+      "Disabled saving leaves the old value")
+    preferences.set("dev", forKey: ModUpdatePreferences.channelKey)
+    try require(ModUpdatePreferences.channel(in: preferences) == .release, "Unknown subscriptions default to stable")
+    let fixture: [String: Any] = [
+      "repository": "Guffawaffle/stfc-mod", "tag": "v2.5.0", "sourceBranch": "main",
+      "sourceCommit": String(repeating: "a", count: 40), "profilesRevision": String(repeating: "b", count: 40),
+      "buildRun": "46568755389", "prerelease": false,
+      "featureSelection": ["profiles": true, "aai": false, "uiLab": false],
+      "payloadSha256": [ModUpdateCandidate.asset: String(repeating: "c", count: 64)],
+    ]
+    func parse(_ object: [String: Any]) throws -> ModUpdateCandidate {
+      try ModUpdateCandidate.read(JSONSerialization.data(withJSONObject: object), tag: "v2.5.0", channel: .release)
+    }
+    let candidate = try parse(fixture)
+    var preManifest = fixture
+    preManifest["tag"] = newerPre.tag; preManifest["sourceBranch"] = "play"; preManifest["prerelease"] = true
+    let previewCandidate = try ModUpdateCandidate.read(JSONSerialization.data(withJSONObject: preManifest), tag: newerPre.tag, channel: newerPre.channel)
+    try require(previewCandidate.channel == .pre && previewCandidate.version == newerPre.version,
+      "Preview manifest retains its actual release identity after subscription selection")
+    try rejects("Pre manifest under stable identity") {
+      _ = try ModUpdateCandidate.read(JSONSerialization.data(withJSONObject: preManifest), tag: newerPre.tag, channel: .release)
+    }
+    try require(candidate.downloadURL.absoluteString == "https://github.com/Guffawaffle/stfc-mod/releases/download/v2.5.0/stfc-community-mod-installer.dmg", "Fixed repository/asset URL")
+    let releasesURL = "https://github.com/Guffawaffle/stfc-mod/releases"
+    let downloads = ModUpdateCandidate.officialDownloadsURL(candidateTag: candidate.tag, candidateChannel: candidate.channel,
+      installedTag: "v2.4.0", installedChannel: .release)
+    try require(downloads.absoluteString == releasesURL + "/tag/v2.5.0", "Official download fallback prefers the selected release")
+    try require(ModUpdateCandidate.officialDownloadsURL(candidateTag: nil, candidateChannel: nil,
+      installedTag: "v2.4.0", installedChannel: .release).absoluteString == releasesURL + "/tag/v2.4.0", "Installed release fallback")
+    try require(ModUpdateCandidate.officialDownloadsURL(candidateTag: "../foreign", candidateChannel: .release,
+      installedTag: "v2.4.0", installedChannel: .release).absoluteString == releasesURL + "/tag/v2.4.0", "Invalid candidate cannot override the installed release")
+    try require(ModUpdateCandidate.releasePageURL(tag: "v2.6.0-rc.1", channel: .pre)?.absoluteString == releasesURL + "/tag/v2.6.0-rc.1", "Canonical Pre release page")
+    for unsafe in ["https://example.invalid/", "../../foreign", "v2.5.0?redirect=foreign", "v2.5.0\r\nheader", "v2.6.0-rc.1", "v1.1.9.5-guffa.13"] {
+      let fallback = ModUpdateCandidate.officialDownloadsURL(candidateTag: unsafe, candidateChannel: .release,
+        installedTag: "local-study", installedChannel: nil)
+      try require(fallback.absoluteString == releasesURL && fallback.scheme == "https" && fallback.host == "github.com", "Unrecognized versions stay on the fixed official Releases page")
+    }
+    for (key, value) in [("repository", "Other/fork"), ("tag", "v2.4.0"), ("sourceCommit", "../unsafe"), ("profilesRevision", ""), ("sourceBranch", "play"), ("buildRun", "0")] {
+      var invalid = fixture; invalid[key] = value
+      try rejects(key) { _ = try parse(invalid) }
+    }
+    var invalid = fixture; invalid["payloadSha256"] = [ModUpdateCandidate.asset: String(repeating: "0", count: 64)]
+    try rejects("invalid hash") { _ = try parse(invalid) }
+    invalid = fixture; invalid["featureSelection"] = ["profiles": true, "aai": true, "uiLab": false]
+    try rejects("development extras") { _ = try parse(invalid) }
+    try require(ModUpdateCandidate.supportedInstalledPath("/Applications/STFC Community Mod.app"), "Ordinary app path")
+    for path in ["/Volumes/Installer/STFC Community Mod.app", "/private/var/folders/test/AppTranslocation/ID/d/STFC Community Mod.app", "/Applications/Outer.app/Contents/Inner.app", "relative.app", "/Applications/not-an-app"] {
+      try require(!ModUpdateCandidate.supportedInstalledPath(path), "Unsafe self path: " + path)
+    }
+    let appPath = "/Applications/STFC Community Mod.app"
+    let gamePath = "/Applications/Star Trek Fleet Command.app"
+    let recoveryName = "STFC-Mod-recovery-9B027C1D-1211-473A-981A-E72E2DD4C224"
+    let oldRelease = candidate.release
+    let newRelease = ModUpdateReleaseIdentity(tag: "v2.6.0", channel: .release, source: String(repeating: "d", count: 40),
+      profilesRevision: oldRelease.profilesRevision, buildRun: "46568755390")
+    let recovery = ModUpdateRecoveryRecord(schema: 1, repository: ModUpdateCandidate.repository,
+      game: ModUpdateFileIdentity(path: gamePath, device: 7, inode: 88),
+      current: ModUpdateStoredApp(identity: ModUpdateFileIdentity(path: appPath, device: 7, inode: 101),
+        release: newRelease, sha256: String(repeating: "a", count: 64)),
+      previous: ModUpdateStoredApp(identity: ModUpdateFileIdentity(path: "/Applications/" + recoveryName + "/STFC Community Mod.app", device: 7, inode: 102),
+        release: oldRelease, sha256: String(repeating: "b", count: 64)),
+      recoveryDirectory: recoveryName, team: "TQ48U9ZBBH")
+    let encodedRecovery = try JSONEncoder().encode(recovery)
+    try require(try ModUpdateRecoveryRecord.read(encodedRecovery, appPath: appPath, gamePath: gamePath) == recovery,
+      "Recovery metadata survives a fresh decode")
+    let priorPre = ModUpdateReleaseIdentity(tag: "v2.6.0-rc.2", channel: .pre, source: oldRelease.source,
+      profilesRevision: oldRelease.profilesRevision, buildRun: oldRelease.buildRun)
+    let crossChannel = ModUpdateRecoveryRecord(schema: recovery.schema, repository: recovery.repository,
+      game: recovery.game, current: recovery.current,
+      previous: ModUpdateStoredApp(identity: recovery.previous!.identity, release: priorPre, sha256: recovery.previous!.sha256),
+      recoveryDirectory: recovery.recoveryDirectory, team: recovery.team)
+    try require(try ModUpdateRecoveryRecord.read(JSONEncoder().encode(crossChannel), appPath: appPath, gamePath: gamePath) == crossChannel,
+      "Previous verified Pre remains restorable after moving to stable with the same Profiles revision")
+    let currentPre = ModUpdateReleaseIdentity(tag: "v2.7.0-rc.1", channel: .pre, source: newRelease.source,
+      profilesRevision: newRelease.profilesRevision, buildRun: newRelease.buildRun)
+    let previewRecovery = ModUpdateRecoveryRecord(schema: recovery.schema, repository: recovery.repository,
+      game: recovery.game,
+      current: ModUpdateStoredApp(identity: recovery.current.identity, release: currentPre, sha256: recovery.current.sha256),
+      previous: recovery.previous, recoveryDirectory: recovery.recoveryDirectory, team: recovery.team)
+    try require(try ModUpdateRecoveryRecord.read(JSONEncoder().encode(previewRecovery), appPath: appPath, gamePath: gamePath) == previewRecovery,
+      "Previous verified stable remains restorable after moving to Pre with the same Profiles revision")
+    let recoveryObject = try JSONSerialization.jsonObject(with: encodedRecovery) as! [String: Any]
+    for mutation in 0..<8 {
+      var invalid = recoveryObject
+      switch mutation {
+      case 0: invalid["schema"] = 2
+      case 1: invalid["repository"] = "Other/fork"
+      case 2: invalid["recoveryDirectory"] = "../foreign"
+      case 3:
+        var current = invalid["current"] as! [String: Any]
+        current["sha256"] = "not-a-hash"; invalid["current"] = current
+      case 4:
+        var previous = invalid["previous"] as! [String: Any]
+        var identity = previous["identity"] as! [String: Any]
+        identity["path"] = "/Applications/Foreign.app"; previous["identity"] = identity; invalid["previous"] = previous
+      case 5:
+        var previous = invalid["previous"] as! [String: Any]
+        var release = previous["release"] as! [String: Any]
+        release["profilesRevision"] = String(repeating: "e", count: 40); previous["release"] = release; invalid["previous"] = previous
+      case 6:
+        var previous = invalid["previous"] as! [String: Any]
+        var release = previous["release"] as! [String: Any]
+        release["channel"] = "ci"; previous["release"] = release; invalid["previous"] = previous
+      default:
+        var game = invalid["game"] as! [String: Any]
+        game["path"] = "/Applications/Another Game.app"; invalid["game"] = game
+      }
+      try rejects("recovery mutation \(mutation)") {
+        _ = try ModUpdateRecoveryRecord.read(JSONSerialization.data(withJSONObject: invalid), appPath: appPath, gamePath: gamePath)
+      }
+    }
+    try rejects("oversized recovery record") {
+      _ = try ModUpdateRecoveryRecord.read(Data(repeating: 32, count: ModUpdateRecoveryRecord.maximumBytes + 1), appPath: appPath, gamePath: gamePath)
+    }
+    #if os(macOS)
+    let files = FileManager.default
+    let parent = files.temporaryDirectory.appendingPathComponent("mod-update-failure-test-" + UUID().uuidString)
+    try files.createDirectory(at: parent, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: parent) }
+    var partialRoot: URL?
+    do {
+      let staging = try ModUpdateOwnedDirectory(parent: parent, prefix: "staged-")
+      partialRoot = staging.url
+      // The production staging scope establishes this ownership guard before starting copyItem.
+      defer { try? staging.removeIfOwned() }
+      let partialApp = staging.url.appendingPathComponent("STFC Community Mod.app")
+      try files.createDirectory(at: partialApp, withIntermediateDirectories: false)
+      try Data("partial copy".utf8).write(to: partialApp.appendingPathComponent("partial"))
+      throw ModUpdateFailure("Injected disk-full/copy failure after creating part of the app")
+    } catch {}
+    try require(partialRoot != nil && !files.fileExists(atPath: partialRoot!.path), "A failed partial copy must leave no hidden staging parent")
+    let replaced = try ModUpdateOwnedDirectory(parent: parent, prefix: "identity-")
+    try files.moveItem(at: replaced.url, to: parent.appendingPathComponent("original-owned-folder"))
+    try files.createDirectory(at: replaced.url, withIntermediateDirectories: false)
+    let foreign = replaced.url.appendingPathComponent("foreign-sentinel")
+    try Data("keep".utf8).write(to: foreign)
+    try replaced.removeIfOwned()
+    try require(files.fileExists(atPath: foreign.path), "Cleanup must not remove a concurrent replacement of its owned folder")
+    let testApp = parent.appendingPathComponent("Installed.app", isDirectory: true)
+    let testGame = parent.appendingPathComponent("Game.app", isDirectory: true)
+    let testRecovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
+    let previousApp = testRecovery.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
+    for directory in [testApp, testGame, previousApp] { try files.createDirectory(at: directory, withIntermediateDirectories: false) }
+    let profilesReceipt = testApp.appendingPathComponent("Contents/Resources/notices/profiles/source.txt")
+    try files.createDirectory(at: profilesReceipt.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("Guffawaffle/stfc-profiles\n\(newRelease.profilesRevision)\n".utf8).write(to: profilesReceipt)
+    try require(try ModUpdateSystem.profilesRevision(testApp) == newRelease.profilesRevision, "Read bounded Profiles source identity")
+    try Data(repeating: 32, count: 1025).write(to: profilesReceipt)
+    try rejects("oversized Profiles source identity") { _ = try ModUpdateSystem.profilesRevision(testApp) }
+    let stored = ModUpdateRecoveryRecord(schema: 1, repository: ModUpdateCandidate.repository,
+      game: try ModUpdateFileIdentity(testGame),
+      current: ModUpdateStoredApp(identity: try ModUpdateFileIdentity(testApp), release: newRelease, sha256: String(repeating: "a", count: 64)),
+      previous: ModUpdateStoredApp(identity: try ModUpdateFileIdentity(previousApp), release: oldRelease, sha256: String(repeating: "b", count: 64)),
+      recoveryDirectory: testRecovery.url.lastPathComponent, team: "TQ48U9ZBBH")
+    try ModUpdateSystem.publishRecovery(stored, app: testApp)
+    let recordURL = ModUpdateSystem.recoveryURL(testApp)
+    let restoredRecord = try ModUpdateRecoveryRecord.read(ModUpdateSystem.readRecoveryData(recordURL), appPath: testApp.path, gamePath: testGame.path)
+    try require(restoredRecord == stored, "Atomically published receipt is readable after reopening")
+    let priorReceipt = try ModUpdateSystem.readRecoveryData(recordURL)
+    let replacement = ModUpdateRecoveryRecord(schema: stored.schema, repository: stored.repository, game: stored.game,
+      current: ModUpdateStoredApp(identity: stored.current.identity, release: stored.current.release, sha256: String(repeating: "d", count: 64)),
+      previous: stored.previous, recoveryDirectory: stored.recoveryDirectory, team: stored.team)
+    // Warm Foundation's codecs before exhausting file descriptors in this standalone fixture.
+    _ = try ModUpdateRecoveryRecord.read(JSONEncoder().encode(replacement), appPath: testApp.path, gamePath: testGame.path)
+    func publishWithOneFreeDescriptor() throws -> String? {
+      var saved = rlimit()
+      try require(getrlimit(RLIMIT_NOFILE, &saved) == 0, "Read descriptor limit")
+      var limited = saved
+      limited.rlim_cur = min(saved.rlim_cur, rlim_t(64))
+      try require(setrlimit(RLIMIT_NOFILE, &limited) == 0, "Bound descriptor exhaustion fixture")
+      var held: [Int32] = []
+      defer {
+        for descriptor in held { close(descriptor) }
+        _ = setrlimit(RLIMIT_NOFILE, &saved)
+      }
+      while true {
+        let descriptor = open("/dev/null", O_RDONLY | O_CLOEXEC)
+        if descriptor < 0 { break }
+        held.append(descriptor)
+      }
+      try require(errno == EMFILE && !held.isEmpty, "Reach per-process descriptor exhaustion")
+      close(held.removeLast()) // Existing receipt inspection releases this slot; the temporary record then retains it.
+      do {
+        try ModUpdateSystem.publishRecovery(replacement, app: testApp)
+        return nil
+      } catch { return error.localizedDescription }
+    }
+    let publicationFailure = try publishWithOneFreeDescriptor()
+    try require(publicationFailure == "The recovery record directory is unavailable.", "Reach parent acquisition before receipt commit")
+    try require(try ModUpdateSystem.readRecoveryData(recordURL) == priorReceipt, "A failed publication preserves exact prior recovery history")
+    let linkCopy = parent.appendingPathComponent("held-record")
+    try files.linkItem(at: recordURL, to: linkCopy)
+    try rejects("hardlinked receipt") { _ = try ModUpdateSystem.readRecoveryData(recordURL) }
+    try files.removeItem(at: recordURL)
+    let foreignRecord = parent.appendingPathComponent("foreign-record")
+    try Data("foreign sentinel".utf8).write(to: foreignRecord)
+    try files.createSymbolicLink(at: recordURL, withDestinationURL: foreignRecord)
+    try rejects("symlinked receipt") { _ = try ModUpdateSystem.readRecoveryData(recordURL) }
+    try rejects("foreign receipt replacement") { try ModUpdateSystem.publishRecovery(stored, app: testApp) }
+    try require(try String(contentsOf: foreignRecord, encoding: .utf8) == "foreign sentinel", "Foreign receipt content is preserved")
+    for point in ["before", "after"] {
+      let recovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "recovery-")
+      let staged = recovery.url.appendingPathComponent("Previous.app")
+      let installed = parent.appendingPathComponent("Installed-\(point).app")
+      try files.createDirectory(at: staged, withIntermediateDirectories: false)
+      try files.createDirectory(at: installed, withIntermediateDirectories: false)
+      try Data("new".utf8).write(to: staged.appendingPathComponent("payload"))
+      try Data("old".utf8).write(to: installed.appendingPathComponent("payload"))
+      let child = Process()
+      child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+      child.arguments = ["--exchange-child", point, staged.path, installed.path]
+      try child.run(); child.waitUntilExit()
+      try require(child.terminationStatus == (point == "before" ? 71 : 72), "Controlled interruption reached its boundary")
+      let expected = point == "before" ? "old" : "new"
+      try require(try String(contentsOf: installed.appendingPathComponent("payload"), encoding: .utf8) == expected,
+        "Normal app path survives interruption at \(point)")
+      if point == "after" {
+        try require(try String(contentsOf: staged.appendingPathComponent("payload"), encoding: .utf8) == "old", "Recovery keeps prior bytes")
+        try ModUpdateExchange(staged, installed)
+        try require(try String(contentsOf: installed.appendingPathComponent("payload"), encoding: .utf8) == "old", "Atomic rollback restores old app")
+      }
+    }
+    #endif
+    print("PASS: mod update feed, manifest, channel/version and self-path policy")
+  }
+}

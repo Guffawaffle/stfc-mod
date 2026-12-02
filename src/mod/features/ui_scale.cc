@@ -1,13 +1,15 @@
 // [graphics] ui_scale and ui_scale_menu independently size the HUD and menus. Zero uses native scaling.
-// Ship models and object viewers retain their separate overrides. HUD shortcuts start at the observed native size.
+// Ship models and object viewers retain their separate overrides. Scale shortcuts start at the observed native size.
 
 #include "config.h"
 #include "features/features.h"
 #include "runtime_config.h"
 #include "settings/basic_gameplay_settings.h"
 
+#include "game/app.h"
 #include "game/fleet.h"
 #include "game/inventory.h"
+#include "game/navigation.h"
 #include "game/ui.h"
 
 #include <il2cpp/hook.h>
@@ -53,12 +55,15 @@ struct CanvasUiScaleScrollerRefresh {
 };
 std::vector<CanvasUiScaleScrollerRefresh> ui_scale_scroller_refreshes;
 
-bool QueueCanvasUiScaleScrollerRefresh(CanvasController* canvas)
+bool QueueCanvasUiScaleScrollerRefresh(CanvasController* canvas, bool catalog_rebuilt = false)
 {
   const auto found =
       std::ranges::find_if(ui_scale_canvases, [canvas](const auto& entry) { return entry.owner.Get() == canvas; });
-  if (found == ui_scale_canvases.end() || found->hud
-      || (ui_scale_menu_factor == ui_scale_hud_factor && found->ratio == 1.0f))
+  if (found == ui_scale_canvases.end() || found->hud)
+    return false;
+  // A faction claim can leave stale pooled rows at the restored scroll position even without scale compensation.
+  if (ui_scale_menu_factor == ui_scale_hud_factor && found->ratio == 1.0f
+      && !(catalog_rebuilt && il2cpp::Equals(canvas->name(), "Factions_Canvas")))
     return false;
   for (auto& work : ui_scale_scroller_refreshes)
     if (work.owner.Get() == canvas) {
@@ -236,10 +241,14 @@ unity::Vector2 UiScaleViewportDelta(unity::Vector2 native_delta, unity::Vector2 
 bool IsHudScaleCanvas(CanvasController* canvas, unity::RectTransform* rect)
 {
   const auto name = il2cpp::ToUtf8(canvas->name());
-  if (name.starts_with("HUD") || name.starts_with("Hud"))
+  // Native keeps this map interaction owner visible after dismissing GO/target cards, even with no Context.
+  // Group the shared navigation family with the HUD rather than enumerating individual target-card types.
+  if (name.starts_with("HUD") || name.starts_with("Hud") || name == "NavigationInteractionUI")
     return true;
   auto* context = canvas->Context();
-  if (context && il2cpp::ClassName(context->klass).starts_with("Digit.Prime.HUD."))
+  if (context
+      && (il2cpp::ClassName(context->klass).starts_with("Digit.Prime.HUD.")
+          || context->Is<NavigationInteractionUIContext>()))
     return true;
   // The same chat screen is used fullscreen and docked. Only its native side-frame placement is part of the HUD.
   if (name == "MainChatScreen_Canvas") {
@@ -249,6 +258,49 @@ bool IsHudScaleCanvas(CanvasController* canvas, unity::RectTransform* rect)
   }
   return false;
 }
+
+// Known absence is ID zero; unavailable observations stay distinct from a hidden or passive canvas.
+il2cpp::CallResult<int32_t> UiScaleDialogId(int32_t priority)
+{
+  const auto top = ScreenManager::TryGetTopCanvas(priority, true);
+  if (!top)
+    return {};
+  if (!top.value)
+    return {true, 0};
+  auto       owner  = il2cpp::GcHandle::Strong(top.value);
+  auto*      canvas = owner.Get<CanvasController>();
+  const auto alive  = unity::TryAlive(canvas);
+  if (!alive)
+    return {};
+  if (!alive.value)
+    return {true, 0};
+  const auto visible = canvas->TryCall<"get_Visible", bool>();
+  if (!visible)
+    return {};
+  if (!visible.value)
+    return {true, 0};
+  const auto exclusive = canvas->TryExclusiveInput();
+  if (!exclusive)
+    return {};
+  // A notification can share the dialog layer without taking input from the underlying activity.
+  if (!exclusive.value)
+    return {true, 0};
+  const auto active = unity::TryActiveAndEnabled(canvas);
+  if (!active)
+    return {};
+  if (!active.value)
+    return {true, 0};
+  const auto transitioning = canvas->TryCall<"get_InTransition", bool>();
+  if (!transitioning || transitioning.value)
+    return {};
+  const auto id = unity::TryInstanceId(canvas);
+  if (!id || id.value == 0)
+    return {};
+  return id;
+}
+
+void SaveUiScaleValue(const gameplay_settings::Key& key, double value)
+{ runtime_config::SaveSetting(key.section, key.name, value, key.delay); }
 
 void ApplyCanvasUiScale(CanvasUiScaleState& state, bool opening = false)
 {
@@ -451,6 +503,29 @@ bool InstallUiScale()
 }
 } // namespace
 
+UiScaleContext CurrentUiScaleContext()
+{
+  auto sections = il2cpp::GcHandle::Strong(Hub::Sections());
+  if (!sections)
+    return {};
+  const auto current  = sections.Get<SectionManager>()->TryCall<"get_CurrentSection", SectionID>();
+  const auto changing = sections.Get<SectionManager>()->TryIsSectionChangeInProgress();
+  if (!current || !changing || changing.value || current.value == SectionID::AppInit)
+    return {};
+
+  const auto section = static_cast<int32_t>(current.value);
+  // The section owns the activity. Only active, authored-exclusive Dialog/Error canvases override it;
+  // loading screens, toasts and system-entry banners do not acquire shortcut ownership by drawing above it.
+  for (const auto priority : {5, 2}) {
+    const auto dialog = UiScaleDialogId(priority);
+    if (!dialog)
+      return {};
+    if (dialog.value != 0)
+      return {UiScaleGroup::Menu, section, dialog.value};
+  }
+  return {Hub::IsInSystemOrGalaxyOrStarbase(current.value) ? UiScaleGroup::Hud : UiScaleGroup::Menu, section, 0};
+}
+
 // Claims rebuild an already visible catalog and silently restore its scroll position. The shared native hook
 // queues the same settled correction used after menu Show, without owning another detour or moving the viewport.
 void UiScaleCatalogRegenerated(ShopListScrollerViewController* controller)
@@ -460,39 +535,40 @@ void UiScaleCatalogRegenerated(ShopListScrollerViewController* controller)
   const auto observed = CanvasController::TryOf(controller);
   auto       canvas   = il2cpp::GcHandle::Strong(observed ? observed.value : nullptr);
   if (canvas && unity::Alive(canvas.Get<CanvasController>())
-      && QueueCanvasUiScaleScrollerRefresh(canvas.Get<CanvasController>()))
+      && QueueCanvasUiScaleScrollerRefresh(canvas.Get<CanvasController>(), /*catalog_rebuilt=*/true))
     spdlog::debug("[UiScaleCatalogRefresh] catalog regenerated; recycler refresh queued for {}",
                   il2cpp::ToUtf8(canvas.Get<CanvasController>()->name()));
 }
 
-void AdjustUiScale(bool up)
+void AdjustUiScale(bool up, UiScaleGroup group)
 {
-  auto& graphics = Config::Get().graphics;
-  if (graphics.ui_scale == 0.0f) {
+  if (group == UiScaleGroup::None)
+    return;
+  const bool menu     = group == UiScaleGroup::Menu;
+  auto&      graphics = Config::Get().graphics;
+  auto&      scale    = menu ? graphics.ui_scale_menu : graphics.ui_scale;
+  auto       next     = scale;
+  if (next == 0.0f) {
     const auto dpi = WindowDpiScale();
     if (ui_scale_native_factor <= 0.0f || !std::isfinite(dpi) || dpi <= 0.0f)
       return;
-    graphics.ui_scale = ui_scale_native_factor / dpi;
+    next = ui_scale_native_factor / dpi;
   }
-  const auto change =
-      gameplay_settings::AdjustScale(graphics.ui_scale, graphics.ui_scale_step, up, gameplay_settings::Scale::Interface,
-                                     [](const gameplay_settings::Key& key, double value) {
-                                       runtime_config::SaveSetting(key.section, key.name, value, key.delay);
-                                     });
+  const auto change = gameplay_settings::AdjustScale(
+      next, graphics.ui_scale_step, up, menu ? gameplay_settings::Scale::Menu : gameplay_settings::Scale::Interface,
+      SaveUiScaleValue);
   if (!change.applied)
     return;
-  spdlog::info("[UiScale] HUD scale {} -> {} (asked {}), DPI scale {}", change.previous, change.value, change.requested,
-               WindowDpiScale(true));
+  scale = next;
+  spdlog::info("[UiScale] {} scale {} -> {} (asked {}), DPI scale {}", menu ? "Menu" : "HUD", change.previous,
+               change.value, change.requested, WindowDpiScale(true));
 }
 
 void AdjustUiViewerScale(bool up)
 {
   auto&      graphics = Config::Get().graphics;
-  const auto change   = gameplay_settings::AdjustScale(
-      graphics.ui_scale_viewer, graphics.ui_scale_step, up, gameplay_settings::Scale::Viewer,
-      [](const gameplay_settings::Key& key, double value) {
-        runtime_config::SaveSetting(key.section, key.name, value, key.delay);
-      });
+  const auto change   = gameplay_settings::AdjustScale(graphics.ui_scale_viewer, graphics.ui_scale_step, up,
+                                                       gameplay_settings::Scale::Viewer, SaveUiScaleValue);
   if (!change.applied)
     return;
   spdlog::info("[UiScale] viewer scale {} -> {} (asked {})", change.previous, change.value, change.requested);
@@ -501,11 +577,10 @@ void AdjustUiViewerScale(bool up)
 void AdjustUiShipScale(bool up)
 {
   auto&      graphics = Config::Get().graphics;
-  const auto change =
-      gameplay_settings::AdjustScale(graphics.ui_scale_ship, graphics.ui_scale_step, up, gameplay_settings::Scale::Ship,
-                                     [](const gameplay_settings::Key& key, double value) {
-                                       runtime_config::SaveSetting(key.section, key.name, value, key.delay);
-                                     });
+  const auto change   = gameplay_settings::AdjustScale(graphics.ui_scale_ship, graphics.ui_scale_step, up,
+                                                       gameplay_settings::Scale::Ship, SaveUiScaleValue);
+  if (!change.applied)
+    return;
   spdlog::info("[UiScale] ship scale {} -> {} (asked {})", change.previous, change.value, change.requested);
   RescaleLoadedShips(change.previous, change.value);
 }

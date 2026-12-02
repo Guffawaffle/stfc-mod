@@ -75,6 +75,8 @@ public:
         return "Invalid value; edit TOML";
       case UnavailableReason::ProtectionUnavailable:
         return "Protection unavailable";
+      case UnavailableReason::SavingDisabled:
+        return "Enable saving for restart-only settings";
       default:
         return "Reopen to retry";
     }
@@ -105,8 +107,12 @@ public:
       return boolean_->Request(desired).outcome;
     if (!choice_)
       return Outcome::Rejected;
-    if (!group_->multiple())
-      return desired ? choice_->Request(index_).outcome : Outcome::Unchanged;
+    if (!group_->multiple()) {
+      const auto outcome = desired ? choice_->Request(index_).outcome : Outcome::Unchanged;
+      if (outcome == Outcome::AppliedVerified)
+        group_->NotifySelection();
+      return outcome;
+    }
     const auto selected = choice_->value();
     if (!selected)
       return Outcome::Rejected;
@@ -126,11 +132,17 @@ public:
   {
     return boolean_ ? boolean_->setting().label() : choice_ ? group_->labels().at(index_) : slider_->setting().label();
   }
-  std::string status_text() const
+  std::string status_text(SaveStatusTextStyle style = SaveStatusTextStyle::Full) const
   {
-    return boolean_  ? boolean_->setting().status_text()
-           : choice_ ? choice_->setting().status_text()
-                     : slider_->setting().status_text();
+    return boolean_  ? boolean_->setting().status_text(style)
+           : choice_ ? group_->StatusText(index_, style)
+                     : slider_->setting().status_text(style);
+  }
+  SaveStatus save_status() const
+  {
+    return boolean_  ? boolean_->setting().save_status()
+           : choice_ ? choice_->setting().save_status()
+                     : slider_->setting().save_status();
   }
   std::string presentation_label() const
   {
@@ -141,9 +153,13 @@ public:
       text += " — Retry";
     else if (!enabled() && !disabledReason().empty())
       text += " — " + std::string(disabledReason());
-    const auto status = status_text();
-    if (!status.empty())
-      text += "\n<size=75%>" + status + "</size>";
+    // Native toggle/choice labels have one fixed-width line. Keep their receipt
+    // concise; Details retains the full explanation. Slider donors allow overflow.
+    // Selection donors invert their foreground on a light highlight; inherit it
+    // so pale status colors cannot erase the receipt on the selected row.
+    text += SaveStatusSuffix(status_text(slider_ ? SaveStatusTextStyle::Full : SaveStatusTextStyle::Compact),
+                             save_status().state, slider_ ? "\n" : " — ",
+                             choice_ ? SaveStatusTint::Inherit : SaveStatusTint::Status);
     return text;
   }
   class RenderScope

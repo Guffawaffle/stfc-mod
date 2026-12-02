@@ -5,6 +5,10 @@
 int main()
 {
   using namespace mod_updates;
+  static_assert(EffectiveUpdateSubscription(Channel::Release) == Channel::Release);
+  static_assert(EffectiveUpdateSubscription(Channel::Dev) == Channel::Dev);
+  static_assert(EffectiveUpdateSubscription(Channel::Pre)
+                == (kChannelSelectionEnabled ? Channel::Pre : Channel::Release));
   constexpr auto index   = R"({"schema":1,"channels":{
     "release":"v1.1.9.5-guffa.10",
     "pre":"v1.1.9.5-guffa.8",
@@ -72,6 +76,74 @@ int main()
          > *ParseReleaseTag("v1.1.9.5-guffa.9-dev.99", Channel::Dev));
   assert(ParseReleaseTag("v2.4294967295.0", Channel::Release));
   assert(ParseReleaseTag("v2.2.0-rc.4294967295", Channel::Pre));
+
+  assert(PublishedChannel("v2.5.0") == Channel::Release);
+  assert(PublishedChannel("v2.6.0-rc.10") == Channel::Pre);
+  for (const auto tag : {"v1.1.9.5-guffa.12", "v2.5.0-dev.1", "v2.5.0-ci.123.1", "v2.5.0-rc.0", "v02.5.0", ""})
+    assert(!PublishedChannel(tag));
+
+  const auto stable = IdentifyRelease("2.5.0 · Release");
+  const auto rc     = IdentifyRelease("2.6.0-rc.2 · Pre");
+  const auto final  = IdentifyRelease("2.6.0 · Release");
+  assert(stable && rc && final);
+  const auto feed = [](std::string_view release_tag, std::string_view pre_tag) {
+    return nlohmann::json{{"schema", 1}, {"channels", {{"release", release_tag}, {"pre", pre_tag}}}};
+  };
+  const auto stale_pre = feed("v2.5.0", "v2.4.0-rc.99");
+  // An opted-in player still receives a newer stable release when the RC feed lags behind.
+  const auto stale_selection = CheckIndex(stale_pre.dump(), *independent_pre, Channel::Pre);
+  assert(stale_selection.status == CheckStatus::Available && stale_selection.tag == "v2.5.0");
+  assert(PublishedChannel(stale_selection.tag) == Channel::Release);
+  const auto next_pre          = feed("v2.5.0", "v2.6.0-rc.10");
+  const auto preview_selection = CheckIndex(next_pre.dump(), *stable, Channel::Pre);
+  assert(preview_selection.status == CheckStatus::Available && preview_selection.tag == "v2.6.0-rc.10");
+  assert(PublishedChannel(preview_selection.tag) == Channel::Pre);
+  assert(CheckIndex(next_pre.dump(), *rc, Channel::Pre).status == CheckStatus::Available);
+  assert(CheckIndex(next_pre.dump(), *stable, Channel::Release).status == CheckStatus::Current);
+  assert(CheckIndex(next_pre.dump(), *stable, Channel::Release).tag == "v2.5.0");
+  // Final releases beat every RC of the same version; either subscription can leave an installed RC.
+  const auto rc_final = feed("v2.6.0", "v2.6.0-rc.99");
+  for (const auto subscription : {Channel::Release, Channel::Pre}) {
+    const auto selected = CheckIndex(rc_final.dump(), *rc, subscription);
+    assert(selected.status == CheckStatus::Available && selected.tag == "v2.6.0");
+    assert(CheckIndex(rc_final.dump(), *final, subscription).status == CheckStatus::Current);
+  }
+  // Track changes compare versions rather than treating the other track as an automatic upgrade.
+  assert(CheckIndex(next_pre.dump(), *rc, Channel::Release).status == CheckStatus::Current);
+  assert(CheckIndex(next_pre.dump(), *final, Channel::Pre).status == CheckStatus::Current);
+  assert(RestoreCheck("v2.6.0", *rc, Channel::Pre).status == CheckStatus::Available);
+  assert(RestoreCheck("v2.6.0", *rc, Channel::Release).status == CheckStatus::Available);
+  assert(RestoreCheck("v2.6.0-rc.10", *stable, Channel::Pre).status == CheckStatus::Available);
+  assert(RestoreCheck("v2.6.0-rc.1", *rc, Channel::Pre).status == CheckStatus::Current);
+  assert(RestoreCheck("v2.5.0", *rc, Channel::Release).status == CheckStatus::Current);
+  assert(RestoreCheck("v2.6.0-rc.10", *stable, Channel::Release).status == CheckStatus::Idle);
+
+  auto optional_pre = feed("v2.6.0", "");
+  assert(CheckIndex(optional_pre.dump(), *stable, Channel::Pre).tag == "v2.6.0");
+  optional_pre["channels"].erase("pre");
+  assert(CheckIndex(optional_pre.dump(), *stable, Channel::Pre).tag == "v2.6.0");
+  for (const auto invalid_pre :
+       {nlohmann::json("v2.6.0"), nlohmann::json("not a release"), nlohmann::json(7), nlohmann::json(nullptr)}) {
+    auto invalid               = feed("v2.6.0", "v2.7.0-rc.1");
+    invalid["channels"]["pre"] = invalid_pre;
+    assert(CheckIndex(invalid.dump(), *stable, Channel::Pre).status == CheckStatus::Failed);
+    assert(CheckIndex(invalid.dump(), *stable, Channel::Release).tag == "v2.6.0");
+  }
+  for (const auto invalid_release : {nlohmann::json(""), nlohmann::json("v2.7.0-rc.1"), nlohmann::json(7)}) {
+    auto invalid                   = feed("v2.6.0", "v2.7.0-rc.1");
+    invalid["channels"]["release"] = invalid_release;
+    for (const auto subscription : {Channel::Release, Channel::Pre})
+      assert(CheckIndex(invalid.dump(), *stable, subscription).status == CheckStatus::Failed);
+  }
+  auto missing_release = feed("v2.6.0", "v2.7.0-rc.1");
+  missing_release["channels"].erase("release");
+  for (const auto subscription : {Channel::Release, Channel::Pre})
+    assert(CheckIndex(missing_release.dump(), *stable, subscription).status == CheckStatus::Failed);
+  assert(CheckIndex(independent_index, *transition_pre, Channel::Pre).tag == "v2.2.0");
+  assert(CheckIndex(independent_index, *independent_dev, Channel::Dev).status == CheckStatus::Current);
+  assert(RestoreCheck("v2.2.1-dev.1", *independent_dev, Channel::Dev).status == CheckStatus::Available);
+  assert(CheckIndex("not JSON", *stable, Channel::Pre).status == CheckStatus::Failed);
+  assert(CheckIndex(std::string(max_index_bytes + 1, ' '), *stable, Channel::Pre).status == CheckStatus::Failed);
 
   for (const auto bad : {"2.2.0 · Pre", "2.2.0-rc.2 · Release", "2.2.0-dev.1 · Pre", "2.2.0-rc.1 · DEV",
                          "2.2.0-ci.45005222362.1 · CI", "2.2.0 · CI b45005222362.1", "2.2.0 · DEV local"})

@@ -9,6 +9,7 @@
 #include "features/notification_audio.h"
 #include "file.h"
 #include "keyboard_layout.h"
+#include "profile_label.h"
 #include "runtime_config.h"
 #include "shortcuts.h"
 #include "text.h"
@@ -462,11 +463,15 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
 
 // --- Files and activation ---
 
-std::unique_ptr<Config> current_config;
+std::unique_ptr<Config>    current_config;
+std::unique_ptr<Config>    startup_config;
+std::optional<toml::table> startup_effective;
+std::uint64_t              activation_generation = 0;
 // The vars document follows accepted settings, never a rejected parse or the primary editor's write queue.
 std::optional<toml::table> accepted_effective;
 // Anchor polling to the file read at startup, rather than the first frame's later observation.
 std::optional<std::filesystem::file_time_type> checked_settings_time;
+bool                                           reload_deferred_for_save = false;
 std::optional<uint64_t>                        saved_keyboard_generation;
 bool                                           reported_keyboard_save_failure = false;
 // Detached sync workers can still read during static teardown, so the publication slot lives until process exit.
@@ -524,7 +529,8 @@ bool Save(const toml::table& table, const std::string& name, bool warning_header
 {
   try {
     const auto header =
-        warning_header ? std::format(kVarsHeader, File::DefaultConfig(), File::Config()) : std::string{};
+        File::ProfileHeader()
+        + (warning_header ? std::format(kVarsHeader, File::DefaultConfig(), File::Config()) : std::string{});
     const auto path = File::Path(name, true);
     if (startup) {
       std::string error;
@@ -625,6 +631,29 @@ bool SaveEffective(const toml::table& effective, bool startup)
   spdlog::info("writing the settings in effect to {}", File::Vars());
   SaveRuntimeVars(effective, startup);
   return created_primary;
+}
+
+// Label existing primary bytes before the first parse. A stale observation or
+// invalid/read-only document is left alone; labels never prevent activation.
+void LabelNamedPrimary() noexcept
+{
+  try {
+    const auto header = File::ProfileHeader();
+    if (header.empty())
+      return;
+    const auto path = File::Path(File::Config());
+    if (!std::filesystem::exists(path))
+      return;
+    const auto original = ReadConfigText(path);
+    const auto labeled  = profile_label::WithHeader(original, header);
+    if (labeled != original && !ReplaceConfigText(path, labeled, original))
+      ReportStartupSaveFailure(File::Config(),
+                               "the settings changed while adding the profile label; kept the newer text");
+  } catch (const std::exception& error) {
+    ReportStartupSaveFailure(File::Config(), error.what());
+  } catch (...) {
+    ReportStartupSaveFailure(File::Config(), "could not prepare the advisory profile label");
+  }
 }
 } // namespace
 
@@ -752,6 +781,7 @@ void Config::Activate(std::unique_ptr<Config> next)
           || current_config->control.kirshara_fixes != next->control.kirshara_fixes))
     ResetQueueRecoveryTracking();
   current_config = std::move(next);
+  ++activation_generation;
 }
 
 Config& Config::Get()
@@ -760,6 +790,7 @@ Config& Config::Get()
   // only logged when they came from the file.
   if (!current_config) {
     File::MigrateLegacyFiles();
+    LabelNamedPrimary();
     auto        file   = ReadSettingsFile("using the default settings", checked_settings_time);
     const bool  loaded = file.has_value();
     toml::table effective;
@@ -768,6 +799,7 @@ Config& Config::Get()
     // Preserve original semantic disk values. A missing key is not its default;
     // only a successfully created complete primary supplies effective defaults.
     runtime_config::Configure(file ? *file : created ? effective : toml::table{});
+    startup_effective = effective;
     Activate(std::move(config));
     accepted_effective = std::move(effective);
     RefreshKeyboardDiagnostics();
@@ -775,11 +807,26 @@ Config& Config::Get()
   return *current_config;
 }
 
+const Config& Config::Startup()
+{
+  (void)Get();
+  if (!startup_config) {
+    toml::table unused;
+    startup_config = Parse(*startup_effective, unused, false);
+  }
+  return *startup_config;
+}
+
+std::uint64_t Config::ActivationGeneration() noexcept
+{ return activation_generation; }
+
 bool Config::Reload()
 {
   std::unique_ptr<Config>                        next;
   toml::table                                    effective;
   std::optional<std::filesystem::file_time_type> observed_time;
+  runtime_config::ReloadAcceptancePlan           acceptance;
+  reload_deferred_for_save = false;
   try {
     // Capture before opening/parsing: acknowledgement crossing the read must
     // not let older file bytes replace a pending/session-only live intent.
@@ -787,6 +834,13 @@ bool Config::Reload()
     auto       file     = ReadSettingsFile("keeping the current settings", observed_time);
     if (!file)
       return false;
+    // Keep the raw file distinct from the candidate's temporary overlays. A busy
+    // same-key save defers acceptance without changing live values or baselines.
+    acceptance = runtime_config::PrepareReloadAcceptance(*file, snapshot);
+    if (!acceptance) {
+      reload_deferred_for_save = true;
+      return false;
+    }
     runtime_config::ApplyReloadSnapshot(*file, snapshot);
     spdlog::info("reloading settings from {}", File::Config());
     next = Parse(*file, effective, true);
@@ -798,14 +852,20 @@ bool Config::Reload()
     for (const auto& [key, member] : kPatches)
       active_patches->insert_or_assign(key, next->patches.*member);
     SaveEffective(effective, false);
+    Activate(std::move(next));
   } catch (const std::exception& e) {
     spdlog::error("could not apply {}: {}; keeping the current settings", File::Config(), e.what());
     return false;
   }
-  Activate(std::move(next));
+  const bool accepted   = runtime_config::CommitReloadAcceptance(acceptance);
   checked_settings_time = observed_time;
   accepted_effective    = std::move(effective);
   RefreshKeyboardDiagnostics();
+  if (!accepted) {
+    // Activation succeeded; do not claim the previous settings are still live.
+    reload_deferred_for_save = true;
+    spdlog::warn("Settings loaded, but file-save reconciliation was deferred; the file will be checked again");
+  }
   return true;
 }
 
@@ -829,6 +889,8 @@ void Config::ReloadIfChanged()
     return;
   if (checked_settings_time == time) {
     pending.reset();
+    if (reload_deferred_for_save)
+      Reload(); // A completed/conflicted write need not change the file's timestamp.
     return;
   }
   if (pending != time) {
@@ -852,6 +914,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
     r.Read("patches", key, patches.*member);
 
   // [control] comes next: enable_experimental and hotkeys_extended decide which other settings are read.
+  r.Read("control", "save_settings", control.save_settings);
   r.Read("control", "kirshara_fixes", control.kirshara_fixes);
   // Once kirshara_fixes is set, leftover queue keys are not worth a warning.
   if (!r.Node("control", "kirshara_fixes"))
@@ -1004,6 +1067,12 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.ReadRenamed("ui", "streamer_hide_chat_alliances", old_chat, u.streamer_hide_chat_alliances);
   r.Read("ui", "streamer_compact_player_ship_labels", u.streamer_compact_player_ship_labels);
   r.Read("ui", "check_for_mod_updates", u.check_for_mod_updates);
+  r.Read("ui", "mod_update_channel", u.mod_update_channel);
+  if (u.mod_update_channel != "release" && u.mod_update_channel != "pre") {
+    spdlog::warn("config ui.mod_update_channel: '{}' treated as release", u.mod_update_channel);
+    u.mod_update_channel = "release";
+    r.Record("ui", "mod_update_channel", u.mod_update_channel);
+  }
   r.Read("ui", "disable_escape_exit", u.disable_escape_exit);
   r.Read("ui", "disable_escape_exit_timer", u.disable_escape_exit_timer);
   if (u.disable_escape_exit_timer < 0) {

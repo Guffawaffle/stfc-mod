@@ -12,14 +12,14 @@ void SetInt(Il2CppObject*, int value, const MethodInfo*)
 { stored = value; }
 int main()
 {
-  int             selected = 1, writes = 0;
+  int             selected = 1, writes = 0, selections = 0;
   ChoiceSetting   setting({"mode", "Mode", [&] { return ValueReadResult<int>::Known(selected, 1); },
                            [&](int value, std::uint64_t) {
                            ++writes;
                            selected = value;
                            return ApplyResult::Applied;
                            }},
-                          {"Normal", "Warp", "Jump"});
+                          {"Normal", "Warp", "Jump"}, ChoiceMode::Single, [&] { ++selections; });
   NativeViewState normal(setting, 0), jump(setting, 2);
   PageCatalog     catalog("root", "Settings");
   assert(catalog.AddPage("navigation", "Navigation", "root") == Registration::Added);
@@ -32,6 +32,7 @@ int main()
   jump.Bind();
   assert(normal.value() == false && jump.value() == false);
   assert(normal.Request(true) == Outcome::AppliedVerified && selected == 0 && writes == 1);
+  assert(selections == 1);
   // Jump was false before and after. Its whole-value snapshot must still conflict.
   assert(jump.Request(true) == Outcome::Conflict && writes == 1);
   jump.Bind();
@@ -40,6 +41,7 @@ int main()
     assert(jump.Request(true) == Outcome::Suppressed && writes == 1);
   }
   assert(jump.Request(true) == Outcome::AppliedVerified && selected == 2 && writes == 2);
+  assert(selections == 2);
   assert(jump.Request(false) == Outcome::Unchanged && selected == 2 && writes == 2);
   assert(jump.Request(true) == Outcome::Unchanged && writes == 2);
   jump.Unbind();
@@ -49,6 +51,7 @@ int main()
   selected = -1;
   normal.Bind();
   assert(!normal.value() && normal.Request(true) == Outcome::Rejected && writes == 2);
+  assert(selections == 2); // Conflict, render, unchanged and rejected requests never audition.
 
   // Audio has ten built-ins (including Off) plus a retained custom-file slot.
   int           audio_value = 10;

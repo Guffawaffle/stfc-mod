@@ -384,7 +384,7 @@ uint64_t QueueUpdateIgnore(std::string_view scope, mod_updates::Channel channel,
 {
   auto* writer = async_writer.load(std::memory_order_acquire);
   if (!writer || !scope.starts_with("mod_update_") || scope.size() > 64 || tag.size() > 96
-      || mod_updates::ChannelKey(channel).empty() || (!tag.empty() && !mod_updates::ParseReleaseTag(tag, channel)))
+      || mod_updates::ChannelKey(channel).empty() || (!tag.empty() && !mod_updates::ParseSubscribedTag(tag, channel)))
     return 0;
   try {
     return writer->Submit({Group::UpdateIgnore, {}, {}, 0, UpdateTag{std::string(scope), std::string(tag), channel}});

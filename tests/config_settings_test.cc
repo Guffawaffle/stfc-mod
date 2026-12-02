@@ -14,6 +14,7 @@
 #include "settings/config_settings.h"
 #include "settings/confirmation_settings.h"
 #include "settings/image_file_picker.h"
+#include "settings/maintenance_pages.h"
 #include "settings/mod_pages.h"
 #include "settings/native_controls.h"
 #include "settings/native_view_state.h"
@@ -38,30 +39,34 @@
 
 namespace
 {
-const ConfigSaveFixtureDirectory              directory;
-const std::string                             config_name = "settings.toml", vars_name = "runtime.vars";
-size_t                                        path_reads = 0, ship_rescales = 0, queue_resets = 0;
-size_t                                        fleet_label_refreshes = 0;
-size_t                                        galaxy_refreshes      = 0;
-bool                                          starbase_available    = false;
-bool                                          orbit_available                      = true;
-bool                                          streamer_available                   = false;
-bool                                          compact_player_ship_labels_available = false;
-size_t                                        streamer_refreshes                   = 0;
-bool                                          streamer_at_refresh                  = false;
-size_t                                        save_calls                           = 0;
-std::vector<FeatureInstallation>              features;
-std::set<std::string>                         registered;
-std::map<std::string, config_edit::Value>     saved;
-bool                                          conflict = false;
-std::optional<mod_settings::TextEntryRequest> editor;
-mod_settings::native::PageVisitToken          visit = 1;
-mod_settings::ShortcutCapture::Keys           raw_held{}, raw_down{};
-size_t                                        raw_queries    = 0;
-ScreenManagerUpdateCallback                   image_poll     = nullptr;
-bool                                          frame_delivery = false, admit_image_poll = true;
-size_t                                        frame_queries = 0, frame_registrations = 0, picker_opens = 0;
-std::promise<std::string>                     image_picked;
+const ConfigSaveFixtureDirectory               directory;
+const std::string                              config_name = "settings.toml", vars_name = "runtime.vars";
+size_t                                         path_reads = 0, ship_rescales = 0, queue_resets = 0;
+size_t                                         fleet_label_refreshes                = 0;
+size_t                                         galaxy_refreshes                     = 0;
+bool                                           starbase_available                   = false;
+bool                                           orbit_available                      = true;
+bool                                           streamer_available                   = false;
+bool                                           compact_player_ship_labels_available = false;
+size_t                                         streamer_refreshes                   = 0;
+bool                                           streamer_at_refresh                  = false;
+size_t                                         save_calls                           = 0;
+std::vector<FeatureInstallation>               features;
+std::set<std::string>                          registered;
+std::map<std::string, config_edit::Value>      saved;
+std::map<std::string, mod_settings::SaveState> save_status_override;
+bool                                           conflict = false;
+std::optional<mod_settings::TextEntryRequest>  editor;
+mod_settings::native::PageVisitToken           visit = 1;
+mod_settings::ShortcutCapture::Keys            raw_held{}, raw_down{};
+size_t                                         raw_queries    = 0;
+ScreenManagerUpdateCallback                    image_poll     = nullptr;
+bool                                           frame_delivery = false, admit_image_poll = true;
+runtime_config::ReloadSnapshot                 reload_snapshot;
+bool                                           update_channels_available = false;
+size_t                                         update_channel_refreshes  = 0;
+size_t                                         frame_queries = 0, frame_registrations = 0, picker_opens = 0;
+std::promise<std::string>                      image_picked;
 
 void Check(bool value, const char* message)
 {
@@ -122,6 +127,10 @@ mod_settings::ActionSetting& ShortcutRow(Action action, std::string_view suffix)
 
 namespace mod_updates
 {
+bool ChannelSelectionAvailable()
+{ return update_channels_available; }
+void ChannelPreferenceChanged()
+{ ++update_channel_refreshes; }
 bool Available()
 { return false; }
 bool Checking()
@@ -131,9 +140,31 @@ std::string_view InstalledVersion()
 { return "1.1.9.5-guffa.9 · Release"; }
 std::string Status()
 { return "Update checks unavailable"; }
+std::string AvailableVersion()
+{ return {}; }
 bool HasRelease()
 { return false; }
 void ViewRelease() {}
+bool DownloadAvailable()
+{ return false; }
+std::string DownloadStatus()
+{ return "Not downloaded"; }
+bool DownloadDetailsAvailable()
+{ return false; }
+void ViewDownloadDetails() {}
+void DownloadUpdate() {}
+void DownloadScienceRelease() {}
+bool InstallAvailable()
+{ return false; }
+void                                      ConfirmInstall() {}
+mod_settings::ActionSetting::Presentation PrimaryUpdateAction()
+{ return {"Mod update", "Check", "Unavailable", false}; }
+void        RunPrimaryUpdateAction() {}
+std::string PreviousVersionStatus()
+{ return "No verified backup"; }
+bool RestoreAvailable()
+{ return false; }
+void ConfirmRestore() {}
 bool Ignored()
 { return false; }
 bool IgnoreAvailable()
@@ -180,6 +211,8 @@ const std::string& DefaultConfig()
 { return config_name; }
 const std::string& Vars()
 { return vars_name; }
+std::string ProfileHeader()
+{ return {}; }
 std::filesystem::path Path(std::string_view name, bool)
 {
   ++path_reads;
@@ -293,9 +326,15 @@ void Refresh() noexcept {}
 } // namespace mission_hud
 namespace runtime_config
 {
+struct ReloadAcceptance {
+};
 void           Configure(const toml::table&) {}
 ReloadSnapshot CaptureReload()
-{ return {}; }
+{ return reload_snapshot; }
+ReloadAcceptancePlan PrepareReloadAcceptance(const toml::table&, const ReloadSnapshot&)
+{ return std::make_shared<ReloadAcceptance>(); }
+bool CommitReloadAcceptance(const ReloadAcceptancePlan& plan) noexcept
+{ return bool(plan); }
 bool RegisterSetting(const char* section, const char* key) noexcept
 {
   registered.insert(std::string(section) + "." + key);
@@ -305,11 +344,25 @@ void SaveSetting(const char* section, const char* key, config_edit::Value value,
 {
   ++save_calls;
   saved.insert_or_assign(std::string(section) + "." + key, std::move(value));
+  if (CanSaveSetting(section, key))
+    save_status_override.erase(std::string(section) + "." + key);
 }
-mod_settings::SaveStatus GetSaveStatus(const char*, const char*, const config_edit::Value&) noexcept
-{ return {conflict ? mod_settings::SaveState::Conflict : mod_settings::SaveState::Saved}; }
+mod_settings::SaveStatus GetSaveStatus(const char* section, const char* key, const config_edit::Value&) noexcept
+{
+  if (const auto found = save_status_override.find(std::string(section) + "." + key);
+      found != save_status_override.end())
+    return {found->second};
+  return {conflict ? mod_settings::SaveState::Conflict : mod_settings::SaveState::Saved};
+}
 bool HasSaveFailures() noexcept
 { return conflict; }
+bool SavingEnabled() noexcept
+{ return Config::Get().control.save_settings; }
+bool CanSaveSetting(const char* section, const char* key) noexcept
+{
+  return (section && key && std::string_view(section) == "control" && std::string_view(key) == "save_settings")
+         || SavingEnabled();
+}
 } // namespace runtime_config
 namespace mod_settings
 {
@@ -360,10 +413,37 @@ bool QueueSettingsPage(std::string_view, std::string_view, bool)
 int main()
 {
   using namespace mod_settings;
+  {
+    using namespace mod_updates;
+    PrimaryUpdateState state;
+    Check(!DecidePrimaryUpdate(state).presentation.actionable(), "unavailable updater offers no command");
+    state.frame_available = state.can_check = state.can_download = state.has_release = true;
+    state.installed                                                                  = "2.5.0 · Release";
+    state.available_version                                                          = "2.6.0";
+    auto choice                                                                      = DecidePrimaryUpdate(state);
+    Check(choice.command == PrimaryUpdateCommand::ViewRelease && choice.presentation.actionable()
+              && choice.presentation.label.find("Mac launcher") != std::string::npos
+              && choice.presentation.value == "2.6.0",
+          "Mac available updates preserve version and launcher guidance");
+    state.windows = true;
+    Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::Download,
+          "eligible Windows releases offer the download execution path");
+    state.channel = Channel::Dev;
+    Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::ViewRelease,
+          "DEV updates offer manual release viewing rather than a guaranteed download refusal");
+    state.staged = true;
+    Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::Restart,
+          "an immutable staged package takes precedence over a later subscription");
+    state.checking = true;
+    Check(!DecidePrimaryUpdate(state).presentation.actionable(), "checking cannot issue another command");
+    state.closing = true;
+    Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::None,
+          "restart admission closes all primary commands");
+  }
   spdlog::set_level(spdlog::level::off);
   {
     std::ofstream settings(directory.Root() / config_name);
-    settings << "# SYNTHETIC catalog fixture\n[graphics]\nui_scale = 3.25\n"
+    settings << "# SYNTHETIC catalog fixture\n[graphics]\nui_scale = 3.25\nui_scale_menu = 100\n"
                 "[audio]\nalert_victory = 'missing-custom.wav'\n";
   }
   auto& catalog = BuildModPages();
@@ -371,9 +451,67 @@ int main()
         "catalog registration is stable and never loads, mutates or saves live configuration");
   Check(frame_queries == 0 && frame_registrations == 0 && picker_opens == 0,
         "loading image catalog registration does not acquire native or worker services");
+  auto*      save_settings = Find<BooleanSetting>(catalog, "control.save_settings");
+  const auto root_page = std::ranges::find(catalog.RegisteredPages(), "community_mod.settings", &PageCatalog::Page::id);
+  Check(save_settings && save_settings->label() == "Save changes to TOML" && save_settings->default_value() == true
+            && save_settings->metadata().timing == ApplyTiming::Live && registered.contains("control.save_settings")
+            && root_page != catalog.RegisteredPages().end()
+            && std::ranges::any_of(root_page->Controls<BooleanSetting>(),
+                                   [&](const auto* setting) { return setting == save_settings; })
+            && path_reads == 0 && saved.empty(),
+        "the default-on live save switch is registered directly on the Mod Settings root without reading or saving");
+  {
+    toml::table mode_effective;
+    const auto  normal = Config::Parse(toml::table{}, mode_effective, false);
+    Check(normal->control.save_settings && mode_effective["control"]["save_settings"].value<bool>() == true,
+          "compiled defaults and the effective configuration expose the enabled save preference");
+    const auto temporary =
+        Config::Parse(toml::table{{"control", toml::table{{"save_settings", false}}}}, mode_effective, false);
+    Check(!temporary->control.save_settings && mode_effective["control"]["save_settings"].value<bool>() == false
+              && path_reads == 0 && saved.empty(),
+          "the primary TOML reader accepts an explicit session-only preference without activating or writing it");
+  }
   auto* auto_update = Find<BooleanSetting>(catalog, "ui.check_for_mod_updates");
   Check(auto_update && auto_update->default_value() == false && !auto_update->Observe().state.known(),
         "automatic update checks default off and require an eligible package");
+  const auto& update_pages = catalog.RegisteredPages();
+  const auto  update_page  = std::ranges::find(update_pages, "community_mod.updates", &PageCatalog::Page::id);
+  const auto  update_more  = std::ranges::find(update_pages, "community_mod.updates.more", &PageCatalog::Page::id);
+  Check(update_page != update_pages.end()
+            && update_page->ControlRows()
+                   == 2 +
+#if __APPLE__
+                          (mod_updates::kChannelSelectionEnabled ? 1 : 0)
+#else
+          (mod_updates::kChannelSelectionEnabled ? 2 : 0)
+#endif
+            && update_more != update_pages.end() && update_more->parent == "community_mod.updates"
+            && std::ranges::any_of(update_page->Controls<ActionSetting>(),
+                                   [](const auto* row) { return row->id() == "community_mod.updates.action"; }),
+        "Updates keeps its primary action and automatic checks, with channel controls behind the build flag");
+#if !__APPLE__
+  auto* update_channel = Find<ChoiceSetting>(catalog, "ui.mod_update_channel");
+  if constexpr (mod_updates::kChannelSelectionEnabled) {
+    Check(update_channel && update_channel->state().default_value() == 0 && registered.contains("ui.mod_update_channel")
+              && !update_channel->state().Observe().state.known() && path_reads == 0,
+          "enabled update subscription defaults to Release and stays unavailable without its owner");
+  } else {
+    Check(!update_channel && !registered.contains("ui.mod_update_channel"),
+          "disabled channel selection has neither a menu control nor a settings writer");
+  }
+#endif
+  {
+    toml::table effective;
+    const auto  preview =
+        Config::Parse(toml::table{{"ui", toml::table{{"mod_update_channel", "pre"}}}}, effective, false);
+    Check(preview->ui.mod_update_channel == "pre",
+          "saved Pre preference is preserved independently of the rollout flag");
+    const auto invalid =
+        Config::Parse(toml::table{{"ui", toml::table{{"mod_update_channel", "unknown"}}}}, effective, false);
+    Check(invalid->ui.mod_update_channel == "release"
+              && effective["ui"]["mod_update_channel"].value<std::string>() == "release",
+          "unknown update subscriptions safely use Release");
+  }
   Check(registered.contains("control.hotkeys_extended") && registered.contains("audio.alert_fleet_miner_opc")
             && registered.contains("graphics.galaxy_label_minor_threshold"),
         "original control keys register with the existing writer");
@@ -450,8 +588,8 @@ int main()
   auto* mining_target = Find<BooleanSetting>(catalog, "ui.mining_target_opc");
 #if defined(STFC_DEVELOPMENT_PACKAGE) && STFC_DEVELOPMENT_PACKAGE
   Check(mining_target && mining_target->default_value() == false
-            && mining_target->metadata().timing == ApplyTiming::Live
-            && registered.contains("ui.mining_target_opc") && !mining_target->Observe().state.known(),
+            && mining_target->metadata().timing == ApplyTiming::Live && registered.contains("ui.mining_target_opc")
+            && !mining_target->Observe().state.known(),
         "DEV registers a default-off live opponent control that requires its own feature");
 #else
   Check(!mining_target && !registered.contains("ui.mining_target_opc"),
@@ -673,7 +811,63 @@ int main()
             && !std::get<bool>(saved.at("control.primary_protects_queue")),
         "primary queue protection can restore ordinary shortcut behavior live");
 
-  auto* extended = Find<BooleanSetting>(catalog, "control.hotkeys_extended");
+  auto* extended       = Find<BooleanSetting>(catalog, "control.hotkeys_extended");
+  auto* restart_number = Number<float>("graphics.loader_logo_scale");
+  auto* restart_editor = Exact("graphics.loader_logo_scale");
+  auto* live_timer     = Number<int>("control.select_timer");
+  auto* reopen_viewer  = Number<float>("graphics.ui_scale_viewer");
+  Check(save_settings->Observe().state.value == true && runtime_config::SavingEnabled() && extended && restart_number
+            && restart_editor && live_timer && reopen_viewer,
+        "the root save mode and representative Live, Reopen and Restart controls are available to the catalog");
+  const auto extended_before_mode = extended->Observe();
+  const auto restart_before_mode  = restart_number->Observe();
+  const auto active_logo          = Config::Get().graphics.loader_logo_scale;
+  Check(extended_before_mode.state.known() && restart_before_mode.state.known()
+            && save_settings->SetFromUser(false, save_settings->Observe()).outcome == Outcome::AppliedVerified
+            && !Config::Get().control.save_settings && !runtime_config::SavingEnabled()
+            && std::get<bool>(saved.at("control.save_settings")) == false,
+        "the root switch changes live and sends its own disabled preference through its registered save key");
+  const auto mode_off_saves = save_calls;
+  Check(extended->Observe().state.reason == UnavailableReason::SavingDisabled && !extended->Observe().state.known()
+            && extended->SetFromUser(false, extended_before_mode).outcome == Outcome::Rejected
+            && extended->Reset(extended->Observe()).outcome == Outcome::Rejected
+            && Config::Get().control.hotkeys_extended && save_calls == mode_off_saves,
+        "session mode blocks captured and fresh Restart boolean edits and Reset without changing active settings");
+  Check(restart_number->Observe().state.reason == UnavailableReason::SavingDisabled
+            && !restart_number->Observe().state.known()
+            && restart_number->SetFromUser(2.0f, restart_before_mode).outcome == Outcome::Rejected
+            && restart_number->Reset(restart_number->Observe()).outcome == Outcome::Rejected
+            && Config::Get().graphics.loader_logo_scale == active_logo && save_calls == mode_off_saves,
+        "session mode blocks Restart numeric edits and Reset without publishing an inactive future request");
+  Check(!image->Read(0).actionable() && image->Read(0).value.find("Enable saving") != std::string::npos,
+        "the specialized loading-image path gives the same saving-disabled explanation as other Restart controls");
+  NativeViewState disabled_restart(*extended);
+  disabled_restart.Bind();
+  Check(!disabled_restart.known() && !disabled_restart.enabled()
+            && disabled_restart.presentation_label().find("Enable saving") != std::string::npos
+            && !restart_editor->Read(0).actionable()
+            && (restart_editor->Read(0).label + restart_editor->Read(0).value).find("saving") != std::string::npos,
+        "Restart controls and exact editors explain their disabled state while saving is off");
+#if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
+  CloseTextEntry();
+  restart_editor->invoke(0);
+  Check(!editor && Config::Get().graphics.loader_logo_scale == active_logo && save_calls == mode_off_saves,
+        "a direct Restart editor invocation cannot open an actionable draft while saving is disabled");
+#endif
+  const auto active_timer  = Config::Get().control.select_timer;
+  const auto active_viewer = Config::Get().graphics.ui_scale_viewer;
+  Check(live_timer->SetFromUser(active_timer + 1, live_timer->Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().control.select_timer == active_timer + 1
+            && reopen_viewer->SetFromUser(1.25f, reopen_viewer->Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().graphics.ui_scale_viewer == 1.25f,
+        "session mode keeps Live and Reopen controls usable through their existing mutation adapters");
+  Check(live_timer->SetFromUser(active_timer, live_timer->Observe()).outcome == Outcome::AppliedVerified
+            && reopen_viewer->SetFromUser(active_viewer, reopen_viewer->Observe()).outcome == Outcome::AppliedVerified
+            && save_settings->SetFromUser(true, save_settings->Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().control.save_settings && runtime_config::SavingEnabled()
+            && std::get<bool>(saved.at("control.save_settings")) == true && extended->Observe().state.value == true
+            && restart_number->Observe().state.known() && restart_editor->Read(0).actionable(),
+        "reenabling saving restores Restart editing and leaves active values intact");
   Check(extended && extended->SetFromUser(false, extended->Observe()).outcome == Outcome::AppliedVerified
             && Config::Get().control.hotkeys_extended && extended->restart_pending(),
         "restart intent saves the requested value without changing the active field");
@@ -773,13 +967,21 @@ int main()
   }
   Check(Exact("graphics.system_pan_speed")->Read(0).label == "System pan speed",
         "slider range annotation leaves the canonical Edit row label clean");
-  auto* scale_step  = Number<float>("graphics.ui_scale_step");
-  auto* step_slider = Find<SliderSetting>(catalog, "graphics.ui_scale_step");
-  Check(scale_step && step_slider
-            && scale_step->SetFromUser(.005f, scale_step->Observe()).outcome == Outcome::AppliedVerified
+  auto* scale_step                     = Number<float>("graphics.ui_scale_step");
+  auto* step_slider                    = Find<SliderSetting>(catalog, "graphics.ui_scale_step");
+  Config::Get().graphics.ui_scale_step = .005f;
+  const auto step_observation_saves    = save_calls;
+  Check(scale_step && step_slider && scale_step->Observe().state.value == .005f
             && step_slider->state().Observe().state.reason == UnavailableReason::OutsideRange
-            && Config::Get().graphics.ui_scale_step == .005f,
-        "a practical slider minimum preserves smaller valid exact-entry preferences without rounding or overwriting");
+            && Config::Get().graphics.ui_scale_step == .005f && save_calls == step_observation_saves,
+        "an advanced loaded step remains authoritative without rounding, clamping or saving during observation");
+  Check(scale_step->SetFromUser(.006f, scale_step->Observe()).outcome == Outcome::Rejected
+            && scale_step->SetFromUser(.51f, scale_step->Observe()).outcome == Outcome::Rejected
+            && Config::Get().graphics.ui_scale_step == .005f && save_calls == step_observation_saves,
+        "new step edits obey the practical range without changing an advanced loaded preference");
+  Check(scale_step->Reset(scale_step->Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().graphics.ui_scale_step == .05f,
+        "Reset restores the shared scale step from an advanced preference");
   for (const auto& page : catalog.RegisteredPages())
     for (auto* control : page.Controls<SliderSetting>())
       Check(control->state().label().find("Slider: ") != std::string::npos
@@ -795,28 +997,80 @@ int main()
             && Config::Get().graphics.system_pan_momentum_falloff == 0.0f,
         "pan glide exact editing still permits immediate stopping");
 
-  auto* canonical = Number<float>("graphics.ui_scale");
-  auto* slider    = Find<SliderSetting>(catalog, "graphics.ui_scale");
-  Check(canonical && slider && canonical->Observe().state.value == 3.25f
-            && slider->state().Observe().state.reason == UnavailableReason::OutsideRange,
-        "full-range canonical values survive convenience slider limits");
+  struct ScaleControl {
+    const char* key;
+    float       minimum, maximum, default_value;
+    const char* default_label;
+  };
+  const ScaleControl scale_controls[]{
+      {"graphics.ui_scale", 0, 2, 0, "0"},
+      {"graphics.ui_scale_menu", 0, 2, 0, "0"},
+      {"graphics.ui_scale_viewer", 0, 3, 1.2f, "1.2× (120%)"},
+      {"graphics.ui_scale_ship", .05f, 20, 1, "1× (100%)"},
+      {"graphics.ui_scale_step", .01f, .5f, .05f, "0.05× (5%)"},
+      {"graphics.fr_scale", .1f, 4, 2, "2× (200%)"},
+      {"graphics.loader_logo_scale", .1f, 3, 1, "1× (100%)"},
+      {"graphics.interior_zoom_scale", 1, 4, 2, "2× (200%)"},
+  };
+  for (const auto& expected : scale_controls) {
+    const auto* setting = Number<float>(expected.key);
+    const auto* action  = Exact(expected.key);
+    const auto  entry   = std::ranges::find_if(ConfigNumberControls(), [&](const ConfigNumberControl& control) {
+      const auto* value = std::get_if<ValueSetting<float>*>(&control.value);
+      return value && *value == setting;
+    });
+    Check(setting && action && entry != ConfigNumberControls().end() && entry->minimum == expected.minimum
+              && entry->maximum == expected.maximum && setting->default_value() == expected.default_value
+              && action->default_label && action->default_label() == expected.default_label,
+          "scale editors expose practical bounds and multiplier defaults rather than float storage limits");
+  }
+  auto*      canonical               = Number<float>("graphics.ui_scale");
+  auto*      menu                    = Number<float>("graphics.ui_scale_menu");
+  const auto scale_observation_saves = save_calls;
+  Check(canonical && menu && !Find<SliderSetting>(catalog, "graphics.ui_scale")
+            && !Find<SliderSetting>(catalog, "graphics.ui_scale_menu") && canonical->Observe().state.value == 3.25f
+            && menu->Observe().state.value == 100.0f && save_calls == scale_observation_saves
+            && !saved.contains("graphics.ui_scale") && !saved.contains("graphics.ui_scale_menu"),
+        "loaded HUD and menu preferences stay known without saving or live sliders that move Settings during dragging");
+  Check(menu->SetFromUser(100.5f, menu->Observe()).outcome == Outcome::Rejected
+            && Config::Get().graphics.ui_scale_menu == 100.0f && save_calls == scale_observation_saves,
+        "an out-of-range new menu edit cannot replace or save the loaded advanced preference");
+#if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
+  auto* menu_editor = Exact("graphics.ui_scale_menu");
+  menu_editor->invoke(0);
+  Check(editor && editor->value == "100" && !editor->validate("100").empty() && !editor->commit("100")
+            && editor->help.find("Allowed range: 0 to 2.") != std::string::npos
+            && editor->help.find("1.0 = 100%") != std::string::npos && Config::Get().graphics.ui_scale_menu == 100.0f
+            && save_calls == scale_observation_saves,
+        "the real menu editor rejects 100 even when that advanced value was loaded, without a save");
+  CloseTextEntry();
+  Check(Config::Get().graphics.ui_scale_menu == 100.0f && save_calls == scale_observation_saves,
+        "canceling an advanced menu edit preserves the loaded preference");
+#endif
+  Check(menu->Reset(menu->Observe()).outcome == Outcome::AppliedVerified && Config::Get().graphics.ui_scale_menu == 0.0f
+            && std::get<double>(saved.at("graphics.ui_scale_menu")) == 0.0 && Config::Get().graphics.ui_scale == 3.25f,
+        "Reset recovers native menu size from an oversized preference without changing HUD scaling");
   Check(canonical->SetFromUser(1.175f, canonical->Observe()).outcome == Outcome::AppliedVerified
             && std::get<double>(saved.at("graphics.ui_scale")) == 1.175,
         "numeric writes use short TOML values that preserve the float on reload");
-  auto* menu = Number<float>("graphics.ui_scale_menu");
-  Check(menu && menu->Observe().state.value == 0.0f
-            && menu->SetFromUser(1.125f, menu->Observe()).outcome == Outcome::AppliedVerified
+  Check(menu->SetFromUser(1.125f, menu->Observe()).outcome == Outcome::AppliedVerified
             && std::get<double>(saved.at("graphics.ui_scale_menu")) == 1.125
             && Config::Get().graphics.ui_scale == 1.175f,
-        "menu scaling has an independent native default and saves without changing HUD scaling");
-  auto* ship = Number<float>("graphics.ui_scale_ship");
+        "a valid smaller menu edit saves without changing HUD scaling");
+  auto*      ship             = Number<float>("graphics.ui_scale_ship");
+  const auto ship_scale_saves = save_calls;
+  Check(ship && ship->SetFromUser(.049f, ship->Observe()).outcome == Outcome::Rejected
+            && ship->SetFromUser(20.01f, ship->Observe()).outcome == Outcome::Rejected && ship_rescales == 0
+            && save_calls == ship_scale_saves,
+        "out-of-range ship scale edits never rescale loaded models or save");
   Check(ship && ship->SetFromUser(1.5f, ship->Observe()).outcome == Outcome::AppliedVerified && ship_rescales == 1,
         "ship scale calls its loaded-model owner");
   auto* backdrop = Number<float>("graphics.fr_scale");
   Check(backdrop
             && backdrop->SetFromUser(std::numeric_limits<float>::quiet_NaN(), backdrop->Observe()).outcome
                    == Outcome::Rejected
-            && backdrop->SetFromUser(0, backdrop->Observe()).outcome == Outcome::Rejected,
+            && backdrop->SetFromUser(0, backdrop->Observe()).outcome == Outcome::Rejected
+            && backdrop->SetFromUser(4.01f, backdrop->Observe()).outcome == Outcome::Rejected,
         "restart numeric requests validate finite values and the canonical allowed range");
   auto* interval = Number<int>("control.select_timer");
   Check(interval && !Find<SliderSetting>(catalog, "control.select_timer")
@@ -843,20 +1097,23 @@ int main()
   auto* float_editor = Exact("graphics.ui_scale");
   float_editor->invoke(0);
   Check(editor && !editor->validate("nan").empty() && !editor->validate("inf").empty()
-            && !editor->validate("1e-1000").empty() && editor->validate("3.25").empty(),
-        "float exact editing rejects nonfinite/underflow values while accepting values beyond slider range");
+            && !editor->validate("1e-1000").empty() && !editor->validate("3.25").empty()
+            && !editor->validate("100").empty() && editor->validate("0").empty() && editor->validate("2").empty()
+            && editor->help.find("Allowed range: 0 to 2.") != std::string::npos
+            && editor->help.find("3.402823") == std::string::npos,
+        "float exact editing rejects unsafe new scale values and advertises a practical range");
   const auto exact_before = Config::Get().graphics.ui_scale;
   Check(editor->commit(editor->value) && Config::Get().graphics.ui_scale == exact_before,
         "accepting unchanged initial text preserves the exact float");
   // Exercise the production readout and exact editor independently. Presentation
   // may suppress residue, but submitting untouched text must preserve every bit.
   for (const auto& [value, display] : std::initializer_list<std::pair<float, const char*>>{
-           {.52f, "0.52"}, {std::nextafter(.26f, 0.0f), "0.26"}, {.1234567f, "0.1234567"}, {0.0f, "0"}}) {
+           {.52f, "0.52× (52%)"}, {std::nextafter(.26f, 0.0f), "0.26× (26%)"}, {0.0f, "0"}}) {
     const auto result = canonical->SetFromUser(value, canonical->Observe()).outcome;
     Check(result == Outcome::AppliedVerified || result == Outcome::Unchanged, "fixture precision value applied");
     const auto calls = save_calls;
     Check(float_editor->Read(0).value == display && save_calls == calls,
-          "Edit-row readout hides float residue without a save or losing meaningful custom precision");
+          "Edit-row readout explains scale percentages, hides float residue and keeps the native zero sentinel");
     float_editor->invoke(0);
     float              seed{};
     std::istringstream input(editor->value);
@@ -872,26 +1129,63 @@ int main()
                      == std::bit_cast<uint32_t>(value),
           "unchanged modal submission preserves float bits and the existing explicit-save/retry contract");
   }
-  for (const float value : {1e-8f, std::numeric_limits<float>::max()}) {
+  for (const float value : {.1234567f, 1e-8f}) {
     Check(canonical->SetFromUser(value, canonical->Observe()).outcome == Outcome::AppliedVerified,
-          "tiny and very large exact values remain accepted outside the convenience slider range");
-    float              parsed_value{};
-    const auto         text = float_editor->Read(0).value;
-    std::istringstream input(text);
-    input.imbue(std::locale::classic());
-    input >> parsed_value;
-    Check(input && input.peek() == std::char_traits<char>::eof()
-              && std::bit_cast<uint32_t>(parsed_value) == std::bit_cast<uint32_t>(value)
-              && std::get<double>(saved.at("graphics.ui_scale")) == config_number::ForToml(value)
-              && std::bit_cast<uint32_t>(static_cast<float>(std::get<double>(saved.at("graphics.ui_scale"))))
-                     == std::bit_cast<uint32_t>(value),
-          "readout retains tiny/large values and persistence keeps the original float, not display rounding");
+          "valid exact scale edits retain meaningful custom precision and tiny positive values");
+    const auto         display = float_editor->Read(0).value;
+    float              displayed_value{};
+    std::istringstream display_input(display.substr(0, display.find("× (")));
+    display_input.imbue(std::locale::classic());
+    display_input >> displayed_value;
+    Check(display.find("× (") != std::string::npos && display.ends_with("%)") && display_input
+              && display_input.peek() == std::char_traits<char>::eof()
+              && std::bit_cast<uint32_t>(displayed_value) == std::bit_cast<uint32_t>(value),
+          "multiplier readouts preserve meaningful precision without requiring rounded text as the editor seed");
     float_editor->invoke(0);
+    float              seed{};
+    std::istringstream input(editor->value);
+    input.imbue(std::locale::classic());
+    input >> seed;
     const auto calls = save_calls;
-    Check(editor->commit(editor->value) && save_calls == calls + 1
+    Check(input && input.peek() == std::char_traits<char>::eof()
+              && std::bit_cast<uint32_t>(seed) == std::bit_cast<uint32_t>(value) && editor->commit(editor->value)
+              && save_calls == calls + 1
+              && std::bit_cast<uint32_t>(Config::Get().graphics.ui_scale) == std::bit_cast<uint32_t>(value)
               && std::get<double>(saved.at("graphics.ui_scale")) == config_number::ForToml(value),
-          "unchanged tiny/large exact-editor values retain the existing exact-value save contract");
+          "decorated readouts leave exact editor seeds and explicit-save float values unchanged");
   }
+  Config::Get().graphics.ui_scale = std::numeric_limits<float>::max();
+  const auto advanced_scale_saves = save_calls;
+  Check(canonical->Observe().state.value == std::numeric_limits<float>::max() && !float_editor->Read(0).value.empty()
+            && save_calls == advanced_scale_saves,
+        "an advanced loaded scale remains visible and authoritative without implicit migration or save");
+  float_editor->invoke(0);
+  float              advanced_seed{};
+  std::istringstream advanced_input(editor->value);
+  advanced_input.imbue(std::locale::classic());
+  advanced_input >> advanced_seed;
+  Check(advanced_input && advanced_input.peek() == std::char_traits<char>::eof()
+            && advanced_seed == std::numeric_limits<float>::max() && !editor->validate(editor->value).empty()
+            && !editor->commit(editor->value) && Config::Get().graphics.ui_scale == std::numeric_limits<float>::max()
+            && save_calls == advanced_scale_saves,
+        "out-of-range initial text is retained exactly but Apply cannot resave it through the bounded editor");
+  CloseTextEntry();
+  Check(canonical->Reset(canonical->Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().graphics.ui_scale == 0.0f,
+        "Reset recovers native HUD size from an advanced loaded scale");
+  auto* viewer = Exact("graphics.ui_scale_viewer");
+  viewer->invoke(0);
+  const std::string reopen = "Reopen the affected screen after changing this setting.";
+  Check(editor && viewer->metadata && editor->help.starts_with(viewer->metadata->description)
+            && viewer->metadata->description.find("ship") != std::string::npos
+            && viewer->metadata->description.find("officer") != std::string::npos
+            && viewer->metadata->description.find("Reopen") == std::string::npos
+            && editor->help.find("Default: 1.2× (120%)") != std::string::npos
+            && editor->help.find(reopen) != std::string::npos
+            && editor->help.find(reopen, editor->help.find(reopen) + reopen.size()) == std::string::npos
+            && editor->help.ends_with("Configuration key: graphics.ui_scale_viewer"),
+        "Viewer help explains its purpose first, uses a human default and gives one reopen instruction before the "
+        "config key");
   Check(interval->SetFromUser(std::numeric_limits<int>::max(), interval->Observe()).outcome == Outcome::AppliedVerified
             && exact->Read(0).value == "2147483647",
         "integer readouts retain every digit");
@@ -943,6 +1237,11 @@ int main()
   Check(routes && !routes->Read(0).actionable(), "route editor requires the actual installed consumer");
   Enable("InstantWarp");
   routes->invoke(0);
+  Check(editor && editor->help.starts_with(routes->metadata->description)
+            && editor->help.find(reopen) != std::string::npos
+            && editor->help.find("Reopen", editor->help.find(reopen) + reopen.size()) == std::string::npos
+            && editor->help.ends_with("Configuration key: ui.instant_warp_auto_jump"),
+        "text-editor help describes fleet-management rules before one reopen instruction and the configuration key");
   Check(editor && !editor->validate("*, Enterprise").empty()
             && editor->validate(" U.S.S. Enterprise-D, D'Vor ").empty(),
         "route editor normalizes names and rejects mixed wildcard intent");
@@ -1084,6 +1383,33 @@ int main()
         "per-binding removal applies immediately and offers Undo");
   ShortcutRow(action, "status").invoke(0);
   Check(Shortcut::Read(action).alternatives == ShortcutList{"F8", "F9"}, "Undo restores the exact observed list");
+  {
+    Check(save_settings->SetFromUser(false, save_settings->Observe()).outcome == Outcome::AppliedVerified,
+          "prepare temporary shortcut editing");
+    save_status_override[save_key] = SaveState::SessionOnly; // Controlled receipt; the real gate has disk coverage.
+    ShortcutRow(action, "unbind").invoke(0);
+    auto&      save_bindings        = ShortcutRow(action, "save");
+    const auto empty                = Shortcut::Read(action);
+    const auto temporary_save_calls = save_calls;
+    Check(empty.alternatives.empty() && save_bindings.Read(0).visible && !save_bindings.Read(0).actionable(),
+          "an empty temporary shortcut list has a visible explicit save command disabled in session mode");
+    save_bindings.invoke(0);
+    Check(save_calls == temporary_save_calls && Shortcut::Read(action).generation == empty.generation,
+          "a stale direct save command rechecks saving mode without mutating bindings or submitting a write");
+    Check(save_settings->SetFromUser(true, save_settings->Observe()).outcome == Outcome::AppliedVerified
+              && save_bindings.Read(0).actionable() && save_status_override.at(save_key) == SaveState::SessionOnly,
+          "reenabling exposes explicit shortcut saving without relabeling or replaying the temporary receipt");
+    const auto explicit_save_calls = save_calls;
+    const auto undo_available      = ShortcutRow(action, "status").Read(0).actionable();
+    save_bindings.invoke(0);
+    Check(save_calls == explicit_save_calls + 1 && std::get<std::string>(saved.at(save_key)) == "NONE"
+              && Shortcut::Read(action).generation == empty.generation && Shortcut::Read(action).alternatives.empty()
+              && ShortcutRow(action, "status").Read(0).actionable() == undo_available && !save_bindings.Read(0).visible,
+          "explicitly saving NONE submits the canonical shortcut key without changing live or Undo state");
+    ShortcutRow(action, "status").invoke(0);
+    Check(Shortcut::Read(action).alternatives == ShortcutList{"F8", "F9"},
+          "saving a temporary shortcut list preserves its existing Undo operation");
+  }
   ShortcutRow(action, "unbind").invoke(0);
   Check(Shortcut::Read(action).alternatives.empty() && std::get<std::string>(saved.at(save_key)) == "NONE",
         "unbinding the final alternative persists explicit NONE");
@@ -1168,12 +1494,68 @@ int main()
   Config::Get().control.use_scopely_hotkeys = true;
   Check(!shortcuts->Observe().state.known(), "native shortcut mode disables mod shortcut editing");
   Config::Get().control.use_scopely_hotkeys = false;
-  for (const auto& page : catalog.Build()) {
+  auto published_pages                      = catalog.Build();
+  AppendMaintenanceNotices(published_pages);
+  for (const auto& page : published_pages) {
     size_t rows = page.ControlRows();
     for (auto* action : page.Controls<ActionSetting>())
       rows += action->Count() ? action->Count() - 1 : 0;
     Check(rows <= PageCatalog::NativeChildLimit,
-          "catalog pages including repeated shortcut actions fit the native child budget");
+          "final published pages including oversized shortcuts and shared notices fit the native child budget");
+  }
+#if !__APPLE__
+  if constexpr (mod_updates::kChannelSelectionEnabled) {
+    update_channels_available           = true;
+    Config::Get().ui.mod_update_channel = "release";
+    Check(update_channel->state().SetFromUser(1, update_channel->state().Observe()).outcome == Outcome::AppliedVerified
+              && Config::Get().ui.mod_update_channel == "pre"
+              && std::get<std::string>(saved.at("ui.mod_update_channel")) == "pre" && update_channel_refreshes == 1,
+          "Pre subscription uses the existing live choice and registered-key persistence");
+    Check(update_channel->state().Reset(update_channel->state().Observe()).outcome == Outcome::AppliedVerified
+              && Config::Get().ui.mod_update_channel == "release" && update_channel_refreshes == 2,
+          "reset returns to stable subscriptions and refreshes discovery");
+  }
+#endif
+  {
+    auto*      ship   = Number<float>("graphics.ui_scale_ship");
+    const auto before = ship->Observe();
+    Check(ship->SetFromUser(4.f, before).outcome == Outcome::AppliedVerified,
+          "ship exact editor admits existing shortcut-supported scales above the convenience slider");
+    Check(ship->SetFromUser(*before.state.value, ship->Observe()).outcome == Outcome::AppliedVerified,
+          "ship scale fixture restores its original value");
+
+    const auto initial     = Config::Startup().graphics.loader_logo_scale;
+    const auto captured    = restart_number->Observe();
+    const auto reload_logo = [&](float value) {
+      {
+        std::ofstream file(directory.Root() / config_name);
+        file << "[graphics]\nloader_logo_scale=" << value << "\n";
+      }
+      Check(Config::Reload(), "accept synthetic manual restart-setting edit");
+    };
+    reload_logo(1.5f);
+    Check(restart_number->Observe().state.value == 1.5f
+              && restart_number->SetFromUser(2.f, captured).outcome == Outcome::Conflict
+              && restart_number->restart_pending(),
+          "accepted TOML value replaces cached restart intent and rejects a stale editor");
+    Check(Config::Startup().graphics.loader_logo_scale == initial, "startup-active settings remain immutable");
+    reload_logo(initial);
+    const auto at_initial = restart_number->Observe();
+    reload_logo(1.25f);
+    reload_logo(initial); // No intervening observation may erase this accepted change's identity.
+    Check(restart_number->SetFromUser(1.75f, at_initial).outcome == Outcome::Conflict
+              && !restart_number->restart_pending(),
+          "A-to-B-to-A reload rejects stale restart drafts");
+    Check(restart_number->SetFromUser(2.f, restart_number->Observe()).outcome == Outcome::AppliedVerified,
+          "prepare unsaved restart intent");
+    reload_snapshot = {{"graphics", "loader_logo_scale", 2.0}};
+    reload_logo(initial);
+    Check(restart_number->Observe().state.value == 2.f && restart_number->restart_pending(),
+          "an unrelated accepted reload preserves the persistence owner's protected restart intent");
+    reload_snapshot.clear();
+    reload_logo(initial);
+    Check(restart_number->Observe().state.value == initial && !restart_number->restart_pending(),
+          "an authoritative external return to startup retires the future restart request");
   }
   std::cout << "Production configuration catalog ownership, range, restart and persistence checks passed\n";
 }

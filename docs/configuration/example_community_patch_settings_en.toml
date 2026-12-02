@@ -112,6 +112,13 @@ settings_url = ""
 #  <[===============================================================================================]>
 
 [control]
+# Save new setting and shortcut changes to the settings TOML. Default on.
+# Off keeps changes for this session. This switch always saves itself; manual TOML edits still load.
+# Editing a TOML key replaces its temporary value; unrelated edits keep other temporary values.
+# Turning saving back on affects future edits; temporary changes are not saved automatically.
+# Restart-only settings require saving. Generated runtime diagnostics are separate from preference saves.
+save_settings = true
+
 # Protect and recover Kir’Shara queues after target or address changes.
 kirshara_fixes = true
 
@@ -186,26 +193,32 @@ galaxy_label_minor_threshold = 0.5
 # Subgroup: Display
 # -----------------
 
-# Scale of the flat planet sprites in System View; 1.0 keeps the game's size
+# Scale of the flat planet sprites in System View; 1.0 = 100%, 2.0 = 200% (default).
+# In-game Edit accepts 0.1 to 4.0. Restart after changing this setting.
 fr_scale = 2.0
 
 # Amount of time to spend between transitions. Currently read but not applied
 transition_time = 0.01
 
 # Map HUD scale override; 0.0 keeps the game's own HUD scale.
-# Page Up and Page Down adjust only this scale.
+# Scale shortcuts (Page Up/Down by default) adjust this in map views, including docked side chat.
+# Values are multipliers: 1.0 = 100%, 0.8 = 80%. In-game Edit accepts 0.0 to 2.0; Apply confirms the change.
 ui_scale = 0.0
 
 # Menu and store-card scale override, independent of the HUD; 0.0 keeps the game's own scale.
+# Scale shortcuts adjust this in menus. Full-screen chat keeps its shortcut exclusion.
+# Values are multipliers, not percentages. In-game Edit accepts 0.0 to 2.0; Apply confirms the change.
 ui_scale_menu = 0.0
 
-# This specifies the amount to scale the ship models in System View, 1.0 being default
+# Ship-model scale multiplier in System View; 1.0 = 100% (default). In-game Edit accepts 0.05 to 3.0.
 ui_scale_ship = 1.0
 
-# This specifies the amount to adjust the scale by, 0.05 being default
+# Shared scale-shortcut step; 0.05 changes HUD/Menu/Ship scale by five percentage points (default).
+# Viewer shortcuts use a quarter step. In-game Edit accepts 0.01 to 0.5.
 ui_scale_step = 0.05
 
-# This specifies the amount to scale the UI Object Viewers by, 1.0 being default
+# Ship/officer viewer model multiplier; 1.2 = 120% (default), 0.0 leaves scaling to the game.
+# In-game Edit accepts 0.0 to 3.0. Reopen the viewer after changing this setting.
 ui_scale_viewer = 1.2
 
 # Replace local-player system fleet letters with their current mod ship shortcuts.
@@ -277,7 +290,8 @@ loader_enabled = true
 # Path to the custom loading screen image (leave blank for embedded image)
 loader_image = ""
 
-# Multiplier applied to the logo size on the loading screen
+# Loading-screen logo multiplier; 1.0 = 100% (default).
+# In-game Edit accepts 0.1 to 3.0. Restart after changing this setting.
 loader_logo_scale = 1.0
 
 # Show the custom tip on the loading screen
@@ -328,6 +342,7 @@ hide_haven_water = false
 system_camera_orbit = true
 
 # Station-interior zoom-out multiplier; 1 preserves native behavior. Default 2.
+# In-game Edit accepts 1.0 to 4.0.
 interior_zoom_scale = 2.0
 
 # Station interior orbit. Uses Haven's orbit shortcuts. Live; default on.
@@ -761,7 +776,7 @@ show_system = "H"
 # Subgroup: UI Scale
 # ------------------
 
-# Decrease HUD size without changing menus
+# Decrease the active HUD or menu size
 ui_scaledown = "PGDOWN"
 
 # CTRL-PGDOWN
@@ -770,7 +785,7 @@ ui_scaleshipdown = "CTRL-PGDOWN"
 # CTRL-PGUP
 ui_scaleshipup = "CTRL-PGUP"
 
-# Increase HUD size without changing menus
+# Increase the active HUD or menu size
 ui_scaleup = "PGUP"
 
 # SHIFT-PGDOWN
@@ -890,6 +905,9 @@ auto_open_bulk_claim_flyout = false
 # Check for Community Mod updates in the background on published downstream builds.
 # Settings → Mod Settings → Updates can also check on demand.
 check_for_mod_updates = false
+# Reserved for a later channel-selection rollout. This release always checks stable Release updates.
+# Existing choices are retained but inactive. Mac uses its launcher preference when selection is enabled.
+mod_update_channel = "release"
 
 # Prevent "escape" from prompting to exit the game
 disable_escape_exit = true

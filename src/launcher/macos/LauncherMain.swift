@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct STFC_Community_Patch_LauncherApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+  @StateObject private var modUpdate = ModUpdateController()
   @FocusedValue(\.modFolderAction) private var modFolderAction
   #if PROFILES_PREVIEW
   @FocusedValue(\.profilesPresentation) private var profilesPresentation
@@ -20,6 +21,7 @@ struct STFC_Community_Patch_LauncherApp: App {
   var body: some Scene {
     WindowGroup("STFC Mod") {
       ContentView()
+        .environmentObject(modUpdate)
         .frame(minWidth: 360, minHeight: 360)
     }
     .defaultSize(width: 560, height: 520)

@@ -1,6 +1,6 @@
 #if _WIN32
+#include "background_task.h"
 #include "settings/audio_file_picker.h"
-#include "settings/file_picker_task.h"
 #include "settings/image_file_picker.h"
 #include <Windows.h>
 #include <filesystem>
@@ -12,7 +12,7 @@ namespace
 {
 std::future<std::string> OpenFilePicker(bool image)
 {
-  return mod_settings::RunFilePickerTask([image]() -> std::string {
+  return mod_tasks::RunBackground([image]() -> std::string {
     struct Apartment {
       HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
       ~Apartment()

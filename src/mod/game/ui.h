@@ -145,6 +145,9 @@ struct CanvasController : unity::Behaviour {
 
   bool Visible()
   { return Get<"Visible", bool>(); }
+  // The canvas prefab's authored input-exclusivity flag, not an observation of current keyboard focus.
+  il2cpp::CallResult<bool> TryExclusiveInput()
+  { return TryCall<"get_ExclusiveInput", bool>(); }
   il2cpp::Object* Context()
   { return Get<"Context", il2cpp::Object*>(); }
   Il2CppString* name()
@@ -483,9 +486,9 @@ struct UIFrameManager : il2cpp::Object {
 struct ScreenManager : MonoSingleton<ScreenManager> {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "ScreenManager">;
 
-  // The canvas drawn on top; with visible_only, the top one that is shown.
-  static CanvasController* GetTopCanvas(bool visible_only)
-  { return Class::Call<"GetTopCanvas", CanvasController*>(visible_only); }
+  // Native layers are Default=0, Hud=1 and Dialog=2. The bool-only overload queries Default, not every layer.
+  static il2cpp::CallResult<CanvasController*> TryGetTopCanvas(int32_t priority, bool visible_only)
+  { return Class::TryCall<"GetTopCanvas", CanvasController*(int32_t, bool)>(priority, visible_only); }
 
   // HUD owners can live on separate registered canvases, outside the top interaction hierarchy.
   // Read the existing singleton only: Instance may create one during a scene transition.

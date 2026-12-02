@@ -1,5 +1,7 @@
 #pragma once
 #include "value_view.h"
+#include <functional>
+#include <optional>
 #include <vector>
 
 namespace mod_settings
@@ -9,10 +11,12 @@ enum class ChoiceMode { Single, Multiple };
 class ChoiceSetting
 {
 public:
-  ChoiceSetting(ValueDefinition<int> definition, std::vector<std::string> labels, ChoiceMode mode = ChoiceMode::Single)
+  ChoiceSetting(ValueDefinition<int> definition, std::vector<std::string> labels, ChoiceMode mode = ChoiceMode::Single,
+                std::function<void()> on_selection = {})
       : labels_(std::move(labels))
       , mode_(mode)
       , state_(Checked(std::move(definition), labels_.size(), mode))
+      , on_selection_(std::move(on_selection))
   {
     for (const auto& label : labels_)
       if (label.empty())
@@ -24,6 +28,28 @@ public:
   { return labels_; }
   bool multiple() const
   { return mode_ == ChoiceMode::Multiple; }
+  // Single choices place one receipt on their selected row. Multi-selects save
+  // one bitmask, so their shared heading owns the receipt, including an all-off value.
+  std::string StatusText(std::optional<int> row, SaveStatusTextStyle style = SaveStatusTextStyle::Full)
+  {
+    if (multiple())
+      return row ? std::string{} : state_.status_text(style);
+    if (!row)
+      return {};
+    const auto current = state_.Observe();
+    return current.state.known() && Contains(*current.state.value, *row) ? state_.status_text(style) : std::string{};
+  }
+  // An optional presentation effect after a verified native selection. Model
+  // reset/retry, observation and rendering do not constitute a selection.
+  void NotifySelection() const noexcept
+  {
+    try {
+      if (on_selection_)
+        on_selection_();
+    } catch (...) {
+      // A failed presentation effect cannot undo the already committed value.
+    }
+  }
   bool Contains(int selected, int index) const
   {
     return index >= 0 && index < static_cast<int>(labels_.size())
@@ -72,5 +98,6 @@ private:
   std::vector<std::string> labels_;
   ChoiceMode               mode_;
   ValueSetting<int>        state_;
+  std::function<void()>    on_selection_;
 };
 } // namespace mod_settings

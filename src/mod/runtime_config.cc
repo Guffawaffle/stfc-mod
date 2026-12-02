@@ -1,4 +1,7 @@
+#include "runtime_config.h"
 #include "settings/setting_metadata.h"
+#include <algorithm>
+#include <set>
 #include <stdexcept>
 #ifdef CONFIG_RUNTIME_TEST
 #include CONFIG_RUNTIME_TEST // Isolated fixture substitutes Unity/worker boundaries only.
@@ -49,10 +52,17 @@ std::map<SettingKey, config_edit::Value> unavailable_settings;
 // Owner-thread intents are owned values, not pointers into the replaceable Config.
 struct RequestedSetting {
   config_edit::Value value;
-  std::uint64_t      revision     = 0;
-  bool               session_only = false;
+  std::uint64_t      revision           = 0;
+  bool               session_only       = false;
+  bool               file_authoritative = false;
+  std::uint64_t      token              = 0;
 };
 std::map<SettingKey, RequestedSetting> requested_settings;
+std::set<SettingKey>                   registered_settings;
+std::shared_ptr<const toml::table>     accepted_raw_values;
+using Acknowledgements = std::map<SettingKey, std::uint64_t>;
+std::shared_ptr<const Acknowledgements> accepted_raw_acknowledgements;
+std::uint64_t                           next_intent_token = 0;
 #ifndef CONFIG_RUNTIME_TEST
 std::optional<toml::table> startup_values;
 #endif
@@ -198,6 +208,52 @@ DWORD WINAPI FinishForceClose(void* handle)
 
 namespace runtime_config
 {
+#if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
+struct ReloadCapture {
+  struct Key {
+    SettingKey                                          identity;
+    config_edit::RuntimeConfigWriter::ReloadObservation observation;
+    toml::table                                         baseline;
+    std::uint64_t                                       intent_token = 0;
+  };
+  config_edit::RuntimeConfigWriter* producer = nullptr;
+  std::vector<Key>                  keys;
+};
+struct ReloadAcceptance {
+  std::shared_ptr<const toml::table>                           raw;
+  config_edit::RuntimeConfigWriter*                            producer = nullptr;
+  std::vector<config_edit::RuntimeConfigWriter::ExternalValue> adoptions;
+  std::vector<config_edit::RuntimeConfigWriter::ReloadVersion> observations;
+  std::shared_ptr<const Acknowledgements>                      acknowledgements;
+  std::vector<std::pair<SettingKey, std::uint64_t>>            retire;
+  bool                                                         committed = false;
+};
+
+namespace
+{
+  std::pair<std::optional<config_edit::Value>, bool> DiskScalar(const toml::table& raw)
+  {
+    if (raw.empty())
+      return {{}, true};
+    const auto* node = raw.get("value");
+    if (!node)
+      return {{}, false};
+    if (const auto* value = node->as_boolean())
+      return {config_edit::Value{value->get()}, true};
+    if (const auto* value = node->as_string())
+      return {config_edit::Value{value->get()}, true};
+    if (const auto* value = node->as_integer())
+      return {config_edit::Value{value->get()}, true};
+    if (const auto* value = node->as_floating_point(); value && std::isfinite(value->get()))
+      return {config_edit::Value{value->get()}, true};
+    return {{}, false};
+  }
+} // namespace
+#else
+struct ReloadAcceptance {
+};
+#endif
+
 bool PrepareFrame()
 {
 #if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
@@ -231,6 +287,20 @@ bool HasSaveFailures() noexcept
   return false;
 #endif
 }
+bool SavingEnabled() noexcept
+{
+  try {
+    return Config::Get().control.save_settings;
+  } catch (...) {
+    return false;
+  }
+}
+bool CanSaveSetting(const char* section, const char* key) noexcept
+{
+  if (!section || !key || !*section || !*key)
+    return false;
+  return (std::string_view(section) == "control" && std::string_view(key) == "save_settings") || SavingEnabled();
+}
 std::uint64_t StatusSequence() noexcept
 {
 #if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
@@ -249,20 +319,144 @@ ReloadSnapshot CaptureReload()
   if (protection_incomplete.load())
     throw std::runtime_error("A live setting could not be retained for reload protection.");
   std::lock_guard lock(lifecycle);
+  auto            capture = std::make_shared<ReloadCapture>();
+  capture->producer       = writer;
+  auto keys               = registered_settings;
+  for (const auto& [key, intent] : requested_settings)
+    keys.insert(key);
+  for (const auto& key : keys) {
+    auto observed =
+        writer ? writer->ObserveReload(key.first, key.second) : config_edit::RuntimeConfigWriter::ReloadObservation{};
+    auto baseline =
+        accepted_raw_values ? ReadReloadDiskValue(*accepted_raw_values, key.first, key.second) : toml::table{};
+    std::uint64_t accepted_ack                 = 1; // New registration precedes subsequent owned acknowledgements.
+    if (accepted_raw_acknowledgements) {
+      if (const auto found = accepted_raw_acknowledgements->find(key); found != accepted_raw_acknowledgements->end())
+        accepted_ack = found->second;
+    }
+    // A later successful save can also follow a manually repaired unsupported
+    // node. Its epoch, rather than the old node's type, establishes precedence.
+    const bool newer_ack = observed.registered && observed.acknowledged_representable
+                           && observed.acknowledgement > accepted_ack;
+    if (newer_ack)
+      baseline = ReloadDiskScalar(observed.acknowledged);
+    else {
+      // An old ACK can precede accepted raw input protected by a failed save.
+      // It must not later masquerade as a fresh owned write; baseline equality
+      // already covers an ACK identical to the accepted file value.
+      const auto acknowledged = ReloadDiskScalar(observed.acknowledged);
+      std::erase_if(observed.owned_values, [&](const auto& value) { return ReloadDiskScalar(value) == acknowledged; });
+    }
+    const auto intent = requested_settings.find(key);
+    capture->keys.push_back(
+        {key, std::move(observed), std::move(baseline), intent == requested_settings.end() ? 0 : intent->second.token});
+  }
   snapshot.reserve(requested_settings.size());
   for (const auto& [key, intent] : requested_settings) {
     bool protect = !writer || !intent.revision || unavailable_settings.contains(key);
     if (!protect) {
-      const auto status = writer->GetStatus(key.first, key.second);
+      const auto  found  = std::ranges::find(capture->keys, key, &ReloadCapture::Key::identity);
+      const auto& status = found->observation.status; // Same instant as ACK, work and version.
       protect =
           status.pending || status.revision != intent.revision || status.subject != intent.value
           || (status.outcome != config_edit::Outcome::Saved && status.outcome != config_edit::Outcome::AlreadySaved);
     }
-    if (protect)
-      snapshot.push_back({key.first, key.second, intent.value});
+    if (protect) {
+      ReloadValue value{key.first, key.second, intent.value};
+      value.intent_token = intent.token;
+      if (intent.file_authoritative) {
+        const auto found        = std::ranges::find(capture->keys, key, &ReloadCapture::Key::identity);
+        value.disk_baseline     = found->baseline;
+        value.owned_file_values = found->observation.owned_values;
+      }
+      snapshot.push_back(std::move(value));
+    }
   }
+  snapshot.capture = std::move(capture);
 #endif
   return snapshot;
+}
+
+ReloadAcceptancePlan PrepareReloadAcceptance(const toml::table& raw, const ReloadSnapshot& captured)
+{
+#if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
+  if (!captured.capture)
+    throw std::invalid_argument("Reload acceptance requires a captured owner snapshot");
+  if (owner && owner != CurrentThreadToken())
+    throw std::logic_error("Reload acceptance requires the owner thread");
+  auto plan      = std::make_shared<ReloadAcceptance>();
+  plan->raw      = std::make_shared<const toml::table>(raw);
+  plan->producer = captured.capture->producer;
+  std::lock_guard lock(lifecycle);
+  if (writer != plan->producer)
+    return {};
+  auto acknowledgements = std::make_shared<Acknowledgements>();
+  for (const auto& key : captured.capture->keys) {
+    acknowledgements->emplace(key.identity, key.observation.acknowledgement);
+    if (key.observation.registered)
+      plan->observations.push_back({key.identity, key.observation.version});
+    const auto protected_value = std::ranges::find_if(captured, [&](const ReloadValue& value) {
+      return value.section == key.identity.first && value.key == key.identity.second;
+    });
+    if (protected_value != captured.end() && ReloadValueProtected(raw, *protected_value))
+      continue;
+    const auto incoming  = ReadReloadDiskValue(raw, key.identity.first, key.identity.second);
+    bool       unchanged = incoming == key.baseline;
+    for (const auto& owned : key.observation.owned_values)
+      unchanged = unchanged || incoming == ReloadDiskScalar(owned);
+    if (unchanged)
+      continue;
+    if (key.observation.registered) {
+      const auto [value, representable] = DiskScalar(incoming);
+      plan->adoptions.push_back({key.identity, key.observation.version, value, representable});
+      ++acknowledgements->at(key.identity); // The prepared adoption advances this ACK once.
+    }
+    if (key.intent_token)
+      plan->retire.emplace_back(key.identity, key.intent_token);
+  }
+  plan->acknowledgements = std::move(acknowledgements);
+  if (writer && !writer->CanAdoptExternal(plan->adoptions, plan->observations))
+    return {};
+  return plan;
+#else
+  (void)raw;
+  (void)captured;
+  return std::make_shared<ReloadAcceptance>();
+#endif
+}
+
+bool CommitReloadAcceptance(const ReloadAcceptancePlan& plan) noexcept
+{
+#if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
+  try {
+    if (!plan)
+      return false;
+    if (owner && owner != CurrentThreadToken())
+      return false;
+    std::lock_guard lock(lifecycle);
+    if (plan->committed)
+      return true;
+    if (writer != plan->producer || (writer && !writer->AdoptExternal(plan->adoptions, plan->observations)))
+      return false;
+    for (const auto& [key, token] : plan->retire) {
+      const auto intent = requested_settings.find(key);
+      if (intent != requested_settings.end() && intent->second.token == token) {
+        requested_settings.erase(intent);
+        if (unavailable_settings.erase(key))
+          persistence_unavailable.store(!unavailable_settings.empty());
+      }
+    }
+    accepted_raw_values           = plan->raw;
+    accepted_raw_acknowledgements = plan->acknowledgements;
+    plan->committed               = true;
+    ++adapter_status_sequence;
+    return true;
+  } catch (...) {
+    return false;
+  }
+#else
+  return bool(plan);
+#endif
 }
 
 bool RegisterSetting(const char* section, const char* key) noexcept
@@ -275,10 +469,14 @@ bool RegisterSetting(const char* section, const char* key) noexcept
     if (!writer || draining)
       return false;
     std::optional<config_edit::Value> initial;
+    const auto*                       source = accepted_raw_values.get();
 #ifndef CONFIG_RUNTIME_TEST
-    if (!startup_values)
+    if (!source && startup_values)
+      source = &*startup_values;
+#endif
+    if (!source)
       return false;
-    const auto node = (*startup_values)[section][key];
+    const auto node = (*source)[section][key];
     if (node.is_boolean())
       initial = *node.value<bool>();
     else if (node.is_string())
@@ -287,8 +485,10 @@ bool RegisterSetting(const char* section, const char* key) noexcept
       initial = *node.value<std::int64_t>();
     else if (node.is_floating_point())
       initial = *node.value<double>();
-#endif
-    return writer->Register(section, key, std::move(initial));
+    if (!writer->Register(section, key, std::move(initial)))
+      return false;
+    registered_settings.emplace(section, key);
+    return true;
 #else
     (void)section;
     (void)key;
@@ -340,8 +540,9 @@ void Configure(const toml::table& loaded)
   if (writer)
     return;
   try {
-    startup_values = loaded;
-    writer         = new config_edit::RuntimeConfigWriter(File::Path(File::Config()), Report);
+    startup_values      = loaded;
+    accepted_raw_values = std::make_shared<const toml::table>(loaded);
+    writer              = new config_edit::RuntimeConfigWriter(File::Path(File::Config()), Report);
     // Startup registration is independent of which optional feature hooks are
     // enabled. Never learn a comparison value when the first shortcut saves.
     if (!gameplay_settings::RegisterKeys(
@@ -383,14 +584,16 @@ bool Install()
 }
 #endif
 
-void RetainSessionIntent(const char* section, const char* key, config_edit::Value value) noexcept
+static void RetainSessionIntentImpl(const char* section, const char* key, config_edit::Value value,
+                                    bool file_authoritative) noexcept
 {
 #if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
   if (owner != CurrentThreadToken() || quit_depth || forcing || !section || !key || !*section || !*key)
     return;
   try {
     std::lock_guard lock(lifecycle);
-    requested_settings.insert_or_assign(SettingKey{section, key}, RequestedSetting{std::move(value), 0, true});
+    requested_settings.insert_or_assign(
+        SettingKey{section, key}, RequestedSetting{std::move(value), 0, true, file_authoritative, ++next_intent_token});
     ++adapter_status_sequence;
   } catch (...) {
     // Losing the latest live intent makes a subsequent reload unsafe. This is
@@ -401,8 +604,12 @@ void RetainSessionIntent(const char* section, const char* key, config_edit::Valu
   (void)section;
   (void)key;
   (void)value;
+  (void)file_authoritative;
 #endif
 }
+
+void RetainSessionIntent(const char* section, const char* key, config_edit::Value value) noexcept
+{ RetainSessionIntentImpl(section, key, std::move(value), false); }
 
 void SaveSetting(const char* section, const char* key, config_edit::Value value,
                  std::chrono::milliseconds delay) noexcept
@@ -416,12 +623,20 @@ void SaveSetting(const char* section, const char* key, config_edit::Value value,
   bool retained = false;
   try {
 #if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
+    // The mode switch persists its own choice. Everything else retains the
+    // existing session/reload receipt without joining the disk queue.
+    if (!CanSaveSetting(section, key)) {
+      RetainSessionIntentImpl(section, key, std::move(value), true);
+      return;
+    }
     if (section && key && available && !forcing && owner == CurrentThreadToken() && !quit_depth) {
       std::lock_guard lock(lifecycle);
       if (!draining) {
-        auto& intent =
-            requested_settings.insert_or_assign(SettingKey{section, key}, RequestedSetting{value}).first->second;
-        retained = true;
+        auto& intent = requested_settings
+                           .insert_or_assign(SettingKey{section, key},
+                                             RequestedSetting{value, 0, false, false, ++next_intent_token})
+                           .first->second;
+        retained     = true;
         if (const auto revision = writer->Submit(section, key, value, delay)) {
           intent.revision = revision;
           if (unavailable_settings.erase(SettingKey{section, key})) {
@@ -443,7 +658,8 @@ void SaveSetting(const char* section, const char* key, config_edit::Value value,
     {
       std::lock_guard lock(lifecycle);
       if (section && key && *section && *key) {
-        requested_settings.insert_or_assign(SettingKey{section, key}, RequestedSetting{value});
+        requested_settings.insert_or_assign(SettingKey{section, key},
+                                            RequestedSetting{value, 0, false, false, ++next_intent_token});
         retained = true;
       }
       unavailable_settings.insert_or_assign(SettingKey{section ? section : "", key ? key : ""}, std::move(value));

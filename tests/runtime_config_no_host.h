@@ -4,12 +4,19 @@
 #include "runtime_reload.h"
 
 #include <cstddef>
+#include <functional>
 
 namespace runtime_config_fixture
 {
-void        SetReloadSnapshot(runtime_config::ReloadSnapshot snapshot);
-void        SetCaptureFailure(bool fail);
-void        Reset();
-std::size_t CaptureCount() noexcept;
-std::size_t QueueResetCount() noexcept;
+void               SetReloadSnapshot(runtime_config::ReloadSnapshot snapshot);
+void               SetCaptureFailure(bool fail);
+void               SetPrepareDeferred(bool defer);
+void               SetPrepareFailure(bool fail);
+void               SetCommitObserver(std::function<void(const toml::table&)> observer);
+void               Reset();
+std::size_t        CaptureCount() noexcept;
+std::size_t        PrepareCount() noexcept;
+std::size_t        CommitCount() noexcept;
+std::size_t        QueueResetCount() noexcept;
+const toml::table& AcceptedRaw() noexcept;
 } // namespace runtime_config_fixture

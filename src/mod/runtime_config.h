@@ -3,6 +3,7 @@
 #include "settings/setting_metadata.h"
 #include "toml_editor.h"
 #include <chrono>
+#include <memory>
 #include <toml++/toml.h>
 
 namespace runtime_config
@@ -12,6 +13,13 @@ void Configure(const toml::table& loaded);
 // Capture before opening the file. Only unacknowledged/session-only owner-thread
 // intents are protected; the returned values survive completion during the read.
 ReloadSnapshot CaptureReload();
+struct ReloadAcceptance;
+using ReloadAcceptancePlan = std::shared_ptr<ReloadAcceptance>;
+// Prepare against untouched raw input before generating output or activating.
+// A null plan requests a transient retry; preparation never retires live intent.
+ReloadAcceptancePlan PrepareReloadAcceptance(const toml::table& raw, const ReloadSnapshot& captured);
+// Commit only after activation succeeds. No file I/O or allocation occurs here.
+bool CommitReloadAcceptance(const ReloadAcceptancePlan& plan) noexcept;
 // Session-only values also need owner establishment/reload protection when
 // the optional native quit/persistence hooks are disabled.
 bool PrepareFrame();
@@ -22,6 +30,11 @@ bool Install();
 // the game thread when per-key status changes, never by the worker.
 bool SetSaveStatusObserver(void (*observer)());
 bool HasSaveFailures() noexcept;
+// Game thread only. This is the preference for new setting edits, not the
+// outcome of any earlier save; previously retained session intents stay temporary.
+bool SavingEnabled() noexcept;
+// Game thread only. The mode switch is the sole exception to session-only saves.
+bool CanSaveSetting(const char* section, const char* key) noexcept;
 // Definitions register their key once. Repeated registrations preserve the
 // original startup comparison value and do not read or write the disk.
 bool                     RegisterSetting(const char* section, const char* key) noexcept;

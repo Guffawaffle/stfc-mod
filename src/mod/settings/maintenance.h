@@ -9,7 +9,7 @@ namespace mod_settings
 {
 // A companion page keeps help/default commands separate from the normal native
 // controls. Every command refers back to its model, including exact-entry rows.
-inline void RegisterMaintenancePages(PageCatalog& catalog)
+inline void RegisterMaintenancePages(PageCatalog& catalog, std::function<bool(const SettingMetadata&)> can_save = {})
 {
   struct Control {
     const SettingMetadata*                 metadata;
@@ -103,8 +103,8 @@ inline void RegisterMaintenancePages(PageCatalog& catalog)
       auto help = "Reset " + std::to_string(plans.size()) + " available setting(s) on this page.";
       if (skipped)
         help += " " + std::to_string(skipped) + " unavailable setting(s) will be skipped.";
-      help += " Each change is saved to TOML. Included settings must remain available and unchanged while this "
-              "confirmation is open. Restart settings take effect after restarting the client.";
+      help += " Changes follow the current saving mode. Included settings must remain available and unchanged while "
+              "this confirmation is open. Restart settings require saving and a client restart.";
       OpenTextEntry({.title = "Restore " + label + " defaults",
                      .value = "",
                      .help  = std::move(help),
@@ -129,19 +129,14 @@ inline void RegisterMaintenancePages(PageCatalog& catalog)
       details->identity = id + "." + control.metadata->section + "." + control.metadata->key;
       details->label    = control.label;
       details->read     = [control](std::size_t) {
-        return ActionSetting::Presentation{control.label, "Details", control.status ? control.status() : ""};
+        const auto state = control.save_status ? control.save_status().state : SaveState::None;
+        return ActionSetting::Presentation{control.label, "Details",
+                                           SaveStatusMarkup(control.status ? control.status() : "", state)};
       };
       details->invoke = [control](std::size_t) {
-        auto        plan         = control.prepare_reset();
-        std::string help         = control.metadata->TomlKey() + "\n" + control.metadata->description;
-        const auto  defaultValue = control.default_label ? control.default_label() : std::string{};
-        help += "\nDefault: " + (defaultValue.empty() ? std::string("(empty)") : defaultValue);
-        if (control.metadata->timing == ApplyTiming::Restart)
-          help += "\nTakes effect after restarting the client.";
-        else if (control.metadata->timing == ApplyTiming::ReopenView)
-          help += "\nReopen the affected screen after changing this setting.";
-        else
-          help += "\nTakes effect immediately.";
+        auto       plan         = control.prepare_reset();
+        const auto defaultValue = control.default_label ? control.default_label() : std::string{};
+        auto       help         = SettingHelpText(*control.metadata, defaultValue);
         OpenTextEntry(
             {.title  = control.label,
              .value  = "",
@@ -155,17 +150,17 @@ inline void RegisterMaintenancePages(PageCatalog& catalog)
       auto retry      = std::make_shared<ActionSetting>();
       retry->identity = id + "." + control.metadata->section + "." + control.metadata->key + ".retry";
       retry->label    = control.label + " save";
-      retry->read     = [control](std::size_t) {
+      retry->read     = [control, can_save](std::size_t) {
         const auto status = control.status ? control.status() : std::string{};
         const auto state  = control.save_status ? control.save_status().state : SaveState::None;
         const bool failed = state == SaveState::Conflict || state == SaveState::Failed
                             || state == SaveState::Unavailable || state == SaveState::SessionOnly;
-        return ActionSetting::Presentation{control.label,
-                                           state == SaveState::SessionOnly ? "Save current value" : "Retry save",
-                                           status, !!control.retry, failed};
+        return ActionSetting::Presentation{
+            control.label, state == SaveState::SessionOnly ? "Save current value" : "Retry save",
+            SaveStatusMarkup(status, state), control.retry && (!can_save || can_save(*control.metadata)), failed};
       };
-      retry->invoke = [control](std::size_t) {
-        if (control.retry)
+      retry->invoke = [control, can_save](std::size_t) {
+        if (control.retry && (!can_save || can_save(*control.metadata)))
           control.retry();
       };
       add(std::move(retry));

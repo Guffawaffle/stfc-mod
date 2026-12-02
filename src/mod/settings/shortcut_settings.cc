@@ -408,7 +408,7 @@ namespace
           if (!saving.empty()) {
             if (!text.empty())
               text += '\n';
-            text += saving;
+            text += SaveStatusMarkup(saving, editor.state.save_status().state);
           }
           return P{text, editor.undo.available() ? "Undo" : "", "", editor.undo.available() && !editor.draft.pending(),
                    !text.empty() || editor.undo.available()};
@@ -419,6 +419,23 @@ namespace
           const auto result = editor.undo.Undo();
           editor.undo_original.reset();
           editor.status = result == Outcome::AppliedVerified ? "Undone" : "Bindings changed; undo unavailable.";
+        });
+    const auto can_save = [&editor] {
+      const auto& metadata = editor.state.metadata();
+      return runtime_config::CanSaveSetting(metadata.section.c_str(), metadata.key.c_str());
+    };
+    add(
+        "save", "Save current bindings",
+        [&editor, can_save](size_t) {
+          const auto state   = editor.state.save_status().state;
+          const bool unsaved = state == SaveState::SessionOnly || state == SaveState::Failed
+                               || state == SaveState::Conflict || state == SaveState::Unavailable;
+          return P{"Save current bindings", "Save", "",
+                   !editor.draft.pending() && !editing && editor.state.Observe().state.known() && can_save(), unsaved};
+        },
+        [&editor, can_save](size_t) {
+          if (!editor.draft.pending() && !editing && can_save())
+            editor.state.RetrySave(editor.state.Observe());
         });
     const auto count = [&editor] { return VisibleShortcutBindingCount(editor.Current().size()); };
     add(

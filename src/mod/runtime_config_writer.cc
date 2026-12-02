@@ -1,5 +1,7 @@
 #include "runtime_config_writer.h"
 #include <algorithm>
+#include <cmath>
+#include <type_traits>
 
 #if _WIN32
 #include <Windows.h>
@@ -45,11 +47,21 @@ std::uint64_t RuntimeConfigWriter::Submit(std::string section, std::string key, 
   const auto      saved = saved_.find(identity);
   if (stopping_ || cancel_pending_.load() || saved == saved_.end())
     return 0;
+  if (!saved->second.representable) {
+    completion_          = {++revision_, Outcome::Unsupported};
+    saved->second.failed = true;
+    saved->second.status = {revision_, Outcome::Unsupported, false, true, std::move(desired)};
+    ++saved->second.version;
+    ++status_sequence_;
+    has_failures_.store(true);
+    return 0;
+  }
   pending_.insert_or_assign(identity,
                             Pending{++revision_,
                                     {std::move(section), std::move(key), saved->second.value, std::move(desired)},
                                     std::chrono::steady_clock::now() + delay});
   saved->second.status = {revision_, saved->second.status.outcome, true, true, pending_.at(identity).edit.desired};
+  ++saved->second.version;
   ++status_sequence_;
   has_work_.store(true);
   if (!worker_.joinable()) {
@@ -61,6 +73,7 @@ std::uint64_t RuntimeConfigWriter::Submit(std::string section, std::string key, 
       completion_          = {revision_, Outcome::IoError};
       saved->second.failed = true;
       saved->second.status = {revision_, Outcome::IoError, false, true, saved->second.status.subject};
+      ++saved->second.version;
       ++status_sequence_;
       has_failures_.store(true);
       return 0;
@@ -84,6 +97,7 @@ void RuntimeConfigWriter::Stop(bool cancel_pending)
         saved.status = {pending.revision, Outcome::Cancelled, false, true, pending.edit.desired};
         saved.failed = true;
       }
+      ++saved.version;
     }
     has_failures_.store(true);
     ++status_sequence_;
@@ -116,6 +130,109 @@ RuntimeConfigWriter::Status RuntimeConfigWriter::GetStatus(std::string_view sect
   return found == saved_.end() ? Status{} : found->second.status;
 }
 
+RuntimeConfigWriter::ReloadObservation RuntimeConfigWriter::ObserveReload(std::string_view section,
+                                                                          std::string_view key)
+{
+  std::lock_guard lock(mutex_);
+  const Key       identity{std::string(section), std::string(key)};
+  const auto      found = saved_.find(identity);
+  if (found == saved_.end())
+    return {};
+  ReloadObservation result;
+  result.registered                 = true;
+  result.version                    = found->second.version;
+  result.acknowledged               = found->second.value;
+  result.acknowledged_representable = found->second.representable;
+  result.acknowledgement            = found->second.acknowledgement;
+  result.status                     = found->second.status;
+  if (found->second.representable)
+    result.owned_values.push_back(found->second.value);
+  if (in_flight_ && in_flight_->edit.section == section && in_flight_->edit.key == key) {
+    result.busy = true;
+    result.owned_values.push_back(in_flight_->edit.desired);
+  }
+  if (const auto pending = pending_.find(identity); pending != pending_.end()) {
+    result.busy = true;
+    result.owned_values.push_back(pending->second.edit.desired);
+  }
+  return result;
+}
+
+bool RuntimeConfigWriter::CanAdoptExternalLocked(std::span<const ExternalValue> values,
+                                                 std::span<const ReloadVersion> observations) const
+{
+  if (values.empty() && observations.empty())
+    return true;
+  if (stopping_ || cancel_pending_.load())
+    return false;
+  // Classification of unchanged/protected keys also depends on these receipts.
+  // An in-flight write may already have replaced bytes before publishing its ACK.
+  for (const auto& observation : observations) {
+    const auto found = saved_.find(observation.identity);
+    if (found == saved_.end() || found->second.version != observation.version || pending_.contains(observation.identity)
+        || (in_flight_ && in_flight_->edit.section == observation.identity.first
+            && in_flight_->edit.key == observation.identity.second))
+      return false;
+  }
+  for (std::size_t index = 0; index < values.size(); ++index) {
+    const auto& value = values[index];
+    const auto  found = saved_.find(value.identity);
+    if (found == saved_.end() || found->second.version != value.version || pending_.contains(value.identity)
+        || (in_flight_ && in_flight_->edit.section == value.identity.first
+            && in_flight_->edit.key == value.identity.second)
+        || (!value.representable && value.value))
+      return false;
+    if (value.value)
+      if (const auto* number = std::get_if<double>(&*value.value); number && !std::isfinite(*number))
+        return false;
+    for (std::size_t previous = 0; previous < index; ++previous)
+      if (values[previous].identity == value.identity)
+        return false;
+  }
+  return true;
+}
+
+bool RuntimeConfigWriter::CanAdoptExternal(std::span<const ExternalValue> values,
+                                           std::span<const ReloadVersion> observations) noexcept
+{
+  try {
+    std::lock_guard lock(mutex_);
+    return CanAdoptExternalLocked(values, observations);
+  } catch (...) {
+    return false;
+  }
+}
+
+bool RuntimeConfigWriter::AdoptExternal(std::span<ExternalValue>       values,
+                                        std::span<const ReloadVersion> observations) noexcept
+{
+  static_assert(std::is_nothrow_move_assignable_v<std::optional<Value>>);
+  try {
+    std::lock_guard lock(mutex_);
+    if (!CanAdoptExternalLocked(values, observations))
+      return false;
+    // Identities and values were allocated by the reload preparer. Every key
+    // exists and the entire batch was checked before changing any receipt.
+    for (auto& value : values) {
+      auto& saved         = saved_.find(value.identity)->second;
+      saved.value         = std::move(value.value);
+      saved.representable = value.representable;
+      saved.failed        = false;
+      saved.status        = {0, Outcome::AlreadySaved, false, true};
+      ++saved.version;
+      ++saved.acknowledgement;
+    }
+    if (!values.empty()) {
+      ++status_sequence_;
+      has_failures_.store(
+          std::any_of(saved_.begin(), saved_.end(), [](const auto& entry) { return entry.second.failed; }));
+    }
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 void RuntimeConfigWriter::Run()
 {
   for (;;) {
@@ -133,6 +250,7 @@ void RuntimeConfigWriter::Run()
               saved.status = {pending.revision, Outcome::Cancelled, false, true, pending.edit.desired};
               saved.failed = true;
             }
+            ++saved.version;
           }
           has_failures_.store(true);
           ++status_sequence_;
@@ -148,8 +266,10 @@ void RuntimeConfigWriter::Run()
         wake_.wait_until(lock, deadline);
         continue; // New submissions may move a deadline; orderly stop flushes it.
       }
-      work = std::move(next->second);
+      work       = std::move(next->second);
+      in_flight_ = work;
       pending_.erase(next);
+      ++saved_.at(Key{work.edit.section, work.edit.key}).version;
     }
     Outcome outcome;
     try {
@@ -163,10 +283,12 @@ void RuntimeConfigWriter::Run()
         // Rebase our queued intent over our own successful write, never over a
         // conflicting external edit. Failed saves leave the acknowledged value alone.
         const Key identity{work.edit.section, work.edit.key};
-        auto&     saved = saved_.at(identity).value;
+        auto&     accepted = saved_.at(identity);
+        auto&     saved    = accepted.value;
         if (auto pending = pending_.find(identity); pending != pending_.end() && pending->second.edit.expected == saved)
           pending->second.edit.expected = work.edit.desired;
         saved = work.edit.desired;
+        ++accepted.acknowledgement;
       }
       // A successful B save must not hide an unsaved A change.
       auto& saved_state = saved_.at(Key{work.edit.section, work.edit.key});
@@ -177,6 +299,8 @@ void RuntimeConfigWriter::Run()
         saved_state.failed = outcome != Outcome::Saved && outcome != Outcome::AlreadySaved;
       if (status.revision == work.revision)
         status = {work.revision, outcome, false, true, work.edit.desired};
+      in_flight_.reset();
+      ++saved_state.version;
       ++status_sequence_;
       has_failures_.store(
           std::any_of(saved_.begin(), saved_.end(), [](const auto& entry) { return entry.second.failed; }));

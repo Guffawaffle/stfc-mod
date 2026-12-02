@@ -3,6 +3,7 @@
 
 #include "file.h"
 #include "arguments.h"
+#include "profile_label.h"
 #include "profile_launch.h"
 
 #include <spdlog/sinks/basic_file_sink.h>
@@ -26,7 +27,7 @@ constexpr std::string_view kDefaultBattles = "patch_battlelogs_sent.json";
 constexpr std::string_view kLegacyVars   = "community_path_runtime.vars";
 constexpr std::string_view kLegacyParsed = "community_patch_settings_parsed.toml";
 
-std::string           config_name, vars_name, log_name, battles_name, profile;
+std::string           config_name, vars_name, log_name, battles_name, profile, profile_display_name;
 const std::string     default_config{kDefaultConfig};
 std::filesystem::path profile_path;
 std::filesystem::path admitted_directory;
@@ -118,11 +119,12 @@ void Init()
     admitted_directory = profile_launch::Directory();
     if (admitted_directory.empty() || !admitted_directory.is_absolute())
       throw std::runtime_error("The admitted profile directory is unavailable or not absolute.");
-    config_name  = ToUtf8(admitted_directory / "config.toml");
-    vars_name    = ToUtf8(admitted_directory / "runtime.toml");
-    log_name     = ToUtf8(admitted_directory / "logs" / "community-mod.log");
-    battles_name = ToUtf8(admitted_directory / "logs" / "battles.log");
-    profile      = profile_launch::Id();
+    config_name          = ToUtf8(admitted_directory / "config.toml");
+    vars_name            = ToUtf8(admitted_directory / "runtime.toml");
+    log_name             = ToUtf8(admitted_directory / "logs" / "community-mod.log");
+    battles_name         = ToUtf8(admitted_directory / "logs" / "battles.log");
+    profile              = profile_launch::Id();
+    profile_display_name = profile_launch::DisplayName();
     return;
   }
 #endif
@@ -162,6 +164,10 @@ const std::string& DefaultConfig()
 
 const std::string& Profile()
 { return profile; }
+const std::string& ProfileDisplayName()
+{ return profile_display_name; }
+std::string ProfileHeader()
+{ return admitted_directory.empty() ? std::string{} : profile_label::Header(profile_display_name, profile); }
 
 bool HasCustomNames()
 { return !profile_path.empty() || !admitted_directory.empty(); }

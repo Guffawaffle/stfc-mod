@@ -46,9 +46,35 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
     {
         const module = ctx.createModule(true);
         module.addIncludePath(b.path("src/mod"));
+        if (ctx.options.update_channel_selection) module.addCMacro("STFC_UPDATE_CHANNEL_SELECTION", "1");
         deps.nlohmannJson(ctx).includeInto(module);
         module.addCSourceFile(.{ .file = b.path("tests/release_index_test.cc"), .flags = ctx.cxxFlags("c++23", &.{"-UNDEBUG"}) });
         addFixture(ctx, build_tests, test_mod, "release-index-tests", module);
+    }
+
+    // Explicit local science check, outside the existing CI test aggregates.
+    {
+        const check = b.step("test-update-packages", "Run the signed-update metadata policy study");
+        const module = ctx.createModule(true);
+        module.addIncludePath(b.path("src/mod"));
+        deps.nlohmannJson(ctx).includeInto(module);
+        module.addCSourceFile(.{ .file = b.path("tests/release_package_test.cc"), .flags = ctx.cxxFlags("c++23", &.{"-UNDEBUG"}) });
+        addFixture(ctx, check, check, "release-package-tests", module);
+    }
+
+    {
+        const check = b.step("test-update-windows", "Run isolated Windows update verification and protocol checks");
+        if (ctx.isWindows()) {
+            const module = ctx.createModule(true);
+            module.addIncludePath(b.path("src/mod"));
+            module.addCMacro("STFC_PROFILES_SOURCE_REVISION", b.fmt("\"{s}\"", .{@import("profiles.zig").revision}));
+            deps.nlohmannJson(ctx).includeInto(module);
+            module.addCSourceFile(.{ .file = b.path("tests/mod_update_windows_test.cc"), .flags = ctx.cxxFlags("c++23", &.{"-UNDEBUG"}) });
+            inline for (.{ "bcrypt", "crypt32", "wintrust", "version", "advapi32", "user32", "shell32", "ole32", "uuid", "gdi32" }) |lib| module.linkSystemLibrary(lib, .{});
+            addFixture(ctx, check, check, "mod-update-windows-tests", module);
+        } else {
+            check.dependOn(&b.addFail("The native update fixture requires Windows").step);
+        }
     }
 
     {
@@ -932,6 +958,7 @@ pub fn addDependencySmoke(ctx: *const Ctx, libs: []const Lib) void {
 fn settingsModule(ctx: *const Ctx, libs: Libs) *std.Build.Module {
     const b = ctx.b;
     const module = ctx.createModule(true);
+    if (ctx.options.update_channel_selection) module.addCMacro("STFC_UPDATE_CHANNEL_SELECTION", "1");
     if (ctx.options.use_original_bg and ctx.options.bg_image.len == 0) module.addCMacro("_USE_ORIGINAL_BG", "1");
     module.addIncludePath(b.path("src/mod"));
     module.addIncludePath(b.path("src/libs/unity/include"));

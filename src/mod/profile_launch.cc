@@ -33,6 +33,7 @@ namespace
   struct LaunchState {
     profile_bootstrap::ProfileBootstrap lifecycle;
     std::string                         selected_id;
+    std::string                         display_name;
     std::filesystem::path               profile_directory;
 #if STFC_PROFILES_HOST
     std::filesystem::path                              catalog_root;
@@ -96,6 +97,8 @@ bool Requested() noexcept
 { return !State().selected_id.empty(); }
 std::string_view Id() noexcept
 { return State().selected_id; }
+std::string_view DisplayName() noexcept
+{ return State().display_name; }
 
 void Initialize() noexcept
 {
@@ -134,6 +137,7 @@ void Prepare() noexcept
 #if STFC_PROFILES_HOST
       state.session           = std::make_unique<stfc::profiles::SessionLease>(state.catalog_root, state.selected_id);
       state.profile_directory = state.session->Directory();
+      state.display_name      = state.session->DisplayName();
       const bool initialized_marker = std::filesystem::exists(state.profile_directory / "player_prefs.bin.initialized");
       const bool stored             = std::filesystem::exists(state.profile_directory / "player_prefs.bin");
       const auto mode               = state.session->PreferencesInitialized() || initialized_marker
@@ -143,6 +147,18 @@ void Prepare() noexcept
       stfc::profiles::community_mod::PrepareProfile(state.catalog_root, state.selected_id, mode, *state.session);
 #endif
     });
+#if STFC_PROFILES_HOST
+  } catch (const stfc::profiles::CatalogError& error) {
+    try {
+      if (const auto& diagnostic = error.ProcessDiagnostic()) {
+        const auto reason = std::string(error.what()) + "\nProfile ID: " + std::string(Id())
+                            + "\n" + diagnostic->Description();
+        Abort(reason.c_str());
+      }
+    } catch (...) {
+    }
+    Abort(error.what());
+#endif
   } catch (const std::exception& error) {
     Abort(error.what());
   } catch (...) {

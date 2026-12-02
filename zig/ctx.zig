@@ -27,6 +27,7 @@ pub const Options = struct {
     msvc_sysroot: ?[]const u8,
     macos_sdk: ?[]const u8,
     profiles: bool,
+    update_channel_selection: bool,
 
     /// Declare the shared options. Call once from `build`.
     pub fn parse(b: *Build) Options {
@@ -47,6 +48,7 @@ pub const Options = struct {
             .msvc_sysroot = b.option([]const u8, "msvc-sysroot", "Path to an extracted MSVC + Windows SDK toolchain"),
             .macos_sdk = b.option([]const u8, "macos-sdk", "Path to a MacOSX.sdk directory"),
             .profiles = b.option(bool, "profiles", "Embed the pinned Profiles host adapter and matching CLI") orelse false,
+            .update_channel_selection = b.option(bool, "update-channel-selection", "Enable Release/Pre update subscription selection") orelse false,
         };
     }
 };

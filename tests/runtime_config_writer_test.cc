@@ -299,10 +299,137 @@ int main()
         std::this_thread::yield();
       }
     }
+    // Accepted manual file values establish the next optimistic comparison
+    // base, without manufacturing a UI save receipt or bypassing owned work.
+    Begin(Outcome::Saved);
+    {
+      RuntimeConfigWriter writer("unused");
+      Check(writer.Register("ui", "mode", Value{std::string("none")}));
+      const auto initial = writer.ObserveReload("ui", "mode");
+      Check(initial.registered && !initial.busy && initial.version != 0
+            && initial.acknowledged == Value{std::string("none")} && initial.owned_values.size() == 1);
+      Check(!writer.ObserveReload("ui", "missing").registered);
+      std::vector<RuntimeConfigWriter::ExternalValue> external{
+          {{"ui", "mode"}, initial.version, Value{std::string("manual")}}};
+      Check(writer.CanAdoptExternal(external) && writer.AdoptExternal(external));
+      Check(!writer.CanAdoptExternal(external)); // Adoption invalidates the old observation.
+      const auto adopted = writer.ObserveReload("ui", "mode");
+      Check(adopted.acknowledged == Value{std::string("manual")} && adopted.version > initial.version
+            && adopted.acknowledgement > initial.acknowledgement && writer.GetStatus("ui", "mode").revision == 0
+            && !writer.HasFailures());
+      const auto active = writer.Submit("ui", "mode", std::string("next"));
+      AwaitSave();
+      const auto during = writer.ObserveReload("ui", "mode");
+      Check(during.busy && during.owned_values.size() == 2 && during.owned_values[0] == Value{std::string("manual")}
+            && during.owned_values[1] == Value{std::string("next")} && during.status.pending
+            && during.status.subject == Value{std::string("next")}
+            && during.acknowledgement == adopted.acknowledgement);
+      std::vector<RuntimeConfigWriter::ExternalValue> busy{
+          {{"ui", "mode"}, during.version, Value{std::string("external")}}};
+      Check(!writer.CanAdoptExternal(busy) && !writer.AdoptExternal(busy));
+      const auto queued  = writer.Submit("ui", "mode", std::string("last"), 10s);
+      const auto pending = writer.ObserveReload("ui", "mode");
+      Check(queued > active && pending.busy && pending.owned_values.size() == 3
+            && pending.owned_values[2] == Value{std::string("last")});
+      writer.Stop(false);
+      Release();
+      AwaitCompletion(writer, queued);
+      Check(requests.size() == 2 && requests[0].expected == Value{std::string("manual")}
+            && requests[1].expected == Value{std::string("next")});
+      const auto completed = writer.ObserveReload("ui", "mode");
+      Check(!completed.busy && completed.owned_values.size() == 1
+            && completed.acknowledged == Value{std::string("last")} && completed.version > pending.version
+            && !completed.status.pending && completed.status.subject == completed.acknowledged
+            && completed.acknowledgement > pending.acknowledgement);
+    }
+    Begin(Outcome::Saved);
+    {
+      RuntimeConfigWriter writer("unused");
+      Check(writer.Register("ui", "mode", false));
+      const auto                                      before = writer.ObserveReload("ui", "mode");
+      std::vector<RuntimeConfigWriter::ReloadVersion> old{{{"ui", "mode"}, before.version}};
+      const auto                                      revision = writer.Submit("ui", "mode", true);
+      AwaitSave();
+      Check(!writer.CanAdoptExternal({}, old));
+      Release();
+      AwaitCompletion(writer, revision);
+      const auto after = writer.ObserveReload("ui", "mode");
+      Check(!after.busy && !writer.CanAdoptExternal({}, old) && !writer.AdoptExternal({}, old));
+      std::vector<RuntimeConfigWriter::ReloadVersion> current{{{"ui", "mode"}, after.version}};
+      Check(writer.CanAdoptExternal({}, current) && writer.AdoptExternal({}, current)
+            && writer.GetStatus("ui", "mode").revision == revision);
+    }
+    Begin(Outcome::Saved);
+    {
+      RuntimeConfigWriter writer("unused");
+      Check(writer.Register("ui", "first", false) && writer.Register("ui", "second", true));
+      Check(writer.Register("ui", "blocker", std::int64_t{0}));
+      writer.Submit("ui", "blocker", std::int64_t{1});
+      AwaitSave(); // The queued first-key edit cannot reach I/O while another key is held here.
+      const auto first = writer.ObserveReload("ui", "first"), second = writer.ObserveReload("ui", "second");
+      std::vector<RuntimeConfigWriter::ExternalValue> duplicate{{{"ui", "first"}, first.version, true},
+                                                                {{"ui", "first"}, first.version, true}};
+      Check(!writer.CanAdoptExternal(duplicate) && !writer.AdoptExternal(duplicate));
+      std::vector<RuntimeConfigWriter::ExternalValue> batch{{{"ui", "first"}, first.version, true},
+                                                            {{"ui", "second"}, second.version, false}};
+      writer.Submit("ui", "first", true);
+      Check(!writer.CanAdoptExternal(batch) && !writer.AdoptExternal(batch));
+      Check(writer.ObserveReload("ui", "second").acknowledged == Value{true}
+            && writer.ObserveReload("ui", "second").version == second.version);
+      writer.Stop(true);
+      Release();
+      const auto deadline = std::chrono::steady_clock::now() + 5s;
+      while (!writer.PollStopped()) {
+        Check(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::yield();
+      }
+      Check(requests.size() == 1 && requests.front().key == "blocker");
+    }
+    Begin(Outcome::IoError);
+    {
+      RuntimeConfigWriter writer("unused", Report);
+      Check(writer.Register("ui", "mode", Value{std::string("none")}));
+      Check(writer.Register("graphics", "scale", 0.5));
+      const auto failed = writer.Submit("ui", "mode", std::string("warp"));
+      AwaitSave();
+      Release();
+      AwaitCompletion(writer, failed);
+      const auto mode = writer.ObserveReload("ui", "mode"), scale = writer.ObserveReload("graphics", "scale");
+      std::vector<RuntimeConfigWriter::ExternalValue> other{{{"graphics", "scale"}, scale.version, 0.8}};
+      Check(writer.AdoptExternal(other) && writer.HasFailures() && writer.HasFailure("ui", "mode"));
+      std::vector<RuntimeConfigWriter::ExternalValue> superseded{
+          {{"ui", "mode"}, mode.version, Value{std::string("manual")}}};
+      Check(writer.AdoptExternal(superseded) && !writer.HasFailures() && writer.GetStatus("ui", "mode").revision == 0);
+      const auto subsequent = writer.Submit("ui", "mode", std::string("jump"));
+      AwaitCompletion(writer, subsequent);
+      Check(requests.back().expected == Value{std::string("manual")});
+    }
+    Begin(Outcome::Saved);
+    {
+      RuntimeConfigWriter writer("unused");
+      Check(writer.Register("ui", "mode", Value{std::string("none")}));
+      const auto                                      original = writer.ObserveReload("ui", "mode");
+      std::vector<RuntimeConfigWriter::ExternalValue> unsupported{{{"ui", "mode"}, original.version, {}, false}};
+      Check(writer.AdoptExternal(unsupported));
+      const auto adopted = writer.ObserveReload("ui", "mode");
+      Check(!adopted.acknowledged_representable && adopted.owned_values.empty()
+            && writer.GetStatus("ui", "mode").revision == 0);
+      Check(!writer.Submit("ui", "mode", std::string("warp")) && writer.HasFailures()
+            && writer.GetStatus("ui", "mode").outcome == Outcome::Unsupported && requests.empty());
+      const auto                                      rejected = writer.ObserveReload("ui", "mode");
+      std::vector<RuntimeConfigWriter::ExternalValue> missing{{{"ui", "mode"}, rejected.version, {}, true}};
+      Check(writer.AdoptExternal(missing) && !writer.HasFailures());
+      Check(writer.ObserveReload("ui", "mode").owned_values == std::vector<std::optional<Value>>{std::nullopt});
+      const auto created = writer.Submit("ui", "mode", std::string("warp"));
+      AwaitSave();
+      Release();
+      AwaitCompletion(writer, created);
+      Check(requests.size() == 1 && !requests[0].expected);
+    }
     RuntimeConfigWriter idle("unused");
     idle.Stop(false);
     Check(idle.PollStopped());
-    std::cout << "Runtime writer coalescing/drain/cancel fixtures passed\n";
+    std::cout << "Runtime writer coalescing/drain/cancel and accepted external comparison-base fixtures passed\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

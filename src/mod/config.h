@@ -116,6 +116,9 @@ class Config final
 public:
   // Game thread only. Call it again rather than keeping the reference: a reload replaces the settings.
   [[nodiscard]] static Config& Get();
+  // Immutable parsed startup values and accepted activation identity, for restart-only editors.
+  [[nodiscard]] static const Config& Startup();
+  [[nodiscard]] static std::uint64_t ActivationGeneration() noexcept;
   // Re-reads the settings file and makes it current, rebinding shortcuts. A file that does not parse keeps the
   // current settings. [patches] decides which hooks are installed, so its changes wait for a restart. Game thread.
   static bool Reload();
@@ -188,6 +191,7 @@ public:
   } patches;
 
   struct Control {
+    bool        save_settings                   = true;
     bool        primary_requires_visible_target = false;
     bool        primary_protects_queue          = false;
     bool        kirshara_fixes                  = true;
@@ -387,6 +391,7 @@ public:
     FleetNotificationMask notify_fleet_events           = 0;
 
     bool check_for_mod_updates = false;
+    std::string mod_update_channel    = "release";
   } ui;
 
   struct Sync {

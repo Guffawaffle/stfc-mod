@@ -69,7 +69,9 @@ pub fn add(ctx: *const Ctx, libs: []const Lib, development_package: bool) void {
     // translation units compile alongside its dependencies instead of after them.
     const module = ctx.createModule(true);
     module.addIncludePath(b.path("src/mod"));
+    module.addCMacro("STFC_PROFILES_SOURCE_REVISION", b.fmt("\"{s}\"", .{@import("profiles.zig").revision}));
     module.addCMacro("STFC_DEVELOPMENT_PACKAGE", if (development_package) "1" else "0");
+    if (ctx.options.update_channel_selection) module.addCMacro("STFC_UPDATE_CHANNEL_SELECTION", "1");
     if (ctx.options.moddbg) module.addCMacro("_MODDBG", "1");
     // As in PLAY's image producer, an explicit embedded image overrides the
     // original-background build preference; runtime image selection is separate.
@@ -111,7 +113,7 @@ pub fn add(ctx: *const Ctx, libs: []const Lib, development_package: bool) void {
             .flags = rc_flags,
             .include_paths = &.{ b.path("src/mod"), b.path("src/platform/windows") },
         });
-        inline for (.{ "shell32", "user32", "ole32", "oleaut32" }) |lib| entry.linkSystemLibrary(lib, .{});
+        inline for (.{ "shell32", "user32", "ole32", "oleaut32", "uuid", "gdi32" }) |lib| entry.linkSystemLibrary(lib, .{});
     }
     b.installArtifact(library);
     if (ctx.isMacos()) addLoader(ctx, flags);
@@ -139,7 +141,7 @@ fn addModSources(ctx: *const Ctx, module: *std.Build.Module, flags: []const []co
         module.linkFramework("Cocoa", .{});
         module.linkFramework("UserNotifications", .{});
     } else if (ctx.isWindows()) {
-        inline for (.{ "winmm", "rpcrt4", "runtimeobject", "mfuuid", "shlwapi", "ole32", "crypt32" }) |lib| module.linkSystemLibrary(lib, .{});
+        inline for (.{ "winmm", "rpcrt4", "runtimeobject", "mfuuid", "shlwapi", "ole32", "crypt32", "bcrypt", "wintrust", "version" }) |lib| module.linkSystemLibrary(lib, .{});
     }
 }
 
@@ -279,6 +281,7 @@ pub fn addUniversal(b: *std.Build, optimize: std.builtin.OptimizeMode, options: 
             b.fmt("-Duse_original_bg={}", .{options.use_original_bg}),
         });
         if (options.profiles) child.addArg("-Dprofiles=true");
+        if (options.update_channel_selection) child.addArg("-Dupdate-channel-selection=true");
         if (options.bg_image.len != 0) child.addArg(b.fmt("-Dbg_image={s}", .{options.bg_image}));
         if (options.macos_sdk) |sdk| child.addArg(b.fmt("-Dmacos-sdk={s}", .{sdk}));
         if (aai_options.host) {

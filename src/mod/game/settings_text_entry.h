@@ -328,7 +328,7 @@ struct SettingsTextEntrySurface {
     Checked<"set_anchorMin", void(unity::Vector2)>(status_rect, unity::Vector2{.5f, 1});
     Checked<"set_anchorMax", void(unity::Vector2)>(status_rect, unity::Vector2{.5f, 1});
     Checked<"set_pivot", void(unity::Vector2)>(status_rect, unity::Vector2{.5f, 1});
-    Checked<"set_alignment", void(int32_t)>(status_label, 0x102);
+    Checked<"set_alignment", void(int32_t)>(status_label, 0x101);
     status         = il2cpp::GcHandle::Strong(status_label);
     auto* scroller = Add<unity::ScrollRect>(help.object);
     scroll         = il2cpp::GcHandle::Strong(scroller);
