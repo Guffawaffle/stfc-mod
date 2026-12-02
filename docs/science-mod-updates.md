@@ -1,8 +1,8 @@
-# Mod update preview
+# Mod updates and recovery
 
-Candidate: `2.6.0-rc.1`, prepared after 2.5.0.
+Release target: `2.6.0`, prepared after 2.5.0.
 
-These are preview update controls. Published release assets and feed entries
+Published release assets and feed entries
 advance separately through the release workflow; automatic checks keep their
 existing opt-in. See [installation](INSTALL.md#updating-and-recovery) for the
 player instructions.
@@ -110,6 +110,8 @@ An existing shortcut that cannot be authenticated for this Windows user is
 preserved; setup reports the conflict instead of replacing another user's entry.
 
 The recovery window shows the installation and any verified previous version.
+After a refusal, fix the reported issue and choose **Check again**. This checks
+the current installation and backup afresh; restoring still requires a new confirmation.
 Close every game session using that installation before restoring. Recovery
 rechecks the signed backup and takes the same exclusive installation reservation
 as the updater. It preserves the replaced bytes, does not change TOML or account
@@ -145,6 +147,8 @@ profile data stays in its existing folders. Inspection folders retain their
 ownership identity through retirement.
 
 Unsigned/local/CI launchers may inspect packages but cannot replace themselves.
+**Cancel transfer** stops a check or download and leaves the installed app intact.
+Verification, installation and restore finish before another operation can start.
 Reopening the installed launcher is an explicit action. There are no silent
 background installs.
 

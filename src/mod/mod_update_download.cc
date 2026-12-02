@@ -389,52 +389,58 @@ void ConfirmRestore()
 #endif
 }
 
-mod_settings::ActionSetting::Presentation PrimaryUpdateAction()
+namespace
 {
-  if (!UpdateFrameAvailable())
-    return {"Mod update", "", "Unavailable", false};
-  auto& state      = Download();
-  auto  version    = InstalledVersion();
-  version          = version.substr(0, version.find(" · "));
-  const auto value = [&](std::string status) { return std::string(version) + " · " + std::move(status); };
-  if (state.closing)
-    return {"Mod update", "", value("Restarting…"), false};
-  if (Downloading())
-    return {"Mod update", "", value(DownloadStatus()), false};
-  if (Checking())
-    return {"Mod update", "Check", value("Checking…"), false};
+  PrimaryUpdateDecision CurrentPrimaryUpdate()
+  {
+    if (!UpdateFrameAvailable())
+      return DecidePrimaryUpdate({});
+    const auto&        download = Download();
+    PrimaryUpdateState state;
+    state.frame_available = true;
+    state.closing         = download.closing;
+    state.working         = Downloading();
+    state.checking        = Checking();
 #if _WIN32
-  if (InstallAvailable())
-    return {"Mod update", "Restart", value(state.status.empty() ? "Ready" : state.status), true};
-  if (HasRelease())
-    return {"Mod update", "Download", value(state.status.empty() ? "Update available" : state.status),
-            DownloadAvailable()};
-  if (!IdentifyRelease(InstalledVersion()))
-    return {"Mod update", "Download", value(state.status.empty() ? "Current Release" : state.status),
-            DownloadAvailable()};
+    state.windows = true;
 #endif
-  const auto status  = Status();
-  const auto summary = !state.status.empty()                  ? state.status
-                       : status == "Up to date"               ? std::string("Current")
-                       : status.starts_with("Couldn’t check") ? std::string("Check failed")
-                                                              : std::string("Ready");
-  return {"Mod update", "Check", value(summary), Available()};
-}
+    state.staged            = InstallAvailable();
+    state.has_release       = HasRelease();
+    state.published         = IdentifyRelease(InstalledVersion()).has_value();
+    state.can_download      = DownloadAvailable();
+    state.can_check         = Available();
+    state.channel           = SelectedChannel();
+    state.installed         = InstalledVersion();
+    state.available_version = AvailableVersion();
+    state.operation_status  = state.working ? DownloadStatus() : download.status;
+    state.check_status      = Status();
+    return DecidePrimaryUpdate(state);
+  }
+} // namespace
+
+mod_settings::ActionSetting::Presentation PrimaryUpdateAction()
+{ return CurrentPrimaryUpdate().presentation; }
 
 void RunPrimaryUpdateAction()
 {
-  if (!PrimaryUpdateAction().enabled)
+  const auto decision = CurrentPrimaryUpdate();
+  if (!decision.presentation.actionable())
     return;
-#if _WIN32
-  if (InstallAvailable())
-    return ConfirmInstall();
-  if (HasRelease())
-    return DownloadUpdate();
-  if (!IdentifyRelease(InstalledVersion()))
-    return DownloadScienceRelease();
-#endif
-  SetDownloadStatus({});
-  CheckNow();
+  switch (decision.command) {
+    case PrimaryUpdateCommand::Restart:
+      return ConfirmInstall();
+    case PrimaryUpdateCommand::Download:
+      return DownloadUpdate();
+    case PrimaryUpdateCommand::CurrentRelease:
+      return DownloadScienceRelease();
+    case PrimaryUpdateCommand::ViewRelease:
+      return ViewRelease();
+    case PrimaryUpdateCommand::Check:
+      SetDownloadStatus({});
+      return CheckNow();
+    case PrimaryUpdateCommand::None:
+      return;
+  }
 }
 
 void DownloadFrame()

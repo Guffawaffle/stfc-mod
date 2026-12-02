@@ -20,6 +20,7 @@ bool             Checking();
 void             CheckNow();
 std::string_view InstalledVersion();
 std::string      Status();
+std::string      AvailableVersion();
 bool             HasRelease();
 void             ViewRelease();
 // Manual science study. Download never changes the installed mod or closes the game.
@@ -35,13 +36,63 @@ void                                      ConfirmInstall();
 void                                      DownloadFrame();
 mod_settings::ActionSetting::Presentation PrimaryUpdateAction();
 void                                      RunPrimaryUpdateAction();
-std::string                               PreviousVersion();
-std::string                               PreviousVersionStatus();
-bool                                      RestoreAvailable();
-void                                      ConfirmRestore();
-bool                                      Ignored();
-bool                                      IgnoreAvailable();
-uint64_t                                  ReleaseGeneration();
-bool                                      SetIgnored(bool value, uint64_t generation);
-mod_settings::SaveStatus                  IgnoreSaveStatus();
+enum class PrimaryUpdateCommand { None, Check, Download, CurrentRelease, Restart, ViewRelease };
+struct PrimaryUpdateState {
+  bool        frame_available = false, closing = false, working = false, checking = false;
+  bool        windows = false, staged = false, has_release = false, published = true;
+  bool        can_download = false, can_check = false;
+  Channel     channel = Channel::Release;
+  std::string installed, available_version, operation_status, check_status;
+};
+struct PrimaryUpdateDecision {
+  PrimaryUpdateCommand                      command;
+  mod_settings::ActionSetting::Presentation presentation;
+};
+// One decision owns both the offered command and its execution route.
+inline PrimaryUpdateDecision DecidePrimaryUpdate(const PrimaryUpdateState& state)
+{
+  using Command        = PrimaryUpdateCommand;
+  const auto installed = state.installed.substr(0, state.installed.find(" · "));
+  const auto value     = [&](std::string status) { return installed + " · " + status; };
+  if (!state.frame_available)
+    return {Command::None, {"Mod update", "", "Unavailable", false}};
+  if (state.closing)
+    return {Command::None, {"Mod update", "", value("Restarting…"), false}};
+  if (state.working)
+    return {Command::None, {"Mod update", "", value(state.operation_status), false}};
+  if (state.checking)
+    return {Command::None, {"Mod update", "Check", value("Checking…"), false}};
+  if (state.windows && state.staged)
+    return {Command::Restart,
+            {"Mod update", "Restart", value(state.operation_status.empty() ? "Ready" : state.operation_status), true}};
+  if (state.has_release) {
+    if (state.windows && state.channel != Channel::Dev)
+      return {Command::Download,
+              {"Mod update", "Download",
+               value(state.operation_status.empty() ? "Update available" : state.operation_status),
+               state.can_download}};
+    return {Command::ViewRelease,
+            {state.windows ? "Mod update · manual install" : "Mod update · use Mac launcher", "View release",
+             state.available_version, state.can_check}};
+  }
+  if (state.windows && !state.published)
+    return {Command::CurrentRelease,
+            {"Mod update", "Download",
+             value(state.operation_status.empty() ? "Current Release" : state.operation_status), state.can_download}};
+  const auto summary = !state.operation_status.empty()                    ? state.operation_status
+                       : state.check_status == "Up to date"               ? std::string("Current")
+                       : state.check_status.starts_with("Couldn’t check") ? std::string("Check failed")
+                       : state.check_status.empty()                       ? std::string("Ready")
+                                                                          : state.check_status;
+  return {Command::Check, {"Mod update", "Check", value(summary), state.can_check}};
+}
+std::string              PreviousVersion();
+std::string              PreviousVersionStatus();
+bool                     RestoreAvailable();
+void                     ConfirmRestore();
+bool                     Ignored();
+bool                     IgnoreAvailable();
+uint64_t                 ReleaseGeneration();
+bool                     SetIgnored(bool value, uint64_t generation);
+mod_settings::SaveStatus IgnoreSaveStatus();
 } // namespace mod_updates

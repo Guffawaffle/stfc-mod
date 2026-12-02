@@ -24,6 +24,54 @@ const std::vector<std::string>& ProcessArguments()
 #undef assert
 #define assert(condition) mod_updates::windows::Require(bool(condition), "Fixture failed: " #condition)
 
+// Exercise the real worker/completion route without showing a window or accepting a restore confirmation.
+struct HiddenRecoveryWindow {
+  mod_updates::windows::OfflineWindow state;
+  HWND                                window = nullptr;
+  ~HiddenRecoveryWindow()
+  {
+    if (state.worker.joinable())
+      state.worker.join();
+    if (window)
+      DestroyWindow(window);
+    MSG message{};
+    while (PeekMessageW(&message, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE)) {}
+  }
+  void Create(const std::filesystem::path& directory)
+  {
+    using namespace mod_updates::windows;
+    auto& installation     = state.entry.installation;
+    installation.directory = directory;
+    installation.dll       = directory / L"version.dll";
+    installation.ancestry  = RetainDirectoryChain(directory);
+    installation.identity  = Identity(installation.ancestry.back().Get());
+    WNDCLASSW type{};
+    type.lpfnWndProc   = &RecoveryWindowProc;
+    type.hInstance     = GetModuleHandleW(nullptr);
+    type.lpszClassName = L"STFCModHiddenRecoveryFixture";
+    assert(RegisterClassW(&type));
+    window = CreateWindowExW(0, type.lpszClassName, L"", WS_OVERLAPPED, 0, 0, 636, 350, nullptr, nullptr,
+                             type.hInstance, &state);
+    assert(window && !IsWindowVisible(window));
+  }
+  void CheckAgain()
+  {
+    SendMessageW(window, WM_COMMAND, MAKEWPARAM(1, BN_CLICKED), 0);
+    const auto deadline = GetTickCount64() + 10000;
+    while (state.busy && GetTickCount64() < deadline) {
+      MSG message{};
+      while (PeekMessageW(&message, window, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+      }
+      if (state.busy)
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+    }
+    assert(!state.busy && !state.completed && IsWindowEnabled(state.restore));
+    assert(SendMessageW(state.label, EM_GETLINECOUNT, 0, 0) >= 3);
+  }
+};
+
 int Cases(int argc, char** argv)
 {
   using namespace mod_updates::windows;
@@ -481,6 +529,45 @@ int Cases(int argc, char** argv)
       return ReadBytes(target.Get(), mod_updates::max_windows_update_bytes);
     };
     auto selected = offline_selection();
+    {
+      const auto           original_selection = selected;
+      HiddenRecoveryWindow recovery;
+      recovery.state.text = L"Installation:\nC:\\fixture\\game\n\nInstalled: 2.5.0";
+      recovery.Create(recovery_directory);
+      assert(SendMessageW(recovery.state.label, EM_GETLINECOUNT, 0, 0) == 4);
+      SetRecoveryText(recovery.state.label, L"Already\r\nWindows\nlines");
+      assert(SendMessageW(recovery.state.label, EM_GETLINECOUNT, 0, 0) == 3);
+      write_fixture(prior_path, "damaged disposable backup");
+      recovery.CheckAgain();
+      assert(recovery.state.selection.empty() && recovery.state.result.starts_with("Recovery stopped:"));
+      wchar_t label[64]{};
+      GetWindowTextW(recovery.state.restore, label, 64);
+      assert(std::wstring_view(label) == L"Check again");
+
+      write_fixture(prior_path, prior_bytes);
+      write_fixture(recovery_installation.dll, "changed damaged target, retained exactly");
+      recovery_record = make_record(prior_package);
+      PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+      recovery.CheckAgain();
+      const auto fresh = InspectOfflineSelection(recovery_installation);
+      assert(recovery.state.selection == fresh.identity && fresh.identity != original_selection
+             && recovery.state.previous_version == fresh.version);
+      GetWindowTextW(recovery.state.restore, label, 64);
+      assert(std::wstring_view(label) == L"Restore previous version");
+      rejects([&] { CommitOfflineRepair(recovery_installation, original_selection, publish_repair); });
+      assert(read_target() == "changed damaged target, retained exactly");
+      auto previous = OpenRegular(prior_path);
+      assert(ReadBytes(previous.Get(), mod_updates::max_windows_update_bytes) == prior_bytes);
+      assert(GetDlgItem(recovery.window, IDCANCEL) && GetDlgItem(recovery.window, 4));
+      SendMessageW(recovery.window, WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), 0);
+      assert(!IsWindow(recovery.window));
+      recovery.window = nullptr;
+      std::cout << "Hidden recovery window: failed inspection, enabled retry and fresh selection passed.\n";
+    }
+    write_fixture(recovery_installation.dll, signed_bytes);
+    recovery_record = make_record(prior_package);
+    PublishRecovery(recovery_directory, recovery_installation.identity, recovery_record);
+    selected = offline_selection();
     rejects([&] { CommitOfflineRepair(recovery_installation, selected, fail_publication); });
     assert(read_target() == signed_bytes);
     {
