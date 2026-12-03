@@ -81,6 +81,10 @@ different Profiles source revision does not block a valid update. Existing 2.6.x
 installations take the 2.6.2 updater fix through their normal update controls,
 then check again for the launcher release.
 
+A verified update can still install if that version cannot automatically reopen
+sessions. The preview disables that choice and asks you to start the game normally
+after installation. The window and its controls keep the same positions.
+
 Local fixture coverage includes catalog dispatch, installation maintenance,
 helper authentication, shortcut publication, failure recovery, native keyboard
 input and fixed layout geometry. Windows runtime checks cover picker launch,

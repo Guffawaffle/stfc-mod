@@ -267,6 +267,26 @@ int Cases(int argc, char** argv)
   put(0x380, DWORD{1});
   assert(ProfilesMarkerOffset(pe) == 0x380);
   const auto valid_pe = pe;
+  assert(!SupportsSessionReopen(valid_pe)); // A valid legacy launch contract does not require the optional UI host.
+  // Optional reopen requires both concrete code exports, without changing package eligibility.
+  section.Characteristics |= IMAGE_SCN_MEM_EXECUTE;
+  put(0x80 + sizeof(nt), section);
+  exports.NumberOfFunctions = exports.NumberOfNames = 2;
+  exports.AddressOfNameOrdinals                     = 0x1048;
+  exports.AddressOfFunctions                        = 0x1050;
+  put(0x200, exports);
+  put(0x240, DWORD{0x1080});
+  put(0x244, DWORD{0x10a0});
+  put(0x248, WORD{0});
+  put(0x24a, WORD{1});
+  put(0x250, DWORD{0x1180});
+  put(0x254, DWORD{0x1188});
+  constexpr char shortcuts[] = "STFCModShortcutsV1W", restart[] = "STFCModRestartHostV1W";
+  std::memcpy(pe.data() + 0x280, shortcuts, sizeof(shortcuts));
+  std::memcpy(pe.data() + 0x2a0, restart, sizeof(restart));
+  assert(SupportsSessionReopen(pe));
+  put(0x254, DWORD{0x1050}); // Forwarders do not offer a retained continuation implementation.
+  assert(!SupportsSessionReopen(pe));
   for (int mutation = 0; mutation < 6; ++mutation) {
     pe = valid_pe;
     if (mutation == 0)
@@ -380,6 +400,7 @@ int Cases(int argc, char** argv)
     auto       signed_file = OpenRegular(fixture);
     VerifyCandidate(fixture, signed_file.Get(), released);
     VerifyCandidate(fixture, signed_file.Get(), changed_profiles);
+    assert(!SupportsSessionReopen(ReadBytes(signed_file.Get(), mod_updates::max_windows_update_bytes)));
     SignatureTrust publisher_trust(fixture, signed_file.Get());
     auto*          publisher_data = WTHelperProvDataFromStateData(publisher_trust.state.hWVTStateData);
     auto*          publisher      = WTHelperGetProvSignerFromChain(publisher_data, 0, FALSE, 0);

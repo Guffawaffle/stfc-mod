@@ -2071,6 +2071,17 @@ namespace
   }
 #endif
 
+  bool SupportsSessionReopen(std::string_view bytes)
+  {
+    try {
+      (void)PeExportOffset(bytes, "STFCModShortcutsV1W", false);
+      (void)PeExportOffset(bytes, "STFCModRestartHostV1W", false);
+      return true;
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+
   void RefreshInstalledShortcuts(const std::filesystem::path& installation, std::string_view authorization = {})
   {
     // A prior release being restored may not offer this optional setup entry.
@@ -2549,16 +2560,13 @@ namespace
       }
     });
     stfc::profiles::WindowsMaintenanceOptions options;
-    options.appearance   = MaintenanceAppearance();
-    options.update       = true;
-    options.target_label = package.tag;
-    options.accepted     = [&](const auto& plan, bool reopen) {
-      // A signed runtime can be valid yet lack this producer's continuation
-      // surface. Discover that before closing any of the confirmed sessions.
-      const auto selected = ReadBytes(candidate.Get(), max_windows_update_bytes);
-      (void)PeExportOffset(selected, "STFCModShortcutsV1W", false);
-      if (reopen)
-        (void)PeExportOffset(selected, "STFCModRestartHostV1W", false);
+    options.appearance       = MaintenanceAppearance();
+    options.update           = true;
+    options.target_label     = package.tag;
+    const bool can_reopen    = SupportsSessionReopen(ReadBytes(candidate.Get(), max_windows_update_bytes));
+    options.reopen_available = can_reopen;
+    options.accepted         = [&](const auto& plan, bool reopen) {
+      Require(!reopen || can_reopen, "This version must be started normally after updating.");
       const auto initiating = std::find_if(plan.sessions.begin(), plan.sessions.end(), [&](const auto& session) {
         return session.process_id == request.parent && session.started == request.created;
       });
@@ -2579,13 +2587,27 @@ namespace
       committed = true;
     };
     options.after_apply = [&](auto& coordinator, const auto& progress) {
-      PrepareInstalledSessionHost(coordinator, progress, package.sha256);
+      if (can_reopen) {
+        PrepareInstalledSessionHost(coordinator, progress, package.sha256);
+      } else {
+        try {
+          RefreshInstalledShortcuts(coordinator.Plan().game_directory, coordinator.Authorization());
+        } catch (const std::exception&) {
+          // Optional setup is retried by the installed runtime on normal startup.
+        }
+        auto plan       = nlohmann::json::parse(coordinator.ExportPlan());
+        plan["message"] = "The update is installed. Start the game normally to reopen sessions.";
+        coordinator.ImportPlan(plan.dump());
+        if (progress)
+          progress(coordinator.Plan());
+      }
     };
     options.restart = [&](auto& coordinator, const auto& progress, bool retry_failed_only) {
       // Also supports reopening stopped sessions after a refused/rolled-back apply.
       // Each attempt rebinds to whichever exact verified runtime is now installed.
-      const auto expected  = committed ? package.sha256 : host_hash;
-      auto       installed = OpenRegular(installation / L"version.dll");
+      const auto expected = committed ? package.sha256 : host_hash;
+      Require(!committed || can_reopen, "The update is installed. Start the game normally to reopen sessions.");
+      auto installed = OpenRegular(installation / L"version.dll");
       Require(HashFile(installed.Get()) == expected,
               "The installed runtime cannot safely reopen the captured sessions.");
       PrepareInstalledSessionHost(coordinator, progress, expected);
