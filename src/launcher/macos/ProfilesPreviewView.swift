@@ -14,6 +14,7 @@ struct LaunchProfile: Decodable, Identifiable, Sendable {
   let configPath: String?
   let revision: String
   let state: String
+  let activity: String?
 
   var modFiles: ModFiles? {
     guard directory.hasPrefix("/") else { return nil }
@@ -137,10 +138,13 @@ enum ProfileCoordinator {
 
   static func activity(for profileID: String) async -> ProfileActivity {
     // The helper validates the process identity and its admission or writer lock.
-    guard let reply = try? await call(["sessions"]), let sessions = reply.sessions else { return .unavailable }
-    if sessions.contains(where: { $0.id == profileID }) { return .running }
-    if reply.issues?.contains(where: { $0.id == profileID }) == true { return .unavailable }
-    return .stopped
+    guard let reply = try? await call(["launcher-state"]),
+          let profile = reply.profiles?.first(where: { $0.id == profileID }) else { return .unavailable }
+    switch profile.activity {
+    case "running": return .running
+    case "stopped": return .stopped
+    default: return .unavailable
+    }
   }
 
   static func prepareGame(_ app: URL) async throws {
@@ -179,7 +183,7 @@ enum ProfileCoordinator {
     try await prepareGame(gameApp)
     let gameDirectory = gameApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
     let reply = try await call([
-      "launch", "--profile", profile.id, "--game", gameDirectory.path, "--runtime", runtime.path,
+      "launcher-launch", "--profile", profile.id, "--game", gameDirectory.path, "--runtime", runtime.path,
     ] + browser.arguments)
     guard reply.readiness == "ready", let pid = reply.processId, pid > 0, reply.profile?.id == profile.id else {
       throw failure("The game did not confirm profile isolation. Check whether it is still running before retrying.")
@@ -342,7 +346,7 @@ struct ProfilesPreviewView: View {
     catalogWarning = ""
     defer { busy = false }
     do {
-      let reply = try await ProfileCoordinator.call(["list"] + (showArchived ? ["--archived"] : []))
+      let reply = try await ProfileCoordinator.call(["launcher-state"] + (showArchived ? ["--archived"] : []))
       guard let listed = reply.profiles else { throw ProfileCoordinator.failure("The profiles list was missing.") }
       profiles = listed.filter { $0.kind == "isolated" }
       if !profiles.contains(where: { $0.id == selectedID }) { selectedID = profiles.first?.id ?? "" }

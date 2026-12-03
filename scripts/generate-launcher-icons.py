@@ -80,6 +80,15 @@ def write_icns(image: Image.Image, path: Path) -> None:
     path.write_bytes(b"icns" + struct.pack(">I", 8 + len(chunks)) + chunks)
 
 
+def write_windows_icon(source: Path, destination: Path) -> None:
+    # Native ICO is a container of the approved artwork at standard Windows sizes.
+    # Keep it unlabelled: the same DLL bytes can be promoted between channels.
+    with Image.open(source) as image:
+        if image.format != "PNG" or image.mode != "RGBA" or image.width != image.height or image.width < 1024:
+            raise ValueError(f"Expected a square RGBA PNG master of at least 1024 pixels: {source}")
+        image.save(destination, format="ICO", sizes=[(size, size) for size in (16, 20, 24, 32, 40, 48, 64, 128, 256)])
+
+
 def contact_sheet(images: dict[str, Image.Image], path: Path) -> None:
     sheet = Image.new("RGB", (380 * len(images), 560), "#101923")
     draw = ImageDraw.Draw(sheet)
@@ -103,9 +112,16 @@ def main() -> None:
     parser.add_argument("--source-dir", type=Path, default=ROOT / "assets/launcher-icons")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "assets/launcher-icons")
     parser.add_argument("--contact-sheet", type=Path)
+    parser.add_argument("--windows-only", action="store_true", help="Package the unlabelled waffle badge as ICO only")
     args = parser.parse_args()
     if pillow_version != "12.3.0":
         raise SystemExit("Regeneration requires Pillow 12.3.0: python -m pip install Pillow==12.3.0")
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    windows_master = args.source_dir / "masterwaffle-badge.png"
+    if args.windows_only or windows_master.is_file():
+        write_windows_icon(windows_master, args.output_dir / "masterwaffle-badge.ico")
+    if args.windows_only:
+        return
     # PNG masters own the artwork and channel labels. Packing only resamples
     # native-size representations; it never redraws or recolors the mark.
     images = load_masters(args.source_dir)

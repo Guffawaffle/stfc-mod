@@ -437,7 +437,7 @@ struct ActionView: View {
 
   @MainActor private func refreshProfiles() async {
     do {
-      let reply = try await ProfileCoordinator.call(["list"])
+      let reply = try await ProfileCoordinator.call(["launcher-state"])
       guard let listed = reply.profiles else { throw ProfileCoordinator.failure("The profiles list was missing.") }
       profiles = listed.filter { $0.kind == "isolated" }
       profileListProblem = ""

@@ -7,7 +7,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MARKER = "stfc-identity-v1;distribution=netniv.stfc-community-mod;"
 CRT_PREFIXES = ("msvcp", "vcruntime", "ucrtbase", "api-ms-win-crt-")
-PROFILES_EXPORTS = {"STFCProfilesBrowserLaunchW", "STFCProfilesExplicitLaunchContractV1"}
+PROFILES_EXPORTS = {
+    "STFCProfilesBrowserLaunchW", "STFCProfilesExplicitLaunchContractV1",
+    "STFCModProfilesV1W", "STFCModShortcutsV1W",
+    "STFCModRestartV1W", "STFCModRestartHostV1W",
+}
 UPDATER_EXPORTS = {"STFCModUpdateHostV1W", "STFCModRecoveryV1W"}
 
 
@@ -31,7 +35,7 @@ def main() -> None:
     parser.add_argument("--identity", help="Expected complete stfc-identity-v1 version-resource marker")
     parser.add_argument(
         "--profiles-host", action="store_true",
-        help="Expect the explicitly enabled Profiles host's two additional exports",
+        help="Expect the Profiles runtime, launcher and shortcut setup exports",
     )
     args = parser.parse_args()
     data = Path(args.binary).read_bytes()
@@ -93,7 +97,7 @@ def main() -> None:
         host_definition = definition_exports(ROOT / "src/platform/windows/profiles-version.def")
         if host_definition != expected:
             raise SystemExit(
-                "Profiles host export declaration must contain the proxy/update-host surface and exactly its two contract exports"
+                "Profiles host export declaration must contain the proxy/update-host surface and its exact runtime/launcher exports"
             )
     if exports != expected:
         raise SystemExit(f"Export mismatch: missing={expected - exports}, extra={exports - expected}")

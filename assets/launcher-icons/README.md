@@ -40,3 +40,15 @@ pixel sizes. Use `--source-dir <directory>` to select another set of approved
 channel masters. `--output-dir <directory>` exports byte-identical PNG copies
 and regenerated ICNS files for checking without modifying the committed assets.
 When source and output directories match, the PNG masters are left untouched.
+
+Windows embeds `masterwaffle-badge.ico` in version.dll for the Profiles and recovery
+windows and their generated shortcuts. It contains 16, 20, 24, 32, 40, 48, 64,
+128 and 256 pixel versions of the same unlabelled master. No separate ICO is
+needed beside the game. Regenerate just this container without touching ICNS:
+
+```sh
+python scripts/generate-launcher-icons.py --windows-only
+```
+
+A custom channel-only source directory continues to generate ICNS without an
+unlabelled Windows master. `--windows-only` requires `masterwaffle-badge.png`.

@@ -34,18 +34,26 @@ std::string StageRecovery(std::string_view expected_identity);
 
 struct RecoveryEntryInfo {
   std::string shortcut, details;
+  std::string profiles_shortcut;
 };
-// Worker-thread only. Retains this recovery host and creates the installation's local repair shortcut.
+// Worker-thread only. Retains this host and creates the local recovery and Profiles shortcuts.
 // Never changes the installed DLL, configuration, or running game sessions.
 RecoveryEntryInfo PrepareRecoveryEntry();
 
-// Worker-thread only. Starts the staged same-DLL helper; empty means its verified READY handshake completed.
-// Never closes the game itself. The caller may request normal game shutdown only after this succeeds.
+// Worker-thread only. Starts the staged same-DLL helper; empty means the
+// confirmed session coordinator accepted custody. That coordinator requests
+// normal shutdown of every captured game, including the caller.
 std::string ApplyStaged();
+// Exact retained helper liveness, for recovering the in-game UI if normal
+// closure was refused and that game survives the maintenance window.
+bool        HandoffRunning();
 bool        Staged();
 std::string StagedTag();
 
 // Durable descriptor for a future reviewed after-exit owner; no path or command is accepted from the network.
 std::filesystem::path StagedJournal();
+// Opens the installation-session preview in the verified cached host. Opening
+// does not close a game; the native view requires explicit confirmation.
+std::string OpenSessionRestart();
 } // namespace mod_updates::windows
 #endif

@@ -899,6 +899,15 @@ void RegisterConfigSettings(PageCatalog& catalog)
   update_release->invoke = [](size_t) { mod_updates::ViewRelease(); };
   catalog.AddAction(update_more, *update_release);
 #if _WIN32
+  auto restart_sessions      = Keep<ActionSetting>();
+  restart_sessions->identity = "community_mod.updates.restart_sessions";
+  restart_sessions->label    = "Restart all sessions";
+  restart_sessions->read     = [](size_t) {
+    return ActionSetting::Presentation{"Restart all sessions", "Review…", "Ordinary login and running profiles",
+                                       mod_updates::UpdateFrameAvailable() && !mod_updates::Downloading()};
+  };
+  restart_sessions->invoke = [](size_t) { mod_updates::RestartAllSessions(); };
+  catalog.AddAction(update_more, *restart_sessions);
   auto restore      = Keep<ActionSetting>();
   restore->identity = "community_mod.updates.restore";
   restore->label    = "Previous version";

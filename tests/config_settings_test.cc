@@ -133,6 +133,10 @@ void ChannelPreferenceChanged()
 { ++update_channel_refreshes; }
 bool Available()
 { return false; }
+bool UpdateFrameAvailable()
+{ return false; }
+bool Downloading()
+{ return false; }
 bool Checking()
 { return false; }
 void             CheckNow() {}
@@ -157,6 +161,7 @@ void DownloadScienceRelease() {}
 bool InstallAvailable()
 { return false; }
 void                                      ConfirmInstall() {}
+void                                      RestartAllSessions() {}
 mod_settings::ActionSetting::Presentation PrimaryUpdateAction()
 { return {"Mod update", "Check", "Unavailable", false}; }
 void        RunPrimaryUpdateAction() {}

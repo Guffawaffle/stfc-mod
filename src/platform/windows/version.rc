@@ -1,6 +1,9 @@
 // The version resource of version.dll. Values come from src/mod/version.h and the build identity defines that
 // zig/mod.zig passes to the resource compiler.
 #include <version.h>
+#include "resources.h"
+
+STFC_MOD_BADGE_ICON ICON "masterwaffle-badge.ico"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION             VER_FILE_VERSION

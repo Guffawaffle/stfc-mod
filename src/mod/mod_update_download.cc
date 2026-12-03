@@ -16,7 +16,6 @@
 
 #if _WIN32
 #include "mod_update_windows.h"
-#include "runtime_config.h"
 #endif
 
 namespace mod_updates
@@ -60,7 +59,7 @@ std::string FetchReleaseBody(std::string url, size_t limit, bool asset_redirects
 
 namespace
 {
-  enum class UpdateWork { Download, Restore, Install };
+  enum class UpdateWork { Download, Restore, Install, Restart };
 
   struct DownloadState {
     std::future<std::string> pending;
@@ -99,6 +98,7 @@ namespace
       case UpdateWork::Restore:
         return "Restore blocked";
       case UpdateWork::Install:
+      case UpdateWork::Restart:
         return "Restart blocked";
     }
     return "Update failed";
@@ -315,19 +315,27 @@ void ConfirmInstall()
       {.title = "Install mod update",
        .value = "",
        .help  = "Install " + tag
-                + ". The game will close and relaunch with the same profile. "
-                  "A recovery copy will be kept. Other sessions using this installation must be closed.",
+                + ". Profiles will show every running session on this installation before anything closes. "
+                  "Confirm there to close the sessions, install once, and reopen them. A recovery copy will be kept.",
        .commit =
            [tag](std::string_view) {
              if (!InstallAvailable() || windows::StagedTag() != tag)
                return false;
              StartWork(UpdateWork::Install, "Preparing…",
-                       "Verifying the staged package and starting the restart worker.",
+                       "Opening the session preview. Review and confirm in Profiles; the game stays open until then.",
                        [] { return windows::ApplyStaged(); });
              return Download().pending.valid();
            },
        .read_only   = true,
-       .apply_label = "Install"});
+       .apply_label = "Review sessions"});
+#endif
+}
+
+void RestartAllSessions()
+{
+#if _WIN32
+  StartWork(UpdateWork::Restart, "Opening sessions…", "Review the running sessions in Profiles before restarting.",
+            [] { return windows::OpenSessionRestart(); });
 #endif
 }
 
@@ -447,6 +455,13 @@ void DownloadFrame()
 {
   auto& state = Download();
 #if _WIN32
+  if (state.closing && !windows::HandoffRunning()) {
+    state.closing = false;
+    SetDownloadStatus(
+        "Restart incomplete",
+        "The session window closed while this game remained running. Review the sessions before trying again.");
+    mod_settings::native::RequestPageRefresh();
+  }
   if (state.entry_setup.valid() && state.entry_setup.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
     try {
       state.entry = state.entry_setup.get();
@@ -459,6 +474,10 @@ void DownloadFrame()
       spdlog::warn("[ModUpdates] {}", state.entry.details);
     else
       spdlog::info("[ModUpdates] Recovery shortcut ready: {}", state.entry.shortcut);
+    if (!state.entry.profiles_shortcut.empty())
+      spdlog::info("[ModUpdates] Profiles shortcut ready: {}", state.entry.profiles_shortcut);
+    else
+      spdlog::warn("[ModUpdates] {}", state.entry.details);
     mod_settings::native::RequestPageRefresh();
   }
   if (state.inspection.valid() && state.inspection.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
@@ -484,10 +503,12 @@ void DownloadFrame()
       if (completed.empty()) {
         state.closing = true;
         SetDownloadStatus("Restarting…");
-        spdlog::info("[ModUpdates] Signed update host is ready; closing this session for installation");
-        runtime_config::ForceClose();
+        spdlog::info("[ModUpdates] Session controller accepted custody; waiting for normal game shutdown");
         return;
       }
+      SetDownloadStatus("Restart blocked", std::move(completed));
+      spdlog::warn("[ModUpdates] {}", state.details);
+    } else if (state.operation == UpdateWork::Restart && !completed.empty()) {
       SetDownloadStatus("Restart blocked", std::move(completed));
       spdlog::warn("[ModUpdates] {}", state.details);
     } else {

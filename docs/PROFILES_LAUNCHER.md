@@ -1,0 +1,88 @@
+# Profiles launcher and session maintenance
+
+The complete mod package bundles Profiles support. Ordinary launches keep the
+existing Windows login and game settings. Opening the profile picker does not
+activate isolation or start another game.
+
+## Choose a profile on Windows
+
+Start the game normally once, then open `STFC Profiles.lnk` beside `prime.exe`.
+The updater refreshes this link after installing a verified package; startup
+retries setup if needed. Existing unrelated links are preserved.
+
+The picker lists the existing Windows setup and named isolated profiles. Select
+a setup and choose Play, or create and rename profiles in the same window.
+Running named profiles are marked and cannot be launched twice. Refresh updates
+session information without launching a game. A stale link refuses to launch
+through different installed mod bytes; starting the game normally refreshes it.
+
+Named game windows show the catalog name captured at admission, for example
+`[Second account] Star Trek Fleet Command`. Immutable profile IDs still select
+storage and configuration paths. Ordinary launches retain the normal game title;
+legacy `-ccm` launches retain their file-stem label.
+
+The picker runs in a separate system DLL host from the verified recovery cache.
+It needs no additional launcher download. The embedded waffle badge supplies
+window and shortcut icons, and separate application identities group Profiles
+and recovery windows independently on the taskbar.
+
+## Restart or update shared sessions
+
+Choose `Restart all sessions` in the in-game mod update details to inspect the
+running sessions for that installation. The preview includes ordinary launches
+and named profiles, rather than every saved profile. Twelve named sessions plus
+an ordinary session appear as thirteen rows in one scrolling table.
+
+Confirmation captures the displayed plan and reserves the installation before
+asking games to close normally. Cancellation leaves sessions running. Unknown
+launch routes require attention. A refused close prevents installation; the
+coordinator does not force-kill a game to obtain update access.
+
+The in-game updater uses the same preview after verifying its signed candidate.
+Once all sessions have closed, the mod applies one verified update under
+exclusive installation access. It then refreshes shortcuts and reopens only the
+previously running sessions, using their captured profile/configuration/log
+routes and working directories. The exact newly installed helper performs these
+restarts while the maintenance reservation remains held.
+
+Successful restarts are not repeated when retrying failed sessions. Lost
+continuation results require fresh session inspection instead of replaying an
+uncertain plan. Ordinary startup confirms installation admission without
+claiming isolated-profile readiness.
+
+## Presentation and shared ownership
+
+The Windows picker and maintenance window use the Mac launcher's navy/pale
+surfaces, cyan primary action and font hierarchy. Their game-folder paths share
+one selectable footer slot below the buttons, including compact layouts.
+Loading, selection, progress, errors, retry and completion keep the same window
+and control rectangles. Long diagnostics scroll within reserved space; table
+columns, selection and scroll position remain stable.
+
+Only monitor, DPI and system-setting changes can select another fitted layout.
+Unsupported display scales are rejected before replacing fonts referenced by
+existing controls. Dropdowns, checkboxes and scrollbars retain native input and
+accessibility semantics while using the shared palette.
+
+STFC Profiles owns catalog operations, session planning, reservations, normal
+close requests, sequential restarts and the Windows native views. The Mac
+launcher consumes the same catalog operations through its bundled CLI. Runtime
+preparation, signed package verification and DLL-host authentication remain with
+the mod. See the shared [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/feature/profile-launcher/docs/SESSION_MAINTENANCE.md).
+
+## Build and qualification boundaries
+
+Profiles source is pinned by immutable revision and content hash. Default
+Windows builds need native XMake 3.0.8 and Visual Studio; the full package includes
+the matching CLI. macOS retains its bundled coordinator and browser guardian.
+The updater's Profiles revision and publisher checks remain enforced. An older
+published updater does not acquire this behavior without installing the complete
+matching package.
+
+Local fixture coverage includes catalog dispatch, installation maintenance,
+helper authentication, shortcut publication, failure recovery, native keyboard
+input and fixed layout geometry. Historical Windows runtime checks cover picker
+launch, named titles and mixed ordinary/profile restart transport. Those results
+belong to their exact science artifacts; they do not qualify a newly built feature
+artifact or a signed update to different bytes. Genuine mixed-DPI transitions,
+alternate native themes and Mac maintenance runtime remain separate qualification.

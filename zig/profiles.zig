@@ -1,18 +1,18 @@
-//! Optional pinned Profiles core, matching CLI and the mod's shared-hook host adapter.
-//! Only enabled Windows builds need XMake: it supplies the pinned archive libraries, never a profile runtime.
+//! Pinned, default-bundled Profiles core, matching CLI and the mod's shared-hook host adapter.
+//! Windows uses native XMake/MSVC for pinned archive libraries, never a separate profile runtime.
 const std = @import("std");
 const builtin = @import("builtin");
 const Ctx = @import("ctx.zig").Ctx;
 const Lib = @import("ctx.zig").Lib;
 
-pub const revision = "c0250915f5aad6f27a0aaaeca0633e2d1a1024f9";
+pub const revision = "db9c4437d2a7fe6f195fa5e5966456709d1d22e3";
 
 pub const Component = struct {
     source: std.Build.LazyPath,
     runtime: Lib,
 };
 
-/// Called only with -Dprofiles. A missing lazy package asks Zig to fetch it and configure again.
+/// Called when Profiles is enabled (the default). Missing lazy packages request a fetch and reconfiguration.
 pub fn add(ctx: *const Ctx, json: Lib, spud: Lib, spdlog: Lib, il2cpp: Lib, zlib: Lib) ?Component {
     const b = ctx.b;
     if (!ctx.isWindows() and !ctx.isMacos())
@@ -39,6 +39,13 @@ pub fn add(ctx: *const Ctx, json: Lib, spud: Lib, spdlog: Lib, il2cpp: Lib, zlib
         .flags = ctx.cxxFlags("c++23", &.{}),
     });
     adapter_module.addCSourceFile(.{ .file = b.path("src/profiles/profile_isolation.cc"), .flags = ctx.cxxFlags("c++23", &.{}) });
+    if (ctx.isWindows()) adapter_module.addCSourceFiles(.{
+        .root = source,
+        .files = &.{ "adapters/windows_launcher/launcher.cc", "adapters/windows_launcher/maintenance.cc" },
+        .flags = ctx.cxxFlags("c++23", &.{}),
+    });
+    if (ctx.isWindows()) inline for (.{ "comctl32", "uxtheme", "dwmapi" }) |library|
+        adapter_module.linkSystemLibrary(library, .{});
     const adapter: Lib = .{
         .artifact = ctx.staticLib("stfc-profiles-host-adapter", adapter_module),
         .dependencies = ctx.libs(&.{ core, spud, spdlog, il2cpp }),
@@ -60,7 +67,7 @@ pub fn add(ctx: *const Ctx, json: Lib, spud: Lib, spdlog: Lib, il2cpp: Lib, zlib
         cli_module.addWin32ResourceFile(.{ .file = rc, .include_paths = &.{manifest.getDirectory()} });
     }
     b.installArtifact(cli);
-    const step = b.step("profiles", "Build the optional Profiles core, host adapter and matching CLI");
+    const step = b.step("profiles", "Build the bundled Profiles core, host adapter and matching CLI");
     step.dependOn(&b.addInstallArtifact(cli, .{}).step);
     adapter.addBuildDependencies(step);
     if (ctx.isMacos()) {
@@ -163,7 +170,7 @@ fn coreLibrary(ctx: *const Ctx, source: std.Build.LazyPath, json: Lib, archive: 
         .include_dirs = ctx.dirs(&.{source.path(b, "include")}),
         .dependencies = ctx.libs(&.{ json, archive }),
         .system_libs = if (ctx.isWindows())
-            &.{ "crypt32", "bcrypt", "shell32", "ole32", "advapi32", "winhttp", "uuid" }
+            &.{ "crypt32", "bcrypt", "shell32", "ole32", "advapi32", "winhttp", "uuid", "user32" }
         else
             &.{"proc"},
         .frameworks = if (ctx.isMacos()) &.{ "Security", "CoreFoundation" } else &.{},
@@ -176,7 +183,7 @@ fn coreLibrary(ctx: *const Ctx, source: std.Build.LazyPath, json: Lib, archive: 
     archive.includeInto(module);
     module.addCSourceFiles(.{
         .root = source,
-        .files = &.{ "src/component.cc", "src/catalog.cc", "src/profile_label.cc", "src/prefs_store.cc", "src/installation.cc" },
+        .files = &.{ "src/component.cc", "src/catalog.cc", "src/profile_label.cc", "src/prefs_store.cc", "src/installation.cc", "src/maintenance.cc" },
         .flags = ctx.cxxFlags("c++23", &.{}),
     });
     module.addCSourceFiles(.{

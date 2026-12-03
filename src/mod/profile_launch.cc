@@ -16,6 +16,7 @@
 #include <stfc_profiles/catalog.h>
 #include <stfc_profiles/community_mod_adapter.h>
 #include <stfc_profiles/installation.h>
+#include <stfc_profiles/maintenance.h>
 #include <stfc_profiles/prefs_store.h>
 #include <stfc_profiles/session.h>
 #endif
@@ -34,6 +35,7 @@ namespace
     profile_bootstrap::ProfileBootstrap lifecycle;
     std::string                         selected_id;
     std::string                         display_name;
+    std::string                         maintenance_authorization;
     std::filesystem::path               profile_directory;
 #if STFC_PROFILES_HOST
     std::filesystem::path                              catalog_root;
@@ -113,7 +115,14 @@ void Initialize() noexcept
 #if STFC_PROFILES_HOST
       state.catalog_root = stfc::profiles::DefaultCatalogRoot();
       const auto game    = std::filesystem::canonical(ProcessImage()).parent_path();
-      state.installation = std::make_unique<stfc::profiles::InstallationLease>(state.catalog_root, game, false);
+      state.maintenance_authorization = stfc::profiles::MaintenanceAuthorizationFromEnvironment();
+#if _WIN32
+      if (!state.maintenance_authorization.empty()
+          && !SetEnvironmentVariableW(L"STFC_PROFILES_MAINTENANCE_TOKEN", nullptr))
+        throw std::runtime_error("Could not consume the child maintenance authorization.");
+#endif
+      state.installation = std::make_unique<stfc::profiles::InstallationLease>(state.catalog_root, game, false, false,
+                                                                               state.maintenance_authorization);
       stfc::profiles::CheckInstallationReady(state.catalog_root, state.installation->Directory());
       if (Requested())
         stfc::profiles::community_mod::InstallProcessAdmission(state.selected_id);
@@ -135,7 +144,8 @@ void Prepare() noexcept
     auto& state = State();
     state.lifecycle.Prepare([&] {
 #if STFC_PROFILES_HOST
-      state.session           = std::make_unique<stfc::profiles::SessionLease>(state.catalog_root, state.selected_id);
+      state.session           = std::make_unique<stfc::profiles::SessionLease>(state.catalog_root, state.selected_id,
+                                                                               state.maintenance_authorization);
       state.profile_directory = state.session->Directory();
       state.display_name      = state.session->DisplayName();
       const bool initialized_marker = std::filesystem::exists(state.profile_directory / "player_prefs.bin.initialized");

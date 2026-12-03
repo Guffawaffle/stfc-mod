@@ -111,7 +111,7 @@ pub fn add(ctx: *const Ctx, libs: []const Lib, development_package: bool) void {
         entry.addWin32ResourceFile(.{
             .file = b.path("src/platform/windows/version.rc"),
             .flags = rc_flags,
-            .include_paths = &.{ b.path("src/mod"), b.path("src/platform/windows") },
+            .include_paths = &.{ b.path("src/mod"), b.path("src/platform/windows"), b.path("assets/launcher-icons") },
         });
         inline for (.{ "shell32", "user32", "ole32", "oleaut32", "uuid", "gdi32" }) |lib| entry.linkSystemLibrary(lib, .{});
     }
@@ -280,7 +280,7 @@ pub fn addUniversal(b: *std.Build, optimize: std.builtin.OptimizeMode, options: 
             b.fmt("-Dmoddbg={}", .{options.moddbg}),
             b.fmt("-Duse_original_bg={}", .{options.use_original_bg}),
         });
-        if (options.profiles) child.addArg("-Dprofiles=true");
+        child.addArg(b.fmt("-Dprofiles={}", .{options.profiles}));
         if (options.update_channel_selection) child.addArg("-Dupdate-channel-selection=true");
         if (options.bg_image.len != 0) child.addArg(b.fmt("-Dbg_image={s}", .{options.bg_image}));
         if (options.macos_sdk) |sdk| child.addArg(b.fmt("-Dmacos-sdk={s}", .{sdk}));
