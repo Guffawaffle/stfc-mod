@@ -14,13 +14,13 @@ Guffawaffle’s fork adds player features and settings to the community mod for 
 | Find a setting in-game or in TOML | [Interactive settings guide](https://stfc.smartergpt.dev/projects/community-mod/settings/) |
 | Find your settings file | [Settings and file locations](docs/INSTALL.md#change-settings) |
 | Find or change a shortcut | [Keyboard shortcuts](docs/KEYMAPPING.md) |
-| Use separate game logins | [Profiles setup](docs/PROFILES_PREVIEW.md) |
+| Use separate game logins | [Profiles launcher](docs/PROFILES_LAUNCHER.md) |
 
 ## Features added in this fork
 
 | Feature | Where to find it |
 | --- | --- |
-| **Profiles and a redesigned Mac launcher.** Launch separate game logins with their own local settings. The Mac launcher can resize and switch launch targets. | **Profiles** in the Mac launcher, or the separate Windows Profiles ZIP |
+| **Profiles on Windows and Mac.** Launch separate game logins with their own local settings. Windows includes a native profile picker; the Mac launcher can resize and switch launch targets. | **STFC Profiles.lnk** beside the Windows game, or **Profiles** in the Mac launcher |
 | **Galaxy selection and overlays.** Select systems at farther zoom and show station housing and Alliance Starbase indicators together. | **Mod Settings → Galaxy Labels** |
 | **Independent pan speeds.** Set different pan speeds in System and Galaxy view. | **Mod Settings → Camera** |
 | **Player base badges.** Choose when player base levels and diplomacy icons appear as you zoom. | **Mod Settings → System Labels** |

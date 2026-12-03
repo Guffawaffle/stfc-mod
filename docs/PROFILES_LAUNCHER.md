@@ -82,8 +82,9 @@ matching package.
 
 Local fixture coverage includes catalog dispatch, installation maintenance,
 helper authentication, shortcut publication, failure recovery, native keyboard
-input and fixed layout geometry. Historical Windows runtime checks cover picker
-launch, named titles and mixed ordinary/profile restart transport. Those results
-belong to their exact science artifacts; they do not qualify a newly built feature
-artifact or a signed update to different bytes. Genuine mixed-DPI transitions,
-alternate native themes and Mac maintenance runtime remain separate qualification.
+input and fixed layout geometry. Windows runtime checks cover picker launch,
+named titles, automatic close detection and mixed ordinary/profile restarts,
+including official-launcher arguments. Each result belongs to its exact tested
+artifact; it does not establish signed replacement or recovery to different
+bytes. Genuine mixed-DPI transitions, alternate native themes and Mac maintenance
+runtime remain separate qualification.

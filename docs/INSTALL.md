@@ -15,7 +15,8 @@ Close the game before you replace an existing mod.
 1. Download `stfc-community-mod.zip` and extract `version.dll`.
 2. Open the game folder that contains `prime.exe`.
 3. Put `version.dll` beside `prime.exe`.
-4. Start the game. A loaded mod creates `community_patch.log` and a settings file if one is missing.
+4. Start the game. A loaded mod creates `community_patch.log`, a settings file if one is missing,
+   and the **STFC Profiles** and **Recover STFC Mod** shortcuts beside `prime.exe`.
 5. To change the defaults, follow [Change settings](#change-settings).
 
 The usual game folder is:
@@ -28,6 +29,23 @@ If your game is elsewhere, use [Find the Windows game folder](#find-the-windows-
 Keep `version.dll` out of the official launcher's folder. A DLL there can stop the launcher and game updates from working.
 
 To verify an attested download, see [Windows DLL verification](WINDOWS_DLL_PROVENANCE.md).
+
+### Choose a Windows profile
+
+Start the game normally once after installing, then open **STFC Profiles.lnk** in
+the game folder. Choose **Default (existing setup)** for your ordinary Windows
+login and settings, or choose a named profile and press **Play**. The picker also
+creates and renames profiles. It does not launch a game until you choose Play.
+
+Profiles support and the picker are included in `version.dll`; no additional
+launcher download is needed. The separate Profiles CLI package is optional.
+Running named profiles are marked, and their status updates automatically when
+the game closes. Named game windows show the profile name.
+
+Supported in-game updates refresh the shortcuts beside the game. Normal startup
+also retries shortcut setup. A copied shortcut for an older mod version may
+refuse to open; use the refreshed game-folder link. Existing unrelated shortcuts
+are preserved. See [Profiles and shared sessions](PROFILES_LAUNCHER.md) for details.
 
 ## Install on macOS
 
@@ -101,9 +119,20 @@ Updates** on Windows and **Mod update** in the Mac launcher. Checks follow stabl
 Release versions. An installed preview waits for a newer stable release;
 ordinary checks never offer a downgrade.
 
-On Windows, choose **Download**, then **Restart** once the signed package is
-verified. The game closes and restarts with the same profile and settings. Close
-other game sessions using that installation first. On Mac, download and verify
+**The first Windows upgrade from 2.6.x to 2.7.0 requires manual installation**
+because the Profiles component changed. Close every game window using that
+installation, replace `version.dll` once, and start normally to create the new
+Profiles shortcut. Keep your existing profile folders and TOML files.
+
+On Windows 2.7 and later, choose **Download**, then **Restart** once a supported
+signed package is verified. A preview lists the ordinary and named sessions
+using that installation. Review whether to reopen them, then confirm; cancellation
+leaves them running. The mod closes those games normally, updates the shared DLL
+once, and reopens only the captured sessions if selected. A refused close blocks
+installation. **More options → Restart all sessions → Review…** opens the same
+session preview without installing an update.
+
+On Mac, download and verify
 the complete signed launcher, quit the selected game, install, then reopen the
 launcher. Checks and downloads offer **Cancel transfer** until verification
 starts. The game updater remains a separate control.
