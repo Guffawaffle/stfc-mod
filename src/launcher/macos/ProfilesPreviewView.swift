@@ -66,6 +66,7 @@ struct ProfileReply: Decodable, Sendable {
   let processId: Int?
   let readiness: String?
   let sessions: [Session]?
+  let ordinaryActivity: String?
   let labelWarning: String?
 
   var catalogWarningText: String {
@@ -76,7 +77,7 @@ struct ProfileReply: Decodable, Sendable {
   }
 }
 
-enum ProfileActivity: Equatable, Sendable {
+enum ProfileActivity: String, Equatable, Sendable {
   case running, stopped, unavailable
 }
 
