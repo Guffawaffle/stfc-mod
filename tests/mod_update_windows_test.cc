@@ -114,13 +114,19 @@ int Cases(int argc, char** argv)
   assert(!HandoffRunning());
   handoff.staged.reset();
   ValidatePackage(released);
+  auto changed_profiles              = released;
+  changed_profiles.profiles_revision = std::string(40, update_profiles_revision == std::string(40, 'a') ? 'b' : 'a');
+  assert(changed_profiles.profiles_revision != update_profiles_revision);
+  ValidatePackage(changed_profiles);
   auto prerelease    = released;
   prerelease.tag     = "v2.5.0-rc.2";
   prerelease.version = "2.5.0-rc.2";
   ValidatePackage(prerelease);
   assert(PackageVersion(prerelease).stage == mod_version::Stage::Rc);
   assert(PackageVersion(prerelease).sequence == 2);
-  for (const auto& package : {released, prerelease}) {
+  auto changed_pre_profiles              = prerelease;
+  changed_pre_profiles.profiles_revision = changed_profiles.profiles_revision;
+  for (const auto& package : {released, prerelease, changed_profiles, changed_pre_profiles}) {
     const auto serialized = PackageJson(package);
     assert(!serialized.contains("channel")); // Existing receipts infer their channel from the canonical tag.
     const auto restored = PackageFromJson(serialized);
@@ -135,7 +141,7 @@ int Cases(int argc, char** argv)
     invalid.tag     = "v" + invalid.version;
     rejects([&] { ValidatePackage(invalid); });
   }
-  for (int mutation = 0; mutation < 5; ++mutation) {
+  for (int mutation = 0; mutation < 4; ++mutation) {
     auto package = released;
     if (mutation == 0)
       package.tag = "v2.5.0/../../version.dll";
@@ -145,9 +151,14 @@ int Cases(int argc, char** argv)
       package.source_commit = std::string(40, 'G');
     if (mutation == 3)
       package.sha256 = "https://untrusted.invalid/payload";
-    if (mutation == 4)
-      package.profiles_revision = std::string(40, '0');
     rejects([&] { ValidatePackage(package); });
+  }
+  for (const auto& revision :
+       {std::string{}, std::string(39, 'a'), std::string(41, 'a'), std::string(40, 'A'), std::string("../profiles")}) {
+    auto package              = released;
+    package.profiles_revision = revision;
+    rejects([&] { ValidatePackage(package); });
+    rejects([&] { PackageFromJson(PackageJson(package)); });
   }
   Sha256 hash;
   hash.Add("abc");
@@ -157,6 +168,10 @@ int Cases(int argc, char** argv)
       + ";base=" + released.source_commit + ";build=github:46568755389:1:windows;mode=release;channel=ci";
   VerifyComments(Wide(identity), released);
   VerifyComments(Wide(identity), prerelease);
+  VerifyComments(Wide(identity), changed_profiles);
+  auto wrong_profiles_source          = changed_profiles;
+  wrong_profiles_source.source_commit = std::string(40, '0');
+  rejects([&] { VerifyComments(Wide(identity), wrong_profiles_source); });
   rejects([&] { VerifyComments(Wide(identity.substr(0, identity.find(";channel=")) + ";channel=pre"), prerelease); });
   rejects([&] { VerifyComments(Wide(identity + ";source=other"), released); });
   rejects([&] { VerifyComments(L"stfc-identity-v1;build=github:", released); });
@@ -275,16 +290,31 @@ int Cases(int argc, char** argv)
   assert(std::filesystem::create_directory(folder));
   const auto path = folder / L"candidate.dll";
   auto       file = CreateRegular(path);
-  WriteBytes(file.Get(), "synthetic fixture bytes");
+  WriteBytes(file.Get(), valid_pe);
   file = RetainReadOnly(file, path);
   Handle refused(CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_EXISTING, 0, nullptr));
   assert(!refused && GetLastError() == ERROR_SHARING_VIOLATION);
   assert(!DeleteFileW(path.c_str()));
   const auto fixture_hash     = HashFile(file.Get());
-  auto       unsigned_package = released;
+  auto       unsigned_package = changed_profiles;
   unsigned_package.sha256     = fixture_hash;
+  VerifyPe(file.Get());
+  rejects([&] { VerifySignature(path, file.Get(), "STFC Community Mod | 2.5.0 · Release"); });
   rejects([&] { VerifyCandidate(path, file.Get(), unsigned_package); });
+  auto       architecture_bytes = valid_pe;
+  const WORD x86_machine        = IMAGE_FILE_MACHINE_I386;
+  std::memcpy(architecture_bytes.data() + dos.e_lfanew + offsetof(IMAGE_NT_HEADERS64, FileHeader)
+                  + offsetof(IMAGE_FILE_HEADER, Machine),
+              &x86_machine, sizeof(x86_machine));
+  const auto architecture_path   = folder / L"wrong-architecture.dll";
+  auto       architecture_writer = CreateRegular(architecture_path);
+  WriteBytes(architecture_writer.Get(), architecture_bytes);
+  auto architecture_reader  = RetainReadOnly(architecture_writer, architecture_path);
+  auto wrong_architecture   = changed_profiles;
+  wrong_architecture.sha256 = HashFile(architecture_reader.Get());
+  rejects([&] { VerifyPe(architecture_reader.Get()); });
+  rejects([&] { VerifyCandidate(architecture_path, architecture_reader.Get(), wrong_architecture); });
   const auto file_identity = Identity(file.Get());
   file                     = Handle{};
   file                     = MutationFile(path);
@@ -349,6 +379,7 @@ int Cases(int argc, char** argv)
     const auto fixture     = FromUtf8Path(argv[1]);
     auto       signed_file = OpenRegular(fixture);
     VerifyCandidate(fixture, signed_file.Get(), released);
+    VerifyCandidate(fixture, signed_file.Get(), changed_profiles);
     SignatureTrust publisher_trust(fixture, signed_file.Get());
     auto*          publisher_data = WTHelperProvDataFromStateData(publisher_trust.state.hWVTStateData);
     auto*          publisher      = WTHelperGetProvSignerFromChain(publisher_data, 0, FALSE, 0);
@@ -493,7 +524,7 @@ int Cases(int argc, char** argv)
                                  + offsetof(IMAGE_OPTIONAL_HEADER64, CheckSum);
     assert(checksum_offset + sizeof(DWORD) <= prior_bytes.size());
     prior_bytes[checksum_offset] ^= 1;
-    auto   prior_package = released;
+    auto   prior_package = changed_profiles;
     Sha256 prior_digest;
     prior_digest.Add(prior_bytes);
     prior_package.sha256 = prior_digest.Finish();
@@ -520,6 +551,8 @@ int Cases(int argc, char** argv)
     {
       auto ready = ReadRecovery(recovery_installation);
       assert(ready.previous_package.tag == "v2.5.0" && ready.current_package.tag == "v2.5.0");
+      assert(ready.previous_package.profiles_revision == changed_profiles.profiles_revision
+             && ready.current_package.profiles_revision == released.profiles_revision);
       assert(ready.previous_package.sha256 != ready.current_package.sha256);
       confirmed_identity = ready.identity;
       assert(mod_updates::LowerHex(confirmed_identity, 64));

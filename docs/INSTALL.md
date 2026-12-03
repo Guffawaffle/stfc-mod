@@ -119,10 +119,10 @@ Updates** on Windows and **Mod update** in the Mac launcher. Checks follow stabl
 Release versions. An installed preview waits for a newer stable release;
 ordinary checks never offer a downgrade.
 
-**The first Windows upgrade from 2.6.x to 2.7.0 requires manual installation**
-because the Profiles component changed. Close every game window using that
-installation, replace `version.dll` once, and start normally to create the new
-Profiles shortcut. Keep your existing profile folders and TOML files.
+Existing 2.6.x installations receive the **2.6.2 updater fix** first. Install it
+through **Check → Download → Restart**, then check again for 2.7.0 or later.
+While still on 2.6.x, close other game windows using that installation before
+restarting. No manual DLL replacement is needed for this upgrade.
 
 On Windows 2.7 and later, choose **Download**, then **Restart** once a supported
 signed package is verified. A preview lists the ordinary and named sessions
@@ -149,10 +149,11 @@ issue and choose **Check again** to revalidate. It does not relaunch the game fo
 you. If a verified restore is unavailable, reinstall an official download using
 the platform steps above. Keep your existing profile folders and TOML files.
 
-Windows updates that require a different Profiles component remain manual
-installs. Mac replaces its bundled component with the complete app; a revision
-change can make the previous app unavailable through Restore. DEV builds remain
-manual installs. The Windows single-DLL manual download remains supported.
+The new package's Profiles source revision does not have to match the installed
+version. Package bytes, publisher, product, platform and version are still
+verified. Mac replaces its bundled component with the complete app and checks
+each retained app against its own verified receipt. DEV builds remain manual
+installs. The Windows single-DLL manual download remains supported.
 Interruption and power-loss recovery are still being qualified;
 atomic replacement alone does not guarantee usable restore history.
 Mac update and restore still need a player check. Restore between two different

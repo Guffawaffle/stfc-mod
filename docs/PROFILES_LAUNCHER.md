@@ -76,9 +76,10 @@ the mod. See the shared [session contract](https://github.com/Guffawaffle/stfc-p
 Profiles source is pinned by immutable revision and content hash. Default
 Windows builds need native XMake 3.0.8 and Visual Studio; the full package includes
 the matching CLI. macOS retains its bundled coordinator and browser guardian.
-The updater's Profiles revision and publisher checks remain enforced. An older
-published updater does not acquire this behavior without installing the complete
-matching package.
+The updater verifies the package's publisher, bytes, product and version. A
+different Profiles source revision does not block a valid update. Existing 2.6.x
+installations take the 2.6.2 updater fix through their normal update controls,
+then check again for the launcher release.
 
 Local fixture coverage includes catalog dispatch, installation maintenance,
 helper authentication, shortcut publication, failure recovery, native keyboard

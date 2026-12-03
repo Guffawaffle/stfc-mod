@@ -136,7 +136,20 @@ struct ModUpdateCandidate: Sendable {
       let tag: String?
       init(from decoder: Decoder) throws { tag = try? decoder.singleValueContainer().decode(String.self) }
     }
-    struct Index: Decodable { let schema: Int; let channels: [String: Entry] }
+    struct Index: Decodable {
+      let schema: Int
+      let channels: [String: Entry]
+      enum CodingKeys: String, CodingKey { case schema, channels, currentChannels }
+
+      init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try values.decode(Int.self, forKey: .schema)
+        let legacy = try values.decode([String: Entry].self, forKey: .channels)
+        // Only absence permits the legacy table; invalid current metadata must fail.
+        channels = values.contains(.currentChannels)
+          ? try values.decode([String: Entry].self, forKey: .currentChannels) : legacy
+      }
+    }
     let index = try JSONDecoder().decode(Index.self, from: data)
     guard index.schema == 1, let stableTag = index.channels["release"]?.tag else {
       throw ModUpdateFailure("The mod update index does not contain a valid Release channel.")
@@ -252,7 +265,6 @@ struct ModUpdateRecoveryRecord: Codable, Equatable, Sendable {
         .appendingPathComponent("STFC Community Mod.app", isDirectory: true).path
       guard previous.identity.path == expected, previous.identity.inode != 0,
         previous.identity.device == current.identity.device,
-        previous.release.profilesRevision == current.release.profilesRevision,
         ModUpdateCandidate.hex(previous.sha256, count: 64) else {
         throw ModUpdateFailure("The retained version is not compatible with this installation.")
       }
@@ -881,7 +893,7 @@ enum ModUpdateSystem {
       let previousDigest = try bundleHash(staged)
       guard previousDigest == oldDigest else { throw ModUpdateFailure("The retained previous app changed during installation.") }
       var previous: ModUpdateStoredApp?
-      if let oldRelease, oldRelease.profilesRevision == prepared.release.profilesRevision {
+      if let oldRelease {
         try validateContents(staged, release: oldRelease, team: prepared.team)
         previous = ModUpdateStoredApp(identity: try ModUpdateFileIdentity(staged), release: oldRelease, sha256: previousDigest)
       }

@@ -125,6 +125,11 @@ namespace detail
     if (!index.is_object() || !index.contains("schema") || !index["schema"].is_number_integer() || index["schema"] != 1
         || !index.contains("channels") || !index["channels"].is_object())
       return {};
+    // Shipped clients keep reading channels, which can offer an updater bridge.
+    // A bridge-capable client follows currentChannels without changing feed URLs.
+    // A malformed current map must not silently strand it on the bridge again.
+    if (const auto current = index.find("currentChannels"); current != index.end())
+      return current->is_object() ? std::move(*current) : nlohmann::json{};
     return std::move(index["channels"]);
   }
 } // namespace detail
