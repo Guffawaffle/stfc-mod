@@ -145,6 +145,51 @@ int main()
   assert(CheckIndex("not JSON", *stable, Channel::Pre).status == CheckStatus::Failed);
   assert(CheckIndex(std::string(max_index_bytes + 1, ' '), *stable, Channel::Pre).status == CheckStatus::Failed);
 
+  // The same feed offers an updater bridge to shipped readers and the newest
+  // release to bridge-capable readers. Existing tracks keep their own entries.
+  const auto shipped = IdentifyRelease("2.6.1 · Release");
+  const auto bridge  = IdentifyRelease("2.6.2 · Release");
+  const auto latest  = IdentifyRelease("2.7.0 · Release");
+  assert(shipped && bridge && latest);
+  const auto bridge_feed =
+      nlohmann::json{{"schema", 1},
+                     {"channels", {{"release", "v2.6.2"}, {"pre", "v2.6.0-rc.2"}, {"dev", "v2.6.0-dev.1"}}},
+                     {"currentChannels", {{"release", "v2.7.0"}, {"pre", "v2.8.0-rc.1"}, {"dev", "v2.8.0-dev.1"}}}};
+  // An old reader ignores the extra key and still resolves the bridge.
+  auto old_reader_feed = bridge_feed;
+  old_reader_feed.erase("currentChannels");
+  assert(old_reader_feed["channels"]["release"] == "v2.6.2");
+  assert(CheckIndex(old_reader_feed.dump(), *shipped, Channel::Release).tag == "v2.6.2");
+  assert(CheckIndex(old_reader_feed.dump(), *bridge, Channel::Release).status == CheckStatus::Current);
+  assert(CheckIndex(old_reader_feed.dump(), *latest, Channel::Release).status == CheckStatus::Current);
+  for (const auto installed : {*shipped, *bridge}) {
+    const auto selected = CheckIndex(bridge_feed.dump(), installed, Channel::Release);
+    assert(selected.status == CheckStatus::Available && selected.tag == "v2.7.0");
+    assert(IsIgnoredUpdate(selected, "v2.7.0"));
+    assert(!IsIgnoredUpdate(selected, "v2.6.2"));
+    assert(CheckIndex(bridge_feed.dump(), installed).tag == "v2.7.0");
+  }
+  assert(CheckIndex(bridge_feed.dump(), *latest, Channel::Release).status == CheckStatus::Current);
+  assert(CheckIndex(bridge_feed.dump(), *bridge, Channel::Pre).tag == "v2.8.0-rc.1");
+  assert(CheckIndex(bridge_feed.dump(), *independent_dev, Channel::Dev).tag == "v2.8.0-dev.1");
+  auto stale_current_pre                      = bridge_feed;
+  stale_current_pre["currentChannels"]["pre"] = "v2.6.0-rc.99";
+  assert(CheckIndex(stale_current_pre.dump(), *bridge, Channel::Pre).tag == "v2.7.0");
+  for (const auto malformed : {nlohmann::json(nullptr), nlohmann::json::array(), nlohmann::json(true),
+                               nlohmann::json("channels"), nlohmann::json(1), nlohmann::json::object()}) {
+    auto invalid               = bridge_feed;
+    invalid["currentChannels"] = malformed;
+    for (const auto subscription : {Channel::Release, Channel::Pre, Channel::Dev})
+      assert(CheckIndex(invalid.dump(), *bridge, subscription).status == CheckStatus::Failed);
+  }
+  auto invalid_current_release                          = bridge_feed;
+  invalid_current_release["currentChannels"]["release"] = "v2.7.0-rc.1";
+  assert(CheckIndex(invalid_current_release.dump(), *bridge, Channel::Release).status == CheckStatus::Failed);
+  auto invalid_current_pre                      = bridge_feed;
+  invalid_current_pre["currentChannels"]["pre"] = "invalid";
+  assert(CheckIndex(invalid_current_pre.dump(), *bridge, Channel::Release).tag == "v2.7.0");
+  assert(CheckIndex(invalid_current_pre.dump(), *bridge, Channel::Pre).status == CheckStatus::Failed);
+
   for (const auto bad : {"2.2.0 · Pre", "2.2.0-rc.2 · Release", "2.2.0-dev.1 · Pre", "2.2.0-rc.1 · DEV",
                          "2.2.0-ci.45005222362.1 · CI", "2.2.0 · CI b45005222362.1", "2.2.0 · DEV local"})
     assert(!IdentifyRelease(bad));

@@ -58,6 +58,39 @@ import Darwin
       if let pre { channels["pre"] = pre }
       return try JSONSerialization.data(withJSONObject: ["schema": 1, "channels": channels])
     }
+    func currentFeed(_ current: Any) throws -> Data {
+      try JSONSerialization.data(withJSONObject: ["schema": 1,
+        "channels": ["release": "v2.6.2"], "currentChannels": current])
+    }
+    let bridgedRelease = try ModUpdateCandidate.select(in: currentFeed(["release": "v2.7.0"]), subscription: .release)
+    for malformedLegacy in [nil, NSNull(), 17, [Any]()] as [Any?] {
+      var malformed: [String: Any] = ["schema": 1, "currentChannels": ["release": "v2.7.0"]]
+      if let malformedLegacy { malformed["channels"] = malformedLegacy }
+      try rejects("current channels still require the compatibility table object") {
+        _ = try ModUpdateCandidate.select(in: JSONSerialization.data(withJSONObject: malformed), subscription: .release)
+      }
+    }
+    try require(bridgedRelease.tag == "v2.7.0" && bridgedRelease.isNewer(than: "v2.6.2", channel: .release),
+      "Current channels advance an automatic bridge to the current release")
+    try require(!bridgedRelease.isNewer(than: "v2.8.0", channel: .release),
+      "Current channels cannot downgrade a newer installed release")
+    let bridgedPre = try ModUpdateCandidate.select(in: currentFeed(["release": "v2.7.0", "pre": "v2.8.0-rc.1"]), subscription: .pre)
+    try require(bridgedPre.tag == "v2.8.0-rc.1" && bridgedPre.channel == .pre,
+      "Current channels retain preview subscription selection")
+    try require(try ModUpdateCandidate.select(in: currentFeed(["release": "v2.7.0"]), subscription: .pre).tag == "v2.7.0",
+      "Missing current preview uses the current stable release")
+    try require(try ModUpdateCandidate.select(in: currentFeed(["release": "v2.7.0", "pre": 17]), subscription: .release).tag == "v2.7.0",
+      "Current Release ignores malformed unsubscribed Pre metadata")
+    let malformedCurrent: [Any] = [NSNull(), 17, [Any](), [String: Any](),
+      ["pre": "v2.8.0-rc.1"], ["release": 17], ["release": "invalid"]]
+    for malformed in malformedCurrent {
+      try rejects("invalid current channels cannot fall back to the compatibility bridge") {
+        _ = try ModUpdateCandidate.select(in: currentFeed(malformed), subscription: .release)
+      }
+    }
+    try rejects("malformed subscribed current Pre") {
+      _ = try ModUpdateCandidate.select(in: currentFeed(["release": "v2.7.0", "pre": 17]), subscription: .pre)
+    }
     let newerPre = try ModUpdateCandidate.select(in: feed("v2.5.0", "v2.6.0-rc.2"), subscription: .pre)
     try require(newerPre.tag == "v2.6.0-rc.2" && newerPre.channel == .pre,
       "Pre selects a newer preview while retaining the package's actual channel")
@@ -107,6 +140,10 @@ import Darwin
       try ModUpdateCandidate.read(JSONSerialization.data(withJSONObject: object), tag: "v2.5.0", channel: .release)
     }
     let candidate = try parse(fixture)
+    var changedProfiles = fixture
+    changedProfiles["profilesRevision"] = String(repeating: "e", count: 40)
+    try require(try parse(changedProfiles).release.profilesRevision == String(repeating: "e", count: 40),
+      "An official candidate carries its own Profiles source identity")
     var preManifest = fixture
     preManifest["tag"] = newerPre.tag; preManifest["sourceBranch"] = "play"; preManifest["prerelease"] = true
     let previewCandidate = try ModUpdateCandidate.read(JSONSerialization.data(withJSONObject: preManifest), tag: newerPre.tag, channel: newerPre.channel)
@@ -147,7 +184,7 @@ import Darwin
     let recoveryName = "STFC-Mod-recovery-9B027C1D-1211-473A-981A-E72E2DD4C224"
     let oldRelease = candidate.release
     let newRelease = ModUpdateReleaseIdentity(tag: "v2.6.0", channel: .release, source: String(repeating: "d", count: 40),
-      profilesRevision: oldRelease.profilesRevision, buildRun: "46568755390")
+      profilesRevision: String(repeating: "e", count: 40), buildRun: "46568755390")
     let recovery = ModUpdateRecoveryRecord(schema: 1, repository: ModUpdateCandidate.repository,
       game: ModUpdateFileIdentity(path: gamePath, device: 7, inode: 88),
       current: ModUpdateStoredApp(identity: ModUpdateFileIdentity(path: appPath, device: 7, inode: 101),
@@ -157,7 +194,7 @@ import Darwin
       recoveryDirectory: recoveryName, team: "TQ48U9ZBBH")
     let encodedRecovery = try JSONEncoder().encode(recovery)
     try require(try ModUpdateRecoveryRecord.read(encodedRecovery, appPath: appPath, gamePath: gamePath) == recovery,
-      "Recovery metadata survives a fresh decode")
+      "Recovery metadata preserves each verified release across a Profiles revision change")
     let priorPre = ModUpdateReleaseIdentity(tag: "v2.6.0-rc.2", channel: .pre, source: oldRelease.source,
       profilesRevision: oldRelease.profilesRevision, buildRun: oldRelease.buildRun)
     let crossChannel = ModUpdateRecoveryRecord(schema: recovery.schema, repository: recovery.repository,
@@ -165,7 +202,7 @@ import Darwin
       previous: ModUpdateStoredApp(identity: recovery.previous!.identity, release: priorPre, sha256: recovery.previous!.sha256),
       recoveryDirectory: recovery.recoveryDirectory, team: recovery.team)
     try require(try ModUpdateRecoveryRecord.read(JSONEncoder().encode(crossChannel), appPath: appPath, gamePath: gamePath) == crossChannel,
-      "Previous verified Pre remains restorable after moving to stable with the same Profiles revision")
+      "Previous verified Pre remains restorable after moving to stable with a different Profiles revision")
     let currentPre = ModUpdateReleaseIdentity(tag: "v2.7.0-rc.1", channel: .pre, source: newRelease.source,
       profilesRevision: newRelease.profilesRevision, buildRun: newRelease.buildRun)
     let previewRecovery = ModUpdateRecoveryRecord(schema: recovery.schema, repository: recovery.repository,
@@ -173,7 +210,7 @@ import Darwin
       current: ModUpdateStoredApp(identity: recovery.current.identity, release: currentPre, sha256: recovery.current.sha256),
       previous: recovery.previous, recoveryDirectory: recovery.recoveryDirectory, team: recovery.team)
     try require(try ModUpdateRecoveryRecord.read(JSONEncoder().encode(previewRecovery), appPath: appPath, gamePath: gamePath) == previewRecovery,
-      "Previous verified stable remains restorable after moving to Pre with the same Profiles revision")
+      "Previous verified stable remains restorable after moving to Pre with a different Profiles revision")
     let recoveryObject = try JSONSerialization.jsonObject(with: encodedRecovery) as! [String: Any]
     for mutation in 0..<8 {
       var invalid = recoveryObject
@@ -191,7 +228,7 @@ import Darwin
       case 5:
         var previous = invalid["previous"] as! [String: Any]
         var release = previous["release"] as! [String: Any]
-        release["profilesRevision"] = String(repeating: "e", count: 40); previous["release"] = release; invalid["previous"] = previous
+        release["profilesRevision"] = "not-a-source-revision"; previous["release"] = release; invalid["previous"] = previous
       case 6:
         var previous = invalid["previous"] as! [String: Any]
         var release = previous["release"] as! [String: Any]

@@ -141,16 +141,21 @@ def feed_json(data: bytes) -> dict:
 def validate_feeds(changed, read_blob) -> None:
     for _, path, _, _ in changed:
         legacy = path.endswith("/update-index.json")
-        previous = INDEX.validate_index(feed_json(read_blob("base", path)), legacy)
-        candidate = INDEX.validate_index(feed_json(read_blob("head", path)), legacy)
-        for channel in INDEX.CHANNELS:
-            tag = candidate[channel]
-            if tag == previous[channel]:
-                continue
-            if INDEX.version(tag, channel) < INDEX.version(previous[channel], channel):
-                raise ValueError(f"{path}: {channel} moves backward")
-            INDEX.verify_published(tag, channel)
-            print(f"Verified {path}: {channel} -> {tag}")
+        previous = INDEX.validate_channel_maps(feed_json(read_blob("base", path)), legacy)
+        candidate = INDEX.validate_channel_maps(feed_json(read_blob("head", path)), legacy)
+        # Adding currentChannels inherits the old map; removing it falls back to
+        # channels. Check that effective transition too, not just existing keys.
+        for name in dict.fromkeys((*previous, *candidate)):
+            before = previous.get(name, previous["channels"])
+            after = candidate.get(name, candidate["channels"])
+            for channel in INDEX.CHANNELS:
+                tag = after[channel]
+                if tag == before[channel]:
+                    continue
+                if INDEX.version(tag, channel) < INDEX.version(before[channel], channel):
+                    raise ValueError(f"{path}: {name}.{channel} moves backward")
+                INDEX.verify_published(tag, channel)
+                print(f"Verified {path}: {name}.{channel} -> {tag}")
 
 
 def validate_docs(changed, read_blob, base: str, head: str, root: Path = ROOT) -> None:

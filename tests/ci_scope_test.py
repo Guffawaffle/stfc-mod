@@ -127,6 +127,46 @@ class Scope(unittest.TestCase):
                                   [unittest.mock.call("v1.1.9.5-guffa.14", "pre"),
                                    unittest.mock.call("v2.3.0", "release")])
 
+    def test_new_current_map_inherits_unchanged_tracks_and_checks_new_publication(self):
+        candidate = {**V2, "currentChannels": {**V2["channels"], "release": "v2.7.0"}}
+        with patch.object(CI.INDEX, "verify_published") as verify:
+            self.validate(V2, candidate)
+            verify.assert_called_once_with("v2.7.0", "release")
+
+    def test_both_maps_check_changed_publications_independently(self):
+        before = {**V2, "currentChannels": {**V2["channels"], "release": "v2.7.0"}}
+        after = copy.deepcopy(before)
+        after["channels"]["release"] = "v2.6.2"
+        after["currentChannels"].update(pre="v2.8.0-rc.1", dev="v2.8.0-dev.1")
+        with patch.object(CI.INDEX, "verify_published") as verify:
+            self.validate(before, after)
+            self.assertEqual(verify.call_args_list,
+                             [unittest.mock.call("v2.6.2", "release"), unittest.mock.call("v2.8.0-rc.1", "pre"),
+                              unittest.mock.call("v2.8.0-dev.1", "dev")])
+        with patch.object(CI.INDEX, "verify_published", side_effect=ValueError("unpublished")), \
+                self.assertRaises(ValueError):
+            self.validate(before, after)
+
+    def test_current_map_malformed_or_backward_transitions_fail(self):
+        before = {**V2, "currentChannels": {**V2["channels"], "release": "v2.7.0"}}
+        for current in (None, [], True, "channels", {}, {**V2["channels"], "pre": "v2.7.0"}):
+            candidate = {**V2, "currentChannels": current}
+            with self.subTest(current=current), patch.object(CI.INDEX, "verify_published") as verify, \
+                    self.assertRaises(ValueError):
+                self.validate(before, candidate)
+            verify.assert_not_called()
+        for name in ("channels", "currentChannels"):
+            candidate = copy.deepcopy(before)
+            candidate[name]["release"] = "v2.1.0"
+            with self.subTest(name=name), patch.object(CI.INDEX, "verify_published") as verify, \
+                    self.assertRaisesRegex(ValueError, name + r"\.release moves backward"):
+                self.validate(before, candidate)
+            verify.assert_not_called()
+        # Removing the current map must not quietly send bridge-capable clients back.
+        with patch.object(CI.INDEX, "verify_published") as verify, self.assertRaisesRegex(ValueError, "moves backward"):
+            self.validate(before, V2)
+        verify.assert_not_called()
+
     def test_feed_bytes_match_the_client_size_encoding_and_json_contract(self):
         data = json.dumps(V2).encode("utf-8")
         at_limit = data + b" " * (4096 - len(data))
