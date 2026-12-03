@@ -12,8 +12,9 @@ retries setup if needed. Existing unrelated links are preserved.
 
 The picker lists the existing Windows setup and named isolated profiles. Select
 a setup and choose Play, or create and rename profiles in the same window.
-Running named profiles are marked and cannot be launched twice. Refresh updates
-session information without launching a game. A stale link refuses to launch
+Running named profiles are marked and cannot be launched twice. Session status
+updates automatically; Refresh also reloads the catalog without launching a game.
+A stale link refuses to launch
 through different installed mod bytes; starting the game normally refreshes it.
 
 Named game windows show the catalog name captured at admission, for example
