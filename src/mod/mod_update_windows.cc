@@ -338,8 +338,8 @@ namespace
             "The update version exceeds the Windows version-resource range.");
     Require(LowerHex(package.source_commit, 40) && LowerHex(package.sha256, 64),
             "The update source or SHA-256 is not an exact lowercase hexadecimal identity.");
-    Require(!update_profiles_revision.empty() && package.profiles_revision == update_profiles_revision,
-            "The package requires a different Profiles helper revision; updating helpers is outside this prototype.");
+    Require(LowerHex(package.profiles_revision, 40),
+            "The update Profiles source is not an exact lowercase hexadecimal identity.");
   }
 
   nlohmann::json PackageJson(const Package& package)

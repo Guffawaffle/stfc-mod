@@ -130,6 +130,15 @@ Legacy tags select `releases/update-index.json`. Merge that
 index change into `play` to publish it. Advance the DEV entry from `play` after
 the DEV workflow publishes the exact `-dev.N` tag.
 
+The v2 feed retains its schema and legacy `channels` table for older clients.
+Keep its Release entry on the signed 2.6.2 compatibility updater, whose Profiles
+component matches 2.6.x. Clients with that updater and later releases prefer the
+optional `currentChannels` table. Normal modern publication advances that table;
+use `--compatibility` only when deliberately advancing the older-client table.
+Both tables retain publication, channel and no-backwards-movement validation.
+The legacy v1 feed remains separate. This lets older clients update through
+2.6.2 to the latest package without a manual installation.
+
 Players can check from **Settings → Mod Settings → Updates**. The first updater
 release always follows **Release** (stable versions), with channel controls hidden.
 Existing saved preferences are retained but inactive. The default-off build option

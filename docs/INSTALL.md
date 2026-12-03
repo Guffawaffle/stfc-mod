@@ -120,10 +120,11 @@ issue and choose **Check again** to revalidate. It does not relaunch the game fo
 you. If a verified restore is unavailable, reinstall an official download using
 the platform steps above. Keep your existing profile folders and TOML files.
 
-Windows updates that require a different Profiles component remain manual
-installs. Mac replaces its bundled component with the complete app; a revision
-change can make the previous app unavailable through Restore. DEV builds remain
-manual installs. The Windows single-DLL manual download remains supported.
+The new package's Profiles source revision does not have to match the installed
+version. Package bytes, publisher, product, platform and version are still
+verified. Mac replaces its bundled component with the complete app and checks
+each retained app against its own verified receipt. DEV builds remain manual
+installs. The Windows single-DLL manual download remains supported.
 Interruption and power-loss recovery are still being qualified;
 atomic replacement alone does not guarantee usable restore history.
 Mac update and restore still need a player check. Restore between two different

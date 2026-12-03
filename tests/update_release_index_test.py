@@ -56,17 +56,86 @@ class ReleaseIndex(unittest.TestCase):
 
     def test_new_feed_can_advance_each_channel_from_a_legacy_pointer(self):
         expected = copy.deepcopy(LEGACY)
+        expected["currentChannels"] = dict(expected["channels"])
         with patch.object(INDEX, "verify_published") as published:
             for channel, tag in (("release", "v2.2.0"), ("pre", "v2.2.0-rc.2"), ("dev", "v2.2.0-dev.10")):
                 INDEX.advance_index(self.path, channel, tag)
-                expected["channels"][channel] = tag
+                expected["currentChannels"][channel] = tag
                 self.assertEqual(json.loads(self.path.read_text()), expected)
                 published.assert_called_with(tag, channel)
 
     def test_new_feed_still_supports_legacy_channel_advancement(self):
         with patch.object(INDEX, "verify_published"):
             INDEX.advance_index(self.path, "pre", "v1.1.9.5-guffa.12")
-        self.assertEqual(json.loads(self.path.read_text())["channels"]["pre"], "v1.1.9.5-guffa.12")
+        result = json.loads(self.path.read_text())
+        self.assertEqual(result["currentChannels"]["pre"], "v1.1.9.5-guffa.12")
+        self.assertEqual(result["channels"], LEGACY["channels"])
+
+    def test_bridge_and_current_publication_preserve_each_other_and_other_tracks(self):
+        with patch.object(INDEX, "verify_published") as published:
+            INDEX.advance_index(self.path, "release", "v2.6.2", compatibility=True)
+            bridge = json.loads(self.path.read_text())
+            self.assertNotIn("currentChannels", bridge)
+            self.assertEqual(bridge["channels"]["release"], "v2.6.2")
+
+            INDEX.advance_index(self.path, "release", "v2.7.0")
+            current = json.loads(self.path.read_text())
+            self.assertEqual(current["channels"], bridge["channels"])
+            self.assertEqual(current["currentChannels"], {**bridge["channels"], "release": "v2.7.0"})
+
+            INDEX.advance_index(self.path, "release", "v2.6.3", compatibility=True)
+            INDEX.advance_index(self.path, "dev", "v2.8.0-dev.1")
+            result = json.loads(self.path.read_text())
+            self.assertEqual(result["channels"], {**bridge["channels"], "release": "v2.6.3"})
+            self.assertEqual(result["currentChannels"], {**current["currentChannels"], "dev": "v2.8.0-dev.1"})
+            self.assertEqual(published.call_args_list,
+                             [unittest.mock.call("v2.6.2", "release"), unittest.mock.call("v2.7.0", "release"),
+                              unittest.mock.call("v2.6.3", "release"), unittest.mock.call("v2.8.0-dev.1", "dev")])
+
+    def test_legacy_feed_keeps_its_existing_map_behavior(self):
+        legacy = self.path.with_name("update-index.json")
+        legacy.write_bytes(self.path.read_bytes())
+        with patch.object(INDEX, "verify_published"):
+            INDEX.advance_index(legacy, "release", "v1.1.9.5-guffa.12")
+        self.assertEqual(json.loads(legacy.read_text()),
+                         {**LEGACY, "channels": {**LEGACY["channels"], "release": "v1.1.9.5-guffa.12"}})
+
+    def test_both_maps_are_validated_before_either_can_be_published(self):
+        malformed = [None, [], True, "channels", {},
+                     {**LEGACY["channels"], "pre": "v2.7.0"},
+                     {**LEGACY["channels"], "extra": "v2.7.0"}]
+        for current in malformed:
+            for compatibility in (False, True):
+                candidate = {**LEGACY, "currentChannels": current}
+                self.path.write_text(json.dumps(candidate), encoding="utf-8")
+                before = self.path.read_bytes()
+                with self.subTest(current=current, compatibility=compatibility), \
+                        patch.object(INDEX, "verify_published") as published, self.assertRaises(ValueError):
+                    INDEX.advance_index(self.path, "release", "v2.7.0", compatibility=compatibility)
+                published.assert_not_called()
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_compatibility_map_also_rejects_regressions_and_unpublished_tags(self):
+        with patch.object(INDEX, "verify_published"):
+            INDEX.advance_index(self.path, "release", "v2.6.2", compatibility=True)
+            INDEX.advance_index(self.path, "release", "v2.7.0")
+        before = self.path.read_bytes()
+        with patch.object(INDEX, "verify_published") as published, self.assertRaises(ValueError):
+            INDEX.advance_index(self.path, "release", "v2.6.1", compatibility=True)
+        published.assert_not_called()
+        with patch.object(INDEX, "verify_published", side_effect=ValueError("not published")), \
+                self.assertRaises(ValueError):
+            INDEX.advance_index(self.path, "release", "v2.6.3", compatibility=True)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_cli_compatibility_flag_routes_to_the_shipped_client_map(self):
+        with patch.object(INDEX, "verify_published"), \
+                patch.object(sys, "argv", ["update-release-index.py", "release", "v2.6.2",
+                                          "--index", str(self.path), "--compatibility"]):
+            INDEX.main()
+        result = json.loads(self.path.read_text())
+        self.assertEqual(result["channels"]["release"], "v2.6.2")
+        self.assertNotIn("currentChannels", result)
 
     def test_legacy_feed_never_accepts_independent_tags(self):
         legacy = self.path.with_name("update-index.json")
