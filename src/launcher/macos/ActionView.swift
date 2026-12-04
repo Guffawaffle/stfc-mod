@@ -17,6 +17,8 @@ struct ActionView: View {
   @State private var selectedProfileID: String?
   @State private var profileLaunching = false
   @State private var profileActivity: ProfileActivity?
+  @State private var ordinaryActivity: ProfileActivity?
+  @State private var ordinaryLaunching = false
   @State private var profileListProblem = ""
   @State private var profileListWarning = ""
   #endif
@@ -95,9 +97,9 @@ struct ActionView: View {
     }
     #if PROFILES_PREVIEW
     .task { await refreshProfiles() }
-    .task(id: monitoredProfileID) {
-      guard let id = monitoredProfileID else { return }
-      await monitorProfileActivity(id)
+    .task(id: monitoredLaunchTarget) {
+      guard let target = monitoredLaunchTarget else { return }
+      await monitorLaunchActivity(target)
     }
     .onChange(of: showingProfiles) { _, presented in
       if !presented { Task { await refreshProfiles() } }
@@ -179,21 +181,27 @@ struct ActionView: View {
   private var launchTitle: String {
     #if PROFILES_PREVIEW
     if profileLaunching, let profile = selectedProfile { return "Launching \(profile.name)…" }
+    if ordinaryLaunching { return "Launching \(ordinaryLaunchName)…" }
     if let profile = selectedProfile {
       if profileActivity == nil { return "Checking \(profile.name)…" }
       if profileActivity == .running { return "\(profile.name) running" }
       return "Launch \(profile.name)"
     }
+    if !gameRunning {
+      if ordinaryActivity == nil { return "Checking \(ordinaryLaunchName)…" }
+      if ordinaryActivity == .unavailable { return "Game status unavailable" }
+    }
     #endif
-    if gameRunning { return "\(ordinaryLaunchName) running" }
+    if ordinaryIsRunning { return "\(ordinaryLaunchName) running" }
     return "Launch \(ordinaryLaunchName)"
   }
 
   private var launchDisabled: Bool {
     if updating || modUpdate.busy || modUpdate.installed || !gameInstalled { return true }
     #if PROFILES_PREVIEW
-    if profileLaunching { return true }
+    if profileLaunching || ordinaryLaunching { return true }
     if selectedProfile != nil { return profileActivity == nil || profileActivity == .running }
+    if ordinaryActivity != .stopped { return true }
     #endif
     return gameRunning
   }
@@ -203,8 +211,19 @@ struct ActionView: View {
     if selectedProfile != nil && profileActivity == .unavailable {
       return "Profile status is unavailable. The launcher checks again before starting."
     }
+    if selectedProfile == nil && ordinaryActivity == .unavailable {
+      return "Game status could not be verified. The launcher checks the configured installation again automatically."
+    }
     #endif
     return launchDescription
+  }
+
+  private var ordinaryIsRunning: Bool {
+    #if PROFILES_PREVIEW
+    return gameRunning || ordinaryActivity == .running
+    #else
+    return gameRunning
+    #endif
   }
 
   private var launchButton: some View {
@@ -251,7 +270,7 @@ struct ActionView: View {
       .foregroundStyle(Color.black).tint(.black)
       .accessibilityLabel("Choose launch target")
       .help("Choose Default or a named profile. Selection does not launch the game.")
-      .disabled(updating || modUpdate.busy || modUpdate.installed || profileLaunching)
+      .disabled(updating || modUpdate.busy || modUpdate.installed || profileLaunching || ordinaryLaunching)
       #endif
     }
     .foregroundStyle(LauncherPalette.onAccent)
@@ -270,7 +289,7 @@ struct ActionView: View {
   @ViewBuilder private var utilityControls: some View {
     #if PROFILES_PREVIEW
     Button { showingProfiles = true } label: { Label("Profiles", systemImage: "square.3.layers.3d") }
-      .disabled(updating || modUpdate.busy || modUpdate.installed || profileLaunching)
+      .disabled(updating || modUpdate.busy || modUpdate.installed || profileLaunching || ordinaryLaunching)
     #endif
     Menu {
       Button("Open web configuration", action: openConfigSite)
@@ -346,9 +365,9 @@ struct ActionView: View {
   }
 
   private func requestUpdate() {
-    guard gameInstalled, !updating, !modUpdate.busy, !modUpdate.installed, !gameRunning else { return }
+    guard gameInstalled, !updating, !modUpdate.busy, !modUpdate.installed, !ordinaryIsRunning else { return }
     #if PROFILES_PREVIEW
-    guard !profileLaunching else { return }
+    guard !profileLaunching, !ordinaryLaunching else { return }
     #endif
     // Claim the UI state before scheduling, including when checking for an update.
     updating = true
@@ -377,16 +396,16 @@ struct ActionView: View {
 
   private var updateDisabled: Bool {
     #if PROFILES_PREVIEW
-    if profileLaunching { return true }
+    if profileLaunching || ordinaryLaunching { return true }
     #endif
-    return updating || modUpdate.busy || modUpdate.installed || gameRunning || !gameInstalled
+    return updating || modUpdate.busy || modUpdate.installed || ordinaryIsRunning || !gameInstalled
   }
 
   // Quick Launch uses this same configured installation for ordinary and named profiles.
   private func modUpdateGameApp() throws -> URL {
     guard !updating else { throw ModUpdateFailure("Wait for the game update to finish first.") }
     #if PROFILES_PREVIEW
-    guard !profileLaunching else { throw ModUpdateFailure("Wait for the selected profile launch to finish first.") }
+    guard !profileLaunching, !ordinaryLaunching else { throw ModUpdateFailure("Wait for the game launch to finish first.") }
     #endif
     let install = try gameUpdater.gamePath()
     let app = URL(fileURLWithPath: install)
@@ -400,7 +419,7 @@ struct ActionView: View {
 
   private var modUpdateDisabled: Bool {
     #if PROFILES_PREVIEW
-    if profileLaunching { return true }
+    if profileLaunching || ordinaryLaunching { return true }
     #endif
     return updating || modUpdate.busy
   }
@@ -416,28 +435,54 @@ struct ActionView: View {
 
   #if PROFILES_PREVIEW
   private var selectedProfile: LaunchProfile? { profiles.first { $0.id == selectedProfileID } }
-  private var monitoredProfileID: String? {
-    scenePhase == .active && !profileLaunching ? selectedProfileID : nil
+  private var monitoredLaunchTarget: String? {
+    scenePhase == .active && !profileLaunching && !ordinaryLaunching ? (selectedProfileID ?? "ordinary") : nil
   }
 
   private func selectProfile(_ id: String?) {
     if selectedProfileID != id { profileActivity = nil }
+    if selectedProfileID != id && id == nil { ordinaryActivity = nil }
     selectedProfileID = id
     launchStatus = ""
   }
 
-  @MainActor private func monitorProfileActivity(_ id: String) async {
+  @MainActor private func monitorLaunchActivity(_ target: String) async {
     while !Task.isCancelled {
-      let activity = await ProfileCoordinator.activity(for: id)
-      guard !Task.isCancelled, monitoredProfileID == id else { return }
-      profileActivity = activity
+      await refreshLaunchActivity(target)
+      guard !Task.isCancelled, monitoredLaunchTarget == target else { return }
       try? await Task.sleep(for: .seconds(5))
+    }
+  }
+
+  @MainActor private func refreshLaunchActivity(_ target: String) async {
+    let selection = selectedProfileID
+    guard let app = ProfileCoordinator.installedGameApp() else {
+      guard !Task.isCancelled, monitoredLaunchTarget == target else { return }
+      ordinaryActivity = .unavailable
+      if selection != nil { profileActivity = .unavailable }
+      return
+    }
+    do {
+      let directory = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+      let reply = try await ProfileCoordinator.call(["launcher-state", "--game", directory.path])
+      guard !Task.isCancelled, monitoredLaunchTarget == target, selectedProfileID == selection,
+        ProfileCoordinator.installedGameApp()?.path == app.path else { return }
+      ordinaryActivity = reply.ordinaryActivity.flatMap { ProfileActivity(rawValue: $0) } ?? .unavailable
+      if let selection {
+        let activity = reply.profiles?.first(where: { $0.id == selection })?.activity
+        profileActivity = activity.flatMap { ProfileActivity(rawValue: $0) } ?? .unavailable
+      }
+    } catch {
+      guard !Task.isCancelled, monitoredLaunchTarget == target, selectedProfileID == selection,
+        ProfileCoordinator.installedGameApp()?.path == app.path else { return }
+      ordinaryActivity = .unavailable
+      if selection != nil { profileActivity = .unavailable }
     }
   }
 
   @MainActor private func refreshProfiles() async {
     do {
-      let reply = try await ProfileCoordinator.call(["list"])
+      let reply = try await ProfileCoordinator.call(["launcher-state"])
       guard let listed = reply.profiles else { throw ProfileCoordinator.failure("The profiles list was missing.") }
       profiles = listed.filter { $0.kind == "isolated" }
       profileListProblem = ""
@@ -592,11 +637,50 @@ struct ActionView: View {
   // A GCD thread rather than a Task: runGame blocks until the game exits, which must not tie up a Swift concurrency
   // thread, and it waits for the entitlements panel, which needs the main thread free.
   private func launchGame() {
+    #if PROFILES_PREVIEW
+    ordinaryLaunching = true
+    Task { @MainActor in
+      do {
+        guard let app = ProfileCoordinator.installedGameApp() else {
+          throw ProfileCoordinator.failure("The configured game installation is unavailable.")
+        }
+        let directory = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        let reply = try await ProfileCoordinator.call(["launcher-state", "--game", directory.path])
+        guard selectedProfileID == nil, ProfileCoordinator.installedGameApp()?.path == app.path else {
+          throw CancellationError()
+        }
+        ordinaryActivity = reply.ordinaryActivity.flatMap { ProfileActivity(rawValue: $0) } ?? .unavailable
+        guard ordinaryActivity == .stopped else {
+          throw ProfileCoordinator.failure(ordinaryActivity == .running
+            ? "Your ordinary game is already running."
+            : "Game status could not be verified. Inspect running sessions before launching.")
+        }
+        ordinaryLaunching = false
+        startOrdinaryGame(expectedGameApp: app)
+      } catch {
+        ordinaryLaunching = false
+        if error is CancellationError {
+          ordinaryActivity = nil
+        } else {
+          if ordinaryActivity != .running { ordinaryActivity = .unavailable }
+          showError(error.localizedDescription)
+        }
+      }
+    }
+    #else
+    startOrdinaryGame()
+    #endif
+  }
+
+  private func startOrdinaryGame(expectedGameApp: URL? = nil) {
     gameRunning = true
     DispatchQueue.global().async {
-      let result = Result { try runGame() }
+      let result = Result { try runGame(expectedGameApp: expectedGameApp) }
       DispatchQueue.main.async {
         gameRunning = false
+        #if PROFILES_PREVIEW
+        ordinaryActivity = nil
+        #endif
         if case .failure(let error) = result {
           showError(error.localizedDescription)
         }
@@ -620,13 +704,16 @@ private enum LaunchError: LocalizedError {
 }
 
 // Runs the game through the mod's loader until it exits. A free function, so it can run off the main actor.
-private func runGame() throws {
+private func runGame(expectedGameApp: URL? = nil) throws {
   #if PROFILES_PREVIEW
   let install = try XsollaUpdater(gameName: "Star Trek Fleet Command").gamePath()
   let gameApp = URL(fileURLWithPath: install)
     .appendingPathComponent("Star Trek Fleet Command.app", isDirectory: true)
     .resolvingSymlinksInPath().standardizedFileURL
   let gameDirectory = gameApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
+  if let expectedGameApp, expectedGameApp.path != gameApp.path {
+    throw ProfileCoordinator.failure("The configured installation changed before launch. Check it and try again.")
+  }
   #endif
   do {
     #if PROFILES_PREVIEW

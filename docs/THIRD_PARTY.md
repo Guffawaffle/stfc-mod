@@ -4,10 +4,10 @@
 Zig fetches a `protoc` executable only for the build host.
 Preserve upstream licenses and notices when distributing source or binaries.
 
-## Optional downstream build products
+## Downstream build products
 
-The explicitly enabled products in `zig/aai.zig`,
-`zig/shared_toml.zig` and `zig/profiles.zig` do not enter the default mod's
+The explicitly enabled products in `zig/aai.zig` and
+`zig/shared_toml.zig` do not enter the default mod's
 link, install or feature graph. The original foundation qualification limits are in
 [the M1 checkpoint](migration/M1-FOUNDATION.md).
 
@@ -17,14 +17,14 @@ Its native archive additionally uses lazy, content-pinned simdutf 8.2.0
 vendor source is modified. The standalone TOML producer retains the owning
 repository's license and its component third-party notices.
 
-`-Dprofiles=true` enables GPL-3.0 Profiles source at
-`c0250915f5aad6f27a0aaaeca0633e2d1a1024f9`, pinned by URL and Zig content hash.
+Profiles is bundled by default. Its GPL-3.0 source revision is recorded in
+`zig/profiles.zig` and pinned by immutable URL and Zig content hash in `build.zig.zon`.
 It links the downstream isolation adapter into the existing bootstrap and installs the matching CLI.
 The Mac launcher links a separate catalog/C API archive against the SDK's libc++ headers.
 The Profiles standalone bootstrap and vendored SPUD are not built.
 
 Windows also uses static libarchive 3.8.9, XZ/liblzma 5.8.3 and the mod's pinned zlib 1.3.2.
-The optional producer uses XMake 3.0.8 and Visual Studio, the Profiles-owned libarchive recipe,
+The Windows producer requires native Windows with XMake 3.0.8 and Visual Studio, the Profiles-owned libarchive recipe,
 and XMake recipes pinned at `fc22e7373c18d9920f54c6b93c19c2dd91fa0b1f`.
 It retains the static MSVC runtime and disables OpenSSL and unused archive dependencies.
 The source-pinned libarchive and XZ notices are copied to `share/stfc-profiles/notices/windows`,

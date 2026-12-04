@@ -47,7 +47,7 @@ pub const Options = struct {
             ),
             .msvc_sysroot = b.option([]const u8, "msvc-sysroot", "Path to an extracted MSVC + Windows SDK toolchain"),
             .macos_sdk = b.option([]const u8, "macos-sdk", "Path to a MacOSX.sdk directory"),
-            .profiles = b.option(bool, "profiles", "Embed the pinned Profiles host adapter and matching CLI") orelse false,
+            .profiles = b.option(bool, "profiles", "Bundle the pinned Profiles host adapter and matching CLI") orelse true,
             .update_channel_selection = b.option(bool, "update-channel-selection", "Enable Release/Pre update subscription selection") orelse false,
         };
     }

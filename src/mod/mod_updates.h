@@ -33,6 +33,7 @@ void                                      DownloadUpdate();
 void                                      DownloadScienceRelease();
 bool                                      InstallAvailable();
 void                                      ConfirmInstall();
+void                                      RestartAllSessions();
 void                                      DownloadFrame();
 mod_settings::ActionSetting::Presentation PrimaryUpdateAction();
 void                                      RunPrimaryUpdateAction();

@@ -1,6 +1,7 @@
 #include "mod_update_windows.h"
 
 #if _WIN32
+#include "../platform/windows/resources.h"
 #include "arguments.h"
 #include "build_identity.h"
 #include "profile_bootstrap.h"
@@ -12,10 +13,15 @@
 #if STFC_PROFILES_HOST
 #include <stfc_profiles/catalog.h>
 #include <stfc_profiles/installation.h>
+#include <stfc_profiles/maintenance.h>
+#include <stfc_profiles/windows_launcher.h>
+#include <stfc_profiles/windows_maintenance.h>
 #endif
 
 #include <Windows.h>
 #include <bcrypt.h>
+#include <propkey.h>
+#include <propsys.h>
 #include <sddl.h>
 #include <shlobj.h>
 #include <softpub.h>
@@ -27,7 +33,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -52,6 +60,7 @@ namespace
 #endif
   constexpr wchar_t update_folder[]     = L".stfc-mod-update-science";
   constexpr wchar_t recovery_shortcut[] = L"Recover STFC Mod.lnk";
+  constexpr wchar_t profiles_shortcut[] = L"STFC Profiles.lnk";
   constexpr wchar_t recovery_hosts[]    = L"recovery-hosts";
 
   [[noreturn]] void Refuse(const char* reason)
@@ -1033,15 +1042,16 @@ namespace
   std::wstring PipeName(DWORD parent, std::string_view nonce)
   { return L"\\\\.\\pipe\\stfc-mod-update-" + std::to_wstring(parent) + L"-" + Wide(nonce); }
 
-  void CompleteIo(HANDLE file, OVERLAPPED& operation, bool immediate, DWORD initial_error, DWORD& transferred)
+  void CompleteIo(HANDLE file, OVERLAPPED& operation, bool immediate, DWORD initial_error, DWORD& transferred,
+                  DWORD timeout = 15000)
   {
     if (immediate)
       return;
     Require(initial_error == ERROR_IO_PENDING, "The helper handshake could not start.");
-    if (WaitForSingleObject(operation.hEvent, 15000) != WAIT_OBJECT_0) {
+    if (WaitForSingleObject(operation.hEvent, timeout) != WAIT_OBJECT_0) {
       CancelIoEx(file, &operation);
       GetOverlappedResult(file, &operation, &transferred, TRUE);
-      Refuse("The helper READY handshake timed out; the game remains running.");
+      Refuse("The local helper communication timed out. Check session status before retrying.");
     }
     Require(GetOverlappedResult(file, &operation, &transferred, FALSE),
             "The helper handshake ended before completion.");
@@ -1115,6 +1125,17 @@ namespace
   bool SamePath(const std::filesystem::path& a, const std::filesystem::path& b)
   { return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL; }
 
+  bool HelperReady(std::string_view reply, std::string_view nonce, std::string_view candidate_hash)
+  {
+    Require(LowerHex(nonce, 32) && LowerHex(candidate_hash, 64), "Invalid local helper handshake binding.");
+    if (reply == "WAIT " + std::string(nonce))
+      return false;
+    Require(reply != "CANCEL " + std::string(nonce), "Session restart was cancelled; all games remain running.");
+    Require(reply == "READY " + std::string(nonce) + " " + std::string(candidate_hash),
+            "The staged host did not verify the exact candidate and parent before READY.");
+    return true;
+  }
+
   Handle StartHelper(StagedUpdate& update)
   {
 #if !STFC_PROFILES_HOST
@@ -1165,8 +1186,13 @@ namespace
       Require(GetNamedPipeClientProcessId(pipe.Get(), &client) && client == process.dwProcessId,
               "The helper handshake came from a different process.");
       WritePipe(pipe.Get(), "INIT " + update.descriptor_hash + " " + host_hash);
-      Require(ReadPipe(pipe.Get()) == "READY " + update.nonce + " " + update.package.sha256,
-              "The staged host did not verify the exact candidate and parent before READY.");
+      // An interactive session preview may stay open while the game keeps running.
+      // Each bounded WAIT also proves the authenticated helper is still responsive.
+      for (;;) {
+        const auto reply = ReadPipe(pipe.Get());
+        if (HelperReady(reply, update.nonce, update.package.sha256))
+          break;
+      }
       Require(WaitForSingleObject(child.Get(), 0) == WAIT_TIMEOUT, "The staged host exited before shutdown handoff.");
       return child;
     } catch (...) {
@@ -1254,7 +1280,7 @@ namespace
     Require(length && length < directory.size(), "Could not resolve the retained rename destination.");
     directory.resize(length);
     Require(filename == L"version.dll" || filename == RecoveryFilename() || filename == RecoveryEntryFilename()
-                || filename == recovery_shortcut || filename == L"recovery.dll",
+                || filename == recovery_shortcut || filename == profiles_shortcut || filename == L"recovery.dll",
             "The atomic update filename is not allowed.");
     const auto destination = (std::filesystem::path(directory) / filename).native();
     const auto size =
@@ -1531,6 +1557,9 @@ namespace
   void VerifyRecoveryExports(HANDLE host)
   { (void)PeExportOffset(ReadBytes(host, max_windows_update_bytes), "STFCModRecoveryV1W", false); }
 
+  void VerifyProfilesLauncherExport(HANDLE host)
+  { (void)PeExportOffset(ReadBytes(host, max_windows_update_bytes), "STFCModProfilesV1W", false); }
+
   void VerifyWorkerIdentity(const std::filesystem::path& path)
   {
     const VersionResource resource(path, 1024 * 1024);
@@ -1563,7 +1592,8 @@ namespace
                 && record.at("installationIdentity") == IdentityJson(result.installation.identity)
                 && record.at("workerIdentity") == IdentityJson(result.host.Get())
                 && record.at("workerSha256") == hash_name && HashFile(result.host.Get()) == hash_name
-                && record.at("profilesRevision").get<std::string>() == update_profiles_revision,
+                && LowerHex(record.at("profilesRevision").get<std::string>(), 40)
+                && (!loaded_worker || record.at("profilesRevision").get<std::string>() == update_profiles_revision),
             "The recovery cache changed or belongs to a different installation or Profiles revision.");
     VerifyPe(result.host.Get());
     VerifyProfilesMarker(result.host.Get());
@@ -1592,11 +1622,13 @@ namespace
     { CoUninitialize(); }
   };
 
-  std::wstring RecoveryArguments(const std::filesystem::path& host)
-  { return QuoteArgument(host.native()) + L",STFCModRecoveryV1"; }
+  std::wstring HostedShortcutArguments(const std::filesystem::path& host,
+                                       std::wstring_view            entry = L"STFCModRecoveryV1")
+  { return QuoteArgument(host.native()) + L"," + std::wstring(entry); }
 
-  void CheckRecoveryShortcut(const std::filesystem::path&                path,
-                             const std::optional<std::filesystem::path>& exact_host = {})
+  void CheckHostedShortcut(const std::filesystem::path&                path,
+                           const std::optional<std::filesystem::path>& exact_host = {},
+                           std::wstring_view                           entry_name = L"STFCModRecoveryV1")
   {
     auto                                custody = ReplacementBaseline(path);
     Microsoft::WRL::ComPtr<IShellLinkW> link;
@@ -1611,8 +1643,8 @@ namespace
                 && SUCCEEDED(link->GetWorkingDirectory(working.data(), static_cast<int>(working.size())))
                 && SamePath(target.data(), SystemHost()),
             "The existing recovery shortcut is not our fixed Windows-host shortcut; it was preserved.");
-    constexpr std::wstring_view suffix = L",STFCModRecoveryV1";
-    const std::wstring_view     text(arguments.data());
+    const std::wstring      suffix = L"," + std::wstring(entry_name);
+    const std::wstring_view text(arguments.data());
     Require(text.ends_with(suffix), "The existing recovery shortcut has different arguments; it was preserved.");
     const auto quoted_path = std::wstring(text.substr(0, text.size() - suffix.size()));
     int        count       = 0;
@@ -1620,7 +1652,7 @@ namespace
     Require(argv && count == 1, "The existing recovery shortcut target is ambiguous; it was preserved.");
     const std::filesystem::path host(argv[0]);
     LocalFree(argv);
-    Require(RecoveryArguments(host) == text && (!exact_host || host == *exact_host),
+    Require(HostedShortcutArguments(host, entry_name) == text && (!exact_host || host == *exact_host),
             "The existing recovery shortcut does not select the exact owned cache; it was preserved.");
     auto entry = ReadRecoveryEntry(host, false);
     Require(SamePath(entry.installation.directory, working.data())
@@ -1628,13 +1660,83 @@ namespace
             "The recovery shortcut belongs to another installation; it was preserved.");
   }
 
-  RecoveryEntryInfo CreateRecoveryEntry()
+  void PublishHostedShortcut(const RecoveryEntry& entry, const wchar_t* filename, std::wstring_view entry_name,
+                             const wchar_t* description)
+  {
+    const auto& installation = entry.installation;
+    const auto  host_path =
+        installation.directory / update_folder / recovery_hosts / Wide(HashFile(entry.host.Get())) / L"recovery.dll";
+    const auto            shortcut = installation.directory / filename;
+    std::optional<Handle> old_shortcut;
+    const auto            attributes = GetFileAttributesW(shortcut.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES) {
+      old_shortcut.emplace(ReplacementBaseline(shortcut));
+      CheckHostedShortcut(shortcut, {}, entry_name);
+    } else
+      Require(GetLastError() == ERROR_FILE_NOT_FOUND, "Could not inspect the existing mod shortcut safely.");
+    Microsoft::WRL::ComPtr<IShellLinkW> link;
+    Require(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))),
+            "Windows could not create the mod shortcut.");
+    Require(SUCCEEDED(link->SetPath(SystemHost().c_str()))
+                && SUCCEEDED(link->SetArguments(HostedShortcutArguments(host_path, entry_name).c_str()))
+                && SUCCEEDED(link->SetWorkingDirectory(installation.directory.c_str()))
+                && SUCCEEDED(link->SetIconLocation(host_path.c_str(), 0))
+                && SUCCEEDED(link->SetDescription(description)),
+            "Windows could not configure the fixed mod shortcut.");
+    Microsoft::WRL::ComPtr<IPropertyStore> properties;
+    Require(SUCCEEDED(link.As(&properties)), "Windows could not set the mod shortcut's taskbar identity.");
+    PROPVARIANT app_id{};
+    app_id.vt = VT_LPWSTR;
+    // SetValue copies this borrowed producer-owned literal; it is not an allocated PROPVARIANT.
+    app_id.pwszVal =
+        const_cast<PWSTR>(entry_name == L"STFCModProfilesV1" ? STFC_PROFILES_APP_ID : STFC_RECOVERY_APP_ID);
+    Require(SUCCEEDED(properties->SetValue(PKEY_AppUserModel_ID, app_id)) && SUCCEEDED(properties->Commit()),
+            "Windows could not save the mod shortcut's taskbar identity.");
+    Microsoft::WRL::ComPtr<IPersistFile> persisted;
+    Require(SUCCEEDED(link.As(&persisted)), "Windows could not save the mod shortcut.");
+    const auto incoming          = installation.directory / (L".stfc-shortcut-" + Wide(NewTransactionId()) + L".lnk");
+    auto       reserve           = CreateRegular(incoming);
+    const auto shortcut_identity = Identity(reserve.Get());
+    reserve                      = Handle{};
+    Require(SUCCEEDED(persisted->Save(incoming.c_str(), TRUE)), "Windows could not write the mod shortcut.");
+    CheckHostedShortcut(incoming, host_path, entry_name);
+    auto file = MutationFile(incoming);
+    Require(Identity(file.Get()) == shortcut_identity, "The mod shortcut changed while Windows saved it.");
+    auto destination = MutationDirectory(installation.directory, installation.identity);
+    AtomicReplaceFile(file.Get(), destination.Get(), filename, bool(old_shortcut));
+  }
+
+  Installation ResolveShortcutInstallation()
+  {
+    Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
+            "Shortcut setup requires the fixed Windows system DLL host.");
+    HMODULE module = nullptr;
+    Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
+            "Could not identify the installed shortcut setup module.");
+    Installation result;
+    result.dll = std::filesystem::canonical(ModulePath(module));
+    Require(CompareStringOrdinal(result.dll.filename().c_str(), -1, L"version.dll", -1, TRUE) == CSTR_EQUAL,
+            "Shortcut setup must use the installed version.dll.");
+    result.directory  = result.dll.parent_path();
+    result.executable = result.directory / L"prime.exe";
+    result.ancestry   = RetainDirectoryChain(result.directory);
+    result.identity   = Identity(result.ancestry.back().Get());
+    auto executable   = OpenRegular(result.executable);
+    return result;
+  }
+
+  RecoveryEntryInfo CreateRecoveryEntry(bool outside_game = false)
   {
 #if !STFC_PROFILES_HOST
     Refuse("Recovery shortcut setup requires the canonical Profiles host build.");
 #else
-    auto installation = ResolveInstallation();
-    auto source       = OpenRegular(installation.dll);
+    auto installation = outside_game ? ResolveShortcutInstallation() : ResolveInstallation();
+    stfc::profiles::InstallationLease lease(stfc::profiles::DefaultCatalogRoot(), installation.directory, false, false,
+                                            outside_game ? stfc::profiles::MaintenanceAuthorizationFromEnvironment()
+                                                         : std::string{});
+    stfc::profiles::CheckInstallationReady(lease.Root(), lease.Directory());
+    auto source = OpenRegular(installation.dll);
     VerifyPe(source.Get());
     VerifyProfilesMarker(source.Get());
     VerifyRecoveryExports(source.Get());
@@ -1691,42 +1793,28 @@ namespace
       Require(HashFile(file.Get()) == digest, "The recovery entry record changed before publication.");
       AtomicReplaceFile(file.Get(), mutation_directory.Get(), RecoveryEntryFilename(), false);
     }
-    auto                  entry = ReadRecoveryEntry(host_path, true);
-    ComApartment          apartment;
-    const auto            shortcut = installation.directory / recovery_shortcut;
-    std::optional<Handle> old_shortcut;
-    const auto            attributes = GetFileAttributesW(shortcut.c_str());
-    if (attributes != INVALID_FILE_ATTRIBUTES) {
-      old_shortcut.emplace(ReplacementBaseline(shortcut));
-      CheckRecoveryShortcut(shortcut);
-    } else
-      Require(GetLastError() == ERROR_FILE_NOT_FOUND, "Could not inspect the existing recovery shortcut safely.");
-    Microsoft::WRL::ComPtr<IShellLinkW> link;
-    Require(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))),
-            "Windows could not create the recovery shortcut.");
-    Require(SUCCEEDED(link->SetPath(SystemHost().c_str()))
-                && SUCCEEDED(link->SetArguments(RecoveryArguments(host_path).c_str()))
-                && SUCCEEDED(link->SetWorkingDirectory(installation.directory.c_str()))
-                && SUCCEEDED(link->SetDescription(signed_host ? L"Restore the previous verified STFC Mod version"
-                                                              : L"STFC Mod recovery - unsigned local science test")),
-            "Windows could not configure the fixed recovery shortcut.");
-    Microsoft::WRL::ComPtr<IPersistFile> persisted;
-    Require(SUCCEEDED(link.As(&persisted)), "Windows could not save the recovery shortcut.");
-    const auto incoming          = installation.directory / (L".stfc-recovery-" + Wide(NewTransactionId()) + L".lnk");
-    auto       reserve           = CreateRegular(incoming);
-    const auto shortcut_identity = Identity(reserve.Get());
-    reserve                      = Handle{};
-    Require(SUCCEEDED(persisted->Save(incoming.c_str(), TRUE)), "Windows could not write the recovery shortcut.");
-    CheckRecoveryShortcut(incoming, host_path);
-    auto file = MutationFile(incoming);
-    Require(Identity(file.Get()) == shortcut_identity, "The recovery shortcut changed while Windows saved it.");
-    auto destination = MutationDirectory(installation.directory, installation.identity);
-    AtomicReplaceFile(file.Get(), destination.Get(), recovery_shortcut, bool(old_shortcut));
-    return {
-        Utf8Path(shortcut),
-        signed_host
-            ? "Recovery shortcut ready beside the game. Close all game sessions before using it."
-            : "Recovery shortcut ready (unsigned local science host). Only a verified signed backup can be restored."};
+    auto              entry = ReadRecoveryEntry(host_path, true);
+    ComApartment      apartment;
+    RecoveryEntryInfo result;
+    try {
+      PublishHostedShortcut(entry, recovery_shortcut, L"STFCModRecoveryV1",
+                            signed_host ? L"Restore the previous verified STFC Mod version"
+                                        : L"STFC Mod recovery - unsigned local science test");
+      result.shortcut = Utf8Path(installation.directory / recovery_shortcut);
+      result.details  = "Recovery shortcut ready beside the game. Close all game sessions before restoring.";
+    } catch (const std::exception& error) {
+      result.details = std::string("Recovery shortcut unavailable: ") + error.what();
+    }
+    try {
+      // Both links are generated by update/startup setup. The picker has a separate, argument-free export.
+      VerifyProfilesLauncherExport(entry.host.Get());
+      PublishHostedShortcut(entry, profiles_shortcut, L"STFCModProfilesV1", L"Choose an STFC profile and play");
+      result.profiles_shortcut = Utf8Path(installation.directory / profiles_shortcut);
+      result.details += " Profiles shortcut ready beside the game.";
+    } catch (const std::exception& error) {
+      result.details += std::string(" Profiles shortcut unavailable: ") + error.what();
+    }
+    return result;
 #endif
   }
 
@@ -1887,6 +1975,18 @@ namespace
     return DefWindowProcW(window, message, wparam, lparam);
   }
 
+  void ApplyWindowBadge(HWND window, HINSTANCE module)
+  {
+    for (const auto small_icon : {false, true}) {
+      const auto icon =
+          static_cast<HICON>(LoadImageW(module, MAKEINTRESOURCEW(STFC_MOD_BADGE_ICON), IMAGE_ICON,
+                                        GetSystemMetrics(small_icon ? SM_CXSMICON : SM_CXICON),
+                                        GetSystemMetrics(small_icon ? SM_CYSMICON : SM_CYICON), LR_SHARED));
+      if (icon)
+        SendMessageW(window, WM_SETICON, small_icon ? ICON_SMALL : ICON_BIG, reinterpret_cast<LPARAM>(icon));
+    }
+  }
+
   void RunRecoveryWindow()
   {
     Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
@@ -1897,8 +1997,9 @@ namespace
             "Could not identify the loaded recovery worker.");
     OfflineWindow state;
     state.entry = ReadRecoveryEntry(ModulePath(module), true);
-    state.text  = L"Installation:\n" + state.entry.installation.directory.native() + L"\n\nInstalled: "
-                  + InstalledVersionLabel(state.entry.installation.dll);
+    (void)SetCurrentProcessExplicitAppUserModelID(STFC_RECOVERY_APP_ID);
+    state.text = L"Installation:\n" + state.entry.installation.directory.native() + L"\n\nInstalled: "
+                 + InstalledVersionLabel(state.entry.installation.dll);
     try {
       const auto fresh       = InspectOfflineSelection(state.entry.installation);
       state.selection        = fresh.identity;
@@ -1922,6 +2023,7 @@ namespace
                                   WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT,
                                   CW_USEDEFAULT, 636, 350, nullptr, nullptr, type.hInstance, &state);
     Require(window, "Windows could not create the recovery window.");
+    ApplyWindowBadge(window, module);
     ShowWindow(window, SW_SHOWNORMAL);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
@@ -1934,16 +2036,90 @@ namespace
       state.worker.join();
   }
 
-  void ApplyAfterExit(const std::filesystem::path& directory, const nlohmann::json& descriptor, Handle& candidate,
-                      const Package& package)
+#if STFC_PROFILES_HOST
+  void RunProfilesWindow()
   {
-#if !STFC_PROFILES_HOST
-    (void)directory;
-    (void)descriptor;
-    (void)candidate;
-    (void)package;
-    Refuse("The helper requires the linked canonical Profiles installation owner.");
+    Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
+            "Profiles must run through the fixed Windows system DLL host.");
+    HMODULE module = nullptr;
+    Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
+            "Could not identify the loaded Profiles host.");
+    auto entry = ReadRecoveryEntry(ModulePath(module), true);
+    struct Admission final : stfc::profiles::LauncherAdmission {
+      stfc::profiles::InstallationLease lease;
+      Handle                            runtime, executable, assembly;
+      explicit Admission(const RecoveryEntry& entry)
+          : lease(stfc::profiles::DefaultCatalogRoot(), entry.installation.directory, false)
+      {
+        Require(lease.Owns(), "The selected installation is busy.");
+        stfc::profiles::CheckInstallationReady(lease.Root(), lease.Directory());
+        auto directory = OpenDirectory(lease.Directory());
+        Require(Identity(directory.Get()) == entry.installation.identity, "The physical game installation changed.");
+        runtime = OpenRegular(entry.installation.dll);
+        VerifyProfilesMarker(runtime.Get());
+        Require(HashFile(runtime.Get()) == HashFile(entry.host.Get()),
+                "This Profiles shortcut belongs to another mod version. Start the game normally once to refresh it.");
+        executable = OpenRegular(entry.installation.executable);
+        assembly   = OpenRegular(entry.installation.directory / L"GameAssembly.dll");
+      }
+    };
+    stfc::profiles::ShowWindowsLauncher(
+        entry.installation.directory,
+        [&entry]() -> std::unique_ptr<stfc::profiles::LauncherAdmission> { return std::make_unique<Admission>(entry); },
+        {module, STFC_MOD_BADGE_ICON, STFC_PROFILES_APP_ID});
+  }
+#endif
+
+  bool SupportsSessionReopen(std::string_view bytes)
+  {
+    try {
+      (void)PeExportOffset(bytes, "STFCModShortcutsV1W", false);
+      (void)PeExportOffset(bytes, "STFCModRestartHostV1W", false);
+      return true;
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+
+  void RefreshInstalledShortcuts(const std::filesystem::path& installation, std::string_view authorization = {})
+  {
+    // A prior release being restored may not offer this optional setup entry.
+    // Only the newly installed DLL can author a cache record for its own compiled identity.
+    const auto path      = installation / L"version.dll";
+    auto       installed = OpenRegular(path);
+    try {
+      (void)PeExportOffset(ReadBytes(installed.Get(), max_windows_update_bytes), "STFCModShortcutsV1W", false);
+    } catch (const std::exception&) {
+      return;
+    }
+    const auto   host    = SystemHost();
+    std::wstring command = QuoteArgument(host.native()) + L" " + QuoteArgument(path.native()) + L",STFCModShortcutsV1";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+#if STFC_PROFILES_HOST
+    auto  environment       = stfc::profiles::MaintenanceChildEnvironment(authorization);
+    auto* child_environment = environment.data();
 #else
+    void* child_environment = nullptr;
+#endif
+    Require(CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, child_environment, installation.c_str(),
+                           &startup, &process),
+            "The installed shortcut setup could not start.");
+    Handle child(process.hProcess), thread(process.hThread);
+    Require(WaitForSingleObject(child.Get(), 30000) == WAIT_OBJECT_0,
+            "Shortcut setup is still running; startup will retry it.");
+    DWORD code = 1;
+    Require(GetExitCodeProcess(child.Get(), &code) && code == 0,
+            "Shortcut setup did not finish; startup will retry it.");
+  }
+
+#if STFC_PROFILES_HOST
+  void ApplyStoppedInstallation(const std::filesystem::path& directory, const nlohmann::json& descriptor,
+                                Handle& candidate, const Package& package,
+                                const stfc::profiles::InstallationLease& lease)
+  {
     const auto installation = directory.parent_path().parent_path();
     auto       ancestry     = RetainDirectoryChain(installation);
     const auto identity     = Identity(ancestry.back().Get());
@@ -1959,10 +2135,9 @@ namespace
             "The exact game executable changed; relaunch/apply was refused.");
     auto arguments = descriptor.at("parent").at("arguments").get<std::vector<std::string>>();
     ValidateRelaunchArguments(arguments);
-    auto lease =
-        std::make_unique<stfc::profiles::InstallationLease>(stfc::profiles::DefaultCatalogRoot(), installation, true);
-    Require(lease->Owns(), "The Profiles exclusive installation lease is busy.");
-    stfc::profiles::CheckInstallationReady(lease->Root(), lease->Directory());
+    Require(lease.Owns() && SamePath(lease.Directory(), installation),
+            "The shared coordinator does not own the intended stopped installation.");
+    stfc::profiles::CheckInstallationReady(lease.Root(), lease.Directory());
     RequireNoOtherGames(installation, identity);
     auto       backup     = OpenRegular(directory / L"previous.dll");
     const auto prior_hash = descriptor.at("previous").at("sha256").get<std::string>();
@@ -2047,22 +2222,249 @@ namespace
     }
     candidate = Handle{};
     original  = Handle{};
-    lease.reset();
-    std::wstring command = QuoteArgument(executable_path.native());
-    for (const auto& argument : arguments)
-      command += L" " + QuoteArgument(Wide(argument));
-    STARTUPINFOW        startup{sizeof(startup)};
-    PROCESS_INFORMATION process{};
-    if (!CreateProcessW(executable_path.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
-                        working_directory.path.c_str(), &startup, &process)) {
-      phase("committed-relaunch-failed");
-      Refuse("The verified update is installed, but the exact game could not restart. Start it normally; backups were "
-             "retained.");
-    }
-    Handle child(process.hProcess), thread(process.hThread);
-    phase("relaunch-started-not-runtime-qualified");
-#endif
   }
+#endif
+
+  // A result can contain an 8 MiB bounded Profiles snapshot encoded as a JSON
+  // string. Account for worst-case JSON escaping and the authenticated envelope.
+  constexpr DWORD restart_message_limit = 48 * 1024 * 1024 + 64 * 1024;
+
+  std::string RestartMessageBytes(const nlohmann::json& message)
+  {
+    auto bytes = message.dump();
+    Require(!bytes.empty() && bytes.size() <= restart_message_limit, "The restart handoff exceeds its size limit.");
+    return bytes;
+  }
+
+#if STFC_PROFILES_HOST
+  static_assert(restart_message_limit >= 6 * stfc::profiles::MaintenanceSnapshotByteLimit + 64 * 1024);
+#endif
+
+  std::wstring RestartPipeName(DWORD controller, std::string_view nonce)
+  { return L"\\\\.\\pipe\\stfc-mod-restart-" + std::to_wstring(controller) + L"-" + Wide(nonce); }
+
+  void WriteRestartMessage(HANDLE pipe, const nlohmann::json& message)
+  {
+    const auto bytes = RestartMessageBytes(message);
+    Handle     event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    Require(bool(event), "Could not create restart transport custody.");
+    OVERLAPPED io{};
+    io.hEvent              = event.Get();
+    DWORD      transferred = 0;
+    const bool immediate   = WriteFile(pipe, bytes.data(), static_cast<DWORD>(bytes.size()), &transferred, &io);
+    const auto error       = GetLastError();
+    CompleteIo(pipe, io, immediate, error, transferred);
+    Require(transferred == bytes.size(), "The restart handoff was truncated.");
+  }
+
+  nlohmann::json ReadRestartMessage(HANDLE pipe, DWORD timeout = 180000)
+  {
+    std::vector<char> bytes(restart_message_limit);
+    Handle            event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    Require(bool(event), "Could not create restart response custody.");
+    OVERLAPPED io{};
+    io.hEvent              = event.Get();
+    DWORD      transferred = 0;
+    const bool immediate   = ReadFile(pipe, bytes.data(), static_cast<DWORD>(bytes.size()), &transferred, &io);
+    const auto error       = GetLastError();
+    CompleteIo(pipe, io, immediate, error, transferred, timeout);
+    Require(transferred != 0, "The restart host returned an empty response.");
+    return nlohmann::json::parse(bytes.begin(), bytes.begin() + transferred);
+  }
+
+#if STFC_PROFILES_HOST
+  stfc::profiles::WindowsLauncherAppearance MaintenanceAppearance()
+  {
+    HMODULE module = nullptr;
+    Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
+            "Could not identify the session controller module.");
+    return {module, STFC_MOD_BADGE_ICON, L"Guffawaffle.STFCMod.Maintenance"};
+  }
+
+  RecoveryEntry LoadedMaintenanceEntry()
+  {
+    Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
+            "Session maintenance requires the fixed Windows system host.");
+    auto entry     = ReadRecoveryEntry(ModulePath(MaintenanceAppearance().icon_module), true);
+    auto installed = OpenRegular(entry.installation.dll);
+    Require(HashFile(installed.Get()) == HashFile(entry.host.Get()),
+            "This session window belongs to another mod version. Reopen it from the current game.");
+    return entry;
+  }
+
+  void PrepareInstalledSessionHost(stfc::profiles::MaintenanceCoordinator&    coordinator,
+                                   const stfc::profiles::MaintenanceProgress& progress, std::string_view expected_hash)
+  {
+    std::string warning;
+    try {
+      RefreshInstalledShortcuts(coordinator.Plan().game_directory, coordinator.Authorization());
+    } catch (const std::exception&) {
+      warning = "The mod is installed, but some shortcuts could not be refreshed. Startup will retry.";
+    }
+    const auto cache =
+        coordinator.Plan().game_directory / update_folder / recovery_hosts / Wide(expected_hash) / L"recovery.dll";
+    auto entry = ReadRecoveryEntry(cache, false);
+    Require(HashFile(entry.host.Get()) == expected_hash,
+            "The installed session host is unavailable; start the game normally to repair it.");
+    if (!warning.empty()) {
+      auto plan       = nlohmann::json::parse(coordinator.ExportPlan());
+      plan["message"] = std::move(warning);
+      coordinator.ImportPlan(plan.dump());
+      if (progress)
+        progress(coordinator.Plan());
+    }
+  }
+
+  // The old controller retains its reservation while this exact new host owns
+  // relaunch. No C++ object or arbitrary executable path crosses the boundary.
+  void RestartThroughInstalledHost(stfc::profiles::MaintenanceCoordinator&    coordinator,
+                                   const stfc::profiles::MaintenanceProgress& progress, bool retry_failed_only,
+                                   std::string_view expected_hash)
+  {
+    const auto installation = coordinator.Plan().game_directory;
+    auto       installed    = OpenRegular(installation / L"version.dll");
+    Require(HashFile(installed.Get()) == expected_hash, "The installed runtime changed before session restart.");
+    const auto cache_path = installation / update_folder / recovery_hosts / Wide(expected_hash) / L"recovery.dll";
+    auto       cached     = OpenRegular(cache_path);
+    Require(HashFile(cached.Get()) == expected_hash, "The new session host does not match the installed runtime.");
+    (void)PeExportOffset(ReadBytes(cached.Get(), max_windows_update_bytes), "STFCModRestartHostV1W", false);
+    const auto      nonce = NewTransactionId();
+    PrivateSecurity security;
+    Handle pipe(CreateNamedPipeW(RestartPipeName(GetCurrentProcessId(), nonce).c_str(),
+                                 PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                 PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
+                                 64 * 1024, 64 * 1024, 1000, &security.attributes));
+    Require(bool(pipe), "Could not create the private restart handoff.");
+    const auto   system_host = SystemHost();
+    std::wstring command     = QuoteArgument(system_host.native()) + L" " + QuoteArgument(cache_path.native())
+                               + L",STFCModRestartHostV1 " + Wide(nonce) + L" " + std::to_wstring(GetCurrentProcessId())
+                               + L" " + std::to_wstring(ProcessCreation(GetCurrentProcess()));
+    auto         environment = stfc::profiles::MaintenanceChildEnvironment(coordinator.Authorization());
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    Require(CreateProcessW(system_host.c_str(), command.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, environment.data(), installation.c_str(),
+                           &startup, &process),
+            "The new session restart host could not start.");
+    Handle child(process.hProcess), thread(process.hThread);
+    bool   complete_result = false;
+    try {
+      Require(SamePath(ProcessPath(child.Get()), system_host), "The restart child is not the fixed Windows host.");
+      Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+      Require(bool(event), "Could not retain restart connection custody.");
+      OVERLAPPED io{};
+      io.hEvent              = event.Get();
+      const bool immediate   = ConnectNamedPipe(pipe.Get(), &io);
+      const auto error       = GetLastError();
+      DWORD      transferred = 0;
+      if (!immediate && error != ERROR_PIPE_CONNECTED)
+        CompleteIo(pipe.Get(), io, false, error, transferred);
+      ULONG client = 0;
+      Require(GetNamedPipeClientProcessId(pipe.Get(), &client) && client == process.dwProcessId,
+              "The restart response came from a different process.");
+      WriteRestartMessage(pipe.Get(), {{"schema", "stfc-mod-restart/v1"},
+                                       {"nonce", nonce},
+                                       {"controllerCreated", ProcessCreation(GetCurrentProcess())},
+                                       {"childCreated", ProcessCreation(child.Get())},
+                                       {"installedSha256", expected_hash},
+                                       {"authorization", coordinator.Authorization()},
+                                       {"retryFailedOnly", retry_failed_only},
+                                       {"plan", coordinator.ExportPlan()}});
+      for (;;) {
+        const auto reply = ReadRestartMessage(pipe.Get());
+        Require(reply.at("schema") == "stfc-mod-restart/v1" && reply.at("nonce") == nonce,
+                "The restart response has a different transaction identity.");
+        const auto kind = reply.at("kind").get<std::string>();
+        if (reply.contains("plan")) {
+          coordinator.ImportPlan(reply.at("plan").get<std::string>());
+          if (progress)
+            progress(coordinator.Plan());
+        }
+        if (kind == "error") {
+          complete_result = true;
+          throw std::runtime_error(reply.at("message").get<std::string>());
+        }
+        Require(kind == "progress" || kind == "done", "Unexpected restart response.");
+        if (kind == "done")
+          break;
+      }
+      Require(WaitForSingleObject(child.Get(), 10000) == WAIT_OBJECT_0, "The restart host is still completing.");
+    } catch (...) {
+      // Stop only the exact continuation process created above. A job containing
+      // its game children would destroy sessions that already restarted.
+      if (WaitForSingleObject(child.Get(), 0) != WAIT_OBJECT_0) {
+        if (!TerminateProcess(child.Get(), 192) && WaitForSingleObject(child.Get(), 0) != WAIT_OBJECT_0)
+          throw stfc::profiles::CatalogError(
+              "maintenance_continuation_lost",
+              "The restart worker could not be stopped. Inspect running sessions before another restart.");
+        if (WaitForSingleObject(child.Get(), 10000) != WAIT_OBJECT_0)
+          throw stfc::profiles::CatalogError(
+              "maintenance_continuation_lost",
+              "The restart worker has not exited. Inspect running sessions before another restart.");
+      }
+      if (complete_result)
+        throw;
+      throw stfc::profiles::CatalogError("maintenance_continuation_lost",
+                                         "Restart results were interrupted. Some sessions may already be running. "
+                                         "Close this window and inspect sessions before retrying.");
+    }
+  }
+
+  void RunRestartContinuation(const HostRequest& request)
+  {
+    auto   entry = LoadedMaintenanceEntry();
+    Handle controller(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, request.parent));
+    Require(bool(controller) && ProcessCreation(controller.Get()) == request.created
+                && WaitForSingleObject(controller.Get(), 0) == WAIT_TIMEOUT
+                && SamePath(ProcessPath(controller.Get()), SystemHost()),
+            "The captured session controller is no longer available.");
+    const auto pipe_name = RestartPipeName(request.parent, request.nonce);
+    Require(WaitNamedPipeW(pipe_name.c_str(), 15000), "The captured restart handoff is unavailable.");
+    Handle pipe(CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                            FILE_FLAG_OVERLAPPED, nullptr));
+    Require(bool(pipe), "Could not open the private restart handoff.");
+    ULONG server = 0;
+    Require(GetNamedPipeServerProcessId(pipe.Get(), &server) && server == request.parent,
+            "The restart handoff belongs to another process.");
+    DWORD mode = PIPE_READMODE_MESSAGE;
+    Require(SetNamedPipeHandleState(pipe.Get(), &mode, nullptr, nullptr), "Could not establish restart message mode.");
+    const auto initialization = ReadRestartMessage(pipe.Get(), 15000);
+    Require(initialization.at("schema") == "stfc-mod-restart/v1" && initialization.at("nonce") == request.nonce
+                && initialization.at("controllerCreated") == request.created
+                && initialization.at("childCreated") == ProcessCreation(GetCurrentProcess())
+                && initialization.at("installedSha256") == HashFile(entry.host.Get()),
+            "The captured restart plan does not match this installed host.");
+    stfc::profiles::MaintenanceCoordinator coordinator(stfc::profiles::DefaultCatalogRoot(),
+                                                       entry.installation.directory);
+    coordinator.AdoptContinuation(initialization.at("authorization").get<std::string>());
+    coordinator.ImportPlan(initialization.at("plan").get<std::string>());
+    const auto send = [&](const char* kind, std::string message = {}) {
+      WriteRestartMessage(pipe.Get(), {{"schema", "stfc-mod-restart/v1"},
+                                       {"nonce", request.nonce},
+                                       {"kind", kind},
+                                       {"message", message},
+                                       {"plan", coordinator.ExportPlan()}});
+    };
+    try {
+      coordinator.Restart([&](const auto&) { send("progress"); }, initialization.at("retryFailedOnly").get<bool>());
+      send("done");
+    } catch (const std::exception& error) {
+      send("error", error.what());
+    }
+  }
+
+  void RunRestartWindow()
+  {
+    auto                                      entry = LoadedMaintenanceEntry();
+    stfc::profiles::WindowsMaintenanceOptions options;
+    options.appearance = MaintenanceAppearance();
+    options.restart    = [&](auto& coordinator, const auto& progress, bool retry_failed_only) {
+      RestartThroughInstalledHost(coordinator, progress, retry_failed_only, HashFile(entry.host.Get()));
+    };
+    stfc::profiles::ShowWindowsMaintenance(stfc::profiles::DefaultCatalogRoot(), entry.installation.directory, options);
+  }
+#endif
 
   void RunHost(const HostRequest& request)
   {
@@ -2136,10 +2538,96 @@ namespace
                                    OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     Require(bool(transaction), "Another helper owns the staged transaction.");
     RegularFile(transaction.Get());
-    WritePipe(pipe.Get(), "READY " + request.nonce + " " + package.sha256);
-    Require(WaitForSingleObject(parent.Get(), 120000) == WAIT_OBJECT_0,
-            "The exact parent did not exit; no installed files were changed.");
-    ApplyAfterExit(directory, descriptor, candidate, package);
+#if STFC_PROFILES_HOST
+    std::mutex                                consent_mutex;
+    std::atomic_bool                          stop_consent = false, consent_failed = false;
+    bool                                      ready_sent = false, committed = false;
+    std::jthread                              heartbeat([&](std::stop_token stop) {
+      while (!stop.stop_requested() && !stop_consent.load()) {
+        try {
+          std::lock_guard lock(consent_mutex);
+          if (stop_consent.load())
+            break;
+          Require(WaitForSingleObject(parent.Get(), 0) == WAIT_TIMEOUT,
+                  "The initiating game exited before confirmation.");
+          WritePipe(pipe.Get(), "WAIT " + request.nonce);
+        } catch (...) {
+          consent_failed = true;
+          break;
+        }
+        for (int tick = 0; tick != 20 && !stop.stop_requested() && !stop_consent.load(); ++tick)
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+    });
+    stfc::profiles::WindowsMaintenanceOptions options;
+    options.appearance       = MaintenanceAppearance();
+    options.update           = true;
+    options.target_label     = package.tag;
+    const bool can_reopen    = SupportsSessionReopen(ReadBytes(candidate.Get(), max_windows_update_bytes));
+    options.reopen_available = can_reopen;
+    options.accepted         = [&](const auto& plan, bool reopen) {
+      Require(!reopen || can_reopen, "This version must be started normally after updating.");
+      const auto initiating = std::find_if(plan.sessions.begin(), plan.sessions.end(), [&](const auto& session) {
+        return session.process_id == request.parent && session.started == request.created;
+      });
+      Require(initiating != plan.sessions.end(), "The initiating session is missing from the confirmed plan.");
+      {
+        std::lock_guard lock(consent_mutex);
+        Require(!consent_failed.load() && WaitForSingleObject(parent.Get(), 0) == WAIT_TIMEOUT,
+                "The initiating game is no longer available; no other sessions were closed.");
+        stop_consent = true;
+        WritePipe(pipe.Get(), "READY " + request.nonce + " " + package.sha256);
+        ready_sent = true;
+      }
+      // READY acknowledges custody. The shared coordinator requests normal
+      // shutdown of this captured parent together with the other sessions.
+    };
+    options.apply = [&](const auto& lease) {
+      ApplyStoppedInstallation(directory, descriptor, candidate, package, lease);
+      committed = true;
+    };
+    options.after_apply = [&](auto& coordinator, const auto& progress) {
+      if (can_reopen) {
+        PrepareInstalledSessionHost(coordinator, progress, package.sha256);
+      } else {
+        try {
+          RefreshInstalledShortcuts(coordinator.Plan().game_directory, coordinator.Authorization());
+        } catch (const std::exception&) {
+          // Optional setup is retried by the installed runtime on normal startup.
+        }
+        auto plan       = nlohmann::json::parse(coordinator.ExportPlan());
+        plan["message"] = "The update is installed. Start the game normally to reopen sessions.";
+        coordinator.ImportPlan(plan.dump());
+        if (progress)
+          progress(coordinator.Plan());
+      }
+    };
+    options.restart = [&](auto& coordinator, const auto& progress, bool retry_failed_only) {
+      // Also supports reopening stopped sessions after a refused/rolled-back apply.
+      // Each attempt rebinds to whichever exact verified runtime is now installed.
+      const auto expected = committed ? package.sha256 : host_hash;
+      Require(!committed || can_reopen, "The update is installed. Start the game normally to reopen sessions.");
+      auto installed = OpenRegular(installation / L"version.dll");
+      Require(HashFile(installed.Get()) == expected,
+              "The installed runtime cannot safely reopen the captured sessions.");
+      PrepareInstalledSessionHost(coordinator, progress, expected);
+      RestartThroughInstalledHost(coordinator, progress, retry_failed_only, expected);
+    };
+    try {
+      stfc::profiles::ShowWindowsMaintenance(stfc::profiles::DefaultCatalogRoot(), installation, options);
+    } catch (...) {
+      stop_consent = true;
+      throw;
+    }
+    {
+      std::lock_guard lock(consent_mutex);
+      stop_consent = true;
+      if (!ready_sent && !consent_failed.load())
+        WritePipe(pipe.Get(), "CANCEL " + request.nonce);
+    }
+#else
+    Refuse("The helper requires the linked canonical Profiles session coordinator.");
+#endif
   }
 } // namespace
 
@@ -2354,6 +2842,14 @@ std::string ApplyStaged()
   }
 }
 
+bool HandoffRunning()
+{
+  auto&           state = State();
+  std::lock_guard lock(state.mutex);
+  return state.staged && state.staged->helper_process
+         && WaitForSingleObject(state.staged->helper_process.Get(), 0) != WAIT_OBJECT_0;
+}
+
 bool Staged()
 {
   auto&           state = State();
@@ -2373,6 +2869,37 @@ std::filesystem::path StagedJournal()
   auto&           state = State();
   std::lock_guard lock(state.mutex);
   return state.staged ? state.staged->journal : std::filesystem::path{};
+}
+
+std::string OpenSessionRestart()
+{
+#if STFC_PROFILES_HOST
+  try {
+    (void)CreateRecoveryEntry();
+    auto       installation = ResolveInstallation();
+    auto       installed    = OpenRegular(installation.dll);
+    const auto cache_path =
+        installation.directory / update_folder / recovery_hosts / Wide(HashFile(installed.Get())) / L"recovery.dll";
+    auto entry = ReadRecoveryEntry(cache_path, true);
+    Require(HashFile(entry.host.Get()) == HashFile(installed.Get()), "The session host changed before opening.");
+    (void)PeExportOffset(ReadBytes(entry.host.Get(), max_windows_update_bytes), "STFCModRestartV1W", false);
+    const auto   host = SystemHost();
+    std::wstring command =
+        QuoteArgument(host.native()) + L" " + QuoteArgument(cache_path.native()) + L",STFCModRestartV1";
+    STARTUPINFOW        startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    Require(CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                           installation.directory.c_str(), &startup, &process),
+            "The session preview could not start.");
+    Handle child(process.hProcess), thread(process.hThread);
+    Require(SamePath(ProcessPath(child.Get()), host), "The session preview did not start in the fixed Windows host.");
+    return {};
+  } catch (const std::exception& error) {
+    return std::string("Session preview unavailable: ") + error.what();
+  }
+#else
+  return "This package has no Profiles session coordinator.";
+#endif
 }
 } // namespace mod_updates::windows
 
@@ -2394,6 +2921,70 @@ extern "C" __declspec(dllexport) void CALLBACK STFCModRecoveryV1W(HWND, HINSTANC
                 L"Recover STFC Mod", MB_OK | MB_ICONWARNING);
   }
 }
+
+#if STFC_PROFILES_HOST
+extern "C" __declspec(dllexport) void CALLBACK STFCModShortcutsV1W(HWND, HINSTANCE, LPWSTR command, int)
+{
+  if (command && *command)
+    return;
+  try {
+    const auto result = mod_updates::windows::CreateRecoveryEntry(true);
+    OutputDebugStringA(result.details.c_str());
+    ExitProcess(!result.shortcut.empty() && !result.profiles_shortcut.empty() ? 0 : 1);
+  } catch (const std::exception& error) {
+    OutputDebugStringA(error.what());
+    ExitProcess(1);
+  } catch (...) {
+    ExitProcess(1);
+  }
+}
+
+extern "C" __declspec(dllexport) void CALLBACK STFCModProfilesV1W(HWND, HINSTANCE, LPWSTR command, int)
+{
+  if (command && *command)
+    return;
+  try {
+    mod_updates::windows::RunProfilesWindow();
+  } catch (const std::exception& error) {
+    MessageBoxW(nullptr, mod_updates::windows::Wide(error.what()).c_str(), L"STFC Profiles", MB_OK | MB_ICONWARNING);
+  } catch (...) {
+    MessageBoxW(nullptr, L"Profiles could not start. Reinstall the complete mod package.", L"STFC Profiles",
+                MB_OK | MB_ICONWARNING);
+  }
+}
+#endif
+
+// The interactive entry accepts no command line. The continuation entry has a
+// separate exact-parent/private-pipe protocol and cannot select a game path.
+#if STFC_PROFILES_HOST
+extern "C" __declspec(dllexport) void CALLBACK STFCModRestartV1W(HWND, HINSTANCE, LPWSTR command, int)
+{
+  if (command && *command)
+    return;
+  try {
+    mod_updates::windows::RunRestartWindow();
+  } catch (const std::exception& error) {
+    MessageBoxW(nullptr, mod_updates::windows::Wide(error.what()).c_str(), L"STFC sessions", MB_OK | MB_ICONWARNING);
+  } catch (...) {
+    MessageBoxW(nullptr, L"The session preview could not start. Your games were kept running.", L"STFC sessions",
+                MB_OK | MB_ICONWARNING);
+  }
+}
+
+extern "C" __declspec(dllexport) void CALLBACK STFCModRestartHostV1W(HWND, HINSTANCE, LPWSTR command, int)
+{
+  try {
+    if (!command)
+      return;
+    const auto request = mod_updates::windows::ParseHostRequest(command);
+    mod_updates::windows::RunRestartContinuation(request);
+  } catch (const std::exception& error) {
+    OutputDebugStringA(error.what());
+  } catch (...) {
+    OutputDebugStringA("The session restart continuation stopped.");
+  }
+}
+#endif
 
 extern "C" __declspec(dllexport) void CALLBACK STFCModUpdateHostV1W(HWND, HINSTANCE, LPWSTR command, int)
 {

@@ -11,7 +11,7 @@ namespace window_fixture
 HWND         handle    = reinterpret_cast<HWND>(uintptr_t{17});
 bool         available = true, read_failure = false, set_success = true, apply_failed_set = false, unicode = true;
 bool         custom = false;
-std::string  profile, config = "community_patch_settings.toml";
+std::string  profile, display_name, config = "community_patch_settings.toml";
 std::wstring native_title = L"Star Trek Fleet Command", requested_title;
 int enumerations = 0, length_reads = 0, title_reads = 0, title_sets = 0, cursor_loads = 0, cursor_sets = 0, clips = 0;
 int forwarded_a = 0, forwarded_w = 0;
@@ -110,6 +110,8 @@ namespace WindowFixtureFile
 {
 const std::string& Profile()
 { return window_fixture::profile; }
+const std::string& ProfileDisplayName()
+{ return window_fixture::display_name; }
 const std::string& Config()
 { return window_fixture::config; }
 bool HasCustomNames()
@@ -210,8 +212,10 @@ void WindowTitleCases(std::string_view mode)
     expected = L"[J\u00e9an \u03a9] Star Trek Fleet Command";
   } else if (mode == "window-title-named") {
     profile  = "profile-immutable-42";
+    display_name = "J\xc3\xa9"
+                   "an \xce\xa9";
     config   = "C:/catalog/profile-immutable-42/config.toml";
-    expected = L"[profile-immutable-42] Star Trek Fleet Command";
+    expected     = L"[J\u00e9an \u03a9] Star Trek Fleet Command";
   } else if (mode == "window-title-empty-label") {
     profile.clear();
     config   = "custom/.toml";

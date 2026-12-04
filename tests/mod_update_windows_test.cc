@@ -1,4 +1,5 @@
-// Standalone Windows fixture. It never stages into an installation or launches a game/helper.
+// Standalone Windows fixture. It never stages into an installation or launches
+// a game. Its helper-liveness check runs only this executable's bounded exit probe.
 #include "../src/mod/build_identity.h"
 #include <string>
 #include <vector>
@@ -20,6 +21,7 @@ const std::vector<std::string>& ProcessArguments()
 }
 #include "../src/mod/mod_update_windows.cc"
 #include <cassert>
+#include <future>
 #include <iostream>
 #undef assert
 #define assert(condition) mod_updates::windows::Require(bool(condition), "Fixture failed: " #condition)
@@ -74,6 +76,8 @@ struct HiddenRecoveryWindow {
 
 int Cases(int argc, char** argv)
 {
+  if (argc == 2 && std::string_view(argv[1]) == "--handoff-completion-probe")
+    return 0;
   using namespace mod_updates::windows;
   assert(DamagedSignatureStatus(TRUST_E_NOSIGNATURE));
   assert(DamagedSignatureStatus(TRUST_E_BAD_DIGEST));
@@ -93,6 +97,22 @@ int Cases(int argc, char** argv)
     }
     assert(rejected);
   };
+  assert(!HandoffRunning());
+  auto& handoff                  = State();
+  handoff.staged                 = std::make_unique<StagedUpdate>();
+  handoff.staged->helper_process = Handle(OpenProcess(SYNCHRONIZE, FALSE, GetCurrentProcessId()));
+  assert(HandoffRunning());
+  const auto          self       = ProcessPath(GetCurrentProcess());
+  auto                exit_probe = QuoteArgument(self.native()) + L" --handoff-completion-probe";
+  STARTUPINFOW        probe_start{sizeof(probe_start)};
+  PROCESS_INFORMATION probe{};
+  assert(CreateProcessW(self.c_str(), exit_probe.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                        &probe_start, &probe));
+  handoff.staged->helper_process = Handle(probe.hProcess);
+  Handle probe_thread(probe.hThread);
+  assert(WaitForSingleObject(handoff.staged->helper_process.Get(), 10000) == WAIT_OBJECT_0);
+  assert(!HandoffRunning());
+  handoff.staged.reset();
   ValidatePackage(released);
   auto changed_profiles              = released;
   changed_profiles.profiles_revision = std::string(40, update_profiles_revision == std::string(40, 'a') ? 'b' : 'a');
@@ -156,6 +176,13 @@ int Cases(int argc, char** argv)
   rejects([&] { VerifyComments(Wide(identity + ";source=other"), released); });
   rejects([&] { VerifyComments(L"stfc-identity-v1;build=github:", released); });
   const std::wstring nonce(32, L'a');
+  const std::string  consent_nonce(32, 'a'), candidate_hash(64, 'b');
+  assert(!HelperReady("WAIT " + consent_nonce, consent_nonce, candidate_hash));
+  assert(HelperReady("READY " + consent_nonce + " " + candidate_hash, consent_nonce, candidate_hash));
+  for (const auto& reply : {"CANCEL " + consent_nonce, "WAIT " + std::string(32, 'c'),
+                            "READY " + consent_nonce + " " + std::string(64, 'c'),
+                            "READY " + consent_nonce + " " + candidate_hash + " extra", std::string("READY")})
+    rejects([&] { (void)HelperReady(reply, consent_nonce, candidate_hash); });
   assert(ParseHostRequest(nonce + L" 123 456").parent == 123);
   for (const auto* input : {L"", L"../stage 123 456", L"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 01 456",
                             L"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 123 456 extra"})
@@ -240,6 +267,26 @@ int Cases(int argc, char** argv)
   put(0x380, DWORD{1});
   assert(ProfilesMarkerOffset(pe) == 0x380);
   const auto valid_pe = pe;
+  assert(!SupportsSessionReopen(valid_pe)); // A valid legacy launch contract does not require the optional UI host.
+  // Optional reopen requires both concrete code exports, without changing package eligibility.
+  section.Characteristics |= IMAGE_SCN_MEM_EXECUTE;
+  put(0x80 + sizeof(nt), section);
+  exports.NumberOfFunctions = exports.NumberOfNames = 2;
+  exports.AddressOfNameOrdinals                     = 0x1048;
+  exports.AddressOfFunctions                        = 0x1050;
+  put(0x200, exports);
+  put(0x240, DWORD{0x1080});
+  put(0x244, DWORD{0x10a0});
+  put(0x248, WORD{0});
+  put(0x24a, WORD{1});
+  put(0x250, DWORD{0x1180});
+  put(0x254, DWORD{0x1188});
+  constexpr char shortcuts[] = "STFCModShortcutsV1W", restart[] = "STFCModRestartHostV1W";
+  std::memcpy(pe.data() + 0x280, shortcuts, sizeof(shortcuts));
+  std::memcpy(pe.data() + 0x2a0, restart, sizeof(restart));
+  assert(SupportsSessionReopen(pe));
+  put(0x254, DWORD{0x1050}); // Forwarders do not offer a retained continuation implementation.
+  assert(!SupportsSessionReopen(pe));
   for (int mutation = 0; mutation < 6; ++mutation) {
     pe = valid_pe;
     if (mutation == 0)
@@ -296,11 +343,19 @@ int Cases(int argc, char** argv)
   const auto target_path  = target_folder / L"version.dll";
   auto       prior_writer = CreateRegular(target_path);
   WriteBytes(prior_writer.Get(), "synthetic prior proxy bytes");
-  prior_writer              = Handle{};
-  auto       prior          = ReplacementBaseline(target_path);
-  const auto prior_hash     = HashFile(prior.Get());
-  auto       anchor         = OpenDirectory(target_folder);
-  auto       destination    = MutationDirectory(target_folder, Identity(anchor.Get()));
+  prior_writer            = Handle{};
+  auto       prior        = ReplacementBaseline(target_path);
+  const auto prior_hash   = HashFile(prior.Get());
+  auto       anchor       = OpenDirectory(target_folder);
+  auto       destination  = MutationDirectory(target_folder, Identity(anchor.Get()));
+  const auto link_staging = folder / L"profiles-link-writing";
+  auto       link_writer  = CreateRegular(link_staging);
+  WriteBytes(link_writer.Get(), "synthetic Profiles link publication");
+  auto link_file = RetainForMutation(link_writer, link_staging);
+  rejects([&] { AtomicReplaceFile(link_file.Get(), destination.Get(), L"unowned.lnk", false); });
+  AtomicReplaceFile(link_file.Get(), destination.Get(), profiles_shortcut, false);
+  assert(std::filesystem::exists(target_folder / profiles_shortcut));
+  assert(ReadBytes(link_file.Get(), 1024) == "synthetic Profiles link publication");
   const auto restore_path   = folder / L"rollback-copy.dll";
   auto       restore_writer = CreateRegular(restore_path);
   CopyFileBytes(prior.Get(), restore_writer.Get());
@@ -345,6 +400,7 @@ int Cases(int argc, char** argv)
     auto       signed_file = OpenRegular(fixture);
     VerifyCandidate(fixture, signed_file.Get(), released);
     VerifyCandidate(fixture, signed_file.Get(), changed_profiles);
+    assert(!SupportsSessionReopen(ReadBytes(signed_file.Get(), mod_updates::max_windows_update_bytes)));
     SignatureTrust publisher_trust(fixture, signed_file.Get());
     auto*          publisher_data = WTHelperProvDataFromStateData(publisher_trust.state.hWVTStateData);
     auto*          publisher      = WTHelperGetProvSignerFromChain(publisher_data, 0, FALSE, 0);
@@ -702,9 +758,82 @@ int Cases(int argc, char** argv)
   return 0;
 }
 
+void RestartFramingCapacity()
+{
+  using namespace mod_updates::windows;
+  nlohmann::json rows = nlohmann::json::array();
+  std::string    operand;
+  for (int i = 0; i != 2047; ++i)
+    operand += "a\\";
+  operand += "ab";
+  for (int i = 0; i != 64; ++i)
+    rows.push_back({{"processId", 100 + i},
+                    {"started", 1000 + i},
+                    {"executable", "C:/fixture/prime.exe"},
+                    {"workingDirectory", "C:/fixture"},
+                    {"profileId", ""},
+                    {"label", "Ordinary login"},
+                    {"arguments", {"-ccm", operand, "-logFile", operand}},
+                    {"phase", "running"},
+                    {"message", ""},
+                    {"reopen", true},
+                    {"restartedProcessId", 0},
+                    {"restartedStarted", 0}});
+  const auto plan = nlohmann::json{{"schema", "stfc-profiles-maintenance/v1"},
+                                   {"gameDirectory", "C:/fixture"},
+                                   {"physicalIdentity", "fixture"},
+                                   {"sessions", rows},
+                                   {"phase", "stopped"},
+                                   {"message", ""}}
+                        .dump();
+  assert(plan.size() < 1024 * 1024);
+  const auto bytes = RestartMessageBytes({{"schema", "stfc-mod-restart/v1"}, {"plan", plan}});
+  assert(bytes.size() > 1024 * 1024);
+  assert(nlohmann::json::parse(bytes).at("plan").get<std::string>() == plan);
+  // Exercise the actual message transport with a small kernel pipe buffer;
+  // serialization capacity must not depend on reserving huge pipe buffers.
+  const auto pipe_name = L"\\\\.\\pipe\\stfc-restart-fixture-" + std::to_wstring(GetCurrentProcessId()) + L"-"
+                         + std::to_wstring(GetTickCount64());
+  Handle server(CreateNamedPipeW(pipe_name.c_str(),
+                                 PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                 PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
+                                 64 * 1024, 64 * 1024, 1000, nullptr));
+  assert(bool(server));
+  Handle client(CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                            FILE_FLAG_OVERLAPPED, nullptr));
+  assert(bool(client));
+  DWORD mode = PIPE_READMODE_MESSAGE;
+  assert(SetNamedPipeHandleState(client.Get(), &mode, nullptr, nullptr));
+  Handle     event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+  OVERLAPPED connection{};
+  connection.hEvent           = event.Get();
+  const bool connected        = ConnectNamedPipe(server.Get(), &connection);
+  const auto connection_error = GetLastError();
+  DWORD      transferred      = 0;
+  if (!connected && connection_error != ERROR_PIPE_CONNECTED)
+    CompleteIo(server.Get(), connection, false, connection_error, transferred);
+  auto       writer   = std::async(std::launch::async, [&] {
+    WriteRestartMessage(server.Get(), {{"schema", "stfc-mod-restart/v1"}, {"plan", plan}});
+  });
+  const auto received = ReadRestartMessage(client.Get(), 15000);
+  writer.get();
+  assert(received.at("plan").get<std::string>() == plan);
+  const auto maximum = RestartMessageBytes({{"data", std::string(restart_message_limit - 11, 'x')}});
+  assert(maximum.size() == restart_message_limit);
+  bool refused = false;
+  try {
+    (void)RestartMessageBytes({{"data", std::string(restart_message_limit - 10, 'x')}});
+  } catch (const std::exception&) {
+    refused = true;
+  }
+  assert(refused);
+}
+
 int main(int argc, char** argv)
 {
   try {
+    if (argc == 1)
+      RestartFramingCapacity();
     return Cases(argc, argv);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

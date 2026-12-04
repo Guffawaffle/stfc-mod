@@ -151,11 +151,11 @@ struct ProfileWindowTitle {
         return;
       native_title.resize(written);
 
-      // Named Profiles keep their admitted ID. Directory-like -ccm routes can have no display stem; use the
-      // selected config filename then, without changing their file routing or reviving old extension mutation.
-      const auto prefix = File::Profile().empty()
-                              ? File::FromUtf8(File::Config()).filename().replace_extension().wstring()
-                              : File::FromUtf8(File::Profile()).wstring();
+      // Use the name captured at profile admission for display; the immutable ID still owns routing.
+      // Directory-like -ccm routes can have no display stem, so use their selected config filename then.
+      const auto& label  = File::ProfileDisplayName().empty() ? File::Profile() : File::ProfileDisplayName();
+      const auto  prefix = label.empty() ? File::FromUtf8(File::Config()).filename().replace_extension().wstring()
+                                         : File::FromUtf8(label).wstring();
       title             = L"[" + prefix + L"] " + native_title;
     }
     if (SetWindowTextW(window, title.c_str()))

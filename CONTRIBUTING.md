@@ -2,7 +2,11 @@
 
 Send pull requests to **`dev`**.
 Use **Zig 0.16.0 or 0.17.0** and run commands from the repository root. `build.zig.zon` names 0.16.0, which version managers such as anyzig pick by default.
-Zig downloads dependencies and checks the hashes in `build.zig.zon`. No submodules or XMake installation are needed.
+Zig downloads dependencies and checks the hashes in `build.zig.zon`. No submodules are needed.
+Profiles is bundled by default. Its Windows archive producer requires native Windows,
+XMake 3.0.8 and Visual Studio C++. Cross-compiling the Windows mod without Profiles
+requires an explicit `-Dprofiles=false`; that output is not the complete bundled package.
+See [Profiles launcher and session maintenance](docs/PROFILES_LAUNCHER.md) for the product boundary.
 
 ## Build for your platform
 
