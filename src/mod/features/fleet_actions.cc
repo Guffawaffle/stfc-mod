@@ -92,7 +92,7 @@ void ApplyRepairButton(ActionElementWidget* widget)
   auto widget_root = il2cpp::GcHandle::Strong(widget);
   if (!widget_root || !unity::Alive(widget))
     return;
-  const auto intent = Config::Get().ui.hide_instant_repair_button ? widget->TryHasInstantRepairIntent()
+  const auto intent = Config::Get().ui.hide_instant_repair_button ? widget->TryHasOrdinaryInstantRepairIntent()
                                                                   : il2cpp::CallResult<bool>{true, false};
   if (!intent || !intent.value) {
     RestoreRepairButton(row); // Failed observations never hide an unqualified action.

@@ -959,7 +959,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
     });
   };
   BOOL("hud", ui, hide_instant_repair_button, "Hide Instant Repair button", instant_repair, Live,
-       "Hide Instant Repair for damaged ships. Normal Repair and in-progress repair speedups stay available.");
+       "Hide ordinary Instant Repair for damaged ships. Arena repairs, normal Repair and in-progress repair speedups "
+       "stay available.");
 #undef BOOL
 #undef FLOAT
 #undef INT
