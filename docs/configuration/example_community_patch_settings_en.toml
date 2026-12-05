@@ -55,6 +55,9 @@ alert_victory = "none"
 # Incoming player-vs-player attacks against your own fleets.
 alert_incoming_player_attack = "none"
 
+# Incoming private messages; none disables the alert. Requires Chat Patches.
+alert_private_message = "none"
+
 # Fleet cues are independent of desktop notifications and toastbannerhooks.
 alert_fleet_arrived_in_system = "none"
 alert_fleet_arrived_at_destination = "none"

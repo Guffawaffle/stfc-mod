@@ -297,6 +297,10 @@ void RegisterAudioAlertPages(PageCatalog& catalog)
                                "All - absorb all requests while a sound plays"});
   catalog.AddChoice("community_mod.audio", *s_coalescing);
   Add(
+      catalog, "alert_private_message", "Private message",
+      []() -> NotificationAudioCue& { return Config::Get().audio.alert_private_message; }, PrivateMessageAudioAvailable,
+      false);
+  Add(
       catalog, "alert_incoming_player_attack", "Incoming player attack (ships)",
       []() -> NotificationAudioCue& { return Config::Get().audio.alert_incoming_player_attack; },
       IncomingAudioAvailable, false);

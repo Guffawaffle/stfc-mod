@@ -19,6 +19,7 @@ namespace
 {
 using namespace mod_settings;
 bool                      toast_ready = true, incoming_ready = true, fleet_ready = true, delivery_ready = true;
+bool                      private_message_ready = true;
 bool                      defer_picker = false, throw_picker = false;
 std::promise<std::string> deferred_picker;
 int                       config_reads = 0, registrations = 0, opens = 0, previews = 0;
@@ -87,6 +88,8 @@ void SetNotificationAudioCoalescing(AudioCoalescing value)
 { coalescing = value; }
 bool IncomingPlayerAttackAvailable()
 { return incoming_ready; }
+bool PrivateMessageAudioAvailable()
+{ return private_message_ready; }
 #if __APPLE__
 // Notification authorization belongs to the native host, outside this audio fixture.
 void InitializeDesktopNotifications() {}
@@ -148,8 +151,20 @@ int main()
   RegisterAudioAlertPages(catalog);
   Check(config_reads == 0 && registrations == 0 && opens == 0, "registration acquired config/native/file services");
   auto pages = catalog.Build();
-  Check(registered.size() == 15, "audio keys/defaults not registered");
+  Check(registered.size() == 16, "audio keys/defaults not registered");
   Check(saved.empty(), "browsing saved audio");
+  const auto dm_page = std::find_if(pages.begin(), pages.end(),
+                                    [](const auto& p) { return p.id == "community_mod.audio.alert_private_message"; });
+  Check(dm_page != pages.end(), "private message audio page missing");
+  ChoiceSetting* dm_choice = nullptr;
+  for (auto& item : dm_page->items)
+    if (auto model = std::get_if<ChoiceSetting*>(&item))
+      dm_choice = *model;
+  Check(dm_choice && dm_choice->state().Observe().state.value == static_cast<int>(NotificationSound::kNone),
+        "private message audio must default to Off");
+  private_message_ready = false;
+  Check(!dm_choice->state().Observe().state.known(), "private message audio ignored its installed hook gate");
+  private_message_ready = true;
   for (auto& page : pages)
     for (auto& item : page.items) {
       if (auto model = std::get_if<ChoiceSetting*>(&item)) {
