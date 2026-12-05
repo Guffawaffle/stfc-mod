@@ -315,19 +315,39 @@ void CameraNativeCases(std::string_view mode)
   Require(!ZoomAtMouse(zoom, 500.0f, true) && camera_native_zoom_calls == before_zoom + 1,
           "failed native distance setter is not reported as a successful zoom");
   camera_native_set_throws            = false;
-  config.graphics.keyboard_zoom_speed = 600.0f;
+  config.graphics.keyboard_zoom_speed = 40.0f;
   fleet_native_keys                   = {Action::kZoomIn};
   fleet_native_down_keys              = fleet_native_keys;
   KeyboardZoom(zoom);
-  Require(object.delta == 10.0f && object.last == 10.0f, "zoom-in uses one fixed step from the configured rate");
+  Require(object.delta == 10.0f && object.last == 10.0f, "zoom-in uses the configured rate and frame time");
   const auto after_zoom_press = camera_native_zoom_calls;
   fleet_native_down_keys->clear();
+  camera_delta_time = 0.1f;
   KeyboardZoom(zoom);
-  Require(camera_native_zoom_calls == after_zoom_press, "holding zoom-in cannot move the camera a second time");
+  Require(camera_native_zoom_calls == after_zoom_press + 1 && object.delta == 4.0f && object.last == 4.0f,
+          "holding zoom-in continues on later frames with the elapsed frame time");
   fleet_native_keys      = {Action::kZoomOut};
   fleet_native_down_keys = fleet_native_keys;
+  camera_delta_time      = 0.25f;
   KeyboardZoom(zoom);
   Require(object.delta == -10.0f && object.last == -10.0f, "a new zoom-out press preserves the signed native delta");
+  const auto after_zoom_out_press = camera_native_zoom_calls;
+  fleet_native_down_keys->clear();
+  camera_delta_time = 0.1f;
+  KeyboardZoom(zoom);
+  Require(camera_native_zoom_calls == after_zoom_out_press + 1 && object.delta == -4.0f && object.last == -4.0f,
+          "holding zoom-out continues on later frames with the elapsed frame time");
+  fleet_native_keys.clear();
+  const auto after_zoom_hold = camera_native_zoom_calls;
+  KeyboardZoom(zoom);
+  Require(camera_native_zoom_calls == after_zoom_hold, "releasing the zoom key stops camera movement");
+  fleet_native_keys = {Action::kZoomOut};
+  for (const auto dt : {0.0f, -0.1f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+    camera_delta_time = dt;
+    KeyboardZoom(zoom);
+    Require(camera_native_zoom_calls == after_zoom_hold, "invalid frame time cannot inject keyboard zoom");
+  }
+  camera_delta_time = 0.25f;
   fleet_native_down_keys.reset();
   const auto before_capture = camera_native_zoom_calls;
   fleet_native_capture      = true;

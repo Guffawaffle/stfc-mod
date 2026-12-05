@@ -259,7 +259,7 @@ zoom_label_base_threshold = 0.5
 # Subgroup: Keyboard
 # ------------------
 
-# Controls the size of a single Q/E zoom step in System View. The step is 1/60 of this value.
+# Controls Q/E camera zoom speed per second in System View while holding a key.
 keyboard_zoom_speed = 350.0
 
 # Controls mouse/touch and keyboard panning speed in System view only.
