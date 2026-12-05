@@ -309,6 +309,8 @@ struct FleetPlayerData : il2cpp::Object {
 
   il2cpp::CallResult<bool> TryIsInMirrorUniverse()
   { return planned_warp_binding::Scalar<"get_IsInMirrorUniverse", bool>(this); }
+  il2cpp::CallResult<bool> TryIsInArena()
+  { return planned_warp_binding::Scalar<"get_IsInArena", bool>(this); }
   il2cpp::CallResult<bool> TryGetStatusEffectData(StatusEffectType type, StatusEffect*& effect)
   {
     effect                    = nullptr;
@@ -453,7 +455,8 @@ struct ActionElementWidget : il2cpp::Object {
   GenericButtonWidget* instantButton()
   { return Field<"_instantButton", GenericButtonWidget*>(); }
 
-  il2cpp::CallResult<bool> TryHasInstantRepairIntent()
+  // Qualify the ordinary repair action separately from Arena's native repair controls.
+  il2cpp::CallResult<bool> TryHasOrdinaryInstantRepairIntent()
   {
     const auto type = TryActionType();
     if (!type)
@@ -471,6 +474,11 @@ struct ActionElementWidget : il2cpp::Object {
       return {};
     auto* fleet = rooted_context->As<FleetPlayerData>();
     if (!fleet)
+      return {true, false};
+    const auto arena = fleet->TryIsInArena();
+    if (!arena)
+      return {};
+    if (arena.value)
       return {true, false};
     const auto job = fleet->TryCall<"GetActionJob", IJob*(ActionType)>(type.value);
     if (!job)

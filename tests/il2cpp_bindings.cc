@@ -340,7 +340,9 @@ struct InstantRepairFixture {
   IJob*           job       = nullptr;
   JobState        state     = JobState::Inactive;
   bool            job_fails = false, state_fails = false, job_root_fails = false;
+  bool            in_arena = false, arena_fails = false;
   int             job_reads = 0;
+  int             arena_reads = 0;
 } instant_repair;
 
 bool RepairRooted(Il2CppObject* object)
@@ -351,6 +353,14 @@ ActionType RepairActionType(Il2CppObject*, const MethodInfo*)
 { return instant_repair.action; }
 il2cpp::Object* RepairContext(Il2CppObject*, const MethodInfo*)
 { return instant_repair.context; }
+bool RepairInArena(Il2CppObject* fleet, const MethodInfo*)
+{
+  ++instant_repair.arena_reads;
+  Require(fleet == instant_repair.context && RepairRooted(fleet), "Arena observation retains the actual fleet");
+  if (instant_repair.arena_fails)
+    throw std::runtime_error("unavailable Arena state");
+  return instant_repair.in_arena;
+}
 IJob* RepairActionJob(Il2CppObject* fleet, ActionType action, const MethodInfo*)
 {
   ++instant_repair.job_reads;
@@ -1644,26 +1654,43 @@ void InstantRepairIntentObservations()
       AddMethod(widget_class, "get_ActionType", reinterpret_cast<void*>(&RepairActionType), T(action_type), {});
   auto& context_getter =
       AddMethod(widget_class, "get_Context", reinterpret_cast<void*>(&RepairContext), T(action_data), {});
+  auto& arena_getter =
+      AddMethod(fleet_data_class, "get_IsInArena", reinterpret_cast<void*>(&RepairInArena), T(bool_class), {});
   AddMethod(fleet_data_class, "GetActionJob", reinterpret_cast<void*>(&RepairActionJob), T(job_type), {T(action_type)});
   auto& interface_state = AddMethod(job_type, "get_State", nullptr, T(job_state), {},
                                     METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_VIRTUAL | METHOD_ATTRIBUTE_ABSTRACT);
   auto& concrete_state  = AddMethod(job_class, "get_State", reinterpret_cast<void*>(&RepairJobState), T(job_state), {},
                                     METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_VIRTUAL);
   interface_state.slot = concrete_state.slot = 3;
-  Il2CppObject widget_object{}, job_object{}, other_context{};
+  Il2CppObject widget_object{}, job_object{}, other_context{}, arena_fleet{};
   widget_object.klass     = &widget_class.klass;
   job_object.klass        = &job_class.klass;
   other_context.klass     = &other_action.klass;
+  arena_fleet.klass       = &fleet_data_class.klass;
   auto* widget            = reinterpret_cast<ActionElementWidget*>(&widget_object);
   instant_repair.context  = reinterpret_cast<il2cpp::Object*>(&identity_fleet);
   const auto roots_before = warp_roots.size();
   const auto expect       = [widget](bool wanted, const char* what) {
-    const auto observed = widget->TryHasInstantRepairIntent();
+    const auto observed = widget->TryHasOrdinaryInstantRepairIntent();
     Require(observed && observed.value == wanted, what);
   };
 
   expect(true, "a successfully observed null repair job is Instant intent");
-  instant_repair.job = reinterpret_cast<IJob*>(&job_object);
+  const auto ordinary_job_reads = instant_repair.job_reads;
+  instant_repair.context        = reinterpret_cast<il2cpp::Object*>(&arena_fleet);
+  instant_repair.in_arena = instant_repair.job_fails = true;
+  expect(false, "a widget rebound to an Arena fleet preserves native repair controls");
+  Require(instant_repair.job_reads == ordinary_job_reads, "Arena repairs do not need an ordinary repair-job lookup");
+  instant_repair.in_arena = instant_repair.job_fails = false;
+  instant_repair.context                             = reinterpret_cast<il2cpp::Object*>(&identity_fleet);
+  expect(true, "a widget returning from Arena again qualifies ordinary Instant Repair");
+  instant_repair.arena_fails = true;
+  Require(!widget->TryHasOrdinaryInstantRepairIntent(), "unavailable Arena state cannot hide a repair control");
+  instant_repair.arena_fails = false;
+  arena_getter.return_type   = T(int_class);
+  Require(!widget->TryHasOrdinaryInstantRepairIntent(), "a non-boolean Arena getter cannot qualify ordinary repair");
+  arena_getter.return_type = T(bool_class);
+  instant_repair.job       = reinterpret_cast<IJob*>(&job_object);
   expect(true, "an inactive repair job is Instant intent through virtual IJob state");
   for (const auto state : {JobState::Active, JobState::Complete, JobState::Unknown, JobState::Collected}) {
     instant_repair.state = state;
@@ -1671,16 +1698,16 @@ void InstantRepairIntentObservations()
   }
   instant_repair.state     = JobState::Inactive;
   instant_repair.job_fails = true;
-  Require(!widget->TryHasInstantRepairIntent(), "failed job lookup is not an observed null job");
+  Require(!widget->TryHasOrdinaryInstantRepairIntent(), "failed job lookup is not an observed null job");
   instant_repair.job_fails   = false;
   instant_repair.state_fails = true;
-  Require(!widget->TryHasInstantRepairIntent(), "failed state lookup is not an observed inactive job");
+  Require(!widget->TryHasOrdinaryInstantRepairIntent(), "failed state lookup is not an observed inactive job");
   instant_repair.state_fails = false;
   warp_root_failure          = true;
-  Require(!widget->TryHasInstantRepairIntent(), "unavailable context root refuses repair intent");
+  Require(!widget->TryHasOrdinaryInstantRepairIntent(), "unavailable context root refuses repair intent");
   warp_root_failure             = false;
   instant_repair.job_root_fails = true;
-  Require(!widget->TryHasInstantRepairIntent(), "unavailable job root refuses repair intent");
+  Require(!widget->TryHasOrdinaryInstantRepairIntent(), "unavailable job root refuses repair intent");
   instant_repair.job_root_fails = warp_root_failure = false;
 
   const auto job_reads  = instant_repair.job_reads;
@@ -1694,10 +1721,10 @@ void InstantRepairIntentObservations()
   Require(instant_repair.job_reads == job_reads, "nonmatching action and context never request a repair job");
   instant_repair.context    = reinterpret_cast<il2cpp::Object*>(&identity_fleet);
   action_getter.return_type = T(state_class);
-  Require(!widget->TryHasInstantRepairIntent(), "another four-byte value class is not ActionType");
+  Require(!widget->TryHasOrdinaryInstantRepairIntent(), "another four-byte value class is not ActionType");
   action_getter.return_type  = T(action_type);
   context_getter.return_type = T(pointer_class);
-  Require(!widget->TryHasInstantRepairIntent(), "an unmanaged context getter cannot qualify a fleet reference");
+  Require(!widget->TryHasOrdinaryInstantRepairIntent(), "an unmanaged context getter cannot qualify a fleet reference");
   context_getter.return_type = T(action_data);
   expect(true, "valid repair observations resume after unavailable metadata");
   Require(warp_roots.size() == roots_before, "repair intent releases its temporary managed roots");

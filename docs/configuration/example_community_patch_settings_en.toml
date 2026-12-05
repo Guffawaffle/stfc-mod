@@ -1057,7 +1057,7 @@ hud_q_trials = "auto"
 # Hide the Exchange All button and its footer in the Artifact Gallery; individual exchanges stay available.
 disable_exchange_all = false
 
-# Hide damaged ships' Instant Repair button. Normal Repair and in-progress repair speedups remain available.
+# Hide damaged ships' ordinary Instant Repair button. Arena repairs, normal Repair and in-progress speedups remain available.
 hide_instant_repair_button = false
 
 # Enable the shortcut that focuses the search box on supported screens
