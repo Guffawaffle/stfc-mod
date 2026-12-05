@@ -637,12 +637,22 @@ void NotificationAudio()
     size_t            bytes;
   };
   constexpr Fixture fixtures[] = {
-      {NotificationSound::kNone, "none", 0},           {NotificationSound::kDefault, "default", 17240},
-      {NotificationSound::kInfo, "info", 18918},       {NotificationSound::kSuccess, "success", 26148},
-      {NotificationSound::kWarning, "warning", 31264}, {NotificationSound::kAlarm, "alarm", 37440},
-      {NotificationSound::kArrival, "arrival", 26146}, {NotificationSound::kSoft, "soft", 19976},
-      {NotificationSound::kPing, "ping", 8422},        {NotificationSound::kRepair, "repair", 27912},
+      {NotificationSound::kNone, "none", 0},
+      {NotificationSound::kDefault, "default", 17240},
+      {NotificationSound::kInfo, "info", 18918},
+      {NotificationSound::kSuccess, "success", 26148},
+      {NotificationSound::kWarning, "warning", 31264},
+      {NotificationSound::kAlarm, "alarm", 37440},
+      {NotificationSound::kArrival, "arrival", 26146},
+      {NotificationSound::kSoft, "soft", 19976},
+      {NotificationSound::kPing, "ping", 8422},
+      {NotificationSound::kRepair, "repair", 27912},
+      {NotificationSound::kSoftGlass, "soft_glass", 40616},
+      {NotificationSound::kBrightDing, "bright_ding", 25622},
+      {NotificationSound::kWarmBell, "warm_bell", 47672},
+      {NotificationSound::kTinyDing, "tiny_ding", 22976},
   };
+  static_assert(std::size(fixtures) == static_cast<size_t>(NotificationSound::kCount));
   for (const auto& fixture : fixtures) {
     toml::table effective;
     const auto  config =
@@ -651,7 +661,7 @@ void NotificationAudio()
     Check(NotificationSoundName(fixture.sound) == fixture.name && config->audio.alert_victory.sound == fixture.sound,
           "cue names round-trip");
     const auto data = NotificationSoundBytes(fixture.sound);
-    Check(data.size() == fixture.bytes, "cue length matches the independent pre-refactor fixture");
+    Check(data.size() == fixture.bytes, "cue length matches the reference clip");
     Check(NotificationSoundBytes(fixture.sound).data() == data.data(), "cue data stays cached");
     if (data.empty())
       continue;
@@ -665,6 +675,16 @@ void NotificationAudio()
     Check(word(4) == data.size() - 8 && word(40) == data.size() - 44, "WAV chunk lengths");
     Check(word(24) == 44100 && word(28) == 88200 && data[20] == 1 && data[22] == 1 && data[34] == 16,
           "cue data is 44.1kHz mono 16-bit PCM");
+    if (fixture.sound >= NotificationSound::kSoftGlass) {
+      Check(data[44] == 0 && data[45] == 0 && data[data.size() - 2] == 0 && data.back() == 0,
+            "single dings start and finish at zero to avoid clicks");
+      int32_t peak = 0;
+      for (size_t at = 44; at < data.size(); at += 2) {
+        const int32_t raw = data[at] | uint32_t(data[at + 1]) << 8;
+        peak              = std::max(peak, std::abs(raw < 32768 ? raw : raw - 65536));
+      }
+      Check(peak >= 8500 && peak <= 8530, "single dings have matching notification-level peaks without clipping");
+    }
   }
   // Settings parsing trims and lower-cases, so " none " is a valid name there.
   for (const auto& [name, expected] :

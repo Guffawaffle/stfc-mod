@@ -179,8 +179,8 @@ namespace
     alert.cue       = std::move(cue);
     alert.available = std::move(available);
     alert.fleet     = fleet;
-    std::vector<std::string> labels{"Off",   "Default", "Info", "Success", "Warning",
-                                    "Alarm", "Arrival", "Soft", "Ping",    "Repair"};
+    std::vector<std::string> labels{"Off",  "Default", "Info",   "Success",    "Warning",     "Alarm",     "Arrival",
+                                    "Soft", "Ping",    "Repair", "Soft glass", "Bright ding", "Warm bell", "Tiny ding"};
     labels.push_back("Custom...");
     const auto page       = "community_mod.audio." + alert.key;
     auto       definition = PersistedDefinition<int>(

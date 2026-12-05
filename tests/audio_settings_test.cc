@@ -165,6 +165,23 @@ int main()
   private_message_ready = false;
   Check(!dm_choice->state().Observe().state.known(), "private message audio ignored its installed hook gate");
   private_message_ready = true;
+  Check(dm_choice->labels().size() == static_cast<size_t>(NotificationSound::kCount) + 1
+            && dm_choice->labels().back() == "Custom...",
+        "custom audio must follow every built-in choice");
+  for (const auto& [sound, label] : {
+           std::pair{NotificationSound::kSoftGlass, "Soft glass"},
+           std::pair{NotificationSound::kBrightDing, "Bright ding"},
+           std::pair{NotificationSound::kWarmBell, "Warm bell"},
+           std::pair{NotificationSound::kTinyDing, "Tiny ding"},
+       }) {
+    Check(dm_choice->labels().at(static_cast<size_t>(sound)) == label
+              && dm_choice->state().SetFromUser(static_cast<int>(sound), dm_choice->state().Observe()).outcome
+                     == Outcome::AppliedVerified
+              && Config::Get().audio.alert_private_message.sound == sound
+              && std::get<std::string>(saved.at("audio.alert_private_message")) == NotificationSoundName(sound),
+          "bell/ding choices must select and persist their matching built-in sources");
+  }
+  dm_choice->state().Reset(dm_choice->state().Observe());
   for (auto& page : pages)
     for (auto& item : page.items) {
       if (auto model = std::get_if<ChoiceSetting*>(&item)) {
