@@ -223,6 +223,19 @@ struct Transform : il2cpp::Object {
       return {};
     return TryCall<"set_localScale", void(Vector3)>(value);
   }
+  il2cpp::CallResult<Vector3> TryLocalEulerAngles()
+  {
+    static const auto method = Class::Method<Vector3()>("get_localEulerAngles");
+    return TryReadVector3(method.Info(), this);
+  }
+  il2cpp::CallResult<void> TrySetLocalEulerAngles(Vector3 value)
+  {
+    static const auto method = Class::Method<void(Vector3)>("set_localEulerAngles");
+    if (!method || !method.Info()->parameters
+        || !il2cpp::detail::ValueClassMatches(method.Info()->parameters[0], Vector3Class(), sizeof(Vector3)))
+      return {};
+    return TryCall<"set_localEulerAngles", void(Vector3)>(value);
+  }
   void SetLocalEulerAngles(Vector3 value)
   { Set<"localEulerAngles">(value); }
 
@@ -355,6 +368,17 @@ struct Camera : il2cpp::Object {
   { Set<"clearFlags">(value); }
   void SetBackgroundColor(Color value)
   { Set<"backgroundColor">(value); }
+  il2cpp::CallResult<Vector3> TryScreenToViewport(Vector3 position)
+  {
+    static const auto method = Class::Method<Vector3(Vector3)>("ScreenToViewportPoint");
+    if (!method || !method.Info()->parameters
+        || !il2cpp::detail::ValueClassMatches(method.Info()->parameters[0], Vector3Class(), sizeof(Vector3)))
+      return {};
+    void* args[]{&position};
+    return TryReadVector3(method.Info(), this, args);
+  }
+  il2cpp::CallResult<int32_t> TryPixelWidth()
+  { return TryCall<"get_pixelWidth", int32_t()>(); }
 };
 
 struct AnimationCurve : il2cpp::Object {

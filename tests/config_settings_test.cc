@@ -878,6 +878,23 @@ int main()
         "restart intent saves the requested value without changing the active field");
   auto* preset = Find<BooleanSetting>(catalog, "ui.allow_officer_preset_reordering");
   Check(preset && !preset->Observe().state.known(), "unqualified officer preset native owner stays disabled");
+  auto* officer_preview = Find<BooleanSetting>(catalog, "graphics.officer_preview_controls");
+  Check(officer_preview && registered.contains("graphics.officer_preview_controls")
+            && !officer_preview->Observe().state.known(),
+        "officer preview control is registered but unavailable without its own hooks");
+  Check(!Find<BooleanSetting>(catalog, "graphics.officer_preview_logging")
+            && !registered.contains("graphics.officer_preview_logging"),
+        "officer preview diagnostic logging remains TOML-only and outside the settings catalog");
+  Enable("OfficerPreviewControls");
+  Check(officer_preview->Observe().state.known() && officer_preview->Observe().state.value == false,
+        "qualified officer preview owner exposes an opt-in default");
+  Check(officer_preview->SetFromUser(true, officer_preview->Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().graphics.officer_preview_controls
+            && std::get<bool>(saved.at("graphics.officer_preview_controls")),
+        "officer preview controls apply live and persist their graphics key");
+  Check(officer_preview->SetFromUser(false, officer_preview->Observe()).outcome == Outcome::AppliedVerified
+            && !Config::Get().graphics.officer_preview_controls,
+        "officer preview controls can be disabled live");
   auto* aai = Find<BooleanSetting>(catalog, "ui.battle_log_summary_preview");
   Check(aai && !aai->Observe().state.known(), "AAI control stays unavailable without its compiled/runtime owner");
   Enable("BattleLogSummary");

@@ -770,6 +770,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Assign the selected ship by double-click or Enter.");
   BOOL("officers", ui, officer_sort, "Below Deck Ability sorting", Owner("OfficerSort"), Restart,
        "Add Below Deck Ability sorting to supported screens.");
+  BOOL("officers", graphics, officer_preview_controls, "Officer preview controls", Owner("OfficerPreviewControls"),
+       Live, "Left-drag looks around up to 70 degrees either side of the starting view, "
+             "with the game's vertical limits. The mouse wheel zooms. Right-drag turns the officer. "
+             "Double-right-click or Reset officer restores their original facing.");
   BOOL("officers", ui, arrow_keys_to_select_ship, "Arrow keys select ships", hotkeys, Live,
        "Use configured left and right controls to select ships.");
   BOOL("officers", ui, dock_syncmanagement, "Keep dock selection in sync", hotkeys, Live,

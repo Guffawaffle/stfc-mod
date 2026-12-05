@@ -347,6 +347,12 @@ interior_zoom_scale = 2.0
 # Middle-drag orbits and Alt + middle-mouse resets by default.
 station_camera_orbit = true
 
+# Mouse controls for 3D officer models. Live; default off. Requires Officer Preview Hooks.
+# Left-drag looks around up to 70 degrees either side of the starting view; the game's vertical limits still apply.
+# The mouse wheel zooms. Right-drag turns the officer.
+# Double-right-click or Reset officer restores their original facing.
+officer_preview_controls = false
+
 # Zoom preset F1 for system view
 system_zoom_preset_1 = 50.0
 
@@ -445,6 +451,7 @@ miscpatches = true
 missionhudtweakshooks = true
 objecttracker = true
 officerpresetreorderhooks = true
+officerpreviewhooks = true
 officersorthooks = true
 opcindicatorhooks = true
 # Restart-only system rotation hook installation. The graphics setting controls live enablement.
