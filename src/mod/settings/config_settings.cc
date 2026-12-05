@@ -536,8 +536,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "ms", 0, integer);
 
   FLOAT("camera", graphics, keyboard_zoom_speed, "Keyboard zoom speed", zoom, Live,
-        "Controls the size of each Q/E zoom step. Holding a key applies one step per press.", "distance/s", 0, largest,
-        1000, 25);
+        "Controls the Q/E camera zoom speed while holding a key.", "distance/s", 0, largest, 1000, 25);
   FLOAT("camera", graphics, zoom, "System zoom-out distance", zoom, Live, "Maximum system-camera distance.", "distance",
         positive, largest, 10000, 250);
   FLOAT("camera", graphics, system_backdrop_scale, "System backdrop layer scale", zoom, Restart,

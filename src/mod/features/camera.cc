@@ -464,7 +464,7 @@ void ApplyEntryDefault(NavigationZoom* zoom)
     spdlog::info("[Zoom] system entry default applied: requested={}", target);
 }
 
-// Q/E use one step of the former 60 FPS keyboard rate. Presets jump and SHIFT-F1.. store the current zoom.
+// Q/E zoom by keyboard_zoom_speed per second while held. Presets jump and SHIFT-F1.. store the current zoom.
 // ZoomMin goes all the way out (graphics.zoom) and ZoomMax close in. Returns false when a preset was stored, which
 // skips the game's update for that frame.
 bool KeyboardZoom(NavigationZoom* zoom)
@@ -494,13 +494,16 @@ bool KeyboardZoom(NavigationZoom* zoom)
       target = 100.0f;
   }
 
-  const float step    = Config::Get().graphics.keyboard_zoom_speed / 60.0f;
+  const float dt      = unity::Time::deltaTime();
+  const float step    = Config::Get().graphics.keyboard_zoom_speed * dt;
   bool        applied = false;
   if (target != 0.0f)
     applied = ZoomAtMouse(zoom, target, true);
-  else if (std::isfinite(step) && step != 0.0f && Shortcut::IsDown(Action::kZoomIn))
+  else if (std::isfinite(dt) && dt > 0.0f && std::isfinite(step) && step != 0.0f
+           && Shortcut::IsPressed(Action::kZoomIn))
     applied = ZoomAtMouse(zoom, step, false);
-  else if (std::isfinite(step) && step != 0.0f && Shortcut::IsDown(Action::kZoomOut))
+  else if (std::isfinite(dt) && dt > 0.0f && std::isfinite(step) && step != 0.0f
+           && Shortcut::IsPressed(Action::kZoomOut))
     applied = ZoomAtMouse(zoom, -step, false);
 
   // With use_presets_as_default, jumping to a preset also makes it the zoom used on entering a system.
