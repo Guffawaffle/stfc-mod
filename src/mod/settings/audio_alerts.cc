@@ -179,8 +179,8 @@ namespace
     alert.cue       = std::move(cue);
     alert.available = std::move(available);
     alert.fleet     = fleet;
-    std::vector<std::string> labels{"Off",   "Default", "Info", "Success", "Warning",
-                                    "Alarm", "Arrival", "Soft", "Ping",    "Repair"};
+    std::vector<std::string> labels{"Off",  "Default", "Info",   "Success",    "Warning",     "Alarm",     "Arrival",
+                                    "Soft", "Ping",    "Repair", "Soft glass", "Bright ding", "Warm bell", "Tiny ding"};
     labels.push_back("Custom...");
     const auto page       = "community_mod.audio." + alert.key;
     auto       definition = PersistedDefinition<int>(
@@ -296,6 +296,10 @@ void RegisterAudioAlertPages(PageCatalog& catalog)
       std::vector<std::string>{"None - play every request", "Same - absorb repeats of the playing sound",
                                "All - absorb all requests while a sound plays"});
   catalog.AddChoice("community_mod.audio", *s_coalescing);
+  Add(
+      catalog, "alert_private_message", "Private message",
+      []() -> NotificationAudioCue& { return Config::Get().audio.alert_private_message; }, PrivateMessageAudioAvailable,
+      false);
   Add(
       catalog, "alert_incoming_player_attack", "Incoming player attack (ships)",
       []() -> NotificationAudioCue& { return Config::Get().audio.alert_incoming_player_attack; },
