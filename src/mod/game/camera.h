@@ -12,6 +12,19 @@ struct FloatConstraint : il2cpp::Object {
 
   bool enabled()
   { return Field<"_enabled", bool>(); }
+  il2cpp::CallResult<bool> TryEnabled()
+  {
+    static const bool available = Class::HasField<"_enabled", bool>();
+    return available ? il2cpp::CallResult<bool>{true, enabled()} : il2cpp::CallResult<bool>{};
+  }
+  bool TrySetEnabled(bool value)
+  {
+    if (!TryEnabled())
+      return false;
+    SetField<"_enabled">(value);
+    const auto observed = TryEnabled();
+    return observed && observed.value == value;
+  }
   float min()
   { return Field<"_min", float>(); }
   void SetMin(float value)
@@ -24,6 +37,15 @@ struct FloatConstraint : il2cpp::Object {
 
 struct OrbitConstraint : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.CameraController", "OrbitConstraint">;
+
+  FloatConstraint* elevation()
+  { return Field<"_elevation", FloatConstraint*>(); }
+  FloatConstraint* rotation()
+  { return Field<"_rotation", FloatConstraint*>(); }
+  FloatConstraint* roll()
+  { return Field<"_roll", FloatConstraint*>(); }
+  FloatConstraint* targetRadius()
+  { return Field<"_targetRadius", FloatConstraint*>(); }
 
   FloatConstraint* radius()
   { return Field<"_radius", FloatConstraint*>(); }
@@ -75,14 +97,81 @@ struct PanDriver : unity::Behaviour {
   { return Field<"_plane", Plane>(); }
 };
 
+// The authored view and temporary reset snapshots are Unity ScriptableObjects.
+struct OrbitSnapshot : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.CameraController", "OrbitSnapshot">;
+
+  il2cpp::CallResult<float> TryRotationAngle()
+  {
+    static const bool available = Class::HasField<"_rotationAngle", float>();
+    return available ? il2cpp::CallResult<float>{true, Field<"_rotationAngle", float>()} : il2cpp::CallResult<float>{};
+  }
+  il2cpp::CallResult<float> TryRadius()
+  {
+    static const bool available = Class::HasField<"_radius", float>();
+    return available ? il2cpp::CallResult<float>{true, Field<"_radius", float>()} : il2cpp::CallResult<float>{};
+  }
+};
+
 // An orbit around a pivot, at a radius its constraint bounds.
 struct AbstractOrbitFrameProvider : FrameProvider {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.CameraController", "AbstractOrbitFrameProvider">;
 
   OrbitConstraint* constraint()
   { return Field<"_constraint", OrbitConstraint*>(); }
+  il2cpp::CallResult<OrbitSnapshot*> TryInitialData()
+  {
+    static const bool available = Class::HasField<"_initialData", OrbitSnapshot*>();
+    return available ? il2cpp::CallResult<OrbitSnapshot*>{true, Field<"_initialData", OrbitSnapshot*>()}
+                     : il2cpp::CallResult<OrbitSnapshot*>{};
+  }
+  il2cpp::CallResult<OrbitSnapshot*> TryResetSnapshotTarget()
+  {
+    static const bool available = Class::HasField<"_resetSnapshotTarget", OrbitSnapshot*>();
+    return available ? il2cpp::CallResult<OrbitSnapshot*>{true, Field<"_resetSnapshotTarget", OrbitSnapshot*>()}
+                     : il2cpp::CallResult<OrbitSnapshot*>{};
+  }
+  il2cpp::CallResult<float> TryRotationAngle()
+  {
+    static const bool available = Class::HasField<"_rotationAngle", float>();
+    return available ? il2cpp::CallResult<float>{true, Field<"_rotationAngle", float>()} : il2cpp::CallResult<float>{};
+  }
+  bool TrySetRotationAngle(float value)
+  {
+    if (!TryRotationAngle())
+      return false;
+    SetField<"_rotationAngle">(value);
+    const auto observed = TryRotationAngle();
+    return observed && observed.value == value;
+  }
   float radius()
   { return Field<"_radius", float>(); }
+  il2cpp::CallResult<float> TryRadius()
+  {
+    static const bool available = Class::HasField<"_radius", float>();
+    return available ? il2cpp::CallResult<float>{true, radius()} : il2cpp::CallResult<float>{};
+  }
+  bool TrySetRadius(float value)
+  {
+    if (!TryRadius())
+      return false;
+    SetField<"_radius">(value);
+    const auto observed = TryRadius();
+    return observed && observed.value == value;
+  }
+  il2cpp::CallResult<float> TryRadiusDelta()
+  {
+    static const bool available = Class::HasField<"_radiusDelta", float>();
+    return available ? il2cpp::CallResult<float>{true, Field<"_radiusDelta", float>()} : il2cpp::CallResult<float>{};
+  }
+  bool TrySetRadiusDelta(float value)
+  {
+    if (!TryRadiusDelta())
+      return false;
+    SetField<"_radiusDelta">(value);
+    const auto observed = TryRadiusDelta();
+    return observed && observed.value == value;
+  }
   TargetController* orbitPivot()
   { return Field<"_orbitPivot", TargetController*>(); }
   TargetController* lookTarget()

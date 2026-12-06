@@ -410,6 +410,16 @@ struct Input {
     call(&position);
     return {true, position};
   }
+  static il2cpp::CallResult<Vector2> TryMouseScrollDelta()
+  {
+    static const il2cpp::ICall<void(Vector2*)> call{
+        "UnityEngine.Input::get_mouseScrollDelta_Injected(UnityEngine.Vector2&)"};
+    if (!call)
+      return {};
+    Vector2 delta{};
+    call(&delta);
+    return {true, delta};
+  }
   static int32_t touchCount()
   {
     static const il2cpp::ICall<int32_t()> call{"UnityEngine.Input::get_touchCount()"};

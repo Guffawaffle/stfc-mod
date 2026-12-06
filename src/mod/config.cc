@@ -67,6 +67,7 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"navigationorbithooks", &Config::Patches::navigationorbithooks},
     {"objecttracker", &Config::Patches::objecttracker},
     {"officerpresetreorderhooks", &Config::Patches::officerpresetreorderhooks},
+    {"officerpreviewhooks", &Config::Patches::officerpreviewhooks},
     {"officersorthooks", &Config::Patches::officersorthooks},
     {"opcindicatorhooks", &Config::Patches::opcindicatorhooks},
     {"panhooks", &Config::Patches::panhooks},
@@ -976,6 +977,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("graphics", "hide_haven_water", g.hide_haven_water);
   r.Read("graphics", "system_camera_orbit", g.system_camera_orbit);
   r.Read("graphics", "station_camera_orbit", g.station_camera_orbit);
+  r.Read("graphics", "officer_preview_controls", g.officer_preview_controls);
+  r.Read("graphics", "officer_preview_logging", g.officer_preview_logging);
   r.ReadValid("graphics", "interior_zoom_scale", g.interior_zoom_scale,
               [](float v) { return std::isfinite(v) && v >= 1.0f; });
   r.ReadRenamed("graphics", "system_backdrop_scale", "fr_scale", g.system_backdrop_scale);

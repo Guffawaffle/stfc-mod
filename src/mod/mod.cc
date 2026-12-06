@@ -154,6 +154,8 @@ constexpr const Feature* kFeatures[] = {
     &kChatAvatarRetention,
     &kChatTitles,
     &kPrivateMessageAudio,
+    // officer_preview.cc
+    &kOfficerPreviewControls,
     // confirmations.cc
     &kForbiddenTechConfirm,
     &kRevealConfirm,

@@ -957,7 +957,7 @@ bool station_orbit_input_installed = false;
 
 void OrbitFrameProvider_UpdateConstrains_Hook(auto original, OrbitFrameProvider* _this, unity::Camera* primary_camera)
 {
-  original(_this, primary_camera);
+  UpdateOfficerPreviewNativeConstraints(original, _this, primary_camera);
   haven_orbit::ApplyConstraints(_this);
 }
 

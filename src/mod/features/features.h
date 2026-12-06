@@ -11,7 +11,12 @@
 #include <span>
 
 struct NavigationZoom;
+struct OrbitFrameProvider;
 struct ShopListScrollerViewController;
+namespace unity
+{
+struct Camera;
+}
 enum class NodeDepth : int32_t;
 
 // What mod.cc installs. Only the [patches] groups decide what is installed, so a clash with another mod or a game
@@ -141,6 +146,12 @@ bool                 PrivateMessageAudioAvailable();
 void OpenChatShortcut();
 // In chat, the channel shortcuts. True when the key was used.
 bool ChatChannelShortcuts();
+
+// officer_preview.cc
+extern const Feature kOfficerPreviewControls;
+// The shared native orbit hook calls this wrapper once, before Haven's post-constraint step.
+void UpdateOfficerPreviewNativeConstraints(void (*original)(OrbitFrameProvider*, unity::Camera*),
+                                           OrbitFrameProvider* provider, unity::Camera* camera);
 
 // confirmations.cc
 extern const Feature kForbiddenTechConfirm;

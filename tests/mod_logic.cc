@@ -3,6 +3,7 @@
 #include "features/chat_startup.h"
 #include "features/hyperthermic_decay_state.h"
 #include "features/mouse_navigation.h"
+#include "features/officer_preview_state.h"
 #include "features/notification_audio.h"
 #include "features/private_message_audio.h"
 #include "features/ship_shortcut_hint.h"
@@ -1475,6 +1476,142 @@ void MouseNavigationGestures()
         "Mac swipe translation parses independently of platform");
 }
 
+void OfficerPreviewControlsSettings()
+{
+  toml::table effective;
+  const auto  defaults = Config::Parse(toml::table{}, effective, false);
+  Check(!defaults->graphics.officer_preview_controls && !defaults->graphics.officer_preview_logging
+            && defaults->patches.officerpreviewhooks,
+        "officer preview controls and diagnostic logging default off while their hook group remains installable");
+  Check(effective["graphics"]["officer_preview_controls"].value<bool>() == false
+            && effective["graphics"]["officer_preview_logging"].value<bool>() == false
+            && effective["patches"]["officerpreviewhooks"].value<bool>() == true,
+        "effective settings record the officer preview preferences and hook group defaults");
+  const auto enabled = Config::Parse(
+      toml::parse("[graphics]\nofficer_preview_controls=true\n[patches]\nofficerpreviewhooks=false"), effective, false);
+  Check(enabled->graphics.officer_preview_controls && !enabled->graphics.officer_preview_logging
+            && !enabled->patches.officerpreviewhooks,
+        "officer preview controls, diagnostic logging and restart-only hooks parse independently");
+  const auto logging = Config::Parse(toml::parse("[graphics]\nofficer_preview_logging=true"), effective, false);
+  Check(logging->graphics.officer_preview_logging && !logging->graphics.officer_preview_controls
+            && logging->patches.officerpreviewhooks
+            && effective["graphics"]["officer_preview_logging"].value<bool>() == true,
+        "manual officer preview logging parses independently and is recorded in effective settings");
+  const auto mistyped = Config::Parse(toml::parse("[graphics]\nofficer_preview_controls=[]"), effective, false);
+  Check(!mistyped->graphics.officer_preview_controls, "mistyped officer preview preference retains the opt-in default");
+  const auto mistyped_logging =
+      Config::Parse(toml::parse("[graphics]\nofficer_preview_logging=[]"), effective, false);
+  Check(!mistyped_logging->graphics.officer_preview_logging
+            && effective["graphics"]["officer_preview_logging"].value<bool>() == false,
+        "mistyped officer preview logging retains and records its disabled default");
+}
+
+void OfficerPreviewGestures()
+{
+  officer_preview::View view;
+  officer_preview::Gesture gesture;
+  const auto fresh = [] {
+    officer_preview::Input input;
+    input.width = 1000;
+    input.eligible = true;
+    return input;
+  };
+  auto input = fresh();
+  input.right_held = true;
+  Check(!gesture.Tick(view, input) && !gesture.active(), "held right mouse cannot acquire a preview drag halfway through");
+  input.right_down = true;
+  gesture.Tick(view, input);
+  input.right_down = false;
+  input.x = 3;
+  Check(!gesture.Tick(view, input) && view.yaw == 0, "small preview clicks stay below drag threshold");
+  input.x = 100;
+  input.y = 80;
+  input.eligible = false;
+  Check(gesture.Tick(view, input) && view.yaw < 0,
+        "screen-right model drag produces negative yaw and continues outside its acquisition area");
+  input.right_held = false;
+  input.right_up = true;
+  gesture.Tick(view, input);
+  Check(!gesture.active(), "right release ends preview ownership");
+  const auto yaw = view.yaw;
+
+  officer_preview::View direction_view;
+  officer_preview::Gesture direction_gesture;
+  auto direction_input = fresh();
+  direction_input.right_down = direction_input.right_held = true;
+  direction_gesture.Tick(direction_view, direction_input);
+  direction_input.right_down = false;
+  direction_input.x = -100;
+  Check(direction_gesture.Tick(direction_view, direction_input) && direction_view.yaw > 0,
+        "screen-left model drag rotates yaw in the opposite direction");
+  direction_input.x = -900;
+  Check(direction_gesture.Tick(direction_view, direction_input) && direction_view.yaw < 0
+            && std::isfinite(direction_view.yaw) && std::abs(direction_view.yaw) <= 180,
+        "model yaw wraps through a full turn while remaining finite and bounded");
+  direction_input.right_held = false;
+  direction_gesture.Tick(direction_view, direction_input);
+  Check(!direction_gesture.active(), "a lost release event still ends the captured model drag");
+
+  input = fresh();
+  input.eligible = false;
+  input.right_down = input.right_held = true;
+  Check(!gesture.Tick(view, input) && !gesture.active(), "a right press over UI does not acquire model controls");
+  input.eligible = true;
+  input.right_down = false;
+  input.x = 100;
+  Check(!gesture.Tick(view, input) && !gesture.active(), "entering the stage with right held does not acquire model controls");
+
+  input = fresh();
+  input.right_down = input.right_held = true;
+  gesture.Tick(view, input);
+  input.right_down = false;
+  input.left_held = true;
+  input.x = 100;
+  Check(!gesture.Tick(view, input) && !gesture.active() && view.yaw == yaw,
+        "native left drag cancels our capture and blocks model rotation");
+  input.left_held = false;
+  input.x = 200;
+  Check(!gesture.Tick(view, input) && !gesture.active(), "releasing left while right remains held never starts a model drag");
+
+  input = fresh();
+  input.left_held = true;
+  input.right_down = input.right_held = true;
+  Check(!gesture.Tick(view, input) && !gesture.active(), "simultaneous left and right press reserves input for native left drag");
+  input = fresh();
+  input.right_down = input.right_held = true;
+  gesture.Tick(view, input);
+  gesture.Cancel();
+  input.right_down = false;
+  input.x = 200;
+  Check(!gesture.Tick(view, input) && !gesture.active(), "focus or selection cancellation waits for a fresh right press");
+
+  input = fresh();
+  input.right_down = input.right_held = true;
+  gesture.Tick(view, input);
+  input.right_down = false;
+  input.x = std::numeric_limits<float>::infinity();
+  Check(!gesture.Tick(view, input) && !gesture.active() && view.yaw == yaw,
+        "nonfinite pointer observations cancel without changing the model pose");
+  input = fresh();
+  input.right_down = input.right_held = true;
+  input.width = 0;
+  Check(!gesture.Tick(view, input) && !gesture.active() && view.yaw == yaw,
+        "an unavailable viewport width cannot acquire model rotation");
+  gesture.Cancel();
+  for (const double click : {2.0, 2.2}) {
+    input = fresh();
+    input.now = click;
+    input.right_down = input.right_held = true;
+    gesture.Tick(view, input);
+    input.right_down = input.right_held = false;
+    input.right_up = true;
+    gesture.Tick(view, input);
+  }
+  Check(view.yaw == 0, "double-right-click restores model rotation");
+  input = fresh();
+  gesture.Tick(view, input);
+}
+
 void PrivateMessageAudio()
 {
   using private_message_audio::Message;
@@ -1508,6 +1645,8 @@ void PrivateMessageAudio()
 
 int main()
 {
+  OfficerPreviewGestures();
+  OfficerPreviewControlsSettings();
   PrivateMessageAudio();
   MouseNavigationGestures();
   ShipHints();

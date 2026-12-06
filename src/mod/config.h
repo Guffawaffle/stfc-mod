@@ -163,6 +163,7 @@ public:
     bool navigationorbithooks       = true;
     bool objecttracker              = true;
     bool officerpresetreorderhooks  = true;
+    bool officerpreviewhooks        = true;
     bool officersorthooks           = true;
     bool opcindicatorhooks          = true;
     bool panhooks                   = true;
@@ -227,6 +228,9 @@ public:
     // System rotation is on by default; hook installation remains a separate restart-only compatibility switch.
     bool system_camera_orbit     = true;
     bool station_camera_orbit = true;
+    // Opt-in: direct mouse controls for the officer's 3D showcase.
+    bool officer_preview_controls = false;
+    bool officer_preview_logging  = false;
     // A multiple of the station interior's own zoom-out distance, at least 1.
     float             interior_zoom_scale   = 2.0f;
     float             system_backdrop_scale = 2.0f;
