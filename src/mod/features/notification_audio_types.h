@@ -25,11 +25,16 @@ enum class NotificationSound : uint8_t {
   kSoft,
   kPing,
   kRepair,
+  kSoftGlass,
+  kBrightDing,
+  kWarmBell,
+  kTinyDing,
   kCount,
 };
 
-inline constexpr std::array<std::string_view, 10> kNotificationSoundNames{
-    "none", "default", "info", "success", "warning", "alarm", "arrival", "soft", "ping", "repair"};
+inline constexpr std::array<std::string_view, 14> kNotificationSoundNames{
+    "none", "default", "info",   "success",    "warning",     "alarm",     "arrival",
+    "soft", "ping",    "repair", "soft_glass", "bright_ding", "warm_bell", "tiny_ding"};
 static_assert(kNotificationSoundNames.size() == static_cast<size_t>(NotificationSound::kCount));
 
 inline std::string_view NotificationSoundName(NotificationSound sound)

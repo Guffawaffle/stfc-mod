@@ -1,10 +1,23 @@
 #pragma once
 
-// Actual chat callbacks and shortcut consumers. The existing dispatcher fixture
-// keeps its named chat sinks; rename only these two exports in this test TU.
+// Actual chat callbacks and shortcut consumers. Keep their exports and host services
+// separate from the existing dispatcher fixture in this test TU.
+#include "features/features.h"
+#include "features/notification_audio.h"
+
+// The binding fixture does not install features or deliver real notification audio.
+std::span<const FeatureInstallation> ChatNativeFeatureInstallations()
+{ return {}; }
+void ChatNativePlayNotificationSound(const NotificationAudioCue&, std::optional<AudioCoalescing> = std::nullopt)
+{ throw std::runtime_error("chat binding fixture must not deliver notification audio"); }
+
 #define OpenChatShortcut ChatNativeOpenShortcut
 #define ChatChannelShortcuts ChatNativeChannelShortcuts
+#define FeatureInstallations ChatNativeFeatureInstallations
+#define PlayNotificationSound ChatNativePlayNotificationSound
 #include "../src/mod/features/chat.cc"
+#undef PlayNotificationSound
+#undef FeatureInstallations
 #undef ChatChannelShortcuts
 #undef OpenChatShortcut
 

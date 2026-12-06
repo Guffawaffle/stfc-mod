@@ -281,6 +281,8 @@ void RefreshGeneralAccountIds()
 } // namespace streamer_mode
 bool IncomingPlayerAttackAvailable()
 { return false; }
+bool PrivateMessageAudioAvailable()
+{ return false; }
 #if __APPLE__
 // Notification authorization belongs to the native host, outside this catalog fixture.
 void InitializeDesktopNotifications() {}

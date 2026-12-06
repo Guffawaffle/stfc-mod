@@ -139,7 +139,9 @@ extern const Feature kInstantCargo;
 extern const Feature kChat;
 extern const Feature kChatAvatarRetention;
 extern const Feature kChatTitles;
+extern const Feature kPrivateMessageAudio;
 extern const Feature kStreamerChatPrivacy;
+bool                 PrivateMessageAudioAvailable();
 // Opens chat, or focuses side chat's input. Never swallows the key.
 void OpenChatShortcut();
 // In chat, the channel shortcuts. True when the key was used.

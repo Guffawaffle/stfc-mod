@@ -173,6 +173,7 @@ constexpr std::pair<std::string_view, NotificationAudioCue Config::Audio::*> kAu
     {"alert_victory", &Config::Audio::alert_victory},
     {"alert_defeat", &Config::Audio::alert_defeat},
     {"alert_incoming_player_attack", &Config::Audio::alert_incoming_player_attack},
+    {"alert_private_message", &Config::Audio::alert_private_message},
     {"alert_armada_created", &Config::Audio::alert_armada_created},
     {"alert_armada_battle_won", &Config::Audio::alert_armada_battle_won},
     {"alert_armada_battle_lost", &Config::Audio::alert_armada_battle_lost},

@@ -5,6 +5,7 @@
 #include "features/mouse_navigation.h"
 #include "features/officer_preview_state.h"
 #include "features/notification_audio.h"
+#include "features/private_message_audio.h"
 #include "features/ship_shortcut_hint.h"
 #include "features/toast_text.h"
 #include "reload.h"
@@ -637,12 +638,22 @@ void NotificationAudio()
     size_t            bytes;
   };
   constexpr Fixture fixtures[] = {
-      {NotificationSound::kNone, "none", 0},           {NotificationSound::kDefault, "default", 17240},
-      {NotificationSound::kInfo, "info", 18918},       {NotificationSound::kSuccess, "success", 26148},
-      {NotificationSound::kWarning, "warning", 31264}, {NotificationSound::kAlarm, "alarm", 37440},
-      {NotificationSound::kArrival, "arrival", 26146}, {NotificationSound::kSoft, "soft", 19976},
-      {NotificationSound::kPing, "ping", 8422},        {NotificationSound::kRepair, "repair", 27912},
+      {NotificationSound::kNone, "none", 0},
+      {NotificationSound::kDefault, "default", 17240},
+      {NotificationSound::kInfo, "info", 18918},
+      {NotificationSound::kSuccess, "success", 26148},
+      {NotificationSound::kWarning, "warning", 31264},
+      {NotificationSound::kAlarm, "alarm", 37440},
+      {NotificationSound::kArrival, "arrival", 26146},
+      {NotificationSound::kSoft, "soft", 19976},
+      {NotificationSound::kPing, "ping", 8422},
+      {NotificationSound::kRepair, "repair", 27912},
+      {NotificationSound::kSoftGlass, "soft_glass", 40616},
+      {NotificationSound::kBrightDing, "bright_ding", 25622},
+      {NotificationSound::kWarmBell, "warm_bell", 47672},
+      {NotificationSound::kTinyDing, "tiny_ding", 22976},
   };
+  static_assert(std::size(fixtures) == static_cast<size_t>(NotificationSound::kCount));
   for (const auto& fixture : fixtures) {
     toml::table effective;
     const auto  config =
@@ -651,7 +662,7 @@ void NotificationAudio()
     Check(NotificationSoundName(fixture.sound) == fixture.name && config->audio.alert_victory.sound == fixture.sound,
           "cue names round-trip");
     const auto data = NotificationSoundBytes(fixture.sound);
-    Check(data.size() == fixture.bytes, "cue length matches the independent pre-refactor fixture");
+    Check(data.size() == fixture.bytes, "cue length matches the reference clip");
     Check(NotificationSoundBytes(fixture.sound).data() == data.data(), "cue data stays cached");
     if (data.empty())
       continue;
@@ -665,6 +676,16 @@ void NotificationAudio()
     Check(word(4) == data.size() - 8 && word(40) == data.size() - 44, "WAV chunk lengths");
     Check(word(24) == 44100 && word(28) == 88200 && data[20] == 1 && data[22] == 1 && data[34] == 16,
           "cue data is 44.1kHz mono 16-bit PCM");
+    if (fixture.sound >= NotificationSound::kSoftGlass) {
+      Check(data[44] == 0 && data[45] == 0 && data[data.size() - 2] == 0 && data.back() == 0,
+            "single dings start and finish at zero to avoid clicks");
+      int32_t peak = 0;
+      for (size_t at = 44; at < data.size(); at += 2) {
+        const int32_t raw = data[at] | uint32_t(data[at + 1]) << 8;
+        peak              = std::max(peak, std::abs(raw < 32768 ? raw : raw - 65536));
+      }
+      Check(peak >= 8500 && peak <= 8530, "single dings have matching notification-level peaks without clipping");
+    }
   }
   // Settings parsing trims and lower-cases, so " none " is a valid name there.
   for (const auto& [name, expected] :
@@ -819,6 +840,23 @@ void UpstreamSettings()
   }
   Check(!defaults->ui.only_show_first_popup && defaults->audio.alert_victory.sound == NotificationSound::kNone,
         "popup suppression and audio cues stay opt-in");
+  Check(defaults->audio.alert_private_message.sound == NotificationSound::kNone
+            && defaults->audio.alert_private_message.source == "none",
+        "private message audio stays opt-in");
+  for (const auto value : {"'PiNg'", "'dm.wav'", "[]"}) {
+    const auto dm_audio =
+        Config::Parse(toml::parse(std::string("[audio]\nalert_private_message=") + value), effective, false);
+    const auto expected = std::string_view(value) == "'PiNg'"     ? "ping"
+                          : std::string_view(value) == "'dm.wav'" ? "dm.wav"
+                                                                  : "none";
+    Check(dm_audio->audio.alert_private_message.source == expected
+              && Value(effective, "audio", "alert_private_message") == expected,
+          "private message audio canonicalizes built-ins, retains file sources and defaults invalid types");
+    toml::table reparsed_effective;
+    const auto  roundtrip = Config::Parse(effective, reparsed_effective, false);
+    Check(roundtrip->audio.alert_private_message.source == expected,
+          "private message audio survives effective-settings roundtrip");
+  }
   Check(!defaults->ui.keep_player_ship_card_open,
         "player ship card retention stays opt-in independently of base-card retention");
   for (bool base_card : {false, true})
@@ -1574,10 +1612,42 @@ void OfficerPreviewGestures()
   gesture.Tick(view, input);
 }
 
+void PrivateMessageAudio()
+{
+  using private_message_audio::Message;
+  private_message_audio::Gate gate;
+  Check(gate.Observe({"incoming", "other"}, "local", true), "a new incoming DM can alert");
+  Check(!gate.Observe({"incoming", "other"}, "local", true), "a repeated message ID must stay silent");
+  Check(!gate.Observe({"self", "local"}, "local", true), "our own DM must stay silent");
+  Check(!gate.Observe({"muted", "other", true}, "local", true), "muted senders must stay silent");
+  Check(!gate.Observe({"muted", "other"}, "local", true), "unmuting must not replay a received DM");
+  Check(!gate.Observe({"disabled", "other"}, "local", false), "disabled audio must stay silent");
+  Check(!gate.Observe({"disabled", "other"}, "local", true), "enabling audio must not replay a received DM");
+  Check(!gate.Observe({"", "other"}, "local", true) && !gate.Observe({"unknown-sender", ""}, "local", true)
+            && !gate.Observe({"unknown-local", "other"}, "", true),
+        "unobserved message or account identities must stay silent");
+  Check(gate.Observe({"next", "other"}, "local", true), "a distinct DM remains independent of audio coalescing");
+
+  private_message_audio::Inbox inbox;
+  const auto                   before_reload = inbox.Epoch();
+  inbox.Push(before_reload, {"queued", "other"});
+  inbox.Reset();
+  inbox.Reset();
+  inbox.Push(before_reload, {"in-flight", "other"});
+  Check(inbox.Take().empty(), "reload discards queued and in-flight callbacks even after repeated reset");
+  inbox.Push(inbox.Epoch(), {"incoming", "other"});
+  const auto resumed = inbox.Take();
+  Check(resumed.size() == 1 && !gate.Observe(resumed.front(), "local", true),
+        "a reconnect duplicate must stay silent after reload");
+  Check(inbox.Take().empty(), "the frame consumes each handoff once");
+  Check(gate.Observe({"incoming", "other"}, "different-local", true), "a different account owns a fresh ID cache");
+}
+
 int main()
 {
   OfficerPreviewGestures();
   OfficerPreviewControlsSettings();
+  PrivateMessageAudio();
   MouseNavigationGestures();
   ShipHints();
   HyperthermicDecay();

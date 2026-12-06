@@ -4,10 +4,13 @@
 // default_chat_width, which open alliance side chat and set its starting width once per login.
 // Chat portrait retention keeps downloaded avatars available when chat rows are reused.
 // Streamer Mode independently masks chat names and alliance tags, including the selected personal protections.
+// [audio] alert_private_message plays a cue for new, unmuted incoming direct messages.
 
 #include "config.h"
 #include "features/chat_startup.h"
 #include "features/features.h"
+#include "features/notification_audio.h"
+#include "features/private_message_audio.h"
 #include "features/streamer_mode.h"
 #include "features/streamer_surface_cover.h"
 #include "frame.h"
@@ -36,6 +39,70 @@
 
 namespace
 {
+// --- Private message audio ---
+
+private_message_audio::Inbox private_message_inbox;
+private_message_audio::Gate  private_message_gate;
+
+void ChatService_HandleMessageReceived_Hook(auto original, ChatService* _this, ChatMessage* message)
+{
+  const auto epoch = private_message_inbox.Epoch();
+  auto       owner = il2cpp::GcHandle::Strong(message);
+  original(_this, message);
+  if (!owner)
+    return;
+  // The native postprocessor populates the sender profile used by IsMuted. History loading and local-send
+  // echoes have separate paths; this method is registered directly with the realtime receive event.
+  auto*      received   = owner.Get<ChatMessage>();
+  const auto is_private = received->TryIsPrivate();
+  if (!is_private || !is_private.value)
+    return;
+  const auto muted        = received->TryIsMuted();
+  const auto sender       = received->TrySenderId();
+  auto       sender_owner = il2cpp::GcHandle::Strong(sender ? reinterpret_cast<Il2CppObject*>(sender.value) : nullptr);
+  const auto id           = received->TryMessageId();
+  auto       id_owner     = il2cpp::GcHandle::Strong(id ? reinterpret_cast<Il2CppObject*>(id.value) : nullptr);
+  if (!muted || !sender_owner || !id_owner)
+    return;
+  private_message_inbox.Push(epoch, {il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(id_owner.Get())),
+                                     il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(sender_owner.Get())), muted.value});
+}
+
+void PrivateMessageAudioFrame()
+{
+  auto messages = private_message_inbox.Take();
+  if (messages.empty())
+    return;
+  const auto found   = UserProfileManager::TryInstance();
+  auto       manager = il2cpp::GcHandle::Strong(found ? found.value : nullptr);
+  if (!manager)
+    return;
+  const auto found_profile = manager.Get<UserProfileManager>()->TryLocalUserProfile();
+  auto       profile       = il2cpp::GcHandle::Strong(found_profile ? found_profile.value : nullptr);
+  if (!profile)
+    return;
+  const auto found_id = profile.Get<UserProfile>()->TryUserId();
+  auto       id       = il2cpp::GcHandle::Strong(found_id ? reinterpret_cast<Il2CppObject*>(found_id.value) : nullptr);
+  if (!id)
+    return;
+  const auto  local_user = il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(id.Get()));
+  const auto& cue        = Config::Get().audio.alert_private_message;
+  for (const auto& message : messages)
+    if (private_message_gate.Observe(message, local_user, cue.enabled()))
+      PlayNotificationSound(cue);
+}
+
+void ResetPrivateMessageAudio()
+{ private_message_inbox.Reset(); }
+
+bool InstallPrivateMessageAudio()
+{
+  il2cpp::HookSet hooks("PrivateMessageAudio");
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(ChatService::Class::Method<void(ChatMessage*)>("HandleMessageReceived")),
+                  ChatService_HandleMessageReceived_Hook);
+  return hooks.Commit();
+}
+
 // --- Side chat on login ---
 
 // Explicit live resets release this weak owner; static teardown must not call a stopped runtime on Windows.
@@ -1167,5 +1234,14 @@ const Feature kChat{"Chat",    &Config::Patches::chatpatches, InstallChat,
 const Feature kChatAvatarRetention{"ChatAvatarRetention", &Config::Patches::chatpatches, InstallChatAvatarRetention};
 const Feature kChatTitles{"ChatTitles", &Config::Patches::chattitledisplayhooks, InstallChatTitles,
                           nullptr,      InstallRequirement::kOptional,           ResetChatTitles};
+const Feature kPrivateMessageAudio{"PrivateMessageAudio",    &Config::Patches::chatpatches, InstallPrivateMessageAudio,
+                                   PrivateMessageAudioFrame, InstallRequirement::kOptional, ResetPrivateMessageAudio};
 const Feature kStreamerChatPrivacy{"StreamerChatPrivacy", &Config::Patches::streamermodehooks, InstallStreamerChat,
                                    StreamerChatFrame};
+
+bool PrivateMessageAudioAvailable()
+{
+  return std::ranges::any_of(FeatureInstallations(), [](const FeatureInstallation& feature) {
+    return feature.name && std::string_view(feature.name) == "PrivateMessageAudio" && feature.frame_ready;
+  });
+}
