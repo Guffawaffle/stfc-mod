@@ -1612,6 +1612,54 @@ void OfficerPreviewGestures()
   gesture.Tick(view, input);
 }
 
+void OfficerPreviewUiReadiness()
+{
+  using officer_preview::UiAcquireResult;
+  officer_preview::UiRetry retry;
+  int attempts = 0, constructions = 0;
+  bool ready = false;
+  const auto acquire = [&] {
+    ++attempts;
+    if (!ready)
+      return UiAcquireResult::kNotReady;
+    ++constructions;
+    return UiAcquireResult::kReady;
+  };
+  retry.Tick(10, acquire);
+  ready = true;
+  retry.Tick(10.5, acquire);
+  Check(attempts == 1 && constructions == 0, "delayed preview UI readiness does not search or allocate every frame");
+  retry.Tick(11, acquire);
+  retry.Tick(20, acquire);
+  Check(attempts == 2 && constructions == 1, "preview UI recovers when ready without another spawn, then stops retrying");
+
+  retry.Reset();
+  attempts = 0;
+  ready = false;
+  for (int i = 0; i < 20; ++i)
+    retry.Tick(100 + i, acquire);
+  Check(attempts == 8, "permanently unavailable preview UI exhausts a finite readiness window");
+  retry.Reset();
+  ready = true;
+  retry.Tick(130, acquire);
+  Check(attempts == 9 && constructions == 2, "spawn or reload re-arms an exhausted preview UI retry");
+
+  retry.Reset();
+  attempts = 0;
+  const auto failed = [&] {
+    ++attempts;
+    return UiAcquireResult::kFailed;
+  };
+  retry.Tick(200, failed);
+  retry.Tick(201, failed);
+  Check(attempts == 1, "UI construction failure cannot repeatedly allocate retained callback metadata");
+
+  retry.Reset();
+  retry.Tick(300, [&] { retry.Reset(); return UiAcquireResult::kReady; });
+  retry.Tick(300, acquire);
+  Check(constructions == 3, "reset during acquisition preserves the newly armed preview UI retry");
+}
+
 void PrivateMessageAudio()
 {
   using private_message_audio::Message;
@@ -1647,6 +1695,7 @@ int main()
 {
   OfficerPreviewGestures();
   OfficerPreviewControlsSettings();
+  OfficerPreviewUiReadiness();
   PrivateMessageAudio();
   MouseNavigationGestures();
   ShipHints();

@@ -1,11 +1,43 @@
 #pragma once
 
-// Game-independent officer inspection pose and pointer ownership. A gesture can start only on a fresh press.
+// Game-independent officer inspection state, UI readiness retry and pointer ownership.
 
 #include <cmath>
+#include <cstdint>
 
 namespace officer_preview
 {
+// Only missing readiness before UI/callback allocation is retryable.
+enum class UiAcquireResult { kReady, kNotReady, kFailed };
+
+class UiRetry
+{
+public:
+  // Each spawn/reload gets up to eight readiness attempts, one second apart.
+  void Reset()
+  {
+    ++generation_;
+    remaining_ = 8;
+    next_      = 0;
+  }
+  template <class Acquire> void Tick(double now, Acquire&& acquire)
+  {
+    if (!remaining_ || !std::isfinite(now) || now < next_)
+      return;
+    --remaining_;
+    next_                 = now + 1;
+    const auto generation = generation_;
+    const auto result     = acquire();
+    // Acquisition can synchronously re-arm the state through a reload.
+    if (generation == generation_ && result != UiAcquireResult::kNotReady)
+      remaining_ = 0;
+  }
+
+private:
+  double   next_ = 0;
+  uint32_t remaining_ = 8, generation_ = 0;
+};
+
 struct View {
   float yaw = 0;
 };
