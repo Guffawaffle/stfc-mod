@@ -27,7 +27,7 @@ struct ToneSegment {
   double frequency_hz;
   int    duration_ms;
 };
-// Entries follow NotificationSound; unused segments have zero duration. kNone has no tones.
+// Original cues retain their tone patterns. Single-strike dings follow them in NotificationSound.
 constexpr std::array<ToneSegment, 5> kPatterns[] = {
     {},
     {{{740, 70}, {0, 22}, {880, 85}, {0, 18}}},
@@ -40,7 +40,25 @@ constexpr std::array<ToneSegment, 5> kPatterns[] = {
     {{{1046, 95}}},
     {{{440, 70}, {0, 18}, {554, 70}, {0, 18}, {740, 140}}},
 };
-static_assert(std::size(kPatterns) == std::to_underlying(NotificationSound::kCount));
+static_assert(std::size(kPatterns) == std::to_underlying(NotificationSound::kSoftGlass));
+
+struct DingPartial {
+  double frequency_hz, amplitude, decay_seconds;
+};
+struct DingPattern {
+  int                        duration_ms;
+  std::array<DingPartial, 3> partials;
+  double                     attack_seconds, release_seconds;
+  bool                       exponential_attack;
+};
+// All partials strike together. These match the four auditioned clips; no recordings or extra files are needed.
+constexpr DingPattern kDings[] = {
+    {460, {{{1174.659, 1, .140}, {3242.060, .16, .073}, {4792.608, .035, .042}}}, .0014, .025, true},
+    {290, {{{1567.982, 1, .082}, {3135.964, .12, .050}, {4703.946, .025, .028}}}, .0014, .025, true},
+    {540, {{{1046.502, 1, .16}, {1046.502 * 2.756, .20, .095}, {1046.502 * 4.10, .055, .055}}}, .003, .045, false},
+    {260, {{{987.767, 1, .070}, {987.767 * 2, .115, .043}, {987.767 * 3.02, .030, .025}}}, .003, .032, false},
+};
+static_assert(std::size(kPatterns) + std::size(kDings) == std::to_underlying(NotificationSound::kCount));
 
 constexpr int    kSampleRate = 44100;
 constexpr double kTwoPi      = 2 * std::numbers::pi;
@@ -63,13 +81,9 @@ void AppendU32(std::vector<uint8_t>& buffer, uint32_t value)
 void AppendAscii(std::vector<uint8_t>& buffer, std::string_view value)
 { buffer.insert(buffer.end(), value.begin(), value.end()); }
 
-// A canonical 44-byte RIFF header (one PCM fmt chunk, then data) followed by the samples.
-std::vector<uint8_t> BuildWav(std::span<const ToneSegment> pattern)
+// A canonical 44-byte RIFF header (one PCM fmt chunk, then data), with capacity for the samples.
+std::vector<uint8_t> WavHeader(uint32_t sample_count)
 {
-  uint32_t sample_count = 0;
-  for (const auto& segment : pattern)
-    sample_count += static_cast<uint32_t>(SegmentSamples(segment));
-
   constexpr uint16_t channels        = 1;
   constexpr uint16_t bits_per_sample = 16;
   const uint32_t     data_bytes      = sample_count * channels * (bits_per_sample / 8);
@@ -89,6 +103,15 @@ std::vector<uint8_t> BuildWav(std::span<const ToneSegment> pattern)
   AppendU16(buffer, bits_per_sample);
   AppendAscii(buffer, "data");
   AppendU32(buffer, data_bytes);
+  return buffer;
+}
+
+std::vector<uint8_t> BuildWav(std::span<const ToneSegment> pattern)
+{
+  uint32_t sample_count = 0;
+  for (const auto& segment : pattern)
+    sample_count += static_cast<uint32_t>(SegmentSamples(segment));
+  auto buffer = WavHeader(sample_count);
 
   // A frequency of 0 is a rest. Each tone fades in over 80 samples and out over 120 (2-3 ms), which removes the
   // click a hard edge would make.
@@ -109,17 +132,45 @@ std::vector<uint8_t> BuildWav(std::span<const ToneSegment> pattern)
   }
   return buffer;
 }
+
+std::vector<uint8_t> BuildDingWav(const DingPattern& pattern)
+{
+  const auto          count = static_cast<uint32_t>((int64_t{pattern.duration_ms} * kSampleRate) / 1000);
+  std::vector<double> samples(count);
+  double              peak = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    const double t            = static_cast<double>(i) / kSampleRate;
+    const auto   attack_phase = std::sin(std::min(1.0, t / pattern.attack_seconds) * std::numbers::pi / 2);
+    const auto   attack =
+        pattern.exponential_attack ? 1 - std::exp(-t / pattern.attack_seconds) : attack_phase * attack_phase;
+    const auto tail    = std::min(1.0, (count - 1 - i) / (pattern.release_seconds * kSampleRate));
+    const auto release = std::sin(tail * std::numbers::pi / 2);
+    double     sample  = 0;
+    for (const auto& partial : pattern.partials)
+      sample += partial.amplitude * std::exp(-t / partial.decay_seconds) * std::sin(kTwoPi * partial.frequency_hz * t);
+    samples[i] = sample * attack * release * release;
+    peak       = std::max(peak, std::abs(samples[i]));
+  }
+  const auto gain   = kAmplitude / peak;
+  auto       buffer = WavHeader(count);
+  for (const auto sample : samples)
+    AppendU16(buffer, static_cast<uint16_t>(static_cast<int16_t>(std::lround(sample * gain * 32767.0))));
+  return buffer;
+}
 } // namespace
 
 std::span<const uint8_t> NotificationSoundBytes(NotificationSound sound)
 {
   const size_t index = std::to_underlying(sound);
-  if (index == 0 || index >= std::size(kPatterns))
+  if (index == 0 || index >= std::to_underlying(NotificationSound::kCount))
     return {};
-  static std::array<std::once_flag, std::size(kPatterns)>       ready;
-  static std::array<std::vector<uint8_t>, std::size(kPatterns)> buffers;
+  static std::array<std::once_flag, std::to_underlying(NotificationSound::kCount)>       ready;
+  static std::array<std::vector<uint8_t>, std::to_underlying(NotificationSound::kCount)> buffers;
   // Only the cues in use are generated.
-  std::call_once(ready[index], [index] { buffers[index] = BuildWav(kPatterns[index]); });
+  std::call_once(ready[index], [index] {
+    buffers[index] =
+        index < std::size(kPatterns) ? BuildWav(kPatterns[index]) : BuildDingWav(kDings[index - std::size(kPatterns)]);
+  });
   return buffers[index];
 }
 

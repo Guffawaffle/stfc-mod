@@ -279,6 +279,7 @@ public:
     NotificationAudioCue     alert_victory;
     NotificationAudioCue     alert_defeat;
     NotificationAudioCue     alert_incoming_player_attack;
+    NotificationAudioCue     alert_private_message;
     NotificationAudioCue     alert_armada_created;
     NotificationAudioCue     alert_armada_battle_won;
     NotificationAudioCue     alert_armada_battle_lost;

@@ -33,8 +33,10 @@
 [audio]
 # Suppress replacement while a cue plays: none, same (default), or all. Suppressed cues never queue.
 coalescing = "same"
-# Alert values accept built-ins (none/default/info/success/warning/alarm/arrival/soft/ping/repair)
-# or a local WAV/MP3 path. Relative paths follow this settings file; no network URLs are accepted.
+# Alert values accept built-ins: none/default/info/success/warning/alarm/arrival/soft/ping/repair,
+# soft_glass/bright_ding/warm_bell/tiny_ding, or a local WAV/MP3 path.
+# The four bell/ding cues are available for every alert. Relative paths follow this settings file;
+# no network URLs are accepted.
 # Clips must be at most 30 seconds and 16 MiB, including decoded audio. Missing/invalid files stay silent.
 
 # Optional notification sound; none disables the alert. Requires Toast Banner Hooks.
@@ -54,6 +56,9 @@ alert_victory = "none"
 
 # Incoming player-vs-player attacks against your own fleets.
 alert_incoming_player_attack = "none"
+
+# Incoming private messages; none disables the alert. Requires Chat Patches.
+alert_private_message = "none"
 
 # Fleet cues are independent of desktop notifications and toastbannerhooks.
 alert_fleet_arrived_in_system = "none"

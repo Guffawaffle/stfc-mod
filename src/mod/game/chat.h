@@ -83,6 +83,16 @@ struct ChatMessage : il2cpp::Object {
 
   il2cpp::CallResult<Il2CppString*> TrySenderId()
   { return TryCall<"get_SenderId", Il2CppString*>(); }
+  il2cpp::CallResult<Il2CppString*> TryMessageId()
+  { return TryCall<"get_MessageId", Il2CppString*>(); }
+  il2cpp::CallResult<bool> TryIsPrivate()
+  { return TryCall<"get_IsPrivate", bool()>(); }
+  il2cpp::CallResult<bool> TryIsMuted()
+  { return TryCall<"get_IsMuted", bool()>(); }
+};
+
+struct ChatService : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Services", "ChatService">;
 };
 
 struct ChatProfile : il2cpp::Object {
