@@ -22,6 +22,11 @@ inline il2cpp::CallResult<bool> PinchStarted(NavigationZoom*)
 #include "../src/mod/features/camera.cc"
 #undef scroll_input
 
+// These camera cases exercise native orbit constraints without the officer showcase adapter.
+void UpdateOfficerPreviewNativeConstraints(void (*original)(OrbitFrameProvider*, unity::Camera*),
+                                           OrbitFrameProvider* provider, unity::Camera* camera)
+{ original(provider, camera); }
+
 bool camera_fixture_session_suspended = false;
 bool ModSessionSuspended() noexcept
 { return camera_fixture_session_suspended; }
