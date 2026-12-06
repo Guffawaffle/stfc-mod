@@ -30,8 +30,9 @@ struct OfficerPreviewState {
   officer_preview::View             view;
   officer_preview::Gesture          gesture;
   officer_preview::OfficerPreviewUi ui;
+  officer_preview::UiRetry          ui_retry;
   unity::Vector3                    base_euler{}, applied_euler{};
-  bool        rotation_edited = false, resolve_pending = true, ui_pending = true, apply_pending = false;
+  bool        rotation_edited = false, resolve_pending = true, apply_pending = false;
   uint32_t    trace_flags    = 0;
   int32_t     zoom_frame     = -1;
   uint32_t    wheel_samples  = 0;
@@ -265,12 +266,16 @@ void OfficerPreviewFrame()
         native_state, name ? il2cpp::ToUtf8(name.value) : "<unavailable>", native.provider_owned, native.pivot_owned,
         native.target_owned);
   }
-  if (state.ui_pending) {
-    state.ui_pending = false;
-    auto owner       = il2cpp::GcHandle::Strong(unity::FindObject<OfficerShowcaseViewController>());
-    if (owner && state.ui.Ensure(owner.Get<OfficerShowcaseViewController>(), ResetOfficerView))
+  const auto ui_now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  state.ui_retry.Tick(ui_now, [&] {
+    auto owner = il2cpp::GcHandle::Strong(unity::FindObject<OfficerShowcaseViewController>());
+    if (!owner)
+      return officer_preview::UiAcquireResult::kNotReady;
+    const auto result = state.ui.Ensure(owner.Get<OfficerShowcaseViewController>(), ResetOfficerView);
+    if (result == officer_preview::UiAcquireResult::kReady)
       state.ui_owner = il2cpp::GcHandle::Weak(owner.Get());
-  }
+    return result;
+  });
   const auto focused = unity::Application::Class::TryCall<"get_isFocused", bool()>();
   const auto dialog  = ScreenManager::TryGetTopCanvas(2, true);
   const bool allowed = focused && focused.value && dialog && !dialog.value && !unity::Key::IsInputFocused();
@@ -326,7 +331,8 @@ void OfficerShowcaseStoryboard_SpawnInstance_Hook(auto original, OfficerShowcase
   auto& state = OfficerPreview();
   state.board = il2cpp::GcHandle::Weak(owner.Get());
   state.gesture.Cancel();
-  state.resolve_pending = state.ui_pending = true;
+  state.resolve_pending = true;
+  state.ui_retry.Reset();
 }
 
 struct OfficerNativeOrbitUnlock {
@@ -520,7 +526,8 @@ void ResetOfficerPreview()
   state.ui_owner.Reset();
   state.ui.Forget();
   state.rotation_edited = false;
-  state.resolve_pending = state.ui_pending = true;
+  state.resolve_pending = true;
+  state.ui_retry.Reset();
   state.apply_pending                      = false;
   state.trace_flags                        = 0;
   state.zoom_frame                         = -1;

@@ -2,6 +2,7 @@
 
 // Main-thread-only officer model controls. Forget before reload; it revokes callbacks and drops roots without UI calls.
 
+#include "features/officer_preview_state.h"
 #include "game/officer_showcase.h"
 #include "settings/native_boolean_callback.h"
 
@@ -24,15 +25,19 @@ public:
   OfficerPreviewUi(const OfficerPreviewUi&)            = delete;
   OfficerPreviewUi& operator=(const OfficerPreviewUi&) = delete;
 
-  bool Ensure(OfficerShowcaseViewController* owner, Reset reset)
+  UiAcquireResult Ensure(OfficerShowcaseViewController* owner, Reset reset)
   {
-    if (!owner || !reset || !unity::Alive(owner)) {
+    if (!reset) {
       SetVisible(false);
-      return false;
+      return UiAcquireResult::kFailed;
+    }
+    if (!owner || !unity::Alive(owner)) {
+      SetVisible(false);
+      return UiAcquireResult::kNotReady;
     }
     if (owner_.Get() == owner && ready()) {
       binding_->reset = reset;
-      return true;
+      return UiAcquireResult::kReady;
     }
     DestroyOwned();
     auto owner_root = il2cpp::GcHandle::Strong(owner);
@@ -40,14 +45,14 @@ public:
     auto font       = il2cpp::GcHandle::Strong(donor ? donor.Get<unity::TMP_Text>()->font() : nullptr);
     auto parent     = il2cpp::GcHandle::Strong(unity::CanvasRoot(owner->transform()));
     if (!unity::Alive(donor.Get()) || !unity::Alive(font.Get()) || !unity::Alive(parent.Get()))
-      return false;
+      return UiAcquireResult::kNotReady;
 
     ProvisionalObject root;
     auto*             root_rect =
         unity::CreateUiObject("CommunityMod_OfficerPreviewControls", parent.Get<unity::Transform>(), root.object);
     auto* object = root.object.Get<unity::GameObject>();
     if (!root_rect || !object || root_rect->parent() != parent.Get() || !Exclude(object))
-      return false;
+      return UiAcquireResult::kFailed;
     root_rect->Place({0, 1}, {0, 1}, {0, 1}, {0, 0}, {0, 0});
 
     ProvisionalObject reset_root;
@@ -60,7 +65,7 @@ public:
         || !image.Get<unity::Image>()->TryCall<"set_raycastTarget", void(bool)>(true)
         || !button.Get<unity::Button>()->TryCall<"set_targetGraphic">(image.Get<unity::Image>())
         || !button.Get<unity::Button>()->TryCall<"set_transition", void(int32_t)>(int32_t{0}))
-      return false;
+      return UiAcquireResult::kFailed;
     reset_rect->Place({0, 1}, {0, 1}, {0, 1}, {130, 32}, {24, -76});
     image.Get<unity::Image>()->SetColor({.08f, .20f, .27f, .96f});
 
@@ -70,13 +75,13 @@ public:
                                "Left-drag: look | Wheel: zoom | Right-drag: turn officer", 16, {600, 32}, {170, -76},
                                unity::TMP_Text::Alignment::Left);
     if (!reset_text || !hint)
-      return false;
+      return UiAcquireResult::kFailed;
 
     auto registration = std::make_unique<CallbackBinding>();
     // The harmless native method supplies signature metadata only; every executable callback entry is replaced.
     if (!registration->callback.Initialize(
             OfficerShowcaseViewController::Class::Method<void()>("UpdateLocalization").Info(), DispatchReset))
-      return false;
+      return UiAcquireResult::kFailed;
     auto* binding = registration.get();
     // Unity may retain this MethodInfo after a view is retired. Keep the schema stable and revoke its state.
     Bindings().push_back(std::move(registration));
@@ -85,10 +90,10 @@ public:
     auto event = il2cpp::GcHandle::Strong(button.Get<unity::Button>()->onClick());
     if (!listener || !event || !event.Get<unity::ButtonClickedEvent>()->AddListener(listener.Get<unity::UnityAction>())
         || !reset_object->TryCall<"SetActive", void(bool)>(true))
-      return false;
+      return UiAcquireResult::kFailed;
     auto callback_owner = il2cpp::GcHandle::Weak(owner);
     if (!callback_owner)
-      return false;
+      return UiAcquireResult::kFailed;
 
     owner_               = std::move(owner_root);
     font_                = std::move(font);
@@ -103,7 +108,7 @@ public:
     binding_->active     = true;
     reset_root.published = true;
     root.published       = true;
-    return true;
+    return UiAcquireResult::kReady;
   }
 
   void SetVisible(bool visible)
