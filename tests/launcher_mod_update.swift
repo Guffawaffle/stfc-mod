@@ -111,6 +111,16 @@ import Darwin
     try duplicates.append(duplicatePage)
     try require(try duplicates.select().map(\.tag) == ["v2.8.0", "v2.7.1", "v2.7.0", "v2.6.2", "v2.6.1"],
       "Equal publication duplicates across pages count once")
+    let fiveStableRows = [firstStable,
+      historyRow("v2.7.1", "2026-12-05T12:00:00Z"), historyRow("v2.7.0", "2026-12-04T12:00:00Z"),
+      historyRow("v2.6.2", "2026-12-03T12:00:00Z"), historyRow("v2.6.1", "2026-12-02T12:00:00Z")]
+    var publicationOrder = ModUpdateReleaseHistory.Pages()
+    try publicationOrder.append(JSONSerialization.data(withJSONObject: fiveStableRows + Array(previewRows.dropFirst(5))))
+    try require(!publicationOrder.complete && publicationOrder.publishedCount == 5,
+      "Finding five stable releases on a full page does not establish the newest publications")
+    try publicationOrder.append(JSONSerialization.data(withJSONObject: [historyRow("v2.9.0", "2026-12-08T12:00:00Z")]))
+    try require(try publicationOrder.select().map(\.tag) == ["v2.9.0", "v2.8.0", "v2.7.1", "v2.7.0", "v2.6.2"],
+      "A newer publication on page two displaces the oldest of five choices from page one")
     var conflictingPages = ModUpdateReleaseHistory.Pages()
     try conflictingPages.append(mixedPage)
     try rejects("conflicting publication across pages") {
@@ -128,6 +138,11 @@ import Darwin
     try require(boundedPages.complete && boundedPages.pageCount == 10 && !boundedPages.discoveryNote.isEmpty,
       "Discovery stops with a visible partial-result note after ten full pages")
     try rejects("eleventh release page") { try boundedPages.append(previewPage) }
+    var emptyBudgetProblem = ""
+    do { _ = try boundedPages.select() } catch { emptyBudgetProblem = error.localizedDescription }
+    try require(emptyBudgetProblem.contains(boundedPages.discoveryNote)
+      && emptyBudgetProblem.contains("No published stable releases"),
+      "No-feed final failure retains the discovery-budget note when all bounded pages are previews")
     var exhaustedHistory = ModUpdateReleaseHistory.Pages()
     for _ in 1..<ModUpdateReleaseHistory.maximumPages { try exhaustedHistory.append(previewPage) }
     try exhaustedHistory.append(JSONSerialization.data(withJSONObject: [firstStable]))

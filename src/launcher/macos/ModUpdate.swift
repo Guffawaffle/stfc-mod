@@ -254,20 +254,24 @@ enum ModUpdateReleaseHistory {
       rows = combined
       pageCount += 1
       byteCount += data.count
-      // An absent recommendation can be selectable without a date; it is not one of the five publications.
+      // An absent recommendation can be selectable without a date; it is not an observed publication.
       publishedCount = choices.filter { !$0.publishedAt.isEmpty }.count
-      if publishedCount < 5, page.count == pageSize {
+      if page.count == pageSize {
         if remainingBytes == 0 {
-          discoveryNote = "The release search reached its 8 MiB limit before finding five stable publications. Showing available release choices."
+          discoveryNote = "The release search reached its 8 MiB limit. Later pages may contain newer publications; showing available release choices."
         } else if pageCount == maximumPages {
-          discoveryNote = "The release search reached its ten-page (1000 publication) limit before finding five stable publications. Showing available release choices."
+          discoveryNote = "The release search reached its ten-page (1000 publication) limit. Later pages may contain newer publications; showing available release choices."
         }
       }
-      complete = page.count < pageSize || pageCount == maximumPages || remainingBytes == 0 || publishedCount >= 5
+      complete = page.count < pageSize || pageCount == maximumPages || remainingBytes == 0
     }
 
     func select(recommendation: Data? = nil) throws -> [ModUpdateReleaseChoice] {
-      try ModUpdateReleaseHistory.selectRows(rows, recommendation: recommendation)
+      do { return try ModUpdateReleaseHistory.selectRows(rows, recommendation: recommendation) }
+      catch {
+        guard !discoveryNote.isEmpty else { throw error }
+        throw ModUpdateFailure("\(discoveryNote) \(error.localizedDescription)")
+      }
     }
   }
 

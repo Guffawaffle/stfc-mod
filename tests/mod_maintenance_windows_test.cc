@@ -31,7 +31,9 @@ enum class Network {
   BadManifest,
   HistoryPreviews,
   HistoryPreviewsNoFeed,
-  HistoryBudget
+  HistoryBudget,
+  HistoryBudgetNoFeed,
+  HistoryLatePublication
 };
 std::filesystem::path    game;
 std::atomic<Network>     network     = Network::Full;
@@ -119,7 +121,8 @@ std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool redi
   std::string result;
   if (url == "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json") {
     Check(!redirects, "Feed discovery unexpectedly accepted asset redirects.");
-    if (mode == Network::FeedOffline || mode == Network::Offline || mode == Network::HistoryPreviewsNoFeed)
+    if (mode == Network::FeedOffline || mode == Network::Offline || mode == Network::HistoryPreviewsNoFeed
+        || mode == Network::HistoryBudgetNoFeed)
       throw std::runtime_error("Fixture recommendation service unavailable.");
     result = R"({"schema":1,"channels":{"release":"v2.6.2"},"currentChannels":{"release":"v2.6.2"}})";
   } else if (url.starts_with("https://api.github.com/repos/Guffawaffle/stfc-mod/releases?per_page=100&page=")) {
@@ -136,13 +139,23 @@ std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool redi
                                     {"v2.6.1", "2026-12-02T08:00:00Z"}})
       list.push_back({{"tag_name", tag}, {"published_at", date}, {"draft", false}, {"prerelease", false}});
     if (((mode == Network::HistoryPreviews || mode == Network::HistoryPreviewsNoFeed) && page == 1)
-        || mode == Network::HistoryBudget) {
+        || mode == Network::HistoryBudget || mode == Network::HistoryBudgetNoFeed) {
       list.clear();
       for (int i = 1; i <= 100; ++i)
         list.push_back({{"tag_name", "v2.9.0-rc." + std::to_string(i)},
                         {"published_at", "2026-12-07T08:00:00Z"},
                         {"draft", false},
                         {"prerelease", true}});
+    }
+    if (mode == Network::HistoryLatePublication) {
+      if (page == 1) {
+        for (int i = 1; i <= 95; ++i)
+          list.push_back({{"tag_name", "v2.9.0-rc." + std::to_string(i)}, {"draft", false}, {"prerelease", true}});
+      } else
+        list.push_back({{"tag_name", "v2.8.1"},
+                        {"published_at", "2026-12-07T08:00:00Z"},
+                        {"draft", false},
+                        {"prerelease", false}});
     }
     result = list.dump();
     ++history_responses;
@@ -312,6 +325,14 @@ void Commands()
   Check(reply.code == 0 && reply.value["releases"].size() == 1
             && reply.value["notes"].get<std::string>().find("search limit") != std::string::npos,
         "Exhausted history discovery silently claimed a complete stable selection.");
+  network = Network::HistoryBudgetNoFeed;
+  reply   = Command(L"--releases --json");
+  Check(reply.code != 0 && reply.value["error"].get<std::string>().find("search limit") != std::string::npos,
+        "An empty bounded search lost its explanation when the recommendation feed was offline.");
+  network = Network::HistoryLatePublication;
+  reply   = Command(L"--releases --json");
+  Check(reply.code == 0 && reply.value["releases"][0]["tag"] == "v2.8.1",
+        "Discovery assumed API page order established publication-date order.");
   network = Network::Full;
   reply   = Command(L"--check --json");
   Check(reply.code == 0 && reply.value["updateAvailable"] == false && reply.value["recommended"] == "v2.6.2",

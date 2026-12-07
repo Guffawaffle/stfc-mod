@@ -116,8 +116,8 @@ overwrite a replacement installed afterward. Retained backups and evidence are
 kept when an operation cannot finish safely.
 
 Release discovery searches up to 1,000 recent entries, including prereleases,
-within an 8 MiB metadata limit. It stops when five stable releases are found or
-the available history ends. Network failures can leave fewer choices; Refresh
+within an 8 MiB metadata limit, then selects the five most recently published
+stable releases. A search limit or network failure is shown in Notes; Refresh
 retries discovery without changing the installed files.
 
 The Windows single-DLL design still requires one intact, loadable installed or

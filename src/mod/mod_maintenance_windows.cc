@@ -58,8 +58,9 @@ namespace
   std::vector<ReleaseChoice> MaintenanceReleases(const std::function<bool()>& cancelled      = {},
                                                  std::string*                 discovery_note = nullptr)
   {
-    if (discovery_note)
-      discovery_note->clear();
+    std::string local_note;
+    auto&       note = discovery_note ? *discovery_note : local_note;
+    note.clear();
     std::string index;
     try {
       index = FetchReleaseBodyCancellable(std::string(maintenance_index), max_index_bytes, false, cancelled);
@@ -86,26 +87,31 @@ namespace
       } catch (const std::exception&) {
         if (index.empty() && releases.empty())
           throw;
-        if (discovery_note)
-          *discovery_note = "Release history is incomplete because a metadata request failed. Refresh to retry.";
+        note = "Release history is incomplete because a metadata request failed. Refresh to retry.";
         break;
       }
       if (cancelled && cancelled())
         throw std::runtime_error("Preparation cancelled; no sessions were closed.");
-      const bool last      = maintenance_detail::AppendPage(releases, received, body);
-      const auto choices   = SelectMaintenanceReleases(releases.dump(), index, 5, true);
-      const auto published = std::count_if(choices.begin(), choices.end(),
-                                           [](const auto& choice) { return !choice.published_at.empty(); });
-      if (last || published >= 5) {
+      const bool last = maintenance_detail::AppendPage(releases, received, body);
+      (void)SelectMaintenanceReleases(releases.dump(), index, 5, true);
+      // API page order does not establish publication-date order. Read the
+      // bounded history before selecting its five most recently published rows.
+      if (last) {
         complete = true;
         break;
       }
     }
     if (cancelled && cancelled())
       throw std::runtime_error("Preparation cancelled; no sessions were closed.");
-    if (!complete && discovery_note && discovery_note->empty())
-      *discovery_note = "Release history reached its bounded search limit. Older stable choices may be omitted.";
-    return SelectMaintenanceReleases(releases.dump(), index);
+    if (!complete && note.empty())
+      note = "Release history reached its bounded search limit. Additional stable choices may be omitted.";
+    try {
+      return SelectMaintenanceReleases(releases.dump(), index);
+    } catch (const std::exception& error) {
+      if (note.empty())
+        throw;
+      throw std::runtime_error(note + " " + error.what());
+    }
   }
 
   Package MaintenancePackage(std::string_view tag, const std::function<bool()>& cancelled)
