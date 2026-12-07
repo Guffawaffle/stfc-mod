@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 const Ctx = @import("ctx.zig").Ctx;
 const Lib = @import("ctx.zig").Lib;
 
-pub const revision = "80ce1f96efea22f22a472bef9254c064f7a0b56f";
+pub const revision = "9b2d24cada4896a10ee39a4ab583893ed645372e";
 
 pub const Component = struct {
     source: std.Build.LazyPath,
@@ -41,7 +41,7 @@ pub fn add(ctx: *const Ctx, json: Lib, spud: Lib, spdlog: Lib, il2cpp: Lib, zlib
     adapter_module.addCSourceFile(.{ .file = b.path("src/profiles/profile_isolation.cc"), .flags = ctx.cxxFlags("c++23", &.{}) });
     if (ctx.isWindows()) adapter_module.addCSourceFiles(.{
         .root = source,
-        .files = &.{ "adapters/windows_launcher/launcher.cc", "adapters/windows_launcher/maintenance.cc" },
+        .files = &.{ "adapters/windows_launcher/launcher.cc", "adapters/windows_launcher/maintenance.cc", "adapters/windows_launcher/panel.cc" },
         .flags = ctx.cxxFlags("c++23", &.{}),
     });
     if (ctx.isWindows()) inline for (.{ "comctl32", "uxtheme", "dwmapi" }) |library|

@@ -16,6 +16,7 @@
 #include <stfc_profiles/maintenance.h>
 #include <stfc_profiles/windows_launcher.h>
 #include <stfc_profiles/windows_maintenance.h>
+#include <stfc_profiles/windows_maintenance_panel.h>
 #endif
 
 #include <Windows.h>
@@ -2187,10 +2188,11 @@ namespace
         assembly   = OpenRegular(entry.installation.directory / L"GameAssembly.dll");
       }
     };
+    const auto maintenance = MakeMaintenancePanelOptions(entry.installation.directory);
     stfc::profiles::ShowWindowsLauncher(
         entry.installation.directory,
         [&entry]() -> std::unique_ptr<stfc::profiles::LauncherAdmission> { return std::make_unique<Admission>(entry); },
-        {module, STFC_MOD_BADGE_ICON, STFC_PROFILES_APP_ID});
+        {module, STFC_MOD_BADGE_ICON, STFC_PROFILES_APP_ID}, &maintenance);
   }
 #endif
 

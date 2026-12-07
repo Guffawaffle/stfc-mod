@@ -8,8 +8,10 @@ replacement.
 
 After normal startup, open **Update STFC Mod.lnk** beside `prime.exe`, or choose
 **Mod Settings > Updates > More options > Update & repair**. **Recover STFC
-Mod.lnk** opens the same repair view in builds with these controls. No separate
-launcher download is needed: the shortcuts use a retained copy of `version.dll`
+Mod.lnk** opens the same repair view in builds with these controls. The **Mod**
+tab in **STFC Profiles** contains the same release picker, install controls and
+verified-backup restore. No separate launcher download is needed: the shortcuts
+use a retained copy of `version.dll`
 through Windows' system DLL host.
 
 The view inspects the actual DLL, its hash and publisher, and available local
@@ -21,14 +23,22 @@ Choose one of the five most recently published stable releases, or the current
 recommendation. **Recommended** and **newest published** are separate: a stable
 hold can recommend an older release. Same-version reinstall and an explicitly
 confirmed older release are supported. Known updater issues are shown beside
-affected choices. Every selected package still requires its release manifest,
-SHA-256, publisher, source and version checks before any game closes.
+affected choices in Notes. The action changes between Install, Update, Reinstall
+and Roll back to match the selected release. Every selected package still requires
+its release manifest, SHA-256, publisher, source and version checks before any
+game closes.
 
 After download and verification, review the ordinary and named sessions that
 will close. The coordinator rechecks the installation and session set, requests
 normal closure, then installs once under exclusive access. It reopens only the
 captured sessions when that release supports reopening. A refused close prevents
 installation. Cancellation before commit keeps the installed files.
+
+The Profiles and Mod tabs share a fixed window. Changing the selected release,
+status or progress does not move the controls; long details scroll. Profile
+launches and catalog changes remain separate from installation maintenance.
+After replacing the DLL, reopen the refreshed Profiles shortcut before launching
+another profile through that window.
 
 **Restore verified backup** remains a separate offline operation. Its history
 must still match the verified local backup. An unavailable backup does not
@@ -78,6 +88,8 @@ Open the existing Mac launcher update panel, expand **More options**, refresh
 recent releases and prepare the selected reinstall. The same signed/notarized
 package engine handles ordinary updates, same-version reinstalls and explicitly
 selected older releases. Normal update checks still never offer a downgrade.
+The Profiles sheet also offers a **Mod** tab with these shared controls and uses
+the game selected in that Profiles sheet.
 The game must be closed before installation; these controls do not automatically
 close Mac game sessions.
 

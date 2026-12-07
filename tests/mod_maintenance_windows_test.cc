@@ -360,6 +360,37 @@ void HandoffWithoutOutput()
   CloseHandle(output);
 }
 
+void MaintenancePanelProducer()
+{
+  network                     = Network::Full;
+  installed                   = "2.8.0";
+  observed_state              = "signed";
+  backup_available            = false;
+  const auto prior_reinstalls = reinstalls.load();
+  const auto options          = mod_updates::windows::MakeMaintenancePanelOptions(game);
+  auto       snapshot         = options.inspect([] { return false; });
+  const auto selected =
+      std::find_if(snapshot.choices.begin(), snapshot.choices.end(), [](const auto& row) { return row.selected; });
+  const auto current = std::find_if(snapshot.choices.begin(), snapshot.choices.end(),
+                                    [](const auto& row) { return row.key == "v2.8.0"; });
+  Check(selected != snapshot.choices.end() && selected->key == "v2.6.2"
+            && selected->action_label == "Roll back selected release"
+            && selected->confirmation.find("Roll back from 2.8.0 to 2.6.2") != std::string::npos,
+        "The panel confused the held recommendation with an automatic upgrade.");
+  Check(current != snapshot.choices.end() && current->action_label == "Reinstall selected release"
+            && !current->notes.empty() && reinstalls == prior_reinstalls,
+        "The panel lost same-version reinstall or prepared an install during inspection.");
+  network = Network::Offline;
+  installed.clear();
+  observed_state   = "missing";
+  backup_available = true;
+  snapshot         = options.inspect([] { return false; });
+  Check(snapshot.choices.empty() && snapshot.backup_key == "backup-identity"
+            && snapshot.backup_confirmation.find("2.6.2") != std::string::npos
+            && snapshot.installed.find("missing") != std::string::npos && reinstalls == prior_reinstalls,
+        "The producer hid its verified offline backup when online discovery and installed DLL were absent.");
+}
+
 using Geometry = std::map<int, RECT>;
 Geometry Capture(HWND window)
 {
@@ -379,7 +410,7 @@ void Unchanged(HWND window, const Geometry& before)
     Check(EqualRect(&rectangle, &current), "Dynamic maintenance content shifted a control.");
   }
 }
-HWND Confirmation(const wchar_t* title = L"Reinstall STFC Mod")
+HWND Confirmation(const wchar_t* title = L"Confirm installation")
 {
   const auto window = FindWindowW(L"#32770", title);
   DWORD      pid    = 0;
@@ -404,7 +435,7 @@ void Window(std::string_view mode)
   auto               controller = std::async(std::launch::async, [&] {
     HWND window = nullptr;
     try {
-      Wait([&] { return (window = FindWindowW(L"STFCModMaintenanceV1", nullptr)) != nullptr; },
+      Wait([&] { return (window = FindWindowW(L"STFCProfilesMaintenancePanelV1", nullptr)) != nullptr; },
            "The real maintenance window was not created.");
       Wait([&] { return IsWindowVisible(window); }, "Maintenance remained hidden after inherited SW_HIDE.");
       const auto geometry = Capture(window);
@@ -426,9 +457,8 @@ void Window(std::string_view mode)
             hold_backup  = mode == "backup-close";
             allow_backup = !hold_backup.load();
             PostMessageW(window, WM_COMMAND, MAKEWPARAM(509, BN_CLICKED), 0);
-            Wait([] { return Confirmation(L"Restore verified backup") != nullptr; },
-                 "Backup confirmation did not open.");
-            PostMessageW(Confirmation(L"Restore verified backup"), WM_COMMAND, IDOK, 0);
+            Wait([] { return Confirmation(L"Restore backup") != nullptr; }, "Backup confirmation did not open.");
+            PostMessageW(Confirmation(L"Restore backup"), WM_COMMAND, IDOK, 0);
             Wait([&] { return backups == attempt; }, "Verified local restore did not reach coordinated admission.");
             Check(!FindWindowW(L"STFCModRecoveryV1", nullptr), "Restore created the nested legacy recovery window.");
             if (mode == "backup-close") {
@@ -475,7 +505,7 @@ void Window(std::string_view mode)
                   "External show did not recover the real hidden maintenance window.");
             Check(mod_updates::windows::RunMaintenanceCommand(L"--resume") == 0,
                   "Resume did not reveal the existing view.");
-            Check(FindWindowW(L"STFCModMaintenanceV1", nullptr) == window && observations == 1,
+            Check(FindWindowW(L"STFCProfilesMaintenancePanelV1", nullptr) == window && observations == 1,
                   "Duplicate activation repeated maintenance preparation.");
           } else if (mode == "duplicate") {
             hold_reinstall  = true;
@@ -502,7 +532,7 @@ void Window(std::string_view mode)
       allow_backup     = true;
       if (const auto confirmation = Confirmation())
         PostMessageW(confirmation, WM_COMMAND, IDCANCEL, 0);
-      if (const auto confirmation = Confirmation(L"Restore verified backup"))
+      if (const auto confirmation = Confirmation(L"Restore backup"))
         PostMessageW(confirmation, WM_COMMAND, IDCANCEL, 0);
       if (window)
         PostMessageW(window, WM_CLOSE, 0, 0);
@@ -558,13 +588,7 @@ try {
   }
   fixture::Commands();
   fixture::HandoffCommands();
-  for (const auto width : {620, 760, 822, 886})
-    for (const auto height : {420, 480, 520, 576})
-      for (const auto& control : mod_updates::windows::MaintenancePlacements(width, height))
-        if (control.id != 503)
-          fixture::Check(control.x >= 0 && control.y >= 0 && control.width > 0 && control.height >= 20
-                             && control.x + control.width <= width && control.y + control.height <= height,
-                         "Compact repair layout clips a control or footer action.");
+  fixture::MaintenancePanelProducer();
   for (const auto* mode : {L"layout", L"offline", L"cancel", L"confirm-cancel", L"reveal", L"duplicate",
                            L"backup-repeat", L"backup-close", L"no-console-handoff"})
     fixture::Child(mode);

@@ -16,8 +16,15 @@ The picker marks both the existing setup and named profiles as running when it
 detects them in the selected installation. It checks again before launching to
 avoid starting the same setup twice. Session status updates automatically.
 Refresh also reloads the catalog without launching a game.
-A stale link refuses to launch
-through different installed mod bytes; starting the game normally refreshes it.
+
+Choose the **Mod** tab to inspect installed mod files, select a published release,
+update or reinstall it, or restore a matching verified local backup. It uses the
+same maintenance panel as the **Recover STFC Mod** and **Update STFC Mod** links.
+Opening this tab leaves game sessions running; installation still requires the
+normal signed-package verification and session confirmation. After replacing the
+DLL, close this window and reopen the refreshed Profiles shortcut for further
+profile launches. A stale link refuses to launch through different installed mod
+bytes; starting the game normally refreshes it.
 
 Named game windows show the catalog name captured at admission, for example
 `[Second account] Star Trek Fleet Command`. Immutable profile IDs still select
@@ -72,6 +79,8 @@ claiming isolated-profile readiness.
 The Windows picker and maintenance window use the Mac launcher's navy/pale
 surfaces, cyan primary action and font hierarchy. Their game-folder paths share
 one selectable footer slot below the buttons, including compact layouts.
+The Profiles/Mod navigation and action slots remain reserved throughout an
+operation; active installation work prevents switching into profile launch work.
 Loading, selection, progress, errors, retry and completion keep the same window
 and control rectangles. Long diagnostics scroll within reserved space; table
 columns, selection and scroll position remain stable.

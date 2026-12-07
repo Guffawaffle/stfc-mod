@@ -10,6 +10,11 @@ import SwiftUI
   private var maintenanceController: ModUpdateController?
   private var maintenanceWindow: NSWindow?
   private var commandJSON = false
+  weak var guiUpdateController: ModUpdateController?
+
+  private var maintenanceBusy: Bool {
+    maintenanceController?.busy == true || guiUpdateController?.busy == true
+  }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     !Self.maintenanceRequested
@@ -97,10 +102,10 @@ import SwiftUI
     try? FileHandle.standardOutput.write(contentsOf: data)
   }
 
-  func windowShouldClose(_ sender: NSWindow) -> Bool { maintenanceController?.busy != true }
+  func windowShouldClose(_ sender: NSWindow) -> Bool { !maintenanceBusy }
   func windowWillClose(_ notification: Notification) { NSApplication.shared.terminate(nil) }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    maintenanceController?.busy == true ? .terminateCancel : .terminateNow
+    maintenanceBusy ? .terminateCancel : .terminateNow
   }
   func applicationWillTerminate(_ notification: Notification) {
     if let update = maintenanceController {
@@ -126,6 +131,7 @@ struct STFC_Community_Patch_LauncherApp: App {
       } else {
         ContentView()
           .environmentObject(modUpdate)
+          .onAppear { appDelegate.guiUpdateController = modUpdate }
           .frame(minWidth: 360, minHeight: 360)
       }
     }

@@ -1232,6 +1232,19 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     report("Not checked", "Check for updates on the selected channel.")
   }
 
+  func selectedGameChanged() {
+    guard !busy, !installed else { return }
+    let oldPreparation = prepared
+    prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = false
+    original = nil; originalInfoHash = nil; trustedTeam = nil; target = nil
+    previous = nil; checkSucceeded = false
+    recoveryProblem = "Open Mod to inspect the verified backup for the selected game."
+    report("Game selection changed", "Check for updates or prepare a signed reinstall for the selected game.")
+    if let oldPreparation {
+      _ = Task.detached { try? oldPreparation.workspace.removeIfOwned() }
+    }
+  }
+
   private func validateRunningRelease(_ choice: ModUpdateRecoveryChoice) throws {
     let current = choice.record.current.release
     guard current.channel == channel, current.tag == installedTag,
@@ -1469,27 +1482,45 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   }
 }
 
+enum ModUpdatePanelPresentation: Equatable { case sheet, embedded }
+
+@MainActor
 struct ModUpdatePanel: View {
   @Environment(\.dismiss) private var dismiss
   @ObservedObject var update: ModUpdateController
   let gameApp: @MainActor () throws -> URL
   var closeWindow: (() -> Void)? = nil
+  var presentation: ModUpdatePanelPresentation = .sheet
   @State private var confirmApply = false
   @State private var installSelection: ModUpdateInstallChoice?
   @State private var restoreSelection: ModUpdateRecoveryChoice?
   @State private var moreOptions = false
   @State private var selectedRelease = ""
 
+  private var preferredRelease: String {
+    if let tag = update.candidate?.tag, update.releases.contains(where: { $0.tag == tag }) { return tag }
+    return update.releases.first(where: { $0.recommended })?.tag ?? update.releases.first?.tag ?? ""
+  }
+
   var body: some View {
+    Group {
+      if presentation == .sheet { panel.interactiveDismissDisabled(update.busy) }
+      else { panel }
+    }
+  }
+
+  private var panel: some View {
     VStack(alignment: .leading, spacing: 14) {
       Text("Mod update").font(.title2.bold())
+        .frame(height: 28, alignment: .leading)
       HStack(alignment: .center) {
         VStack(alignment: .leading, spacing: 4) {
-          Text(LauncherBuildIdentity.displayVersion).foregroundStyle(.secondary)
-          Text(update.status).accessibilityAddTraits(.updatesFrequently)
+          Text(LauncherBuildIdentity.displayVersion).foregroundStyle(.secondary).lineLimit(1)
+          Text(update.status).lineLimit(2).help(update.status)
+            .accessibilityAddTraits(.updatesFrequently)
         }
         Spacer()
-        Button(update.primaryLabel) {
+        Button {
           if update.installed { update.reopen() }
           else if update.inspected {
             restoreSelection = nil
@@ -1498,8 +1529,11 @@ struct ModUpdatePanel: View {
           }
           else if update.candidate != nil { Task { await update.download() } }
           else { Task { await update.check(gameApp: try? gameApp()) } }
+        } label: {
+          Text(update.primaryLabel).frame(width: 88)
         }.disabled(!update.primaryEnabled).keyboardShortcut(.defaultAction)
       }
+      .frame(height: 58)
       if ModUpdatePreferences.channelSelectionEnabled {
         Picker("Update channel", selection: Binding(get: { update.subscription }, set: { update.setSubscription($0) })) {
           Text("Release").tag(ModUpdateChannel.release)
@@ -1508,93 +1542,47 @@ struct ModUpdatePanel: View {
         Text(update.subscription == .pre ? "Includes stable releases and newer previews." : "Stable releases only.")
           .font(.caption).foregroundStyle(.secondary)
       }
-      if let value = update.progress { ProgressView(value: value) }
-      else if update.busy { ProgressView().controlSize(.small) }
+      ZStack {
+        if let value = update.progress { ProgressView(value: value) }
+        else if update.busy { ProgressView().controlSize(.small) }
+        else { Color.clear }
+      }.frame(height: 20)
       Text("Quit the selected game before installing. Profile data and settings are preserved.")
-        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      DisclosureGroup("More options", isExpanded: $moreOptions) {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 12) {
-            Text(update.details).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if !update.applyProblem.isEmpty { Text(update.applyProblem).font(.caption).foregroundStyle(.secondary) }
-            HStack {
-              if let url = update.releaseNotesURL { Link("Release notes", destination: url) }
-              Spacer()
-              Button("Check again") {
-                Task { await update.check(gameApp: try? gameApp()) }
-              }.disabled(update.busy || update.installed)
-            }
-            if update.channel == nil {
-              Text("Local, CI and DEV builds can inspect signed packages. Applying requires an installed signed Release or Pre launcher.")
-                .font(.caption).foregroundStyle(.secondary)
-            }
-            Divider()
-            Text("Reinstall a signed release").fontWeight(.medium)
-            Text("Choose from the five most recent stable releases and the current recommendation. Reinstalling the same or an older release is explicit; ordinary update checks never downgrade.")
-              .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if !update.releases.isEmpty {
-              Picker("Release", selection: $selectedRelease) {
-                ForEach(update.releases) { release in
-                  Text(release.tag + (release.recommended ? " · Recommended" : "")
-                    + (release.tag == update.installedTag ? " · Installed" : "")).tag(release.tag)
-                }
-              }.disabled(update.busy || update.installed)
-              if let release = update.releases.first(where: { $0.tag == selectedRelease }), !release.publishedAt.isEmpty {
-                Text("Published: \(release.publishedAt)").font(.caption).foregroundStyle(.secondary)
-              }
-            }
-            if !update.historyProblem.isEmpty {
-              Text(update.historyProblem).font(.caption).foregroundStyle(.secondary)
-            }
-            HStack {
-              Button("Refresh releases") { Task { await update.refreshHistory() } }
-              Spacer()
-              Button("Prepare reinstall…") {
-                Task { await update.selectRelease(selectedRelease, gameApp: try? gameApp()) }
-              }.disabled(selectedRelease.isEmpty || update.releases.isEmpty)
-            }.disabled(update.busy || update.installed)
-            Divider()
-            if let previous = update.previous {
-              HStack {
-                Text("Previous: \(previous.tag)")
-                Spacer()
-                Button("Restore…") {
-                  installSelection = nil
-                  restoreSelection = previous
-                  confirmApply = true
-                }.disabled(update.busy || update.installed)
-              }
-            } else {
-              Text("No previous verified version").fontWeight(.medium)
-              Text(update.recoveryProblem).font(.caption).foregroundStyle(.secondary)
-            }
-            if update.needsOfficialDownloads {
-              Link("Official downloads", destination: update.officialDownloadsURL)
-              Text("If local restore is unavailable, download and reinstall a signed launcher. Your profiles are stored separately.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-          }.padding(.top, 8)
-        }.frame(maxHeight: 280)
+        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        .frame(height: 34, alignment: .topLeading)
+      if presentation == .sheet {
+        DisclosureGroup("More options", isExpanded: $moreOptions) { maintenanceOptions }
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      } else {
+        maintenanceOptions
       }
       HStack {
-        if update.canCancel { Button("Cancel transfer") { update.cancel() }.keyboardShortcut(.cancelAction) }
+        Button("Cancel transfer") { update.cancel() }
+          .disabled(!update.canCancel).opacity(update.canCancel ? 1 : 0)
+          .accessibilityHidden(!update.canCancel).keyboardShortcut(.cancelAction)
         Spacer()
-        if update.busy { Button("Done") {}.disabled(true) }
-        else { Button("Done") { if let closeWindow { closeWindow() } else { dismiss() } }.keyboardShortcut(.cancelAction) }
-      }
+        if presentation == .sheet {
+          Button("Done") {
+            guard !update.busy else { return }
+            if let closeWindow { closeWindow() } else { dismiss() }
+          }.disabled(update.busy).keyboardShortcut(.cancelAction)
+        }
+      }.frame(height: 30)
     }
-    .padding(24).frame(width: 560)
+    .padding(presentation == .sheet ? 24 : 0)
+    .frame(width: presentation == .sheet ? 560 : nil, height: presentation == .sheet ? 620 : nil)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .task {
       await update.refreshRecovery(gameApp: try? gameApp())
       if update.releases.isEmpty { await update.refreshHistory() }
     }
     .onChange(of: update.releases) { _, releases in
       if !releases.contains(where: { $0.tag == selectedRelease }) {
-        selectedRelease = releases.first(where: { $0.recommended })?.tag ?? releases.first?.tag ?? ""
+        selectedRelease = preferredRelease
       }
     }
     .onAppear {
-      selectedRelease = update.releases.first(where: { $0.recommended })?.tag ?? update.releases.first?.tag ?? ""
+      if !update.releases.contains(where: { $0.tag == selectedRelease }) { selectedRelease = preferredRelease }
     }
     .alert(restoreSelection.map { "Restore \($0.tag)?" }
       ?? installSelection.map { "\(update.explicitRepair ? "Reinstall" : "Install") \($0.tag)?" }
@@ -1614,6 +1602,79 @@ struct ModUpdatePanel: View {
         Text("Quit the selected game first. The launcher will replace its complete app and keep a backup. Reopen the launcher afterward. Your profile data and TOML files are preserved.")
       }
     }
+  }
+
+  private var maintenanceOptions: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        Text("Reinstall a signed release").fontWeight(.medium)
+          .frame(height: 22, alignment: .leading)
+        Picker("Release", selection: $selectedRelease) {
+          Text(update.releases.isEmpty ? "Refresh releases to choose a version" : "Choose a release").tag("")
+          ForEach(update.releases) { release in
+            Text(release.tag + (release.recommended ? " · Recommended" : "")
+              + (release.tag == update.installedTag ? " · Installed" : "")).tag(release.tag)
+          }
+        }
+        .frame(height: 30).disabled(update.busy || update.installed || update.releases.isEmpty)
+        HStack {
+          Button("Refresh releases") { Task { await update.refreshHistory() } }
+          Spacer()
+          Button("Prepare reinstall…") {
+            Task { await update.selectRelease(selectedRelease, gameApp: try? gameApp()) }
+          }.disabled(selectedRelease.isEmpty || update.releases.isEmpty)
+        }.frame(height: 28).disabled(update.busy || update.installed)
+        Text(update.releases.first(where: { $0.tag == selectedRelease }).map {
+          $0.publishedAt.isEmpty ? " " : "Published: \($0.publishedAt)"
+        } ?? " ")
+        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        .frame(height: 16, alignment: .leading)
+        ScrollView {
+          Text(update.historyProblem.isEmpty
+            ? "Choose from the five most recent stable releases and the current recommendation. Reinstalling the same or an older release is explicit; ordinary update checks never downgrade."
+            : update.historyProblem)
+            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(height: 46)
+        Divider()
+        ScrollView {
+          Text(update.details + (update.applyProblem.isEmpty ? "" : "\n\n" + update.applyProblem)
+            + (update.channel == nil
+              ? "\n\nLocal, CI and DEV builds can inspect signed packages. Applying requires an installed signed Release or Pre launcher."
+              : ""))
+            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(height: 92)
+        HStack {
+          if let url = update.releaseNotesURL { Link("Release notes", destination: url) }
+          else { Text("Release notes").foregroundStyle(.secondary) }
+          Spacer()
+          Button("Check again") { Task { await update.check(gameApp: try? gameApp()) } }
+            .disabled(update.busy || update.installed)
+        }.frame(height: 28)
+        Divider()
+        HStack {
+          Text(update.previous.map { "Previous: \($0.tag)" } ?? "No previous verified version")
+            .lineLimit(1)
+          Spacer()
+          Button("Restore…") {
+            guard let previous = update.previous else { return }
+            installSelection = nil
+            restoreSelection = previous
+            confirmApply = true
+          }.disabled(update.busy || update.installed || update.previous == nil)
+        }.frame(height: 28)
+        ScrollView {
+          Text(update.previous == nil ? update.recoveryProblem : "The verified local backup can be restored without downloading a release.")
+            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(height: 34)
+        Link("Official downloads", destination: update.officialDownloadsURL)
+        Text("If local restore is unavailable, download and reinstall a signed launcher. Your profiles are stored separately.")
+          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }.padding(.top, presentation == .sheet ? 8 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 #endif

@@ -7,6 +7,13 @@
 #include <string>
 #include <string_view>
 
+#if STFC_PROFILES_HOST
+namespace stfc::profiles
+{
+struct WindowsMaintenancePanelOptions;
+}
+#endif
+
 namespace mod_updates::windows
 {
 inline constexpr uint32_t kScienceProbeExitCode = 0x53544643;
@@ -35,6 +42,9 @@ bool        MaintenanceRequiresHandoff();
 void        AwaitMaintenanceHostExit(uint32_t process_id, uint64_t created);
 bool        ShowMaintenance();
 void        RunMaintenanceWindow();
+#if STFC_PROFILES_HOST
+stfc::profiles::WindowsMaintenancePanelOptions MakeMaintenancePanelOptions(const std::filesystem::path& game);
+#endif
 std::string RestoreMaintenanceBackup(const std::filesystem::path& game_directory, std::string_view expected_identity);
 
 // Empty when this module cannot be bound to version.dll beside the current prime.exe.

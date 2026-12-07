@@ -196,6 +196,10 @@ enum ProfileCoordinator {
 @MainActor
 struct ProfilesPreviewView: View {
   @Environment(\.dismiss) private var dismiss
+  @EnvironmentObject private var modUpdate: ModUpdateController
+  private enum Pane: Hashable { case profiles, mod }
+  @State private var pane: Pane = .profiles
+  @State private var modPageLoaded = false
   @State private var profiles: [LaunchProfile] = []
   @State private var selectedID = ""
   @State private var newName = ""
@@ -211,27 +215,94 @@ struct ProfilesPreviewView: View {
 
   private var selected: LaunchProfile? { profiles.first { $0.id == selectedID } }
   private var gameDirectory: URL? { gameApp?.appendingPathComponent("Contents/MacOS", isDirectory: true) }
+  private var operationBusy: Bool { busy || modUpdate.busy }
+  private var profileActionsDisabled: Bool { operationBusy || modUpdate.installed }
+  private var paneSelection: Binding<Pane> {
+    Binding(get: { pane }, set: { value in
+      guard !operationBusy, !modUpdate.installed else { return }
+      if value == .mod {
+        let refreshRecovery = modPageLoaded
+        modPageLoaded = true
+        if refreshRecovery { Task { await modUpdate.refreshRecovery(gameApp: gameApp) } }
+      }
+      pane = value
+    })
+  }
 
   var body: some View {
     VStack(spacing: 16) {
-      ScrollView {
-        profileControls
-          .frame(maxWidth: .infinity, alignment: .leading)
+      Picker("View", selection: paneSelection) {
+        Text("Profiles").tag(Pane.profiles)
+        Text("Mod").tag(Pane.mod)
       }
-      HStack {
-        Spacer()
-        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+      .pickerStyle(.segmented)
+      .disabled(operationBusy || modUpdate.installed)
+      ZStack {
+        ScrollView {
+          profileControls
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .disabled(profileActionsDisabled || pane != .profiles)
+        .opacity(pane == .profiles ? 1 : 0)
+        .allowsHitTesting(pane == .profiles)
+        .accessibilityHidden(pane != .profiles)
+        if modPageLoaded {
+          ModUpdatePanel(update: modUpdate, gameApp: modUpdateGameApp, presentation: .embedded)
+            .disabled(pane != .mod)
+            .opacity(pane == .mod ? 1 : 0)
+            .allowsHitTesting(pane == .mod)
+            .accessibilityHidden(pane != .mod)
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      VStack(spacing: 10) {
+        HStack {
+          Text("Game")
+          Text(gameApp?.path ?? "Choose Star Trek Fleet Command.app")
+            .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            .foregroundStyle(.secondary)
+          Spacer(minLength: 0)
+          Button("Choose Game…") { chooseGame() }.disabled(profileActionsDisabled)
+        }
+        .frame(height: 28)
+        HStack {
+          Spacer()
+          Button("Done") { if !operationBusy { dismiss() } }
+            .disabled(operationBusy).keyboardShortcut(.cancelAction)
+        }
+        .frame(height: 28)
       }
     }
     .padding(24)
     .frame(width: 590, height: 560)
-    .disabled(busy)
-    .interactiveDismissDisabled(busy)
+    .interactiveDismissDisabled(operationBusy)
     .task {
       gameApp = ProfileCoordinator.installedGameApp()
+      if modUpdate.busy || modUpdate.installed { showModPage() }
       await refresh()
     }
     .onChange(of: selectedID) { _ in refreshBrowserDescription() }
+    .onChange(of: gameApp) { old, selected in
+      guard let old, old.resolvingSymlinksInPath().standardizedFileURL
+        != selected?.resolvingSymlinksInPath().standardizedFileURL else { return }
+      // A queued refresh must inspect the current selection, not an earlier onChange value.
+      if pane == .mod { Task { await modUpdate.refreshRecovery(gameApp: gameApp) } }
+    }
+    .onChange(of: modUpdate.busy) { _, value in if value { showModPage() } }
+    .onChange(of: modUpdate.installed) { _, value in if value { showModPage() } }
+  }
+
+  private func showModPage() {
+    modPageLoaded = true
+    pane = .mod
+  }
+
+  private func modUpdateGameApp() throws -> URL {
+    guard !busy else { throw ModUpdateFailure("Wait for the profile operation to finish first.") }
+    guard let gameApp, ProfileCoordinator.isGameApp(gameApp) else {
+      throw ModUpdateFailure("Choose an installed game before updating or repairing the mod.")
+    }
+    return gameApp.resolvingSymlinksInPath().standardizedFileURL
   }
 
   private var profileControls: some View {
@@ -252,14 +323,6 @@ struct ProfilesPreviewView: View {
           Spacer(minLength: 0)
           Button("Sign-in Browser…") { configureBrowser() }.disabled(selected == nil)
         }
-      }
-      HStack {
-        Text("Game")
-        Text(gameApp?.path ?? "Choose Star Trek Fleet Command.app")
-          .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-          .foregroundStyle(.secondary)
-        Spacer(minLength: 0)
-        Button("Choose Game…") { chooseGame() }
       }
       HStack {
         Button("Launch Profile") { launchProfile() }
@@ -358,7 +421,7 @@ struct ProfilesPreviewView: View {
 
   private func createProfile() {
     let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !name.isEmpty, !busy else { return }
+    guard !name.isEmpty, !profileActionsDisabled else { return }
     busy = true
     status = ""
     problem = ""
@@ -382,6 +445,7 @@ struct ProfilesPreviewView: View {
   }
 
   private func chooseGame() {
+    guard !profileActionsDisabled else { return }
     let panel = NSOpenPanel()
     panel.title = "Choose Star Trek Fleet Command.app"
     panel.canChooseFiles = true
@@ -389,9 +453,15 @@ struct ProfilesPreviewView: View {
     panel.allowsMultipleSelection = false
     panel.allowedContentTypes = [.applicationBundle]
     guard panel.runModal() == .OK, let app = panel.url else { return }
+    // The open panel runs a nested event loop, where shared maintenance can become busy.
+    guard !profileActionsDisabled else { return }
     guard ProfileCoordinator.isGameApp(app) else {
       problem = "Choose Star Trek Fleet Command.app containing the game executable."
       return
+    }
+    if gameApp?.resolvingSymlinksInPath().standardizedFileURL
+      != app.resolvingSymlinksInPath().standardizedFileURL {
+      modUpdate.selectedGameChanged()
     }
     gameApp = app
     status = ""
@@ -400,7 +470,7 @@ struct ProfilesPreviewView: View {
   }
 
   private func launchProfile() {
-    guard let profile = selected, profile.state == "active", let app = gameApp, !busy else { return }
+    guard let profile = selected, profile.state == "active", let app = gameApp, !profileActionsDisabled else { return }
     busy = true
     problem = ""
     diagnostics = ""
@@ -430,7 +500,7 @@ struct ProfilesPreviewView: View {
   }
 
   private func openProfileFolder() {
-    guard let profile = selected, let directoryURL = profile.modFiles?.directoryURL, !busy else {
+    guard let profile = selected, let directoryURL = profile.modFiles?.directoryURL, !profileActionsDisabled else {
       problem = "Could not locate the profile folder."
       return
     }
@@ -453,7 +523,7 @@ struct ProfilesPreviewView: View {
   private enum LifecycleAction: Equatable { case archive, restore, delete }
 
   private func changeProfile(_ action: LifecycleAction) {
-    guard let profile = selected, !busy else { return }
+    guard let profile = selected, !profileActionsDisabled else { return }
     let archived = profile.state == "archived"
     guard (action == .archive && !archived) || (action != .archive && archived) else { return }
     if action != .restore {
@@ -514,7 +584,7 @@ struct ProfilesPreviewView: View {
   }
 
   private func configureBrowser() {
-    guard let profile = selected, profile.state == "active", !busy else { return }
+    guard let profile = selected, profile.state == "active", !profileActionsDisabled else { return }
     do {
       _ = try ProfileBrowserPrompt.choice(for: profile, configure: true)
       refreshBrowserDescription()
