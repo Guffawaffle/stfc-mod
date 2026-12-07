@@ -34,12 +34,13 @@ void                                      DownloadScienceRelease();
 bool                                      InstallAvailable();
 void                                      ConfirmInstall();
 void                                      RestartAllSessions();
+void                                      ManageInstallation();
 void                                      DownloadFrame();
 mod_settings::ActionSetting::Presentation PrimaryUpdateAction();
 void                                      RunPrimaryUpdateAction();
-enum class PrimaryUpdateCommand { None, Check, Download, CurrentRelease, Restart, ViewRelease };
+enum class PrimaryUpdateCommand { None, Check, Download, CurrentRelease, Restart, ViewRelease, ShowReview };
 struct PrimaryUpdateState {
-  bool        frame_available = false, closing = false, working = false, checking = false;
+  bool        frame_available = false, closing = false, working = false, checking = false, review_pending = false;
   bool        windows = false, staged = false, has_release = false, published = true;
   bool        can_download = false, can_check = false;
   Channel     channel = Channel::Release;
@@ -59,6 +60,8 @@ inline PrimaryUpdateDecision DecidePrimaryUpdate(const PrimaryUpdateState& state
     return {Command::None, {"Mod update", "", "Unavailable", false}};
   if (state.closing)
     return {Command::None, {"Mod update", "", value("Restarting…"), false}};
+  if (state.review_pending)
+    return {Command::ShowReview, {"Mod update", "Show window", value("Waiting for your review"), true}};
   if (state.working)
     return {Command::None, {"Mod update", "", value(state.operation_status), false}};
   if (state.checking)

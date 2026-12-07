@@ -35,6 +35,46 @@ import Darwin
       cancelled.cancel()
     }
     #endif
+    func historyRow(_ tag: String, _ date: String, draft: Bool = false, prerelease: Bool = false) -> [String: Any] {
+      ["tag_name": tag, "published_at": date, "draft": draft, "prerelease": prerelease]
+    }
+    let history = try JSONSerialization.data(withJSONObject: [
+      historyRow("v2.7.0", "2026-12-04T04:58:20Z"), historyRow("v2.8.0", "2026-12-06T12:00:00Z"),
+      historyRow("v2.7.1", "2026-12-05T12:00:00Z"), historyRow("v2.6.2", "2026-12-03T16:28:13Z"),
+      historyRow("v2.6.1", "2026-12-02T12:00:00Z"), historyRow("v2.6.0", "2026-12-01T12:00:00Z"),
+      historyRow("v9.0.0", "2026-12-07T12:00:00Z", draft: true),
+      historyRow("v2.9.0-rc.1", "2026-12-07T12:00:00Z", prerelease: true)
+    ])
+    let historyFeed = Data(#"{"schema":1,"channels":{"release":"v2.6.2"},"currentChannels":{"release":"v2.6.0"}}"#.utf8)
+    let recent = try ModUpdateReleaseHistory.select(history, recommendation: historyFeed)
+    try require(recent.map(\.tag) == ["v2.8.0", "v2.7.1", "v2.7.0", "v2.6.2", "v2.6.1", "v2.6.0"],
+      "Five latest publications plus older recommendation, without previews or drafts")
+    try require(recent.filter(\.recommended).map(\.tag) == ["v2.6.0"], "Recommendation remains separate from newest publication")
+    try require(try ModUpdateReleaseHistory.select(history).count == 5, "Explicit history choices work without recommendation feed")
+    try require(try ModUpdateReleaseHistory.select(Data("[]".utf8), recommendation: historyFeed).first?.tag == "v2.6.0",
+      "Feed recommendation remains selectable if history lookup is unavailable")
+    try require(ModUpdateReleaseHistory.publishedTimestamp("2024-02-29T23:59:59Z"), "Valid leap-day publication")
+    for invalidDate in ["2026-02-29T12:00:00Z", "2026-12-04T24:00:00Z", "2026-13-04T12:00:00Z", "2026-12-04"] {
+      try require(!ModUpdateReleaseHistory.publishedTimestamp(invalidDate), "Invalid publication date rejected")
+    }
+    try rejects("conflicting history publication") {
+      _ = try ModUpdateReleaseHistory.select(JSONSerialization.data(withJSONObject: [
+        historyRow("v2.8.0", "2026-12-05T12:00:00Z"), historyRow("v2.8.0", "2026-12-06T12:00:00Z")]))
+    }
+    try rejects("recommendation is draft") {
+      _ = try ModUpdateReleaseHistory.select(JSONSerialization.data(withJSONObject: [
+        historyRow("v2.6.0", "2026-12-01T12:00:00Z", draft: true)]), recommendation: historyFeed)
+    }
+    let command = try ModMaintenanceCommand.parse(["--mod-maintenance", "--reinstall", "v2.6.2", "--game", "/Applications/Star Trek Fleet Command.app", "--json"])
+    try require(command.action == .reinstall && command.tag == "v2.6.2" && command.json, "CLI binds explicit release and game")
+    for badCommand in [
+      ["--mod-maintenance", "--update"],
+      ["--mod-maintenance", "--status", "--check", "--game", "/Applications/Game.app"],
+      ["--mod-maintenance", "--reinstall", "v2.8.0/../x", "--game", "/Applications/Game.app"],
+      ["--mod-maintenance", "--status", "--game", "relative/Game.app"],
+      ["--mod-maintenance", "--status", "--game", "/Applications/../Game.app"],
+      ["--mod-maintenance", "--status", "--game", "/Applications/Game.app", "--json", "--json"]
+    ] { try rejects("invalid maintenance command") { _ = try ModMaintenanceCommand.parse(badCommand) } }
     let release = try ModUpdateVersion(tag: "v2.5.0", channel: .release)
     try require(try ModUpdateVersion(tag: "v2.4.99", channel: .release) < release, "Numeric release ordering")
     try require(try ModUpdateVersion(tag: "v2.5.0-rc.2", channel: .pre) < release, "RC precedes final release")
@@ -320,6 +360,14 @@ import Darwin
     let publicationFailure = try publishWithOneFreeDescriptor()
     try require(publicationFailure == "The recovery record directory is unavailable.", "Reach parent acquisition before receipt commit")
     try require(try ModUpdateSystem.readRecoveryData(recordURL) == priorReceipt, "A failed publication preserves exact prior recovery history")
+    let malformedReceipt = Data("broken previous recovery metadata".utf8)
+    try malformedReceipt.write(to: recordURL)
+    let receiptPreservation = try ModUpdateOwnedDirectory(parent: parent, prefix: "record-evidence-")
+    try ModUpdateSystem.publishRecovery(replacement, app: testApp, preservingExistingIn: receiptPreservation.url)
+    try require(try ModUpdateSystem.readRecoveryData(receiptPreservation.url.appendingPathComponent("previous-recovery-record.json")) == malformedReceipt,
+      "Malformed owned history is retained exactly without blocking fresh recovery publication")
+    try require(try ModUpdateRecoveryRecord.read(ModUpdateSystem.readRecoveryData(recordURL), appPath: testApp.path,
+      gamePath: testGame.path) == replacement, "Fresh observed recovery state replaces malformed history")
     let linkCopy = parent.appendingPathComponent("held-record")
     try files.linkItem(at: recordURL, to: linkCopy)
     try rejects("hardlinked receipt") { _ = try ModUpdateSystem.readRecoveryData(recordURL) }

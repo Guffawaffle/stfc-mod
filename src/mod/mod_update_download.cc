@@ -21,8 +21,14 @@
 namespace mod_updates
 {
 std::string FetchReleaseBody(std::string url, size_t limit, bool asset_redirects)
+{ return FetchReleaseBodyCancellable(std::move(url), limit, asset_redirects, {}); }
+
+std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool asset_redirects,
+                                        const std::function<bool()>& cancelled)
 {
   for (int attempt = 0; attempt != 4; ++attempt) {
+    if (cancelled && cancelled())
+      throw std::runtime_error("Preparation cancelled; no sessions were closed.");
     if (asset_redirects && !UpdateDownloadUrl(url))
       throw std::runtime_error("The update redirect is not an approved HTTPS release host.");
     std::string  body;
@@ -32,13 +38,17 @@ std::string FetchReleaseBody(std::string url, size_t limit, bool asset_redirects
     http.SetConnectTimeout(cpr::ConnectTimeout{asset_redirects ? 5000 : 3000});
     http.SetTimeout(cpr::Timeout{asset_redirects ? 180000 : 8000});
     http.SetRedirect(cpr::Redirect{0, false});
+    http.SetProgressCallback(
+        cpr::ProgressCallback{[&](auto, auto, auto, auto, intptr_t) { return !cancelled || !cancelled(); }});
     http.SetWriteCallback(cpr::WriteCallback{[&](std::string_view chunk, intptr_t) {
-      if (chunk.size() > limit - body.size())
+      if ((cancelled && cancelled()) || chunk.size() > limit - body.size())
         return false;
       body.append(chunk);
       return true;
     }});
     const auto response = http.Get();
+    if (cancelled && cancelled())
+      throw std::runtime_error("Preparation cancelled; no sessions were closed.");
     if (response.error)
       throw std::runtime_error("The update download failed or exceeded its size limit. Try again.");
     if (response.status_code == 200)
@@ -59,7 +69,7 @@ std::string FetchReleaseBody(std::string url, size_t limit, bool asset_redirects
 
 namespace
 {
-  enum class UpdateWork { Download, Restore, Install, Restart };
+  enum class UpdateWork { Download, Restore, Install, Restart, Manage };
 
   struct DownloadState {
     std::future<std::string> pending;
@@ -72,6 +82,7 @@ namespace
     windows::RecoveryInfo                   previous;
     bool                                    inspected = false;
     std::future<windows::RecoveryEntryInfo> entry_setup;
+    std::future<std::string>                review_action;
     windows::RecoveryEntryInfo              entry;
     bool                                    entry_started = false;
 #endif
@@ -100,6 +111,8 @@ namespace
       case UpdateWork::Install:
       case UpdateWork::Restart:
         return "Restart blocked";
+      case UpdateWork::Manage:
+        return "Maintenance blocked";
     }
     return "Update failed";
   }
@@ -341,6 +354,18 @@ void RestartAllSessions()
 #endif
 }
 
+void ManageInstallation()
+{
+#if _WIN32
+  StartWork(UpdateWork::Manage, "Opening update & repair…", "Opening the external maintenance window.", [] {
+    const auto error = windows::OpenMaintenance();
+    if (!error.empty())
+      throw std::runtime_error(error);
+    return std::string("Update & repair opened. Your games remain running until you confirm a session review.");
+  });
+#endif
+}
+
 std::string PreviousVersion()
 {
 #if _WIN32
@@ -410,7 +435,10 @@ namespace
     state.frame_available = true;
     state.closing         = download.closing;
     state.working         = Downloading();
-    state.checking        = Checking();
+#if _WIN32
+    state.review_pending = windows::ReviewPending();
+#endif
+    state.checking = Checking();
 #if _WIN32
     state.windows = true;
 #endif
@@ -437,6 +465,12 @@ void RunPrimaryUpdateAction()
   if (!decision.presentation.actionable())
     return;
   switch (decision.command) {
+    case PrimaryUpdateCommand::ShowReview:
+#if _WIN32
+      if (!Download().review_action.valid())
+        Download().review_action = mod_tasks::RunBackground([] { return windows::ShowUpdateReview(); });
+#endif
+      return;
     case PrimaryUpdateCommand::Restart:
       return ConfirmInstall();
     case PrimaryUpdateCommand::Download:
@@ -457,6 +491,25 @@ void DownloadFrame()
 {
   auto& state = Download();
 #if _WIN32
+  static bool review_was_pending = false;
+  const bool  review_pending     = windows::ReviewPending();
+  if (review_pending != review_was_pending) {
+    review_was_pending = review_pending;
+    mod_settings::native::RequestPageRefresh();
+  }
+  if (state.review_action.valid()
+      && state.review_action.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
+    try {
+      const auto error = state.review_action.get();
+      if (!error.empty()) {
+        state.details = error;
+        spdlog::warn("[ModUpdates] {}", error);
+      }
+    } catch (const std::exception& error) {
+      state.details = error.what();
+    }
+    mod_settings::native::RequestPageRefresh();
+  }
   if (state.closing && !windows::HandoffRunning()) {
     state.closing = false;
     SetDownloadStatus(

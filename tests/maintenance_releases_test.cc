@@ -1,0 +1,120 @@
+#include "maintenance_releases.h"
+
+#include <cassert>
+#include <functional>
+#include <iostream>
+
+namespace
+{
+using nlohmann::json;
+json Feed(std::string_view recommended = "v2.6.2")
+{
+  return {{"schema", 1},
+          {"channels", {{"release", "v2.6.2"}, {"pre", "v2.2.0-rc.1"}, {"dev", "v2.8.1-dev.1"}}},
+          {"currentChannels", {{"release", recommended}, {"pre", "v2.2.0-rc.1"}, {"dev", "v2.8.1-dev.1"}}}};
+}
+json Release(std::string tag, std::string date)
+{ return {{"tag_name", tag}, {"published_at", date}, {"draft", false}, {"prerelease", false}}; }
+void Refused(const std::function<void()>& action)
+{
+  bool refused = false;
+  try {
+    action();
+  } catch (const std::runtime_error&) {
+    refused = true;
+  }
+  assert(refused);
+}
+} // namespace
+
+int main()
+{
+  using namespace mod_updates;
+  auto list    = json::array({Release("v2.6.2", "2026-12-03T16:28:13Z"), Release("v2.7.1", "2026-12-05T08:00:00Z"),
+                              Release("v2.8.0", "2026-12-06T08:00:00Z"), Release("v2.7.0", "2026-12-04T04:58:20Z"),
+                              Release("v2.6.1", "2026-12-02T12:00:00Z"), Release("v2.6.0", "2026-12-01T12:00:00Z")});
+  auto choices = SelectMaintenanceReleases(list.dump(), Feed().dump());
+  assert(choices.size() == 5);
+  assert(choices[0].tag == "v2.8.0" && !choices[0].recommended);
+  assert(choices[1].tag == "v2.7.1" && choices[2].tag == "v2.7.0");
+  assert(choices[3].tag == "v2.6.2" && choices[3].recommended && choices[3].version == "2.6.2");
+  assert(choices[4].tag == "v2.6.1");
+
+  choices = SelectMaintenanceReleases(list.dump(), Feed().dump(), 2);
+  assert(choices.size() == 3 && choices[2].tag == "v2.6.2" && choices[2].recommended);
+  assert(choices[2].published_at == "2026-12-03T16:28:13Z");
+  choices = SelectMaintenanceReleases(list.dump(), Feed("v2.5.0").dump());
+  assert(choices.size() == 6 && choices.back().tag == "v2.5.0");
+  assert(choices.back().published_at.empty() && choices.back().recommended);
+  choices = SelectMaintenanceReleases("[]", Feed().dump());
+  assert(choices.size() == 1 && choices[0].tag == "v2.6.2" && choices[0].recommended);
+  choices = SelectMaintenanceReleases(list.dump(), "");
+  assert(choices.size() == 5 && choices[0].tag == "v2.8.0");
+  assert(std::none_of(choices.begin(), choices.end(), [](const auto& release) { return release.recommended; }));
+  Refused([&] { SelectMaintenanceReleases("[]", ""); });
+  Refused([&] { SelectMaintenanceReleases("", ""); });
+
+  auto noisy = list;
+  for (const auto* tag : {"v2.9.0-rc.1", "v2.9.0-dev.1", "v2.9.0-ci.100.1", "v1.1.9.5-guffa.13", "v2.9.0/evil",
+                          "v2.9.0?x=y", "v2.9.0\n", "v02.9.0", "2.9.0"})
+    noisy.push_back(Release(tag, "2026-12-07T08:00:00Z"));
+  noisy.push_back(Release("v2.9.0", "2026-12-07T08:00:00Z"));
+  noisy.back()["draft"] = true;
+  noisy.push_back(Release("v2.10.0", "2026-12-07T08:00:00Z"));
+  noisy.back()["prerelease"] = true;
+  noisy.push_back(Release("v2.11.0", "2026-12-07T08:00:00Z"));
+  noisy.back()["published_at"] = nullptr;
+  choices                      = SelectMaintenanceReleases(noisy.dump(), Feed().dump());
+  assert(choices.size() == 5 && choices[0].tag == "v2.8.0");
+
+  for (const auto* flag : {"draft", "prerelease"}) {
+    auto unpublished     = list;
+    unpublished[0][flag] = true;
+    Refused([&] { SelectMaintenanceReleases(unpublished.dump(), Feed().dump()); });
+  }
+  auto unpublished               = list;
+  unpublished[0]["published_at"] = nullptr;
+  Refused([&] { SelectMaintenanceReleases(unpublished.dump(), Feed().dump()); });
+
+  auto duplicate = list;
+  duplicate.push_back(list[0]);
+  assert(SelectMaintenanceReleases(duplicate.dump(), Feed().dump()).size() == 5);
+  duplicate.back()["published_at"] = "2026-12-07T08:00:00Z";
+  Refused([&] { SelectMaintenanceReleases(duplicate.dump(), Feed().dump()); });
+
+  auto ties = json::array({Release("v2.9.0", "2026-12-06T08:00:00Z"), Release("v2.10.0", "2026-12-06T08:00:00Z")});
+  choices   = SelectMaintenanceReleases(ties.dump(), Feed("v2.10.0").dump());
+  assert(choices.size() == 2 && choices[0].tag == "v2.10.0" && choices[0].recommended);
+  auto version_date =
+      json::array({Release("v2.8.0", "2026-12-05T08:00:00Z"), Release("v2.7.1", "2026-12-06T08:00:00Z")});
+  assert(SelectMaintenanceReleases(version_date.dump(), Feed().dump())[0].tag == "v2.7.1");
+
+  for (const auto* invalid : {"", "{}", "null", "[", "[{\"draft\":0,\"prerelease\":false}]"})
+    Refused([&] { SelectMaintenanceReleases(invalid, Feed().dump()); });
+  for (const auto* invalid : {"{}", "null", "{", R"({"schema":1,"channels":{},"currentChannels":null})"})
+    Refused([&] { SelectMaintenanceReleases(list.dump(), invalid); });
+  for (const auto* tag : {"v2.9.0-rc.1", "v2.9.0-dev.1", "v1.1.9.5-guffa.13", "v2.9.0/evil", ""})
+    Refused([&] { SelectMaintenanceReleases(list.dump(), Feed(tag).dump()); });
+  Refused([&] { SelectMaintenanceReleases(list.dump(), Feed().dump(), 0); });
+  Refused([&] { SelectMaintenanceReleases(list.dump(), Feed().dump(), 21); });
+  Refused([&] { SelectMaintenanceReleases(std::string(max_maintenance_releases_bytes + 1, ' '), Feed().dump()); });
+  Refused([&] { SelectMaintenanceReleases(list.dump(), std::string(max_index_bytes + 1, ' ')); });
+  auto too_many = json::array();
+  for (int i = 0; i != 101; ++i)
+    too_many.push_back(list[0]);
+  Refused([&] { SelectMaintenanceReleases(too_many.dump(), Feed().dump()); });
+  const auto deep = std::string(40, '[') + "0" + std::string(40, ']');
+  Refused([&] { SelectMaintenanceReleases(deep, Feed().dump()); });
+
+  for (const auto* date : {"2026-12-06", "2026-12-06T08:00:00+00:00", "2026-13-06T08:00:00Z", "2026-02-29T08:00:00Z",
+                           "2026-04-31T08:00:00Z", "2026-12-06T24:00:00Z", "2026-12-06T08:60:00Z",
+                           "2026-12-06T08:00:60Z", "2026-12-00T08:00:00Z", "202x-12-06T08:00:00Z"})
+    Refused([&] { SelectMaintenanceReleases(json::array({Release("v2.8.0", date)}).dump(), Feed().dump()); });
+  assert(maintenance_detail::PublishedTimestamp("2024-02-29T08:00:00Z"));
+  assert(maintenance_detail::PublishedTimestamp("2000-02-29T08:00:00Z"));
+  assert(!maintenance_detail::PublishedTimestamp("2100-02-29T08:00:00Z"));
+  auto old_feed = Feed();
+  old_feed.erase("currentChannels");
+  assert(SelectMaintenanceReleases(list.dump(), old_feed.dump())[3].recommended);
+  std::cout << "Maintenance release discovery tests passed.\n";
+}

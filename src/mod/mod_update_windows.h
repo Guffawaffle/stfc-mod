@@ -14,6 +14,26 @@ struct Package {
   std::string tag, version, source_commit, sha256, profiles_revision;
 };
 
+// Observation describes current disk state. A recovery receipt is optional
+// history and never substitutes for rechecking files under the install lease.
+struct InstallationObservation {
+  std::string state, version, sha256, details;
+  bool        signed_publisher = false, restore_available = false;
+};
+
+// External entry points bind the loaded installed or retained worker to one
+// physical game installation. They accept no network-supplied paths or commands.
+std::filesystem::path   MaintenanceInstallation();
+InstallationObservation ObserveInstallation(const std::filesystem::path& game_directory);
+// Verifies the selected payload before presenting the shared session review.
+// Same-version and explicitly selected older releases use this repair path.
+std::string ReinstallRelease(const std::filesystem::path& game_directory, std::string_view bytes,
+                             const Package& package);
+std::string OpenMaintenance();
+bool        ShowMaintenance();
+void        RunMaintenanceWindow();
+void        RunBackupRecoveryWindow();
+
 // Empty when this module cannot be bound to version.dll beside the current prime.exe.
 std::filesystem::path InstalledDll();
 
@@ -47,6 +67,8 @@ std::string ApplyStaged();
 // Exact retained helper liveness, for recovering the in-game UI if normal
 // closure was refused and that game survives the maintenance window.
 bool        HandoffRunning();
+bool        ReviewPending();
+std::string ShowUpdateReview();
 bool        Staged();
 std::string StagedTag();
 

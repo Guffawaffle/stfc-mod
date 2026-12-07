@@ -20,6 +20,11 @@ const std::vector<std::string>& ProcessArguments()
   return arguments;
 }
 #include "../src/mod/mod_update_windows.cc"
+namespace mod_updates
+{
+std::string FetchReleaseBody(std::string, size_t, bool)
+{ throw std::runtime_error("The isolated Windows fixture has no network."); }
+} // namespace mod_updates
 #include <cassert>
 #include <future>
 #include <iostream>
@@ -192,6 +197,7 @@ int Cases(int argc, char** argv)
   const std::wstring nonce(32, L'a');
   const std::string  consent_nonce(32, 'a'), candidate_hash(64, 'b');
   assert(!HelperReady("WAIT " + consent_nonce, consent_nonce, candidate_hash));
+  assert(!HelperReady("REVIEW " + consent_nonce, consent_nonce, candidate_hash));
   assert(HelperReady("READY " + consent_nonce + " " + candidate_hash, consent_nonce, candidate_hash));
   for (const auto& reply : {"CANCEL " + consent_nonce, "WAIT " + std::string(32, 'c'),
                             "READY " + consent_nonce + " " + std::string(64, 'c'),

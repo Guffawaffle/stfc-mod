@@ -58,10 +58,11 @@ namespace
 #else
   constexpr std::string_view update_profiles_revision{};
 #endif
-  constexpr wchar_t update_folder[]     = L".stfc-mod-update-science";
-  constexpr wchar_t recovery_shortcut[] = L"Recover STFC Mod.lnk";
-  constexpr wchar_t profiles_shortcut[] = L"STFC Profiles.lnk";
-  constexpr wchar_t recovery_hosts[]    = L"recovery-hosts";
+  constexpr wchar_t update_folder[]        = L".stfc-mod-update-science";
+  constexpr wchar_t recovery_shortcut[]    = L"Recover STFC Mod.lnk";
+  constexpr wchar_t profiles_shortcut[]    = L"STFC Profiles.lnk";
+  constexpr wchar_t maintenance_shortcut[] = L"Update STFC Mod.lnk";
+  constexpr wchar_t recovery_hosts[]       = L"recovery-hosts";
 
   [[noreturn]] void Refuse(const char* reason)
   { throw std::runtime_error(reason); }
@@ -1109,6 +1110,10 @@ namespace
     return state;
   }
 
+  std::atomic_bool      review_pending = false;
+  std::atomic<DWORD>    review_process = 0;
+  std::atomic<uint64_t> review_created = 0;
+
   std::optional<Package> PreviousPackage(const nlohmann::json& descriptor);
   std::optional<Handle>  ExistingRecoveryReceipt(const std::filesystem::path& installation,
                                                  const FileIdentity&          identity);
@@ -1138,7 +1143,7 @@ namespace
   bool HelperReady(std::string_view reply, std::string_view nonce, std::string_view candidate_hash)
   {
     Require(LowerHex(nonce, 32) && LowerHex(candidate_hash, 64), "Invalid local helper handshake binding.");
-    if (reply == "WAIT " + std::string(nonce))
+    if (reply == "WAIT " + std::string(nonce) || reply == "REVIEW " + std::string(nonce))
       return false;
     Require(reply != "CANCEL " + std::string(nonce), "Session restart was cancelled; all games remain running.");
     Require(reply == "READY " + std::string(nonce) + " " + std::string(candidate_hash),
@@ -1181,6 +1186,16 @@ namespace
     Handle child(process.hProcess), thread(process.hThread);
     try {
       Require(SamePath(ProcessPath(child.Get()), system_host), "The update child is not the trusted system host.");
+      review_created = ProcessCreation(child.Get());
+      review_process = process.dwProcessId;
+      struct ClearReview {
+        ~ClearReview()
+        {
+          review_pending = false;
+          review_process = 0;
+          review_created = 0;
+        }
+      } clear_review;
       Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
       Require(bool(event), "Could not create helper connection custody.");
       OVERLAPPED operation{};
@@ -1196,10 +1211,15 @@ namespace
       WritePipe(pipe.Get(), "INIT " + update.descriptor_hash + " " + host_hash);
       // An interactive session preview may stay open while the game keeps running.
       // Each bounded WAIT also proves the authenticated helper is still responsive.
+      const auto visibility_deadline = GetTickCount64() + 30000;
       for (;;) {
         const auto reply = ReadPipe(pipe.Get());
+        if (reply == "REVIEW " + update.nonce)
+          review_pending = true;
         if (HelperReady(reply, update.nonce, update.package.sha256))
           break;
+        Require(review_pending.load() || GetTickCount64() < visibility_deadline,
+                "The update window did not become visible. Games were kept running; open Update & repair to retry.");
       }
       Require(WaitForSingleObject(child.Get(), 0) == WAIT_TIMEOUT, "The staged host exited before shutdown handoff.");
       return child;
@@ -1288,7 +1308,8 @@ namespace
     Require(length && length < directory.size(), "Could not resolve the retained rename destination.");
     directory.resize(length);
     Require(filename == L"version.dll" || filename == RecoveryFilename() || filename == RecoveryEntryFilename()
-                || filename == recovery_shortcut || filename == profiles_shortcut || filename == L"recovery.dll",
+                || filename == recovery_shortcut || filename == profiles_shortcut || filename == maintenance_shortcut
+                || filename == L"recovery.dll",
             "The atomic update filename is not allowed.");
     const auto destination = (std::filesystem::path(directory) / filename).native();
     const auto size =
@@ -1622,6 +1643,40 @@ namespace
     return result;
   }
 
+  // An official retained worker authenticates itself without relying on a local
+  // receipt. Receipts remain mandatory for unsigned science hosts and legacy
+  // restore history; a missing receipt is not proof that a signed host is broken.
+  RecoveryEntry ReadMaintenanceEntry(const std::filesystem::path& host_path)
+  {
+    try {
+      return ReadRecoveryEntry(host_path, true);
+    } catch (const std::exception&) {
+      const auto directory = host_path.parent_path();
+      const auto digest    = Utf8Path(directory.filename());
+      Require(host_path.is_absolute() && host_path.filename() == L"recovery.dll" && LowerHex(digest, 64)
+                  && directory.parent_path().filename() == recovery_hosts
+                  && directory.parent_path().parent_path().filename() == update_folder,
+              "The maintenance worker is outside the fixed installation cache.");
+      RecoveryEntry result;
+      result.ancestry                = RetainDirectoryChain(directory);
+      result.installation.directory  = directory.parent_path().parent_path().parent_path();
+      result.installation.dll        = result.installation.directory / L"version.dll";
+      result.installation.executable = result.installation.directory / L"prime.exe";
+      result.installation.ancestry   = RetainDirectoryChain(result.installation.directory);
+      result.installation.identity   = Identity(result.installation.ancestry.back().Get());
+      auto executable                = OpenRegular(result.installation.executable);
+      result.host                    = OpenRegular(host_path);
+      Require(HashFile(result.host.Get()) == digest, "The retained maintenance worker's hash changed.");
+      VerifyPe(result.host.Get());
+      VerifyProfilesMarker(result.host.Get());
+      VerifyRecoveryExports(result.host.Get());
+      VerifySignature(host_path, result.host.Get());
+      VerifyWorkerIdentity(host_path);
+      result.signed_host = true;
+      return result;
+    }
+  }
+
   struct ComApartment {
     HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     ComApartment()
@@ -1812,6 +1867,14 @@ namespace
       result.details  = "Recovery shortcut ready beside the game. Close all game sessions before restoring.";
     } catch (const std::exception& error) {
       result.details = std::string("Recovery shortcut unavailable: ") + error.what();
+    }
+    try {
+      (void)PeExportOffset(ReadBytes(entry.host.Get(), max_windows_update_bytes), "STFCModMaintenanceV1W", false);
+      PublishHostedShortcut(entry, maintenance_shortcut, L"STFCModMaintenanceV1",
+                            L"Update or reinstall a signed STFC Mod release");
+      result.details += " Update shortcut ready beside the game.";
+    } catch (const std::exception& error) {
+      result.details += std::string(" Update shortcut unavailable: ") + error.what();
     }
     try {
       // Both links are generated by update/startup setup. The picker has a separate, argument-free export.
@@ -2474,6 +2537,285 @@ namespace
   }
 #endif
 
+  Package PublishedMaintenancePackage(std::string_view tag)
+  {
+    ValidatePackage({std::string(tag), std::string(tag.substr(1)), std::string(40, '0'), std::string(64, '0'),
+                     std::string(40, '0')});
+    const auto channel = PublishedChannel(tag);
+    Require(channel && *channel != Channel::Dev, "Select a published signed Release or Pre package.");
+    const auto manifest =
+        FetchReleaseBody(std::string(package_release_root) + std::string(tag) + "/release-manifest.json",
+                         max_package_manifest_bytes, true);
+    const auto asset = SelectReleaseAsset(manifest, tag, *channel, "version.dll");
+    Require(bool(asset), "The selected official release has no compatible signed Windows package metadata.");
+    return {asset->tag, asset->version, asset->source_commit, asset->sha256, asset->profiles_revision};
+  }
+
+  std::optional<Package> RecognizeInstalledPackage(const std::filesystem::path& path, HANDLE file)
+  {
+    try {
+      VerifySignature(path, file);
+      SignatureTrust trust(path, file);
+      Require(trust.status == ERROR_SUCCESS, "The installed publisher could not be rechecked.");
+      auto* data   = WTHelperProvDataFromStateData(trust.state.hWVTStateData);
+      auto* signer = data ? WTHelperGetProvSignerFromChain(data, 0, FALSE, 0) : nullptr;
+      Require(signer && signer->psSigner, "The installed signature description is unavailable.");
+      const auto description =
+          build_identity::windows::SignatureDescription(signer->psSigner->AuthAttrs, data->dwEncoding);
+      constexpr std::string_view prefix = "STFC Community Mod | ";
+      const auto                 end    = description.rfind(" · ");
+      Require(description.starts_with(prefix) && end != std::string::npos && end > prefix.size(),
+              "The installed signed release label is unrecognized.");
+      const auto version = description.substr(prefix.size(), end - prefix.size());
+      auto       package = PublishedMaintenancePackage("v" + version);
+      VerifyCandidate(path, file, package);
+      return package;
+    } catch (const std::exception&) {
+      // Lack of network/manifest evidence does not block reinstall. Preserve the
+      // baseline as unknown bytes, never offer it as a verified restore release.
+      return {};
+    }
+  }
+
+  Installation MaintenanceTarget(const std::filesystem::path& directory)
+  {
+    Require(directory.is_absolute() && SamePath(directory, MaintenanceInstallation()),
+            "Maintenance can only target this worker's bound game installation.");
+    Installation result;
+    result.directory  = directory;
+    result.dll        = directory / L"version.dll";
+    result.executable = directory / L"prime.exe";
+    result.ancestry   = RetainDirectoryChain(directory);
+    result.identity   = Identity(result.ancestry.back().Get());
+    auto executable   = OpenRegular(result.executable);
+    return result;
+  }
+
+  OfflineTarget ObserveMaintenanceTarget(const Installation& installation)
+  {
+    OfflineTarget result;
+    const auto    attributes = GetFileAttributesW(installation.dll.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+      Require(GetLastError() == ERROR_FILE_NOT_FOUND, "The installed DLL cannot be inspected safely.");
+      return result;
+    }
+    result.file = ReplacementBaseline(installation.dll);
+    Require(FileSize(result.file.Get()) <= max_windows_update_bytes,
+            "The installed DLL exceeds the repair size bound.");
+    result.identity = Identity(result.file.Get());
+    result.hash     = HashFile(result.file.Get());
+    return result;
+  }
+
+  struct MaintenanceReinstall {
+    Installation           installation;
+    OfflineTarget          baseline;
+    std::optional<Package> previous_package;
+    std::filesystem::path  directory;
+    Package                package;
+    Handle                 candidate, previous, rollback, journal, ledger, executable;
+    FileIdentity           executable_identity;
+    std::string            executable_hash;
+    bool                   applied = false;
+    std::string            warning;
+
+    void Phase(const char* phase)
+    {
+      Require(FileSize(ledger.Get()) < 62 * 1024, "The maintenance phase journal reached its preservation bound.");
+      WriteBytes(ledger.Get(), nlohmann::json{{"schema", "stfc-mod-maintenance-apply/v1"},
+                                              {"phase", phase},
+                                              {"candidateSha256", package.sha256},
+                                              {"previousSha256", baseline.hash},
+                                              {"previousPresent", bool(baseline.file)}}
+                                       .dump()
+                                   + "\n");
+    }
+  };
+
+  // This publication is for an explicit observed-state reinstall, not an old
+  // history-based rollback. Preserve any old receipt without trusting its claims.
+  void PublishObservedRecovery(MaintenanceReinstall& operation)
+  {
+    const auto&           installation = operation.installation;
+    const auto            root         = installation.directory / update_folder;
+    auto                  anchor       = OpenDirectory(root);
+    auto                  destination  = MutationDirectory(root, Identity(anchor.Get()));
+    const auto            path         = root / RecoveryFilename();
+    std::optional<Handle> old;
+    std::string           old_hash;
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      old.emplace(ReplacementBaseline(path));
+      Require(FileSize(old->Get()) <= 128 * 1024, "The previous recovery record exceeds the preservation bound.");
+      old_hash       = HashFile(old->Get());
+      auto preserved = CreateRegular(operation.directory / L"previous-recovery-record.dat");
+      CopyFileBytes(old->Get(), preserved.Get());
+      Require(HashFile(preserved.Get()) == old_hash, "The previous recovery record could not be preserved exactly.");
+    } else {
+      Require(GetLastError() == ERROR_FILE_NOT_FOUND, "The previous recovery record cannot be inspected safely.");
+    }
+    const bool meaningful_previous =
+        operation.previous_package && operation.previous_package->sha256 != operation.package.sha256;
+    const auto record = nlohmann::json{
+        {"schema", "stfc-mod-verified-recovery/v1"},
+        {"installationIdentity", IdentityJson(installation.identity)},
+        {"transaction", Utf8Path(operation.directory.filename())},
+        {"current",
+         {{"package", PackageJson(operation.package)}, {"identity", IdentityJson(operation.candidate.Get())}}},
+        {"previous", meaningful_previous ? nlohmann::json{{"package", PackageJson(*operation.previous_package)},
+                                                          {"identity", IdentityJson(operation.previous.Get())}}
+                                         : nlohmann::json(nullptr)},
+        {"previousUnavailableReason",
+         "Prior bytes were missing, identical, or not recognized as a published signed release."}};
+    const auto incoming = root / (L"recovery-" + Wide(NewTransactionId()) + L".writing");
+    auto       writer   = CreateRegular(incoming);
+    WriteBytes(writer.Get(), ProtectRecovery(record, installation.identity));
+    auto file = RetainForMutation(writer, incoming);
+    if (old) {
+      auto current = ReplacementBaseline(path);
+      Require(Identity(current.Get()) == Identity(old->Get()) && HashFile(current.Get()) == old_hash,
+              "The recovery record changed during reinstall; its replacement was refused.");
+    } else {
+      Require(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND,
+              "A recovery record appeared during reinstall; it was preserved.");
+    }
+    AtomicReplaceFile(file.Get(), destination.Get(), RecoveryFilename(), bool(old));
+  }
+
+#if STFC_PROFILES_HOST
+  void CommitObservedReinstall(MaintenanceReinstall& operation, const stfc::profiles::InstallationLease& lease)
+  {
+    auto& installation = operation.installation;
+    Require(lease.Owns() && SamePath(lease.Directory(), installation.directory),
+            "Reinstall does not own the intended installation lease.");
+    stfc::profiles::CheckInstallationReady(lease.Root(), lease.Directory());
+    auto directory = OpenDirectory(installation.directory);
+    Require(Identity(directory.Get()) == installation.identity, "The physical installation changed before reinstall.");
+    RequireNoOtherGames(installation.directory, installation.identity);
+    auto executable = OpenRegular(installation.executable);
+    Require(Identity(executable.Get()) == operation.executable_identity
+                && HashFile(executable.Get()) == operation.executable_hash,
+            "The game executable changed after this reinstall was prepared.");
+    RequireOfflineTargetUnchanged(installation, operation.baseline);
+    operation.candidate = RetainForMutation(operation.candidate, operation.directory / L"candidate.dll");
+    VerifyCandidate(operation.directory / L"candidate.dll", operation.candidate.Get(), operation.package);
+    auto destination = MutationDirectory(installation.directory, installation.identity);
+    operation.Phase("prepared-under-profiles-exclusive-lease");
+    bool replaced = false;
+    try {
+      AtomicReplaceFile(operation.candidate.Get(), destination.Get(), L"version.dll", bool(operation.baseline.file));
+      replaced       = true;
+      auto installed = ReplacementBaseline(installation.dll);
+      Require(Identity(installed.Get()) == Identity(operation.candidate.Get())
+                  && HashFile(installed.Get()) == operation.package.sha256,
+              "The installed candidate changed during reinstall.");
+      VerifyCandidate(installation.dll, installed.Get(), operation.package);
+      operation.Phase("committed-observed-and-verified");
+      operation.applied = true;
+    } catch (...) {
+      try {
+        if (replaced) {
+          auto installed = ReplacementBaseline(installation.dll);
+          Require(Identity(installed.Get()) == Identity(operation.candidate.Get())
+                      && HashFile(installed.Get()) == operation.package.sha256,
+                  "The repair target changed; automatic rollback refused to overwrite another file.");
+          if (operation.baseline.file) {
+            Require(HashFile(operation.rollback.Get()) == operation.baseline.hash,
+                    "The exact prior rollback bytes changed.");
+            AtomicReplaceDll(operation.rollback.Get(), destination.Get());
+          } else {
+            RemoveExactRepair(installation, operation.candidate.Get());
+          }
+        }
+        operation.Phase("rolled-back-to-exact-original-bytes-or-absence");
+      } catch (...) {
+        operation.Phase("recovery-required-original-evidence-retained");
+        throw;
+      }
+      throw;
+    }
+    // Installation truth is established by signed bytes observed above. A bad
+    // old receipt cannot invalidate a successful explicit reinstall.
+    try {
+      PublishObservedRecovery(operation);
+      operation.Phase("recovery-history-published");
+    } catch (const std::exception& error) {
+      operation.warning =
+          std::string("The signed release is installed; recovery history could not be refreshed: ") + error.what();
+      try {
+        operation.Phase("installed-history-refresh-unavailable");
+      } catch (const std::exception&) {
+        // Disk truth was verified after commit. A full/unavailable journal
+        // cannot turn a successful signed install into a stale-history failure.
+      }
+    }
+    operation.candidate     = Handle{};
+    operation.baseline.file = Handle{};
+  }
+#endif
+
+  std::string ObserveMaintenanceHistory(const Installation& installation, const OfflineTarget& target)
+  {
+    // History supplies intent, never authority to write. A bounded inspection
+    // reconciles each authenticated intent with the bytes actually present now;
+    // stale or corrupt history cannot prevent a new explicit reinstall.
+    const auto root       = installation.directory / update_folder;
+    const auto attributes = GetFileAttributesW(root.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+      Require(GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND,
+              "Maintenance history cannot be inspected safely.");
+      return {};
+    }
+    auto            anchor    = OpenDirectory(root);
+    size_t          inspected = 0, matching_candidate = 0, matching_prior = 0, other = 0, unavailable = 0;
+    std::error_code enumeration_error;
+    std::filesystem::directory_iterator entries(root, enumeration_error);
+    if (enumeration_error)
+      return " Local maintenance history is unavailable; reinstall remains available.";
+    for (const auto& entry : entries) {
+      if (++inspected > 128)
+        return " Older maintenance history was left untouched; current files were inspected directly.";
+      const auto nonce = Utf8Path(entry.path().filename());
+      if (!LowerHex(nonce, 32))
+        continue;
+      try {
+        auto       ancestry = RetainDirectoryChain(entry.path());
+        const auto path     = entry.path() / L"maintenance.dat";
+        const auto present  = GetFileAttributesW(path.c_str());
+        if (present == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND)
+          continue;
+        auto       receipt = OpenRegular(path);
+        const auto intent  = UnprotectLocalRecord(ReadBytes(receipt.Get(), 128 * 1024), installation.identity,
+                                                  "stfc-mod-observed-reinstall/v1");
+        Require(intent.at("schema") == "stfc-mod-observed-reinstall/v1"
+                    && intent.at("installationIdentity") == IdentityJson(installation.identity)
+                    && intent.at("transaction") == nonce,
+                "A maintenance intent belongs to another transaction.");
+        const auto package = PackageFromJson(intent.at("package"));
+        if (target.file && target.hash == package.sha256) {
+          VerifyCandidate(installation.dll, target.file.Get(), package);
+          ++matching_candidate;
+        } else if ((target.file && intent.at("previousPresent") == true
+                    && target.hash == intent.at("previousSha256").get<std::string>())
+                   || (!target.file && intent.at("previousPresent") == false)) {
+          ++matching_prior;
+        } else {
+          ++other;
+        }
+      } catch (const std::exception&) {
+        ++unavailable;
+      }
+    }
+    if (matching_candidate)
+      return " Current signed bytes match a retained reinstall target; stale history does not override them.";
+    if (matching_prior)
+      return " Current bytes or absence match a retained pre-install baseline. A fresh reinstall can be prepared "
+             "safely.";
+    if (other || unavailable)
+      return " Retained maintenance history differs or is unreadable. It was preserved; reinstall uses current "
+             "observed files.";
+    return {};
+  }
+
   void RunHost(const HostRequest& request)
   {
     Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
@@ -2548,7 +2890,7 @@ namespace
     RegularFile(transaction.Get());
 #if STFC_PROFILES_HOST
     std::mutex                                consent_mutex;
-    std::atomic_bool                          stop_consent = false, consent_failed = false;
+    std::atomic_bool                          stop_consent = false, consent_failed = false, review_presented = false;
     bool                                      ready_sent = false, committed = false;
     std::jthread                              heartbeat([&](std::stop_token stop) {
       while (!stop.stop_requested() && !stop_consent.load()) {
@@ -2558,7 +2900,7 @@ namespace
             break;
           Require(WaitForSingleObject(parent.Get(), 0) == WAIT_TIMEOUT,
                   "The initiating game exited before confirmation.");
-          WritePipe(pipe.Get(), "WAIT " + request.nonce);
+          WritePipe(pipe.Get(), std::string(review_presented.load() ? "REVIEW " : "WAIT ") + request.nonce);
         } catch (...) {
           consent_failed = true;
           break;
@@ -2571,6 +2913,7 @@ namespace
     options.appearance       = MaintenanceAppearance();
     options.update           = true;
     options.target_label     = package.tag;
+    options.presented        = [&] { review_presented = true; };
     const bool can_reopen    = SupportsSessionReopen(ReadBytes(candidate.Get(), max_windows_update_bytes));
     options.reopen_available = can_reopen;
     if (can_reopen)
@@ -2641,6 +2984,254 @@ namespace
 #endif
   }
 } // namespace
+
+std::filesystem::path MaintenanceInstallation()
+{
+  HMODULE module = nullptr;
+  Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
+          "Could not identify the loaded maintenance worker.");
+  const auto path = ModulePath(module);
+  if (path.filename() == L"recovery.dll") {
+    Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
+            "A retained maintenance worker must run in the fixed Windows system host.");
+    return ReadMaintenanceEntry(path).installation.directory;
+  }
+  auto installation = profile_bootstrap::IsPrimeExecutable(ProcessPath(GetCurrentProcess()).native())
+                          ? ResolveInstallation()
+                          : ResolveShortcutInstallation();
+  VerifyWorkerIdentity(installation.dll);
+  return installation.directory;
+}
+
+InstallationObservation ObserveInstallation(const std::filesystem::path& game_directory)
+{
+  InstallationObservation result;
+  try {
+    auto installation = MaintenanceTarget(game_directory);
+    auto target       = ObserveMaintenanceTarget(installation);
+    if (!target.file) {
+      result.state   = "missing";
+      result.details = "version.dll is missing. A signed official release can be installed without recovery history.";
+      result.details += ObserveMaintenanceHistory(installation, target);
+      return result;
+    }
+    result.sha256 = target.hash;
+    try {
+      const VersionResource resource(installation.dll, 1024 * 1024);
+      const auto&           version = resource.Fixed();
+      result.version                = std::to_string(HIWORD(version.dwFileVersionMS)) + "."
+                                      + std::to_string(LOWORD(version.dwFileVersionMS)) + "."
+                                      + std::to_string(HIWORD(version.dwFileVersionLS));
+    } catch (const std::exception&) {
+    }
+    try {
+      VerifySignature(installation.dll, target.file.Get());
+      result.signed_publisher = true;
+      result.state            = "signed";
+      result.details =
+          "The current DLL has the trusted publisher signature. Release metadata is rechecked before reinstall; "
+          "this disk inspection does not require a network connection.";
+    } catch (const std::exception&) {
+      result.state   = "unrecognized";
+      result.details = "The current DLL is not established as a trusted official package. Reinstall preserves its "
+                       "exact bytes as evidence.";
+    }
+    try {
+      auto recovery = ReadRecovery(installation);
+      // History can supply previously verified release metadata, but cannot
+      // supersede the current hash, signed payload or physical file identity.
+      result.state            = "published";
+      result.version          = recovery.current_package.version;
+      result.signed_publisher = true;
+      result.details = "Current disk bytes match verified local release metadata. Reinstall does not require it.";
+      HMODULE module = nullptr;
+      Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                 reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
+              "Could not identify the retained backup recovery host.");
+      auto entry               = ReadRecoveryEntry(ModulePath(module), true);
+      result.restore_available = !recovery.previous_package.version.empty();
+    } catch (const std::exception&) {
+      result.details +=
+          " A verified previous local release is not available; selecting a signed release remains possible.";
+    }
+    result.details += ObserveMaintenanceHistory(installation, target);
+  } catch (const std::exception& error) {
+    result.state   = "unavailable";
+    result.details = error.what();
+  }
+  return result;
+}
+
+std::string ReinstallRelease(const std::filesystem::path& game_directory, std::string_view bytes,
+                             const Package& package)
+{
+#if STFC_PROFILES_HOST
+  try {
+    Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
+            "Reinstall must run outside the game in the verified Windows DLL host.");
+    ValidatePackage(package);
+    Require(PackageJson(PublishedMaintenancePackage(package.tag)) == PackageJson(package),
+            "The selected package no longer matches its official release manifest.");
+    MaintenanceReinstall operation;
+    operation.installation = MaintenanceTarget(game_directory);
+    operation.package      = package;
+    operation.baseline     = ObserveMaintenanceTarget(operation.installation);
+    if (operation.baseline.file)
+      operation.previous_package = RecognizeInstalledPackage(operation.installation.dll, operation.baseline.file.Get());
+    operation.executable          = OpenRegular(operation.installation.executable);
+    operation.executable_identity = Identity(operation.executable.Get());
+    operation.executable_hash     = HashFile(operation.executable.Get());
+    const auto root               = game_directory / update_folder;
+    Require(CreateDirectoryW(root.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS,
+            "Could not create the maintenance staging directory.");
+    auto       root_pin = OpenDirectory(root);
+    const auto nonce    = NewTransactionId();
+    operation.directory = root / Wide(nonce);
+    Require(CreateDirectoryW(operation.directory.c_str(), nullptr),
+            "Could not create an isolated reinstall transaction.");
+    auto       stage_pin      = OpenDirectory(operation.directory);
+    const auto candidate_path = operation.directory / L"candidate.dll";
+    auto       writer         = CreateRegular(candidate_path);
+    WriteBytes(writer.Get(), bytes);
+    operation.candidate = RetainReadOnly(writer, candidate_path);
+    VerifyCandidate(candidate_path, operation.candidate.Get(), package);
+    if (operation.baseline.file) {
+      writer = CreateRegular(operation.directory / L"previous.dll");
+      CopyFileBytes(operation.baseline.file.Get(), writer.Get());
+      operation.previous = RetainReadOnly(writer, operation.directory / L"previous.dll");
+      Require(HashFile(operation.previous.Get()) == operation.baseline.hash,
+              "The prior DLL could not be retained exactly.");
+      writer = CreateRegular(operation.directory / L"rollback.dll");
+      CopyFileBytes(operation.previous.Get(), writer.Get());
+      operation.rollback = RetainForMutation(writer, operation.directory / L"rollback.dll");
+      Require(HashFile(operation.rollback.Get()) == operation.baseline.hash,
+              "The rollback bytes changed during retention.");
+    }
+    const auto intent =
+        nlohmann::json{{"schema", "stfc-mod-observed-reinstall/v1"},
+                       {"transaction", nonce},
+                       {"installationIdentity", IdentityJson(operation.installation.identity)},
+                       {"package", PackageJson(package)},
+                       {"candidateIdentity", IdentityJson(operation.candidate.Get())},
+                       {"previousPresent", bool(operation.baseline.file)},
+                       {"previousSha256", operation.baseline.hash},
+                       {"previousIdentity",
+                        operation.baseline.file ? IdentityJson(operation.baseline.identity) : nlohmann::json(nullptr)},
+                       {"previousPackage", operation.previous_package ? PackageJson(*operation.previous_package)
+                                                                      : nlohmann::json(nullptr)},
+                       {"executableSha256", operation.executable_hash},
+                       {"executableIdentity", IdentityJson(operation.executable_identity)}};
+    writer = CreateRegular(operation.directory / L"maintenance.dat");
+    WriteBytes(writer.Get(),
+               ProtectLocalRecord(intent, operation.installation.identity, "stfc-mod-observed-reinstall/v1"));
+    operation.journal = RetainReadOnly(writer, operation.directory / L"maintenance.dat");
+    operation.ledger  = CreateRegular(operation.directory / L"maintenance.jsonl");
+    operation.Phase("verified-staged-no-game-closed");
+    const bool                                can_reopen = SupportsSessionReopen(bytes);
+    stfc::profiles::WindowsMaintenanceOptions options;
+    options.appearance       = MaintenanceAppearance();
+    options.update           = true;
+    options.target_label     = package.tag;
+    options.reopen_available = can_reopen;
+    options.apply            = [&](const auto& lease) { CommitObservedReinstall(operation, lease); };
+    options.accepted         = [&](const auto&, bool) {
+      RequireOfflineTargetUnchanged(operation.installation, operation.baseline);
+      VerifyCandidate(operation.directory / L"candidate.dll", operation.candidate.Get(), package);
+    };
+    if (operation.baseline.file && !operation.previous_package)
+      options.target_label += " · Replace unrecognized DLL; its exact bytes will be retained as untrusted evidence";
+    options.after_apply = [&](auto& coordinator, const auto& progress) {
+      if (operation.applied && can_reopen)
+        PrepareInstalledSessionHost(coordinator, progress, package.sha256);
+      else if (operation.applied)
+        RefreshInstalledShortcuts(game_directory, coordinator.Authorization());
+    };
+    options.restart = [&](auto& coordinator, const auto& progress, bool retry_failed_only) {
+      if (operation.applied) {
+        Require(can_reopen, "This release must be started normally after installation.");
+        RestartThroughInstalledHost(coordinator, progress, retry_failed_only, package.sha256);
+      } else {
+        Require(
+            bool(operation.previous_package),
+            "The prior DLL is not a verified official runtime. Start the game manually only after a signed reinstall.");
+        RestartThroughInstalledHost(coordinator, progress, retry_failed_only, operation.previous_package->sha256);
+      }
+    };
+    const auto result =
+        stfc::profiles::ShowWindowsMaintenance(stfc::profiles::DefaultCatalogRoot(), game_directory, options);
+    if (result.existing)
+      return "The existing session-review window was shown; this reinstall was not applied.";
+    if (!result.error.empty())
+      throw std::runtime_error(
+          std::string(operation.applied ? "Installed; session recovery needs attention: " : "Reinstall stopped: ")
+          + result.error);
+    if (!operation.applied)
+      return "Reinstall cancelled; the installed DLL is unchanged.";
+    return "Installed signed " + package.tag + ". "
+           + (operation.warning.empty()
+                  ? (can_reopen ? "Session review completed." : "Start the game normally when ready.")
+                  : operation.warning);
+  } catch (const std::exception& error) {
+    throw std::runtime_error(std::string("Reinstall unavailable: ") + error.what());
+  }
+#else
+  (void)game_directory;
+  (void)bytes;
+  (void)package;
+  throw std::runtime_error("This package has no shared Profiles installation coordinator.");
+#endif
+}
+
+bool ShowMaintenance()
+{
+#if STFC_PROFILES_HOST
+  try {
+    return stfc::profiles::ShowExistingWindowsMaintenance(MaintenanceInstallation());
+  } catch (const std::exception&) {
+    return false;
+  }
+#else
+  return false;
+#endif
+}
+
+void RunBackupRecoveryWindow()
+{ RunRecoveryWindow(); }
+
+std::string OpenMaintenance()
+{
+  try {
+    if (ShowMaintenance())
+      return {};
+    const auto installation = MaintenanceInstallation();
+    HMODULE    module       = nullptr;
+    Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
+            "Could not identify the maintenance source.");
+    auto cache_path = ModulePath(module);
+    if (cache_path.filename() != L"recovery.dll") {
+      (void)CreateRecoveryEntry(!profile_bootstrap::IsPrimeExecutable(ProcessPath(GetCurrentProcess()).native()));
+      auto installed = OpenRegular(installation / L"version.dll");
+      cache_path = installation / update_folder / recovery_hosts / Wide(HashFile(installed.Get())) / L"recovery.dll";
+    }
+    auto entry = ReadMaintenanceEntry(cache_path);
+    (void)PeExportOffset(ReadBytes(entry.host.Get(), max_windows_update_bytes), "STFCModMaintenanceV1W", false);
+    const auto   host = SystemHost();
+    std::wstring command =
+        QuoteArgument(host.native()) + L" " + QuoteArgument(cache_path.native()) + L",STFCModMaintenanceV1";
+    auto                startup = InteractiveHostStartup();
+    PROCESS_INFORMATION process{};
+    Require(CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, installation.c_str(),
+                           &startup, &process),
+            "The update and recovery window could not start.");
+    Handle child(process.hProcess), thread(process.hThread);
+    Require(SamePath(ProcessPath(child.Get()), host), "The maintenance view did not start in the fixed Windows host.");
+    return {};
+  } catch (const std::exception& error) {
+    return std::string("Maintenance unavailable: ") + error.what();
+  }
+}
 
 std::filesystem::path InstalledDll()
 {
@@ -2861,6 +3452,27 @@ bool HandoffRunning()
          && WaitForSingleObject(state.staged->helper_process.Get(), 0) != WAIT_OBJECT_0;
 }
 
+bool ReviewPending()
+{ return review_pending.load(); }
+
+std::string ShowUpdateReview()
+{
+#if STFC_PROFILES_HOST
+  try {
+    const auto process = review_process.load();
+    const auto created = review_created.load();
+    Require(process && created && review_pending.load(), "There is no pending update review for this game.");
+    Require(stfc::profiles::ShowExistingWindowsMaintenance(ResolveInstallation().directory, process, created),
+            "The exact update review could not be shown. Open Update & repair outside the game.");
+    return {};
+  } catch (const std::exception& error) {
+    return error.what();
+  }
+#else
+  return "This package has no Profiles session view.";
+#endif
+}
+
 bool Staged()
 {
   auto&           state = State();
@@ -2920,7 +3532,11 @@ extern "C" __declspec(dllexport) void CALLBACK STFCModRecoveryV1W(HWND, HINSTANC
   if (command && *command)
     return;
   try {
+#if STFC_PROFILES_HOST
+    mod_updates::windows::RunMaintenanceWindow();
+#else
     mod_updates::windows::RunRecoveryWindow();
+#endif
   } catch (const std::exception& error) {
     const auto text =
         mod_updates::windows::Wide(std::string("Recovery could not start: ") + error.what()

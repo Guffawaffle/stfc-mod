@@ -16,7 +16,7 @@ Close the game before you replace an existing mod.
 2. Open the game folder that contains `prime.exe`.
 3. Put `version.dll` beside `prime.exe`.
 4. Start the game. A loaded mod creates `community_patch.log`, a settings file if one is missing,
-   and the **STFC Profiles** and **Recover STFC Mod** shortcuts beside `prime.exe`.
+   and the **STFC Profiles**, **Update STFC Mod** and **Recover STFC Mod** shortcuts beside `prime.exe`.
 5. To change the defaults, follow [Change settings](#change-settings).
 
 The usual game folder is:
@@ -29,6 +29,8 @@ If your game is elsewhere, use [Find the Windows game folder](#find-the-windows-
 Keep `version.dll` out of the official launcher's folder. A DLL there can stop the launcher and game updates from working.
 
 To verify an attested download, see [Windows DLL verification](WINDOWS_DLL_PROVENANCE.md).
+For signed reinstall, release selection, hidden-window recovery and commands,
+see [Update and repair](UPDATE_REPAIR.md).
 
 ### Choose a Windows profile
 

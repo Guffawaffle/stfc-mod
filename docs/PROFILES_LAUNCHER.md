@@ -50,6 +50,12 @@ game. Additional or named sessions, changed plans and packages without automatic
 reopening use the visible preview and require explicit confirmation. Refreshing
 a preview never automatically accepts it.
 
+When confirmation is pending, the in-game update action offers **Show window**.
+Reopening the external update/repair shortcut reveals an existing window without
+starting another operation. Hidden, minimized and off-screen windows are fitted
+back onto an available monitor. See [Update and repair](UPDATE_REPAIR.md) for
+release selection, recovery without matching history, and command-line access.
+
 Once all sessions have closed, the mod applies one verified update under
 exclusive installation access. It then refreshes shortcuts and reopens only the
 previously running sessions, using their captured profile/configuration/log
@@ -79,7 +85,7 @@ STFC Profiles owns catalog operations, session planning, reservations, normal
 close requests, sequential restarts and the Windows native views. The Mac
 launcher consumes the same catalog operations through its bundled CLI. Runtime
 preparation, signed package verification and DLL-host authentication remain with
-the mod. See the pinned [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/0f9a53552104990839d39141e7e4d86bfa2ee172/docs/SESSION_MAINTENANCE.md).
+the mod. See the pinned [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/80ce1f96efea22f22a472bef9254c064f7a0b56f/docs/SESSION_MAINTENANCE.md).
 
 ## Build and qualification boundaries
 
