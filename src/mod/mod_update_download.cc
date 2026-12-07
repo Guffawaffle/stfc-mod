@@ -315,19 +315,20 @@ void ConfirmInstall()
       {.title = "Install mod update",
        .value = "",
        .help  = "Install " + tag
-                + ". Profiles will show every running session on this installation before anything closes. "
-                  "Confirm there to close the sessions, install once, and reopen them. A recovery copy will be kept.",
+                + ". If only this ordinary game is running, no further session review is needed. "
+                  "Otherwise Profiles will ask you to review the running sessions before anything closes. "
+                  "A recovery copy will be kept.",
        .commit =
            [tag](std::string_view) {
              if (!InstallAvailable() || windows::StagedTag() != tag)
                return false;
              StartWork(UpdateWork::Install, "Preparing…",
-                       "Opening the session preview. Review and confirm in Profiles; the game stays open until then.",
+                       "Checking running sessions. Only a lone ordinary game can restart without a session review.",
                        [] { return windows::ApplyStaged(); });
              return Download().pending.valid();
            },
        .read_only   = true,
-       .apply_label = "Review sessions"});
+       .apply_label = "Restart"});
 #endif
 }
 

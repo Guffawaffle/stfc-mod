@@ -1125,6 +1125,16 @@ namespace
   bool SamePath(const std::filesystem::path& a, const std::filesystem::path& b)
   { return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL; }
 
+  STARTUPINFOW InteractiveHostStartup()
+  {
+    STARTUPINFOW startup{sizeof(startup)};
+    // Windows uses this value for the host's first ShowWindow call, including
+    // the Profiles view created on the update callback's worker thread.
+    startup.dwFlags     = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_SHOWNORMAL;
+    return startup;
+  }
+
   bool HelperReady(std::string_view reply, std::string_view nonce, std::string_view candidate_hash)
   {
     Require(LowerHex(nonce, 32) && LowerHex(candidate_hash, 64), "Invalid local helper handshake binding.");
@@ -1158,14 +1168,12 @@ namespace
                                  PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
                                  1024, 1024, 1000, &security.attributes));
     Require(bool(pipe), "A private update handshake already exists or could not be created.");
-    const auto   system_host = SystemHost();
-    std::wstring command     = QuoteArgument(system_host.native()) + L" "
-                               + QuoteArgument((update.directory / L"host.dll").native()) + L",STFCModUpdateHostV1 "
-                               + Wide(update.nonce) + L" " + std::to_wstring(GetCurrentProcessId()) + L" "
-                               + std::to_wstring(ProcessCreation(GetCurrentProcess()));
-    STARTUPINFOW startup{sizeof(startup)};
-    startup.dwFlags     = STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_HIDE;
+    const auto          system_host = SystemHost();
+    std::wstring        command = QuoteArgument(system_host.native()) + L" "
+                                  + QuoteArgument((update.directory / L"host.dll").native()) + L",STFCModUpdateHostV1 "
+                                  + Wide(update.nonce) + L" " + std::to_wstring(GetCurrentProcessId()) + L" "
+                                  + std::to_wstring(ProcessCreation(GetCurrentProcess()));
+    auto                startup = InteractiveHostStartup();
     PROCESS_INFORMATION process{};
     Require(CreateProcessW(system_host.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
                            update.installation.directory.c_str(), &startup, &process),
@@ -2560,9 +2568,11 @@ namespace
       }
     });
     stfc::profiles::WindowsMaintenanceOptions options;
-    options.appearance       = MaintenanceAppearance();
-    options.update           = true;
-    options.target_label     = package.tag;
+    options.appearance   = MaintenanceAppearance();
+    options.update       = true;
+    options.target_label = package.tag;
+    options.confirmed_ordinary_update =
+        stfc::profiles::WindowsMaintenanceInitiatingSession{request.parent, request.created};
     const bool can_reopen    = SupportsSessionReopen(ReadBytes(candidate.Get(), max_windows_update_bytes));
     options.reopen_available = can_reopen;
     options.accepted         = [&](const auto& plan, bool reopen) {
@@ -2886,7 +2896,7 @@ std::string OpenSessionRestart()
     const auto   host = SystemHost();
     std::wstring command =
         QuoteArgument(host.native()) + L" " + QuoteArgument(cache_path.native()) + L",STFCModRestartV1";
-    STARTUPINFOW        startup{sizeof(startup)};
+    auto                startup = InteractiveHostStartup();
     PROCESS_INFORMATION process{};
     Require(CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
                            installation.directory.c_str(), &startup, &process),

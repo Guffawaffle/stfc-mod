@@ -78,6 +78,20 @@ int Cases(int argc, char** argv)
 {
   if (argc == 2 && std::string_view(argv[1]) == "--handoff-completion-probe")
     return 0;
+  if (argc == 2 && std::string_view(argv[1]) == "--preview-visibility-probe") {
+    WNDCLASSW type{};
+    type.lpfnWndProc   = DefWindowProcW;
+    type.hInstance     = GetModuleHandleW(nullptr);
+    type.lpszClassName = L"STFCModPreviewVisibilityFixture";
+    assert(RegisterClassW(&type));
+    const auto window = CreateWindowExW(0, type.lpszClassName, L"Session preview visibility fixture", WS_OVERLAPPED, 0,
+                                        0, 160, 80, nullptr, nullptr, type.hInstance, nullptr);
+    assert(window);
+    ShowWindow(window, SW_SHOWNORMAL);
+    const bool visible = IsWindowVisible(window);
+    DestroyWindow(window);
+    return visible ? 0 : 0x53464844;
+  }
   using namespace mod_updates::windows;
   assert(DamagedSignatureStatus(TRUST_E_NOSIGNATURE));
   assert(DamagedSignatureStatus(TRUST_E_BAD_DIGEST));
@@ -829,11 +843,38 @@ void RestartFramingCapacity()
   assert(refused);
 }
 
+void PreviewVisibility()
+{
+  using namespace mod_updates::windows;
+  const auto executable = ProcessPath(GetCurrentProcess());
+  for (const bool hidden_control : {false, true}) {
+    auto startup = InteractiveHostStartup();
+    if (hidden_control)
+      startup.wShowWindow = SW_HIDE;
+    auto                command = QuoteArgument(executable.native()) + L" --preview-visibility-probe";
+    PROCESS_INFORMATION process{};
+    assert(CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                          nullptr, &startup, &process));
+    Handle     child(process.hProcess), thread(process.hThread);
+    const auto completed = WaitForSingleObject(child.Get(), 10000);
+    if (completed != WAIT_OBJECT_0) {
+      TerminateProcess(child.Get(), 192);
+      WaitForSingleObject(child.Get(), 5000);
+    }
+    assert(completed == WAIT_OBJECT_0);
+    DWORD exit_code = 0;
+    assert(GetExitCodeProcess(child.Get(), &exit_code));
+    assert(exit_code == (hidden_control ? 0x53464844 : 0));
+  }
+}
+
 int main(int argc, char** argv)
 {
   try {
-    if (argc == 1)
+    if (argc == 1) {
+      PreviewVisibility();
       RestartFramingCapacity();
+    }
     return Cases(argc, argv);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

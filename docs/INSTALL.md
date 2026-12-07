@@ -124,12 +124,17 @@ through **Check → Download → Restart**, then check again for 2.7.0 or later.
 While still on 2.6.x, close other game windows using that installation before
 restarting. No manual DLL replacement is needed for this upgrade.
 
-On Windows 2.7 and later, choose **Download**, then **Restart** once a supported
-signed package is verified. A preview lists the ordinary and named sessions
-using that installation. Review whether to reopen them, then confirm; cancellation
-leaves them running. The mod closes those games normally, updates the shared DLL
-once, and reopens only the captured sessions if selected. A refused close blocks
-installation. **More options → Restart all sessions → Review…** opens the same
+On Windows, choose **Download**, then **Restart** once a supported signed package
+is verified, and confirm the update. If this is the only running session and
+uses the ordinary login, no extra session review is needed. Otherwise a preview
+lists the ordinary and named sessions using that installation. Review whether
+to reopen them, then confirm; cancellation leaves them running. The mod closes
+those games normally, updates the shared DLL once, and reopens only the captured
+sessions if selected. A refused close blocks installation. A new or changed
+session set requires review rather than silently closing additional games.
+Versions 2.7.0 through 2.8.0 always use the session preview.
+
+**More options → Restart all sessions → Review…** always opens the explicit
 session preview without installing an update.
 
 On Mac, download and verify
