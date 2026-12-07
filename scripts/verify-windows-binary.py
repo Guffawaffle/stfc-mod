@@ -12,7 +12,7 @@ PROFILES_EXPORTS = {
     "STFCModProfilesV1W", "STFCModShortcutsV1W",
     "STFCModRestartV1W", "STFCModRestartHostV1W",
 }
-UPDATER_EXPORTS = {"STFCModUpdateHostV1W", "STFCModRecoveryV1W"}
+UPDATER_EXPORTS = {"STFCModUpdateHostV1W", "STFCModRecoveryV1W", "STFCModMaintenanceV1W"}
 
 
 def definition_exports(path: Path) -> set[str]:

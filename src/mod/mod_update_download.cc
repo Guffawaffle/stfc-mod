@@ -36,7 +36,7 @@ std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool asse
     http.SetUrl(cpr::Url{url});
     http.SetUserAgent(asset_redirects ? "STFC Community Mod update science" : "STFC Community Mod update check");
     http.SetConnectTimeout(cpr::ConnectTimeout{asset_redirects ? 5000 : 3000});
-    http.SetTimeout(cpr::Timeout{asset_redirects ? 180000 : 8000});
+    http.SetTimeout(cpr::Timeout{asset_redirects && limit > max_package_manifest_bytes ? 180000 : 8000});
     http.SetRedirect(cpr::Redirect{0, false});
     http.SetProgressCallback(
         cpr::ProgressCallback{[&](auto, auto, auto, auto, intptr_t) { return !cancelled || !cancelled(); }});

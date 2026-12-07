@@ -98,14 +98,14 @@ namespace
   }
 
   std::string InstallMaintenanceChoice(const std::filesystem::path& game, const ReleaseChoice& choice,
-                                       const std::function<bool()>& cancelled = {})
+                                       const std::function<bool()>& cancelled = {}, bool newer_only = false)
   {
     const auto package = MaintenancePackage(choice.tag, cancelled);
     const auto bytes   = FetchReleaseBodyCancellable(std::string(package_release_root) + choice.tag + "/version.dll",
                                                      max_windows_update_bytes, true, cancelled);
     if (cancelled && cancelled())
       return "Reinstall cancelled; no sessions were closed.";
-    return ReinstallRelease(game, bytes, package);
+    return ReinstallRelease(game, bytes, package, newer_only);
   }
 
   std::string MaintenanceWarning(std::string_view tag)
@@ -118,6 +118,7 @@ namespace
   }
 
   struct MaintenanceWindow {
+    bool                  initialized = false;
     std::filesystem::path game;
 #if STFC_PROFILES_HOST
     std::unique_ptr<stfc::profiles::WindowsMaintenancePresentation> presentation;
@@ -133,7 +134,117 @@ namespace
     std::vector<ReleaseChoice> pending_releases;
     HFONT                      font = nullptr, heading_font = nullptr;
     HBRUSH                     background = nullptr, surface = nullptr;
+    bool                       fitting    = false;
+    int                        layout_dpi = 0;
+    ~MaintenanceWindow()
+    {
+      cancel_requested = true;
+      if (worker.joinable())
+        worker.join();
+      if (font)
+        DeleteObject(font);
+      if (heading_font)
+        DeleteObject(heading_font);
+      if (background)
+        DeleteObject(background);
+      if (surface)
+        DeleteObject(surface);
+    }
   };
+
+  struct MaintenancePlacement {
+    int id, x, y, width, height;
+  };
+
+  std::vector<MaintenancePlacement> MaintenancePlacements(int width, int height)
+  {
+    if (width < 620 || height < 420)
+      throw std::runtime_error("Update & repair needs a larger display work area at this scale.");
+    const bool                        dense    = height < 520;
+    const bool                        two_rows = width < 822;
+    const int                         footer   = height - (two_rows ? 130 : 82);
+    const int                         status_y = dense ? 218 : 270;
+    std::vector<MaintenancePlacement> result{{0, 24, dense ? 16 : 20, width - 48, 38},
+                                             {observed, 24, dense ? 60 : 72, width - 48, 28},
+                                             {release_picker, 24, dense ? 100 : 116, width - 48, 260},
+                                             {explanation, 24, dense ? 142 : 162, width - 48, dense ? 64 : 92},
+                                             {status, 24, status_y, width - 48, footer - status_y - 12},
+                                             {installation, 24, height - 28, width - 48, 20},
+                                             {refresh, 24, footer, 132, 40}};
+    if (two_rows) {
+      result.push_back({backup, 172, footer, width - 196, 40});
+      result.push_back({close, 24, footer + 48, 132, 40});
+      result.push_back({install, 172, footer + 48, width - 196, 40});
+    } else {
+      result.push_back({backup, 172, footer, 246, 40});
+      result.push_back({close, width - 388, footer, 130, 40});
+      result.push_back({install, width - 242, footer, 218, 40});
+    }
+    return result;
+  }
+
+  bool FitMaintenanceLayout(HWND window, MaintenanceWindow& state)
+  {
+    if (state.fitting)
+      return true;
+    state.fitting = true;
+    struct FinishFit {
+      bool& fitting;
+      ~FinishFit()
+      { fitting = false; }
+    } finish{state.fitting};
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor))
+      return false;
+    const auto actual_dpi = GetDpiForWindow(window);
+    RECT       frame{};
+    if (!AdjustWindowRectExForDpi(&frame, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE,
+                                  WS_EX_APPWINDOW, actual_dpi))
+      return false;
+    const int available_width  = monitor.rcWork.right - monitor.rcWork.left - (frame.right - frame.left) - 16;
+    const int available_height = monitor.rcWork.bottom - monitor.rcWork.top - (frame.bottom - frame.top) - 16;
+    const int dpi = std::min({static_cast<int>(actual_dpi), available_width * 96 / 620, available_height * 96 / 420});
+    if (dpi < 72 || dpi * 4 < static_cast<int>(actual_dpi) * 3)
+      return false;
+    const int  width      = std::min(886, available_width * 96 / dpi);
+    const int  height     = std::min(576, available_height * 96 / dpi);
+    const auto placements = MaintenancePlacements(width, height);
+    if (state.layout_dpi != dpi) {
+      const auto font =
+          CreateFontW(-MulDiv(11, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                      OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+      const auto heading =
+          CreateFontW(-MulDiv(22, dpi, 72), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                      OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+      if (!font || !heading) {
+        if (font)
+          DeleteObject(font);
+        if (heading)
+          DeleteObject(heading);
+        return false;
+      }
+      for (const auto& placement : placements)
+        SendDlgItemMessageW(window, placement.id, WM_SETFONT, reinterpret_cast<WPARAM>(placement.id ? font : heading),
+                            TRUE);
+      if (state.font)
+        DeleteObject(state.font);
+      if (state.heading_font)
+        DeleteObject(state.heading_font);
+      state.font         = font;
+      state.heading_font = heading;
+      state.layout_dpi   = dpi;
+    }
+    RECT client{0, 0, MulDiv(width, dpi, 96), MulDiv(height, dpi, 96)};
+    if (!AdjustWindowRectExForDpi(&client, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE,
+                                  WS_EX_APPWINDOW, actual_dpi))
+      return false;
+    SetWindowPos(window, nullptr, 0, 0, client.right - client.left, client.bottom - client.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    for (const auto& placement : placements)
+      MoveWindow(GetDlgItem(window, placement.id), MulDiv(placement.x, dpi, 96), MulDiv(placement.y, dpi, 96),
+                 MulDiv(placement.width, dpi, 96), MulDiv(placement.height, dpi, 96), TRUE);
+    return true;
+  }
 
   void MaintenanceText(HWND window, int id, std::string_view text)
   { SetDlgItemTextW(window, id, MaintenanceWide(text).c_str()); }
@@ -249,6 +360,42 @@ namespace
     });
   }
 
+  void MaintenanceRestore(HWND window, MaintenanceWindow& state)
+  {
+    if (state.busy || !state.observation.restore_available || state.observation.restore_identity.empty())
+      return;
+    const auto identity = state.observation.restore_identity;
+    const auto text =
+        MaintenanceWide("Restore verified local version " + state.observation.restore_version
+                        + "?\n\nNo download is needed. Review the running sessions before anything closes. "
+                          "Your profiles and settings will be kept.");
+    if (MessageBoxW(window, text.c_str(), L"Restore verified backup", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2)
+        != IDOK)
+      return;
+    if (state.worker.joinable())
+      state.worker.join();
+    state.busy             = true;
+    state.cancel_requested = false;
+    MaintenanceControls(window, state);
+    MaintenanceText(window, status, "Rechecking the verified local backup before session review…");
+    state.worker = std::thread([window, &state, identity] {
+      std::string result;
+      try {
+        if (state.cancel_requested.load())
+          result = "Restore cancelled; no sessions were closed.";
+        else
+          result = RestoreMaintenanceBackup(state.game, identity);
+      } catch (const std::exception& error) {
+        result = std::string("Restore stopped: ") + error.what();
+      }
+      {
+        std::lock_guard lock(state.mutex);
+        state.result = std::move(result);
+      }
+      PostMessageW(window, maintenance_ready, 0, 0);
+    });
+  }
+
   LRESULT CALLBACK MaintenanceWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
   {
     auto* state = reinterpret_cast<MaintenanceWindow*>(GetWindowLongPtrW(window, GWLP_USERDATA));
@@ -283,11 +430,12 @@ namespace
           SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(id == 0 ? state->heading_font : state->font), TRUE);
           return child;
         };
-        control(0, L"STATIC", L"Update & repair STFC Mod", 0, 28, 24, 830, 40);
-        control(installation, L"STATIC", state->game.c_str(), SS_PATHELLIPSIS, 28, 78, 830, 26);
+        control(0, L"STATIC", L"Update & repair STFC Mod", SS_NOPREFIX, 28, 24, 830, 40);
+        control(installation, L"EDIT", state->game.c_str(), ES_READONLY | ES_AUTOHSCROLL | WS_TABSTOP, 28, 78, 830, 26);
         control(observed, L"STATIC", L"Inspecting installed files…", 0, 28, 120, 830, 34);
         control(release_picker, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 28, 170, 830, 260);
-        control(explanation, L"STATIC", L"", 0, 28, 216, 830, 100);
+        control(explanation, L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, 28,
+                216, 830, 100);
         control(status, L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, 28, 330,
                 830, 150);
         control(refresh, L"BUTTON", L"Refresh", WS_TABSTOP, 28, 506, 140, 44);
@@ -295,8 +443,11 @@ namespace
         control(close, L"BUTTON", L"Close", WS_TABSTOP, 480, 506, 140, 44);
         control(install, L"BUTTON", L"Reinstall selected release", WS_TABSTOP, 640, 506, 218, 44);
 #if STFC_PROFILES_HOST
-        state->presentation->Attach(window);
+        state->presentation->Attach(window, [window, state] { (void)FitMaintenanceLayout(window, *state); });
 #endif
+        if (!FitMaintenanceLayout(window, *state))
+          return -1;
+        state->initialized = true;
         MaintenanceRefresh(window, *state);
         return 0;
       }
@@ -307,10 +458,9 @@ namespace
           MaintenanceRefresh(window, *state);
         else if (LOWORD(wparam) == install)
           MaintenanceInstall(window, *state);
-        else if (LOWORD(wparam) == backup && !state->busy && state->observation.restore_available) {
-          RunBackupRecoveryWindow();
-          MaintenanceRefresh(window, *state);
-        } else if (LOWORD(wparam) == close)
+        else if (LOWORD(wparam) == backup)
+          MaintenanceRestore(window, *state);
+        else if (LOWORD(wparam) == close)
           SendMessageW(window, WM_CLOSE, 0, 0);
         return 0;
       case maintenance_ready: {
@@ -355,6 +505,11 @@ namespace
         FillRect(reinterpret_cast<HDC>(wparam), &rect, state->background);
         return 1;
       }
+      case WM_DPICHANGED:
+      case WM_DISPLAYCHANGE:
+      case WM_SETTINGCHANGE:
+        (void)FitMaintenanceLayout(window, *state);
+        return 0;
       case WM_CLOSE:
         if (state->busy) {
           state->close_requested  = true;
@@ -367,7 +522,8 @@ namespace
           DestroyWindow(window);
         return 0;
       case WM_DESTROY:
-        PostQuitMessage(0);
+        if (state->initialized)
+          PostQuitMessage(0);
         return 0;
     }
     return DefWindowProcW(window, message, wparam, lparam);
@@ -380,10 +536,11 @@ namespace
             {"sha256", observed.sha256},
             {"signedPublisher", observed.signed_publisher},
             {"restoreAvailable", observed.restore_available},
+            {"restoreVersion", observed.restore_version},
             {"details", observed.details}};
   }
 
-  void MaintenanceOutput(const nlohmann::json& value, bool json)
+  void MaintenanceOutput(const nlohmann::json& value, bool json, bool allow_dialog = true)
   {
     const std::string text   = (json ? value.dump() : value.dump(2)) + "\r\n";
     auto              output = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -403,12 +560,28 @@ namespace
       return;
     // Run-box invocations have no console. Their read-only result still remains
     // visible instead of disappearing into a detached rundll32 process.
-    MessageBoxW(nullptr, MaintenanceWide(text).c_str(), L"STFC Mod maintenance", MB_OK | MB_ICONINFORMATION);
+    if (allow_dialog)
+      MessageBoxW(nullptr, MaintenanceWide(text).c_str(), L"STFC Mod maintenance", MB_OK | MB_ICONINFORMATION);
   }
 } // namespace
 
 void RunMaintenanceWindow()
 {
+  HMODULE running_module = nullptr;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         reinterpret_cast<LPCWSTR>(&RunMaintenanceWindow), &running_module)) {
+    std::wstring path(32768, L'\0');
+    const auto   length = GetModuleFileNameW(running_module, path.data(), static_cast<DWORD>(path.size()));
+    if (!length || length >= path.size())
+      throw std::runtime_error("The running maintenance module path could not be inspected.");
+    path.resize(length);
+    if (std::filesystem::path(path).filename() == L"version.dll") {
+      const auto error = OpenMaintenance();
+      if (!error.empty())
+        throw std::runtime_error(error);
+      return;
+    }
+  }
   if (ShowMaintenance())
     return;
   MaintenanceWindow state;
@@ -439,8 +612,13 @@ void RunMaintenanceWindow()
   if (!window)
     throw std::runtime_error("The maintenance window could not be created.");
 #if STFC_PROFILES_HOST
-  if (!state.presentation->Present())
+  if (!state.presentation->Present()) {
+    state.cancel_requested = true;
+    DestroyWindow(window);
+    MSG quit{};
+    while (PeekMessageW(&quit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE)) {}
     throw std::runtime_error("The maintenance window could not be made visible.");
+  }
 #else
   ShowWindow(window, SW_SHOWNORMAL);
   if (!IsWindowVisible(window))
@@ -453,14 +631,13 @@ void RunMaintenanceWindow()
       DispatchMessageW(&message);
     }
   }
+  state.cancel_requested = true;
+  if (IsWindow(window))
+    DestroyWindow(window);
   if (state.worker.joinable())
     state.worker.join();
   if (context)
     SetThreadDpiAwarenessContext(context);
-  DeleteObject(state.font);
-  DeleteObject(state.heading_font);
-  DeleteObject(state.background);
-  DeleteObject(state.surface);
 }
 
 int RunMaintenanceCommand(std::wstring_view command)
@@ -478,15 +655,26 @@ int RunMaintenanceCommand(std::wstring_view command)
       ~FreeArgs()
       { LocalFree(value); }
     } free{argv};
-    std::vector<std::string> arguments;
+    std::vector<std::string>                     arguments;
+    std::optional<std::pair<uint32_t, uint64_t>> wait_host;
     for (int i = 1; i < count; ++i) {
-      if (std::wstring_view(argv[i]) == L"--json") {
+      if (std::wstring_view(argv[i]) == L"--wait-for-host") {
+        if (wait_host || i + 2 >= count)
+          throw std::runtime_error("Invalid retained-host handoff.");
+        const auto process = mod_version::Number(MaintenanceUtf8(argv[++i]), UINT32_MAX);
+        const auto created = mod_version::Number(MaintenanceUtf8(argv[++i]), UINT64_MAX);
+        if (!process || !created || !*process || !*created)
+          throw std::runtime_error("Invalid retained-host process identity.");
+        wait_host = std::pair{static_cast<uint32_t>(*process), *created};
+      } else if (std::wstring_view(argv[i]) == L"--json") {
         if (json)
           throw std::runtime_error("Do not repeat --json.");
         json = true;
       } else
         arguments.push_back(MaintenanceUtf8(argv[i]));
     }
+    if (wait_host)
+      AwaitMaintenanceHostExit(wait_host->first, wait_host->second);
     if (arguments.empty()) {
       if (json)
         throw std::runtime_error("Choose --status, --check or --releases with --json.");
@@ -579,7 +767,33 @@ int RunMaintenanceCommand(std::wstring_view command)
         return 0;
       }
     }
-    const auto result    = InstallMaintenanceChoice(game, *selected);
+    if (MaintenanceRequiresHandoff()) {
+      if (ShowMaintenance()) {
+        MaintenanceOutput(
+            {{"ok", true},
+             {"changed", false},
+             {"existing", true},
+             {"message", "An existing session review was shown. This request has not installed another release."}},
+            json);
+        return 0;
+      }
+      auto relay = reinstall ? L"--reinstall " + MaintenanceWide(selected->tag) : std::wstring(L"--update");
+      if (json)
+        relay += L" --json";
+      const auto error = OpenMaintenance(relay);
+      if (!error.empty())
+        throw std::runtime_error(error);
+      MaintenanceOutput(
+          {{"ok", true},
+           {"started", true},
+           {"installed", false},
+           {"confirmationRequired", true},
+           {"message",
+            "The retained DLL worker will verify the release and show session review. Final results appear there."}},
+          json, false); // The retained worker is waiting for this host to exit; never hold it in a modal dialog.
+      return 0;
+    }
+    const auto result    = InstallMaintenanceChoice(game, *selected, {}, !reinstall);
     const bool changed   = result.starts_with("Installed signed ");
     const bool cancelled = result.starts_with("Reinstall cancelled");
     MaintenanceOutput(

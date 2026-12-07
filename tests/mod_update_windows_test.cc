@@ -188,6 +188,12 @@ int Cases(int argc, char** argv)
   VerifyComments(Wide(identity), released);
   VerifyComments(Wide(identity), prerelease);
   VerifyComments(Wide(identity), changed_profiles);
+  assert(ReleaseVersionFromSignedDescription("STFC Community Mod | 2.8.0-rc.1 · Pre") == "2.8.0-rc.1");
+  assert(ReleaseVersionFromSignedDescription("STFC Community Mod | 2.8.0 · Release") == "2.8.0");
+  assert(*mod_version::Parse("2.8.0")
+         > *mod_version::Parse(ReleaseVersionFromSignedDescription("STFC Community Mod | 2.8.0-rc.1 · Pre")));
+  rejects([] { ReleaseVersionFromSignedDescription("Another product | 2.8.0 · Release"); });
+  rejects([] { ReleaseVersionFromSignedDescription("STFC Community Mod | 2.8.0-rc.1 · Release"); });
   auto wrong_profiles_source          = changed_profiles;
   wrong_profiles_source.source_commit = std::string(40, '0');
   rejects([&] { VerifyComments(Wide(identity), wrong_profiles_source); });
@@ -874,12 +880,142 @@ void PreviewVisibility()
   }
 }
 
+void ExitedMaintenanceParent()
+{
+  using namespace mod_updates::windows;
+  const auto executable = SystemHost();
+  auto       command  = QuoteArgument(executable.native()); // No DLL or entry point is loaded by this disposable host.
+  auto       startup  = InteractiveHostStartup();
+  startup.wShowWindow = SW_HIDE;
+  PROCESS_INFORMATION process{};
+  assert(CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup,
+                        &process));
+  Handle     child(process.hProcess), thread(process.hThread);
+  const auto created   = ProcessCreation(child.Get());
+  const auto completed = WaitForSingleObject(child.Get(), 5000);
+  if (completed != WAIT_OBJECT_0) {
+    TerminateProcess(child.Get(), 193); // Only this exact disposable process, never a game or another host.
+    WaitForSingleObject(child.Get(), 5000);
+  }
+  assert(completed == WAIT_OBJECT_0);
+  // Retain the process object so OpenProcess can succeed after image-path
+  // inspection has stopped working, exactly as the live CLI handoff observed.
+  AwaitMaintenanceHostExit(process.dwProcessId, created);
+  bool refused = false;
+  try {
+    AwaitMaintenanceHostExit(process.dwProcessId, created + 1);
+  } catch (const std::exception&) {
+    refused = true;
+  }
+  assert(refused);
+}
+
+int SignedBackupCases(const std::filesystem::path& current_input, const std::filesystem::path& previous_input)
+{
+  using namespace mod_updates::windows;
+  const Package current{"v2.7.0", "2.7.0", "60e35766a27d8a5ae5731d258b9cc871aca4840e",
+                        "513a04f47fafee70d824a1ad823372cba4fcadbb8b87d6b8c7e6c209f245b6c3",
+                        "2d524d5b3a0c80372686793b0394e65561865cc4"};
+  const Package previous{"v2.6.2", "2.6.2", "70ac43424b8e8f83f8fc57f35a45fc1248ff433b",
+                         "6a5e8500bec72bebf8f772b035921ed6f6edcd539f6e4c08c80b85a6ce54d519",
+                         "c0250915f5aad6f27a0aaaeca0633e2d1a1024f9"};
+  auto          current_source  = OpenRegular(current_input);
+  auto          previous_source = OpenRegular(previous_input);
+  VerifyCandidate(current_input, current_source.Get(), current);
+  VerifyCandidate(previous_input, previous_source.Get(), previous);
+  const auto folder =
+      std::filesystem::temp_directory_path() / (L"stfc-signed-backup-fixture-" + Wide(NewTransactionId()));
+  assert(std::filesystem::create_directory(folder));
+  Installation installation;
+  installation.directory  = std::filesystem::canonical(folder);
+  installation.dll        = installation.directory / L"version.dll";
+  installation.executable = installation.directory / L"prime.exe";
+  installation.ancestry   = RetainDirectoryChain(installation.directory);
+  installation.identity   = Identity(installation.ancestry.back().Get());
+  const auto root         = installation.directory / update_folder;
+  const auto transaction  = NewTransactionId();
+  const auto directory    = root / Wide(transaction);
+  std::filesystem::create_directories(directory);
+  const auto copy = [](HANDLE source, const std::filesystem::path& path) {
+    auto writer = CreateRegular(path);
+    CopyFileBytes(source, writer.Get());
+    return IdentityJson(writer.Get());
+  };
+  const auto current_identity  = copy(current_source.Get(), installation.dll);
+  const auto previous_identity = copy(previous_source.Get(), directory / L"previous.dll");
+  const auto record =
+      nlohmann::json{{"schema", "stfc-mod-verified-recovery/v1"},
+                     {"installationIdentity", IdentityJson(installation.identity)},
+                     {"transaction", transaction},
+                     {"current", {{"package", PackageJson(current)}, {"identity", current_identity}}},
+                     {"previous", {{"package", PackageJson(previous)}, {"identity", previous_identity}}}};
+  const auto record_path = root / RecoveryFilename();
+  {
+    auto writer = CreateRegular(record_path);
+    WriteBytes(writer.Get(), ProtectRecovery(record, installation.identity));
+  }
+  const auto rejects = [](auto&& action) {
+    bool refused = false;
+    try {
+      action();
+    } catch (const std::exception&) {
+      refused = true;
+    }
+    assert(refused);
+  };
+  const auto intact = InspectOfflineSelection(installation);
+  assert(intact.version == previous.version && !intact.identity.empty());
+  {
+    auto backup = ReadMaintenanceBackup(installation, intact.identity);
+    assert(PackageJson(backup.package) == PackageJson(previous)
+           && backup.bytes == ReadBytes(previous_source.Get(), mod_updates::max_windows_update_bytes));
+    RequireMaintenanceBackupUnchanged(installation, backup.selection, backup.package);
+    rejects([&] { RequireMaintenanceBackupUnchanged(installation, backup.selection, current); });
+  }
+  assert(DeleteFileW(installation.dll.c_str()));
+  const auto missing = InspectOfflineSelection(installation);
+  assert(missing.version == previous.version && missing.identity != intact.identity);
+  rejects([&] { (void)ReadMaintenanceBackup(installation, intact.identity); });
+  RequireMaintenanceBackupUnchanged(installation, missing.identity, previous);
+  {
+    auto writer = CreateRegular(installation.dll);
+    WriteBytes(writer.Get(), "damaged DLL fixture; never executable");
+  }
+  const auto damaged = InspectOfflineSelection(installation);
+  assert(damaged.version == previous.version && damaged.identity != missing.identity);
+  {
+    auto backup = ReadMaintenanceBackup(installation, damaged.identity);
+    RequireMaintenanceBackupUnchanged(installation, backup.selection, backup.package);
+  }
+  assert(DeleteFileW(installation.dll.c_str()));
+  copy(previous_source.Get(), installation.dll);
+  rejects([&] { (void)InspectOfflineSelection(installation); });
+  rejects([&] { RequireMaintenanceBackupUnchanged(installation, damaged.identity, previous); });
+  assert(DeleteFileW(installation.dll.c_str()));
+  assert(InspectOfflineSelection(installation).version == previous.version);
+  assert(DeleteFileW(record_path.c_str()));
+  rejects([&] { (void)InspectOfflineSelection(installation); });
+  {
+    auto writer = CreateRegular(record_path);
+    WriteBytes(writer.Get(), "corrupt local history fixture");
+  }
+  rejects([&] { (void)InspectOfflineSelection(installation); });
+  std::cout << "Signed offline backup eligibility passed: intact, missing, damaged, replaced, absent/corrupt history. "
+               "Retained: "
+            << Utf8Path(folder) << '\n';
+  return 0;
+}
+
 int main(int argc, char** argv)
 {
   try {
+    if (argc == 4 && std::string_view(argv[1]) == "--signed-backup-fixture")
+      return SignedBackupCases(mod_updates::windows::FromUtf8Path(argv[2]),
+                               mod_updates::windows::FromUtf8Path(argv[3]));
     if (argc == 1) {
       PreviewVisibility();
       RestartFramingCapacity();
+      ExitedMaintenanceParent();
     }
     return Cases(argc, argv);
   } catch (const std::exception& error) {

@@ -60,7 +60,11 @@ rundll32.exe ".\version.dll",STFCModMaintenanceV1 --reinstall v2.8.0
 
 `--update` installs only a newer recommendation. `--reinstall` explicitly selects
 one of the listed stable releases, including the same or an older version.
-Both retain the graphical session confirmation. Without arguments, the command
+Both retain the graphical session confirmation. An installed-DLL install command
+starts the retained worker and returns `started: true, installed: false`; the
+worker waits for that original host to exit, verifies the release and reports
+the final result in its review flow. This releases the installed DLL's image
+mapping before replacement. Without arguments, the command
 opens Update & repair. `--resume` shows an active operation or opens fresh
 inspection; it never replays an old shutdown plan as authority.
 

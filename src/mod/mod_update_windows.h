@@ -19,6 +19,7 @@ struct Package {
 struct InstallationObservation {
   std::string state, version, sha256, details;
   bool        signed_publisher = false, restore_available = false;
+  std::string restore_identity, restore_version;
 };
 
 // External entry points bind the loaded installed or retained worker to one
@@ -28,11 +29,13 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& game_di
 // Verifies the selected payload before presenting the shared session review.
 // Same-version and explicitly selected older releases use this repair path.
 std::string ReinstallRelease(const std::filesystem::path& game_directory, std::string_view bytes,
-                             const Package& package);
-std::string OpenMaintenance();
+                             const Package& package, bool newer_only = false);
+std::string OpenMaintenance(std::wstring_view arguments = {});
+bool        MaintenanceRequiresHandoff();
+void        AwaitMaintenanceHostExit(uint32_t process_id, uint64_t created);
 bool        ShowMaintenance();
 void        RunMaintenanceWindow();
-void        RunBackupRecoveryWindow();
+std::string RestoreMaintenanceBackup(const std::filesystem::path& game_directory, std::string_view expected_identity);
 
 // Empty when this module cannot be bound to version.dll beside the current prime.exe.
 std::filesystem::path InstalledDll();

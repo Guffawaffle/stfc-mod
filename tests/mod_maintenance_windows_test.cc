@@ -31,6 +31,10 @@ std::atomic_int          observations = 0, reinstalls = 0, backups = 0, network_
 std::string              installed = "2.8.0", details = "Fixture: actual disk state; no recovery record is required.";
 std::string              observed_state = "recognized signed release";
 std::string              last_tag;
+std::atomic_bool         backup_available = false, needs_handoff = false, hold_backup = false, allow_backup = true;
+std::atomic_int          handoffs = 0, waits = 0;
+std::wstring             relayed_arguments;
+std::atomic_bool         last_newer_only = false;
 std::mutex               network_mutex;
 std::vector<std::string> urls;
 
@@ -158,16 +162,25 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& directo
 {
   fixture::Check(directory == fixture::game, "Frontend observed an unintended installation.");
   ++fixture::observations;
-  return {fixture::observed_state, fixture::installed, std::string(64, 'd'), fixture::details, true, false};
+  return {fixture::observed_state,
+          fixture::installed,
+          std::string(64, 'd'),
+          fixture::details,
+          true,
+          fixture::backup_available.load(),
+          fixture::backup_available ? "backup-identity" : "",
+          fixture::backup_available ? "2.6.2" : ""};
 }
-std::string ReinstallRelease(const std::filesystem::path& directory, std::string_view bytes, const Package& package)
+std::string ReinstallRelease(const std::filesystem::path& directory, std::string_view bytes, const Package& package,
+                             bool newer_only)
 {
   fixture::Check(directory == fixture::game && bytes == "signed-fixture-payload",
                  "Frontend admitted an unintended installation or payload.");
   fixture::Check(package.source_commit == std::string(40, 'a') && package.sha256 == std::string(64, 'b')
                      && package.profiles_revision == std::string(40, 'c'),
                  "Frontend lost the verified package selection.");
-  fixture::last_tag = package.tag;
+  fixture::last_tag        = package.tag;
+  fixture::last_newer_only = newer_only;
   ++fixture::reinstalls;
   while (fixture::hold_reinstall && !fixture::allow_reinstall)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -176,8 +189,24 @@ std::string ReinstallRelease(const std::filesystem::path& directory, std::string
 }
 bool ShowMaintenance()
 { return stfc::profiles::ShowExistingWindowsMaintenanceView(fixture::game, "repair"); }
-void RunBackupRecoveryWindow()
-{ ++fixture::backups; }
+std::string OpenMaintenance(std::wstring_view arguments)
+{
+  ++fixture::handoffs;
+  fixture::relayed_arguments = arguments;
+  return {};
+}
+bool MaintenanceRequiresHandoff()
+{ return fixture::needs_handoff; }
+void AwaitMaintenanceHostExit(uint32_t, uint64_t)
+{ ++fixture::waits; }
+std::string RestoreMaintenanceBackup(const std::filesystem::path& game, std::string_view identity)
+{
+  fixture::Check(game == fixture::game && identity == "backup-identity", "Backup selection identity was lost.");
+  ++fixture::backups;
+  while (fixture::hold_backup && !fixture::allow_backup)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  return "Reinstall cancelled; the installed DLL is unchanged.";
+}
 } // namespace mod_updates::windows
 
 namespace fixture
@@ -279,10 +308,12 @@ void Commands()
   reply = Command(L"--update --json");
   Check(reply.code == 0 && reply.value["changed"] == true && reinstalls == 2 && last_tag == "v2.6.2",
         "Update did not route the newer pinned recommendation through repair admission once.");
+  Check(last_newer_only, "Normal update lost the under-lease newer-only admission policy.");
   installed = "2.6.2";
   reply     = Command(L"--reinstall \"v2.6.2\" --json");
   Check(reply.code == 0 && reply.value["changed"] == true && reinstalls == 3 && last_tag == "v2.6.2",
         "Explicit same-version reinstall was incorrectly blocked by update monotonicity.");
+  Check(!last_newer_only, "Explicit reinstall incorrectly requested automatic-update monotonicity.");
   observed_state         = "unavailable";
   const auto final_calls = network_calls.load();
   reply                  = Command(L"--status --json");
@@ -295,6 +326,38 @@ void Commands()
     Check(reply.code != 0 && reply.value["ok"] == false && reinstalls == 3 && network_calls == final_calls,
           "Malformed CLI syntax escaped structured refusal or reached network/package work.");
   }
+}
+
+void HandoffCommands()
+{
+  installed                   = "2.6.1";
+  needs_handoff               = true;
+  const auto prior_reinstalls = reinstalls.load();
+  auto       reply            = Command(L"--update --json");
+  Check(reply.code == 0 && reply.value["started"] == true && reply.value["installed"] == false && handoffs == 1
+            && relayed_arguments == L"--update --json" && reinstalls == prior_reinstalls,
+        "Installed-DLL update did not hand off before mutation or falsely reported completion.");
+  needs_handoff = false;
+  reply         = Command(L"--status --wait-for-host 123 456 --json");
+  Check(reply.code == 0 && waits == 1 && reinstalls == prior_reinstalls,
+        "Retained-host wait was not parsed separately from the action.");
+  reply = Command(L"--status --wait-for-host 0 456 --json");
+  Check(reply.code != 0 && waits == 1 && reinstalls == prior_reinstalls,
+        "An invalid host wait acquired handoff state.");
+}
+
+void HandoffWithoutOutput()
+{
+  // A valid read-only handle makes output fail without falling back to an
+  // attached console. The actual relay must still return without a modal ack.
+  const auto output =
+      CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+  Check(output != INVALID_HANDLE_VALUE && SetStdHandle(STD_OUTPUT_HANDLE, output), "Could not isolate failed output.");
+  installed       = "2.6.1";
+  needs_handoff   = true;
+  const auto code = mod_updates::windows::RunMaintenanceCommand(L"--update --json");
+  Check(code == 0 && handoffs == 1 && reinstalls == 0, "The failed-output handoff did not return without mutation.");
+  CloseHandle(output);
 }
 
 using Geometry = std::map<int, RECT>;
@@ -316,9 +379,9 @@ void Unchanged(HWND window, const Geometry& before)
     Check(EqualRect(&rectangle, &current), "Dynamic maintenance content shifted a control.");
   }
 }
-HWND Confirmation()
+HWND Confirmation(const wchar_t* title = L"Reinstall STFC Mod")
 {
-  const auto window = FindWindowW(L"#32770", L"Reinstall STFC Mod");
+  const auto window = FindWindowW(L"#32770", title);
   DWORD      pid    = 0;
   if (window)
     GetWindowThreadProcessId(window, &pid);
@@ -327,8 +390,14 @@ HWND Confirmation()
 
 void Window(std::string_view mode)
 {
-  if (mode == "offline")
+  const bool backup_mode = mode == "backup-repeat" || mode == "backup-close";
+  if (mode == "offline" || backup_mode)
     network = Network::Offline;
+  backup_available = backup_mode;
+  if (backup_mode) {
+    installed.clear();
+    observed_state = "missing";
+  }
   hold_lookup  = mode == "layout" || mode == "cancel";
   allow_lookup = !hold_lookup.load();
   std::exception_ptr controller_error;
@@ -345,8 +414,37 @@ void Window(std::string_view mode)
       } else {
         allow_lookup = true;
         Wait([&] { return IsWindowEnabled(GetDlgItem(window, 506)); }, "Maintenance lookup did not complete.");
+        DWORD_PTR completed = 0;
+        Check(SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &completed),
+              "The maintenance UI did not finish publishing its control state.");
         Unchanged(window, geometry);
-        if (mode == "offline") {
+        if (backup_mode) {
+          Check(IsWindowEnabled(GetDlgItem(window, 509)) && !IsWindowEnabled(GetDlgItem(window, 507)),
+                "Offline missing-DLL state hid its verified local restore.");
+          const int attempts = mode == "backup-repeat" ? 2 : 1;
+          for (int attempt = 1; attempt <= attempts; ++attempt) {
+            hold_backup  = mode == "backup-close";
+            allow_backup = !hold_backup.load();
+            PostMessageW(window, WM_COMMAND, MAKEWPARAM(509, BN_CLICKED), 0);
+            Wait([] { return Confirmation(L"Restore verified backup") != nullptr; },
+                 "Backup confirmation did not open.");
+            PostMessageW(Confirmation(L"Restore verified backup"), WM_COMMAND, IDOK, 0);
+            Wait([&] { return backups == attempt; }, "Verified local restore did not reach coordinated admission.");
+            Check(!FindWindowW(L"STFCModRecoveryV1", nullptr), "Restore created the nested legacy recovery window.");
+            if (mode == "backup-close") {
+              PostMessageW(window, WM_CLOSE, 0, 0);
+              Wait([&] { return Text(GetDlgItem(window, 505)).find(L"Close requested") != std::wstring::npos; },
+                   "Parent close did not wait for safe worker completion.");
+              Check(IsWindow(window), "Closing the repair parent destroyed active backup state.");
+              allow_backup = true;
+            } else {
+              Wait([&] { return IsWindowEnabled(GetDlgItem(window, 506)); }, "Backup result did not return to repair.");
+              Check(SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &completed),
+                    "The maintenance UI did not finish publishing the backup result.");
+              Unchanged(window, geometry);
+            }
+          }
+        } else if (mode == "offline") {
           Check(!IsWindowEnabled(GetDlgItem(window, 507))
                     && Text(GetDlgItem(window, 505)).find(L"Release lookup failed") != std::wstring::npos
                     && Text(GetDlgItem(window, 502)).find(L"2.8.0") != std::wstring::npos,
@@ -401,7 +499,10 @@ void Window(std::string_view mode)
       controller_error = std::current_exception();
       allow_lookup     = true;
       allow_reinstall  = true;
+      allow_backup     = true;
       if (const auto confirmation = Confirmation())
+        PostMessageW(confirmation, WM_COMMAND, IDCANCEL, 0);
+      if (const auto confirmation = Confirmation(L"Restore verified backup"))
         PostMessageW(confirmation, WM_COMMAND, IDCANCEL, 0);
       if (window)
         PostMessageW(window, WM_CLOSE, 0, 0);
@@ -411,7 +512,11 @@ void Window(std::string_view mode)
   controller.get();
   if (controller_error)
     std::rethrow_exception(controller_error);
-  Check(reinstalls == (mode == "duplicate" ? 1 : 0) && backups == 0,
+  Check(reinstalls == (mode == "duplicate" ? 1 : 0)
+            && backups
+                   == (mode == "backup-repeat"  ? 2
+                       : mode == "backup-close" ? 1
+                                                : 0),
         "A read-only or cancelled window entered repair admission, or repeated it.");
 }
 
@@ -443,12 +548,25 @@ int main(int argc, char** argv)
 try {
   fixture::Directory directory;
   if (argc == 2) {
+    if (std::string_view(argv[1]) == "no-console-handoff") {
+      fixture::HandoffWithoutOutput();
+      return 0;
+    }
     fixture::Window(argv[1]);
     std::cout << "Native maintenance frontend passed: " << argv[1] << '\n';
     return 0;
   }
   fixture::Commands();
-  for (const auto* mode : {L"layout", L"offline", L"cancel", L"confirm-cancel", L"reveal", L"duplicate"})
+  fixture::HandoffCommands();
+  for (const auto width : {620, 760, 822, 886})
+    for (const auto height : {420, 480, 520, 576})
+      for (const auto& control : mod_updates::windows::MaintenancePlacements(width, height))
+        if (control.id != 503)
+          fixture::Check(control.x >= 0 && control.y >= 0 && control.width > 0 && control.height >= 20
+                             && control.x + control.width <= width && control.y + control.height <= height,
+                         "Compact repair layout clips a control or footer action.");
+  for (const auto* mode : {L"layout", L"offline", L"cancel", L"confirm-cancel", L"reveal", L"duplicate",
+                           L"backup-repeat", L"backup-close", L"no-console-handoff"})
     fixture::Child(mode);
   std::cout << "Maintenance frontend command and native window tests passed.\n";
   return 0;

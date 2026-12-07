@@ -1427,6 +1427,32 @@ namespace
     return digest.Finish();
   }
 
+  struct MaintenanceBackup {
+    Package       package;
+    std::string   bytes, selection;
+    OfflineTarget target;
+  };
+
+  MaintenanceBackup ReadMaintenanceBackup(const Installation& installation, std::string_view expected_selection)
+  {
+    auto history = ReadRecoveryHistory(installation);
+    auto target  = ReadOfflineTarget(installation, history);
+    Require(!expected_selection.empty() && OfflineSelectionIdentity(history, target) == expected_selection,
+            "The verified backup or current installation changed. Refresh before restoring.");
+    return {history.previous_package, ReadBytes(history.previous.Get(), max_windows_update_bytes),
+            std::string(expected_selection), std::move(target)};
+  }
+
+  void RequireMaintenanceBackupUnchanged(const Installation& installation, std::string_view expected_selection,
+                                         const Package& package)
+  {
+    auto history = ReadRecoveryHistory(installation);
+    auto target  = ReadOfflineTarget(installation, history);
+    Require(!expected_selection.empty() && OfflineSelectionIdentity(history, target) == expected_selection
+                && PackageJson(history.previous_package) == PackageJson(package),
+            "The verified backup or current installation changed. Refresh before restoring.");
+  }
+
   void RequireOfflineTargetUnchanged(const Installation& installation, const OfflineTarget& target)
   {
     if (!target.file) {
@@ -1856,7 +1882,33 @@ namespace
       Require(HashFile(file.Get()) == digest, "The recovery entry record changed before publication.");
       AtomicReplaceFile(file.Get(), mutation_directory.Get(), RecoveryEntryFilename(), false);
     }
-    auto              entry = ReadRecoveryEntry(host_path, true);
+    RecoveryEntry entry;
+    try {
+      entry = ReadRecoveryEntry(host_path, true);
+    } catch (const std::exception&) {
+      Require(signed_host, "An unsigned cached worker still requires its authenticated local entry record.");
+      // Rebuild derived cache metadata only from this independently verified
+      // signed worker, retaining the old bytes rather than trusting their claims.
+      (void)ReadMaintenanceEntry(host_path);
+      auto old = ReplacementBaseline(record_path);
+      Require(FileSize(old.Get()) <= 128 * 1024, "The old worker entry exceeds the metadata preservation bound.");
+      const auto old_identity = Identity(old.Get());
+      const auto old_hash     = HashFile(old.Get());
+      const auto nonce        = Wide(NewTransactionId());
+      auto       evidence     = CreateRegular(directory / (L"superseded-entry-" + nonce + L".dat"));
+      CopyFileBytes(old.Get(), evidence.Get());
+      Require(HashFile(evidence.Get()) == old_hash, "The old worker entry could not be retained exactly.");
+      const auto incoming = directory / (nonce + L".writing");
+      auto       writer   = CreateRegular(incoming);
+      WriteBytes(writer.Get(), ProtectLocalRecord(record, installation.identity, recovery_entry_schema));
+      auto file     = RetainForMutation(writer, incoming);
+      auto baseline = ReplacementBaseline(record_path);
+      Require(Identity(baseline.Get()) == old_identity && HashFile(baseline.Get()) == old_hash,
+              "The worker entry changed during metadata repair; refresh to inspect it again.");
+      AtomicReplaceFile(file.Get(), mutation_directory.Get(), RecoveryEntryFilename(), true);
+      file  = Handle{}; // Strict readback denies sharing with a live DELETE-capable mutation handle.
+      entry = ReadRecoveryEntry(host_path, true);
+    }
     ComApartment      apartment;
     RecoveryEntryInfo result;
     try {
@@ -2551,22 +2603,32 @@ namespace
     return {asset->tag, asset->version, asset->source_commit, asset->sha256, asset->profiles_revision};
   }
 
+  std::string ReleaseVersionFromSignedDescription(std::string_view description)
+  {
+    constexpr std::string_view prefix = "STFC Community Mod | ";
+    Require(description.starts_with(prefix), "The installed signed release label is unrecognized.");
+    const auto display   = description.substr(prefix.size());
+    const auto installed = IdentifyRelease(display);
+    Require(installed && installed->channel != Channel::Dev, "The signed release track is unrecognized.");
+    return std::string(display.substr(0, display.rfind(" · ")));
+  }
+
+  std::string InstalledSignedVersion(const std::filesystem::path& path, HANDLE file)
+  {
+    VerifySignature(path, file);
+    SignatureTrust trust(path, file);
+    Require(trust.status == ERROR_SUCCESS, "The installed publisher could not be rechecked.");
+    auto* data   = WTHelperProvDataFromStateData(trust.state.hWVTStateData);
+    auto* signer = data ? WTHelperGetProvSignerFromChain(data, 0, FALSE, 0) : nullptr;
+    Require(signer && signer->psSigner, "The installed signature description is unavailable.");
+    return ReleaseVersionFromSignedDescription(
+        build_identity::windows::SignatureDescription(signer->psSigner->AuthAttrs, data->dwEncoding));
+  }
+
   std::optional<Package> RecognizeInstalledPackage(const std::filesystem::path& path, HANDLE file)
   {
     try {
-      VerifySignature(path, file);
-      SignatureTrust trust(path, file);
-      Require(trust.status == ERROR_SUCCESS, "The installed publisher could not be rechecked.");
-      auto* data   = WTHelperProvDataFromStateData(trust.state.hWVTStateData);
-      auto* signer = data ? WTHelperGetProvSignerFromChain(data, 0, FALSE, 0) : nullptr;
-      Require(signer && signer->psSigner, "The installed signature description is unavailable.");
-      const auto description =
-          build_identity::windows::SignatureDescription(signer->psSigner->AuthAttrs, data->dwEncoding);
-      constexpr std::string_view prefix = "STFC Community Mod | ";
-      const auto                 end    = description.rfind(" · ");
-      Require(description.starts_with(prefix) && end != std::string::npos && end > prefix.size(),
-              "The installed signed release label is unrecognized.");
-      const auto version = description.substr(prefix.size(), end - prefix.size());
+      const auto version = InstalledSignedVersion(path, file);
       auto       package = PublishedMaintenancePackage("v" + version);
       VerifyCandidate(path, file, package);
       return package;
@@ -2616,6 +2678,7 @@ namespace
     Handle                 candidate, previous, rollback, journal, ledger, executable;
     FileIdentity           executable_identity;
     std::string            executable_hash;
+    std::string            backup_selection;
     bool                   applied = false;
     std::string            warning;
 
@@ -2696,6 +2759,8 @@ namespace
                 && HashFile(executable.Get()) == operation.executable_hash,
             "The game executable changed after this reinstall was prepared.");
     RequireOfflineTargetUnchanged(installation, operation.baseline);
+    if (!operation.backup_selection.empty())
+      RequireMaintenanceBackupUnchanged(installation, operation.backup_selection, operation.package);
     operation.candidate = RetainForMutation(operation.candidate, operation.directory / L"candidate.dll");
     VerifyCandidate(operation.directory / L"candidate.dll", operation.candidate.Get(), operation.package);
     auto destination = MutationDirectory(installation.directory, installation.identity);
@@ -3008,12 +3073,23 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& game_di
 {
   InstallationObservation result;
   try {
-    auto installation = MaintenanceTarget(game_directory);
-    auto target       = ObserveMaintenanceTarget(installation);
+    auto       installation   = MaintenanceTarget(game_directory);
+    auto       target         = ObserveMaintenanceTarget(installation);
+    const auto inspect_backup = [&] {
+      try {
+        const auto backup        = InspectOfflineSelection(installation);
+        result.restore_available = !backup.version.empty() && !backup.identity.empty();
+        result.restore_identity  = backup.identity;
+        result.restore_version   = backup.version;
+      } catch (const std::exception&) {
+        result.details += " No matching verified local backup is available; signed reinstall remains possible.";
+      }
+    };
     if (!target.file) {
       result.state   = "missing";
       result.details = "version.dll is missing. A signed official release can be installed without recovery history.";
       result.details += ObserveMaintenanceHistory(installation, target);
+      inspect_backup();
       return result;
     }
     result.sha256 = target.hash;
@@ -3026,7 +3102,7 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& game_di
     } catch (const std::exception&) {
     }
     try {
-      VerifySignature(installation.dll, target.file.Get());
+      result.version          = InstalledSignedVersion(installation.dll, target.file.Get());
       result.signed_publisher = true;
       result.state            = "signed";
       result.details =
@@ -3045,16 +3121,9 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& game_di
       result.version          = recovery.current_package.version;
       result.signed_publisher = true;
       result.details = "Current disk bytes match verified local release metadata. Reinstall does not require it.";
-      HMODULE module = nullptr;
-      Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                 reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
-              "Could not identify the retained backup recovery host.");
-      auto entry               = ReadRecoveryEntry(ModulePath(module), true);
-      result.restore_available = !recovery.previous_package.version.empty();
     } catch (const std::exception&) {
-      result.details +=
-          " A verified previous local release is not available; selecting a signed release remains possible.";
     }
+    inspect_backup();
     result.details += ObserveMaintenanceHistory(installation, target);
   } catch (const std::exception& error) {
     result.state   = "unavailable";
@@ -3063,22 +3132,47 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& game_di
   return result;
 }
 
-std::string ReinstallRelease(const std::filesystem::path& game_directory, std::string_view bytes,
-                             const Package& package)
+static std::string RunMaintenanceReinstall(const std::filesystem::path& game_directory, std::string_view bytes,
+                                           const Package& package, bool newer_only, MaintenanceBackup* backup)
 {
 #if STFC_PROFILES_HOST
   try {
     Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
             "Reinstall must run outside the game in the verified Windows DLL host.");
     ValidatePackage(package);
-    Require(PackageJson(PublishedMaintenancePackage(package.tag)) == PackageJson(package),
-            "The selected package no longer matches its official release manifest.");
     MaintenanceReinstall operation;
     operation.installation = MaintenanceTarget(game_directory);
     operation.package      = package;
-    operation.baseline     = ObserveMaintenanceTarget(operation.installation);
-    if (operation.baseline.file)
-      operation.previous_package = RecognizeInstalledPackage(operation.installation.dll, operation.baseline.file.Get());
+    if (backup) {
+      RequireMaintenanceBackupUnchanged(operation.installation, backup->selection, package);
+      operation.baseline         = std::move(backup->target);
+      operation.backup_selection = backup->selection;
+      RequireOfflineTargetUnchanged(operation.installation, operation.baseline);
+    } else {
+      Require(PackageJson(PublishedMaintenancePackage(package.tag)) == PackageJson(package),
+              "The selected package no longer matches its official release manifest.");
+      operation.baseline = ObserveMaintenanceTarget(operation.installation);
+    }
+    if (newer_only) {
+      Require(bool(operation.baseline.file), "Use explicit reinstall to repair a missing DLL.");
+      const auto installed =
+          mod_version::Parse(InstalledSignedVersion(operation.installation.dll, operation.baseline.file.Get()));
+      Require(installed && PackageVersion(package) > *installed,
+              "The selected release is no longer newer than the actual signed installed DLL; no game was closed.");
+    }
+    if (operation.baseline.file) {
+      try {
+        if (operation.baseline.hash == package.sha256) {
+          VerifyCandidate(operation.installation.dll, operation.baseline.file.Get(), package);
+          operation.previous_package = package;
+        } else {
+          operation.previous_package = ReadRecovery(operation.installation).current_package;
+        }
+      } catch (const std::exception&) {
+        operation.previous_package =
+            RecognizeInstalledPackage(operation.installation.dll, operation.baseline.file.Get());
+      }
+    }
     operation.executable          = OpenRegular(operation.installation.executable);
     operation.executable_identity = Identity(operation.executable.Get());
     operation.executable_hash     = HashFile(operation.executable.Get());
@@ -3137,6 +3231,8 @@ std::string ReinstallRelease(const std::filesystem::path& game_directory, std::s
     options.apply            = [&](const auto& lease) { CommitObservedReinstall(operation, lease); };
     options.accepted         = [&](const auto&, bool) {
       RequireOfflineTargetUnchanged(operation.installation, operation.baseline);
+      if (!operation.backup_selection.empty())
+        RequireMaintenanceBackupUnchanged(operation.installation, operation.backup_selection, package);
       VerifyCandidate(operation.directory / L"candidate.dll", operation.candidate.Get(), package);
     };
     if (operation.baseline.file && !operation.previous_package)
@@ -3179,9 +3275,15 @@ std::string ReinstallRelease(const std::filesystem::path& game_directory, std::s
   (void)game_directory;
   (void)bytes;
   (void)package;
+  (void)newer_only;
+  (void)backup;
   throw std::runtime_error("This package has no shared Profiles installation coordinator.");
 #endif
 }
+
+std::string ReinstallRelease(const std::filesystem::path& game_directory, std::string_view bytes,
+                             const Package& package, bool newer_only)
+{ return RunMaintenanceReinstall(game_directory, bytes, package, newer_only, nullptr); }
 
 bool ShowMaintenance()
 {
@@ -3196,12 +3298,52 @@ bool ShowMaintenance()
 #endif
 }
 
-void RunBackupRecoveryWindow()
-{ RunRecoveryWindow(); }
+std::string RestoreMaintenanceBackup(const std::filesystem::path& game_directory, std::string_view expected_identity)
+{
+  auto backup = ReadMaintenanceBackup(MaintenanceTarget(game_directory), expected_identity);
+  // The same verified apply path owns consent, normal session closure, physical
+  // baseline checks and rollback. There is no nested legacy window/message loop.
+  return RunMaintenanceReinstall(game_directory, backup.bytes, backup.package, false, &backup);
+}
 
-std::string OpenMaintenance()
+bool MaintenanceRequiresHandoff()
+{
+  HMODULE module = nullptr;
+  Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
+          "Could not identify the running maintenance module.");
+  return ModulePath(module).filename() != L"recovery.dll" && SamePath(ProcessPath(GetCurrentProcess()), SystemHost());
+}
+
+void AwaitMaintenanceHostExit(uint32_t process_id, uint64_t created)
+{
+  Require(!MaintenanceRequiresHandoff(), "Only the retained worker can accept an installed-host handoff.");
+  Handle parent(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, process_id));
+  if (!parent) {
+    Require(GetLastError() == ERROR_INVALID_PARAMETER, "The original maintenance host cannot be inspected.");
+    return;
+  }
+  Require(ProcessCreation(parent.Get()) == created, "The original maintenance host process identity changed.");
+  if (WaitForSingleObject(parent.Get(), 0) == WAIT_OBJECT_0)
+    return;
+  try {
+    Require(SamePath(ProcessPath(parent.Get()), SystemHost()), "The original maintenance host executable changed.");
+  } catch (const std::exception&) {
+    // An exited process can still have a valid PID/creation-time handle while
+    // QueryFullProcessImageName no longer supplies its path. No wait remains.
+    if (WaitForSingleObject(parent.Get(), 0) == WAIT_OBJECT_0)
+      return;
+    throw;
+  }
+  Require(WaitForSingleObject(parent.Get(), 15000) == WAIT_OBJECT_0,
+          "The original DLL host is still open. No game was closed; retry from Update STFC Mod.lnk.");
+}
+
+std::string OpenMaintenance(std::wstring_view arguments)
 {
   try {
+    Require(arguments.size() <= 4096 && arguments.find(L'\0') == std::wstring_view::npos,
+            "The maintenance command is invalid or too long.");
     if (ShowMaintenance())
       return {};
     const auto installation = MaintenanceInstallation();
@@ -3211,7 +3353,12 @@ std::string OpenMaintenance()
             "Could not identify the maintenance source.");
     auto cache_path = ModulePath(module);
     if (cache_path.filename() != L"recovery.dll") {
-      (void)CreateRecoveryEntry(!profile_bootstrap::IsPrimeExecutable(ProcessPath(GetCurrentProcess()).native()));
+      try {
+        (void)CreateRecoveryEntry(!profile_bootstrap::IsPrimeExecutable(ProcessPath(GetCurrentProcess()).native()));
+      } catch (const std::exception&) {
+        // A legacy cache-entry receipt is not authority over an independently
+        // signed worker. The strict signed fallback below must still succeed.
+      }
       auto installed = OpenRegular(installation / L"version.dll");
       cache_path = installation / update_folder / recovery_hosts / Wide(HashFile(installed.Get())) / L"recovery.dll";
     }
@@ -3220,6 +3367,11 @@ std::string OpenMaintenance()
     const auto   host = SystemHost();
     std::wstring command =
         QuoteArgument(host.native()) + L" " + QuoteArgument(cache_path.native()) + L",STFCModMaintenanceV1";
+    if (!arguments.empty())
+      command += L" " + std::wstring(arguments);
+    if (MaintenanceRequiresHandoff())
+      command += L" --wait-for-host " + std::to_wstring(GetCurrentProcessId()) + L" "
+                 + std::to_wstring(ProcessCreation(GetCurrentProcess()));
     auto                startup = InteractiveHostStartup();
     PROCESS_INFORMATION process{};
     Require(CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, installation.c_str(),
