@@ -18,6 +18,8 @@ The view inspects the actual DLL, its hash and publisher, and available local
 history. A missing, stale or damaged recovery record does not prevent an
 explicit signed reinstall. Unrecognized current bytes are preserved as evidence
 and are never offered as a trusted restore package.
+An intact signed Profiles helper can also open its Mod tab without that cache
+record; launching profiles still checks the installed runtime independently.
 
 Choose one of the five most recently published stable releases, or the current
 recommendation. **Recommended** and **newest published** are separate: a stable
@@ -112,6 +114,11 @@ what is installed. Fresh inspection reconciles retained transaction evidence
 with disk contents. An old journal grants no permission to close games or
 overwrite a replacement installed afterward. Retained backups and evidence are
 kept when an operation cannot finish safely.
+
+Release discovery searches up to 1,000 recent entries, including prereleases,
+within an 8 MiB metadata limit. It stops when five stable releases are found or
+the available history ends. Network failures can leave fewer choices; Refresh
+retries discovery without changing the installed files.
 
 The Windows single-DLL design still requires one intact, loadable installed or
 retained worker and its native dependencies. It cannot repair every copy of

@@ -12,6 +12,8 @@
 namespace mod_updates
 {
 inline constexpr size_t max_maintenance_releases_bytes = 8 * 1024 * 1024;
+inline constexpr size_t maintenance_release_page_size  = 100;
+inline constexpr size_t max_maintenance_release_pages  = 10;
 
 struct ReleaseChoice {
   std::string tag, version, published_at;
@@ -35,6 +37,20 @@ namespace maintenance_detail
     if (result.is_discarded())
       throw std::runtime_error("Release discovery returned invalid JSON.");
     return result;
+  }
+
+  inline bool AppendPage(nlohmann::json& releases, size_t& received, std::string_view text)
+  {
+    if (received >= max_maintenance_releases_bytes)
+      throw std::runtime_error("Release discovery exceeded its combined response limit.");
+    const auto page = ReadJson(text, max_maintenance_releases_bytes - received);
+    if (!page.is_array() || page.size() > maintenance_release_page_size || !releases.is_array()
+        || releases.size() + page.size() > maintenance_release_page_size * max_maintenance_release_pages)
+      throw std::runtime_error("Release discovery did not return a bounded history page.");
+    received += text.size();
+    for (const auto& release : page)
+      releases.push_back(release);
+    return page.size() < maintenance_release_page_size;
   }
 
   inline bool PublishedTimestamp(std::string_view text)
@@ -89,15 +105,17 @@ namespace maintenance_detail
 // which may deliberately be older. An absent recommendation's publication date
 // stays unknown; no release asset URL or package authority is inferred here.
 // An empty feed means its recommendation is unavailable; explicit history
-// selection remains possible. A malformed nonempty feed is refused.
+// selection remains possible. A malformed nonempty feed is refused. Partial
+// pagination can allow an empty intermediate selection; final discovery cannot.
 inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view github_release_list,
-                                                            std::string_view update_index, size_t limit = 5)
+                                                            std::string_view update_index, size_t limit = 5,
+                                                            bool allow_empty = false)
 {
   if (limit == 0 || limit > 20)
     throw std::runtime_error("Release history must request between 1 and 20 recent releases.");
   const auto recommended = update_index.empty() ? std::string{} : maintenance_detail::Recommendation(update_index);
   const auto releases    = maintenance_detail::ReadJson(github_release_list, max_maintenance_releases_bytes);
-  if (!releases.is_array() || releases.size() > 100)
+  if (!releases.is_array() || releases.size() > maintenance_release_page_size * max_maintenance_release_pages)
     throw std::runtime_error("Release discovery did not return a bounded release list.");
   std::map<std::string, ReleaseChoice> unique;
   for (const auto& release : releases) {
@@ -147,7 +165,7 @@ inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view git
     result.push_back(found != unique.end() ? found->second
                                            : ReleaseChoice{recommended, recommended.substr(1), {}, true});
   }
-  if (result.empty())
+  if (result.empty() && !allow_empty)
     throw std::runtime_error("No published stable releases or release recommendation are available.");
   return result;
 }

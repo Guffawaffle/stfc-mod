@@ -65,6 +65,103 @@ import Darwin
       _ = try ModUpdateReleaseHistory.select(JSONSerialization.data(withJSONObject: [
         historyRow("v2.6.0", "2026-12-01T12:00:00Z", draft: true)]), recommendation: historyFeed)
     }
+    let previewRows = (1...ModUpdateReleaseHistory.pageSize).map {
+      historyRow("v3.0.0-rc.\($0)", "2026-12-07T12:00:00Z", prerelease: true)
+    }
+    let previewPage = try JSONSerialization.data(withJSONObject: previewRows)
+    var pages = ModUpdateReleaseHistory.Pages()
+    try pages.append(previewPage, recommendation: historyFeed)
+    try require(!pages.complete && pages.nextPage == 2 && pages.byteCount == previewPage.count,
+      "A full preview-only page continues without counting an undated recommendation")
+    try rejects("intermediate preview-only history is not a complete final selection") { _ = try pages.select() }
+    try pages.append(history, recommendation: historyFeed)
+    try require(pages.complete && pages.pageCount == 2 && (try pages.select(recommendation: historyFeed)) == recent,
+      "A second page supplies five stable choices and preserves the older recommendation")
+    var noFeedPages = ModUpdateReleaseHistory.Pages()
+    try noFeedPages.append(previewPage)
+    try require(!noFeedPages.complete && noFeedPages.publishedCount == 0,
+      "A full preview-only first page also continues without a recommendation feed")
+    try noFeedPages.append(history)
+    try require(try noFeedPages.select().map(\.tag) == Array(recent.prefix(5)).map(\.tag),
+      "Stable choices on page two remain available when the recommendation feed is offline")
+    try rejects("no pages after completion") { try pages.append(previewPage) }
+    try rejects("empty final history") { _ = try ModUpdateReleaseHistory.select(Data("[]".utf8)) }
+    try require(try ModUpdateReleaseHistory.Pages().select(recommendation: historyFeed).first?.tag == "v2.6.0",
+      "A transport failure before page one retains recommendation fallback")
+    for invalidPage in [Data("{}".utf8), Data("[17]".utf8), Data("[{}]".utf8),
+      try JSONSerialization.data(withJSONObject: previewRows + [previewRows[0]])] {
+      try rejects("release page must contain at most one hundred objects with valid metadata") {
+        var invalid = ModUpdateReleaseHistory.Pages()
+        try invalid.append(invalidPage)
+      }
+    }
+    let firstStable = historyRow("v2.8.0", "2026-12-06T12:00:00Z")
+    var repeatedPages = ModUpdateReleaseHistory.Pages()
+    try repeatedPages.append(JSONSerialization.data(withJSONObject:
+      Array(repeating: firstStable, count: ModUpdateReleaseHistory.pageSize)))
+    try require(!repeatedPages.complete && (try repeatedPages.select()).count == 1,
+      "One hundred equal duplicates count as one stable publication")
+    let mixedPage = try JSONSerialization.data(withJSONObject: [firstStable] + Array(previewRows.dropFirst()))
+    var duplicates = ModUpdateReleaseHistory.Pages()
+    try duplicates.append(mixedPage)
+    try require(!duplicates.complete, "A full page with one stable release continues")
+    let duplicatePage = try JSONSerialization.data(withJSONObject: [firstStable,
+      historyRow("v2.7.1", "2026-12-05T12:00:00Z"), historyRow("v2.7.0", "2026-12-04T12:00:00Z"),
+      historyRow("v2.6.2", "2026-12-03T12:00:00Z"), historyRow("v2.6.1", "2026-12-02T12:00:00Z")])
+    try duplicates.append(duplicatePage)
+    try require(try duplicates.select().map(\.tag) == ["v2.8.0", "v2.7.1", "v2.7.0", "v2.6.2", "v2.6.1"],
+      "Equal publication duplicates across pages count once")
+    var conflictingPages = ModUpdateReleaseHistory.Pages()
+    try conflictingPages.append(mixedPage)
+    try rejects("conflicting publication across pages") {
+      try conflictingPages.append(JSONSerialization.data(withJSONObject: [historyRow("v2.8.0", "2026-12-05T12:00:00Z")]))
+    }
+    try require(conflictingPages.pageCount == 1, "An invalid page does not mutate the accumulated history")
+    var recommendedPages = ModUpdateReleaseHistory.Pages()
+    try recommendedPages.append(previewPage, recommendation: historyFeed)
+    try rejects("a later page cannot publish the recommendation as a preview") {
+      try recommendedPages.append(JSONSerialization.data(withJSONObject: [
+        historyRow("v2.6.0", "2026-12-01T12:00:00Z", prerelease: true)]), recommendation: historyFeed)
+    }
+    var boundedPages = ModUpdateReleaseHistory.Pages()
+    for _ in 0..<ModUpdateReleaseHistory.maximumPages { try boundedPages.append(previewPage) }
+    try require(boundedPages.complete && boundedPages.pageCount == 10 && !boundedPages.discoveryNote.isEmpty,
+      "Discovery stops with a visible partial-result note after ten full pages")
+    try rejects("eleventh release page") { try boundedPages.append(previewPage) }
+    var exhaustedHistory = ModUpdateReleaseHistory.Pages()
+    for _ in 1..<ModUpdateReleaseHistory.maximumPages { try exhaustedHistory.append(previewPage) }
+    try exhaustedHistory.append(JSONSerialization.data(withJSONObject: [firstStable]))
+    try require(exhaustedHistory.complete && exhaustedHistory.pageCount == 10 && exhaustedHistory.discoveryNote.isEmpty,
+      "A short tenth page exhausts known history without a truncation note")
+    try require(try ModUpdateReleaseHistory.select(JSONSerialization.data(withJSONObject:
+      Array(repeating: firstStable, count: ModUpdateReleaseHistory.maximumPublications))).count == 1,
+      "An aggregate at the one thousand publication bound remains valid")
+    try rejects("aggregate exceeds one thousand publications") {
+      _ = try ModUpdateReleaseHistory.select(JSONSerialization.data(withJSONObject:
+        Array(repeating: firstStable, count: ModUpdateReleaseHistory.maximumPublications + 1)))
+    }
+    var paddedRows = previewRows
+    paddedRows[0]["padding"] = String(repeating: "x", count: ModUpdateReleaseHistory.maximumBytes / 2)
+    let paddedPage = try JSONSerialization.data(withJSONObject: paddedRows)
+    var byteBoundedPages = ModUpdateReleaseHistory.Pages()
+    try byteBoundedPages.append(paddedPage)
+    try rejects("release pages share one eight MiB input budget") { try byteBoundedPages.append(paddedPage) }
+    try require(byteBoundedPages.pageCount == 1 && byteBoundedPages.byteCount == paddedPage.count,
+      "An oversized combined response leaves the accepted page intact")
+    var exactBudgetRows = [firstStable] + Array(previewRows.dropFirst())
+    exactBudgetRows[0]["padding"] = ""
+    let paddingOverhead = try JSONSerialization.data(withJSONObject: exactBudgetRows).count
+    exactBudgetRows[0]["padding"] = String(repeating: "x", count: ModUpdateReleaseHistory.maximumBytes - paddingOverhead)
+    let exactBudgetPage = try JSONSerialization.data(withJSONObject: exactBudgetRows)
+    var exhaustedPages = ModUpdateReleaseHistory.Pages()
+    try exhaustedPages.append(exactBudgetPage)
+    try require(exhaustedPages.complete && exhaustedPages.remainingBytes == 0
+      && !exhaustedPages.discoveryNote.isEmpty && (try exhaustedPages.select()).count == 1,
+      "The eight MiB boundary retains valid choices and explains the incomplete search")
+    try rejects("single oversized release page") {
+      var oversized = ModUpdateReleaseHistory.Pages()
+      try oversized.append(Data(repeating: 32, count: ModUpdateReleaseHistory.maximumBytes + 1))
+    }
     let command = try ModMaintenanceCommand.parse(["--mod-maintenance", "--reinstall", "v2.6.2", "--game", "/Applications/Star Trek Fleet Command.app", "--json"])
     try require(command.action == .reinstall && command.tag == "v2.6.2" && command.json, "CLI binds explicit release and game")
     for badCommand in [

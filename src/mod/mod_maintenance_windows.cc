@@ -55,9 +55,12 @@ namespace
     return result;
   }
 
-  std::vector<ReleaseChoice> MaintenanceReleases(const std::function<bool()>& cancelled = {})
+  std::vector<ReleaseChoice> MaintenanceReleases(const std::function<bool()>& cancelled      = {},
+                                                 std::string*                 discovery_note = nullptr)
   {
-    std::string index, list;
+    if (discovery_note)
+      discovery_note->clear();
+    std::string index;
     try {
       index = FetchReleaseBodyCancellable(std::string(maintenance_index), max_index_bytes, false, cancelled);
     } catch (const std::exception&) { /* Explicit history repair can work while the recommendation feed is offline. */
@@ -69,17 +72,40 @@ namespace
           || !ParseReleaseTag(release->get_ref<const std::string&>(), Channel::Release))
         index.clear();
     }
-    try {
-      list = FetchReleaseBodyCancellable("https://api.github.com/repos/Guffawaffle/stfc-mod/releases?per_page=30",
-                                         8 * 1024 * 1024, false, cancelled);
-    } catch (const std::exception&) {
-      if (index.empty())
-        throw;
-      list = "[]";
+    auto   releases = nlohmann::json::array();
+    size_t received = 0;
+    bool   complete = false;
+    for (size_t page = 1; page <= max_maintenance_release_pages; ++page) {
+      if (received >= max_maintenance_releases_bytes)
+        break;
+      std::string body;
+      try {
+        body = FetchReleaseBodyCancellable(
+            "https://api.github.com/repos/Guffawaffle/stfc-mod/releases?per_page=100&page=" + std::to_string(page),
+            max_maintenance_releases_bytes - received, false, cancelled);
+      } catch (const std::exception&) {
+        if (index.empty() && releases.empty())
+          throw;
+        if (discovery_note)
+          *discovery_note = "Release history is incomplete because a metadata request failed. Refresh to retry.";
+        break;
+      }
+      if (cancelled && cancelled())
+        throw std::runtime_error("Preparation cancelled; no sessions were closed.");
+      const bool last      = maintenance_detail::AppendPage(releases, received, body);
+      const auto choices   = SelectMaintenanceReleases(releases.dump(), index, 5, true);
+      const auto published = std::count_if(choices.begin(), choices.end(),
+                                           [](const auto& choice) { return !choice.published_at.empty(); });
+      if (last || published >= 5) {
+        complete = true;
+        break;
+      }
     }
     if (cancelled && cancelled())
       throw std::runtime_error("Preparation cancelled; no sessions were closed.");
-    return SelectMaintenanceReleases(list, index);
+    if (!complete && discovery_note && discovery_note->empty())
+      *discovery_note = "Release history reached its bounded search limit. Older stable choices may be omitted.";
+    return SelectMaintenanceReleases(releases.dump(), index);
   }
 
   Package MaintenancePackage(std::string_view tag, const std::function<bool()>& cancelled)
@@ -134,8 +160,11 @@ namespace
     }
     std::vector<ReleaseChoice> releases;
     try {
-      releases = MaintenanceReleases(cancelled);
+      std::string discovery_note;
+      releases = MaintenanceReleases(cancelled, &discovery_note);
       snapshot.details += "\r\nReady. Select a release, then review the running sessions.";
+      if (!discovery_note.empty())
+        snapshot.details += "\r\n" + discovery_note;
       if (std::none_of(releases.begin(), releases.end(), [](const auto& choice) { return choice.recommended; }))
         snapshot.details +=
             "\r\nThe recommendation feed is unavailable. Explicit published release choices remain available.";
@@ -351,7 +380,8 @@ int RunMaintenanceCommand(std::wstring_view command)
       MaintenanceOutput(reply, json);
       return available ? 0 : 1;
     }
-    const auto choices = MaintenanceReleases();
+    std::string discovery_note;
+    const auto  choices = MaintenanceReleases({}, &discovery_note);
     if (action == "--releases") {
       auto rows = nlohmann::json::array();
       for (const auto& choice : choices)
@@ -359,7 +389,7 @@ int RunMaintenanceCommand(std::wstring_view command)
                         {"publishedAt", choice.published_at},
                         {"recommended", choice.recommended},
                         {"notes", MaintenanceNotes(choice.tag)}});
-      MaintenanceOutput({{"ok", true}, {"releases", rows}}, json);
+      MaintenanceOutput({{"ok", true}, {"releases", rows}, {"notes", discovery_note}}, json);
       return 0;
     }
     auto selected = choices.end();

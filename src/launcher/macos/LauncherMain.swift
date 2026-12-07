@@ -49,11 +49,11 @@ import SwiftUI
         }
         if request.action == .releases || request.action == .reinstall {
           await update.refreshHistory()
-          guard update.historyProblem.isEmpty else { throw ModUpdateFailure(update.historyProblem) }
+          guard !update.releases.isEmpty else { throw ModUpdateFailure(update.historyProblem) }
           if request.action == .releases {
             commandOutput(["ok": true, "releases": update.releases.map {
               ["tag": $0.tag, "publishedAt": $0.publishedAt, "recommended": $0.recommended] as [String: Any]
-            }])
+            }, "notes": update.historyProblem])
             Darwin.exit(0)
           }
           guard let tag = request.tag else { throw ModUpdateFailure("Choose the stable release to reinstall.") }

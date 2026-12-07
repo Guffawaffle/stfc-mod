@@ -94,7 +94,7 @@ STFC Profiles owns catalog operations, session planning, reservations, normal
 close requests, sequential restarts and the Windows native views. The Mac
 launcher consumes the same catalog operations through its bundled CLI. Runtime
 preparation, signed package verification and DLL-host authentication remain with
-the mod. See the pinned [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/80ce1f96efea22f22a472bef9254c064f7a0b56f/docs/SESSION_MAINTENANCE.md).
+the mod. See the pinned [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/9b2d24cada4896a10ee39a4ab583893ed645372e/docs/SESSION_MAINTENANCE.md).
 
 ## Build and qualification boundaries
 

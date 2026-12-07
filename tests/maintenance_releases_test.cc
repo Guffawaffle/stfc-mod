@@ -100,9 +100,27 @@ int main()
   Refused([&] { SelectMaintenanceReleases(std::string(max_maintenance_releases_bytes + 1, ' '), Feed().dump()); });
   Refused([&] { SelectMaintenanceReleases(list.dump(), std::string(max_index_bytes + 1, ' ')); });
   auto too_many = json::array();
-  for (int i = 0; i != 101; ++i)
+  for (int i = 0; i != 1001; ++i)
     too_many.push_back(list[0]);
   Refused([&] { SelectMaintenanceReleases(too_many.dump(), Feed().dump()); });
+  auto   pages    = json::array();
+  size_t received = 0;
+  auto   previews = json::array();
+  for (int i = 0; i != 100; ++i) {
+    auto preview          = Release("v2.9.0-rc." + std::to_string(i + 1), "2026-12-07T08:00:00Z");
+    preview["prerelease"] = true;
+    previews.push_back(std::move(preview));
+  }
+  assert(!maintenance_detail::AppendPage(pages, received, previews.dump()));
+  assert(SelectMaintenanceReleases(pages.dump(), {}, 5, true).empty());
+  Refused([&] { SelectMaintenanceReleases(pages.dump(), {}); });
+  assert(maintenance_detail::AppendPage(pages, received, list.dump()));
+  assert(SelectMaintenanceReleases(pages.dump(), Feed().dump()).size() == 5);
+  auto oversized_page = previews;
+  oversized_page.push_back(previews[0]);
+  Refused([&] { maintenance_detail::AppendPage(pages, received, oversized_page.dump()); });
+  received = max_maintenance_releases_bytes;
+  Refused([&] { maintenance_detail::AppendPage(pages, received, "[]"); });
   const auto deep = std::string(40, '[') + "0" + std::string(40, ']');
   Refused([&] { SelectMaintenanceReleases(deep, Feed().dump()); });
 

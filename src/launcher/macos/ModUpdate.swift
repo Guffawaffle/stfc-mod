@@ -207,6 +207,69 @@ struct ModUpdateReleaseChoice: Equatable, Identifiable, Sendable {
 
 enum ModUpdateReleaseHistory {
   static let maximumBytes = 8 * 1024 * 1024
+  static let pageSize = 100
+  static let maximumPages = 10
+  static let maximumPublications = pageSize * maximumPages
+
+  private struct Row: Decodable {
+    let draft: Bool
+    let prerelease: Bool
+    let tag: String?
+    let publishedAt: String?
+    let invalidPublication: Bool
+    enum CodingKeys: String, CodingKey { case draft, prerelease, tag = "tag_name", publishedAt = "published_at" }
+    init(from decoder: Decoder) throws {
+      let values = try decoder.container(keyedBy: CodingKeys.self)
+      draft = try values.decode(Bool.self, forKey: .draft)
+      prerelease = try values.decode(Bool.self, forKey: .prerelease)
+      tag = try? values.decode(String.self, forKey: .tag)
+      publishedAt = try? values.decode(String.self, forKey: .publishedAt)
+      if values.contains(.publishedAt), try !values.decodeNil(forKey: .publishedAt) {
+        invalidPublication = publishedAt == nil
+      } else { invalidPublication = false }
+    }
+  }
+
+  struct Pages {
+    private var rows: [Row] = []
+    private(set) var pageCount = 0
+    private(set) var byteCount = 0
+    private(set) var complete = false
+    private(set) var publishedCount = 0
+    private(set) var discoveryNote = ""
+    var nextPage: Int { pageCount + 1 }
+    var remainingBytes: Int { maximumBytes - byteCount }
+    init() {}
+
+    mutating func append(_ data: Data, recommendation: Data? = nil) throws {
+      guard !complete, pageCount < maximumPages, !data.isEmpty, data.count <= remainingBytes else {
+        throw ModUpdateFailure("Release history exceeds its supported page or byte bound.")
+      }
+      let page = try JSONDecoder().decode([Row].self, from: data)
+      guard page.count <= pageSize, rows.count + page.count <= maximumPublications else {
+        throw ModUpdateFailure("Release history contains too many publications.")
+      }
+      let combined = rows + page
+      let choices = try ModUpdateReleaseHistory.selectRows(combined, recommendation: recommendation, allowEmpty: true)
+      rows = combined
+      pageCount += 1
+      byteCount += data.count
+      // An absent recommendation can be selectable without a date; it is not one of the five publications.
+      publishedCount = choices.filter { !$0.publishedAt.isEmpty }.count
+      if publishedCount < 5, page.count == pageSize {
+        if remainingBytes == 0 {
+          discoveryNote = "The release search reached its 8 MiB limit before finding five stable publications. Showing available release choices."
+        } else if pageCount == maximumPages {
+          discoveryNote = "The release search reached its ten-page (1000 publication) limit before finding five stable publications. Showing available release choices."
+        }
+      }
+      complete = page.count < pageSize || pageCount == maximumPages || remainingBytes == 0 || publishedCount >= 5
+    }
+
+    func select(recommendation: Data? = nil) throws -> [ModUpdateReleaseChoice] {
+      try ModUpdateReleaseHistory.selectRows(rows, recommendation: recommendation)
+    }
+  }
 
   static func publishedTimestamp(_ value: String) -> Bool {
     let bytes = Array(value.utf8)
@@ -228,29 +291,18 @@ enum ModUpdateReleaseHistory {
   // Release discovery never grants installation authority. Every chosen DMG and
   // app still passes the signed manifest, digest, publisher and notarization checks.
   static func select(_ releases: Data, recommendation: Data? = nil, limit: Int = 5) throws -> [ModUpdateReleaseChoice] {
-    guard (1...20).contains(limit), !releases.isEmpty, releases.count <= maximumBytes else {
+    guard !releases.isEmpty, releases.count <= maximumBytes else {
       throw ModUpdateFailure("Release history is empty or exceeds its supported bound.")
     }
-    struct Row: Decodable {
-      let draft: Bool
-      let prerelease: Bool
-      let tag: String?
-      let publishedAt: String?
-      let invalidPublication: Bool
-      enum CodingKeys: String, CodingKey { case draft, prerelease, tag = "tag_name", publishedAt = "published_at" }
-      init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        draft = try values.decode(Bool.self, forKey: .draft)
-        prerelease = try values.decode(Bool.self, forKey: .prerelease)
-        tag = try? values.decode(String.self, forKey: .tag)
-        publishedAt = try? values.decode(String.self, forKey: .publishedAt)
-        if values.contains(.publishedAt), try !values.decodeNil(forKey: .publishedAt) {
-          invalidPublication = publishedAt == nil
-        } else { invalidPublication = false }
-      }
-    }
     let rows = try JSONDecoder().decode([Row].self, from: releases)
-    guard rows.count <= 100 else { throw ModUpdateFailure("Release history contains too many publications.") }
+    return try selectRows(rows, recommendation: recommendation, limit: limit)
+  }
+
+  private static func selectRows(_ rows: [Row], recommendation: Data?, limit: Int = 5,
+    allowEmpty: Bool = false) throws -> [ModUpdateReleaseChoice] {
+    guard (1...20).contains(limit), rows.count <= maximumPublications else {
+      throw ModUpdateFailure("Release history contains too many publications or an invalid selection bound.")
+    }
     var recommended = ""
     if let recommendation, !recommendation.isEmpty {
       guard recommendation.count <= 4096 else { throw ModUpdateFailure("The release recommendation is oversized.") }
@@ -287,7 +339,7 @@ enum ModUpdateReleaseHistory {
     if !recommended.isEmpty, !result.contains(where: { $0.recommended }) {
       result.append(unique[recommended] ?? ModUpdateReleaseChoice(tag: recommended, publishedAt: "", recommended: true))
     }
-    guard !result.isEmpty else { throw ModUpdateFailure("No published stable releases or recommendation are available.") }
+    guard allowEmpty || !result.isEmpty else { throw ModUpdateFailure("No published stable releases or recommendation are available.") }
     return result
   }
 }
@@ -1282,17 +1334,32 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       historyProblem = "Release lookup cancelled. Refresh to try again."; return
     } catch { /* Explicit history selection remains available if the recommendation is offline. */ }
     do {
-      let list: Data
-      do {
-        list = try await metadata(URL(string: "https://api.github.com/repos/Guffawaffle/stfc-mod/releases?per_page=30")!,
-          limit: Int64(ModUpdateReleaseHistory.maximumBytes))
-      } catch is CancellationError { throw CancellationError() }
-      catch {
-        guard feed != nil else { throw error }
-        list = Data("[]".utf8)
+      var pages = ModUpdateReleaseHistory.Pages()
+      var discoveryNote = ""
+      while !pages.complete {
+        try Task.checkCancellation()
+        if cancelRequested { throw CancellationError() }
+        guard pages.remainingBytes > 0 else {
+          throw ModUpdateFailure("Release history exceeds its supported byte bound.")
+        }
+        let page: Data
+        do {
+          page = try await metadata(URL(string: "https://api.github.com/repos/Guffawaffle/stfc-mod/releases?per_page=100&page=\(pages.nextPage)")!,
+            limit: Int64(pages.remainingBytes))
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+          guard feed != nil || pages.publishedCount > 0 else { throw error }
+          discoveryNote = "Release history is incomplete: page \(pages.nextPage) could not be retrieved within the ten-page / 8 MiB search limit. Showing available release choices. \(error.localizedDescription)"
+          break
+        }
+        try Task.checkCancellation()
+        if cancelRequested { throw CancellationError() }
+        try pages.append(page, recommendation: feed)
       }
-      releases = try ModUpdateReleaseHistory.select(list, recommendation: feed)
-      historyProblem = ""
+      try Task.checkCancellation()
+      if cancelRequested { throw CancellationError() }
+      releases = try pages.select(recommendation: feed)
+      historyProblem = discoveryNote.isEmpty ? pages.discoveryNote : discoveryNote
     } catch is CancellationError { historyProblem = "Release lookup cancelled. Refresh to try again." }
     catch { historyProblem = error.localizedDescription }
   }

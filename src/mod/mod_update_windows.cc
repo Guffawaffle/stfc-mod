@@ -2169,7 +2169,7 @@ namespace
     Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
             "Could not identify the loaded Profiles host.");
-    auto entry = ReadRecoveryEntry(ModulePath(module), true);
+    auto entry = ReadMaintenanceEntry(ModulePath(module));
     struct Admission final : stfc::profiles::LauncherAdmission {
       stfc::profiles::InstallationLease lease;
       Handle                            runtime, executable, assembly;
