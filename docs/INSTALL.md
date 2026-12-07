@@ -126,8 +126,9 @@ restarting. No manual DLL replacement is needed for this upgrade.
 
 On Windows, choose **Download**, then **Restart** once a supported signed package
 is verified, and confirm the update. If this is the only running session and
-uses the ordinary login, no extra session review is needed. Otherwise a preview
-lists the ordinary and named sessions using that installation. Review whether
+uses the ordinary login, no extra session review is needed when automatic
+reopening is supported. Otherwise a preview lists the ordinary and named
+sessions using that installation. Review whether
 to reopen them, then confirm; cancellation leaves them running. The mod closes
 those games normally, updates the shared DLL once, and reopens only the captured
 sessions if selected. A refused close blocks installation. A new or changed

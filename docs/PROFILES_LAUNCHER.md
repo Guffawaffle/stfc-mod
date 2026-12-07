@@ -41,7 +41,15 @@ asking games to close normally. Cancellation leaves sessions running. Unknown
 launch routes require attention. A refused close prevents installation; the
 coordinator does not force-kill a game to obtain update access.
 
-The in-game updater uses the same preview after verifying its signed candidate.
+After verifying its signed candidate, the in-game updater asks for Restart
+confirmation. When the authenticated initiating game is the sole ordinary
+session and automatic reopening is supported, that confirmation is enough;
+there is no second review. Profiles still reserves the installation and
+revalidates the complete session set before accepting custody or closing the
+game. Additional or named sessions, changed plans and packages without automatic
+reopening use the visible preview and require explicit confirmation. Refreshing
+a preview never automatically accepts it.
+
 Once all sessions have closed, the mod applies one verified update under
 exclusive installation access. It then refreshes shortcuts and reopens only the
 previously running sessions, using their captured profile/configuration/log
@@ -71,7 +79,7 @@ STFC Profiles owns catalog operations, session planning, reservations, normal
 close requests, sequential restarts and the Windows native views. The Mac
 launcher consumes the same catalog operations through its bundled CLI. Runtime
 preparation, signed package verification and DLL-host authentication remain with
-the mod. See the shared [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/feature/profile-launcher/docs/SESSION_MAINTENANCE.md).
+the mod. See the pinned [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/0f9a53552104990839d39141e7e4d86bfa2ee172/docs/SESSION_MAINTENANCE.md).
 
 ## Build and qualification boundaries
 

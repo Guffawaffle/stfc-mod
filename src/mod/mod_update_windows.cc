@@ -2568,14 +2568,15 @@ namespace
       }
     });
     stfc::profiles::WindowsMaintenanceOptions options;
-    options.appearance   = MaintenanceAppearance();
-    options.update       = true;
-    options.target_label = package.tag;
-    options.confirmed_ordinary_update =
-        stfc::profiles::WindowsMaintenanceInitiatingSession{request.parent, request.created};
+    options.appearance       = MaintenanceAppearance();
+    options.update           = true;
+    options.target_label     = package.tag;
     const bool can_reopen    = SupportsSessionReopen(ReadBytes(candidate.Get(), max_windows_update_bytes));
     options.reopen_available = can_reopen;
-    options.accepted         = [&](const auto& plan, bool reopen) {
+    if (can_reopen)
+      options.confirmed_ordinary_update =
+          stfc::profiles::WindowsMaintenanceInitiatingSession{request.parent, request.created};
+    options.accepted = [&](const auto& plan, bool reopen) {
       Require(!reopen || can_reopen, "This version must be started normally after updating.");
       const auto initiating = std::find_if(plan.sessions.begin(), plan.sessions.end(), [&](const auto& session) {
         return session.process_id == request.parent && session.started == request.created;

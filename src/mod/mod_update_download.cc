@@ -315,7 +315,8 @@ void ConfirmInstall()
       {.title = "Install mod update",
        .value = "",
        .help  = "Install " + tag
-                + ". If only this ordinary game is running, no further session review is needed. "
+                + ". If only this ordinary game is running and automatic reopening is supported, "
+                  "no further session review is needed. "
                   "Otherwise Profiles will ask you to review the running sessions before anything closes. "
                   "A recovery copy will be kept.",
        .commit =
