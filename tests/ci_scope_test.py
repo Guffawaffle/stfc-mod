@@ -167,6 +167,43 @@ class Scope(unittest.TestCase):
             self.validate(before, V2)
         verify.assert_not_called()
 
+    def test_stable_hold_uses_unchanged_bridge_and_still_checks_publication(self):
+        before = {**V2, "channels": {**V2["channels"], "release": "v2.6.2"},
+                  "currentChannels": {**V2["channels"], "release": "v2.8.0"}}
+        after = copy.deepcopy(before)
+        after["currentChannels"]["release"] = "v2.6.2"
+        with patch.object(CI.INDEX, "verify_published") as verify:
+            self.validate(before, after)
+            verify.assert_called_once_with("v2.6.2", "release")
+        with patch.object(CI.INDEX, "verify_published", side_effect=ValueError("unpublished")), \
+                self.assertRaisesRegex(ValueError, "unpublished"):
+            self.validate(before, after)
+
+    def test_stable_hold_is_not_allowed_in_the_legacy_feed(self):
+        before = {"schema": 1,
+                  "channels": {"release": "v1.1.9.5-guffa.11", "pre": "v1.1.9.5-guffa.12",
+                               "dev": "v1.1.9.5-guffa.7-dev.5"}}
+        before["currentChannels"] = {**before["channels"], "release": "v1.1.9.5-guffa.13"}
+        after = copy.deepcopy(before)
+        after["currentChannels"]["release"] = before["channels"]["release"]
+        with patch.object(CI.INDEX, "verify_published") as verify, self.assertRaisesRegex(ValueError, "moves backward"):
+            self.validate(before, after, "releases/update-index.json")
+        verify.assert_not_called()
+
+    def test_stable_hold_cannot_change_bridge_or_other_tracks(self):
+        before = {**V2, "channels": {**V2["channels"], "release": "v2.6.2"},
+                  "currentChannels": {**V2["channels"], "release": "v2.8.0"}}
+        for name, channel, tag in (("channels", "release", "v2.6.3"),
+                                   ("channels", "pre", "v2.8.0-rc.1"),
+                                   ("currentChannels", "pre", "v2.8.0-rc.1"),
+                                   ("currentChannels", "dev", "v2.8.0-dev.1")):
+            after = copy.deepcopy(before)
+            after["currentChannels"]["release"] = "v2.6.2"
+            after[name][channel] = tag
+            with self.subTest(name=name, channel=channel), patch.object(CI.INDEX, "verify_published"), \
+                    self.assertRaisesRegex(ValueError, "currentChannels.release moves backward"):
+                self.validate(before, after)
+
     def test_feed_bytes_match_the_client_size_encoding_and_json_contract(self):
         data = json.dumps(V2).encode("utf-8")
         at_limit = data + b" " * (4096 - len(data))

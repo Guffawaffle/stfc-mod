@@ -138,6 +138,15 @@ def feed_json(data: bytes) -> dict:
     return value
 
 
+def bridge_release_hold(previous: dict, candidate: dict, legacy: bool, name: str, channel: str) -> bool:
+    """Allow an explicit stable hold at the unchanged, already advertised bridge."""
+    return (not legacy and name == "currentChannels" and channel == "release"
+            and "currentChannels" in previous and "currentChannels" in candidate
+            and candidate["channels"] == previous["channels"]
+            and candidate[name][channel] == previous["channels"][channel]
+            and all(candidate[name][track] == previous[name][track] for track in ("pre", "dev")))
+
+
 def validate_feeds(changed, read_blob) -> None:
     for _, path, _, _ in changed:
         legacy = path.endswith("/update-index.json")
@@ -152,7 +161,8 @@ def validate_feeds(changed, read_blob) -> None:
                 tag = after[channel]
                 if tag == before[channel]:
                     continue
-                if INDEX.version(tag, channel) < INDEX.version(before[channel], channel):
+                if (INDEX.version(tag, channel) < INDEX.version(before[channel], channel)
+                        and not bridge_release_hold(previous, candidate, legacy, name, channel)):
                     raise ValueError(f"{path}: {name}.{channel} moves backward")
                 INDEX.verify_published(tag, channel)
                 print(f"Verified {path}: {name}.{channel} -> {tag}")
