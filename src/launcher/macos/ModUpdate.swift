@@ -375,7 +375,8 @@ enum ModUpdateReleaseHistory {
       if let prior = unique[tag], prior.publishedAt != publishedAt {
         throw ModUpdateFailure("Release history contains conflicting publication dates for one release.")
       }
-      unique[tag] = ModUpdateReleaseChoice(tag: tag, publishedAt: publishedAt, recommended: tag == recommended,
+      unique[tag] = ModUpdateReleaseChoice(tag: tag, publishedAt: publishedAt,
+        recommended: tag == recommended && ModUpdateMaintenanceChoice.canRecommend(tag: tag, channel: channel),
         channel: channel, releaseNotes: row.releaseNotes)
     }
     let sorted = unique.values.sorted {
@@ -383,8 +384,9 @@ enum ModUpdateReleaseHistory {
       return (try! ModUpdateVersion(tag: $0.tag, channel: $0.channel)) > (try! ModUpdateVersion(tag: $1.tag, channel: $1.channel))
     }
     var result = Array(sorted.prefix(limit))
-    if !recommended.isEmpty, !result.contains(where: { $0.recommended }) {
-      result.append(unique[recommended] ?? ModUpdateReleaseChoice(tag: recommended, publishedAt: "", recommended: true))
+    if !recommended.isEmpty, !result.contains(where: { $0.tag == recommended }) {
+      result.append(unique[recommended] ?? ModUpdateReleaseChoice(tag: recommended, publishedAt: "",
+        recommended: ModUpdateMaintenanceChoice.canRecommend(tag: recommended, channel: .release)))
     }
     guard allowEmpty || !result.isEmpty else { throw ModUpdateFailure("No published stable releases or recommendation are available.") }
     return result
@@ -569,12 +571,6 @@ enum ModUpdateMaintenanceChoice: Equatable, Identifiable, Sendable {
     guard let version = try? ModUpdateVersion(tag: tag, channel: channel) else { return false }
     // The v2.9.0 release candidates already contain the unified launcher.
     return version.legacy || version.numbers.lexicographicallyPrecedes(firstUnifiedStable.numbers)
-  }
-  static func unifiedRecommendation(_ data: Data?) -> Data? {
-    guard let data, let selected = try? ModUpdateCandidate.select(in: data, subscription: .release) else { return data }
-    // Leave invalid metadata to the existing history validator. Only a valid,
-    // older recommendation is discarded; older publication rows remain choices.
-    return canRecommend(tag: selected.tag, channel: selected.channel) ? data : nil
   }
   var id: String {
     switch self {
@@ -1591,8 +1587,8 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     historyProblem = "Loading available releases…"
     var feed: Data?
     do {
-      feed = ModUpdateMaintenanceChoice.unifiedRecommendation(try await metadata(
-        URL(string: "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json")!, limit: 4096))
+      feed = try await metadata(
+        URL(string: "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json")!, limit: 4096)
     } catch is CancellationError {
       historyProblem = "Release lookup cancelled. Refresh to try again."; return
     } catch { /* Explicit history selection remains available if the recommendation is offline. */ }

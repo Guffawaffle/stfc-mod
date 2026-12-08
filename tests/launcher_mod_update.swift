@@ -53,7 +53,7 @@ import Darwin
     let recent = try ModUpdateReleaseHistory.select(history, recommendation: historyFeed)
     try require(recent.map(\.tag) == ["v2.8.0", "v2.7.1", "v2.7.0", "v2.6.2", "v2.6.1", "v2.6.0"],
       "Five latest publications plus older recommendation, without previews or drafts")
-    try require(recent.filter(\.recommended).map(\.tag) == ["v2.6.0"], "Recommendation remains separate from newest publication")
+    try require(!recent.contains(where: { $0.recommended }), "An older feed choice is selectable without a recommendation")
     try require(recent.first?.releaseNotes == patchNotes, "Fetched release body remains plain display text")
     try require(recent.last?.notesText == ModUpdateReleaseHistory.missingReleaseNotes,
       "Missing body uses the explicit release-notes fallback")
@@ -78,7 +78,7 @@ import Darwin
     try require(previewChoices.first?.tag == "v2.9.0-rc.1" && previewChoices.first?.channel == .pre,
       "Explicit preview discovery preserves the package's actual channel")
     try require(previewChoices.first?.releaseNotes == "Preview test notes", "Pre-release notes remain attached to their selected version")
-    try require(previewChoices.last?.tag == "v2.6.0" && previewChoices.last?.recommended == true
+    try require(previewChoices.last?.tag == "v2.6.0" && previewChoices.last?.recommended == false
       && previewChoices.last?.channel == .release, "Preview discovery keeps the stable recommendation")
     let mismatchedHistory = try JSONSerialization.data(withJSONObject: [
       historyRow("v2.9.0-rc.1", "2026-12-07T12:00:00Z"),
@@ -469,22 +469,20 @@ import Darwin
     try require(ModUpdateMaintenanceChoice.published(publishedPre).actionLabel(installedTag: "v2.6.0",
       installedChannel: .release) == "Install older version",
       "A preview of the installed final version is explicitly an older version")
-    try require(ModUpdateMaintenanceChoice.unifiedRecommendation(try feed("v2.8.9")) == nil
-      && ModUpdateMaintenanceChoice.unifiedRecommendation(try feed("v2.9.0")) != nil,
-      "Unified discovery discards recommendations below its first stable version and admits the floor")
-    let belowFloor = try ModUpdateReleaseHistory.select(history,
-      recommendation: ModUpdateMaintenanceChoice.unifiedRecommendation(historyFeed))
-    try require(!belowFloor.contains(where: { $0.recommended }) && belowFloor.contains(where: { $0.tag == "v2.7.0" }),
-      "Older publications remain explicit choices without a lower feed recommendation")
+    let belowFloor = try ModUpdateReleaseHistory.select(history, recommendation: historyFeed)
+    try require(!belowFloor.contains(where: { $0.recommended }) && belowFloor.last?.tag == "v2.6.0",
+      "An older pinned version stays selectable even outside the recent history limit")
+    let pinnedOnly = try ModUpdateReleaseHistory.select(Data("[]".utf8), recommendation: try feed("v2.8.9"))
+    try require(pinnedOnly.map(\.tag) == ["v2.8.9"] && pinnedOnly.first?.recommended == false,
+      "A valid older pinned version remains an explicit choice when history is empty")
     let unifiedRows = try JSONSerialization.data(withJSONObject: [
       historyRow("v2.9.0", "2026-12-08T12:00:00Z"), historyRow("v2.8.9", "2026-12-07T12:00:00Z")])
-    let atFloor = try ModUpdateReleaseHistory.select(unifiedRows,
-      recommendation: ModUpdateMaintenanceChoice.unifiedRecommendation(try feed("v2.9.0")))
+    let atFloor = try ModUpdateReleaseHistory.select(unifiedRows, recommendation: try feed("v2.9.0"))
     try require(atFloor.filter { $0.recommended }.map(\.tag) == ["v2.9.0"],
       "The first unified stable release can be recommended when published")
     try rejects("unified recommendation filtering does not repair invalid feeds") {
       _ = try ModUpdateReleaseHistory.select(unifiedRows,
-        recommendation: ModUpdateMaintenanceChoice.unifiedRecommendation(Data(#"{"schema":2,"channels":{"release":"v2.9.0"}}"#.utf8)))
+        recommendation: Data(#"{"schema":2,"channels":{"release":"v2.9.0"}}"#.utf8))
     }
     try require(!stableMenu[0].label.contains("Recommended")
       && !ModUpdateMaintenanceChoice.canRecommend(tag: "v2.9.0-rc.1", channel: .pre),
