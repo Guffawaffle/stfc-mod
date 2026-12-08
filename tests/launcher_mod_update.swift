@@ -35,24 +35,49 @@ import Darwin
       cancelled.cancel()
     }
     #endif
-    func historyRow(_ tag: String, _ date: String, draft: Bool = false, prerelease: Bool = false) -> [String: Any] {
-      ["tag_name": tag, "published_at": date, "draft": draft, "prerelease": prerelease]
+    func historyRow(_ tag: String, _ date: String, draft: Bool = false, prerelease: Bool = false,
+      body: Any? = nil) -> [String: Any] {
+      var row: [String: Any] = ["tag_name": tag, "published_at": date, "draft": draft, "prerelease": prerelease]
+      if let body { row["body"] = body }
+      return row
     }
+    let patchNotes = "# Fixes\n- Keep your saved settings when restoring.\nhttps://example.invalid/notes"
     let history = try JSONSerialization.data(withJSONObject: [
-      historyRow("v2.7.0", "2026-12-04T04:58:20Z"), historyRow("v2.8.0", "2026-12-06T12:00:00Z"),
+      historyRow("v2.7.0", "2026-12-04T04:58:20Z"), historyRow("v2.8.0", "2026-12-06T12:00:00Z", body: patchNotes),
       historyRow("v2.7.1", "2026-12-05T12:00:00Z"), historyRow("v2.6.2", "2026-12-03T16:28:13Z"),
       historyRow("v2.6.1", "2026-12-02T12:00:00Z"), historyRow("v2.6.0", "2026-12-01T12:00:00Z"),
       historyRow("v9.0.0", "2026-12-07T12:00:00Z", draft: true),
-      historyRow("v2.9.0-rc.1", "2026-12-07T12:00:00Z", prerelease: true)
+      historyRow("v2.9.0-rc.1", "2026-12-07T12:00:00Z", prerelease: true, body: "Preview test notes")
     ])
     let historyFeed = Data(#"{"schema":1,"channels":{"release":"v2.6.2"},"currentChannels":{"release":"v2.6.0"}}"#.utf8)
     let recent = try ModUpdateReleaseHistory.select(history, recommendation: historyFeed)
     try require(recent.map(\.tag) == ["v2.8.0", "v2.7.1", "v2.7.0", "v2.6.2", "v2.6.1", "v2.6.0"],
       "Five latest publications plus older recommendation, without previews or drafts")
     try require(recent.filter(\.recommended).map(\.tag) == ["v2.6.0"], "Recommendation remains separate from newest publication")
+    try require(recent.first?.releaseNotes == patchNotes, "Fetched release body remains plain display text")
+    try require(recent.last?.notesText == ModUpdateReleaseHistory.missingReleaseNotes,
+      "Missing body uses the explicit release-notes fallback")
+    var notesPages = ModUpdateReleaseHistory.Pages()
+    try notesPages.append(history, recommendation: historyFeed)
+    try require(try notesPages.select(recommendation: historyFeed).first?.releaseNotes == patchNotes,
+      "Existing paginated discovery retains notes without a separate request")
+    let malformedBodies: [Any] = [NSNull(), 17, ["unexpected": true]]
+    for body in malformedBodies {
+      let rows = try JSONSerialization.data(withJSONObject: [historyRow("v2.8.0", "2026-12-06T12:00:00Z", body: body)])
+      let choices = try ModUpdateReleaseHistory.select(rows)
+      try require(choices.first?.tag == "v2.8.0" && choices.first?.notesText == ModUpdateReleaseHistory.missingReleaseNotes,
+        "Malformed optional notes cannot alter release eligibility")
+    }
+    try require(ModUpdateReleaseHistory.boundedReleaseNotes(" \r\nFix\0 notes\t\rNext\r\n ") == "Fix notes\t\nNext",
+      "Notes normalize line endings and remove non-display control characters")
+    let boundedNotes = ModUpdateReleaseHistory.boundedReleaseNotes(
+      String(repeating: "a", count: ModUpdateReleaseHistory.maximumReleaseNotesBytes - 1) + "é")
+    try require(boundedNotes.utf8.count == ModUpdateReleaseHistory.maximumReleaseNotesBytes - 1
+      && !boundedNotes.contains("�"), "Notes are UTF-8 bounded without a partial final character")
     let previewChoices = try ModUpdateReleaseHistory.select(history, recommendation: historyFeed, includePrereleases: true)
     try require(previewChoices.first?.tag == "v2.9.0-rc.1" && previewChoices.first?.channel == .pre,
       "Explicit preview discovery preserves the package's actual channel")
+    try require(previewChoices.first?.releaseNotes == "Preview test notes", "Pre-release notes remain attached to their selected version")
     try require(previewChoices.last?.tag == "v2.6.0" && previewChoices.last?.recommended == true
       && previewChoices.last?.channel == .release, "Preview discovery keeps the stable recommendation")
     let mismatchedHistory = try JSONSerialization.data(withJSONObject: [
@@ -197,6 +222,17 @@ import Darwin
     let preList = try ModMaintenanceCommand.parse(["--mod-maintenance", "--releases", "--include-prereleases",
       "--game", "/Applications/Game.app"])
     try require(preList.action == .releases && preList.includePrereleases, "CLI can explicitly list previews")
+    try require(ModUpdateCandidate.displayTag("v2.9.0-rc.1", channel: .pre) == "v2.9.0-rc.1 · Pre-release",
+      "Canonical online, retained and confirmation RC labels identify Pre-release")
+    try require(ModUpdateCandidate.displayTag("v2.9.0", channel: .pre) == "v2.9.0"
+      && ModUpdateCandidate.displayTag("v2.9.0-rc.1", channel: .release) == "v2.9.0-rc.1",
+      "Presentation does not invent a Pre identity from a base version or mismatched channel")
+    try require(ModUpdateCandidate.installedDisplay(tag: "v2.9.0-rc.1", buildChannel: "pre", fallback: "2.9.0 · Pre")
+      == "v2.9.0-rc.1 · Pre-release", "Installed canonical RC uses the exact declared tag")
+    try require(ModUpdateCandidate.installedDisplay(tag: "", buildChannel: "study", fallback: "2.9.0")
+      == "2.9.0 · Local test build", "Explicit local provenance is distinct from a canonical RC")
+    try require(ModUpdateCandidate.installedDisplay(tag: "", buildChannel: "pre", fallback: "2.9.0 · Pre b12.1")
+      == "2.9.0 · Pre b12.1 · Pre-release test build", "Unnamed Pre test remains distinct from a canonical RC")
     for badCommand in [
       ["--mod-maintenance", "--update"],
       ["--mod-maintenance", "--status", "--check", "--game", "/Applications/Game.app"],

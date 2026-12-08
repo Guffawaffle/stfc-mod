@@ -28,6 +28,8 @@ struct InstallationObservation {
   std::string state, version, sha256, details;
   bool        signed_publisher = false, restore_available = false;
   std::string restore_identity, restore_version;
+  // Display provenance only; this never establishes a trusted package.
+  bool local_test_build = false;
 };
 
 // External entry points bind the loaded installed or retained worker to one

@@ -2786,7 +2786,7 @@ namespace
                 "The restart response has a different transaction identity.");
         const auto kind = reply.at("kind").get<std::string>();
         if (reply.contains("plan")) {
-          coordinator.ImportPlan(reply.at("plan").get<std::string>());
+          coordinator.ImportContinuationResult(reply.at("plan").get<std::string>());
           if (progress)
             progress(coordinator.Plan());
         }
@@ -3159,13 +3159,12 @@ namespace
       }
     }
     if (matching_candidate)
-      return " Current signed bytes match a retained reinstall target; stale history does not override them.";
+      return "\r\n\r\nThe installed mod matches a previously verified update.";
     if (matching_prior)
-      return " Current bytes or absence match a retained pre-install baseline. A fresh reinstall can be prepared "
-             "safely.";
+      return "\r\n\r\nThe installed files match the state saved before an earlier update. You can reinstall a release.";
     if (other || unavailable)
-      return " Retained maintenance history differs or is unreadable. It was preserved; reinstall uses current "
-             "observed files.";
+      return "\r\n\r\nSome saved update details are out of date or couldn't be read. They've been kept. "
+             "Repair will check the files you have now.";
     return {};
   }
 
@@ -3377,14 +3376,14 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& game_di
           result.restore_available = true;
           result.restore_identity  = found->selection;
           result.restore_version   = found->package.version;
-          result.details += " A retained signed local package is available without the active recovery record.";
+          result.details += "\r\n\r\nA verified local backup is available. You can restore it without a download.";
         } else
-          result.details += " No matching verified local backup is available; signed reinstall remains possible.";
+          result.details += "\r\n\r\nNo verified local backup was found. You can still download and reinstall a signed release.";
       }
     };
     if (!target.file) {
       result.state   = "missing";
-      result.details = "version.dll is missing. A signed official release can be installed without recovery history.";
+      result.details = "The mod DLL (version.dll) is missing. Choose a signed release to install it again.";
       result.details += ObserveMaintenanceHistory(installation, target);
       inspect_backup();
       return result;
@@ -3402,13 +3401,12 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& game_di
       result.version          = InstalledSignedVersion(installation.dll, target.file.Get());
       result.signed_publisher = true;
       result.state            = "signed";
-      result.details =
-          "The current DLL has the trusted publisher signature. Release metadata is rechecked before reinstall; "
-          "this disk inspection does not require a network connection.";
+      result.details = "Your installed mod has a verified publisher signature. The selected release will be "
+                       "checked again before installation.";
     } catch (const std::exception&) {
       result.state   = "unrecognized";
-      result.details = "The current DLL is not established as a trusted official package. Reinstall preserves its "
-                       "exact bytes as evidence.";
+      result.details = "This copy of the mod couldn't be verified as a signed release. You can reinstall a signed "
+                       "version; your current DLL will be saved first.";
     }
     try {
       auto recovery = ReadRecovery(installation);
@@ -3417,8 +3415,15 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& game_di
       result.state            = "published";
       result.version          = recovery.current_package.version;
       result.signed_publisher = true;
-      result.details = "Current disk bytes match verified local release metadata. Reinstall does not require it.";
+      result.details = "Your installed mod matches a verified release.";
     } catch (const std::exception&) {
+    }
+    if (!result.signed_publisher && LocalRecoveryChannel(build_identity::CompiledChannel())) {
+      try {
+        VerifyWorkerIdentity(installation.dll);
+        result.local_test_build = true;
+      } catch (const std::exception&) {
+      }
     }
     inspect_backup();
     result.details += ObserveMaintenanceHistory(installation, target);
@@ -3613,7 +3618,7 @@ std::vector<RecoveryInfo> LocalMaintenanceBackups(const std::filesystem::path& g
     if (!seen.insert(backup.package.sha256).second)
       continue;
     result.push_back(
-        {backup.package.version, "Retained signed package; available without a network connection.", backup.selection});
+        {backup.package.version, "Verified signed backup. No download is needed.", backup.selection});
   }
   return result;
 }

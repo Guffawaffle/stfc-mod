@@ -34,6 +34,12 @@ and Roll back to match the selected release. Every selected package still requir
 its release manifest, SHA-256, publisher, source and version checks before any
 game closes.
 
+The selected version's published release notes appear in **Release notes &
+details**. Installation checks and available backups appear separately in
+**Installation status**. Both areas keep their size and scroll independently;
+changing versions or showing longer notes does not move the controls. When notes
+are unavailable, the panel says so rather than showing another version's notes.
+
 After download and verification, review the ordinary and named sessions that
 will close. The coordinator rechecks the installation and session set, requests
 normal closure, then installs once under exclusive access. It reopens only the

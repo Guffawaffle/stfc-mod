@@ -19,10 +19,40 @@ struct ReleaseChoice {
   std::string tag, version, published_at;
   bool        recommended = false;
   Channel     channel     = Channel::Release;
+  // Display text from the release listing. It never establishes package identity.
+  std::string release_notes;
 };
 
 namespace maintenance_detail
 {
+  inline std::string ReleaseNotes(const nlohmann::json& release)
+  {
+    const auto body = release.find("body");
+    if (body == release.end() || !body->is_string())
+      return {};
+    const auto& text = body->get_ref<const std::string&>();
+    constexpr size_t limit = 16 * 1024;
+    auto end = std::min(text.size(), limit);
+    // The JSON parser has validated UTF-8. Do not split a character at the display bound.
+    while (end < text.size() && end && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80)
+      --end;
+    std::string result;
+    result.reserve(end);
+    for (size_t i = 0; i < end; ++i) {
+      const auto c = static_cast<unsigned char>(text[i]);
+      if (c == '\r') {
+        if (i + 1 == end || text[i + 1] != '\n')
+          result += '\n';
+      } else if (c == '\n' || c == '\t' || (c >= 0x20 && c != 0x7f))
+        result += static_cast<char>(c);
+      else
+        result += ' ';
+    }
+    if (end < text.size())
+      result += "\n\n[Notes shortened for this view.]";
+    return result;
+  }
+
   inline nlohmann::json ReadJson(std::string_view text, size_t bound)
   {
     if (text.empty() || text.size() > bound)
@@ -148,7 +178,8 @@ inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view git
     const auto published = release["published_at"].get<std::string>();
     if (!maintenance_detail::PublishedTimestamp(published))
       throw std::runtime_error("Release discovery returned an invalid UTC publication date.");
-    ReleaseChoice choice{tag, tag.substr(1), published, tag == recommended, *channel};
+    ReleaseChoice choice{tag, tag.substr(1), published, tag == recommended, *channel,
+                         maintenance_detail::ReleaseNotes(release)};
     const auto [existing, inserted] = unique.emplace(tag, std::move(choice));
     if (!inserted && existing->second.published_at != published)
       throw std::runtime_error("Release discovery returned conflicting publication dates for one release.");
@@ -168,7 +199,8 @@ inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view git
       && std::none_of(result.begin(), result.end(), [](const auto& release) { return release.recommended; })) {
     const auto found = unique.find(recommended);
     result.push_back(found != unique.end() ? found->second
-                                           : ReleaseChoice{recommended, recommended.substr(1), {}, true});
+                                           : ReleaseChoice{recommended, recommended.substr(1), {}, true,
+                                                           Channel::Release, {}});
   }
   if (result.empty() && !allow_empty)
     throw std::runtime_error("No published stable releases or release recommendation are available.");

@@ -40,6 +40,20 @@ int main()
   assert(choices[3].tag == "v2.6.2" && choices[3].recommended && choices[3].version == "2.6.2");
   assert(choices[4].tag == "v2.6.1");
 
+  auto with_notes = list;
+  with_notes[2]["body"] = "New officer controls\r\n- Preview officers from more angles.";
+  with_notes[0]["body"] = nullptr;
+  with_notes[1]["body"] = json::object();
+  auto notes_choices = SelectMaintenanceReleases(with_notes.dump(), Feed().dump());
+  assert(notes_choices[0].tag == "v2.8.0"
+         && notes_choices[0].release_notes == "New officer controls\n- Preview officers from more angles.");
+  assert(notes_choices[1].release_notes.empty() && notes_choices[3].release_notes.empty());
+  with_notes[2]["body"] = std::string("Hello\0there\rnext\x1b", 17);
+  assert(SelectMaintenanceReleases(with_notes.dump(), Feed().dump())[0].release_notes == "Hello there\nnext ");
+  with_notes[2]["body"] = std::string(16383, 'x') + "\u00e9";
+  assert(SelectMaintenanceReleases(with_notes.dump(), Feed().dump())[0].release_notes
+         == std::string(16383, 'x') + "\n\n[Notes shortened for this view.]");
+
   choices = SelectMaintenanceReleases(list.dump(), Feed().dump(), 2);
   assert(choices.size() == 3 && choices[2].tag == "v2.6.2" && choices[2].recommended);
   assert(choices[2].published_at == "2026-12-03T16:28:13Z");

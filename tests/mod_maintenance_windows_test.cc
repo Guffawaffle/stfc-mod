@@ -44,7 +44,9 @@ std::atomic_int          observations = 0, reinstalls = 0, backups = 0, network_
 std::atomic_int          shortcut_repairs = 0, profile_repairs = 0;
 std::atomic_int          history_responses = 0;
 std::string              installed = "2.8.0", details = "Fixture: actual disk state; no recovery record is required.";
-std::string              observed_state = "recognized signed release";
+std::string              observed_state   = "recognized signed release";
+bool                     signed_publisher = true, local_test_build = false, retained_pre_backup = false;
+std::string              restore_version = "2.6.2";
 std::string              last_tag;
 std::atomic_bool         backup_available = false, needs_handoff = false, hold_backup = false, allow_backup = true;
 bool                     retained_backups = false;
@@ -151,7 +153,9 @@ std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool redi
                                     {"v2.7.0", "2026-12-04T08:00:00Z"},
                                     {"v2.6.2", "2026-12-03T08:00:00Z"},
                                     {"v2.6.1", "2026-12-02T08:00:00Z"}})
-      list.push_back({{"tag_name", tag}, {"published_at", date}, {"draft", false}, {"prerelease", false}});
+      list.push_back({{"tag_name", tag}, {"published_at", date}, {"draft", false}, {"prerelease", false},
+                      {"body", tag == std::string_view("v2.8.0") ? "Officer preview controls and DM sounds."
+                                                               : ""}});
     if (mode == Network::PreviewSelection || mode == Network::WrongPreManifest)
       list.push_back({{"tag_name", "v2.9.0-rc.1"},
                       {"published_at", "2026-12-08T08:00:00Z"},
@@ -222,10 +226,11 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& directo
           fixture::installed,
           std::string(64, 'd'),
           fixture::details,
-          true,
+          fixture::signed_publisher,
           fixture::backup_available.load(),
           fixture::backup_available ? "backup-identity" : "",
-          fixture::backup_available ? "2.6.2" : ""};
+          fixture::backup_available ? fixture::restore_version : "",
+          fixture::local_test_build};
 }
 std::string ReinstallRelease(const std::filesystem::path& directory, std::string_view bytes, const Package& package,
                              bool newer_only)
@@ -271,8 +276,11 @@ std::vector<RecoveryInfo> LocalMaintenanceBackups(const std::filesystem::path& d
   fixture::Check(directory == fixture::game, "Local backup inspection selected an unintended game.");
   if (!fixture::retained_backups)
     return {};
-  return {{"2.6.2", "Retained signed package", std::string(64, 'a')},
-          {"2.5.0", "Retained signed package", std::string(64, 'b')}};
+  std::vector<RecoveryInfo> result{{"2.6.2", "Retained signed package", std::string(64, 'a')},
+                                   {"2.5.0", "Retained signed package", std::string(64, 'b')}};
+  if (fixture::retained_pre_backup)
+    result.push_back({"2.9.0-rc.1", "Retained signed package", std::string(64, 'c')});
+  return result;
 }
 std::string RepairMaintenanceShortcuts(const std::filesystem::path& directory)
 {
@@ -361,11 +369,11 @@ void Commands()
   network = Network::HistoryBudget;
   reply   = Command(L"--releases --json");
   Check(reply.code == 0 && reply.value["releases"].size() == 1
-            && reply.value["notes"].get<std::string>().find("search limit") != std::string::npos,
+            && reply.value["notes"].get<std::string>().find("Some older versions may not be listed") != std::string::npos,
         "Exhausted history discovery silently claimed a complete stable selection.");
   network = Network::HistoryBudgetNoFeed;
   reply   = Command(L"--releases --json");
-  Check(reply.code != 0 && reply.value["error"].get<std::string>().find("search limit") != std::string::npos,
+  Check(reply.code != 0 && reply.value["error"].get<std::string>().find("Some older versions may not be listed") != std::string::npos,
         "An empty bounded search lost its explanation when the recommendation feed was offline.");
   network = Network::HistoryLatePublication;
   reply   = Command(L"--releases --json");
@@ -488,8 +496,12 @@ void MaintenancePanelProducer()
             && selected->confirmation.find("Roll back from 2.8.0 to 2.6.2") != std::string::npos,
         "The panel confused the held recommendation with an automatic upgrade.");
   Check(current != snapshot.choices.end() && current->action_label == "Reinstall selected release"
-            && !current->notes.empty() && reinstalls == prior_reinstalls,
+            && current->notes.find("Release notes \u2014 v2.8.0") != std::string::npos
+            && current->notes.find("Officer preview controls and DM sounds.") != std::string::npos
+            && current->notes.find("Before you install") != std::string::npos && reinstalls == prior_reinstalls,
         "The panel lost same-version reinstall or prepared an install during inspection.");
+  Check(selected->notes.find("Release notes aren't available for this version.") != std::string::npos,
+        "A release without published notes borrowed another version's notes.");
   network = Network::Offline;
   installed.clear();
   observed_state   = "missing";
@@ -641,7 +653,7 @@ void Window(std::string_view mode)
           }
         } else if (mode == "offline") {
           Check(IsWindowEnabled(GetDlgItem(window, 507)) && SendDlgItemMessageW(window, 503, CB_GETCOUNT, 0, 0) == 2
-                    && Text(GetDlgItem(window, 505)).find(L"Release lookup failed") != std::wstring::npos
+                    && Text(GetDlgItem(window, 505)).find(L"We couldn't load the release list") != std::wstring::npos
                     && Text(GetDlgItem(window, 502)).find(L"2.8.0") != std::wstring::npos,
                 "Offline maintenance did not retain read-only observed state.");
         } else {
@@ -729,7 +741,7 @@ void PrereleaseSelection()
   snapshot = options.inspect({.include_prereleases = true}, [] { return false; });
   const auto preview =
       std::ranges::find_if(snapshot.choices, [](const auto& choice) { return choice.key == "v2.9.0-rc.1"; });
-  Check(preview != snapshot.choices.end() && preview->label.find("Prerelease") != std::string::npos
+  Check(preview != snapshot.choices.end() && preview->label.find("Pre-release") != std::string::npos
             && preview->confirmation.find("prerelease for testing") != std::string::npos && !preview->selected,
         "Explicit preview was missing its testing label or displaced the recommendation.");
   Check(reinstalls == prior, "Changing preview discovery entered install admission.");
@@ -749,6 +761,52 @@ void PrereleaseSelection()
   reply   = Command(L"--reinstall v2.9.0-rc.1 --json");
   Check(reply.code != 0 && reinstalls == prior + 1, "RC selection admitted a Release-channel manifest.");
   network = Network::Full;
+}
+
+void PresentationLabels()
+{
+  network                    = Network::PreviewSelection;
+  installed                  = "2.9.0-rc.1";
+  observed_state             = "signed";
+  signed_publisher           = true;
+  local_test_build           = false;
+  backup_available           = true;
+  retained_backups           = true;
+  retained_pre_backup        = true;
+  restore_version            = "2.9.0-rc.1";
+  const auto        prior    = reinstalls.load();
+  const auto        options  = mod_updates::windows::MakeMaintenancePanelOptions(game);
+  auto              snapshot = options.inspect({.include_prereleases = true}, [] { return false; });
+  const std::string label    = "v2.9.0-rc.1 \u00b7 Pre-release";
+  Check(snapshot.installed.find(label) != std::string::npos && snapshot.installed.ends_with("signed"),
+        "Installed RC lost its explicit label or separate trust state.");
+  Check(snapshot.backup_confirmation.find(label) != std::string::npos,
+        "Retained RC confirmation lost its pre-release label.");
+  for (const auto& key : {std::string("v2.9.0-rc.1"), std::string("local-backup:") + std::string(64, 'c')}) {
+    const auto row = std::ranges::find_if(snapshot.choices, [&](const auto& item) { return item.key == key; });
+    Check(row != snapshot.choices.end() && row->label.find(label) != std::string::npos
+              && row->confirmation.find(label) != std::string::npos,
+          "Online or retained RC choice was not explicitly labeled in display and confirmation.");
+  }
+  installed        = "2.9.0";
+  observed_state   = "unrecognized";
+  signed_publisher = false;
+  local_test_build = true;
+  snapshot         = options.inspect({}, [] { return false; });
+  Check(snapshot.installed.find("Local test build") != std::string::npos && snapshot.installed.ends_with("unrecognized")
+            && snapshot.installed.find("Pre-release") == std::string::npos,
+        "Local provenance hid trust state or invented an RC identity from its numeric base.");
+  local_test_build = false;
+  snapshot         = options.inspect({}, [] { return false; });
+  Check(snapshot.installed.find("Base version 2.9.0") != std::string::npos
+            && snapshot.installed.find("Local test build") == std::string::npos,
+        "Unrecognized provenance was presented as a local test build.");
+  Check(reinstalls == prior, "Version labeling changed installation authority.");
+  signed_publisher    = true;
+  backup_available    = false;
+  retained_backups    = false;
+  retained_pre_backup = false;
+  restore_version     = "2.6.2";
 }
 
 void Child(const wchar_t* mode)
@@ -792,6 +850,7 @@ try {
   fixture::RecoveryCommands();
   fixture::MaintenancePanelProducer();
   fixture::PrereleaseSelection();
+  fixture::PresentationLabels();
   for (const auto* mode : {L"layout", L"offline", L"cancel", L"confirm-cancel", L"reveal", L"duplicate",
                            L"backup-repeat", L"backup-close", L"no-console-handoff"})
     fixture::Child(mode);

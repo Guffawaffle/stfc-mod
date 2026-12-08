@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 const Ctx = @import("ctx.zig").Ctx;
 const Lib = @import("ctx.zig").Lib;
 
-pub const revision = "7a0c2aad8b0a39029e3e5c59c07a5ab6dbedf58d";
+pub const revision = "e038c4c6aa20750e0330672ac0ca8ab630ff5327";
 
 pub const Component = struct {
     source: std.Build.LazyPath,
