@@ -15,6 +15,17 @@ inline constexpr size_t max_maintenance_releases_bytes = 8 * 1024 * 1024;
 inline constexpr size_t maintenance_release_page_size  = 100;
 inline constexpr size_t max_maintenance_release_pages  = 10;
 
+// First release with the unified Play/Mod window. Older packages stay available
+// for explicit repair, including when an older public recommendation is pinned.
+inline bool SupportsUnifiedLauncher(std::string_view tag)
+{
+  if (tag.starts_with('v'))
+    tag.remove_prefix(1);
+  const auto floor     = mod_version::Parse("2.9.0");
+  const auto candidate = mod_version::Parse(tag);
+  return candidate && candidate->family == floor->family && candidate->base >= floor->base;
+}
+
 struct ReleaseChoice {
   std::string tag, version, published_at;
   bool        recommended = false;
@@ -178,8 +189,9 @@ inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view git
     const auto published = release["published_at"].get<std::string>();
     if (!maintenance_detail::PublishedTimestamp(published))
       throw std::runtime_error("Release discovery returned an invalid UTC publication date.");
-    ReleaseChoice choice{tag, tag.substr(1), published, tag == recommended, *channel,
-                         maintenance_detail::ReleaseNotes(release)};
+    ReleaseChoice choice{tag,       tag.substr(1),
+                         published, tag == recommended && SupportsUnifiedLauncher(tag),
+                         *channel,  maintenance_detail::ReleaseNotes(release)};
     const auto [existing, inserted] = unique.emplace(tag, std::move(choice));
     if (!inserted && existing->second.published_at != published)
       throw std::runtime_error("Release discovery returned conflicting publication dates for one release.");
@@ -196,11 +208,13 @@ inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view git
   if (result.size() > limit)
     result.resize(limit);
   if (!recommended.empty()
-      && std::none_of(result.begin(), result.end(), [](const auto& release) { return release.recommended; })) {
+      && std::none_of(result.begin(), result.end(), [&](const auto& release) { return release.tag == recommended; })) {
     const auto found = unique.find(recommended);
-    result.push_back(found != unique.end() ? found->second
-                                           : ReleaseChoice{recommended, recommended.substr(1), {}, true,
-                                                           Channel::Release, {}});
+    result.push_back(
+        found != unique.end()
+            ? found->second
+            : ReleaseChoice{
+                  recommended, recommended.substr(1), {}, SupportsUnifiedLauncher(recommended), Channel::Release, {}});
   }
   if (result.empty() && !allow_empty)
     throw std::runtime_error("No published stable releases or release recommendation are available.");

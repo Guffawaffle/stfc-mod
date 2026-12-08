@@ -6,14 +6,25 @@ import SwiftUI
 struct ContentView: View {
   #if PROFILES_PREVIEW
   @State private var showingProfiles = false
+  @State private var profilesStartInMod = false
+  @State private var profilesInitialGame: URL?
   #endif
 
   var body: some View {
     #if PROFILES_PREVIEW
-    ActionView(showingProfiles: $showingProfiles)
+    ActionView(showingProfiles: $showingProfiles, openModMaintenance: { game in
+      profilesInitialGame = game
+      profilesStartInMod = true
+      showingProfiles = true
+    })
       // Commands follow the active window even before a control has keyboard focus.
       .focusedSceneValue(\.profilesPresentation, $showingProfiles)
-      .sheet(isPresented: $showingProfiles) { ProfilesPreviewView() }
+      .sheet(isPresented: $showingProfiles) {
+        ProfilesPreviewView(startInMod: profilesStartInMod, initialGameApp: profilesInitialGame)
+      }
+      .onChange(of: showingProfiles) { _, presented in
+        if !presented { profilesStartInMod = false; profilesInitialGame = nil }
+      }
     #else
     ActionView()
     #endif

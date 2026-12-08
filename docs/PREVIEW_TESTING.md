@@ -8,6 +8,11 @@ Start with one ordinary game session. Additional named profiles are an optional
 second pass. Keep the same installation and profile for each comparison. Do not
 delete account data, preference files or recovery records to test a failure.
 
+Use v2.9.0-rc.1 to try the new Profiles window. When v2.9.0-rc.2 is available,
+open Mod on rc.1, turn on **Include prereleases**, and choose rc.2. This checks
+that the launcher can move between signed previews with the same base version.
+Confirm the full tag before installing and after reopening the launcher.
+
 ## First installation on Mac
 
 Older launchers cannot discover RC prereleases. Once the signed preview DMG is
@@ -33,8 +38,7 @@ not establish why the first one survived.
 
 ## Check the release picker
 
-Open the launcher's update panel or **Profiles > Mod**. Expand **More options**
-where needed, then refresh the release list.
+Open **STFC Profiles > Mod** and refresh the release list.
 
 1. With **Include prereleases** off, confirm that RC entries are absent.
 2. Enable it and select the linked RC. Confirm the exact version before preparing

@@ -35,13 +35,18 @@ enum class Network {
   HistoryBudgetNoFeed,
   HistoryLatePublication,
   PreviewSelection,
-  WrongPreManifest
+  NewerPreview,
+  WrongPreManifest,
+  CompatibleRecommendation
 };
 std::filesystem::path    game;
 std::atomic<Network>     network     = Network::Full;
 std::atomic_bool         hold_lookup = false, allow_lookup = true, hold_reinstall = false, allow_reinstall = true;
 std::atomic_int          observations = 0, reinstalls = 0, backups = 0, network_calls = 0;
 std::atomic_int          shortcut_repairs = 0, profile_repairs = 0;
+std::string              interrupted_id;
+std::size_t              games_running     = 0;
+std::atomic_int          reopen_reviews    = 0;
 std::atomic_int          history_responses = 0;
 std::string              installed = "2.8.0", details = "Fixture: actual disk state; no recovery record is required.";
 std::string              observed_state   = "recognized signed release";
@@ -113,6 +118,19 @@ void ShowWindowsProfileRecovery(const std::filesystem::path& directory, HWND)
   fixture::Check(directory == fixture::game, "Profile repair selected an unintended game.");
   ++fixture::profile_repairs;
 }
+WindowsInterruptedReopen InspectWindowsInterruptedReopen(const std::filesystem::path& directory)
+{
+  fixture::Check(directory == fixture::game, "Restart inspection selected another installation.");
+  return {fixture::interrupted_id, {}, fixture::games_running, fixture::interrupted_id.empty() ? 0u : 2u};
+}
+std::string ShowWindowsInterruptedReopen(const std::filesystem::path& directory, std::string_view id,
+                                         const std::function<bool()>&, HWND)
+{
+  fixture::Check(directory == fixture::game && id == fixture::interrupted_id,
+                 "Restart review lost the exact saved group or installation.");
+  ++fixture::reopen_reviews;
+  return "Restart review closed.";
+}
 } // namespace stfc::profiles
 
 #include "../src/mod/mod_maintenance_windows.cc"
@@ -140,7 +158,9 @@ std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool redi
     if (mode == Network::FeedOffline || mode == Network::Offline || mode == Network::HistoryPreviewsNoFeed
         || mode == Network::HistoryBudgetNoFeed)
       throw std::runtime_error("Fixture recommendation service unavailable.");
-    result = R"({"schema":1,"channels":{"release":"v2.6.2"},"currentChannels":{"release":"v2.6.2"}})";
+    result = mode == Network::CompatibleRecommendation
+                 ? R"({"schema":1,"channels":{"release":"v2.9.0"}})"
+                 : R"({"schema":1,"channels":{"release":"v2.6.2"},"currentChannels":{"release":"v2.6.2"}})";
   } else if (url.starts_with("https://api.github.com/repos/Guffawaffle/stfc-mod/releases?per_page=100&page=")) {
     const auto page = std::stoi(url.substr(url.find("&page=") + 6));
     Check(page >= 1 && page <= 10, "Release discovery exceeded the page budget.");
@@ -159,6 +179,11 @@ std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool redi
     if (mode == Network::PreviewSelection || mode == Network::WrongPreManifest)
       list.push_back({{"tag_name", "v2.9.0-rc.1"},
                       {"published_at", "2026-12-08T08:00:00Z"},
+                      {"draft", false},
+                      {"prerelease", true}});
+    if (mode == Network::NewerPreview)
+      list.push_back({{"tag_name", "v2.9.0-rc.2"},
+                      {"published_at", "2026-12-08T09:00:00Z"},
                       {"draft", false},
                       {"prerelease", true}});
     if (((mode == Network::HistoryPreviews || mode == Network::HistoryPreviewsNoFeed) && page == 1)
@@ -245,11 +270,17 @@ std::string ReinstallRelease(const std::filesystem::path& directory, std::string
   ++fixture::reinstalls;
   while (fixture::hold_reinstall && !fixture::allow_reinstall)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  return fixture::hold_reinstall ? "Reinstall cancelled; no sessions were closed."
-                                 : "Installed signed " + package.version;
+  return fixture::hold_reinstall ? "Installation cancelled. Your games are still open."
+                                 : "Installed " + package.version;
 }
 bool ShowMaintenance()
-{ return stfc::profiles::ShowExistingWindowsMaintenanceView(fixture::game, "repair"); }
+{ return false; }
+void RunCachedProfilesMaintenanceWindow()
+{
+  // The SDK's launcher fixture exercises the shared Play/Mod host and its
+  // alias. This fixture exercises the real Mod producer in isolation.
+  stfc::profiles::ShowWindowsMaintenancePanel(fixture::game, MakeMaintenancePanelOptions(fixture::game));
+}
 std::string OpenMaintenance(std::wstring_view arguments)
 {
   ++fixture::handoffs;
@@ -269,7 +300,7 @@ std::string RestoreMaintenanceBackup(const std::filesystem::path& game, std::str
   ++fixture::backups;
   while (fixture::hold_backup && !fixture::allow_backup)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  return "Reinstall cancelled; the installed DLL is unchanged.";
+  return "Installation cancelled. Your mod hasn't changed.";
 }
 std::vector<RecoveryInfo> LocalMaintenanceBackups(const std::filesystem::path& directory)
 {
@@ -341,7 +372,7 @@ void Commands()
   reply = Command(L"--releases --json");
   Check(reply.code == 0 && reply.value["releases"].size() == 5, "Release discovery lost recent stable choices.");
   Check(reply.value["releases"][0]["tag"] == "v2.8.0" && reply.value["releases"][0]["recommended"] == false
-            && reply.value["releases"][3]["tag"] == "v2.6.2" && reply.value["releases"][3]["recommended"] == true,
+            && reply.value["releases"][3]["tag"] == "v2.6.2" && reply.value["releases"][3]["recommended"] == false,
         "Newest publication was confused with the pinned recommendation.");
   network = Network::HistoryPreviews;
   reply   = Command(L"--releases --json");
@@ -381,7 +412,7 @@ void Commands()
         "Discovery assumed API page order established publication-date order.");
   network = Network::Full;
   reply   = Command(L"--check --json");
-  Check(reply.code == 0 && reply.value["updateAvailable"] == false && reply.value["recommended"] == "v2.6.2",
+  Check(reply.code == 0 && reply.value["updateAvailable"] == false && reply.value["recommended"].is_null(),
         "Check offered an automatic downgrade.");
   reply = Command(L"--update --json");
   Check(reply.code == 0 && reply.value["changed"] == false && reinstalls == 0,
@@ -390,7 +421,7 @@ void Commands()
   reply   = Command(L"--releases --json");
   Check(reply.code == 0 && reply.value["releases"].size() == 5, "History repair depended on an available feed.");
   reply = Command(L"--update --json");
-  Check(reply.code != 0 && reply.value["ok"] == false && reinstalls == 0,
+  Check(reply.code == 0 && reply.value["changed"] == false && reinstalls == 0,
         "Update invented a recommendation during a feed outage.");
   reply = Command(L"--reinstall v2.7.1 --json");
   Check(reply.code == 0 && reply.value["changed"] == true && reinstalls == 1 && last_tag == "v2.7.1",
@@ -418,15 +449,16 @@ void Commands()
     Check(reply.code != 0 && reply.value["ok"] == false, "Invalid command did not produce a structured refusal.");
   }
   Check(reinstalls == 1 && backups == 0, "Read-only command cases entered an unexpected mutation boundary.");
-  network   = Network::Full;
+  network   = Network::CompatibleRecommendation;
   installed = "2.6.1";
   reply     = Command(L"--check --json");
   Check(reply.code == 0 && reply.value["updateAvailable"] == true && reinstalls == 1,
         "Check did not recognize a newer recommended version without applying it.");
   reply = Command(L"--update --json");
-  Check(reply.code == 0 && reply.value["changed"] == true && reinstalls == 2 && last_tag == "v2.6.2",
+  Check(reply.code == 0 && reply.value["changed"] == true && reinstalls == 2 && last_tag == "v2.9.0",
         "Update did not route the newer pinned recommendation through repair admission once.");
   Check(last_newer_only, "Normal update lost the under-lease newer-only admission policy.");
+  network   = Network::Full;
   installed = "2.6.2";
   reply     = Command(L"--reinstall \"v2.6.2\" --json");
   Check(reply.code == 0 && reply.value["changed"] == true && reinstalls == 3 && last_tag == "v2.6.2",
@@ -449,6 +481,7 @@ void Commands()
 void HandoffCommands()
 {
   installed                   = "2.6.1";
+  network                     = Network::CompatibleRecommendation;
   needs_handoff               = true;
   const auto prior_reinstalls = reinstalls.load();
   auto       reply            = Command(L"--update --json");
@@ -472,6 +505,7 @@ void HandoffWithoutOutput()
       CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
   Check(output != INVALID_HANDLE_VALUE && SetStdHandle(STD_OUTPUT_HANDLE, output), "Could not isolate failed output.");
   installed       = "2.6.1";
+  network         = Network::CompatibleRecommendation;
   needs_handoff   = true;
   const auto code = mod_updates::windows::RunMaintenanceCommand(L"--update --json");
   Check(code == 0 && handoffs == 1 && reinstalls == 0, "The failed-output handoff did not return without mutation.");
@@ -487,18 +521,18 @@ void MaintenancePanelProducer()
   const auto prior_reinstalls = reinstalls.load();
   const auto options          = mod_updates::windows::MakeMaintenancePanelOptions(game);
   auto       snapshot         = options.inspect({}, [] { return false; });
-  const auto selected =
-      std::find_if(snapshot.choices.begin(), snapshot.choices.end(), [](const auto& row) { return row.selected; });
+  const auto selected = std::ranges::find_if(snapshot.choices, [](const auto& row) { return row.key == "v2.6.2"; });
   const auto current = std::find_if(snapshot.choices.begin(), snapshot.choices.end(),
                                     [](const auto& row) { return row.key == "v2.8.0"; });
-  Check(selected != snapshot.choices.end() && selected->key == "v2.6.2"
-            && selected->action_label == "Roll back selected release"
-            && selected->confirmation.find("Roll back from 2.8.0 to 2.6.2") != std::string::npos,
+  Check(selected != snapshot.choices.end() && !selected->selected && selected->action_label == "Install older version"
+            && selected->confirmation.find("This replaces your installed 2.8.0 with an older version.")
+                   != std::string::npos
+            && selected->confirmation.find("This version uses older launcher controls") != std::string::npos,
         "The panel confused the held recommendation with an automatic upgrade.");
-  Check(current != snapshot.choices.end() && current->action_label == "Reinstall selected release"
-            && current->notes.find("Release notes \u2014 v2.8.0") != std::string::npos
+  Check(current != snapshot.choices.end() && current->action_label == "Reinstall"
+            && current->notes.starts_with("v2.8.0")
             && current->notes.find("Officer preview controls and DM sounds.") != std::string::npos
-            && current->notes.find("Before you install") != std::string::npos && reinstalls == prior_reinstalls,
+            && reinstalls == prior_reinstalls,
         "The panel lost same-version reinstall or prepared an install during inspection.");
   Check(selected->notes.find("Release notes aren't available for this version.") != std::string::npos,
         "A release without published notes borrowed another version's notes.");
@@ -507,10 +541,22 @@ void MaintenancePanelProducer()
   observed_state   = "missing";
   backup_available = true;
   snapshot         = options.inspect({}, [] { return false; });
-  Check(snapshot.choices.size() == 2 && snapshot.backup_key == "backup-identity"
-            && snapshot.backup_confirmation.find("2.6.2") != std::string::npos
-            && snapshot.installed.find("missing") != std::string::npos && reinstalls == prior_reinstalls,
+  Check(snapshot.choices.size() == 1 && snapshot.choices.front().key == "local-backup:backup-identity"
+            && snapshot.choices.front().confirmation.find("2.6.2") != std::string::npos && !options.show_restore_button
+            && snapshot.installed == "Mod not installed" && reinstalls == prior_reinstalls,
         "The producer hid its verified offline backup when online discovery and installed DLL were absent.");
+  interrupted_id = "fixture-group";
+  games_running  = 1;
+  snapshot       = options.inspect({}, [] { return false; });
+  Check(snapshot.secondary_action_key == "reopen:fixture-group" && snapshot.secondary_action_label == "Reopen games"
+            && snapshot.details.starts_with("1 of 2 games") && reopen_reviews == 0,
+        "Offline Mod did not offer a reopen-only review for its unfinished group.");
+  options.secondary_action(snapshot.secondary_action_key, [] { return false; });
+  Check(reopen_reviews == 1 && reinstalls == prior_reinstalls, "Reopen entered package admission.");
+  games_running = 2;
+  snapshot      = options.inspect({}, [] { return false; });
+  Check(!snapshot.secondary_action_key.starts_with("reopen:"), "Already running games were offered for reopening.");
+  interrupted_id.clear();
 }
 
 void RecoveryCommands()
@@ -542,7 +588,9 @@ void RecoveryCommands()
         "External profile repair did not reach shared inspection.");
   const auto options  = mod_updates::windows::MakeMaintenancePanelOptions(game);
   const auto snapshot = options.inspect({}, [] { return false; });
-  Check(snapshot.choices.size() == 4, "Offline recovery hid retained packages or local repair controls.");
+  Check(snapshot.choices.size() == 2 && snapshot.secondary_action_key == "repair-shortcuts"
+            && !snapshot.secondary_action_confirmation.empty(),
+        "Offline version selection mixed repair tools with signed backups or hid shortcut repair.");
   const auto invoke = [&](std::string_view key) {
     const auto row = std::ranges::find_if(snapshot.choices, [&](const auto& choice) { return choice.key == key; });
     Check(row != snapshot.choices.end() && !row->confirmation.empty(), "A recovery row lacks its explicit review.");
@@ -550,9 +598,8 @@ void RecoveryCommands()
   };
   const auto offline_calls = network_calls.load();
   invoke(std::string("local-backup:") + std::string(64, 'b'));
-  invoke("repair-shortcuts");
-  invoke("profiles-repair");
-  Check(backups == restores + 2 && shortcut_repairs == 2 && profile_repairs == 2 && network_calls == offline_calls,
+  options.secondary_action(snapshot.secondary_action_key, [] { return false; });
+  Check(backups == restores + 2 && shortcut_repairs == 2 && profile_repairs == 1 && network_calls == offline_calls,
         "A local recovery row fetched online release data or lost its backend dispatch.");
   needs_handoff             = true;
   const auto before_handoff = handoffs.load();
@@ -626,16 +673,18 @@ void Window(std::string_view mode)
               "The maintenance UI did not finish publishing its control state.");
         Unchanged(window, geometry);
         if (backup_mode) {
-          Check(IsWindowEnabled(GetDlgItem(window, 509)) && IsWindowEnabled(GetDlgItem(window, 507))
-                    && SendDlgItemMessageW(window, 503, CB_GETCOUNT, 0, 0) == 2,
+          Check(!IsWindowEnabled(GetDlgItem(window, 507)) && SendDlgItemMessageW(window, 503, CB_GETCOUNT, 0, 0) == 1,
                 "Offline missing-DLL state hid its verified local restore.");
           const int attempts = mode == "backup-repeat" ? 2 : 1;
           for (int attempt = 1; attempt <= attempts; ++attempt) {
             hold_backup  = mode == "backup-close";
             allow_backup = !hold_backup.load();
-            PostMessageW(window, WM_COMMAND, MAKEWPARAM(509, BN_CLICKED), 0);
-            Wait([] { return Confirmation(L"Restore backup") != nullptr; }, "Backup confirmation did not open.");
-            PostMessageW(Confirmation(L"Restore backup"), WM_COMMAND, IDOK, 0);
+            const HWND picker = GetDlgItem(window, 503);
+            SendMessageW(picker, CB_SETCURSEL, 0, 0);
+            SendMessageW(window, WM_COMMAND, MAKEWPARAM(503, CBN_SELCHANGE), reinterpret_cast<LPARAM>(picker));
+            PostMessageW(window, WM_COMMAND, MAKEWPARAM(507, BN_CLICKED), 0);
+            Wait([] { return Confirmation() != nullptr; }, "Backup confirmation did not open.");
+            PostMessageW(Confirmation(), WM_COMMAND, IDOK, 0);
             Wait([&] { return backups == attempt; }, "Verified local restore did not reach coordinated admission.");
             Check(!FindWindowW(L"STFCModRecoveryV1", nullptr), "Restore created the nested legacy recovery window.");
             if (mode == "backup-close") {
@@ -652,14 +701,16 @@ void Window(std::string_view mode)
             }
           }
         } else if (mode == "offline") {
-          Check(IsWindowEnabled(GetDlgItem(window, 507)) && SendDlgItemMessageW(window, 503, CB_GETCOUNT, 0, 0) == 2
+          Check(!IsWindowEnabled(GetDlgItem(window, 507)) && SendDlgItemMessageW(window, 503, CB_GETCOUNT, 0, 0) == 0
                     && Text(GetDlgItem(window, 505)).find(L"We couldn't load the release list") != std::wstring::npos
                     && Text(GetDlgItem(window, 502)).find(L"2.8.0") != std::wstring::npos,
                 "Offline maintenance did not retain read-only observed state.");
         } else {
-          Check(SendDlgItemMessageW(window, 503, CB_GETCOUNT, 0, 0) == 7,
+          Check(SendDlgItemMessageW(window, 503, CB_GETCOUNT, 0, 0) == 5,
                 "Real maintenance picker did not receive release history.");
-          Check(!IsWindowEnabled(GetDlgItem(window, 509)), "Missing recovery history exposed Restore backup.");
+          const HWND picker = GetDlgItem(window, 503);
+          SendMessageW(picker, CB_SETCURSEL, 0, 0);
+          SendMessageW(window, WM_COMMAND, MAKEWPARAM(503, CBN_SELCHANGE), reinterpret_cast<LPARAM>(picker));
           if (mode == "layout") {
             details = std::string(7000, 'x');
             PostMessageW(window, WM_COMMAND, MAKEWPARAM(506, BN_CLICKED),
@@ -750,7 +801,7 @@ void PrereleaseSelection()
             && reply.value["releases"][0]["channel"] == "pre" && reinstalls == prior,
         "Explicit CLI preview listing lost its actual channel or installed anything.");
   reply = Command(L"--check --json");
-  Check(reply.code == 0 && reply.value["recommended"] == "v2.6.2" && reply.value["updateAvailable"] == false,
+  Check(reply.code == 0 && reply.value["recommended"].is_null() && reply.value["updateAvailable"] == false,
         "Preview inspection changed stable automatic update selection.");
   reply = Command(L"--update --include-prereleases --json");
   Check(reply.code != 0 && reinstalls == prior, "Preview flag expanded automatic-update authority.");
@@ -778,27 +829,33 @@ void PresentationLabels()
   const auto        options  = mod_updates::windows::MakeMaintenancePanelOptions(game);
   auto              snapshot = options.inspect({.include_prereleases = true}, [] { return false; });
   const std::string label    = "v2.9.0-rc.1 \u00b7 Pre-release";
-  Check(snapshot.installed.find(label) != std::string::npos && snapshot.installed.ends_with("signed"),
-        "Installed RC lost its explicit label or separate trust state.");
-  Check(snapshot.backup_confirmation.find(label) != std::string::npos,
-        "Retained RC confirmation lost its pre-release label.");
+  Check(snapshot.installed.find(label) != std::string::npos, "Installed RC lost its explicit label.");
   for (const auto& key : {std::string("v2.9.0-rc.1"), std::string("local-backup:") + std::string(64, 'c')}) {
     const auto row = std::ranges::find_if(snapshot.choices, [&](const auto& item) { return item.key == key; });
     Check(row != snapshot.choices.end() && row->label.find(label) != std::string::npos
               && row->confirmation.find(label) != std::string::npos,
           "Online or retained RC choice was not explicitly labeled in display and confirmation.");
   }
+  network  = Network::NewerPreview;
+  snapshot = options.inspect({.include_prereleases = true}, [] { return false; });
+  const auto next_rc =
+      std::ranges::find_if(snapshot.choices, [](const auto& item) { return item.key == "v2.9.0-rc.2"; });
+  Check(next_rc != snapshot.choices.end() && next_rc->action_label == "Update" && !next_rc->selected,
+        "A newer RC with the same base version was treated as a reinstall or auto-selected.");
   installed        = "2.9.0";
   observed_state   = "unrecognized";
   signed_publisher = false;
   local_test_build = true;
   snapshot         = options.inspect({}, [] { return false; });
-  Check(snapshot.installed.find("Local test build") != std::string::npos && snapshot.installed.ends_with("unrecognized")
+  Check(snapshot.installed.find("Local test build") != std::string::npos
             && snapshot.installed.find("Pre-release") == std::string::npos,
-        "Local provenance hid trust state or invented an RC identity from its numeric base.");
+        "Local provenance invented an RC identity from its numeric base.");
+  Check(std::ranges::none_of(snapshot.choices,
+                             [](const auto& item) { return item.label.find("Pre-release") != std::string::npos; }),
+        "The default stable picker listed a retained prerelease backup.");
   local_test_build = false;
   snapshot         = options.inspect({}, [] { return false; });
-  Check(snapshot.installed.find("Base version 2.9.0") != std::string::npos
+  Check(snapshot.installed.find("2.9.0 \u00b7 Unverified") != std::string::npos
             && snapshot.installed.find("Local test build") == std::string::npos,
         "Unrecognized provenance was presented as a local test build.");
   Check(reinstalls == prior, "Version labeling changed installation authority.");

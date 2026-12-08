@@ -23,7 +23,8 @@ import SwiftUI
   func applicationDidFinishLaunching(_ notification: Notification) {
     guard Self.maintenanceRequested else { return }
     // The SwiftUI scene deliberately contains no normal launcher in command
-    // mode. Do not run its game polling, profile lookup or launch actions.
+    // mode. Read-only commands do not run game polling, profile lookup or launch
+    // actions. A prepared install opens the same Profiles content in Mod.
     for window in NSApplication.shared.windows { window.orderOut(nil) }
     maintenanceTask = Task { @MainActor in
       do {
@@ -60,7 +61,7 @@ import SwiftUI
           await update.selectRelease(tag, gameApp: game)
           guard update.candidate?.tag == tag else { throw ModUpdateFailure(update.details) }
         } else {
-          await update.check(gameApp: game)
+          await update.check(gameApp: game, unifiedLauncher: true)
           guard update.checkSucceeded else { throw ModUpdateFailure(update.details) }
           if request.action == .check {
             commandOutput(["ok": true, "installed": update.installedTag, "updateAvailable": update.updateAvailable,
@@ -75,10 +76,15 @@ import SwiftUI
         await update.download()
         guard update.inspected, update.canApply else { throw ModUpdateFailure(update.details) }
         maintenanceController = update
+        #if PROFILES_PREVIEW
+        let panel = ProfilesPreviewView(startInMod: true, initialGameApp: game,
+          closeWindow: { NSApplication.shared.terminate(nil) }).environmentObject(update)
+        #else
         let panel = ModUpdatePanel(update: update, gameApp: { game }, closeWindow: { NSApplication.shared.terminate(nil) })
+        #endif
         let hosting = NSHostingController(rootView: panel)
         let window = NSWindow(contentViewController: hosting)
-        window.title = "Review signed mod reinstall"
+        window.title = "Profiles"
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -87,7 +93,7 @@ import SwiftUI
         NSApplication.shared.activate(ignoringOtherApps: true)
         commandOutput(["ok": true, "prepared": true, "installed": false,
                        "target": update.candidate?.tag ?? "", "confirmationRequired": true,
-                       "message": "Review the verified release in the launcher and confirm Install. No game closes automatically."])
+                       "message": "Review the verified release in Profiles > Mod, quit the selected game, then confirm installation. No game closes automatically."])
       } catch {
         commandOutput(["ok": false, "error": error.localizedDescription])
         Darwin.exit(1)

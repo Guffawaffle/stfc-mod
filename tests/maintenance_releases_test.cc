@@ -37,7 +37,7 @@ int main()
   assert(choices.size() == 5);
   assert(choices[0].tag == "v2.8.0" && !choices[0].recommended);
   assert(choices[1].tag == "v2.7.1" && choices[2].tag == "v2.7.0");
-  assert(choices[3].tag == "v2.6.2" && choices[3].recommended && choices[3].version == "2.6.2");
+  assert(choices[3].tag == "v2.6.2" && !choices[3].recommended && choices[3].version == "2.6.2");
   assert(choices[4].tag == "v2.6.1");
 
   auto with_notes = list;
@@ -55,13 +55,16 @@ int main()
          == std::string(16383, 'x') + "\n\n[Notes shortened for this view.]");
 
   choices = SelectMaintenanceReleases(list.dump(), Feed().dump(), 2);
-  assert(choices.size() == 3 && choices[2].tag == "v2.6.2" && choices[2].recommended);
+  assert(choices.size() == 3 && choices[2].tag == "v2.6.2" && !choices[2].recommended);
   assert(choices[2].published_at == "2026-12-03T16:28:13Z");
   choices = SelectMaintenanceReleases(list.dump(), Feed("v2.5.0").dump());
   assert(choices.size() == 6 && choices.back().tag == "v2.5.0");
-  assert(choices.back().published_at.empty() && choices.back().recommended);
+  assert(choices.back().published_at.empty() && !choices.back().recommended);
   choices = SelectMaintenanceReleases("[]", Feed().dump());
-  assert(choices.size() == 1 && choices[0].tag == "v2.6.2" && choices[0].recommended);
+  assert(choices.size() == 1 && choices[0].tag == "v2.6.2" && !choices[0].recommended);
+  choices = SelectMaintenanceReleases("[]", Feed("v2.9.0").dump());
+  assert(choices.size() == 1 && choices[0].tag == "v2.9.0" && choices[0].recommended);
+  assert(!SupportsUnifiedLauncher("v2.8.99") && SupportsUnifiedLauncher("v2.9.0-rc.1"));
   choices = SelectMaintenanceReleases(list.dump(), "");
   assert(choices.size() == 5 && choices[0].tag == "v2.8.0");
   assert(std::none_of(choices.begin(), choices.end(), [](const auto& release) { return release.recommended; }));
@@ -83,7 +86,7 @@ int main()
   explicit_pre.push_back(development);
   choices = SelectMaintenanceReleases(explicit_pre.dump(), Feed().dump(), 5, false, true);
   assert(choices.size() == 5 && choices[0].tag == "v2.9.0-rc.1" && choices[0].channel == Channel::Pre);
-  assert(!choices[0].recommended && choices[4].tag == "v2.6.2" && choices[4].recommended
+  assert(!choices[0].recommended && choices[4].tag == "v2.6.2" && !choices[4].recommended
          && choices[4].channel == Channel::Release);
   assert(SelectMaintenanceReleases(explicit_pre.dump(), Feed().dump())[0].tag == "v2.8.0");
   auto false_recommendation             = explicit_pre;
@@ -171,6 +174,6 @@ int main()
   assert(!maintenance_detail::PublishedTimestamp("2100-02-29T08:00:00Z"));
   auto old_feed = Feed();
   old_feed.erase("currentChannels");
-  assert(SelectMaintenanceReleases(list.dump(), old_feed.dump())[3].recommended);
+  assert(!SelectMaintenanceReleases(list.dump(), old_feed.dump())[3].recommended);
   std::cout << "Maintenance release discovery tests passed.\n";
 }

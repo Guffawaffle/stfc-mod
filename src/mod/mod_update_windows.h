@@ -47,6 +47,8 @@ bool        ShowMaintenance();
 void        RunMaintenanceWindow();
 #if STFC_PROFILES_HOST
 stfc::profiles::WindowsMaintenancePanelOptions MakeMaintenancePanelOptions(const std::filesystem::path& game);
+// Opens the Mod tab through the same authenticated cached host as the Play tab.
+void RunCachedProfilesMaintenanceWindow();
 #endif
 std::string RestoreMaintenanceBackup(const std::filesystem::path& game_directory, std::string_view expected_identity);
 

@@ -6,13 +6,11 @@ replacement.
 
 ## Windows
 
-After normal startup, open **Update STFC Mod.lnk** beside `prime.exe`, or choose
-**Mod Settings > Updates > More options > Update & repair**. **Recover STFC
-Mod.lnk** opens the same repair view in builds with these controls. The **Mod**
-tab in **STFC Profiles** contains the same release picker, install controls and
-verified-backup restore. No separate launcher download is needed: the shortcuts
-use a retained copy of `version.dll`
-through Windows' system DLL host.
+After normal startup, open **STFC Profiles.lnk** beside `prime.exe` and choose
+**Mod**. **Update STFC Mod.lnk**, **Recover STFC Mod.lnk** and the in-game
+**Mod Settings > Updates > More options > Update & repair** action all open
+the same tab. Your games keep running while you browse versions. The shortcuts
+use a retained copy of `version.dll` and need no separate launcher download.
 
 The view inspects the actual DLL, its hash and publisher, and available local
 history. A missing, stale or damaged recovery record does not prevent an
@@ -23,14 +21,14 @@ record; launching profiles still checks the installed runtime independently.
 
 Choose one of the five most recently published stable releases, or the current
 recommendation. **Include prereleases** is off by default. Enable it to include
-published release candidates (`-rc.N`) in this explicit picker; it does not
-subscribe ordinary update checks to previews. Changing the filter clears the
-previous selection and requires a fresh choice.
-**Recommended** and **newest published** are separate: a stable
-hold can recommend an older release. Same-version reinstall and an explicitly
-confirmed older release are supported. Known updater issues are shown beside
-affected choices in Notes. The action changes between Install, Update, Reinstall
-and Roll back to match the selected release. Every selected package still requires
+published and saved pre-releases in the picker. Automatic updates keep their
+current channel. Changing the filter clears the previous selection.
+The launcher only marks a stable release **Recommended** starting at v2.9.0,
+the first version with these controls. Older signed versions can still be
+chosen for repair or rollback. The confirmation explains that they use older
+launcher controls. Known updater issues are shown beside
+affected choices in Notes. The action changes between **Install**, **Update**,
+**Reinstall** and **Install older version** to match the selected release. Every selected package still requires
 its release manifest, SHA-256, publisher, source and version checks before any
 game closes.
 
@@ -44,33 +42,33 @@ After download and verification, review the ordinary and named sessions that
 will close. The coordinator rechecks the installation and session set, requests
 normal closure, then installs once under exclusive access. It reopens only the
 captured sessions when that release supports reopening. A refused close prevents
-installation. Cancellation before commit keeps the installed files.
+installation. Cancellation before commit keeps the installed files. If some games
+didn't reopen, Mod shows how many are running and offers **Reopen games**. The
+review checks again and leaves already running games open.
 
-The Profiles and Mod tabs share a fixed window. Changing the selected release,
+The Play and Mod tabs share a fixed window. Changing the selected release,
 status or progress does not move the controls; long details scroll. Profile
 launches and catalog changes remain separate from installation maintenance.
 After replacing the DLL, reopen the refreshed Profiles shortcut before launching
 another profile through that window.
 
-The release picker also lists **Local backup** choices. These work offline and
+The release picker also lists versions marked **Backup on this PC**. Select one
+and choose **Install backup**. These work offline and
 remain discoverable from retained transaction metadata when the active recovery
 record is missing, damaged or stale. Every choice rechecks its signed publisher,
 source, version and bytes, plus the actual installed DLL and physical game
 folder. A same-version reinstall keeps the last distinct verified backup.
-**Restore verified backup** remains a convenient shortcut to one verified local
-choice. An unavailable backup does not disable online reinstall.
 
 Shortcuts to an older intact signed DLL can still be refreshed when that DLL's
 helper record is missing or unreadable.
-Choose **Repair shortcuts** if an older shortcut's cached worker has disappeared.
+Choose **Fix shortcuts** if an older shortcut's cached worker has disappeared.
 This explicit action preserves existing generated links and rebuilds them from
 the current signed DLL. It can also rebuild a missing or damaged derived worker
 cache. Custom shortcuts and links for another installation are kept.
 
-Choose **Repair profile data** to open shared inspection for interrupted catalog
-writes, preference backups, game-update journals and interrupted session
-reopening. Inspection does not itself change data or close games. Each repair
-uses its own fresh confirmation.
+Use the repair action on **Play** if a saved profile is missing or won't open.
+You can check your profile, saved settings or an unfinished game-client update
+even when the profile list is unavailable. You'll review each repair before it runs.
 
 ### Show a hidden window
 

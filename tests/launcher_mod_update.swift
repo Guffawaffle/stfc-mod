@@ -430,6 +430,76 @@ import Darwin
     try require(localA != changedGame, "Local restore confirmation binds the physical game installation")
     let priorPre = ModUpdateReleaseIdentity(tag: "v2.6.0-rc.2", channel: .pre, source: oldRelease.source,
       profilesRevision: oldRelease.profilesRevision, buildRun: oldRelease.buildRun)
+    let preBackupIdentity = ModUpdateFileIdentity(
+      path: "/Applications/STFC-Mod-recovery-9B027C1D-1211-473A-981A-E72E2DD4C225/STFC Community Mod.app",
+      device: 7, inode: 103)
+    let localPre = ModUpdateRecoveryChoice(current: localA.current, currentSha256: localA.currentSha256,
+      game: localA.game, backup: ModUpdateStoredApp(identity: preBackupIdentity, release: priorPre,
+        sha256: String(repeating: "f", count: 64)), team: localA.team)
+    let publishedSame = ModUpdateReleaseChoice(tag: oldRelease.tag, publishedAt: "", recommended: true,
+      channel: oldRelease.channel, releaseNotes: "Published release notes")
+    let publishedPre = ModUpdateReleaseChoice(tag: priorPre.tag, publishedAt: "", recommended: false,
+      channel: .pre, releaseNotes: "Preview release notes")
+    let stableMenu = ModUpdateMaintenanceChoice.available(releases: [publishedSame, publishedPre],
+      backups: [localA, localPre], includePrereleases: false)
+    try require(stableMenu.count == 2 && stableMenu.allSatisfy { $0.channel == .release },
+      "One picker hides both published and saved prereleases unless explicitly included")
+    let previewMenu = ModUpdateMaintenanceChoice.available(releases: [publishedSame, publishedPre],
+      backups: [localA, localPre], includePrereleases: true)
+    try require(previewMenu.count == 4 && Set(previewMenu.map(\.id)).count == 4,
+      "Published and saved copies of the same tag retain distinct operation identities")
+    try require(previewMenu[0].notesText == "Published release notes"
+      && previewMenu[1].notesText == "Preview release notes"
+      && previewMenu[2].notesText == ModUpdateReleaseHistory.missingReleaseNotes,
+      "Notes follow the selected source, with the explicit local-backup fallback")
+    try require(previewMenu[3].label.contains("Pre-release") && previewMenu[3].label.contains("Saved on this Mac"),
+      "Saved RC choices retain explicit prerelease and local-source labels")
+    try require(ModUpdateMaintenanceChoice.saved(localA).actionLabel(installedTag: oldRelease.tag,
+      installedChannel: oldRelease.channel) == "Restore from this Mac",
+      "A saved package always restores, even when a published release shares its version")
+    let onlineChoice = ModUpdateMaintenanceChoice.published(publishedSame)
+    try require(onlineChoice.actionLabel(installedTag: oldRelease.tag, installedChannel: oldRelease.channel) == "Reinstall",
+      "The exact installed canonical version offers reinstall")
+    try require(onlineChoice.actionLabel(installedTag: "v2.4.0", installedChannel: .release) == "Update"
+      && onlineChoice.actionLabel(installedTag: "v2.9.0", installedChannel: .release) == "Install older version",
+      "Online action copy follows canonical version ordering")
+    try require(onlineChoice.actionLabel(installedTag: "2.9.0", installedChannel: nil) == "Install"
+      && onlineChoice.actionLabel(installedTag: "v2.9.0-rc.1", installedChannel: .release) == "Install",
+      "Unknown or mismatched installed identity never guesses an update or rollback")
+    try require(ModUpdateMaintenanceChoice.published(publishedPre).actionLabel(installedTag: "v2.6.0",
+      installedChannel: .release) == "Install older version",
+      "A preview of the installed final version is explicitly an older version")
+    try require(ModUpdateMaintenanceChoice.unifiedRecommendation(try feed("v2.8.9")) == nil
+      && ModUpdateMaintenanceChoice.unifiedRecommendation(try feed("v2.9.0")) != nil,
+      "Unified discovery discards recommendations below its first stable version and admits the floor")
+    let belowFloor = try ModUpdateReleaseHistory.select(history,
+      recommendation: ModUpdateMaintenanceChoice.unifiedRecommendation(historyFeed))
+    try require(!belowFloor.contains(where: { $0.recommended }) && belowFloor.contains(where: { $0.tag == "v2.7.0" }),
+      "Older publications remain explicit choices without a lower feed recommendation")
+    let unifiedRows = try JSONSerialization.data(withJSONObject: [
+      historyRow("v2.9.0", "2026-12-08T12:00:00Z"), historyRow("v2.8.9", "2026-12-07T12:00:00Z")])
+    let atFloor = try ModUpdateReleaseHistory.select(unifiedRows,
+      recommendation: ModUpdateMaintenanceChoice.unifiedRecommendation(try feed("v2.9.0")))
+    try require(atFloor.filter { $0.recommended }.map(\.tag) == ["v2.9.0"],
+      "The first unified stable release can be recommended when published")
+    try rejects("unified recommendation filtering does not repair invalid feeds") {
+      _ = try ModUpdateReleaseHistory.select(unifiedRows,
+        recommendation: ModUpdateMaintenanceChoice.unifiedRecommendation(Data(#"{"schema":2,"channels":{"release":"v2.9.0"}}"#.utf8)))
+    }
+    try require(!stableMenu[0].label.contains("Recommended")
+      && !ModUpdateMaintenanceChoice.canRecommend(tag: "v2.9.0-rc.1", channel: .pre),
+      "Older stable choices and previews never become unified launcher defaults")
+    try require(ModUpdateMaintenanceChoice.usesOlderLauncher(tag: "v2.8.0", channel: .release)
+      && !ModUpdateMaintenanceChoice.usesOlderLauncher(tag: "v2.9.0", channel: .release)
+      && !ModUpdateMaintenanceChoice.usesOlderLauncher(tag: "v2.9.0-rc.1", channel: .pre),
+      "The older-controls warning follows the launcher base, including unified release candidates")
+    let nextPreview = ModUpdateMaintenanceChoice.published(ModUpdateReleaseChoice(tag: "v2.9.0-rc.2",
+      publishedAt: "", recommended: false, channel: .pre))
+    try require(nextPreview.actionLabel(installedTag: "v2.9.0-rc.1", installedChannel: .pre) == "Update"
+      && ModUpdateMaintenanceChoice.published(ModUpdateReleaseChoice(tag: "v2.9.0-rc.1",
+        publishedAt: "", recommended: false, channel: .pre))
+        .actionLabel(installedTag: "v2.9.0-rc.2", installedChannel: .pre) == "Install older version",
+      "Successive same-base RCs preserve forward and rollback action labels")
     let crossChannel = ModUpdateRecoveryRecord(schema: recovery.schema, repository: recovery.repository,
       game: recovery.game, current: recovery.current,
       previous: ModUpdateStoredApp(identity: recovery.previous!.identity, release: priorPre, sha256: recovery.previous!.sha256),

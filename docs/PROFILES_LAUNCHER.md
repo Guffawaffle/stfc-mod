@@ -17,9 +17,9 @@ detects them in the selected installation. It checks again before launching to
 avoid starting the same setup twice. Session status updates automatically.
 Refresh also reloads the catalog without launching a game.
 
-Choose the **Mod** tab to inspect installed mod files, select a published release,
-update or reinstall it, or restore a matching verified local backup. It uses the
-same maintenance panel as the **Recover STFC Mod** and **Update STFC Mod** links.
+Choose the **Mod** tab to check the installed mod and choose a release or a
+verified backup on this PC. **Recover STFC Mod** and **Update STFC Mod** open
+that tab in the same Profiles window.
 Opening this tab leaves game sessions running; installation still requires the
 normal signed-package verification and session confirmation. After replacing the
 DLL, close this window and reopen the refreshed Profiles shortcut for further
@@ -35,10 +35,9 @@ Named game windows show the catalog name captured at admission, for example
 storage and configuration paths. Ordinary launches retain the normal game title;
 legacy `-ccm` launches retain their file-stem label.
 
-The picker runs in a separate system DLL host from the verified recovery cache.
-It needs no additional launcher download. The embedded waffle badge supplies
-window and shortcut icons, and separate application identities group Profiles
-and recovery windows independently on the taskbar.
+The picker runs from a verified local copy of the mod DLL and needs no
+additional download. The embedded waffle badge supplies the window and shortcut
+icons. Profiles, Update and Recover use the same taskbar identity.
 
 ## Restart or update shared sessions
 
@@ -83,7 +82,7 @@ claiming isolated-profile readiness.
 The Windows picker and maintenance window use the Mac launcher's navy/pale
 surfaces, cyan primary action and font hierarchy. Their game-folder paths share
 one selectable footer slot below the buttons, including compact layouts.
-The Profiles/Mod navigation and action slots remain reserved throughout an
+The Play/Mod navigation and action slots remain reserved throughout an
 operation; active installation work prevents switching into profile launch work.
 Loading, selection, progress, errors, retry and completion keep the same window
 and control rectangles. Long diagnostics scroll within reserved space; table

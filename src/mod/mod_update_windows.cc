@@ -1878,6 +1878,16 @@ namespace
                                        std::wstring_view            entry = L"STFCModRecoveryV1")
   { return QuoteArgument(host.native()) + L"," + std::wstring(entry); }
 
+  const wchar_t* HostedShortcutAppId(std::wstring_view entry_name)
+  {
+#if STFC_PROFILES_HOST
+    (void)entry_name;
+    return STFC_PROFILES_APP_ID;
+#else
+    return entry_name == L"STFCModProfilesV1" ? STFC_PROFILES_APP_ID : STFC_RECOVERY_APP_ID;
+#endif
+  }
+
   void CheckHostedShortcut(const std::filesystem::path&                path,
                            const std::optional<std::filesystem::path>& exact_host = {},
                            std::wstring_view entry_name = L"STFCModRecoveryV1", bool repair_stale = false)
@@ -1933,9 +1943,10 @@ namespace
       PROPVARIANT                            app_id{};
       Require(SUCCEEDED(link.As(&properties)) && SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &app_id)),
               "The generated shortcut identity is unavailable; it was preserved.");
-      const bool owned = app_id.vt == VT_LPWSTR && app_id.pwszVal
-                         && std::wstring_view(app_id.pwszVal)
-                                == (entry_name == L"STFCModProfilesV1" ? STFC_PROFILES_APP_ID : STFC_RECOVERY_APP_ID);
+      const bool owned =
+          app_id.vt == VT_LPWSTR && app_id.pwszVal
+          && (std::wstring_view(app_id.pwszVal) == HostedShortcutAppId(entry_name)
+              || (entry_name != L"STFCModProfilesV1" && std::wstring_view(app_id.pwszVal) == STFC_RECOVERY_APP_ID));
       PropVariantClear(&app_id);
       Require(owned, "The existing shortcut has a custom application identity; it was preserved.");
     }
@@ -1978,8 +1989,7 @@ namespace
     PROPVARIANT app_id{};
     app_id.vt = VT_LPWSTR;
     // SetValue copies this borrowed producer-owned literal; it is not an allocated PROPVARIANT.
-    app_id.pwszVal =
-        const_cast<PWSTR>(entry_name == L"STFCModProfilesV1" ? STFC_PROFILES_APP_ID : STFC_RECOVERY_APP_ID);
+    app_id.pwszVal = const_cast<PWSTR>(HostedShortcutAppId(entry_name));
     Require(SUCCEEDED(properties->SetValue(PKEY_AppUserModel_ID, app_id)) && SUCCEEDED(properties->Commit()),
             "Windows could not save the mod shortcut's taskbar identity.");
     Microsoft::WRL::ComPtr<IPersistFile> persisted;
@@ -2066,14 +2076,14 @@ namespace
         notes += "\n" + Utf8Path(filename) + ": " + error.what();
       }
     };
-    repair(recovery_shortcut, L"STFCModRecoveryV1", "STFCModRecoveryV1W", L"Restore a verified STFC Mod version");
+    repair(recovery_shortcut, L"STFCModRecoveryV1", "STFCModRecoveryV1W", L"Open the Mod tab to repair STFC Mod");
     repair(maintenance_shortcut, L"STFCModMaintenanceV1", "STFCModMaintenanceV1W",
            L"Update or reinstall a signed STFC Mod release");
     repair(profiles_shortcut, L"STFCModProfilesV1", "STFCModProfilesV1W", L"Choose an STFC profile and play");
     Require(repaired != 0, ("No generated shortcuts were replaced. Existing links were preserved." + notes).c_str());
-    return "Repaired " + std::to_string(repaired)
-           + " generated shortcut(s). Previous link files were preserved in the local update directory."
-           + (notes.empty() ? std::string{} : " Other links were kept:" + notes);
+    return "Repaired " + std::to_string(repaired) + (repaired == 1 ? " shortcut." : " shortcuts.")
+           + " Your previous shortcuts were saved."
+           + (notes.empty() ? std::string{} : "\r\n\r\nDetails for support\r\nSome shortcuts were kept:" + notes);
   }
 
   Installation ResolveShortcutInstallation()
@@ -2193,11 +2203,9 @@ namespace
     ComApartment      apartment;
     RecoveryEntryInfo result;
     try {
-      PublishHostedShortcut(entry, recovery_shortcut, L"STFCModRecoveryV1",
-                            signed_host ? L"Restore the previous verified STFC Mod version"
-                                        : L"STFC Mod recovery - unsigned local science test");
+      PublishHostedShortcut(entry, recovery_shortcut, L"STFCModRecoveryV1", L"Open the Mod tab to repair STFC Mod");
       result.shortcut = Utf8Path(installation.directory / recovery_shortcut);
-      result.details  = "Recovery shortcut ready beside the game. Close all game sessions before restoring.";
+      result.details  = "Recover shortcut ready beside the game.";
     } catch (const std::exception& error) {
       result.details = std::string("Recovery shortcut unavailable: ") + error.what();
     }
@@ -2441,7 +2449,7 @@ namespace
   }
 
 #if STFC_PROFILES_HOST
-  void RunProfilesWindow()
+  void RunProfilesWindow(stfc::profiles::WindowsLauncherPage page = stfc::profiles::WindowsLauncherPage::Play)
   {
     Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
             "Profiles must run through the fixed Windows system DLL host.");
@@ -2450,6 +2458,8 @@ namespace
                                reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),
             "Could not identify the loaded Profiles host.");
     auto entry = ReadMaintenanceEntry(ModulePath(module));
+    if (stfc::profiles::ShowExistingWindowsMaintenance(entry.installation.directory))
+      return;
     struct Admission final : stfc::profiles::LauncherAdmission {
       stfc::profiles::InstallationLease lease;
       Handle                            runtime, executable, assembly;
@@ -2463,7 +2473,8 @@ namespace
         runtime = OpenRegular(entry.installation.dll);
         VerifyProfilesMarker(runtime.Get());
         Require(HashFile(runtime.Get()) == HashFile(entry.host.Get()),
-                "This Profiles shortcut belongs to another mod version. Start the game normally once to refresh it.");
+                "The installed mod has changed. Close this window and open STFC Profiles again. "
+                "If the shortcut still shows this message, start the game normally once to refresh it.");
         executable = OpenRegular(entry.installation.executable);
         assembly   = OpenRegular(entry.installation.directory / L"GameAssembly.dll");
       }
@@ -2472,7 +2483,7 @@ namespace
     stfc::profiles::ShowWindowsLauncher(
         entry.installation.directory,
         [&entry]() -> std::unique_ptr<stfc::profiles::LauncherAdmission> { return std::make_unique<Admission>(entry); },
-        {module, STFC_MOD_BADGE_ICON, STFC_PROFILES_APP_ID}, &maintenance);
+        {module, STFC_MOD_BADGE_ICON, STFC_PROFILES_APP_ID}, &maintenance, page);
   }
 #endif
 
@@ -3337,6 +3348,11 @@ namespace
   }
 } // namespace
 
+#if STFC_PROFILES_HOST
+void RunCachedProfilesMaintenanceWindow()
+{ RunProfilesWindow(stfc::profiles::WindowsLauncherPage::Mod); }
+#endif
+
 std::filesystem::path MaintenanceInstallation()
 {
   HMODULE module = nullptr;
@@ -3538,7 +3554,7 @@ static std::string RunMaintenanceReinstall(const std::filesystem::path& game_dir
       VerifyCandidate(operation.directory / L"candidate.dll", operation.candidate.Get(), package);
     };
     if (operation.baseline.file && !operation.previous_package)
-      options.target_label += " · Replace unrecognized DLL; its exact bytes will be retained as untrusted evidence";
+      options.target_label += " · Your current mod file will be saved first";
     options.after_apply = [&](auto& coordinator, const auto& progress) {
       if (operation.applied && can_reopen)
         PrepareInstalledSessionHost(coordinator, progress, package.sha256);
@@ -3559,17 +3575,18 @@ static std::string RunMaintenanceReinstall(const std::filesystem::path& game_dir
     const auto result =
         stfc::profiles::ShowWindowsMaintenance(stfc::profiles::DefaultCatalogRoot(), game_directory, options);
     if (result.existing)
-      return "The existing session-review window was shown; this reinstall was not applied.";
+      return "A session review is already open. Finish or close it before starting another installation.";
     if (!result.error.empty())
-      throw std::runtime_error(
-          std::string(operation.applied ? "Installed; session recovery needs attention: " : "Reinstall stopped: ")
-          + result.error);
+      throw std::runtime_error((operation.applied
+                                    ? "Installed " + package.tag + ". Some games may still need to reopen."
+                                    : "The installation stopped. Check the installed version before trying again.")
+                               + "\r\n\r\nDetails for support\r\n" + result.error);
     if (!operation.applied)
-      return "Reinstall cancelled; the installed DLL is unchanged.";
-    return "Installed signed " + package.tag + ". "
-           + (operation.warning.empty()
-                  ? (can_reopen ? "Session review completed." : "Start the game normally when ready.")
-                  : operation.warning);
+      return "Installation cancelled. Your mod hasn't changed.";
+    return "Installed " + package.tag + ". "
+           + (operation.warning.empty() ? (can_reopen ? "Open STFC Profiles again before launching another game."
+                                                      : "Start the game normally when you're ready.")
+                                        : "\r\n\r\nDetails for support\r\n" + operation.warning);
   } catch (const std::exception& error) {
     throw std::runtime_error(std::string("Reinstall unavailable: ") + error.what());
   }
@@ -3679,6 +3696,10 @@ std::string OpenMaintenance(std::wstring_view arguments)
     if (ShowMaintenance())
       return {};
     const auto installation = MaintenanceInstallation();
+#if STFC_PROFILES_HOST
+    if (arguments.empty() && stfc::profiles::ShowExistingWindowsMaintenanceView(installation, "repair"))
+      return {};
+#endif
     HMODULE    module       = nullptr;
     Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                reinterpret_cast<LPCWSTR>(&UpdateModuleAnchor), &module),

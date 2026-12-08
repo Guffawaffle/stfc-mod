@@ -3,7 +3,6 @@
 #include "mod_update_windows.h"
 
 #if _WIN32
-#include "../platform/windows/resources.h"
 #include "maintenance_releases.h"
 #include "release_package.h"
 #include <Windows.h>
@@ -28,6 +27,7 @@ namespace
   constexpr std::string_view maintenance_index =
       "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json";
   constexpr std::string_view local_backup_prefix = "local-backup:";
+  constexpr std::string_view reopen_prefix       = "reopen:";
 
   std::wstring MaintenanceWide(std::string_view value)
   {
@@ -144,7 +144,7 @@ namespace
     const auto bytes   = FetchReleaseBodyCancellable(std::string(package_release_root) + choice.tag + "/version.dll",
                                                      max_windows_update_bytes, true, cancelled);
     if (cancelled && cancelled())
-      return "Reinstall cancelled; no sessions were closed.";
+      return "Installation cancelled. Your games are still open.";
     return ReinstallRelease(game, bytes, package, newer_only);
   }
 
@@ -178,34 +178,30 @@ namespace
   {
     const auto                                      observation = ObserveInstallation(game);
     stfc::profiles::WindowsMaintenancePanelSnapshot snapshot;
-    snapshot.installed = observation.version.empty()
-                             ? "Installed state: " + observation.state
-                             : "Installed: "
-                                   + (observation.local_test_build   ? "Local test build \u00b7 " + observation.version
-                                      : observation.signed_publisher ? MaintenanceVersionLabel(observation.version)
-                                                                     : "Base version " + observation.version)
-                                   + " \u00b7 " + observation.state;
-    snapshot.details   = observation.details;
-    if (observation.restore_available && !observation.restore_identity.empty()) {
-      snapshot.backup_key = observation.restore_identity;
-      snapshot.backup_confirmation =
-          "Restore verified local version " + MaintenanceVersionLabel(observation.restore_version)
-          + "?\n\nNo download is needed. Review the running sessions before anything closes. "
-            "Your profiles and settings will be kept.";
-    }
+    snapshot.installed = observation.state == "missing" ? "Mod not installed"
+                         : observation.version.empty()  ? "Installed version unknown"
+                         : observation.local_test_build ? "Installed: Local test build \u00b7 " + observation.version
+                         : observation.signed_publisher ? "Installed: " + MaintenanceVersionLabel(observation.version)
+                                                        : "Installed: " + observation.version + " \u00b7 Unverified";
+    std::string support_details;
+    if (observation.state == "unavailable") {
+      snapshot.details = "We couldn't check the installed mod. Choose Refresh to try again.";
+      support_details  = observation.details;
+    } else
+      snapshot.details = observation.details;
     std::vector<ReleaseChoice> releases;
     try {
       std::string discovery_note;
       releases = MaintenanceReleases(cancelled, &discovery_note, request.include_prereleases);
-      snapshot.details += "\r\n\r\nChoose a version above to get started. You'll review any open games before they close.";
+      snapshot.details += "\r\n\r\nChoose a version. You'll review any open games before they close.";
       if (!discovery_note.empty())
         snapshot.details += "\r\n" + discovery_note;
       if (std::none_of(releases.begin(), releases.end(), [](const auto& choice) { return choice.recommended; }))
         snapshot.details +=
-            "\r\nWe couldn't check the recommended version. You can still choose a published release above.";
+            "\r\nThere is no recommended release for this launcher yet. You can choose a version yourself.";
     } catch (const std::exception& error) {
-      snapshot.details += std::string("\r\nWe couldn't load the release list: ") + error.what()
-                          + "\r\nYour installed files haven't changed. Choose Refresh to try again.";
+      snapshot.details += "\r\n\r\nWe couldn't load the release list. Choose Refresh to try again.";
+      support_details += (support_details.empty() ? "" : "\r\n") + std::string(error.what());
     }
     const auto installed = mod_version::Parse(observation.version);
     for (const auto& release : releases) {
@@ -214,79 +210,94 @@ namespace
       choice.label    = MaintenanceVersionLabel(release.tag) + (release.recommended ? " \u00b7 Recommended" : "")
                         + (release.version == observation.version ? " \u00b7 Installed" : "");
       choice.selected = release.recommended;
-      choice.notes = "Release notes \u2014 " + MaintenanceVersionLabel(release.tag) + "\r\n\r\n"
-                     + MaintenanceReleaseNotes(release)
-                     + "\r\n\r\nBefore you install\r\n"
-                       "This is Guffawaffle's unofficial fork. The download is verified before any game closes. "
-                       "Your settings and profiles will be kept.";
-      if (release.channel == Channel::Pre)
-        choice.notes += "\r\nThis pre-release is for testing. Your automatic update channel won't change.";
+      choice.notes    = MaintenanceVersionLabel(release.tag);
       if (!release.published_at.empty())
-        choice.notes += "\r\nPublished: " + release.published_at;
+        choice.notes += " \u00b7 " + release.published_at.substr(0, 10);
       const auto notes = MaintenanceNotes(release.tag);
       if (!notes.empty())
         choice.notes += "\r\n" + notes;
+      if (release.channel == Channel::Pre)
+        choice.notes += "\r\nFor testing. Your automatic update channel won't change.";
+      choice.notes += "\r\n\r\n" + MaintenanceReleaseNotes(release);
       const auto target   = ParseReleaseTag(release.tag, release.channel);
-      choice.action_label = "Install selected release";
+      choice.action_label = "Install";
       std::string verb    = "Install ";
       if (installed && target) {
         if (*target == *installed) {
-          choice.action_label = "Reinstall selected release";
+          choice.action_label = "Reinstall";
           verb                = "Reinstall ";
         } else if (*target > *installed) {
-          choice.action_label = "Update selected release";
+          choice.action_label = "Update";
           verb                = "Update to ";
         } else {
-          choice.action_label = "Roll back selected release";
-          verb                = "Roll back to ";
-          choice.notes += "\r\nThis will replace your mod with an older version.";
+          choice.action_label = "Install older version";
+          verb                = "Install older version ";
         }
       }
       choice.confirmation = verb + MaintenanceVersionLabel(release.tag) + " from Guffawaffle's fork?\n\n";
       if (release.channel == Channel::Pre)
         choice.confirmation += "This is a prerelease for testing.\n\n";
+      if (!SupportsUnifiedLauncher(release.tag))
+        choice.confirmation += "This version uses older launcher controls.\n\n";
       if (installed && target && *target < *installed)
-        choice.confirmation += "Roll back from " + MaintenanceVersionLabel(observation.version) + " to "
-                               + MaintenanceVersionLabel(release.version) + ".\n\n";
+        choice.confirmation += "This replaces your installed " + MaintenanceVersionLabel(observation.version)
+                               + " with an older version.\n\n";
       if (!notes.empty())
         choice.confirmation += notes + "\n\n";
       choice.confirmation += "The download will be verified first. A session review will ask before any game closes. "
                              "Your profiles and settings will be kept.";
       snapshot.choices.push_back(std::move(choice));
     }
+    std::vector<RecoveryInfo> backups;
     try {
-      for (const auto& backup : LocalMaintenanceBackups(game)) {
-        stfc::profiles::WindowsMaintenancePanelChoice choice;
-        const bool                                    same_version = backup.version == observation.version;
-        choice.key                                                 = std::string(local_backup_prefix) + backup.identity;
-        choice.label = "Local backup \u00b7 " + MaintenanceVersionLabel("v" + backup.version)
-                       + (same_version ? " \u00b7 Installed" : "");
-        choice.notes = "Release notes\r\n\r\nRelease notes aren't available for this local backup.\r\n\r\n"
-                       "Local backup\r\n" + backup.details
-                       + "\r\nThe backup and your installed mod will be checked again before you review any open games.";
-        choice.action_label = same_version ? "Reinstall from local backup" : "Restore selected local backup";
-        choice.confirmation =
-            std::string(same_version ? "Reinstall signed version " : "Restore signed version ")
-            + MaintenanceVersionLabel(backup.version)
-            + "?\n\nNo download is needed. A fresh session review asks before any game closes. "
-              "Profiles and settings are kept.";
-        snapshot.choices.push_back(std::move(choice));
-      }
+      backups = LocalMaintenanceBackups(game);
     } catch (const std::exception& error) {
-      snapshot.details += std::string("\r\nWe couldn't check local backups: ") + error.what();
+      snapshot.details += "\r\n\r\nWe couldn't check all backups on this PC.";
+      support_details += (support_details.empty() ? "" : "\r\n") + std::string(error.what());
     }
-    snapshot.choices.push_back({"repair-shortcuts", "Repair shortcuts",
-                                "Recreate the Update, Recover and Profiles shortcuts for this installation. "
-                                "Copies of the old shortcuts and helper files are saved first. Your custom shortcuts are kept.",
-                                "Repair shortcuts",
-                                "Repair the generated shortcuts beside this game?\n\nExisting generated links are "
-                                "preserved before replacement. No game closes and the installed DLL is unchanged."});
-    snapshot.choices.push_back({"profiles-repair", "Repair profile data",
-                                "Check your saved profiles, settings backups and unfinished updates. You can also "
-                                "reopen games that didn't return after a restart. You'll review each repair before it runs.",
-                                "Open profile recovery",
-                                "Open profile-data recovery for this installation?\n\nInspection does not close games "
-                                "or change profile data. Repair actions require their own confirmation."});
+    // The legacy verified backup can still be used when the current history is
+    // the only record of it. Keep it in the same picker as independently found backups.
+    if (observation.restore_available && !observation.restore_identity.empty()
+        && std::ranges::none_of(backups, [&](const auto& backup) {
+             return backup.identity == observation.restore_identity || backup.version == observation.restore_version;
+           }))
+      backups.push_back({observation.restore_version, {}, observation.restore_identity});
+    for (const auto& backup : backups) {
+      if (!request.include_prereleases && PublishedChannel("v" + backup.version) == Channel::Pre)
+        continue;
+      stfc::profiles::WindowsMaintenancePanelChoice choice;
+      const auto                                    tag = MaintenanceVersionLabel("v" + backup.version);
+      choice.key                                        = std::string(local_backup_prefix) + backup.identity;
+      choice.label                                      = tag + " \u00b7 Backup on this PC";
+      choice.notes                                      = "Release notes aren't available for this backup.\r\n\r\n"
+                                                          "This backup is already on this PC. Your profiles and settings will be kept.";
+      choice.action_label                               = "Install backup";
+      choice.confirmation = "Install the " + tag
+                            + " backup?\n\nNo download is needed. You'll review any open games before they close. "
+                              "Your profiles and settings will be kept.";
+      if (!SupportsUnifiedLauncher(backup.version))
+        choice.confirmation += "\n\nThis version uses older launcher controls.";
+      snapshot.choices.push_back(std::move(choice));
+    }
+    snapshot.secondary_action_label        = "Fix shortcuts";
+    snapshot.secondary_action_key          = "repair-shortcuts";
+    snapshot.secondary_action_confirmation = "Repair the Profiles, Update and Recover shortcuts?\n\n"
+                                             "Your old shortcuts will be saved. Open games will keep running.";
+    if (const auto pending = stfc::profiles::InspectWindowsInterruptedReopen(game); !pending.id.empty()) {
+      if (pending.running < pending.total) {
+        snapshot.details = std::to_string(pending.running) + " of " + std::to_string(pending.total)
+                           + " games from the last restart are running. Choose Reopen games to review the rest.\r\n\r\n"
+                           + snapshot.details;
+        snapshot.secondary_action_label = "Reopen games";
+        snapshot.secondary_action_key   = std::string(reopen_prefix) + pending.id;
+        snapshot.secondary_action_confirmation.clear();
+      }
+    } else if (!pending.problem.empty()) {
+      snapshot.details += "\r\n\r\nWe couldn't check the last restart. You can check which games are open on Play.";
+      support_details += (support_details.empty() ? "" : "\r\n") + pending.problem;
+    }
+    if (!support_details.empty())
+      snapshot.details += "\r\n\r\nDetails for support\r\n" + support_details;
     return snapshot;
   }
 #endif
@@ -342,17 +353,21 @@ stfc::profiles::WindowsMaintenancePanelOptions MakeMaintenancePanelOptions(const
       return std::string("Recovery cancelled; no files changed or sessions closed.");
     if (choice.key.starts_with(local_backup_prefix))
       return RestoreMaintenanceBackup(game, std::string_view(choice.key).substr(local_backup_prefix.size()));
-    if (choice.key == "repair-shortcuts")
-      return RepairMaintenanceShortcuts(game);
-    if (choice.key == "profiles-repair") {
-      stfc::profiles::ShowWindowsProfileRecovery(game, nullptr);
-      return std::string("Profile-data recovery closed. Refresh to inspect the current state.");
-    }
     ReleaseChoice release;
     release.tag = choice.key;
     return InstallMaintenanceChoice(game, release, cancelled);
   };
-  options.restore = [game](std::string_view identity) { return RestoreMaintenanceBackup(game, identity); };
+  options.show_restore_button     = false;
+  options.require_explicit_choice = true;
+  options.secondary_action        = [game](std::string_view action, const auto& cancelled) {
+    if (cancelled && cancelled())
+      return std::string("Cancelled. Your games and files were kept.");
+    if (action == "repair-shortcuts")
+      return RepairMaintenanceShortcuts(game);
+    if (action.starts_with(reopen_prefix))
+      return stfc::profiles::ShowWindowsInterruptedReopen(game, action.substr(reopen_prefix.size()), cancelled);
+    throw std::runtime_error("This action is no longer available. Choose Refresh to check again.");
+  };
   return options;
 }
 #endif
@@ -368,7 +383,8 @@ void RunMaintenanceWindow()
   if (!length || length >= path.size())
     throw std::runtime_error("The running maintenance module path could not be inspected.");
   path.resize(length);
-  if (std::filesystem::path(path).filename() == L"version.dll") {
+  if (CompareStringOrdinal(std::filesystem::path(path).filename().c_str(), -1, L"version.dll", -1, TRUE)
+      == CSTR_EQUAL) {
     const auto error = OpenMaintenance();
     if (!error.empty())
       throw std::runtime_error(error);
@@ -377,9 +393,7 @@ void RunMaintenanceWindow()
   if (ShowMaintenance())
     return;
 #if STFC_PROFILES_HOST
-  const auto game = MaintenanceInstallation();
-  stfc::profiles::ShowWindowsMaintenancePanel(game, MakeMaintenancePanelOptions(game),
-                                              {module, STFC_MOD_BADGE_ICON, STFC_RECOVERY_APP_ID});
+  RunCachedProfilesMaintenanceWindow();
 #else
   throw std::runtime_error("This package has no shared Profiles maintenance panel.");
 #endif
@@ -526,8 +540,8 @@ int RunMaintenanceCommand(std::wstring_view command)
       }
       const auto result = RestoreMaintenanceBackup(game, selected->identity);
       MaintenanceOutput({{"ok", true},
-                         {"changed", result.starts_with("Installed signed ")},
-                         {"cancelled", result.starts_with("Reinstall cancelled")},
+                         {"changed", result.starts_with("Installed ")},
+                         {"cancelled", result.starts_with("Installation cancelled")},
                          {"result", result}},
                         json);
       return 0;
@@ -564,9 +578,19 @@ int RunMaintenanceCommand(std::wstring_view command)
                                  "published choices and the stable recommendation are accepted.");
     } else {
       selected = std::find_if(choices.begin(), choices.end(), [](const auto& choice) { return choice.recommended; });
-      if (selected == choices.end())
-        throw std::runtime_error("The recommendation feed is unavailable. Explicit --reinstall and --releases can "
-                                 "still use release history.");
+      if (selected == choices.end()) {
+        if (action == "--check")
+          MaintenanceOutput(
+              {{"ok", true}, {"installed", observation.version}, {"recommended", nullptr}, {"updateAvailable", false}},
+              json);
+        else
+          MaintenanceOutput(
+              {{"ok", true},
+               {"changed", false},
+               {"message", "No recommended update for this launcher. Use --releases to see your choices."}},
+              json);
+        return 0;
+      }
       const auto installed = mod_version::Parse(observation.version);
       const auto target    = ParseReleaseTag(selected->tag, Channel::Release);
       const bool newer     = installed && target && *target > *installed;
@@ -614,8 +638,8 @@ int RunMaintenanceCommand(std::wstring_view command)
       return 0;
     }
     const auto result    = InstallMaintenanceChoice(game, *selected, {}, !reinstall);
-    const bool changed   = result.starts_with("Installed signed ");
-    const bool cancelled = result.starts_with("Reinstall cancelled");
+    const bool changed   = result.starts_with("Installed ");
+    const bool cancelled = result.starts_with("Installation cancelled");
     MaintenanceOutput(
         {{"ok", true}, {"changed", changed}, {"cancelled", cancelled}, {"result", result}, {"target", selected->tag}},
         json);

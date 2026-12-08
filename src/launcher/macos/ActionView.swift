@@ -13,6 +13,7 @@ struct ActionView: View {
   #if PROFILES_PREVIEW
   @Environment(\.scenePhase) private var scenePhase
   @Binding var showingProfiles: Bool
+  let openModMaintenance: (URL?) -> Void
   @State private var profiles: [LaunchProfile] = []
   @State private var selectedProfileID: String?
   @State private var profileLaunching = false
@@ -38,7 +39,9 @@ struct ActionView: View {
   @State private var showsKeyboardFocus = false
   @State private var focusMonitor: Any?
   @EnvironmentObject private var modUpdate: ModUpdateController
+  #if !PROFILES_PREVIEW
   @State private var showingModUpdate = false
+  #endif
 
   var body: some View {
     VStack(spacing: 0) {
@@ -85,9 +88,11 @@ struct ActionView: View {
     .onAppear(perform: startMonitoringFocusInput)
     .onDisappear(perform: stopMonitoringFocusInput)
     .focusedSceneValue(\.modFolderAction, openConfigFolder)
+    #if !PROFILES_PREVIEW
     .sheet(isPresented: $showingModUpdate) {
       ModUpdatePanel(update: modUpdate, gameApp: modUpdateGameApp)
     }
+    #endif
     .task {
       // Check installed data and available updates once a minute, never on redraw.
       repeat {
@@ -301,7 +306,11 @@ struct ActionView: View {
     .help("Open configuration files for the selected launch target.")
     Button {
       guard !modUpdateDisabled else { return }
+      #if PROFILES_PREVIEW
+      openModMaintenance(try? modUpdateGameApp())
+      #else
       showingModUpdate = true
+      #endif
     } label: {
       Label {
         ZStack {

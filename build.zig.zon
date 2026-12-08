@@ -6,8 +6,8 @@
     .dependencies = .{
         .stfc_profiles = .{
             .lazy = true,
-            .url = "https://github.com/Guffawaffle/stfc-profiles/archive/e038c4c6aa20750e0330672ac0ca8ab630ff5327.tar.gz",
-            .hash = "N-V-__8AABT5FACz4RMgbhJNF-eRd7_bZW9YYs8FLIU1ZVFp",
+            .url = "https://github.com/Guffawaffle/stfc-profiles/archive/63377998fa093f7e0ef0f4df4d8e300b0eb52a42.tar.gz",
+            .hash = "N-V-__8AAPlJFQCPAwIWOH9ttF04cnqzvl4B-xwJP_Si7Lfs",
         },
         .profiles_xmake_recipes = .{
             .lazy = true,

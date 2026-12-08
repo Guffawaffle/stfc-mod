@@ -197,6 +197,9 @@ enum ProfileCoordinator {
 struct ProfilesPreviewView: View {
   @Environment(\.dismiss) private var dismiss
   @EnvironmentObject private var modUpdate: ModUpdateController
+  var startInMod = false
+  var initialGameApp: URL? = nil
+  var closeWindow: (() -> Void)? = nil
   private enum Pane: Hashable { case profiles, mod }
   @State private var pane: Pane = .profiles
   @State private var modPageLoaded = false
@@ -232,7 +235,7 @@ struct ProfilesPreviewView: View {
   var body: some View {
     VStack(spacing: 16) {
       Picker("View", selection: paneSelection) {
-        Text("Profiles").tag(Pane.profiles)
+        Text("Play").tag(Pane.profiles)
         Text("Mod").tag(Pane.mod)
       }
       .pickerStyle(.segmented)
@@ -248,7 +251,7 @@ struct ProfilesPreviewView: View {
         .accessibilityHidden(pane != .profiles)
         if modPageLoaded {
           ModUpdatePanel(update: modUpdate, gameApp: modUpdateGameApp, presentation: .embedded)
-            .disabled(pane != .mod)
+            .disabled(pane != .mod || busy)
             .opacity(pane == .mod ? 1 : 0)
             .allowsHitTesting(pane == .mod)
             .accessibilityHidden(pane != .mod)
@@ -267,7 +270,10 @@ struct ProfilesPreviewView: View {
         .frame(height: 28)
         HStack {
           Spacer()
-          Button("Done") { if !operationBusy { dismiss() } }
+          Button("Done") {
+            guard !operationBusy else { return }
+            if let closeWindow { closeWindow() } else { dismiss() }
+          }
             .disabled(operationBusy).keyboardShortcut(.cancelAction)
         }
         .frame(height: 28)
@@ -277,9 +283,9 @@ struct ProfilesPreviewView: View {
     .frame(width: 590, height: 560)
     .interactiveDismissDisabled(operationBusy)
     .task {
-      gameApp = ProfileCoordinator.installedGameApp()
-      if modUpdate.busy || modUpdate.installed { showModPage() }
+      gameApp = initialGameApp ?? ProfileCoordinator.installedGameApp()
       await refresh()
+      if startInMod || modUpdate.busy || modUpdate.installed { showModPage() }
     }
     .onChange(of: selectedID) { _ in refreshBrowserDescription() }
     .onChange(of: gameApp) { old, selected in
