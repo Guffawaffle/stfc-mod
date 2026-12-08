@@ -35,6 +35,213 @@ import Darwin
       cancelled.cancel()
     }
     #endif
+    func historyRow(_ tag: String, _ date: String, draft: Bool = false, prerelease: Bool = false,
+      body: Any? = nil) -> [String: Any] {
+      var row: [String: Any] = ["tag_name": tag, "published_at": date, "draft": draft, "prerelease": prerelease]
+      if let body { row["body"] = body }
+      return row
+    }
+    let patchNotes = "# Fixes\n- Keep your saved settings when restoring.\nhttps://example.invalid/notes"
+    let history = try JSONSerialization.data(withJSONObject: [
+      historyRow("v2.7.0", "2026-12-04T04:58:20Z"), historyRow("v2.8.0", "2026-12-06T12:00:00Z", body: patchNotes),
+      historyRow("v2.7.1", "2026-12-05T12:00:00Z"), historyRow("v2.6.2", "2026-12-03T16:28:13Z"),
+      historyRow("v2.6.1", "2026-12-02T12:00:00Z"), historyRow("v2.6.0", "2026-12-01T12:00:00Z"),
+      historyRow("v9.0.0", "2026-12-07T12:00:00Z", draft: true),
+      historyRow("v2.9.0-rc.1", "2026-12-07T12:00:00Z", prerelease: true, body: "Preview test notes")
+    ])
+    let historyFeed = Data(#"{"schema":1,"channels":{"release":"v2.6.2"},"currentChannels":{"release":"v2.6.0"}}"#.utf8)
+    let recent = try ModUpdateReleaseHistory.select(history, recommendation: historyFeed)
+    try require(recent.map(\.tag) == ["v2.8.0", "v2.7.1", "v2.7.0", "v2.6.2", "v2.6.1", "v2.6.0"],
+      "Five latest publications plus older recommendation, without previews or drafts")
+    try require(!recent.contains(where: { $0.recommended }), "An older feed choice is selectable without a recommendation")
+    try require(recent.first?.releaseNotes == patchNotes, "Fetched release body remains plain display text")
+    try require(recent.last?.notesText == ModUpdateReleaseHistory.missingReleaseNotes,
+      "Missing body uses the explicit release-notes fallback")
+    var notesPages = ModUpdateReleaseHistory.Pages()
+    try notesPages.append(history, recommendation: historyFeed)
+    try require(try notesPages.select(recommendation: historyFeed).first?.releaseNotes == patchNotes,
+      "Existing paginated discovery retains notes without a separate request")
+    let malformedBodies: [Any] = [NSNull(), 17, ["unexpected": true]]
+    for body in malformedBodies {
+      let rows = try JSONSerialization.data(withJSONObject: [historyRow("v2.8.0", "2026-12-06T12:00:00Z", body: body)])
+      let choices = try ModUpdateReleaseHistory.select(rows)
+      try require(choices.first?.tag == "v2.8.0" && choices.first?.notesText == ModUpdateReleaseHistory.missingReleaseNotes,
+        "Malformed optional notes cannot alter release eligibility")
+    }
+    try require(ModUpdateReleaseHistory.boundedReleaseNotes(" \r\nFix\0 notes\t\rNext\r\n ") == "Fix notes\t\nNext",
+      "Notes normalize line endings and remove non-display control characters")
+    let boundedNotes = ModUpdateReleaseHistory.boundedReleaseNotes(
+      String(repeating: "a", count: ModUpdateReleaseHistory.maximumReleaseNotesBytes - 1) + "é")
+    try require(boundedNotes.utf8.count == ModUpdateReleaseHistory.maximumReleaseNotesBytes - 1
+      && !boundedNotes.contains("�"), "Notes are UTF-8 bounded without a partial final character")
+    let previewChoices = try ModUpdateReleaseHistory.select(history, recommendation: historyFeed, includePrereleases: true)
+    try require(previewChoices.first?.tag == "v2.9.0-rc.1" && previewChoices.first?.channel == .pre,
+      "Explicit preview discovery preserves the package's actual channel")
+    try require(previewChoices.first?.releaseNotes == "Preview test notes", "Pre-release notes remain attached to their selected version")
+    try require(previewChoices.last?.tag == "v2.6.0" && previewChoices.last?.recommended == false
+      && previewChoices.last?.channel == .release, "Preview discovery keeps the stable recommendation")
+    let mismatchedHistory = try JSONSerialization.data(withJSONObject: [
+      historyRow("v2.9.0-rc.1", "2026-12-07T12:00:00Z"),
+      historyRow("v2.9.0", "2026-12-07T12:00:00Z", prerelease: true),
+      historyRow("v2.9.0-dev.1", "2026-12-07T12:00:00Z", prerelease: true),
+      historyRow("v2.9.0-rc.2", "2026-12-07T12:00:00Z", draft: true, prerelease: true)])
+    try require(try ModUpdateReleaseHistory.select(mismatchedHistory, recommendation: historyFeed,
+      includePrereleases: true).map(\.tag) == ["v2.6.0"], "Preview opt-in rejects drafts, DEV and channel/tag mismatches")
+    try require(try ModUpdateReleaseHistory.select(history).count == 5, "Explicit history choices work without recommendation feed")
+    try require(try ModUpdateReleaseHistory.select(Data("[]".utf8), recommendation: historyFeed).first?.tag == "v2.6.0",
+      "Feed recommendation remains selectable if history lookup is unavailable")
+    try require(ModUpdateReleaseHistory.publishedTimestamp("2024-02-29T23:59:59Z"), "Valid leap-day publication")
+    for invalidDate in ["2026-02-29T12:00:00Z", "2026-12-04T24:00:00Z", "2026-13-04T12:00:00Z", "2026-12-04"] {
+      try require(!ModUpdateReleaseHistory.publishedTimestamp(invalidDate), "Invalid publication date rejected")
+    }
+    try rejects("conflicting history publication") {
+      _ = try ModUpdateReleaseHistory.select(JSONSerialization.data(withJSONObject: [
+        historyRow("v2.8.0", "2026-12-05T12:00:00Z"), historyRow("v2.8.0", "2026-12-06T12:00:00Z")]))
+    }
+    try rejects("recommendation is draft") {
+      _ = try ModUpdateReleaseHistory.select(JSONSerialization.data(withJSONObject: [
+        historyRow("v2.6.0", "2026-12-01T12:00:00Z", draft: true)]), recommendation: historyFeed)
+    }
+    let previewRows = (1...ModUpdateReleaseHistory.pageSize).map {
+      historyRow("v3.0.0-rc.\($0)", "2026-12-07T12:00:00Z", prerelease: true)
+    }
+    let previewPage = try JSONSerialization.data(withJSONObject: previewRows)
+    var pages = ModUpdateReleaseHistory.Pages()
+    try pages.append(previewPage, recommendation: historyFeed)
+    try require(!pages.complete && pages.nextPage == 2 && pages.byteCount == previewPage.count,
+      "A full preview-only page continues without counting an undated recommendation")
+    try rejects("intermediate preview-only history is not a complete final selection") { _ = try pages.select() }
+    try pages.append(history, recommendation: historyFeed)
+    try require(pages.complete && pages.pageCount == 2 && (try pages.select(recommendation: historyFeed)) == recent,
+      "A second page supplies five stable choices and preserves the older recommendation")
+    var noFeedPages = ModUpdateReleaseHistory.Pages()
+    try noFeedPages.append(previewPage)
+    try require(!noFeedPages.complete && noFeedPages.publishedCount == 0,
+      "A full preview-only first page also continues without a recommendation feed")
+    try noFeedPages.append(history)
+    try require(try noFeedPages.select().map(\.tag) == Array(recent.prefix(5)).map(\.tag),
+      "Stable choices on page two remain available when the recommendation feed is offline")
+    try rejects("no pages after completion") { try pages.append(previewPage) }
+    try rejects("empty final history") { _ = try ModUpdateReleaseHistory.select(Data("[]".utf8)) }
+    try require(try ModUpdateReleaseHistory.Pages().select(recommendation: historyFeed).first?.tag == "v2.6.0",
+      "A transport failure before page one retains recommendation fallback")
+    for invalidPage in [Data("{}".utf8), Data("[17]".utf8), Data("[{}]".utf8),
+      try JSONSerialization.data(withJSONObject: previewRows + [previewRows[0]])] {
+      try rejects("release page must contain at most one hundred objects with valid metadata") {
+        var invalid = ModUpdateReleaseHistory.Pages()
+        try invalid.append(invalidPage)
+      }
+    }
+    let firstStable = historyRow("v2.8.0", "2026-12-06T12:00:00Z")
+    var repeatedPages = ModUpdateReleaseHistory.Pages()
+    try repeatedPages.append(JSONSerialization.data(withJSONObject:
+      Array(repeating: firstStable, count: ModUpdateReleaseHistory.pageSize)))
+    try require(!repeatedPages.complete && (try repeatedPages.select()).count == 1,
+      "One hundred equal duplicates count as one stable publication")
+    let mixedPage = try JSONSerialization.data(withJSONObject: [firstStable] + Array(previewRows.dropFirst()))
+    var duplicates = ModUpdateReleaseHistory.Pages()
+    try duplicates.append(mixedPage)
+    try require(!duplicates.complete, "A full page with one stable release continues")
+    let duplicatePage = try JSONSerialization.data(withJSONObject: [firstStable,
+      historyRow("v2.7.1", "2026-12-05T12:00:00Z"), historyRow("v2.7.0", "2026-12-04T12:00:00Z"),
+      historyRow("v2.6.2", "2026-12-03T12:00:00Z"), historyRow("v2.6.1", "2026-12-02T12:00:00Z")])
+    try duplicates.append(duplicatePage)
+    try require(try duplicates.select().map(\.tag) == ["v2.8.0", "v2.7.1", "v2.7.0", "v2.6.2", "v2.6.1"],
+      "Equal publication duplicates across pages count once")
+    let fiveStableRows = [firstStable,
+      historyRow("v2.7.1", "2026-12-05T12:00:00Z"), historyRow("v2.7.0", "2026-12-04T12:00:00Z"),
+      historyRow("v2.6.2", "2026-12-03T12:00:00Z"), historyRow("v2.6.1", "2026-12-02T12:00:00Z")]
+    var publicationOrder = ModUpdateReleaseHistory.Pages()
+    try publicationOrder.append(JSONSerialization.data(withJSONObject: fiveStableRows + Array(previewRows.dropFirst(5))))
+    try require(!publicationOrder.complete && publicationOrder.publishedCount == 5,
+      "Finding five stable releases on a full page does not establish the newest publications")
+    try publicationOrder.append(JSONSerialization.data(withJSONObject: [historyRow("v2.9.0", "2026-12-08T12:00:00Z")]))
+    try require(try publicationOrder.select().map(\.tag) == ["v2.9.0", "v2.8.0", "v2.7.1", "v2.7.0", "v2.6.2"],
+      "A newer publication on page two displaces the oldest of five choices from page one")
+    var conflictingPages = ModUpdateReleaseHistory.Pages()
+    try conflictingPages.append(mixedPage)
+    try rejects("conflicting publication across pages") {
+      try conflictingPages.append(JSONSerialization.data(withJSONObject: [historyRow("v2.8.0", "2026-12-05T12:00:00Z")]))
+    }
+    try require(conflictingPages.pageCount == 1, "An invalid page does not mutate the accumulated history")
+    var recommendedPages = ModUpdateReleaseHistory.Pages()
+    try recommendedPages.append(previewPage, recommendation: historyFeed)
+    try rejects("a later page cannot publish the recommendation as a preview") {
+      try recommendedPages.append(JSONSerialization.data(withJSONObject: [
+        historyRow("v2.6.0", "2026-12-01T12:00:00Z", prerelease: true)]), recommendation: historyFeed)
+    }
+    var boundedPages = ModUpdateReleaseHistory.Pages()
+    for _ in 0..<ModUpdateReleaseHistory.maximumPages { try boundedPages.append(previewPage) }
+    try require(boundedPages.complete && boundedPages.pageCount == 10 && !boundedPages.discoveryNote.isEmpty,
+      "Discovery stops with a visible partial-result note after ten full pages")
+    try rejects("eleventh release page") { try boundedPages.append(previewPage) }
+    var emptyBudgetProblem = ""
+    do { _ = try boundedPages.select() } catch { emptyBudgetProblem = error.localizedDescription }
+    try require(emptyBudgetProblem.contains(boundedPages.discoveryNote)
+      && emptyBudgetProblem.contains("No published stable releases"),
+      "No-feed final failure retains the discovery-budget note when all bounded pages are previews")
+    var exhaustedHistory = ModUpdateReleaseHistory.Pages()
+    for _ in 1..<ModUpdateReleaseHistory.maximumPages { try exhaustedHistory.append(previewPage) }
+    try exhaustedHistory.append(JSONSerialization.data(withJSONObject: [firstStable]))
+    try require(exhaustedHistory.complete && exhaustedHistory.pageCount == 10 && exhaustedHistory.discoveryNote.isEmpty,
+      "A short tenth page exhausts known history without a truncation note")
+    try require(try ModUpdateReleaseHistory.select(JSONSerialization.data(withJSONObject:
+      Array(repeating: firstStable, count: ModUpdateReleaseHistory.maximumPublications))).count == 1,
+      "An aggregate at the one thousand publication bound remains valid")
+    try rejects("aggregate exceeds one thousand publications") {
+      _ = try ModUpdateReleaseHistory.select(JSONSerialization.data(withJSONObject:
+        Array(repeating: firstStable, count: ModUpdateReleaseHistory.maximumPublications + 1)))
+    }
+    var paddedRows = previewRows
+    paddedRows[0]["padding"] = String(repeating: "x", count: ModUpdateReleaseHistory.maximumBytes / 2)
+    let paddedPage = try JSONSerialization.data(withJSONObject: paddedRows)
+    var byteBoundedPages = ModUpdateReleaseHistory.Pages()
+    try byteBoundedPages.append(paddedPage)
+    try rejects("release pages share one eight MiB input budget") { try byteBoundedPages.append(paddedPage) }
+    try require(byteBoundedPages.pageCount == 1 && byteBoundedPages.byteCount == paddedPage.count,
+      "An oversized combined response leaves the accepted page intact")
+    var exactBudgetRows = [firstStable] + Array(previewRows.dropFirst())
+    exactBudgetRows[0]["padding"] = ""
+    let paddingOverhead = try JSONSerialization.data(withJSONObject: exactBudgetRows).count
+    exactBudgetRows[0]["padding"] = String(repeating: "x", count: ModUpdateReleaseHistory.maximumBytes - paddingOverhead)
+    let exactBudgetPage = try JSONSerialization.data(withJSONObject: exactBudgetRows)
+    var exhaustedPages = ModUpdateReleaseHistory.Pages()
+    try exhaustedPages.append(exactBudgetPage)
+    try require(exhaustedPages.complete && exhaustedPages.remainingBytes == 0
+      && !exhaustedPages.discoveryNote.isEmpty && (try exhaustedPages.select()).count == 1,
+      "The eight MiB boundary retains valid choices and explains the incomplete search")
+    try rejects("single oversized release page") {
+      var oversized = ModUpdateReleaseHistory.Pages()
+      try oversized.append(Data(repeating: 32, count: ModUpdateReleaseHistory.maximumBytes + 1))
+    }
+    let command = try ModMaintenanceCommand.parse(["--mod-maintenance", "--reinstall", "v2.6.2", "--game", "/Applications/Star Trek Fleet Command.app", "--json"])
+    try require(command.action == .reinstall && command.tag == "v2.6.2" && command.json, "CLI binds explicit release and game")
+    let preCommand = try ModMaintenanceCommand.parse(["--mod-maintenance", "--reinstall", "v2.9.0-rc.1",
+      "--game", "/Applications/Game.app", "--json"])
+    try require(preCommand.includePrereleases && preCommand.tag == "v2.9.0-rc.1", "Explicit RC reinstall opts only its own request into previews")
+    let preList = try ModMaintenanceCommand.parse(["--mod-maintenance", "--releases", "--include-prereleases",
+      "--game", "/Applications/Game.app"])
+    try require(preList.action == .releases && preList.includePrereleases, "CLI can explicitly list previews")
+    try require(ModUpdateCandidate.displayTag("v2.9.0-rc.1", channel: .pre) == "v2.9.0-rc.1 · Pre-release",
+      "Canonical online, retained and confirmation RC labels identify Pre-release")
+    try require(ModUpdateCandidate.displayTag("v2.9.0", channel: .pre) == "v2.9.0"
+      && ModUpdateCandidate.displayTag("v2.9.0-rc.1", channel: .release) == "v2.9.0-rc.1",
+      "Presentation does not invent a Pre identity from a base version or mismatched channel")
+    try require(ModUpdateCandidate.installedDisplay(tag: "v2.9.0-rc.1", buildChannel: "pre", fallback: "2.9.0 · Pre")
+      == "v2.9.0-rc.1 · Pre-release", "Installed canonical RC uses the exact declared tag")
+    try require(ModUpdateCandidate.installedDisplay(tag: "", buildChannel: "study", fallback: "2.9.0")
+      == "2.9.0 · Local test build", "Explicit local provenance is distinct from a canonical RC")
+    try require(ModUpdateCandidate.installedDisplay(tag: "", buildChannel: "pre", fallback: "2.9.0 · Pre b12.1")
+      == "2.9.0 · Pre b12.1 · Pre-release test build", "Unnamed Pre test remains distinct from a canonical RC")
+    for badCommand in [
+      ["--mod-maintenance", "--update"],
+      ["--mod-maintenance", "--status", "--check", "--game", "/Applications/Game.app"],
+      ["--mod-maintenance", "--update", "--include-prereleases", "--game", "/Applications/Game.app"],
+      ["--mod-maintenance", "--reinstall", "v2.8.0/../x", "--game", "/Applications/Game.app"],
+      ["--mod-maintenance", "--status", "--game", "relative/Game.app"],
+      ["--mod-maintenance", "--status", "--game", "/Applications/../Game.app"],
+      ["--mod-maintenance", "--status", "--game", "/Applications/Game.app", "--json", "--json"]
+    ] { try rejects("invalid maintenance command") { _ = try ModMaintenanceCommand.parse(badCommand) } }
     let release = try ModUpdateVersion(tag: "v2.5.0", channel: .release)
     try require(try ModUpdateVersion(tag: "v2.4.99", channel: .release) < release, "Numeric release ordering")
     try require(try ModUpdateVersion(tag: "v2.5.0-rc.2", channel: .pre) < release, "RC precedes final release")
@@ -195,8 +402,102 @@ import Darwin
     let encodedRecovery = try JSONEncoder().encode(recovery)
     try require(try ModUpdateRecoveryRecord.read(encodedRecovery, appPath: appPath, gamePath: gamePath) == recovery,
       "Recovery metadata preserves each verified release across a Profiles revision change")
+    let backupA = recovery.previous!
+    let backupB = recovery.current
+    try require(ModUpdateRecoveryChoice.previousToRetain(currentSha256: backupB.sha256,
+      replaced: backupB, retained: backupA) == backupA,
+      "B-to-B repair preserves the last distinct verified A backup")
+    try require(ModUpdateRecoveryChoice.previousToRetain(currentSha256: String(repeating: "c", count: 64),
+      replaced: backupB, retained: backupA) == backupB,
+      "B-to-C update retains the immediately replaced verified B")
+    try require(ModUpdateRecoveryChoice.previousToRetain(currentSha256: backupB.sha256,
+      replaced: nil, retained: backupA) == backupA,
+      "Damaged baseline repair retains a separately verified local backup")
+    try require(ModUpdateRecoveryChoice.previousToRetain(currentSha256: backupB.sha256,
+      replaced: backupB, retained: nil) == backupB,
+      "An identical signed local copy remains available when there is no distinct backup")
+    let localA = ModUpdateRecoveryChoice(current: recovery.current.identity, currentSha256: backupB.sha256,
+      game: recovery.game, backup: backupA, team: recovery.team)
+    let localB = ModUpdateRecoveryChoice(current: recovery.current.identity, currentSha256: backupB.sha256,
+      game: recovery.game, backup: backupB, team: recovery.team)
+    try require(ModUpdateRecoveryChoice.ordered([localB, localA], currentSha256: backupB.sha256).first == localA,
+      "Local restore prefers a distinct verified version over identical reinstall bytes")
+    let changedTarget = ModUpdateRecoveryChoice(current: recovery.current.identity,
+      currentSha256: String(repeating: "c", count: 64), game: recovery.game, backup: backupA, team: recovery.team)
+    try require(localA != changedTarget, "Local restore confirmation binds the observed target bytes")
+    let changedGame = ModUpdateRecoveryChoice(current: recovery.current.identity, currentSha256: backupB.sha256,
+      game: ModUpdateFileIdentity(path: gamePath, device: 7, inode: 89), backup: backupA, team: recovery.team)
+    try require(localA != changedGame, "Local restore confirmation binds the physical game installation")
     let priorPre = ModUpdateReleaseIdentity(tag: "v2.6.0-rc.2", channel: .pre, source: oldRelease.source,
       profilesRevision: oldRelease.profilesRevision, buildRun: oldRelease.buildRun)
+    let preBackupIdentity = ModUpdateFileIdentity(
+      path: "/Applications/STFC-Mod-recovery-9B027C1D-1211-473A-981A-E72E2DD4C225/STFC Community Mod.app",
+      device: 7, inode: 103)
+    let localPre = ModUpdateRecoveryChoice(current: localA.current, currentSha256: localA.currentSha256,
+      game: localA.game, backup: ModUpdateStoredApp(identity: preBackupIdentity, release: priorPre,
+        sha256: String(repeating: "f", count: 64)), team: localA.team)
+    let publishedSame = ModUpdateReleaseChoice(tag: oldRelease.tag, publishedAt: "", recommended: true,
+      channel: oldRelease.channel, releaseNotes: "Published release notes")
+    let publishedPre = ModUpdateReleaseChoice(tag: priorPre.tag, publishedAt: "", recommended: false,
+      channel: .pre, releaseNotes: "Preview release notes")
+    let stableMenu = ModUpdateMaintenanceChoice.available(releases: [publishedSame, publishedPre],
+      backups: [localA, localPre], includePrereleases: false)
+    try require(stableMenu.count == 2 && stableMenu.allSatisfy { $0.channel == .release },
+      "One picker hides both published and saved prereleases unless explicitly included")
+    let previewMenu = ModUpdateMaintenanceChoice.available(releases: [publishedSame, publishedPre],
+      backups: [localA, localPre], includePrereleases: true)
+    try require(previewMenu.count == 4 && Set(previewMenu.map(\.id)).count == 4,
+      "Published and saved copies of the same tag retain distinct operation identities")
+    try require(previewMenu[0].notesText == "Published release notes"
+      && previewMenu[1].notesText == "Preview release notes"
+      && previewMenu[2].notesText == ModUpdateReleaseHistory.missingReleaseNotes,
+      "Notes follow the selected source, with the explicit local-backup fallback")
+    try require(previewMenu[3].label.contains("Pre-release") && previewMenu[3].label.contains("Saved on this Mac"),
+      "Saved RC choices retain explicit prerelease and local-source labels")
+    try require(ModUpdateMaintenanceChoice.saved(localA).actionLabel(installedTag: oldRelease.tag,
+      installedChannel: oldRelease.channel) == "Restore from this Mac",
+      "A saved package always restores, even when a published release shares its version")
+    let onlineChoice = ModUpdateMaintenanceChoice.published(publishedSame)
+    try require(onlineChoice.actionLabel(installedTag: oldRelease.tag, installedChannel: oldRelease.channel) == "Reinstall",
+      "The exact installed canonical version offers reinstall")
+    try require(onlineChoice.actionLabel(installedTag: "v2.4.0", installedChannel: .release) == "Update"
+      && onlineChoice.actionLabel(installedTag: "v2.9.0", installedChannel: .release) == "Install older version",
+      "Online action copy follows canonical version ordering")
+    try require(onlineChoice.actionLabel(installedTag: "2.9.0", installedChannel: nil) == "Install"
+      && onlineChoice.actionLabel(installedTag: "v2.9.0-rc.1", installedChannel: .release) == "Install",
+      "Unknown or mismatched installed identity never guesses an update or rollback")
+    try require(ModUpdateMaintenanceChoice.published(publishedPre).actionLabel(installedTag: "v2.6.0",
+      installedChannel: .release) == "Install older version",
+      "A preview of the installed final version is explicitly an older version")
+    let belowFloor = try ModUpdateReleaseHistory.select(history, recommendation: historyFeed)
+    try require(!belowFloor.contains(where: { $0.recommended }) && belowFloor.last?.tag == "v2.6.0",
+      "An older pinned version stays selectable even outside the recent history limit")
+    let pinnedOnly = try ModUpdateReleaseHistory.select(Data("[]".utf8), recommendation: try feed("v2.8.9"))
+    try require(pinnedOnly.map(\.tag) == ["v2.8.9"] && pinnedOnly.first?.recommended == false,
+      "A valid older pinned version remains an explicit choice when history is empty")
+    let unifiedRows = try JSONSerialization.data(withJSONObject: [
+      historyRow("v2.9.0", "2026-12-08T12:00:00Z"), historyRow("v2.8.9", "2026-12-07T12:00:00Z")])
+    let atFloor = try ModUpdateReleaseHistory.select(unifiedRows, recommendation: try feed("v2.9.0"))
+    try require(atFloor.filter { $0.recommended }.map(\.tag) == ["v2.9.0"],
+      "The first unified stable release can be recommended when published")
+    try rejects("unified recommendation filtering does not repair invalid feeds") {
+      _ = try ModUpdateReleaseHistory.select(unifiedRows,
+        recommendation: Data(#"{"schema":2,"channels":{"release":"v2.9.0"}}"#.utf8))
+    }
+    try require(!stableMenu[0].label.contains("Recommended")
+      && !ModUpdateMaintenanceChoice.canRecommend(tag: "v2.9.0-rc.1", channel: .pre),
+      "Older stable choices and previews never become unified launcher defaults")
+    try require(ModUpdateMaintenanceChoice.usesOlderLauncher(tag: "v2.8.0", channel: .release)
+      && !ModUpdateMaintenanceChoice.usesOlderLauncher(tag: "v2.9.0", channel: .release)
+      && !ModUpdateMaintenanceChoice.usesOlderLauncher(tag: "v2.9.0-rc.1", channel: .pre),
+      "The older-controls warning follows the launcher base, including unified release candidates")
+    let nextPreview = ModUpdateMaintenanceChoice.published(ModUpdateReleaseChoice(tag: "v2.9.0-rc.2",
+      publishedAt: "", recommended: false, channel: .pre))
+    try require(nextPreview.actionLabel(installedTag: "v2.9.0-rc.1", installedChannel: .pre) == "Update"
+      && ModUpdateMaintenanceChoice.published(ModUpdateReleaseChoice(tag: "v2.9.0-rc.1",
+        publishedAt: "", recommended: false, channel: .pre))
+        .actionLabel(installedTag: "v2.9.0-rc.2", installedChannel: .pre) == "Install older version",
+      "Successive same-base RCs preserve forward and rollback action labels")
     let crossChannel = ModUpdateRecoveryRecord(schema: recovery.schema, repository: recovery.repository,
       game: recovery.game, current: recovery.current,
       previous: ModUpdateStoredApp(identity: recovery.previous!.identity, release: priorPre, sha256: recovery.previous!.sha256),
@@ -246,7 +547,7 @@ import Darwin
     }
     #if os(macOS)
     let files = FileManager.default
-    let parent = files.temporaryDirectory.appendingPathComponent("mod-update-failure-test-" + UUID().uuidString)
+    let parent = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("mod-update-failure-test-" + UUID().uuidString)
     try files.createDirectory(at: parent, withIntermediateDirectories: false)
     defer { try? files.removeItem(at: parent) }
     var partialRoot: URL?
@@ -273,6 +574,25 @@ import Darwin
     let testRecovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
     let previousApp = testRecovery.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
     for directory in [testApp, testGame, previousApp] { try files.createDirectory(at: directory, withIntermediateDirectories: false) }
+    // The real discovery path must not require a successfully published receipt.
+    try require(try ModUpdateSystem.retainedAppPaths(testApp) == [previousApp],
+      "Retained app discovery survives missing initial recovery history")
+    try Data("interrupted record publication".utf8).write(to: ModUpdateSystem.recoveryURL(testApp))
+    try require(try ModUpdateSystem.retainedAppPaths(testApp) == [previousApp],
+      "Malformed active history cannot hide intact retained app paths")
+    try files.removeItem(at: ModUpdateSystem.recoveryURL(testApp))
+    let linkedRecovery = parent.appendingPathComponent("STFC-Mod-recovery-" + UUID().uuidString, isDirectory: true)
+    try files.createSymbolicLink(at: linkedRecovery, withDestinationURL: testRecovery.url)
+    try require(try ModUpdateSystem.retainedAppPaths(testApp) == [previousApp],
+      "Recovery directory links are not admitted as local backups")
+    try files.removeItem(at: linkedRecovery)
+    let publicRecovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
+    let publicApp = publicRecovery.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
+    try files.createDirectory(at: publicApp, withIntermediateDirectories: false)
+    try require(chmod(publicRecovery.url.path, S_IRWXU | S_IRGRP | S_IXGRP) == 0, "Make an insecure retained directory fixture")
+    try require(try ModUpdateSystem.retainedAppPaths(testApp) == [previousApp],
+      "Retained directories with public access are not admitted")
+    try rejects("unsigned retained copy") { _ = try ModUpdateSystem.installedRelease(previousApp, team: ModUpdateSystem.officialTeam) }
     let profilesReceipt = testApp.appendingPathComponent("Contents/Resources/notices/profiles/source.txt")
     try files.createDirectory(at: profilesReceipt.deletingLastPathComponent(), withIntermediateDirectories: true)
     try Data("Guffawaffle/stfc-profiles\n\(newRelease.profilesRevision)\n".utf8).write(to: profilesReceipt)
@@ -320,6 +640,14 @@ import Darwin
     let publicationFailure = try publishWithOneFreeDescriptor()
     try require(publicationFailure == "The recovery record directory is unavailable.", "Reach parent acquisition before receipt commit")
     try require(try ModUpdateSystem.readRecoveryData(recordURL) == priorReceipt, "A failed publication preserves exact prior recovery history")
+    let malformedReceipt = Data("broken previous recovery metadata".utf8)
+    try malformedReceipt.write(to: recordURL)
+    let receiptPreservation = try ModUpdateOwnedDirectory(parent: parent, prefix: "record-evidence-")
+    try ModUpdateSystem.publishRecovery(replacement, app: testApp, preservingExistingIn: receiptPreservation.url)
+    try require(try ModUpdateSystem.readRecoveryData(receiptPreservation.url.appendingPathComponent("previous-recovery-record.json")) == malformedReceipt,
+      "Malformed owned history is retained exactly without blocking fresh recovery publication")
+    try require(try ModUpdateRecoveryRecord.read(ModUpdateSystem.readRecoveryData(recordURL), appPath: testApp.path,
+      gamePath: testGame.path) == replacement, "Fresh observed recovery state replaces malformed history")
     let linkCopy = parent.appendingPathComponent("held-record")
     try files.linkItem(at: recordURL, to: linkCopy)
     try rejects("hardlinked receipt") { _ = try ModUpdateSystem.readRecoveryData(recordURL) }
@@ -331,8 +659,8 @@ import Darwin
     try rejects("foreign receipt replacement") { try ModUpdateSystem.publishRecovery(stored, app: testApp) }
     try require(try String(contentsOf: foreignRecord, encoding: .utf8) == "foreign sentinel", "Foreign receipt content is preserved")
     for point in ["before", "after"] {
-      let recovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "recovery-")
-      let staged = recovery.url.appendingPathComponent("Previous.app")
+      let recovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
+      let staged = recovery.url.appendingPathComponent("STFC Community Mod.app")
       let installed = parent.appendingPathComponent("Installed-\(point).app")
       try files.createDirectory(at: staged, withIntermediateDirectories: false)
       try files.createDirectory(at: installed, withIntermediateDirectories: false)
@@ -348,6 +676,8 @@ import Darwin
         "Normal app path survives interruption at \(point)")
       if point == "after" {
         try require(try String(contentsOf: staged.appendingPathComponent("payload"), encoding: .utf8) == "old", "Recovery keeps prior bytes")
+        try require(try ModUpdateSystem.retainedAppPaths(installed).contains(staged),
+          "Interrupted exchange leaves the prior app discoverable without publishing recovery history")
         try ModUpdateExchange(staged, installed)
         try require(try String(contentsOf: installed.appendingPathComponent("payload"), encoding: .utf8) == "old", "Atomic rollback restores old app")
       }

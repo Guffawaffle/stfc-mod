@@ -162,6 +162,7 @@ bool InstallAvailable()
 { return false; }
 void                                      ConfirmInstall() {}
 void                                      RestartAllSessions() {}
+void                                      ManageInstallation() {}
 mod_settings::ActionSetting::Presentation PrimaryUpdateAction()
 { return {"Mod update", "Check", "Unavailable", false}; }
 void        RunPrimaryUpdateAction() {}
@@ -446,6 +447,14 @@ int main()
     state.closing = true;
     Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::None,
           "restart admission closes all primary commands");
+    state.closing = state.checking = false;
+    state.working = state.review_pending = true;
+    Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::ShowReview
+              && DecidePrimaryUpdate(state).presentation.actionable(),
+          "a visible pending review offers Show window while its worker waits");
+    state.review_pending = false;
+    Check(!DecidePrimaryUpdate(state).presentation.actionable(),
+          "machine preparation does not issue a second update command");
   }
   spdlog::set_level(spdlog::level::off);
   {

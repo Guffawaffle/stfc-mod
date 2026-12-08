@@ -6,6 +6,14 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#if STFC_PROFILES_HOST
+namespace stfc::profiles
+{
+struct WindowsMaintenancePanelOptions;
+}
+#endif
 
 namespace mod_updates::windows
 {
@@ -13,6 +21,36 @@ inline constexpr uint32_t kScienceProbeExitCode = 0x53544643;
 struct Package {
   std::string tag, version, source_commit, sha256, profiles_revision;
 };
+
+// Observation describes current disk state. A recovery receipt is optional
+// history and never substitutes for rechecking files under the install lease.
+struct InstallationObservation {
+  std::string state, version, sha256, details;
+  bool        signed_publisher = false, restore_available = false;
+  std::string restore_identity, restore_version;
+  // Display provenance only; this never establishes a trusted package.
+  bool local_test_build = false;
+};
+
+// External entry points bind the loaded installed or retained worker to one
+// physical game installation. They accept no network-supplied paths or commands.
+std::filesystem::path   MaintenanceInstallation();
+InstallationObservation ObserveInstallation(const std::filesystem::path& game_directory);
+// Verifies the selected payload before presenting the shared session review.
+// Same-version and explicitly selected older releases use this repair path.
+std::string ReinstallRelease(const std::filesystem::path& game_directory, std::string_view bytes,
+                             const Package& package, bool newer_only = false);
+std::string OpenMaintenance(std::wstring_view arguments = {});
+bool        MaintenanceRequiresHandoff();
+void        AwaitMaintenanceHostExit(uint32_t process_id, uint64_t created);
+bool        ShowMaintenance();
+void        RunMaintenanceWindow();
+#if STFC_PROFILES_HOST
+stfc::profiles::WindowsMaintenancePanelOptions MakeMaintenancePanelOptions(const std::filesystem::path& game);
+// Opens the Mod tab through the same authenticated cached host as the Play tab.
+void RunCachedProfilesMaintenanceWindow();
+#endif
+std::string RestoreMaintenanceBackup(const std::filesystem::path& game_directory, std::string_view expected_identity);
 
 // Empty when this module cannot be bound to version.dll beside the current prime.exe.
 std::filesystem::path InstalledDll();
@@ -26,6 +64,13 @@ struct RecoveryInfo {
   // Empty when no signed, intact previous package is bound to this exact installation.
   std::string version, details, identity;
 };
+
+// Verified local packages remain selectable without the active recovery record
+// or a network connection. Identities bind both retained bytes and today's DLL.
+std::vector<RecoveryInfo> LocalMaintenanceBackups(const std::filesystem::path& game_directory);
+// Explicit user action only. Preserves existing generated links before repair;
+// custom links and links for another installation are never replaced.
+std::string RepairMaintenanceShortcuts(const std::filesystem::path& game_directory);
 
 // Worker-thread only. Revalidates the installation, current payload and retained prior payload.
 RecoveryInfo InspectRecovery();
@@ -47,6 +92,8 @@ std::string ApplyStaged();
 // Exact retained helper liveness, for recovering the in-game UI if normal
 // closure was refused and that game survives the maintenance window.
 bool        HandoffRunning();
+bool        ReviewPending();
+std::string ShowUpdateReview();
 bool        Staged();
 std::string StagedTag();
 

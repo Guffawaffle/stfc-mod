@@ -23,6 +23,9 @@ bool CommitReloadAcceptance(const ReloadAcceptancePlan& plan) noexcept;
 // Session-only values also need owner establishment/reload protection when
 // the optional native quit/persistence hooks are disabled.
 bool PrepareFrame();
+// The shared frame owner also calls this during reload suspension, outside
+// active teardown. Advances persistence shutdown only; no UI observer runs.
+void PollShutdown();
 // Game/bootstrap thread after runtime initialization. Required frame delivery
 // and quit hooks are distinct from the worker's lazy thread lifetime.
 bool Install();

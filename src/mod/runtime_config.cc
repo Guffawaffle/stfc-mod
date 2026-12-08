@@ -139,11 +139,16 @@ bool WantsQuit(auto original)
   return false; // Resume only after observing native worker exit, even after failure.
 }
 
-void Update()
+bool OwnerFrame()
 {
   std::uintptr_t unset = 0;
   owner.compare_exchange_strong(unset, CurrentThreadToken());
-  if (forcing || owner != CurrentThreadToken() || quit_depth)
+  return !forcing && owner == CurrentThreadToken() && !quit_depth;
+}
+
+void Update()
+{
+  if (!OwnerFrame())
     return;
   const bool failed   = persistence_unavailable.load() || (writer && writer->HasFailures());
   const auto sequence = adapter_status_sequence.load() + (writer ? writer->StatusSequence() : 0);
@@ -157,6 +162,13 @@ void Update()
       }
     }
   }
+  runtime_config::PollShutdown();
+}
+
+void PollQuitDrain()
+{
+  if (!OwnerFrame())
+    return;
   bool quit = false;
   {
     std::lock_guard lock(lifecycle);
@@ -208,6 +220,13 @@ DWORD WINAPI FinishForceClose(void* handle)
 
 namespace runtime_config
 {
+void PollShutdown()
+{
+#if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
+  PollQuitDrain();
+#endif
+}
+
 #if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
 struct ReloadCapture {
   struct Key {

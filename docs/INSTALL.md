@@ -16,7 +16,7 @@ Close the game before you replace an existing mod.
 2. Open the game folder that contains `prime.exe`.
 3. Put `version.dll` beside `prime.exe`.
 4. Start the game. A loaded mod creates `community_patch.log`, a settings file if one is missing,
-   and the **STFC Profiles** and **Recover STFC Mod** shortcuts beside `prime.exe`.
+   and the **STFC Profiles**, **Update STFC Mod** and **Recover STFC Mod** shortcuts beside `prime.exe`.
 5. To change the defaults, follow [Change settings](#change-settings).
 
 The usual game folder is:
@@ -29,6 +29,8 @@ If your game is elsewhere, use [Find the Windows game folder](#find-the-windows-
 Keep `version.dll` out of the official launcher's folder. A DLL there can stop the launcher and game updates from working.
 
 To verify an attested download, see [Windows DLL verification](WINDOWS_DLL_PROVENANCE.md).
+For signed reinstall, release selection, hidden-window recovery and commands,
+see [Update and repair](UPDATE_REPAIR.md).
 
 ### Choose a Windows profile
 
@@ -124,12 +126,18 @@ through **Check → Download → Restart**, then check again for 2.7.0 or later.
 While still on 2.6.x, close other game windows using that installation before
 restarting. No manual DLL replacement is needed for this upgrade.
 
-On Windows 2.7 and later, choose **Download**, then **Restart** once a supported
-signed package is verified. A preview lists the ordinary and named sessions
-using that installation. Review whether to reopen them, then confirm; cancellation
-leaves them running. The mod closes those games normally, updates the shared DLL
-once, and reopens only the captured sessions if selected. A refused close blocks
-installation. **More options → Restart all sessions → Review…** opens the same
+On Windows, choose **Download**, then **Restart** once a supported signed package
+is verified, and confirm the update. If this is the only running session and
+uses the ordinary login, no extra session review is needed when automatic
+reopening is supported. Otherwise a preview lists the ordinary and named
+sessions using that installation. Review whether
+to reopen them, then confirm; cancellation leaves them running. The mod closes
+those games normally, updates the shared DLL once, and reopens only the captured
+sessions if selected. A refused close blocks installation. A new or changed
+session set requires review rather than silently closing additional games.
+Versions 2.7.0 through 2.8.0 always use the session preview.
+
+**More options → Restart all sessions → Review…** always opens the explicit
 session preview without installing an update.
 
 On Mac, download and verify

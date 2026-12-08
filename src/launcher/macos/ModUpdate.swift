@@ -107,6 +107,26 @@ struct ModUpdateCandidate: Sendable {
     return URL(string: "https://github.com/\(repository)/releases/tag/\(tag)")
   }
 
+  static func publishedChannel(tag: String) -> ModUpdateChannel? {
+    guard tag.utf8.count <= 64 else { return nil }
+    for channel in [ModUpdateChannel.release, .pre] {
+      if let version = try? ModUpdateVersion(tag: tag, channel: channel), !version.legacy { return channel }
+    }
+    return nil
+  }
+
+  static func displayTag(_ tag: String, channel: ModUpdateChannel?) -> String {
+    channel == .pre && publishedChannel(tag: tag) == .pre ? tag + " · Pre-release" : tag
+  }
+
+  static func installedDisplay(tag: String, buildChannel: String?, fallback: String) -> String {
+    if buildChannel == "pre" {
+      return publishedChannel(tag: tag) == .pre ? displayTag(tag, channel: .pre) : fallback + " · Pre-release test build"
+    }
+    if buildChannel == "local" || buildChannel == "study" { return fallback + " · Local test build" }
+    return fallback
+  }
+
   static func officialDownloadsURL(candidateTag: String?, candidateChannel: ModUpdateChannel?,
     installedTag: String, installedChannel: ModUpdateChannel?) -> URL {
     if let candidateTag, let url = releasePageURL(tag: candidateTag, channel: candidateChannel) { return url }
@@ -197,7 +217,232 @@ struct ModUpdateCandidate: Sendable {
 }
 
 // Recovery is operational state beside the app, never a setting or a saved profile selection.
-// Its data remains untrusted until the native adapter verifies both complete signed apps.
+// Its data remains untrusted until the native adapter verifies the retained app and
+// independently observes the replacement target. It is never shutdown authority.
+struct ModUpdateReleaseChoice: Equatable, Identifiable, Sendable {
+  let tag: String
+  let publishedAt: String
+  var recommended: Bool
+  var channel: ModUpdateChannel = .release
+  var releaseNotes = ""
+  var id: String { tag }
+  var notesText: String { releaseNotes.isEmpty ? ModUpdateReleaseHistory.missingReleaseNotes : releaseNotes }
+}
+
+enum ModUpdateReleaseHistory {
+  static let maximumBytes = 8 * 1024 * 1024
+  static let pageSize = 100
+  static let maximumPages = 10
+  static let maximumPublications = pageSize * maximumPages
+  static let maximumReleaseNotesBytes = 16 * 1024
+  static let missingReleaseNotes = "Release notes aren’t available for this version."
+
+  // GitHub's body is display text, never release identity or installation authority.
+  static func boundedReleaseNotes(_ body: String?) -> String {
+    guard let body else { return "" }
+    var bytes = Array(body.utf8.prefix(maximumReleaseNotesBytes))
+    while !bytes.isEmpty && String(bytes: bytes, encoding: .utf8) == nil { bytes.removeLast() }
+    let text = (String(bytes: bytes, encoding: .utf8) ?? "")
+      .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    let scalars = text.unicodeScalars.filter { $0 == "\n" || $0 == "\t" || !CharacterSet.controlCharacters.contains($0) }
+    return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private struct Row: Decodable {
+    let draft: Bool
+    let prerelease: Bool
+    let tag: String?
+    let publishedAt: String?
+    let invalidPublication: Bool
+    let releaseNotes: String
+    enum CodingKeys: String, CodingKey { case draft, prerelease, tag = "tag_name", publishedAt = "published_at", body }
+    init(from decoder: Decoder) throws {
+      let values = try decoder.container(keyedBy: CodingKeys.self)
+      draft = try values.decode(Bool.self, forKey: .draft)
+      prerelease = try values.decode(Bool.self, forKey: .prerelease)
+      tag = try? values.decode(String.self, forKey: .tag)
+      publishedAt = try? values.decode(String.self, forKey: .publishedAt)
+      releaseNotes = ModUpdateReleaseHistory.boundedReleaseNotes(try? values.decode(String.self, forKey: .body))
+      if values.contains(.publishedAt), try !values.decodeNil(forKey: .publishedAt) {
+        invalidPublication = publishedAt == nil
+      } else { invalidPublication = false }
+    }
+  }
+
+  struct Pages {
+    private var rows: [Row] = []
+    private(set) var pageCount = 0
+    private(set) var byteCount = 0
+    private(set) var complete = false
+    private(set) var publishedCount = 0
+    private(set) var discoveryNote = ""
+    var nextPage: Int { pageCount + 1 }
+    var remainingBytes: Int { maximumBytes - byteCount }
+    init() {}
+
+    mutating func append(_ data: Data, recommendation: Data? = nil, includePrereleases: Bool = false) throws {
+      guard !complete, pageCount < maximumPages, !data.isEmpty, data.count <= remainingBytes else {
+        throw ModUpdateFailure("Release history exceeds its supported page or byte bound.")
+      }
+      let page = try JSONDecoder().decode([Row].self, from: data)
+      guard page.count <= pageSize, rows.count + page.count <= maximumPublications else {
+        throw ModUpdateFailure("Release history contains too many publications.")
+      }
+      let combined = rows + page
+      let choices = try ModUpdateReleaseHistory.selectRows(combined, recommendation: recommendation,
+        allowEmpty: true, includePrereleases: includePrereleases)
+      rows = combined
+      pageCount += 1
+      byteCount += data.count
+      // An absent recommendation can be selectable without a date; it is not an observed publication.
+      publishedCount = choices.filter { !$0.publishedAt.isEmpty }.count
+      if page.count == pageSize {
+        if remainingBytes == 0 {
+          discoveryNote = "The release search reached its 8 MiB limit. Later pages may contain newer publications; showing available release choices."
+        } else if pageCount == maximumPages {
+          discoveryNote = "The release search reached its ten-page (1000 publication) limit. Later pages may contain newer publications; showing available release choices."
+        }
+      }
+      complete = page.count < pageSize || pageCount == maximumPages || remainingBytes == 0
+    }
+
+    func select(recommendation: Data? = nil, includePrereleases: Bool = false) throws -> [ModUpdateReleaseChoice] {
+      do { return try ModUpdateReleaseHistory.selectRows(rows, recommendation: recommendation, includePrereleases: includePrereleases) }
+      catch {
+        guard !discoveryNote.isEmpty else { throw error }
+        throw ModUpdateFailure("\(discoveryNote) \(error.localizedDescription)")
+      }
+    }
+  }
+
+  static func publishedTimestamp(_ value: String) -> Bool {
+    let bytes = Array(value.utf8)
+    guard bytes.count == 20, bytes[4] == 45, bytes[7] == 45, bytes[10] == 84,
+      bytes[13] == 58, bytes[16] == 58, bytes[19] == 90 else { return false }
+    func number(_ start: Int, _ count: Int) -> Int? {
+      let digits = bytes[start..<(start + count)]
+      guard digits.allSatisfy({ (48...57).contains($0) }) else { return nil }
+      return digits.reduce(0) { $0 * 10 + Int($1 - 48) }
+    }
+    guard let year = number(0, 4), year >= 1970, let month = number(5, 2), (1...12).contains(month),
+      let day = number(8, 2), day >= 1, let hour = number(11, 2), hour <= 23,
+      let minute = number(14, 2), minute <= 59, let second = number(17, 2), second <= 59 else { return false }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    return day <= days[month - 1]
+  }
+
+  // Release discovery never grants installation authority. Every chosen DMG and
+  // app still passes the signed manifest, digest, publisher and notarization checks.
+  static func select(_ releases: Data, recommendation: Data? = nil, limit: Int = 5,
+    includePrereleases: Bool = false) throws -> [ModUpdateReleaseChoice] {
+    guard !releases.isEmpty, releases.count <= maximumBytes else {
+      throw ModUpdateFailure("Release history is empty or exceeds its supported bound.")
+    }
+    let rows = try JSONDecoder().decode([Row].self, from: releases)
+    return try selectRows(rows, recommendation: recommendation, limit: limit, includePrereleases: includePrereleases)
+  }
+
+  private static func selectRows(_ rows: [Row], recommendation: Data?, limit: Int = 5,
+    allowEmpty: Bool = false, includePrereleases: Bool = false) throws -> [ModUpdateReleaseChoice] {
+    guard (1...20).contains(limit), rows.count <= maximumPublications else {
+      throw ModUpdateFailure("Release history contains too many publications or an invalid selection bound.")
+    }
+    var recommended = ""
+    if let recommendation, !recommendation.isEmpty {
+      guard recommendation.count <= 4096 else { throw ModUpdateFailure("The release recommendation is oversized.") }
+      let selection = try ModUpdateCandidate.select(in: recommendation, subscription: .release)
+      guard !selection.version.legacy else { throw ModUpdateFailure("The release recommendation is not a supported stable release.") }
+      recommended = selection.tag
+    }
+    var unique: [String: ModUpdateReleaseChoice] = [:]
+    for row in rows {
+      if row.draft || (row.prerelease && !includePrereleases) {
+        guard recommended.isEmpty || row.tag != recommended else {
+          throw ModUpdateFailure("The recommended release is not published as a stable release.")
+        }
+        continue
+      }
+      guard let tag = row.tag else { throw ModUpdateFailure("Release history contains a missing or invalid tag.") }
+      if tag == recommended && row.prerelease { throw ModUpdateFailure("The recommended release is not published as a stable release.") }
+      guard let channel = ModUpdateCandidate.publishedChannel(tag: tag), (channel == .pre) == row.prerelease else { continue }
+      guard !row.invalidPublication else { throw ModUpdateFailure("Release history contains an invalid publication date.") }
+      guard let publishedAt = row.publishedAt else {
+        if tag == recommended { throw ModUpdateFailure("The recommended release has no publication date.") }
+        continue
+      }
+      guard publishedTimestamp(publishedAt) else { throw ModUpdateFailure("Release history contains an invalid UTC publication date.") }
+      if let prior = unique[tag], prior.publishedAt != publishedAt {
+        throw ModUpdateFailure("Release history contains conflicting publication dates for one release.")
+      }
+      unique[tag] = ModUpdateReleaseChoice(tag: tag, publishedAt: publishedAt,
+        recommended: tag == recommended && ModUpdateMaintenanceChoice.canRecommend(tag: tag, channel: channel),
+        channel: channel, releaseNotes: row.releaseNotes)
+    }
+    let sorted = unique.values.sorted {
+      if $0.publishedAt != $1.publishedAt { return $0.publishedAt > $1.publishedAt }
+      return (try! ModUpdateVersion(tag: $0.tag, channel: $0.channel)) > (try! ModUpdateVersion(tag: $1.tag, channel: $1.channel))
+    }
+    var result = Array(sorted.prefix(limit))
+    if !recommended.isEmpty, !result.contains(where: { $0.tag == recommended }) {
+      result.append(unique[recommended] ?? ModUpdateReleaseChoice(tag: recommended, publishedAt: "",
+        recommended: ModUpdateMaintenanceChoice.canRecommend(tag: recommended, channel: .release)))
+    }
+    guard allowEmpty || !result.isEmpty else { throw ModUpdateFailure("No published stable releases or recommendation are available.") }
+    return result
+  }
+}
+
+struct ModMaintenanceCommand: Equatable, Sendable {
+  enum Action: String, Sendable { case status = "--status", check = "--check", releases = "--releases", update = "--update", reinstall = "--reinstall" }
+  let action: Action
+  let gamePath: String
+  let tag: String?
+  let json: Bool
+  let includePrereleases: Bool
+
+  static func parse(_ arguments: [String]) throws -> Self {
+    guard arguments.first == "--mod-maintenance", arguments.count <= 8,
+      arguments.allSatisfy({ $0.utf8.count <= 4096 && !$0.contains("\0") && !$0.contains("\n") && !$0.contains("\r") }) else {
+      throw ModUpdateFailure("Use --mod-maintenance --status|--check|--releases [--include-prereleases]|--update|--reinstall vX.Y.Z[-rc.N] --game /absolute/Game.app [--json].")
+    }
+    var action: Action?, game: String?, tag: String?, json = false, includePrereleases = false
+    var index = 1
+    while index < arguments.count {
+      let value = arguments[index]
+      if value == "--game" {
+        guard game == nil, index + 1 < arguments.count else { throw ModUpdateFailure("Supply --game once with an absolute game app path.") }
+        index += 1; game = arguments[index]
+      } else if value == "--json" {
+        guard !json else { throw ModUpdateFailure("Do not repeat --json.") }
+        json = true
+      } else if value == "--include-prereleases" {
+        guard !includePrereleases else { throw ModUpdateFailure("Do not repeat --include-prereleases.") }
+        includePrereleases = true
+      } else if let requested = Action(rawValue: value) {
+        guard action == nil else { throw ModUpdateFailure("Choose one maintenance action.") }
+        action = requested
+        if requested == .reinstall {
+          guard index + 1 < arguments.count else { throw ModUpdateFailure("Choose the Release or Pre tag to reinstall.") }
+          index += 1; tag = arguments[index]
+          guard let tag, ModUpdateCandidate.publishedChannel(tag: tag) != nil else {
+            throw ModUpdateFailure("Reinstall requires a canonical Release or Pre tag such as v2.8.0 or v2.9.0-rc.1.")
+          }
+        }
+      } else { throw ModUpdateFailure("Unknown maintenance argument: \(value)") }
+      index += 1
+    }
+    guard let action, let game, ModUpdateRecoveryRecord.safePath(game), game.hasSuffix(".app") else {
+      throw ModUpdateFailure("An action and explicit absolute --game app path are required.")
+    }
+    guard !includePrereleases || action == .releases else {
+      throw ModUpdateFailure("--include-prereleases is only valid with --releases. An explicit RC reinstall selects its own channel.")
+    }
+    return Self(action: action, gamePath: game, tag: tag, json: json,
+      includePrereleases: includePrereleases || tag.flatMap { ModUpdateCandidate.publishedChannel(tag: $0) } == .pre)
+  }
+}
+
 struct ModUpdateReleaseIdentity: Codable, Equatable, Sendable {
   let tag: String
   let channel: ModUpdateChannel
@@ -280,10 +525,110 @@ struct ModUpdateRecoveryRecord: Codable, Equatable, Sendable {
   }
 }
 
-struct ModUpdateRecoveryChoice: Equatable, Sendable {
-  let record: ModUpdateRecoveryRecord
-  let digest: String
-  var tag: String { record.previous?.release.tag ?? "" }
+struct ModUpdateRecoveryChoice: Equatable, Identifiable, Sendable {
+  let current: ModUpdateFileIdentity
+  let currentSha256: String
+  let game: ModUpdateFileIdentity
+  let backup: ModUpdateStoredApp
+  let team: String
+  var tag: String { backup.release.tag }
+  var id: String { backup.identity.path + ":" + backup.sha256 }
+
+  static func ordered(_ choices: [Self], currentSha256: String) -> [Self] {
+    choices.sorted {
+      let leftSame = $0.backup.sha256 == currentSha256, rightSame = $1.backup.sha256 == currentSha256
+      if leftSame != rightSame { return !leftSame }
+      if let left = try? ModUpdateVersion(tag: $0.tag, channel: $0.backup.release.channel),
+        let right = try? ModUpdateVersion(tag: $1.tag, channel: $1.backup.release.channel), left != right {
+        return left > right
+      }
+      return $0.id < $1.id
+    }
+  }
+
+  static func previousToRetain(currentSha256: String, replaced: ModUpdateStoredApp?,
+    retained: ModUpdateStoredApp?) -> ModUpdateStoredApp? {
+    // Inputs have already passed full publisher/content verification. This only
+    // chooses which observed backup to describe; it does not authorize restore.
+    if let replaced, replaced.sha256 != currentSha256 { return replaced }
+    if let retained, retained.sha256 != currentSha256 { return retained }
+    return replaced
+  }
+}
+
+// One presentation choice keeps published downloads distinct from observed local
+// backups. Labels and ordering never authorize an installation or a restore.
+enum ModUpdateMaintenanceChoice: Equatable, Identifiable, Sendable {
+  case published(ModUpdateReleaseChoice)
+  case saved(ModUpdateRecoveryChoice)
+
+  static let firstUnifiedStable = try! ModUpdateVersion(tag: "v2.9.0", channel: .release)
+  static func canRecommend(tag: String, channel: ModUpdateChannel) -> Bool {
+    guard channel == .release, let version = try? ModUpdateVersion(tag: tag, channel: channel) else { return false }
+    return version >= firstUnifiedStable
+  }
+  static func usesOlderLauncher(tag: String, channel: ModUpdateChannel) -> Bool {
+    guard let version = try? ModUpdateVersion(tag: tag, channel: channel) else { return false }
+    // The v2.9.0 release candidates already contain the unified launcher.
+    return version.legacy || version.numbers.lexicographicallyPrecedes(firstUnifiedStable.numbers)
+  }
+  var id: String {
+    switch self {
+    case .published(let release): return "release:" + release.channel.rawValue + ":" + release.tag
+    case .saved(let backup): return "saved:" + backup.id
+    }
+  }
+  var tag: String {
+    switch self {
+    case .published(let release): return release.tag
+    case .saved(let backup): return backup.tag
+    }
+  }
+  var channel: ModUpdateChannel {
+    switch self {
+    case .published(let release): return release.channel
+    case .saved(let backup): return backup.backup.release.channel
+    }
+  }
+  var label: String {
+    let version = ModUpdateCandidate.displayTag(tag, channel: channel)
+    switch self {
+    case .published(let release): return version + (release.recommended ? " · Recommended" : "")
+    case .saved(let backup):
+      return version + " · Saved on this Mac · Build " + backup.backup.release.buildRun
+        + " · " + String(backup.backup.sha256.prefix(8))
+    }
+  }
+  var notesText: String {
+    if case .published(let release) = self { return release.notesText }
+    return ModUpdateReleaseHistory.missingReleaseNotes
+  }
+  var sourceText: String {
+    switch self {
+    case .published(let release):
+      return release.publishedAt.isEmpty ? "Published release · downloads when you choose to install."
+        : "Published: " + release.publishedAt
+    case .saved: return "Signed backup on this Mac · no download needed."
+    }
+  }
+  func actionLabel(installedTag: String, installedChannel: ModUpdateChannel?) -> String {
+    if case .saved = self { return "Restore from this Mac" }
+    guard let installedChannel,
+      let current = try? ModUpdateVersion(tag: installedTag, channel: installedChannel),
+      let selected = try? ModUpdateVersion(tag: tag, channel: channel) else { return "Install" }
+    if selected < current { return "Install older version" }
+    return selected == current ? "Reinstall" : "Update"
+  }
+  static func available(releases: [ModUpdateReleaseChoice], backups: [ModUpdateRecoveryChoice],
+    includePrereleases: Bool) -> [Self] {
+    let published = releases.map { release -> Self in
+      var choice = release
+      choice.recommended = choice.recommended && canRecommend(tag: choice.tag, channel: choice.channel)
+      return .published(choice)
+    }
+    return (published + backups.map(Self.saved))
+      .filter { includePrereleases || $0.channel != .pre }
+  }
 }
 
 #if os(macOS)
@@ -374,7 +719,7 @@ final class ModUpdateTransfer: NSObject, URLSessionDownloadDelegate, @unchecked 
   static func allowed(_ url: URL?) -> Bool {
     guard let url, url.scheme == "https", url.user == nil, url.password == nil,
       url.port == nil || url.port == 443 else { return false }
-    return ["raw.githubusercontent.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(url.host ?? "")
+    return ["raw.githubusercontent.com", "api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(url.host ?? "")
   }
 
   func fetch(_ url: URL) async throws -> URL {
@@ -457,6 +802,21 @@ struct ModUpdatePrepared: Sendable {
   let recoveryChoice: ModUpdateRecoveryChoice?
 }
 
+struct ModUpdateInstallResult: Sendable {
+  let backup: URL
+  let recoveryWarning: String
+}
+
+struct ModUpdateDiskObservation: Codable, Sendable {
+  var state = "unavailable"
+  var tag = ""
+  var source = ""
+  var sha256 = ""
+  var signedPublisher = false
+  var restoreAvailable = false
+  var details = ""
+}
+
 enum ModUpdateSystem {
   static let bundleID = "com.stfcmod.startrekpatch"
   static let officialTeam = ModUpdateCandidate.publisherTeam
@@ -515,6 +875,36 @@ enum ModUpdateSystem {
     guard team == officialTeam else { throw ModUpdateFailure("The launcher publisher is not the recognized update publisher.") }
     try verify(app, team: team)
     return team
+  }
+
+  // Explicit repair authenticates the running host separately from damaged bundle
+  // resources. This does not relax validation of any app we install or execute.
+  static func runningPublisher(_ app: URL) throws -> String {
+    var code: SecCode?; var requirement: SecRequirement?
+    let expression = "anchor apple generic and identifier \"\(bundleID)\" and certificate leaf[subject.OU] = \"\(officialTeam)\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and notarized"
+    guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+      SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess, let requirement,
+      SecCodeCheckValidity(code, [], requirement) == errSecSuccess else {
+      throw ModUpdateFailure("Repair requires a running signed launcher from the recognized publisher.")
+    }
+    var staticCode: SecStaticCode?; var information: CFDictionary?
+    guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+      SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+      let dictionary = information as? [String: Any],
+      dictionary[kSecCodeInfoTeamIdentifier as String] as? String == officialTeam,
+      dictionary[kSecCodeInfoIdentifier as String] as? String == bundleID,
+      let executable = dictionary[kSecCodeInfoMainExecutable as String] as? URL,
+      executable.resolvingSymlinksInPath().standardizedFileURL
+        == app.appendingPathComponent("Contents/MacOS/macOSLauncher").standardizedFileURL,
+      Bundle.main.bundleURL.standardizedFileURL == app else {
+      throw ModUpdateFailure("The running repair host does not match the selected launcher path.")
+    }
+    return officialTeam
+  }
+
+  static func baselinePublisher(_ app: URL, explicitRepair: Bool) throws -> String {
+    if explicitRepair { return try runningPublisher(app) }
+    return try signedTeam(app)
   }
 
   static func verify(_ app: URL, team: String) throws {
@@ -603,6 +993,29 @@ enum ModUpdateSystem {
     return release
   }
 
+  static func observeInstalled(_ app: URL, game: URL) -> ModUpdateDiskObservation {
+    var result = ModUpdateDiskObservation()
+    do {
+      _ = try ModUpdateFileIdentity(app)
+      _ = try ModUpdateFileIdentity(game)
+      result.sha256 = try bundleHash(app)
+      result.state = "unrecognized"
+      let team = try signedTeam(app)
+      result.signedPublisher = true
+      result.state = "signed"
+      let release = try installedRelease(app, team: team)
+      result.tag = release.tag; result.source = release.source
+      result.details = "Installed: \(ModUpdateCandidate.displayTag(release.tag, channel: release.channel)). This launcher’s signature and contents have been checked."
+    } catch { result.details = error.localizedDescription }
+    result.restoreAvailable = (try? recovery(app, game: game)) != nil
+    if result.restoreAvailable && !result.signedPublisher {
+      result.details += " A signed backup is available to restore."
+    } else if !result.restoreAvailable {
+      result.details += " No usable local backup was found. You can reinstall a signed release."
+    }
+    return result
+  }
+
   // Signature validation covers executable/resource seals; this deterministic digest also binds
   // the retained bundle bytes and link names to the exact successful transaction.
   static func bundleHash(_ app: URL) throws -> String {
@@ -677,13 +1090,29 @@ enum ModUpdateSystem {
     return Data(bytes)
   }
 
-  static func publishRecovery(_ record: ModUpdateRecoveryRecord, app: URL) throws {
+  static func publishRecovery(_ record: ModUpdateRecoveryRecord, app: URL, preservingExistingIn preservation: URL? = nil) throws {
     let target = recoveryURL(app)
     var existing = stat()
+    var hadExisting = false
     if lstat(target.path, &existing) == 0 {
-      let old = try JSONDecoder().decode(ModUpdateRecoveryRecord.self, from: readRecoveryData(target))
-      try old.validate(appPath: app.path, gamePath: old.game.path)
-      guard old.team == officialTeam else { throw ModUpdateFailure("An unrecognized recovery record was preserved.") }
+      hadExisting = true
+      let oldData = try readRecoveryData(target)
+      if let preservation {
+        // Only bounded, owned regular bytes reach this branch. Preserve their
+        // contents without trusting stale metadata as installation authority.
+        let saved = preservation.appendingPathComponent("previous-recovery-record.json")
+        try oldData.write(to: saved, options: .withoutOverwriting)
+        guard chmod(saved.path, S_IRUSR | S_IWUSR) == 0 else {
+          throw ModUpdateFailure("The preserved recovery record could not be made private.")
+        }
+        guard try readRecoveryData(saved) == oldData else {
+          throw ModUpdateFailure("The previous recovery record could not be preserved exactly.")
+        }
+      } else {
+        let old = try JSONDecoder().decode(ModUpdateRecoveryRecord.self, from: oldData)
+        try old.validate(appPath: app.path, gamePath: old.game.path)
+        guard old.team == officialTeam else { throw ModUpdateFailure("An unrecognized recovery record was preserved.") }
+      }
     } else if errno != ENOENT {
       throw ModUpdateFailure("The existing recovery record cannot be inspected safely.")
     }
@@ -712,6 +1141,16 @@ enum ModUpdateSystem {
     let parent = open(target.deletingLastPathComponent().path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
     guard parent >= 0 else { throw ModUpdateFailure("The recovery record directory is unavailable.") }
     defer { close(parent) }
+    var observed = stat()
+    if hadExisting {
+      guard lstat(target.path, &observed) == 0, observed.st_dev == existing.st_dev, observed.st_ino == existing.st_ino,
+        observed.st_size == existing.st_size, observed.st_mtimespec.tv_sec == existing.st_mtimespec.tv_sec,
+        observed.st_mtimespec.tv_nsec == existing.st_mtimespec.tv_nsec else {
+        throw ModUpdateFailure("The recovery record changed during publication; it was preserved.")
+      }
+    } else if lstat(target.path, &observed) == 0 || errno != ENOENT {
+      throw ModUpdateFailure("A recovery record appeared during publication; it was preserved.")
+    }
     guard fsync(descriptor) == 0, rename(temporary.path, target.path) == 0 else {
       throw ModUpdateFailure("The new recovery record could not be published atomically.")
     }
@@ -720,43 +1159,80 @@ enum ModUpdateSystem {
     _ = fsync(parent)
   }
 
-  static func recovery(_ app: URL, game: URL, expected: ModUpdateRecoveryChoice? = nil) throws -> ModUpdateRecoveryChoice {
+  static func retainedAppPaths(_ app: URL) throws -> [URL] {
+    let parent = app.deletingLastPathComponent()
+    let entries = try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
+    guard entries.count <= 4096 else { throw ModUpdateFailure("The launcher folder has too many entries to inspect safely.") }
+    var result: [URL] = []
+    for entry in entries where ModUpdateRecoveryRecord.recoveryName(entry.lastPathComponent) {
+      var attributes = stat()
+      guard lstat(entry.path, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFDIR,
+        attributes.st_uid == geteuid(), attributes.st_mode & (S_IRWXG | S_IRWXO) == 0,
+        entry.resolvingSymlinksInPath().path == entry.path else { continue }
+      let retained = entry.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
+      var retainedAttributes = stat()
+      guard lstat(retained.path, &retainedAttributes) == 0,
+        retainedAttributes.st_mode & S_IFMT == S_IFDIR, retainedAttributes.st_uid == geteuid(),
+        retained.resolvingSymlinksInPath().path == retained.path else { continue }
+      result.append(retained)
+      guard result.count <= 128 else { throw ModUpdateFailure("Too many retained apps were found. Preserve them and move older recovery folders aside before checking again.") }
+    }
+    return result.sorted { $0.path < $1.path }
+  }
+
+  // Recovery history is advisory. Discover the actual retained apps so lost,
+  // stale or malformed records cannot make verified local bytes unreachable.
+  static func recoveryChoices(_ app: URL, game: URL) throws -> [ModUpdateRecoveryChoice] {
     try writableSelf(app)
-    let data = try readRecoveryData(recoveryURL(app))
-    let record = try ModUpdateRecoveryRecord.read(data, appPath: app.path, gamePath: game.path)
-    let choice = ModUpdateRecoveryChoice(record: record, digest: digest(data))
-    if let expected, choice != expected {
-      throw ModUpdateFailure("The previous version changed after confirmation. Review it again before restoring.")
+    let team = try runningPublisher(app)
+    let current = try ModUpdateFileIdentity(app)
+    let currentDigest = try bundleHash(app)
+    let target = try ModUpdateFileIdentity(game)
+    var choices: [ModUpdateRecoveryChoice] = []
+    var digests = Set<String>()
+    for retained in try retainedAppPaths(app) {
+      do {
+        let identity = try ModUpdateFileIdentity(retained)
+        guard identity.device == current.device else { continue }
+        let release = try installedRelease(retained, team: team)
+        let sha256 = try bundleHash(retained)
+        try validateContents(retained, release: release, team: team)
+        guard try identity.matches(retained), digests.insert(sha256).inserted else { continue }
+        choices.append(ModUpdateRecoveryChoice(current: current, currentSha256: currentDigest, game: target,
+          backup: ModUpdateStoredApp(identity: identity, release: release, sha256: sha256), team: team))
+      } catch { continue } // An incomplete or invalid retained copy is preserved, never executed.
     }
-    guard record.team == officialTeam, let previous = record.previous,
-      try record.current.identity.matches(app), try record.game.matches(game),
-      try signedTeam(app) == record.team else {
-      throw ModUpdateFailure("There is no compatible previous version for this installed app and game.")
+    guard try current.matches(app), try target.matches(game), try bundleHash(app) == currentDigest else {
+      throw ModUpdateFailure("The launcher or selected installation changed during local backup inspection.")
     }
-    try validateContents(app, release: record.current.release, team: record.team)
-    guard try bundleHash(app) == record.current.sha256 else { throw ModUpdateFailure("The installed app changed after the recorded update.") }
-    let backup = URL(fileURLWithPath: previous.identity.path, isDirectory: true)
-    guard backup.resolvingSymlinksInPath().path == backup.path,
-      try previous.identity.matches(backup), try bundleHash(backup) == previous.sha256 else {
-      throw ModUpdateFailure("The previous app is missing or changed; it was not selected for restore.")
+    return ModUpdateRecoveryChoice.ordered(choices, currentSha256: currentDigest)
+  }
+
+  static func recovery(_ app: URL, game: URL, expected: ModUpdateRecoveryChoice? = nil) throws -> ModUpdateRecoveryChoice {
+    let choices = try recoveryChoices(app, game: game)
+    if let expected {
+      guard choices.contains(expected) else {
+        throw ModUpdateFailure("The launcher, selected installation or local backup changed after confirmation. Review it again before restoring.")
+      }
+      return expected
     }
-    try validateContents(backup, release: previous.release, team: record.team)
+    guard let choice = choices.first else { throw ModUpdateFailure("No usable local backup was found. You can reinstall a signed release.") }
     return choice
   }
 
   static func prepareRecovery(_ app: URL, game: URL, choice: ModUpdateRecoveryChoice) throws -> ModUpdatePrepared {
     let verified = try recovery(app, game: game, expected: choice)
-    guard let previous = verified.record.previous else { throw ModUpdateFailure("No previous verified version is available.") }
+    let previous = verified.backup
     let workspace = try ModUpdateOwnedDirectory(parent: FileManager.default.temporaryDirectory, prefix: "stfc-mod-restore-")
     var retained = false
     defer { if !retained { try? workspace.removeIfOwned() } }
     let copy = workspace.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
     try FileManager.default.copyItem(at: URL(fileURLWithPath: previous.identity.path), to: copy)
-    try validateContents(copy, release: previous.release, team: verified.record.team)
+    try validateContents(copy, release: previous.release, team: verified.team)
     guard try bundleHash(copy) == previous.sha256 else { throw ModUpdateFailure("The restore copy changed during preparation.") }
     retained = true
     return ModUpdatePrepared(workspace: workspace, app: copy, release: previous.release,
-      team: verified.record.team, recoveryChoice: verified)
+      team: verified.team, recoveryChoice: verified)
   }
 
   static func safeTree(_ app: URL) throws {
@@ -847,8 +1323,9 @@ enum ModUpdateSystem {
   }
 
   static func install(_ prepared: ModUpdatePrepared, app: URL, original: ModUpdateFileIdentity,
-    originalInfoHash: String, game: URL, target: ModUpdateFileIdentity,
-    checkGameClosed: @Sendable () async throws -> Void) async throws -> URL {
+    originalBundleHash: String, game: URL, target: ModUpdateFileIdentity,
+    explicitRepair: Bool = false,
+    checkGameClosed: @Sendable () async throws -> Void) async throws -> ModUpdateInstallResult {
     #if PROFILES_PREVIEW
     let reservation = try InstallationReservation.acquire(gameDirectory: game.appendingPathComponent("Contents/MacOS", isDirectory: true), forUpdate: true)
     defer { reservation.release() }
@@ -858,14 +1335,19 @@ enum ModUpdateSystem {
     guard descriptor >= 0 else { throw ModUpdateFailure("Could not reserve this launcher for replacement.") }
     defer { close(descriptor) }
     guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { throw ModUpdateFailure("Another launcher update is active.") }
-    guard try original.matches(app), try target.matches(game), try signedTeam(app) == prepared.team,
-      try hash(app.appendingPathComponent("Contents/Info.plist")) == originalInfoHash else {
+    guard try original.matches(app), try target.matches(game),
+      try baselinePublisher(app, explicitRepair: explicitRepair) == prepared.team,
+      try bundleHash(app) == originalBundleHash else {
       throw ModUpdateFailure("The launcher or selected installation changed. Check for updates again.")
     }
     if let choice = prepared.recoveryChoice { _ = try recovery(app, game: game, expected: choice) }
     try await checkGameClosed()
     let oldRelease = try? installedRelease(app, team: prepared.team)
     let oldDigest = try bundleHash(app)
+    // History is refreshed from verified bytes, including retained copies that
+    // outlived a failed record publication. Never replace A with B as the only
+    // offered backup when repairing B with the identical B payload.
+    let retainedDistinct = (try? recoveryChoices(app, game: game))?.first(where: { $0.backup.sha256 != oldDigest })?.backup
     let parent = app.deletingLastPathComponent()
     let staging = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
     var retainRecovery = false
@@ -876,7 +1358,8 @@ enum ModUpdateSystem {
     try validateContents(staged, release: prepared.release, team: prepared.team)
     let stagedIdentity = try ModUpdateFileIdentity(staged)
     guard try original.matches(app), try target.matches(game),
-      try hash(app.appendingPathComponent("Contents/Info.plist")) == originalInfoHash else {
+      try bundleHash(app) == originalBundleHash,
+      try baselinePublisher(app, explicitRepair: explicitRepair) == prepared.team else {
       throw ModUpdateFailure("The update target changed while staging.")
     }
     if let choice = prepared.recoveryChoice { _ = try recovery(app, game: game, expected: choice) }
@@ -899,11 +1382,37 @@ enum ModUpdateSystem {
       }
       let current = ModUpdateStoredApp(identity: try ModUpdateFileIdentity(app), release: prepared.release,
         sha256: try bundleHash(app))
+      let immediatePrevious = previous
+      previous = ModUpdateRecoveryChoice.previousToRetain(currentSha256: current.sha256,
+        replaced: previous, retained: retainedDistinct)
+      var recoveryDirectory = staging.url.lastPathComponent
+      var recoveryWarning = ""
+      if let retainedPrevious = previous, retainedPrevious.identity.path != staged.path {
+        let retainedURL = URL(fileURLWithPath: retainedPrevious.identity.path, isDirectory: true)
+        do {
+          try validateContents(retainedURL, release: retainedPrevious.release, team: prepared.team)
+          guard try retainedPrevious.identity.matches(retainedURL), try bundleHash(retainedURL) == retainedPrevious.sha256 else {
+            throw ModUpdateFailure("The distinct local backup changed during repair.")
+          }
+          recoveryDirectory = retainedURL.deletingLastPathComponent().lastPathComponent
+        } catch {
+          // A good replacement must not be rolled back solely because advisory
+          // history or an older backup became unavailable after commit.
+          recoveryWarning = "The older distinct backup was not recorded: \(error.localizedDescription)"
+          previous = immediatePrevious
+        }
+      }
       let record = ModUpdateRecoveryRecord(schema: 1, repository: ModUpdateCandidate.repository,
         game: try ModUpdateFileIdentity(game), current: current, previous: previous,
-        recoveryDirectory: staging.url.lastPathComponent, team: prepared.team)
-      try publishRecovery(record, app: app)
-      return staged
+        recoveryDirectory: recoveryDirectory, team: prepared.team)
+      do { try publishRecovery(record, app: app, preservingExistingIn: staging.url) }
+      catch {
+        // The newly installed app and retained baseline were already observed
+        // and verified above. Unusable history must not roll back a good install.
+        if !recoveryWarning.isEmpty { recoveryWarning += "\n" }
+        recoveryWarning += "The signed launcher is installed, but recovery history could not be refreshed: \(error.localizedDescription)"
+      }
+      return ModUpdateInstallResult(backup: staged, recoveryWarning: recoveryWarning)
     } catch {
       guard try original.sameObject(staged), try stagedIdentity.sameObject(app) else {
         throw ModUpdateFailure("A concurrent app change prevented rollback. Recovery files were retained at \(staging.url.path).")
@@ -931,14 +1440,20 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   @Published private(set) var busy = false
   @Published private(set) var canCancel = false
   @Published private(set) var status = "Not checked"
-  @Published private(set) var details = "Check for a complete signed launcher update."
+  @Published private(set) var details = "Check for a newer mod launcher or choose a version below."
   @Published private(set) var progress: Double?
   @Published private(set) var candidate: ModUpdateCandidate?
   @Published private(set) var inspected = false
   @Published private(set) var installed = false
   @Published private(set) var applyProblem = ""
   @Published private(set) var previous: ModUpdateRecoveryChoice?
-  @Published private(set) var recoveryProblem = "No previous verified version is recorded."
+  @Published private(set) var localBackups: [ModUpdateRecoveryChoice] = []
+  @Published private(set) var recoveryProblem = "No backup is ready to restore yet."
+  @Published private(set) var releases: [ModUpdateReleaseChoice] = []
+  @Published private(set) var includePrereleases = false
+  @Published private(set) var historyProblem = "Recent releases have not been checked."
+  @Published private(set) var explicitRepair = false
+  @Published private(set) var checkSucceeded = false
   private var preparationIdentity = UUID()
   private var activeTransfer: ModUpdateTransfer?
   private var transferIdentity: UUID?
@@ -949,12 +1464,15 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   private var target: ModUpdateFileIdentity?
   private let app = Bundle.main.bundleURL.standardizedFileURL
   private var original: ModUpdateFileIdentity?
-  private var originalInfoHash: String?
+  private var originalBundleHash: String?
   private var trustedTeam: String?
   let channel = (Bundle.main.object(forInfoDictionaryKey: "STFCBuildChannel") as? String).flatMap(ModUpdateChannel.init(rawValue:))
   let installedTag = Bundle.main.object(forInfoDictionaryKey: "STFCReleaseTag") as? String ?? ""
-  private let installedSource = Bundle.main.object(forInfoDictionaryKey: "STFCSourceCommit") as? String ?? ""
-  private let installedRun = Bundle.main.object(forInfoDictionaryKey: "STFCBuildRunID") as? String ?? ""
+  var installedDisplay: String {
+    ModUpdateCandidate.installedDisplay(tag: installedTag,
+      buildChannel: Bundle.main.object(forInfoDictionaryKey: "STFCBuildChannel") as? String,
+      fallback: LauncherBuildIdentity.displayVersion)
+  }
 
   var canApply: Bool { inspected && !busy && !installed && applyProblem.isEmpty }
   var installChoice: ModUpdateInstallChoice? {
@@ -963,13 +1481,6 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   }
   var updateAvailable: Bool { candidate != nil && !installed }
   var canChangeSubscription: Bool { ModUpdatePreferences.channelSelectionEnabled && !busy && !installed && prepared == nil }
-  var primaryLabel: String {
-    if installed { return "Reopen" }
-    if busy { return "Working…" }
-    if inspected { return "Install" }
-    return candidate == nil ? "Check" : "Download"
-  }
-  var primaryEnabled: Bool { !busy && (installed || !inspected || canApply) }
   var releaseNotesURL: URL? {
     ModUpdateCandidate.releasePageURL(tag: candidate?.tag ?? installedTag, channel: candidate?.channel ?? channel)
   }
@@ -978,6 +1489,10 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       installedTag: installedTag, installedChannel: channel)
   }
   var needsOfficialDownloads: Bool { previous == nil || !recoveryProblem.isEmpty || !applyProblem.isEmpty }
+  var rollbackSelected: Bool {
+    guard let candidate, let channel, let installed = try? ModUpdateVersion(tag: installedTag, channel: channel) else { return false }
+    return candidate.version < installed
+  }
 
   private func report(_ status: String, _ details: String) {
     self.status = status; self.details = details
@@ -1018,76 +1533,188 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     ModUpdatePreferences.save(value)
     subscription = value
     candidate = nil; inspected = false; applyProblem = ""
-    target = nil; original = nil; originalInfoHash = nil; trustedTeam = nil
+    target = nil; original = nil; originalBundleHash = nil; trustedTeam = nil
     report("Not checked", "Check for updates on the selected channel.")
   }
 
-  private func validateRunningRelease(_ choice: ModUpdateRecoveryChoice) throws {
-    let current = choice.record.current.release
-    guard current.channel == channel, current.tag == installedTag,
-      current.source == installedSource, current.buildRun == installedRun else {
-      throw ModUpdateFailure("The installed launcher changed or this running build has no signed release identity. Reopen it before restoring.")
+  func selectedGameChanged() {
+    guard !busy, !installed else { return }
+    let oldPreparation = prepared
+    prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = false
+    original = nil; originalBundleHash = nil; trustedTeam = nil; target = nil
+    previous = nil; localBackups = []; checkSucceeded = false
+    recoveryProblem = "Open Mod to look for a backup for the selected game."
+    report("Game selection changed", "Check for updates or prepare a signed reinstall for the selected game.")
+    if let oldPreparation {
+      _ = Task.detached { try? oldPreparation.workspace.removeIfOwned() }
     }
+  }
+
+  func selectLocalBackup(_ id: String) {
+    guard !busy, !installed else { return }
+    previous = localBackups.first(where: { $0.id == id })
   }
 
   func refreshRecovery(gameApp: URL?) async {
     guard !busy, !installed else { return }
-    previous = nil
+    previous = nil; localBackups = []
     guard let game = gameApp?.resolvingSymlinksInPath().standardizedFileURL else {
-      recoveryProblem = "Choose an installed game to check its previous version."
+      recoveryProblem = "Choose your installed game to look for a launcher backup."
       return
     }
     busy = true; defer { busy = false }
     let currentApp = app
     do {
-      let choice = try await Task.detached { try ModUpdateSystem.recovery(currentApp, game: game) }.value
-      try validateRunningRelease(choice)
-      previous = choice
-      recoveryProblem = ""
+      localBackups = try await Task.detached { try ModUpdateSystem.recoveryChoices(currentApp, game: game) }.value
+      previous = localBackups.first
+      recoveryProblem = localBackups.isEmpty ? "No usable local backup was found. You can reinstall a signed release." : ""
     } catch { recoveryProblem = error.localizedDescription }
   }
 
-  func check(gameApp: URL?) async {
+  func refreshHistory(includePrereleases requestedFilter: Bool? = nil) async {
+    guard !busy, !installed else { return }
+    busy = true; defer { busy = false }
+    if let requestedFilter, requestedFilter != includePrereleases {
+      includePrereleases = requestedFilter
+      releases = []
+      let oldPreparation = prepared
+      prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = false
+      original = nil; originalBundleHash = nil; trustedTeam = nil; target = nil
+      report("Release filter changed", "Choose and prepare a release before installing. Automatic update checks are unchanged.")
+      if let oldPreparation { try? await Task.detached { try oldPreparation.workspace.removeIfOwned() }.value }
+    }
+    cancelRequested = false
+    historyProblem = "Loading available releases…"
+    var feed: Data?
+    do {
+      feed = try await metadata(
+        URL(string: "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json")!, limit: 4096)
+    } catch is CancellationError {
+      historyProblem = "Release lookup cancelled. Refresh to try again."; return
+    } catch { /* Explicit history selection remains available if the recommendation is offline. */ }
+    do {
+      var pages = ModUpdateReleaseHistory.Pages()
+      var discoveryNote = ""
+      while !pages.complete {
+        try Task.checkCancellation()
+        if cancelRequested { throw CancellationError() }
+        guard pages.remainingBytes > 0 else {
+          throw ModUpdateFailure("Release history exceeds its supported byte bound.")
+        }
+        let page: Data
+        do {
+          page = try await metadata(URL(string: "https://api.github.com/repos/Guffawaffle/stfc-mod/releases?per_page=100&page=\(pages.nextPage)")!,
+            limit: Int64(pages.remainingBytes))
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+          guard feed != nil || pages.publishedCount > 0 else { throw error }
+          discoveryNote = "Release history is incomplete: page \(pages.nextPage) could not be retrieved within the ten-page / 8 MiB search limit. Showing available release choices. \(error.localizedDescription)"
+          break
+        }
+        try Task.checkCancellation()
+        if cancelRequested { throw CancellationError() }
+        try pages.append(page, recommendation: feed, includePrereleases: includePrereleases)
+      }
+      try Task.checkCancellation()
+      if cancelRequested { throw CancellationError() }
+      releases = try pages.select(recommendation: feed, includePrereleases: includePrereleases)
+      historyProblem = discoveryNote.isEmpty ? pages.discoveryNote : discoveryNote
+    } catch is CancellationError { historyProblem = "Release lookup cancelled. Refresh to try again." }
+    catch { historyProblem = error.localizedDescription }
+  }
+
+  private func captureCurrentBinding(gameApp: URL?) async throws {
+    guard explicitRepair || (channel.flatMap { try? ModUpdateVersion(tag: installedTag, channel: $0) } != nil) else {
+      throw ModUpdateFailure("This test launcher can show releases. Install a signed Release or Pre launcher to use normal updates.")
+    }
+    try ModUpdateSystem.writableSelf(app)
+    if !explicitRepair {
+      let currentInfo = try ModUpdateSystem.info(app)
+      for key in ["STFCReleaseTag", "STFCBuildChannel", "STFCSourceCommit", "STFCBuildRunID"] {
+        guard let actual = currentInfo[key] as? String,
+          actual == Bundle.main.object(forInfoDictionaryKey: key) as? String else {
+          throw ModUpdateFailure("The installed launcher changed on disk. Reopen it before checking again.")
+        }
+      }
+    }
+    original = try ModUpdateFileIdentity(app)
+    originalBundleHash = try ModUpdateSystem.bundleHash(app)
+    let repairing = explicitRepair
+    let currentApp = app
+    trustedTeam = try await Task.detached { try ModUpdateSystem.baselinePublisher(currentApp, explicitRepair: repairing) }.value
+    target = gameApp.flatMap { try? ModUpdateFileIdentity($0) }
+    guard target != nil else { throw ModUpdateFailure("The configured game installation is unavailable. Select an installed game first.") }
+    #if !PROFILES_PREVIEW
+    throw ModUpdateFailure("This launcher can show releases, but it cannot install them. Install a signed Profiles-enabled launcher first.")
+    #endif
+  }
+
+  func selectRelease(_ tag: String, gameApp: URL?) async {
+    guard !busy, !installed else { return }
+    var requested = releases.first(where: { $0.tag == tag })
+    if requested == nil, checkSucceeded, !explicitRepair, let candidate, candidate.tag == tag,
+      ModUpdateMaintenanceChoice.canRecommend(tag: candidate.tag, channel: candidate.channel) {
+      // Check already validated this feed/manifest identity. Keep its explicit
+      // choice available if history was offline or has not caught up yet.
+      let checked = ModUpdateReleaseChoice(tag: candidate.tag, publishedAt: "", recommended: true,
+        channel: candidate.channel)
+      releases.append(checked)
+      requested = checked
+    }
+    guard let selection = requested else {
+      report("Select a release", "Refresh recent releases and choose one of the displayed signed release choices."); return
+    }
+    busy = true; defer { busy = false; progress = nil }
+    checkSucceeded = false
+    cancelRequested = false
+    if let prepared { try? await Task.detached { try prepared.workspace.removeIfOwned() }.value }
+    prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = true
+    original = nil; originalBundleHash = nil; trustedTeam = nil; target = nil
+    report("Checking \(tag)…", "Preparing an explicitly selected release. No game or launcher files are being replaced.")
+    do {
+      let manifest = URL(string: "https://github.com/Guffawaffle/stfc-mod/releases/download/\(tag)/release-manifest.json")!
+      candidate = try ModUpdateCandidate.read(await metadata(manifest), tag: tag, channel: selection.channel)
+      do { try await captureCurrentBinding(gameApp: gameApp) }
+      catch { applyProblem = error.localizedDescription; trustedTeam = nil }
+      let action = rollbackSelected ? "This selects an older release explicitly." : "Same-version reinstall is supported."
+      let preview = selection.channel == .pre ? "This is a prerelease for testing. " : ""
+      report("Reinstall selected · \(ModUpdateCandidate.displayTag(tag, channel: selection.channel))", "\(preview)\(action) Download to verify the complete launcher before confirming installation.")
+    } catch is CancellationError { report("Selection cancelled", "The installed launcher is unchanged.") }
+    catch { report("Release selection failed", error.localizedDescription) }
+  }
+
+  func check(gameApp: URL?, unifiedLauncher: Bool = false) async {
     guard !busy, !installed else { return }
     busy = true; defer { busy = false; progress = nil }
     cancelRequested = false
+    checkSucceeded = false
     if let prepared { try? await Task.detached { try prepared.workspace.removeIfOwned() }.value }
-    prepared = nil; candidate = nil; inspected = false; applyProblem = ""
-    original = nil; originalInfoHash = nil; trustedTeam = nil
+    prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = false
+    original = nil; originalBundleHash = nil; trustedTeam = nil
     target = gameApp.flatMap { try? ModUpdateFileIdentity($0) }
     report("Checking…", "Checking the \(subscription == .pre ? "Pre-release" : "Release") channel.")
     do {
       let feedURL = URL(string: "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json")!
       let feed = try await metadata(feedURL, limit: 4096)
       let selection = try ModUpdateCandidate.select(in: feed, subscription: subscription)
+      if unifiedLauncher && ModUpdateMaintenanceChoice.usesOlderLauncher(tag: selection.tag, channel: selection.channel) {
+        checkSucceeded = true
+        report("Choose a version", "The release feed has no newer unified launcher to recommend yet. You can explicitly choose an older signed version below; it uses older launcher controls.")
+        return
+      }
       if !selection.isNewer(than: installedTag, channel: channel) {
-        report("Up to date", "No newer version is available on this subscription. Installed: \(LauncherBuildIdentity.displayVersion).")
+        checkSucceeded = true
+        report("Up to date", "No newer version is available on this subscription. Installed: \(installedDisplay).")
         return
       }
       let manifestURL = URL(string: "https://github.com/Guffawaffle/stfc-mod/releases/download/\(selection.tag)/release-manifest.json")!
       let update = try ModUpdateCandidate.read(await metadata(manifestURL), tag: selection.tag, channel: selection.channel)
       candidate = update
       do {
-        guard let channel, (try? ModUpdateVersion(tag: installedTag, channel: channel)) != nil else {
-          throw ModUpdateFailure("Inspection only: this build has no installed Release or Pre identity.")
-        }
-        try ModUpdateSystem.writableSelf(app)
-        let currentInfo = try ModUpdateSystem.info(app)
-        for key in ["STFCReleaseTag", "STFCBuildChannel", "STFCSourceCommit"] {
-          guard let actual = currentInfo[key] as? String,
-            actual == Bundle.main.object(forInfoDictionaryKey: key) as? String else {
-            throw ModUpdateFailure("The installed launcher changed on disk. Reopen it before checking again.")
-          }
-        }
-        original = try ModUpdateFileIdentity(app)
-        originalInfoHash = try ModUpdateSystem.hash(app.appendingPathComponent("Contents/Info.plist"))
-        trustedTeam = try await Task.detached { try ModUpdateSystem.signedTeam(Bundle.main.bundleURL.standardizedFileURL) }.value
-        guard target != nil else { throw ModUpdateFailure("The configured game installation is unavailable. Check again after selecting an installed game.") }
-        #if !PROFILES_PREVIEW
-        throw ModUpdateFailure("This build has no installation reservation support. Inspection is available; applying is blocked.")
-        #endif
+        try await captureCurrentBinding(gameApp: gameApp)
       } catch { applyProblem = error.localizedDescription; trustedTeam = nil }
-      report("Update available · \(update.tag)", "Download to verify the complete launcher before installing.")
+      report("Update available · \(ModUpdateCandidate.displayTag(update.tag, channel: update.channel))", "Download to verify the complete launcher before installing.")
+      checkSucceeded = true
     } catch is CancellationError { report("Check cancelled", "Choose Check to try again. The installed launcher is unchanged.") }
     catch { report("Check failed", error.localizedDescription) }
   }
@@ -1109,6 +1736,9 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       let team = trustedTeam ?? ModUpdateSystem.officialTeam
       prepared = try await Task.detached { try ModUpdateSystem.prepare(file, candidate: candidate, team: team) }.value
       inspected = true
+      // A CLI-prepared RC is already an explicit selection. Show that selection
+      // in the shared picker without changing the automatic update subscription.
+      if candidate.channel == .pre { includePrereleases = true }
       report(applyProblem.isEmpty ? "Ready to install" : "Inspection only",
         "\(candidate.tag) verified. Quit the selected game before installing.\n\n" + applyProblem)
     } catch is CancellationError { report("Download cancelled", "Choose Download to try again. The installed launcher is unchanged.") }
@@ -1116,8 +1746,9 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   }
 
   private func performInstall(_ prepared: ModUpdatePrepared, original: ModUpdateFileIdentity,
-    originalInfoHash: String, target: ModUpdateFileIdentity,
-    resolveGame: @escaping @MainActor () throws -> URL) async throws -> URL {
+    originalBundleHash: String, target: ModUpdateFileIdentity,
+    explicitRepair: Bool = false,
+    resolveGame: @escaping @MainActor () throws -> URL) async throws -> ModUpdateInstallResult {
       let currentGame = try resolveGame().resolvingSymlinksInPath().standardizedFileURL
       guard try target.matches(currentGame) else { throw ModUpdateFailure("The configured game changed. Check for updates again.") }
       let closed: @Sendable () async throws -> Void = {
@@ -1140,8 +1771,8 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       }
       let currentApp = app
       return try await Task.detached {
-        try await ModUpdateSystem.install(prepared, app: currentApp, original: original, originalInfoHash: originalInfoHash,
-          game: currentGame, target: target, checkGameClosed: closed)
+        try await ModUpdateSystem.install(prepared, app: currentApp, original: original, originalBundleHash: originalBundleHash,
+          game: currentGame, target: target, explicitRepair: explicitRepair, checkGameClosed: closed)
       }.value
   }
 
@@ -1151,14 +1782,15 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       report("Review update", "The prepared update changed. Review it and choose Install again.")
       return
     }
-    guard canApply, let prepared, let original, let originalInfoHash, let target else { return }
+    guard canApply, let prepared, let original, let originalBundleHash, let target else { return }
     busy = true; defer { busy = false }
     report("Installing…", "Installing the verified launcher.")
     do {
-      let backup = try await performInstall(prepared, original: original, originalInfoHash: originalInfoHash,
-        target: target, resolveGame: resolveGame)
+      let result = try await performInstall(prepared, original: original, originalBundleHash: originalBundleHash,
+        target: target, explicitRepair: explicitRepair, resolveGame: resolveGame)
       installed = true
-      report("Installed \(prepared.release.tag)", "Reopen the launcher to use it. The previous launcher is kept at \(backup.path).")
+      report("Installed \(ModUpdateCandidate.displayTag(prepared.release.tag, channel: prepared.release.channel))", "Reopen the launcher to use it. The previous launcher is kept at \(result.backup.path)."
+        + (result.recoveryWarning.isEmpty ? "" : "\n\n" + result.recoveryWarning))
       try? await Task.detached { try prepared.workspace.removeIfOwned() }.value
       self.prepared = nil
     } catch { report("Install blocked", error.localizedDescription) }
@@ -1167,21 +1799,21 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   func restore(_ selection: ModUpdateRecoveryChoice, resolveGame: @escaping @MainActor () throws -> URL) async {
     guard !busy, !installed else { return }
     busy = true; defer { busy = false }
-    report("Checking restore…", "Revalidating \(selection.tag) and this installation before restoring.")
+    report("Checking restore…", "Revalidating \(ModUpdateCandidate.displayTag(selection.tag, channel: selection.backup.release.channel)) and this installation before restoring.")
     do {
-      try validateRunningRelease(selection)
       let game = try resolveGame().resolvingSymlinksInPath().standardizedFileURL
       let currentApp = app
       let copy = try await Task.detached { try ModUpdateSystem.prepareRecovery(currentApp, game: game, choice: selection) }.value
       defer { _ = Task.detached { try? copy.workspace.removeIfOwned() } }
-      let original = try ModUpdateFileIdentity(app)
-      let originalInfoHash = try ModUpdateSystem.hash(app.appendingPathComponent("Contents/Info.plist"))
-      let target = try ModUpdateFileIdentity(game)
+      let original = selection.current
+      let originalBundleHash = selection.currentSha256
+      let target = selection.game
       report("Restoring…", "Restoring verified \(copy.release.tag).")
-      let backup = try await performInstall(copy, original: original, originalInfoHash: originalInfoHash,
-        target: target, resolveGame: resolveGame)
+      let result = try await performInstall(copy, original: original, originalBundleHash: originalBundleHash,
+        target: target, explicitRepair: true, resolveGame: resolveGame)
       installed = true
-      report("Restored \(copy.release.tag)", "Reopen the launcher to use it. The replaced version is kept at \(backup.path).")
+      report("Restored \(ModUpdateCandidate.displayTag(copy.release.tag, channel: copy.release.channel))", "Reopen the launcher to use it. The replaced version is kept at \(result.backup.path)."
+        + (result.recoveryWarning.isEmpty ? "" : "\n\n" + result.recoveryWarning))
     } catch {
       recoveryProblem = error.localizedDescription
       report("Restore blocked", error.localizedDescription)
@@ -1200,35 +1832,95 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   }
 }
 
+enum ModUpdatePanelPresentation: Equatable { case sheet, embedded }
+
+@MainActor
 struct ModUpdatePanel: View {
   @Environment(\.dismiss) private var dismiss
   @ObservedObject var update: ModUpdateController
   let gameApp: @MainActor () throws -> URL
+  var closeWindow: (() -> Void)? = nil
+  var presentation: ModUpdatePanelPresentation = .sheet
   @State private var confirmApply = false
   @State private var installSelection: ModUpdateInstallChoice?
   @State private var restoreSelection: ModUpdateRecoveryChoice?
+  @State private var confirmationAction = "Install"
   @State private var moreOptions = false
+  @State private var selectedChoiceID = ""
+
+  private var choices: [ModUpdateMaintenanceChoice] {
+    var releases = update.releases
+    // A command may have prepared an exact release outside the history window,
+    // or Check may find a stable release after history was last fetched. Keep
+    // that manifest identity visible; this adds no download or admission.
+    if let candidate = update.candidate,
+      update.inspected || (update.checkSucceeded
+        && ModUpdateMaintenanceChoice.canRecommend(tag: candidate.tag, channel: candidate.channel)),
+      !releases.contains(where: { $0.tag == candidate.tag && $0.channel == candidate.channel }) {
+      releases.append(ModUpdateReleaseChoice(tag: candidate.tag, publishedAt: "",
+        recommended: update.checkSucceeded && ModUpdateMaintenanceChoice.canRecommend(tag: candidate.tag, channel: candidate.channel),
+        channel: candidate.channel))
+    }
+    return ModUpdateMaintenanceChoice.available(releases: releases, backups: update.localBackups,
+      includePrereleases: update.includePrereleases)
+  }
+  private var selectedChoice: ModUpdateMaintenanceChoice? { choices.first { $0.id == selectedChoiceID } }
+  private var primaryLabel: String {
+    if update.installed { return "Reopen" }
+    if update.busy { return "Working…" }
+    return selectedChoice?.actionLabel(installedTag: update.installedTag, installedChannel: update.channel)
+      ?? "Choose a version"
+  }
+  private var primaryEnabled: Bool {
+    guard !update.busy else { return false }
+    if update.installed { return true }
+    guard let selectedChoice else { return false }
+    if case .published = selectedChoice, update.inspected, update.candidate?.tag == selectedChoice.tag {
+      return update.canApply
+    }
+    return true
+  }
+  private var notesPageURL: URL? {
+    guard let selectedChoice else { return nil }
+    return ModUpdateCandidate.releasePageURL(tag: selectedChoice.tag, channel: selectedChoice.channel)
+  }
+  private var installationStatus: String {
+    var paragraphs = [update.details]
+    if !update.applyProblem.isEmpty { paragraphs.insert(update.applyProblem, at: 0) }
+    if !update.historyProblem.isEmpty { paragraphs.append(update.historyProblem) }
+    if !update.recoveryProblem.isEmpty { paragraphs.append(update.recoveryProblem) }
+    if update.candidate?.channel == .pre && !update.includePrereleases {
+      paragraphs.append("Turn on Include prereleases to choose the preview found by the update check.")
+    }
+    if update.channel == nil {
+      paragraphs.append("This build can show signed releases. Choose a version to check whether it can be installed here.")
+    }
+    return paragraphs.joined(separator: "\n\n")
+  }
 
   var body: some View {
+    Group {
+      if presentation == .sheet { panel.interactiveDismissDisabled(update.busy) }
+      else { panel }
+    }
+  }
+
+  private var panel: some View {
     VStack(alignment: .leading, spacing: 14) {
-      Text("Mod update").font(.title2.bold())
+      Text("Mod").font(.title2.bold())
+        .frame(height: 28, alignment: .leading)
       HStack(alignment: .center) {
         VStack(alignment: .leading, spacing: 4) {
-          Text(LauncherBuildIdentity.displayVersion).foregroundStyle(.secondary)
-          Text(update.status).accessibilityAddTraits(.updatesFrequently)
+          Text(update.installedDisplay).foregroundStyle(.secondary).lineLimit(1)
+          Text(update.status).lineLimit(2).help(update.status)
+            .accessibilityAddTraits(.updatesFrequently)
         }
         Spacer()
-        Button(update.primaryLabel) {
-          if update.installed { update.reopen() }
-          else if update.inspected {
-            restoreSelection = nil
-            installSelection = update.installChoice
-            confirmApply = installSelection != nil
-          }
-          else if update.candidate != nil { Task { await update.download() } }
-          else { Task { await update.check(gameApp: try? gameApp()) } }
-        }.disabled(!update.primaryEnabled).keyboardShortcut(.defaultAction)
+        Button(action: performSelectedAction) {
+          Text(primaryLabel).frame(width: 154)
+        }.disabled(!primaryEnabled).keyboardShortcut(.defaultAction)
       }
+      .frame(height: 58)
       if ModUpdatePreferences.channelSelectionEnabled {
         Picker("Update channel", selection: Binding(get: { update.subscription }, set: { update.setSubscription($0) })) {
           Text("Release").tag(ModUpdateChannel.release)
@@ -1237,72 +1929,196 @@ struct ModUpdatePanel: View {
         Text(update.subscription == .pre ? "Includes stable releases and newer previews." : "Stable releases only.")
           .font(.caption).foregroundStyle(.secondary)
       }
-      if let value = update.progress { ProgressView(value: value) }
-      else if update.busy { ProgressView().controlSize(.small) }
-      Text("Quit the selected game before installing. Profile data and settings are preserved.")
-        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      DisclosureGroup("More options", isExpanded: $moreOptions) {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 12) {
-            Text(update.details).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if !update.applyProblem.isEmpty { Text(update.applyProblem).font(.caption).foregroundStyle(.secondary) }
-            HStack {
-              if let url = update.releaseNotesURL { Link("Release notes", destination: url) }
-              Spacer()
-              Button("Check again") {
-                Task { await update.check(gameApp: try? gameApp()) }
-              }.disabled(update.busy || update.installed)
-            }
-            if update.channel == nil {
-              Text("Local, CI and DEV builds can inspect signed packages. Applying requires an installed signed Release or Pre launcher.")
-                .font(.caption).foregroundStyle(.secondary)
-            }
-            Divider()
-            if let previous = update.previous {
-              HStack {
-                Text("Previous: \(previous.tag)")
-                Spacer()
-                Button("Restore…") {
-                  installSelection = nil
-                  restoreSelection = previous
-                  confirmApply = true
-                }.disabled(update.busy || update.installed)
-              }
-            } else {
-              Text("No previous verified version").fontWeight(.medium)
-              Text(update.recoveryProblem).font(.caption).foregroundStyle(.secondary)
-            }
-            if update.needsOfficialDownloads {
-              Link("Official downloads", destination: update.officialDownloadsURL)
-              Text("If local restore is unavailable, download and reinstall a signed launcher. Your profiles are stored separately.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-          }.padding(.top, 8)
-        }.frame(maxHeight: 280)
+      ZStack {
+        if let value = update.progress { ProgressView(value: value) }
+        else if update.busy { ProgressView().controlSize(.small) }
+        else { Color.clear }
+      }.frame(height: 20)
+      Text("Choose a version below, then use the button above. Quit the selected game before confirming. Your profiles and settings stay in place.")
+        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        .frame(height: 34, alignment: .topLeading)
+      if presentation == .sheet {
+        DisclosureGroup("More options", isExpanded: $moreOptions) { maintenanceOptions }
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      } else {
+        maintenanceOptions
       }
       HStack {
-        if update.canCancel { Button("Cancel transfer") { update.cancel() }.keyboardShortcut(.cancelAction) }
+        Button("Cancel transfer") { update.cancel() }
+          .disabled(!update.canCancel).opacity(update.canCancel ? 1 : 0)
+          .accessibilityHidden(!update.canCancel).keyboardShortcut(.cancelAction)
         Spacer()
-        if update.busy { Button("Done") {}.disabled(true) }
-        else { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
-      }
+        if presentation == .sheet {
+          Button("Done") {
+            guard !update.busy else { return }
+            if let closeWindow { closeWindow() } else { dismiss() }
+          }.disabled(update.busy).keyboardShortcut(.cancelAction)
+        }
+      }.frame(height: 30)
     }
-    .padding(24).frame(width: 560)
-    .task { await update.refreshRecovery(gameApp: try? gameApp()) }
-    .alert(restoreSelection.map { "Restore \($0.tag)?" } ?? installSelection.map { "Install \($0.tag)?" } ?? "Install the verified mod update?", isPresented: $confirmApply) {
+    .padding(presentation == .sheet ? 24 : 0)
+    .frame(width: presentation == .sheet ? 560 : nil, height: presentation == .sheet ? 620 : nil)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .task {
+      await update.refreshRecovery(gameApp: try? gameApp())
+      if update.releases.isEmpty { await update.refreshHistory() }
+    }
+    .onChange(of: choices) { _, _ in reconcileSelection() }
+    .onAppear { reconcileSelection() }
+    .alert(restoreSelection.map { "Restore \(ModUpdateCandidate.displayTag($0.tag, channel: $0.backup.release.channel))?" }
+      ?? installSelection.map { "\(confirmationAction) \(ModUpdateCandidate.displayTag($0.tag, channel: update.candidate?.channel))?" }
+      ?? "Install the verified mod update?", isPresented: $confirmApply) {
       if let selection = restoreSelection {
         Button("Restore") { Task { await update.restore(selection, resolveGame: gameApp) } }
       } else if let selection = installSelection {
-        Button("Install") { Task { await update.apply(selection, resolveGame: gameApp) } }
+        Button(confirmationAction) { Task { await update.apply(selection, resolveGame: gameApp) } }
       }
       Button("Cancel", role: .cancel) {}
     } message: {
-      if restoreSelection != nil {
-        Text("Quit the selected game first. The previous signed launcher will be verified again and restored. Profile data and settings stay in place. An older version may not include these update controls.")
+      if let restoreSelection {
+        Text((restoreSelection.backup.release.channel == .pre ? "This is a prerelease for testing. " : "")
+          + (ModUpdateMaintenanceChoice.usesOlderLauncher(tag: restoreSelection.tag,
+            channel: restoreSelection.backup.release.channel) ? "This version uses older launcher controls. " : "")
+          + "Quit the selected game first. The saved signed launcher will be verified again and restored. Profile data and settings stay in place.")
+      } else if update.rollbackSelected {
+        Text((update.candidate?.channel == .pre ? "This is a prerelease for testing. " : "")
+          + (confirmationUsesOlderLauncher ? "This version uses older launcher controls. " : "")
+          + "This replaces \(update.installedDisplay) with the older \(ModUpdateCandidate.displayTag(installSelection?.tag ?? "selected release", channel: update.candidate?.channel)). Quit the selected game first. The complete signed launcher is verified again, and your current app is retained. Profile data and TOML files are preserved.")
       } else {
-        Text("Quit the selected game first. The launcher will replace its complete app and keep a backup. Reopen the launcher afterward. Your profile data and TOML files are preserved.")
+        Text((update.candidate?.channel == .pre ? "This is a prerelease for testing. " : "")
+          + (confirmationUsesOlderLauncher ? "This version uses older launcher controls. " : "")
+          + "Quit the selected game first. The launcher will replace its complete app and preserve the current contents, including damaged files. The replacement must be complete, signed and notarized by the recognized publisher. Reopen the launcher afterward. Your profile data and TOML files are preserved.")
       }
     }
+  }
+
+  private var confirmationUsesOlderLauncher: Bool {
+    guard let installSelection, let channel = update.candidate?.channel else { return false }
+    return ModUpdateMaintenanceChoice.usesOlderLauncher(tag: installSelection.tag, channel: channel)
+  }
+
+  private func reconcileSelection() {
+    if !choices.contains(where: { $0.id == selectedChoiceID }) {
+      selectedChoiceID = ""; installSelection = nil; restoreSelection = nil; confirmApply = false
+    }
+    // Reuse an explicit CLI preparation, never guess a local backup or a version
+    // from a numeric build label. Other openings start with Choose a version.
+    if selectedChoiceID.isEmpty, update.inspected, let candidate = update.candidate,
+      let choice = choices.first(where: {
+        if case .published = $0 { return $0.tag == candidate.tag && $0.channel == candidate.channel }
+        return false
+      }) { selectedChoiceID = choice.id }
+  }
+
+  private func performSelectedAction() {
+    guard !update.busy else { return }
+    if update.installed { update.reopen(); return }
+    guard let choice = selectedChoice else { return }
+    installSelection = nil; restoreSelection = nil
+    confirmationAction = choice.actionLabel(installedTag: update.installedTag, installedChannel: update.channel)
+    if case .saved(let backup) = choice {
+      restoreSelection = backup
+      confirmApply = true
+      return
+    }
+    Task { @MainActor in
+      if update.candidate?.tag != choice.tag || update.candidate?.channel != choice.channel
+        || (!update.inspected && !update.explicitRepair) {
+        // Choosing Install/Reinstall is explicit maintenance, including when a
+        // normal check could only inspect a damaged or local baseline.
+        await update.selectRelease(choice.tag, gameApp: try? gameApp())
+      }
+      guard selectedChoiceID == choice.id, update.candidate?.tag == choice.tag,
+        update.candidate?.channel == choice.channel else { return }
+      if !update.inspected { await update.download() }
+      guard selectedChoiceID == choice.id, update.candidate?.tag == choice.tag,
+        update.candidate?.channel == choice.channel, let prepared = update.installChoice else { return }
+      installSelection = prepared
+      confirmApply = true
+    }
+  }
+
+  private var maintenanceOptions: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        Text("Choose a version").fontWeight(.medium)
+          .frame(height: 22, alignment: .leading)
+        Toggle("Include prereleases", isOn: Binding(get: { update.includePrereleases }, set: { value in
+          selectedChoiceID = ""; installSelection = nil; restoreSelection = nil; confirmApply = false
+          Task { await update.refreshHistory(includePrereleases: value) }
+        })).disabled(update.busy || update.installed)
+        Text("Shows published and saved previews. Automatic update checks keep their current subscription.")
+          .font(.caption).foregroundStyle(.secondary)
+        Picker("Version", selection: Binding(get: { selectedChoiceID }, set: {
+          selectedChoiceID = $0; installSelection = nil; restoreSelection = nil; confirmApply = false
+        })) {
+          Text(choices.isEmpty ? "Refresh versions to see choices" : "Choose a version").tag("")
+          ForEach(choices) { choice in
+            Text(choice.label + (choice.tag == update.installedTag && choice.channel == update.channel
+              ? " · Installed version" : "")).tag(choice.id)
+          }
+        }
+        .frame(height: 30).disabled(update.busy || update.installed || choices.isEmpty)
+        HStack {
+          Button("Refresh versions") { Task { await update.refreshHistory() } }
+          Button("Refresh saved versions") { Task { await update.refreshRecovery(gameApp: try? gameApp()) } }
+          Spacer(minLength: 0)
+          Button("Check for updates") {
+            Task { @MainActor in
+              await update.check(gameApp: try? gameApp(), unifiedLauncher: true)
+              if let candidate = update.candidate,
+                ModUpdateMaintenanceChoice.canRecommend(tag: candidate.tag, channel: candidate.channel),
+                let choice = choices.first(where: {
+                  if case .published = $0 { return $0.tag == candidate.tag && $0.channel == candidate.channel }
+                  return false
+                }) { selectedChoiceID = choice.id }
+            }
+          }
+        }.frame(height: 28).disabled(update.busy || update.installed)
+        Text(selectedChoice?.sourceText ?? "Choose a published release or a signed version saved on this Mac.")
+        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        .frame(height: 16, alignment: .leading)
+        ScrollView {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("Installation status").font(.caption.weight(.semibold))
+            Text(verbatim: installationStatus).font(.caption).textSelection(.enabled)
+          }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        }.scrollIndicators(.visible).frame(height: 46)
+          .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+          .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+        Divider()
+        ScrollView {
+          VStack(alignment: .leading, spacing: 6) {
+            Text("Release notes").font(.caption.weight(.semibold))
+            if selectedChoice?.channel == .pre { Text("Pre-release for testing.").font(.caption).foregroundStyle(.secondary) }
+            Text(verbatim: selectedChoice?.notesText ?? ModUpdateReleaseHistory.missingReleaseNotes)
+              .font(.caption).textSelection(.enabled)
+          }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        }.scrollIndicators(.visible).frame(height: 92)
+          .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+          .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+        HStack {
+          if let url = notesPageURL { Link("Open release page", destination: url) }
+          else { Text("Open release page").foregroundStyle(.secondary) }
+          Spacer()
+          Link("Official downloads", destination: update.officialDownloadsURL)
+        }.frame(height: 28)
+        Divider()
+        ScrollView {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("Saved versions").font(.caption.weight(.semibold))
+            Text(update.localBackups.isEmpty ? update.recoveryProblem
+              : "Signed backups appear in the Version menu as Saved on this Mac. Restore checks the selected backup again and keeps your current launcher.")
+              .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+          }.frame(maxWidth: .infinity, alignment: .leading)
+        }.scrollIndicators(.visible).frame(height: 34)
+        Text("If a version cannot be installed here, use Official downloads to install a signed launcher. Your profiles are stored separately.")
+          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }.padding(.top, presentation == .sheet ? 8 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .scrollIndicators(.visible)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 #endif

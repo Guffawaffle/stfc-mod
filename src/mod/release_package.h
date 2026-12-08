@@ -4,6 +4,7 @@
 // hashes bind the download; the platform must additionally verify its pinned publisher.
 #include "release_index.h"
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -18,6 +19,8 @@ inline constexpr size_t           max_windows_update_bytes   = 128 * 1024 * 1024
 // Bounded HTTPS worker I/O shared by discovery and package downloads. Asset
 // redirects are restricted to GitHub's known HTTPS release hosts.
 std::string FetchReleaseBody(std::string url, size_t limit, bool asset_redirects = false);
+std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool asset_redirects,
+                                        const std::function<bool()>& cancelled);
 
 inline bool LowerHex(std::string_view value, size_t count)
 { return value.size() == count && value.find_first_not_of("0123456789abcdef") == std::string_view::npos; }

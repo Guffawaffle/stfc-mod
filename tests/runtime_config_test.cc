@@ -1,5 +1,6 @@
 #define CONFIG_RUNTIME_TEST "runtime_config_fixture.h"
 #include "../src/mod/runtime_config.cc"
+#include "runtime_config_frame_fixture.h"
 #include <algorithm>
 #include <cassert>
 #include <iterator>
@@ -42,9 +43,123 @@ void                             Reset()
   Config::reads                       = 0;
 }
 } // namespace
+
+void DeferredQuitDuringReload()
+{
+  const auto prepare = [](FrameCallbacks& callbacks) {
+    Reset();
+    frame_fixture::Reset(callbacks);
+    assert(runtime_config::SetSaveStatusObserver([] { ++frame_fixture::status_calls; }));
+    assert(callbacks.Register(fixture_update_callback, "RuntimeConfig"));
+    assert(callbacks.Register([] { ++frame_fixture::gameplay_calls; }, "Gameplay"));
+    fixture.work       = true;
+    fixture.failures   = true; // Shutdown polling must not call the status UI.
+    mod_state::settled = false;
+  };
+  {
+    FrameCallbacks callbacks;
+    prepare(callbacks);
+    assert(!WantsQuit([] { return true; }));
+    DispatchFixtureFrame();
+    assert(resumes == 0);
+    fixture.work = false;
+    DispatchFixtureFrame();
+    assert(resumes == 0); // Completed disk work is not native worker termination.
+    fixture.finished = true;
+    DispatchFixtureFrame();
+    assert(resumes == 0); // The independent mod-state writer must settle too.
+    mod_state::settled = true;
+    reload_call_depth  = 1;
+    DispatchFixtureFrame();
+    assert(resumes == 0); // Never request Quit inside active native teardown.
+    reload_call_depth = 0;
+    assert(!WantsQuit([] { return true; })); // Repeated quit cannot strand the original drain.
+    DispatchFixtureFrame();
+    DispatchFixtureFrame();
+    assert(resumes == 1 && stopped && frame_fixture::native_calls == 6 && frame_fixture::reload_polls == 6);
+    frame_fixture::CheckSuspended();
+  }
+  {
+    FrameCallbacks callbacks;
+    prepare(callbacks);
+    assert(!WantsQuit([] { return true; }));
+    fixture.work       = false;
+    fixture.finished   = true;
+    mod_state::settled = true;
+    request_quit       = [](int) {
+      ++resumes;
+      DispatchFixtureFrame();                   // Reentrant frame delivery cannot request another Quit.
+      assert(!WantsQuit([] { return false; })); // A genuine resumed veto survives.
+    };
+    DispatchFixtureFrame();
+    DispatchFixtureFrame();
+    assert(resumes == 1 && !draining && !stopped && !fixture.stopped && !mod_state::draining);
+    frame_fixture::CheckSuspended();
+    fixture.failures = false;
+    runtime_config::SaveSetting("ui", "after_veto", true);
+    assert(fixture.submissions == 1); // The surviving session can save again.
+  }
+  {
+    FrameCallbacks callbacks;
+    prepare(callbacks);
+    assert(!WantsQuit([] {
+      assert(!WantsQuit([] { return false; }));
+      return true; // The older outer acceptance cannot overwrite the newer veto.
+    }));
+    fixture.work       = false;
+    fixture.finished   = true;
+    mod_state::settled = true;
+    DispatchFixtureFrame();
+    assert(resumes == 0 && !draining && !fixture.stopped);
+    frame_fixture::CheckSuspended();
+  }
+  {
+    FrameCallbacks callbacks;
+    prepare(callbacks);
+    assert(!WantsQuit([] { return true; }));
+    fixture.work       = false;
+    fixture.finished   = true;
+    mod_state::settled = true;
+    std::thread foreign(DispatchFixtureFrame);
+    foreign.join();
+    assert(resumes == 0);
+    frame_fixture::ready = false;
+    DispatchFixtureFrame();
+    assert(resumes == 0); // Partially initialized hosts remain excluded.
+    frame_fixture::ready = true;
+    DispatchFixtureFrame();
+    assert(resumes == 1);
+    frame_fixture::CheckSuspended();
+  }
+  {
+    FrameCallbacks callbacks;
+    prepare(callbacks);
+    fixture.work       = false;
+    fixture.finished   = true;
+    mod_state::settled = true;
+    assert(WantsQuit([] {
+      DispatchFixtureFrame(); // Quit callback delivery cannot reenter drain progress.
+      return true;
+    }));
+    assert(resumes == 0);
+    frame_fixture::CheckSuspended();
+  }
+  {
+    FrameCallbacks callbacks;
+    prepare(callbacks);
+    reload_gate.suspended = false;
+    DispatchFixtureFrame();
+    assert(frame_fixture::status_calls == 1 && frame_fixture::gameplay_calls == 2 && Config::reloads == 1
+           && frame_fixture::native_calls == 1 && frame_fixture::failures == 0);
+  }
+  Reset();
+  std::puts("Production frame dispatch advances deferred quit during reload without UI/gameplay or active teardown");
+}
+
 int main(int argc, char** argv)
 {
   if (argc == 1) {
+    DeferredQuitDuringReload();
     // Accepted raw input and current writer receipts distinguish manual key
     // changes from unrelated reloads and earlier writes crossing the read.
     const auto raw  = toml::parse("[graphics]\namount = 1\nother = 0\n");

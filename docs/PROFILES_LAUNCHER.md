@@ -16,18 +16,28 @@ The picker marks both the existing setup and named profiles as running when it
 detects them in the selected installation. It checks again before launching to
 avoid starting the same setup twice. Session status updates automatically.
 Refresh also reloads the catalog without launching a game.
-A stale link refuses to launch
-through different installed mod bytes; starting the game normally refreshes it.
+
+Choose the **Mod** tab to check the installed mod and choose a release or a
+verified backup on this PC. **Recover STFC Mod** and **Update STFC Mod** open
+that tab in the same Profiles window.
+Opening this tab leaves game sessions running; installation still requires the
+normal signed-package verification and session confirmation. After replacing the
+DLL, close this window and reopen the refreshed Profiles shortcut for further
+profile launches. A stale link refuses to launch through different installed mod
+bytes; starting the game normally refreshes it.
+
+**Include prereleases** is an explicit, off-by-default filter in the Mod release
+picker. It offers published RC packages without changing the recommendation or
+ordinary update subscription. A new selection is required after changing it.
 
 Named game windows show the catalog name captured at admission, for example
 `[Second account] Star Trek Fleet Command`. Immutable profile IDs still select
 storage and configuration paths. Ordinary launches retain the normal game title;
 legacy `-ccm` launches retain their file-stem label.
 
-The picker runs in a separate system DLL host from the verified recovery cache.
-It needs no additional launcher download. The embedded waffle badge supplies
-window and shortcut icons, and separate application identities group Profiles
-and recovery windows independently on the taskbar.
+The picker runs from a verified local copy of the mod DLL and needs no
+additional download. The embedded waffle badge supplies the window and shortcut
+icons. Profiles, Update and Recover use the same taskbar identity.
 
 ## Restart or update shared sessions
 
@@ -41,7 +51,21 @@ asking games to close normally. Cancellation leaves sessions running. Unknown
 launch routes require attention. A refused close prevents installation; the
 coordinator does not force-kill a game to obtain update access.
 
-The in-game updater uses the same preview after verifying its signed candidate.
+After verifying its signed candidate, the in-game updater asks for Restart
+confirmation. When the authenticated initiating game is the sole ordinary
+session and automatic reopening is supported, that confirmation is enough;
+there is no second review. Profiles still reserves the installation and
+revalidates the complete session set before accepting custody or closing the
+game. Additional or named sessions, changed plans and packages without automatic
+reopening use the visible preview and require explicit confirmation. Refreshing
+a preview never automatically accepts it.
+
+When confirmation is pending, the in-game update action offers **Show window**.
+Reopening the external update/repair shortcut reveals an existing window without
+starting another operation. Hidden, minimized and off-screen windows are fitted
+back onto an available monitor. See [Update and repair](UPDATE_REPAIR.md) for
+release selection, recovery without matching history, and command-line access.
+
 Once all sessions have closed, the mod applies one verified update under
 exclusive installation access. It then refreshes shortcuts and reopens only the
 previously running sessions, using their captured profile/configuration/log
@@ -58,6 +82,8 @@ claiming isolated-profile readiness.
 The Windows picker and maintenance window use the Mac launcher's navy/pale
 surfaces, cyan primary action and font hierarchy. Their game-folder paths share
 one selectable footer slot below the buttons, including compact layouts.
+The Play/Mod navigation and action slots remain reserved throughout an
+operation; active installation work prevents switching into profile launch work.
 Loading, selection, progress, errors, retry and completion keep the same window
 and control rectangles. Long diagnostics scroll within reserved space; table
 columns, selection and scroll position remain stable.
@@ -71,7 +97,7 @@ STFC Profiles owns catalog operations, session planning, reservations, normal
 close requests, sequential restarts and the Windows native views. The Mac
 launcher consumes the same catalog operations through its bundled CLI. Runtime
 preparation, signed package verification and DLL-host authentication remain with
-the mod. See the shared [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/feature/profile-launcher/docs/SESSION_MAINTENANCE.md).
+the mod. See the pinned [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/7a0c2aad8b0a39029e3e5c59c07a5ab6dbedf58d/docs/SESSION_MAINTENANCE.md).
 
 ## Build and qualification boundaries
 

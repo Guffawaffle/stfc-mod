@@ -771,9 +771,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("officers", ui, officer_sort, "Below Deck Ability sorting", Owner("OfficerSort"), Restart,
        "Add Below Deck Ability sorting to supported screens.");
   BOOL("officers", graphics, officer_preview_controls, "Officer preview controls", Owner("OfficerPreviewControls"),
-       Live, "Left-drag looks around up to 70 degrees either side of the starting view, "
-             "with the game's vertical limits. The mouse wheel zooms. Right-drag turns the officer. "
-             "Double-right-click or Reset officer restores their original facing.");
+       Live,
+       "Left-drag looks around up to 70 degrees either side of the starting view, "
+       "with the game's vertical limits. The mouse wheel zooms. Right-drag turns the officer. "
+       "Double-right-click or Reset officer restores their original facing.");
   BOOL("officers", ui, arrow_keys_to_select_ship, "Arrow keys select ships", hotkeys, Live,
        "Use configured left and right controls to select ships.");
   BOOL("officers", ui, dock_syncmanagement, "Keep dock selection in sync", hotkeys, Live,
@@ -902,6 +903,15 @@ void RegisterConfigSettings(PageCatalog& catalog)
   update_release->invoke = [](size_t) { mod_updates::ViewRelease(); };
   catalog.AddAction(update_more, *update_release);
 #if _WIN32
+  auto manage_installation      = Keep<ActionSetting>();
+  manage_installation->identity = "community_mod.updates.manage_installation";
+  manage_installation->label    = "Update & repair";
+  manage_installation->read     = [](size_t) {
+    return ActionSetting::Presentation{"Update & repair", "Open…", "Reinstall a signed release or show session review",
+                                       mod_updates::UpdateFrameAvailable() && !mod_updates::Downloading()};
+  };
+  manage_installation->invoke = [](size_t) { mod_updates::ManageInstallation(); };
+  catalog.AddAction(update_more, *manage_installation);
   auto restart_sessions      = Keep<ActionSetting>();
   restart_sessions->identity = "community_mod.updates.restart_sessions";
   restart_sessions->label    = "Restart all sessions";

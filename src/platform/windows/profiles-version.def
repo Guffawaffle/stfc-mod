@@ -19,6 +19,7 @@ VerQueryValueA
 VerQueryValueW
 STFCModUpdateHostV1W
 STFCModRecoveryV1W
+STFCModMaintenanceV1W
 STFCModProfilesV1W
 STFCModShortcutsV1W
 STFCModRestartV1W
