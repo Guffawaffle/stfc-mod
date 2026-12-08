@@ -663,6 +663,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
                 "multiplier", .05f,
                 gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::Ship)].maximum, 3, .05f,
                 SetUiShipScale);
+  FLOAT("interface", graphics, ui_scale_ship_icon, "Ship icon scale", Owner("ShipIconScale"), Live,
+        "Scale the zoomed-out ship triangles in System View. 1.0 uses the game size and 2.0 doubles it.", "multiplier",
+        .05f, 20, 3, .05f);
 #if _WIN32
   BOOL("interface", graphics, allow_cursor, "Allow cursor changes", Either(scale, Owner("Cursor")), Live,
        "Allow the game to change the cursor.");

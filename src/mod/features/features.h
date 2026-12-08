@@ -316,6 +316,7 @@ extern const Feature kObjectTracker;
 // ui_scale.cc
 extern const Feature kUiScale;
 extern const Feature kUiScaleCatalogRefresh;
+extern const Feature kShipIconScale;
 // AT and compensated menus observe the same native catalog rebuild through one terminal hook owner.
 bool EnsureShopCatalogRegeneration();
 void UiScaleCatalogRegenerated(ShopListScrollerViewController* controller);

@@ -1,5 +1,5 @@
 // [graphics] ui_scale and ui_scale_menu independently size the HUD and menus. Zero uses native scaling.
-// Map target cards and docked chat are part of the HUD. Ship models have a separate scale in System View.
+// Map target cards and docked chat are part of the HUD. ui_scale_ship and ui_scale_ship_icon size hulls and fleet pips.
 
 #include "config.h"
 #include "features/features.h"
@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cmath>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -545,6 +546,93 @@ void RescaleLoadedShips(float old_multiplier, float new_multiplier)
 float UiScaleShipMultiplier(float setting)
 { return std::isfinite(setting) && setting > 0.0f ? setting : 1.0f; }
 
+// --- System View ship icons ---
+
+struct ShipIconScaleState {
+  il2cpp::GcHandle object;
+  unity::Vector3   native{}, applied{};
+  float            multiplier = 1.0f;
+};
+std::unordered_map<unity::GameObject*, ShipIconScaleState> ship_icon_scales;
+float                                                      ship_icon_last_setting = 1.0f;
+
+// Pooled pip objects can be selected again. Keep their authored scale per axis across rebinds and settings edits.
+void WriteShipIconScale(unity::GameObject* object, ShipIconScaleState& state, float multiplier)
+{
+  auto* transform = object->transform();
+  if (!transform)
+    return;
+  const auto current = transform->TryCall<"get_localScale", unity::Vector3>();
+  if (!current)
+    return;
+  const auto  baseline = [](float value, float applied, float native) { return value == applied ? native : value; };
+  const auto& value    = current.value;
+  const unity::Vector3 native{baseline(value.x, state.applied.x, state.native.x),
+                              baseline(value.y, state.applied.y, state.native.y),
+                              baseline(value.z, state.applied.z, state.native.z)};
+  const auto           next = native * multiplier;
+  if (!std::isfinite(next.x) || !std::isfinite(next.y) || !std::isfinite(next.z))
+    return;
+  if ((value.x != next.x || value.y != next.y || value.z != next.z) && !transform->TrySetLocalScale(next))
+    return;
+  state.native     = native;
+  state.applied    = next;
+  state.multiplier = multiplier;
+}
+
+void ScaleSelectedShipIcon(FleetMeshSelector* selector, float multiplier)
+{
+  auto* pip    = selector->activeMeshObject();
+  auto* object = pip ? pip->object() : nullptr;
+  if (!object)
+    return;
+  auto& state = ship_icon_scales[object];
+  // A collected wrapper's address can be reused by a new pip.
+  if (state.object.Get() != object)
+    state = {il2cpp::GcHandle::Weak(object)};
+  if (!state.object)
+    ship_icon_scales.erase(object);
+  else
+    WriteShipIconScale(object, state, multiplier);
+}
+
+void ShipIconScaleFrame()
+{
+  const float multiplier = UiScaleShipMultiplier(Config::Get().graphics.ui_scale_ship_icon);
+  const float previous   = std::exchange(ship_icon_last_setting, multiplier);
+  static auto next_sweep = std::chrono::steady_clock::time_point{};
+  if (previous == multiplier && (ship_icon_scales.empty() || std::chrono::steady_clock::now() < next_sweep))
+    return;
+  next_sweep = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  for (auto it = ship_icon_scales.begin(); it != ship_icon_scales.end();) {
+    auto*      object = it->second.object.Get<unity::GameObject>();
+    const auto alive  = unity::TryAlive(object);
+    if (alive && alive.value && it->second.multiplier != multiplier)
+      WriteShipIconScale(object, it->second, multiplier);
+    if ((alive && !alive.value) || (multiplier == 1.0f && it->second.multiplier == 1.0f))
+      it = ship_icon_scales.erase(it);
+    else
+      ++it;
+  }
+  // Existing pips need discovery only when first enabling scaling. Subsequent selections arrive through the hook.
+  if (previous == 1.0f && multiplier != 1.0f)
+    for (auto* selector : il2cpp::Items(unity::FindObjectsOfType<FleetMeshSelector>()))
+      if (selector)
+        ScaleSelectedShipIcon(selector, multiplier);
+}
+
+void FleetMeshSelector_SetActiveFleetMesh_Hook(auto original, FleetMeshSelector* _this, FleetDeployedData* data,
+                                               unity::Material* far_material, unity::Material* faction,
+                                               unity::Material* rarity, bool selected, int32_t strength)
+{
+  original(_this, data, far_material, faction, rarity, selected, strength);
+  const float multiplier = UiScaleShipMultiplier(Config::Get().graphics.ui_scale_ship_icon);
+  if (multiplier != 1.0f)
+    ScaleSelectedShipIcon(_this, multiplier);
+}
+
+// --- System View ship models ---
+
 void UiScaleShipFrame()
 {
   const auto next     = UiScaleShipMultiplier(Config::Get().graphics.ui_scale_ship);
@@ -616,6 +704,16 @@ void CanvasController_Show_Hook(auto original, CanvasController* _this, int32_t 
   original(_this, entry_point, instant);
   ObserveCanvasUiScale(_this);
   QueueCanvasUiScaleScrollerRefresh(_this);
+}
+
+bool InstallShipIconScale()
+{
+  il2cpp::HookSet hooks("ShipIconScale");
+  IL2CPP_STAGE(hooks,
+               FleetMeshSelector::Class::Method<void(FleetDeployedData*, unity::Material*, unity::Material*,
+                                                     unity::Material*, bool, int32_t)>("SetActiveFleetMesh"),
+               FleetMeshSelector_SetActiveFleetMesh_Hook);
+  return hooks.Commit();
 }
 
 bool InstallUiScaleCatalogRefresh()
@@ -726,5 +824,7 @@ void UiScaleChatWidthInitialized()
 
 const Feature kUiScale{"UiScale",        &Config::Patches::uiscalehooks, InstallUiScale,
                        UiScaleShipFrame, InstallRequirement::kOptional,  ResetUiScaleState};
+const Feature kShipIconScale{"ShipIconScale", &Config::Patches::shipiconscalehooks, InstallShipIconScale,
+                             ShipIconScaleFrame};
 const Feature kUiScaleCatalogRefresh{"UiScaleCatalogRefresh", &Config::Patches::uiscalehooks,
                                      InstallUiScaleCatalogRefresh};

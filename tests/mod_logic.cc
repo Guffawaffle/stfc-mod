@@ -551,6 +551,9 @@ void HudMenuScaleSettings()
   const auto menu_only = Config::Parse(toml::parse("[graphics]\nui_scale_menu = 0.9"), effective, false);
   Check(menu_only->graphics.ui_scale == 0.0f && menu_only->graphics.ui_scale_menu == 0.9f,
         "a menu override can coexist with native HUD scaling");
+  const auto icon_only = Config::Parse(toml::parse("[graphics]\nui_scale_ship_icon = 1.75"), effective, false);
+  Check(icon_only->graphics.ui_scale_ship_icon == 1.75f && icon_only->graphics.ui_scale_ship == 1.0f,
+        "a ship icon preference keeps the native hull size");
   const auto legacy_viewer_file = toml::parse(R"(
     [graphics]
     ui_scale = 0.65
@@ -563,7 +566,8 @@ void HudMenuScaleSettings()
   )");
   const auto legacy_viewer = Config::Parse(legacy_viewer_file, effective, false);
   Check(legacy_viewer->graphics.ui_scale == 0.65f && legacy_viewer->graphics.ui_scale_menu == 1.1f
-            && legacy_viewer->graphics.ui_scale_ship == 0.8f && !effective["graphics"]["ui_scale_viewer"],
+            && legacy_viewer->graphics.ui_scale_ship == 0.8f && legacy_viewer->graphics.ui_scale_ship_icon == 1.0f
+            && !effective["graphics"]["ui_scale_viewer"],
         "a retired viewer override coexists with independent HUD, menu and ship scales");
   Check(!effective["shortcuts"]["ui_scaleviewerup"] && !effective["shortcuts"]["ui_scaleviewerdown"]
             && Value(effective, "shortcuts", "ui_scaleup") == "PGUP"
