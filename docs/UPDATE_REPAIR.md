@@ -46,8 +46,8 @@ another profile through that window.
 must still match the verified local backup. An unavailable backup does not
 disable online reinstall.
 
-Missing or unreadable helper records do not prevent refreshing the shortcuts
-when their retained DLLs still pass the signed-worker checks.
+Shortcuts to an older intact signed DLL can still be refreshed when that DLL's
+helper record is missing or unreadable.
 
 ### Show a hidden window
 
