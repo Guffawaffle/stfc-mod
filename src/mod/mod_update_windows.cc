@@ -1670,13 +1670,19 @@ namespace
     return result;
   }
 
+  enum class MaintenanceEntryUse { LoadedWorker, ShortcutOwnership };
+
   // An official retained worker authenticates itself without relying on a local
   // receipt. Receipts remain mandatory for unsigned science hosts and legacy
   // restore history; a missing receipt is not proof that a signed host is broken.
-  RecoveryEntry ReadMaintenanceEntry(const std::filesystem::path& host_path)
+  // Shortcut refresh may inspect an older signed worker. Only executing this
+  // loaded worker requires its compiled source and Profiles revision to match.
+  RecoveryEntry ReadMaintenanceEntry(const std::filesystem::path& host_path,
+                                     MaintenanceEntryUse          use = MaintenanceEntryUse::LoadedWorker)
   {
+    const bool loaded_worker = use == MaintenanceEntryUse::LoadedWorker;
     try {
-      return ReadRecoveryEntry(host_path, true);
+      return ReadRecoveryEntry(host_path, loaded_worker);
     } catch (const std::exception&) {
       const auto directory = host_path.parent_path();
       const auto digest    = Utf8Path(directory.filename());
@@ -1698,7 +1704,8 @@ namespace
       VerifyProfilesMarker(result.host.Get());
       VerifyRecoveryExports(result.host.Get());
       VerifySignature(host_path, result.host.Get());
-      VerifyWorkerIdentity(host_path);
+      if (loaded_worker)
+        VerifyWorkerIdentity(host_path);
       result.signed_host = true;
       return result;
     }
@@ -1744,7 +1751,7 @@ namespace
     LocalFree(argv);
     Require(HostedShortcutArguments(host, entry_name) == text && (!exact_host || host == *exact_host),
             "The existing recovery shortcut does not select the exact owned cache; it was preserved.");
-    auto entry = ReadRecoveryEntry(host, false);
+    auto entry = ReadMaintenanceEntry(host, MaintenanceEntryUse::ShortcutOwnership);
     Require(SamePath(entry.installation.directory, working.data())
                 && SamePath(entry.installation.directory, path.parent_path()),
             "The recovery shortcut belongs to another installation; it was preserved.");

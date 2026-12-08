@@ -910,6 +910,98 @@ void ExitedMaintenanceParent()
   assert(refused);
 }
 
+void SignedShortcutCases(const std::filesystem::path& current_input, const std::filesystem::path& previous_input)
+{
+  using namespace mod_updates::windows;
+  ComApartment apartment;
+  // Leave room for the hash directory and per-user record name under legacy MAX_PATH.
+  const auto folder = std::filesystem::temp_directory_path() / (L"stfc-ln-" + Wide(NewTransactionId().substr(0, 16)));
+  assert(std::filesystem::create_directory(folder));
+  {
+    auto executable = CreateRegular(folder / L"prime.exe");
+    WriteBytes(executable.Get(), "Non-executable installation fixture; never launched.");
+  }
+  const auto retain = [&](const std::filesystem::path& input) {
+    auto       source    = OpenRegular(input);
+    const auto directory = folder / update_folder / recovery_hosts / Wide(HashFile(source.Get()));
+    std::filesystem::create_directories(directory);
+    const auto path   = directory / L"recovery.dll";
+    auto       writer = CreateRegular(path);
+    CopyFileBytes(source.Get(), writer.Get());
+    return path;
+  };
+  const auto old_path = retain(previous_input), new_path = retain(current_input);
+  const auto rejects = [](auto&& action) {
+    bool refused = false;
+    try {
+      action();
+    } catch (const std::exception&) {
+      refused = true;
+    }
+    assert(refused);
+  };
+  auto next = ReadMaintenanceEntry(new_path, MaintenanceEntryUse::ShortcutOwnership);
+  assert(next.signed_host && !next.record);
+  // Ownership of an older signed helper is separate from admission of the currently loaded worker.
+  rejects([&] { (void)ReadMaintenanceEntry(old_path); });
+  for (const bool corrupt_record : {false, true}) {
+    if (corrupt_record) {
+      auto record = CreateRegular(old_path.parent_path() / RecoveryEntryFilename());
+      WriteBytes(record.Get(), "corrupt shortcut-owner record fixture");
+    }
+    auto prior = ReadMaintenanceEntry(old_path, MaintenanceEntryUse::ShortcutOwnership);
+    assert(prior.signed_host && !prior.record);
+    for (const auto& [filename, entry] :
+         {std::pair{profiles_shortcut, L"STFCModProfilesV1"}, std::pair{recovery_shortcut, L"STFCModRecoveryV1"}}) {
+      PublishHostedShortcut(prior, filename, entry, L"Disposable old signed worker");
+      CheckHostedShortcut(folder / filename, old_path, entry);
+      PublishHostedShortcut(next, filename, entry, L"Disposable refreshed signed worker");
+      CheckHostedShortcut(folder / filename, new_path, entry);
+    }
+    rejects([&] { (void)ReadMaintenanceEntry(old_path); });
+  }
+  const auto shortcut = folder / profiles_shortcut;
+  {
+    Microsoft::WRL::ComPtr<IShellLinkW> link;
+    assert(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))));
+    Microsoft::WRL::ComPtr<IPersistFile> persisted;
+    assert(SUCCEEDED(link.As(&persisted)) && SUCCEEDED(persisted->Load(shortcut.c_str(), STGM_READWRITE)));
+    assert(
+        SUCCEEDED(link->SetArguments((HostedShortcutArguments(new_path, L"STFCModProfilesV1") + L" extra").c_str())));
+    assert(SUCCEEDED(persisted->Save(shortcut.c_str(), TRUE)));
+  }
+  std::string unrelated_hash;
+  {
+    auto original  = OpenRegular(shortcut);
+    unrelated_hash = HashFile(original.Get());
+  }
+  rejects([&] { PublishHostedShortcut(next, profiles_shortcut, L"STFCModProfilesV1", L"Must not replace"); });
+  auto preserved = OpenRegular(shortcut);
+  assert(HashFile(preserved.Get()) == unrelated_hash);
+  const auto wrong_directory = folder / L"another-installation";
+  assert(std::filesystem::create_directory(wrong_directory));
+  std::filesystem::copy_file(folder / recovery_shortcut, wrong_directory / recovery_shortcut);
+  rejects([&] { CheckHostedShortcut(wrong_directory / recovery_shortcut); });
+  {
+    auto source = OpenRegular(previous_input);
+    auto bytes  = ReadBytes(source.Get(), mod_updates::max_windows_update_bytes);
+    assert(bytes.size() > 4096);
+    bytes[4096] ^= 1;
+    Sha256 digest;
+    digest.Add(bytes);
+    const auto directory = folder / update_folder / recovery_hosts / Wide(digest.Finish());
+    std::filesystem::create_directories(directory);
+    const auto path   = directory / L"recovery.dll";
+    auto       writer = CreateRegular(path);
+    WriteBytes(writer.Get(), bytes);
+    auto tampered = RetainReadOnly(writer, path);
+    rejects([&] { (void)ReadMaintenanceEntry(path, MaintenanceEntryUse::ShortcutOwnership); });
+  }
+  std::cout << "Signed shortcut refresh passed: absent/corrupt old records, cross-version ownership, strict loaded "
+               "worker, unrelated shortcut preservation, cross-installation and tampered-worker refusal. Retained: "
+            << Utf8Path(folder) << '\n';
+}
+
 int SignedBackupCases(const std::filesystem::path& current_input, const std::filesystem::path& previous_input)
 {
   using namespace mod_updates::windows;
@@ -1003,6 +1095,7 @@ int SignedBackupCases(const std::filesystem::path& current_input, const std::fil
   std::cout << "Signed offline backup eligibility passed: intact, missing, damaged, replaced, absent/corrupt history. "
                "Retained: "
             << Utf8Path(folder) << '\n';
+  SignedShortcutCases(current_input, previous_input);
   return 0;
 }
 
