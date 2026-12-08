@@ -31,8 +31,11 @@ struct Config {
   struct Control {
     bool save_settings = true;
   } control;
-  inline static unsigned reads = 0;
-  static Config&         Get()
+  inline static unsigned reads   = 0;
+  inline static unsigned reloads = 0;
+  static void            ReloadIfChanged()
+  { ++reloads; }
+  static Config& Get()
   {
     ++reads;
     static Config config;
@@ -43,6 +46,7 @@ struct Config {
 namespace spdlog
 {
 template <class... Args> void warn(const char*, Args&&...) {}
+template <class... Args> void info(const char*, Args&&...) {}
 } // namespace spdlog
 namespace config_edit
 {
