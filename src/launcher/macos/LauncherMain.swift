@@ -48,15 +48,15 @@ import SwiftUI
           Darwin.exit(observed.state == "unavailable" ? 1 : 0)
         }
         if request.action == .releases || request.action == .reinstall {
-          await update.refreshHistory()
+          await update.refreshHistory(includePrereleases: request.includePrereleases)
           guard !update.releases.isEmpty else { throw ModUpdateFailure(update.historyProblem) }
           if request.action == .releases {
             commandOutput(["ok": true, "releases": update.releases.map {
-              ["tag": $0.tag, "publishedAt": $0.publishedAt, "recommended": $0.recommended] as [String: Any]
+              ["tag": $0.tag, "channel": $0.channel.rawValue, "publishedAt": $0.publishedAt, "recommended": $0.recommended] as [String: Any]
             }, "notes": update.historyProblem])
             Darwin.exit(0)
           }
-          guard let tag = request.tag else { throw ModUpdateFailure("Choose the stable release to reinstall.") }
+          guard let tag = request.tag else { throw ModUpdateFailure("Choose the Release or Pre tag to reinstall.") }
           await update.selectRelease(tag, gameApp: game)
           guard update.candidate?.tag == tag else { throw ModUpdateFailure(update.details) }
         } else {

@@ -57,8 +57,9 @@ namespace
     return result;
   }
 
-  std::vector<ReleaseChoice> MaintenanceReleases(const std::function<bool()>& cancelled      = {},
-                                                 std::string*                 discovery_note = nullptr)
+  std::vector<ReleaseChoice> MaintenanceReleases(const std::function<bool()>& cancelled           = {},
+                                                 std::string*                 discovery_note      = nullptr,
+                                                 bool                         include_prereleases = false)
   {
     std::string local_note;
     auto&       note = discovery_note ? *discovery_note : local_note;
@@ -95,7 +96,7 @@ namespace
       if (cancelled && cancelled())
         throw std::runtime_error("Preparation cancelled; no sessions were closed.");
       const bool last = maintenance_detail::AppendPage(releases, received, body);
-      (void)SelectMaintenanceReleases(releases.dump(), index, 5, true);
+      (void)SelectMaintenanceReleases(releases.dump(), index, 5, true, include_prereleases);
       // API page order does not establish publication-date order. Read the
       // bounded history before selecting its five most recently published rows.
       if (last) {
@@ -108,7 +109,7 @@ namespace
     if (!complete && note.empty())
       note = "Release history reached its bounded search limit. Additional stable choices may be omitted.";
     try {
-      return SelectMaintenanceReleases(releases.dump(), index);
+      return SelectMaintenanceReleases(releases.dump(), index, 5, false, include_prereleases);
     } catch (const std::exception& error) {
       if (note.empty())
         throw;
@@ -118,12 +119,13 @@ namespace
 
   Package MaintenancePackage(std::string_view tag, const std::function<bool()>& cancelled)
   {
-    if (!ParseReleaseTag(tag, Channel::Release))
-      throw std::runtime_error("Choose a published stable release tag, for example v2.8.0.");
+    const auto channel = PublishedChannel(tag);
+    if (!channel)
+      throw std::runtime_error("Choose a published Release or Pre tag, for example v2.8.0 or v2.9.0-rc.1.");
     const auto manifest =
         FetchReleaseBodyCancellable(std::string(package_release_root) + std::string(tag) + "/release-manifest.json",
                                     max_package_manifest_bytes, true, cancelled);
-    const auto asset = SelectReleaseAsset(manifest, tag, Channel::Release, "version.dll");
+    const auto asset = SelectReleaseAsset(manifest, tag, *channel, "version.dll");
     if (!asset)
       throw std::runtime_error("This release has no supported signed Windows package manifest.");
     return {asset->tag, asset->version, asset->source_commit, asset->sha256, asset->profiles_revision};
@@ -150,8 +152,10 @@ namespace
   }
 
 #if STFC_PROFILES_HOST
-  stfc::profiles::WindowsMaintenancePanelSnapshot InspectModMaintenance(const std::filesystem::path& game,
-                                                                        const std::function<bool()>& cancelled)
+  stfc::profiles::WindowsMaintenancePanelSnapshot
+  InspectModMaintenance(const std::filesystem::path&                          game,
+                        const stfc::profiles::WindowsMaintenancePanelRequest& request,
+                        const std::function<bool()>&                          cancelled)
   {
     const auto                                      observation = ObserveInstallation(game);
     stfc::profiles::WindowsMaintenancePanelSnapshot snapshot;
@@ -169,7 +173,7 @@ namespace
     std::vector<ReleaseChoice> releases;
     try {
       std::string discovery_note;
-      releases = MaintenanceReleases(cancelled, &discovery_note);
+      releases = MaintenanceReleases(cancelled, &discovery_note, request.include_prereleases);
       snapshot.details += "\r\nReady. Select a release, then review the running sessions.";
       if (!discovery_note.empty())
         snapshot.details += "\r\n" + discovery_note;
@@ -185,16 +189,19 @@ namespace
       stfc::profiles::WindowsMaintenancePanelChoice choice;
       choice.key      = release.tag;
       choice.label    = release.tag + (release.recommended ? " \u00b7 Recommended" : "")
+                        + (release.channel == Channel::Pre ? " \u00b7 Prerelease" : "")
                         + (release.version == observation.version ? " \u00b7 Installed" : "");
       choice.selected = release.recommended;
       choice.notes    = "Choose a release from Guffawaffle's unofficial fork. Signature and package checks run "
                         "before any session closes. Settings and profiles are kept.";
+      if (release.channel == Channel::Pre)
+        choice.notes += "\r\nThis is a prerelease for testing. It does not change your automatic update subscription.";
       if (!release.published_at.empty())
         choice.notes += "\r\nPublished: " + release.published_at;
       const auto notes = MaintenanceNotes(release.tag);
       if (!notes.empty())
         choice.notes += "\r\n" + notes;
-      const auto target   = ParseReleaseTag(release.tag, Channel::Release);
+      const auto target   = ParseReleaseTag(release.tag, release.channel);
       choice.action_label = "Install selected release";
       std::string verb    = "Install ";
       if (installed && target) {
@@ -211,6 +218,8 @@ namespace
         }
       }
       choice.confirmation = verb + release.tag + " from Guffawaffle's fork?\n\n";
+      if (release.channel == Channel::Pre)
+        choice.confirmation += "This is a prerelease for testing.\n\n";
       if (installed && target && *target < *installed)
         choice.confirmation += "Roll back from " + observation.version + " to " + release.version + ".\n\n";
       if (!notes.empty())
@@ -294,9 +303,12 @@ namespace
 stfc::profiles::WindowsMaintenancePanelOptions MakeMaintenancePanelOptions(const std::filesystem::path& game)
 {
   stfc::profiles::WindowsMaintenancePanelOptions options;
-  options.title   = L"Update & repair STFC Mod \u00b7 Guffawaffle fork";
-  options.heading = L"Update & repair STFC Mod";
-  options.inspect = [game](const auto& cancelled) { return InspectModMaintenance(game, cancelled); };
+  options.title                      = L"Update & repair STFC Mod \u00b7 Guffawaffle fork";
+  options.heading                    = L"Update & repair STFC Mod";
+  options.supports_prerelease_filter = true;
+  options.inspect                    = [game](const auto& request, const auto& cancelled) {
+    return InspectModMaintenance(game, request, cancelled);
+  };
   options.install = [game](const auto& choice, const auto& cancelled) {
     if (cancelled && cancelled())
       return std::string("Recovery cancelled; no files changed or sessions closed.");
@@ -347,7 +359,7 @@ void RunMaintenanceWindow()
 
 int RunMaintenanceCommand(std::wstring_view command)
 {
-  bool json = false, confirmed = false;
+  bool json = false, confirmed = false, include_prereleases = false;
   try {
     if (command.size() > 4096)
       throw std::runtime_error("Maintenance command is too long.");
@@ -379,6 +391,10 @@ int RunMaintenanceCommand(std::wstring_view command)
         if (confirmed)
           throw std::runtime_error("Do not repeat --confirm.");
         confirmed = true;
+      } else if (std::wstring_view(argv[i]) == L"--include-prereleases") {
+        if (include_prereleases)
+          throw std::runtime_error("Do not repeat --include-prereleases.");
+        include_prereleases = true;
       } else
         arguments.push_back(MaintenanceUtf8(argv[i]));
     }
@@ -387,6 +403,9 @@ int RunMaintenanceCommand(std::wstring_view command)
     if (confirmed && (arguments.empty() || arguments.front() != "--repair-shortcuts"))
       throw std::runtime_error(
           "--confirm is only valid with --repair-shortcuts; installs always require session review.");
+    if (include_prereleases && (arguments.empty() || arguments.front() != "--releases"))
+      throw std::runtime_error(
+          "--include-prereleases is only valid with --releases. An explicit RC reinstall selects its own channel.");
     if (arguments.empty()) {
       if (json)
         throw std::runtime_error("Choose --status, --check or --releases with --json.");
@@ -395,12 +414,14 @@ int RunMaintenanceCommand(std::wstring_view command)
     }
     const auto& action = arguments.front();
     if (action == "--help" && arguments.size() == 1) {
-      MaintenanceOutput({{"ok", true},
-                         {"usage", "rundll32 version.dll,STFCModMaintenanceV1 "
-                                   "[--status|--check|--releases|--backups|--show|--resume|--update|--reinstall vX.Y.Z|"
-                                   "--restore-backup ID|--repair-shortcuts --confirm|--profiles-repair] [--json]"},
-                         {"confirmation", "Update and reinstall always show a session review before closing games."}},
-                        json);
+      MaintenanceOutput(
+          {{"ok", true},
+           {"usage", "rundll32 version.dll,STFCModMaintenanceV1 "
+                     "[--status|--check|--releases "
+                     "[--include-prereleases]|--backups|--show|--resume|--update|--reinstall vX.Y.Z[-rc.N]|"
+                     "--restore-backup ID|--repair-shortcuts --confirm|--profiles-repair] [--json]"},
+           {"confirmation", "Update and reinstall always show a session review before closing games."}},
+          json);
       return 0;
     }
     const bool reinstall      = action == "--reinstall";
@@ -493,11 +514,13 @@ int RunMaintenanceCommand(std::wstring_view command)
       return available ? 0 : 1;
     }
     std::string discovery_note;
-    const auto  choices = MaintenanceReleases({}, &discovery_note);
+    const bool  selected_pre = reinstall && PublishedChannel(arguments[1]) == Channel::Pre;
+    const auto  choices      = MaintenanceReleases({}, &discovery_note, include_prereleases || selected_pre);
     if (action == "--releases") {
       auto rows = nlohmann::json::array();
       for (const auto& choice : choices)
         rows.push_back({{"tag", choice.tag},
+                        {"channel", ChannelKey(choice.channel)},
                         {"publishedAt", choice.published_at},
                         {"recommended", choice.recommended},
                         {"notes", MaintenanceNotes(choice.tag)}});
@@ -509,8 +532,8 @@ int RunMaintenanceCommand(std::wstring_view command)
       selected =
           std::find_if(choices.begin(), choices.end(), [&](const auto& choice) { return choice.tag == arguments[1]; });
       if (selected == choices.end())
-        throw std::runtime_error(
-            "Select one of --releases; only the recent stable releases and recommendation are accepted.");
+        throw std::runtime_error("Select one of --releases (use --include-prereleases to list RCs); only recent "
+                                 "published choices and the stable recommendation are accepted.");
     } else {
       selected = std::find_if(choices.begin(), choices.end(), [](const auto& choice) { return choice.recommended; });
       if (selected == choices.end())

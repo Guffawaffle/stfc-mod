@@ -33,7 +33,9 @@ enum class Network {
   HistoryPreviewsNoFeed,
   HistoryBudget,
   HistoryBudgetNoFeed,
-  HistoryLatePublication
+  HistoryLatePublication,
+  PreviewSelection,
+  WrongPreManifest
 };
 std::filesystem::path    game;
 std::atomic<Network>     network     = Network::Full;
@@ -150,6 +152,11 @@ std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool redi
                                     {"v2.6.2", "2026-12-03T08:00:00Z"},
                                     {"v2.6.1", "2026-12-02T08:00:00Z"}})
       list.push_back({{"tag_name", tag}, {"published_at", date}, {"draft", false}, {"prerelease", false}});
+    if (mode == Network::PreviewSelection || mode == Network::WrongPreManifest)
+      list.push_back({{"tag_name", "v2.9.0-rc.1"},
+                      {"published_at", "2026-12-08T08:00:00Z"},
+                      {"draft", false},
+                      {"prerelease", true}});
     if (((mode == Network::HistoryPreviews || mode == Network::HistoryPreviewsNoFeed) && page == 1)
         || mode == Network::HistoryBudget || mode == Network::HistoryBudgetNoFeed) {
       list.clear();
@@ -176,14 +183,16 @@ std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool redi
     const auto suffix    = std::string_view(url).substr(package_release_root.size());
     const auto separator = suffix.find('/');
     Check(separator != suffix.npos, "Frontend requested a malformed package URL.");
-    const auto tag = suffix.substr(0, separator);
-    Check(maintenance_detail::StableTag(tag), "Frontend constructed a URL from an invalid release tag.");
+    const auto tag     = suffix.substr(0, separator);
+    const auto channel = PublishedChannel(tag);
+    Check(bool(channel), "Frontend constructed a URL from an invalid release tag.");
+    const bool pre = *channel == Channel::Pre && mode != Network::WrongPreManifest;
     if (suffix.substr(separator + 1) == "release-manifest.json") {
       result =
           nlohmann::json{{"repository", mode == Network::BadManifest ? "WrongOwner/not-this-mod" : package_repository},
                          {"tag", tag},
-                         {"sourceBranch", "main"},
-                         {"prerelease", false},
+                         {"sourceBranch", pre ? "play" : "main"},
+                         {"prerelease", pre},
                          {"sourceCommit", std::string(40, 'a')},
                          {"profilesRevision", std::string(40, 'c')},
                          {"featureSelection", {{"profiles", true}, {"aai", false}, {"uiLab", false}}},
@@ -469,7 +478,7 @@ void MaintenancePanelProducer()
   backup_available            = false;
   const auto prior_reinstalls = reinstalls.load();
   const auto options          = mod_updates::windows::MakeMaintenancePanelOptions(game);
-  auto       snapshot         = options.inspect([] { return false; });
+  auto       snapshot         = options.inspect({}, [] { return false; });
   const auto selected =
       std::find_if(snapshot.choices.begin(), snapshot.choices.end(), [](const auto& row) { return row.selected; });
   const auto current = std::find_if(snapshot.choices.begin(), snapshot.choices.end(),
@@ -485,7 +494,7 @@ void MaintenancePanelProducer()
   installed.clear();
   observed_state   = "missing";
   backup_available = true;
-  snapshot         = options.inspect([] { return false; });
+  snapshot         = options.inspect({}, [] { return false; });
   Check(snapshot.choices.size() == 2 && snapshot.backup_key == "backup-identity"
             && snapshot.backup_confirmation.find("2.6.2") != std::string::npos
             && snapshot.installed.find("missing") != std::string::npos && reinstalls == prior_reinstalls,
@@ -520,7 +529,7 @@ void RecoveryCommands()
   Check(mod_updates::windows::RunMaintenanceCommand(L"--profiles-repair") == 0 && profile_repairs == 1,
         "External profile repair did not reach shared inspection.");
   const auto options  = mod_updates::windows::MakeMaintenancePanelOptions(game);
-  const auto snapshot = options.inspect([] { return false; });
+  const auto snapshot = options.inspect({}, [] { return false; });
   Check(snapshot.choices.size() == 4, "Offline recovery hid retained packages or local repair controls.");
   const auto invoke = [&](std::string_view key) {
     const auto row = std::ranges::find_if(snapshot.choices, [&](const auto& choice) { return choice.key == key; });
@@ -706,6 +715,42 @@ void Window(std::string_view mode)
         "A read-only or cancelled window entered repair admission, or repeated it.");
 }
 
+void PrereleaseSelection()
+{
+  network            = Network::PreviewSelection;
+  installed          = "2.8.0";
+  needs_handoff      = false;
+  const auto prior   = reinstalls.load();
+  const auto options = mod_updates::windows::MakeMaintenancePanelOptions(game);
+  Check(options.supports_prerelease_filter, "Mod did not expose explicit preview filtering.");
+  auto snapshot = options.inspect({}, [] { return false; });
+  Check(std::ranges::none_of(snapshot.choices, [](const auto& choice) { return choice.key == "v2.9.0-rc.1"; }),
+        "Default panel discovery included previews.");
+  snapshot = options.inspect({.include_prereleases = true}, [] { return false; });
+  const auto preview =
+      std::ranges::find_if(snapshot.choices, [](const auto& choice) { return choice.key == "v2.9.0-rc.1"; });
+  Check(preview != snapshot.choices.end() && preview->label.find("Prerelease") != std::string::npos
+            && preview->confirmation.find("prerelease for testing") != std::string::npos && !preview->selected,
+        "Explicit preview was missing its testing label or displaced the recommendation.");
+  Check(reinstalls == prior, "Changing preview discovery entered install admission.");
+  auto reply = Command(L"--releases --include-prereleases --json");
+  Check(reply.code == 0 && reply.value["releases"][0]["tag"] == "v2.9.0-rc.1"
+            && reply.value["releases"][0]["channel"] == "pre" && reinstalls == prior,
+        "Explicit CLI preview listing lost its actual channel or installed anything.");
+  reply = Command(L"--check --json");
+  Check(reply.code == 0 && reply.value["recommended"] == "v2.6.2" && reply.value["updateAvailable"] == false,
+        "Preview inspection changed stable automatic update selection.");
+  reply = Command(L"--update --include-prereleases --json");
+  Check(reply.code != 0 && reinstalls == prior, "Preview flag expanded automatic-update authority.");
+  reply = Command(L"--reinstall v2.9.0-rc.1 --json");
+  Check(reply.code == 0 && reinstalls == prior + 1 && last_tag == "v2.9.0-rc.1" && !last_newer_only,
+        "Explicit RC reinstall did not use its Pre manifest and normal repair boundary.");
+  network = Network::WrongPreManifest;
+  reply   = Command(L"--reinstall v2.9.0-rc.1 --json");
+  Check(reply.code != 0 && reinstalls == prior + 1, "RC selection admitted a Release-channel manifest.");
+  network = Network::Full;
+}
+
 void Child(const wchar_t* mode)
 {
   wchar_t executable[32768]{};
@@ -746,6 +791,7 @@ try {
   fixture::HandoffCommands();
   fixture::RecoveryCommands();
   fixture::MaintenancePanelProducer();
+  fixture::PrereleaseSelection();
   for (const auto* mode : {L"layout", L"offline", L"cancel", L"confirm-cancel", L"reveal", L"duplicate",
                            L"backup-repeat", L"backup-close", L"no-console-handoff"})
     fixture::Child(mode);

@@ -107,6 +107,14 @@ struct ModUpdateCandidate: Sendable {
     return URL(string: "https://github.com/\(repository)/releases/tag/\(tag)")
   }
 
+  static func publishedChannel(tag: String) -> ModUpdateChannel? {
+    guard tag.utf8.count <= 64 else { return nil }
+    for channel in [ModUpdateChannel.release, .pre] {
+      if let version = try? ModUpdateVersion(tag: tag, channel: channel), !version.legacy { return channel }
+    }
+    return nil
+  }
+
   static func officialDownloadsURL(candidateTag: String?, candidateChannel: ModUpdateChannel?,
     installedTag: String, installedChannel: ModUpdateChannel?) -> URL {
     if let candidateTag, let url = releasePageURL(tag: candidateTag, channel: candidateChannel) { return url }
@@ -203,6 +211,7 @@ struct ModUpdateReleaseChoice: Equatable, Identifiable, Sendable {
   let tag: String
   let publishedAt: String
   var recommended: Bool
+  var channel: ModUpdateChannel = .release
   var id: String { tag }
 }
 
@@ -242,7 +251,7 @@ enum ModUpdateReleaseHistory {
     var remainingBytes: Int { maximumBytes - byteCount }
     init() {}
 
-    mutating func append(_ data: Data, recommendation: Data? = nil) throws {
+    mutating func append(_ data: Data, recommendation: Data? = nil, includePrereleases: Bool = false) throws {
       guard !complete, pageCount < maximumPages, !data.isEmpty, data.count <= remainingBytes else {
         throw ModUpdateFailure("Release history exceeds its supported page or byte bound.")
       }
@@ -251,7 +260,8 @@ enum ModUpdateReleaseHistory {
         throw ModUpdateFailure("Release history contains too many publications.")
       }
       let combined = rows + page
-      let choices = try ModUpdateReleaseHistory.selectRows(combined, recommendation: recommendation, allowEmpty: true)
+      let choices = try ModUpdateReleaseHistory.selectRows(combined, recommendation: recommendation,
+        allowEmpty: true, includePrereleases: includePrereleases)
       rows = combined
       pageCount += 1
       byteCount += data.count
@@ -267,8 +277,8 @@ enum ModUpdateReleaseHistory {
       complete = page.count < pageSize || pageCount == maximumPages || remainingBytes == 0
     }
 
-    func select(recommendation: Data? = nil) throws -> [ModUpdateReleaseChoice] {
-      do { return try ModUpdateReleaseHistory.selectRows(rows, recommendation: recommendation) }
+    func select(recommendation: Data? = nil, includePrereleases: Bool = false) throws -> [ModUpdateReleaseChoice] {
+      do { return try ModUpdateReleaseHistory.selectRows(rows, recommendation: recommendation, includePrereleases: includePrereleases) }
       catch {
         guard !discoveryNote.isEmpty else { throw error }
         throw ModUpdateFailure("\(discoveryNote) \(error.localizedDescription)")
@@ -295,16 +305,17 @@ enum ModUpdateReleaseHistory {
 
   // Release discovery never grants installation authority. Every chosen DMG and
   // app still passes the signed manifest, digest, publisher and notarization checks.
-  static func select(_ releases: Data, recommendation: Data? = nil, limit: Int = 5) throws -> [ModUpdateReleaseChoice] {
+  static func select(_ releases: Data, recommendation: Data? = nil, limit: Int = 5,
+    includePrereleases: Bool = false) throws -> [ModUpdateReleaseChoice] {
     guard !releases.isEmpty, releases.count <= maximumBytes else {
       throw ModUpdateFailure("Release history is empty or exceeds its supported bound.")
     }
     let rows = try JSONDecoder().decode([Row].self, from: releases)
-    return try selectRows(rows, recommendation: recommendation, limit: limit)
+    return try selectRows(rows, recommendation: recommendation, limit: limit, includePrereleases: includePrereleases)
   }
 
   private static func selectRows(_ rows: [Row], recommendation: Data?, limit: Int = 5,
-    allowEmpty: Bool = false) throws -> [ModUpdateReleaseChoice] {
+    allowEmpty: Bool = false, includePrereleases: Bool = false) throws -> [ModUpdateReleaseChoice] {
     guard (1...20).contains(limit), rows.count <= maximumPublications else {
       throw ModUpdateFailure("Release history contains too many publications or an invalid selection bound.")
     }
@@ -317,14 +328,15 @@ enum ModUpdateReleaseHistory {
     }
     var unique: [String: ModUpdateReleaseChoice] = [:]
     for row in rows {
-      if row.draft || row.prerelease {
+      if row.draft || (row.prerelease && !includePrereleases) {
         guard recommended.isEmpty || row.tag != recommended else {
           throw ModUpdateFailure("The recommended release is not published as a stable release.")
         }
         continue
       }
       guard let tag = row.tag else { throw ModUpdateFailure("Release history contains a missing or invalid tag.") }
-      guard tag.utf8.count <= 64, let version = try? ModUpdateVersion(tag: tag, channel: .release), !version.legacy else { continue }
+      if tag == recommended && row.prerelease { throw ModUpdateFailure("The recommended release is not published as a stable release.") }
+      guard let channel = ModUpdateCandidate.publishedChannel(tag: tag), (channel == .pre) == row.prerelease else { continue }
       guard !row.invalidPublication else { throw ModUpdateFailure("Release history contains an invalid publication date.") }
       guard let publishedAt = row.publishedAt else {
         if tag == recommended { throw ModUpdateFailure("The recommended release has no publication date.") }
@@ -334,11 +346,11 @@ enum ModUpdateReleaseHistory {
       if let prior = unique[tag], prior.publishedAt != publishedAt {
         throw ModUpdateFailure("Release history contains conflicting publication dates for one release.")
       }
-      unique[tag] = ModUpdateReleaseChoice(tag: tag, publishedAt: publishedAt, recommended: tag == recommended)
+      unique[tag] = ModUpdateReleaseChoice(tag: tag, publishedAt: publishedAt, recommended: tag == recommended, channel: channel)
     }
     let sorted = unique.values.sorted {
       if $0.publishedAt != $1.publishedAt { return $0.publishedAt > $1.publishedAt }
-      return (try! ModUpdateVersion(tag: $0.tag, channel: .release)) > (try! ModUpdateVersion(tag: $1.tag, channel: .release))
+      return (try! ModUpdateVersion(tag: $0.tag, channel: $0.channel)) > (try! ModUpdateVersion(tag: $1.tag, channel: $1.channel))
     }
     var result = Array(sorted.prefix(limit))
     if !recommended.isEmpty, !result.contains(where: { $0.recommended }) {
@@ -355,13 +367,14 @@ struct ModMaintenanceCommand: Equatable, Sendable {
   let gamePath: String
   let tag: String?
   let json: Bool
+  let includePrereleases: Bool
 
   static func parse(_ arguments: [String]) throws -> Self {
     guard arguments.first == "--mod-maintenance", arguments.count <= 8,
       arguments.allSatisfy({ $0.utf8.count <= 4096 && !$0.contains("\0") && !$0.contains("\n") && !$0.contains("\r") }) else {
-      throw ModUpdateFailure("Use --mod-maintenance --status|--check|--releases|--update|--reinstall vX.Y.Z --game /absolute/Game.app [--json].")
+      throw ModUpdateFailure("Use --mod-maintenance --status|--check|--releases [--include-prereleases]|--update|--reinstall vX.Y.Z[-rc.N] --game /absolute/Game.app [--json].")
     }
-    var action: Action?, game: String?, tag: String?, json = false
+    var action: Action?, game: String?, tag: String?, json = false, includePrereleases = false
     var index = 1
     while index < arguments.count {
       let value = arguments[index]
@@ -371,14 +384,17 @@ struct ModMaintenanceCommand: Equatable, Sendable {
       } else if value == "--json" {
         guard !json else { throw ModUpdateFailure("Do not repeat --json.") }
         json = true
+      } else if value == "--include-prereleases" {
+        guard !includePrereleases else { throw ModUpdateFailure("Do not repeat --include-prereleases.") }
+        includePrereleases = true
       } else if let requested = Action(rawValue: value) {
         guard action == nil else { throw ModUpdateFailure("Choose one maintenance action.") }
         action = requested
         if requested == .reinstall {
-          guard index + 1 < arguments.count else { throw ModUpdateFailure("Choose the stable release to reinstall.") }
+          guard index + 1 < arguments.count else { throw ModUpdateFailure("Choose the Release or Pre tag to reinstall.") }
           index += 1; tag = arguments[index]
-          guard let tag, let version = try? ModUpdateVersion(tag: tag, channel: .release), !version.legacy else {
-            throw ModUpdateFailure("Reinstall requires a canonical stable release such as v2.8.0.")
+          guard let tag, ModUpdateCandidate.publishedChannel(tag: tag) != nil else {
+            throw ModUpdateFailure("Reinstall requires a canonical Release or Pre tag such as v2.8.0 or v2.9.0-rc.1.")
           }
         }
       } else { throw ModUpdateFailure("Unknown maintenance argument: \(value)") }
@@ -387,7 +403,11 @@ struct ModMaintenanceCommand: Equatable, Sendable {
     guard let action, let game, ModUpdateRecoveryRecord.safePath(game), game.hasSuffix(".app") else {
       throw ModUpdateFailure("An action and explicit absolute --game app path are required.")
     }
-    return Self(action: action, gamePath: game, tag: tag, json: json)
+    guard !includePrereleases || action == .releases else {
+      throw ModUpdateFailure("--include-prereleases is only valid with --releases. An explicit RC reinstall selects its own channel.")
+    }
+    return Self(action: action, gamePath: game, tag: tag, json: json,
+      includePrereleases: includePrereleases || tag.flatMap { ModUpdateCandidate.publishedChannel(tag: $0) } == .pre)
   }
 }
 
@@ -1323,6 +1343,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   @Published private(set) var localBackups: [ModUpdateRecoveryChoice] = []
   @Published private(set) var recoveryProblem = "No previous verified version is recorded."
   @Published private(set) var releases: [ModUpdateReleaseChoice] = []
+  @Published private(set) var includePrereleases = false
   @Published private(set) var historyProblem = "Recent releases have not been checked."
   @Published private(set) var explicitRepair = false
   @Published private(set) var checkSucceeded = false
@@ -1445,9 +1466,18 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     } catch { recoveryProblem = error.localizedDescription }
   }
 
-  func refreshHistory() async {
+  func refreshHistory(includePrereleases requestedFilter: Bool? = nil) async {
     guard !busy, !installed else { return }
     busy = true; defer { busy = false }
+    if let requestedFilter, requestedFilter != includePrereleases {
+      includePrereleases = requestedFilter
+      releases = []
+      let oldPreparation = prepared
+      prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = false
+      original = nil; originalBundleHash = nil; trustedTeam = nil; target = nil
+      report("Release filter changed", "Choose and prepare a release before installing. Automatic update checks are unchanged.")
+      if let oldPreparation { try? await Task.detached { try oldPreparation.workspace.removeIfOwned() }.value }
+    }
     cancelRequested = false
     historyProblem = "Checking recent signed release choices…"
     var feed: Data?
@@ -1477,11 +1507,11 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
         }
         try Task.checkCancellation()
         if cancelRequested { throw CancellationError() }
-        try pages.append(page, recommendation: feed)
+        try pages.append(page, recommendation: feed, includePrereleases: includePrereleases)
       }
       try Task.checkCancellation()
       if cancelRequested { throw CancellationError() }
-      releases = try pages.select(recommendation: feed)
+      releases = try pages.select(recommendation: feed, includePrereleases: includePrereleases)
       historyProblem = discoveryNote.isEmpty ? pages.discoveryNote : discoveryNote
     } catch is CancellationError { historyProblem = "Release lookup cancelled. Refresh to try again." }
     catch { historyProblem = error.localizedDescription }
@@ -1515,7 +1545,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
 
   func selectRelease(_ tag: String, gameApp: URL?) async {
     guard !busy, !installed else { return }
-    guard releases.contains(where: { $0.tag == tag }) else {
+    guard let selection = releases.first(where: { $0.tag == tag }) else {
       report("Select a release", "Refresh recent releases and choose one of the displayed signed release choices."); return
     }
     busy = true; defer { busy = false; progress = nil }
@@ -1526,11 +1556,12 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     report("Checking \(tag)…", "Preparing an explicitly selected release. No game or launcher files are being replaced.")
     do {
       let manifest = URL(string: "https://github.com/Guffawaffle/stfc-mod/releases/download/\(tag)/release-manifest.json")!
-      candidate = try ModUpdateCandidate.read(await metadata(manifest), tag: tag, channel: .release)
+      candidate = try ModUpdateCandidate.read(await metadata(manifest), tag: tag, channel: selection.channel)
       do { try await captureCurrentBinding(gameApp: gameApp) }
       catch { applyProblem = error.localizedDescription; trustedTeam = nil }
       let action = rollbackSelected ? "This selects an older release explicitly." : "Same-version reinstall is supported."
-      report("Reinstall selected · \(tag)", "\(action) Download to verify the complete launcher before confirming installation.")
+      let preview = selection.channel == .pre ? "This is a prerelease for testing. " : ""
+      report("Reinstall selected · \(tag)", "\(preview)\(action) Download to verify the complete launcher before confirming installation.")
     } catch is CancellationError { report("Selection cancelled", "The installed launcher is unchanged.") }
     catch { report("Release selection failed", error.localizedDescription) }
   }
@@ -1791,9 +1822,9 @@ struct ModUpdatePanel: View {
       if restoreSelection != nil {
         Text("Quit the selected game first. The previous signed launcher will be verified again and restored. Profile data and settings stay in place. An older version may not include these update controls.")
       } else if update.rollbackSelected {
-        Text("This replaces \(update.installedTag) with the older \(installSelection?.tag ?? "selected release"). Quit the selected game first. The complete signed launcher is verified again, and your current app is retained. Profile data and TOML files are preserved.")
+        Text((update.candidate?.channel == .pre ? "This is a prerelease for testing. " : "") + "This replaces \(update.installedTag) with the older \(installSelection?.tag ?? "selected release"). Quit the selected game first. The complete signed launcher is verified again, and your current app is retained. Profile data and TOML files are preserved.")
       } else {
-        Text("Quit the selected game first. The launcher will replace its complete app and preserve the current contents, including damaged files. The replacement must be complete, signed and notarized by the recognized publisher. Reopen the launcher afterward. Your profile data and TOML files are preserved.")
+        Text((update.candidate?.channel == .pre ? "This is a prerelease for testing. " : "") + "Quit the selected game first. The launcher will replace its complete app and preserve the current contents, including damaged files. The replacement must be complete, signed and notarized by the recognized publisher. Reopen the launcher afterward. Your profile data and TOML files are preserved.")
       }
     }
   }
@@ -1803,10 +1834,16 @@ struct ModUpdatePanel: View {
       VStack(alignment: .leading, spacing: 12) {
         Text("Reinstall a signed release").fontWeight(.medium)
           .frame(height: 22, alignment: .leading)
+        Toggle("Include prereleases", isOn: Binding(get: { update.includePrereleases }, set: { value in
+          Task { await update.refreshHistory(includePrereleases: value) }
+        })).disabled(update.busy || update.installed)
+        Text("Lists previews for explicit selection. Automatic update checks keep their current subscription.")
+          .font(.caption).foregroundStyle(.secondary)
         Picker("Release", selection: $selectedRelease) {
           Text(update.releases.isEmpty ? "Refresh releases to choose a version" : "Choose a release").tag("")
           ForEach(update.releases) { release in
             Text(release.tag + (release.recommended ? " · Recommended" : "")
+              + (release.channel == .pre ? " · Prerelease" : "")
               + (release.tag == update.installedTag ? " · Installed" : "")).tag(release.tag)
           }
         }
@@ -1825,7 +1862,7 @@ struct ModUpdatePanel: View {
         .frame(height: 16, alignment: .leading)
         ScrollView {
           Text(update.historyProblem.isEmpty
-            ? "Choose from the five most recent stable releases and the current recommendation. Reinstalling the same or an older release is explicit; ordinary update checks never downgrade."
+            ? "Choose from the five most recent \(update.includePrereleases ? "Release or Pre packages" : "stable releases") and the stable recommendation. Reinstalling the same or an older release is explicit; ordinary update checks never downgrade."
             : update.historyProblem)
             .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -26,6 +26,10 @@ DLL, close this window and reopen the refreshed Profiles shortcut for further
 profile launches. A stale link refuses to launch through different installed mod
 bytes; starting the game normally refreshes it.
 
+**Include prereleases** is an explicit, off-by-default filter in the Mod release
+picker. It offers published RC packages without changing the recommendation or
+ordinary update subscription. A new selection is required after changing it.
+
 Named game windows show the catalog name captured at admission, for example
 `[Second account] Star Trek Fleet Command`. Immutable profile IDs still select
 storage and configuration paths. Ordinary launches retain the normal game title;
@@ -94,7 +98,7 @@ STFC Profiles owns catalog operations, session planning, reservations, normal
 close requests, sequential restarts and the Windows native views. The Mac
 launcher consumes the same catalog operations through its bundled CLI. Runtime
 preparation, signed package verification and DLL-host authentication remain with
-the mod. See the pinned [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/9b2d24cada4896a10ee39a4ab583893ed645372e/docs/SESSION_MAINTENANCE.md).
+the mod. See the pinned [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/7a0c2aad8b0a39029e3e5c59c07a5ab6dbedf58d/docs/SESSION_MAINTENANCE.md).
 
 ## Build and qualification boundaries
 

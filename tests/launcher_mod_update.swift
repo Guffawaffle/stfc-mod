@@ -50,6 +50,18 @@ import Darwin
     try require(recent.map(\.tag) == ["v2.8.0", "v2.7.1", "v2.7.0", "v2.6.2", "v2.6.1", "v2.6.0"],
       "Five latest publications plus older recommendation, without previews or drafts")
     try require(recent.filter(\.recommended).map(\.tag) == ["v2.6.0"], "Recommendation remains separate from newest publication")
+    let previewChoices = try ModUpdateReleaseHistory.select(history, recommendation: historyFeed, includePrereleases: true)
+    try require(previewChoices.first?.tag == "v2.9.0-rc.1" && previewChoices.first?.channel == .pre,
+      "Explicit preview discovery preserves the package's actual channel")
+    try require(previewChoices.last?.tag == "v2.6.0" && previewChoices.last?.recommended == true
+      && previewChoices.last?.channel == .release, "Preview discovery keeps the stable recommendation")
+    let mismatchedHistory = try JSONSerialization.data(withJSONObject: [
+      historyRow("v2.9.0-rc.1", "2026-12-07T12:00:00Z"),
+      historyRow("v2.9.0", "2026-12-07T12:00:00Z", prerelease: true),
+      historyRow("v2.9.0-dev.1", "2026-12-07T12:00:00Z", prerelease: true),
+      historyRow("v2.9.0-rc.2", "2026-12-07T12:00:00Z", draft: true, prerelease: true)])
+    try require(try ModUpdateReleaseHistory.select(mismatchedHistory, recommendation: historyFeed,
+      includePrereleases: true).map(\.tag) == ["v2.6.0"], "Preview opt-in rejects drafts, DEV and channel/tag mismatches")
     try require(try ModUpdateReleaseHistory.select(history).count == 5, "Explicit history choices work without recommendation feed")
     try require(try ModUpdateReleaseHistory.select(Data("[]".utf8), recommendation: historyFeed).first?.tag == "v2.6.0",
       "Feed recommendation remains selectable if history lookup is unavailable")
@@ -179,9 +191,16 @@ import Darwin
     }
     let command = try ModMaintenanceCommand.parse(["--mod-maintenance", "--reinstall", "v2.6.2", "--game", "/Applications/Star Trek Fleet Command.app", "--json"])
     try require(command.action == .reinstall && command.tag == "v2.6.2" && command.json, "CLI binds explicit release and game")
+    let preCommand = try ModMaintenanceCommand.parse(["--mod-maintenance", "--reinstall", "v2.9.0-rc.1",
+      "--game", "/Applications/Game.app", "--json"])
+    try require(preCommand.includePrereleases && preCommand.tag == "v2.9.0-rc.1", "Explicit RC reinstall opts only its own request into previews")
+    let preList = try ModMaintenanceCommand.parse(["--mod-maintenance", "--releases", "--include-prereleases",
+      "--game", "/Applications/Game.app"])
+    try require(preList.action == .releases && preList.includePrereleases, "CLI can explicitly list previews")
     for badCommand in [
       ["--mod-maintenance", "--update"],
       ["--mod-maintenance", "--status", "--check", "--game", "/Applications/Game.app"],
+      ["--mod-maintenance", "--update", "--include-prereleases", "--game", "/Applications/Game.app"],
       ["--mod-maintenance", "--reinstall", "v2.8.0/../x", "--game", "/Applications/Game.app"],
       ["--mod-maintenance", "--status", "--game", "relative/Game.app"],
       ["--mod-maintenance", "--status", "--game", "/Applications/../Game.app"],

@@ -18,6 +18,7 @@ inline constexpr size_t max_maintenance_release_pages  = 10;
 struct ReleaseChoice {
   std::string tag, version, published_at;
   bool        recommended = false;
+  Channel     channel     = Channel::Release;
 };
 
 namespace maintenance_detail
@@ -101,7 +102,7 @@ namespace maintenance_detail
   }
 } // namespace maintenance_detail
 
-// Keep the most recently published stable releases and also the recommendation,
+// Keep the most recently published selected releases and also the stable recommendation,
 // which may deliberately be older. An absent recommendation's publication date
 // stays unknown; no release asset URL or package authority is inferred here.
 // An empty feed means its recommendation is unavailable; explicit history
@@ -109,7 +110,7 @@ namespace maintenance_detail
 // pagination can allow an empty intermediate selection; final discovery cannot.
 inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view github_release_list,
                                                             std::string_view update_index, size_t limit = 5,
-                                                            bool allow_empty = false)
+                                                            bool allow_empty = false, bool include_prereleases = false)
 {
   if (limit == 0 || limit > 20)
     throw std::runtime_error("Release history must request between 1 and 20 recent releases.");
@@ -122,7 +123,8 @@ inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view git
     if (!release.is_object() || !release.contains("draft") || !release["draft"].is_boolean()
         || !release.contains("prerelease") || !release["prerelease"].is_boolean())
       throw std::runtime_error("Release discovery returned an invalid publication state.");
-    if (release["draft"].get<bool>() || release["prerelease"].get<bool>()) {
+    const bool prerelease = release["prerelease"].get<bool>();
+    if (release["draft"].get<bool>() || (prerelease && !include_prereleases)) {
       if (release.contains("tag_name") && release["tag_name"].is_string()
           && release["tag_name"].get_ref<const std::string&>() == recommended)
         throw std::runtime_error("The recommended release is not published as a stable release.");
@@ -131,7 +133,10 @@ inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view git
     if (!release.contains("tag_name") || !release["tag_name"].is_string())
       throw std::runtime_error("Release discovery returned a missing or invalid tag.");
     const auto tag = release["tag_name"].get<std::string>();
-    if (!maintenance_detail::StableTag(tag))
+    if (tag == recommended && prerelease)
+      throw std::runtime_error("The recommended release is not published as a stable release.");
+    const auto channel = tag.size() <= 64 ? PublishedChannel(tag) : std::nullopt;
+    if (!channel || (*channel == Channel::Pre) != prerelease)
       continue;
     if (!release.contains("published_at") || release["published_at"].is_null()) {
       if (tag == recommended)
@@ -143,7 +148,7 @@ inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view git
     const auto published = release["published_at"].get<std::string>();
     if (!maintenance_detail::PublishedTimestamp(published))
       throw std::runtime_error("Release discovery returned an invalid UTC publication date.");
-    ReleaseChoice choice{tag, tag.substr(1), published, tag == recommended};
+    ReleaseChoice choice{tag, tag.substr(1), published, tag == recommended, *channel};
     const auto [existing, inserted] = unique.emplace(tag, std::move(choice));
     if (!inserted && existing->second.published_at != published)
       throw std::runtime_error("Release discovery returned conflicting publication dates for one release.");
@@ -155,7 +160,7 @@ inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view git
   std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
     if (left.published_at != right.published_at)
       return left.published_at > right.published_at;
-    return *ParseReleaseTag(left.tag, Channel::Release) > *ParseReleaseTag(right.tag, Channel::Release);
+    return *ParseReleaseTag(left.tag, left.channel) > *ParseReleaseTag(right.tag, right.channel);
   });
   if (result.size() > limit)
     result.resize(limit);

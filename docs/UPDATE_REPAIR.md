@@ -22,7 +22,11 @@ An intact signed Profiles helper can also open its Mod tab without that cache
 record; launching profiles still checks the installed runtime independently.
 
 Choose one of the five most recently published stable releases, or the current
-recommendation. **Recommended** and **newest published** are separate: a stable
+recommendation. **Include prereleases** is off by default. Enable it to include
+published release candidates (`-rc.N`) in this explicit picker; it does not
+subscribe ordinary update checks to previews. Changing the filter clears the
+previous selection and requires a fresh choice.
+**Recommended** and **newest published** are separate: a stable
 hold can recommend an older release. Same-version reinstall and an explicitly
 confirmed older release are supported. Known updater issues are shown beside
 affected choices in Notes. The action changes between Install, Update, Reinstall
@@ -81,6 +85,7 @@ From Command Prompt in the game folder:
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --status --json
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --check --json
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --releases --json
+rundll32.exe ".\version.dll",STFCModMaintenanceV1 --releases --include-prereleases --json
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --backups --json
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --show
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --update
@@ -90,7 +95,9 @@ rundll32.exe ".\version.dll",STFCModMaintenanceV1 --profiles-repair
 ```
 
 `--update` installs only a newer recommendation. `--reinstall` explicitly selects
-one of the listed stable releases, including the same or an older version.
+one of the listed published releases, including the same or an older version.
+An explicit RC tag, such as `--reinstall v2.9.0-rc.1`, selects that prerelease's
+own channel. Development builds and drafts are not release choices.
 Both retain the graphical session confirmation. An installed-DLL install command
 starts the retained worker and returns `started: true, installed: false`; the
 worker waits for that original host to exit, verifies the release and reports
@@ -118,6 +125,9 @@ package engine handles ordinary updates, same-version reinstalls and explicitly
 selected older releases. Normal update checks still never offer a downgrade.
 The Profiles sheet also offers a **Mod** tab with these shared controls and uses
 the game selected in that Profiles sheet.
+**Include prereleases** adds published RC choices to explicit selection and is
+off by default. It does not change ordinary update subscriptions. Changing it
+clears the previous choice and any prepared replacement.
 The game must be closed before installation; these controls do not automatically
 close Mac game sessions.
 
@@ -139,6 +149,14 @@ Replace `--status` with `--check`, `--releases`, `--update`, or
 `--reinstall v2.8.0`. Update and reinstall prepare and verify the package, then
 open the existing panel for explicit installation confirmation. The selected
 game is explicit; the launcher replacement target remains the running launcher.
+Use `--releases --include-prereleases` to list RC choices, or an explicit
+`--reinstall v2.9.0-rc.1` for that published RC. The additional listing flag is
+only valid with `--releases`.
+
+Older launchers without prerelease selection need an initial manual installation
+of the signed preview DMG. Publishing a prerelease tag alone does not make it
+appear in those older launchers. See [preview testing](PREVIEW_TESTING.md) for
+the test sequence and useful observations to report.
 
 ## Interrupted work and limits
 
@@ -150,7 +168,8 @@ kept when an operation cannot finish safely.
 
 Release discovery searches up to 1,000 recent entries, including prereleases,
 within an 8 MiB metadata limit, then selects the five most recently published
-stable releases. A search limit or network failure is shown in Notes; Refresh
+releases matching the selected filter. Stable is the default; RCs require the
+explicit prerelease choice. A search limit or network failure is shown in Notes; Refresh
 retries discovery without changing the installed files.
 
 The Windows single-DLL design still requires one intact, loadable installed or

@@ -51,6 +51,30 @@ int main()
   choices = SelectMaintenanceReleases(list.dump(), "");
   assert(choices.size() == 5 && choices[0].tag == "v2.8.0");
   assert(std::none_of(choices.begin(), choices.end(), [](const auto& release) { return release.recommended; }));
+
+  auto explicit_pre     = list;
+  auto preview          = Release("v2.9.0-rc.1", "2026-12-08T08:00:00Z");
+  preview["prerelease"] = true;
+  explicit_pre.push_back(preview);
+  auto draft_pre        = preview;
+  draft_pre["tag_name"] = "v2.9.0-rc.2";
+  draft_pre["draft"]    = true;
+  explicit_pre.push_back(draft_pre);
+  auto mismatched        = preview;
+  mismatched["tag_name"] = "v2.10.0";
+  explicit_pre.push_back(mismatched);
+  explicit_pre.push_back(Release("v2.9.0-rc.3", "2026-12-08T08:00:00Z"));
+  auto development        = preview;
+  development["tag_name"] = "v2.9.0-dev.1";
+  explicit_pre.push_back(development);
+  choices = SelectMaintenanceReleases(explicit_pre.dump(), Feed().dump(), 5, false, true);
+  assert(choices.size() == 5 && choices[0].tag == "v2.9.0-rc.1" && choices[0].channel == Channel::Pre);
+  assert(!choices[0].recommended && choices[4].tag == "v2.6.2" && choices[4].recommended
+         && choices[4].channel == Channel::Release);
+  assert(SelectMaintenanceReleases(explicit_pre.dump(), Feed().dump())[0].tag == "v2.8.0");
+  auto false_recommendation             = explicit_pre;
+  false_recommendation[0]["prerelease"] = true;
+  Refused([&] { SelectMaintenanceReleases(false_recommendation.dump(), Feed().dump(), 5, false, true); });
   Refused([&] { SelectMaintenanceReleases("[]", ""); });
   Refused([&] { SelectMaintenanceReleases("", ""); });
 
