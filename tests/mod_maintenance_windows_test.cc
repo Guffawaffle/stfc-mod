@@ -39,11 +39,13 @@ std::filesystem::path    game;
 std::atomic<Network>     network     = Network::Full;
 std::atomic_bool         hold_lookup = false, allow_lookup = true, hold_reinstall = false, allow_reinstall = true;
 std::atomic_int          observations = 0, reinstalls = 0, backups = 0, network_calls = 0;
+std::atomic_int          shortcut_repairs = 0, profile_repairs = 0;
 std::atomic_int          history_responses = 0;
 std::string              installed = "2.8.0", details = "Fixture: actual disk state; no recovery record is required.";
 std::string              observed_state = "recognized signed release";
 std::string              last_tag;
 std::atomic_bool         backup_available = false, needs_handoff = false, hold_backup = false, allow_backup = true;
+bool                     retained_backups = false;
 std::atomic_int          handoffs = 0, waits = 0;
 std::wstring             relayed_arguments;
 std::atomic_bool         last_newer_only = false;
@@ -98,6 +100,16 @@ struct Directory {
   }
 };
 } // namespace fixture
+
+namespace stfc::profiles
+{
+// Fixture boundary for the native repair wizard; it never loads a real catalog.
+void ShowWindowsProfileRecovery(const std::filesystem::path& directory, HWND)
+{
+  fixture::Check(directory == fixture::game, "Profile repair selected an unintended game.");
+  ++fixture::profile_repairs;
+}
+} // namespace stfc::profiles
 
 #include "../src/mod/mod_maintenance_windows.cc"
 
@@ -236,11 +248,28 @@ void AwaitMaintenanceHostExit(uint32_t, uint64_t)
 { ++fixture::waits; }
 std::string RestoreMaintenanceBackup(const std::filesystem::path& game, std::string_view identity)
 {
-  fixture::Check(game == fixture::game && identity == "backup-identity", "Backup selection identity was lost.");
+  fixture::Check(
+      game == fixture::game
+          && (identity == "backup-identity" || identity == std::string(64, 'a') || identity == std::string(64, 'b')),
+      "Backup selection identity was lost.");
   ++fixture::backups;
   while (fixture::hold_backup && !fixture::allow_backup)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   return "Reinstall cancelled; the installed DLL is unchanged.";
+}
+std::vector<RecoveryInfo> LocalMaintenanceBackups(const std::filesystem::path& directory)
+{
+  fixture::Check(directory == fixture::game, "Local backup inspection selected an unintended game.");
+  if (!fixture::retained_backups)
+    return {};
+  return {{"2.6.2", "Retained signed package", std::string(64, 'a')},
+          {"2.5.0", "Retained signed package", std::string(64, 'b')}};
+}
+std::string RepairMaintenanceShortcuts(const std::filesystem::path& directory)
+{
+  fixture::Check(directory == fixture::game, "Shortcut repair selected an unintended game.");
+  ++fixture::shortcut_repairs;
+  return "Generated shortcuts repaired; previous links retained.";
 }
 } // namespace mod_updates::windows
 
@@ -457,10 +486,64 @@ void MaintenancePanelProducer()
   observed_state   = "missing";
   backup_available = true;
   snapshot         = options.inspect([] { return false; });
-  Check(snapshot.choices.empty() && snapshot.backup_key == "backup-identity"
+  Check(snapshot.choices.size() == 2 && snapshot.backup_key == "backup-identity"
             && snapshot.backup_confirmation.find("2.6.2") != std::string::npos
             && snapshot.installed.find("missing") != std::string::npos && reinstalls == prior_reinstalls,
         "The producer hid its verified offline backup when online discovery and installed DLL were absent.");
+}
+
+void RecoveryCommands()
+{
+  network          = Network::Offline;
+  retained_backups = true;
+  needs_handoff    = false;
+  const auto calls = network_calls.load(), restores = backups.load();
+  auto       reply = Command(L"--backups --json");
+  Check(reply.code == 0 && reply.value["backups"].size() == 2 && network_calls == calls && backups == restores,
+        "Local backup discovery touched the network or mutated files.");
+  reply = Command(L"--restore-backup not-a-selection --json");
+  Check(reply.code != 0 && backups == restores, "Unknown local backup entered restore admission.");
+  reply = Command(L"--restore-backup " + std::wstring(64, L'a') + L" --json");
+  Check(reply.code == 0 && backups == restores + 1 && network_calls == calls,
+        "Explicit local backup restore depended on online release discovery.");
+  reply = Command(L"--repair-shortcuts --json");
+  Check(reply.code != 0 && shortcut_repairs == 0, "Shortcut repair ran without explicit confirmation.");
+  reply = Command(L"--repair-shortcuts --confirm --json");
+  Check(reply.code == 0 && shortcut_repairs == 1 && network_calls == calls,
+        "Confirmed shortcut repair did not use the local repair boundary.");
+  for (const auto* command :
+       {L"--status --confirm --json", L"--repair-shortcuts --confirm --confirm --json", L"--profiles-repair --json"}) {
+    reply = Command(command);
+    Check(reply.code != 0 && shortcut_repairs == 1 && profile_repairs == 0,
+          "Malformed recovery flags reached a mutation boundary.");
+  }
+  Check(mod_updates::windows::RunMaintenanceCommand(L"--profiles-repair") == 0 && profile_repairs == 1,
+        "External profile repair did not reach shared inspection.");
+  const auto options  = mod_updates::windows::MakeMaintenancePanelOptions(game);
+  const auto snapshot = options.inspect([] { return false; });
+  Check(snapshot.choices.size() == 4, "Offline recovery hid retained packages or local repair controls.");
+  const auto invoke = [&](std::string_view key) {
+    const auto row = std::ranges::find_if(snapshot.choices, [&](const auto& choice) { return choice.key == key; });
+    Check(row != snapshot.choices.end() && !row->confirmation.empty(), "A recovery row lacks its explicit review.");
+    return options.install(*row, [] { return false; });
+  };
+  const auto offline_calls = network_calls.load();
+  invoke(std::string("local-backup:") + std::string(64, 'b'));
+  invoke("repair-shortcuts");
+  invoke("profiles-repair");
+  Check(backups == restores + 2 && shortcut_repairs == 2 && profile_repairs == 2 && network_calls == offline_calls,
+        "A local recovery row fetched online release data or lost its backend dispatch.");
+  needs_handoff             = true;
+  const auto before_handoff = handoffs.load();
+  reply                     = Command(L"--restore-backup " + std::wstring(64, L'a') + L" --json");
+  Check(reply.code == 0 && reply.value["started"] == true && reply.value["installed"] == false
+            && handoffs == before_handoff + 1
+            && relayed_arguments == L"--restore-backup " + std::wstring(64, L'a') + L" --json"
+            && backups == restores + 2,
+        "Installed-DLL local restore did not release its mapping through retained-host handoff.");
+  needs_handoff    = false;
+  retained_backups = false;
+  network          = Network::Full;
 }
 
 using Geometry = std::map<int, RECT>;
@@ -522,7 +605,8 @@ void Window(std::string_view mode)
               "The maintenance UI did not finish publishing its control state.");
         Unchanged(window, geometry);
         if (backup_mode) {
-          Check(IsWindowEnabled(GetDlgItem(window, 509)) && !IsWindowEnabled(GetDlgItem(window, 507)),
+          Check(IsWindowEnabled(GetDlgItem(window, 509)) && IsWindowEnabled(GetDlgItem(window, 507))
+                    && SendDlgItemMessageW(window, 503, CB_GETCOUNT, 0, 0) == 2,
                 "Offline missing-DLL state hid its verified local restore.");
           const int attempts = mode == "backup-repeat" ? 2 : 1;
           for (int attempt = 1; attempt <= attempts; ++attempt) {
@@ -547,12 +631,12 @@ void Window(std::string_view mode)
             }
           }
         } else if (mode == "offline") {
-          Check(!IsWindowEnabled(GetDlgItem(window, 507))
+          Check(IsWindowEnabled(GetDlgItem(window, 507)) && SendDlgItemMessageW(window, 503, CB_GETCOUNT, 0, 0) == 2
                     && Text(GetDlgItem(window, 505)).find(L"Release lookup failed") != std::wstring::npos
                     && Text(GetDlgItem(window, 502)).find(L"2.8.0") != std::wstring::npos,
                 "Offline maintenance did not retain read-only observed state.");
         } else {
-          Check(SendDlgItemMessageW(window, 503, CB_GETCOUNT, 0, 0) == 5,
+          Check(SendDlgItemMessageW(window, 503, CB_GETCOUNT, 0, 0) == 7,
                 "Real maintenance picker did not receive release history.");
           Check(!IsWindowEnabled(GetDlgItem(window, 509)), "Missing recovery history exposed Restore backup.");
           if (mode == "layout") {
@@ -660,6 +744,7 @@ try {
   }
   fixture::Commands();
   fixture::HandoffCommands();
+  fixture::RecoveryCommands();
   fixture::MaintenancePanelProducer();
   for (const auto* mode : {L"layout", L"offline", L"cancel", L"confirm-cancel", L"reveal", L"duplicate",
                            L"backup-repeat", L"backup-close", L"no-console-handoff"})

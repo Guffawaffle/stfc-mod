@@ -9,6 +9,7 @@
 #include <Windows.h>
 #include <shellapi.h>
 #if STFC_PROFILES_HOST
+#include <stfc_profiles/windows_launcher.h>
 #include <stfc_profiles/windows_maintenance.h>
 #include <stfc_profiles/windows_maintenance_panel.h>
 #endif
@@ -26,6 +27,7 @@ namespace
 {
   constexpr std::string_view maintenance_index =
       "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json";
+  constexpr std::string_view local_backup_prefix = "local-backup:";
 
   std::wstring MaintenanceWide(std::string_view value)
   {
@@ -217,6 +219,37 @@ namespace
                              "Your profiles and settings will be kept.";
       snapshot.choices.push_back(std::move(choice));
     }
+    try {
+      for (const auto& backup : LocalMaintenanceBackups(game)) {
+        stfc::profiles::WindowsMaintenancePanelChoice choice;
+        const bool                                    same_version = backup.version == observation.version;
+        choice.key                                                 = std::string(local_backup_prefix) + backup.identity;
+        choice.label = "Local backup \u00b7 v" + backup.version + (same_version ? " \u00b7 Installed" : "");
+        choice.notes =
+            backup.details + "\r\nThe retained package and actual installed DLL are rechecked before session review.";
+        choice.action_label = same_version ? "Reinstall selected local package" : "Restore selected local backup";
+        choice.confirmation =
+            std::string(same_version ? "Reinstall retained signed version " : "Restore retained signed version ")
+            + backup.version
+            + "?\n\nNo download is needed. A fresh session review asks before any game closes. "
+              "Profiles and settings are kept.";
+        snapshot.choices.push_back(std::move(choice));
+      }
+    } catch (const std::exception& error) {
+      snapshot.details += std::string("\r\nLocal package inspection: ") + error.what();
+    }
+    snapshot.choices.push_back({"repair-shortcuts", "Repair shortcuts",
+                                "Rebuild generated Update, Recover and Profiles shortcuts from the current signed DLL. "
+                                "Old links and damaged derived cache files are preserved. Custom links are kept.",
+                                "Repair shortcuts",
+                                "Repair the generated shortcuts beside this game?\n\nExisting generated links are "
+                                "preserved before replacement. No game closes and the installed DLL is unchanged."});
+    snapshot.choices.push_back({"profiles-repair", "Repair profile data",
+                                "Inspect interrupted catalog writes, preference backups, game-update journals and "
+                                "interrupted session reopening. Each repair requires a fresh review.",
+                                "Open profile recovery",
+                                "Open profile-data recovery for this installation?\n\nInspection does not close games "
+                                "or change profile data. Repair actions require their own confirmation."});
     return snapshot;
   }
 #endif
@@ -265,6 +298,16 @@ stfc::profiles::WindowsMaintenancePanelOptions MakeMaintenancePanelOptions(const
   options.heading = L"Update & repair STFC Mod";
   options.inspect = [game](const auto& cancelled) { return InspectModMaintenance(game, cancelled); };
   options.install = [game](const auto& choice, const auto& cancelled) {
+    if (cancelled && cancelled())
+      return std::string("Recovery cancelled; no files changed or sessions closed.");
+    if (choice.key.starts_with(local_backup_prefix))
+      return RestoreMaintenanceBackup(game, std::string_view(choice.key).substr(local_backup_prefix.size()));
+    if (choice.key == "repair-shortcuts")
+      return RepairMaintenanceShortcuts(game);
+    if (choice.key == "profiles-repair") {
+      stfc::profiles::ShowWindowsProfileRecovery(game, nullptr);
+      return std::string("Profile-data recovery closed. Refresh to inspect the current state.");
+    }
     ReleaseChoice release;
     release.tag = choice.key;
     return InstallMaintenanceChoice(game, release, cancelled);
@@ -304,7 +347,7 @@ void RunMaintenanceWindow()
 
 int RunMaintenanceCommand(std::wstring_view command)
 {
-  bool json = false;
+  bool json = false, confirmed = false;
   try {
     if (command.size() > 4096)
       throw std::runtime_error("Maintenance command is too long.");
@@ -332,11 +375,18 @@ int RunMaintenanceCommand(std::wstring_view command)
         if (json)
           throw std::runtime_error("Do not repeat --json.");
         json = true;
+      } else if (std::wstring_view(argv[i]) == L"--confirm") {
+        if (confirmed)
+          throw std::runtime_error("Do not repeat --confirm.");
+        confirmed = true;
       } else
         arguments.push_back(MaintenanceUtf8(argv[i]));
     }
     if (wait_host)
       AwaitMaintenanceHostExit(wait_host->first, wait_host->second);
+    if (confirmed && (arguments.empty() || arguments.front() != "--repair-shortcuts"))
+      throw std::runtime_error(
+          "--confirm is only valid with --repair-shortcuts; installs always require session review.");
     if (arguments.empty()) {
       if (json)
         throw std::runtime_error("Choose --status, --check or --releases with --json.");
@@ -345,18 +395,20 @@ int RunMaintenanceCommand(std::wstring_view command)
     }
     const auto& action = arguments.front();
     if (action == "--help" && arguments.size() == 1) {
-      MaintenanceOutput(
-          {{"ok", true},
-           {"usage", "rundll32 version.dll,STFCModMaintenanceV1 "
-                     "[--status|--check|--releases|--show|--resume|--update|--reinstall vX.Y.Z] [--json]"},
-           {"confirmation", "Update and reinstall always show a session review before closing games."}},
-          json);
+      MaintenanceOutput({{"ok", true},
+                         {"usage", "rundll32 version.dll,STFCModMaintenanceV1 "
+                                   "[--status|--check|--releases|--backups|--show|--resume|--update|--reinstall vX.Y.Z|"
+                                   "--restore-backup ID|--repair-shortcuts --confirm|--profiles-repair] [--json]"},
+                         {"confirmation", "Update and reinstall always show a session review before closing games."}},
+                        json);
       return 0;
     }
-    const bool reinstall = action == "--reinstall";
-    if (arguments.size() != (reinstall ? 2 : 1)
+    const bool reinstall      = action == "--reinstall";
+    const bool restore_backup = action == "--restore-backup";
+    if (arguments.size() != (reinstall || restore_backup ? 2 : 1)
         || (action != "--status" && action != "--check" && action != "--releases" && action != "--show"
-            && action != "--resume" && action != "--update" && !reinstall))
+            && action != "--resume" && action != "--update" && action != "--backups" && action != "--repair-shortcuts"
+            && action != "--profiles-repair" && !restore_backup && !reinstall))
       throw std::runtime_error("Unknown maintenance command. Use --help.");
     if (action == "--show") {
       bool shown = ShowMaintenance();
@@ -376,7 +428,61 @@ int RunMaintenanceCommand(std::wstring_view command)
       RunMaintenanceWindow();
       return 0;
     }
-    const auto game        = MaintenanceInstallation();
+    const auto game = MaintenanceInstallation();
+    if (action == "--profiles-repair") {
+      if (json)
+        throw std::runtime_error(
+            "--profiles-repair opens native recovery inspection; use --status for JSON observation.");
+#if STFC_PROFILES_HOST
+      stfc::profiles::ShowWindowsProfileRecovery(game, nullptr);
+      return 0;
+#else
+      throw std::runtime_error("Profile recovery requires the shared Profiles owner.");
+#endif
+    }
+    if (action == "--repair-shortcuts") {
+      if (!confirmed)
+        throw std::runtime_error(
+            "Use --repair-shortcuts --confirm to preserve and rebuild generated links, or use the repair window.");
+      MaintenanceOutput({{"ok", true}, {"result", RepairMaintenanceShortcuts(game)}}, json);
+      return 0;
+    }
+    if (action == "--backups" || restore_backup) {
+      const auto backups = LocalMaintenanceBackups(game);
+      if (action == "--backups") {
+        auto rows = nlohmann::json::array();
+        for (const auto& backup : backups)
+          rows.push_back({{"version", backup.version}, {"identity", backup.identity}, {"details", backup.details}});
+        MaintenanceOutput({{"ok", true}, {"backups", rows}}, json);
+        return 0;
+      }
+      const auto selected =
+          std::ranges::find_if(backups, [&](const auto& item) { return item.identity == arguments[1]; });
+      if (selected == backups.end())
+        throw std::runtime_error("The selected local backup is no longer available. Run --backups again.");
+      if (MaintenanceRequiresHandoff()) {
+        auto relay = L"--restore-backup " + MaintenanceWide(selected->identity);
+        if (json)
+          relay += L" --json";
+        const auto error = OpenMaintenance(relay);
+        if (!error.empty())
+          throw std::runtime_error(error);
+        MaintenanceOutput({{"ok", true},
+                           {"started", true},
+                           {"installed", false},
+                           {"confirmationRequired", true},
+                           {"message", "The retained worker will recheck the local backup and show session review."}},
+                          json, false);
+        return 0;
+      }
+      const auto result = RestoreMaintenanceBackup(game, selected->identity);
+      MaintenanceOutput({{"ok", true},
+                         {"changed", result.starts_with("Installed signed ")},
+                         {"cancelled", result.starts_with("Reinstall cancelled")},
+                         {"result", result}},
+                        json);
+      return 0;
+    }
     const auto observation = ObserveInstallation(game);
     if (action == "--status") {
       auto       reply      = ObservationJson(observation);

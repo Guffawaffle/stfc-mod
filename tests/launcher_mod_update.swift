@@ -347,6 +347,32 @@ import Darwin
     let encodedRecovery = try JSONEncoder().encode(recovery)
     try require(try ModUpdateRecoveryRecord.read(encodedRecovery, appPath: appPath, gamePath: gamePath) == recovery,
       "Recovery metadata preserves each verified release across a Profiles revision change")
+    let backupA = recovery.previous!
+    let backupB = recovery.current
+    try require(ModUpdateRecoveryChoice.previousToRetain(currentSha256: backupB.sha256,
+      replaced: backupB, retained: backupA) == backupA,
+      "B-to-B repair preserves the last distinct verified A backup")
+    try require(ModUpdateRecoveryChoice.previousToRetain(currentSha256: String(repeating: "c", count: 64),
+      replaced: backupB, retained: backupA) == backupB,
+      "B-to-C update retains the immediately replaced verified B")
+    try require(ModUpdateRecoveryChoice.previousToRetain(currentSha256: backupB.sha256,
+      replaced: nil, retained: backupA) == backupA,
+      "Damaged baseline repair retains a separately verified local backup")
+    try require(ModUpdateRecoveryChoice.previousToRetain(currentSha256: backupB.sha256,
+      replaced: backupB, retained: nil) == backupB,
+      "An identical signed local copy remains available when there is no distinct backup")
+    let localA = ModUpdateRecoveryChoice(current: recovery.current.identity, currentSha256: backupB.sha256,
+      game: recovery.game, backup: backupA, team: recovery.team)
+    let localB = ModUpdateRecoveryChoice(current: recovery.current.identity, currentSha256: backupB.sha256,
+      game: recovery.game, backup: backupB, team: recovery.team)
+    try require(ModUpdateRecoveryChoice.ordered([localB, localA], currentSha256: backupB.sha256).first == localA,
+      "Local restore prefers a distinct verified version over identical reinstall bytes")
+    let changedTarget = ModUpdateRecoveryChoice(current: recovery.current.identity,
+      currentSha256: String(repeating: "c", count: 64), game: recovery.game, backup: backupA, team: recovery.team)
+    try require(localA != changedTarget, "Local restore confirmation binds the observed target bytes")
+    let changedGame = ModUpdateRecoveryChoice(current: recovery.current.identity, currentSha256: backupB.sha256,
+      game: ModUpdateFileIdentity(path: gamePath, device: 7, inode: 89), backup: backupA, team: recovery.team)
+    try require(localA != changedGame, "Local restore confirmation binds the physical game installation")
     let priorPre = ModUpdateReleaseIdentity(tag: "v2.6.0-rc.2", channel: .pre, source: oldRelease.source,
       profilesRevision: oldRelease.profilesRevision, buildRun: oldRelease.buildRun)
     let crossChannel = ModUpdateRecoveryRecord(schema: recovery.schema, repository: recovery.repository,
@@ -398,7 +424,7 @@ import Darwin
     }
     #if os(macOS)
     let files = FileManager.default
-    let parent = files.temporaryDirectory.appendingPathComponent("mod-update-failure-test-" + UUID().uuidString)
+    let parent = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("mod-update-failure-test-" + UUID().uuidString)
     try files.createDirectory(at: parent, withIntermediateDirectories: false)
     defer { try? files.removeItem(at: parent) }
     var partialRoot: URL?
@@ -425,6 +451,25 @@ import Darwin
     let testRecovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
     let previousApp = testRecovery.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
     for directory in [testApp, testGame, previousApp] { try files.createDirectory(at: directory, withIntermediateDirectories: false) }
+    // The real discovery path must not require a successfully published receipt.
+    try require(try ModUpdateSystem.retainedAppPaths(testApp) == [previousApp],
+      "Retained app discovery survives missing initial recovery history")
+    try Data("interrupted record publication".utf8).write(to: ModUpdateSystem.recoveryURL(testApp))
+    try require(try ModUpdateSystem.retainedAppPaths(testApp) == [previousApp],
+      "Malformed active history cannot hide intact retained app paths")
+    try files.removeItem(at: ModUpdateSystem.recoveryURL(testApp))
+    let linkedRecovery = parent.appendingPathComponent("STFC-Mod-recovery-" + UUID().uuidString, isDirectory: true)
+    try files.createSymbolicLink(at: linkedRecovery, withDestinationURL: testRecovery.url)
+    try require(try ModUpdateSystem.retainedAppPaths(testApp) == [previousApp],
+      "Recovery directory links are not admitted as local backups")
+    try files.removeItem(at: linkedRecovery)
+    let publicRecovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
+    let publicApp = publicRecovery.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
+    try files.createDirectory(at: publicApp, withIntermediateDirectories: false)
+    try require(chmod(publicRecovery.url.path, S_IRWXU | S_IRGRP | S_IXGRP) == 0, "Make an insecure retained directory fixture")
+    try require(try ModUpdateSystem.retainedAppPaths(testApp) == [previousApp],
+      "Retained directories with public access are not admitted")
+    try rejects("unsigned retained copy") { _ = try ModUpdateSystem.installedRelease(previousApp, team: ModUpdateSystem.officialTeam) }
     let profilesReceipt = testApp.appendingPathComponent("Contents/Resources/notices/profiles/source.txt")
     try files.createDirectory(at: profilesReceipt.deletingLastPathComponent(), withIntermediateDirectories: true)
     try Data("Guffawaffle/stfc-profiles\n\(newRelease.profilesRevision)\n".utf8).write(to: profilesReceipt)
@@ -491,8 +536,8 @@ import Darwin
     try rejects("foreign receipt replacement") { try ModUpdateSystem.publishRecovery(stored, app: testApp) }
     try require(try String(contentsOf: foreignRecord, encoding: .utf8) == "foreign sentinel", "Foreign receipt content is preserved")
     for point in ["before", "after"] {
-      let recovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "recovery-")
-      let staged = recovery.url.appendingPathComponent("Previous.app")
+      let recovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
+      let staged = recovery.url.appendingPathComponent("STFC Community Mod.app")
       let installed = parent.appendingPathComponent("Installed-\(point).app")
       try files.createDirectory(at: staged, withIntermediateDirectories: false)
       try files.createDirectory(at: installed, withIntermediateDirectories: false)
@@ -508,6 +553,8 @@ import Darwin
         "Normal app path survives interruption at \(point)")
       if point == "after" {
         try require(try String(contentsOf: staged.appendingPathComponent("payload"), encoding: .utf8) == "old", "Recovery keeps prior bytes")
+        try require(try ModUpdateSystem.retainedAppPaths(installed).contains(staged),
+          "Interrupted exchange leaves the prior app discoverable without publishing recovery history")
         try ModUpdateExchange(staged, installed)
         try require(try String(contentsOf: installed.appendingPathComponent("payload"), encoding: .utf8) == "old", "Atomic rollback restores old app")
       }

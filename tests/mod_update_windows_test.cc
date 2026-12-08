@@ -960,6 +960,51 @@ void SignedShortcutCases(const std::filesystem::path& current_input, const std::
     }
     rejects([&] { (void)ReadMaintenanceEntry(old_path); });
   }
+  // The old cached worker can disappear while a newer signed worker survives.
+  // Normal refresh preserves the orphaned link; explicit repair retains the
+  // exact old .lnk before replacing its generated target.
+  {
+    auto prior = ReadMaintenanceEntry(old_path, MaintenanceEntryUse::ShortcutOwnership);
+    PublishHostedShortcut(prior, maintenance_shortcut, L"STFCModMaintenanceV1", L"Disposable stale link");
+  }
+  assert(DeleteFileW(old_path.c_str()));
+  std::string old_link_hash;
+  {
+    auto old      = OpenRegular(folder / maintenance_shortcut);
+    old_link_hash = HashFile(old.Get());
+  }
+  rejects([&] { PublishHostedShortcut(next, maintenance_shortcut, L"STFCModMaintenanceV1", L"Automatic refresh"); });
+  PublishHostedShortcut(next, maintenance_shortcut, L"STFCModMaintenanceV1", L"Explicit repair", true);
+  CheckHostedShortcut(folder / maintenance_shortcut, new_path, L"STFCModMaintenanceV1");
+  bool preserved_old_link = false;
+  for (const auto& item : std::filesystem::directory_iterator(folder / update_folder)) {
+    if (!item.path().filename().native().starts_with(L"preserved-shortcut-"))
+      continue;
+    auto saved = OpenRegular(item.path());
+    preserved_old_link |= HashFile(saved.Get()) == old_link_hash;
+  }
+  assert(preserved_old_link);
+  {
+    auto source = OpenRegular(current_input);
+    auto writer = CreateRegular(folder / L"version.dll");
+    CopyFileBytes(source.Get(), writer.Get());
+  }
+  next.host = Handle{};
+  assert(DeleteFileW(new_path.c_str()));
+  next = RetainSignedMaintenanceEntry(next.installation);
+  assert(next.signed_host && HashFile(next.host.Get()) == Utf8Path(new_path.parent_path().filename()));
+  next.host = Handle{};
+  assert(DeleteFileW(new_path.c_str()));
+  {
+    auto writer = CreateRegular(new_path);
+    WriteBytes(writer.Get(), "damaged derived worker cache; installed signed DLL remains intact");
+  }
+  next = RetainSignedMaintenanceEntry(next.installation);
+  assert(next.signed_host && HashFile(next.host.Get()) == Utf8Path(new_path.parent_path().filename()));
+  bool preserved_bad_worker = false;
+  for (const auto& item : std::filesystem::directory_iterator(new_path.parent_path()))
+    preserved_bad_worker |= item.path().filename().native().starts_with(L"superseded-worker-");
+  assert(preserved_bad_worker);
   const auto shortcut = folder / profiles_shortcut;
   {
     Microsoft::WRL::ComPtr<IShellLinkW> link;
@@ -976,6 +1021,8 @@ void SignedShortcutCases(const std::filesystem::path& current_input, const std::
     unrelated_hash = HashFile(original.Get());
   }
   rejects([&] { PublishHostedShortcut(next, profiles_shortcut, L"STFCModProfilesV1", L"Must not replace"); });
+  rejects([&] { PublishHostedShortcut(next, profiles_shortcut, L"STFCModProfilesV1", L"Must not repair", true); });
+  assert(RepairHostedShortcuts(next).find("Other links were kept:") != std::string::npos);
   auto preserved = OpenRegular(shortcut);
   assert(HashFile(preserved.Get()) == unrelated_hash);
   const auto wrong_directory = folder / L"another-installation";
@@ -1035,6 +1082,9 @@ int SignedBackupCases(const std::filesystem::path& current_input, const std::fil
   };
   const auto current_identity  = copy(current_source.Get(), installation.dll);
   const auto previous_identity = copy(previous_source.Get(), directory / L"previous.dll");
+  const auto cached_current    = root / recovery_hosts / Wide(current.sha256);
+  assert(std::filesystem::create_directories(cached_current));
+  copy(current_source.Get(), cached_current / L"recovery.dll");
   const auto record =
       nlohmann::json{{"schema", "stfc-mod-verified-recovery/v1"},
                      {"installationIdentity", IdentityJson(installation.identity)},
@@ -1092,6 +1142,89 @@ int SignedBackupCases(const std::filesystem::path& current_input, const std::fil
     WriteBytes(writer.Get(), "corrupt local history fixture");
   }
   rejects([&] { (void)InspectOfflineSelection(installation); });
+  // A same-payload reinstall keeps the last distinct signed rollback package,
+  // and the superseded authenticated record remains independently discoverable.
+  assert(DeleteFileW(record_path.c_str()));
+  copy(current_source.Get(), installation.dll);
+  {
+    auto file                        = OpenRegular(installation.dll);
+    auto refreshed                   = record;
+    refreshed["current"]["identity"] = IdentityJson(file.Get());
+    PublishRecovery(installation.directory, installation.identity, refreshed);
+  }
+  const auto repaired_directory = root / Wide(NewTransactionId());
+  assert(std::filesystem::create_directory(repaired_directory));
+  {
+    MaintenanceReinstall operation;
+    operation.installation.directory = installation.directory;
+    operation.installation.identity  = installation.identity;
+    operation.package                = current;
+    operation.previous_package       = current;
+    operation.baseline.hash          = current.sha256;
+    operation.directory              = repaired_directory;
+    operation.candidate              = OpenRegular(installation.dll);
+    PublishObservedRecovery(operation);
+  }
+  {
+    auto restored = ReadRecovery(installation);
+    assert(PackageJson(restored.previous_package) == PackageJson(previous));
+    assert(restored.record.at("transaction") == transaction);
+  }
+  assert(DeleteFileW(record_path.c_str()));
+  const auto missing_record_candidates = [&] {
+    auto target = ObserveMaintenanceTarget(installation);
+    return ReadLocalBackups(installation, target);
+  }();
+  assert(!missing_record_candidates.empty());
+  assert(std::ranges::any_of(missing_record_candidates, [&](const auto& item) {
+    return item.package.sha256 == current.sha256 && item.path == cached_current / L"recovery.dll";
+  }));
+  const auto selected_local = std::ranges::find_if(missing_record_candidates, [&](const auto& item) {
+                                return item.package.sha256 == previous.sha256;
+                              })->selection;
+  {
+    auto backup = ReadMaintenanceBackup(installation, selected_local);
+    assert(PackageJson(backup.package) == PackageJson(previous));
+    RequireMaintenanceBackupUnchanged(installation, selected_local, previous);
+  }
+  {
+    auto writer = CreateRegular(record_path);
+    WriteBytes(writer.Get(), "interrupted active record publication");
+  }
+  RequireMaintenanceBackupUnchanged(installation, selected_local, previous);
+  assert(DeleteFileW(installation.dll.c_str()));
+  copy(current_source.Get(), installation.dll);
+  rejects([&] { RequireMaintenanceBackupUnchanged(installation, selected_local, previous); });
+  // A protected pre-commit intent independently retains the previous package
+  // if active history publication never happened at all.
+  const auto interrupted = root / Wide(NewTransactionId());
+  assert(std::filesystem::create_directory(interrupted));
+  copy(previous_source.Get(), interrupted / L"previous.dll");
+  const auto intent = nlohmann::json{{"schema", "stfc-mod-observed-reinstall/v1"},
+                                     {"installationIdentity", IdentityJson(installation.identity)},
+                                     {"transaction", Utf8Path(interrupted.filename())},
+                                     {"previousPackage", PackageJson(previous)}};
+  {
+    auto writer = CreateRegular(interrupted / L"maintenance.dat");
+    WriteBytes(writer.Get(), ProtectLocalRecord(intent, installation.identity, "stfc-mod-observed-reinstall/v1"));
+  }
+  {
+    auto       target     = ObserveMaintenanceTarget(installation);
+    const auto candidates = ReadLocalBackups(installation, target);
+    assert(
+        std::ranges::any_of(candidates, [&](const auto& item) { return item.path == interrupted / L"previous.dll"; }));
+  }
+  assert(DeleteFileW((interrupted / L"previous.dll").c_str()));
+  {
+    auto writer = CreateRegular(interrupted / L"previous.dll");
+    WriteBytes(writer.Get(), "damaged retained package; never loadable");
+  }
+  {
+    auto       target     = ObserveMaintenanceTarget(installation);
+    const auto candidates = ReadLocalBackups(installation, target);
+    assert(
+        std::ranges::none_of(candidates, [&](const auto& item) { return item.path == interrupted / L"previous.dll"; }));
+  }
   std::cout << "Signed offline backup eligibility passed: intact, missing, damaged, replaced, absent/corrupt history. "
                "Retained: "
             << Utf8Path(folder) << '\n';

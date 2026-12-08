@@ -42,12 +42,25 @@ launches and catalog changes remain separate from installation maintenance.
 After replacing the DLL, reopen the refreshed Profiles shortcut before launching
 another profile through that window.
 
-**Restore verified backup** remains a separate offline operation. Its history
-must still match the verified local backup. An unavailable backup does not
-disable online reinstall.
+The release picker also lists **Local backup** choices. These work offline and
+remain discoverable from retained transaction metadata when the active recovery
+record is missing, damaged or stale. Every choice rechecks its signed publisher,
+source, version and bytes, plus the actual installed DLL and physical game
+folder. A same-version reinstall keeps the last distinct verified backup.
+**Restore verified backup** remains a convenient shortcut to one verified local
+choice. An unavailable backup does not disable online reinstall.
 
 Shortcuts to an older intact signed DLL can still be refreshed when that DLL's
 helper record is missing or unreadable.
+Choose **Repair shortcuts** if an older shortcut's cached worker has disappeared.
+This explicit action preserves existing generated links and rebuilds them from
+the current signed DLL. It can also rebuild a missing or damaged derived worker
+cache. Custom shortcuts and links for another installation are kept.
+
+Choose **Repair profile data** to open shared inspection for interrupted catalog
+writes, preference backups, game-update journals and interrupted session
+reopening. Inspection does not itself change data or close games. Each repair
+uses its own fresh confirmation.
 
 ### Show a hidden window
 
@@ -68,9 +81,12 @@ From Command Prompt in the game folder:
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --status --json
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --check --json
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --releases --json
+rundll32.exe ".\version.dll",STFCModMaintenanceV1 --backups --json
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --show
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --update
 rundll32.exe ".\version.dll",STFCModMaintenanceV1 --reinstall v2.8.0
+rundll32.exe ".\version.dll",STFCModMaintenanceV1 --repair-shortcuts --confirm
+rundll32.exe ".\version.dll",STFCModMaintenanceV1 --profiles-repair
 ```
 
 `--update` installs only a newer recommendation. `--reinstall` explicitly selects
@@ -82,6 +98,13 @@ the final result in its review flow. This releases the installed DLL's image
 mapping before replacement. Without arguments, the command
 opens Update & repair. `--resume` shows an active operation or opens fresh
 inspection; it never replays an old shutdown plan as authority.
+
+`--backups` lists verified retained local packages without network access.
+Use `--restore-backup ID`, copying the exact `identity` from that fresh list, to
+select one through normal session review. A changed backup or installed DLL
+invalidates that selection. `--repair-shortcuts` requires `--confirm`; it repairs
+generated links without closing games or replacing the installed DLL.
+`--profiles-repair` opens the shared profile-data recovery inspection.
 
 Use an absolute DLL path in the Windows Run box. With no console, read-only
 results appear in a dialog. If the installed DLL is missing or cannot load, use
@@ -97,6 +120,13 @@ The Profiles sheet also offers a **Mod** tab with these shared controls and uses
 the game selected in that Profiles sheet.
 The game must be closed before installation; these controls do not automatically
 close Mac game sessions.
+
+An explicit reinstall or local restore can repair damaged launcher resources
+when the running host can still authenticate its pinned publisher. The
+replacement retains full signature, notarization and content validation; the
+old contents are preserved. Local backup selection inspects retained signed
+apps directly, so missing or stale history does not hide a usable offline
+backup. Same-version repair preserves the last distinct verified backup.
 
 The launcher's executable also accepts:
 
@@ -131,5 +161,9 @@ Use a manually downloaded signed package in those cases.
 
 Automatic continuation after process death or power loss is not claimed. Resume
 starts with observation and fresh admission; arbitrary old session plans are
-never replayed. Native fixtures, platform builds and player tests establish
+never replayed. Windows **Repair profile data** can review an authenticated
+interrupted reopen group and explicitly reopen its stopped members. Existing
+games remain running, and the saved group grants no shutdown permission.
+Profiles **Repair** also inspects interrupted catalog writes, retained entries,
+preference backups and official-game update journals. Native fixtures, platform builds and player tests establish
 different evidence and must remain attached to the exact candidate tested.

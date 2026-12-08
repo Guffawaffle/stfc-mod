@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #if STFC_PROFILES_HOST
 namespace stfc::profiles
@@ -59,6 +60,13 @@ struct RecoveryInfo {
   // Empty when no signed, intact previous package is bound to this exact installation.
   std::string version, details, identity;
 };
+
+// Verified local packages remain selectable without the active recovery record
+// or a network connection. Identities bind both retained bytes and today's DLL.
+std::vector<RecoveryInfo> LocalMaintenanceBackups(const std::filesystem::path& game_directory);
+// Explicit user action only. Preserves existing generated links before repair;
+// custom links and links for another installation are never replaced.
+std::string RepairMaintenanceShortcuts(const std::filesystem::path& game_directory);
 
 // Worker-thread only. Revalidates the installation, current payload and retained prior payload.
 RecoveryInfo InspectRecovery();

@@ -979,7 +979,7 @@ namespace
     nlohmann::json        record;
   };
 
-  RecoverySnapshot ReadRecoveryHistory(const Installation& installation)
+  RecoverySnapshot ReadRecoveryHistoryAt(const Installation& installation, const std::filesystem::path& receipt_path)
   {
     RecoverySnapshot result;
     const auto       root    = installation.directory / update_folder;
@@ -991,8 +991,8 @@ namespace
     };
     Require(!missing(root), "No verified previous version recorded yet.");
     result.ancestry.push_back(OpenDirectory(root));
-    Require(!missing(root / RecoveryFilename()), "No verified previous version recorded yet.");
-    result.receipt    = OpenRegular(root / RecoveryFilename());
+    Require(!missing(receipt_path), "No verified previous version recorded yet.");
+    result.receipt    = OpenRegular(receipt_path);
     const auto record = UnprotectRecovery(ReadBytes(result.receipt.Get(), 128 * 1024), installation.identity);
     Require(
         record.at("previous").is_object(),
@@ -1013,6 +1013,9 @@ namespace
     return result;
   }
 
+  RecoverySnapshot ReadRecoveryHistory(const Installation& installation)
+  { return ReadRecoveryHistoryAt(installation, installation.directory / update_folder / RecoveryFilename()); }
+
   RecoverySnapshot ReadRecovery(const Installation& installation)
   {
     auto result    = ReadRecoveryHistory(installation);
@@ -1021,6 +1024,23 @@ namespace
             "The installed DLL changed after the recovery record was written. Check for updates again.");
     VerifyCandidate(installation.dll, result.current.Get(), result.current_package);
     return result;
+  }
+
+  void CarryDistinctRecovery(const Installation& installation, const Package& package, std::string_view baseline_hash,
+                             nlohmann::json& record)
+  {
+    if (baseline_hash != package.sha256 || record.at("previous").is_object())
+      return;
+    try {
+      auto prior = ReadRecoveryHistory(installation);
+      Require(prior.current_package.sha256 == package.sha256,
+              "The prior rollback history does not match the repaired package.");
+      record["transaction"]               = prior.record.at("transaction");
+      record["previous"]                  = prior.record.at("previous");
+      record["previousUnavailableReason"] = "";
+    } catch (const std::exception&) {
+      // An invalid active record cannot veto a separately verified reinstall.
+    }
   }
 
   struct PrivateSecurity {
@@ -1434,8 +1454,139 @@ namespace
     OfflineTarget target;
   };
 
+  struct LocalBackup {
+    Package               package;
+    std::filesystem::path path;
+    std::string           selection;
+  };
+
+  OfflineTarget ObserveMaintenanceTarget(const Installation& installation);
+
+  // Retained records describe data, never permission to close a game or resume
+  // an old operation. Every selectable DLL is independently verified afresh.
+  std::vector<LocalBackup> ReadLocalBackups(const Installation& installation, const OfflineTarget& target)
+  {
+    std::vector<LocalBackup> result;
+    const auto               root = installation.directory / update_folder;
+    if (GetFileAttributesW(root.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      Require(GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND,
+              "The retained package directory cannot be inspected.");
+      return result;
+    }
+    auto       root_pin = OpenDirectory(root);
+    const auto admit    = [&](const std::filesystem::path& receipt_path, HANDLE receipt, const nlohmann::json& record,
+                              const std::filesystem::path& directory, const wchar_t* filename,
+                              const nlohmann::json& package_value, const nlohmann::json* expected_identity) {
+      Require(record.at("installationIdentity") == IdentityJson(installation.identity),
+              "Retained package metadata belongs to another installation.");
+      const auto package       = PackageFromJson(package_value);
+      auto       directory_pin = OpenDirectory(directory);
+      const auto path          = directory / filename;
+      auto       file          = OpenRegular(path);
+      if (expected_identity)
+        Require(IdentityJson(file.Get()) == *expected_identity, "The retained package file identity changed.");
+      VerifyCandidate(path, file.Get(), package);
+      Sha256 digest;
+      digest.Add(
+          nlohmann::json{{"purpose", "stfc-mod-local-package-selection/v1"},
+                         {"installation", IdentityJson(installation.identity)},
+                         {"receipt", Utf8Path(receipt_path.lexically_relative(root))},
+                         {"receiptIdentity", IdentityJson(receipt)},
+                         {"receiptSha256", HashFile(receipt)},
+                         {"package", PackageJson(package)},
+                         {"fileIdentity", IdentityJson(file.Get())},
+                         {"file", Utf8Path(path.lexically_relative(root))},
+                         {"targetPresent", bool(target.file)},
+                         {"targetIdentity", target.file ? IdentityJson(target.identity) : nlohmann::json(nullptr)},
+                         {"targetSha256", target.hash}}
+              .dump());
+      result.push_back({package, path, digest.Finish()});
+    };
+    const auto history = [&](const std::filesystem::path& path) {
+      try {
+        auto       receipt = OpenRegular(path);
+        const auto record  = UnprotectRecovery(ReadBytes(receipt.Get(), 128 * 1024), installation.identity);
+        try {
+          const auto current = PackageFromJson(record.at("current").at("package"));
+          admit(path, receipt.Get(), record, root / recovery_hosts / Wide(current.sha256), L"recovery.dll",
+                record.at("current").at("package"), nullptr);
+        } catch (const std::exception&) {
+        }
+        if (!record.at("previous").is_object())
+          return;
+        const auto directory = root / Wide(record.at("transaction").get<std::string>());
+        admit(path, receipt.Get(), record, directory, L"previous.dll", record.at("previous").at("package"),
+              &record.at("previous").at("identity"));
+      } catch (const std::exception&) {
+        // One damaged history entry cannot hide another independently verified backup.
+      }
+    };
+    history(root / RecoveryFilename());
+    for (const auto& entry : std::filesystem::directory_iterator(root)) {
+      const auto nonce = Utf8Path(entry.path().filename());
+      if (!LowerHex(nonce, 32))
+        continue;
+      try {
+        auto directory_pin = OpenDirectory(entry.path());
+        history(entry.path() / L"previous-recovery-record.dat");
+        // This protected intent is written before replacement. It remains useful
+        // even if the process dies before publishing the active recovery record.
+        const auto path = entry.path() / L"maintenance.dat";
+        try {
+          auto       receipt = OpenRegular(path);
+          const auto record  = UnprotectLocalRecord(ReadBytes(receipt.Get(), 128 * 1024), installation.identity,
+                                                    "stfc-mod-observed-reinstall/v1");
+          Require(record.at("schema") == "stfc-mod-observed-reinstall/v1" && record.at("transaction") == nonce,
+                  "The retained reinstall intent is out of scope.");
+          if (record.at("previousPackage").is_object())
+            admit(path, receipt.Get(), record, entry.path(), L"previous.dll", record.at("previousPackage"), nullptr);
+        } catch (const std::exception&) {
+        }
+        // Older in-game stages used plain descriptors. Their contents only
+        // nominate a fixed local file: full publisher, source, version, hash and
+        // physical installation/file checks remain mandatory.
+        const auto stage_path = entry.path() / L"journal.json";
+        try {
+          auto       receipt = OpenRegular(stage_path);
+          const auto record  = ParseDescriptor(ReadBytes(receipt.Get(), 64 * 1024));
+          Require(record.at("schema") == "stfc-mod-windows-update-stage/v1" && record.at("transaction") == nonce
+                      && record.at("target") == "version.dll",
+                  "The retained update descriptor is out of scope.");
+          if (record.at("previous").at("package").is_object())
+            admit(stage_path, receipt.Get(), record, entry.path(), L"previous.dll", record.at("previous").at("package"),
+                  &record.at("previous").at("identity"));
+        } catch (const std::exception&) {
+        }
+      } catch (const std::exception&) {
+      }
+    }
+    std::ranges::sort(result, [](const auto& left, const auto& right) {
+      if (PackageVersion(left.package) != PackageVersion(right.package))
+        return PackageVersion(left.package) > PackageVersion(right.package);
+      return left.selection < right.selection;
+    });
+    return result;
+  }
+
+  std::optional<MaintenanceBackup> FindLocalBackup(const Installation& installation,
+                                                   std::string_view    expected_selection)
+  {
+    auto target = ObserveMaintenanceTarget(installation);
+    for (const auto& candidate : ReadLocalBackups(installation, target)) {
+      if (candidate.selection != expected_selection)
+        continue;
+      auto file = OpenRegular(candidate.path);
+      VerifyCandidate(candidate.path, file.Get(), candidate.package);
+      return MaintenanceBackup{candidate.package, ReadBytes(file.Get(), max_windows_update_bytes), candidate.selection,
+                               std::move(target)};
+    }
+    return {};
+  }
+
   MaintenanceBackup ReadMaintenanceBackup(const Installation& installation, std::string_view expected_selection)
   {
+    if (auto local = FindLocalBackup(installation, expected_selection))
+      return std::move(*local);
     auto history = ReadRecoveryHistory(installation);
     auto target  = ReadOfflineTarget(installation, history);
     Require(!expected_selection.empty() && OfflineSelectionIdentity(history, target) == expected_selection,
@@ -1447,6 +1598,10 @@ namespace
   void RequireMaintenanceBackupUnchanged(const Installation& installation, std::string_view expected_selection,
                                          const Package& package)
   {
+    if (auto local = FindLocalBackup(installation, expected_selection)) {
+      Require(PackageJson(local->package) == PackageJson(package), "The selected local package changed.");
+      return;
+    }
     auto history = ReadRecoveryHistory(installation);
     auto target  = ReadOfflineTarget(installation, history);
     Require(!expected_selection.empty() && OfflineSelectionIdentity(history, target) == expected_selection
@@ -1725,7 +1880,7 @@ namespace
 
   void CheckHostedShortcut(const std::filesystem::path&                path,
                            const std::optional<std::filesystem::path>& exact_host = {},
-                           std::wstring_view                           entry_name = L"STFCModRecoveryV1")
+                           std::wstring_view entry_name = L"STFCModRecoveryV1", bool repair_stale = false)
   {
     auto                                custody = ReplacementBaseline(path);
     Microsoft::WRL::ComPtr<IShellLinkW> link;
@@ -1751,14 +1906,43 @@ namespace
     LocalFree(argv);
     Require(HostedShortcutArguments(host, entry_name) == text && (!exact_host || host == *exact_host),
             "The existing recovery shortcut does not select the exact owned cache; it was preserved.");
-    auto entry = ReadMaintenanceEntry(host, MaintenanceEntryUse::ShortcutOwnership);
-    Require(SamePath(entry.installation.directory, working.data())
-                && SamePath(entry.installation.directory, path.parent_path()),
-            "The recovery shortcut belongs to another installation; it was preserved.");
+    try {
+      auto entry = ReadMaintenanceEntry(host, MaintenanceEntryUse::ShortcutOwnership);
+      Require(SamePath(entry.installation.directory, working.data())
+                  && SamePath(entry.installation.directory, path.parent_path()),
+              "The recovery shortcut belongs to another installation; it was preserved.");
+    } catch (const std::exception&) {
+      Require(repair_stale,
+              "The old shortcut worker cannot be verified. Use Repair shortcuts to preserve and rebuild it.");
+      // Explicit repair accepts the generated link's complete shape rather
+      // than requiring vanished old worker bytes. Arbitrary links remain owned
+      // by their creator and are never silently converted into mod links.
+      const auto directory = host.parent_path();
+      Require(host.is_absolute() && host.filename() == L"recovery.dll" && LowerHex(Utf8Path(directory.filename()), 64)
+                  && directory.parent_path().filename() == recovery_hosts
+                  && directory.parent_path().parent_path().filename() == update_folder
+                  && SamePath(directory.parent_path().parent_path().parent_path(), path.parent_path())
+                  && SamePath(path.parent_path(), working.data()),
+              "The existing link is not a generated shortcut for this installation; it was preserved.");
+      std::array<wchar_t, 32768> icon{};
+      int                        icon_index = -1;
+      Require(SUCCEEDED(link->GetIconLocation(icon.data(), static_cast<int>(icon.size()), &icon_index))
+                  && std::filesystem::path(icon.data()) == host && icon_index == 0,
+              "The existing shortcut has a custom icon or target; it was preserved.");
+      Microsoft::WRL::ComPtr<IPropertyStore> properties;
+      PROPVARIANT                            app_id{};
+      Require(SUCCEEDED(link.As(&properties)) && SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &app_id)),
+              "The generated shortcut identity is unavailable; it was preserved.");
+      const bool owned = app_id.vt == VT_LPWSTR && app_id.pwszVal
+                         && std::wstring_view(app_id.pwszVal)
+                                == (entry_name == L"STFCModProfilesV1" ? STFC_PROFILES_APP_ID : STFC_RECOVERY_APP_ID);
+      PropVariantClear(&app_id);
+      Require(owned, "The existing shortcut has a custom application identity; it was preserved.");
+    }
   }
 
   void PublishHostedShortcut(const RecoveryEntry& entry, const wchar_t* filename, std::wstring_view entry_name,
-                             const wchar_t* description)
+                             const wchar_t* description, bool repair_stale = false)
   {
     const auto& installation = entry.installation;
     const auto  host_path =
@@ -1768,7 +1952,16 @@ namespace
     const auto            attributes = GetFileAttributesW(shortcut.c_str());
     if (attributes != INVALID_FILE_ATTRIBUTES) {
       old_shortcut.emplace(ReplacementBaseline(shortcut));
-      CheckHostedShortcut(shortcut, {}, entry_name);
+      CheckHostedShortcut(shortcut, {}, entry_name, repair_stale);
+      if (repair_stale) {
+        const auto root      = installation.directory / update_folder;
+        auto       root_pin  = OpenDirectory(root);
+        const auto preserved = root / (L"preserved-shortcut-" + Wide(NewTransactionId()) + L"-" + filename);
+        auto       writer    = CreateRegular(preserved);
+        CopyFileBytes(old_shortcut->Get(), writer.Get());
+        Require(HashFile(writer.Get()) == HashFile(old_shortcut->Get()),
+                "The existing shortcut could not be preserved exactly; it was left unchanged.");
+      }
     } else
       Require(GetLastError() == ERROR_FILE_NOT_FOUND, "Could not inspect the existing mod shortcut safely.");
     Microsoft::WRL::ComPtr<IShellLinkW> link;
@@ -1800,7 +1993,87 @@ namespace
     auto file = MutationFile(incoming);
     Require(Identity(file.Get()) == shortcut_identity, "The mod shortcut changed while Windows saved it.");
     auto destination = MutationDirectory(installation.directory, installation.identity);
+    if (old_shortcut) {
+      auto current = ReplacementBaseline(shortcut);
+      Require(Identity(current.Get()) == Identity(old_shortcut->Get())
+                  && HashFile(current.Get()) == HashFile(old_shortcut->Get()),
+              "The shortcut changed during repair; its replacement was refused.");
+    } else
+      Require(GetFileAttributesW(shortcut.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND,
+              "A shortcut appeared during setup; it was preserved.");
     AtomicReplaceFile(file.Get(), destination.Get(), filename, bool(old_shortcut));
+  }
+
+  RecoveryEntry RetainSignedMaintenanceEntry(const Installation& installation)
+  {
+    auto source = OpenRegular(installation.dll);
+    VerifySignature(installation.dll, source.Get());
+    VerifyPe(source.Get());
+    VerifyProfilesMarker(source.Get());
+    VerifyRecoveryExports(source.Get());
+    const auto hash = HashFile(source.Get());
+    const auto root = installation.directory / update_folder;
+    Require(CreateDirectoryW(root.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS,
+            "Could not create the repair cache root.");
+    auto       root_pin = OpenDirectory(root);
+    const auto hosts    = root / recovery_hosts;
+    Require(CreateDirectoryW(hosts.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS,
+            "Could not create the repair worker cache.");
+    auto       hosts_pin = OpenDirectory(hosts);
+    const auto directory = hosts / Wide(hash);
+    Require(CreateDirectoryW(directory.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS,
+            "Could not create the current signed worker directory.");
+    auto                  directory_pin = OpenDirectory(directory);
+    const auto            path          = directory / L"recovery.dll";
+    std::optional<Handle> old;
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      old.emplace(ReplacementBaseline(path));
+      if (HashFile(old->Get()) == hash)
+        return ReadMaintenanceEntry(path, MaintenanceEntryUse::ShortcutOwnership);
+      Require(FileSize(old->Get()) <= max_windows_update_bytes, "The old worker exceeds the evidence retention bound.");
+      auto evidence = CreateRegular(directory / (L"superseded-worker-" + Wide(NewTransactionId()) + L".dll"));
+      CopyFileBytes(old->Get(), evidence.Get());
+      Require(HashFile(evidence.Get()) == HashFile(old->Get()), "The old worker could not be preserved exactly.");
+    } else
+      Require(GetLastError() == ERROR_FILE_NOT_FOUND, "Could not inspect the current worker cache safely.");
+    const auto incoming = directory / (Wide(NewTransactionId()) + L".writing");
+    auto       writer   = CreateRegular(incoming);
+    CopyFileBytes(source.Get(), writer.Get());
+    auto file = RetainForMutation(writer, incoming);
+    Require(HashFile(file.Get()) == hash, "The new worker copy changed before publication.");
+    auto destination = MutationDirectory(directory, Identity(directory_pin.Get()));
+    if (old) {
+      auto current = ReplacementBaseline(path);
+      Require(Identity(current.Get()) == Identity(old->Get()) && HashFile(current.Get()) == HashFile(old->Get()),
+              "The worker cache changed during repair; it was preserved.");
+    }
+    AtomicReplaceFile(file.Get(), destination.Get(), L"recovery.dll", bool(old));
+    file = Handle{};
+    return ReadMaintenanceEntry(path, MaintenanceEntryUse::ShortcutOwnership);
+  }
+
+  std::string RepairHostedShortcuts(const RecoveryEntry& entry)
+  {
+    size_t      repaired = 0;
+    std::string notes;
+    const auto  repair = [&](const wchar_t* filename, std::wstring_view export_name, const char* concrete_export,
+                             const wchar_t* description) {
+      try {
+        (void)PeExportOffset(ReadBytes(entry.host.Get(), max_windows_update_bytes), concrete_export, false);
+        PublishHostedShortcut(entry, filename, export_name, description, true);
+        ++repaired;
+      } catch (const std::exception& error) {
+        notes += "\n" + Utf8Path(filename) + ": " + error.what();
+      }
+    };
+    repair(recovery_shortcut, L"STFCModRecoveryV1", "STFCModRecoveryV1W", L"Restore a verified STFC Mod version");
+    repair(maintenance_shortcut, L"STFCModMaintenanceV1", "STFCModMaintenanceV1W",
+           L"Update or reinstall a signed STFC Mod release");
+    repair(profiles_shortcut, L"STFCModProfilesV1", "STFCModProfilesV1W", L"Choose an STFC profile and play");
+    Require(repaired != 0, ("No generated shortcuts were replaced. Existing links were preserved." + notes).c_str());
+    return "Repaired " + std::to_string(repaired)
+           + " generated shortcut(s). Previous link files were preserved in the local update directory."
+           + (notes.empty() ? std::string{} : " Other links were kept:" + notes);
   }
 
   Installation ResolveShortcutInstallation()
@@ -2305,7 +2578,7 @@ namespace
     std::optional<nlohmann::json> original_recovery;
     if (auto receipt = ExistingRecoveryReceipt(installation, identity))
       original_recovery = UnprotectRecovery(ReadBytes(receipt->Get(), 128 * 1024), identity);
-    const auto recovery_record =
+    auto recovery_record =
         nlohmann::json{{"schema", "stfc-mod-verified-recovery/v1"},
                        {"installationIdentity", IdentityJson(identity)},
                        {"transaction", descriptor.at("transaction")},
@@ -2314,6 +2587,10 @@ namespace
                        {"previous", prior_package ? nlohmann::json{{"package", PackageJson(*prior_package)},
                                                                    {"identity", IdentityJson(backup.Get())}}
                                                   : nlohmann::json(nullptr)}};
+    Installation recovery_installation;
+    recovery_installation.directory = installation;
+    recovery_installation.identity  = identity;
+    CarryDistinctRecovery(recovery_installation, package, prior_hash, recovery_record);
     phase("prepared-under-profiles-exclusive-lease");
     bool candidate_installed = false;
     bool recovery_attempted  = false;
@@ -2727,7 +3004,7 @@ namespace
     }
     const bool meaningful_previous =
         operation.previous_package && operation.previous_package->sha256 != operation.package.sha256;
-    const auto record = nlohmann::json{
+    auto record = nlohmann::json{
         {"schema", "stfc-mod-verified-recovery/v1"},
         {"installationIdentity", IdentityJson(installation.identity)},
         {"transaction", Utf8Path(operation.directory.filename())},
@@ -2738,6 +3015,8 @@ namespace
                                          : nlohmann::json(nullptr)},
         {"previousUnavailableReason",
          "Prior bytes were missing, identical, or not recognized as a published signed release."}};
+    // B over B is a repair, not a new rollback generation.
+    CarryDistinctRecovery(installation, operation.package, operation.baseline.hash, record);
     const auto incoming = root / (L"recovery-" + Wide(NewTransactionId()) + L".writing");
     auto       writer   = CreateRegular(incoming);
     WriteBytes(writer.Get(), ProtectRecovery(record, installation.identity));
@@ -3091,7 +3370,16 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& game_di
         result.restore_identity  = backup.identity;
         result.restore_version   = backup.version;
       } catch (const std::exception&) {
-        result.details += " No matching verified local backup is available; signed reinstall remains possible.";
+        const auto retained = ReadLocalBackups(installation, target);
+        const auto found =
+            std::ranges::find_if(retained, [&](const auto& item) { return item.package.sha256 != target.hash; });
+        if (found != retained.end()) {
+          result.restore_available = true;
+          result.restore_identity  = found->selection;
+          result.restore_version   = found->package.version;
+          result.details += " A retained signed local package is available without the active recovery record.";
+        } else
+          result.details += " No matching verified local backup is available; signed reinstall remains possible.";
       }
     };
     if (!target.file) {
@@ -3315,6 +3603,36 @@ std::string RestoreMaintenanceBackup(const std::filesystem::path& game_directory
   return RunMaintenanceReinstall(game_directory, backup.bytes, backup.package, false, &backup);
 }
 
+std::vector<RecoveryInfo> LocalMaintenanceBackups(const std::filesystem::path& game_directory)
+{
+  auto                      installation = MaintenanceTarget(game_directory);
+  auto                      target       = ObserveMaintenanceTarget(installation);
+  std::vector<RecoveryInfo> result;
+  std::set<std::string>     seen;
+  for (const auto& backup : ReadLocalBackups(installation, target)) {
+    if (!seen.insert(backup.package.sha256).second)
+      continue;
+    result.push_back(
+        {backup.package.version, "Retained signed package; available without a network connection.", backup.selection});
+  }
+  return result;
+}
+
+std::string RepairMaintenanceShortcuts(const std::filesystem::path& game_directory)
+{
+#if STFC_PROFILES_HOST
+  auto                              installation = MaintenanceTarget(game_directory);
+  stfc::profiles::InstallationLease lease(stfc::profiles::DefaultCatalogRoot(), installation.directory, false, false,
+                                          stfc::profiles::MaintenanceAuthorizationFromEnvironment());
+  auto                              entry = RetainSignedMaintenanceEntry(installation);
+  ComApartment                      apartment;
+  return RepairHostedShortcuts(entry);
+#else
+  (void)game_directory;
+  throw std::runtime_error("Shortcut repair requires the shared Profiles installation owner.");
+#endif
+}
+
 bool MaintenanceRequiresHandoff()
 {
   HMODULE module = nullptr;
@@ -3418,9 +3736,18 @@ RecoveryInfo InspectRecovery()
 {
   try {
     auto installation = ResolveInstallation();
-    auto recovery     = ReadRecovery(installation);
-    return {recovery.previous_package.version,
-            "A signed previous version is verified and retained for this exact installation.", recovery.identity};
+    try {
+      auto recovery = ReadRecovery(installation);
+      return {recovery.previous_package.version,
+              "A signed previous version is verified and retained for this exact installation.", recovery.identity};
+    } catch (const std::exception&) {
+      auto target = ObserveMaintenanceTarget(installation);
+      for (const auto& backup : ReadLocalBackups(installation, target))
+        if (backup.package.sha256 != target.hash)
+          return {backup.package.version, "A retained signed package is verified independently of active history.",
+                  backup.selection};
+      throw;
+    }
   } catch (const std::exception& error) {
     return {{}, std::string("Restore is unavailable: ") + error.what(), {}};
   } catch (...) {
@@ -3433,7 +3760,9 @@ std::string StageRecovery(std::string_view expected_identity)
   try {
     Require(LowerHex(expected_identity, 64), "The confirmed restore identity is missing or malformed.");
     auto installation = ResolveInstallation();
-    auto recovery     = ReadRecovery(installation);
+    if (auto local = FindLocalBackup(installation, expected_identity))
+      return VerifyAndStage(local->bytes, local->package, {});
+    auto recovery = ReadRecovery(installation);
     Require(recovery.identity == expected_identity,
             "The previous-version selection changed. Inspect it again before restoring.");
     const auto bytes = ReadBytes(recovery.previous.Get(), max_windows_update_bytes);
