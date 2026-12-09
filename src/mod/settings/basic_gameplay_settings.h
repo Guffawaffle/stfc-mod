@@ -47,7 +47,7 @@ inline constexpr std::array<Key, static_cast<std::size_t>(Boolean::Count)> boole
 inline constexpr const Key&                                                Identity(Boolean option)
 { return booleans.at(static_cast<std::size_t>(option)); }
 
-enum class Scale : std::size_t { Interface, Ship, Menu, Count };
+enum class Scale : std::size_t { Interface, Ship, Menu, ShipIcon, Count };
 struct ScaleDefinition {
   Key   identity;
   float maximum;
@@ -57,6 +57,7 @@ inline constexpr std::array<ScaleDefinition, static_cast<std::size_t>(Scale::Cou
     {{"graphics", "ui_scale", std::chrono::milliseconds(250)}, 2.0f, true},
     {{"graphics", "ui_scale_ship", std::chrono::milliseconds(250)}, 20.0f, false},
     {{"graphics", "ui_scale_menu", std::chrono::milliseconds(250)}, 2.0f, true},
+    {{"graphics", "ui_scale_ship_icon", std::chrono::milliseconds(250)}, 20.0f, false},
 }};
 struct ScaleChange {
   bool  applied;

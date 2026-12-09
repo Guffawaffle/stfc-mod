@@ -958,9 +958,18 @@ inline il2cpp::CallResult<void> Submit(DeploymentManager* owner, int64_t selecte
 }
 } // namespace discovery_tow_binding
 
+struct FleetPipMesh : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Navigation", "FleetPipSelector/FleetMesh">;
+
+  unity::GameObject* object()
+  { return Field<"_object", unity::GameObject*>(); }
+};
+
 struct FleetMeshSelector : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Navigation", "FleetMeshSelector">;
 
+  FleetPipMesh* activeMeshObject()
+  { return Field<"_activeMeshObject", FleetPipMesh*>(); }
   unity::GameObject* LoadedObject()
   { return Get<"LoadedObject", unity::GameObject*>(); }
 };

@@ -33,6 +33,7 @@ HCURSOR UiScaleFixtureSetCursor(HCURSOR)
 #define AdjustUiScale UiScaleConsumerAdjust
 #define CurrentUiScaleContext UiScaleConsumerContext
 #define AdjustUiShipScale UiScaleConsumerAdjustShip
+#define AdjustUiShipIconScale UiScaleConsumerAdjustShipIcon
 #define SetUiShipScale UiScaleConsumerSetShip
 #define WindowDpiScale UiScaleFixtureDpi
 #if _WIN32
@@ -50,6 +51,7 @@ HCURSOR UiScaleFixtureSetCursor(HCURSOR)
 #undef WindowDpiScale
 #undef SetUiShipScale
 #undef AdjustUiShipScale
+#undef AdjustUiShipIconScale
 #undef AdjustUiScale
 #undef CurrentUiScaleContext
 
@@ -66,9 +68,14 @@ struct UiScaleGameObject {
   unity::Transform*    transform = nullptr;
   il2cpp::ArrayObject* scrollers = nullptr;
 };
+struct UiScalePipObject {
+  Il2CppObject       header;
+  unity::GameObject* object;
+};
 struct UiScaleSelectorObject {
   Il2CppObject       header;
   unity::GameObject* object = nullptr;
+  FleetPipMesh*      pip    = nullptr;
 };
 struct UiScaleScreenObject {
   Il2CppObject         header;
@@ -135,6 +142,9 @@ struct UiScaleScrollerArray {
   il2cpp_array_size_t length = 1;
   Il2CppObject*       values[3]{};
 };
+UiScaleScrollerArray               ui_scale_selectors;
+il2cpp::Array<FleetMeshSelector*>* UiScaleFindSelectors(Il2CppReflectionType*, const MethodInfo*)
+{ return reinterpret_cast<il2cpp::Array<FleetMeshSelector*>*>(&ui_scale_selectors); }
 struct UiScaleVector2Box {
   Il2CppObject   header;
   unity::Vector2 value{};
@@ -307,6 +317,17 @@ void UiScaleNativeCases(std::string_view mode)
   auto&       vector2_class  = Define("UnityEngine", "Vector2", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(unity::Vector2));
   auto&       rect_class     = Define("UnityEngine", "Rect", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(unity::Rect));
   auto&       selector_class = Define("Digit.Prime.Navigation", "FleetMeshSelector", IL2CPP_TYPE_CLASS, &object_class);
+  auto&       pip_owner      = Define("Digit.Prime.Navigation", "FleetPipSelector", IL2CPP_TYPE_CLASS, &object_class);
+  auto&       pip_base       = Define("Digit.Prime.Navigation", "AbstractEntityMesh", IL2CPP_TYPE_CLASS, &object_class);
+  auto&       pip_class      = Define("", "FleetMesh", IL2CPP_TYPE_CLASS, &pip_base);
+  pip_class.klass.declaringType = &pip_owner.klass;
+  pip_owner.nested.push_back(&pip_class.klass);
+  AddField(selector_class, "_activeMeshObject", pip_class, offsetof(UiScaleSelectorObject, pip));
+  AddField(pip_base, "_object", game_object_class, offsetof(UiScalePipObject, object));
+  auto& scene_objects                     = Define("UnityEngine", "Object[]", IL2CPP_TYPE_SZARRAY, &array_class);
+  scene_objects.klass.byval_arg.data.type = T(unity_object_class);
+  AddMethod(unity_object_class, "FindObjectsOfType", reinterpret_cast<void*>(&UiScaleFindSelectors), T(scene_objects),
+            {T(type_class)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
   auto&       screen_class   = Define("Digit.Client.UI", "ScreenManager", IL2CPP_TYPE_CLASS, &unity_object_class);
   auto&       behaviour_class = Define("UnityEngine", "Behaviour", IL2CPP_TYPE_CLASS, &component_class);
   auto&       canvas_class    = Define("Digit.Client.UI", "CanvasController", IL2CPP_TYPE_CLASS, &behaviour_class);
@@ -332,9 +353,12 @@ void UiScaleNativeCases(std::string_view mode)
                                      reinterpret_cast<void*>(&UiScaleObjectTransform), T(transform_class), {});
   AddProperty(game_object_class, "transform", &object_transform);
   const MethodInfo* get_scale = nullptr;
-  if (!missing_local)
-    get_scale =
-        &AddMethod(transform_class, "get_localScale", reinterpret_cast<void*>(&UiScaleLocalScale), T(vec3_class), {});
+  if (!missing_local) {
+    auto& getter =
+        AddMethod(transform_class, "get_localScale", reinterpret_cast<void*>(&UiScaleLocalScale), T(vec3_class), {});
+    getter.invoker_method = &WarpInvokerSentinel;
+    get_scale             = &getter;
+  }
   auto& set_scale = AddMethod(transform_class, "set_localScale", reinterpret_cast<void*>(&UiScaleSetLocalScale),
                               T(void_class), {T(vec3_class)});
   AddProperty(transform_class, "localScale", get_scale, &set_scale);
@@ -483,6 +507,65 @@ void UiScaleNativeCases(std::string_view mode)
               && !UiScaleConsumerSetShip(std::numeric_limits<float>::infinity())
               && Config::Get().graphics.ui_scale_ship == 1.0f && model.writes == writes,
           "invalid new ship settings are refused");
+  UiScaleTransformObject triangle{{&transform_class.klass}}, replacement{{&transform_class.klass}};
+  UiScaleGameObject      triangle_object{{&game_object_class.klass}, reinterpret_cast<unity::Transform*>(&triangle)};
+  UiScaleGameObject replacement_object{{&game_object_class.klass}, reinterpret_cast<unity::Transform*>(&replacement)};
+  UiScalePipObject  pip{{&pip_class.klass}, reinterpret_cast<unity::GameObject*>(&triangle_object)};
+  selector.pip                    = reinterpret_cast<FleetPipMesh*>(&pip);
+  ui_scale_selectors.header.klass = &scene_objects.klass;
+  ui_scale_selectors.values[0]    = &selector.header;
+  const auto select_pip           = [&] {
+    FleetMeshSelector_SetActiveFleetMesh_Hook([](auto...) {}, reinterpret_cast<FleetMeshSelector*>(&selector), nullptr,
+                                              nullptr, nullptr, nullptr, false, 0);
+  };
+  const auto invoke_before = std::exchange(
+      tow_runtime_invoke_override,
+      +[](const MethodInfo* method, void* target, void**, Il2CppException**, bool& handled) -> Il2CppObject* {
+        if (std::string_view(method->name) != "get_localScale")
+          return nullptr;
+        handled               = true;
+        warp_vector_box.value = UiScaleLocalScale(static_cast<unity::Transform*>(target), method);
+        return &warp_vector_box.header;
+      });
+  select_pip();
+  Require(triangle.writes == 0 && ship_icon_scales.empty(), "native icon size needs no writes or retained objects");
+  Config::Get().graphics.ui_scale_ship_icon = 2.0f;
+  visual_dead_object                        = &triangle_object.header;
+  select_pip();
+  Require(triangle.writes == 0 && ship_icon_scales.empty(), "destroyed pip wrappers are ignored");
+  visual_dead_object = nullptr;
+  ShipIconScaleFrame();
+  Require(UiScaleNear(triangle.scale, {4, 6, 8}) && model.writes == writes,
+          "live icon edits resize existing pips only");
+  select_pip();
+  Require(triangle.writes == 1, "reselecting a pooled pip does not compound its size");
+  pip.object = reinterpret_cast<unity::GameObject*>(&replacement_object);
+  select_pip();
+  Require(UiScaleNear(replacement.scale, {4, 6, 8}), "newly selected pips use the current icon size");
+  Config::Get().graphics.ui_scale_ship_icon = .5f;
+  ShipIconScaleFrame();
+  Require(UiScaleNear(triangle.scale, {1, 1.5f, 2}) && UiScaleNear(replacement.scale, triangle.scale),
+          "TOML reload updates visible and pooled icons from their native sizes");
+  Config::Get().graphics.ui_scale_ship_icon = 1.0f;
+  select_pip();
+  Require(UiScaleNear(replacement.scale, {2, 3, 4}) && ship_icon_scales.size() == 1,
+          "reselection also restores a modified pip at native icon size");
+  ShipIconScaleFrame();
+  Require(UiScaleNear(triangle.scale, {2, 3, 4}) && UiScaleNear(replacement.scale, triangle.scale)
+              && model.writes == writes && ship_icon_scales.empty(),
+          "reset restores both authored pip sizes and releases the weak handles independently of the hull");
+  const auto original_step             = Config::Get().graphics.ui_scale_step;
+  Config::Get().graphics.ui_scale_step = .25f;
+  UiScaleConsumerAdjustShipIcon(true);
+  Require(Config::Get().graphics.ui_scale_ship_icon == 1.25f && UiScaleNear(replacement.scale, {2.5f, 3.75f, 5})
+              && model.writes == writes,
+          "the icon shortcut applies the configured step to loaded icons only");
+  UiScaleConsumerAdjustShipIcon(false);
+  Require(Config::Get().graphics.ui_scale_ship_icon == 1.0f && UiScaleNear(replacement.scale, {2, 3, 4}),
+          "one reverse icon shortcut step restores native size");
+  Config::Get().graphics.ui_scale_step = original_step;
+  tow_runtime_invoke_override          = invoke_before;
+
   RescaleLoadedShips(std::numeric_limits<float>::min(), std::numeric_limits<float>::max());
   Require(model.writes == writes, "overflowed multiplier ratio cannot write infinite model transforms");
 

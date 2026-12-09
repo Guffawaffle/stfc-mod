@@ -510,6 +510,8 @@ bool IsDown(Action action)
 }
 bool IsDown(Action action, TextInputPolicy)
 { return IsDown(action); }
+bool IsDownWhen(Action action, bool (*eligible)())
+{ return IsDown(action) && eligible(); }
 bool IsDown(Action action, bool allow_mouse)
 { return IsDown(action) && (allow_mouse || action != Action::kActionPrimary || !fleet_native_primary_mouse); }
 bool IsPressed(Action action)

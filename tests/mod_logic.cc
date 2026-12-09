@@ -551,6 +551,9 @@ void HudMenuScaleSettings()
   const auto menu_only = Config::Parse(toml::parse("[graphics]\nui_scale_menu = 0.9"), effective, false);
   Check(menu_only->graphics.ui_scale == 0.0f && menu_only->graphics.ui_scale_menu == 0.9f,
         "a menu override can coexist with native HUD scaling");
+  const auto icon_only = Config::Parse(toml::parse("[graphics]\nui_scale_ship_icon = 1.75"), effective, false);
+  Check(icon_only->graphics.ui_scale_ship_icon == 1.75f && icon_only->graphics.ui_scale_ship == 1.0f,
+        "a ship icon preference keeps the native hull size");
   const auto legacy_viewer_file = toml::parse(R"(
     [graphics]
     ui_scale = 0.65
@@ -563,13 +566,16 @@ void HudMenuScaleSettings()
   )");
   const auto legacy_viewer = Config::Parse(legacy_viewer_file, effective, false);
   Check(legacy_viewer->graphics.ui_scale == 0.65f && legacy_viewer->graphics.ui_scale_menu == 1.1f
-            && legacy_viewer->graphics.ui_scale_ship == 0.8f && !effective["graphics"]["ui_scale_viewer"],
+            && legacy_viewer->graphics.ui_scale_ship == 0.8f && legacy_viewer->graphics.ui_scale_ship_icon == 1.0f
+            && !effective["graphics"]["ui_scale_viewer"],
         "a retired viewer override coexists with independent HUD, menu and ship scales");
   Check(!effective["shortcuts"]["ui_scaleviewerup"] && !effective["shortcuts"]["ui_scaleviewerdown"]
             && Value(effective, "shortcuts", "ui_scaleup") == "PGUP"
             && Value(effective, "shortcuts", "ui_scaledown") == "PGDOWN"
             && Value(effective, "shortcuts", "ui_scaleshipup") == "CTRL-PGUP"
-            && Value(effective, "shortcuts", "ui_scaleshipdown") == "CTRL-PGDOWN",
+            && Value(effective, "shortcuts", "ui_scaleshipdown") == "CTRL-PGDOWN"
+            && Value(effective, "shortcuts", "ui_scaleshipiconup") == "SHIFT-PGUP"
+            && Value(effective, "shortcuts", "ui_scaleshipicondown") == "SHIFT-PGDOWN",
         "retired custom viewer chords do not route to the active scale actions");
   const auto viewer_only = Config::Parse(toml::parse("[graphics]\nui_scale_viewer = 1.2"), effective, false);
   Check(viewer_only->graphics.ui_scale == 0.0f && viewer_only->graphics.ui_scale_menu == 0.0f
@@ -1341,11 +1347,20 @@ void Matching()
   Hold({});
   Check(!Shortcut::IsPressed(Action::kMoveDown), "released key");
 
-  Load(""); // ui_scaleup = "PGUP", ui_scaleshipup = "CTRL-PGUP"
+  Load("");
   Hold({unity::KeyCode::LeftShift, unity::KeyCode::PageUp});
-  Check(!Shortcut::IsPressed(Action::kUiScaleUp) && !Shortcut::IsPressed(Action::kUiShipScaleUp)
+  Check(!Shortcut::IsDownWhen(Action::kUiShipIconScaleUp, [] { return false; })
             && !Shortcut::Owns(unity::KeyCode::PageUp),
-        "the former Viewer Scale chord neither adjusts the HUD or ship nor claims Page Up");
+        "an out-of-context icon shortcut does not claim its physical key");
+  Check(Shortcut::IsPressed(Action::kUiShipIconScaleUp) && !Shortcut::IsPressed(Action::kUiScaleUp)
+            && !Shortcut::IsPressed(Action::kUiShipScaleUp) && Shortcut::Owns(unity::KeyCode::PageUp),
+        "Shift-Page Up owns its key for ship icon scale without adjusting hull or HUD size");
+  Hold({unity::KeyCode::RightShift, unity::KeyCode::PageDown});
+  Check(Shortcut::IsPressed(Action::kUiShipIconScaleDown) && !Shortcut::IsPressed(Action::kUiScaleDown)
+            && !Shortcut::IsPressed(Action::kUiShipScaleDown),
+        "Shift-Page Down matches only the ship icon scale shortcut");
+  Hold({});
+  Check(!Shortcut::IsPressed(Action::kMoveDown), "retire the released ship icon chords");
   // Releasing the modifier first must not turn a held CTRL-PGUP into PGUP.
   Hold({unity::KeyCode::LeftControl, unity::KeyCode::PageUp});
   Check(Shortcut::IsPressed(Action::kUiShipScaleUp), "modified chord");

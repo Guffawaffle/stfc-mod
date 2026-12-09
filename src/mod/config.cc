@@ -88,6 +88,7 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"nativesettingshooks", &Config::Patches::nativesettingshooks},
     {"streamermodehooks", &Config::Patches::streamermodehooks},
     {"transitionscreenhooks", &Config::Patches::transitionscreenhooks},
+    {"shipiconscalehooks", &Config::Patches::shipiconscalehooks},
     {"uiscalehooks", &Config::Patches::uiscalehooks},
     {"zoomhooks", &Config::Patches::zoomhooks},
 };
@@ -948,6 +949,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("graphics", "ui_scale_menu", g.ui_scale_menu);
   r.ReadRenamed("graphics", "ui_scale_step", "ui_scale_adjust", g.ui_scale_step);
   r.Read("graphics", "ui_scale_ship", g.ui_scale_ship);
+  r.Read("graphics", "ui_scale_ship_icon", g.ui_scale_ship_icon);
   r.Retired("graphics.ui_scale_viewer", "use graphics.ui_scale for map card size");
   r.Read("graphics", "ship_hotkey_badges", g.ship_hotkey_badges);
   r.Read("graphics", "galaxy_extended_selection", g.galaxy_extended_selection);

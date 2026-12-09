@@ -66,8 +66,9 @@ int main()
     assert(registered.emplace(key.section, key.name).second);
     return writer.Register(key.section, key.name, Initial(startup, key));
   }));
-  assert(registered.size() == 20);
+  assert(registered.size() == 21);
   assert(registered.contains({"graphics", "ui_scale_menu"}));
+  assert(registered.contains({"graphics", "ui_scale_ship_icon"}));
   assert(!registered.contains({"graphics", "ui_scale_viewer"}));
   const auto& menu_definition = gameplay_settings::scales.at(static_cast<std::size_t>(gameplay_settings::Scale::Menu));
   assert(std::string_view(menu_definition.identity.section) == "graphics"

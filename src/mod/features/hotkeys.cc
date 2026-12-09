@@ -122,6 +122,19 @@ bool SettingShortcuts()
       return true;
     }
   }
+  const auto icon_scale_available = [] {
+    const auto context = CurrentUiScaleContext();
+    return context.group == UiScaleGroup::Hud && context.section == static_cast<int32_t>(SectionID::Navigation_System)
+           && std::ranges::any_of(FeatureInstallations(), [](const FeatureInstallation& feature) {
+                return feature.name && std::string_view(feature.name) == "ShipIconScale" && feature.frame_ready;
+              });
+  };
+  for (const auto action : {Action::kUiShipIconScaleUp, Action::kUiShipIconScaleDown}) {
+    if (Shortcut::IsDownWhen(action, icon_scale_available)) {
+      AdjustUiShipIconScale(action == Action::kUiShipIconScaleUp);
+      return true;
+    }
+  }
   return false;
 }
 

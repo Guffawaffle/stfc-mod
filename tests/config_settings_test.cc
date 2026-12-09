@@ -592,6 +592,11 @@ int main()
         "research visibility registers its default-on live Claims control without initializing an unavailable owner");
   Enable("Hotkeys");
   Enable("UiScale");
+  Enable("ShipIconScale");
+  features.back().frame_ready = false;
+  auto* icon_scale            = Number<float>("graphics.ui_scale_ship_icon");
+  Check(icon_scale && !icon_scale->Observe().state.known(), "live ship icon scale requires frame delivery");
+  features.back().frame_ready = true;
   Enable("Zoom");
   Enable("Pan");
   Enable("Toasts");
@@ -1039,6 +1044,7 @@ int main()
       {"graphics.ui_scale", 0, 2, 0, "0"},
       {"graphics.ui_scale_menu", 0, 2, 0, "0"},
       {"graphics.ui_scale_ship", .05f, 20, 1, "1× (100%)"},
+      {"graphics.ui_scale_ship_icon", .05f, 20, 1, "1× (100%)"},
       {"graphics.ui_scale_step", .01f, .5f, .05f, "0.05× (5%)"},
       {"graphics.system_backdrop_scale", .1f, 4, 2, "2× (200%)"},
       {"graphics.loader_logo_scale", .1f, 3, 1, "1× (100%)"},
@@ -1097,6 +1103,11 @@ int main()
         "out-of-range ship scale edits never rescale loaded models or save");
   Check(ship && ship->SetFromUser(1.5f, ship->Observe()).outcome == Outcome::AppliedVerified && ship_rescales == 1,
         "ship scale calls its loaded-model owner");
+  auto* icon = Number<float>("graphics.ui_scale_ship_icon");
+  Check(icon && icon->SetFromUser(2.0f, icon->Observe()).outcome == Outcome::AppliedVerified
+            && std::get<double>(saved.at("graphics.ui_scale_ship_icon")) == 2.0 && ship_rescales == 1
+            && Config::Get().graphics.ui_scale_ship == 1.5f,
+        "ship icon edits persist independently of ship hull scale");
   auto* backdrop = Number<float>("graphics.system_backdrop_scale");
   Check(backdrop && backdrop->metadata().timing == ApplyTiming::Restart
             && backdrop->metadata().description.find("scenery layer in System View") != std::string::npos

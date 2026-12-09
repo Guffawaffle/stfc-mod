@@ -63,15 +63,16 @@ namespace
     return *defaults;
   }
 
-  bool Installed(std::string_view name)
+  bool Installed(std::string_view name, bool needs_frame = false)
   {
-    return std::ranges::any_of(FeatureInstallations(), [name](const FeatureInstallation& feature) {
-      return feature.name && name == feature.name && feature.state == InstallState::kInstalled;
+    return std::ranges::any_of(FeatureInstallations(), [name, needs_frame](const FeatureInstallation& feature) {
+      return feature.name && name == feature.name && feature.state == InstallState::kInstalled
+             && (!needs_frame || feature.frame_ready);
     });
   }
-  Available Owner(const char* name)
+  Available Owner(const char* name, bool needs_frame = false)
   {
-    return [name] { return Installed(name); };
+    return [name, needs_frame] { return Installed(name, needs_frame); };
   }
   Available Either(Available first, Available second)
   {
@@ -480,6 +481,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "edits only; it does not save previous temporary changes. Restart-only settings require saving.");
 
   const auto hotkeys = Owner("Hotkeys"), zoom = Owner("Zoom"), pan = Owner("Pan"), scale = Owner("UiScale");
+  const auto ship_icon_scale = Owner("ShipIconScale", /*needs_frame=*/true);
   const auto controls = Either(hotkeys, Either(zoom, pan)), extended = Either(hotkeys, zoom);
   const auto protections =
       Either(Owner("ActionQueueRecovery"), Either(Owner("ThinQueueProtection"), Owner("QueueAddressGuard")));
@@ -653,9 +655,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
         "Scale menus and store cards independently of the HUD. Scale shortcuts adjust this with a menu in front. Zero "
         "uses native scaling. Values are multipliers: 1.0 = 100%, 0.8 = 80%. Choose a value, then Apply.",
         "multiplier", 0, 2, 0, .05f);
-  FLOAT("interface", graphics, ui_scale_step, "Scale shortcut step", scale, Live,
-        "Shared step for the HUD, Menu and Ship scale shortcuts. 0.05 changes the multiplier by five percentage "
-        "points. A press that would cross 1.0 stops at 100%.",
+  FLOAT("interface", graphics, ui_scale_step, "Scale shortcut step", Either(scale, ship_icon_scale), Live,
+        "Shared step for the HUD, menu, ship hull and ship icon scale shortcuts. 0.05 changes the multiplier by five "
+        "percentage points. A press that would cross 1.0 stops at 100%.",
         "multiplier", .01f, .5f, .5f, .01f);
   Number<float>(catalog, "community_mod.interface", "graphics", "ui_scale_ship", "Ship scale",
                 ACCESS(graphics, ui_scale_ship), scale, Timing::Live,
@@ -663,6 +665,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
                 "multiplier", .05f,
                 gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::Ship)].maximum, 3, .05f,
                 SetUiShipScale);
+  FLOAT("interface", graphics, ui_scale_ship_icon, "Ship icon scale", ship_icon_scale, Live,
+        "Scale the zoomed-out ship triangles in System View. 1.0 uses the game size and 2.0 doubles it.", "multiplier",
+        .05f, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipIcon)].maximum, 3, .05f);
 #if _WIN32
   BOOL("interface", graphics, allow_cursor, "Allow cursor changes", Either(scale, Owner("Cursor")), Live,
        "Allow the game to change the cursor.");

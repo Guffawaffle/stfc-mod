@@ -316,6 +316,7 @@ extern const Feature kObjectTracker;
 // ui_scale.cc
 extern const Feature kUiScale;
 extern const Feature kUiScaleCatalogRefresh;
+extern const Feature kShipIconScale;
 // AT and compensated menus observe the same native catalog rebuild through one terminal hook owner.
 bool EnsureShopCatalogRegeneration();
 void UiScaleCatalogRegenerated(ShopListScrollerViewController* controller);
@@ -327,9 +328,10 @@ struct UiScaleContext {
   bool         operator==(const UiScaleContext&) const = default;
 };
 UiScaleContext CurrentUiScaleContext();
-// Steps and saves the chosen HUD, menu or ship scale.
+// Steps and saves the chosen scale.
 void AdjustUiScale(bool up, UiScaleGroup group = UiScaleGroup::Hud);
 void AdjustUiShipScale(bool up);
+void AdjustUiShipIconScale(bool up);
 // Exact Settings edits use the same loaded-model refresh as the ship-scale shortcut. Persistence remains with caller.
 bool SetUiShipScale(float value);
 // The startup chat width supplies a new preference for the native side frame.
