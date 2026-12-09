@@ -33,6 +33,7 @@ HCURSOR UiScaleFixtureSetCursor(HCURSOR)
 #define AdjustUiScale UiScaleConsumerAdjust
 #define CurrentUiScaleContext UiScaleConsumerContext
 #define AdjustUiShipScale UiScaleConsumerAdjustShip
+#define AdjustUiShipIconScale UiScaleConsumerAdjustShipIcon
 #define SetUiShipScale UiScaleConsumerSetShip
 #define WindowDpiScale UiScaleFixtureDpi
 #if _WIN32
@@ -50,6 +51,7 @@ HCURSOR UiScaleFixtureSetCursor(HCURSOR)
 #undef WindowDpiScale
 #undef SetUiShipScale
 #undef AdjustUiShipScale
+#undef AdjustUiShipIconScale
 #undef AdjustUiScale
 #undef CurrentUiScaleContext
 
@@ -351,9 +353,12 @@ void UiScaleNativeCases(std::string_view mode)
                                      reinterpret_cast<void*>(&UiScaleObjectTransform), T(transform_class), {});
   AddProperty(game_object_class, "transform", &object_transform);
   const MethodInfo* get_scale = nullptr;
-  if (!missing_local)
-    get_scale =
-        &AddMethod(transform_class, "get_localScale", reinterpret_cast<void*>(&UiScaleLocalScale), T(vec3_class), {});
+  if (!missing_local) {
+    auto& getter =
+        AddMethod(transform_class, "get_localScale", reinterpret_cast<void*>(&UiScaleLocalScale), T(vec3_class), {});
+    getter.invoker_method = &WarpInvokerSentinel;
+    get_scale             = &getter;
+  }
   auto& set_scale = AddMethod(transform_class, "set_localScale", reinterpret_cast<void*>(&UiScaleSetLocalScale),
                               T(void_class), {T(vec3_class)});
   AddProperty(transform_class, "localScale", get_scale, &set_scale);
@@ -513,9 +518,22 @@ void UiScaleNativeCases(std::string_view mode)
     FleetMeshSelector_SetActiveFleetMesh_Hook([](auto...) {}, reinterpret_cast<FleetMeshSelector*>(&selector), nullptr,
                                               nullptr, nullptr, nullptr, false, 0);
   };
+  const auto invoke_before = std::exchange(
+      tow_runtime_invoke_override,
+      +[](const MethodInfo* method, void* target, void**, Il2CppException**, bool& handled) -> Il2CppObject* {
+        if (std::string_view(method->name) != "get_localScale")
+          return nullptr;
+        handled               = true;
+        warp_vector_box.value = UiScaleLocalScale(static_cast<unity::Transform*>(target), method);
+        return &warp_vector_box.header;
+      });
   select_pip();
   Require(triangle.writes == 0 && ship_icon_scales.empty(), "native icon size needs no writes or retained objects");
   Config::Get().graphics.ui_scale_ship_icon = 2.0f;
+  visual_dead_object                        = &triangle_object.header;
+  select_pip();
+  Require(triangle.writes == 0 && ship_icon_scales.empty(), "destroyed pip wrappers are ignored");
+  visual_dead_object = nullptr;
   ShipIconScaleFrame();
   Require(UiScaleNear(triangle.scale, {4, 6, 8}) && model.writes == writes,
           "live icon edits resize existing pips only");
@@ -529,10 +547,24 @@ void UiScaleNativeCases(std::string_view mode)
   Require(UiScaleNear(triangle.scale, {1, 1.5f, 2}) && UiScaleNear(replacement.scale, triangle.scale),
           "TOML reload updates visible and pooled icons from their native sizes");
   Config::Get().graphics.ui_scale_ship_icon = 1.0f;
+  select_pip();
+  Require(UiScaleNear(replacement.scale, {2, 3, 4}) && ship_icon_scales.size() == 1,
+          "reselection also restores a modified pip at native icon size");
   ShipIconScaleFrame();
   Require(UiScaleNear(triangle.scale, {2, 3, 4}) && UiScaleNear(replacement.scale, triangle.scale)
               && model.writes == writes && ship_icon_scales.empty(),
           "reset restores both authored pip sizes and releases the weak handles independently of the hull");
+  const auto original_step             = Config::Get().graphics.ui_scale_step;
+  Config::Get().graphics.ui_scale_step = .25f;
+  UiScaleConsumerAdjustShipIcon(true);
+  Require(Config::Get().graphics.ui_scale_ship_icon == 1.25f && UiScaleNear(replacement.scale, {2.5f, 3.75f, 5})
+              && model.writes == writes,
+          "the icon shortcut applies the configured step to loaded icons only");
+  UiScaleConsumerAdjustShipIcon(false);
+  Require(Config::Get().graphics.ui_scale_ship_icon == 1.0f && UiScaleNear(replacement.scale, {2, 3, 4}),
+          "one reverse icon shortcut step restores native size");
+  Config::Get().graphics.ui_scale_step = original_step;
+  tow_runtime_invoke_override          = invoke_before;
 
   RescaleLoadedShips(std::numeric_limits<float>::min(), std::numeric_limits<float>::max());
   Require(model.writes == writes, "overflowed multiplier ratio cannot write infinite model transforms");

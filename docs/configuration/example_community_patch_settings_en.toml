@@ -223,7 +223,7 @@ ui_scale_ship = 1.0
 # Size of the zoomed-out ship triangles in System View. 1.0 uses the game size and 2.0 doubles it.
 ui_scale_ship_icon = 1.0
 
-# Shared shortcut step for HUD, Menu and Ship scale. 0.05 changes the multiplier by five percentage points.
+# Shared shortcut step for HUD, menu, ship hull and ship icon scale. 0.05 changes the multiplier by five percentage points.
 # Each press applies one step. A step toward 100% stops at exactly 1.0. In-game Edit accepts 0.01 to 0.5.
 ui_scale_step = 0.05
 
@@ -797,6 +797,12 @@ ui_scaleshipdown = "CTRL-PGDOWN"
 
 # CTRL-PGUP
 ui_scaleshipup = "CTRL-PGUP"
+
+# Decrease zoomed-out ship icon size in System View
+ui_scaleshipicondown = "SHIFT-PGDOWN"
+
+# Increase zoomed-out ship icon size in System View
+ui_scaleshipiconup = "SHIFT-PGUP"
 
 # Increase the active HUD or menu size
 ui_scaleup = "PGUP"

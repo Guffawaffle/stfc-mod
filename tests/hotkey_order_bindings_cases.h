@@ -9,9 +9,13 @@
 #include "../src/mod/features/features.h"
 namespace
 {
-FeatureInstallation hotkey_tutorial_installation{"SettingsTutorialInput", InstallState::kInstalled, true, true};
+FeatureInstallation hotkey_installations[]{
+    {"SettingsTutorialInput", InstallState::kInstalled, true, true},
+    {"ShipIconScale", InstallState::kInstalled, true, true},
+};
+auto&                                hotkey_tutorial_installation = hotkey_installations[0];
 std::span<const FeatureInstallation> HotkeyFixtureInstallations()
-{ return {&hotkey_tutorial_installation, 1}; }
+{ return hotkey_installations; }
 } // namespace
 #define FeatureInstallations HotkeyFixtureInstallations
 #include "../src/mod/features/hotkeys.cc"
@@ -750,6 +754,35 @@ void HotkeyOrderNativeCases()
               "ship chords apply exactly one step while held");
       value = before;
     }
+    auto&      icon_scale          = Config::Get().graphics.ui_scale_ship_icon;
+    const auto original_icon_scale = icon_scale;
+    const auto hull_scale          = Config::Get().graphics.ui_scale_ship;
+    const auto tap                 = [&](Action action) {
+      fleet_native_keys       = {action};
+      *fleet_native_down_keys = fleet_native_keys;
+      HandleShortcuts();
+      fleet_native_down_keys->clear();
+      HandleShortcuts();
+    };
+    constexpr auto system = static_cast<int32_t>(SectionID::Navigation_System);
+    hotkey_order_context  = {UiScaleGroup::Hud, system, 0};
+    tap(Action::kUiShipIconScaleUp);
+    Require(icon_scale == original_icon_scale + 1 && Config::Get().graphics.ui_scale_ship == hull_scale,
+            "one press increases only the icon scale, including when the keys are held");
+    tap(Action::kUiShipIconScaleDown);
+    Require(icon_scale == original_icon_scale, "one press decreases icon scale once when the keys are held");
+    for (const auto context :
+         {UiScaleContext{UiScaleGroup::Menu, system, 20},
+          UiScaleContext{UiScaleGroup::Hud, static_cast<int32_t>(SectionID::Navigation_Galaxy), 0}}) {
+      hotkey_order_context = context;
+      tap(Action::kUiShipIconScaleUp);
+      Require(icon_scale == original_icon_scale, "ship icon scale shortcuts require a foreground System View");
+    }
+    hotkey_order_context                = {UiScaleGroup::Hud, system, 0};
+    hotkey_installations[1].frame_ready = false;
+    tap(Action::kUiShipIconScaleUp);
+    Require(icon_scale == original_icon_scale, "the shortcut is inactive without ship icon frame delivery");
+    hotkey_installations[1].frame_ready = true;
     fleet_native_keys.clear();
     fleet_native_down_keys.reset();
     hotkey_order_context = {UiScaleGroup::Hud, 1, 0};
@@ -774,6 +807,8 @@ void InstallRuntimeProbe()
 } // namespace fleet_watch
 void AdjustUiShipScale(bool up)
 { Config::Get().graphics.ui_scale_ship += up ? 1 : -1; }
+void AdjustUiShipIconScale(bool up)
+{ Config::Get().graphics.ui_scale_ship_icon += up ? 1 : -1; }
 void InstallKeybindBadges() {}
 bool ToggleKeybindBadges()
 { return false; }

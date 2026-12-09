@@ -59,14 +59,15 @@ tutorial mask and input restrictions until Settings closes. Typing and shortcut 
 | Zoom presets 1 to 5 | `F1` to `F5` | `zoom_preset1` to `zoom_preset5` |
 | HUD or menu scale up, down | `PGUP`, `PGDOWN` | `ui_scaleup`, `ui_scaledown` |
 | Ship scale up, down | `CTRL-PGUP`, `CTRL-PGDOWN` | `ui_scaleshipup`, `ui_scaleshipdown` |
+| Ship icon scale up, down | `SHIFT-PGUP`, `SHIFT-PGDOWN` | `ui_scaleshipiconup`, `ui_scaleshipicondown` |
 
 `[ui].disable_move_keys = true` disables keyboard panning.
 Existing bindings take precedence, so `move_left = "LEFT"` keeps movement on the left arrow only.
 
 Page Up and Page Down adjust the HUD in map views, including target cards and docked chat. They adjust menus in menu views. A scale of `0.0` starts from the game's native size.
-HUD, Menu, and Ship scale are in Mod Settings → Interface & Scale. Each press of a scale shortcut or Q/E applies one step. A scale step toward 100% stops at exactly `1.0` when it reaches or crosses that value.
+HUD, menu, ship hull, and ship icon scale are in Mod Settings → Interface & Scale. Each press of a scale shortcut applies one step. A scale step toward 100% stops at exactly `1.0` when it reaches or crosses that value.
 
-The old Viewer Scale and its Shift+Page Up/Down shortcuts have been retired. HUD Scale now sizes the map target cards.
+HUD scale sizes map target cards. Shift+Page Up and Shift+Page Down adjust the zoomed-out ship icons in System View.
 
 ### Ships and combat
 

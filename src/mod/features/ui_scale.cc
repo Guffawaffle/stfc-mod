@@ -559,10 +559,14 @@ float                                                      ship_icon_last_settin
 // Pooled pip objects can be selected again. Keep their authored scale per axis across rebinds and settings edits.
 void WriteShipIconScale(unity::GameObject* object, ShipIconScaleState& state, float multiplier)
 {
-  auto* transform = object->transform();
-  if (!transform)
+  auto object_root = il2cpp::GcHandle::Strong(object);
+  if (!object_root)
     return;
-  const auto current = transform->TryCall<"get_localScale", unity::Vector3>();
+  auto* transform = object->transform();
+  auto  transform_root = il2cpp::GcHandle::Strong(transform);
+  if (!transform_root)
+    return;
+  const auto current = transform->TryLocalScale();
   if (!current)
     return;
   const auto  baseline = [](float value, float applied, float native) { return value == applied ? native : value; };
@@ -584,16 +588,19 @@ void ScaleSelectedShipIcon(FleetMeshSelector* selector, float multiplier)
 {
   auto* pip    = selector->activeMeshObject();
   auto* object = pip ? pip->object() : nullptr;
-  if (!object)
+  if (multiplier == 1.0f && !ship_icon_scales.contains(object))
+    return;
+  const auto alive = unity::TryAlive(object);
+  if (!alive || !alive.value)
     return;
   auto& state = ship_icon_scales[object];
   // A collected wrapper's address can be reused by a new pip.
   if (state.object.Get() != object)
     state = {il2cpp::GcHandle::Weak(object)};
-  if (!state.object)
-    ship_icon_scales.erase(object);
-  else
+  if (state.object)
     WriteShipIconScale(object, state, multiplier);
+  if (!state.object || (multiplier == 1.0f && state.multiplier == 1.0f))
+    ship_icon_scales.erase(object);
 }
 
 void ShipIconScaleFrame()
@@ -627,7 +634,7 @@ void FleetMeshSelector_SetActiveFleetMesh_Hook(auto original, FleetMeshSelector*
 {
   original(_this, data, far_material, faction, rarity, selected, strength);
   const float multiplier = UiScaleShipMultiplier(Config::Get().graphics.ui_scale_ship_icon);
-  if (multiplier != 1.0f)
+  if (multiplier != 1.0f || !ship_icon_scales.empty())
     ScaleSelectedShipIcon(_this, multiplier);
 }
 
@@ -817,6 +824,19 @@ bool SetUiShipScale(float value)
   Config::Get().graphics.ui_scale_ship = value;
   UiScaleShipFrame();
   return true;
+}
+
+void AdjustUiShipIconScale(bool up)
+{
+  auto&      graphics = Config::Get().graphics;
+  auto       next     = UiScaleShipMultiplier(graphics.ui_scale_ship_icon);
+  const auto change   = gameplay_settings::AdjustScale(next, graphics.ui_scale_step, up,
+                                                       gameplay_settings::Scale::ShipIcon, SaveUiScaleValue);
+  if (!change.applied)
+    return;
+  graphics.ui_scale_ship_icon = next;
+  spdlog::info("[ShipIconScale] {} -> {} (asked {})", change.previous, change.value, change.requested);
+  ShipIconScaleFrame();
 }
 
 void UiScaleChatWidthInitialized()

@@ -593,6 +593,10 @@ int main()
   Enable("Hotkeys");
   Enable("UiScale");
   Enable("ShipIconScale");
+  features.back().frame_ready = false;
+  auto* icon_scale            = Number<float>("graphics.ui_scale_ship_icon");
+  Check(icon_scale && !icon_scale->Observe().state.known(), "live ship icon scale requires frame delivery");
+  features.back().frame_ready = true;
   Enable("Zoom");
   Enable("Pan");
   Enable("Toasts");

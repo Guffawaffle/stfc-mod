@@ -116,6 +116,18 @@ bool SettingShortcuts()
       AdjustUiScale(action == Action::kUiScaleUp, context.group);
     return true;
   }
+  for (const auto action : {Action::kUiShipIconScaleUp, Action::kUiShipIconScaleDown}) {
+    if (!Shortcut::IsDown(action))
+      continue;
+    const auto context = CurrentUiScaleContext();
+    if (context.group == UiScaleGroup::Hud && context.section == static_cast<int32_t>(SectionID::Navigation_System)
+        && std::ranges::any_of(FeatureInstallations(), [](const FeatureInstallation& feature) {
+             return feature.name && std::string_view(feature.name) == "ShipIconScale" && feature.frame_ready;
+           })) {
+      AdjustUiShipIconScale(action == Action::kUiShipIconScaleUp);
+      return true;
+    }
+  }
   for (const auto& setting : kSettingShortcuts) {
     if (Shortcut::IsDown(setting.shortcut)) {
       setting.run();
