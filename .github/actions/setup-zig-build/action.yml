@@ -1,0 +1,27 @@
+name: Set up Zig build cache
+description: Install Zig and restore a compatible build cache
+inputs:
+  version:
+    description: Zig compiler version
+    required: true
+outputs:
+  cache-key:
+    description: Key for saving this commit's build cache
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+  cache-hit:
+    description: Whether the exact build cache key was restored
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+      with:
+        version: ${{ inputs.version }}
+        # Keep the compiler download cache but replace the build cache's clear-and-save policy.
+        use-cache: false
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: restore
+      with:
+        path: .zig-cache
+        key: stfc-zig-build-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ github.sha }}
+        restore-keys: stfc-zig-build-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-
