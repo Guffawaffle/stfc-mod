@@ -183,6 +183,8 @@ constexpr const Feature* kFeatures[] = {
     // fleet_labels.cc
     &kFleetLabels,
     &kBaseLabels,
+    // diplomacy_markers.cc
+    &kDiplomacyMarkers,
     // galaxy.cc and galaxy_selection.cc reuse the existing navigation camera/LOD owners.
     &kGalaxyLabels,
     &kGalaxySelection,
