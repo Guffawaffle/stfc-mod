@@ -47,6 +47,7 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"chatpatches", &Config::Patches::chatpatches},
     {"chattitledisplayhooks", &Config::Patches::chattitledisplayhooks},
     {"dailyfactionbulkclaimhooks", &Config::Patches::dailyfactionbulkclaimhooks},
+    {"diplomacymarkerhooks", &Config::Patches::diplomacymarkerhooks},
     {"doubleclickassignshiphooks", &Config::Patches::doubleclickassignshiphooks},
     {"forbiddentechconfirmhooks", &Config::Patches::forbiddentechconfirmhooks},
     {"forbiddentechshipnamehooks", &Config::Patches::forbiddentechshipnamehooks},

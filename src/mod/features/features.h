@@ -184,6 +184,9 @@ bool FleetShortcuts();
 // The actions on the selected fleet and the open viewer. True when the key must not reach the game.
 bool FleetActionShortcuts();
 
+// diplomacy_markers.cc
+extern const Feature kDiplomacyMarkers;
+
 // fleet_labels.cc
 bool                 EnsureNavigationFleetLifecycle();
 bool                 EnsureNavigationLodUpdates();

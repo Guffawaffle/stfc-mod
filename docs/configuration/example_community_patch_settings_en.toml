@@ -428,6 +428,8 @@ chattitledisplayhooks = true
 
 # Enable per-faction bulk claiming for Daily Goals
 dailyfactionbulkclaimhooks = true
+# Use round alliance diplomacy badges on labels in System and Galaxy views.
+diplomacymarkerhooks = true
 doubleclickassignshiphooks = true
 forbiddentechconfirmhooks = true
 forbiddentechshipnamehooks = true

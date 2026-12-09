@@ -143,6 +143,7 @@ public:
     bool chatpatches                = true;
     bool chattitledisplayhooks      = true;
     bool dailyfactionbulkclaimhooks = true;
+    bool diplomacymarkerhooks       = true;
     bool doubleclickassignshiphooks = true;
     bool forbiddentechconfirmhooks  = true;
     bool forbiddentechshipnamehooks = true;
