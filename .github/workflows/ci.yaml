@@ -53,6 +53,8 @@ jobs:
     needs: scope
     if: ${{ always() }}
     runs-on: ${{ github.event_name == 'pull_request' && (needs.scope.outputs.mode == 'docs' || needs.scope.outputs.mode == 'index') && 'ubuntu-24.04' || 'windows-2025-vs2026' }}
+    env:
+      XMAKE_VERSION: "3.0.8"
     outputs:
       run_attempt: ${{ steps.build_identity.outputs.run_attempt }}
     steps:
@@ -68,11 +70,11 @@ jobs:
           echo "Scope validation succeeded: $CI_SCOPE"
       - uses: actions/checkout@v7
         if: needs.scope.outputs.mode == 'native'
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+      - uses: ./.github/actions/setup-zig-build
         if: needs.scope.outputs.mode == 'native'
+        id: zig_cache
         with:
           version: ${{ env.ZIG_VERSION }}
-          cache-size-limit: 6144
       - uses: ilammy/msvc-dev-cmd@v1
         if: needs.scope.outputs.mode == 'native'
         with:
@@ -82,7 +84,27 @@ jobs:
       - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a # v1
         if: ${{ needs.scope.outputs.mode == 'native' && (github.repository == 'Guffawaffle/stfc-mod') }}
         with:
-          xmake-version: "3.0.8"
+          xmake-version: ${{ env.XMAKE_VERSION }}
+      - name: Identify Windows Profiles package cache
+        if: ${{ needs.scope.outputs.mode == 'native' && github.repository == 'Guffawaffle/stfc-mod' }}
+        id: xmake_cache_path
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'stfc-xmake-packages'
+          "XMAKE_PKG_INSTALLDIR=$path" >> $env:GITHUB_ENV
+          "path=$path" >> $env:GITHUB_OUTPUT
+          $sdk = ([string]$env:WindowsSDKVersion).TrimEnd('\', '/')
+          # Xmake can discover another installed MSVC toolset, so scope reuse to this runner image too.
+          if ($env:ImageVersion -and $env:VCToolsVersion -and $sdk) {
+            "toolchain=$env:ImageVersion-msvc$env:VCToolsVersion-sdk$sdk" >> $env:GITHUB_OUTPUT
+          }
+      - name: Restore Windows Profiles packages
+        id: xmake_cache
+        if: steps.xmake_cache_path.outputs.toolchain != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.xmake_cache_path.outputs.path }}
+          key: stfc-profiles-xmake-v1-${{ runner.arch }}-${{ env.XMAKE_VERSION }}-${{ steps.xmake_cache_path.outputs.toolchain }}-${{ hashFiles('build.zig.zon', 'zig/profiles.zig') }}
       - name: Stamp commit hash
         if: needs.scope.outputs.mode == 'native'
         run: python scripts/stamp-version-hash.py "${{ github.sha }}"
@@ -181,6 +203,20 @@ jobs:
           name: stfc-community-mod-profiles-windows
           path: profiles-windows
           if-no-files-found: error
+      - name: Save Windows Profiles packages
+        if: steps.xmake_cache.outputs.cache-primary-key != '' && steps.xmake_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/save-bounded-build-cache
+        with:
+          path: ${{ steps.xmake_cache_path.outputs.path }}
+          key: ${{ steps.xmake_cache.outputs.cache-primary-key }}
+          limit-mib: "256"
+      - name: Save Zig build cache
+        if: needs.scope.outputs.mode == 'native' && steps.zig_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/save-bounded-build-cache
+        with:
+          path: .zig-cache
+          key: ${{ steps.zig_cache.outputs.cache-key }}
+          limit-mib: "8192"
 
   cross-win:
     needs: scope
@@ -189,7 +225,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+      - uses: ./.github/actions/setup-zig-build
+        id: zig_cache
         with:
           version: ${{ env.ZIG_VERSION }}
       - name: Fetch and cross-compile
@@ -200,6 +237,13 @@ jobs:
           # The bundled Profiles archive producer needs native Windows XMake/MSVC.
           python3 scripts/ci-build-retry.py --prefetch -- zig build install build-tests -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast -Dtest-optimize=Debug -Dprofiles=false
           python3 scripts/verify-windows-binary.py
+      - name: Save Zig build cache
+        if: steps.zig_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/save-bounded-build-cache
+        with:
+          path: .zig-cache
+          key: ${{ steps.zig_cache.outputs.cache-key }}
+          limit-mib: "4096"
 
   # The native fixtures need no SDK, so they run on Linux too, where they are cheapest.
   test-linux:
@@ -208,7 +252,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+      - uses: ./.github/actions/setup-zig-build
+        id: zig_cache
         with:
           version: ${{ env.ZIG_VERSION }}
       - name: Test
@@ -218,6 +263,13 @@ jobs:
           python3 -m unittest discover -s tests -p mac_build_identity_test.py
           python3 -m unittest discover -s tests -p mac_release_context_test.py
           python3 -m unittest discover -s tests -p update_release_index_test.py
+      - name: Save Zig build cache
+        if: steps.zig_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/save-bounded-build-cache
+        with:
+          path: .zig-cache
+          key: ${{ steps.zig_cache.outputs.cache-key }}
+          limit-mib: "4096"
 
   build-mac:
     needs: scope
@@ -252,8 +304,9 @@ jobs:
           echo "Scope validation succeeded: $CI_SCOPE"
       - uses: actions/checkout@v7
         if: needs.scope.outputs.mode == 'native'
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+      - uses: ./.github/actions/setup-zig-build
         if: needs.scope.outputs.mode == 'native'
+        id: zig_cache
         with:
           version: ${{ env.ZIG_VERSION }}
       - name: Stamp commit hash
@@ -309,6 +362,13 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
+      - name: Save Zig build cache
+        if: needs.scope.outputs.mode == 'native' && steps.zig_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/save-bounded-build-cache
+        with:
+          path: .zig-cache
+          key: ${{ steps.zig_cache.outputs.cache-key }}
+          limit-mib: "4096"
 
   attest-win:
     name: attest-win

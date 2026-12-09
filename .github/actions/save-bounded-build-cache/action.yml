@@ -1,0 +1,51 @@
+name: Save bounded build cache
+description: Save a populated build cache within its size limit
+inputs:
+  path:
+    description: Cache directory
+    required: true
+  key:
+    description: Cache key to save
+    required: true
+  limit-mib:
+    description: Maximum uncompressed cache size in MiB
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check cache size
+      id: measure
+      if: inputs.key != '' && inputs.path != ''
+      shell: python
+      env:
+        CACHE_PATH_TO_SAVE: ${{ inputs.path }}
+        CACHE_LIMIT_MIB: ${{ inputs.limit-mib }}
+      run: |
+        import os
+        from pathlib import Path
+
+        def raise_walk_error(error):
+            raise error
+
+        path = Path(os.environ['CACHE_PATH_TO_SAVE'])
+        limit = int(os.environ['CACHE_LIMIT_MIB']) * 1024 * 1024
+        try:
+            size = sum(
+                (Path(directory) / filename).lstat().st_size
+                for directory, _, files in os.walk(path, onerror=raise_walk_error)
+                for filename in files
+            )
+        except OSError as error:
+            print(f'Skipping cache save: {error}')
+        else:
+            print(f'Cache size: {size} bytes (limit: {limit} bytes)')
+            if 0 < size <= limit:
+                with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+                    print('within_limit=true', file=output)
+            else:
+                print('Skipping cache save: keeping the last usable archive available.')
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.measure.outputs.within_limit == 'true'
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
