@@ -771,6 +771,13 @@ void HotkeyOrderNativeCases()
             "one press increases only the icon scale, including when the keys are held");
     tap(Action::kUiShipIconScaleDown);
     Require(icon_scale == original_icon_scale, "one press decreases icon scale once when the keys are held");
+    fleet_native_keys       = {Action::kUiShipIconScaleUp, Action::kUiShipScaleUp};
+    *fleet_native_down_keys = fleet_native_keys;
+    HandleShortcuts();
+    Require(icon_scale == original_icon_scale && Config::Get().graphics.ui_scale_ship == hull_scale + 1,
+            "the existing hull shortcut wins when a chord matches both scales");
+    Config::Get().graphics.ui_scale_ship = hull_scale;
+    fleet_native_down_keys->clear();
     for (const auto context :
          {UiScaleContext{UiScaleGroup::Menu, system, 20},
           UiScaleContext{UiScaleGroup::Hud, static_cast<int32_t>(SectionID::Navigation_Galaxy), 0}}) {

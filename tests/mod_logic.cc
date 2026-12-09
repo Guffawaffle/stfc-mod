@@ -1349,6 +1349,9 @@ void Matching()
 
   Load("");
   Hold({unity::KeyCode::LeftShift, unity::KeyCode::PageUp});
+  Check(!Shortcut::IsDownWhen(Action::kUiShipIconScaleUp, [] { return false; })
+            && !Shortcut::Owns(unity::KeyCode::PageUp),
+        "an out-of-context icon shortcut does not claim its physical key");
   Check(Shortcut::IsPressed(Action::kUiShipIconScaleUp) && !Shortcut::IsPressed(Action::kUiScaleUp)
             && !Shortcut::IsPressed(Action::kUiShipScaleUp) && Shortcut::Owns(unity::KeyCode::PageUp),
         "Shift-Page Up owns its key for ship icon scale without adjusting hull or HUD size");

@@ -105,6 +105,8 @@ enum class TextInputPolicy { SuppressKeyboard, AllowKeyboard };
 bool IsPressed(Action action);
 // Any binding of `action` went down this frame with its modifiers held.
 bool IsDown(Action action);
+// A context-owned binding checks eligibility after a key-down match and before it claims the key.
+bool IsDownWhen(Action action, bool (*eligible)());
 bool IsDown(Action action, TextInputPolicy policy);
 // Keep keyboard alternatives eligible when native UI owns a mouse press.
 bool IsDown(Action action, bool allow_mouse);
