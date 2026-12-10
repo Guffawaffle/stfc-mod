@@ -654,9 +654,10 @@ void NativeSettingsFrame()
 }
 bool InstallNativeSettings()
 {
-  auto&      state = SettingsState();
-  const auto get   = SettingsSectionDirector::Class::Method<bool()>("IsBorgCubeCuttingBeamConfirmationOn");
-  const auto set   = SettingsSectionDirector::Class::Method<void(bool)>("ToggleBorgCubeCuttingBeamConfirmation");
+  auto& state = SettingsState();
+  // NativeCallback copies the signature metadata and replaces the executable entries.
+  const auto get   = SettingsSectionDirector::Class::Method<bool()>("IsHardCurrencySpendConfirmationOn");
+  const auto set   = SettingsSectionDirector::Class::Method<void(bool)>("ToggleHardCurrencySpendConfirmation");
   const auto query = SettingsSectionDirector::Class::Method<int32_t()>("QueryShouldShowGenericPcSetting");
   if (!get || !set || !query || !SettingsSectionDirector::QualifiedQueryState()
       || !state.get.Initialize(get.Info(), BooleanGetter) || !state.set.Initialize(set.Info(), BooleanSetter)
