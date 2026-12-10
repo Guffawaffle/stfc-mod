@@ -34,6 +34,8 @@
 #include <unity/ui.h>
 
 #include <algorithm>
+#include <cmath>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -887,6 +889,7 @@ void ResetExocompSearch()
 // A store search box's size, in the store screen's units.
 constexpr float kStoreSearchWidth  = 320.0f;
 constexpr float kStoreSearchHeight = 40.0f;
+constexpr float    kStoreSearchMinWidth    = 150.0f;
 constexpr uint32_t kStoreFilterRetryFrames = 30;
 constexpr uint8_t  kStoreFilterAttempts    = 2;
 
@@ -994,8 +997,60 @@ bool FilterStore(ShopListScrollerViewController* store, std::string_view query)
   return kept->Count() == count || list->ClearAndGenerateContents(store, kept);
 }
 
-// Puts the box above the card grid's top-right corner, where the store's title bar is, measured where the grid is
-// drawn: the store's layout settles after the screen opens.
+// Use local coordinates in the field's parent so the placement anchor can be another part of the same view.
+void PlaceStoreField(unity::RectTransform* box, const unity::Rect& parent, unity::Vector2 pivot, unity::Vector2 size,
+                     unity::Vector2 position)
+{
+  box->Place({0.5f, 0.5f}, {0.5f, 0.5f}, pivot, size,
+             {position.x - (parent.x + parent.width / 2.0f), position.y - (parent.y + parent.height / 2.0f)});
+}
+
+// The label can stretch across the toolbar. Measure the text itself in the field parent's coordinates.
+std::optional<float> RefineStatusRight(unity::RectTransform* space, TextLocalizer* status)
+{
+  auto* target = unity::Alive(status) ? status->Target() : nullptr;
+  auto* text   = target ? target->As<unity::TMP_Text>() : nullptr;
+  auto* rect   = unity::ActiveAndEnabled(text) ? SearchRectOf(text) : nullptr;
+  if (!rect)
+    return std::nullopt;
+  const auto bounds = text->TryCall<"get_textBounds", unity::Bounds()>();
+  if (!bounds || bounds.value.extents.x <= 0)
+    return std::nullopt;
+  const auto x = [&](float edge) {
+    return space->InverseTransformPoint(rect->TransformPoint({edge, bounds.value.center.y, 0.0f})).x;
+  };
+  return std::max(x(bounds.value.center.x - bounds.value.extents.x), x(bounds.value.center.x + bounds.value.extents.x));
+}
+
+bool PlaceRefinerySearchInHeader(RefineSelectionHeader* header, unity::RectTransform* space, const unity::Bounds& row,
+                                 const unity::Rect& area, unity::RectTransform* box)
+{
+  if (row.extents.x <= 0 || row.extents.y <= 0)
+    return false;
+  const auto status = RefineStatusRight(space, header->StatusText());
+  if (!status || !std::isfinite(*status))
+    return false;
+
+  const float left  = std::max(row.center.x - row.extents.x, *status) + kArtifactSearchGap;
+  float       right = std::min(row.center.x + row.extents.x, area.x + area.width) - kArtifactSearchGap;
+  for (auto* control : header->ActionControls()) {
+    auto* object = unity::Alive(control) ? control->gameObject() : nullptr;
+    if (!object || !object->activeInHierarchy())
+      continue;
+    const auto bounds = unity::RectTransformUtility::OwnBounds(space, SearchRectOf(control));
+    if (!bounds)
+      return false;
+    if (bounds.value.center.x + bounds.value.extents.x > left)
+      right = std::min(right, bounds.value.center.x - bounds.value.extents.x - kArtifactSearchGap);
+  }
+  const float width  = std::min(kStoreSearchWidth, right - left);
+  const float height = std::min(kStoreSearchHeight, 2.0f * row.extents.y - kArtifactSearchGap);
+  if (width < kStoreSearchMinWidth || height <= 0)
+    return false;
+  PlaceStoreField(box, area, {1.0f, 0.5f}, {width, height}, {right, row.center.y});
+  return true;
+}
+
 void PlaceStoreSearchBox(ShopListScrollerViewController* store, unity::TMP_InputField* box)
 {
   auto* grid       = store->bundleScroller();
@@ -1006,12 +1061,31 @@ void PlaceStoreSearchBox(ShopListScrollerViewController* store, unity::TMP_Input
     return;
   const auto grid_area  = grid_rect->rect();
   const auto store_area = store_rect->rect();
+  if (store_section == SectionID::Shop_Refining_List) {
+    auto*      header = store->refineSelectionHeader();
+    const auto row    = unity::ActiveAndEnabled(header)
+                            ? unity::RectTransformUtility::OwnBounds(store_rect, SearchRectOf(header))
+                            : il2cpp::CallResult<unity::Bounds>{};
+    if (row && PlaceRefinerySearchInHeader(header, store_rect, row.value, store_area, box_rect))
+      return;
+    // A hidden or crowded toolbar leaves a spot under it, at the left edge of the Refinery content.
+    const auto top = store_rect->InverseTransformPoint(
+        grid_rect->TransformPoint({grid_area.x, grid_area.y + grid_area.height, 0.0f}));
+    const float available_top =
+        row && row.value.extents.y > 0 ? std::min(top.y, row.value.center.y - row.value.extents.y) : top.y;
+    if (store_area.width > 2.0f * kArtifactSearchGap && store_area.height >= kStoreSearchHeight) {
+      const float width = std::min(kStoreSearchWidth, store_area.width - 2.0f * kArtifactSearchGap);
+      const float y     = std::clamp(available_top - kArtifactSearchGap, store_area.y + kStoreSearchHeight,
+                                     store_area.y + store_area.height);
+      PlaceStoreField(box_rect, store_area, {0.0f, 1.0f}, {width, kStoreSearchHeight},
+                      {store_area.x + kArtifactSearchGap, y});
+    }
+    return;
+  }
   const auto corner     = store_rect->InverseTransformPoint(
       grid_rect->TransformPoint({grid_area.x + grid_area.width, grid_area.y + grid_area.height, 0.0f}));
-  // Anchored at the store's centre.
-  box_rect->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.0f}, {kStoreSearchWidth, kStoreSearchHeight},
-                  {corner.x - (store_area.x + store_area.width / 2.0f) - kArtifactSearchGap,
-                   corner.y - (store_area.y + store_area.height / 2.0f) + kArtifactSearchGap / 2.0f});
+  PlaceStoreField(box_rect, store_area, {1.0f, 0.0f}, {kStoreSearchWidth, kStoreSearchHeight},
+                  {corner.x - kArtifactSearchGap, corner.y + kArtifactSearchGap / 2.0f});
 }
 
 bool store_search_installed = false;

@@ -8,6 +8,7 @@
 #include <il2cpp/il2cpp.h>
 #include <unity/core.h>
 
+#include <array>
 #include <cstdint>
 
 struct InterstitialViewController : il2cpp::Object {
@@ -207,12 +208,32 @@ struct DrawerWidget : Widget<DrawerContext> {
   { Call<"OnOpenButtonClicked">(); }
 };
 
-// The gifts screen; its selection drawer holds bulk claim.
+// Bulk selection ribbon above the Refinery cards.
+struct RefineSelectionHeader : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop.RefineSelection", "SelectionHeaderWidget">;
+
+  TextLocalizer* StatusText()
+  { return Field<"_selectedBundlesTextLocalizer", TextLocalizer*>(); }
+
+  std::array<unity::Behaviour*, 6> ActionControls()
+  {
+    return {Field<"_selectionModeButton", unity::Behaviour*>(),
+            Field<"_confirmSelectionButton", unity::Behaviour*>(),
+            Field<"_closeButton", unity::Behaviour*>(),
+            Field<"_claimBundlesButton", unity::Behaviour*>(),
+            Field<"_resetSelectionButton", unity::Behaviour*>(),
+            Field<"_claimBundlesCooldownTimerWidget", unity::Behaviour*>()};
+  }
+};
+
+// The shop list shared by the Refinery, gifts and other stores.
 struct ShopListScrollerViewController : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "ShopListScrollerViewController">;
 
   DrawerWidget* selectionDrawerWidget()
   { return Field<"_selectionDrawerWidget", DrawerWidget*>(); }
+  RefineSelectionHeader* refineSelectionHeader()
+  { return Field<"_bundleSelectionHeader", RefineSelectionHeader*>(); }
   // The card grid; its data are BundleContexts.
   BaseListContainer* bundleScroller()
   { return Field<"_bundleScroller", BaseListContainer*>(); }
