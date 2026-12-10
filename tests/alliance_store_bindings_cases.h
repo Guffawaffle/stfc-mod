@@ -7,6 +7,9 @@
 #include <functional>
 #include <span>
 
+// Unity's store-search fields are outside this fixture, which exercises the shared native regeneration hook.
+void StoreSearchRegenerated(ShopListScrollerViewController*) {}
+
 namespace
 {
 struct StoreFixtureTrigger {
