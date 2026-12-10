@@ -890,6 +890,9 @@ void ResetExocompSearch()
 constexpr float kStoreSearchWidth  = 320.0f;
 constexpr float kStoreSearchHeight = 40.0f;
 constexpr float    kStoreSearchMinWidth    = 150.0f;
+constexpr float    kRefinerySearchWidth    = 360.0f;
+constexpr float    kRefinerySearchHeight   = 44.0f;
+constexpr float    kRefineryActionGap      = 28.0f;
 constexpr uint32_t kStoreFilterRetryFrames = 30;
 constexpr uint8_t  kStoreFilterAttempts    = 2;
 
@@ -904,6 +907,7 @@ struct StoreSearchList {
 std::vector<StoreSearchList> store_lists;
 il2cpp::GcHandle             store_canvas;
 il2cpp::GcHandle             store_screen;
+il2cpp::GcHandle             store_search_parent;
 il2cpp::GcHandle             store_search_box;
 SectionID                    store_section = SectionID::AppInit;
 std::string                  store_query;
@@ -922,6 +926,20 @@ unity::TMP_InputField* StoreSearchBox()
 {
   auto* box = store_search_box.Get<unity::TMP_InputField>();
   return unity::Alive(box) ? box : nullptr;
+}
+
+void SetStoreSearchVisible(unity::TMP_InputField* box, bool visible)
+{
+  if (auto* object = box ? box->gameObject() : nullptr;
+      unity::Alive(object) && object->Get<"activeSelf", bool>() != visible)
+    object->SetActive(visible);
+}
+
+void ForgetStoreSearchBox()
+{
+  SetStoreSearchVisible(StoreSearchBox(), false);
+  store_search_box.Reset();
+  store_box_retry_frames = 0;
 }
 
 CanvasController* VisibleStoreCanvas(ShopListScrollerViewController* store)
@@ -1022,70 +1040,73 @@ std::optional<float> RefineStatusRight(unity::RectTransform* space, TextLocalize
   return std::max(x(bounds.value.center.x - bounds.value.extents.x), x(bounds.value.center.x + bounds.value.extents.x));
 }
 
-bool PlaceRefinerySearchInHeader(RefineSelectionHeader* header, unity::RectTransform* space, const unity::Bounds& row,
-                                 const unity::Rect& area, unity::RectTransform* box)
-{
-  if (row.extents.x <= 0 || row.extents.y <= 0)
-    return false;
-  const auto status = RefineStatusRight(space, header->StatusText());
-  if (!status || !std::isfinite(*status))
-    return false;
+bool IsRefinerySearchSection(SectionID section)
+{ return section == SectionID::Shop_Refining_List || section == SectionID::Shop_Refining_Bucket_List; }
 
-  const float left  = std::max(row.center.x - row.extents.x, *status) + kArtifactSearchGap;
-  float       right = std::min(row.center.x + row.extents.x, area.x + area.width) - kArtifactSearchGap;
+bool PlaceRefinerySearchInHeader(RefineSelectionHeader* header, unity::RectTransform* parent, const unity::Rect& area,
+                                 unity::RectTransform* box)
+{
+  const float center_x = area.x + area.width / 2.0f;
+  const auto  status   = RefineStatusRight(parent, header->StatusText());
+  const float left     = status && std::isfinite(*status) ? *status + kArtifactSearchGap : center_x;
+  float       right    = area.x + area.width - kArtifactSearchGap;
+  float       y        = area.y + area.height / 2.0f;
   for (auto* control : header->ActionControls()) {
     auto* object = unity::Alive(control) ? control->gameObject() : nullptr;
     if (!object || !object->activeInHierarchy())
       continue;
-    const auto bounds = unity::RectTransformUtility::OwnBounds(space, SearchRectOf(control));
-    if (!bounds)
-      return false;
-    if (bounds.value.center.x + bounds.value.extents.x > left)
-      right = std::min(right, bounds.value.center.x - bounds.value.extents.x - kArtifactSearchGap);
+    const auto bounds = unity::RectTransformUtility::OwnBounds(parent, SearchRectOf(control));
+    if (!bounds || bounds.value.extents.x <= 0)
+      continue;
+    const float action_left = bounds.value.center.x - bounds.value.extents.x;
+    if (action_left < center_x)
+      continue;
+    const float edge = action_left - kRefineryActionGap;
+    if (edge < right) {
+      right = edge;
+      y     = bounds.value.center.y;
+    }
   }
-  const float width  = std::min(kStoreSearchWidth, right - left);
-  const float height = std::min(kStoreSearchHeight, 2.0f * row.extents.y - kArtifactSearchGap);
+  const float width  = std::min(kRefinerySearchWidth, right - std::max(area.x + kArtifactSearchGap, left));
+  const float height = std::min(kRefinerySearchHeight, area.height - kArtifactSearchGap);
   if (width < kStoreSearchMinWidth || height <= 0)
     return false;
-  PlaceStoreField(box, area, {1.0f, 0.5f}, {width, height}, {right, row.center.y});
+  y = std::clamp(y, area.y + height / 2.0f, area.y + area.height - height / 2.0f);
+  PlaceStoreField(box, area, {1.0f, 0.5f}, {width, height}, {right, y});
   return true;
 }
 
-void PlaceStoreSearchBox(ShopListScrollerViewController* store, unity::TMP_InputField* box)
+bool PlaceStoreSearchBox(ShopListScrollerViewController* store, RefineSelectionHeader* header,
+                         unity::RectTransform* parent, unity::TMP_InputField* box)
 {
-  auto* grid       = store->bundleScroller();
-  auto* grid_rect  = grid && unity::Alive(grid->As<unity::Behaviour>()) ? SearchRectOf(grid) : nullptr;
-  auto* store_rect = SearchRectOf(store);
-  auto* box_rect   = SearchRectOf(box);
-  if (!grid_rect || !store_rect || !box_rect)
-    return;
-  const auto grid_area  = grid_rect->rect();
-  const auto store_area = store_rect->rect();
-  if (store_section == SectionID::Shop_Refining_List) {
-    auto*      header = store->refineSelectionHeader();
-    const auto row    = unity::ActiveAndEnabled(header)
-                            ? unity::RectTransformUtility::OwnBounds(store_rect, SearchRectOf(header))
-                            : il2cpp::CallResult<unity::Bounds>{};
-    if (row && PlaceRefinerySearchInHeader(header, store_rect, row.value, store_area, box_rect))
-      return;
-    // A hidden or crowded toolbar leaves a spot under it, at the left edge of the Refinery content.
-    const auto top = store_rect->InverseTransformPoint(
-        grid_rect->TransformPoint({grid_area.x, grid_area.y + grid_area.height, 0.0f}));
-    const float available_top =
-        row && row.value.extents.y > 0 ? std::min(top.y, row.value.center.y - row.value.extents.y) : top.y;
-    if (store_area.width > 2.0f * kArtifactSearchGap && store_area.height >= kStoreSearchHeight) {
-      const float width = std::min(kStoreSearchWidth, store_area.width - 2.0f * kArtifactSearchGap);
-      const float y     = std::clamp(available_top - kArtifactSearchGap, store_area.y + kStoreSearchHeight,
-                                     store_area.y + store_area.height);
-      PlaceStoreField(box_rect, store_area, {0.0f, 1.0f}, {width, kStoreSearchHeight},
-                      {store_area.x + kArtifactSearchGap, y});
-    }
-    return;
-  }
-  const auto corner     = store_rect->InverseTransformPoint(
+  auto* box_rect = SearchRectOf(box);
+  if (!box_rect)
+    return false;
+  const auto area = parent->rect();
+  if (area.width <= 0 || area.height <= 0)
+    return false;
+  if (header)
+    return PlaceRefinerySearchInHeader(header, parent, area, box_rect);
+
+  auto* grid      = store->bundleScroller();
+  auto* grid_rect = grid && unity::Alive(grid->As<unity::Behaviour>()) ? SearchRectOf(grid) : nullptr;
+  if (!grid_rect)
+    return false;
+  const auto grid_area = grid_rect->rect();
+  const auto corner    = parent->InverseTransformPoint(
       grid_rect->TransformPoint({grid_area.x + grid_area.width, grid_area.y + grid_area.height, 0.0f}));
-  PlaceStoreField(box_rect, store_area, {1.0f, 0.0f}, {kStoreSearchWidth, kStoreSearchHeight},
-                  {corner.x - kArtifactSearchGap, corner.y + kArtifactSearchGap / 2.0f});
+  if (IsRefinerySearchSection(store_section)) {
+    // Some Refinery lists have no Bulk Refine header.
+    const float width = std::min(kStoreSearchWidth, area.width - 2.0f * kArtifactSearchGap);
+    if (width < kStoreSearchMinWidth || area.height < kStoreSearchHeight)
+      return false;
+    const float y = std::clamp(corner.y - kArtifactSearchGap, area.y + kStoreSearchHeight, area.y + area.height);
+    PlaceStoreField(box_rect, area, {0.0f, 1.0f}, {width, kStoreSearchHeight}, {area.x + kArtifactSearchGap, y});
+  } else {
+    PlaceStoreField(box_rect, area, {1.0f, 0.0f}, {kStoreSearchWidth, kStoreSearchHeight},
+                    {corner.x - kArtifactSearchGap, corner.y + kArtifactSearchGap / 2.0f});
+  }
+  return true;
 }
 
 bool store_search_installed = false;
@@ -1130,11 +1151,10 @@ void SelectStoreSearchScreen()
   store_screen             = il2cpp::GcHandle::Weak(store);
   store_section            = section;
   store_probe_retry_frames = canvas ? 0 : 15;
-  store_box_retry_frames   = 0;
-  if (auto* old_box = StoreSearchBox())
-    if (auto* object = old_box->gameObject())
-      object->SetActive(false);
-  store_search_box.Reset();
+  ForgetStoreSearchBox();
+  store_search_parent.Reset();
+  if (store)
+    spdlog::debug("[StoreSearch] selected a store in section {}", static_cast<int32_t>(section));
 }
 
 void RefreshStoreCatalogs()
@@ -1172,37 +1192,54 @@ void StoreSearchFrame()
   if (!store || ModSessionSuspended())
     return;
   const bool enabled = Config::Get().ui.store_search;
-  auto*      box     = StoreSearchBox();
+  auto*      header  = IsRefinerySearchSection(store_section) ? store->refineSelectionHeader() : nullptr;
+  if (!unity::Alive(header))
+    header = nullptr;
+  // The card scroller may be clipped behind the native header. Put the field inside the header's draw hierarchy.
+  auto* parent = header ? (unity::ActiveAndEnabled(header) ? SearchRectOf(header) : nullptr) : SearchRectOf(store);
+  if (parent != store_search_parent.Get()) {
+    ForgetStoreSearchBox();
+    store_search_parent = il2cpp::GcHandle::Weak(parent);
+    if (!enabled)
+      SetStoreSearchVisible(FindSearchControl<unity::TMP_InputField>(parent, kSearchBoxName), false);
+  }
+  if (!enabled) {
+    ForgetStoreSearchBox();
+    store_query.clear();
+  }
+
+  auto* box     = StoreSearchBox();
+  bool  adopted = false;
   if (store_box_retry_frames > 0)
     --store_box_retry_frames;
-  if (!enabled)
-    store_box_retry_frames = 0;
-  if (enabled && !box && store_box_retry_frames == 0) {
-    if (auto* parent = SearchRectOf(store)) {
-      const char* failure = nullptr;
-      box                 = CreateSearchBox(parent, failure);
-      if (ModSessionSuspended())
-        return;
-      if (box) {
-        store_search_box = il2cpp::GcHandle::Weak(box);
-        box->SetText(store_query);
-      } else {
-        store_box_retry_frames = 30;
-        static bool warned     = false;
-        if (!std::exchange(warned, true))
-          spdlog::warn("[StoreSearch] no search box: {}", failure);
-      }
+  if (enabled && parent && !box && store_box_retry_frames == 0) {
+    const char* failure = nullptr;
+    box                 = CreateSearchBox(parent, failure);
+    if (ModSessionSuspended())
+      return;
+    if (box) {
+      store_search_box = il2cpp::GcHandle::Weak(box);
+      box->SetText(store_query);
+      adopted = true;
+      if (header)
+        if (auto* rect = SearchRectOf(box))
+          rect->TryCall<"SetAsLastSibling", void()>();
+    } else {
+      store_box_retry_frames = 30;
+      static bool warned     = false;
+      if (!std::exchange(warned, true))
+        spdlog::warn("[StoreSearch] no search box: {}", failure);
     }
   }
-  if (box) {
-    if (auto* object = box->gameObject())
-      object->SetActive(enabled);
-    if (enabled)
-      PlaceStoreSearchBox(store, box);
+  if (box && parent) {
+    const bool placed = PlaceStoreSearchBox(store, header, parent, box);
+    if (!ModSessionSuspended() && placed && header && (adopted || !unity::ActiveAndEnabled(box)))
+      spdlog::debug("[StoreSearch] showing the field on the Refinery toolbar");
+    SetStoreSearchVisible(box, placed);
   }
-  const auto text = enabled && box ? box->text() : std::string{};
   if (!ModSessionSuspended()) {
-    store_query = StripAsciiWhitespace(text);
+    if (box)
+      store_query = StripAsciiWhitespace(box->text());
     RefreshStoreCatalogs();
   }
 }
@@ -1212,6 +1249,7 @@ void ResetStoreSearch()
   store_lists.clear();
   store_canvas.Reset();
   store_screen.Reset();
+  store_search_parent.Reset();
   store_search_box.Reset();
   store_query.clear();
   store_section            = SectionID::AppInit;

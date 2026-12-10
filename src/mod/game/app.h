@@ -105,6 +105,7 @@ enum class SectionID : int32_t {
   Missions_Archived                        = 538435770,
   ShipManagement_Selection                 = 561547500,
   Shop_Refining_List                       = 620333674,
+  Shop_Refining_Bucket_List                = -942997849,
   Chat_Block                               = 630965478,
   ShipConstruction_HullSelection           = 658582829,
   TerritoryCapture_ContributionLeaderboard = 665740250,
