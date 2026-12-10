@@ -3,6 +3,7 @@
 #include "app.h"
 #include "camera.h"
 #include "haven.h"
+#include "ui_pointer.h"
 
 #include <unity/application.h>
 #include <unity/input.h>
@@ -26,6 +27,12 @@ struct Starbase : MonoSingleton<Starbase> {
   using Class =
       il2cpp::Class<"Assembly-CSharp", "Digit.Prime.PlanetaryBase.PlanetaryStarbase", "PlanetaryStarbaseManager">;
 };
+struct StationFloatyDetailsWidget : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Prime.Starbase.Scripts.UI", "StationFloatyDetailsWidget">;
+};
+struct StationModuleIconWidget : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Starbase", "ModuleIconWidget">;
+};
 
 inline bool InHaven()
 {
@@ -34,18 +41,40 @@ inline bool InHaven()
       sections ? sections->TryCall<"get_CurrentSection", SectionID>() : il2cpp::CallResult<SectionID>{};
   return section && section.value == SectionID::Starbase_Planetary;
 }
-inline bool PointerClearOfUi(bool continuing)
+inline il2cpp::CallResult<bool> PointerOverUi()
 {
   const auto observed = unity::EventSystem::Class::TryCall<"get_current", unity::EventSystem*>();
   auto       events   = il2cpp::GcHandle::Strong(observed ? observed.value : nullptr);
-  const auto over     = events ? events.Get<unity::EventSystem>()->TryCall<"IsPointerOverGameObject", bool(int32_t)>(-1)
-                               : il2cpp::CallResult<bool>{};
-  return over && (!over.value || continuing);
+  return events ? events.Get<unity::EventSystem>()->TryCall<"IsPointerOverGameObject", bool(int32_t)>(-1)
+                : il2cpp::CallResult<bool>{};
 }
-inline bool PointerAvailable(bool continuing)
+inline bool IsMiddleButton(unity::KeyCode key)
+{ return key == unity::KeyCode::Mouse2; }
+
+inline bool WidgetOrbitPressAllowed(unity::KeyCode key)
 {
-  if (!PointerClearOfUi(continuing))
+  if (!IsMiddleButton(key))
     return false;
+  // Station Interior and Haven share these floating widgets. Only admit the camera gesture.
+  auto hit = ui_pointer::TopObject();
+  if (hit && !hit.value)
+    hit = ui_pointer::RecordedMouseObject();
+  if (!hit || !hit.value)
+    return false;
+  auto*      object = hit.value.Get<unity::GameObject>();
+  const auto badge  = ui_pointer::Under<StationFloatyDetailsWidget>(object);
+  if (!badge || badge.value)
+    return badge && badge.value;
+  const auto icon = ui_pointer::Under<StationModuleIconWidget>(object);
+  return icon && icon.value;
+}
+inline bool OrbitPressAllowed(unity::KeyCode key)
+{
+  const auto over = PointerOverUi();
+  return over && (!over.value || WidgetOrbitPressAllowed(key));
+}
+inline bool PlacementClear()
+{
   const auto manager = Starbase::Class::TryCall<"get_Instance", Starbase*>();
   auto       root    = il2cpp::GcHandle::Strong(manager ? manager.value : nullptr);
   const auto placement =

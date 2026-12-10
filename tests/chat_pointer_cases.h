@@ -1,7 +1,7 @@
 #pragma once
 
-// Actual cached-hit binding, chat-owner classifier and FleetActionShortcuts. Native raycast/parent bodies
-// and a primary-action consumer are controlled; no chat message or live game action is sent.
+// Actual cached-hit binding and pointer admission for chat, station and Haven orbit, and fleet actions.
+// Native raycast/parent bodies and action consumers are controlled.
 namespace
 {
 struct ChatPointerHit {
@@ -16,6 +16,7 @@ struct ChatPointerWaveCourse {
 Il2CppObject                                      chat_pointer_list{}, chat_pointer_count_box{}, chat_pointer_rewards{};
 ChatPointerHit                                    chat_pointer_hit{};
 Il2CppObject                                      chat_pointer_messages{}, chat_pointer_preview{}, chat_pointer_full{};
+Il2CppObject                                      station_pointer_badge{}, station_pointer_icon{};
 unity::GameObject                                 chat_pointer_object{};
 std::vector<unity::GameObject*>                   chat_pointer_hits;
 std::map<const Il2CppType*, Il2CppReflectionType> chat_pointer_types;
@@ -38,10 +39,13 @@ unity::Component* ChatPointerParent(unity::GameObject* object, Il2CppReflectionT
   if (chat_pointer_parent_throws)
     throw Il2CppExceptionWrapper(&thrown);
   auto* wanted = il2cpp_class_from_type(type->type);
-  auto* owner  = chat_pointer_owner == 1   ? &chat_pointer_messages
-                 : chat_pointer_owner == 2 ? &chat_pointer_preview
-                 : chat_pointer_owner == 3 ? &chat_pointer_full
-                                           : nullptr;
+  const std::array<Il2CppObject*, 6> owners{nullptr,
+                                            &chat_pointer_messages,
+                                            &chat_pointer_preview,
+                                            &chat_pointer_full,
+                                            &station_pointer_badge,
+                                            &station_pointer_icon};
+  auto*                              owner = owners.at(static_cast<size_t>(chat_pointer_owner));
   return object == &chat_pointer_object && owner && owner->klass == wanted ? reinterpret_cast<unity::Component*>(owner)
                                                                            : nullptr;
 }
@@ -75,6 +79,139 @@ bool ChatPointerRewardActive(Il2CppObject*, const MethodInfo*)
 { return true; }
 void ChatPointerRewardPrimary(Il2CppObject*, const MethodInfo*)
 { ++chat_pointer_primary_calls; }
+
+void OrbitOverlayPointerCases(FakeClass& hub)
+{
+  auto& badge = Define("Prime.Starbase.Scripts.UI", "StationFloatyDetailsWidget", IL2CPP_TYPE_CLASS, &component_class);
+  auto& icon  = Define("Digit.Prime.Starbase", "ModuleIconWidget", IL2CPP_TYPE_CLASS, &component_class);
+  station_pointer_badge.klass = &badge.klass;
+  station_pointer_icon.klass  = &icon.klass;
+  SetUpStationCameraInput(hub);
+  SetUpHavenPlacement();
+  auto& input_module   = Define("UnityEngine.EventSystems", "BaseInputModule", IL2CPP_TYPE_CLASS, &component_class);
+  auto& pointer_module = Define("UnityEngine.EventSystems", "PointerInputModule", IL2CPP_TYPE_CLASS, &input_module);
+  auto& event_data     = Define("UnityEngine.EventSystems", "PointerEventData", IL2CPP_TYPE_CLASS, &object_class);
+  static Il2CppObject       module{}, event{};
+  static unity::GameObject* recorded_hit = nullptr;
+  module.klass                           = &pointer_module.klass;
+  event.klass                            = &event_data.klass;
+  auto* active_module                    = +[](Il2CppObject*, const MethodInfo*) { return &module; };
+  AddMethod(event_system_class, "get_currentInputModule", reinterpret_cast<void*>(active_module), T(input_module), {});
+  auto* last_event = +[](Il2CppObject* receiver, int32_t pointer, const MethodInfo*) {
+    Require(HavenFixtureRooted(receiver) && pointer == -1, "recorded hit uses the rooted mouse input module");
+    return &event;
+  };
+  AddMethod(pointer_module, "GetLastPointerEventData", reinterpret_cast<void*>(last_event), T(event_data),
+            {T(int_class)});
+  auto* entered = +[](Il2CppObject* receiver, const MethodInfo*) {
+    Require(HavenFixtureRooted(receiver), "recorded pointer event remains rooted");
+    return recorded_hit;
+  };
+  AddMethod(event_data, "get_pointerEnter", reinterpret_cast<void*>(entered), T(game_object_class), {});
+  using haven_orbit_binding::OrbitPressAllowed;
+  using enum unity::KeyCode;
+  const auto reset_view = [] {
+    StationCameraState state{};
+    state.view                     = {30, 15};
+    haven_fixture_shortcuts::reset = true;
+    ++input_frame;
+    StationCameraInput(state, {0, 0, 0, 1});
+    haven_fixture_shortcuts::reset = false;
+    return !state.view.Active();
+  };
+  haven_fixture_ui  = true;
+  chat_pointer_hits = {&chat_pointer_object};
+  for (int owner : {4, 5}) {
+    chat_pointer_owner = owner;
+    Require(OrbitPressAllowed(Mouse2) && !OrbitPressAllowed(Mouse0) && !OrbitPressAllowed(Space),
+            "only the matching middle-button shortcut starts over a station floaty");
+    Require(reset_view(), "middle-button reset clears the station view over either floaty");
+  }
+  chat_pointer_owner = 4;
+  chat_pointer_hits.clear();
+  recorded_hit = &chat_pointer_object;
+  Require(OrbitPressAllowed(Mouse2) && reset_view() && !OrbitPressAllowed(Mouse0),
+          "the recorded level badge admits the middle-button actions when the current raycast is empty");
+  StationCameraState station_view{};
+  haven_fixture_shortcuts::held = haven_fixture_shortcuts::down = true;
+  StationCameraInput(station_view, {0, 0, 0, 1});
+  Require(station_view.dragging, "Station Interior starts orbit over a recorded level badge");
+  haven_fixture_shortcuts::down          = false;
+  haven_fixture_shortcuts::drag_held_key = Mouse0;
+  camera_mouse.x += 100;
+  StationCameraInput(station_view, {0, 0, 0, 1});
+  Require(!station_view.dragging && !station_view.view.Active(),
+          "a held left-button alternative cannot take over a Station badge drag");
+  haven_fixture_shortcuts::drag_held_key = Mouse2;
+  haven_fixture_shortcuts::down          = true;
+  haven_fixture_ui                       = false;
+  StationCameraInput(station_view, {0, 0, 0, 1});
+  Require(station_view.dragging, "Station Interior starts a clear-scene drag");
+  station_view.view              = {30, 15};
+  haven_fixture_ui               = true;
+  chat_pointer_hits              = {&selected_object};
+  haven_fixture_shortcuts::down  = false;
+  haven_fixture_shortcuts::reset = true;
+  camera_mouse.x += 100;
+  StationCameraInput(station_view, {0, 0, 0, 1});
+  Require(!station_view.dragging && station_view.view.yaw == 30 && station_view.view.tilt == 15,
+          "a reset rejected by Station UI ends the drag and keeps the current view");
+  haven_fixture_shortcuts::reset = false;
+  chat_pointer_hits.clear();
+  HavenOrbitState haven_view{};
+  haven_fixture_shortcuts::held = haven_fixture_shortcuts::down = true;
+  for (int owner : {4, 5}) {
+    chat_pointer_owner = owner;
+    UpdateHavenOrbitInput(haven_view, 45);
+    Require(haven_view.dragging, "Haven orbit starts over either shared widget using the recorded mouse hit");
+    haven_fixture_shortcuts::down          = false;
+    haven_fixture_shortcuts::drag_held_key = Mouse0;
+    camera_mouse.x += 100;
+    UpdateHavenOrbitInput(haven_view, 45);
+    Require(!haven_view.dragging && haven_view.yaw == 0,
+            "a held left-button alternative cannot take over a Haven badge drag");
+    haven_fixture_shortcuts::drag_held_key = Mouse2;
+    haven_fixture_shortcuts::down          = true;
+    haven_fixture_shortcuts::reset = true;
+    haven_view.yaw                 = 30;
+    haven_view.tilt                = 15;
+    UpdateHavenOrbitInput(haven_view, 45);
+    Require(haven_view.yaw == 0 && haven_view.tilt == 0 && !haven_view.dragging,
+            "Haven reset over either shared widget wins over a pending drag");
+    haven_fixture_shortcuts::reset = false;
+  }
+  haven_fixture_placement = true;
+  UpdateHavenOrbitInput(haven_view, 45);
+  Require(!haven_view.dragging, "a qualified Haven badge cannot start orbit during placement");
+  haven_view.yaw                 = 30;
+  haven_fixture_shortcuts::reset = true;
+  UpdateHavenOrbitInput(haven_view, 45);
+  Require(haven_view.yaw == 30 && !haven_view.dragging, "placement also blocks Haven reset over a badge");
+  haven_fixture_placement = false;
+  recorded_hit            = &selected_object;
+  UpdateHavenOrbitInput(haven_view, 45);
+  Require(haven_view.yaw == 30 && !haven_view.dragging, "an unrelated recorded hit blocks Haven reset");
+  haven_fixture_shortcuts::reset = haven_fixture_shortcuts::held = haven_fixture_shortcuts::down = false;
+  Require(!OrbitPressAllowed(Mouse2) && !reset_view(), "an unrelated recorded target blocks both actions");
+  recorded_hit      = &chat_pointer_object;
+  chat_pointer_hits = {&selected_object, &chat_pointer_object};
+  Require(!OrbitPressAllowed(Mouse2) && !reset_view(),
+          "a station floaty beneath another UI hit cannot admit orbit or reset");
+  chat_pointer_hits = {&chat_pointer_object};
+  for (bool* failure : {&chat_pointer_query_throws, &chat_pointer_count_throws, &chat_pointer_parent_throws}) {
+    *failure = true;
+    Require(!OrbitPressAllowed(Mouse2) && warp_roots.empty(),
+            "an unknown UI hit or ancestry blocks the drag and releases all roots");
+    *failure = false;
+  }
+  recorded_hit     = nullptr;
+  has_event_system = false;
+  Require(!OrbitPressAllowed(Mouse2), "an unavailable pointer observation cannot start orbit");
+  has_event_system = true;
+  haven_fixture_ui = false;
+  chat_pointer_hits.clear();
+  Require(OrbitPressAllowed(Mouse0), "other configured bindings can still start in the clear scene");
+}
 
 void ChatPointerCases()
 {
@@ -206,6 +343,7 @@ void ChatPointerCases()
   fleet_native_primary_mouse = false;
   Require(!FleetActionShortcuts() && fleet_mission_presses == 1,
           "keyboard primary still joins the wave through its native button");
+  OrbitOverlayPointerCases(hub);
   fleet_native_keys.clear();
   fleet_native_primary_mouse = false;
   fleet_native_widgets.clear();
@@ -213,7 +351,6 @@ void ChatPointerCases()
   type_object_override        = nullptr;
   extra_value_box             = nullptr;
   extra_value_payload         = nullptr;
-  std::cout
-      << "Chat pointer production routing: scoped first hit, keyboard/world retention and failure refusal passed\n";
+  std::cout << "Chat, station and Haven pointer routing: first hit, recorded mouse hit and input guards passed\n";
 }
 } // namespace

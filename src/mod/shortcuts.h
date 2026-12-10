@@ -103,10 +103,11 @@ enum class TextInputPolicy { SuppressKeyboard, AllowKeyboard };
 // Any binding of `action` is held with its modifiers. A binding without modifiers needs none held; one with
 // modifiers still fires when extra modifiers are held (CTRL-F1 fires under CTRL+SHIFT).
 bool IsPressed(Action action);
+bool IsPressedWhen(Action action, bool (*eligible)(unity::KeyCode));
 // Any binding of `action` went down this frame with its modifiers held.
 bool IsDown(Action action);
-// A context-owned binding checks eligibility after a key-down match and before it claims the key.
-bool IsDownWhen(Action action, bool (*eligible)());
+// Check the matching physical key after a key-down match and before claiming it.
+bool IsDownWhen(Action action, bool (*eligible)(unity::KeyCode));
 bool IsDown(Action action, TextInputPolicy policy);
 // Keep keyboard alternatives eligible when native UI owns a mouse press.
 bool IsDown(Action action, bool allow_mouse);
