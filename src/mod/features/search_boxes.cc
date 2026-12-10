@@ -910,6 +910,7 @@ il2cpp::GcHandle             store_screen;
 il2cpp::GcHandle             store_search_parent;
 il2cpp::GcHandle             store_search_box;
 SectionID                    store_section = SectionID::AppInit;
+std::string                  store_search_text;
 std::string                  store_query;
 uint32_t                     store_probe_retry_frames = 0;
 uint32_t                     store_box_retry_frames   = 0;
@@ -1145,8 +1146,10 @@ void SelectStoreSearchScreen()
       break;
   }
 
-  if (canvas != previous_canvas || section != store_section)
+  if (canvas != previous_canvas || section != store_section) {
+    store_search_text.clear();
     store_query.clear();
+  }
   store_canvas             = il2cpp::GcHandle::Weak(canvas);
   store_screen             = il2cpp::GcHandle::Weak(store);
   store_section            = section;
@@ -1205,7 +1208,7 @@ void StoreSearchFrame()
   }
   if (!enabled) {
     ForgetStoreSearchBox();
-    store_query.clear();
+    store_search_text.clear();
   }
 
   auto* box     = StoreSearchBox();
@@ -1219,7 +1222,7 @@ void StoreSearchFrame()
       return;
     if (box) {
       store_search_box = il2cpp::GcHandle::Weak(box);
-      box->SetText(store_query);
+      box->SetText(store_search_text);
       adopted = true;
       if (header)
         if (auto* rect = SearchRectOf(box))
@@ -1231,15 +1234,17 @@ void StoreSearchFrame()
         spdlog::warn("[StoreSearch] no search box: {}", failure);
     }
   }
-  if (box && parent) {
-    const bool placed = PlaceStoreSearchBox(store, header, parent, box);
+  const bool placed = box && parent && PlaceStoreSearchBox(store, header, parent, box);
+  if (box) {
     if (!ModSessionSuspended() && placed && header && (adopted || !unity::ActiveAndEnabled(box)))
       spdlog::debug("[StoreSearch] showing the field on the Refinery toolbar");
     SetStoreSearchVisible(box, placed);
   }
   if (!ModSessionSuspended()) {
     if (box)
-      store_query = StripAsciiWhitespace(box->text());
+      store_search_text = box->text();
+    // A hidden field cannot let the player clear a filter. Retain its draft and show all offers until it returns.
+    store_query = placed && unity::ActiveAndEnabled(box) ? StripAsciiWhitespace(store_search_text) : std::string_view{};
     RefreshStoreCatalogs();
   }
 }
@@ -1251,6 +1256,7 @@ void ResetStoreSearch()
   store_screen.Reset();
   store_search_parent.Reset();
   store_search_box.Reset();
+  store_search_text.clear();
   store_query.clear();
   store_section            = SectionID::AppInit;
   store_probe_retry_frames = 0;
