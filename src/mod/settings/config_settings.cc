@@ -695,6 +695,15 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Suppress subsequent startup offers and interstitials.");
   BOOL("interface", ui, focus_search, "Enable search-focus shortcut", hotkeys, Live,
        "Enable focus search on supported game screens.");
+  BOOL("interface", ui, store_search, "Store search", Owner("StoreSearch", true), Live, "Search store offers by name.");
+  BOOL("interface", ui, exocomp_search, "Exocomp search", Owner("ExocompSearch", true), Live,
+       "Search owned exocomps by name.");
+  BOOL("interface", ui, artifact_search, "Artifact search and filters", Owner("ArtifactSearch", true), Live,
+       "Search the Artifact Gallery by name or hide artifacts already at their maximum level.");
+  BOOL("interface", ui, tech_search, "Forbidden and Chaos Tech search", Owner("TechSearch", true), Live,
+       "Search both the Forbidden Tech and Chaos Tech lists by name.");
+  BOOL("interface", ui, ship_can_build, "Can build filter", Owner("CanBuildFilter", true), Live,
+       "Show a checkbox in Ship Construction to list hulls with all their blueprints or schematics.");
   BOOL("travel", graphics, galactic_anomaly_timer, "Galactic Anomaly timer", Owner("AnomalyTimer"), Live,
        "Show the remaining lifetime on supported anomalies.");
   BOOL("travel", graphics, mirror_space_timer, "Mirror Space timer", Owner("AnomalyTimer"), Live,

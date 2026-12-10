@@ -1,7 +1,7 @@
 #pragma once
 
 // Text helpers that never touch the game, so the tests can use them: ASCII case and trimming for settings, server
-// timestamps, and ship name matching.
+// timestamps, ship name matching and search box matching.
 
 #include <algorithm>
 #include <array>
@@ -121,3 +121,29 @@ inline std::vector<std::string> ShipNameWords(std::string_view name)
 // Whether `pattern` is the last words of `name`; both from ShipNameWords.
 inline bool ShipNameMatches(std::span<const std::string> name, std::span<const std::string> pattern)
 { return !pattern.empty() && std::ranges::ends_with(name, pattern); }
+
+// Lower case with ASCII punctuation and symbols dropped, for search matching: "K't'inga" -> "ktinga". Letters, digits,
+// whitespace and non-ASCII bytes stay.
+constexpr std::string SearchText(std::string_view text)
+{
+  std::string result;
+  result.reserve(text.size());
+  for (char c : text) {
+    if (c >= 'A' && c <= 'Z')
+      c = static_cast<char>(c - 'A' + 'a');
+    if (static_cast<unsigned char>(c) >= 0x80 || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+      result.push_back(c);
+    else if (std::string_view(" \t\r\n\f\v").contains(c))
+      result.push_back(' ');
+  }
+  return result;
+}
+
+// Search box matching: every word of `query` appears somewhere in `text`, ignoring ASCII case and symbols, so
+// "temp shard" finds "Temporal Shard" and "ktinga" finds "K't'inga Scale". A query with no words matches everything.
+inline bool SearchMatches(std::string_view text, std::string_view query)
+{
+  const auto haystack = SearchText(text);
+  return std::ranges::all_of(StrSplit(SearchText(query), ' '),
+                             [&haystack](const std::string& word) { return haystack.contains(word); });
+}

@@ -218,6 +218,12 @@ constexpr const Feature* kFeatures[] = {
     &kDailyClaimFilter,
     // officers.cc
     &kOfficerSort,
+    // search_boxes.cc
+    &kArtifactSearch,
+    &kExocompSearch,
+    &kStoreSearch,
+    &kCanBuildFilter,
+    &kTechSearch,
     // officer_presets.cc
     &kOfficerPresetReorder,
 #if defined(STFC_AAI_ENABLED)

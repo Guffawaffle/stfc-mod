@@ -428,6 +428,7 @@ void ShopListScrollerViewController_RegenerateSortedBundles_Hook(auto original, 
   auto* controller = owner.Get<ShopListScrollerViewController>();
   if (!controller || !unity::Alive(controller))
     return;
+  StoreSearchRegenerated(controller);
   UiScaleCatalogRegenerated(controller);
   if (alliance_store_catalog_ready && Config::Get().patches.alliancegamesstorehooks && store_game::IsStore(controller)
       && !alliance_store_work.refreshing_currency)
@@ -677,7 +678,7 @@ bool InstallAllianceGamesStore()
 
 bool EnsureShopCatalogRegeneration()
 {
-  // Either feature can request this owner. A failed AT-specific binding leaves the menu observer independent.
+  // Store search, AT and UI scale share this hook. A feature can install independently of the other consumers.
   static const bool installed = [] {
     il2cpp::HookSet hooks("ShopCatalogRegeneration");
     IL2CPP_STAGE_AT(

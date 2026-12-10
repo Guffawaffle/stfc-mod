@@ -1,0 +1,1704 @@
+// Search boxes the mod adds to game lists that lack one. The mod builds each box itself, so it shows whichever screens
+// have been opened, and the focus_search shortcut focuses it like the game's own. Matching ignores case and
+// symbols, and every word must appear, in any order.
+// - [ui] artifact_search: a search box and a "Hide max" checkbox in the Artifact Gallery, left of the sort dropdown.
+//   The checkbox hides artifacts at their maximum level and keeps its state for the session. The filter runs after
+//   the gallery sorts, by trimming the sorted copy of the artifact list that its tiles show, so the sort dropdown
+//   and the gallery's own refreshes keep it.
+// - [ui] exocomp_search: a search box above the owned exocomps on the Exocomps screen, left of the store button. The
+//   list is regenerated from a filtered copy each time the game fills it.
+// - [ui] ship_can_build: a "Can build" checkbox beside the ship construction list's search box that hides hulls
+//   without all their blueprints or schematics. The sort receives a shorter input, then applies the stock filters.
+// - [ui] tech_search: a search box left of the sort dropdown on the Forbidden Tech and Chaos Tech screen. The grid is
+//   regenerated from a filtered copy each time the screen sorts it.
+// - [ui] store_search: a search box above the card grid of the stores, such as the faction and Alliance Tournaments
+//   stores, at its top right. The cards are regenerated from a filtered copy each time the store regenerates them.
+
+#include "config.h"
+#include "features/features.h"
+#include "frame.h"
+#include "text.h"
+
+#include "game/app.h"
+#include "game/artifacts.h"
+#include "game/consumables.h"
+#include "game/inventory.h"
+#include "game/server.h"
+#include "game/ui.h"
+
+#include <il2cpp/hook.h>
+#include <il2cpp/il2cpp.h>
+#include <spdlog/spdlog.h>
+#include <unity/core.h>
+#include <unity/tracker.h>
+#include <unity/ui.h>
+
+#include <algorithm>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace
+{
+template <typename Class> auto SearchHookEntry(const il2cpp::Method& method)
+{ return method && method.Info()->klass == Class::Raw() ? il2cpp::CheckedEntry(method) : nullptr; }
+
+// Space between the controls and the sort dropdown, in the dropdown's units.
+constexpr float kArtifactSearchGap = 12.0f;
+// The checkbox's label width, and its box's size as a share of the dropdown's height.
+constexpr float kHideMaxLabelWidth = 130.0f;
+constexpr float kHideMaxBoxShare   = 0.6f;
+// A search box's width as a multiple of its height, where it has the room.
+constexpr float kSearchBoxHeights = 5.0f;
+
+// The gallery screen and the controls added to it. Weak: the gallery owns them and may destroy them.
+il2cpp::GcHandle artifact_observed_gallery;
+il2cpp::GcHandle artifact_gallery;
+il2cpp::GcHandle artifact_context;
+il2cpp::GcHandle artifact_controls_parent;
+il2cpp::GcHandle artifact_search_box;
+il2cpp::GcHandle artifact_hide_max;
+// The search the gallery list is filtered by; empty for none.
+std::string artifact_query;
+// Whether max-level artifacts are hidden, kept across visits to the gallery.
+bool artifact_hide_max_on = false;
+// Failed creation is retried when the screen, parent, or setting changes.
+bool artifact_search_failed   = false;
+bool artifact_hide_max_failed = false;
+// The artifact_search setting as the gallery list was last filtered.
+bool artifact_filter_enabled = true;
+// The gallery list is filtered again once it is on screen: when the gallery comes back, the game can rebuild its
+// list without the sort that applies the filter.
+bool artifact_refresh_pending = false;
+// The last section shown other than the gallery, to tell a return from an artifact's details from a new visit.
+SectionID artifact_previous_section{};
+bool      artifact_on_screen = false;
+// The native sorted result before the active filter trimmed it, and the context that owns that result.
+il2cpp::GcHandle artifact_trimmed_context;
+il2cpp::GcHandle artifact_trimmed_list;
+il2cpp::GcHandle artifact_unfiltered;
+
+ArtifactHallInventoryViewController* ArtifactGallery()
+{
+  auto* gallery = artifact_gallery.Get<ArtifactHallInventoryViewController>();
+  return unity::Alive(gallery) ? gallery : nullptr;
+}
+
+unity::TMP_InputField* ArtifactSearchBox()
+{
+  auto* box = artifact_search_box.Get<unity::TMP_InputField>();
+  return unity::Alive(box) ? box : nullptr;
+}
+
+unity::Toggle* ArtifactHideMax()
+{
+  auto* toggle = artifact_hide_max.Get<unity::Toggle>();
+  return unity::Alive(toggle) ? toggle : nullptr;
+}
+
+// --- Filter ---
+
+// Names read for a search, quoted for the log, so a filter that keeps nothing or everything shows what it compared.
+std::string SearchSample(const std::vector<std::string>& names)
+{
+  std::string joined;
+  for (const auto& name : names)
+    joined += (joined.empty() ? "\"" : ", \"") + name + "\"";
+  return joined.empty() ? "none" : joined;
+}
+
+// Keeps the artifacts whose names match the search, and that are below their maximum level when `hide_max`, in their
+// sorted order.
+void FilterArtifacts(ArtifactHallInventoryContext* context, il2cpp::List<Artifact*>* sorted, std::string_view query,
+                     bool hide_max)
+{
+  std::vector<Artifact*> matches;
+  const int32_t          count = sorted->Count();
+  for (auto* artifact : *sorted) {
+    if (!artifact || (hide_max && artifact->IsMaxLevel()))
+      continue;
+    const auto name = query.empty() ? std::string{} : artifact->Name();
+    if (name.empty() || SearchMatches(name, query))
+      matches.push_back(artifact);
+  }
+  if (std::cmp_equal(matches.size(), count))
+    return;
+  auto unfiltered = il2cpp::GcHandle::Strong(sorted->GetRange(0, count));
+  auto owner      = il2cpp::GcHandle::Weak(context);
+  auto list       = il2cpp::GcHandle::Weak(sorted);
+  if (!unfiltered || !owner || !list || ModSessionSuspended() || !Config::Get().ui.artifact_search
+      || artifact_context.Get() != context || query != StripAsciiWhitespace(artifact_query)
+      || hide_max != artifact_hide_max_on || context->artifacts().sortedList != sorted)
+    return;
+  artifact_trimmed_context = std::move(owner);
+  artifact_trimmed_list    = std::move(list);
+  artifact_unfiltered      = std::move(unfiltered);
+  sorted->Clear();
+  for (auto* artifact : matches)
+    sorted->Add(artifact);
+}
+
+void RestoreArtifactFilter()
+{
+  auto context    = il2cpp::GcHandle::Strong(artifact_trimmed_context.Get<ArtifactHallInventoryContext>());
+  auto unfiltered = std::move(artifact_unfiltered);
+  auto list       = std::move(artifact_trimmed_list);
+  artifact_trimmed_context.Reset();
+  if (!context || !unfiltered || !list)
+    return;
+  const auto data = context.Get<ArtifactHallInventoryContext>()->artifacts();
+  if (!data.sortedList || data.sortedList != list.Get() || data.sortedList == data.rawList)
+    return;
+  data.sortedList->Clear();
+  for (auto* artifact : *unfiltered.Get<il2cpp::List<Artifact*>>())
+    data.sortedList->Add(artifact);
+}
+
+void ArtifactHallInventoryContext_Sort_Hook(auto original, ArtifactHallInventoryContext* _this)
+{
+  if (!ModSessionSuspended() && artifact_trimmed_context.Get<ArtifactHallInventoryContext>() == _this)
+    RestoreArtifactFilter();
+  original(_this);
+
+  if (ModSessionSuspended() || !artifact_on_screen || artifact_context.Get<ArtifactHallInventoryContext>() != _this
+      || !Config::Get().ui.artifact_search)
+    return;
+  const std::string query(StripAsciiWhitespace(artifact_query));
+  if (query.empty() && !artifact_hide_max_on)
+    return;
+  auto* gallery = ArtifactGallery();
+  if (!gallery || gallery->Context() != _this || !CanvasController::OnScreen(gallery))
+    return;
+  const auto data = _this->artifacts();
+  if (!data.rawList || !data.sortedList || data.rawList == data.sortedList) {
+    static bool warned = false;
+    if (!std::exchange(warned, true))
+      spdlog::warn("[ArtifactSearch] the gallery shows its artifact list directly; not filtering it");
+    return;
+  }
+  FilterArtifacts(_this, data.sortedList, query, artifact_hide_max_on);
+}
+
+// Sorts the gallery again, which applies the search, and regenerates its tiles from the result.
+bool RefreshArtifactGallery(ArtifactHallInventoryViewController* gallery, ArtifactHallInventoryContext* context)
+{
+  if (!context || !unity::Alive(gallery->artifactsList()))
+    return false;
+  context->Sort();
+  if (ModSessionSuspended() || ArtifactGallery() != gallery || gallery->Context() != context)
+    return false;
+  auto* list  = gallery->artifactsList();
+  auto* shown = context->Artifacts();
+  if (!unity::Alive(list) || !shown)
+    return false;
+  list->Rebuild(gallery, shown);
+  return true;
+}
+
+// --- Search boxes ---
+
+unity::RectTransform* SearchRectOf(il2cpp::Object* component)
+{
+  auto* as_component = component ? component->As<unity::Component>() : nullptr;
+  auto* transform    = as_component ? as_component->transform() : nullptr;
+  return transform ? transform->As<unity::RectTransform>() : nullptr;
+}
+
+// The first text below `transform` or its nearest ancestor that has one, for the box to take its font from.
+unity::TMP_Text* SearchFontSource(unity::Transform* transform)
+{
+  for (int32_t depth = 0; transform && depth < 8; ++depth, transform = transform->parent())
+    if (auto* object = transform->gameObject())
+      if (auto* text = object->GetComponentInChildren<unity::TextMeshProUGUI>(); text && text->font())
+        return text;
+  return nullptr;
+}
+
+constexpr std::string_view kSearchBoxName = "CommunityMod_SearchBox";
+
+template <typename T> T* FindSearchControl(unity::RectTransform* parent, std::string_view name)
+{
+  if (!unity::Alive(parent))
+    return nullptr;
+  auto* child   = parent->Find(name);
+  auto* object  = unity::Alive(child) ? child->gameObject() : nullptr;
+  auto* control = object ? object->GetComponent<T>() : nullptr;
+  return unity::Alive(control) ? control : nullptr;
+}
+
+// A completed control belongs to its parent. Discard a partial hierarchy on any early return.
+struct SearchControlRoot {
+  il2cpp::GcHandle object;
+  bool             complete = false;
+
+  ~SearchControlRoot()
+  {
+    if (auto* root = object.Get<unity::GameObject>(); root && !complete)
+      unity::Destroy(root);
+  }
+};
+
+unity::RectTransform* CreateSearchPart(std::string_view name, unity::RectTransform* parent, il2cpp::GcHandle& object)
+{
+  auto* rect = unity::CreateUiObject(name, parent, object);
+  if (!rect)
+    if (auto* orphan = object.Get<unity::GameObject>())
+      unity::Destroy(orphan);
+  return rect;
+}
+
+// A stretched child of `parent` with `inset` on every side. Inactive until the caller is done with it.
+unity::RectTransform* AddSearchPart(unity::RectTransform* parent, std::string_view name, float inset,
+                                    il2cpp::GcHandle& object)
+{
+  auto* rect = CreateSearchPart(name, parent, object);
+  if (rect)
+    rect->Place({0.0f, 0.0f}, {1.0f, 1.0f}, {0.5f, 0.5f}, {-2.0f * inset, -2.0f * inset}, {0.0f, 0.0f});
+  return rect;
+}
+
+unity::TMP_Text* AddSearchText(unity::RectTransform* area, std::string_view name, unity::TMP_Text* font_source,
+                               unity::Color color, il2cpp::GcHandle& object)
+{
+  auto* rect = AddSearchPart(area, name, 0.0f, object);
+  auto* text = rect ? object.Get<unity::GameObject>()->AddComponent<unity::TextMeshProUGUI>() : nullptr;
+  if (!text)
+    return nullptr;
+  text->SetFont(font_source->font());
+  text->SetFontSize(font_source->fontSize());
+  text->SetColor(color);
+  text->SetAlignment(unity::TMP_Text::Alignment::Left);
+  text->SetEnableWordWrapping(false);
+  text->SetRichText(false);
+  text->SetRaycastTarget(false);
+  return text;
+}
+
+// Builds a search box under `parent`, out of any layout: a grey frame around a dark field, with a "Search"
+// placeholder, in the font of the nearest text. Built rather than copied from a game screen, so it does not depend on
+// which screens have been opened. The caller places it. Null on failure, with `failure` saying why.
+unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*& failure)
+{
+  failure = nullptr;
+  if (auto* existing = FindSearchControl<unity::TMP_InputField>(parent, kSearchBoxName))
+    return existing;
+
+  auto* font_source = SearchFontSource(parent);
+  if (!font_source) {
+    failure = "no text nearby to take a font from";
+    return nullptr;
+  }
+  failure = "a Unity UI class is missing";
+  // Only the root is kept; the hierarchy owns the parts once they are parented.
+  SearchControlRoot root;
+  il2cpp::GcHandle  fill, area, text_object, placeholder_object;
+  auto*             root_rect = unity::CreateUiObject(kSearchBoxName, parent, root.object);
+  auto*             object    = root.object.Get<unity::GameObject>();
+  auto*             frame     = root_rect ? object->AddComponent<unity::Image>() : nullptr;
+  if (!frame)
+    return nullptr;
+  frame->SetColor({0.45f, 0.5f, 0.55f, 1.0f});
+  if (auto* layout = object->AddComponent<unity::LayoutElement>())
+    layout->SetIgnoreLayout(true);
+
+  auto* fill_rect  = AddSearchPart(root_rect, "Fill", 1.5f, fill);
+  auto* fill_image = fill_rect ? fill.Get<unity::GameObject>()->AddComponent<unity::Image>() : nullptr;
+  if (!fill_image)
+    return nullptr;
+  fill_image->SetColor({0.04f, 0.07f, 0.1f, 1.0f});
+  fill_image->SetRaycastTarget(false);
+
+  auto* area_rect = AddSearchPart(root_rect, "Text Area", 8.0f, area);
+  if (!area_rect || !area.Get<unity::GameObject>()->AddComponent<unity::RectMask2D>())
+    return nullptr;
+  auto* placeholder =
+      AddSearchText(area_rect, "Placeholder", font_source, {0.55f, 0.6f, 0.65f, 1.0f}, placeholder_object);
+  auto* text = AddSearchText(area_rect, "Text", font_source, {0.92f, 0.94f, 0.96f, 1.0f}, text_object);
+  if (!placeholder || !text)
+    return nullptr;
+  placeholder->SetText("Search");
+
+  auto* input = object->AddComponent<unity::TMP_InputField>();
+  if (!input)
+    return nullptr;
+  input->SetTargetGraphic(frame);
+  input->SetTextViewport(area_rect);
+  input->SetTextComponent(text);
+  input->SetPlaceholder(placeholder);
+  input->SetFontAsset(font_source->font());
+  input->SetPointSize(font_source->fontSize());
+  input->SetCaretColor({0.92f, 0.94f, 0.96f, 1.0f});
+  for (auto* part : {&fill, &area, &placeholder_object, &text_object})
+    part->Get<unity::GameObject>()->SetActive(true);
+  object->SetActive(true);
+  root.complete = true;
+  failure       = nullptr;
+  return input;
+}
+
+// Focuses `box`, as clicking it would.
+void ActivateModSearchBox(unity::TMP_InputField* box)
+{
+  if (auto* events = unity::EventSystem::current())
+    events->SetSelectedGameObject(box->gameObject());
+  box->ActivateInputField();
+}
+
+// Places the controls, children of the sort dropdown kept out of any layout, at the dropdown's height and from right
+// to left: the search box, then the checkbox. The first starts left of whichever is further left, the dropdown or the
+// info button beside it. The info button's edge is measured where it is drawn, in the dropdown's own space, so this
+// runs every frame the gallery shows: the header's layout settles after the screen opens, and the info button can
+// come and go.
+void PlaceArtifactControls(ArtifactHallInventoryViewController* gallery)
+{
+  auto* sort      = gallery->sortWidget();
+  auto* sort_rect = unity::Alive(sort) ? SearchRectOf(sort) : nullptr;
+  if (!sort_rect)
+    return;
+  const auto sort_area = sort_rect->rect();
+  // The right edge of the next control, as an offset from the dropdown's left edge, where the controls are anchored.
+  float right = 0.0f;
+  auto* info  = gallery->infoButton();
+  if (auto* info_rect = unity::Alive(info) && info->isActiveAndEnabled() ? SearchRectOf(info) : nullptr) {
+    const auto info_area = info_rect->rect();
+    const auto info_left = info_rect->TransformPoint({info_area.x, info_area.y + info_area.height / 2.0f, 0.0f});
+    right                = std::min(right, sort_rect->InverseTransformPoint(info_left).x - sort_area.x);
+  }
+  right -= kArtifactSearchGap;
+  const float height = sort_area.height;
+
+  const auto place = [&](il2cpp::Object* control, float width) {
+    if (auto* rect = SearchRectOf(control)) {
+      rect->Place({0.0f, 0.5f}, {0.0f, 0.5f}, {1.0f, 0.5f}, {width, height}, {right, 0.0f});
+      right -= width + kArtifactSearchGap;
+    }
+  };
+  if (auto* box = ArtifactSearchBox())
+    place(box, kSearchBoxHeights * height);
+  if (auto* toggle = ArtifactHideMax())
+    place(toggle, kHideMaxBoxShare * height + kArtifactSearchGap + kHideMaxLabelWidth);
+}
+
+// Adds the box under the sort dropdown. Null when something is missing, which then says what.
+const char* CreateArtifactSearchBox(unity::RectTransform* parent)
+{
+  const char* failure = nullptr;
+  auto*       box     = CreateSearchBox(parent, failure);
+  if (!box)
+    return failure;
+  artifact_search_box = il2cpp::GcHandle::Weak(box);
+  spdlog::info("[ArtifactSearch] added the search box to the Artifact Gallery");
+  return nullptr;
+}
+
+// --- Hide max checkbox ---
+
+unity::Image* AddHideMaxImage(unity::RectTransform* parent, std::string_view name, unity::Color color, float inset)
+{
+  il2cpp::GcHandle object;
+  auto*            rect  = CreateSearchPart(name, parent, object);
+  auto*            image = rect ? object.Get<unity::GameObject>()->AddComponent<unity::Image>() : nullptr;
+  if (!image)
+    return nullptr;
+  rect->Place({0.0f, 0.0f}, {1.0f, 1.0f}, {0.5f, 0.5f}, {-2.0f * inset, -2.0f * inset}, {0.0f, 0.0f});
+  image->SetColor(color);
+  image->SetRaycastTarget(false);
+  object.Get<unity::GameObject>()->SetActive(true);
+  return image;
+}
+
+// Builds a checkbox under `parent`, out of any layout: a square box with a checkmark, and `label` in `font`, sized for
+// `height`. Clicking either toggles it. The caller places it. Null on failure, with `failure` saying why.
+unity::Toggle* CreateModCheckbox(unity::RectTransform* parent, std::string_view name, std::string_view label_text,
+                                 il2cpp::Object* font, float height, bool on, const char*& failure)
+{
+  failure = nullptr;
+  if (auto* existing = FindSearchControl<unity::Toggle>(parent, name)) {
+    existing->SetIsOn(on);
+    return existing;
+  }
+
+  const float side = kHideMaxBoxShare * height;
+  failure          = "the checkbox could not be drawn";
+  // The hierarchy owns the children once parented; only the toggle is returned.
+  SearchControlRoot root;
+  il2cpp::GcHandle  box_object, label_object;
+  auto*             root_rect = unity::CreateUiObject(name, parent, root.object);
+  auto*             object    = root.object.Get<unity::GameObject>();
+  auto*             toggle    = root_rect ? object->AddComponent<unity::Toggle>() : nullptr;
+  auto*             layout    = root_rect ? object->AddComponent<unity::LayoutElement>() : nullptr;
+  if (!toggle || !layout)
+    return nullptr;
+  layout->SetIgnoreLayout(true);
+
+  auto* box_rect = CreateSearchPart("Box", root_rect, box_object);
+  auto* border   = box_rect ? box_object.Get<unity::GameObject>()->AddComponent<unity::Image>() : nullptr;
+  if (!border)
+    return nullptr;
+  box_rect->Place({0.0f, 0.5f}, {0.0f, 0.5f}, {0.0f, 0.5f}, {side, side}, {0.0f, 0.0f});
+  border->SetColor({0.55f, 0.75f, 0.9f, 1.0f});
+  if (!AddHideMaxImage(box_rect, "Fill", {0.04f, 0.09f, 0.14f, 1.0f}, 2.0f))
+    return nullptr;
+  auto* check = AddHideMaxImage(box_rect, "Check", {0.3f, 0.8f, 1.0f, 1.0f}, side / 4.0f);
+  box_object.Get<unity::GameObject>()->SetActive(true);
+
+  auto* label_rect = CreateSearchPart("Label", root_rect, label_object);
+  auto* label = label_rect ? label_object.Get<unity::GameObject>()->AddComponent<unity::TextMeshProUGUI>() : nullptr;
+  if (!check || !label)
+    return nullptr;
+  label_rect->Place({0.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 0.5f}, {-(side + kArtifactSearchGap), 0.0f},
+                    {side + kArtifactSearchGap, 0.0f});
+  label->SetFont(font);
+  label->SetFontSize(0.45f * height);
+  label->SetAlignment(unity::TMP_Text::Alignment::Left);
+  label->SetColor({1.0f, 1.0f, 1.0f, 1.0f});
+  label->SetEnableWordWrapping(false);
+  label->SetText(label_text);
+  label_object.Get<unity::GameObject>()->SetActive(true);
+
+  toggle->SetTargetGraphic(border);
+  toggle->SetGraphic(check);
+  toggle->SetIsOn(on);
+  object->SetActive(true);
+  root.complete = true;
+  failure       = nullptr;
+  return toggle;
+}
+
+constexpr std::string_view kArtifactHideMaxName = "CommunityMod_HideMaxArtifacts";
+
+// Builds the Hide max checkbox under the sort dropdown, in the dropdown's font. Null when built, otherwise what is
+// missing.
+const char* CreateHideMaxCheckbox(unity::RectTransform* parent)
+{
+  auto* object    = parent->gameObject();
+  auto* sort_text = object ? object->GetComponentInChildren<unity::TextMeshProUGUI>() : nullptr;
+  auto* font      = sort_text ? sort_text->font() : nullptr;
+  if (!font)
+    return "the sort dropdown has no label to take the font from";
+  const char* failure = nullptr;
+  auto*       toggle  = CreateModCheckbox(parent, kArtifactHideMaxName, "Hide max", font, parent->rect().height,
+                                          artifact_hide_max_on, failure);
+  if (!toggle)
+    return failure;
+  artifact_hide_max = il2cpp::GcHandle::Weak(toggle);
+  spdlog::info("[ArtifactSearch] added the Hide max checkbox to the Artifact Gallery");
+  return nullptr;
+}
+
+void ShowArtifactSearchBox(bool show)
+{
+  for (auto* control :
+       {static_cast<il2cpp::Object*>(ArtifactSearchBox()), static_cast<il2cpp::Object*>(ArtifactHideMax())})
+    if (auto* component = control ? control->As<unity::Component>() : nullptr)
+      if (auto* object = component->gameObject())
+        object->SetActive(show);
+}
+
+void ArtifactHallInventoryViewController_OnDidBindCanvasContext_Hook(auto                                 original,
+                                                                     ArtifactHallInventoryViewController* _this)
+{
+  auto owner = il2cpp::GcHandle::Strong(_this);
+  original(_this);
+  artifact_observed_gallery = il2cpp::GcHandle::Weak(owner.Get<ArtifactHallInventoryViewController>());
+  artifact_refresh_pending  = true;
+}
+
+bool InstallArtifactSearch()
+{
+  using Context = ArtifactHallInventoryContext::Class;
+  using Gallery = ArtifactHallInventoryViewController::Class;
+  il2cpp::HookSet hooks("ArtifactSearch");
+  IL2CPP_STAGE_AT(hooks, SearchHookEntry<Context>(Context::Method<void()>("Sort")),
+                  ArtifactHallInventoryContext_Sort_Hook);
+  IL2CPP_STAGE_AT(hooks, SearchHookEntry<Gallery>(Gallery::Method<void()>("OnDidBindCanvasContext")),
+                  ArtifactHallInventoryViewController_OnDidBindCanvasContext_Hook);
+  return hooks.Commit();
+}
+
+// Follows the box's text, and the setting, while the gallery is on screen.
+void ArtifactSearchFrame()
+{
+  auto* gallery  = ArtifactGallery();
+  auto* observed = artifact_observed_gallery.Get<ArtifactHallInventoryViewController>();
+  if (!unity::Alive(observed) || !CanvasController::OnScreen(observed))
+    observed = gallery && CanvasController::OnScreen(gallery) ? gallery : nullptr;
+  if (!observed) {
+    if (!gallery && !artifact_on_screen && artifact_previous_section != SectionID::ArtifactHall_Details)
+      return;
+    artifact_on_screen = false;
+    if (const auto section = Hub::CurrentSection(); section != SectionID::ArtifactHall_Inventory)
+      artifact_previous_section = section;
+    return;
+  }
+  const bool new_visit = !artifact_on_screen || observed != gallery;
+  artifact_on_screen   = true;
+  if (observed != gallery) {
+    artifact_gallery = il2cpp::GcHandle::Weak(observed);
+    gallery          = observed;
+  }
+  auto* context = gallery->Context();
+  if (context != artifact_context.Get<ArtifactHallInventoryContext>()) {
+    RestoreArtifactFilter();
+    artifact_context         = il2cpp::GcHandle::Weak(context);
+    artifact_refresh_pending = true;
+  }
+  if (new_visit) {
+    if (artifact_previous_section != SectionID::ArtifactHall_Details)
+      artifact_query.clear();
+    artifact_previous_section = SectionID::ArtifactHall_Inventory;
+    artifact_refresh_pending  = true;
+  }
+
+  const bool enabled         = Config::Get().ui.artifact_search;
+  auto*      sort            = gallery->sortWidget();
+  auto*      parent          = unity::Alive(sort) ? SearchRectOf(sort) : nullptr;
+  const bool parent_changed  = parent != artifact_controls_parent.Get<unity::RectTransform>();
+  const bool setting_changed = enabled != artifact_filter_enabled;
+  if (parent_changed) {
+    ShowArtifactSearchBox(false);
+    artifact_controls_parent = il2cpp::GcHandle::Weak(parent);
+    artifact_search_box      = il2cpp::GcHandle::Weak(FindSearchControl<unity::TMP_InputField>(parent, kSearchBoxName));
+    artifact_hide_max        = il2cpp::GcHandle::Weak(FindSearchControl<unity::Toggle>(parent, kArtifactHideMaxName));
+  }
+  if (new_visit || parent_changed || setting_changed) {
+    artifact_search_failed   = false;
+    artifact_hide_max_failed = false;
+  }
+
+  bool box_added    = false;
+  bool toggle_added = false;
+  // A visible header can provide the font and layout for either control.
+  if (enabled && parent && !ArtifactSearchBox() && !artifact_search_failed) {
+    if (const char* failure = CreateArtifactSearchBox(parent)) {
+      artifact_search_failed = true;
+      static bool warned     = false;
+      if (!std::exchange(warned, true))
+        spdlog::warn("[ArtifactSearch] no search box: {}", failure);
+    } else {
+      box_added = true;
+    }
+  }
+  if (enabled && parent && parent->rect().height > 0 && !ArtifactHideMax() && !artifact_hide_max_failed) {
+    if (const char* failure = CreateHideMaxCheckbox(parent)) {
+      artifact_hide_max_failed = true;
+      static bool warned       = false;
+      if (!std::exchange(warned, true))
+        spdlog::warn("[ArtifactSearch] no Hide max checkbox: {}", failure);
+    } else {
+      toggle_added = true;
+    }
+  }
+  auto* box    = ArtifactSearchBox();
+  auto* toggle = ArtifactHideMax();
+  if (box && (new_visit || parent_changed || box_added))
+    box->SetText(artifact_query);
+  if (toggle && (parent_changed || toggle_added))
+    toggle->SetIsOn(artifact_hide_max_on);
+  if (parent_changed || setting_changed || box_added || toggle_added)
+    ShowArtifactSearchBox(enabled);
+  if (enabled)
+    PlaceArtifactControls(gallery);
+
+  // The checkbox keeps its state while the setting is off, so it comes back as it was.
+  const bool hide_max = enabled && toggle ? toggle->isOn() : artifact_hide_max_on;
+  auto       text     = enabled && box ? box->text() : std::string();
+  // Only a change in the words changes the filter; trailing spaces while typing do not.
+  const auto query = StripAsciiWhitespace(text);
+  const bool changed =
+      setting_changed || hide_max != artifact_hide_max_on || query != StripAsciiWhitespace(artifact_query);
+  const bool needs_filter =
+      (enabled && (hide_max || !query.empty())) || (context && artifact_trimmed_context.Get() == context);
+  artifact_query          = std::move(text);
+  artifact_hide_max_on    = hide_max;
+  artifact_filter_enabled = enabled;
+  if (changed || artifact_refresh_pending)
+    artifact_refresh_pending = needs_filter && !RefreshArtifactGallery(gallery, context);
+}
+
+void ResetArtifactSearch()
+{
+  artifact_observed_gallery.Reset();
+  artifact_gallery.Reset();
+  artifact_context.Reset();
+  artifact_controls_parent.Reset();
+  artifact_search_box.Reset();
+  artifact_trimmed_context.Reset();
+  artifact_trimmed_list.Reset();
+  artifact_unfiltered.Reset();
+  artifact_query.clear();
+  artifact_hide_max.Reset();
+  artifact_hide_max_on      = false;
+  artifact_search_failed    = false;
+  artifact_hide_max_failed  = false;
+  artifact_filter_enabled   = true;
+  artifact_refresh_pending  = false;
+  artifact_previous_section = {};
+  artifact_on_screen        = false;
+}
+// --- Exocomps ---
+
+// The Exocomps screen's right-hand panel and the box added above its list. Weak: the panel owns the box.
+il2cpp::GcHandle exocomp_observed_panel;
+il2cpp::GcHandle exocomp_panel;
+il2cpp::GcHandle exocomp_controls_parent;
+il2cpp::GcHandle exocomp_search_box;
+// The search the owned exocomp list is filtered by; empty for none.
+std::string exocomp_query;
+// The exocomp_search setting as the list was last filtered.
+bool exocomp_filter_enabled = true;
+bool exocomp_on_screen      = false;
+bool exocomp_bind_pending   = false;
+bool exocomp_search_failed  = false;
+// A previously visited panel can keep its filtered list while a different one is on screen.
+std::vector<il2cpp::GcHandle> filtered_exocomp_lists;
+
+ConsumableItemsViewController* ExocompPanel()
+{
+  auto* panel = exocomp_panel.Get<ConsumableItemsViewController>();
+  return unity::Alive(panel) ? panel : nullptr;
+}
+
+unity::TMP_InputField* ExocompSearchBox()
+{
+  auto* box = exocomp_search_box.Get<unity::TMP_InputField>();
+  return unity::Alive(box) ? box : nullptr;
+}
+
+// The exocomp's name as the list shows it, in the player's language, or its spec's English name when that cannot
+// be built.
+std::string ExocompName(InventoryItem* item, std::string_view identifier, std::string_view category)
+{
+  auto* spec = item->ConsumableSpec();
+  if (const int64_t loca_id = item->GetLocaId(); loca_id > 0 && identifier.contains("{0}")) {
+    // The name's own {0} is the buff's value, as the list fills it.
+    auto* value = spec ? il2cpp::Box(ConsumableManager::GetConsumableBuffRankedValueAtPlayerLevel(spec)) : nullptr;
+    auto  name  = LocaleUtilities::Localize(identifier, category, il2cpp::Box(loca_id), value);
+    // An unknown identifier localizes to itself.
+    std::string key(identifier);
+    key.replace(key.find("{0}"), 3, std::to_string(loca_id));
+    if (!name.empty() && name != key)
+      return name;
+  }
+  return spec ? spec->Name() : std::string();
+}
+
+// Regenerates the list from a copy of what the game put in it, without the exocomps that do not match. The game's
+// own list is left whole.
+void FilterExocomps(ConsumableItemsViewController* panel)
+{
+  const std::string query(StripAsciiWhitespace(exocomp_query));
+  if (query.empty() || !Config::Get().ui.exocomp_search)
+    return;
+  auto*         list  = panel->inventoryItemList();
+  auto*         shown = list ? list->data() : nullptr;
+  const int32_t count = shown ? shown->Count() : 0;
+  auto          copy  = count > 0 ? il2cpp::GcHandle::Strong(shown->GetRange(0, count)) : il2cpp::GcHandle{};
+  auto*         kept  = copy.Get<il2cpp::List<il2cpp::Object*>>();
+  if (!kept)
+    return;
+  auto*      settings   = panel->consumableLocaleSettings();
+  auto*      name       = settings ? settings->ConsumableNameIdentifierContext() : nullptr;
+  const auto identifier = name ? name->Identifier() : std::string();
+  const auto category   = name ? name->Category() : std::string();
+  for (int32_t index = count - 1; index >= 0; --index) {
+    auto* item  = (*kept)[index];
+    auto* entry = item ? item->As<InventoryItem>() : nullptr;
+    const auto name  = entry ? ExocompName(entry, identifier, category) : std::string{};
+    if (!name.empty() && !SearchMatches(name, query))
+      kept->RemoveAt(index);
+  }
+  if (kept->Count() != count && !ModSessionSuspended() && ExocompPanel() == panel && panel->inventoryItemList() == list
+      && unity::Alive(list) && list->data() == shown && Config::Get().ui.exocomp_search
+      && query == StripAsciiWhitespace(exocomp_query)) {
+    if (list->ClearAndGenerateContents(panel, kept) && !ModSessionSuspended())
+      filtered_exocomp_lists.push_back(il2cpp::GcHandle::Weak(list));
+  }
+}
+
+void ConsumableItemsViewController_UpdateInventoryItemsForSelectedSlotIndex_Hook(auto original,
+                                                                                 ConsumableItemsViewController* _this,
+                                                                                 int32_t                        index)
+{
+  auto owner = il2cpp::GcHandle::Strong(_this);
+  original(_this, index);
+  auto* panel = owner.Get<ConsumableItemsViewController>();
+  if (ModSessionSuspended() || !unity::Alive(panel))
+    return;
+  auto* list = panel->inventoryItemList();
+  std::erase_if(filtered_exocomp_lists,
+                [list](const il2cpp::GcHandle& entry) { return entry.Get() == list || !unity::Alive(entry.Get()); });
+  if (exocomp_on_screen && ExocompPanel() == panel && CanvasController::OnScreen(panel))
+    FilterExocomps(panel);
+}
+
+// Puts the box between the header's title and the store button, at the button's height, measured where they are
+// drawn: the panel's layout settles after the screen opens, and the title changes with the slot.
+void PlaceExocompSearchBox(ConsumableItemsViewController* panel, unity::TMP_InputField* box)
+{
+  auto* store       = panel->storeButton();
+  auto* store_rect  = unity::Alive(store) ? SearchRectOf(store) : nullptr;
+  auto* parent      = store_rect ? store_rect->parent() : nullptr;
+  auto* parent_rect = parent ? parent->As<unity::RectTransform>() : nullptr;
+  auto* box_rect    = SearchRectOf(box);
+  if (!parent_rect || !box_rect)
+    return;
+  const auto store_area  = store_rect->rect();
+  const auto parent_area = parent_rect->rect();
+  const auto store_left  = parent_rect->InverseTransformPoint(
+      store_rect->TransformPoint({store_area.x, store_area.y + store_area.height / 2.0f, 0.0f}));
+  const float height = store_area.height;
+  const float right  = store_left.x - kArtifactSearchGap;
+  // The title's right edge, from the width its text needs; without one, half the header stays clear.
+  float left   = parent_area.x + parent_area.width / 2.0f;
+  auto* title  = panel->selectedCategoryText();
+  auto* target = title ? title->Target() : nullptr;
+  auto* text   = target ? target->As<unity::TMP_Text>() : nullptr;
+  if (auto* text_rect = text && unity::Alive(text) ? SearchRectOf(text) : nullptr) {
+    const auto text_area = text_rect->rect();
+    const auto text_end  = parent_rect->InverseTransformPoint(text_rect->TransformPoint(
+        {text_area.x + std::min(text->preferredWidth(), text_area.width), text_area.y, 0.0f}));
+    left                 = text_end.x + 2.0f * kArtifactSearchGap;
+  }
+  const float width = std::max(right - left, 2.0f * height);
+  // Anchored at the parent's centre.
+  box_rect->Place(
+      {0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f}, {width, height},
+      {right - (parent_area.x + parent_area.width / 2.0f), store_left.y - (parent_area.y + parent_area.height / 2.0f)});
+}
+
+void ShowExocompSearchBox(bool show)
+{
+  auto* box = ExocompSearchBox();
+  if (auto* object = box ? box->gameObject() : nullptr)
+    object->SetActive(show);
+}
+
+void ConsumableItemsViewController_OnDidBindCanvasContext_Hook(auto original, ConsumableItemsViewController* _this)
+{
+  auto owner = il2cpp::GcHandle::Strong(_this);
+  original(_this);
+  exocomp_observed_panel = il2cpp::GcHandle::Weak(owner.Get<ConsumableItemsViewController>());
+  exocomp_bind_pending   = true;
+}
+
+bool InstallExocompSearch()
+{
+  using Panel = ConsumableItemsViewController::Class;
+  il2cpp::HookSet hooks("ExocompSearch");
+  IL2CPP_STAGE_AT(hooks,
+                  SearchHookEntry<Panel>(Panel::Method<void(int32_t)>("UpdateInventoryItemsForSelectedSlotIndex")),
+                  ConsumableItemsViewController_UpdateInventoryItemsForSelectedSlotIndex_Hook);
+  IL2CPP_STAGE_AT(hooks, SearchHookEntry<Panel>(Panel::Method<void()>("OnDidBindCanvasContext")),
+                  ConsumableItemsViewController_OnDidBindCanvasContext_Hook);
+  return hooks.Commit();
+}
+
+// Follows the box's text, and the setting, while the panel is on screen.
+void ExocompSearchFrame()
+{
+  auto*      panel            = ExocompPanel();
+  auto*      observed         = exocomp_observed_panel.Get<ConsumableItemsViewController>();
+  const bool observed_visible = unity::Alive(observed) && CanvasController::OnScreen(observed);
+  if (!observed_visible)
+    observed = panel && CanvasController::OnScreen(panel) ? panel : nullptr;
+  if (!observed) {
+    exocomp_on_screen = false;
+    return;
+  }
+  const bool rebound   = observed_visible && std::exchange(exocomp_bind_pending, false);
+  const bool new_visit = !exocomp_on_screen || observed != panel || rebound;
+  exocomp_on_screen    = true;
+  if (observed != panel) {
+    exocomp_panel = il2cpp::GcHandle::Weak(observed);
+    panel         = observed;
+  }
+
+  const bool enabled         = Config::Get().ui.exocomp_search;
+  auto*      store           = panel->storeButton();
+  auto*      button          = unity::Alive(store) ? SearchRectOf(store) : nullptr;
+  auto*      parent          = button ? button->parent() : nullptr;
+  auto*      rect            = parent ? parent->As<unity::RectTransform>() : nullptr;
+  const bool parent_changed  = rect != exocomp_controls_parent.Get<unity::RectTransform>();
+  const bool setting_changed = enabled != exocomp_filter_enabled;
+  if (parent_changed) {
+    ShowExocompSearchBox(false);
+    exocomp_controls_parent = il2cpp::GcHandle::Weak(rect);
+    exocomp_search_box      = il2cpp::GcHandle::Weak(FindSearchControl<unity::TMP_InputField>(rect, kSearchBoxName));
+  }
+  if (parent_changed || new_visit || setting_changed)
+    exocomp_search_failed = false;
+
+  auto* box       = ExocompSearchBox();
+  bool  box_added = false;
+  if (enabled && rect && !box && !exocomp_search_failed) {
+    const char* failure = nullptr;
+    box                 = CreateSearchBox(rect, failure);
+    if (box) {
+      exocomp_search_box = il2cpp::GcHandle::Weak(box);
+      box_added          = true;
+      spdlog::info("[ExocompSearch] added the search box to the Exocomps screen");
+    } else {
+      exocomp_search_failed = true;
+      static bool warned    = false;
+      if (!std::exchange(warned, true))
+        spdlog::warn("[ExocompSearch] no search box: {}", failure);
+    }
+  }
+  if (box && (new_visit || parent_changed || box_added))
+    box->SetText(new_visit ? std::string_view{} : std::string_view(exocomp_query));
+  if (parent_changed || setting_changed || box_added)
+    ShowExocompSearchBox(enabled);
+  if (enabled && box)
+    PlaceExocompSearchBox(panel, box);
+
+  auto       text        = enabled && box ? box->text() : std::string();
+  const bool changed     = StripAsciiWhitespace(text) != StripAsciiWhitespace(exocomp_query);
+  exocomp_query          = std::move(text);
+  exocomp_filter_enabled = enabled;
+  // The game fills the list again, which runs the filter.
+  const auto retained_filter = [&] {
+    auto* list = panel->inventoryItemList();
+    return list && std::ranges::any_of(filtered_exocomp_lists, [list](const il2cpp::GcHandle& entry) {
+             return entry.Get() == list;
+           });
+  };
+  if (changed || (new_visit && retained_filter()))
+    panel->UpdateInventoryItemsForSelectedSlotIndex(panel->selectedSlotIndex());
+}
+
+void ResetExocompSearch()
+{
+  exocomp_observed_panel.Reset();
+  exocomp_panel.Reset();
+  exocomp_controls_parent.Reset();
+  exocomp_search_box.Reset();
+  exocomp_query.clear();
+  exocomp_filter_enabled = true;
+  exocomp_on_screen      = false;
+  exocomp_bind_pending   = false;
+  exocomp_search_failed  = false;
+  filtered_exocomp_lists.clear();
+}
+// --- Stores ---
+
+// A store search box's size, in the store screen's units.
+constexpr float kStoreSearchWidth  = 320.0f;
+constexpr float kStoreSearchHeight = 40.0f;
+constexpr uint32_t kStoreFilterRetryFrames = 30;
+constexpr uint8_t  kStoreFilterAttempts    = 2;
+
+// The visible store canvas can contain multiple lists. The field is attached to one of them.
+struct StoreSearchList {
+  il2cpp::GcHandle controller;
+  std::string      last_query;
+  uint32_t         retry_frames = 0;
+  uint8_t          attempts     = 0;
+};
+
+std::vector<StoreSearchList> store_lists;
+il2cpp::GcHandle             store_canvas;
+il2cpp::GcHandle             store_screen;
+il2cpp::GcHandle             store_search_box;
+SectionID                    store_section = SectionID::AppInit;
+std::string                  store_query;
+uint32_t                     store_probe_retry_frames = 0;
+uint32_t                     store_box_retry_frames   = 0;
+// Card names by bundle id, built as cards are filtered. The language only changes with a restart.
+std::unordered_map<int64_t, std::string> store_names;
+
+ShopListScrollerViewController* StoreScreen()
+{
+  auto* store = store_screen.Get<ShopListScrollerViewController>();
+  return store && unity::Alive(store->As<unity::Behaviour>()) ? store : nullptr;
+}
+
+unity::TMP_InputField* StoreSearchBox()
+{
+  auto* box = store_search_box.Get<unity::TMP_InputField>();
+  return unity::Alive(box) ? box : nullptr;
+}
+
+CanvasController* VisibleStoreCanvas(ShopListScrollerViewController* store)
+{
+  auto* view = store ? store->As<unity::Behaviour>() : nullptr;
+  if (!view || !unity::ActiveAndEnabled(view))
+    return nullptr;
+  auto* canvas = CanvasController::Of(view);
+  return unity::Alive(canvas) && canvas->Visible() ? canvas : nullptr;
+}
+
+bool IsCurrentStoreList(ShopListScrollerViewController* store)
+{
+  auto* canvas = store_canvas.Get<CanvasController>();
+  return canvas && store_section == Hub::CurrentSection() && VisibleStoreCanvas(store) == canvas;
+}
+
+// The card's name as the store shows it: the name text for the bundle's type, with the bundle id as its parameter.
+std::string_view StoreCardName(Bundle* bundle)
+{
+  const int64_t id = bundle->BundleId();
+  if (auto found = store_names.find(id); found != store_names.end())
+    return found->second;
+  std::string name;
+  auto*       settings = BundleDataLocaleSettings::SharedSettings();
+  if (auto* context = settings ? settings->GetNameContext(bundle->BundleType()) : nullptr) {
+    const auto id_text    = std::to_string(id);
+    const auto identifier = context->Identifier();
+    name                  = LocaleUtilities::Localize(identifier, context->Category(),
+                                                      reinterpret_cast<Il2CppObject*>(il2cpp::NewString(id_text)));
+    auto key              = identifier;
+    if (const auto parameter = key.find("{0}"); parameter != std::string::npos)
+      key.replace(parameter, 3, id_text);
+    if (name == key || name == identifier)
+      name.clear();
+  }
+  if (name.empty()) {
+    static bool warned = false;
+    if (!std::exchange(warned, true))
+      spdlog::warn("[StoreSearch] no name for offer {}; offers without one are not filtered", id);
+    return {};
+  }
+  return store_names.emplace(id, std::move(name)).first->second;
+}
+
+// Regenerates the cards from a copy of what the store put in its grid, without the cards that do not match. The
+// store's own list is left whole.
+bool FilterStore(ShopListScrollerViewController* store, std::string_view query)
+{
+  auto* list  = store->bundleScroller();
+  auto* shown = list ? list->data() : nullptr;
+  if (!shown)
+    return false;
+  const int32_t count = shown->Count();
+  if (count == 0)
+    return true;
+  auto  copy = il2cpp::GcHandle::Strong(shown->GetRange(0, count));
+  auto* kept = copy.Get<il2cpp::List<il2cpp::Object*>>();
+  if (!kept || kept->Count() != count)
+    return false;
+  for (int32_t index = count - 1; index >= 0; --index) {
+    auto* item   = (*kept)[index];
+    auto* card   = item ? item->As<BundleContext>() : nullptr;
+    auto* bundle = card ? card->Bundle() : item ? item->As<Bundle>() : nullptr;
+    // Anything that is not an offer, such as a web store card, stays, and so does an offer without a name to match.
+    const auto name = bundle ? StoreCardName(bundle) : std::string_view{};
+    if (!name.empty() && !SearchMatches(name, query))
+      kept->RemoveAt(index);
+  }
+  if (ModSessionSuspended() || !IsCurrentStoreList(store) || !Config::Get().ui.store_search || query != store_query
+      || store->bundleScroller() != list || !unity::Alive(list) || list->data() != shown)
+    return false;
+  return kept->Count() == count || list->ClearAndGenerateContents(store, kept);
+}
+
+// Puts the box above the card grid's top-right corner, where the store's title bar is, measured where the grid is
+// drawn: the store's layout settles after the screen opens.
+void PlaceStoreSearchBox(ShopListScrollerViewController* store, unity::TMP_InputField* box)
+{
+  auto* grid       = store->bundleScroller();
+  auto* grid_rect  = grid && unity::Alive(grid->As<unity::Behaviour>()) ? SearchRectOf(grid) : nullptr;
+  auto* store_rect = SearchRectOf(store);
+  auto* box_rect   = SearchRectOf(box);
+  if (!grid_rect || !store_rect || !box_rect)
+    return;
+  const auto grid_area  = grid_rect->rect();
+  const auto store_area = store_rect->rect();
+  const auto corner     = store_rect->InverseTransformPoint(
+      grid_rect->TransformPoint({grid_area.x + grid_area.width, grid_area.y + grid_area.height, 0.0f}));
+  // Anchored at the store's centre.
+  box_rect->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.0f}, {kStoreSearchWidth, kStoreSearchHeight},
+                  {corner.x - (store_area.x + store_area.width / 2.0f) - kArtifactSearchGap,
+                   corner.y - (store_area.y + store_area.height / 2.0f) + kArtifactSearchGap / 2.0f});
+}
+
+bool store_search_installed = false;
+
+bool InstallStoreSearch()
+{
+  store_search_installed = EnsureShopCatalogRegeneration();
+  return store_search_installed;
+}
+
+void SelectStoreSearchScreen()
+{
+  if (IsCurrentStoreList(StoreScreen()))
+    return;
+  const auto section = Hub::CurrentSection();
+  // Regeneration can precede opening its canvas. Probe again after layout without polling hidden stores every frame.
+  if (store_probe_retry_frames && section == store_section) {
+    --store_probe_retry_frames;
+    return;
+  }
+  std::erase_if(store_lists, [](const StoreSearchList& entry) { return !unity::Alive(entry.controller.Get()); });
+  auto*                           previous_canvas = store_canvas.Get<CanvasController>();
+  ShopListScrollerViewController* store           = nullptr;
+  CanvasController*               canvas          = nullptr;
+  for (auto it = store_lists.rbegin(); it != store_lists.rend(); ++it) {
+    auto* candidate        = it->controller.Get<ShopListScrollerViewController>();
+    auto* candidate_canvas = VisibleStoreCanvas(candidate);
+    if (!candidate_canvas)
+      continue;
+    const bool same_visit = section == store_section && candidate_canvas == previous_canvas;
+    if (!store || same_visit) {
+      store  = candidate;
+      canvas = candidate_canvas;
+    }
+    if (same_visit)
+      break;
+  }
+
+  if (canvas != previous_canvas || section != store_section)
+    store_query.clear();
+  store_canvas             = il2cpp::GcHandle::Weak(canvas);
+  store_screen             = il2cpp::GcHandle::Weak(store);
+  store_section            = section;
+  store_probe_retry_frames = canvas ? 0 : 15;
+  store_box_retry_frames   = 0;
+  if (auto* old_box = StoreSearchBox())
+    if (auto* object = old_box->gameObject())
+      object->SetActive(false);
+  store_search_box.Reset();
+}
+
+void RefreshStoreCatalogs()
+{
+  // Regeneration can synchronously notify the hook again. Take a snapshot of the owners that need it.
+  std::vector<il2cpp::GcHandle> pending;
+  for (auto& entry : store_lists) {
+    auto* store = entry.controller.Get<ShopListScrollerViewController>();
+    if (!IsCurrentStoreList(store))
+      continue;
+    if (entry.last_query != store_query) {
+      entry.last_query = store_query;
+      entry.attempts   = 0;
+    } else if (!entry.retry_frames || --entry.retry_frames > 0) {
+      continue;
+    }
+    // Arm the next attempt before calling native code, which might leave without notifying the shared hook.
+    entry.retry_frames = ++entry.attempts < kStoreFilterAttempts ? kStoreFilterRetryFrames : 0;
+    pending.push_back(il2cpp::GcHandle::Strong(store));
+  }
+  for (const auto& owner : pending) {
+    auto* store = owner.Get<ShopListScrollerViewController>();
+    if (!ModSessionSuspended() && IsCurrentStoreList(store))
+      store->RegenerateSortedBundles(true);
+  }
+}
+
+// Adds the field to the visible store and refreshes its lists when their effective query changes.
+void StoreSearchFrame()
+{
+  if (ModSessionSuspended())
+    return;
+  SelectStoreSearchScreen();
+  auto* store = StoreScreen();
+  if (!store || ModSessionSuspended())
+    return;
+  const bool enabled = Config::Get().ui.store_search;
+  auto*      box     = StoreSearchBox();
+  if (store_box_retry_frames > 0)
+    --store_box_retry_frames;
+  if (!enabled)
+    store_box_retry_frames = 0;
+  if (enabled && !box && store_box_retry_frames == 0) {
+    if (auto* parent = SearchRectOf(store)) {
+      const char* failure = nullptr;
+      box                 = CreateSearchBox(parent, failure);
+      if (ModSessionSuspended())
+        return;
+      if (box) {
+        store_search_box = il2cpp::GcHandle::Weak(box);
+        box->SetText(store_query);
+      } else {
+        store_box_retry_frames = 30;
+        static bool warned     = false;
+        if (!std::exchange(warned, true))
+          spdlog::warn("[StoreSearch] no search box: {}", failure);
+      }
+    }
+  }
+  if (box) {
+    if (auto* object = box->gameObject())
+      object->SetActive(enabled);
+    if (enabled)
+      PlaceStoreSearchBox(store, box);
+  }
+  const auto text = enabled && box ? box->text() : std::string{};
+  if (!ModSessionSuspended()) {
+    store_query = StripAsciiWhitespace(text);
+    RefreshStoreCatalogs();
+  }
+}
+
+void ResetStoreSearch()
+{
+  store_lists.clear();
+  store_canvas.Reset();
+  store_screen.Reset();
+  store_search_box.Reset();
+  store_query.clear();
+  store_section            = SectionID::AppInit;
+  store_probe_retry_frames = 0;
+  store_box_retry_frames   = 0;
+  store_names.clear();
+}
+
+// --- Ship construction: Can build ---
+
+// The checkbox on the ship construction list, and whether it is on, kept for the session. Weak: the list owns it.
+il2cpp::GcHandle can_build_toggle;
+bool             can_build_on = false;
+il2cpp::GcHandle can_build_parent;
+il2cpp::GcHandle can_build_context;
+// The shared sort helper also runs for other contexts. Only the frame thread applies this filter.
+thread_local bool can_build_applied = false;
+// A failed construction can be retried when the search row is rebuilt.
+bool                       can_build_failed = false;
+constexpr std::string_view kCanBuildName    = "CommunityMod_CanBuild";
+
+unity::Toggle* CanBuildToggle()
+{
+  auto* toggle = can_build_toggle.Get<unity::Toggle>();
+  return unity::Alive(toggle) ? toggle : nullptr;
+}
+
+// Whether a hull's blueprints are all there, so it can be built.
+bool CanBuildHull(InventoryItem* item)
+{
+  const auto state = item->TryBlueprintStatus();
+  return !state || state.value == InventoryItem::BlueprintState::UnlockedBlueprints
+         || state.value == InventoryItem::BlueprintState::UnlockedSchematics;
+}
+
+// The stock sort supplies this exact input, output and comparer for the observed Ship Construction context.
+bool IsCanBuildSort(InventorySectionContext* context, InventorySortList* output, InventorySortList* input,
+                    InventorySortFilter* filter)
+{
+  return !ModSessionSuspended() && can_build_applied && Config::Get().ui.ship_can_build
+         && can_build_context.Get() == context && unity::Alive(context)
+         && context->UnsortedInventoryItemList() == static_cast<il2cpp::Object*>(input)
+         && context->SortedInventoryItemList() == static_cast<il2cpp::Object*>(output)
+         && context->SortOptions() == filter;
+}
+
+// Pass a rooted filtered copy to the native comparer. Stock observers retain the full underlying inventory.
+bool IListSorterHelper_AddRangeWithFilter_Hook(auto original, InventorySortList* output, InventorySortList* input,
+                                               InventorySortFilter* filter, const MethodInfo* method)
+{
+  if (!can_build_applied || ModSessionSuspended() || !input || !output || input == output)
+    return original(output, input, filter, method);
+  const auto owner   = il2cpp::GcHandle::Strong(can_build_context.Get());
+  auto*      context = owner.Get<InventorySectionContext>();
+  if (!IsCanBuildSort(context, output, input, filter))
+    return original(output, input, filter, method);
+
+  auto*         source = reinterpret_cast<il2cpp::List<InventoryItem*>*>(input);
+  const int32_t count  = source->Count();
+  const auto    copy   = count > 0 ? il2cpp::GcHandle::Strong(source->GetRange(0, count)) : il2cpp::GcHandle{};
+  auto*         hulls  = copy.Get<il2cpp::List<InventoryItem*>>();
+  if (!hulls || hulls->Count() != count)
+    return original(output, input, filter, method);
+
+  for (int32_t index = count - 1; index >= 0; --index)
+    if (auto* item = (*hulls)[index]; item && !CanBuildHull(item))
+      hulls->RemoveAt(index);
+  const int32_t kept = hulls->Count();
+  if (kept == count || !IsCanBuildSort(context, output, input, filter))
+    return original(output, input, filter, method);
+
+  static bool logged = false;
+  if (!std::exchange(logged, true))
+    spdlog::info("[CanBuildFilter] {} of {} hulls meet the blueprint requirement", kept, count);
+  return original(output, reinterpret_cast<InventorySortList*>(hulls), filter, method);
+}
+
+// The ship construction list on screen, or null.
+ShipConstructionInventoryListViewController* ShipConstructionList()
+{
+  for (auto* list : unity::Instances<InventoryListViewController>())
+    if (auto* ships = list->As<ShipConstructionInventoryListViewController>();
+        ships && CanvasController::OnScreen(ships))
+      return ships;
+  return nullptr;
+}
+
+// Puts the checkbox left of the list's search box, at its height, measured where the box is drawn.
+void PlaceCanBuildToggle(InventoryListViewController* list, unity::Toggle* toggle)
+{
+  auto* search      = list->inputField();
+  auto* search_rect = unity::Alive(search) ? SearchRectOf(search) : nullptr;
+  auto* parent      = search_rect ? search_rect->parent() : nullptr;
+  auto* parent_rect = parent ? parent->As<unity::RectTransform>() : nullptr;
+  auto* toggle_rect = SearchRectOf(toggle);
+  if (!parent_rect || !toggle_rect)
+    return;
+  const auto search_area = search_rect->rect();
+  const auto parent_area = parent_rect->rect();
+  const auto search_left = parent_rect->InverseTransformPoint(
+      search_rect->TransformPoint({search_area.x, search_area.y + search_area.height / 2.0f, 0.0f}));
+  const float height = search_area.height;
+  const float width  = kHideMaxBoxShare * height + kArtifactSearchGap + kHideMaxLabelWidth;
+  // Anchored at the parent's centre.
+  toggle_rect->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f}, {width, height},
+                     {search_left.x - (parent_area.x + parent_area.width / 2.0f) - kArtifactSearchGap,
+                      search_left.y - (parent_area.y + parent_area.height / 2.0f)});
+}
+
+// The checkbox and the native search field share the same parent.
+unity::RectTransform* CanBuildParent(unity::RectTransform* search)
+{
+  auto* parent = search ? search->parent() : nullptr;
+  return parent ? parent->As<unity::RectTransform>() : nullptr;
+}
+
+// Adds the checkbox beside the list's search box, in its font. Null when built, otherwise what is missing.
+const char* CreateCanBuildToggle(unity::RectTransform* parent, unity::RectTransform* search_rect)
+{
+  auto* font_source = SearchFontSource(search_rect);
+  if (!font_source)
+    return "no text nearby to take a font from";
+  const char* failure = nullptr;
+  auto* toggle = CreateModCheckbox(parent, kCanBuildName, "Can build", font_source->font(), search_rect->rect().height,
+                                   can_build_on, failure);
+  if (!toggle)
+    return failure;
+  can_build_toggle = il2cpp::GcHandle::Weak(toggle);
+  spdlog::info("[CanBuildFilter] added the Can build checkbox to ship construction");
+  return nullptr;
+}
+
+bool InstallCanBuildFilter()
+{
+  using Signature = bool(InventorySortList*, InventorySortList*, InventorySortFilter*);
+  il2cpp::HookSet hooks("CanBuildFilter");
+  IL2CPP_STAGE_AT(
+      hooks, SearchHookEntry<InventoryListSorter>(InventoryListSorter::StaticMethod<Signature>("AddRangeWithFilter")),
+      IListSorterHelper_AddRangeWithFilter_Hook);
+  return hooks.Commit();
+}
+
+// Adds the checkbox to the ship construction list on screen and sorts the list again when it changes.
+void CanBuildFilterFrame()
+{
+  if (ModSessionSuspended())
+    return;
+
+  auto* list        = ShipConstructionList();
+  auto* search      = list ? list->inputField() : nullptr;
+  auto* search_rect = unity::Alive(search) ? SearchRectOf(search) : nullptr;
+  auto* parent      = CanBuildParent(search_rect);
+  if (can_build_parent.Get<unity::RectTransform>() != parent) {
+    if (auto* previous = CanBuildToggle())
+      if (auto* object = previous->gameObject())
+        object->SetActive(false);
+    can_build_toggle.Reset();
+    can_build_parent = il2cpp::GcHandle::Weak(parent);
+    can_build_failed = false;
+  }
+
+  const bool enabled = Config::Get().ui.ship_can_build;
+  auto*      toggle  = CanBuildToggle();
+  if (parent && !toggle && !enabled)
+    toggle = FindSearchControl<unity::Toggle>(parent, kCanBuildName);
+  if (enabled && !toggle && parent && search_rect->rect().height > 0 && !std::exchange(can_build_failed, true)) {
+    if (const char* failure = CreateCanBuildToggle(parent, search_rect)) {
+      static bool warned = false;
+      if (!std::exchange(warned, true))
+        spdlog::warn("[CanBuildFilter] no Can build checkbox: {}", failure);
+    }
+    toggle = CanBuildToggle();
+  }
+  if (toggle)
+    if (auto* object = toggle->gameObject(); object && object->Get<"activeSelf", bool>() != enabled)
+      object->SetActive(enabled);
+  if (enabled && toggle) {
+    PlaceCanBuildToggle(list, toggle);
+    can_build_on = toggle->isOn();
+  }
+
+  auto* context          = list ? list->CanvasContext() : nullptr;
+  auto* previous_context = can_build_context.Get<InventorySectionContext>();
+  if (context != previous_context) {
+    const auto held_context = il2cpp::GcHandle::Strong(previous_context);
+    can_build_context       = il2cpp::GcHandle::Weak(context);
+    if (std::exchange(can_build_applied, false))
+      if (auto* retired = held_context.Get<InventorySectionContext>(); unity::Alive(retired))
+        retired->Sort();
+  }
+  const bool applied = context && enabled && toggle && can_build_on;
+  if (std::exchange(can_build_applied, applied) != applied && context)
+    context->Sort();
+}
+
+void ResetCanBuildFilter()
+{
+  can_build_toggle.Reset();
+  can_build_parent.Reset();
+  can_build_context.Reset();
+  can_build_on      = false;
+  can_build_failed  = false;
+  can_build_applied = false;
+}
+
+// --- Forbidden and Chaos Tech ---
+
+// The last binding candidate and the active screen, exact canvas context, and box it owns.
+il2cpp::GcHandle tech_observed_screen;
+il2cpp::GcHandle tech_screen;
+il2cpp::GcHandle tech_context;
+il2cpp::GcHandle tech_search_parent;
+il2cpp::GcHandle tech_search_box;
+// The active query, and whether the visible grid still needs its rebuild.
+std::string tech_query;
+bool        tech_refresh_pending = false;
+bool        tech_search_failed   = false;
+bool        tech_search_enabled  = true;
+// Tech names by item, built as the grid is filtered. The language only changes with a restart.
+std::unordered_map<int64_t, std::string> tech_names;
+// The context whose sorted list the search last trimmed. Weak: the screen owns it.
+il2cpp::GcHandle tech_trimmed_context;
+
+ForbiddenTechManagementViewController* TechScreen()
+{
+  auto* screen = tech_screen.Get<ForbiddenTechManagementViewController>();
+  return unity::Alive(screen) ? screen : nullptr;
+}
+
+unity::TMP_InputField* TechSearchBox()
+{
+  auto* box = tech_search_box.Get<unity::TMP_InputField>();
+  return unity::Alive(box) ? box : nullptr;
+}
+
+bool TechSearchOwns(ForbiddenTechManagementViewController* screen, ForbiddenTechManagementContext* context)
+{
+  return !ModSessionSuspended() && screen && tech_screen.Get() == screen && tech_context.Get() == context
+         && CanvasController::OnScreen(screen) && screen->CanvasContext() == context;
+}
+
+// The tech's name as its tile shows it: the screen's name text with the tech's loca id, or else the inventory's.
+const std::string& TechName(ForbiddenTechManagementViewController* screen, InventoryItem* item)
+{
+  const int64_t id = item->GetLocaId();
+  if (auto found = tech_names.find(id); found != tech_names.end())
+    return found->second;
+  std::string name;
+  auto*       locale  = screen ? screen->localeSettings() : nullptr;
+  auto*       context = locale ? locale->forbiddenTechNameContext() : nullptr;
+  if (const auto identifier = context ? context->Identifier() : std::string(); id > 0 && identifier.contains("{0}")) {
+    name = LocaleUtilities::Localize(identifier, context->Category(), il2cpp::Box(id));
+    // An unknown identifier localizes to itself.
+    auto key = identifier;
+    key.replace(key.find("{0}"), 3, std::to_string(id));
+    if (name == key)
+      name.clear();
+  }
+  if (name.empty()) {
+    auto* settings = InventoryItemLocaleSettings::SharedSettings();
+    if (auto* fallback = settings ? settings->GetNameContext(item, false) : nullptr)
+      name = il2cpp::ToUtf8(Localizer::Localise(fallback));
+  }
+  return tech_names.emplace(id, std::move(name)).first->second;
+}
+
+// Trims the techs the dropdown kept to those that match, in sorted order. The grid, the selection and the details
+// panel all index this list, so they stay in step.
+void FilterTech(ForbiddenTechManagementViewController* screen, ForbiddenTechManagementContext* context,
+                const ForbiddenTechListData& data, std::string_view query, bool restore_selection)
+{
+  auto list = il2cpp::GcHandle::Strong(data.sortedList);
+  auto raw  = il2cpp::GcHandle::Strong(data.rawList);
+  if (!list || !raw)
+    return;
+  auto*                       sorted = list.Get<il2cpp::List<InventoryItem*>>();
+  std::vector<InventoryItem*> matches;
+  std::vector<std::string>    sample;
+  const int32_t               count = sorted->Count();
+  auto*   selected       = data.currentIndex >= 0 && data.currentIndex < count ? (*sorted)[data.currentIndex] : nullptr;
+  int32_t selected_index = 0;
+  for (auto* tech : *sorted) {
+    const std::string* name = tech ? &TechName(screen, tech) : nullptr;
+    if (name && sample.size() < 3)
+      sample.push_back(*name);
+    // A tech without a name is kept, rather than hidden by a lookup that failed.
+    if (tech && (name->empty() || SearchMatches(*name, query))) {
+      if (tech == selected)
+        selected_index = static_cast<int32_t>(matches.size());
+      matches.push_back(tech);
+    }
+  }
+  static bool logged = false;
+  if (!std::exchange(logged, true))
+    spdlog::info("[TechSearch] kept {} of {} techs; names read include {}", matches.size(), count,
+                 SearchSample(sample));
+  if (!TechSearchOwns(screen, context) || !Config::Get().ui.tech_search || tech_query != query
+      || context->forbiddenTechList().sortedList != sorted)
+    return;
+  if (std::cmp_equal(matches.size(), count)) {
+    if (restore_selection && data.currentIndex < 0 && count > 0)
+      context->SetCurrentIndex(0);
+    return;
+  }
+  auto trimmed = il2cpp::GcHandle::Weak(context);
+  if (!trimmed)
+    return;
+  // Every tech stays in the raw list, which keeps them alive while the sorted copy is rebuilt.
+  tech_trimmed_context = std::move(trimmed);
+  sorted->Clear();
+  for (auto* tech : matches)
+    sorted->Add(tech);
+  // The stock context uses -1 for no selection and updates the details and HUD through this method.
+  context->SetCurrentIndex(matches.empty() ? -1 : selected_index);
+}
+
+void ForbiddenTechManagementContext_Sort_Hook(auto original, ForbiddenTechManagementContext* _this)
+{
+  // Stock Sort rebuilds the sorted view from its raw input and preserves the selected item when possible.
+  const bool was_trimmed = !ModSessionSuspended() && tech_trimmed_context.Get() == _this;
+  if (was_trimmed)
+    tech_trimmed_context.Reset();
+  original(_this);
+
+  if (ModSessionSuspended())
+    return;
+  auto*      screen = TechScreen();
+  const bool active = Config::Get().ui.tech_search && !tech_query.empty();
+  const auto query  = active && TechSearchOwns(screen, _this) ? tech_query : std::string{};
+  if (query.empty()) {
+    if (active && tech_context.Get() == _this)
+      tech_refresh_pending = true;
+    if (was_trimmed) {
+      const auto data = _this->forbiddenTechList();
+      if (data.currentIndex < 0 && data.sortedList && data.sortedList->Count() > 0)
+        _this->SetCurrentIndex(0);
+    }
+    return;
+  }
+  const auto data = _this->forbiddenTechList();
+  if (!data.rawList || !data.sortedList || data.rawList == data.sortedList) {
+    static bool warned = false;
+    if (!std::exchange(warned, true))
+      spdlog::warn("[TechSearch] the screen shows its tech list directly; not filtering it");
+    return;
+  }
+  FilterTech(screen, _this, data, query, was_trimmed);
+}
+
+// Puts the box left of the sort dropdown's button, at its height. The sort widget itself is far wider than the button.
+void PlaceTechSearchBox(ForbiddenTechManagementViewController* screen, unity::TMP_InputField* box)
+{
+  auto* sort      = screen->sortWidget();
+  auto* sort_rect = unity::Alive(sort) ? SearchRectOf(sort) : nullptr;
+  auto* box_rect  = SearchRectOf(box);
+  if (!sort_rect || !box_rect)
+    return;
+  auto*      dropdown      = sort->dropdown();
+  auto*      dropdown_rect = unity::Alive(dropdown) ? SearchRectOf(dropdown) : nullptr;
+  auto*      button_rect   = dropdown_rect ? dropdown_rect : sort_rect;
+  const auto button_area   = button_rect->rect();
+  const auto sort_area     = sort_rect->rect();
+  const auto button_left   = sort_rect->InverseTransformPoint(
+      button_rect->TransformPoint({button_area.x, button_area.y + button_area.height / 2.0f, 0.0f}));
+  const float height = button_area.height;
+  // Anchored at the sort widget's centre.
+  box_rect->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f}, {kSearchBoxHeights * height, height},
+                  {button_left.x - (sort_area.x + sort_area.width / 2.0f) - kArtifactSearchGap,
+                   button_left.y - (sort_area.y + sort_area.height / 2.0f)});
+}
+
+void ShowTechSearchBox(unity::TMP_InputField* box, bool show)
+{
+  if (auto* object = box ? box->gameObject() : nullptr;
+      unity::Alive(object) && object->Get<"activeSelf", bool>() != show)
+    object->SetActive(show);
+}
+
+void RetireTechSearch()
+{
+  auto box     = il2cpp::GcHandle::Strong(TechSearchBox());
+  auto trimmed = il2cpp::GcHandle::Strong(tech_trimmed_context.Get());
+  tech_screen.Reset();
+  tech_context.Reset();
+  tech_search_parent.Reset();
+  tech_search_box.Reset();
+  tech_query.clear();
+  tech_names.clear();
+  tech_search_failed   = false;
+  tech_refresh_pending = false;
+  ShowTechSearchBox(box.Get<unity::TMP_InputField>(), false);
+  // Clear the old context's filter before another context can publish results.
+  if (!ModSessionSuspended() && trimmed && trimmed.Get() == tech_trimmed_context.Get())
+    trimmed.Get<ForbiddenTechManagementContext>()->Sort();
+}
+
+void ForbiddenTechManagementViewController_OnDidBindCanvasContext_Hook(auto                                   original,
+                                                                       ForbiddenTechManagementViewController* _this)
+{
+  if (!ModSessionSuspended() && tech_screen.Get() == _this)
+    RetireTechSearch();
+  original(_this);
+  if (!ModSessionSuspended())
+    tech_observed_screen = il2cpp::GcHandle::Weak(_this);
+}
+
+void ForbiddenTechManagementViewController_OnAboutToReleaseCanvasContext_Hook(
+    auto original, ForbiddenTechManagementViewController* _this)
+{
+  if (!ModSessionSuspended()) {
+    if (tech_screen.Get() == _this)
+      RetireTechSearch();
+    if (tech_observed_screen.Get() == _this)
+      tech_observed_screen.Reset();
+  }
+  original(_this);
+}
+
+bool InstallTechSearch()
+{
+  using Context = ForbiddenTechManagementContext::Class;
+  using Screen  = ForbiddenTechManagementViewController::Class;
+  il2cpp::HookSet hooks("TechSearch");
+  IL2CPP_STAGE_AT(hooks, SearchHookEntry<Context>(Context::Method<void()>("Sort")),
+                  ForbiddenTechManagementContext_Sort_Hook);
+  IL2CPP_STAGE_AT(hooks, SearchHookEntry<Screen>(Screen::Method<void()>("OnDidBindCanvasContext")),
+                  ForbiddenTechManagementViewController_OnDidBindCanvasContext_Hook);
+  IL2CPP_STAGE_AT(hooks, SearchHookEntry<Screen>(Screen::Method<void()>("OnAboutToReleaseCanvasContext")),
+                  ForbiddenTechManagementViewController_OnAboutToReleaseCanvasContext_Hook);
+  return hooks.Commit();
+}
+
+// Follows the box's text, and the setting, while the screen is on screen.
+void TechSearchFrame()
+{
+  if (ModSessionSuspended())
+    return;
+  auto* screen = TechScreen();
+  if (!screen || !CanvasController::OnScreen(screen))
+    screen = tech_observed_screen.Get<ForbiddenTechManagementViewController>();
+  if (!unity::Alive(screen) || !CanvasController::OnScreen(screen))
+    return;
+  auto  root    = il2cpp::GcHandle::Strong(screen);
+  auto* context = root ? screen->CanvasContext() : nullptr;
+  if (!context)
+    return;
+  if (screen != tech_screen.Get() || context != tech_context.Get()) {
+    RetireTechSearch();
+    if (ModSessionSuspended() || !unity::Alive(screen) || screen->CanvasContext() != context)
+      return;
+    tech_screen  = il2cpp::GcHandle::Weak(screen);
+    tech_context = il2cpp::GcHandle::Weak(context);
+  }
+
+  const bool enabled = Config::Get().ui.tech_search;
+  auto*      sort    = screen->sortWidget();
+  auto*      parent  = unity::Alive(sort) ? SearchRectOf(sort) : nullptr;
+  if (enabled != std::exchange(tech_search_enabled, enabled))
+    tech_search_failed = false;
+  if (parent != tech_search_parent.Get()) {
+    ShowTechSearchBox(TechSearchBox(), false);
+    tech_search_box.Reset();
+    tech_search_parent = il2cpp::GcHandle::Weak(parent);
+    tech_search_failed = false;
+  }
+  auto* box = TechSearchBox();
+  if (!box && parent) {
+    box = FindSearchControl<unity::TMP_InputField>(parent, kSearchBoxName);
+    if (enabled && !box && !std::exchange(tech_search_failed, true)) {
+      const char* failure = nullptr;
+      box                 = CreateSearchBox(parent, failure);
+      if (!box) {
+        static bool warned = false;
+        if (!std::exchange(warned, true))
+          spdlog::warn("[TechSearch] no search box: {}", failure);
+      }
+    }
+    if (box) {
+      tech_search_box = il2cpp::GcHandle::Weak(box);
+      box->SetText("");
+    }
+  }
+  ShowTechSearchBox(box, enabled);
+  if (enabled && box)
+    PlaceTechSearchBox(screen, box);
+  if (!TechSearchOwns(screen, context))
+    return;
+  const auto text  = enabled && box ? box->text() : std::string{};
+  const auto query = StripAsciiWhitespace(text);
+  if (tech_query != query) {
+    tech_query.assign(query);
+    tech_refresh_pending = true;
+  }
+  if (std::exchange(tech_refresh_pending, false) && !screen->TrySortAndRegenerateList()
+      && TechSearchOwns(screen, context))
+    tech_refresh_pending = true;
+}
+
+void ResetTechSearch()
+{
+  tech_observed_screen.Reset();
+  tech_screen.Reset();
+  tech_context.Reset();
+  tech_search_parent.Reset();
+  tech_search_box.Reset();
+  tech_trimmed_context.Reset();
+  tech_query.clear();
+  tech_refresh_pending = false;
+  tech_search_failed   = false;
+  tech_search_enabled  = true;
+  tech_names.clear();
+}
+} // namespace
+
+void StoreSearchRegenerated(ShopListScrollerViewController* store)
+{
+  if (!store_search_installed || ModSessionSuspended())
+    return;
+  store_probe_retry_frames = 0;
+  const auto query         = Config::Get().ui.store_search && IsCurrentStoreList(store) ? store_query : std::string{};
+  const bool applied       = query.empty() || FilterStore(store, query);
+  if (ModSessionSuspended())
+    return;
+  const auto owner = std::ranges::find_if(
+      store_lists, [store](const StoreSearchList& entry) { return entry.controller.Get() == store; });
+  if (owner == store_lists.end()) {
+    store_lists.push_back({il2cpp::GcHandle::Weak(store), query, applied ? 0 : kStoreFilterRetryFrames});
+  } else {
+    if (applied || owner->last_query != query)
+      owner->attempts = 0;
+    owner->last_query   = query;
+    owner->retry_frames = !applied && owner->attempts < kStoreFilterAttempts ? kStoreFilterRetryFrames : 0;
+  }
+}
+
+// Focuses the search box the mod added to whichever screen is showing.
+bool FocusModSearchBox()
+{
+  const auto focus = [](il2cpp::Object* screen, unity::TMP_InputField* box) {
+    if (!box || !unity::ActiveAndEnabled(box) || !CanvasController::OnScreen(screen->As<unity::Behaviour>()))
+      return false;
+    ActivateModSearchBox(box);
+    return true;
+  };
+  if (auto* gallery = ArtifactGallery(); gallery && focus(gallery, ArtifactSearchBox()))
+    return true;
+  if (auto* panel = ExocompPanel(); panel && focus(panel, ExocompSearchBox()))
+    return true;
+  if (auto* store = StoreScreen(); store && focus(store, StoreSearchBox()))
+    return true;
+  auto* tech = TechScreen();
+  return tech && focus(tech, TechSearchBox());
+}
+
+const Feature kArtifactSearch{"ArtifactSearch",    &Config::Patches::artifactsearchhooks, InstallArtifactSearch,
+                              ArtifactSearchFrame, InstallRequirement::kOptional,         ResetArtifactSearch};
+const Feature kExocompSearch{"ExocompSearch",    &Config::Patches::exocompsearchhooks, InstallExocompSearch,
+                             ExocompSearchFrame, InstallRequirement::kOptional,        ResetExocompSearch};
+const Feature kCanBuildFilter{"CanBuildFilter",    &Config::Patches::canbuildfilterhooks, InstallCanBuildFilter,
+                              CanBuildFilterFrame, InstallRequirement::kOptional,         ResetCanBuildFilter};
+const Feature kTechSearch{"TechSearch",    &Config::Patches::techsearchhooks, InstallTechSearch,
+                          TechSearchFrame, InstallRequirement::kOptional,     ResetTechSearch};
+const Feature kStoreSearch{"StoreSearch",    &Config::Patches::storesearchhooks, InstallStoreSearch,
+                           StoreSearchFrame, InstallRequirement::kOptional,      ResetStoreSearch};

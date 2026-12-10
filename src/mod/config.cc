@@ -39,16 +39,19 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"actionqueuerecoveryhooks", &Config::Patches::actionqueuerecoveryhooks},
     {"alliancegamesstorehooks", &Config::Patches::alliancegamesstorehooks},
     {"artifactexchangehooks", &Config::Patches::artifactexchangehooks},
+    {"artifactsearchhooks", &Config::Patches::artifactsearchhooks},
     {"audioeventhooks", &Config::Patches::audioeventhooks},
     {"basecardhooks", &Config::Patches::basecardhooks},
     {"battlelogsummaryhooks", &Config::Patches::battlelogsummaryhooks},
     {"bufffixhooks", &Config::Patches::bufffixhooks},
+    {"canbuildfilterhooks", &Config::Patches::canbuildfilterhooks},
     {"cargoformathooks", &Config::Patches::cargoformathooks},
     {"chatpatches", &Config::Patches::chatpatches},
     {"chattitledisplayhooks", &Config::Patches::chattitledisplayhooks},
     {"dailyfactionbulkclaimhooks", &Config::Patches::dailyfactionbulkclaimhooks},
     {"diplomacymarkerhooks", &Config::Patches::diplomacymarkerhooks},
     {"doubleclickassignshiphooks", &Config::Patches::doubleclickassignshiphooks},
+    {"exocompsearchhooks", &Config::Patches::exocompsearchhooks},
     {"forbiddentechconfirmhooks", &Config::Patches::forbiddentechconfirmhooks},
     {"forbiddentechshipnamehooks", &Config::Patches::forbiddentechshipnamehooks},
     {"freeresizehooks", &Config::Patches::freeresizehooks},
@@ -79,8 +82,10 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"rewardtooltipprogresshooks", &Config::Patches::rewardtooltipprogresshooks},
     {"runtimeconfighooks", &Config::Patches::runtimeconfighooks},
     {"shiptechindicatorhooks", &Config::Patches::shiptechindicatorhooks},
+    {"storesearchhooks", &Config::Patches::storesearchhooks},
     {"syncpatches", &Config::Patches::syncpatches},
     {"systemshipcounterhooks", &Config::Patches::systemshipcounterhooks},
+    {"techsearchhooks", &Config::Patches::techsearchhooks},
     {"tempcrashfixes", &Config::Patches::tempcrashfixes},
     {"testpatches", &Config::Patches::testpatches},
     {"thinqueueprotectionhooks", &Config::Patches::thinqueueprotectionhooks},
@@ -1121,6 +1126,11 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "dock_syncmanagement", u.dock_syncmanagement);
   // A present canonical key wins even when malformed; vars record only the canonical name.
   r.ReadRenamed("ui", "focus_search", "patches", "focussearch", u.focus_search);
+  r.Read("ui", "artifact_search", u.artifact_search);
+  r.Read("ui", "exocomp_search", u.exocomp_search);
+  r.Read("ui", "store_search", u.store_search);
+  r.Read("ui", "ship_can_build", u.ship_can_build);
+  r.Read("ui", "tech_search", u.tech_search);
   r.ReadRenamed("ui", "format_cargo_values", "cargo_format", u.format_cargo_values);
   r.Read("ui", "highlight_opc_fleets", u.highlight_opc_fleets);
   r.Read("ui", "fleet_hud_opc_eta", u.fleet_hud_opc_eta);

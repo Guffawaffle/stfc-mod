@@ -412,6 +412,10 @@ rewardtooltipprogresshooks = true
 # Enable recovery of interrupted action queues.
 actionqueuerecoveryhooks = true
 artifactexchangehooks = true
+
+# Enable the Artifact Gallery search box and Hide max checkbox.
+artifactsearchhooks = true
+
 audioeventhooks = true
 
 # Enable the buff fixes
@@ -431,6 +435,16 @@ dailyfactionbulkclaimhooks = true
 # Use round alliance diplomacy badges on labels in System and Galaxy views.
 diplomacymarkerhooks = true
 doubleclickassignshiphooks = true
+
+# Enable the Exocomps search box.
+exocompsearchhooks = true
+# Enable the store search box.
+storesearchhooks = true
+# Enable the Can build checkbox on ship construction.
+canbuildfilterhooks = true
+# Enable the Forbidden Tech and Chaos Tech search box.
+techsearchhooks = true
+
 forbiddentechconfirmhooks = true
 forbiddentechshipnamehooks = true
 freeresizehooks = true
@@ -1083,6 +1097,17 @@ disable_exchange_all = false
 
 # Hide damaged ships' ordinary Instant Repair button. Arena repairs, normal Repair and in-progress speedups remain available.
 hide_instant_repair_button = false
+
+# Add a name search box and a Hide max checkbox to the Artifact Gallery.
+artifact_search = true
+# Add a name search box to the owned exocomps on the Exocomps screen.
+exocomp_search = true
+# Add a name search box to the stores, such as the faction and Alliance Tournaments stores.
+store_search = true
+# Add a "Can build" checkbox to ship construction for hulls with all their blueprints or schematics.
+ship_can_build = true
+# Add a name search box to the Forbidden Tech and Chaos Tech screen.
+tech_search = true
 
 # Enable the shortcut that focuses the search box on supported screens
 focus_search = true

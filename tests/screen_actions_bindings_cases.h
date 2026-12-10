@@ -4,6 +4,10 @@
 // Native section changes, Canvas visibility and Button.Press are counted substitutes, not Unity UI qualification.
 #include "../src/mod/features/screens.cc"
 
+// These fixtures exercise the game's own search fields. No mod-created field is visible.
+bool FocusModSearchBox()
+{ return false; }
+
 namespace
 {
 struct ScreenActionsController {
