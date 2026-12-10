@@ -38,6 +38,7 @@ struct HavenOrbitState {
   float               x             = 0;
   float               y             = 0;
   bool                dragging      = false;
+  bool                widget_drag   = false;
   OrbitFrameProvider* scoped_source = nullptr;
   OrbitFrameProvider* scoped_target = nullptr;
 };
@@ -100,6 +101,43 @@ void HavenOrbitFrame()
     (void)HavenOrbitClear();
 }
 
+void UpdateHavenOrbitInput(HavenOrbitState& state, float native_pitch)
+{
+  namespace binding   = haven_orbit_binding;
+  const auto focused = unity::Application::Class::TryCall<"get_isFocused", bool>();
+  const bool input   = focused && focused.value && !unity::Key::IsInputFocused();
+  const auto held_key = state.dragging && state.widget_drag ? binding::IsMiddleButton : nullptr;
+  const bool held     = input && Shortcut::IsPressedWhen(Action::kHavenOrbitDrag, held_key);
+  // A reset press ends the old drag even when the pointer blocks the reset itself.
+  const bool reset      = input && Shortcut::IsDown(Action::kHavenOrbitReset);
+  const bool continuing = held && state.dragging && !reset;
+  state.dragging        = false;
+  if ((!held && !reset) || !binding::PlacementClear())
+    return;
+  if (reset) {
+    if (Shortcut::IsDownWhen(Action::kHavenOrbitReset, binding::OrbitPressAllowed))
+      state.yaw = state.tilt = 0;
+    return;
+  }
+  const auto over = binding::PointerOverUi();
+  if (!over
+      || (!continuing
+          && !Shortcut::IsDownWhen(Action::kHavenOrbitDrag, over.value ? binding::WidgetOrbitPressAllowed : nullptr)))
+    return;
+  const auto position = unity::Input::TryMousePosition();
+  if (!position || !std::isfinite(position.value.x) || !std::isfinite(position.value.y))
+    return;
+  if (continuing) {
+    ApplyOrbitDrag(state.yaw, state.tilt, position.value.x - state.x, position.value.y - state.y, 5.0f - native_pitch,
+                   90.0f - native_pitch);
+  }
+  state.x        = position.value.x;
+  state.y        = position.value.y;
+  state.dragging = true;
+  if (!continuing)
+    state.widget_drag = over.value;
+}
+
 bool HavenOrbitPrepare(BlendFrameProvider* blend)
 {
   auto&      state = HavenOrbit();
@@ -151,32 +189,8 @@ bool HavenOrbitPrepare(BlendFrameProvider* blend)
     state.target = {std::move(target_root), yaw_b.value, *pitch_b};
   }
   if (frame != state.frame) {
-    state.frame        = frame;
-    const auto focused = unity::Application::Class::TryCall<"get_isFocused", bool>();
-    const bool input   = focused && focused.value && !unity::Key::IsInputFocused();
-    const bool held    = input && Shortcut::IsPressed(Action::kHavenOrbitDrag);
-    const bool reset   = input && Shortcut::IsDown(Action::kHavenOrbitReset);
-    if (!held && !reset) {
-      state.dragging = false;
-    } else if (!haven_orbit_binding::PointerAvailable(state.dragging && held && !reset)) {
-      state.dragging = false; // A blocked UI start must wait for a fresh press.
-    } else if (reset) {
-      state.yaw = state.tilt = 0;
-      state.dragging         = false;
-    } else {
-      const auto position = unity::Input::TryMousePosition();
-      if (!position || !std::isfinite(position.value.x) || !std::isfinite(position.value.y)) {
-        state.dragging = false;
-      } else {
-        if (state.dragging) {
-          ApplyOrbitDrag(state.yaw, state.tilt, position.value.x - state.x, position.value.y - state.y,
-                         5.0f - *pitch_a, 90.0f - *pitch_a);
-        }
-        state.x        = position.value.x;
-        state.y        = position.value.y;
-        state.dragging = state.dragging || Shortcut::IsDown(Action::kHavenOrbitDrag);
-      }
-    }
+    state.frame = frame;
+    UpdateHavenOrbitInput(state, *pitch_a);
   }
   state.scoped_source = source;
   state.scoped_target = target;

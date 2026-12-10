@@ -544,6 +544,7 @@ struct StationCameraState {
   il2cpp::GcHandle    blend;
   station_camera::View view;
   bool                 dragging = false;
+  bool                 widget_drag = false;
   unity::Vector2       pointer{};
   int32_t              frame = -1;
 };
@@ -585,21 +586,26 @@ void StationCameraInput(StationCameraState& state, unity::Quaternion native)
     state.dragging = false;
     return;
   }
+  namespace input       = haven_orbit_binding;
   const bool reset      = Shortcut::IsDown(Action::kHavenOrbitReset);
-  const bool held       = !reset && Shortcut::IsPressed(Action::kHavenOrbitDrag);
+  const auto held_key   = state.dragging && state.widget_drag ? input::IsMiddleButton : nullptr;
+  const bool held       = !reset && Shortcut::IsPressedWhen(Action::kHavenOrbitDrag, held_key);
   const bool continuing = held && state.dragging;
   state.dragging        = false;
   if (!held && !reset)
     return;
   auto* tutorial = Hub::Tutorial();
-  if (!tutorial || !tutorial->IsSceneInputAllowed() || !ShortcutsManager::CanUseShortcuts()
-      || !haven_orbit_binding::PointerClearOfUi(continuing))
+  if (!tutorial || !tutorial->IsSceneInputAllowed() || !ShortcutsManager::CanUseShortcuts())
     return;
   if (reset) {
-    state.view = {};
+    if (Shortcut::IsDownWhen(Action::kHavenOrbitReset, input::OrbitPressAllowed))
+      state.view = {};
     return;
   }
-  if (!continuing && !Shortcut::IsDown(Action::kHavenOrbitDrag))
+  const auto over = input::PointerOverUi();
+  if (!over
+      || (!continuing
+          && !Shortcut::IsDownWhen(Action::kHavenOrbitDrag, over.value ? input::WidgetOrbitPressAllowed : nullptr)))
     return;
   const auto position = unity::Input::TryMousePosition();
   if (!position || !HavenFinite(position.value.x, position.value.y))
@@ -607,6 +613,8 @@ void StationCameraInput(StationCameraState& state, unity::Quaternion native)
   const unity::Vector2 delta{position.value.x - state.pointer.x, position.value.y - state.pointer.y};
   state.pointer  = {position.value.x, position.value.y};
   state.dragging = true;
+  if (!continuing)
+    state.widget_drag = over.value;
   if (continuing && HavenFinite(delta.x, delta.y) && (delta.x != 0 || delta.y != 0))
     state.view.DragOrbit(delta, native);
 }

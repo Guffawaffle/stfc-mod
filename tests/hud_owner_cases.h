@@ -466,25 +466,7 @@ void StationRadiusCases(std::string_view mode)
   run();
   native();
   // Exercise the shared output hook with real input state transitions and the measured station endpoints.
-  auto& application = Define("UnityEngine", "Application", IL2CPP_TYPE_CLASS, &object_class);
-  AddMethod(application, "get_isFocused", reinterpret_cast<void*>(&HavenFixtureFocused), T(bool_class), {},
-            METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
-  AddMethod(event_system_class, "IsPointerOverGameObject", reinterpret_cast<void*>(&HavenFixtureOverUI), T(bool_class),
-            {T(int_class)});
-  auto&               tutorial = Define("Digit.Prime.Tutorial", "TutorialManager", IL2CPP_TYPE_CLASS, &object_class);
-  static Il2CppObject station_tutorial{};
-  station_tutorial.klass = &tutorial.klass;
-  auto* get_tutorial     = +[](const MethodInfo*) { return &station_tutorial; };
-  auto& tutorial_getter  = AddMethod(hub, "get_TutorialManager", reinterpret_cast<void*>(get_tutorial), T(tutorial), {},
-                                     METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
-  AddProperty(hub, "TutorialManager", &tutorial_getter);
-  auto* allow_scene = +[](Il2CppObject*, const MethodInfo*) { return true; };
-  AddMethod(tutorial, "IsSceneInputAllowed", reinterpret_cast<void*>(allow_scene), T(bool_class), {});
-  auto& shortcuts   = Define("Digit.Prime.GameInput", "ShortcutsManager", IL2CPP_TYPE_CLASS, &component_class);
-  auto* allow_keys  = +[](const MethodInfo*) { return true; };
-  auto& keys_getter = AddMethod(shortcuts, "get_CanUseShortcuts", reinterpret_cast<void*>(allow_keys), T(bool_class),
-                                {}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
-  AddProperty(shortcuts, "CanUseShortcuts", &keys_getter);
+  SetUpStationCameraInput(hub);
   selected                             = nullptr;
   has_event_system                     = true;
   interior_zoom_installed              = true;

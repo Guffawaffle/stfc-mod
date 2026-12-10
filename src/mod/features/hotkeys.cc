@@ -122,7 +122,7 @@ bool SettingShortcuts()
       return true;
     }
   }
-  const auto icon_scale_available = [] {
+  const auto icon_scale_available = [](unity::KeyCode) {
     const auto context = CurrentUiScaleContext();
     return context.group == UiScaleGroup::Hud && context.section == static_cast<int32_t>(SectionID::Navigation_System)
            && std::ranges::any_of(FeatureInstallations(), [](const FeatureInstallation& feature) {

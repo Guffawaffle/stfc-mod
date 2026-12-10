@@ -203,7 +203,7 @@ bool ModifiersHeld(const KeyChord& chord)
 template <bool (*KeyState)(unity::KeyCode), bool ExtraShift = false>
 bool Matches(Action action, bool allow_mouse = true,
              Shortcut::TextInputPolicy text_input = Shortcut::TextInputPolicy::SuppressKeyboard,
-             bool (*eligible)()                   = nullptr)
+             bool (*eligible)(unity::KeyCode)     = nullptr)
 {
   // Dispatch matches every frame, including released frames where no chord reaches its ownership check.
   PruneReleasedKeys();
@@ -233,8 +233,8 @@ bool Matches(Action action, bool allow_mouse = true,
       if (!ModifiersHeld(chord))
         continue;
     }
-    if (eligible && !eligible())
-      return false;
+    if (eligible && !eligible(resolved.key))
+      continue;
     const bool mouse = chord.key >= unity::KeyCode::Mouse0 && chord.key <= unity::KeyCode::Mouse6;
     if (!mouse && text_input == Shortcut::TextInputPolicy::SuppressKeyboard) {
       if (std::ranges::contains(typing_keys, resolved.key))
@@ -573,12 +573,18 @@ bool HasBinding(Action action)
 }
 
 bool IsPressed(Action action)
-{ return !capture_guard.BlocksShortcuts() && Matches<unity::Key::Pressed>(action); }
+{ return IsPressedWhen(action, nullptr); }
+
+bool IsPressedWhen(Action action, bool (*eligible)(unity::KeyCode))
+{
+  return !capture_guard.BlocksShortcuts()
+         && Matches<unity::Key::Pressed>(action, true, TextInputPolicy::SuppressKeyboard, eligible);
+}
 
 bool IsDown(Action action)
 { return !capture_guard.BlocksShortcuts() && Matches<unity::Key::Down>(action); }
 
-bool IsDownWhen(Action action, bool (*eligible)())
+bool IsDownWhen(Action action, bool (*eligible)(unity::KeyCode))
 {
   return !capture_guard.BlocksShortcuts()
          && Matches<unity::Key::Down>(action, true, TextInputPolicy::SuppressKeyboard, eligible);

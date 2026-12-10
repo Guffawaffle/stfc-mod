@@ -324,18 +324,6 @@ inline bool ReconcileSelection(ChatMessageListLocalViewController* receiver, boo
 
 namespace chat_pointer
 {
-template <typename Owner> il2cpp::CallResult<bool> Under(unity::GameObject* object)
-{
-  auto* type = Owner::Class::TypeObject();
-  if (!type)
-    return {};
-  const auto owner =
-      object->TryCall<"GetComponentInParent", unity::Component*(Il2CppReflectionType*, bool)>(type, false);
-  if (!owner || (owner.value && !owner.value->template Is<Owner>()))
-    return {};
-  return {true, owner.value != nullptr};
-}
-
 inline il2cpp::CallResult<bool> OwnsPointer()
 {
   auto hit = ui_pointer::TopObject();
@@ -344,13 +332,13 @@ inline il2cpp::CallResult<bool> OwnsPointer()
   if (!hit.value)
     return {true, false};
   auto*      object   = hit.value.Get<unity::GameObject>();
-  const auto messages = Under<ChatMessageListLocalViewController>(object);
+  const auto messages = ui_pointer::Under<ChatMessageListLocalViewController>(object);
   if (!messages || messages.value)
     return messages;
-  const auto preview = Under<ChatPreviewController>(object);
+  const auto preview = ui_pointer::Under<ChatPreviewController>(object);
   if (!preview || preview.value)
     return preview;
-  return Under<FullScreenChatViewController>(object);
+  return ui_pointer::Under<FullScreenChatViewController>(object);
 }
 } // namespace chat_pointer
 

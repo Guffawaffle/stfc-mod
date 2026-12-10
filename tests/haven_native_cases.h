@@ -8,12 +8,17 @@
 namespace haven_fixture_shortcuts
 {
 inline bool   bound = true, held = false, down = false, reset = false;
+inline unity::KeyCode drag_held_key = unity::KeyCode::Mouse2;
 inline bool   HasBinding(Action)
 { return bound; }
 inline bool IsPressed(Action action)
 { return action == Action::kHavenOrbitDrag && held; }
+inline bool IsPressedWhen(Action action, bool (*eligible)(unity::KeyCode))
+{ return IsPressed(action) && (!eligible || eligible(drag_held_key)); }
 inline bool IsDown(Action action)
 { return action == Action::kHavenOrbitDrag ? down : action == Action::kHavenOrbitReset && reset; }
+inline bool IsDownWhen(Action action, bool (*eligible)(unity::KeyCode))
+{ return IsDown(action) && (!eligible || eligible(unity::KeyCode::Mouse2)); }
 } // namespace haven_fixture_shortcuts
 #define Shortcut haven_fixture_shortcuts
 #include "../src/mod/features/haven.cc"
@@ -364,27 +369,53 @@ bool HavenFixtureOverUI(Il2CppObject*, int32_t pointer, const MethodInfo*)
     throw Il2CppExceptionWrapper(&thrown);
   return haven_fixture_ui;
 }
+void SetUpStationCameraInput(FakeClass& hub)
+{
+  auto& application = Define("UnityEngine", "Application", IL2CPP_TYPE_CLASS, &object_class);
+  AddMethod(application, "get_isFocused", reinterpret_cast<void*>(&HavenFixtureFocused), T(bool_class), {},
+            METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddMethod(event_system_class, "IsPointerOverGameObject", reinterpret_cast<void*>(&HavenFixtureOverUI), T(bool_class),
+            {T(int_class)});
+  auto&               tutorial = Define("Digit.Prime.Tutorial", "TutorialManager", IL2CPP_TYPE_CLASS, &object_class);
+  static Il2CppObject station_tutorial{};
+  station_tutorial.klass = &tutorial.klass;
+  auto* get_tutorial     = +[](const MethodInfo*) { return &station_tutorial; };
+  auto& tutorial_getter  = AddMethod(hub, "get_TutorialManager", reinterpret_cast<void*>(get_tutorial), T(tutorial), {},
+                                     METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddProperty(hub, "TutorialManager", &tutorial_getter);
+  auto* allow_scene = +[](Il2CppObject*, const MethodInfo*) { return true; };
+  AddMethod(tutorial, "IsSceneInputAllowed", reinterpret_cast<void*>(allow_scene), T(bool_class), {});
+  auto& shortcuts   = Define("Digit.Prime.GameInput", "ShortcutsManager", IL2CPP_TYPE_CLASS, &component_class);
+  auto* allow_keys  = +[](const MethodInfo*) { return true; };
+  auto& keys_getter = AddMethod(shortcuts, "get_CanUseShortcuts", reinterpret_cast<void*>(allow_keys), T(bool_class),
+                                {}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddProperty(shortcuts, "CanUseShortcuts", &keys_getter);
+}
+void SetUpHavenPlacement()
+{
+  auto& starbase = Define("Digit.Prime.PlanetaryBase.PlanetaryStarbase", "PlanetaryStarbaseManager", IL2CPP_TYPE_CLASS,
+                          &object_class);
+  AddMethod(starbase, "get_Instance", reinterpret_cast<void*>(&HavenFixtureStarbase), T(starbase), {},
+            METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddMethod(starbase, "get_HasActivePlacement", reinterpret_cast<void*>(&HavenFixturePlacement), T(bool_class), {});
+  haven_fixture_starbase.klass = &starbase.klass;
+}
 void HavenOrbitCases()
 {
   HavenFixtureGeometry scene("haven-orbit-native");
   auto&                hub      = Define("Digit.Client.Core", "Hub", IL2CPP_TYPE_CLASS, &object_class);
   auto&                sections = Define("Digit.Client.Sections", "SectionManager", IL2CPP_TYPE_CLASS, &object_class);
-  auto& starbase = Define("Digit.Prime.PlanetaryBase.PlanetaryStarbase", "PlanetaryStarbaseManager", IL2CPP_TYPE_CLASS,
-                          &object_class);
   auto& application  = Define("UnityEngine", "Application", IL2CPP_TYPE_CLASS, &object_class);
   auto& get_sections = AddMethod(hub, "get_SectionManager", reinterpret_cast<void*>(&HavenFixtureSections), T(sections),
                                  {}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
   AddProperty(hub, "SectionManager", &get_sections);
   AddMethod(sections, "get_CurrentSection", reinterpret_cast<void*>(&HavenFixtureSection), T(int_class), {});
-  AddMethod(starbase, "get_Instance", reinterpret_cast<void*>(&HavenFixtureStarbase), T(starbase), {},
-            METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
-  AddMethod(starbase, "get_HasActivePlacement", reinterpret_cast<void*>(&HavenFixturePlacement), T(bool_class), {});
+  SetUpHavenPlacement();
   AddMethod(application, "get_isFocused", reinterpret_cast<void*>(&HavenFixtureFocused), T(bool_class), {},
             METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
   AddMethod(event_system_class, "IsPointerOverGameObject", reinterpret_cast<void*>(&HavenFixtureOverUI), T(bool_class),
             {T(int_class)});
   haven_fixture_sections.klass       = &sections.klass;
-  haven_fixture_starbase.klass       = &starbase.klass;
   auto* blend                        = reinterpret_cast<BlendFrameProvider*>(&scene.blend);
   auto* close_provider               = reinterpret_cast<OrbitFrameProvider*>(&scene.close_provider);
   auto* far_provider                 = reinterpret_cast<OrbitFrameProvider*>(&scene.far_provider);

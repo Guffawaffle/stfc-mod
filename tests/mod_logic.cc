@@ -1347,9 +1347,24 @@ void Matching()
   Hold({});
   Check(!Shortcut::IsPressed(Action::kMoveDown), "released key");
 
+  Load("[shortcuts]\nhaven_orbit_drag = 'MOUSE0|MOUSE2'\n");
+  const auto middle_only = [](unity::KeyCode key) { return key == unity::KeyCode::Mouse2; };
+  Hold({unity::KeyCode::Mouse0});
+  Check(!Shortcut::IsDownWhen(Action::kHavenOrbitDrag, middle_only),
+        "an eligible middle binding does not admit a matching primary mouse press");
+  Hold({});
+  Hold({unity::KeyCode::Mouse0, unity::KeyCode::Mouse2});
+  Check(Shortcut::IsDownWhen(Action::kHavenOrbitDrag, middle_only),
+        "a rejected primary mouse chord does not mask an eligible middle mouse chord");
+  Check(Shortcut::IsPressedWhen(Action::kHavenOrbitDrag, middle_only), "the middle drag chord is held");
+  Hold({unity::KeyCode::Mouse0});
+  Check(Shortcut::IsPressed(Action::kHavenOrbitDrag) && !Shortcut::IsPressedWhen(Action::kHavenOrbitDrag, middle_only),
+        "a held primary alternative cannot satisfy the middle-button drag filter");
+  Hold({});
+
   Load("");
   Hold({unity::KeyCode::LeftShift, unity::KeyCode::PageUp});
-  Check(!Shortcut::IsDownWhen(Action::kUiShipIconScaleUp, [] { return false; })
+  Check(!Shortcut::IsDownWhen(Action::kUiShipIconScaleUp, [](unity::KeyCode) { return false; })
             && !Shortcut::Owns(unity::KeyCode::PageUp),
         "an out-of-context icon shortcut does not claim its physical key");
   Check(Shortcut::IsPressed(Action::kUiShipIconScaleUp) && !Shortcut::IsPressed(Action::kUiScaleUp)

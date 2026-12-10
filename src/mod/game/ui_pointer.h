@@ -14,6 +14,13 @@ namespace detail
 {
   using Raycasts = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "RaycastExtensions">;
   using Raycast  = il2cpp::Class<"UnityEngine.UI", "UnityEngine.EventSystems", "RaycastResult">;
+  struct InputModule : unity::Behaviour {
+    using Class = il2cpp::Class<"UnityEngine.UI", "UnityEngine.EventSystems", "BaseInputModule">;
+  };
+  struct PointerInputModule : InputModule {
+    using Class = il2cpp::Class<"UnityEngine.UI", "UnityEngine.EventSystems", "PointerInputModule">;
+  };
+
   struct Api {
     il2cpp::Method    raycast;
     const MethodInfo *count = nullptr, *item = nullptr;
@@ -72,6 +79,18 @@ namespace detail
 inline bool Available()
 { return detail::Native().ready; }
 
+template <typename Owner> il2cpp::CallResult<bool> Under(unity::GameObject* object)
+{
+  auto* type = Owner::Class::TypeObject();
+  if (!type)
+    return {};
+  const auto owner =
+      object->TryCall<"GetComponentInParent", unity::Component*(Il2CppReflectionType*, bool)>(type, false);
+  if (!owner || (owner.value && !owner.value->template Is<Owner>()))
+    return {};
+  return {true, owner.value != nullptr};
+}
+
 // Successful empty custody means no hit. Failed observation remains distinct, never a fabricated empty scene.
 inline il2cpp::CallResult<il2cpp::GcHandle> TopObject()
 {
@@ -115,5 +134,33 @@ inline il2cpp::CallResult<il2cpp::GcHandle> TopObject()
   if (target && !object)
     return {};
   return {true, std::move(object)};
+}
+
+// A successful empty raycast can disagree with the input module's pointer-over-UI state. Read the mouse
+// target from that same module without sending events or overriding a nonempty current raycast.
+inline il2cpp::CallResult<il2cpp::GcHandle> RecordedMouseObject()
+{
+  const auto current = unity::EventSystem::Class::TryCall<"get_current", unity::EventSystem*>();
+  auto       system  = il2cpp::GcHandle::Strong(current ? current.value : nullptr);
+  if (!system)
+    return {};
+  const auto observed = system.Get<unity::EventSystem>()->TryCall<"get_currentInputModule", detail::InputModule*>();
+  auto       module   = il2cpp::GcHandle::Strong(observed ? observed.value : nullptr);
+  if (!module || !module.Get<detail::InputModule>()->Is<detail::PointerInputModule>())
+    return {};
+  // Unity's -1 mouse pointer is the same one queried by IsPointerOverGameObject.
+  const auto last =
+      module.Get<detail::PointerInputModule>()->TryCall<"GetLastPointerEventData", unity::PointerEventData*(int32_t)>(
+          -1);
+  auto event = il2cpp::GcHandle::Strong(last ? last.value : nullptr);
+  if (!event)
+    return {};
+  const auto target = event.Get<unity::PointerEventData>()->TryCall<"get_pointerEnter", unity::GameObject*>();
+  if (!target)
+    return {};
+  auto hit = il2cpp::GcHandle::Strong(target.value);
+  if (target.value && !hit)
+    return {};
+  return {true, std::move(hit)};
 }
 } // namespace ui_pointer
