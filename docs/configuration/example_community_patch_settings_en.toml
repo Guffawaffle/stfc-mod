@@ -432,7 +432,7 @@ chattitledisplayhooks = true
 
 # Enable per-faction bulk claiming for Daily Goals
 dailyfactionbulkclaimhooks = true
-# Use round alliance diplomacy badges on labels in System and Galaxy views.
+# Enable the diplomacy badge hooks. Use [ui].round_diplomacy_badges to switch styles while playing.
 diplomacymarkerhooks = true
 doubleclickassignshiphooks = true
 
@@ -885,6 +885,9 @@ zoom_reset = "="
 #  <[===================================================================]>
 
 [ui]
+
+# Use round alliance diplomacy badges on maps and system cards. Turn off to restore the original symbols.
+round_diplomacy_badges = true
 # Apply the selected Streamer Mode privacy protections. Applies live.
 streamer_mode = false
 # Hide your displayed Player ID. Copy still uses the real ID.

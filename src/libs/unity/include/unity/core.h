@@ -102,10 +102,12 @@ template <typename T> T* FindObject()
   return type ? static_cast<T*>(UnityObject::Class::Call<"FindObjectOfType", Il2CppObject*>(type)) : nullptr;
 }
 
-// Every active loaded T. This is a scene query; use it for discrete actions, never as a frame poll.
-template <typename T> il2cpp::Array<T*>* FindObjectsOfType()
+// Loaded scene objects of T. Use this for discrete actions, never as a frame poll.
+template <typename T> il2cpp::Array<T*>* FindObjectsOfType(bool include_inactive = false)
 {
   auto* type = T::Class::TypeObject();
+  if (type && include_inactive)
+    return UnityObject::Class::Call<"FindObjectsOfType", il2cpp::Array<T*>*(Il2CppReflectionType*, bool)>(type, true);
   return type ? UnityObject::Class::Call<"FindObjectsOfType", il2cpp::Array<T*>*>(type) : nullptr;
 }
 
