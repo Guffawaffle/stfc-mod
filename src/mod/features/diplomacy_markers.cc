@@ -1,7 +1,8 @@
-// [patches].diplomacymarkerhooks replaces the six native inline alliance diplomacy glyphs with round badges.
+// [ui].round_diplomacy_badges switches between the original alliance symbols and round badges.
 #include "features.h"
 #include "game/galaxy.h"
 #include "game/ui.h"
+#include "game/viewers.h"
 
 #include "embedded_diplomacy_markers.h"
 #include <il2cpp/hook.h>
@@ -12,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -21,9 +23,15 @@ struct BadgeLayout {
   float            center_height;
 };
 
-// System badges align with the level digits. Galaxy badges fill the system-name label bar.
-constexpr BadgeLayout                                     kSystemLayout{"STFC_DIPLOMACY_BADGES", 1.45f, 0.4875f};
-constexpr BadgeLayout                                     kGalaxyLayout{"STFC_DIPLOMACY_GALAXY", 1.68f, 0.13f};
+enum DiplomacyBadgeStyle : size_t { kSystemBadgeStyle, kGalaxyBadgeStyle, kSystemCardBadgeStyle, kNativeBadgeStyle };
+
+// System badges align with level digits. Galaxy labels and the selected system card have different bars.
+constexpr std::array<BadgeLayout, kNativeBadgeStyle>      kDiplomacyBadgeLayouts{{
+    {"STFC_DIPLOMACY_BADGES", 1.45f, 0.4875f},
+    {"STFC_DIPLOMACY_GALAXY", 1.68f, 0.13f},
+    {"STFC_DIPLOMACY_SYSTEM_CARD", 1.45f, 0.05f},
+}};
+constexpr std::string_view                                kBadgeTagStart     = "<sprite=\"STFC_DIPLOMACY_";
 constexpr std::string_view                                kBadgeTagEnd       = " tint=0>";
 constexpr int32_t                                         kDiplomacyTileSize = 96;
 constexpr std::array<unity::inline_sprites::GlyphRect, 6> kDiplomacyAtlasRects{{
@@ -50,20 +58,28 @@ constexpr std::array<DiplomacyMarker, 6> kDiplomacyMarkers{{
     {{0x3D409DE1, 0x1D8A76B1}, "<color=#ff8080>\xE2\x87\x9F</color>"}, // Enemy
 }};
 
-std::string BadgeTagPrefix(std::string_view atlas_name)
+std::string DiplomacyBadgeTag(std::string_view atlas_name, size_t index)
 {
-  std::string prefix = "<sprite=\"";
-  prefix += atlas_name;
-  prefix += "\" index=";
-  return prefix;
+  std::string tag = "<sprite=\"";
+  tag += atlas_name;
+  tag += "\" index=";
+  tag += std::to_string(index);
+  tag += kBadgeTagEnd;
+  return tag;
 }
 
 struct DiplomacyState {
-  const std::string system_tag = BadgeTagPrefix(kSystemLayout.atlas_name);
-  const std::string galaxy_tag = BadgeTagPrefix(kGalaxyLayout.atlas_name);
-  il2cpp::GcHandle  system_atlas, galaxy_atlas;
-  std::atomic<bool> system_ready{false}, galaxy_ready{false};
-  bool              atlas_attempted = false, galaxy_alignment_installed = false;
+  DiplomacyState()
+  {
+    for (size_t style = 0; style < kDiplomacyBadgeLayouts.size(); ++style)
+      for (size_t index = 0; index < kDiplomacyMarkers.size(); ++index)
+        tags[style][index] = DiplomacyBadgeTag(kDiplomacyBadgeLayouts[style].atlas_name, index);
+  }
+
+  std::array<std::array<std::string, kDiplomacyMarkers.size()>, kDiplomacyBadgeLayouts.size()> tags;
+  std::array<il2cpp::GcHandle, kDiplomacyBadgeLayouts.size()>                                  atlases;
+  std::atomic<bool>                                                                            enabled{false};
+  bool                                                                                         atlas_attempted = false;
 };
 
 DiplomacyState& Diplomacy()
@@ -89,28 +105,16 @@ void PrepareDiplomacyAtlas()
     return;
   }
 
-  const auto register_atlas = [atlas_texture](BadgeLayout badge) {
+  for (size_t style = 0; style < kDiplomacyBadgeLayouts.size(); ++style) {
+    const auto                               badge = kDiplomacyBadgeLayouts[style];
     const unity::inline_sprites::GlyphLayout layout{.scale                = badge.scale,
                                                     .bearing_height_ratio = 0.5f + badge.center_height / badge.scale};
-    return unity::inline_sprites::RegisterAtlas(il2cpp::NewString(badge.atlas_name), atlas_texture,
-                                                kDiplomacyAtlasRects, layout);
-  };
-  state.system_atlas = register_atlas(kSystemLayout);
-  if (!state.system_atlas) {
-    spdlog::warn("[DiplomacyMarkers] Could not register the badge atlas");
-    return;
-  }
-  state.system_ready.store(true, std::memory_order_release);
-  spdlog::info("[DiplomacyMarkers] Six alliance badges available");
-
-  if (state.galaxy_alignment_installed) {
-    state.galaxy_atlas = register_atlas(kGalaxyLayout);
-    if (state.galaxy_atlas) {
-      state.galaxy_ready.store(true, std::memory_order_release);
-      spdlog::info("[DiplomacyMarkers] Galaxy badge alignment available");
-    } else {
-      spdlog::warn("[DiplomacyMarkers] Could not register the Galaxy badge alignment");
-    }
+    state.atlases[style] = unity::inline_sprites::RegisterAtlas(il2cpp::NewString(badge.atlas_name), atlas_texture,
+                                                                kDiplomacyAtlasRects, layout);
+    if (!state.atlases[style])
+      spdlog::warn("[DiplomacyMarkers] Could not register {}", badge.atlas_name);
+    if (style == kSystemBadgeStyle && !state.atlases[style])
+      return;
   }
 }
 
@@ -119,7 +123,7 @@ bool LanguageManager_Localize_Hook(auto original, LanguageManager* manager, Il2C
 {
   const bool  localized = original(manager, translation, key, category);
   const auto& state     = Diplomacy();
-  if (!localized || !translation || !state.system_ready.load(std::memory_order_acquire))
+  if (!localized || !translation || !state.enabled.load(std::memory_order_acquire))
     return localized;
 
   for (size_t i = 0; i < kDiplomacyMarkers.size(); ++i) {
@@ -132,10 +136,7 @@ bool LanguageManager_Localize_Hook(auto original, LanguageManager* manager, Il2C
     const auto offset = text.find(marker.native_token);
     if (offset == std::string::npos)
       return localized;
-    std::string replacement = state.system_tag;
-    replacement += std::to_string(i);
-    replacement += kBadgeTagEnd;
-    text.replace(offset, marker.native_token.size(), replacement);
+    text.replace(offset, marker.native_token.size(), state.tags[kSystemBadgeStyle][i]);
     if (auto* updated = il2cpp::NewString(text))
       il2cpp_gc_wbarrier_set_field(nullptr, reinterpret_cast<void**>(&translation), updated);
     return localized;
@@ -143,44 +144,100 @@ bool LanguageManager_Localize_Hook(auto original, LanguageManager* manager, Il2C
   return localized;
 }
 
-bool AlignGalaxyBadges(std::string& text)
+bool MayContainDiplomacyBadge(const Il2CppString* value, bool enabled)
 {
-  const auto& state   = Diplomacy();
-  bool        aligned = false;
-  for (auto offset = text.find(state.system_tag); offset != std::string::npos;
-       offset      = text.find(state.system_tag, offset + 1)) {
-    const auto index = offset + state.system_tag.size();
-    if (index < text.size() && text[index] >= '0' && static_cast<size_t>(text[index] - '0') < kDiplomacyMarkers.size()
-        && std::string_view{text}.substr(index + 1).starts_with(kBadgeTagEnd)) {
-      text.replace(offset, state.system_tag.size(), state.galaxy_tag);
-      aligned = true;
-    }
+  if (!value || value->length <= 0)
+    return false;
+  const auto* end = value->chars + value->length;
+  if (std::search(value->chars, end, kBadgeTagStart.begin(), kBadgeTagStart.end()) != end)
+    return true;
+  // Skip UTF-8 conversion for unrelated labels. The full native rich-text tokens are checked before replacing.
+  constexpr std::u16string_view native_glyphs = u"\u21e0\u21de\u21b7\u21b6\u21b8\u21df";
+  return enabled && std::find_first_of(value->chars, end, native_glyphs.begin(), native_glyphs.end()) != end;
+}
+
+template <typename T> bool DiplomacyLabelUnder(unity::TMP_Text* label)
+{
+  auto* type = T::Class::TypeObject();
+  if (!type)
+    return false;
+  unity::Component* owner =
+      label->Call<"GetComponentInParent", unity::Component*(Il2CppReflectionType*, bool)>(type, true);
+  return owner && owner->Is<T>();
+}
+
+DiplomacyBadgeStyle DiplomacyStyleFor(unity::TMP_Text* label, bool enabled)
+{
+  if (!enabled)
+    return kNativeBadgeStyle;
+  const auto& atlases = Diplomacy().atlases;
+  if (atlases[kSystemCardBadgeStyle] && DiplomacyLabelUnder<StarNodeObjectViewerWidget>(label))
+    return kSystemCardBadgeStyle;
+  if (atlases[kGalaxyBadgeStyle] && DiplomacyLabelUnder<galaxy_binding::Star>(label))
+    return kGalaxyBadgeStyle;
+  return kSystemBadgeStyle;
+}
+
+bool ReplaceDiplomacyToken(std::string& text, std::string_view from, std::string_view to)
+{
+  bool changed = false;
+  for (auto offset = text.find(from); offset != std::string::npos; offset = text.find(from, offset + to.size())) {
+    text.replace(offset, from.size(), to);
+    changed = true;
   }
-  return aligned;
+  return changed;
+}
+
+bool RewriteDiplomacyBadges(std::string& text, DiplomacyBadgeStyle target)
+{
+  const auto& tags    = Diplomacy().tags;
+  bool        changed = false;
+  for (size_t index = 0; index < kDiplomacyMarkers.size(); ++index) {
+    const auto native      = kDiplomacyMarkers[index].native_token;
+    const auto replacement = target == kNativeBadgeStyle ? native : std::string_view{tags[target][index]};
+    if (target != kNativeBadgeStyle)
+      changed |= ReplaceDiplomacyToken(text, native, replacement);
+    for (size_t style = 0; style < tags.size(); ++style)
+      if (style != target)
+        changed |= ReplaceDiplomacyToken(text, tags[style][index], replacement);
+  }
+  return changed;
 }
 
 void TMP_Text_SetText_Hook(auto original, unity::TMP_Text* label, Il2CppString* value)
 {
-  const auto& state = Diplomacy();
-  if (!state.galaxy_ready.load(std::memory_order_acquire) || !value
-      || value->length < static_cast<int32_t>(state.system_tag.size())
-      || std::search(value->chars, value->chars + value->length, state.system_tag.begin(), state.system_tag.end())
-             == value->chars + value->length)
-    return original(label, value);
-
-  // TextLocalizer delivers both cached and freshly formatted Galaxy names through this setter.
-  auto* type = galaxy_binding::Star::Class::TypeObject();
-  if (!label || !type)
-    return original(label, value);
-  const auto owner = label->TryCall<"GetComponentInParent", unity::Component*(Il2CppReflectionType*, bool)>(type, true);
-  if (!owner || !owner.value || !owner.value->Is<galaxy_binding::Star>())
+  const bool enabled = Diplomacy().enabled.load(std::memory_order_acquire);
+  if (!MayContainDiplomacyBadge(value, enabled))
     return original(label, value);
 
   auto text = il2cpp::ToUtf8(value);
-  if (AlignGalaxyBadges(text))
+  if (RewriteDiplomacyBadges(text, DiplomacyStyleFor(label, enabled)))
     if (auto* replacement = il2cpp::NewString(text))
       value = replacement;
   original(label, value);
+}
+
+void UpdateDiplomacyBadges()
+{
+  auto&      state  = Diplomacy();
+  const bool wanted = Config::Get().ui.round_diplomacy_badges;
+  if (wanted && !state.atlas_attempted)
+    PrepareDiplomacyAtlas();
+  const bool enabled = wanted && static_cast<bool>(state.atlases[kSystemBadgeStyle]);
+  if (enabled == state.enabled.load(std::memory_order_relaxed))
+    return;
+  state.enabled.store(enabled, std::memory_order_release);
+
+  // Update labels already on screen and pooled labels that can be shown again without a new text assignment.
+  const auto labels = il2cpp::GcHandle::Strong(unity::FindObjectsOfType<unity::TMP_Text>(/*include_inactive=*/true));
+  if (auto* items = labels.Get<il2cpp::Array<unity::TMP_Text*>>())
+    for (auto* label : *items) {
+      if (!unity::Alive(label))
+        continue;
+      auto* value = label->Get<"text", Il2CppString*>();
+      if (MayContainDiplomacyBadge(value, enabled))
+        label->Set<"text">(value);
+    }
 }
 
 bool InstallDiplomacyMarkers()
@@ -190,15 +247,11 @@ bool InstallDiplomacyMarkers()
       hooks,
       il2cpp::CheckedEntry(LanguageManager::Class::Method<bool(Il2CppString*&, int32_t, Il2CppString*)>("Localize")),
       LanguageManager_Localize_Hook);
-  if (!hooks.Commit())
-    return false;
-  il2cpp::HookSet alignment("DiplomacyMarkersGalaxy");
-  IL2CPP_STAGE_AT(alignment, il2cpp::CheckedEntry(unity::TMP_Text::Class::Method<void(Il2CppString*)>("set_text")),
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(unity::TMP_Text::Class::Method<void(Il2CppString*)>("set_text")),
                   TMP_Text_SetText_Hook);
-  Diplomacy().galaxy_alignment_installed = alignment.Commit();
-  return true;
+  return hooks.Commit();
 }
 } // namespace
 
 const Feature kDiplomacyMarkers{"DiplomacyMarkers", &Config::Patches::diplomacymarkerhooks, InstallDiplomacyMarkers,
-                                PrepareDiplomacyAtlas};
+                                UpdateDiplomacyBadges};

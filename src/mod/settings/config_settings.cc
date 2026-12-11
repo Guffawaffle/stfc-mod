@@ -668,6 +668,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
   FLOAT("interface", graphics, ui_scale_ship_icon, "Ship icon scale", ship_icon_scale, Live,
         "Scale the zoomed-out ship triangles in System View. 1.0 uses the game size and 2.0 doubles it.", "multiplier",
         .05f, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipIcon)].maximum, 3, .05f);
+  BOOL("interface", ui, round_diplomacy_badges, "Round diplomacy badges", Owner("DiplomacyMarkers", true), Live,
+       "Use round alliance markers. Turn off to restore the original symbols.");
 #if _WIN32
   BOOL("interface", graphics, allow_cursor, "Allow cursor changes", Either(scale, Owner("Cursor")), Live,
        "Allow the game to change the cursor.");
