@@ -3081,12 +3081,16 @@ try {
     // Bypass Missing() so SPUD must undo the first native chain addition after
     // the second handle rejects its zero target, preserving the earlier set.
     il2cpp::HookSet rollback("NativeRollback");
-    IL2CPP_STAGE_AT(rollback, &Scaled, Scaled_Hook);
-    rollback.Stage(SPUD_AUTO_HOOK(static_cast<void*>(nullptr), Scaled_Hook));
+    const auto prior   = rollback.StageRetained(SPUD_AUTO_HOOK(&Scaled, Scaled_Hook));
+    const auto failing = rollback.StageRetained(SPUD_AUTO_HOOK(static_cast<void*>(nullptr), Scaled_Hook));
+    const auto later   = rollback.StageRetained(SPUD_AUTO_HOOK(&Offset, Offset_Hook));
     const auto refused = rollback.CommitDetailed();
     Require(refused.state == il2cpp::HookInstallState::kRejected && refused.error == spud::detour_error::kNotFound
                 && !refused.Unsafe() && !il2cpp::HookStateIndeterminate(),
             "a real native transaction safely rejects a zero target");
+    Require(prior->last_error() == spud::detour_error::kOk && failing->last_error() == refused.error
+                && later->last_error() == spud::detour_error::kOk,
+            "only the refused native handle retains the transaction error after rollback");
     Require(Scaled(2) == scaled_before + 100 && Offset(2) == offset_before + 1000,
             "native rollback preserves existing hooks without retaining the added chain member");
 

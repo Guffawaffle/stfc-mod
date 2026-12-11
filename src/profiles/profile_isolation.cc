@@ -11,15 +11,21 @@
 #include <il2cpp/hook.h>
 #include <spdlog/spdlog.h>
 #include <spud/detour.h>
+#include <spud/diagnostics.h>
 #if _WIN32
 #include <Windows.h>
 #else
+#if __APPLE__
+#include <CoreFoundation/CFBundle.h>
+#include <dlfcn.h>
+#endif
 #include <unistd.h>
 #endif
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -72,6 +78,44 @@ namespace
     _exit(190);
 #endif
     std::abort();
+  }
+
+  [[noreturn]] void FailProfileHook(const detail::ProfileHookSpec& spec, spud::detour_error error,
+                                    [[maybe_unused]] void* entry, [[maybe_unused]] uintptr_t target)
+  {
+    const auto* klass = spec.klass == detail::ProfileHookClass::kPreferences ? "PlayerPrefs" : "OidcAuthorizer";
+    const auto* arch  = spud::Arch::kHost == spud::Arch::kArm64 ? "arm64" : "x86_64";
+    char        reason[256]{};
+    std::snprintf(reason, sizeof(reason), "Could not install %s.%s (%s, %s)", klass, spec.method,
+                  spud::to_string(error).data(), arch);
+#if __APPLE__
+    try {
+      Dl_info image{};
+      if (dladdr(reinterpret_cast<void*>(target), &image) && image.dli_fname && image.dli_fbase)
+        spdlog::error("[ProfileIsolationProbe] {} target {}+{:#x}", spec.method,
+                      std::filesystem::path(image.dli_fname).filename().string(),
+                      target - reinterpret_cast<uintptr_t>(image.dli_fbase));
+      if (auto bundle = CFBundleGetMainBundle()) {
+        auto build = CFBundleGetValueForInfoDictionaryKey(bundle, kCFBundleVersionKey);
+        char value[256]{};
+        if (build && CFGetTypeID(build) == CFStringGetTypeID()
+            && CFStringGetCString(static_cast<CFStringRef>(build), value, sizeof(value), kCFStringEncodingUTF8))
+          spdlog::error("[ProfileIsolationProbe] Game bundle build {}", value);
+      }
+      if (error == spud::detour_error::kDecodeFailed) {
+        // A read-only plan after rollback can differ from the install at its actual allocation address.
+        const auto plan   = spud::inspect_detour(entry);
+        const auto detail = spud::last_failure_detail();
+        spdlog::error("[ProfileIsolationProbe] Post-rollback inspection: {} ({}); short landing needs {} bytes, "
+                      "found {}; far landing needs {}, found {}",
+                      spud::to_string(plan.error), detail.reason ? detail.reason : "no detail", plan.jump_size,
+                      plan.required_patch_bytes, plan.far_jump_size, plan.far_required_patch_bytes);
+      }
+    } catch (...) {
+      // Supplementary logging must not replace the failure reason.
+    }
+#endif
+    FailClosed(reason);
   }
 
   std::u16string_view RequiredString(void* value)
@@ -267,25 +311,40 @@ void InstallProfileHooks()
     if (target_status != detail::ProfileHookTargetStatus::kReady)
       FailClosed("The complete profile hook target inventory is unavailable");
 
-    const auto target = [&methods](detail::ProfileHookId id) { return methods[detail::ProfileHookIndex(id)]; };
-    using Id          = detail::ProfileHookId;
-    il2cpp::HookSet hooks("ProfileIsolation");
-    IL2CPP_STAGE_AT(hooks, target(Id::kTrySetInt), TrySetInt_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kTrySetFloat), TrySetFloat_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kTrySetString), TrySetString_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kGetInt), GetInt_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kGetFloat), GetFloat_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kGetString), GetString_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kHasKey), HasKey_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kDeleteKey), DeleteKey_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kDeleteAll), DeleteAll_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kSave), Save_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kPresentLogin), PresentUrl_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kPresentLogout), PresentUrl_Hook);
-    IL2CPP_STAGE_AT(hooks, target(Id::kPresentLink), PresentUrl_Hook);
+    using Id = detail::ProfileHookId;
+    il2cpp::HookSet                                                              hooks("ProfileIsolation");
+    std::array<std::shared_ptr<spud::detail::detour>, detail::kProfileHookCount> handles{};
+    // The three browser methods share a callback. Associate each fresh handle with its managed method.
+#define STAGE_PROFILE_HOOK(id, hook)                                                                                   \
+  handles[detail::ProfileHookIndex(Id::id)] =                                                                          \
+      hooks.StageRetained(SPUD_AUTO_HOOK(methods[detail::ProfileHookIndex(Id::id)], hook))
+    STAGE_PROFILE_HOOK(kTrySetInt, TrySetInt_Hook);
+    STAGE_PROFILE_HOOK(kTrySetFloat, TrySetFloat_Hook);
+    STAGE_PROFILE_HOOK(kTrySetString, TrySetString_Hook);
+    STAGE_PROFILE_HOOK(kGetInt, GetInt_Hook);
+    STAGE_PROFILE_HOOK(kGetFloat, GetFloat_Hook);
+    STAGE_PROFILE_HOOK(kGetString, GetString_Hook);
+    STAGE_PROFILE_HOOK(kHasKey, HasKey_Hook);
+    STAGE_PROFILE_HOOK(kDeleteKey, DeleteKey_Hook);
+    STAGE_PROFILE_HOOK(kDeleteAll, DeleteAll_Hook);
+    STAGE_PROFILE_HOOK(kSave, Save_Hook);
+    STAGE_PROFILE_HOOK(kPresentLogin, PresentUrl_Hook);
+    STAGE_PROFILE_HOOK(kPresentLogout, PresentUrl_Hook);
+    STAGE_PROFILE_HOOK(kPresentLink, PresentUrl_Hook);
+#undef STAGE_PROFILE_HOOK
     const auto installed = hooks.CommitDetailed();
-    if (!installed.Installed())
-      FailClosed(installed.Unsafe() ? "Profile hook state is indeterminate" : "A profile hook could not be installed");
+    if (installed.Unsafe())
+      FailClosed("Profile hook state is indeterminate");
+    if (!installed.Installed()) {
+      if (installed.state == il2cpp::HookInstallState::kRejected && installed.error != spud::detour_error::kOk) {
+        for (size_t i = 0; i < handles.size(); ++i) {
+          // Successful rollback resets earlier handles to kOk. Unattempted handles still have their initial kOk.
+          if (handles[i] && handles[i]->last_error() == installed.error)
+            FailProfileHook(detail::kProfileHookSpecs[i], installed.error, methods[i], targets[i]);
+        }
+      }
+      FailClosed("A profile hook could not be installed");
+    }
   } catch (...) {
     FailClosed("A profile hook failed to install");
   }
