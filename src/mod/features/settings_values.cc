@@ -8,6 +8,7 @@
 #include "settings/native_view_state.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <il2cpp/hook.h>
 #include <map>
@@ -26,12 +27,20 @@ struct SettingsValueRow {
   SliderSetting*   slider = nullptr;
   int              index  = 0;
 };
+// The decorative number is independent of the native text and receives no clicks.
+struct SettingsSliderLayout {
+  il2cpp::GcHandle     value, native_text, track;
+  std::optional<float> native_alpha, native_y;
+  float                applied_y   = 0.0f;
+  bool                 hid_raycast = false;
+};
 struct SettingsValueView {
   il2cpp::GcHandle               widget, context, label, value_label;
   il2cpp::GcHandle               control, selection_group;
   std::optional<bool>            interactable_before;
   bool                           group_detached = false, interactable_applied = false, last_interactable = false;
   std::optional<NativeViewState> state;
+  SettingsSliderLayout           slider_layout;
   ChoiceSetting*                 choice = nullptr;
   SliderSetting*                 slider = nullptr;
   PageVisitToken                 visit  = 0;
@@ -146,6 +155,169 @@ SettingsValueControl* CurrentValueControl(il2cpp::Object* widget, bool slider)
   auto* typed = widget->As<SettingsSelectionWidget>();
   return typed ? reinterpret_cast<SettingsValueControl*>(typed->Toggle()) : nullptr;
 }
+unity::TMP_Text* SliderText(TextLocalizer* label)
+{
+  auto* target = label ? label->Target() : nullptr;
+  auto* text   = target ? target->As<unity::TMP_Text>() : nullptr;
+  return unity::Alive(text) ? text : nullptr;
+}
+
+unity::RectTransform* SliderTrack(SettingsSliderWidget* widget)
+{
+  auto* slider    = widget->Slider();
+  auto* transform = unity::Alive(slider) ? slider->transform() : nullptr;
+  return transform ? transform->As<unity::RectTransform>() : nullptr;
+}
+
+void RestoreSliderLayout(SettingsSliderWidget* widget, SettingsSliderLayout& layout)
+{
+  if (auto* value = layout.value.Get<unity::GameObject>(); unity::Alive(value)) {
+    value->SetActive(false);
+    unity::Destroy(value);
+  }
+  // A reused row can already be rebound. Only undo writes on its same live
+  // components when they still carry the presentation values we set.
+  if (auto* native = layout.native_text.Get<unity::TMP_Text>(); native && native == SliderText(widget->ValueLabel())) {
+    if (layout.native_alpha) {
+      const auto color = native->TryCall<"get_color", unity::Color>();
+      if (color && color.value.a == 0.0f)
+        native->SetColor({color.value.r, color.value.g, color.value.b, *layout.native_alpha});
+    }
+    if (layout.hid_raycast) {
+      const auto raycast = native->TryCall<"get_raycastTarget", bool>();
+      if (raycast && !raycast.value)
+        native->SetRaycastTarget(true);
+    }
+  }
+  if (auto* track = layout.track.Get<unity::RectTransform>();
+      layout.native_y && track && track == SliderTrack(widget)) {
+    const auto position = track->anchoredPosition();
+    if (std::abs(position.y - layout.applied_y) < 0.01f)
+      track->SetAnchoredPosition({position.x, *layout.native_y});
+  }
+  layout = {};
+}
+
+void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<SettingsValueView>& view)
+{
+  auto& layout    = view->slider_layout;
+  auto* native    = SliderText(widget->ValueLabel());
+  auto* track     = SliderTrack(widget);
+  auto* component = widget->As<unity::Component>();
+  auto* transform = component ? component->transform() : nullptr;
+  auto* row       = transform ? transform->As<unity::RectTransform>() : nullptr;
+  auto* name      = SliderText(widget->Label());
+  auto* slider    = widget->Slider();
+  auto* handle    = slider ? slider->Get<"handleRect", unity::RectTransform*>() : nullptr;
+  auto* area      = handle && handle->parent() ? handle->parent()->As<unity::RectTransform>() : nullptr;
+  auto* parent    = track ? track->parent() : nullptr;
+  auto* label     = name && name->transform() ? name->transform()->As<unity::RectTransform>() : nullptr;
+  if (!native || !track || !row || !name || !label || !area || !parent) {
+    RestoreSliderLayout(widget, layout);
+    return;
+  }
+  if ((layout.native_text && layout.native_text.Get() != native) || (layout.track && layout.track.Get() != track))
+    RestoreSliderLayout(widget, layout);
+
+  const auto  color      = native->TryCall<"get_color", unity::Color>();
+  const auto  raycast    = native->TryCall<"get_raycastTarget", bool>();
+  const auto  text       = name->TryCall<"get_textBounds", unity::Bounds>();
+  const auto  row_box    = row->rect();
+  const auto  knob       = handle->rect();
+  const auto  slide      = area->rect();
+  auto*       font_asset = native->font();
+  const float font       = native->fontSize();
+  if (!color || !raycast || !text || !font_asset || text.value.extents.x <= 0 || row_box.width <= 0
+      || row_box.height <= 0 || knob.width <= 0 || !std::isfinite(font) || font <= 0) {
+    RestoreSliderLayout(widget, layout);
+    return;
+  }
+
+  const auto middle = unity::Vector3{row_box.x + row_box.width / 2, row_box.y + row_box.height / 2, 0};
+  const auto in_row = [row](unity::RectTransform* part, float x, float y) {
+    return row->InverseTransformPoint(part->TransformPoint({x, y, 0}));
+  };
+  const float knob_x = knob.x + knob.width / 2;
+  const float knob_y = knob.y + knob.height / 2;
+  const float half   = std::abs(in_row(handle, knob.x, knob_y).x - in_row(handle, knob_x, knob_y).x);
+  const float gap    = 0.6f * font;
+  const float right  = in_row(area, slide.x, slide.y).x - half - gap;
+  const float left   = in_row(label, text.value.center.x + text.value.extents.x, text.value.center.y).x + gap;
+  const float width  = right - std::max(row_box.x, left);
+  const auto  from   = parent->InverseTransformPoint(handle->TransformPoint({knob_x, knob_y, 0}));
+  const auto  to     = parent->InverseTransformPoint(row->TransformPoint(middle));
+  const float rise   = to.y - from.y;
+  if (!std::isfinite(width) || !std::isfinite(rise) || width < 2.0f * font) {
+    RestoreSliderLayout(widget, layout); // Keep the native layout on a crowded row.
+    return;
+  }
+
+  auto*            object = layout.value.Get<unity::GameObject>();
+  auto*            number = unity::Alive(object) ? object->GetComponent<unity::TextMeshProUGUI>() : nullptr;
+  il2cpp::GcHandle created;
+  if (!number) {
+    auto* rect = unity::CreateUiObject("CommunityMod_SliderValue", row, created);
+    object     = created.Get<unity::GameObject>();
+    number     = rect ? object->AddComponent<unity::TextMeshProUGUI>() : nullptr;
+    if (!number) {
+      if (object)
+        unity::Destroy(object);
+      RestoreSliderLayout(widget, layout);
+      return;
+    }
+    number->SetFont(font_asset);
+    number->SetAlignment(static_cast<unity::TMP_Text::Alignment>(0x204)); // TextMeshPro MiddleRight
+    number->SetEnableWordWrapping(false);
+    number->SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
+    number->SetRichText(false);
+    number->SetRaycastTarget(false);
+    if (auto* element = object->AddComponent<unity::LayoutElement>())
+      element->SetIgnoreLayout(true);
+    layout.value = il2cpp::GcHandle::Weak(object);
+  }
+  auto* place = object->GetComponent<unity::RectTransform>();
+  if (!place || !layout.value || !SameValue(widget, view) || SliderTrack(widget) != track
+      || SliderText(widget->ValueLabel()) != native) {
+    if (created && !layout.value)
+      unity::Destroy(object);
+    RestoreSliderLayout(widget, layout);
+    return;
+  }
+
+  layout.native_text = il2cpp::GcHandle::Weak(native);
+  layout.track       = il2cpp::GcHandle::Weak(track);
+  if (!layout.native_text || !layout.track) {
+    RestoreSliderLayout(widget, layout);
+    return;
+  }
+  const auto position = track->anchoredPosition();
+  if (!std::isfinite(position.x) || !std::isfinite(position.y)) {
+    RestoreSliderLayout(widget, layout);
+    return;
+  }
+  if (layout.native_y && std::abs(position.y - layout.applied_y) >= 0.01f)
+    layout.native_y.reset(); // Native layout moved it since our last placement.
+  if (std::abs(rise) > 0.5f) {
+    if (!layout.native_y)
+      layout.native_y = position.y;
+    layout.applied_y = position.y + rise;
+    track->SetAnchoredPosition({position.x, layout.applied_y});
+  }
+  if (!layout.native_alpha || color.value.a != 0.0f)
+    layout.native_alpha = color.value.a;
+  if (raycast.value) {
+    layout.hid_raycast = true;
+    native->SetRaycastTarget(false);
+  }
+  number->SetFontSize(font);
+  number->SetColor({color.value.r, color.value.g, color.value.b, *layout.native_alpha});
+  number->SetText(view->value_text);
+  place->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f}, {width, std::min(row_box.height, 1.6f * font)},
+               {right - middle.x, 0});
+  native->SetColor({color.value.r, color.value.g, color.value.b, 0.0f});
+  object->SetActive(true);
+}
+
 bool ReleaseValue(il2cpp::Object* widget)
 {
   const auto view = ValueView(widget);
@@ -162,6 +334,8 @@ bool ReleaseValue(il2cpp::Object* widget)
     ~Clearing()
     { flag = false; }
   } clearing{view->clearing};
+  if (auto* slider = widget->As<SettingsSliderWidget>(); view->slider && slider)
+    RestoreSliderLayout(slider, view->slider_layout);
   const auto current = widget->TryCall<"get_Context", SettingsOptionContext*>();
   if (!current)
     return false;
@@ -423,13 +597,15 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
         view->value_text = std::format("{}%", view->state->displayNumber() * 100.0f);
       else
         view->value_text = std::format("{}", view->state->displayNumber());
-      auto text        = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(view->value_text)));
+      auto text = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(view->value_text)));
       if (text && SameValue(widget, view) && widget->ValueLabel() == value) {
         view->value_applied = true;
         (void)value->template TryCall<"OverrideLocalizedText", void(Il2CppString*)>(
             reinterpret_cast<Il2CppString*>(text.Get()));
       }
     }
+    if (SameValue(widget, view))
+      PlaceSliderValue(widget, view);
   }
 }
 void SelectionValueRefresh(auto original, SettingsSelectionWidget* widget)
