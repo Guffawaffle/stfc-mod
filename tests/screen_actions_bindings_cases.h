@@ -11,8 +11,6 @@ bool mod_settings::native::FocusSettingsSearch()
   ++screen_settings_focus_calls;
   return screen_settings_focus_ready;
 }
-bool FocusModSearchBox()
-{ return false; }
 
 namespace
 {
@@ -58,8 +56,10 @@ SectionID ScreenActionsSection(Il2CppObject*, const MethodInfo*)
     screen_actions_section_callback();
   return screen_actions_section;
 }
-Il2CppObject* ScreenActionsCanvas(Il2CppObject*, Il2CppReflectionType*, const MethodInfo*)
-{ return &screen_actions_canvas; }
+Il2CppObject* screen_covered_owner = nullptr;
+Il2CppObject  screen_other_canvas{};
+Il2CppObject* ScreenActionsCanvas(Il2CppObject* owner, Il2CppReflectionType*, const MethodInfo*)
+{ return owner == screen_covered_owner ? &screen_other_canvas : &screen_actions_canvas; }
 bool ScreenActionsVisible(Il2CppObject*, const MethodInfo*)
 {
   if (screen_actions_visibility_callback)

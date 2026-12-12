@@ -300,6 +300,7 @@ extern const Feature kStreamerSelfProfile;
 bool PressAwaitedButton();
 // Input capture retires deferred screen requests without pressing a native button.
 void CancelAwaitedButton();
+void RegisterNativeSearchFields();
 void ResetScreenShortcuts();
 // The shortcuts that open, step through, or search game screens. True when the key must not reach the game.
 bool ScreenShortcuts();
@@ -314,9 +315,6 @@ extern const Feature kTechSearch;
 // Filters a store's cards by the store search once it has regenerated them.
 struct ShopListScrollerViewController;
 void StoreSearchRegenerated(ShopListScrollerViewController* store);
-// Focuses a search box the mod added, when its screen is on screen. True
-// when it did.
-bool FocusModSearchBox();
 
 // shop.cc
 extern const Feature kGiftsAutoOpen;

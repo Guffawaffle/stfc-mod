@@ -16,6 +16,7 @@
 
 #include "config.h"
 #include "features/features.h"
+#include "features/search_focus.h"
 #include "frame.h"
 #include "text.h"
 
@@ -340,14 +341,6 @@ unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*
   return input;
 }
 
-// Focuses `box`, as clicking it would.
-void ActivateModSearchBox(unity::TMP_InputField* box)
-{
-  if (auto* events = unity::EventSystem::current())
-    events->SetSelectedGameObject(box->gameObject());
-  box->ActivateInputField();
-}
-
 // Places the controls, children of the sort dropdown kept out of any layout, at the dropdown's height and from right
 // to left: the search box, then the checkbox. The first starts left of whichever is further left, the dropdown or the
 // info button beside it. The info button's edge is measured where it is drawn, in the dropdown's own space, so this
@@ -508,6 +501,15 @@ void ArtifactHallInventoryViewController_OnDidBindCanvasContext_Hook(auto       
   artifact_refresh_pending  = true;
 }
 
+ArtifactHallInventoryViewController* ArtifactSearchOwner()
+{
+  auto* gallery = ArtifactGallery();
+  return Config::Get().ui.artifact_search && artifact_on_screen && gallery && artifact_context
+                 && gallery->Context() == artifact_context.Get()
+             ? gallery
+             : nullptr;
+}
+
 bool InstallArtifactSearch()
 {
   using Context = ArtifactHallInventoryContext::Class;
@@ -517,7 +519,10 @@ bool InstallArtifactSearch()
                   ArtifactHallInventoryContext_Sort_Hook);
   IL2CPP_STAGE_AT(hooks, SearchHookEntry<Gallery>(Gallery::Method<void()>("OnDidBindCanvasContext")),
                   ArtifactHallInventoryViewController_OnDidBindCanvasContext_Hook);
-  return hooks.Commit();
+  if (!hooks.Commit())
+    return false;
+  search_focus::Fields().RegisterCustom<ArtifactSearchOwner, ArtifactSearchBox>({SectionID::ArtifactHall_Inventory});
+  return true;
 }
 
 // Follows the box's text, and the setting, while the gallery is on screen.
@@ -786,6 +791,9 @@ void ConsumableItemsViewController_OnDidBindCanvasContext_Hook(auto original, Co
   exocomp_bind_pending   = true;
 }
 
+ConsumableItemsViewController* ExocompSearchOwner()
+{ return Config::Get().ui.exocomp_search && exocomp_on_screen && !exocomp_bind_pending ? ExocompPanel() : nullptr; }
+
 bool InstallExocompSearch()
 {
   using Panel = ConsumableItemsViewController::Class;
@@ -795,7 +803,10 @@ bool InstallExocompSearch()
                   ConsumableItemsViewController_UpdateInventoryItemsForSelectedSlotIndex_Hook);
   IL2CPP_STAGE_AT(hooks, SearchHookEntry<Panel>(Panel::Method<void()>("OnDidBindCanvasContext")),
                   ConsumableItemsViewController_OnDidBindCanvasContext_Hook);
-  return hooks.Commit();
+  if (!hooks.Commit())
+    return false;
+  search_focus::Fields().RegisterCustom<ExocompSearchOwner, ExocompSearchBox>({SectionID::Consumables});
+  return true;
 }
 
 // Follows the box's text, and the setting, while the panel is on screen.
@@ -1112,9 +1123,18 @@ bool PlaceStoreSearchBox(ShopListScrollerViewController* store, RefineSelectionH
 
 bool store_search_installed = false;
 
+ShopListScrollerViewController* StoreSearchOwner()
+{
+  auto* store = StoreScreen();
+  return Config::Get().ui.store_search && store && IsCurrentStoreList(store) ? store : nullptr;
+}
+
 bool InstallStoreSearch()
 {
   store_search_installed = EnsureShopCatalogRegeneration();
+  if (store_search_installed)
+    search_focus::Fields().RegisterCustom<StoreSearchOwner, StoreSearchBox>(
+        {SectionID::Shop_Refining_List, SectionID::Shop_Refining_Bucket_List});
   return store_search_installed;
 }
 
@@ -1674,6 +1694,13 @@ void ForbiddenTechManagementViewController_OnAboutToReleaseCanvasContext_Hook(
   original(_this);
 }
 
+ForbiddenTechManagementViewController* TechSearchOwner()
+{
+  auto* screen  = TechScreen();
+  auto* context = tech_context.Get<ForbiddenTechManagementContext>();
+  return Config::Get().ui.tech_search && context && TechSearchOwns(screen, context) ? screen : nullptr;
+}
+
 bool InstallTechSearch()
 {
   using Context = ForbiddenTechManagementContext::Class;
@@ -1685,7 +1712,10 @@ bool InstallTechSearch()
                   ForbiddenTechManagementViewController_OnDidBindCanvasContext_Hook);
   IL2CPP_STAGE_AT(hooks, SearchHookEntry<Screen>(Screen::Method<void()>("OnAboutToReleaseCanvasContext")),
                   ForbiddenTechManagementViewController_OnAboutToReleaseCanvasContext_Hook);
-  return hooks.Commit();
+  if (!hooks.Commit())
+    return false;
+  search_focus::Fields().RegisterCustom<TechSearchOwner, TechSearchBox>({SectionID::ForbiddenTech_Management});
+  return true;
 }
 
 // Follows the box's text, and the setting, while the screen is on screen.
@@ -1789,26 +1819,6 @@ void StoreSearchRegenerated(ShopListScrollerViewController* store)
     owner->last_query   = query;
     owner->retry_frames = !applied && owner->attempts < kStoreFilterAttempts ? kStoreFilterRetryFrames : 0;
   }
-}
-
-// Focuses the search box the mod added to whichever screen is showing.
-bool FocusModSearchBox()
-{
-  const auto focus = [](il2cpp::Object* screen, unity::TMP_InputField* box) {
-    if (!box || !unity::ActiveAndEnabled(box) || !CanvasController::OnScreen(screen->As<unity::Behaviour>()))
-      return false;
-    ActivateModSearchBox(box);
-    return true;
-  };
-  if (auto* gallery = ArtifactGallery(); gallery && focus(gallery, ArtifactSearchBox()))
-    return true;
-  if (auto* panel = ExocompPanel(); panel && focus(panel, ExocompSearchBox()))
-    return true;
-  if (auto* store = StoreScreen(); store && focus(store, StoreSearchBox()))
-    return true;
-  if (auto* tech = TechScreen(); tech && focus(tech, TechSearchBox()))
-    return true;
-  return false;
 }
 
 const Feature kArtifactSearch{"ArtifactSearch",    &Config::Patches::artifactsearchhooks, InstallArtifactSearch,

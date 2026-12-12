@@ -1,5 +1,6 @@
 #pragma once
 
+#include "search_focus.h"
 #include "settings_text_entry.h"
 
 struct SettingsSearchList : il2cpp::Object {
@@ -81,36 +82,16 @@ struct SettingsSearchSurface {
     if (!unity::ActiveAndEnabled(input.Get<unity::TMP_InputField>()))
       return false;
     const auto owner = CanvasController::TryOf(controller.Get<SettingsPageController>());
-    if (!owner || !owner.value || !owner.value->Visible())
+    if (!owner || !search_focus::Ready(owner.value))
       return false;
-    const auto moving = owner.value->TryCall<"get_InTransition", bool>();
-    if (!moving || moving.value)
-      return false;
-    // HUD and notifications can remain above Settings. Check input ownership on Error and Dialog.
-    for (const auto priority : {5, 2}) {
-      const auto top = ScreenManager::TryGetTopCanvas(priority, true);
-      if (!top)
-        return false;
-      if (top.value && top.value != owner.value) {
-        const auto exclusive = top.value->TryExclusiveInput();
-        if (!exclusive || exclusive.value)
-          return false;
-      }
-    }
-    return true;
+    const auto overlay = search_focus::BlockingOverlay();
+    return overlay && (!overlay.value || overlay.value == owner.value);
   }
-  bool Focus()
+  template <typename Current> bool Focus(Current current)
   {
-    auto* events = unity::EventSystem::current();
-    auto* field  = object.Get<unity::GameObject>();
-    if (!events || !field)
-      return false;
-    if (!events->TryCall<"SetSelectedGameObject", void(unity::GameObject*)>(field))
-      return false;
-    // TMP can defer isFocused until LateUpdate. Selection is observable synchronously.
     auto* box = input.Get<unity::TMP_InputField>();
-    return box && object.Get() == field && events->currentSelectedGameObject() == field
-           && box->TryCall<"ActivateInputField", void()>();
+    auto* field = object.Get<unity::GameObject>();
+    return search_focus::Activate(box, field, [&] { return current() && object.Get() == field && input.Get() == box; });
   }
   bool RestorePanel()
   {

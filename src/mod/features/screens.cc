@@ -4,6 +4,7 @@
 
 #include "config.h"
 #include "features/features.h"
+#include "features/search_focus.h"
 #include "settings/native_controls.h"
 #include "shortcuts.h"
 
@@ -421,30 +422,27 @@ bool StepScreen(int32_t step)
   return StepAll(StepArtifact, step) || StepAll(StepSelector, step);
 }
 
-// Focuses the search box on the active supported screen.
-bool FocusSearchBox()
+template <typename Owner> void OfferNativeSearch(search_focus::Request& request)
 {
-  if (!Config::Get().ui.focus_search || unity::Key::IsInputFocused())
-    return false;
-  // Other search fields can remain visible behind Settings, including while a drawer owns input.
-  if (Hub::CurrentSection() == SectionID::GameSettings)
-    return mod_settings::native::FocusSettingsSearch();
-  const auto focus = [](auto* owner) {
-    auto source = il2cpp::GcHandle::Strong(owner);
-    auto field  = source && CanvasController::OnScreen(owner) ? il2cpp::GcHandle::Strong(owner->inputField())
-                                                              : il2cpp::GcHandle{};
-    if (!field || !field.template Get<InputFieldWidget>()->isActiveAndEnabled() || !CanvasController::OnScreen(owner)
-        || owner->inputField() != field.Get() || !Config::Get().ui.focus_search)
-      return false;
-    field.template Get<InputFieldWidget>()->Focus();
-    return true;
-  };
-  // InventoryListViewController also covers the officer roster and the other inventory screens.
-  return std::ranges::any_of(unity::Instances<InventoryListViewController>(), focus)
-         || std::ranges::any_of(unity::Instances<OfficerAssignmentViewController>(), focus)
-         || std::ranges::any_of(unity::Instances<AssignShipsWidget>(), focus) || FocusModSearchBox();
+  for (auto* owner : unity::Instances<Owner>())
+    request.Native(owner);
 }
+
+bool FocusSearchBox()
+{ return Config::Get().ui.focus_search && !unity::Key::IsInputFocused() && search_focus::Fields().Focus(); }
 } // namespace
+
+void RegisterNativeSearchFields()
+{
+  auto& fields = search_focus::Fields();
+  fields.Register(SectionID::GameSettings, [](SectionID) { return mod_settings::native::FocusSettingsSearch(); });
+  // Inventory includes the officer roster and ship construction. Dock widgets have several hosts.
+  fields.Register<OfferNativeSearch<InventoryListViewController>>(
+      {SectionID::InventoryList, SectionID::OfficerInventory, SectionID::ShipConstruction_HullSelection});
+  fields.Register<OfferNativeSearch<OfficerAssignmentViewController>>({SectionID::Officer_Assignment});
+  fields.Register<OfferNativeSearch<AssignShipsWidget>>(
+      {SectionID::ShipManagement_Details, SectionID::ShipManagement_Selection});
+}
 
 void CancelAwaitedButton()
 {

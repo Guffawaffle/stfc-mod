@@ -169,9 +169,31 @@ void NavigationBadgeCases()
 void NavigationSearchCases()
 {
   ScreenActionsNativeCases("screen-actions-dispatch", [] {
-    static int activations = 0;
-    auto       activate    = +[](unity::TMP_InputField* field, const MethodInfo*) {
-      Require(field == &input_field, "activation targets the selected Settings input");
+    static bool changing = false, moving = false, overlay = false, exclusive = false;
+    auto&       screen        = Define("Digit.Client.UI", "ScreenManager", IL2CPP_TYPE_CLASS, &unity_object_class);
+    auto&       canvas        = Fake(screen_actions_canvas.klass);
+    auto&       sections      = Fake(screen_actions_sections.klass);
+    screen_other_canvas.klass = &canvas.klass;
+    auto top                  = +[](int priority, bool, const MethodInfo*) -> Il2CppObject* {
+      if (priority == 2 && overlay)
+        return &screen_other_canvas;
+      return priority == 0 ? &screen_actions_canvas : nullptr;
+    };
+    auto busy       = +[](Il2CppObject*, const MethodInfo*) { return changing; };
+    auto transition = +[](Il2CppObject*, const MethodInfo*) { return moving; };
+    auto blocking   = +[](Il2CppObject*, const MethodInfo*) { return exclusive; };
+    AddMethod(screen, "GetTopCanvas", reinterpret_cast<void*>(top), T(canvas), {T(int_class), T(bool_class)},
+              METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+    AddMethod(sections, "get_IsSectionChangeInProgress", reinterpret_cast<void*>(busy), T(bool_class), {});
+    AddMethod(canvas, "get_InTransition", reinterpret_cast<void*>(transition), T(bool_class), {});
+    AddMethod(canvas, "get_ExclusiveInput", reinterpret_cast<void*>(blocking), T(bool_class), {});
+    RegisterNativeSearchFields();
+
+    static int                     activations = 0;
+    static ScreenActionsController custom;
+    auto                           activate = +[](unity::TMP_InputField* field, const MethodInfo*) {
+      Require(field == &input_field || field == reinterpret_cast<unity::TMP_InputField*>(&custom),
+              "activation targets the selected input");
       ++activations;
     };
     AddMethod(input_field_class, "ActivateInputField", reinterpret_cast<void*>(activate), T(void_class), {});
@@ -182,9 +204,11 @@ void NavigationSearchCases()
     surface.input       = il2cpp::GcHandle::Strong(&input_field);
     input_field_focused = false;
     redirect_selection  = true;
-    Require(!surface.Focus() && activations == 0, "redirected selection cannot activate Settings search");
+    const auto current  = [] { return true; };
+    Require(!surface.Focus(current) && activations == 0, "redirected selection cannot activate Settings search");
     redirect_selection = false;
-    Require(surface.Focus() && selected == &search && activations == 1 && !surface.Focused(),
+    Require(!surface.Focus([] { return false; }) && activations == 0, "a replaced Settings visit cannot take focus");
+    Require(surface.Focus(current) && selected == &search && activations == 1 && !surface.Focused(),
             "Settings accepts exact selection before TMP reports focus on a later frame");
     selected = nullptr;
 
@@ -214,7 +238,17 @@ void NavigationSearchCases()
             "a blocked or absent Settings field cannot send focus to inventory behind it");
     screen_actions_section = SectionID::InventoryList;
     fleet_native_keys.clear();
+    changing = true;
+    Require(!FocusSearchBox(), "section changes block search focus");
+    changing = false;
+    moving = true;
+    Require(!FocusSearchBox(), "a transitioning canvas cannot take focus");
+    moving = false;
+    overlay = exclusive = true;
+    Require(!FocusSearchBox(), "an exclusive dialog shields a still-visible inventory");
+    exclusive = false;
     Require(FocusSearchBox() && navigation_ui_focus == 1, "visible inventory search receives native focus once");
+    overlay = false;
     Config::Get().ui.focus_search = false;
     Require(!FocusSearchBox() && navigation_ui_focus == 1, "disabled search does not act");
     Config::Get().ui.focus_search = true;
@@ -230,15 +264,59 @@ void NavigationSearchCases()
     screen_actions_visible = false;
     Require(!FocusSearchBox(), "hidden pooled screen leaves focus unchanged");
     screen_actions_visible = true;
-    fleet_native_widgets[&inventory.klass].clear();
-    row.header.klass                        = &assignment.klass;
-    fleet_native_widgets[&assignment.klass] = {&row.header};
+    screen_actions_section = SectionID::Navigation_System;
+    ScreenActionsController officers{{&assignment.klass}, reinterpret_cast<unity::Button*>(&field)};
+    fleet_native_widgets[&assignment.klass] = {&officers.header};
+    Require(!FocusSearchBox() && navigation_ui_focus == 2, "two distinct eligible fields do not race for focus");
+    screen_actions_active_callback = [&](ScreenActionsController* observed) {
+      Require(observed != &row, "officer assignment bypasses the covered inventory provider");
+    };
+    screen_covered_owner   = &row.header;
+    screen_actions_section = SectionID::Officer_Assignment;
     Require(FocusSearchBox() && navigation_ui_focus == 3, "officer assignment uses its separate native search field");
+    screen_actions_active_callback = {};
+    screen_covered_owner = nullptr;
+    fleet_native_widgets[&inventory.klass].clear();
     fleet_native_widgets[&assignment.klass].clear();
+    screen_actions_section             = SectionID::ShipManagement_Selection;
     row.header.klass                   = &ships.klass;
     fleet_native_widgets[&ships.klass] = {&row.header};
-    Require(FocusSearchBox() && navigation_ui_focus == 4, "ship assignment remains the final search fallback");
+    Require(FocusSearchBox() && navigation_ui_focus == 4, "ship assignment registers its own field");
     fleet_native_widgets[&ships.klass].clear();
+
+    // A mod field can be reused while a selection callback retires its binding.
+    static bool                    bound = true;
+    static ScreenActionsController custom_owner;
+    custom_owner.header.klass      = &inventory.klass;
+    custom.header.klass            = &input_field_class.klass;
+    input_field_class.klass.parent = &behaviour.klass;
+    auto  object                   = +[](Il2CppObject*, const MethodInfo*) { return &selected_object; };
+    auto& getter =
+        AddMethod(component_class, "get_gameObject", reinterpret_cast<void*>(object), T(game_object_class), {});
+    AddProperty(component_class, "gameObject", &getter);
+    constexpr auto owner =
+        +[]() -> il2cpp::Object* { return bound ? reinterpret_cast<il2cpp::Object*>(&custom_owner) : nullptr; };
+    constexpr auto box    = +[] { return reinterpret_cast<unity::TMP_InputField*>(&custom); };
+    auto&          fields = search_focus::Fields();
+    fields.RegisterCustom<owner, box>({SectionID::Shop_Refining_List});
+    screen_actions_section         = SectionID::Shop_Refining_List;
+    screen_actions_active_callback = [](ScreenActionsController*) {
+      if (selected == &selected_object)
+        bound = false;
+    };
+    const bool stale = FocusSearchBox();
+    Require(selected == &selected_object && !bound, "selection retires the custom field before activation");
+    Require(!stale && activations == 1, "selection rechecks the mod field binding");
+    screen_actions_active_callback = {};
+    selected                       = nullptr;
+    bound                          = true;
+    Require(FocusSearchBox() && activations == 2, "a registered mod field receives focus");
+    selected               = nullptr;
+    screen_actions_section = SectionID::Shop_AllianceChests;
+    Require(FocusSearchBox() && activations == 3, "a shared field follows its current canvas on another host");
+    selected = nullptr;
+    bound    = false;
+    Require(!FocusSearchBox(), "a retired provider cannot focus its pooled field");
   });
   std::cout << "Production inventory/officer/ship search visibility and replacement cases passed\n";
 }

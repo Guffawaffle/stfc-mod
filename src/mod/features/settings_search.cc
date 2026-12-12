@@ -2,7 +2,7 @@
 // maintenance_pages. Native page binding projects existing controls into the results panel.
 #include "game/settings_search.h"
 #include "features/features.h"
-#include "game/app.h"
+#include "features/search_focus.h"
 #include "game/ui.h"
 #include "settings/input_release.h"
 #include "settings/maintenance_pages.h"
@@ -255,11 +255,11 @@ bool mod_settings::native::FocusSettingsSearch()
       || ChoiceDrawerActive(token))
     return false;
   try {
-    auto*      sections = Hub::Sections();
-    const auto changing = sections ? sections->TryIsSectionChangeInProgress() : il2cpp::CallResult<bool>{};
-    if (!changing || changing.value || !state.surface.CanFocus() || !IsPageVisitCurrent(token))
-      return false;
-    if (!state.surface.Focus() || !IsPageVisitCurrent(token))
+    const auto current = [&] {
+      return search_focus::Settled(SectionID::GameSettings) && !ChoiceDrawerActive(token) && !TextEntryActive()
+             && state.visit == token && state.surface.CanFocus() && IsPageVisitCurrent(token);
+    };
+    if (!current() || !state.surface.Focus(current) || !IsPageVisitCurrent(token))
       return false;
     ArmSearchInput();
     return true;
