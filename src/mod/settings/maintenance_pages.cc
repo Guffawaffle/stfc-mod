@@ -3,6 +3,7 @@
 #include "maintenance.h"
 #include "native_controls.h"
 #include "runtime_config.h"
+#include "shortcuts.h"
 #include <algorithm>
 #include <memory>
 #include <set>
@@ -18,7 +19,7 @@ namespace
     std::vector<PageCatalog::Page>              pages;
     std::vector<std::shared_ptr<ActionSetting>> commands;
     std::string                                 root, query, navigation_error;
-    std::uint64_t                               revision   = 0;
+    std::uint64_t                               revision = 0, binding_generation = 0;
     bool                                        registered = false;
     ActionSetting*                              notice     = nullptr;
   };
@@ -26,6 +27,25 @@ namespace
   {
     static auto* state = new MaintenanceState;
     return *state;
+  }
+  void RefreshSearch(bool query_changed = false)
+  {
+    auto&      state      = Tools();
+    const auto generation = Shortcut::BindingGeneration();
+    if (!query_changed && (state.query.empty() || generation == state.binding_generation))
+      return;
+    const auto hits          = state.index.Find(state.query);
+    state.binding_generation = generation;
+    if (!query_changed && std::ranges::equal(hits, state.matches, [](const auto* hit, const auto& match) {
+          return hit->page == match.page && hit->item == match.item;
+        }))
+      return;
+    state.matches.clear();
+    for (const auto* hit : hits)
+      state.matches.push_back(*hit);
+    state.navigation_error.clear();
+    ++state.revision;
+    native::RequestPageRefresh();
   }
   ActionSetting& KeepCommand(PageCatalog& catalog, std::string_view page, std::shared_ptr<ActionSetting> command)
   {
@@ -130,9 +150,13 @@ namespace
 const std::string& SettingsSearchQuery()
 { return Tools().query; }
 std::uint64_t SettingsSearchRevision()
-{ return Tools().revision; }
+{
+  RefreshSearch();
+  return Tools().revision;
+}
 std::span<const SettingsSearchEntry> CurrentSettingsSearchMatches()
 {
+  RefreshSearch();
   return std::span<const SettingsSearchEntry>(Tools().matches)
       .first(std::min(Tools().matches.size(), SettingsSearch::ResultLimit));
 }
@@ -145,15 +169,9 @@ void SetSettingsSearchQuery(std::string text)
 {
   // The native field limits input characters; Find separately bounds matching.
   // Retain its complete UTF-8 text for Back/reopen, as the frozen source does.
-  if (text == Tools().query)
-    return;
+  const bool changed = text != Tools().query;
   Tools().query = std::move(text);
-  Tools().matches.clear();
-  for (const auto* match : Tools().index.Find(Tools().query))
-    Tools().matches.push_back(*match);
-  Tools().navigation_error.clear();
-  ++Tools().revision;
-  native::RequestPageRefresh();
+  RefreshSearch(changed);
 }
 bool FilterMaintenanceSearch(const PageCatalog::Page& page, std::string_view item)
 { return page.id != Tools().root || Tools().query.empty() || item == kSettingsSearchResultsId || item == notice_id; }
@@ -176,6 +194,7 @@ void RegisterMaintenanceTools(PageCatalog& catalog)
   results->identity = kSettingsSearchResultsId;
   results->label    = "Search results";
   results->count    = [] {
+    RefreshSearch();
     if (Tools().query.empty())
       return std::size_t(!Tools().navigation_error.empty());
     return 1 + std::min(Tools().matches.size(), SettingsSearch::ResultLimit);

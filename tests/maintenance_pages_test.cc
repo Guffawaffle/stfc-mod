@@ -28,6 +28,11 @@ mod_settings::ActionSetting& Action(const std::vector<mod_settings::PageCatalog:
   std::exit(1);
 }
 } // namespace
+namespace Shortcut
+{
+std::uint64_t BindingGeneration() noexcept
+{ return 1; }
+} // namespace Shortcut
 namespace runtime_config
 {
 bool HasSaveFailures() noexcept

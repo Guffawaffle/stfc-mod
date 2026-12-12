@@ -14,6 +14,20 @@
 
 namespace unity
 {
+struct GridLayoutGroup : Behaviour {
+  using Class = il2cpp::Class<"UnityEngine.UI", "UnityEngine.UI", "GridLayoutGroup">;
+
+  Vector2 cellSize()
+  { return Get<"cellSize", Vector2>(); }
+  void SetCellSize(Vector2 value)
+  { Set<"cellSize">(value); }
+  // Its columns, when the grid has a fixed number of them.
+  int32_t constraintCount()
+  { return Get<"constraintCount", int32_t>(); }
+  void SetConstraintCount(int32_t value)
+  { Set<"constraintCount">(value); }
+};
+
 struct CanvasScaler : Behaviour {
   using Class = il2cpp::Class<"UnityEngine.UI", "UnityEngine.UI", "CanvasScaler">;
 
@@ -65,6 +79,9 @@ struct Image : Behaviour {
 
 struct UnityAction : il2cpp::Object {
   using Class = il2cpp::Class<"UnityEngine.CoreModule", "UnityEngine.Events", "UnityAction">;
+
+  static UnityAction* New(il2cpp::Object* receiver, il2cpp::Method target)
+  { return static_cast<UnityAction*>(il2cpp::NewClosedDelegate(Class::Raw(), receiver, target)); }
 };
 
 struct ButtonClickedEvent : il2cpp::Object {
@@ -77,6 +94,8 @@ struct ButtonClickedEvent : il2cpp::Object {
 struct Button : Behaviour {
   using Class = il2cpp::Class<"UnityEngine.UI", "UnityEngine.UI", "Button">;
 
+  bool IsInteractable()
+  { return Call<"IsInteractable", bool>(); }
   void Press()
   { Call<"Press">(); }
   ButtonClickedEvent* onClick()
@@ -298,6 +317,7 @@ struct TMP_Text : Behaviour {
 
   // TMPro.TextAlignmentOptions, the ones in use.
   enum class Alignment : int32_t {
+    Top    = 0x102,
     Left   = 0x201,
     Center = 0x202,
     Right  = 0x204,
@@ -317,6 +337,8 @@ struct TMP_Text : Behaviour {
   // The width the text needs on one line, in its own units.
   float preferredWidth()
   { return Get<"preferredWidth", float>(); }
+  Vector2 GetPreferredValues(float width, float height)
+  { return Call<"GetPreferredValues", Vector2(float, float)>(width, height); }
   void SetFontSize(float value)
   { Set<"fontSize">(value); }
   void SetAlignment(Alignment value)
@@ -352,6 +374,8 @@ struct TMP_InputField : Behaviour {
   { return il2cpp::ToUtf8(Get<"text", Il2CppString*>()); }
   void SetText(std::string_view value)
   { Set<"text">(il2cpp::NewString(value)); }
+  void SetRichText(bool value)
+  { Set<"richText">(value); }
 
   // The parts an input field is built from: the masked area the text scrolls in, the text, and the placeholder shown
   // while it is empty.

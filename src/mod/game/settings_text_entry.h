@@ -58,17 +58,6 @@ inline void Layout(unity::RectTransform* rect, unity::Vector2 size, unity::Vecto
   Checked<"set_sizeDelta", void(unity::Vector2)>(rect, size);
   Checked<"set_anchoredPosition", void(unity::Vector2)>(rect, position);
 }
-inline float NativeViewportScale(unity::RectTransform* viewport)
-{
-  const auto rect =
-      unity::Alive(viewport) ? viewport->TryCall<"get_rect", unity::Rect>() : il2cpp::CallResult<unity::Rect>{};
-  if (!rect || !std::isfinite(rect.value.width) || !std::isfinite(rect.value.height))
-    return 0;
-  constexpr float padding = 24;
-  const float     scale   = std::min(
-      {1.f, rect.value.width / (kNativeEditorSize.x + padding), rect.value.height / (kNativeEditorSize.y + padding)});
-  return scale >= .75f ? scale : 0;
-}
 struct UiObject {
   il2cpp::GcHandle      root;
   unity::GameObject*    object = nullptr;
@@ -150,7 +139,7 @@ inline bool RestoreBoolean(il2cpp::Object* object, bool previous, bool navigatio
 } // namespace settings_text_entry_binding
 
 struct SettingsTextEntrySurface {
-  il2cpp::GcHandle        object, owner, input, status, scroll, back, navigation, native_mount;
+  il2cpp::GcHandle        object, owner, input, status, scroll, back, navigation;
   static constexpr size_t kSlots = 4;
   enum ButtonId : size_t {
     Save,
@@ -177,7 +166,7 @@ struct SettingsTextEntrySurface {
     bool                                 typing = false;
   } shortcut;
   bool  back_previous = false, navigation_previous = false, back_held = false, navigation_held = false;
-  float status_height = 130, native_scale = 0;
+  float status_height = 130;
 
   static bool Available()
   {
@@ -193,8 +182,6 @@ struct SettingsTextEntrySurface {
            && unity::TextMeshProUGUI::Class::Raw() && unity::TMP_InputField::Class::Raw()
            && unity::ScrollRect::Class::Raw() && SettingsEditorMask::Class::Raw();
   }
-  static bool CanMount(unity::RectTransform* viewport)
-  { return settings_text_entry_binding::NativeViewportScale(viewport) != 0; }
   bool HasInputHold() const
   { return back_held || navigation_held; }
   bool RestoreInput()
@@ -251,32 +238,45 @@ struct SettingsTextEntrySurface {
     scroll.Reset();
     buttons  = {};
     shortcut = {};
-    native_mount.Reset();
-    native_scale = 0;
     return true;
+  }
+  void BindOwner(il2cpp::Object* invoking)
+  {
+    using namespace settings_text_entry_binding;
+    auto* host       = Checked<"get_gameObject", unity::GameObject*>(invoking);
+    auto  settings   = il2cpp::GcHandle::Strong(ParentComponent<SettingsPageController>(host));
+    auto* controller = settings.Get<SettingsPageController>();
+    if (!controller)
+      throw std::runtime_error("native Settings editor owner unavailable");
+    owner = il2cpp::GcHandle::Weak(Checked<"get_gameObject", unity::GameObject*>(controller));
+    if (!owner)
+      throw std::runtime_error("native Settings page unavailable");
+    HoldInput(controller->Field<"_backButtonViewController", SettingsEditorBack*>());
   }
   bool OwnerActive()
   {
-    using namespace settings_text_entry_binding;
     auto*      value  = owner.Get<unity::GameObject>();
-    const auto alive  = unity::TryAlive(value);
-    const auto active = alive && alive.value ? value->TryActiveInHierarchy() : il2cpp::CallResult<bool>{};
-    if (!active || !active.value)
-      return false;
-    if (!native_mount)
-      return true;
-    auto* root = object.Get<unity::GameObject>();
-    if (!unity::Alive(root) || !Checked<"get_activeInHierarchy", bool>(root))
-      return false;
-    const auto scale = NativeViewportScale(native_mount.Get<unity::RectTransform>());
-    if (scale == 0)
-      return false;
-    if (std::abs(scale - native_scale) > .001f) {
-      auto* rect = Checked<"get_transform", unity::RectTransform*>(root);
-      Checked<"set_localScale", void(unity::Vector3)>(rect, unity::Vector3{scale, scale, 1});
-      native_scale = scale;
-    }
-    return true;
+    const auto active = unity::Alive(value) ? value->TryActiveInHierarchy() : il2cpp::CallResult<bool>{};
+    return active && active.value;
+  }
+  void BindField(unity::TMP_InputField* field, std::string_view value, bool read_only)
+  {
+    using namespace settings_text_entry_binding;
+    input = il2cpp::GcHandle::Strong(field);
+    if (!input || value.size() > std::numeric_limits<int32_t>::max())
+      throw std::runtime_error("native text-entry field unavailable");
+    Checked<"set_characterLimit", void(int32_t)>(field, std::max<int32_t>(32768, static_cast<int32_t>(value.size())));
+    Checked<"set_lineType", void(int32_t)>(field, 0);
+    Checked<"set_richText", void(bool)>(field, false);
+    Checked<"set_restoreOriginalTextOnEscape", void(bool)>(field, false);
+    Checked<"set_readOnly", void(bool)>(field, read_only);
+    Write(value);
+  }
+  void Focus()
+  {
+    auto* field = input.Get<unity::TMP_InputField>();
+    settings_text_entry_binding::Checked<"Select", void>(field);
+    settings_text_entry_binding::Checked<"ActivateInputField", void>(field);
   }
   std::string Read()
   {
@@ -441,46 +441,29 @@ struct SettingsTextEntrySurface {
       ++shortcut.page;
     }
   }
-  void Build(il2cpp::Object* invoking, TextLocalizer* localizer, const mod_settings::TextEntryRequest& request,
-             const MethodInfo* callback, unity::RectTransform* native_viewport = nullptr)
+  // Used only by the standalone overlay when the game cannot supply a MessageBox
+  // or a request (such as updater confirmation) explicitly uses the overlay.
+  void BuildOverlay(il2cpp::Object* invoking, TextLocalizer* localizer, const mod_settings::TextEntryRequest& request,
+                    const MethodInfo* callback)
   {
     using namespace settings_text_entry_binding;
-    auto  host        = il2cpp::GcHandle::Strong(invoking);
-    auto* host_object = Checked<"get_gameObject", unity::GameObject*>(invoking);
-    auto  settings    = il2cpp::GcHandle::Strong(ParentComponent<SettingsPageController>(host_object));
-    auto  canvas      = il2cpp::GcHandle::Strong(ParentComponent<unity::Canvas>(host_object));
-    if (!settings || !canvas || !host)
-      throw std::runtime_error("native Settings editor owner unavailable");
-    auto* controller    = settings.Get<SettingsPageController>();
-    auto* settings_back = controller->Field<"_backButtonViewController", SettingsEditorBack*>();
-    owner               = il2cpp::GcHandle::Weak(Checked<"get_gameObject", unity::GameObject*>(controller));
-    auto* label_object  = Checked<"get_gameObject", unity::GameObject*>(localizer);
-    auto* source        = label_object->GetComponent<unity::TMP_Text>();
-    auto  font          = il2cpp::GcHandle::Strong(Checked<"get_font", settings_binding::ReferenceObject*>(source));
-    if (!owner || !font || !settings_back || request.value.size() > std::numeric_limits<int32_t>::max())
+    auto* host_object  = Checked<"get_gameObject", unity::GameObject*>(invoking);
+    auto  canvas       = il2cpp::GcHandle::Strong(ParentComponent<unity::Canvas>(host_object));
+    auto* label_object = Checked<"get_gameObject", unity::GameObject*>(localizer);
+    auto* source       = label_object->GetComponent<unity::TMP_Text>();
+    auto  font         = il2cpp::GcHandle::Strong(Checked<"get_font", settings_binding::ReferenceObject*>(source));
+    if (!canvas || !font)
       throw std::runtime_error("native text-entry assets unavailable");
-    auto* parent = native_viewport ? native_viewport
-                                   : Checked<"get_transform", unity::RectTransform*>(canvas.Get<unity::Canvas>());
-    float scale;
-    if (native_viewport) {
-      scale        = NativeViewportScale(native_viewport);
-      native_mount = il2cpp::GcHandle::Weak(native_viewport);
-      if (!native_mount || scale == 0)
-        throw std::runtime_error("native text-entry viewport size unavailable");
-      native_scale = scale;
-    } else {
-      const auto bounds = Checked<"get_rect", unity::Rect>(parent);
-      scale             = std::min({1.f, bounds.width / 710.f, bounds.height / 460.f});
-      if (!std::isfinite(scale) || scale <= 0)
-        throw std::runtime_error("native text-entry canvas size unavailable");
-    }
+    auto*       parent = Checked<"get_transform", unity::RectTransform*>(canvas.Get<unity::Canvas>());
+    const auto  bounds = Checked<"get_rect", unity::Rect>(parent);
+    const float scale  = std::min({1.f, bounds.width / 710.f, bounds.height / 460.f});
+    if (!std::isfinite(scale) || scale <= 0)
+      throw std::runtime_error("native text-entry canvas size unavailable");
     auto root   = Object("CommunityMod_TextEditor", parent);
     object      = std::move(root.root); // Retain before any following construction can fail.
     auto* panel = root.rect;
     Checked<"SetAsLastSibling", void>(root.rect);
-    if (native_viewport) {
-      Layout(panel, kNativeEditorSize, {0, 0});
-    } else {
+    {
       Checked<"set_anchorMin", void(unity::Vector2)>(root.rect, unity::Vector2{0, 0});
       Checked<"set_anchorMax", void(unity::Vector2)>(root.rect, unity::Vector2{1, 1});
       Checked<"set_sizeDelta", void(unity::Vector2)>(root.rect, unity::Vector2{0, 0});
@@ -494,14 +477,14 @@ struct SettingsTextEntrySurface {
       panel = overlay.rect;
     }
     Checked<"set_localScale", void(unity::Vector3)>(panel, unity::Vector3{scale, scale, 1});
-    if (request.shortcut && !native_viewport) {
+    if (request.shortcut) {
       auto body = Object("Shortcut editor", panel);
       Layout(body.rect, kNativeEditorSize, {0, -34});
       Checked<"SetActive", void(bool)>(body.object, true);
       panel = body.rect;
     }
     auto entry = Object("Input", panel);
-    Layout(entry.rect, {610, 80}, {0, native_viewport || request.shortcut ? 106.f : 72.f});
+    Layout(entry.rect, {610, 80}, {0, request.shortcut ? 106.f : 72.f});
     auto* background = Image(entry, {.06f, .12f, .16f, 1});
     auto  viewport   = Object("Text Area", entry.rect);
     Layout(viewport.rect, {580, 64}, {0, 0});
@@ -510,28 +493,20 @@ struct SettingsTextEntrySurface {
     Checked<"set_alignment", void(int32_t)>(text, 0x201);
     Checked<"set_enableWordWrapping", void(bool)>(text, false);
     auto* field = Add<unity::TMP_InputField>(entry.object);
-    input       = il2cpp::GcHandle::Strong(field);
     Checked<"set_targetGraphic", void(unity::Image*)>(field, background);
     Checked<"set_textViewport", void(unity::RectTransform*)>(field, viewport.rect);
     Checked<"set_textComponent", void(unity::TMP_Text*)>(field, text);
-    Checked<"set_characterLimit", void(int32_t)>(field,
-                                                 std::max<int32_t>(32768, static_cast<int32_t>(request.value.size())));
-    Checked<"set_lineType", void(int32_t)>(field, 0);
-    Checked<"set_richText", void(bool)>(field, false);
-    Checked<"set_restoreOriginalTextOnEscape", void(bool)>(field, false);
-    Checked<"set_readOnly", void(bool)>(field, request.read_only && !request.shortcut);
-    Checked<"set_text", void(Il2CppString*)>(field, il2cpp::NewString(request.value));
+    BindField(field, request.value, request.read_only && !request.shortcut);
     if (request.shortcut) {
       shortcut.entry = std::move(entry.root);
       BuildShortcut(panel, font.Get<il2cpp::Object>(), callback);
-      HoldInput(settings_back);
       Checked<"SetActive", void(bool)>(viewport.object, true);
       Checked<"SetActive", void(bool)>(object.Get<unity::GameObject>(), true);
       return;
     }
     const bool details = request.read_only && request.value.empty();
-    status_height      = details ? (native_viewport ? 220.f : 250.f) : 130.f;
-    const float help_y = native_viewport ? (details ? 37.f : -10.f) : (details ? 2.f : -58.f);
+    status_height      = details ? 250.f : 130.f;
+    const float help_y = details ? 2.f : -58.f;
     auto        help   = Object("Help", panel);
     Layout(help.rect, {610, status_height}, {0, help_y});
     Add<SettingsEditorMask>(help.object);
@@ -552,17 +527,14 @@ struct SettingsTextEntrySurface {
     Checked<"set_vertical", void(bool)>(scroller, true);
     Checked<"set_movementType", void(int32_t)>(scroller, 2);
     Checked<"set_scrollSensitivity", void(float)>(scroller, 24.f);
-    const float button_y = native_viewport ? -127.f : -166.f;
+    const float button_y = -166.f;
     Button(panel, font.Get<il2cpp::Object>(), Cancel, "Cancel", -124, button_y, callback);
     Button(panel, font.Get<il2cpp::Object>(), Save, request.apply_label, 124, button_y, callback);
-    HoldInput(settings_back);
     Checked<"SetActive", void(bool)>(viewport.object, true);
     Checked<"SetActive", void(bool)>(entry.object, !details);
     Checked<"SetActive", void(bool)>(help.object, true);
     Checked<"SetActive", void(bool)>(object.Get<unity::GameObject>(), true);
-    if (!request.read_only) {
-      Checked<"Select", void>(field);
-      Checked<"ActivateInputField", void>(field);
-    }
+    if (!request.read_only)
+      Focus();
   }
 };

@@ -13,8 +13,22 @@ struct View : unity::Behaviour {
 
   il2cpp::CallResult<MessageBoxContext*> TryContext()
   { return TryCall<"get_CanvasContext", MessageBoxContext*>(); }
+  TextLocalizer* title()
+  { return Field<"_title", TextLocalizer*>(); }
+  TextLocalizer* text()
+  { return Field<"_text", TextLocalizer*>(); }
   unity::RectTransform* Viewport()
   { return Field<"_viewport", unity::RectTransform*>(); }
+  unity::GridLayoutGroup* buttonContainer()
+  { return Field<"_buttonContainer", unity::GridLayoutGroup*>(); }
+  unity::GameObject* primaryButtonPrefab()
+  { return Field<"_greenButtonPrefab", unity::GameObject*>(); }
+  unity::GameObject* secondaryButtonPrefab()
+  { return Field<"_blueButtonPrefab", unity::GameObject*>(); }
+  GenericButtonWidget* leftButton()
+  { return Field<"_button1", GenericButtonWidget*>(); }
+  GenericButtonWidget* rightButton()
+  { return Field<"_button2", GenericButtonWidget*>(); }
   GenericButtonWidget* ExitButton()
   { return Field<"_exitButton", GenericButtonWidget*>(); }
 };
@@ -77,7 +91,7 @@ namespace detail
   struct ScriptableObject : il2cpp::Object {
     using Class = il2cpp::Class<"UnityEngine.CoreModule", "UnityEngine", "ScriptableObject">;
   };
-  enum class ButtonLayout : int32_t { Off = 4 };
+  enum class ButtonLayout : int32_t { Custom = 3 };
 
   inline il2cpp::GcHandle MakeText(std::string_view text)
   {
@@ -90,6 +104,20 @@ namespace detail
       return {};
     return result;
   }
+
+  // Request the stock two-button grid. These placeholders cannot run a settings
+  // action while the box loads. The renderer gives each opening its own buttons.
+  inline il2cpp::GcHandle MakeButton(std::string_view label, GenericButtonContext::Appearance appearance)
+  {
+    auto  text    = MakeText(label);
+    auto  button  = il2cpp::GcHandle::Strong(il2cpp::New<GenericButtonContext>());
+    auto* context = button.Get<GenericButtonContext>();
+    if (!context || !context->TrySetMainText(text.Get<LocaleTextContext>()))
+      return {};
+    context->SetAppearance(appearance);
+    context->SetInteractable(false);
+    return button;
+  }
 } // namespace detail
 
 inline il2cpp::GcHandle MakeContext(std::string_view title, std::string_view body)
@@ -97,8 +125,10 @@ inline il2cpp::GcHandle MakeContext(std::string_view title, std::string_view bod
   using Layout  = detail::ButtonLayout;
   auto  caption = detail::MakeText(title);
   auto  content = detail::MakeText(body);
+  auto  left    = detail::MakeButton("CANCEL", GenericButtonContext::Appearance::Secondary);
+  auto  right   = detail::MakeButton("", GenericButtonContext::Appearance::Primary);
   auto* type    = MessageBoxContext::Class::TypeObject();
-  if (!caption || !content || !type)
+  if (!caption || !content || !left || !right || !type)
     return {};
   using Scriptable   = detail::ScriptableObject;
   const auto created = Scriptable::Class::TryCall<"CreateInstance", Scriptable*(Il2CppReflectionType*)>(type);
@@ -109,11 +139,15 @@ inline il2cpp::GcHandle MakeContext(std::string_view title, std::string_view bod
     return {};
   context->SetField<"TitleContext">(caption.Get<LocaleTextContext>());
   context->SetField<"DescriptionContext">(content.Get<LocaleTextContext>());
-  context->SetField<"ButtonMode">(Layout::Off);
+  context->SetField<"ButtonMode">(Layout::Custom);
+  context->SetField<"CustomButtonLeftKey">(left.Get<GenericButtonContext>());
+  context->SetField<"CustomButtonRightKey">(right.Get<GenericButtonContext>());
   context->SetField<"ShowExitButton">(true);
   if (context->Field<"TitleContext", LocaleTextContext*>() == caption.Get()
       && context->Field<"DescriptionContext", LocaleTextContext*>() == content.Get()
-      && context->Field<"ButtonMode", Layout>() == Layout::Off && context->Field<"ShowExitButton", bool>())
+      && context->Field<"ButtonMode", Layout>() == Layout::Custom && context->Field<"ShowExitButton", bool>()
+      && context->Field<"CustomButtonLeftKey", GenericButtonContext*>() == left.Get()
+      && context->Field<"CustomButtonRightKey", GenericButtonContext*>() == right.Get())
     return root;
   unity::Destroy(context);
   return {};

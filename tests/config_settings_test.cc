@@ -1329,7 +1329,7 @@ int main()
     }
   }
   mission_hud::available = false;
-  auto* factions = Find<ChoiceSetting>(catalog, "ui.daily_bulk_claim_factions");
+  auto* factions         = Find<ChoiceSetting>(catalog, "ui.daily_bulk_claim_factions");
   Config::Get().ui.daily_bulk_claim_factions.clear();
   Check(factions && factions->multiple() && *factions->state().Observe().state.value == 7,
         "blank/native faction context displays all selected");
@@ -1449,6 +1449,20 @@ int main()
   Check(!shortcut_hits.empty() && shortcut_hits.front()->page == "community_mod.shortcuts.camera"
             && shortcut_hits.front()->item == shortcuts->id(),
         "search targets the shortcut editor row directly in its group");
+  const auto first_match = [&](std::string_view query, std::string_view key) {
+    const auto hits = search.Find(query);
+    return !hits.empty() && hits.front()->key == key;
+  };
+  Check(first_match("lctrl-g", save_key) && first_match("Lctrl+G", save_key) && first_match("F8", save_key)
+            && first_match("camera lctrl+g", save_key) && first_match("pgup", "shortcuts.ui_scaleup")
+            && first_match("-", "shortcuts.zoom_max"),
+        "search matches live alternatives, modifier separators and combinations with page names");
+  Check(std::ranges::none_of(search.Find("LCTRL-F8"), [&](const auto* hit) { return hit->key == save_key; }),
+        "a modifier from another alternative cannot synthesize a binding");
+  SetSettingsSearchQuery("SHIFT-F14");
+  const auto before_binding_save = SettingsSearchRevision();
+  Check(CurrentSettingsSearchMatches().empty() && raw_queries == 0,
+        "searching for a new binding never samples raw keyboard input");
   const auto open_shortcut = [&] {
     auto& row = ShortcutRow(action);
     Check(!editor && row.Read(0).actionable(), "the available shortcut has one actionable row");
@@ -1480,13 +1494,20 @@ int main()
   Check(!dialog->typing() && dialog->bindings() == accepted && Shortcut::Read(action).alternatives == *first.state.value
             && !saved.contains(save_key) && save_calls == initial_saves,
         "typing a valid shortcut changes only the draft");
+  Check(CurrentSettingsSearchMatches().empty() && SettingsSearchRevision() == before_binding_save,
+        "an uncommitted shortcut stays out of search results");
   save_shortcut();
+  Check(SettingsSearchRevision() != before_binding_save && SettingsSearchQuery() == "SHIFT-F14"
+            && CurrentSettingsSearchMatches().size() == 1 && CurrentSettingsSearchMatches().front().key == save_key,
+        "Save updates the current search without changing the query");
   Check(Shortcut::Read(action).alternatives == accepted
             && std::get<std::string>(saved.at(save_key)) == "LCTRL-G | F8 | SHIFT-F14",
         "Save applies alternatives in order and persists their canonical spelling");
 
-  const auto accepted_saves = save_calls;
+  const auto accepted_saves   = save_calls;
+  const auto binding_revision = SettingsSearchRevision();
   Check(replace(Action::kMoveRight, {"F15"}), "prepare an overlapping shortcut");
+  Check(SettingsSearchRevision() == binding_revision, "unrelated rebinding preserves current search rows");
   dialog = open_shortcut();
   dialog->Click(ShortcutCommand::Type);
   dialog->Click(ShortcutCommand::Submit, 0, "F15");
@@ -1582,6 +1603,9 @@ int main()
   dialog->Click(ShortcutCommand::UseDefault);
   save_shortcut();
   Check(Shortcut::Read(action).alternatives == *shortcuts->default_value(), "Save applies the staged defaults");
+  Check(CurrentSettingsSearchMatches().empty() && first_match("a", save_key),
+        "restoring defaults removes outdated binding matches and promotes a single bound key above text matches");
+  SetSettingsSearchQuery({});
 
   Check(replace(action, pair), "prepare a temporary shortcut list");
   Check(save_settings->SetFromUser(false, save_settings->Observe()).outcome == Outcome::AppliedVerified,
@@ -1613,14 +1637,22 @@ int main()
 
   {
     toml::table configured{{"shortcuts", toml::table{{"move_left", "LCTRL-G | F8 | LCTRL-G"}}}}, parsed;
+    SetSettingsSearchQuery("LCTRL-G");
+    Check(CurrentSettingsSearchMatches().empty(), "an unbound shortcut is absent from a key search");
     Shortcut::Set(Shortcut::Parse(configured, parsed, true, true));
+    Check(CurrentSettingsSearchMatches().size() == 1 && CurrentSettingsSearchMatches().front().key == save_key,
+          "a reload updates an existing key search once per action, even with duplicate alternatives");
+    SetSettingsSearchQuery({});
+    Check(first_match("f", "shortcuts.show_factions") && first_match("W", "shortcuts.move_up"),
+          "the shortcut behind a common letter is visible in the first result page");
     ShortcutRow(Action::kActionView).invoke(0);
     Check(editor && editor->shortcut && editor->shortcut->warning().empty(),
           "View and mining preview share keys intentionally");
     CloseTextEntry();
     ShortcutRow(Action::kMoveUp).invoke(0);
-    Check(editor && editor->shortcut && editor->shortcut->bindings() == ShortcutList{"W", "UP"},
-          "Pan up opens with its two built-in alternatives");
+    Check(editor && editor->shortcut && editor->shortcut->bindings() == ShortcutList{"W", "UP"}
+              && !editor->shortcut->can_restore(),
+          "Pan up opens with its two built-in alternatives and Use default disabled");
     dialog = editor->shortcut;
     dialog->Click(ShortcutCommand::Add);
     dialog->Frame();
@@ -1633,11 +1665,12 @@ int main()
     raw_held[static_cast<int>(unity::KeyCode::F)] = raw_down[static_cast<int>(unity::KeyCode::F)] = true;
     dialog->Frame();
     raw_held = raw_down = {};
-    Check(dialog->bindings() == ShortcutList{"W", "UP", "F"} && dialog->can_save()
+    Check(dialog->bindings() == ShortcutList{"W", "UP", "F"} && dialog->can_save() && dialog->can_restore()
               && dialog->warning() == "F is also used by Open factions.",
           "the Pan up dialog names the action sharing F without blocking Save");
     dialog->Click(ShortcutCommand::Undo);
-    Check(dialog->warning().empty() && !dialog->can_save(), "Undo removes the new overlap and its warning");
+    Check(dialog->warning().empty() && !dialog->can_save() && !dialog->can_restore(),
+          "Undo removes the overlap and disables Use default again");
     CloseTextEntry();
     const auto         duplicate_saves = save_calls;
     const auto         original        = Shortcut::Read(action);
@@ -1671,7 +1704,7 @@ int main()
           "Save retains the exact ordered subset of duplicate alternatives");
 
     configured = toml::table{{"shortcuts", toml::table{{"move_left", "CTRL-CTRL-G | F8"}}}};
-    parsed = {};
+    parsed     = {};
     Shortcut::Set(Shortcut::Parse(configured, parsed, true, true));
     dialog = open_shortcut();
     dialog->Click(ShortcutCommand::Remove, 1);

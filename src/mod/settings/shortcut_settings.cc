@@ -266,6 +266,8 @@ namespace
     { return recording_.has_value(); }
     bool typing() const override
     { return typing_; }
+    bool can_restore() const override
+    { return !typing() && !recording() && Current() && !draft_.Matches(*editor_.state.default_value()); }
     bool can_undo() const override
     { return draft_.CanUndo(); }
     bool can_add() const override
@@ -487,6 +489,7 @@ void RegisterShortcutPages(PageCatalog& catalog)
     row.metadata      = &editor->state.metadata();
     row.status        = [item = editor.get()] { return item->state.status_text(); };
     row.save_status   = [item = editor.get()] { return item->state.save_status(); };
+    row.search_bindings = [action = description.action] { return Shortcut::Read(action).alternatives; };
     row.read          = [item = editor.get()](size_t) {
       const auto current = item->state.Observe().state;
       if (!current.known())

@@ -1,5 +1,6 @@
 #pragma once
 #include "page_catalog.h"
+#include "text.h"
 #include <cctype>
 #include <sstream>
 
@@ -15,7 +16,8 @@ inline std::string SearchWords(std::string_view text)
   return result;
 }
 struct SettingsSearchEntry {
-  std::string page, item, label, location, key, words;
+  std::string                   page, item, label, location, key, words;
+  ActionSetting::SearchBindings search_bindings;
 };
 class SettingsSearch
 {
@@ -81,6 +83,8 @@ public:
                 }
                 Add(page.id, setting.id(), label, location + (section.empty() ? "" : " > " + section), key,
                     metadata->description);
+                if constexpr (std::is_same_v<T, ActionSetting*>)
+                  entries_.back().search_bindings = setting.search_bindings;
               }
             },
             item);
@@ -88,27 +92,67 @@ public:
   }
   std::vector<const SettingsSearchEntry*> Find(std::string_view query) const
   {
+    query = StripAsciiWhitespace(query.substr(0, QueryLimit));
+    if (query.empty())
+      return {};
+    const auto               exact = SearchWords(query);
     std::vector<std::string> tokens;
-    std::istringstream       input(SearchWords(query.substr(0, QueryLimit)));
+    std::istringstream       input{exact};
     for (std::string token; input >> token;)
       tokens.push_back(std::move(token));
-    std::vector<const SettingsSearchEntry*> result;
-    if (tokens.empty())
-      return result;
-    for (const auto& entry : entries_)
-      if (std::ranges::all_of(tokens, [&](const auto& token) { return entry.words.find(token) != std::string::npos; }))
+    const auto chord = ChordText(query);
+    auto       terms = StrSplit(query, ' ');
+    for (auto& term : terms)
+      term = ChordText(term);
+
+    // Keep single-key searches visible within the result limit. Preserve catalog
+    // order within exact names, exact bindings and broader matches.
+    std::vector<const SettingsSearchEntry*> result, bound, broad;
+    for (const auto& entry : entries_) {
+      bool       found = !tokens.empty()
+                         && std::ranges::all_of(tokens, [&](const auto& token) { return entry.words.contains(token); });
+      const auto name  = std::string_view(entry.key).substr(entry.key.find('.') + 1);
+      if (found
+          && (SearchWords(entry.key) == exact || SearchWords(name) == exact || SearchWords(entry.label) == exact)) {
         result.push_back(&entry);
-    // Exact key/name matches precede broad matches while registration order
-    // remains stable within each group.
-    const auto exact = SearchWords(query);
-    std::stable_partition(result.begin(), result.end(), [&](auto* entry) {
-      const auto key = entry->key.substr(entry->key.find('.') + 1);
-      return SearchWords(entry->key) == exact || SearchWords(key) == exact || SearchWords(entry->label) == exact;
-    });
+        continue;
+      }
+      if (entry.search_bindings && !chord.empty()) {
+        auto keys = entry.search_bindings();
+        for (auto& key : keys)
+          key = ChordText(key);
+        if (std::ranges::contains(keys, chord)) {
+          bound.push_back(&entry);
+          continue;
+        }
+        // A complete chord must occur in one alternative. Combining CTRL-G
+        // and F8 must not produce a match for CTRL-F8.
+        found = found || std::ranges::all_of(terms, [&](const auto& term) {
+                  return entry.words.contains(term)
+                         || std::ranges::any_of(keys, [&](const auto& key) { return key.contains(term); });
+                });
+      }
+      if (found)
+        broad.push_back(&entry);
+    }
+    result.insert(result.end(), bound.begin(), bound.end());
+    result.insert(result.end(), broad.begin(), broad.end());
     return result;
   }
 
 private:
+  // CTRL-G, Ctrl+G and Ctrl G are the same query. Keep punctuation keys,
+  // including a trailing +, distinct from modifier separators.
+  static std::string ChordText(std::string_view text)
+  {
+    auto result = AsciiStrToLower(text);
+    std::erase_if(result, [](char c) { return c == '-' || c == ' ' || c == '\t' || c == '+'; });
+    if (text == "-" || text.ends_with("--") || text.ends_with("+-"))
+      result += "minus";
+    if (text.ends_with('+'))
+      result += '+';
+    return result;
+  }
   void Add(std::string page, std::string item, std::string label, std::string location, std::string key,
            std::string_view description = {})
   {

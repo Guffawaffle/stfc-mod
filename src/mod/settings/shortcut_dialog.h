@@ -19,6 +19,7 @@ public:
   virtual bool                recording() const                                                         = 0;
   virtual bool                typing() const                                                            = 0;
   virtual bool                can_save() const                                                          = 0;
+  virtual bool                can_restore() const                                                       = 0;
   virtual bool                can_undo() const                                                          = 0;
   virtual bool                can_add() const                                                           = 0;
   virtual const std::string&  warning() const                                                           = 0;

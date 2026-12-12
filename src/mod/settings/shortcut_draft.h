@@ -55,11 +55,13 @@ public:
   { return desired_.has_value(); }
   bool pending() const
   { return Changed(); }
+  bool Matches(const ShortcutList& other) const
+  { return Equivalent(other, bindings()); }
   ShortcutStage Restore(ShortcutList defaults)
   {
     if (!observed_.state.known())
       return ShortcutStage::Invalid;
-    if (Equivalent(defaults, bindings()))
+    if (Matches(defaults))
       return ShortcutStage::AlreadyBound;
     return Replace(std::move(defaults));
   }

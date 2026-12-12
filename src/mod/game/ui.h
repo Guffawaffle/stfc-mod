@@ -402,6 +402,10 @@ struct SemaphoreButtonListener : SemaphoreListenerBase {
 struct GenericButtonContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "GenericButtonContext">;
 
+  enum class Appearance : int32_t { Primary = 0, Secondary = 1 };
+  void SetAppearance(Appearance value)
+  { Set<"AppearanceType">(value); }
+
   // The widget keeps its prefab caption unless it is told to use the context's label.
   bool TrySetMainText(LocaleTextContext* value)
   {
@@ -428,6 +432,14 @@ struct GenericButtonWidget : Widget<GenericButtonContext> {
   }
   bool Interactable()
   { return Get<"Interactable", bool>(); }
+
+  // Over what its context says, until the widget shows another. A button without a context takes them as well.
+  void OverrideInteractable(bool value)
+  { Call<"OverrideInteractable">(value); }
+  void OverrideTextContext(LocaleTextContext* value)
+  { Call<"OverrideTextContext">(value); }
+  void OverrideAppearance(GenericButtonContext::Appearance value)
+  { Call<"OverrideAppearance">(value); }
 
   // The Unity button behind the widget, or null.
   unity::Button* UnityButton()

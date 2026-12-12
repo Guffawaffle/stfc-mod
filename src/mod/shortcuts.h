@@ -67,6 +67,8 @@ struct BindingSnapshot {
   std::uint64_t            generation = 0;
 };
 BindingSnapshot Read(Action action);
+// Same generation as Read(), without copying an action's alternatives. Game thread only.
+std::uint64_t BindingGeneration() noexcept;
 // Prepare and validate all alternatives before replacing one action. Reload/replacement invalidates old drafts.
 // This owns no persistence: the Settings definition submits the verified canonical value to its registered writer.
 bool Replace(Action action, std::span<const std::string> alternatives, std::uint64_t expected_generation);
