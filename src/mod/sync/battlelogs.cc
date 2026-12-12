@@ -93,6 +93,7 @@ namespace
   // {generation, id} of battles queued or being fetched, so each journal is fetched once. Entries leave when the
   // run loop finishes with a battle or the queue drops it. Delivery to targets is tracked by the record store.
   auto& pending = *new std::set<std::pair<uint64_t, uint64_t>>;
+  auto& last_headers = *new HeaderList; // Guarded by battle_mutex.
 
   // The game client's UnityWebRequest identity, which the game server expects. Update with each client Unity bump.
   const std::string kUnityVersion = "6000.0.59f2-deadlock-fix-test";
@@ -374,7 +375,7 @@ namespace
         state.ready.wait_until(lock, battle.retry_at,
                                [&] { return !BattleRequestsAllowed(battle.session.generation); });
       }
-      if (BattleRequestsAllowed(battle.session.generation)) {
+      if (BattleRequestsAllowed(battle.session.generation) && BattleNeeded(battle.id, battle.session.generation)) {
         bool fetched = false;
         try {
           fetched = FetchBattle(battle);
@@ -420,6 +421,8 @@ void ForgetOldBattleRequests(uint64_t generation)
 {
   std::scoped_lock lock(battle_mutex);
   std::erase_if(pending, [&](const auto& entry) { return entry.first != generation; });
+  if (last_headers.generation != generation)
+    last_headers = {generation, {}};
 }
 
 void QueueNewBattles(const std::vector<uint64_t>& ids, uint64_t generation)
@@ -428,14 +431,29 @@ void QueueNewBattles(const std::vector<uint64_t>& ids, uint64_t generation)
   if (session.generation != generation || !OrdinarySessionOpen(generation))
     return;
   std::scoped_lock lock(battle_mutex);
+  if (!OrdinarySessionOpen(generation))
+    return;
+  MergeHeaderList(last_headers, generation, ids);
   // Older sessions' entries can never match again; the run loop drops their battles without fetching.
   std::erase_if(pending, [&](const auto& entry) { return entry.first != generation; });
   for (auto id : ids | std::views::reverse) {
-    if (HasBattle(id, generation) || !pending.emplace(generation, id).second)
+    if (!BattleNeeded(id, generation) || !pending.emplace(generation, id).second)
       continue;
     if (auto dropped = battles.Push({id, session}))
       pending.erase({dropped->session.generation, dropped->id});
   }
+}
+
+void RequeueLastBattles(uint64_t generation)
+{
+  std::vector<uint64_t> ids;
+  {
+    std::scoped_lock lock(battle_mutex);
+    if (last_headers.generation == generation)
+      ids = last_headers.ids;
+  }
+  if (!ids.empty())
+    QueueNewBattles(ids, generation);
 }
 
 void CachePlayerNames(const Input& input)

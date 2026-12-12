@@ -1,9 +1,13 @@
 # Sync entry points. Field message types and nested messages are included transitively.
 Digit.PrimePlatform.Content.Bundles
+Digit.PrimePlatform.Content.Order
+Digit.PrimePlatform.Content.Orders
 Digit.PrimeServer.Models.ActiveMissionsResponse
+Digit.PrimeServer.Models.AllTerritoryTakeoversResponse
 Digit.PrimeServer.Models.AllianceGamePropertiesResponse
 Digit.PrimeServer.Models.AllianceGetBankResourcesResponse
 Digit.PrimeServer.Models.AllianceResourcesDeltaResponse
+Digit.PrimeServer.Models.AllianceTerritorySlotsResponse
 Digit.PrimeServer.Models.AwayAssignmentInstance
 Digit.PrimeServer.Models.AwayAssignmentUserListResponse
 Digit.PrimeServer.Models.BattleResultHeadersResponse
@@ -18,6 +22,8 @@ Digit.PrimeServer.Models.InventoryResponse
 Digit.PrimeServer.Models.Job
 Digit.PrimeServer.Models.JobResponse
 Digit.PrimeServer.Models.JournalResponse
+Digit.PrimeServer.Models.MissionSpecsResponse
+Digit.PrimeServer.Models.NodeMissionsResponse
 Digit.PrimeServer.Models.OfficerTraitsResponse
 Digit.PrimeServer.Models.OfficersResponse
 Digit.PrimeServer.Models.PlanetaryBase
@@ -30,6 +36,8 @@ Digit.PrimeServer.Models.ResourcesDeltaResponse
 Digit.PrimeServer.Models.ResourcesResponse
 Digit.PrimeServer.Models.ServiceResponse
 Digit.PrimeServer.Models.StarbaseModulesResponse
+Digit.PrimeServer.Models.TerritoriesStaticDataResponse
+Digit.PrimeServer.Models.TerritoryTakeoverResponse
 Digit.PrimeServer.Models.UserProfilesResponse
 
 # Dependency smoke fixtures.

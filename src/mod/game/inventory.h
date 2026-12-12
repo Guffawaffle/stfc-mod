@@ -38,10 +38,26 @@ struct InventoryUseRowWidget : Widget<InventoryForPopup> {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Inventories", "InventoryUseRowWidget">;
 };
 
+struct InventoryUsePopupContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Inventories", "InventoryUsePopupContext">;
+
+  enum class JobType : int32_t { RepairFleet = 5 };
+  il2cpp::CallResult<JobType> TryJobType()
+  { return TryCall<"get_JobType", JobType()>(); }
+  il2cpp::Object* Target()
+  { return Get<"Target", il2cpp::Object*>(); }
+  il2cpp::Object* ActionableJob()
+  { return Get<"ActionableJob", il2cpp::Object*>(); }
+};
+
 // The use popup, which also exchanges artifact shards.
-struct InventoryUsePopupViewController : il2cpp::Object {
+struct InventoryUsePopupViewController : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Inventories", "InventoryUsePopupViewController">;
 
+  InventoryUsePopupContext* Context()
+  { return Get<"CanvasContext", InventoryUsePopupContext*>(); }
+  GenericButtonWidget* oneClickSpeedupButton()
+  { return Field<"_oneClickSpeedupButton", GenericButtonWidget*>(); }
   // Only artifact bulk conversion uses this button, not the inventory entry button or single exchanges.
   unity::Component* convertAllButton()
   { return Field<"_convertAllButton", unity::Component*>(); }

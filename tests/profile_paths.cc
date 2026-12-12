@@ -324,7 +324,7 @@ try {
       refused = true;
     }
     Require(refused && File::Config().empty() && File::Vars().empty() && File::Log().empty() && File::Battles().empty()
-                && File::Profile().empty(),
+                && File::BattleAcks().empty() && File::Profile().empty(),
             "unavailable named context fell back to ordinary or partial file names");
   } else {
     File::Init();
@@ -333,33 +333,38 @@ try {
     if (mode == "ordinary" || mode == "custom-empty-first" || mode == "custom-missing") {
       Require(File::Config() == "community_patch_settings.toml" && File::Vars() == "community_patch_runtime.vars"
                   && File::Log() == "community_patch.log" && File::Battles() == "patch_battlelogs_sent.json"
-                  && File::Profile().empty() && !File::HasCustomNames(),
+                  && File::BattleAcks() == "community_patch_battlelogs.json" && File::Profile().empty()
+                  && !File::HasCustomNames(),
               "ordinary file namespace changed");
       if (mode == "custom-empty-first")
         Require(File::Debug() && File::Trace(), "an empty first operand must retain later debug/trace flags");
     } else if (mode == "custom-relative" || mode == "custom-repeated" || mode == "custom-empty-later") {
       Require(File::Config() == "custom/choice.toml" && File::Vars() == "custom/choice.vars"
                   && File::Log() == "custom/choice.log" && File::Battles() == "custom/choice.json"
-                  && File::Profile() == "choice" && File::HasCustomNames() && File::Debug() && File::Trace(),
+                  && File::BattleAcks() == "custom/choice.battlelogs.json" && File::Profile() == "choice"
+                  && File::HasCustomNames() && File::Debug() && File::Trace(),
               "custom namespace changed");
       Require(File::Path(File::Config()) == std::filesystem::path("custom/choice.toml"),
               "custom path duplicated directory");
     } else if (mode == "custom-absolute") {
       Require(File::Path(File::Config()) == absolute / "choice.toml"
-                  && File::Path(File::Log()) == absolute / "choice.log" && File::HasCustomNames(),
+                  && File::Path(File::Log()) == absolute / "choice.log"
+                  && File::Path(File::BattleAcks()) == absolute / "choice.battlelogs.json" && File::HasCustomNames(),
               "absolute custom directory was dropped");
     } else if (mode == "custom-directory" || mode == "custom-directory-absolute") {
       const auto parent = mode == "custom-directory" ? std::filesystem::path("custom/directory") : absolute;
       Require(File::HasCustomNames() && File::Profile().empty(),
               "an empty display stem discarded explicit custom routing");
       Require(File::Path(File::Config()) == parent / ".toml" && File::Path(File::Log()) == parent / ".log"
-                  && File::Path(File::Vars()) == parent / ".vars" && File::Path(File::Battles()) == parent / ".json",
+                  && File::Path(File::Vars()) == parent / ".vars" && File::Path(File::Battles()) == parent / ".json"
+                  && File::Path(File::BattleAcks()) == parent / ".battlelogs.json",
               "directory-only custom routing changed file names");
     } else {
       Require(File::Path(File::Config()) == directory / "config.toml"
                   && File::Path(File::Vars()) == directory / "runtime.toml"
                   && File::Path(File::Log()) == directory / "logs" / "community-mod.log"
-                  && File::Path(File::Battles()) == directory / "logs" / "battles.log" && File::Profile() == id
+                  && File::Path(File::Battles()) == directory / "logs" / "battles.log"
+                  && File::Path(File::BattleAcks()) == directory / "battle-acks.json" && File::Profile() == id
                   && File::HasCustomNames(),
               "named namespace, precedence or logs directory changed");
       Require(File::ProfileDisplayName() == profile_launch::DisplayName()

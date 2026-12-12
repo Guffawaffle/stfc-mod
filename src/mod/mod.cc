@@ -159,6 +159,8 @@ constexpr const Feature* kFeatures[] = {
     // confirmations.cc
     &kForbiddenTechConfirm,
     &kRevealConfirm,
+    // cosmetics.cc
+    &kNewCosmeticsFirst,
     // dock.cc
     &kPinnedShips,
     &kPinnedShipClick,
@@ -218,6 +220,7 @@ constexpr const Feature* kFeatures[] = {
     &kDailyClaimFilter,
     // officers.cc
     &kOfficerSort,
+    &kLowerDecks,
     // search_boxes.cc
     &kArtifactSearch,
     &kExocompSearch,

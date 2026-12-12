@@ -31,6 +31,7 @@ struct SyncConfig {
 
   std::string proxy;
   bool        verify_ssl       = true;
+  bool        alliance             = false;
   bool        away_assignments = false;
   bool        battlelogs       = false;
   bool        buffs            = false;
@@ -39,6 +40,7 @@ struct SyncConfig {
   bool        haven            = false;
   bool        inventory        = false;
   bool        jobs             = false;
+  bool        mission_requirements = false;
   bool        missions         = false;
   bool        officers         = false;
   bool        profile          = false;
@@ -46,8 +48,11 @@ struct SyncConfig {
   bool        resources        = false;
   bool        ships            = false;
   bool        slots            = false;
+  bool        store_bundles        = false;
   bool        store_offers     = false;
+  bool        store_orders         = false;
   bool        tech             = false;
+  bool        territories          = false;
   bool        traits           = false;
 
   bool operator==(const SyncConfig&) const = default;
@@ -55,6 +60,7 @@ struct SyncConfig {
 
 // Every category, as [sync] and [sync.targets.<name>] spell it.
 constexpr auto SyncOptions = std::to_array<SyncConfig::Option>({
+    {"alliance", &SyncConfig::alliance},
     {"away_assignments", &SyncConfig::away_assignments},
     {"battlelogs", &SyncConfig::battlelogs},
     {"buffs", &SyncConfig::buffs},
@@ -63,6 +69,7 @@ constexpr auto SyncOptions = std::to_array<SyncConfig::Option>({
     {"haven", &SyncConfig::haven},
     {"inventory", &SyncConfig::inventory},
     {"jobs", &SyncConfig::jobs},
+    {"mission_requirements", &SyncConfig::mission_requirements},
     {"missions", &SyncConfig::missions},
     {"officers", &SyncConfig::officers, "officer"},
     {"profile", &SyncConfig::profile},
@@ -70,8 +77,11 @@ constexpr auto SyncOptions = std::to_array<SyncConfig::Option>({
     {"resources", &SyncConfig::resources},
     {"ships", &SyncConfig::ships},
     {"slots", &SyncConfig::slots},
+    {"store_bundles", &SyncConfig::store_bundles},
     {"store_offers", &SyncConfig::store_offers},
+    {"store_orders", &SyncConfig::store_orders},
     {"tech", &SyncConfig::tech},
+    {"territories", &SyncConfig::territories},
     {"traits", &SyncConfig::traits},
 });
 
@@ -143,6 +153,7 @@ public:
     bool cargoformathooks           = true;
     bool chatpatches                = true;
     bool chattitledisplayhooks      = true;
+    bool cosmeticsorthooks          = true;
     bool dailyfactionbulkclaimhooks = true;
     bool diplomacymarkerhooks       = true;
     bool doubleclickassignshiphooks = true;
@@ -164,6 +175,7 @@ public:
     bool interiorzoomhooks          = true;
     bool loadingscreenhooks         = true;
     bool loadingtiphooks            = true;
+    bool lowerdeckshooks            = true;
     bool miscpatches                = true;
     bool missionhudtweakshooks      = true;
     bool navigationorbithooks       = true;
@@ -211,6 +223,7 @@ public:
     // A repeated selection of the same ship locates it strictly before this many milliseconds.
     // Zero disables only repeated-press locate.
     int  select_timer        = 500;
+    bool repair_speedups     = false;
     bool enable_experimental = false;
   } control;
 
@@ -368,6 +381,8 @@ public:
     bool fleet_hud_opc_eta    = true;
     // Opponent mining indicators are available only in development packages.
     bool mining_target_opc = false;
+    bool new_cosmetics_first = false;
+    bool lower_decks         = true;
     // Restores the Below Deck Ability officer sort option.
     bool officer_sort                         = true;
     bool show_ship_tech_indicators            = true;

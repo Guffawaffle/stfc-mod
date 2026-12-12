@@ -17,6 +17,8 @@ bool HasBattle(uint64_t id, uint64_t generation)
   std::scoped_lock lock(State().mutex);
   return OrdinarySessionOpen(generation) && State().records.Contains(Stream::kBattles, id);
 }
+bool BattleNeeded(uint64_t id, uint64_t generation)
+{ return OrdinarySessionOpen(generation) && Config::Sync::Get()->options.battlelogs && !HasBattle(id, generation); }
 void Publish(Stream stream, RecordSet records, uint64_t generation, Update mode)
 {
   std::scoped_lock lock(State().mutex);

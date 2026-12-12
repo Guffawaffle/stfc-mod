@@ -65,6 +65,9 @@ void SealOrdinarySession(uint64_t generation) noexcept
   State().ready.notify_all();
 }
 
+void AdoptBattleAcks(const std::string&, Delivery&) {}
+void FlushBattleAcks() {}
+
 #ifndef STFC_SYNC_FIXTURE_BATTLELOGS
 std::string NewUuid()
 { return "00000000-0000-4000-8000-000000000001"; }

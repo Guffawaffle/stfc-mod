@@ -157,6 +157,9 @@ void UpdateOfficerPreviewNativeConstraints(void (*original)(OrbitFrameProvider*,
 extern const Feature kForbiddenTechConfirm;
 extern const Feature kRevealConfirm;
 
+// cosmetics.cc
+extern const Feature kNewCosmeticsFirst;
+
 // dock.cc
 extern const Feature kPinnedShips;
 extern const Feature kPinnedShipClick;
@@ -165,6 +168,8 @@ bool                 EnsureShipTileBinding();
 extern const Feature kDoubleClickAssign;
 extern const Feature kAssignOnEnter;
 extern const Feature kDockSelection;
+// Select a docked fleet in Manage. True when the shown screen consumes the shortcut.
+bool SelectManagedDock(int64_t fleet_id);
 
 // fleet_actions.cc
 extern const Feature kQueueSwitch;
@@ -271,6 +276,7 @@ void Refresh() noexcept;
 
 // officers.cc
 extern const Feature kOfficerSort;
+extern const Feature kLowerDecks;
 // officer_presets.cc: local ordering; native save and state-file receipts remain separate.
 extern const Feature kOfficerPresetReorder;
 
@@ -318,6 +324,12 @@ extern const Feature kDonationLimit;
 #endif
 extern const Feature kSkipRevealSequence;
 extern const Feature kArtifactExchange;
+// Uses the visible native one-click speedup button and consumes the primary action while it owns the popup.
+bool PressSpeedupPopup();
+enum class SpeedupPress { kAbsent, kBlocked, kPressed };
+struct FleetPlayerData;
+// Uses speedup tokens only on a visible repair popup for the requested fleet.
+SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply);
 // reward_tooltip_progress.cc
 extern const Feature kRewardTooltipProgress;
 // alliance_store.cc

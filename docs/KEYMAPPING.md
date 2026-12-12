@@ -88,6 +88,11 @@ Actions depend on the selected ship and target.
 
 The Kir'Shara queue requires the artifact.
 `[control].select_timer` sets the **Ship locate double-press window** in milliseconds, defaulting to 500.
+In Manage Ships, the ship selection shortcuts switch to the docked ship in the corresponding fleet-bar slot.
+An empty or unavailable dock leaves the current ship selected.
+
+With a speedup popup open, the primary action uses its one-click speedup button.
+Enable `[control].repair_speedups` to let the repair shortcut use tokens on the selected ship's repair and take the free finish.
 The first press selects immediately. A repeat of the same selected ship strictly before the window expires locates
 it, subject to the preview-locate setting. Zero disables repeat locate; legacy negative values are treated as zero.
 Each successful ship-selection press starts the next window, including a successful locate.

@@ -3,6 +3,7 @@
 //   double-clicking a pin badge toggles it, and a held badge drag changes the saved order;
 // - [ui] double_click_to_assign_ship presses Assign on a double click on a ship tile, or on Enter;
 // - [ui] dock_syncmanagement selects the fleet bar slot of the ship open in ship management.
+// The ship-selection shortcuts open the corresponding dock's ship in management.
 //
 // Only ShipManagementViewContext.Sort is hooked, not ISortedFleetsContext, so the hailing frequencies inventory keeps
 // the game's order.
@@ -639,6 +640,39 @@ bool Place(FleetPlayerData* ship, std::optional<int64_t> target, ShipManagementV
   }
 }
 } // namespace ship_pins
+
+bool SelectManagedDock(int64_t fleet_id)
+{
+  auto* controller = VisibleShipManagement();
+  if (!controller)
+    return false;
+
+  // An empty or unavailable dock still consumes the shortcut while Manage is open.
+  auto context = il2cpp::GcHandle::Strong(controller->Context());
+  auto list = context && fleet_id > 0 ? il2cpp::GcHandle::Strong(context.Get<ShipManagementViewContext>()->FleetList())
+                                      : il2cpp::GcHandle{};
+  if (!list)
+    return true;
+
+  // Management has its own order and includes undocked ships. Find the dock's fleet by ID.
+  auto*      ships = list.Get<il2cpp::List<FleetPlayerData*>>();
+  const auto count = ships->Count();
+  for (int32_t index = 0; index < count; ++index) {
+    auto*      fleet = (*ships)[index];
+    const auto id    = fleet ? fleet->TryId() : il2cpp::CallResult<int64_t>{};
+    if (!id || id.value != fleet_id)
+      continue;
+    auto*      management = context.Get<ShipManagementViewContext>();
+    const auto current    = management->TryCall<"get_CurrentIndex", int32_t()>();
+    if (current && current.value != index && VisibleShipManagement() == controller
+        && controller->Context() == management && management->FleetList() == ships) {
+      management->SetLastMovementWasToIncrement(index > current.value);
+      management->SetCurrentIndex(index);
+    }
+    break;
+  }
+  return true;
+}
 
 const Feature kPinnedShips{"PinnedShips", &Config::Patches::pinnedshiphooks, InstallPinnedShips,
                            nullptr,       InstallRequirement::kOptional,     ResetPinnedUi};

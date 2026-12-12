@@ -5,6 +5,7 @@
 #include "config.h"
 #include "features/features.h"
 
+#include "game/fleet.h"
 #include "game/inventory.h"
 
 #include <il2cpp/hook.h>
@@ -254,7 +255,71 @@ bool InstallArtifactExchange()
                InventoryUsePopupViewController_OnDidBindCanvasContext_Hook);
   return hooks.Commit();
 }
+
+SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply = true)
+{
+  // Query only after an explicit shortcut or while advancing a requested repair. Reuse the artifact popup hook
+  // for its own owner, and leave list discovery independent of that patch.
+  const auto views = il2cpp::GcHandle::Strong(unity::FindObjectsOfType<InventoryUsePopupViewController>());
+  auto*      items = views.Get<il2cpp::Array<InventoryUsePopupViewController*>>();
+  if (!items)
+    return repair_fleet ? SpeedupPress::kBlocked : SpeedupPress::kAbsent;
+
+  il2cpp::GcHandle shown;
+  for (auto* view : *items) {
+    if (!unity::Alive(view) || !CanvasController::OnScreen(view))
+      continue;
+    auto* button = view->oneClickSpeedupButton();
+    if (!repair_fleet && (!button || !unity::ActiveAndEnabled(button)))
+      continue;
+    if (shown)
+      return SpeedupPress::kBlocked;
+    shown = il2cpp::GcHandle::Strong(view);
+    if (!shown)
+      return SpeedupPress::kBlocked;
+  }
+  if (!shown)
+    return SpeedupPress::kAbsent;
+  if (!apply)
+    return SpeedupPress::kBlocked;
+
+  auto*            view    = shown.Get<InventoryUsePopupViewController>();
+  auto             context = il2cpp::GcHandle::Strong(view->Context());
+  il2cpp::GcHandle repair_job;
+  if (repair_fleet) {
+    auto*      data   = context.Get<InventoryUsePopupContext>();
+    const auto type   = data ? data->TryJobType() : il2cpp::CallResult<InventoryUsePopupContext::JobType>{};
+    const auto active = repair_fleet->TryCall<"GetActionJob", il2cpp::Object*(ActionType)>(ActionType::Repair);
+    repair_job        = active ? il2cpp::GcHandle::Strong(active.value) : il2cpp::GcHandle{};
+    if (!type || type.value != InventoryUsePopupContext::JobType::RepairFleet || !repair_job
+        || data->Target() != repair_job.Get() || data->ActionableJob() != repair_job.Get())
+      return SpeedupPress::kBlocked;
+  }
+
+  auto*      button        = view->oneClickSpeedupButton();
+  auto*      listener      = button ? button->semaphoreButtonListener() : nullptr;
+  auto*      native_button = listener ? listener->button() : nullptr;
+  const auto enabled = native_button ? native_button->TryCall<"IsInteractable", bool()>() : il2cpp::CallResult<bool>{};
+  if (!enabled || !enabled.value || !unity::ActiveAndEnabled(native_button) || !unity::ActiveAndEnabled(button)
+      || !button->Interactable() || !unity::ActiveAndEnabled(listener) || !CanvasController::OnScreen(view)
+      || view->Context() != context.Get<InventoryUsePopupContext>() || view->oneClickSpeedupButton() != button)
+    return SpeedupPress::kBlocked;
+  if (repair_fleet) {
+    auto* panel = FleetBarViewController::NewestPanel();
+    auto* data  = context.Get<InventoryUsePopupContext>();
+    if (!panel || panel->fleet() != repair_fleet || data->Target() != repair_job.Get()
+        || data->ActionableJob() != repair_job.Get())
+      return SpeedupPress::kBlocked;
+  }
+  return native_button->TryCall<"Press", void()>() ? SpeedupPress::kPressed : SpeedupPress::kBlocked;
+}
 } // namespace
+
+bool PressSpeedupPopup()
+{ return PressShownSpeedup(nullptr) != SpeedupPress::kAbsent; }
+
+SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply)
+{ return fleet ? PressShownSpeedup(fleet, apply) : SpeedupPress::kBlocked; }
 
 const Feature kGiftsAutoOpen{"GiftsAutoOpen", &Config::Patches::giftsbulkclaimhooks, InstallGiftsAutoOpen};
 const Feature kShopLimits{"ShopLimits", &Config::Patches::miscpatches, InstallShopLimits};

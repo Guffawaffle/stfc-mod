@@ -341,6 +341,93 @@ bool RequestFleetAction(FleetLocalViewController* panel, FleetPlayerData* fleet,
   return requested;
 }
 
+// The repair shortcut may take the free finish or use the selected repair's one-click tokens once.
+using RepairShortcutClock = std::chrono::steady_clock;
+struct PendingRepairShortcut {
+  il2cpp::GcHandle                fleet;
+  int64_t                         id;
+  RepairShortcutClock::time_point deadline, next_step;
+  int                             requests    = 0;
+  bool                            tokens_used = false;
+};
+
+auto&          pending_repair_shortcut    = *new std::optional<PendingRepairShortcut>;
+uint64_t       repair_shortcut_generation = 0;
+constexpr auto kRepairShortcutWindow      = std::chrono::seconds(6);
+constexpr auto kRepairShortcutIdle        = std::chrono::milliseconds(1500);
+
+void ResetRepairShortcut()
+{
+  ++repair_shortcut_generation;
+  pending_repair_shortcut.reset();
+}
+
+bool RepairSpeedupsEnabled()
+{
+  const auto& control = Config::Get().control;
+  return control.repair_speedups && control.hotkeys_enabled && !control.use_scopely_hotkeys;
+}
+
+void BeginRepairShortcut(FleetPlayerData* fleet)
+{
+  ResetRepairShortcut();
+  if (!RepairSpeedupsEnabled())
+    return;
+  const auto id   = fleet->TryId();
+  auto       root = il2cpp::GcHandle::Weak(fleet);
+  const auto now  = RepairShortcutClock::now();
+  if (id && id.value > 0 && root)
+    pending_repair_shortcut.emplace(PendingRepairShortcut{std::move(root), id.value, now + kRepairShortcutWindow, now});
+}
+
+void AdvanceRepairShortcut()
+{
+  if (!pending_repair_shortcut)
+    return;
+  const auto now   = RepairShortcutClock::now();
+  const auto focus = unity::Key::TryIsInputFocused();
+  if (!RepairSpeedupsEnabled() || Shortcut::CaptureBlocksShortcuts() || !focus || focus.value
+      || now >= pending_repair_shortcut->deadline) {
+    ResetRepairShortcut();
+    return;
+  }
+  if (now < pending_repair_shortcut->next_step)
+    return;
+
+  const auto generation = repair_shortcut_generation;
+  auto       chain      = std::move(*pending_repair_shortcut);
+  pending_repair_shortcut.reset();
+  auto*      panel    = FleetBarViewController::NewestPanel();
+  auto       fleet    = panel ? il2cpp::GcHandle::Strong(panel->fleet()) : il2cpp::GcHandle{};
+  auto*      selected = fleet.Get<FleetPlayerData>();
+  const auto id       = selected ? selected->TryId() : il2cpp::CallResult<int64_t>{};
+  if (!id || id.value != chain.id || fleet.Get() != chain.fleet.Get())
+    return;
+  if (selected->CurrentState() != FleetState::Repairing) {
+    if (chain.requests == 0 && generation == repair_shortcut_generation)
+      pending_repair_shortcut.emplace(std::move(chain)); // Wait for the normal repair request.
+    return;
+  }
+
+  const auto popup = PressRepairSpeedup(selected, chain.requests == 1 && !chain.tokens_used);
+  if (popup == SpeedupPress::kBlocked || generation != repair_shortcut_generation)
+    return;
+  if (popup == SpeedupPress::kPressed) {
+    chain.tokens_used = true;
+  } else {
+    if (chain.requests >= (chain.tokens_used ? 2 : 1))
+      return;
+    auto* manager = FleetsManager::Instance();
+    if (!manager || panel != FleetBarViewController::NewestPanel() || panel->fleet() != selected
+        || !manager->TryRequestRepairSpeedup(selected).value)
+      return;
+    ++chain.requests;
+  }
+  chain.next_step = now + kRepairShortcutIdle;
+  if (generation == repair_shortcut_generation)
+    pending_repair_shortcut.emplace(std::move(chain));
+}
+
 // Acts on a shown pre-scan card. Returns true when the press was used, including when it was deferred to the next
 // frame.
 bool ActOnPreScan(PreScanTargetWidget* pre_scan, const FleetPress& pressed, FleetPlayerData* fleet,
@@ -1064,8 +1151,13 @@ void ActOnSelectedFleet(FleetPress pressed, const DeferredFleetPress* replay = n
   static constexpr std::array kRepairable{FleetState::Docked, FleetState::Destroyed};
   if (pressed.recall && RequestFleetAction(panel, fleet, ActionType::Recall, kRecallable))
     return;
-  if (pressed.repair)
-    RequestFleetAction(panel, fleet, ActionType::Repair, kRepairable, FleetState::Repairing);
+  if (pressed.repair) {
+    auto       retained  = il2cpp::GcHandle::Strong(fleet);
+    const bool requested = RequestFleetAction(panel, fleet, ActionType::Repair, kRepairable, FleetState::Repairing);
+    if (retained && (requested || state == FleetState::Repairing) && panel == FleetBarViewController::NewestPanel()
+        && panel->fleet() == retained.Get<FleetPlayerData>())
+      BeginRepairShortcut(retained.Get<FleetPlayerData>());
+  }
 }
 
 // --- Target cargo ---
@@ -1537,6 +1629,7 @@ void FleetActionMaintenanceFrame()
   RetireTargetCargo();
   DiscoveryTowFrame(); // Runs in every input mode so disable/capture can retire pending native work.
   RetireFleetSelection();
+  AdvanceRepairShortcut();
 }
 
 void AbilityButtonsFrame()
@@ -1559,6 +1652,7 @@ bool TargetViewerShown()
 
 void ResetFleetShortcuts()
 {
+  ResetRepairShortcut();
   pending_replay.reset();
   fleet_selection_repeat.reset();
   CancelTargetCargo();
@@ -1586,21 +1680,29 @@ bool SelectShipShortcutsAt(FleetSelectionClock::time_point now)
   const auto index = static_cast<int32_t>(ship - kShips.begin());
 
   auto fleet_bar = WarpRoot(unity::Newest<FleetBarViewController>());
-  if (!fleet_bar) {
-    fleet_selection_repeat.reset();
-    CancelDiscoveryTow();
-    return false;
-  }
-
   if (tow) {
     fleet_selection_repeat.reset();
+    if (!fleet_bar) {
+      CancelDiscoveryTow();
+      return false;
+    }
     (void)BeginDiscoveryTow(fleet_bar.Get<FleetBarViewController>(), index);
     return true; // Shift+ship is the tow request, including an unavailable native contract.
   }
   CancelDiscoveryTow(); // Ordinary ship selection must not leave a previous tow pending.
 
+  auto       source = fleet_bar ? ObserveFleetSelection(fleet_bar.Get<FleetBarViewController>(), index) : std::nullopt;
+  const auto managed_id = source && source->fleet.Get<FleetPlayerData>()->HasShip() ? source->id : 0;
+  if (SelectManagedDock(managed_id)) {
+    fleet_selection_repeat.reset();
+    return true;
+  }
+  if (!fleet_bar) {
+    fleet_selection_repeat.reset();
+    return false;
+  }
+
   const bool can_locate = !Config::Get().ui.disable_preview_locate || !TargetViewerShown();
-  auto       source     = ObserveFleetSelection(fleet_bar.Get<FleetBarViewController>(), index);
   const auto selected = can_locate && source && RepeatedFleetSelection(*source, now)
                             ? fleet_bar.Get<FleetBarViewController>()->TryCall<"IsIndexSelected", bool(int32_t)>(index)
                             : il2cpp::CallResult<bool>{};
@@ -1660,6 +1762,12 @@ bool FleetActionShortcuts()
     primary         = chat && !chat.value;
     if (!primary)
       replayed.reset(); // A newly blocked click cannot revive last frame's deferred fleet action.
+  }
+
+  if (primary && !Hub::IsInChat()) {
+    const auto focus = unity::Key::TryIsInputFocused();
+    if (focus && !focus.value && PressSpeedupPopup())
+      return true;
   }
 
   if (unity::Key::Pressed(unity::KeyCode::Escape) && TargetViewers::HideFirst())

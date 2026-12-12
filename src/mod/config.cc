@@ -48,6 +48,7 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"cargoformathooks", &Config::Patches::cargoformathooks},
     {"chatpatches", &Config::Patches::chatpatches},
     {"chattitledisplayhooks", &Config::Patches::chattitledisplayhooks},
+    {"cosmeticsorthooks", &Config::Patches::cosmeticsorthooks},
     {"dailyfactionbulkclaimhooks", &Config::Patches::dailyfactionbulkclaimhooks},
     {"diplomacymarkerhooks", &Config::Patches::diplomacymarkerhooks},
     {"doubleclickassignshiphooks", &Config::Patches::doubleclickassignshiphooks},
@@ -66,6 +67,7 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"interiorzoomhooks", &Config::Patches::interiorzoomhooks},
     {"loadingscreenhooks", &Config::Patches::loadingscreenhooks},
     {"loadingtiphooks", &Config::Patches::loadingtiphooks},
+    {"lowerdeckshooks", &Config::Patches::lowerdeckshooks},
     {"miscpatches", &Config::Patches::miscpatches},
     {"missionhudtweakshooks", &Config::Patches::missionhudtweakshooks},
     {"navigationorbithooks", &Config::Patches::navigationorbithooks},
@@ -941,6 +943,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.ReadValid("control", "keyboard_layout_mode", control.keyboard_layout_mode,
               [](const std::string& mode) { return mode == "physical" || mode == "layout"; });
   r.Read("control", "select_timer", control.select_timer);
+  r.Read("control", "repair_speedups", control.repair_speedups);
   if (control.select_timer < 0) {
     spdlog::warn("config control.select_timer: '{}' treated as 0 (repeated-press locate disabled)",
                  control.select_timer);
@@ -1137,6 +1140,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "fleet_hud_opc_eta", u.fleet_hud_opc_eta);
   r.Read("ui", "mining_target_opc", u.mining_target_opc);
   r.Read("ui", "officer_sort", u.officer_sort);
+  r.Read("ui", "lower_decks", u.lower_decks);
+  r.Read("ui", "new_cosmetics_first", u.new_cosmetics_first);
   r.Read("ui", "show_ship_tech_indicators", u.show_ship_tech_indicators);
   r.Read("ui", "show_ship_tech_indicator_backgrounds", u.show_ship_tech_indicator_backgrounds);
   r.Read("ui", "arrow_keys_to_select_ship", u.arrow_keys_to_select_ship);

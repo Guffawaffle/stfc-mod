@@ -24,6 +24,8 @@ const std::string& Config();
 const std::string& Vars();
 const std::string& Log();
 const std::string& Battles();
+// Per-target acknowledgement history for the current file/profile context.
+const std::string& BattleAcks();
 // The settings file name used without -ccm, for messages that point users at it.
 const std::string& DefaultConfig();
 

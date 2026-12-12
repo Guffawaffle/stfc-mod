@@ -139,6 +139,9 @@ primary_protects_queue = false
 # Larger values permit slower presses, but may make ordinary repeat selections recenter; values above 1000 are allowed.
 select_timer = 500
 
+# Let the repair shortcut use speedup tokens on the selected repair and take the free finish.
+repair_speedups = false
+
 # Subgroup: Hotkeys
 # -----------------
 
@@ -430,6 +433,9 @@ chatpatches = true
 # Enable chat player-title visibility hooks.
 chattitledisplayhooks = true
 
+# Enable sorting new cosmetics to the top of the avatar selection screen.
+cosmeticsorthooks = true
+
 # Enable per-faction bulk claiming for Daily Goals
 dailyfactionbulkclaimhooks = true
 # Enable the diplomacy badge hooks. Use [ui].round_diplomacy_badges to switch styles while playing.
@@ -471,6 +477,9 @@ instantrepairbuttonhooks = true
 interiorzoomhooks = true
 loadingscreenhooks = true
 loadingtiphooks = true
+
+# Enable extra crew and tech rows on ship scans, battle reports, and the ship screen.
+lowerdeckshooks = true
 miscpatches = true
 missionhudtweakshooks = true
 objecttracker = true
@@ -1127,6 +1136,12 @@ mining_target_opc = false
 # Restore the Below Deck Ability officer sort option
 officer_sort = true
 
+# Show below-deck officers on scans, battle reports and the ship screen, plus equipped tech on battle reports.
+lower_decks = true
+
+# List new avatars, frames and player titles first on the avatar selection screen.
+new_cosmetics_first = false
+
 # Native Forbidden Tech and Chaos Tech icons in Swap Ship.
 show_ship_tech_indicators = true
 show_ship_tech_indicator_backgrounds = false
@@ -1195,8 +1210,11 @@ show_station_cargo = true
 # Do you want to sync away team assignment data?
 away_assignments = true
 
-# Do you want to sync battlelogs?
+# Sync battle journals. Acknowledged journal IDs are remembered across sessions per profile and destination.
 battlelogs = false
+
+# Sync your own alliance's league and level.
+alliance = false
 
 # Do you want to sync buff data?
 buffs = true
@@ -1215,6 +1233,9 @@ jobs = true
 
 # Do you want to sync mission data?
 missions = true
+
+# Sync mission acceptance requirements when the client receives them.
+mission_requirements = false
 
 # Do you want to sync owned officer data?
 officers = true
@@ -1237,6 +1258,13 @@ slots = true
 
 # Do you want to sync faction store offer data?
 store_offers = false
+
+# Sync bundle snapshots from Refinery and Alliance Games, and refining order history.
+store_bundles = false
+store_orders = false
+
+# Sync territories controlled by your own alliance.
+territories = false
 
 # Do you want to sync owned forbidden tech data?
 tech = true
