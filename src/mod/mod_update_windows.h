@@ -36,10 +36,14 @@ struct InstallationObservation {
 // physical game installation. They accept no network-supplied paths or commands.
 std::filesystem::path   MaintenanceInstallation();
 InstallationObservation ObserveInstallation(const std::filesystem::path& game_directory);
+struct MaintenanceResult {
+  std::string message;
+  bool        changed = false, cancelled = false, ok = true;
+};
 // Verifies the selected payload before presenting the shared session review.
 // Same-version and explicitly selected older releases use this repair path.
-std::string ReinstallRelease(const std::filesystem::path& game_directory, std::string_view bytes,
-                             const Package& package, bool newer_only = false);
+MaintenanceResult ReinstallRelease(const std::filesystem::path& game_directory, std::string_view bytes,
+                                   const Package& package, bool newer_only = false);
 std::string OpenMaintenance(std::wstring_view arguments = {});
 bool        MaintenanceRequiresHandoff();
 void        AwaitMaintenanceHostExit(uint32_t process_id, uint64_t created);
@@ -50,7 +54,8 @@ stfc::profiles::WindowsMaintenancePanelOptions MakeMaintenancePanelOptions(const
 // Opens the Mod tab through the same authenticated cached host as the Play tab.
 void RunCachedProfilesMaintenanceWindow();
 #endif
-std::string RestoreMaintenanceBackup(const std::filesystem::path& game_directory, std::string_view expected_identity);
+MaintenanceResult RestoreMaintenanceBackup(const std::filesystem::path& game_directory,
+                                           std::string_view             expected_identity);
 
 // Empty when this module cannot be bound to version.dll beside the current prime.exe.
 std::filesystem::path InstalledDll();
@@ -85,15 +90,18 @@ struct RecoveryEntryInfo {
 // Never changes the installed DLL, configuration, or running game sessions.
 RecoveryEntryInfo PrepareRecoveryEntry();
 
-// Worker-thread only. Starts the staged same-DLL helper; empty means the
-// confirmed session coordinator accepted custody. That coordinator requests
-// normal shutdown of every captured game, including the caller.
-std::string ApplyStaged();
+enum class ReviewOutcome { Waiting, Presented, Accepted, Existing, Cancelled, Unconfirmed, Failed };
+struct ApplyResult {
+  ReviewOutcome outcome = ReviewOutcome::Failed;
+  std::string   details;
+};
+// Only Accepted transfers shutdown custody to the confirmed session coordinator.
+ApplyResult ApplyStaged();
 // Exact retained helper liveness, for recovering the in-game UI if normal
 // closure was refused and that game survives the maintenance window.
 bool        HandoffRunning();
 bool        ReviewPending();
-std::string ShowUpdateReview();
+std::string ShowUpdateReview(bool existing = false);
 bool        Staged();
 std::string StagedTag();
 

@@ -1161,18 +1161,31 @@ namespace
     return startup;
   }
 
-  bool HelperReady(std::string_view reply, std::string_view nonce, std::string_view candidate_hash)
+  ReviewOutcome HelperReviewReply(std::string_view reply, std::string_view nonce, std::string_view candidate_hash,
+                                  bool detailed)
   {
     Require(LowerHex(nonce, 32) && LowerHex(candidate_hash, 64), "Invalid local helper handshake binding.");
-    if (reply == "WAIT " + std::string(nonce) || reply == "REVIEW " + std::string(nonce))
-      return false;
-    Require(reply != "CANCEL " + std::string(nonce), "Session restart was cancelled; all games remain running.");
-    Require(reply == "READY " + std::string(nonce) + " " + std::string(candidate_hash),
+    const auto suffix = " " + std::string(nonce);
+    if (reply == "WAIT" + suffix)
+      return ReviewOutcome::Waiting;
+    if (reply == "REVIEW" + suffix)
+      return ReviewOutcome::Presented;
+    if (reply == "CANCEL" + suffix)
+      return ReviewOutcome::Unconfirmed;
+    if (detailed) {
+      if (reply == "EXISTING" + suffix)
+        return ReviewOutcome::Existing;
+      if (reply == "DECLINED" + suffix)
+        return ReviewOutcome::Cancelled;
+      if (reply == "FAILED" + suffix)
+        return ReviewOutcome::Failed;
+    }
+    Require(reply == "READY" + suffix + " " + std::string(candidate_hash),
             "The staged host did not verify the exact candidate and parent before READY.");
-    return true;
+    return ReviewOutcome::Accepted;
   }
 
-  Handle StartHelper(StagedUpdate& update)
+  ReviewOutcome StartHelper(StagedUpdate& update)
   {
 #if !STFC_PROFILES_HOST
     (void)update;
@@ -1182,6 +1195,7 @@ namespace
       Refuse("The exact staged helper is already waiting for this game to close.");
     Require(HashFile(update.descriptor.Get()) == update.descriptor_hash, "The protected update descriptor changed.");
     const auto descriptor = ParseDescriptor(ReadBytes(update.descriptor.Get(), 64 * 1024));
+    const bool detailed_review = descriptor.value("detailedReview", false);
     const auto host_hash  = descriptor.at("host").at("sha256").get<std::string>();
     Require(HashFile(update.host.Get()) == host_hash, "The retained local helper copy changed.");
     VerifyCandidate(update.directory / L"candidate.dll", update.candidate.Get(), update.package);
@@ -1234,16 +1248,26 @@ namespace
       // Each bounded WAIT also proves the authenticated helper is still responsive.
       const auto visibility_deadline = GetTickCount64() + 30000;
       for (;;) {
-        const auto reply = ReadPipe(pipe.Get());
-        if (reply == "REVIEW " + update.nonce)
+        const auto reply =
+            HelperReviewReply(ReadPipe(pipe.Get()), update.nonce, update.package.sha256, detailed_review);
+        if (reply == ReviewOutcome::Presented)
           review_pending = true;
-        if (HelperReady(reply, update.nonce, update.package.sha256))
+        else if (reply == ReviewOutcome::Accepted)
           break;
+        else if (reply != ReviewOutcome::Waiting) {
+          // Only this new child is ours. An existing review keeps its own owner and consent.
+          if (WaitForSingleObject(child.Get(), 1000) == WAIT_TIMEOUT) {
+            TerminateProcess(child.Get(), 192);
+            WaitForSingleObject(child.Get(), 5000);
+          }
+          return reply;
+        }
         Require(review_pending.load() || GetTickCount64() < visibility_deadline,
                 "The update window did not become visible. Games were kept running; open Update & repair to retry.");
       }
       Require(WaitForSingleObject(child.Get(), 0) == WAIT_TIMEOUT, "The staged host exited before shutdown handoff.");
-      return child;
+      update.helper_process = std::move(child);
+      return ReviewOutcome::Accepted;
     } catch (...) {
       // Parent is still alive and holds its Profiles shared lease: this admitted child cannot have started a swap.
       TerminateProcess(child.Get(), 192);
@@ -3330,8 +3354,9 @@ namespace
       PrepareInstalledSessionHost(coordinator, progress, expected);
       RestartThroughInstalledHost(coordinator, progress, retry_failed_only, expected);
     };
+    stfc::profiles::WindowsMaintenanceResult result;
     try {
-      stfc::profiles::ShowWindowsMaintenance(stfc::profiles::DefaultCatalogRoot(), installation, options);
+      result = stfc::profiles::ShowWindowsMaintenance(stfc::profiles::DefaultCatalogRoot(), installation, options);
     } catch (...) {
       stop_consent = true;
       throw;
@@ -3339,8 +3364,13 @@ namespace
     {
       std::lock_guard lock(consent_mutex);
       stop_consent = true;
-      if (!ready_sent && !consent_failed.load())
-        WritePipe(pipe.Get(), "CANCEL " + request.nonce);
+      if (!ready_sent && !consent_failed.load()) {
+        const auto reply = !descriptor.value("detailedReview", false) ? "CANCEL "
+                           : result.existing                          ? "EXISTING "
+                           : !result.error.empty()                    ? "FAILED "
+                                                                      : "DECLINED ";
+        WritePipe(pipe.Get(), reply + request.nonce);
+      }
     }
 #else
     Refuse("The helper requires the linked canonical Profiles session coordinator.");
@@ -3450,8 +3480,8 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& game_di
   return result;
 }
 
-static std::string RunMaintenanceReinstall(const std::filesystem::path& game_directory, std::string_view bytes,
-                                           const Package& package, bool newer_only, MaintenanceBackup* backup)
+static MaintenanceResult RunMaintenanceReinstall(const std::filesystem::path& game_directory, std::string_view bytes,
+                                                 const Package& package, bool newer_only, MaintenanceBackup* backup)
 {
 #if STFC_PROFILES_HOST
   try {
@@ -3574,21 +3604,32 @@ static std::string RunMaintenanceReinstall(const std::filesystem::path& game_dir
     };
     const auto result =
         stfc::profiles::ShowWindowsMaintenance(stfc::profiles::DefaultCatalogRoot(), game_directory, options);
+    const auto version = package.tag.starts_with('v') ? package.tag.substr(1) : package.tag;
     if (result.existing)
-      return "A session review is already open. Finish or close it before starting another installation.";
-    if (!result.error.empty())
-      throw std::runtime_error((operation.applied
-                                    ? "Installed " + package.tag + ". Some games may still need to reopen."
-                                    : "The installation stopped. Check the installed version before trying again.")
-                               + "\r\n\r\nDetails for support\r\n" + result.error);
+      return {"Another window for these games is open. Look for it on the taskbar."};
+    if (operation.applied && (!result.completed || !result.error.empty())) {
+      const auto next = can_reopen
+                            ? " Open STFC Profiles. Use Reopen games if it appears, or start any closed games normally."
+                            : " Start the game normally when you’re ready.";
+      return {.message = version + " is installed. The update window couldn’t finish." + next
+                         + (result.error.empty() ? "" : "\r\n\r\nDetails for support\r\n" + result.error),
+              .changed = true,
+              .ok      = false};
+    }
+    if (!result.error.empty()) {
+      throw std::runtime_error("The update stopped. Refresh to check which version is installed before trying again."
+                               "\r\n\r\nDetails for support\r\n"
+                               + result.error);
+    }
     if (!operation.applied)
-      return "Installation cancelled. Your mod hasn't changed.";
-    return "Installed " + package.tag + ". "
-           + (operation.warning.empty() ? (can_reopen ? "Open STFC Profiles again before launching another game."
-                                                      : "Start the game normally when you're ready.")
-                                        : "\r\n\r\nDetails for support\r\n" + operation.warning);
+      return {"Update cancelled.", false, true};
+    return {version + " is installed."
+                + (operation.warning.empty() ? (can_reopen ? " Reopen STFC Profiles before launching another game."
+                                                           : " Start the game normally when you’re ready.")
+                                             : "\r\n\r\nDetails for support\r\n" + operation.warning),
+            true};
   } catch (const std::exception& error) {
-    throw std::runtime_error(std::string("Reinstall unavailable: ") + error.what());
+    throw std::runtime_error(std::string(error.what()));
   }
 #else
   (void)game_directory;
@@ -3600,8 +3641,8 @@ static std::string RunMaintenanceReinstall(const std::filesystem::path& game_dir
 #endif
 }
 
-std::string ReinstallRelease(const std::filesystem::path& game_directory, std::string_view bytes,
-                             const Package& package, bool newer_only)
+MaintenanceResult ReinstallRelease(const std::filesystem::path& game_directory, std::string_view bytes,
+                                   const Package& package, bool newer_only)
 { return RunMaintenanceReinstall(game_directory, bytes, package, newer_only, nullptr); }
 
 bool ShowMaintenance()
@@ -3617,7 +3658,8 @@ bool ShowMaintenance()
 #endif
 }
 
-std::string RestoreMaintenanceBackup(const std::filesystem::path& game_directory, std::string_view expected_identity)
+MaintenanceResult RestoreMaintenanceBackup(const std::filesystem::path& game_directory,
+                                           std::string_view             expected_identity)
 {
   auto backup = ReadMaintenanceBackup(MaintenanceTarget(game_directory), expected_identity);
   // The same verified apply path owns consent, normal session closure, physical
@@ -3879,6 +3921,7 @@ std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& pac
     const auto descriptor =
         nlohmann::json{{"schema", "stfc-mod-windows-update-stage/v1"},
                        {"phase", "verified-staged"},
+                       {"detailedReview", true},
                        {"transaction", id},
                        {"processId", GetCurrentProcessId()},
                        {"installation", Utf8Path(update->installation.directory)},
@@ -3930,15 +3973,15 @@ std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& pac
   }
 }
 
-std::string ApplyStaged()
+ApplyResult ApplyStaged()
 {
   auto&         state  = State();
   StagedUpdate* update = nullptr;
   {
     std::lock_guard lock(state.mutex);
     if (state.staging || !state.staged)
-      return state.staging ? "The update is still being verified or handed off."
-                           : "No verified Windows update is staged.";
+      return {ReviewOutcome::Failed,
+              state.staging ? "The update is still being prepared." : "No verified Windows update is ready."};
     state.staging = true;
     update        = state.staged.get();
   }
@@ -3951,12 +3994,11 @@ std::string ApplyStaged()
     }
   } finish{state};
   try {
-    update->helper_process = StartHelper(*update);
-    return {};
+    return {StartHelper(*update), {}};
   } catch (const std::exception& error) {
-    return std::string("Windows update handoff was refused: ") + error.what();
+    return {ReviewOutcome::Failed, error.what()};
   } catch (...) {
-    return "Windows update handoff failed; the current game and staged files are unchanged.";
+    return {ReviewOutcome::Failed, "The update window could not be opened."};
   }
 }
 
@@ -3971,15 +4013,20 @@ bool HandoffRunning()
 bool ReviewPending()
 { return review_pending.load(); }
 
-std::string ShowUpdateReview()
+std::string ShowUpdateReview(bool existing)
 {
 #if STFC_PROFILES_HOST
   try {
+    if (existing) {
+      Require(stfc::profiles::ShowExistingWindowsMaintenance(ResolveInstallation().directory),
+              "Look for the open window on the taskbar. If it has closed, choose Install update again.");
+      return {};
+    }
     const auto process = review_process.load();
     const auto created = review_created.load();
     Require(process && created && review_pending.load(), "There is no pending update review for this game.");
     Require(stfc::profiles::ShowExistingWindowsMaintenance(ResolveInstallation().directory, process, created),
-            "The exact update review could not be shown. Open Update & repair outside the game.");
+            "Look for the update window on the taskbar. You can also open STFC Profiles from the game folder.");
     return {};
   } catch (const std::exception& error) {
     return error.what();

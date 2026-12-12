@@ -931,16 +931,16 @@ void RegisterConfigSettings(PageCatalog& catalog)
   manage_installation->identity = "community_mod.updates.manage_installation";
   manage_installation->label    = "Update & repair";
   manage_installation->read     = [](size_t) {
-    return ActionSetting::Presentation{"Update & repair", "Open…", "Reinstall a signed release or show session review",
+    return ActionSetting::Presentation{"Update & repair", "Open…", "Choose a version or reopen your games",
                                        mod_updates::UpdateFrameAvailable() && !mod_updates::Downloading()};
   };
   manage_installation->invoke = [](size_t) { mod_updates::ManageInstallation(); };
   catalog.AddAction(update_more, *manage_installation);
   auto restart_sessions      = Keep<ActionSetting>();
   restart_sessions->identity = "community_mod.updates.restart_sessions";
-  restart_sessions->label    = "Restart all sessions";
+  restart_sessions->label    = "Restart open games";
   restart_sessions->read     = [](size_t) {
-    return ActionSetting::Presentation{"Restart all sessions", "Review…", "Ordinary login and running profiles",
+    return ActionSetting::Presentation{"Restart open games", "Show games", "See which games will close and reopen",
                                        mod_updates::UpdateFrameAvailable() && !mod_updates::Downloading()};
   };
   restart_sessions->invoke = [](size_t) { mod_updates::RestartAllSessions(); };
@@ -957,9 +957,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
 #endif
   auto update_status      = Keep<ActionSetting>();
   update_status->identity = "community_mod.updates.status";
-  update_status->label    = "Update details";
+  update_status->label    = "Details for support";
   update_status->read     = [](size_t) {
-    return ActionSetting::Presentation{"Update details", "Details", "Verification & recovery",
+    return ActionSetting::Presentation{"Details for support", "Show details", "Update status and what to try next",
                                        mod_updates::DownloadDetailsAvailable()};
   };
   update_status->invoke = [](size_t) { mod_updates::ViewDownloadDetails(); };
