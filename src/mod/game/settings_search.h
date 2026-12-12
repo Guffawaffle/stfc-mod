@@ -159,6 +159,8 @@ struct SettingsSearchSurface {
       return false;
     const float width  = std::min(room, 400.0f);
     const float height = std::clamp((title_top.y - title_end.y) * 3.0f, 42.0f, 58.0f);
+    if (title_end.y - height * .5f < bar_box.y || title_end.y + height * .5f > bar_box.y + bar_box.height)
+      return false;
     if (!RestorePanel())
       return false;
     if (field->parent() != bar)

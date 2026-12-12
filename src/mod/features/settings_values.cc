@@ -284,6 +284,14 @@ void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<Settin
     return;
   }
 
+  number->SetFontSize(font);
+  number->SetText(view->value_text);
+  const auto preferred = number->TryCall<"get_preferredWidth", float>();
+  if (!preferred || !std::isfinite(preferred.value) || preferred.value <= 0 || preferred.value > width
+      || !SameValue(widget, view)) {
+    RestoreSliderLayout(widget, layout);
+    return;
+  }
   layout.native_text = il2cpp::GcHandle::Weak(native);
   layout.track       = il2cpp::GcHandle::Weak(track);
   if (!layout.native_text || !layout.track) {
@@ -309,9 +317,7 @@ void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<Settin
     layout.hid_raycast = true;
     native->SetRaycastTarget(false);
   }
-  number->SetFontSize(font);
   number->SetColor({color.value.r, color.value.g, color.value.b, *layout.native_alpha});
-  number->SetText(view->value_text);
   place->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f}, {width, std::min(row_box.height, 1.6f * font)},
                {right - middle.x, 0});
   native->SetColor({color.value.r, color.value.g, color.value.b, 0.0f});
