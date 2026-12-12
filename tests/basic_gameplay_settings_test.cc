@@ -66,9 +66,10 @@ int main()
     assert(registered.emplace(key.section, key.name).second);
     return writer.Register(key.section, key.name, Initial(startup, key));
   }));
-  assert(registered.size() == 21);
+  assert(registered.size() == 22);
   assert(registered.contains({"graphics", "ui_scale_menu"}));
   assert(registered.contains({"graphics", "ui_scale_ship_icon"}));
+  assert(registered.contains({"graphics", "ui_scale_ship_label"}));
   assert(!registered.contains({"graphics", "ui_scale_viewer"}));
   const auto& menu_definition = gameplay_settings::scales.at(static_cast<std::size_t>(gameplay_settings::Scale::Menu));
   assert(std::string_view(menu_definition.identity.section) == "graphics"
@@ -106,6 +107,9 @@ int main()
   float menu = 0.6f;
   assert(gameplay_settings::AdjustScale(menu, 0.2f, true, gameplay_settings::Scale::Menu, submit).value == 0.8f);
   assert(desired.at({"graphics", "ui_scale_menu"}) == Value{0.8});
+  float label = 1.0f;
+  assert(gameplay_settings::AdjustScale(label, 0.25f, true, gameplay_settings::Scale::ShipLabel, submit).value == 1.25f);
+  assert(desired.at({"graphics", "ui_scale_ship_label"}) == Value{1.25});
   for (const auto [option, maximum] :
        {std::pair{gameplay_settings::Scale::Interface, 2.0f}, std::pair{gameplay_settings::Scale::Ship, 20.0f},
         std::pair{gameplay_settings::Scale::Menu, 2.0f}}) {

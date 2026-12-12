@@ -1416,8 +1416,8 @@ void Matching()
             && !Shortcut::IsPressed(Action::kUiShipScaleDown) && !Shortcut::IsPressed(Action::kUiShipIconScaleDown),
         "Alt-Page Down matches only ship label scale");
   Hold({unity::KeyCode::LeftAlt, unity::KeyCode::LeftShift, unity::KeyCode::PageUp});
-  Check(!Shortcut::IsPressed(Action::kUiShipLabelScaleUp) && !Shortcut::IsPressed(Action::kUiShipIconScaleUp),
-        "the label scale chord rejects any additional modifier");
+  Check(Shortcut::IsPressed(Action::kUiShipLabelScaleUp) && !Shortcut::IsPressed(Action::kUiScaleUp),
+        "the modified label chord accepts another modifier while the bare chord remains suppressed");
   Hold({});
   Check(!Shortcut::IsPressed(Action::kMoveDown), "retire the released ship label chords");
   // Releasing the modifier first must not turn a held CTRL-PGUP into PGUP.
