@@ -244,8 +244,6 @@ struct ForbiddenTechManager : MonoSingleton<ForbiddenTechManager> {
   { return Call<"TryGetActiveForbiddenTechSlot", bool>(ship_id, std::ref(slots)); }
   bool TryGetEntitySlotFromForbiddenTech(int64_t tech_id, EntitySlot*& slot)
   { return Call<"TryGetEntitySlotFromForbiddenTech", bool>(tech_id, std::ref(slot)); }
-  ForbiddenTech* GetForbiddenTechById(int64_t tech_id)
-  { return Call<"GetForbiddenTechById", ForbiddenTech*>(tech_id); }
   ForbiddenTechSpec* GetForbiddenTechSpecById(int64_t spec_id)
   { return Call<"GetForbiddenTechSpecById", ForbiddenTechSpec*>(spec_id); }
   ForbiddenTech* CreateSyntheticForbiddenTech(ForbiddenTechSpec* spec, int32_t level, int32_t tier)

@@ -349,8 +349,7 @@ const std::unordered_map<int64_t, int64_t>& BelowDeckTechByBuff(SpecService* spe
   return below_deck_tech_by_buff;
 }
 
-// The tech a report's side used, from the battle log: each entry of a tech taking effect. In an armada the log holds
-// every fleet's tech; when some entries name the fleet's own ships, only those count.
+// The report log can include every fleet in an armada. Only events naming the displayed fleet count.
 std::vector<int64_t> BelowDeckLogTech(TargetData* target, BattleResultData* battle)
 {
   std::vector<std::pair<int64_t, int64_t>> used; // ship, tech
@@ -361,14 +360,16 @@ std::vector<int64_t> BelowDeckLogTech(TargetData* target, BattleResultData* batt
     if (auto* event = data ? data->As<ForbiddenTechEvent>() : nullptr)
       used.emplace_back(event->ShipId(), event->AbilityOwnerId());
   }
-  auto*                fleet  = target->battleFleetData();
-  const auto           ships  = il2cpp::Items(fleet ? fleet->shipLayout() : nullptr);
-  const auto           own    = [&](const auto& each) { return std::ranges::contains(ships, each.first); };
-  const bool           by_own = std::ranges::any_of(used, own);
+  auto*                battle_fleet = target->battleFleetData();
+  auto*                deployed     = target->FleetDeployedData();
+  std::vector<int64_t> ships;
+  ships.append_range(il2cpp::Items(battle_fleet ? battle_fleet->shipLayout() : nullptr));
+  ships.append_range(il2cpp::Items(deployed ? deployed->ShipLayout() : nullptr));
   std::vector<int64_t> techs;
-  for (const auto& each : used)
-    if ((!by_own || own(each)) && !std::ranges::contains(techs, each.second))
-      techs.push_back(each.second);
+  for (const auto& [ship, tech] : used)
+    if (ship > 0 && tech > 0 && std::ranges::contains(ships, ship) && !std::ranges::contains(techs, tech))
+      techs.push_back(tech);
+
   return techs;
 }
 
@@ -377,58 +378,16 @@ struct BelowDeckTechSlot {
   il2cpp::GcHandle tech;
   // The tech, or that the slot is empty, is known.
   bool known = false;
-  // False when the player's own ship is known to have no such slot.
-  bool present = true;
 
   bool HasTech() const
   { return static_cast<bool>(tech); }
 };
 
-// For the player's own ship, the slots it has now and what is fitted in them. This is the ship as it is today, not as
-// it fought, so it only fills in what the battle itself does not show. False for any other ship.
-bool BelowDeckOwnTech(TargetData* target, ForbiddenTechManager* manager, std::vector<BelowDeckTechSlot>& slots)
-{
-  // The report's fleet names its ships in one of these, depending on the kind of battle.
-  auto*                battle_fleet = target->battleFleetData();
-  auto*                fleet        = target->FleetDeployedData();
-  std::vector<int64_t> ship_ids;
-  ship_ids.append_range(il2cpp::Items(battle_fleet ? battle_fleet->shipLayout() : nullptr));
-  ship_ids.append_range(il2cpp::Items(fleet ? fleet->ShipLayout() : nullptr));
-  for (const auto ship_id : ship_ids) {
-    il2cpp::List<EntitySlot*>* own = nullptr;
-    if (!manager->TryGetActiveForbiddenTechSlot(ship_id, own) || !own)
-      continue;
-    for (size_t i = 0; i < slots.size(); ++i) {
-      auto& slot  = slots[i];
-      auto  found = std::ranges::find_if(
-          il2cpp::Items(own), [&](EntitySlot* each) { return each && each->SlotSpecId() == kBelowDeckTechSlots[i]; });
-      if (slot.tech)
-        continue;
-      if (found == il2cpp::Items(own).end()) {
-        slot.present = false;
-        continue;
-      }
-      const auto item = ship_tech_binding::SlotItem(*found);
-      if (!item)
-        continue;
-      if (item.value)
-        slot.tech = il2cpp::GcHandle::Strong(manager->GetForbiddenTechById(item.value));
-      slot.known = item.value == 0 || slot.HasTech();
-    }
-    return true;
-  }
-  return false;
-}
-
-// The tech a report's side fought with, by slot. A battle report lists none. The player's side carries the buffs of
-// its fitted tech among its standing buffs; for the other side, and for tech without a standing buff, the battle log
-// names each tech that took effect. Such tech is shown at level and tier 1, which neither tells apart. For the
-// player's own ship, its slots as they are now fill in the rest.
-std::vector<BelowDeckTechSlot> BelowDeckReportTech(TargetData* target, BattleResultData* battle, bool& own_ship)
+// Show only tech observed in the report's fleet data or log. Synthetic objects supply the icon.
+std::vector<BelowDeckTechSlot> BelowDeckReportTech(TargetData* target, BattleResultData* battle)
 {
   std::vector<BelowDeckTechSlot> slots(std::size(kBelowDeckTechSlots));
   auto*                          manager = ForbiddenTechManager::Instance();
-  own_ship                               = false;
   if (!manager)
     return slots;
   std::vector<int64_t> techs;
@@ -451,14 +410,11 @@ std::vector<BelowDeckTechSlot> BelowDeckReportTech(TargetData* target, BattleRes
         if ((slots[i].tech = il2cpp::GcHandle::Strong(manager->CreateSyntheticForbiddenTech(spec, 1, 1))))
           slots[i].known = true;
   }
-  if (target->isPlayer())
-    own_ship = BelowDeckOwnTech(target, manager, slots);
   return slots;
 }
 
 // On a battle report, adds a copy of each of the side's tech slot widgets beside the one the report leaves off, so
-// the copies sit where the scan screen shows its slots. Only when the side had tech fitted or is the player's own
-// ship. True when added: the officer row is laid out again before the below decks row is placed.
+// the copies sit where the scan screen shows its slots. True when the report supplies equipment evidence.
 bool AddBelowDeckTech(BelowDeckRow& row, TargetInfoWidget* side)
 {
   auto*      context = side->Context();
@@ -472,13 +428,12 @@ bool AddBelowDeckTech(BelowDeckRow& row, TargetInfoWidget* side)
   };
   if (!battle || std::ranges::any_of(widgets, shown))
     return false;
-  bool       own_ship = false;
-  const auto slots    = BelowDeckReportTech(target, battle, own_ship);
-  if (!own_ship && std::ranges::none_of(slots, &BelowDeckTechSlot::HasTech))
+  const auto slots = BelowDeckReportTech(target, battle);
+  if (std::ranges::none_of(slots, &BelowDeckTechSlot::HasTech))
     return false;
   for (size_t i = 0; i < slots.size(); ++i) {
     auto* original      = widgets[i];
-    auto* original_rect = slots[i].present && unity::Alive(original) ? BelowDeckRectOf(original) : nullptr;
+    auto* original_rect = unity::Alive(original) ? BelowDeckRectOf(original) : nullptr;
     auto* parent        = original_rect ? original_rect->parent() : nullptr;
     if (!parent)
       continue;
@@ -495,7 +450,7 @@ bool AddBelowDeckTech(BelowDeckRow& row, TargetInfoWidget* side)
     }
     copy_rect->SetSiblingIndex(original_rect->GetSiblingIndex() + 1);
     slot_context->SetSlotSpecId(kBelowDeckTechSlots[i]);
-    // An empty slot is shown as one; a slot that may hold tech the report does not tell is marked once bound.
+    // A slot whose equipment is unknown is marked once bound.
     auto* tech = slots[i].tech.Get<ForbiddenTech>();
     slot_context->SetState(tech ? ForbiddenTechSlotState::Equipped : ForbiddenTechSlotState::Unlocked);
     if (tech)
@@ -720,6 +675,9 @@ void BindBelowDeckRow(BelowDeckRow& row, TargetInfoWidget* side)
     auto* slot_context = row.tech_contexts[i].Get<ForbiddenTechSlotContext>();
     copy->BindDataContext(slot_from, slot_context);
     copy->RefreshAppearance();
+    // The synthetic object is for the icon; its default level and tier must not reach the tooltip.
+    if (auto* info = copy->infoTooltipButton())
+      (void)info->TryCall<"set_enabled", void(bool)>(false);
     if (!row.tech_known[i])
       MarkBelowDeckTechUnknown(copy, side);
     ++slots;

@@ -390,9 +390,8 @@ namespace
   // --- Acknowledged battle journals ---
 
   // The file the acknowledged journals persist in. `io` serializes reading and writing it and is taken before the
-  // state mutex, never after; `removed` is guarded by the state mutex. Threads: the game thread (FollowSettings), each
-  // target's upload thread (adopting, flushing) and the processing thread (BattleAckedEverywhere, through the battle
-  // queue). Only upload threads do file I/O.
+  // state mutex, never after. The game thread records removals under the state mutex. Upload threads adopt saved
+  // acknowledgements, and a single background writer persists the file even after the last uploader retires.
   //
   // Known limits, all of which only ever cost a replay: two game processes in one folder overwrite each other's
   // record, the file is renamed into place without a flush to disk, and acknowledgements from the last second or two
@@ -519,7 +518,7 @@ void AdoptBattleAcks(const std::string& name, Delivery& delivery)
 
 // At most one write a second, however many journals were acknowledged in between: a login acknowledges hundreds.
 // Never throws: a failure is retried later.
-void FlushBattleAcks()
+static void FlushBattleAcks()
 {
   auto&            file = AckFile();
   std::unique_lock io(file.io, std::try_to_lock);
@@ -570,6 +569,22 @@ void FlushBattleAcks()
   }
 }
 
+static void StartBattleAckWriter()
+{
+  static const bool started = [] {
+    std::thread([] {
+      auto& state = State();
+      for (;;) {
+        FlushBattleAcks();
+        std::unique_lock lock(state.mutex);
+        state.ready.wait_for(lock, std::chrono::seconds(1));
+      }
+    }).detach();
+    return true;
+  }();
+  (void)started;
+}
+
 // Starts, reconfigures and retires target threads to match [sync] after a settings reload. Runs every frame, so
 // it returns at once while the settings object is unchanged. Game thread only.
 void FollowSettings()
@@ -597,6 +612,8 @@ void FollowSettings()
   const auto                                 config = Config::Sync::Get();
   if (applied == config)
     return;
+  if (!config->targets.empty())
+    StartBattleAckWriter();
   auto& state   = State();
   bool  requeue = false;
   {

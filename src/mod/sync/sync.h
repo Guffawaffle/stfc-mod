@@ -275,7 +275,7 @@ private:
 using AckedByTarget = std::map<std::string, AckedBattles>;
 
 // A stable name for a target's URL (FNV-1a, 64 bits as 16 hex digits), so that the URL itself is not stored.
-std::string UrlFingerprint(std::string_view url);
+std::string DestinationFingerprint(std::string_view url, std::string_view token = {});
 // The file format: {"version":1,"targets":{"<name>":{"fingerprint":"...","ids":[...]}}}.
 json          AckedToJson(const AckedByTarget& acked);
 AckedByTarget AckedFromJson(const json& document);
@@ -478,7 +478,6 @@ void     Publish(Stream stream, RecordSet records, uint64_t generation, Update m
 std::shared_ptr<const json> LoadRecord(Stream stream, const json& key, uint64_t generation);
 bool                        BattleNeeded(uint64_t id, uint64_t generation);
 void                        AdoptBattleAcks(const std::string& name, Delivery& delivery);
-void                        FlushBattleAcks();
 void     FollowSettings();
 uint64_t SessionGeneration();
 // Also copies the request headers, unlike SessionGeneration.

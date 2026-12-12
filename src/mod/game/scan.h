@@ -119,6 +119,8 @@ struct ForbiddenTechSlotWidget : Widget<ForbiddenTechSlotContext> {
   // animator shows.
   unity::Button* redirectButton()
   { return Field<"_redirectButton", unity::Button*>(); }
+  unity::Button* infoTooltipButton()
+  { return Field<"_infoTooltipButton", unity::Button*>(); }
 };
 
 // A set of sprites that loads with its asset bundle, such as the tech tokens.

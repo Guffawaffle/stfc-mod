@@ -7,6 +7,7 @@
 
 #include "game/fleet.h"
 #include "game/inventory.h"
+#include "game/ui_pointer.h"
 
 #include <il2cpp/hook.h>
 #include <il2cpp/il2cpp.h>
@@ -256,7 +257,27 @@ bool InstallArtifactExchange()
   return hooks.Commit();
 }
 
-SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply = true)
+bool OwnsSpeedupCanvas(InventoryUsePopupViewController* view)
+{
+  const auto owner = CanvasController::TryOf(view);
+  if (!owner || !owner.value)
+    return false;
+  // Native priorities run from Debug down to Background. Covered canvases can remain visible.
+  for (int32_t priority = 6; priority >= -1; --priority) {
+    const auto top = ScreenManager::TryGetTopCanvas(priority, true);
+    if (!top)
+      return false;
+    if (top.value == owner.value) {
+      const auto transition = owner.value->TryCall<"get_InTransition", bool>();
+      return transition && !transition.value;
+    }
+    if (top.value)
+      return false;
+  }
+  return false;
+}
+
+SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool mouse)
 {
   // Query only after an explicit shortcut or while advancing a requested repair. Reuse the artifact popup hook
   // for its own owner, and leave list discovery independent of that patch.
@@ -304,6 +325,20 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply = true)
       || !button->Interactable() || !unity::ActiveAndEnabled(listener) || !CanvasController::OnScreen(view)
       || view->Context() != context.Get<InventoryUsePopupContext>() || view->oneClickSpeedupButton() != button)
     return SpeedupPress::kBlocked;
+  if (mouse) {
+    const auto top    = ui_pointer::TopObject();
+    auto*      object = top ? top.value.Get<unity::GameObject>() : nullptr;
+    auto*      type   = unity::Button::Class::TypeObject();
+    const auto hit =
+        object && type
+            ? object->TryCall<"GetComponentInParent", unity::Button*(Il2CppReflectionType*, bool)>(type, false)
+            : il2cpp::CallResult<unity::Button*>{};
+    if (!hit || hit.value != native_button)
+      return SpeedupPress::kBlocked;
+  }
+  if (!OwnsSpeedupCanvas(view) || !unity::Input::MouseButtonStateAvailable() || unity::Input::GetMouseButton(0)
+      || unity::Input::GetMouseButtonUp(0))
+    return SpeedupPress::kBlocked;
   if (repair_fleet) {
     auto* panel = FleetBarViewController::NewestPanel();
     auto* data  = context.Get<InventoryUsePopupContext>();
@@ -315,11 +350,11 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply = true)
 }
 } // namespace
 
-bool PressSpeedupPopup()
-{ return PressShownSpeedup(nullptr) != SpeedupPress::kAbsent; }
+SpeedupPress PressSpeedupPopup(bool mouse)
+{ return PressShownSpeedup(nullptr, true, mouse); }
 
 SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply)
-{ return fleet ? PressShownSpeedup(fleet, apply) : SpeedupPress::kBlocked; }
+{ return fleet ? PressShownSpeedup(fleet, apply, false) : SpeedupPress::kBlocked; }
 
 const Feature kGiftsAutoOpen{"GiftsAutoOpen", &Config::Patches::giftsbulkclaimhooks, InstallGiftsAutoOpen};
 const Feature kShopLimits{"ShopLimits", &Config::Patches::miscpatches, InstallShopLimits};

@@ -1189,6 +1189,22 @@ void StoreOrders()
   order(OrderBytes("", {30}));
   Check(!Drain(target).contains("store_order"), "mixed, zero, empty or incomplete orders send nothing");
 
+  content::Order mixed_versions;
+  Check(mixed_versions.ParseFromString(OrderBytes("order-mixed-versions", {30, 30})), "valid order fixture");
+  mixed_versions.mutable_orderitems(0)->set_bundleversion(1);
+  mixed_versions.mutable_orderitems(1)->set_bundleversion(2);
+  order(mixed_versions.SerializeAsString());
+  Check(!Drain(target).contains("store_order"), "mixed bundle versions send nothing");
+  auto  timed = OrderSnapshot();
+  auto* offer = timed.mutable_bundles_(0)->mutable_offerdetails();
+  offer->mutable_validfromtimestamp()->set_seconds(1700000000);
+  offer->mutable_validuntiltimestamp()->set_seconds(1700000300);
+  ProcessStoreBundles({store.Generation(), timed.SerializeAsString()});
+  Drain(target);
+  order(OrderBytes("order-before-offer", {30}, 1699999999));
+  order(OrderBytes("order-after-offer", {30}, 1700000300));
+  Check(!Drain(target).contains("store_order"), "orders outside the offer window send nothing");
+
   // One item and no customized content: an empty chest list.
   content::Order bare;
   bare.set_orderid("order-j");
@@ -1369,6 +1385,13 @@ void AllianceLeague()
         "a changed league is sent again");
   league(AllianceBytes(66, 1, 1));
   Check(!Drain(target).contains("alliance_league"), "another alliance does not overwrite the own one");
+
+  own->set_allianceid(0);
+  ProcessOwnProfile({store.Generation(), profiles.SerializeAsString(), "me", 10});
+  auto fresh = Target();
+  Check(!Drain(fresh).contains("alliance_league"), "leaving an alliance removes its league from replay");
+  own->set_allianceid(55);
+  ProcessOwnProfile({store.Generation(), profiles.SerializeAsString(), "me", 10});
 
   // A new session forgets the alliance the previous one learned.
   store.Reset();
@@ -1689,24 +1712,28 @@ void AckedEndpointChange()
   auto config  = target.Config();
   config.token = "another token";
   target.Configure(config);
-  Check(target.Acked().Contains(1), "a new token keeps the record");
+  Check(!target.Acked().Contains(1) && target.TakeAckedDirty(),
+        "a different credential at the same URL must drop the previous recipient's acknowledgements");
+  Check(SendBattles(target) == Ids{1}, "a different credential receives the journal");
   config.url = "http://other.invalid";
   target.Configure(config);
-  Check(!target.Acked().Contains(1) && target.Acked().Fingerprint() == UrlFingerprint("http://other.invalid"),
+  Check(!target.Acked().Contains(1)
+            && target.Acked().Fingerprint() == DestinationFingerprint("http://other.invalid", config.token),
         "a new url drops the record");
   Check(target.TakeAckedDirty(), "and the loss is saved");
   store.Reset();
   StoreBattle(1);
   Check(SendBattles(target) == Ids{1}, "the new endpoint gets the journal");
-  Check(UrlFingerprint("http://a.invalid") != UrlFingerprint("http://b.invalid") && UrlFingerprint("x").size() == 16,
+  Check(DestinationFingerprint("http://a.invalid") != DestinationFingerprint("http://b.invalid")
+            && DestinationFingerprint("x").size() == 16,
         "fingerprints are 16 hex digits");
 }
 void AckedAdoption()
 {
   AckedBattles stored;
-  stored.Restore(UrlFingerprint("http://example.invalid"), {1, 2});
+  stored.Restore(DestinationFingerprint("http://example.invalid"), {1, 2});
   AckedBattles other;
-  other.Restore(UrlFingerprint("http://elsewhere.invalid"), {1, 2});
+  other.Restore(DestinationFingerprint("http://elsewhere.invalid"), {1, 2});
   auto target = Target();
   target.AdoptAcked(other);
   Check(!target.Acked().Contains(1), "a record for another endpoint is not adopted");
@@ -1781,7 +1808,7 @@ void AckedReplayTrigger()
   auto config  = target.Config();
   config.token = "another token";
   target.Configure(config);
-  Check(!target.TakeBattleReplay(), "a new token does not ask");
+  Check(target.TakeBattleReplay() && !target.TakeBattleReplay(), "a new token asks once");
   config.battlelogs = false;
   target.Configure(config);
   Check(!target.TakeBattleReplay(), "switching battle logs off does not ask");

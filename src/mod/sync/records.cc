@@ -1023,8 +1023,8 @@ void ProcessStoreBundles(const Input& input)
 }
 
 // A refining store purchase: the platform's result of an order, resolved against the last store bundle snapshot.
-// The order says which bundle it bought but not what it cost, so the paid price is the cost entry whose quantity is
-// the number of items granted. Anything that cannot be resolved exactly is not sent. The order id only keys the
+// The order identifies the bundle and grant. The matching offer supplies its inferred cost. Skip ambiguous or
+// visibly stale offers. The order id only keys the
 // record, so a repeated response is skipped for as long as the order is among the kRecentStoreOrders most recent kept;
 // an older one has been pruned and would be sent again. It is never part of the event or of a log line.
 // Adds the record to `records` when the order resolves; an order that does not is skipped on its own.
@@ -1036,24 +1036,31 @@ void AddStoreOrder(const content::Order& order, uint64_t generation, RecordSet& 
   if (records.contains(order.orderid()) || LoadRecord(Stream::kStoreOrders, order.orderid(), generation))
     return;
   const uint32_t bundle_id = order.orderitems(0).bundleid();
-  if (bundle_id == 0 || !std::ranges::all_of(order.orderitems(), [bundle_id](const content::OrderItem& item) {
-        return item.bundleid() == bundle_id;
+  const uint32_t version   = order.orderitems(0).bundleversion();
+  if (bundle_id == 0 || !std::ranges::all_of(order.orderitems(), [bundle_id, version](const content::OrderItem& item) {
+        return item.bundleid() == bundle_id && item.bundleversion() == version;
       }))
-    return skip("the items do not share one bundle");
+    return skip("the items do not share one bundle and version");
 
+  const auto  purchased = order.created().seconds();
   json        bundle;
   std::string category;
   for (const auto name : kBundleCategories) {
     const auto snapshot = LoadRecord(Stream::kStoreBundles, std::string(name), generation);
     if (!snapshot)
       continue;
-    const auto found = std::ranges::find_if(snapshot->at("bundles"), [bundle_id](const json& candidate) {
-      return candidate.at("bid").get<int64_t>() == bundle_id;
-    });
-    if (found != snapshot->at("bundles").end()) {
-      bundle   = *found;
+    for (const auto& candidate : snapshot->at("bundles")) {
+      if (candidate.at("bid").get<int64_t>() != bundle_id)
+        continue;
+      const auto& valid_from  = candidate.at("valid_from");
+      const auto& valid_until = candidate.at("valid_until");
+      if ((!valid_from.is_null() && purchased < valid_from.get<int64_t>())
+          || (!valid_until.is_null() && purchased >= valid_until.get<int64_t>()))
+        continue;
+      if (!category.empty())
+        return skip("several offers match the order");
+      bundle   = candidate;
       category = std::string(name);
-      break;
     }
   }
   if (category.empty())
@@ -1116,8 +1123,7 @@ void ProcessStoreOrders(const Input& input)
 
 // AllianceDetails is an AllianceProfile. Only the league and level are kept: no id, name, tag, slogan or members.
 // The group may describe an alliance the player is looking at, so it counts only when it is the alliance the own
-// profile record lists; before that record has been read, nothing is sent. Nothing resets the record, so after
-// leaving an alliance the last league and level stay for the session.
+// profile record lists; before that record has been read, nothing is sent.
 void ProcessAllianceLeague(const Input& input)
 {
   const auto parsed = Parse<pb::AllianceProfile>(input, "alliance details");
@@ -1143,6 +1149,8 @@ void ProcessOwnProfile(const Input& input)
       profiles, [&input](const pb::UserProfile& profile) { return profile.userid() == input.user_id; });
   if (own == profiles.end())
     return;
+  if (own_alliance.generation == input.generation && own_alliance.id != own->allianceid())
+    Publish(Stream::kAlliance, {}, input.generation, Update::kReplace);
   own_alliance = {input.generation, own->allianceid()};
   OwnAllianceListed(input.generation, own->allianceid());
   RecordSet records;

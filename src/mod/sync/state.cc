@@ -7,6 +7,12 @@
 #include <fstream>
 #include <utility>
 
+#if _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace data_sync
 {
 bool RecordKeyLess::operator()(const json& a, const json& b) const
@@ -182,9 +188,9 @@ void Delivery::Configure(const SyncTargetConfig& config)
   config_                = config;
   ++revision_;
   cursors_ = {};
-  // A different endpoint has not seen what the old one acknowledged. A new token alone keeps the record.
+  // A different URL or credential can select a different recipient.
   bool endpoint_changed = false;
-  if (auto fingerprint = UrlFingerprint(config.url); fingerprint != acked_.Fingerprint()) {
+  if (auto fingerprint = DestinationFingerprint(config.url, config.token); fingerprint != acked_.Fingerprint()) {
     acked_dirty_ |= !acked_.Ids().empty();
     acked_.Reset(std::move(fingerprint));
     endpoint_changed = true;
@@ -235,13 +241,20 @@ void AckedBattles::Restore(std::string fingerprint, const std::vector<uint64_t>&
     Add(id);
 }
 
-std::string UrlFingerprint(std::string_view url)
+std::string DestinationFingerprint(std::string_view url, std::string_view token)
 {
   uint64_t hash = 14695981039346656037ull;
-  for (const unsigned char c : url) {
-    hash ^= c;
-    hash *= 1099511628211ull;
-  }
+  const auto add  = [&hash](std::string_view value) {
+    for (const unsigned char c : value) {
+      hash ^= c;
+      hash *= 1099511628211ull;
+    }
+  };
+  // Length-prefix the URL so adjoining byte sequences cannot shift data across the URL/token boundary.
+  add(std::to_string(url.size()));
+  add(":");
+  add(url);
+  add(token);
   return fmt::format("{:016x}", hash);
 }
 
@@ -327,8 +340,14 @@ bool SaveAcked(const std::filesystem::path& file, const AckedByTarget& acked, st
     problem = "the acknowledgement record exceeds the size limit";
     return false;
   }
+  static std::atomic_uint64_t sequence{0};
+#if _WIN32
+  const auto process = _getpid();
+#else
+  const auto process = getpid();
+#endif
   auto temporary = file;
-  temporary += ".tmp";
+  temporary += fmt::format(".{}.{}.tmp", process, ++sequence);
   std::error_code error;
   {
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);

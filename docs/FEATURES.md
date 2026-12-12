@@ -67,7 +67,7 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 | Cargo numbers | Choose decimal places for abbreviated totals. Supported Windows clients can skip the count-up animation. |
 | Ship assignment | Select adjacent ships with arrow keys, double-click to assign, and pin named ships while preserving sort order. Shift+click a ship tile to pin or unpin it; only the `pinned_ships` line of the settings file changes. |
 | Officer sorting | Restore **Below Deck Ability** in roster and assignment screens. |
-| Below-deck officers | Show below-deck seats on scans, battle reports and the ship screen. Battle reports also show equipped Forbidden Tech and Chaos Tech. |
+| Below-deck officers | Show below-deck seats on scans, battle reports and the ship screen. Battle reports also show the Forbidden Tech and Chaos Tech identified in their data. |
 | New cosmetics first | List new avatars, frames, and player titles first on the avatar selection screen. Off by default. |
 | Ship power | Show out-of-dock power while a ship is docked. |
 | Forbidden Tech | The selected item shows the ship it is equipped on, including ships without a dock. |
@@ -117,13 +117,13 @@ Each target has its own options and access token.
 | Haven | Owned building pieces and map buildings, with status and position. Maps identified as another player's are ignored. |
 | Battles | Up to 300 recent battle journals per session |
 | Store | Faction store offers: favor level prices, requirements and remaining purchases. Off unless a target sets `store_offers`. |
-| Store bundles and orders | Opt in to bundle snapshots from Refinery and Alliance Games with `store_bundles`, or refining order history with `store_orders`. |
+| Store bundles and orders | Opt in to bundle snapshots from Refinery and Alliance Games with `store_bundles`, or refining order history with `store_orders`. Order prices are inferred from matching offers in a received bundle snapshot. |
 | Mission requirements | `mission_requirements` sends mission acceptance requirements the client receives. Off by default. |
 | Alliance and territories | `alliance` sends your own alliance's league and level. `territories` sends territories controlled by your own alliance. Both are off by default. |
 | Profile | Your own level, XP, Power and Haven unlock. Other players' records are never sent. Off unless a target sets `profile`. |
 
 Failed uploads retry with the latest observed values.
-Target changes apply on reload and trigger a fresh snapshot.
+Target changes apply on reload. Cached categories can send a fresh snapshot then. Newly enabled categories may need the next game response.
 Unacknowledged battle journals can replay after a restart or login. Acknowledgements are remembered per profile and destination.
 Proxy, certificate verification, name-cache, and diagnostic options are in the settings example.
 

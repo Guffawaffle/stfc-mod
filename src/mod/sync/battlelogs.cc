@@ -365,41 +365,39 @@ namespace
   // Process one queue item; a requeued job retains ownership of its pending key.
   void ProcessBattle(Battle battle)
   {
-    // A battle from an older session, or one queued before battle logs were switched off, is only forgotten.
-    if (BattleRequestsAllowed(battle.session.generation)) {
-      // A retried journal goes to the back of the queue, so everything queued before it has been fetched; only
-      // what arrived later waits for it.
-      if (const auto now = Clock::now(); battle.retry_at > now) {
-        auto&            state = State();
-        std::unique_lock lock(state.mutex);
-        state.ready.wait_until(lock, battle.retry_at,
-                               [&] { return !BattleRequestsAllowed(battle.session.generation); });
-      }
-      if (BattleRequestsAllowed(battle.session.generation) && BattleNeeded(battle.id, battle.session.generation)) {
-        bool fetched = false;
-        try {
-          fetched = FetchBattle(battle);
-        } catch (const std::exception& e) {
-          logging::Error("process", "battle log", "battle {} failed: {}", battle.id, e.what());
-        }
-        if (!fetched && BattleRequestsAllowed(battle.session.generation)) {
-          if (++battle.attempts >= kJournalAttempts) {
-            logging::Error("download", "battle log", "giving up on battle {} after {} attempts", battle.id,
-                           kJournalAttempts);
-          } else {
-            battle.retry_at =
-                Clock::now() + std::chrono::seconds(std::min(1 << (battle.attempts - 1), kJournalMaxBackoff));
-            // Under the lock, like QueueNewBattles, so a battle the full queue drops leaves `pending` in the same step.
-            std::scoped_lock lock(battle_mutex);
-            if (auto dropped = battles.Push(battle))
-              pending.erase({dropped->session.generation, dropped->id});
-            return;
-          }
-        }
+    const auto generation = battle.session.generation;
+    // A retry went to the back of the queue. Only jobs arriving after it wait for its backoff.
+    if (battle.retry_at > Clock::now()) {
+      auto&            state = State();
+      std::unique_lock lock(state.mutex);
+      state.ready.wait_until(lock, battle.retry_at, [&] { return !BattleRequestsAllowed(generation); });
+    }
+    {
+      // Hold the same lock as header replay so a new destination cannot skip a key we are about to drop.
+      std::scoped_lock lock(battle_mutex);
+      if (!BattleRequestsAllowed(generation) || !BattleNeeded(battle.id, generation)) {
+        pending.erase({generation, battle.id});
+        return;
       }
     }
+    bool fetched = false;
+    try {
+      fetched = FetchBattle(battle);
+    } catch (const std::exception& e) {
+      logging::Error("process", "battle log", "battle {} failed: {}", battle.id, e.what());
+    }
+    if (!fetched && ++battle.attempts >= kJournalAttempts)
+      logging::Error("download", "battle log", "giving up on battle {} after {} attempts", battle.id, kJournalAttempts);
+
     std::scoped_lock lock(battle_mutex);
-    pending.erase({battle.session.generation, battle.id});
+    if (!fetched && battle.attempts < kJournalAttempts && BattleRequestsAllowed(generation)
+        && BattleNeeded(battle.id, generation)) {
+      battle.retry_at = Clock::now() + std::chrono::seconds(std::min(1 << (battle.attempts - 1), kJournalMaxBackoff));
+      if (auto dropped = battles.Push(battle))
+        pending.erase({dropped->session.generation, dropped->id});
+      return;
+    }
+    pending.erase({generation, battle.id});
   }
 } // namespace
 
@@ -425,15 +423,10 @@ void ForgetOldBattleRequests(uint64_t generation)
     last_headers = {generation, {}};
 }
 
-void QueueNewBattles(const std::vector<uint64_t>& ids, uint64_t generation)
+// Caller holds battle_mutex. Replays enqueue known IDs without making old headers newer than the game reports.
+static void EnqueueBattleHeaders(const std::vector<uint64_t>& ids, const GameSession& session)
 {
-  const auto session = Session();
-  if (session.generation != generation || !OrdinarySessionOpen(generation))
-    return;
-  std::scoped_lock lock(battle_mutex);
-  if (!OrdinarySessionOpen(generation))
-    return;
-  MergeHeaderList(last_headers, generation, ids);
+  const auto generation = session.generation;
   // Older sessions' entries can never match again; the run loop drops their battles without fetching.
   std::erase_if(pending, [&](const auto& entry) { return entry.first != generation; });
   for (auto id : ids | std::views::reverse) {
@@ -444,16 +437,26 @@ void QueueNewBattles(const std::vector<uint64_t>& ids, uint64_t generation)
   }
 }
 
+void QueueNewBattles(const std::vector<uint64_t>& ids, uint64_t generation)
+{
+  const auto session = Session();
+  if (session.generation != generation)
+    return;
+  std::scoped_lock lock(battle_mutex);
+  if (!OrdinarySessionOpen(generation))
+    return;
+  MergeHeaderList(last_headers, generation, ids);
+  EnqueueBattleHeaders(ids, session);
+}
+
 void RequeueLastBattles(uint64_t generation)
 {
-  std::vector<uint64_t> ids;
-  {
-    std::scoped_lock lock(battle_mutex);
-    if (last_headers.generation == generation)
-      ids = last_headers.ids;
-  }
-  if (!ids.empty())
-    QueueNewBattles(ids, generation);
+  const auto session = Session();
+  if (session.generation != generation)
+    return;
+  std::scoped_lock lock(battle_mutex);
+  if (last_headers.generation == generation && OrdinarySessionOpen(generation))
+    EnqueueBattleHeaders(last_headers.ids, session);
 }
 
 void CachePlayerNames(const Input& input)

@@ -324,9 +324,9 @@ extern const Feature kDonationLimit;
 #endif
 extern const Feature kSkipRevealSequence;
 extern const Feature kArtifactExchange;
-// Uses the visible native one-click speedup button and consumes the primary action while it owns the popup.
-bool PressSpeedupPopup();
 enum class SpeedupPress { kAbsent, kBlocked, kPressed };
+// Uses the visible native button. A mouse shortcut must target that exact button.
+SpeedupPress PressSpeedupPopup(bool mouse);
 struct FleetPlayerData;
 // Uses speedup tokens only on a visible repair popup for the requested fleet.
 SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply);

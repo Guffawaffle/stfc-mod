@@ -47,7 +47,6 @@ void UploadTarget(std::weak_ptr<Destination> target, std::string name)
     if (const auto destination = target.lock())
       AdoptBattleAcks(name, destination->delivery);
     for (;;) {
-      FlushBattleAcks();
       std::unique_lock lock(state.mutex);
       const auto       destination = target.lock();
       if (!destination || destination->unavailable)

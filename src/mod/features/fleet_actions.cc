@@ -24,6 +24,7 @@
 
 #include <il2cpp/hook.h>
 #include <spdlog/spdlog.h>
+#include <unity/application.h>
 #include <unity/input.h>
 #include <unity/tracker.h>
 #include <unity/ui.h>
@@ -387,7 +388,19 @@ void AdvanceRepairShortcut()
   const auto now   = RepairShortcutClock::now();
   const auto focus = unity::Key::TryIsInputFocused();
   if (!RepairSpeedupsEnabled() || Shortcut::CaptureBlocksShortcuts() || !focus || focus.value
-      || now >= pending_repair_shortcut->deadline) {
+      || !unity::Application::isFocused() || unity::Input::anyKeyDown()) {
+    ResetRepairShortcut();
+    return;
+  }
+
+  auto*      panel    = FleetBarViewController::NewestPanel();
+  auto       fleet    = panel ? il2cpp::GcHandle::Strong(panel->fleet()) : il2cpp::GcHandle{};
+  auto*      selected = fleet.Get<FleetPlayerData>();
+  const auto id       = selected ? selected->TryId() : il2cpp::CallResult<int64_t>{};
+  if (!pending_repair_shortcut)
+    return;
+  if (now >= pending_repair_shortcut->deadline || !id || id.value != pending_repair_shortcut->id
+      || fleet.Get() != pending_repair_shortcut->fleet.Get()) {
     ResetRepairShortcut();
     return;
   }
@@ -397,17 +410,13 @@ void AdvanceRepairShortcut()
   const auto generation = repair_shortcut_generation;
   auto       chain      = std::move(*pending_repair_shortcut);
   pending_repair_shortcut.reset();
-  auto*      panel    = FleetBarViewController::NewestPanel();
-  auto       fleet    = panel ? il2cpp::GcHandle::Strong(panel->fleet()) : il2cpp::GcHandle{};
-  auto*      selected = fleet.Get<FleetPlayerData>();
-  const auto id       = selected ? selected->TryId() : il2cpp::CallResult<int64_t>{};
-  if (!id || id.value != chain.id || fleet.Get() != chain.fleet.Get())
-    return;
   if (selected->CurrentState() != FleetState::Repairing) {
     if (chain.requests == 0 && generation == repair_shortcut_generation)
       pending_repair_shortcut.emplace(std::move(chain)); // Wait for the normal repair request.
     return;
   }
+  if (generation != repair_shortcut_generation)
+    return;
 
   const auto popup = PressRepairSpeedup(selected, chain.requests == 1 && !chain.tokens_used);
   if (popup == SpeedupPress::kBlocked || generation != repair_shortcut_generation)
@@ -1756,7 +1765,8 @@ bool FleetActionShortcuts()
 
   // Side chat leaves the map section active. Its native row/menu click must not also dispatch a mouse-bound
   // primary action. Keyboard alternatives stay independent; unknown pointer ownership reserves this mouse press.
-  bool primary = Shortcut::IsDown(Action::kActionPrimary, false);
+  const bool keyboard_primary = Shortcut::IsDown(Action::kActionPrimary, false);
+  bool       primary          = keyboard_primary;
   if (!primary && Shortcut::IsDown(Action::kActionPrimary)) {
     const auto chat = chat_pointer::OwnsPointer();
     primary         = chat && !chat.value;
@@ -1766,8 +1776,11 @@ bool FleetActionShortcuts()
 
   if (primary && !Hub::IsInChat()) {
     const auto focus = unity::Key::TryIsInputFocused();
-    if (focus && !focus.value && PressSpeedupPopup())
-      return true;
+    if (focus && !focus.value) {
+      const auto speedup = PressSpeedupPopup(!keyboard_primary);
+      if (speedup != SpeedupPress::kAbsent)
+        return speedup == SpeedupPress::kPressed || keyboard_primary;
+    }
   }
 
   if (unity::Key::Pressed(unity::KeyCode::Escape) && TargetViewers::HideFirst())
