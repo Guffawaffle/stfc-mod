@@ -239,6 +239,8 @@ struct NavigationFleetWidget : Widget<FleetDeployedData> {
 
   NavigationLOD* lod()
   { return Field<"_lod", NavigationLOD*>(); }
+  unity::GameObject* widgetInnerParentObject()
+  { return Field<"_widgetInnerParentObject", unity::GameObject*>(); }
   unity::TextMeshProUGUI* fleetNameUIText()
   { return Field<"_fleetNameUIText", unity::TextMeshProUGUI*>(); }
   unity::TextMeshProUGUI* fleetLevelUIText()

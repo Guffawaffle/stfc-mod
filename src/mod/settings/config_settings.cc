@@ -672,7 +672,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
         "Scale the zoomed-out ship triangles in System View. 1.0 uses the game size and 2.0 doubles it.", "multiplier",
         .05f, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipIcon)].maximum, 3, .05f);
   FLOAT("interface", graphics, ui_scale_ship_label, "Ship label scale", ship_label_scale, Live,
-        "Scale ship names and levels in System View independently of HUD and menus. 1.0 uses the game size.",
+        "Scale the whole ship label in System View, including its text, background and icons. 1.0 uses the game size.",
         "multiplier", .05f, 20, 3, .05f);
   BOOL("interface", ui, round_diplomacy_badges, "Round diplomacy badges", Owner("DiplomacyMarkers", true), Live,
        "Use round alliance markers. Turn off to restore the original symbols.");
