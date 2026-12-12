@@ -101,6 +101,12 @@ struct UiScaleNavigationOverlayObject {
   Il2CppObject      header;
   CanvasController* controller = nullptr;
 };
+struct UiScaleFleetLabelWidget {
+  Il2CppObject            header;
+  FleetDeployedData*      fleet = nullptr;
+  unity::TextMeshProUGUI* name  = nullptr;
+  unity::TextMeshProUGUI* level = nullptr;
+};
 struct UiScaleRectObject {
   UiScaleTransformObject transform;
   unity::Transform*      parent = nullptr;
@@ -177,6 +183,8 @@ NavigationOverlayCanvas* UiScaleEntityOverlay(Il2CppObject*, const MethodInfo*)
 }
 CanvasController* UiScaleEntityController(UiScaleNavigationOverlayObject* overlay, const MethodInfo*)
 { return overlay->controller; }
+FleetDeployedData* UiScaleFleetContext(UiScaleFleetLabelWidget* widget, const MethodInfo*)
+{ return widget->fleet; }
 SectionID UiScaleSection(Il2CppObject*, const MethodInfo*)
 { return ui_scale_section; }
 bool UiScaleSectionChanging(Il2CppObject*, const MethodInfo*)
@@ -379,6 +387,15 @@ void UiScaleNativeCases(std::string_view mode)
   AddProperty(overlay_class, "Controller", &entity_controller);
   ui_scale_navigation_sections.klass   = &navigation_sections.klass;
   ui_scale_entity_overlay.header.klass = &overlay_class.klass;
+  auto& fleet_class = Define("Digit.PrimeServer.Models", "FleetDeployedData", IL2CPP_TYPE_CLASS, &object_class);
+  auto& fleet_widget_class =
+      Define("Digit.Prime.Navigation", "NavigationFleetWidget", IL2CPP_TYPE_CLASS, &behaviour_class);
+  auto& text_class = Define("TMPro", "TextMeshProUGUI", IL2CPP_TYPE_CLASS, &behaviour_class);
+  auto& fleet_context =
+      AddMethod(fleet_widget_class, "get_Context", reinterpret_cast<void*>(&UiScaleFleetContext), T(fleet_class), {});
+  AddProperty(fleet_widget_class, "Context", &fleet_context);
+  AddField(fleet_widget_class, "_fleetNameUIText", text_class, offsetof(UiScaleFleetLabelWidget, name));
+  AddField(fleet_widget_class, "_fleetLevelUIText", text_class, offsetof(UiScaleFleetLabelWidget, level));
   auto& scaler_class      = Define("UnityEngine.UI", "CanvasScaler", IL2CPP_TYPE_CLASS, &unity_object_class);
   auto& frame_class       = Define("Digit.Client.UI", "UIFrameComponent", IL2CPP_TYPE_CLASS, &behaviour_class);
   auto& resizer_class     = Define("Digit.Client.UI", "UIFrameResizeHandler", IL2CPP_TYPE_CLASS, &behaviour_class);
@@ -601,6 +618,68 @@ void UiScaleNativeCases(std::string_view mode)
   Require(Config::Get().graphics.ui_scale_ship_icon == 1.0f && UiScaleNear(replacement.scale, {2, 3, 4}),
           "one reverse icon shortcut step restores native size");
   Config::Get().graphics.ui_scale_step = original_step;
+
+  {
+    UiScaleTransformObject  name_rect{{&transform_class.klass}}, level_rect{{&transform_class.klass}, {1, 2, 3}};
+    const auto              name_native = name_rect.scale, level_native = level_rect.scale;
+    UiScaleCanvasObject     name{{&text_class.klass}, nullptr, reinterpret_cast<unity::Transform*>(&name_rect)};
+    UiScaleCanvasObject     level{{&text_class.klass}, nullptr, reinterpret_cast<unity::Transform*>(&level_rect)};
+    UiScaleFleetLabelWidget widget{{&fleet_widget_class.klass},
+                                   nullptr,
+                                   reinterpret_cast<unity::TextMeshProUGUI*>(&name),
+                                   reinterpret_cast<unity::TextMeshProUGUI*>(&level)};
+    Il2CppObject            fleet{&fleet_class.klass};
+    auto*                   label_widget     = reinterpret_cast<NavigationFleetWidget*>(&widget);
+    auto&                   setting          = Config::Get().graphics.ui_scale_ship_label;
+    const auto              previous_setting = setting;
+    const auto              previous_native = ui_scale_native_factor, previous_hud = ui_scale_hud_factor,
+                            previous_menu = ui_scale_menu_factor;
+    setting                               = 1.5f;
+    ui_scale_native_factor                = .75f;
+    ui_scale_hud_factor                   = .5f;
+    ui_scale_menu_factor                  = .8f;
+    ship_label_scale_installed            = true;
+    BindShipLabelScale(label_widget);
+    Require(ship_label_scales.empty() && name_rect.writes == 0 && level_rect.writes == 0,
+            "ship labels wait for the pooled widget to bind a fleet");
+
+    widget.fleet = reinterpret_cast<FleetDeployedData*>(&fleet);
+    BindShipLabelScale(label_widget);
+    ShipLabelScaleFrame();
+    const auto rendered_size = [&](const UiScaleTransformObject& text) { return text.scale * ui_scale_hud_factor; };
+    Require(UiScaleNear(rendered_size(name_rect), name_native * (.75f * 1.5f))
+                && UiScaleNear(rendered_size(level_rect), level_native * (.75f * 1.5f)),
+            "name and level text use the selected multiplier relative to native UI size");
+
+    const auto writes_before_menu = name_rect.writes + level_rect.writes;
+    ui_scale_menu_factor          = 1.8f;
+    ShipLabelScaleFrame();
+    Require(name_rect.writes + level_rect.writes == writes_before_menu,
+            "menu-only scale changes do not rewrite ship text transforms");
+    ui_scale_hud_factor = 1.2f;
+    ShipLabelScaleFrame();
+    Require(UiScaleNear(rendered_size(name_rect), name_native * (.75f * 1.5f))
+                && UiScaleNear(rendered_size(level_rect), level_native * (.75f * 1.5f))
+                && UiScaleNear(triangle.scale, {2, 3, 4}),
+            "HUD changes leave rendered ship text size constant and never scale the ship triangle");
+
+    setting = .5f;
+    ShipLabelScaleFrame();
+    Require(UiScaleNear(rendered_size(name_rect), name_native * (.75f * .5f))
+                && UiScaleNear(rendered_size(level_rect), level_native * (.75f * .5f)),
+            "an independent ship label edit refreshes both loaded text targets");
+    ReleaseShipLabelScale(label_widget);
+    Require(UiScaleNear(name_rect.scale, name_native) && UiScaleNear(level_rect.scale, level_native)
+                && ship_label_scales.empty() && warp_roots.size() == roots,
+            "releasing the fleet restores authored label transforms and releases weak handles");
+    setting                    = previous_setting;
+    ui_scale_native_factor     = previous_native;
+    ui_scale_hud_factor        = previous_hud;
+    ui_scale_menu_factor       = previous_menu;
+    ship_label_scale_installed = false;
+    ResetShipLabelScales();
+  }
+
   tow_runtime_invoke_override          = invoke_before;
 
   RescaleLoadedShips(std::numeric_limits<float>::min(), std::numeric_limits<float>::max());

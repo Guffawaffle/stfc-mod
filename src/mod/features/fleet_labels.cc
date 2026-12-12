@@ -586,19 +586,23 @@ void NavigationFleetWidget_OnEnable_Hook(auto original, NavigationFleetWidget* _
   original(_this);
   fleet_labels.Track(_this);
   ship_shortcut_badges::Bind(_this);
+  BindShipLabelScale(_this);
 }
 
 void NavigationFleetWidget_OnDidBindContext_Hook(auto original, NavigationFleetWidget* _this)
 {
   ship_shortcut_badges::Release(_this);
+  ReleaseShipLabelScale(_this);
   original(_this);
   fleet_labels.Track(_this);
   ship_shortcut_badges::Bind(_this);
+  BindShipLabelScale(_this);
 }
 
 void NavigationFleetWidget_OnDisable_Hook(auto original, NavigationFleetWidget* _this)
 {
   ship_shortcut_badges::Release(_this);
+  ReleaseShipLabelScale(_this);
   fleet_labels.Untrack(_this);
   original(_this);
 }
@@ -606,6 +610,7 @@ void NavigationFleetWidget_OnDisable_Hook(auto original, NavigationFleetWidget* 
 void NavigationFleetWidget_OnAboutToReleaseContext_Hook(auto original, NavigationFleetWidget* _this)
 {
   ship_shortcut_badges::Release(_this);
+  ReleaseShipLabelScale(_this);
   fleet_labels.Untrack(_this);
   original(_this);
 }
@@ -690,8 +695,7 @@ bool EnsureNavigationVisibilityUpdates()
 
 bool EnsureNavigationFleetLifecycle()
 {
-  // The label and shortcut-badge features share the same pooled widget lifecycle.
-  // One terminal owner serves both, independently of either feature's display setting.
+  // Label detail, label scale and shortcut badges share one owner for the pooled widget lifecycle.
   static const bool installed = [] {
     il2cpp::HookSet hooks("NavigationFleetLifecycle");
     IL2CPP_STAGE(hooks, NavigationFleetWidget::Class::Method("OnEnable"), NavigationFleetWidget_OnEnable_Hook);

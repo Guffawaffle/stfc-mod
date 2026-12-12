@@ -1,5 +1,6 @@
 // [graphics] ui_scale and ui_scale_menu independently size the HUD and menus. Zero uses native scaling.
 // Map target cards and docked chat are part of the HUD. ui_scale_ship and ui_scale_ship_icon size hulls and fleet pips.
+// ui_scale_ship_label independently sizes ship names and levels.
 
 #include "config.h"
 #include "features/features.h"
@@ -19,6 +20,7 @@
 #include <unity/ui.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <optional>
@@ -43,6 +45,7 @@ struct CanvasUiScaleState {
 std::vector<CanvasUiScaleState> ui_scale_canvases;
 float                           ui_scale_native_factor = 0.0f, ui_scale_menu_factor = 0.0f, ui_scale_hud_factor = 0.0f;
 std::optional<float>            ui_scale_loaded_ship_multiplier;
+bool                            ui_scale_installed = false;
 
 struct UiScaleDockWidth {
   il2cpp::GcHandle frame;
@@ -565,23 +568,14 @@ void RescaleLoadedShips(float old_multiplier, float new_multiplier)
 float UiScaleShipMultiplier(float setting)
 { return std::isfinite(setting) && setting > 0.0f ? setting : 1.0f; }
 
-// --- System View ship icons ---
-
-struct ShipIconScaleState {
-  il2cpp::GcHandle object;
+struct UiTransformScale {
   unity::Vector3   native{}, applied{};
   float            multiplier = 1.0f;
 };
-std::unordered_map<unity::GameObject*, ShipIconScaleState> ship_icon_scales;
-float                                                      ship_icon_last_setting = 1.0f;
 
-// Pooled pip objects can be selected again. Keep their authored scale per axis across rebinds and settings edits.
-void WriteShipIconScale(unity::GameObject* object, ShipIconScaleState& state, float multiplier)
+// Pooled transforms can acquire new authored values one axis at a time between mod writes.
+void WriteUiTransformScale(unity::Transform* transform, UiTransformScale& state, float multiplier)
 {
-  auto object_root = il2cpp::GcHandle::Strong(object);
-  if (!object_root)
-    return;
-  auto* transform = object->transform();
   auto  transform_root = il2cpp::GcHandle::Strong(transform);
   if (!transform_root)
     return;
@@ -603,6 +597,69 @@ void WriteShipIconScale(unity::GameObject* object, ShipIconScaleState& state, fl
   state.multiplier = multiplier;
 }
 
+// --- System View ship labels ---
+
+struct ShipLabelScaleTarget {
+  il2cpp::GcHandle transform;
+  UiTransformScale scale;
+};
+struct ShipLabelScaleBinding {
+  il2cpp::GcHandle                    widget;
+  std::array<ShipLabelScaleTarget, 2> labels;
+};
+auto& ship_label_scales          = *new std::unordered_map<NavigationFleetWidget*, ShipLabelScaleBinding>;
+float ship_label_last_multiplier = 1.0f;
+bool  ship_label_scale_installed = false;
+
+float ShipLabelMultiplier()
+{
+  // The root canvas runs at HUD scale. Cancel that factor and size label text relative to native UI.
+  const auto setting    = UiScaleShipMultiplier(Config::Get().graphics.ui_scale_ship_label);
+  const auto multiplier = ui_scale_hud_factor > 0.0f ? setting * ui_scale_native_factor / ui_scale_hud_factor : 1.0f;
+  return UiScaleShipMultiplier(multiplier);
+}
+
+void ApplyShipLabelScale(ShipLabelScaleBinding& binding, float multiplier)
+{
+  for (auto& label : binding.labels) {
+    auto* transform = label.transform.Get<unity::Transform>();
+    if (label.scale.multiplier != multiplier && unity::Alive(transform))
+      WriteUiTransformScale(transform, label.scale, multiplier);
+  }
+}
+
+void ShipLabelScaleFrame()
+{
+  const auto multiplier = ShipLabelMultiplier();
+  if (std::exchange(ship_label_last_multiplier, multiplier) == multiplier)
+    return;
+  std::erase_if(ship_label_scales, [](const auto& binding) { return !unity::Alive(binding.second.widget.Get()); });
+  for (auto& [widget, binding] : ship_label_scales)
+    ApplyShipLabelScale(binding, multiplier);
+}
+
+void ResetShipLabelScales()
+{
+  ship_label_scales.clear();
+  ship_label_last_multiplier = 1.0f;
+}
+
+// --- System View ship icons ---
+
+struct ShipIconScaleState {
+  il2cpp::GcHandle object;
+  UiTransformScale scale;
+};
+std::unordered_map<unity::GameObject*, ShipIconScaleState> ship_icon_scales;
+float                                                      ship_icon_last_setting = 1.0f;
+
+void WriteShipIconScale(unity::GameObject* object, ShipIconScaleState& state, float multiplier)
+{
+  auto object_root = il2cpp::GcHandle::Strong(object);
+  if (object_root)
+    WriteUiTransformScale(object->transform(), state.scale, multiplier);
+}
+
 void ScaleSelectedShipIcon(FleetMeshSelector* selector, float multiplier)
 {
   auto* pip    = selector->activeMeshObject();
@@ -618,7 +675,7 @@ void ScaleSelectedShipIcon(FleetMeshSelector* selector, float multiplier)
     state = {il2cpp::GcHandle::Weak(object)};
   if (state.object)
     WriteShipIconScale(object, state, multiplier);
-  if (!state.object || (multiplier == 1.0f && state.multiplier == 1.0f))
+  if (!state.object || (multiplier == 1.0f && state.scale.multiplier == 1.0f))
     ship_icon_scales.erase(object);
 }
 
@@ -633,9 +690,9 @@ void ShipIconScaleFrame()
   for (auto it = ship_icon_scales.begin(); it != ship_icon_scales.end();) {
     auto*      object = it->second.object.Get<unity::GameObject>();
     const auto alive  = unity::TryAlive(object);
-    if (alive && alive.value && it->second.multiplier != multiplier)
+    if (alive && alive.value && it->second.scale.multiplier != multiplier)
       WriteShipIconScale(object, it->second, multiplier);
-    if ((alive && !alive.value) || (multiplier == 1.0f && it->second.multiplier == 1.0f))
+    if ((alive && !alive.value) || (multiplier == 1.0f && it->second.scale.multiplier == 1.0f))
       it = ship_icon_scales.erase(it);
     else
       ++it;
@@ -745,6 +802,15 @@ bool InstallShipIconScale()
 bool InstallUiScaleCatalogRefresh()
 { return EnsureShopCatalogRegeneration(); }
 
+bool InstallShipLabelScale()
+{
+  ship_label_scale_installed = ui_scale_installed
+                               && NavigationFleetWidget::Class::HasField<"_fleetNameUIText", unity::TextMeshProUGUI*>()
+                               && NavigationFleetWidget::Class::HasField<"_fleetLevelUIText", unity::TextMeshProUGUI*>()
+                               && EnsureNavigationFleetLifecycle();
+  return ship_label_scale_installed;
+}
+
 bool InstallUiScale()
 {
   il2cpp::HookSet hooks("UiScale");
@@ -753,9 +819,44 @@ bool InstallUiScale()
   IL2CPP_STAGE(hooks, ScreenManager::Class::Method("UpdateCanvasRootScaleFactor"),
                ScreenManager_UpdateCanvasRootScaleFactor_Hook);
   IL2CPP_STAGE(hooks, CanvasController::Class::Method<void(int32_t, bool)>("Show"), CanvasController_Show_Hook);
-  return hooks.Commit();
+  ui_scale_installed = hooks.Commit();
+  return ui_scale_installed;
 }
 } // namespace
+
+void BindShipLabelScale(NavigationFleetWidget* widget)
+{
+  if (!ship_label_scale_installed || !widget->Context())
+    return;
+  auto existing = ship_label_scales.find(widget);
+  if (existing != ship_label_scales.end() && existing->second.widget.Get() == widget)
+    return;
+
+  ShipLabelScaleBinding binding;
+  binding.widget = il2cpp::GcHandle::Weak(widget);
+  if (!binding.widget)
+    return;
+  const std::array labels{widget->fleetNameUIText(), widget->fleetLevelUIText()};
+  for (size_t i = 0; i < labels.size(); ++i) {
+    auto* transform = unity::Alive(labels[i]) ? labels[i]->transform() : nullptr;
+    if (unity::Alive(transform) && (i == 0 || binding.labels[0].transform.Get() != transform))
+      binding.labels[i].transform = il2cpp::GcHandle::Weak(transform);
+  }
+  auto& saved = ship_label_scales.insert_or_assign(widget, std::move(binding)).first->second;
+  ApplyShipLabelScale(saved, ShipLabelMultiplier());
+}
+
+void ReleaseShipLabelScale(NavigationFleetWidget* widget)
+{
+  if (!ship_label_scale_installed)
+    return;
+  const auto found = ship_label_scales.find(widget);
+  if (found == ship_label_scales.end() || found->second.widget.Get() != widget)
+    return;
+  auto binding = std::move(found->second);
+  ship_label_scales.erase(found);
+  ApplyShipLabelScale(binding, 1.0f);
+}
 
 UiScaleContext CurrentUiScaleContext()
 {
@@ -865,5 +966,7 @@ const Feature kUiScale{"UiScale",        &Config::Patches::uiscalehooks, Install
                        UiScaleShipFrame, InstallRequirement::kOptional,  ResetUiScaleState};
 const Feature kShipIconScale{"ShipIconScale", &Config::Patches::shipiconscalehooks, InstallShipIconScale,
                              ShipIconScaleFrame};
+const Feature kShipLabelScale{"ShipLabelScale",    &Config::Patches::uiscalehooks, InstallShipLabelScale,
+                              ShipLabelScaleFrame, InstallRequirement::kOptional,  ResetShipLabelScales};
 const Feature kUiScaleCatalogRefresh{"UiScaleCatalogRefresh", &Config::Patches::uiscalehooks,
                                      InstallUiScaleCatalogRefresh};

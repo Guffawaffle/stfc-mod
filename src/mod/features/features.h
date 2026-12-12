@@ -11,6 +11,7 @@
 #include <span>
 
 struct NavigationZoom;
+struct NavigationFleetWidget;
 struct OrbitFrameProvider;
 struct ShopListScrollerViewController;
 namespace unity
@@ -345,6 +346,9 @@ extern const Feature kObjectTracker;
 extern const Feature kUiScale;
 extern const Feature kUiScaleCatalogRefresh;
 extern const Feature kShipIconScale;
+extern const Feature kShipLabelScale;
+void                 BindShipLabelScale(NavigationFleetWidget* widget);
+void                 ReleaseShipLabelScale(NavigationFleetWidget* widget);
 // AT and compensated menus observe the same native catalog rebuild through one terminal hook owner.
 bool EnsureShopCatalogRegeneration();
 void UiScaleCatalogRegenerated(ShopListScrollerViewController* controller);

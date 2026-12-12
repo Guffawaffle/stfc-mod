@@ -481,7 +481,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "edits only; it does not save previous temporary changes. Restart-only settings require saving.");
 
   const auto hotkeys = Owner("Hotkeys"), zoom = Owner("Zoom"), pan = Owner("Pan"), scale = Owner("UiScale");
-  const auto ship_icon_scale = Owner("ShipIconScale", /*needs_frame=*/true);
+  const auto ship_icon_scale  = Owner("ShipIconScale", /*needs_frame=*/true);
+  const auto ship_label_scale = Owner("ShipLabelScale", /*needs_frame=*/true);
   const auto controls = Either(hotkeys, Either(zoom, pan)), extended = Either(hotkeys, zoom);
   const auto protections =
       Either(Owner("ActionQueueRecovery"), Either(Owner("ThinQueueProtection"), Owner("QueueAddressGuard")));
@@ -670,6 +671,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
   FLOAT("interface", graphics, ui_scale_ship_icon, "Ship icon scale", ship_icon_scale, Live,
         "Scale the zoomed-out ship triangles in System View. 1.0 uses the game size and 2.0 doubles it.", "multiplier",
         .05f, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipIcon)].maximum, 3, .05f);
+  FLOAT("interface", graphics, ui_scale_ship_label, "Ship label scale", ship_label_scale, Live,
+        "Scale ship names and levels in System View independently of HUD and menus. 1.0 uses the game size.",
+        "multiplier", .05f, 20, 3, .05f);
   BOOL("interface", ui, round_diplomacy_badges, "Round diplomacy badges", Owner("DiplomacyMarkers", true), Live,
        "Use round alliance markers. Turn off to restore the original symbols.");
   BOOL("interface", ui, new_cosmetics_first, "New cosmetics first", Owner("NewCosmeticsFirst"), Live,

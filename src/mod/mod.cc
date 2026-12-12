@@ -261,6 +261,7 @@ constexpr const Feature* kFeatures[] = {
     &kUiScale,
     &kUiScaleCatalogRefresh,
     &kShipIconScale,
+    &kShipLabelScale,
 // window.cc
 #if _WIN32
     &kFreeResize,

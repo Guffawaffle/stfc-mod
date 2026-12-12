@@ -555,8 +555,9 @@ void HudMenuScaleSettings()
 {
   toml::table effective;
   const auto legacy = Config::Parse(toml::parse("[graphics]\nui_scale = 0.65"), effective, false);
-  Check(legacy->graphics.ui_scale == 0.65f && legacy->graphics.ui_scale_menu == 0.0f,
-        "existing HUD preferences survive while missing menu preferences use native scaling");
+  Check(legacy->graphics.ui_scale == 0.65f && legacy->graphics.ui_scale_menu == 0.0f
+            && legacy->graphics.ui_scale_ship_label == 1.0f,
+        "existing HUD preferences survive while missing menu and ship label preferences use native scaling");
   const auto independent =
       Config::Parse(toml::parse("[graphics]\nui_scale = 0.65\nui_scale_menu = 1.1"), effective, false);
   Check(independent->graphics.ui_scale == 0.65f && independent->graphics.ui_scale_menu == 1.1f,
@@ -567,6 +568,10 @@ void HudMenuScaleSettings()
   const auto icon_only = Config::Parse(toml::parse("[graphics]\nui_scale_ship_icon = 1.75"), effective, false);
   Check(icon_only->graphics.ui_scale_ship_icon == 1.75f && icon_only->graphics.ui_scale_ship == 1.0f,
         "a ship icon preference keeps the native hull size");
+  const auto labels_only = Config::Parse(toml::parse("[graphics]\nui_scale_ship_label = 1.25"), effective, false);
+  Check(labels_only->graphics.ui_scale_ship_label == 1.25f && labels_only->graphics.ui_scale_ship_icon == 1.0f
+            && labels_only->graphics.ui_scale == 0.0f && labels_only->graphics.ui_scale_menu == 0.0f,
+        "a ship label preference leaves the HUD, menu and icon scales at their defaults");
   const auto legacy_viewer_file = toml::parse(R"(
     [graphics]
     ui_scale = 0.65
