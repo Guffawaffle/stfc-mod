@@ -581,12 +581,15 @@ bool scratch_dead(uintptr_t address, unsigned reg) {
 // continuation first overwrites it. Only recognize a non-writeback 64-bit
 // load, optionally preceded by ordinary frame and address setup that cannot
 // read X0 or change control flow. A load using X0 as its base is not a kill.
-bool continuation_overwrites_x0(uintptr_t address) {
+bool continuation_overwrites_x0(uintptr_t address,
+                                const relocation_info &source) {
   for (unsigned i = 0; i < 4; ++i, address += sizeof(uint32_t)) {
-    uint32_t word = 0;
-    if (!read_code_bytes(address, {reinterpret_cast<uint8_t *>(&word), sizeof(word)})) {
+    // The installer rechecks these exact bytes before publishing the detour.
+    const auto bytes = source.snapshot(address, sizeof(uint32_t));
+    if (bytes.empty()) {
       return false;
     }
+    const uint32_t word = word_at(bytes.data());
     if ((word & 0xFFC0001Fu) == 0xF9400000u) {
       return ((word >> 5) & 31u) != 0;
     }
@@ -1167,7 +1170,7 @@ trampoline_buffer create_trampoline(uintptr_t at, uintptr_t return_address,
         if (!scratch_dead(to, reg)) {
           // BR through X0 has different BTI landing requirements than BR
           // through IP0/IP1. Keep the alternate form off guarded pages.
-          if (!continuation || bti_guarded_page(to) || !continuation_overwrites_x0(to)) {
+          if (!continuation || bti_guarded_page(to) || !continuation_overwrites_x0(to, relocations)) {
             return false;
           }
           reg = 0;

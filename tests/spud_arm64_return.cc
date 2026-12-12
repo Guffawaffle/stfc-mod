@@ -43,23 +43,26 @@ int main()
     if (extent != patch) return 1;
     const auto continuation = address + extent;
     const std::span<const uint8_t> prologue{reinterpret_cast<const uint8_t*>(address), extent};
-    const auto emit_at = [&](uintptr_t position, bool sizing = false) {
-      return create_trampoline(position, continuation, prologue, source, sizing, false).data;
+    const auto emit_at = [&](uintptr_t position, const auto& snapshot, bool sizing = false) {
+      return create_trampoline(position, continuation, prologue, snapshot, sizing, false).data;
     };
-    const auto nearby = emit_at(address + (64u << 10));
+    const auto nearby = emit_at(address + (64u << 10), source);
     const auto distant = address + (256u << 20);
-    const auto emitted = emit_at(distant);
+    const auto emitted = emit_at(distant, source);
     if (nearby.empty() || !returns_through_x0(emitted, continuation)
-        || emitted.size() > emit_at(0, true).size()) return 2;
+        || emitted.size() > emit_at(0, source, true).size()) return 2;
 
     // Reject reading X0, using X0 as the load's base, and branching before
     // the overwrite. These words are beyond the bytes the trampoline copies.
     for (const uint32_t first : {0xAA0003E1u, 0xF9400000u, 0x14000001u}) {
       code = body;
       code[extent / sizeof(uint32_t)] = first;
-      if (!emit_at(distant).empty()) return 3;
+      const auto [unsafe, unsafe_extent] = collect_relocations(address, patch, {}, sizeof(code));
+      if (unsafe_extent != patch || !emit_at(distant, unsafe).empty()) return 3;
+      // A live overwrite is not proof if it is absent from the captured bytes.
+      code = body;
+      if (!emit_at(distant, unsafe).empty()) return 4;
     }
-    code = body;
   }
   std::puts("ARM64 trampoline return: near and far emission, continuation target and live-register refusals passed");
 }
