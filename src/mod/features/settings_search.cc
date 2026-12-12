@@ -150,6 +150,7 @@ void NativeSearchFrame()
       OpenSearch(controller, token);
     if (!state.surface.object || !IsPageVisitCurrent(state.visit) || TextEntryActive())
       return;
+    state.surface.UpdateLayout();
     if (!unity::Application::isFocused()) {
       state.release.Tick(false, false);
       return; // Keep field/query while unfocused; input ownership waits too.
