@@ -808,6 +808,8 @@ void RenderAction(SettingsActionWidget* widget, const std::shared_ptr<SettingsAc
     ActionWarning();
   else
     view->ready = attached();
+  if (view->ready && view->action->metadata && view->action->prepare_reset)
+    ShowInlineSettingHelp(widget, view->context.Get<SettingsOptionContext>(), view->labels[0].Get<TextLocalizer>());
 }
 void CancelActionRebind(SettingsActionWidget* widget, const std::shared_ptr<SettingsActionView>& retired,
                         const std::shared_ptr<SettingsActionRebind>& request)

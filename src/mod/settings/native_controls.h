@@ -6,11 +6,16 @@
 #include <span>
 #include <string>
 
+namespace il2cpp
+{
+struct Object;
+}
 struct SettingsSectionDirector;
 struct SettingsContext;
 struct SettingsContainerContext;
 struct SettingsOptionContext;
 struct SettingsPageController;
+struct TextLocalizer;
 namespace mod_settings::native
 {
 // The native AddGeneralSettings hook has one terminal owner; page restoration appends through this seam.
@@ -40,9 +45,12 @@ bool RegisterPageItemAdapter(PageItemKind kind, PageItemAppender append, PageIte
 // Change observers request a later refresh; never rebind/release the requesting row within its own setter.
 void RequestPageRefresh();
 using PageVisitToken = uint64_t;
-PageVisitToken CurrentPageVisit();
-bool           IsPageVisitCurrent(PageVisitToken token);
-bool           PageRefreshInProgress();
+PageVisitToken                   CurrentPageVisit();
+bool                             IsPageVisitCurrent(PageVisitToken token);
+std::optional<PageCatalog::Item> SettingItemForRow(SettingsOptionContext* row, PageVisitToken visit);
+inline constexpr float kInlineHelpSize = 1.2f, kInlineHelpGap = .4f; // Multiples of the setting label's font size.
+void                   ShowInlineSettingHelp(il2cpp::Object* widget, SettingsOptionContext* row, TextLocalizer* label);
+bool                   PageRefreshInProgress();
 using PageVisitObserver = void (*)(SettingsPageController*, SettingsContainerContext*, std::string_view, PageVisitToken,
                                    bool entering);
 bool                               RegisterPageVisitObserver(PageVisitObserver observer);

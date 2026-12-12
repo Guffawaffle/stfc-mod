@@ -437,6 +437,8 @@ void RenderBoolean(const std::shared_ptr<SettingsBooleanView>& view, auto origin
       }
     }
   }
+  if (SameBooleanBinding(widget, view))
+    native::ShowInlineSettingHelp(widget, context_root.Get<ToggleOptionContext>(), label_root.Get<TextLocalizer>());
 }
 void ToggleOptionWidget_SetWidgetData_Hook(auto original, ToggleOptionWidget* widget)
 {

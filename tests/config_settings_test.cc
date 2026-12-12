@@ -1142,14 +1142,26 @@ int main()
             && std::get<double>(saved.at("graphics.system_backdrop_scale")) == 1.25
             && !saved.contains("graphics.fr_scale"),
         "backdrop edits persist the new key and keep the running value until restart");
-  auto* interval = Number<int>("control.select_timer");
-  Check(interval && !Find<SliderSetting>(catalog, "control.select_timer")
-            && interval->SetFromUser(321, interval->Observe()).outcome == Outcome::AppliedVerified
+  Check(Number<int>("ui.extend_donation_max") && Exact("ui.extend_donation_max")
+            && !Find<SliderSetting>(catalog, "ui.extend_donation_max"),
+        "integer controls without an explicit slider range remain exact-entry only");
+  auto* interval        = Number<int>("control.select_timer");
+  auto* interval_slider = Find<SliderSetting>(catalog, "control.select_timer");
+  Check(interval && interval_slider && interval_slider->minimum() == 100 && interval_slider->maximum() == 1500
+            && interval_slider->Snap(526) == 550 && interval_slider->state().metadata().unit == "ms"
+            && interval_slider->state().SetFromUser(550.5f, interval_slider->state().Observe()).outcome
+                   == Outcome::Rejected
+            && interval_slider->state().SetFromUser(550, interval_slider->state().Observe()).outcome
+                   == Outcome::AppliedVerified
+            && Config::Get().control.select_timer == 550 && std::get<int64_t>(saved.at("control.select_timer")) == 550,
+        "the ship selection slider steps in milliseconds and saves a TOML integer");
+  Check(interval->SetFromUser(321, interval->Observe()).outcome == Outcome::AppliedVerified
             && std::get<int64_t>(saved.at("control.select_timer")) == 321,
-        "integer exact-entry models retain integer saves without inventing sliders");
+        "integer exact-entry models retain integer saves");
 #if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
   auto* exact = Exact("control.select_timer");
-  Check(exact && exact->Read(0).actionable(), "canonical integer has a real Edit command");
+  Check(exact && interval_slider->exact_editor == exact && exact->Read(0).actionable(),
+        "the slider links to the canonical integer Edit command");
   exact->invoke(0);
   Check(editor && editor->value == "321" && !editor->validate("12.5").empty() && !editor->validate("2147483648").empty()
             && editor->validate(" 1000 ").empty(),
@@ -1157,6 +1169,14 @@ int main()
   Check(Config::Get().control.select_timer == 321 && editor->commit("1000")
             && Config::Get().control.select_timer == 1000,
         "accepted integer edit mutates and persists its canonical model");
+  exact->invoke(0);
+  Check(editor->commit("0") && Config::Get().control.select_timer == 0
+            && interval_slider->state().Observe().state.reason == UnavailableReason::OutsideRange,
+        "the exact editor can turn repeated-press Locate off without clamping it to the slider range");
+  exact->invoke(0);
+  Check(editor->commit("2000") && std::get<int64_t>(saved.at("control.select_timer")) == 2000
+            && interval_slider->state().Observe().state.reason == UnavailableReason::OutsideRange,
+        "the exact editor accepts custom integer timings beyond the slider range");
   exact->invoke(0);
   Config::Get().control.select_timer = 1001;
   Check(!editor->commit("2000") && Config::Get().control.select_timer == 1001,

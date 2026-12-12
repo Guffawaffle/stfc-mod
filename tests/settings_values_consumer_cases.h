@@ -17,6 +17,7 @@ PageVisitToken CurrentPageVisit()
 { return settings_consumer_visit; }
 bool IsPageVisitCurrent(PageVisitToken token)
 { return token == settings_consumer_visit; }
+void ShowInlineSettingHelp(il2cpp::Object*, SettingsOptionContext*, TextLocalizer*) {}
 bool PageRefreshInProgress()
 { return settings_consumer_page_refresh; }
 void RequestPageRefresh()

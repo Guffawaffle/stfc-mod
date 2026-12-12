@@ -1,7 +1,6 @@
 // Native Mod Settings page/category navigation. The complete native context tree is staged off-screen, then its
 // exact root is published under query custody. Native navigation retains Back/Escape and pooled widget ownership.
 #include "game/settings_pages.h"
-#include "build_identity.h"
 #include "config.h"
 #include "features/features.h"
 #include "game/settings_search.h"
@@ -35,7 +34,6 @@ struct SettingsPageBinding {
   const PageCatalog::Heading* heading = nullptr;
   std::string                 id, label;
   bool                        category = false;
-  std::string                 category_label;
   ChoiceSetting*              choice = nullptr;
 };
 struct SettingsPageTree {
@@ -483,8 +481,7 @@ void RenderPageWidget(il2cpp::Object* widget, SettingsPageLabelKind kind)
   if (!binding)
     return;
   const auto& record = binding->tree->bindings[binding->index];
-  auto        text =
-      kind == SettingsPageLabelKind::Category && !record.category_label.empty() ? record.category_label : record.label;
+  auto        text = record.label;
   if (binding->tree->publication.state() != CategoryPublicationState::Published)
     text += " — unavailable";
   else if (record.heading && record.heading->collapsible) {
@@ -672,7 +669,6 @@ bool AddPageText(const std::shared_ptr<SettingsPageTree>& tree, SettingsSectionD
                             canonical.empty() ? std::move(id) : std::move(canonical),
                             std::move(label),
                             false,
-                            {},
                             choice});
   return bool(tree->bindings.back().context) && bool(tree->bindings.back().query);
 }
@@ -697,11 +693,8 @@ SettingsCategoryContext* AddPageCategory(const std::shared_ptr<SettingsPageTree>
   if (!observed_query || observed_query.value != query.Get() || !observed_parent || observed_parent.value != parent
       || !count || *count != 1)
     return nullptr;
-  std::string category_label;
-  if (!heading && page.id == "community_mod.settings")
-    category_label = page.label + " · " + std::string(build_identity::DisplayVersion());
   tree->bindings.push_back({il2cpp::GcHandle::Weak(category), il2cpp::GcHandle::Weak(query.Get()), &page, heading, id,
-                            heading ? heading->label : page.label, true, std::move(category_label)});
+                            heading ? heading->label : page.label, true});
   return tree->bindings.back().context && tree->bindings.back().query ? category : nullptr;
 }
 std::optional<PageItemKind> PageItemFamily(const PageCatalog::Item& item)
@@ -1180,6 +1173,20 @@ mod_settings::native::PageVisitToken mod_settings::native::CurrentPageVisit()
 }
 bool mod_settings::native::IsPageVisitCurrent(PageVisitToken token)
 { return token != 0 && token == CurrentPageVisit(); }
+std::optional<mod_settings::PageCatalog::Item>
+mod_settings::native::SettingItemForRow(SettingsOptionContext* row, PageVisitToken token)
+{
+  if (!IsPageVisitCurrent(token))
+    return {};
+  const auto visit = NativePages().visit;
+  const auto item  = PageRowIdentity(row);
+  if (!item || !item->visible || !IsPageVisitCurrent(token))
+    return {};
+  const auto position = visit->page->PositionFor(item->id);
+  if (position == visit->page->items.size())
+    return {};
+  return visit->page->items[position];
+}
 bool mod_settings::native::PageRefreshInProgress()
 { return PagesThread() && NativePages().visit && NativePages().visit->refreshing; }
 bool mod_settings::native::RegisterPageVisitObserver(PageVisitObserver observer)

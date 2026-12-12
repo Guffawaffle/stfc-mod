@@ -4,11 +4,14 @@
 #include "features/features.h"
 #include "frame.h"
 #include "game/settings_native_dialog.h"
+#include "settings/maintenance.h"
 #include "settings/native_boolean_callback.h"
 #include "settings/native_controls.h"
 #include "settings/native_text_entry.h"
 #include "shortcuts.h"
 #include <algorithm>
+#include <cmath>
+#include <map>
 #include <memory>
 #include <spdlog/spdlog.h>
 #include <thread>
@@ -26,7 +29,7 @@ constexpr auto kDialogWait = std::chrono::seconds(2);
 
 struct PendingEditor {
   TextEntryRequest request;
-  il2cpp::GcHandle host;
+  il2cpp::GcHandle host, label;
   bool             use_overlay = false;
 };
 
@@ -35,20 +38,27 @@ struct NativeEditorDialog {
   bool             exit_requested = false;
 };
 
+struct InlineSettingHelp {
+  il2cpp::GcHandle widget, row, label, text, object, rect, token;
+  PageVisitToken   visit;
+};
+
 struct NativeTextEntryState {
-  SettingsTextEntrySurface       surface;
-  TextEntrySession               session;
-  NativeCallback<void>           click;
-  Shortcut::CaptureToken         capture       = 0;
-  PageVisitToken                 visit         = 0;
-  TextEntrySession::Token        session_token = 0;
-  std::shared_ptr<PendingEditor> pending;
-  NativeEditorDialog             popup, retired;
-  Clock::time_point              dialog_deadline, close_deadline;
-  std::thread::id                thread;
-  bool                           installed = false, invoking = false, closing = false, opening = false;
-  bool                           reload_invalidated = false;
-  bool                           native_requested   = false;
+  SettingsTextEntrySurface                     surface;
+  TextEntrySession                             session;
+  NativeCallback<void>                         click, help_click;
+  std::map<il2cpp::Object*, InlineSettingHelp> row_help;
+  Clock::time_point                            next_help_layout;
+  Shortcut::CaptureToken                       capture       = 0;
+  PageVisitToken                               visit         = 0;
+  TextEntrySession::Token                      session_token = 0;
+  std::shared_ptr<PendingEditor>               pending;
+  NativeEditorDialog                           popup, retired;
+  Clock::time_point                            dialog_deadline, close_deadline;
+  std::thread::id                              thread;
+  bool                                         installed = false, invoking = false, closing = false, opening = false;
+  bool                                         reload_invalidated = false;
+  bool                                         native_requested   = false;
 };
 NativeTextEntryState& NativeTextEntry()
 {
@@ -62,6 +72,117 @@ bool TextEntryDelivery()
   return std::ranges::any_of(FeatureInstallations(), [](const auto& feature) {
     return feature.name && std::string_view(feature.name) == "NativeSettingsTextEntry" && feature.frame_ready;
   });
+}
+bool OpenSettingsEditor(TextEntryRequest request, il2cpp::Object* widget, TextLocalizer* label, PageVisitToken visit);
+
+bool InlineHelpCurrent(const InlineSettingHelp& help, PageVisitToken visit)
+{
+  auto* widget = help.widget.Get<il2cpp::Object>();
+  if (!visit || help.visit != visit || !unity::Alive(widget) || !help.row || !unity::Alive(help.label.Get()))
+    return false;
+  const auto row = widget->TryCall<"get_Context", SettingsOptionContext*>();
+  return row && row.value == help.row.Get();
+}
+
+void RetireInlineHelp(InlineSettingHelp& help)
+{
+  help.token.Reset();
+  if (auto* object = help.object.Get<unity::GameObject>(); unity::Alive(object)) {
+    object->SetActive(false);
+    unity::Destroy(object);
+  }
+}
+
+void UpdateInlineHelp(InlineSettingHelp& help)
+{
+  auto* text   = help.text.Get<unity::TMP_Text>();
+  auto* object = help.object.Get<unity::GameObject>();
+  auto* button = help.rect.Get<unity::RectTransform>();
+  if (!unity::Alive(text) || !unity::Alive(object) || !unity::Alive(button))
+    return;
+  auto*       transform = text->transform();
+  auto*       area      = transform ? transform->As<unity::RectTransform>() : nullptr;
+  auto*       owner     = help.widget.Get<il2cpp::Object>()->As<unity::Component>();
+  auto*       row       = owner && owner->transform() ? owner->transform()->As<unity::RectTransform>() : nullptr;
+  const auto  glyph     = text->TryCall<"get_textBounds", unity::Bounds>();
+  const float font      = text->fontSize();
+  const bool  ready     = area && row && glyph && glyph.value.extents.x > 0 && std::isfinite(font) && font > 0;
+  bool        fits      = false;
+  if (ready) {
+    const auto bounds             = area->rect();
+    const auto row_box            = row->rect();
+    const auto& [center, extents] = glyph.value;
+    const float size              = font * kInlineHelpSize;
+    const float left              = center.x + extents.x + font * kInlineHelpGap;
+    const auto  low               = row->InverseTransformPoint(area->TransformPoint({left, center.y - size * .5f, 0}));
+    const auto  high = row->InverseTransformPoint(area->TransformPoint({left + size, center.y + size * .5f, 0}));
+    fits             = row_box.width > 0 && row_box.height > 0 && low.x >= row_box.x && low.y >= row_box.y
+                       && high.x <= row_box.x + row_box.width * .65f && high.y <= row_box.y + row_box.height;
+    if (fits) {
+      const unity::Vector2 offset{left - (bounds.x + bounds.width * .5f), center.y - (bounds.y + bounds.height * .5f)};
+      const auto           before = button->anchoredPosition();
+      if (before.x != offset.x || before.y != offset.y)
+        button->SetAnchoredPosition(offset);
+    }
+  }
+  const auto active = object->TryCall<"get_activeSelf", bool>();
+  if (active && active.value != fits)
+    object->SetActive(fits);
+}
+
+void InlineHelpClick(Il2CppObject* token, const MethodInfo*)
+{
+  if (!token || !TextEntryThread() || ModSessionSuspended() || !unity::Application::isFocused()
+      || !dialog::CanPresentOverlay())
+    return;
+  auto&      helps = NativeTextEntry().row_help;
+  const auto found =
+      std::ranges::find_if(helps, [token](const auto& entry) { return entry.second.token.Get() == token; });
+  const auto visit = CurrentPageVisit();
+  if (found == helps.end() || !InlineHelpCurrent(found->second, visit))
+    return;
+  const auto& help   = found->second;
+  auto        object = il2cpp::GcHandle::Strong(help.object.Get());
+  const auto  active = unity::Alive(object.Get())
+                           ? object.Get<unity::GameObject>()->TryCall<"get_activeInHierarchy", bool>()
+                           : il2cpp::CallResult<bool>{};
+  if (!active || !active.value)
+    return;
+  auto host  = il2cpp::GcHandle::Strong(help.widget.Get());
+  auto label = il2cpp::GcHandle::Strong(help.label.Get());
+  auto item  = SettingItemForRow(help.row.Get<SettingsOptionContext>(), visit);
+  if (!item || !host || !label)
+    return;
+  if (const auto* slider = std::get_if<SliderSetting*>(&*item); slider && (*slider)->exact_editor)
+    *item = (*slider)->exact_editor;
+  try {
+    if (const auto setting = SettingMaintenanceFor(*item); setting && IsPageVisitCurrent(visit))
+      OpenSettingsEditor(SettingDetailsRequest(*setting), host.Get<il2cpp::Object>(), label.Get<TextLocalizer>(),
+                         visit);
+  } catch (...) {
+  }
+}
+
+void RefreshInlineHelp(NativeTextEntryState& state)
+{
+  if (state.row_help.empty())
+    return;
+  const auto visit = CurrentPageVisit();
+  const auto now   = Clock::now();
+  const bool place = now >= state.next_help_layout;
+  if (place)
+    state.next_help_layout = now + std::chrono::milliseconds(100);
+  for (auto it = state.row_help.begin(); it != state.row_help.end();) {
+    if (!InlineHelpCurrent(it->second, visit) || !unity::Alive(it->second.object.Get())) {
+      auto retired = std::move(it->second);
+      it           = state.row_help.erase(it);
+      RetireInlineHelp(retired);
+    } else {
+      if (place)
+        UpdateInlineHelp(it->second);
+      ++it;
+    }
+  }
 }
 bool EditorPageCurrent(NativeTextEntryState& state)
 {
@@ -156,11 +277,11 @@ void ValidateTextEntry()
   const auto* request = state.session.Request();
   state.surface.Status(state.session.Error().empty() ? request->help : state.session.Error(), valid);
 }
-bool MountEditor(NativeTextEntryState& state, il2cpp::Object* host, TextEntryRequest& request,
+bool MountEditor(NativeTextEntryState& state, il2cpp::Object* host, TextLocalizer* label, TextEntryRequest& request,
                  unity::RectTransform* viewport = nullptr)
 {
   state.opening = true;
-  state.surface.Build(host, request, state.click.method(), viewport);
+  state.surface.Build(host, label, request, state.click.method(), viewport);
   state.opening = false;
   if (!EditorCurrent(state))
     return false;
@@ -184,7 +305,9 @@ void AdvancePendingEditor(NativeTextEntryState& state)
     }
     if (state.pending != pending)
       return;
-    if (!dialog::CanPresentOverlay() || !MountEditor(state, pending->host.Get<il2cpp::Object>(), pending->request))
+    if (!dialog::CanPresentOverlay()
+        || !MountEditor(state, pending->host.Get<il2cpp::Object>(), pending->label.Get<TextLocalizer>(),
+                        pending->request))
       CloseTextEntry();
   } else {
     if (!state.popup.view)
@@ -209,7 +332,8 @@ void AdvancePendingEditor(NativeTextEntryState& state)
       return;
     }
     try {
-      if (!MountEditor(state, pending->host.Get<il2cpp::Object>(), pending->request, viewport))
+      if (!MountEditor(state, pending->host.Get<il2cpp::Object>(), pending->label.Get<TextLocalizer>(),
+                       pending->request, viewport))
         CloseTextEntry();
     } catch (...) {
       state.opening = false;
@@ -278,6 +402,7 @@ void NativeTextEntryFrame()
   if (!TextEntryThread() || ModSessionSuspended())
     return;
   try {
+    RefreshInlineHelp(state);
     TryDismissNativeDialog(state.retired);
     if (state.closing) {
       CleanupTextEntry();
@@ -330,7 +455,8 @@ void NativeTextEntryFrame()
       ValidateTextEntry();
     if (!state.session.Active())
       return;
-    if (unity::Key::Down(unity::KeyCode::Return) || unity::Key::Down(unity::KeyCode::KeypadEnter)) {
+    if (state.session.Request()->apply_on_enter
+        && (unity::Key::Down(unity::KeyCode::Return) || unity::Key::Down(unity::KeyCode::KeypadEnter))) {
       if (!state.invoking) {
         state.invoking = true;
         struct Guard {
@@ -354,6 +480,7 @@ bool InstallNativeTextEntry()
   const auto schema = SettingsEditorToken::Class::Method<void()>(".ctor");
   if (!SettingsTextEntrySurface::Available() || !state.click.Initialize(schema.Info(), TextEntryClick))
     return false;
+  state.help_click.Initialize(schema.Info(), InlineHelpClick);
   state.thread    = std::this_thread::get_id();
   state.installed = true;
   return true;
@@ -376,14 +503,17 @@ void mod_settings::CloseTextEntry()
   } catch (...) {
   }
 }
-bool mod_settings::OpenTextEntry(TextEntryRequest request)
+namespace
 {
-  auto&      state = NativeTextEntry();
-  const auto visit = CurrentPageVisit();
-  auto       host  = il2cpp::GcHandle::Strong(InvokingActionWidget());
-  if (!TextEntryThread() || ModSessionSuspended() || !TextEntryDelivery() || !host || !visit || !request.commit
-      || state.invoking || (request.record_frame && !request.read_only) || TextEntryActive() || state.closing
-      || state.opening || state.popup.context || state.surface.object || state.surface.HasInputHold()
+bool OpenSettingsEditor(TextEntryRequest request, il2cpp::Object* widget, TextLocalizer* localizer,
+                        PageVisitToken visit)
+{
+  auto& state = NativeTextEntry();
+  auto  host  = il2cpp::GcHandle::Strong(widget);
+  auto  label = il2cpp::GcHandle::Strong(localizer);
+  if (!TextEntryThread() || ModSessionSuspended() || !TextEntryDelivery() || !host || !label || !visit
+      || !request.commit || state.invoking || (request.record_frame && !request.read_only) || TextEntryActive()
+      || state.closing || state.opening || state.popup.context || state.surface.object || state.surface.HasInputHold()
       || Shortcut::CaptureBlocksShortcuts())
     return false;
   state.capture            = Shortcut::ClaimCapture();
@@ -405,6 +535,7 @@ bool mod_settings::OpenTextEntry(TextEntryRequest request)
           state.close_deadline  = {};
           pending->request      = std::move(request);
           pending->host         = std::move(host);
+          pending->label        = std::move(label);
           state.pending         = std::move(pending);
           if (EditorPageCurrent(state))
             return true;
@@ -415,7 +546,7 @@ bool mod_settings::OpenTextEntry(TextEntryRequest request)
       }
     }
     if (EditorPageCurrent(state) && EditorOverlayAllowed(state)
-        && MountEditor(state, host.Get<il2cpp::Object>(), request))
+        && MountEditor(state, host.Get<il2cpp::Object>(), label.Get<TextLocalizer>(), request))
       return true;
   } catch (...) {
   }
@@ -426,10 +557,83 @@ bool mod_settings::OpenTextEntry(TextEntryRequest request)
   CloseTextEntry();
   return false;
 }
+} // namespace
+
+bool mod_settings::OpenTextEntry(TextEntryRequest request)
+{
+  auto* widget = static_cast<SettingsActionWidget*>(InvokingActionWidget());
+  return widget && OpenSettingsEditor(std::move(request), widget, widget->Label(), CurrentPageVisit());
+}
+
+void mod_settings::native::ShowInlineSettingHelp(il2cpp::Object* widget, SettingsOptionContext* row,
+                                                 TextLocalizer* label)
+{
+  using namespace settings_text_entry_binding;
+  auto& state = NativeTextEntry();
+  if (!TextEntryThread() || !state.help_click.method() || ModSessionSuspended() || !widget || !row || !label)
+    return;
+  const auto visit = CurrentPageVisit();
+  if (!visit)
+    return;
+  auto previous = state.row_help.find(widget);
+  if (previous != state.row_help.end()) {
+    if (previous->second.row.Get() == row && previous->second.label.Get() == label && previous->second.visit == visit)
+      return;
+    auto retired = std::move(previous->second);
+    state.row_help.erase(previous);
+    RetireInlineHelp(retired);
+  }
+  auto item = SettingItemForRow(row, visit);
+  if (!item || !SettingMaintenanceFor(*item))
+    return;
+  auto  widget_root = il2cpp::GcHandle::Strong(widget);
+  auto  row_root    = il2cpp::GcHandle::Strong(row);
+  auto  label_root  = il2cpp::GcHandle::Strong(label);
+  auto* target      = label->Target();
+  auto* text        = target ? target->As<unity::TMP_Text>() : nullptr;
+  auto  text_root   = il2cpp::GcHandle::Strong(text);
+  if (!widget_root || !row_root || !label_root || !text_root || !unity::Alive(text))
+    return;
+  const auto font_size = text->fontSize();
+  auto       font      = il2cpp::GcHandle::Strong(text->font());
+  if (!font || !std::isfinite(font_size) || font_size <= 0 || !text->transform())
+    return;
+  InlineSettingHelp help{il2cpp::GcHandle::Weak(widget),
+                         il2cpp::GcHandle::Weak(row),
+                         il2cpp::GcHandle::Weak(label),
+                         il2cpp::GcHandle::Weak(text),
+                         {},
+                         {},
+                         il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsEditorToken>()),
+                         visit};
+  try {
+    auto part        = Object("CommunityMod_InlineSettingHelp", text->transform());
+    help.object      = std::move(part.root);
+    help.rect        = il2cpp::GcHandle::Weak(part.rect);
+    const float size = font_size * kInlineHelpSize;
+    part.rect->Place({.5f, .5f}, {.5f, .5f}, {0, .5f}, {size, size}, {0, 0});
+    auto* image  = Image(part, {.18f, .34f, .43f, 1});
+    auto* button = Add<unity::Button>(part.object);
+    Checked<"set_targetGraphic", void(unity::Image*)>(button, image);
+    Label(part.rect, font.Get<il2cpp::Object>(), "Mark", {size, size}, {0, 0}, font_size * .8f, "?");
+    auto* ignore = Add<unity::LayoutElement>(part.object);
+    Checked<"set_ignoreLayout", void(bool)>(ignore, true);
+    BindClick(button, help.token.Get<SettingsEditorToken>(), state.help_click.method());
+    if (help.text && help.rect && InlineHelpCurrent(help, CurrentPageVisit()) && !state.row_help.contains(widget)) {
+      state.row_help.emplace(widget, std::move(help));
+      state.next_help_layout = {};
+      return;
+    }
+  } catch (...) {
+  }
+  RetireInlineHelp(help);
+}
+
 const Feature kNativeSettingsTextEntry{"NativeSettingsTextEntry",     &Config::Patches::nativesettingshooks,
                                        InstallNativeTextEntry,        NativeTextEntryFrame,
                                        InstallRequirement::kOptional, ResetNativeTextEntry};
 #else
+void mod_settings::native::ShowInlineSettingHelp(il2cpp::Object*, SettingsOptionContext*, TextLocalizer*) {}
 namespace
 {
 bool InstallNativeTextEntry()

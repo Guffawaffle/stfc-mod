@@ -21,7 +21,8 @@ struct TextEntryRequest {
   std::function<void()>                       record_again;
   // Owned validation may complete without a text edit. No worker calls the UI.
   std::function<bool()> validation_changed;
-  bool                  native_dialog = false;
+  bool                  native_dialog  = false;
+  bool                  apply_on_enter = true;
 };
 #if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
 bool OpenTextEntry(TextEntryRequest request);

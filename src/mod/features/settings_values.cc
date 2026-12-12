@@ -1,6 +1,7 @@
 // Native choice/slider rows reuse the existing models and the page owner's off-screen publication transaction.
 // No settings writes occur during native binding, refresh or disposal.
 #include "game/settings_values.h"
+#include "community_badge.h"
 #include "features/features.h"
 #include "runtime_config.h"
 #include "settings/native_boolean_callback.h"
@@ -34,6 +35,9 @@ struct SettingsSliderLayout {
   float                applied_y   = 0.0f;
   bool                 hid_raycast = false;
 };
+struct SettingsSliderBadge {
+  il2cpp::GcHandle image, original, applied;
+};
 struct SettingsValueView {
   il2cpp::GcHandle               widget, context, label, value_label;
   il2cpp::GcHandle               control, selection_group;
@@ -41,6 +45,7 @@ struct SettingsValueView {
   bool                           group_detached = false, interactable_applied = false, last_interactable = false;
   std::optional<NativeViewState> state;
   SettingsSliderLayout           slider_layout;
+  SettingsSliderBadge            slider_badge;
   ChoiceSetting*                 choice = nullptr;
   SliderSetting*                 slider = nullptr;
   PageVisitToken                 visit  = 0;
@@ -169,6 +174,74 @@ unity::RectTransform* SliderTrack(SettingsSliderWidget* widget)
   return transform ? transform->As<unity::RectTransform>() : nullptr;
 }
 
+unity::Image* SliderHandleImage(SettingsSliderWidget* widget)
+{
+  auto*      slider = widget->Slider();
+  const auto handle = unity::Alive(slider) ? slider->TryCall<"get_handleRect", unity::RectTransform*>()
+                                           : il2cpp::CallResult<unity::RectTransform*>{};
+  auto*      object = handle && unity::Alive(handle.value) ? handle.value->gameObject() : nullptr;
+  if (!unity::Alive(object))
+    return nullptr;
+  if (auto* image = object->GetComponent<unity::Image>())
+    return image;
+  return object->GetComponentInChildren<unity::Image>();
+}
+
+bool RestoreSliderBadge(SettingsSliderBadge& badge)
+{
+  if (!badge.image)
+    return true;
+  auto*      image = badge.image.Get<unity::Image>();
+  const auto alive = unity::TryAlive(image);
+  if (!alive)
+    return false;
+  if (alive.value) {
+    const auto current = image->TryCall<"get_sprite", unity::Sprite*>();
+    if (!current)
+      return false;
+    if (current.value == badge.applied.Get()) {
+      (void)image->TryCall<"set_sprite", void(unity::Sprite*)>(badge.original.Get<unity::Sprite>());
+      const auto restored = image->TryCall<"get_sprite", unity::Sprite*>();
+      if (!restored || restored.value == badge.applied.Get())
+        return false;
+    }
+  }
+  badge = {};
+  return true;
+}
+
+void ShowSliderBadge(SettingsSliderWidget* widget, const std::shared_ptr<SettingsValueView>& view)
+{
+  auto& badge      = view->slider_badge;
+  auto  image_root = il2cpp::GcHandle::Strong(SliderHandleImage(widget));
+  auto* image      = image_root.Get<unity::Image>();
+  if (image && badge.image.Get() == image) {
+    const auto current = image->TryCall<"get_sprite", unity::Sprite*>();
+    if (!current || current.value == badge.applied.Get())
+      return;
+  }
+  if (!RestoreSliderBadge(badge) || !unity::Alive(image))
+    return;
+  const auto threshold = image->TryCall<"get_alphaHitTestMinimumThreshold", float>();
+  const auto original  = image->TryCall<"get_sprite", unity::Sprite*>();
+  // Swap only the artwork. A slider that uses its sprite's alpha for hit testing must keep that artwork.
+  if (!threshold || threshold.value != 0.0f || !original || !unity::Alive(original.value))
+    return;
+  auto original_root = il2cpp::GcHandle::Strong(original.value);
+  auto replacement   = il2cpp::GcHandle::Strong(CommunityBadgeSprite());
+  if (!original_root || !replacement || replacement.Get() == original.value || !SameValue(widget, view)
+      || SliderHandleImage(widget) != image)
+    return;
+  const auto current = image->TryCall<"get_sprite", unity::Sprite*>();
+  if (!current || current.value != original.value)
+    return;
+  badge               = {std::move(image_root), std::move(original_root), std::move(replacement)};
+  const auto changed  = image->TryCall<"set_sprite", void(unity::Sprite*)>(badge.applied.Get<unity::Sprite>());
+  const auto observed = image->TryCall<"get_sprite", unity::Sprite*>();
+  if (!changed || !observed || observed.value != badge.applied.Get() || !SameValue(widget, view))
+    RestoreSliderBadge(badge);
+}
+
 void RestoreSliderLayout(SettingsSliderWidget* widget, SettingsSliderLayout& layout)
 {
   if (auto* value = layout.value.Get<unity::GameObject>(); unity::Alive(value)) {
@@ -242,7 +315,8 @@ void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<Settin
   const float half   = std::abs(in_row(handle, knob.x, knob_y).x - in_row(handle, knob_x, knob_y).x);
   const float gap    = 0.6f * font;
   const float right  = in_row(area, slide.x, slide.y).x - half - gap;
-  const float left   = in_row(label, text.value.center.x + text.value.extents.x, text.value.center.y).x + gap;
+  const float help  = name->fontSize() * (kInlineHelpSize + kInlineHelpGap);
+  const float left  = in_row(label, text.value.center.x + text.value.extents.x + help, text.value.center.y).x + gap;
   const float width  = right - std::max(row_box.x, left);
   const auto  from   = parent->InverseTransformPoint(handle->TransformPoint({knob_x, knob_y, 0}));
   const auto  to     = parent->InverseTransformPoint(row->TransformPoint(middle));
@@ -340,6 +414,7 @@ bool ReleaseValue(il2cpp::Object* widget)
     ~Clearing()
     { flag = false; }
   } clearing{view->clearing};
+  bool complete = RestoreSliderBadge(view->slider_badge);
   if (auto* slider = widget->As<SettingsSliderWidget>(); view->slider && slider)
     RestoreSliderLayout(slider, view->slider_layout);
   const auto current = widget->TryCall<"get_Context", SettingsOptionContext*>();
@@ -349,7 +424,6 @@ bool ReleaseValue(il2cpp::Object* widget)
   const auto ownership = current.value ? ValueOwnership(current.value) : std::optional<bool>(true);
   if (same && !ownership)
     return false;
-  bool complete = true;
   // Clear only our own override on the same live component. A pooled replacement's text is not ours to restore.
   if (same && ownership.value_or(false)) {
     // PLAY restores the detached ToggleGroup and the original interactability
@@ -494,6 +568,8 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
   }
   auto view = BindValue(widget);
   if (!view) {
+    if (previous)
+      RestoreSliderBadge(previous->slider_badge);
     ValueOriginal([&] { original(widget); });
     return;
   }
@@ -601,6 +677,8 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
         view->value_text = zero_label;
       else if (view->slider->label() == SliderLabel::Percentage)
         view->value_text = std::format("{}%", view->state->displayNumber() * 100.0f);
+      else if (view->slider->state().metadata().unit == "ms")
+        view->value_text = std::format("{} ms", view->state->displayNumber());
       else
         view->value_text = std::format("{}", view->state->displayNumber());
       auto text = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(view->value_text)));
@@ -611,8 +689,12 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
       }
     }
     if (SameValue(widget, view))
+      ShowSliderBadge(widget, view);
+    if (SameValue(widget, view))
       PlaceSliderValue(widget, view);
   }
+  if (SameValue(widget, view))
+    ShowInlineSettingHelp(widget, context_root.template Get<SettingsOptionContext>(), widget->Label());
 }
 void SelectionValueRefresh(auto original, SettingsSelectionWidget* widget)
 { RenderValue(widget, original); }
@@ -839,6 +921,8 @@ void SettingsValuesFrame()
     if (!alive)
       continue;
     if (!alive.value) {
+      if (!RestoreSliderBadge(view->slider_badge))
+        continue;
       if (view->state)
         view->state->Unbind();
       if (ValueView(key) == view)

@@ -59,7 +59,8 @@ inline void Layout(unity::RectTransform* rect, unity::Vector2 size, unity::Vecto
 }
 inline float NativeViewportScale(unity::RectTransform* viewport)
 {
-  const auto rect = unity::Alive(viewport) ? viewport->TryCall<"get_rect", unity::Rect>() : il2cpp::CallResult<unity::Rect>{};
+  const auto rect =
+      unity::Alive(viewport) ? viewport->TryCall<"get_rect", unity::Rect>() : il2cpp::CallResult<unity::Rect>{};
   if (!rect || !std::isfinite(rect.value.width) || !std::isfinite(rect.value.height))
     return 0;
   constexpr float padding = 24;
@@ -94,6 +95,20 @@ inline unity::Image* Image(UiObject& object, unity::Color color)
   auto* image = Add<unity::Image>(object.object);
   Checked<"set_color", void(unity::Color)>(image, color);
   return image;
+}
+inline void BindClick(unity::Button* button, SettingsEditorToken* token, const MethodInfo* callback)
+{
+  auto        event  = il2cpp::GcHandle::Strong(Checked<"get_onClick", settings_binding::ReferenceObject*>(button));
+  auto*       target = event.Get<il2cpp::Object>();
+  const auto* add    = target ? il2cpp::detail::MethodCall<void(settings_binding::ReferenceDelegate*)>::Resolve(
+                                    target->klass, "AddListener", false)
+                              : nullptr;
+  if (!token || !add)
+    throw std::runtime_error("native Settings click event unavailable");
+  auto listener = il2cpp::GcHandle::Strong(
+      il2cpp::NewClosedDelegate(il2cpp_class_from_type(add->parameters[0]), token, il2cpp::Method(callback)));
+  if (!listener || !il2cpp::detail::TryInvoke<void>(add, target, listener.Get<settings_binding::ReferenceDelegate>()))
+    throw std::runtime_error("native Settings click binding unavailable");
 }
 inline unity::TMP_Text* Label(unity::Transform* parent, il2cpp::Object* font, std::string_view name,
                               unity::Vector2 size, unity::Vector2 position, float font_size, std::string_view text)
@@ -264,8 +279,8 @@ struct SettingsTextEntrySurface {
     Checked<"set_verticalNormalizedPosition", void(float)>(scroll.Get<unity::ScrollRect>(), 1.f);
     Checked<"set_interactable", void(bool)>(apply.Get<unity::Button>(), enabled);
   }
-  void Button(unity::Transform* parent, il2cpp::Object* font, std::size_t index, std::string_view title, float x, float y,
-              const MethodInfo* callback)
+  void Button(unity::Transform* parent, il2cpp::Object* font, std::size_t index, std::string_view title, float x,
+              float y, const MethodInfo* callback)
   {
     using namespace settings_text_entry_binding;
     auto child = Object(title, parent);
@@ -276,23 +291,12 @@ struct SettingsTextEntrySurface {
     Label(child.rect, font, "Label", {178, 46}, {0, 0}, 24, title);
     if (index == 0)
       apply = il2cpp::GcHandle::Strong(button);
-    tokens[index]      = il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsEditorToken>());
-    auto        event  = il2cpp::GcHandle::Strong(Checked<"get_onClick", settings_binding::ReferenceObject*>(button));
-    auto*       target = event.Get<il2cpp::Object>();
-    const auto* add    = target ? il2cpp::detail::MethodCall<void(settings_binding::ReferenceDelegate*)>::Resolve(
-                                      target->klass, "AddListener", false)
-                                : nullptr;
-    if (!tokens[index] || !add)
-      throw std::runtime_error("native text-entry click event unavailable");
-    auto listener = il2cpp::GcHandle::Strong(il2cpp::NewClosedDelegate(il2cpp_class_from_type(add->parameters[0]),
-                                                                       tokens[index].Get<SettingsEditorToken>(),
-                                                                       il2cpp::Method(callback)));
-    if (!listener || !il2cpp::detail::TryInvoke<void>(add, target, listener.Get<settings_binding::ReferenceDelegate>()))
-      throw std::runtime_error("native text-entry click binding unavailable");
+    tokens[index] = il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsEditorToken>());
+    BindClick(button, tokens[index].Get<SettingsEditorToken>(), callback);
     Checked<"SetActive", void(bool)>(child.object, true);
   }
-  void Build(il2cpp::Object* invoking, const mod_settings::TextEntryRequest& request, const MethodInfo* callback,
-             unity::RectTransform* native_viewport = nullptr)
+  void Build(il2cpp::Object* invoking, TextLocalizer* localizer, const mod_settings::TextEntryRequest& request,
+             const MethodInfo* callback, unity::RectTransform* native_viewport = nullptr)
   {
     using namespace settings_text_entry_binding;
     auto  host        = il2cpp::GcHandle::Strong(invoking);
@@ -304,7 +308,6 @@ struct SettingsTextEntrySurface {
     auto* controller    = settings.Get<SettingsPageController>();
     auto* settings_back = controller->Field<"_backButtonViewController", SettingsEditorBack*>();
     owner               = il2cpp::GcHandle::Weak(Checked<"get_gameObject", unity::GameObject*>(controller));
-    auto* localizer     = reinterpret_cast<SettingsActionWidget*>(invoking)->Label();
     auto* label_object  = Checked<"get_gameObject", unity::GameObject*>(localizer);
     auto* source        = label_object->GetComponent<unity::TMP_Text>();
     auto  font          = il2cpp::GcHandle::Strong(Checked<"get_font", settings_binding::ReferenceObject*>(source));

@@ -377,11 +377,56 @@ namespace
     return action;
   }
 
+  // Unity sliders expose floats even when the setting's exact editor and TOML value are integers.
+  ValueDefinition<float> IntegerSliderDefinition(const ValueDefinition<int>& source)
+  {
+    const auto whole = [](float value) -> std::optional<int> {
+      const auto exact = static_cast<double>(value);
+      if (std::trunc(exact) != exact || exact < std::numeric_limits<int>::min()
+          || exact > std::numeric_limits<int>::max())
+        return std::nullopt;
+      return static_cast<int>(exact);
+    };
+    ValueDefinition<float> slider{
+        source.id, source.label,
+        [read = source.read] {
+          const auto result = read();
+          if (result.known())
+            return ValueReadResult<float>::Known(static_cast<float>(*result.value), result.generation);
+          return ValueReadResult<float>{result.availability, {}, 0, result.reason};
+        },
+        [write = source.write, whole](float value, uint64_t generation) {
+          const auto exact = whole(value);
+          return exact ? write(*exact, generation) : ApplyResult::Rejected;
+        }};
+    slider.metadata = source.metadata;
+    if (source.default_value)
+      slider.default_value = static_cast<float>(*source.default_value);
+    if (source.persist)
+      slider.persist = [persist = source.persist, whole](float value) {
+        if (const auto exact = whole(value))
+          persist(*exact);
+      };
+    if (source.save_status)
+      slider.save_status = [status = source.save_status, whole](float value) {
+        const auto exact = whole(value);
+        return exact ? status(*exact) : SaveStatus{};
+      };
+    if (source.active_value)
+      slider.active_value = [read = source.active_value]() -> std::optional<float> {
+        if (const auto value = read())
+          return static_cast<float>(*value);
+        return std::nullopt;
+      };
+    return slider;
+  }
+
   template <class T, class Access>
   void Number(PageCatalog& catalog, const char* page, const char* section, const char* key, const char* label,
               Access access, Available available, Timing timing, const char* help, const char* unit, T minimum,
               T maximum, float slider_maximum = 0, float step = 1, std::function<bool(T)> apply = {},
-              Available slider_enabled = {}, const char* zero_label = "")
+              Available slider_enabled = {}, const char* zero_label = "",
+              std::optional<float> slider_floor = std::nullopt)
   {
     auto definition = MakeConfigDefinition<T>(
         section, key, label, access(Defaults()), [access](const Config& config) { return access(config); },
@@ -419,24 +464,32 @@ namespace
     auto canonical = Keep<ValueSetting<T>>(definition);
     numbers.push_back({page, canonical.get(), double(minimum), double(maximum)});
     auto editor = ExactNumber(catalog, page, canonical, minimum, maximum);
-    if constexpr (std::is_same_v<T, float>) {
-      // Positive-only convenience sliders start at a usable step; the exact editor retains its own range.
-      const float slider_minimum = minimum > 0 && minimum < step ? step : minimum;
-      if (slider_maximum > slider_minimum) {
-        auto range = "Slider: " + NumberDisplayText(slider_minimum) + "–" + NumberDisplayText(slider_maximum);
-        if (minimum != slider_minimum || maximum != slider_maximum) {
-          if (maximum == std::numeric_limits<float>::max())
-            range += " · Edit supports a wider range";
-          else
-            range += " · Edit: " + NumberDisplayText(minimum) + "–" + NumberDisplayText(maximum);
-        }
-        definition.label += "\n<size=75%>" + range + "</size>";
-        auto slider          = Keep<SliderSetting>(std::move(definition), slider_minimum, slider_maximum, step,
-                                                   slider_enabled ? slider_enabled : available, SliderLabel::Value, 2);
-        slider->exact_editor = editor.get();
-        catalog.AddSlider(page, *slider);
-      }
+    if constexpr (std::is_same_v<T, int>)
+      if (!slider_floor)
+        return;
+    // Positive-only convenience sliders start at a usable step; the exact editor retains its own range.
+    const float slider_minimum = slider_floor.value_or(minimum > 0 && minimum < step ? step : minimum);
+    if (slider_maximum <= slider_minimum)
+      return;
+    auto range = "Slider: " + NumberDisplayText(slider_minimum) + "–" + NumberDisplayText(slider_maximum);
+    if (static_cast<double>(minimum) != slider_minimum || static_cast<double>(maximum) != slider_maximum) {
+      if (maximum == std::numeric_limits<T>::max())
+        range += " · Edit supports a wider range";
+      else
+        range += " · Edit: " + NumberDisplayText(minimum) + "–" + NumberDisplayText(maximum);
     }
+    definition.label += "\n<size=75%>" + range + "</size>";
+    auto slider_definition = [&] {
+      if constexpr (std::is_same_v<T, int>)
+        return IntegerSliderDefinition(definition);
+      else
+        return std::move(definition);
+    }();
+    auto slider = Keep<SliderSetting>(std::move(slider_definition), slider_minimum, slider_maximum, step,
+                                      slider_enabled ? slider_enabled : available, SliderLabel::Value,
+                                      std::is_integral_v<T> ? 0 : 2);
+    slider->exact_editor = editor.get();
+    catalog.AddSlider(page, *slider);
   }
 
   template <class Read, class Write>
@@ -459,6 +512,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
   constexpr auto root = "community_mod.settings";
   for (const auto& [id, label] :
        std::initializer_list<std::pair<const char*, const char*>>{{"controls", "Controls"},
+                                                                  {"shortcuts", "Shortcuts"},
                                                                   {"camera", "Camera"},
                                                                   {"interface", "Interface & Scale"},
                                                                   {"streamer", "Streamer Mode"},
@@ -466,16 +520,21 @@ void RegisterConfigSettings(PageCatalog& catalog)
                                                                   {"previews", "Previews & Cargo"},
                                                                   {"claims", "Claims & Confirmations"},
                                                                   {"officers", "Officers & Ships"},
+                                                                  {"search", "Search & Filters"},
                                                                   {"chat", "Chat"},
                                                                   {"notifications", "Notifications"},
                                                                   {"hud", "HUD Buttons"},
-                                                                  {"labels", "System Labels"},
+                                                                  {"labels", "Fleet Labels"},
                                                                   {"loading", "Loading Screens"},
                                                                   {"advanced", "Advanced & Configuration"},
                                                                   {"updates", "Updates"},
-                                                                  {"galaxy", "Galaxy Labels"},
-                                                                  {"audio", "Audio Alerts"}})
+                                                                  {"galaxy", "Galaxy Labels"}})
     catalog.AddPage(std::string("community_mod.") + id, label, root);
+  catalog.AddPage("community_mod.notifications.hidden", "Hidden Banners", "community_mod.notifications");
+#if _WIN32
+  catalog.AddPage("community_mod.notifications.windows", "Windows Notifications", "community_mod.notifications");
+#endif
+  catalog.AddPage("community_mod.audio", "Audio Alerts", "community_mod.notifications");
 
   Boolean(
       catalog, root, "control", "save_settings", "Save changes to TOML",
@@ -540,19 +599,27 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Block primary-action shortcuts while the selected ship has queued targets. Queueing and clearing still work.");
   BOOL("controls", control, repair_speedups, "Repair shortcut uses speedups", hotkeys, Live,
        "On the selected ship, Repair can use speedup tokens and finish the repair when it becomes free.");
-  INT("controls", control, select_timer, "Ship locate double-press window", hotkeys, Live,
+  Number<int>(
+      catalog, "community_mod.controls", "control", "select_timer", "Ship locate double-press window",
+      ACCESS(control, select_timer), hotkeys, Timing::Live,
       "Select a ship immediately. Press the same selected ship again before this window expires to locate it. "
       "Zero disables repeated-press locate. Larger values allow slower presses but may recenter ordinary repeats.",
+      "ms", 0, integer, 1500, 50, {}, {}, "", 100);
+  BOOL("controls", ui, arrow_keys_to_select_ship, "Arrow keys select ships", hotkeys, Live,
+       "Use configured left and right controls to select ships.");
+  BOOL("controls", ui, disable_move_keys, "Disable keyboard movement", pan, Live,
+       "Disable configured movement shortcuts.");
+  BOOL("controls", ui, disable_escape_exit, "Block Escape exit prompt", hotkeys, Live,
+       "Block the exit prompt except for an enabled double-tap.");
+  INT("controls", ui, disable_escape_exit_timer, "Escape exit double-press window", hotkeys, Live,
+      "With Block Escape exit prompt on, two distinct Escape presses up to this many milliseconds apart may open "
+      "the exit prompt. Zero keeps Escape exit blocked. Larger values allow slower presses.",
       "ms", 0, integer);
 
   FLOAT("camera", graphics, keyboard_zoom_speed, "Keyboard zoom speed", zoom, Live,
         "Controls the Q/E camera zoom speed while holding a key.", "distance/s", 0, largest, 1000, 25);
   FLOAT("camera", graphics, zoom, "System zoom-out distance", zoom, Live, "Maximum system-camera distance.", "distance",
         positive, largest, 10000, 250);
-  FLOAT("camera", graphics, system_backdrop_scale, "System backdrop layer scale", zoom, Restart,
-        "Resize one scenery layer in System View to extend its coverage when zoomed far out. The affected layer "
-        "varies by system. 1.0× uses the game's size and 2.0× doubles it.",
-        "multiplier", .1f, 4, 4, .1f);
   FLOAT("camera", graphics, haven_zoom, "Haven zoom-out distance", Owner("HavenZoom"), Live,
         "Zero uses the native Haven limit.", "distance", 0, largest, 6000, 250);
   FLOAT("camera", graphics, interior_zoom_scale, "Station interior zoom-out", Owner("InteriorZoom"), Live,
@@ -685,6 +752,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "the game's native size. Alt + Page Up and Alt + Page Down start from the current size.",
       "multiplier", 0, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipLabel)].maximum, 3,
       .05f, {}, {}, "Follow HUD");
+  FLOAT("interface", graphics, system_backdrop_scale, "System backdrop layer scale", zoom, Restart,
+        "Resize one scenery layer in System View to extend its coverage when zoomed far out. The affected layer "
+        "varies by system. 1.0× uses the game's size and 2.0× doubles it.",
+        "multiplier", .1f, 4, 4, .1f);
   BOOL("interface", ui, round_diplomacy_badges, "Round diplomacy badges", Owner("DiplomacyMarkers", true), Live,
        "Use round alliance markers. Turn off to restore the original symbols.");
   BOOL("interface", ui, new_cosmetics_first, "New cosmetics first", Owner("NewCosmeticsFirst"), Live,
@@ -704,27 +775,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("interface", ui, battle_log_summary_preview, "Battle Analysis (AAI)", aai, Live,
        "Show Battle Analysis on combat reports. Turning this off closes analysis on the next update. "
        "Requires an AAI-enabled build and battle-log hooks; reopen the report after enabling it.");
-  BOOL("interface", ui, disable_escape_exit, "Block Escape exit prompt", hotkeys, Live,
-       "Block the exit prompt except for an enabled double-tap.");
-  INT("interface", ui, disable_escape_exit_timer, "Escape exit double-press window", hotkeys, Live,
-      "With Block Escape exit prompt on, two distinct Escape presses up to this many milliseconds apart may open "
-      "the exit prompt. Zero keeps Escape exit blocked. Larger values allow slower presses.",
-      "ms", 0, integer);
-  BOOL("interface", ui, disable_move_keys, "Disable keyboard movement", pan, Live,
-       "Disable configured movement shortcuts.");
   BOOL("interface", ui, only_show_first_popup, "Show only the first startup popup", Owner("SkipRevealSequence"), Live,
        "Suppress subsequent startup offers and interstitials.");
   BOOL("interface", ui, focus_search, "Enable search-focus shortcut", hotkeys, Live,
        "Enable focus search on supported game screens.");
-  BOOL("interface", ui, store_search, "Store search", Owner("StoreSearch", true), Live, "Search store offers by name.");
-  BOOL("interface", ui, exocomp_search, "Exocomp search", Owner("ExocompSearch", true), Live,
-       "Search owned exocomps by name.");
-  BOOL("interface", ui, artifact_search, "Artifact search and filters", Owner("ArtifactSearch", true), Live,
-       "Search the Artifact Gallery by name or hide artifacts already at their maximum level.");
-  BOOL("interface", ui, tech_search, "Forbidden and Chaos Tech search", Owner("TechSearch", true), Live,
-       "Search both the Forbidden Tech and Chaos Tech lists by name.");
-  BOOL("interface", ui, ship_can_build, "Can build filter", Owner("CanBuildFilter", true), Live,
-       "Show a checkbox in Ship Construction to list hulls with all their blueprints or schematics.");
   BOOL("travel", graphics, galactic_anomaly_timer, "Galactic Anomaly timer", Owner("AnomalyTimer"), Live,
        "Show the remaining lifetime on supported anomalies.");
   BOOL("travel", graphics, mirror_space_timer, "Mirror Space timer", Owner("AnomalyTimer"), Live,
@@ -814,8 +868,6 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Left-drag looks around up to 70 degrees either side of the starting view, "
        "with the game's vertical limits. The mouse wheel zooms. Right-drag turns the officer. "
        "Double-right-click or Reset officer restores their original facing.");
-  BOOL("officers", ui, arrow_keys_to_select_ship, "Arrow keys select ships", hotkeys, Live,
-       "Use configured left and right controls to select ships.");
   BOOL("officers", ui, dock_syncmanagement, "Keep dock selection in sync", hotkeys, Live,
        "Keep dock and Manage Ships selections aligned.");
   BOOL("officers", buffs, use_out_of_dock_power, "Use out-of-dock power", Owner("OutOfDockPower"), Restart,
@@ -824,6 +876,15 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Show the newest Haven help records first.");
   BOOL("officers", ui, allow_officer_preset_reordering, "Reorder officer presets", Owner("OfficerPresetReorder"),
        Restart, "Native preset integration is currently unavailable.");
+  BOOL("search", ui, artifact_search, "Artifact search and filters", Owner("ArtifactSearch", true), Live,
+       "Search the Artifact Gallery by name or hide artifacts already at their maximum level.");
+  BOOL("search", ui, exocomp_search, "Exocomp search", Owner("ExocompSearch", true), Live,
+       "Search owned exocomps by name.");
+  BOOL("search", ui, store_search, "Store search", Owner("StoreSearch", true), Live, "Search store offers by name.");
+  BOOL("search", ui, ship_can_build, "Can build filter", Owner("CanBuildFilter", true), Live,
+       "Show a checkbox in Ship Construction to list hulls with all their blueprints or schematics.");
+  BOOL("search", ui, tech_search, "Forbidden and Chaos Tech search", Owner("TechSearch", true), Live,
+       "Search both the Forbidden Tech and Chaos Tech lists by name.");
   BOOL("chat", ui, show_player_title, "Show player titles", Owner("ChatTitles"), ReopenView,
        "Reopen chat to rebuild existing message titles.");
   BOOL("chat", ui, auto_open_chat, "Open alliance chat on login", Owner("Chat"), Restart,
@@ -1177,8 +1238,6 @@ void RegisterConfigSettings(PageCatalog& catalog)
                                          std::vector<std::string>{"Federation", "Klingon", "Romulan"},
                                          ChoiceMode::Multiple));
 
-  const auto filter_page = "community_mod.travel.filters";
-  catalog.AddPage(filter_page, "Ship route filters", "community_mod.travel");
   struct RouteFilter {
     const char* key;
     const char* label;
@@ -1201,7 +1260,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
         Owner("InstantWarp"), Timing::ReopenView,
         "Choose confirmation rules for fleet management using comma-separated ship names, or * for every ship. "
         "Always ask wins, then jump, then warp, then the default."));
-    ExactText(catalog, filter_page, setting, [](std::string_view text) -> std::optional<std::string> {
+    ExactText(catalog, "community_mod.travel", setting, [](std::string_view text) -> std::optional<std::string> {
       ShipFilter value;
       return ParseShipFilter(text, value) ? std::optional{FormatShipFilter(value)} : std::nullopt;
     });
@@ -1228,7 +1287,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
         Owner("Toasts"), Timing::Live,
         "Comma-separated banner names from the English example configuration, or All. Unknown names are rejected. "
         "Hiding a banner does not independently disable sound or desktop notifications."));
-    ExactText(catalog, "community_mod.notifications", setting, [](std::string_view text) -> std::optional<std::string> {
+    const auto page = notify ? "community_mod.notifications.windows" : "community_mod.notifications.hidden";
+    ExactText(catalog, page, setting, [](std::string_view text) -> std::optional<std::string> {
       std::vector<int> types;
       return ParseBannerFilter(text, types) ? std::optional{FormatBannerFilter(types)} : std::nullopt;
     });

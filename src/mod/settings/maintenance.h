@@ -7,77 +7,98 @@
 
 namespace mod_settings
 {
+struct SettingMaintenanceControl {
+  const SettingMetadata*                 metadata;
+  std::string                            label;
+  std::function<PreparedSettingAction()> prepare_reset;
+  std::function<void()>                  retry;
+  std::function<std::string()>           status, default_label;
+  std::function<SaveStatus()>            save_status;
+};
+
+inline std::optional<SettingMaintenanceControl> SettingMaintenanceFor(const PageCatalog::Item& item)
+{
+  return std::visit(
+      [](const auto& value) -> std::optional<SettingMaintenanceControl> {
+        using T = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<T, PageCatalog::Heading>) {
+          return {};
+        } else if constexpr (std::is_same_v<T, ActionSetting*>) {
+          if (!value->metadata || !value->prepare_reset)
+            return {};
+          return SettingMaintenanceControl{value->metadata, value->label,         value->prepare_reset, value->retry,
+                                           value->status,   value->default_label, value->save_status};
+        } else {
+          auto* setting = [&] {
+            if constexpr (std::is_same_v<T, BooleanSetting*>)
+              return value;
+            else
+              return &value->state();
+          }();
+          if (!setting->default_value())
+            return {};
+          return SettingMaintenanceControl{&setting->metadata(),
+                                           setting->label(),
+                                           [setting] { return PrepareReset(*setting); },
+                                           [setting] { setting->RetrySave(setting->Observe()); },
+                                           [setting] { return setting->status_text(); },
+                                           [setting, value] {
+                                             const auto& defaultValue = *setting->default_value();
+                                             if constexpr (std::is_same_v<T, BooleanSetting*>)
+                                               return std::string(defaultValue ? "On" : "Off");
+                                             else if constexpr (std::is_same_v<T, ChoiceSetting*>)
+                                               return value->SelectionLabel(defaultValue);
+                                             else
+                                               return std::to_string(defaultValue);
+                                           },
+                                           [setting] { return setting->save_status(); }};
+        }
+      },
+      item);
+}
+
+inline TextEntryRequest SettingDetailsRequest(const SettingMaintenanceControl& control)
+{
+  auto plan = control.prepare_reset();
+  return {.title  = control.label,
+          .value  = "",
+          .help   = SettingHelpText(*control.metadata, control.default_label ? control.default_label() : std::string{}),
+          .commit = [plan = std::move(plan)](
+                        std::string_view) { return plan.current && plan.current() && plan.apply && plan.apply(); },
+          .read_only      = true,
+          .apply_label    = "Use default",
+          .native_dialog  = true,
+          .apply_on_enter = false};
+}
+
 // A companion page keeps help/default commands separate from the normal native
 // controls. Every command refers back to its model, including exact-entry rows.
 inline void RegisterMaintenancePages(PageCatalog& catalog, std::function<bool(const SettingMetadata&)> can_save = {})
 {
-  struct Control {
-    const SettingMetadata*                 metadata;
-    std::string                            label;
-    std::function<PreparedSettingAction()> prepare_reset;
-    std::function<void()>                  retry;
-    std::function<std::string()>           status, default_label;
-    std::function<SaveStatus()>            save_status;
-  };
   static std::vector<std::shared_ptr<ActionSetting>> commands;
   const auto                                         pages = catalog.RegisteredPages();
   for (const auto& page : pages) {
     if (page.metadata)
       continue; // Shortcut pages own their draft/default workflow.
-    auto                  controls = std::make_shared<std::vector<Control>>();
+    auto                  controls = std::make_shared<std::vector<SettingMaintenanceControl>>();
     std::set<std::string> seen;
-    for (const auto& item : page.items)
-      std::visit(
-          [&](const auto& value) {
-            using T = std::decay_t<decltype(value)>;
-            if constexpr (!std::is_same_v<T, PageCatalog::Heading>) {
-              Control control;
-              if constexpr (std::is_same_v<T, ActionSetting*>) {
-                if (!value->metadata || !value->prepare_reset)
-                  return;
-                control = {value->metadata, value->label,         value->prepare_reset, value->retry,
-                           value->status,   value->default_label, value->save_status};
-              } else {
-                auto* setting = [&] {
-                  if constexpr (std::is_same_v<T, BooleanSetting*>)
-                    return value;
-                  else
-                    return &value->state();
-                }();
-                if (!setting->default_value())
-                  return;
-                control = {&setting->metadata(),
-                           setting->label(),
-                           [setting] { return PrepareReset(*setting); },
-                           [setting] { setting->RetrySave(setting->Observe()); },
-                           [setting] { return setting->status_text(); },
-                           [setting, value] {
-                             const auto& defaultValue = *setting->default_value();
-                             if constexpr (std::is_same_v<T, BooleanSetting*>)
-                               return std::string(defaultValue ? "On" : "Off");
-                             else if constexpr (std::is_same_v<T, ChoiceSetting*>)
-                               return value->SelectionLabel(defaultValue);
-                             else
-                               return std::to_string(defaultValue);
-                           },
-                           [setting] { return setting->save_status(); }};
-              }
-              const auto key = control.metadata->TomlKey();
-              if (!key.empty()) {
-                if (seen.insert(key).second)
-                  controls->push_back(std::move(control));
-                else if constexpr (std::is_same_v<T, ActionSetting*>) {
-                  // An exact editor owns the full configured range. Prefer its
-                  // canonical model over a convenience slider, in either order.
-                  const auto existing = std::ranges::find_if(
-                      *controls, [&](const Control& entry) { return entry.metadata->TomlKey() == key; });
-                  if (existing != controls->end())
-                    *existing = std::move(control);
-                }
-              }
-            }
-          },
-          item);
+    for (const auto& item : page.items) {
+      auto control = SettingMaintenanceFor(item);
+      if (!control)
+        continue;
+      const auto key = control->metadata->TomlKey();
+      if (key.empty())
+        continue;
+      if (seen.insert(key).second) {
+        controls->push_back(std::move(*control));
+      } else if (std::holds_alternative<ActionSetting*>(item)) {
+        // The exact editor owns the full configured range.
+        const auto existing =
+            std::ranges::find_if(*controls, [&](const auto& entry) { return entry.metadata->TomlKey() == key; });
+        if (existing != controls->end())
+          *existing = std::move(*control);
+      }
+    }
     if (controls->empty())
       continue;
     const auto id = page.id + ".defaults";
@@ -133,20 +154,7 @@ inline void RegisterMaintenancePages(PageCatalog& catalog, std::function<bool(co
         return ActionSetting::Presentation{control.label, "Details",
                                            SaveStatusMarkup(control.status ? control.status() : "", state)};
       };
-      details->invoke = [control](std::size_t) {
-        auto       plan         = control.prepare_reset();
-        const auto defaultValue = control.default_label ? control.default_label() : std::string{};
-        auto       help         = SettingHelpText(*control.metadata, defaultValue);
-        OpenTextEntry(
-            {.title  = control.label,
-             .value  = "",
-             .help   = std::move(help),
-             .commit = [plan = std::move(plan)](
-                           std::string_view) { return plan.current && plan.current() && plan.apply && plan.apply(); },
-             .read_only   = true,
-             .apply_label = "Reset",
-             .native_dialog = true});
-      };
+      details->invoke = [control](std::size_t) { OpenTextEntry(SettingDetailsRequest(control)); };
       add(std::move(details));
       auto retry      = std::make_shared<ActionSetting>();
       retry->identity = id + "." + control.metadata->section + "." + control.metadata->key + ".retry";
