@@ -7,6 +7,7 @@
 #include <il2cpp/hook.h>
 #include <map>
 #include <memory>
+#include <spdlog/spdlog.h>
 #include <thread>
 
 namespace
@@ -54,8 +55,12 @@ CompactChoiceState& CompactChoice()
   static auto* state = new CompactChoiceState;
   return *state;
 }
-thread_local SettingsChoiceDrawerController* compact_choice_selecting = nullptr;
-bool                                         ChoiceThread()
+struct CompactChoiceSelection {
+  SettingsChoiceDrawerController* controller = nullptr;
+  int                             index      = -1;
+};
+thread_local CompactChoiceSelection compact_choice_selecting;
+bool                                ChoiceThread()
 { return CompactChoice().ready && CompactChoice().thread == std::this_thread::get_id(); }
 
 CompactChoiceRow* OwnedDrawerRow(SettingsOptionContext* row)
@@ -88,9 +93,17 @@ int CompactChoiceGet(Il2CppObject* receiver, const MethodInfo*)
 void CompactChoiceSet(Il2CppObject* receiver, int index, const MethodInfo*)
 {
   auto& opening = CompactChoice().opening;
-  if (!ChoiceThread() || !compact_choice_selecting || !opening || opening->receiver.Get() != receiver
-      || !opening->snapshot.state.known())
+  if (!ChoiceThread())
     return;
+  if (!opening || opening->receiver.Get() != receiver || !opening->snapshot.state.known()) {
+    spdlog::warn("[NativeSettingsChoiceDrawer] Ignored a selection for an expired opening");
+    return;
+  }
+  if (!compact_choice_selecting.controller || compact_choice_selecting.controller != opening->controller.Get()
+      || compact_choice_selecting.index != index) {
+    spdlog::warn("[NativeSettingsChoiceDrawer] Ignored a selection outside its button click");
+    return;
+  }
   auto       source = il2cpp::GcHandle::Strong(opening->row.Get());
   auto*      row    = source.Get<SettingsOptionContext>();
   auto*      choice = opening->choice;
@@ -99,11 +112,17 @@ void CompactChoiceSet(Il2CppObject* receiver, int index, const MethodInfo*)
   if (!owned || owned->choice != choice || !CanUseSettingsControlRow(row, visit) || !opening
       || opening->receiver.Get() != receiver || opening->row.Get() != row || opening->choice != choice
       || opening->visit != visit || !opening->snapshot.state.known() || !std::in_range<std::size_t>(index)
-      || static_cast<std::size_t>(index) >= choice->labels().size())
+      || static_cast<std::size_t>(index) >= choice->labels().size()) {
+    spdlog::warn("[NativeSettingsChoiceDrawer] Ignored a selection for a stale row or invalid option");
     return;
+  }
   const auto request = std::exchange(opening->snapshot, {});
-  if (choice->state().SetFromUser(index, request).outcome == Outcome::AppliedVerified)
+  const auto outcome = choice->state().SetFromUser(index, request).outcome;
+  if (outcome == Outcome::AppliedVerified)
     choice->NotifySelection();
+  else if (outcome != Outcome::Unchanged)
+    spdlog::warn("[NativeSettingsChoiceDrawer] Could not apply {} (outcome {})", choice->state().id(),
+                 static_cast<int>(outcome));
   RequestPageRefresh();
 }
 
@@ -253,18 +272,23 @@ void CompactChoiceDrawerBind(auto original, SettingsChoiceDrawerController* cont
 
 void CompactChoiceDrawerSelect(auto original, SettingsChoiceDrawerController* controller, int index, int secondary)
 {
-  auto&      active = CompactChoice().opening;
-  const auto data =
-      ChoiceThread() && active && unity::ActiveAndEnabled(controller) && ScreenManager::IsForegroundCanvas(controller)
-          ? controller->TryCall<"get_CanvasContext", SettingsChoiceDrawerData*>()
-          : il2cpp::CallResult<SettingsChoiceDrawerData*>{};
-  const auto selecting = active && active->controller.Get() == controller && data && data.value == active->drawer.Get();
-  auto*      previous  = std::exchange(compact_choice_selecting, selecting ? controller : nullptr);
+  // The game has already routed this click to the drawer. A passive canvas above it can still
+  // be first in the global screen stack, so check this opening's visible controller instead.
+  auto&                  active = CompactChoice().opening;
+  CompactChoiceSelection selection;
+  if (ChoiceThread() && active && active->bound && controller && active->controller.Get() == controller) {
+    const auto data = controller->TryCall<"get_CanvasContext", SettingsChoiceDrawerData*>();
+    if (data && data.value == active->drawer.Get() && unity::ActiveAndEnabled(controller)
+        && CanvasController::Shows(controller))
+      selection = {controller, index};
+    else
+      spdlog::warn("[NativeSettingsChoiceDrawer] Ignored a selection from a hidden or rebound drawer");
+  }
   struct RestoreSelection {
-    SettingsChoiceDrawerController* previous;
+    CompactChoiceSelection previous;
     ~RestoreSelection()
     { compact_choice_selecting = previous; }
-  } restore{previous};
+  } restore{std::exchange(compact_choice_selecting, selection)};
   original(controller, index, secondary);
 }
 
