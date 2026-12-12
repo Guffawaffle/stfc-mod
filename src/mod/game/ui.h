@@ -402,6 +402,12 @@ struct SemaphoreButtonListener : SemaphoreListenerBase {
 struct GenericButtonContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "GenericButtonContext">;
 
+  // The widget keeps its prefab caption unless it is told to use the context's label.
+  bool TrySetMainText(LocaleTextContext* value)
+  {
+    return value && TryCall<"set_MainTextContext", void(LocaleTextContext*)>(value)
+           && TryCall<"set_OverrideLabelConfiguration", void(bool)>(true);
+  }
   bool Interactable()
   { return Get<"Interactable", bool>(); }
   void SetInteractable(bool value)

@@ -141,8 +141,7 @@ il2cpp::GcHandle NewCompactChoiceButtons(const ChoiceSetting& choice)
         il2cpp::New<LocaleTextContext>(il2cpp::NewString(label), il2cpp::NewString(kDrawerLiteral)));
     auto  button  = il2cpp::GcHandle::Strong(il2cpp::New<GenericButtonContext>());
     auto* context = button.Get<GenericButtonContext>();
-    if (!text || !context
-        || !context->TryCall<"set_MainTextContext", void(LocaleTextContext*)>(text.Get<LocaleTextContext>())
+    if (!context || !context->TrySetMainText(text.Get<LocaleTextContext>())
         || !context->TryCall<"set_Interactable", void(bool)>(true)
         || !items->TryCall<"Add", void(GenericButtonContext*)>(context))
       return {};

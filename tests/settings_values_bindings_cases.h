@@ -67,6 +67,14 @@ struct ValuesRefObject {
 };
 SettingsChoiceDrawerData* ValuesDrawerData(Il2CppObject* object, const MethodInfo*)
 { return reinterpret_cast<SettingsChoiceDrawerData*>(reinterpret_cast<ValuesRefObject*>(object)->reference); }
+struct ValuesDrawerButton : GenericButtonContext {
+  LocaleTextContext* caption        = nullptr;
+  bool               override_label = false;
+};
+void ValuesDrawerCaption(ValuesDrawerButton* button, LocaleTextContext* text, const MethodInfo*)
+{ button->caption = text; }
+void ValuesDrawerOverride(ValuesDrawerButton* button, bool enabled, const MethodInfo*)
+{ button->override_label = enabled; }
 struct ValuesContextObject {
   Il2CppObject  header;
   Il2CppObject *get = nullptr, *set = nullptr;
@@ -241,7 +249,19 @@ void SettingsValuesCallbackObservations()
   Require(owns && *owns && settings_values_trigger_calls == 0 && warp_roots.size() == roots_before,
           "refused observations leave the original qualified choice usable without invoking source delegates");
 
-  auto& locale = ValuesClass("Digit.Client.UI", "LocaleTextContext");
+  auto& locale         = ValuesClass("Digit.Client.UI", "LocaleTextContext");
+  auto& button_context = ValuesClass("Digit.Client.UI", "GenericButtonContext");
+  AddMethod(button_context, "set_MainTextContext", reinterpret_cast<void*>(&ValuesDrawerCaption), T(void_class),
+            {T(locale)});
+  AddMethod(button_context, "set_OverrideLabelConfiguration", reinterpret_cast<void*>(&ValuesDrawerOverride),
+            T(void_class), {T(bool_class)});
+  ValuesDrawerButton button{};
+  button.klass = &button_context.klass;
+  LocaleTextContext caption{};
+  caption.klass = &locale.klass;
+  Require(!button.TrySetMainText(nullptr) && !button.override_label, "a missing drawer caption keeps the prefab label");
+  Require(button.TrySetMainText(&caption) && button.caption == &caption && button.override_label,
+          "drawer buttons must opt into displaying the supplied caption");
   AddMethod(selection, "get_Index", reinterpret_cast<void*>(&ValuesChoiceIndex), T(int_class), {});
   auto& label_get = AddMethod(option, "get_LabelContext", reinterpret_cast<void*>(&ValuesChoiceLabel), T(locale), {});
   auto& identifier_get =
