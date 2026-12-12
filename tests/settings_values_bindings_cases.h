@@ -71,10 +71,10 @@ struct ValuesDrawerButton : GenericButtonContext {
   LocaleTextContext* caption        = nullptr;
   bool               override_label = false;
 };
-void ValuesDrawerCaption(ValuesDrawerButton* button, LocaleTextContext* text, const MethodInfo*)
-{ button->caption = text; }
-void ValuesDrawerOverride(ValuesDrawerButton* button, bool enabled, const MethodInfo*)
-{ button->override_label = enabled; }
+void ValuesDrawerCaption(Il2CppObject* object, LocaleTextContext* text, const MethodInfo*)
+{ static_cast<ValuesDrawerButton*>(object)->caption = text; }
+void ValuesDrawerOverride(Il2CppObject* object, bool enabled, const MethodInfo*)
+{ static_cast<ValuesDrawerButton*>(object)->override_label = enabled; }
 struct ValuesContextObject {
   Il2CppObject  header;
   Il2CppObject *get = nullptr, *set = nullptr;
