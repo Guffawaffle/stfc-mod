@@ -367,7 +367,7 @@ namespace
   {
     const auto generation = battle.session.generation;
     // A retry went to the back of the queue. Only jobs arriving after it wait for its backoff.
-    if (battle.retry_at > Clock::now()) {
+    if (battle.retry_at > Clock::now() && BattleRequestsAllowed(generation)) {
       auto&            state = State();
       std::unique_lock lock(state.mutex);
       state.ready.wait_until(lock, battle.retry_at, [&] { return !BattleRequestsAllowed(generation); });
