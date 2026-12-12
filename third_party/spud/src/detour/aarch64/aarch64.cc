@@ -90,9 +90,9 @@ constexpr uint32_t br_word(unsigned reg) {
 constexpr uint32_t kBrX16 = br_word(16);
 
 // ldr x<reg>, <literal_words * 4>; br x<reg>: the absolute jump used when a
-// direct B cannot reach. Only x16 and x17 are used: they are the
-// intra-procedure-call registers a linker veneer may clobber too, and BR
-// through them is accepted by a BTI c landing pad.
+// direct B cannot reach. Callers normally use the intra-procedure-call
+// registers x16 and x17, whose BR is accepted by a BTI c landing pad. The
+// trampoline return can also use x0 when the continuation overwrites it.
 constexpr std::array<uint32_t, 2> absolute_jump(unsigned reg,
                                                 unsigned literal_words) {
   return {kLdrLiteral | (literal_words << 5) | reg, br_word(reg)};
@@ -574,6 +574,28 @@ bool scratch_dead(uintptr_t address, unsigned reg) {
     pending.push_back(pc + 4);
   }
   return true;
+}
+
+// The normal ABI scratch registers may be live across an unknown indirect
+// tail branch. For the trampoline's own return, X0 is another option if the
+// continuation first overwrites it. Only recognize a non-writeback 64-bit
+// load, optionally preceded by ordinary frame and address setup that cannot
+// read X0 or change control flow. A load using X0 as its base is not a kill.
+bool continuation_overwrites_x0(uintptr_t address) {
+  for (unsigned i = 0; i < 4; ++i, address += sizeof(uint32_t)) {
+    uint32_t word = 0;
+    if (!read_code_bytes(address, {reinterpret_cast<uint8_t *>(&word), sizeof(word)})) {
+      return false;
+    }
+    if ((word & 0xFFC0001Fu) == 0xF9400000u) {
+      return ((word >> 5) & 31u) != 0;
+    }
+    const bool frame_setup = word == 0xA9017BFDu || word == 0x910043FDu; // save FP/LR, establish FP
+    if (!frame_setup && !(classify(word) == pc_form::adrp && (word & 31u) == 19)) {
+      return false;
+    }
+  }
+  return false;
 }
 } // namespace
 
@@ -1134,7 +1156,7 @@ trampoline_buffer create_trampoline(uintptr_t at, uintptr_t return_address,
   // liveness proof: AAPCS64 lets veneers clobber IP0 and IP1 on the way to
   // any call target.
   auto emit_jump = [&](uintptr_t to, bool unreachable = false,
-                       bool call = false) {
+                       bool call = false, bool continuation = false) {
     uint32_t b = kB;
     if (near(b, pc_form::branch26, to)) {
       out.push_back(b);
@@ -1143,7 +1165,12 @@ trampoline_buffer create_trampoline(uintptr_t at, uintptr_t return_address,
       if (!sizing_only && !unreachable && !call && !scratch_dead(to, reg)) {
         reg = 17;
         if (!scratch_dead(to, reg)) {
-          return false;
+          // BR through X0 has different BTI landing requirements than BR
+          // through IP0/IP1. Keep the alternate form off guarded pages.
+          if (!continuation || bti_guarded_page(to) || !continuation_overwrites_x0(to)) {
+            return false;
+          }
+          reg = 0;
         }
       }
       if (!sizing_only && !unreachable && bti_guarded_page(to)) {
@@ -1167,7 +1194,8 @@ trampoline_buffer create_trampoline(uintptr_t at, uintptr_t return_address,
   };
   if (!emit_jump(return_address,
                  relocations.function_end != 0 &&
-                     relocations.function_end <= target.size())) {
+                     relocations.function_end <= target.size(),
+                 false, true)) {
     return {0, {}, {}};
   }
   if (SPUD_UNWIND_SUPPORT && unwind)
