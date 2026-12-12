@@ -17,6 +17,7 @@ struct SaveStatus {
 struct SettingMetadata {
   std::string section, key, description, unit;
   ApplyTiming timing = ApplyTiming::Live;
+  std::string zero_label = {};
   bool        persisted() const
   { return !section.empty() && !key.empty(); }
   std::string TomlKey() const

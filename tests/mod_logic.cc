@@ -555,8 +555,9 @@ void HudMenuScaleSettings()
 {
   toml::table effective;
   const auto legacy = Config::Parse(toml::parse("[graphics]\nui_scale = 0.65"), effective, false);
-  Check(legacy->graphics.ui_scale == 0.65f && legacy->graphics.ui_scale_menu == 0.0f,
-        "existing HUD preferences survive while missing menu preferences use native scaling");
+  Check(legacy->graphics.ui_scale == 0.65f && legacy->graphics.ui_scale_menu == 0.0f
+            && legacy->graphics.ui_scale_ship_label == 0.0f,
+        "existing HUD preferences survive and labels follow that HUD when their preference is absent");
   const auto independent =
       Config::Parse(toml::parse("[graphics]\nui_scale = 0.65\nui_scale_menu = 1.1"), effective, false);
   Check(independent->graphics.ui_scale == 0.65f && independent->graphics.ui_scale_menu == 1.1f,
@@ -567,6 +568,16 @@ void HudMenuScaleSettings()
   const auto icon_only = Config::Parse(toml::parse("[graphics]\nui_scale_ship_icon = 1.75"), effective, false);
   Check(icon_only->graphics.ui_scale_ship_icon == 1.75f && icon_only->graphics.ui_scale_ship == 1.0f,
         "a ship icon preference keeps the native hull size");
+  const auto labels_only = Config::Parse(toml::parse("[graphics]\nui_scale_ship_label = 1.25"), effective, false);
+  Check(labels_only->graphics.ui_scale_ship_label == 1.25f && labels_only->graphics.ui_scale_ship_icon == 1.0f
+            && labels_only->graphics.ui_scale == 0.0f && labels_only->graphics.ui_scale_menu == 0.0f,
+        "a ship label preference leaves the HUD, menu and icon scales at their defaults");
+  const auto native_labels =
+      Config::Parse(toml::parse("[graphics]\nui_scale = 0.65\nui_scale_ship_label = 1.0"), effective, false);
+  Check(native_labels->graphics.ui_scale_ship_label == 1.0f,
+        "an explicit native-sized ship label remains a custom preference");
+  const auto invalid_labels = Config::Parse(toml::parse("[graphics]\nui_scale_ship_label = -1.0"), effective, false);
+  Check(invalid_labels->graphics.ui_scale_ship_label == 0.0f, "invalid ship label scale falls back to Follow HUD");
   const auto legacy_viewer_file = toml::parse(R"(
     [graphics]
     ui_scale = 0.65
@@ -588,7 +599,9 @@ void HudMenuScaleSettings()
             && Value(effective, "shortcuts", "ui_scaleshipup") == "CTRL-PGUP"
             && Value(effective, "shortcuts", "ui_scaleshipdown") == "CTRL-PGDOWN"
             && Value(effective, "shortcuts", "ui_scaleshipiconup") == "SHIFT-PGUP"
-            && Value(effective, "shortcuts", "ui_scaleshipicondown") == "SHIFT-PGDOWN",
+            && Value(effective, "shortcuts", "ui_scaleshipicondown") == "SHIFT-PGDOWN"
+            && Value(effective, "shortcuts", "ui_scaleshiplabelup") == "ALT-PGUP"
+            && Value(effective, "shortcuts", "ui_scaleshiplabeldown") == "ALT-PGDOWN",
         "retired custom viewer chords do not route to the active scale actions");
   const auto viewer_only = Config::Parse(toml::parse("[graphics]\nui_scale_viewer = 1.2"), effective, false);
   Check(viewer_only->graphics.ui_scale == 0.0f && viewer_only->graphics.ui_scale_menu == 0.0f
@@ -1396,6 +1409,23 @@ void Matching()
         "Shift-Page Down matches only the ship icon scale shortcut");
   Hold({});
   Check(!Shortcut::IsPressed(Action::kMoveDown), "retire the released ship icon chords");
+  Hold({unity::KeyCode::LeftAlt, unity::KeyCode::PageUp});
+  Check(!Shortcut::IsDownWhen(Action::kUiShipLabelScaleUp, [](unity::KeyCode) { return false; })
+            && !Shortcut::Owns(unity::KeyCode::PageUp),
+        "an out-of-context label shortcut leaves the Page Up key unclaimed");
+  Check(Shortcut::IsPressed(Action::kUiShipLabelScaleUp) && !Shortcut::IsPressed(Action::kUiScaleUp)
+            && !Shortcut::IsPressed(Action::kUiShipScaleUp) && !Shortcut::IsPressed(Action::kUiShipIconScaleUp)
+            && Shortcut::Owns(unity::KeyCode::PageUp),
+        "Alt-Page Up claims its key only for ship label scale");
+  Hold({unity::KeyCode::RightAlt, unity::KeyCode::PageDown});
+  Check(Shortcut::IsPressed(Action::kUiShipLabelScaleDown) && !Shortcut::IsPressed(Action::kUiScaleDown)
+            && !Shortcut::IsPressed(Action::kUiShipScaleDown) && !Shortcut::IsPressed(Action::kUiShipIconScaleDown),
+        "Alt-Page Down matches only ship label scale");
+  Hold({unity::KeyCode::LeftAlt, unity::KeyCode::LeftShift, unity::KeyCode::PageUp});
+  Check(Shortcut::IsPressed(Action::kUiShipLabelScaleUp) && !Shortcut::IsPressed(Action::kUiScaleUp),
+        "the modified label chord accepts another modifier while the bare chord remains suppressed");
+  Hold({});
+  Check(!Shortcut::IsPressed(Action::kMoveDown), "retire the released ship label chords");
   // Releasing the modifier first must not turn a held CTRL-PGUP into PGUP.
   Hold({unity::KeyCode::LeftControl, unity::KeyCode::PageUp});
   Check(Shortcut::IsPressed(Action::kUiShipScaleUp), "modified chord");

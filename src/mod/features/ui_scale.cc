@@ -1,5 +1,6 @@
 // [graphics] ui_scale and ui_scale_menu independently size the HUD and menus. Zero uses native scaling.
 // Map target cards and docked chat are part of the HUD. ui_scale_ship and ui_scale_ship_icon size hulls and fleet pips.
+// ui_scale_ship_label overrides the HUD size for ship nameplates when positive.
 
 #include "config.h"
 #include "features/features.h"
@@ -43,6 +44,7 @@ struct CanvasUiScaleState {
 std::vector<CanvasUiScaleState> ui_scale_canvases;
 float                           ui_scale_native_factor = 0.0f, ui_scale_menu_factor = 0.0f, ui_scale_hud_factor = 0.0f;
 std::optional<float>            ui_scale_loaded_ship_multiplier;
+bool                            ui_scale_installed = false;
 
 struct UiScaleDockWidth {
   il2cpp::GcHandle frame;
@@ -461,21 +463,8 @@ void RetireUiScaleCanvases()
   });
 }
 
-void RefreshCanvasUiScales(CanvasController* opening = nullptr)
+void TrackCanvasUiScale(CanvasController* canvas, bool navigation_overlay = false)
 {
-  const bool split       = !UiScaleNear(ui_scale_hud_factor, ui_scale_menu_factor);
-  const auto needs_scale = [split](const CanvasUiScaleState& state) { return split || state.ratio != 1.0f; };
-  if (std::ranges::none_of(ui_scale_canvases, needs_scale))
-    return;
-  RetireUiScaleCanvases();
-  for (auto& state : ui_scale_canvases)
-    if (needs_scale(state))
-      ApplyCanvasUiScale(state, opening && state.owner.Get() == opening);
-}
-
-void ObserveCanvasUiScale(CanvasController* canvas)
-{
-  RetireUiScaleCanvases();
   const auto name      = il2cpp::ToUtf8(canvas->name());
   auto*      transform = canvas->transform();
   auto*      rect      = transform ? transform->As<unity::RectTransform>() : nullptr;
@@ -486,6 +475,7 @@ void ObserveCanvasUiScale(CanvasController* canvas)
       ui_scale_canvases.erase(found);
     return;
   }
+  const bool hud   = navigation_overlay || IsHudScaleCanvas(canvas, rect);
   int32_t depth = 0;
   for (auto* parent = rect->parent(); parent; parent = parent->parent())
     ++depth;
@@ -493,7 +483,7 @@ void ObserveCanvasUiScale(CanvasController* canvas)
     CanvasUiScaleState state;
     state.owner     = il2cpp::GcHandle::Weak(canvas);
     state.transform = il2cpp::GcHandle::Weak(transform);
-    state.hud       = IsHudScaleCanvas(canvas, rect);
+    state.hud       = hud;
     state.side_chat = name == "MainChatScreen_Canvas";
     state.depth     = depth;
     if (state.owner && state.transform) {
@@ -503,10 +493,41 @@ void ObserveCanvasUiScale(CanvasController* canvas)
         *found = std::move(state);
     }
   } else {
-    found->hud   = IsHudScaleCanvas(canvas, rect);
+    found->hud   = hud;
     found->depth = depth;
   }
   std::ranges::stable_sort(ui_scale_canvases, {}, &CanvasUiScaleState::depth);
+}
+
+CanvasController* NavigationEntityScaleCanvas()
+{
+  auto* section    = NavigationSectionManager::Instance();
+  auto* navigation = section ? section->NavigationManager() : nullptr;
+  auto* overlay    = navigation ? navigation->EntityUICanvas() : nullptr;
+  return unity::Alive(overlay) ? overlay->Controller() : nullptr;
+}
+
+void RefreshCanvasUiScales(CanvasController* opening = nullptr)
+{
+  const bool split       = !UiScaleNear(ui_scale_hud_factor, ui_scale_menu_factor);
+  const auto needs_scale = [split](const CanvasUiScaleState& state) { return split || state.ratio != 1.0f; };
+  if (split) {
+    // Name and level plates live in the navigation entity overlay. It can be present independently of Show.
+    if (auto* canvas = NavigationEntityScaleCanvas(); unity::Alive(canvas))
+      TrackCanvasUiScale(canvas, true);
+  } else if (std::ranges::none_of(ui_scale_canvases, needs_scale)) {
+    return;
+  }
+  RetireUiScaleCanvases();
+  for (auto& state : ui_scale_canvases)
+    if (needs_scale(state))
+      ApplyCanvasUiScale(state, opening && state.owner.Get() == opening);
+}
+
+void ObserveCanvasUiScale(CanvasController* canvas)
+{
+  RetireUiScaleCanvases();
+  TrackCanvasUiScale(canvas);
   RefreshCanvasUiScales(canvas);
 }
 
@@ -546,29 +567,20 @@ void RescaleLoadedShips(float old_multiplier, float new_multiplier)
 float UiScaleShipMultiplier(float setting)
 { return std::isfinite(setting) && setting > 0.0f ? setting : 1.0f; }
 
-// --- System View ship icons ---
-
-struct ShipIconScaleState {
-  il2cpp::GcHandle object;
+struct UiTransformScale {
   unity::Vector3   native{}, applied{};
   float            multiplier = 1.0f;
 };
-std::unordered_map<unity::GameObject*, ShipIconScaleState> ship_icon_scales;
-float                                                      ship_icon_last_setting = 1.0f;
 
-// Pooled pip objects can be selected again. Keep their authored scale per axis across rebinds and settings edits.
-void WriteShipIconScale(unity::GameObject* object, ShipIconScaleState& state, float multiplier)
+// Pooled transforms can acquire new authored values one axis at a time between mod writes.
+bool WriteUiTransformScale(unity::Transform* transform, UiTransformScale& state, float multiplier)
 {
-  auto object_root = il2cpp::GcHandle::Strong(object);
-  if (!object_root)
-    return;
-  auto* transform = object->transform();
   auto  transform_root = il2cpp::GcHandle::Strong(transform);
   if (!transform_root)
-    return;
+    return false;
   const auto current = transform->TryLocalScale();
   if (!current)
-    return;
+    return false;
   const auto  baseline = [](float value, float applied, float native) { return value == applied ? native : value; };
   const auto& value    = current.value;
   const unity::Vector3 native{baseline(value.x, state.applied.x, state.native.x),
@@ -576,12 +588,184 @@ void WriteShipIconScale(unity::GameObject* object, ShipIconScaleState& state, fl
                               baseline(value.z, state.applied.z, state.native.z)};
   const auto           next = native * multiplier;
   if (!std::isfinite(next.x) || !std::isfinite(next.y) || !std::isfinite(next.z))
-    return;
+    return false;
   if ((value.x != next.x || value.y != next.y || value.z != next.z) && !transform->TrySetLocalScale(next))
-    return;
+    return false;
   state.native     = native;
   state.applied    = next;
   state.multiplier = multiplier;
+  return true;
+}
+
+// --- System View ship labels ---
+
+struct ShipLabelScaleTarget {
+  il2cpp::GcHandle transform;
+  UiTransformScale scale;
+  bool             recheck_scale = false;
+};
+struct ShipLabelScaleBinding {
+  il2cpp::GcHandle     widget;
+  ShipLabelScaleTarget target;
+};
+auto& ship_label_scales          = *new std::unordered_map<NavigationFleetWidget*, ShipLabelScaleBinding>;
+auto& ship_label_restores        = *new std::vector<ShipLabelScaleTarget>;
+float ship_label_last_multiplier = 1.0f;
+bool  ship_label_scale_installed = false;
+
+il2cpp::CallResult<unity::Transform*> ObserveShipNameplate(NavigationFleetWidget* widget)
+{
+  const auto context = widget->TryCall<"get_Context", FleetDeployedData*>();
+  if (!context)
+    return {};
+  if (!context.value)
+    return {true, nullptr};
+
+  const auto observe_transform = [](auto* object) -> il2cpp::CallResult<unity::Transform*> {
+    const auto alive = unity::TryAlive(object);
+    if (!alive)
+      return {};
+    return alive.value ? object->template TryCall<"get_transform", unity::Transform*>()
+                       : il2cpp::CallResult<unity::Transform*>{true, nullptr};
+  };
+  const auto root  = observe_transform(widget->widgetInnerParentObject());
+  const auto name  = observe_transform(widget->fleetNameUIText());
+  const auto level = observe_transform(widget->fleetLevelUIText());
+  if (!root || !name || !level)
+    return {};
+  if (!root.value || !name.value || !level.value)
+    return {true, nullptr};
+  const auto plate        = name.value->TryCall<"get_parent", unity::Transform*>();
+  const auto level_parent = level.value->TryCall<"get_parent", unity::Transform*>();
+  if (!plate || !level_parent)
+    return {};
+  if (!plate.value || plate.value == root.value || plate.value != level_parent.value)
+    return {true, nullptr};
+  const auto alive = unity::TryAlive(plate.value);
+  if (!alive)
+    return {};
+  if (!alive.value)
+    return {true, nullptr};
+
+  // The name and level share the background transform inside the fleet presentation. The outer group also
+  // contains mission and event markers, so scale only the verified plate subtree.
+  for (auto* child = plate.value; child;) {
+    const auto parent = child->TryCall<"get_parent", unity::Transform*>();
+    if (!parent)
+      return {};
+    if (parent.value == root.value)
+      return plate;
+    child = parent.value;
+  }
+  return {true, nullptr};
+}
+
+float ShipLabelMultiplier()
+{
+  const auto setting = Config::Get().graphics.ui_scale_ship_label;
+  if (!std::isfinite(setting) || setting <= 0.0f || ui_scale_hud_factor <= 0.0f)
+    return 1.0f; // The authored nameplate inherits the HUD scale.
+  // Custom size is relative to the native HUD factor.
+  return UiScaleShipMultiplier(setting * (ui_scale_native_factor / ui_scale_hud_factor));
+}
+
+bool ApplyShipLabelScale(ShipLabelScaleTarget& target, float multiplier)
+{
+  if (!target.recheck_scale && target.scale.multiplier == multiplier)
+    return true;
+  auto*      transform = target.transform.Get<unity::Transform>();
+  const auto alive     = unity::TryAlive(transform);
+  if (!alive)
+    return false;
+  if (!alive.value)
+    return true;
+  if (!WriteUiTransformScale(transform, target.scale, multiplier))
+    return false;
+  target.recheck_scale = false;
+  return true;
+}
+
+void RetireShipLabel(ShipLabelScaleTarget& target)
+{
+  if (target.transform && !ApplyShipLabelScale(target, 1.0f))
+    ship_label_restores.emplace_back(std::move(target));
+}
+
+bool RefreshShipLabelBinding(NavigationFleetWidget* widget, ShipLabelScaleTarget& target, float multiplier)
+{
+  if (!target.transform) {
+    const auto plate = ObserveShipNameplate(widget);
+    if (!plate)
+      return true; // Keep the live binding so discovery can retry.
+    if (!plate.value)
+      return false;
+    const auto pending = std::ranges::find_if(
+        ship_label_restores, [&](const auto& retired) { return retired.transform.Get() == plate.value; });
+    if (pending != ship_label_restores.end()) {
+      target = std::move(*pending);
+      ship_label_restores.erase(pending);
+      // The game may reauthor the pooled scale even when the requested multiplier stayed the same.
+      target.recheck_scale = true;
+    } else {
+      target.transform = il2cpp::GcHandle::Weak(plate.value);
+      if (!target.transform)
+        return true;
+    }
+  }
+  ApplyShipLabelScale(target, multiplier);
+  return true;
+}
+
+void ShipLabelScaleFrame()
+{
+  if (ship_label_scales.empty() && ship_label_restores.empty())
+    return;
+  const auto multiplier = ShipLabelMultiplier();
+  static auto next_sweep = std::chrono::steady_clock::time_point{};
+  const auto  now        = std::chrono::steady_clock::now();
+  if (std::exchange(ship_label_last_multiplier, multiplier) == multiplier && now < next_sweep)
+    return;
+  next_sweep = now + std::chrono::seconds(10);
+  for (auto it = ship_label_scales.begin(); it != ship_label_scales.end();) {
+    auto&      binding = it->second;
+    auto*      widget  = binding.widget.Get<NavigationFleetWidget>();
+    const auto alive   = unity::TryAlive(widget);
+    if (alive && (!alive.value || !RefreshShipLabelBinding(widget, binding.target, multiplier))) {
+      RetireShipLabel(binding.target);
+      it = ship_label_scales.erase(it);
+      continue;
+    }
+    ++it;
+  }
+  for (auto it = ship_label_restores.begin(); it != ship_label_restores.end();) {
+    if (ApplyShipLabelScale(*it, 1.0f))
+      it = ship_label_restores.erase(it);
+    else
+      ++it;
+  }
+}
+
+void ResetShipLabelScales()
+{
+  ship_label_scales.clear();
+  ship_label_restores.clear();
+  ship_label_last_multiplier = 1.0f;
+}
+
+// --- System View ship icons ---
+
+struct ShipIconScaleState {
+  il2cpp::GcHandle object;
+  UiTransformScale scale;
+};
+std::unordered_map<unity::GameObject*, ShipIconScaleState> ship_icon_scales;
+float                                                      ship_icon_last_setting = 1.0f;
+
+void WriteShipIconScale(unity::GameObject* object, ShipIconScaleState& state, float multiplier)
+{
+  auto object_root = il2cpp::GcHandle::Strong(object);
+  if (object_root)
+    WriteUiTransformScale(object->transform(), state.scale, multiplier);
 }
 
 void ScaleSelectedShipIcon(FleetMeshSelector* selector, float multiplier)
@@ -599,7 +783,7 @@ void ScaleSelectedShipIcon(FleetMeshSelector* selector, float multiplier)
     state = {il2cpp::GcHandle::Weak(object)};
   if (state.object)
     WriteShipIconScale(object, state, multiplier);
-  if (!state.object || (multiplier == 1.0f && state.multiplier == 1.0f))
+  if (!state.object || (multiplier == 1.0f && state.scale.multiplier == 1.0f))
     ship_icon_scales.erase(object);
 }
 
@@ -614,9 +798,9 @@ void ShipIconScaleFrame()
   for (auto it = ship_icon_scales.begin(); it != ship_icon_scales.end();) {
     auto*      object = it->second.object.Get<unity::GameObject>();
     const auto alive  = unity::TryAlive(object);
-    if (alive && alive.value && it->second.multiplier != multiplier)
+    if (alive && alive.value && it->second.scale.multiplier != multiplier)
       WriteShipIconScale(object, it->second, multiplier);
-    if ((alive && !alive.value) || (multiplier == 1.0f && it->second.multiplier == 1.0f))
+    if ((alive && !alive.value) || (multiplier == 1.0f && it->second.scale.multiplier == 1.0f))
       it = ship_icon_scales.erase(it);
     else
       ++it;
@@ -700,6 +884,8 @@ void ScreenManager_UpdateCanvasRootScaleFactor_Hook(auto original, ScreenManager
     if (const auto layout = ObserveUiScaleDockLayout(manager))
       ApplyUiScaleDockWidth(manager, *layout, before);
   RefreshCanvasUiScales();
+  if (ship_label_scale_installed)
+    ShipLabelScaleFrame();
   RefreshCanvasUiScaleScrollers();
 }
 
@@ -726,6 +912,16 @@ bool InstallShipIconScale()
 bool InstallUiScaleCatalogRefresh()
 { return EnsureShopCatalogRegeneration(); }
 
+bool InstallShipLabelScale()
+{
+  ship_label_scale_installed =
+      ui_scale_installed && NavigationFleetWidget::Class::HasField<"_widgetInnerParentObject", unity::GameObject*>()
+      && NavigationFleetWidget::Class::HasField<"_fleetNameUIText", unity::TextMeshProUGUI*>()
+      && NavigationFleetWidget::Class::HasField<"_fleetLevelUIText", unity::TextMeshProUGUI*>()
+      && EnsureNavigationFleetLifecycle();
+  return ship_label_scale_installed;
+}
+
 bool InstallUiScale()
 {
   il2cpp::HookSet hooks("UiScale");
@@ -734,9 +930,39 @@ bool InstallUiScale()
   IL2CPP_STAGE(hooks, ScreenManager::Class::Method("UpdateCanvasRootScaleFactor"),
                ScreenManager_UpdateCanvasRootScaleFactor_Hook);
   IL2CPP_STAGE(hooks, CanvasController::Class::Method<void(int32_t, bool)>("Show"), CanvasController_Show_Hook);
-  return hooks.Commit();
+  ui_scale_installed = hooks.Commit();
+  return ui_scale_installed;
 }
 } // namespace
+
+void BindShipLabelScale(NavigationFleetWidget* widget)
+{
+  if (!ship_label_scale_installed)
+    return;
+
+  const auto alive = unity::TryAlive(widget);
+  if (alive && !alive.value)
+    return;
+  auto [it, inserted] = ship_label_scales.try_emplace(widget);
+  auto& binding       = it->second;
+  if (inserted || binding.widget.Get() != widget) {
+    RetireShipLabel(binding.target);
+    binding = {il2cpp::GcHandle::Weak(widget), {}};
+  }
+  if (!binding.widget || (alive && !RefreshShipLabelBinding(widget, binding.target, ShipLabelMultiplier())))
+    ship_label_scales.erase(it);
+}
+
+void ReleaseShipLabelScale(NavigationFleetWidget* widget)
+{
+  if (!ship_label_scale_installed)
+    return;
+  const auto found = ship_label_scales.find(widget);
+  if (found == ship_label_scales.end() || found->second.widget.Get() != widget)
+    return;
+  RetireShipLabel(found->second.target);
+  ship_label_scales.erase(found);
+}
 
 UiScaleContext CurrentUiScaleContext()
 {
@@ -839,6 +1065,27 @@ void AdjustUiShipIconScale(bool up)
   ShipIconScaleFrame();
 }
 
+void AdjustUiShipLabelScale(bool up)
+{
+  auto&      graphics = Config::Get().graphics;
+  auto       next     = graphics.ui_scale_ship_label;
+  if (!std::isfinite(next) || next <= 0.0f) {
+    if (ui_scale_native_factor <= 0.0f || ui_scale_hud_factor <= 0.0f)
+      return;
+    // Start at the rendered HUD size in units of the native scale, including the applied DPI.
+    next = ui_scale_hud_factor / ui_scale_native_factor;
+    if (!std::isfinite(next) || next <= 0.0f)
+      return;
+  }
+  const auto change   = gameplay_settings::AdjustScale(next, graphics.ui_scale_step, up,
+                                                       gameplay_settings::Scale::ShipLabel, SaveUiScaleValue);
+  if (!change.applied)
+    return;
+  graphics.ui_scale_ship_label = next;
+  spdlog::info("[ShipLabelScale] {} -> {} (asked {})", change.previous, change.value, change.requested);
+  ShipLabelScaleFrame();
+}
+
 void UiScaleChatWidthInitialized()
 { ui_scale_dock_width = {}; }
 
@@ -846,5 +1093,7 @@ const Feature kUiScale{"UiScale",        &Config::Patches::uiscalehooks, Install
                        UiScaleShipFrame, InstallRequirement::kOptional,  ResetUiScaleState};
 const Feature kShipIconScale{"ShipIconScale", &Config::Patches::shipiconscalehooks, InstallShipIconScale,
                              ShipIconScaleFrame};
+const Feature kShipLabelScale{"ShipLabelScale",    &Config::Patches::uiscalehooks, InstallShipLabelScale,
+                              ShipLabelScaleFrame, InstallRequirement::kOptional,  ResetShipLabelScales};
 const Feature kUiScaleCatalogRefresh{"UiScaleCatalogRefresh", &Config::Patches::uiscalehooks,
                                      InstallUiScaleCatalogRefresh};

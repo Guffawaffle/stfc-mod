@@ -12,13 +12,17 @@ namespace
 FeatureInstallation hotkey_installations[]{
     {"SettingsTutorialInput", InstallState::kInstalled, true, true},
     {"ShipIconScale", InstallState::kInstalled, true, true},
+    {"ShipLabelScale", InstallState::kInstalled, true, true},
 };
 auto&                                hotkey_tutorial_installation = hotkey_installations[0];
 std::span<const FeatureInstallation> HotkeyFixtureInstallations()
 { return hotkey_installations; }
 } // namespace
+void HotkeyFixtureAdjustShipLabelScale(bool up);
 #define FeatureInstallations HotkeyFixtureInstallations
+#define AdjustUiShipLabelScale HotkeyFixtureAdjustShipLabelScale
 #include "../src/mod/features/hotkeys.cc"
+#undef AdjustUiShipLabelScale
 #undef FeatureInstallations
 #ifdef HOTKEY_FIXTURE_DEFINED_MODDBG
 #undef _MODDBG
@@ -790,6 +794,31 @@ void HotkeyOrderNativeCases()
     tap(Action::kUiShipIconScaleUp);
     Require(icon_scale == original_icon_scale, "the shortcut is inactive without ship icon frame delivery");
     hotkey_installations[1].frame_ready = true;
+
+    auto&      label_scale         = Config::Get().graphics.ui_scale_ship_label;
+    const auto original_label      = label_scale;
+    const auto original_hud_steps  = hotkey_order_scale;
+    const auto original_menu_steps = hotkey_order_menu_scale;
+    tap(Action::kUiShipLabelScaleUp);
+    Require(label_scale == original_label + 1 && icon_scale == original_icon_scale
+                && Config::Get().graphics.ui_scale_ship == hull_scale && hotkey_order_scale == original_hud_steps
+                && hotkey_order_menu_scale == original_menu_steps,
+            "pressing and holding the label shortcut increases only the System View label scale once");
+    tap(Action::kUiShipLabelScaleDown);
+    Require(label_scale == original_label, "pressing and holding the label down shortcut applies one step");
+    for (const auto context :
+         {UiScaleContext{UiScaleGroup::Menu, system, 20},
+          UiScaleContext{UiScaleGroup::Hud, static_cast<int32_t>(SectionID::Navigation_Galaxy), 0},
+          UiScaleContext{UiScaleGroup::Hud, static_cast<int32_t>(SectionID::Starbase_Interior), 0}}) {
+      hotkey_order_context = context;
+      tap(Action::kUiShipLabelScaleUp);
+      Require(label_scale == original_label, "ship label scale shortcuts require a foreground System View");
+    }
+    hotkey_order_context                = {UiScaleGroup::Hud, system, 0};
+    hotkey_installations[2].frame_ready = false;
+    tap(Action::kUiShipLabelScaleUp);
+    Require(label_scale == original_label, "the shortcut is inactive without ship label frame delivery");
+    hotkey_installations[2].frame_ready = true;
     fleet_native_keys.clear();
     fleet_native_down_keys.reset();
     hotkey_order_context = {UiScaleGroup::Hud, 1, 0};
@@ -816,6 +845,8 @@ void AdjustUiShipScale(bool up)
 { Config::Get().graphics.ui_scale_ship += up ? 1 : -1; }
 void AdjustUiShipIconScale(bool up)
 { Config::Get().graphics.ui_scale_ship_icon += up ? 1 : -1; }
+void HotkeyFixtureAdjustShipLabelScale(bool up)
+{ Config::Get().graphics.ui_scale_ship_label += up ? 1 : -1; }
 void InstallKeybindBadges() {}
 bool ToggleKeybindBadges()
 { return false; }
