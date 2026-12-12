@@ -1513,6 +1513,17 @@ int main()
         "an unrelated global replacement invalidates the open shortcut draft");
   CloseTextEntry();
 
+  for (auto mode : {ShortcutCommand::Add, ShortcutCommand::Type}) {
+    dialog = open_shortcut();
+    dialog->Click(mode);
+    Check(replace(Action::kMoveRight, {mode == ShortcutCommand::Add ? "F13" : "F12"}), "reload bindings during input");
+    dialog->Click(ShortcutCommand::Stop);
+    Check(!dialog->recording() && !dialog->typing() && !dialog->can_save() && !dialog->warning().empty()
+              && save_calls == accepted_saves,
+          "a stale dialog can leave input mode without changing the new bindings");
+    CloseTextEntry();
+  }
+
   dialog = open_shortcut();
   dialog->Click(ShortcutCommand::Add);
   raw_held[static_cast<int>(unity::KeyCode::Mouse0)] = raw_down[static_cast<int>(unity::KeyCode::Mouse0)] = true;
@@ -1658,6 +1669,36 @@ int main()
     Check(Shortcut::Read(action).alternatives == ShortcutList{"LCTRL-G", "LCTRL-G"}
               && std::get<std::string>(saved.at(save_key)) == "LCTRL-G | LCTRL-G",
           "Save retains the exact ordered subset of duplicate alternatives");
+
+    configured = toml::table{{"shortcuts", toml::table{{"move_left", "CTRL-CTRL-G | F8"}}}};
+    parsed = {};
+    Shortcut::Set(Shortcut::Parse(configured, parsed, true, true));
+    dialog = open_shortcut();
+    dialog->Click(ShortcutCommand::Remove, 1);
+    Check(!dialog->can_save() && !dialog->warning().empty() && dialog->can_undo(),
+          "an old malformed key blocks Save without dropping the draft");
+    dialog->Click(ShortcutCommand::Undo);
+    dialog->Click(ShortcutCommand::Remove, 0);
+    Check(dialog->bindings() == ShortcutList{"F8"} && dialog->can_save(),
+          "removing the unsupported key fixes the draft");
+    CloseTextEntry();
+
+    ShortcutList distinct;
+    for (const auto* modifier : {"CTRL-", "ALT-", "SHIFT-", "CMD-", "WIN-"})
+      for (int number = 1; number <= 12; ++number)
+        distinct.push_back(std::string(modifier) + "F" + std::to_string(number));
+    Check(replace(action, distinct), "prepare a long list of different shortcuts");
+    dialog = open_shortcut();
+    Check(!dialog->can_add(), "an oversized list cannot grow");
+    dialog->Click(ShortcutCommand::Remove, 0);
+    Check(dialog->can_add(), "a long list can replace a removed shortcut");
+    dialog->Click(ShortcutCommand::Type);
+    dialog->Click(ShortcutCommand::Submit, 0, "CTRL-F13");
+    distinct.erase(distinct.begin());
+    distinct.push_back("CTRL-F13");
+    Check(dialog->bindings() == distinct && !dialog->can_add(), "a replacement respects the opening size");
+    save_shortcut();
+    Check(Shortcut::Read(action).alternatives == distinct, "Save keeps the rest of the oversized list");
 
     std::string oversized = "F8";
     for (size_t count = 1; count < ShortcutBindingDisplayLimit + 2; ++count)

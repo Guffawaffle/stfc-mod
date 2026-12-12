@@ -25,13 +25,13 @@ public:
   }
   bool Current() const
   { return observed_.state.known() && owner_.IsCurrent(observed_); }
-  const ShortcutList& bindings() const
+  const ShortcutList& original() const
   {
     static const ShortcutList empty;
-    if (desired_)
-      return *desired_;
     return observed_.state.known() ? *observed_.state.value : empty;
   }
+  const ShortcutList& bindings() const
+  { return desired_ ? *desired_ : original(); }
   ShortcutStage Stage(std::size_t index, std::optional<std::string> replacement)
   {
     const auto& current = bindings();
@@ -79,7 +79,8 @@ public:
     if (!desired_)
       return Outcome::Suppressed;
     const auto result = owner_.SetFromUser(*desired_, observed_).outcome;
-    Cancel();
+    if (result != Outcome::Rejected || !Current())
+      Cancel();
     return result;
   }
   void Cancel()

@@ -284,8 +284,10 @@ int main()
           "saving a deletion preserves every alternative past the display limit");
     large.Begin();
     large.Stage(large.bindings().size(), "F9");
-    Check(large.Apply() == Outcome::Rejected && !large.CanUndo() && oversized.size() == 999,
-          "a rejected oversized addition neither publishes nor leaves a live Undo");
+    Check(large.Apply() == Outcome::Rejected && large.CanUndo() && oversized.size() == 999,
+          "a rejected oversized addition preserves the editable draft without writing");
+    large.Undo();
+    Check(!large.Changed() && large.bindings() == oversized, "rejected addition can be undone in place");
   }
   ShortcutCapture       capture;
   ShortcutCapture::Keys held{}, down{};

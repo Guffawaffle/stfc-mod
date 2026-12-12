@@ -269,10 +269,10 @@ namespace
     bool can_undo() const override
     { return draft_.CanUndo(); }
     bool can_add() const override
-    { return bindings().size() < ShortcutBindingDisplayLimit; }
+    { return ShortcutCountFitsEdit(draft_.original().size(), bindings().size() + 1); }
     bool can_save() const override
     {
-      if (typing() || recording() || duplicate_ || !Current())
+      if (typing() || recording() || invalid_ || !Current())
         return false;
       if (draft_.Changed())
         return true;
@@ -287,7 +287,7 @@ namespace
 
     void Click(ShortcutCommand command, size_t index, std::string_view text) override
     {
-      if (!Current())
+      if (!CheckCurrent())
         return;
       if (command == ShortcutCommand::Stop) {
         typing_ = false;
@@ -316,7 +316,7 @@ namespace
 
     void Frame() override
     {
-      if (!recording_ || !Current())
+      if (!recording_ || !CheckCurrent())
         return;
       if (const auto candidate = recording_->Sample()) {
         recording_.reset();
@@ -333,7 +333,8 @@ namespace
       }
       const auto result = draft_.Changed() ? draft_.Apply() : editor_.state.RetrySave(editor_.state.Observe()).outcome;
       if (result != Outcome::AppliedVerified && result != Outcome::Unchanged) {
-        warning_ = "Could not apply these keys. Close and reopen this dialog.";
+        warning_ = draft_.Current() ? "Could not apply these keys. Check the list or undo your last edit."
+                                    : "Could not apply these keys. Close and reopen this dialog.";
         return false;
       }
       Cancel();
@@ -347,6 +348,16 @@ namespace
     }
 
   private:
+    bool CheckCurrent()
+    {
+      if (Current())
+        return true;
+      recording_.reset();
+      typing_  = false;
+      warning_ = "These shortcuts changed. Close and reopen this dialog.";
+      return false;
+    }
+
     void Add(std::string_view text)
     {
       const auto chord = KeyChord::ParseExact(text);
@@ -364,15 +375,21 @@ namespace
     void CheckConflicts()
     {
       warning_.clear();
-      duplicate_ = false;
+      invalid_ = false;
       // Existing TOML duplicates can survive a pure deletion. Replace rejects
       // them for every other edit, so keep the draft editable until resolved.
-      if (draft_.Changed() && !IsDeletionOf(Shortcut::Read(editor_.info.action).alternatives, bindings())) {
+      if (draft_.Changed()) {
+        const bool                           deleting = IsDeletionOf(draft_.original(), bindings());
         std::unordered_set<std::string_view> seen;
         for (const auto& key : bindings()) {
-          if (!seen.insert(key).second) {
-            duplicate_ = true;
-            warning_   = "Remove the extra " + key + " before saving.";
+          if (!KeyChord::ParseExact(key)) {
+            invalid_ = true;
+            warning_ = "Remove the unsupported shortcut " + key + " before saving.";
+            return;
+          }
+          if (!deleting && !seen.insert(key).second) {
+            invalid_ = true;
+            warning_ = "Remove the extra " + key + " before saving.";
             return;
           }
         }
@@ -393,8 +410,8 @@ namespace
     ShortcutDraft            draft_;
     native::PageVisitToken   visit_;
     std::optional<Recording> recording_;
-    bool                     typing_    = false;
-    bool                     duplicate_ = false;
+    bool                     typing_  = false;
+    bool                     invalid_ = false;
     std::string              warning_;
   };
 

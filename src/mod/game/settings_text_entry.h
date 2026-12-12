@@ -152,9 +152,22 @@ inline bool RestoreBoolean(il2cpp::Object* object, bool previous, bool navigatio
 struct SettingsTextEntrySurface {
   il2cpp::GcHandle        object, owner, input, status, scroll, back, navigation, native_mount;
   static constexpr size_t kSlots = 4;
-  enum ButtonId : size_t { Save, Cancel, AddKeys, DefaultKeys, UndoKeys, Previous, Next, RemoveKey };
+  enum ButtonId : size_t {
+    Save,
+    Cancel,
+    AddKeys,
+    DefaultKeys,
+    UndoKeys,
+    StopRecording,
+    TypeKeys,
+    SubmitKeys,
+    StopTyping,
+    Previous,
+    Next,
+    RemoveKey
+  };
   struct ButtonView {
-    il2cpp::GcHandle object, control, label, token;
+    il2cpp::GcHandle object, control, token;
   };
   std::array<ButtonView, RemoveKey + kSlots> buttons;
   struct {
@@ -303,8 +316,7 @@ struct SettingsTextEntrySurface {
     auto& view   = buttons[index];
     view.object  = std::move(child.root);
     view.control = il2cpp::GcHandle::Strong(button);
-    view.label =
-        il2cpp::GcHandle::Strong(Label(child.rect, font, "Label", {size.x - 8, size.y - 4}, {0, 0}, font_size, title));
+    Label(child.rect, font, "Label", {size.x - 8, size.y - 4}, {0, 0}, font_size, title);
     view.token = il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsEditorToken>());
     BindClick(button, view.token.Get<SettingsEditorToken>(), callback);
     Checked<"SetActive", void(bool)>(child.object, true);
@@ -335,6 +347,12 @@ struct SettingsTextEntrySurface {
     Button(panel, font, Next, ">", 286, 34, callback, {48, 36}, blue, 22);
     Button(panel, font, AddKeys, "ADD KEYS", -210, -60, callback, {196, 40}, blue, 22);
     Button(panel, font, DefaultKeys, "USE DEFAULT", 0, -60, callback, {196, 40}, blue, 22);
+    // Give each mode its own click targets. A press started before Escape
+    // must never become a click on the action that takes its place.
+    Button(panel, font, StopRecording, "STOP", -210, -60, callback, {196, 40}, blue, 22);
+    Button(panel, font, TypeKeys, "TYPE KEYS", 0, -60, callback, {196, 40}, blue, 22);
+    Button(panel, font, SubmitKeys, "ADD", -210, -60, callback, {196, 40}, blue, 22);
+    Button(panel, font, StopTyping, "STOP", 0, -60, callback, {196, 40}, blue, 22);
     Button(panel, font, UndoKeys, "UNDO", 210, -60, callback, {196, 40}, blue, 22);
     Button(panel, font, Cancel, "CANCEL", -161, -123, callback, {304, 51}, blue, 26);
     Button(panel, font, Save, "SAVE", 161, -123, callback, {304, 51}, {.05f, .61f, .18f, 1}, 26);
@@ -377,13 +395,20 @@ struct SettingsTextEntrySurface {
                             : recording ? "Press Esc to stop, or choose Type keys."
                                         : help);
     set_text(shortcut.warning, dialog.warning());
-    for (auto index : {Previous, Next})
-      Checked<"SetActive", void(bool)>(buttons[index].object.Get<unity::GameObject>(), last && !busy);
+    auto show = [&](ButtonId index, bool visible) {
+      Checked<"SetActive", void(bool)>(buttons[index].object.Get<unity::GameObject>(), visible);
+    };
+    show(Previous, last && !busy);
+    show(Next, last && !busy);
     enable(Previous, shortcut.page > 0);
     enable(Next, shortcut.page < last);
-    set_text(buttons[AddKeys].label, recording ? "STOP" : typing ? "ADD" : "ADD KEYS");
-    set_text(buttons[DefaultKeys].label, recording ? "TYPE KEYS" : typing ? "STOP" : "USE DEFAULT");
-    enable(AddKeys, busy || dialog.can_add());
+    show(AddKeys, !busy);
+    show(DefaultKeys, !busy);
+    show(StopRecording, recording);
+    show(TypeKeys, recording);
+    show(SubmitKeys, typing);
+    show(StopTyping, typing);
+    enable(AddKeys, dialog.can_add());
     enable(UndoKeys, !busy && dialog.can_undo());
     enable(Save, dialog.can_save());
   }
@@ -391,18 +416,21 @@ struct SettingsTextEntrySurface {
   void ShortcutClick(mod_settings::ShortcutDialog& dialog, size_t index)
   {
     using enum mod_settings::ShortcutCommand;
-    if (index == AddKeys) {
-      if (dialog.typing())
-        dialog.Click(Submit, 0, Read());
-      else
-        dialog.Click(dialog.recording() ? Stop : Add);
-    } else if (index == DefaultKeys) {
-      if (dialog.recording()) {
+    if (dialog.recording()) {
+      if (index == StopRecording || index == TypeKeys) {
         dialog.Click(Stop);
-        dialog.Click(Type);
-      } else {
-        dialog.Click(dialog.typing() ? Stop : UseDefault);
+        if (index == TypeKeys)
+          dialog.Click(Type);
       }
+    } else if (dialog.typing()) {
+      if (index == SubmitKeys)
+        dialog.Click(Submit, 0, Read());
+      else if (index == StopTyping)
+        dialog.Click(Stop);
+    } else if (index == AddKeys) {
+      dialog.Click(Add);
+    } else if (index == DefaultKeys) {
+      dialog.Click(UseDefault);
     } else if (index == UndoKeys) {
       dialog.Click(Undo);
     } else if (index >= RemoveKey && index < RemoveKey + kSlots) {
