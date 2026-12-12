@@ -38,7 +38,7 @@ std::filesystem::path   MaintenanceInstallation();
 InstallationObservation ObserveInstallation(const std::filesystem::path& game_directory);
 struct MaintenanceResult {
   std::string message;
-  bool        changed = false, cancelled = false;
+  bool        changed = false, cancelled = false, ok = true;
 };
 // Verifies the selected payload before presenting the shared session review.
 // Same-version and explicitly selected older releases use this repair path.

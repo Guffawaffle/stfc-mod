@@ -46,8 +46,9 @@ struct ModUpdateFeedback: Equatable {
   var technical: String? = nil
   var errorCode: Int? = nil
   var errorDomain: String? = nil
+  var choiceID: String? = nil
 
-  static func failure(_ stage: Stage, target: String? = nil, error: Error) -> Self {
+  static func failure(_ stage: Stage, target: String? = nil, choiceID: String? = nil, error: Error) -> Self {
     let knownTarget = target.flatMap { safeTag($0) }
     let version = knownTarget.map { String($0.dropFirst()) }
     let subject = version ?? "the update"
@@ -76,7 +77,17 @@ struct ModUpdateFeedback: Equatable {
     let native = error as NSError
     let domain = [NSURLErrorDomain, NSCocoaErrorDomain, NSPOSIXErrorDomain].contains(native.domain) ? native.domain : nil
     return Self(heading: heading, message: message, stage: stage, target: knownTarget,
-      technical: error.localizedDescription, errorCode: domain == nil ? nil : native.code, errorDomain: domain)
+      technical: error.localizedDescription, errorCode: domain == nil ? nil : native.code, errorDomain: domain,
+      choiceID: choiceID)
+  }
+
+  func forSelection(_ choice: ModUpdateMaintenanceChoice?) -> Self {
+    guard let choiceID, choiceID != choice?.id else { return self }
+    switch choice {
+    case .published?: return Self(heading: "Version selected", message: "Download the selected version to continue.")
+    case .saved?: return Self(heading: "Saved version selected", message: "Restore the selected version when you’re ready.")
+    case nil: return Self(heading: "Choose a version", message: "Check for updates, or choose a version in More options.")
+    }
   }
 
   private static func safeTag(_ tag: String) -> String? {
@@ -633,9 +644,12 @@ enum ModUpdateMaintenanceChoice: Equatable, Identifiable, Sendable {
     // The v2.9.0 release candidates already contain the unified launcher.
     return version.legacy || version.numbers.lexicographicallyPrecedes(firstUnifiedStable.numbers)
   }
+  static func publishedID(tag: String, channel: ModUpdateChannel) -> String {
+    "release:" + channel.rawValue + ":" + tag
+  }
   var id: String {
     switch self {
-    case .published(let release): return "release:" + release.channel.rawValue + ":" + release.tag
+    case .published(let release): return Self.publishedID(tag: release.tag, channel: release.channel)
     case .saved(let backup): return "saved:" + backup.id
     }
   }
@@ -667,7 +681,7 @@ enum ModUpdateMaintenanceChoice: Equatable, Identifiable, Sendable {
   var sourceText: String {
     switch self {
     case .published(let release):
-      return release.publishedAt.isEmpty ? "Published release · downloads when you choose to install."
+      return release.publishedAt.isEmpty ? "Published release · download needed."
         : "Published: " + release.publishedAt
     case .saved: return "Signed backup on this Mac · no download needed."
     }
@@ -1274,7 +1288,7 @@ enum ModUpdateSystem {
     let choices = try recoveryChoices(app, game: game)
     if let expected {
       guard choices.contains(expected) else {
-      throw ModUpdateFailure("The launcher, selected game or saved version changed. Choose the saved version again before restoring.")
+        throw ModUpdateFailure("The launcher, selected game or saved version changed. Choose the saved version again before restoring.")
       }
       return expected
     }
@@ -1560,14 +1574,8 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     return candidate.version < installed
   }
 
-  private func report(_ status: String, _ details: String) {
-    feedback = ModUpdateFeedback(heading: status, message: details)
-  }
-
-  func selectedVersionChanged(_ tag: String?) {
-    guard let attempted = feedback.target, attempted != tag else { return }
-    report("Choose a version", tag == nil ? "Check for updates, or choose a version in More options."
-                                         : "Download the selected version to continue.")
+  private func report(_ status: String, _ details: String, choiceID: String? = nil) {
+    feedback = ModUpdateFeedback(heading: status, message: details, choiceID: choiceID)
   }
 
   func cancel() {
@@ -1736,6 +1744,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     guard let selection = requested else {
       report("Select a release", "Refresh recent releases and choose one of the displayed signed release choices."); return
     }
+    let choiceID = ModUpdateMaintenanceChoice.publishedID(tag: tag, channel: selection.channel)
     busy = true; defer { busy = false; progress = nil }
     checkSucceeded = false
     cancelRequested = false
@@ -1748,11 +1757,11 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       candidate = try ModUpdateCandidate.read(await metadata(manifest), tag: tag, channel: selection.channel)
       do { try await captureCurrentBinding(gameApp: gameApp) }
       catch { applyProblem = error.localizedDescription; trustedTeam = nil }
-      let action = rollbackSelected ? "This selects an older release explicitly." : "Same-version reinstall is supported."
       let preview = selection.channel == .pre ? "This is a prerelease for testing. " : ""
-      report("Reinstall selected · \(ModUpdateCandidate.displayTag(tag, channel: selection.channel))", "\(preview)\(action) Download to verify the complete launcher before confirming installation.")
-    } catch is CancellationError { report("Selection cancelled", "The installed launcher is unchanged.") }
-    catch { feedback = .failure(.check, target: tag, error: error) }
+      report("Version selected · \(ModUpdateCandidate.displayTag(tag, channel: selection.channel))",
+        "\(preview)Download this version when you’re ready.", choiceID: choiceID)
+    } catch is CancellationError { report("Selection cancelled", "The installed launcher is unchanged.", choiceID: choiceID) }
+    catch { feedback = .failure(.check, target: tag, choiceID: choiceID, error: error) }
   }
 
   func check(gameApp: URL?, unifiedLauncher: Bool = false) async {
@@ -1801,6 +1810,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
 
   func download() async {
     guard !busy, !installed, let candidate else { return }
+    let choiceID = ModUpdateMaintenanceChoice.publishedID(tag: candidate.tag, channel: candidate.channel)
     busy = true; defer { busy = false; progress = nil }
     cancelRequested = false
     report("Downloading \(candidate.tag)…", "You can keep playing while the download runs."); progress = 0
@@ -1816,9 +1826,11 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       // in the shared picker without changing the automatic update subscription.
       if candidate.channel == .pre { includePrereleases = true }
       report(applyProblem.isEmpty ? "Ready to install \(candidate.tag)" : "Couldn’t prepare this installation",
-        applyProblem.isEmpty ? "Choose Install when you’re ready." : applyProblem)
-    } catch is CancellationError { report("Download cancelled", "Choose the update again when you’re ready.") }
-    catch { feedback = .failure(stage, target: candidate.tag, error: error) }
+        applyProblem.isEmpty ? "The download has been checked. You can install it when you’re ready." : applyProblem,
+        choiceID: choiceID)
+    } catch is CancellationError {
+      report("Download cancelled", "Choose the update again when you’re ready.", choiceID: choiceID)
+    } catch { feedback = .failure(stage, target: candidate.tag, choiceID: choiceID, error: error) }
   }
 
   static func gameCloseProblem(_ game: URL) -> String? {
@@ -1876,7 +1888,11 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
         technical: result.recoveryWarning.isEmpty ? nil : result.recoveryWarning)
       try? await Task.detached { try prepared.workspace.removeIfOwned() }.value
       self.prepared = nil
-    } catch { feedback = .failure(.install, target: prepared.release.tag, error: error) }
+    } catch {
+      feedback = .failure(.install, target: prepared.release.tag,
+        choiceID: ModUpdateMaintenanceChoice.publishedID(tag: prepared.release.tag, channel: prepared.release.channel),
+        error: error)
+    }
   }
 
   func restore(_ selection: ModUpdateRecoveryChoice, resolveGame: @escaping @MainActor () throws -> URL) async {
@@ -1901,7 +1917,8 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
         technical: result.recoveryWarning.isEmpty ? nil : result.recoveryWarning)
     } catch {
       recoveryProblem = error.localizedDescription
-      feedback = .failure(.restore, target: selection.tag, error: error)
+      feedback = .failure(.restore, target: selection.tag, choiceID: ModUpdateMaintenanceChoice.saved(selection).id,
+        error: error)
     }
   }
 
@@ -1952,6 +1969,7 @@ struct ModUpdatePanel: View {
       includePrereleases: update.includePrereleases)
   }
   private var selectedChoice: ModUpdateMaintenanceChoice? { choices.first { $0.id == selectedChoiceID } }
+  private var feedback: ModUpdateFeedback { update.feedback.forSelection(selectedChoice) }
   private var selectedDownloadReady: Bool {
     guard let choice = selectedChoice, case .published = choice, let candidate = update.candidate else { return false }
     return update.inspected && candidate.tag == choice.tag && candidate.channel == choice.channel
@@ -1967,8 +1985,8 @@ struct ModUpdatePanel: View {
       let action = choice.actionLabel(installedTag: update.installedTag, installedChannel: update.channel)
       return action == "Update" ? "Install update" : action
     }
-    if update.feedback.target == choice.tag,
-      update.feedback.stage == .download || update.feedback.stage == .verify { return "Download again" }
+    if feedback.target == choice.tag,
+      feedback.stage == .download || feedback.stage == .verify { return "Download again" }
     return "Download version"
   }
   private var primaryEnabled: Bool {
@@ -2037,29 +2055,29 @@ struct ModUpdatePanel: View {
       }
       Divider()
       VStack(alignment: .leading, spacing: 5) {
-        Text(needsGameClosed ? "Quit the game to install the update" : update.status)
+        Text(needsGameClosed ? "Quit the game to install the update" : feedback.heading)
           .font(.headline).accessibilityAddTraits(.updatesFrequently)
         Text(needsGameClosed
           ? "Quit Star Trek Fleet Command. Leave this launcher open, then come back to install."
-          : update.feedback.message)
+          : feedback.message)
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
       HStack {
         Button(action: performSelectedAction) {
           Text(primaryLabel)
         }.disabled(!primaryEnabled).keyboardShortcut(.defaultAction)
-        if update.feedback.stage == .check || update.feedback.stage == .download || update.feedback.stage == .verify {
+        if feedback.stage == .check || feedback.stage == .download || feedback.stage == .verify {
           Link("Official downloads", destination: update.officialDownloadsURL)
         }
       }
-      if let technical = update.feedback.technical {
+      if let technical = feedback.technical {
         DisclosureGroup("Technical details") {
           VStack(alignment: .leading, spacing: 6) {
             ScrollView {
               Text(verbatim: technical).font(.caption).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 74)
-            if let support = update.feedback.supportText(runningTag: update.installedTag) {
+            if let support = feedback.supportText(runningTag: update.installedTag) {
               Button(copiedDetails ? "Details copied" : "Copy support details") {
                 NSPasteboard.general.clearContents()
                 copiedDetails = NSPasteboard.general.setString(support, forType: .string)
@@ -2115,7 +2133,7 @@ struct ModUpdatePanel: View {
       .receive(on: RunLoop.main)) { _ in
       observeGame()
     }
-    .onChange(of: update.feedback) { _, _ in copiedDetails = false }
+    .onChange(of: feedback) { _, _ in copiedDetails = false }
     .onChange(of: choices) { _, _ in reconcileSelection() }
     .onAppear { reconcileSelection() }
     .alert(restoreSelection.map { "Restore \(ModUpdateCandidate.displayTag($0.tag, channel: $0.backup.release.channel))?" }
@@ -2210,7 +2228,6 @@ struct ModUpdatePanel: View {
           .font(.caption).foregroundStyle(.secondary)
         Picker("Version", selection: Binding(get: { selectedChoiceID }, set: {
           selectedChoiceID = $0; installSelection = nil; restoreSelection = nil; confirmApply = false
-          update.selectedVersionChanged(selectedChoice?.tag)
         })) {
           Text(choices.isEmpty ? "Refresh versions to see choices" : "Choose a version").tag("")
           ForEach(choices) { choice in

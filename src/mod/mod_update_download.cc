@@ -379,7 +379,7 @@ void ConfirmInstall()
 void RestartAllSessions()
 {
 #if _WIN32
-  StartWork(UpdateWork::Restart, "Opening the restart window…", "Choose which games to reopen in STFC Profiles.",
+  StartWork(UpdateWork::Restart, "Opening the restart window…", "See which games will close in STFC Profiles.",
             [] { return windows::OpenSessionRestart(); });
 #endif
 }

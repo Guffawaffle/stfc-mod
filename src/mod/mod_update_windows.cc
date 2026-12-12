@@ -3607,11 +3607,16 @@ static MaintenanceResult RunMaintenanceReinstall(const std::filesystem::path& ga
     const auto version = package.tag.starts_with('v') ? package.tag.substr(1) : package.tag;
     if (result.existing)
       return {"Another window for these games is open. Look for it on the taskbar."};
+    if (operation.applied && (!result.completed || !result.error.empty())) {
+      const auto next = can_reopen
+                            ? " Open STFC Profiles. Use Reopen games if it appears, or start any closed games normally."
+                            : " Start the game normally when you’re ready.";
+      return {.message = version + " is installed. The update window couldn’t finish." + next
+                         + (result.error.empty() ? "" : "\r\n\r\nDetails for support\r\n" + result.error),
+              .changed = true,
+              .ok      = false};
+    }
     if (!result.error.empty()) {
-      if (operation.applied)
-        return {version + " is installed. If any games still need to reopen, choose Reopen games."
-                    + "\r\n\r\nDetails for support\r\n" + result.error,
-                true};
       throw std::runtime_error("The update stopped. Refresh to check which version is installed before trying again."
                                "\r\n\r\nDetails for support\r\n"
                                + result.error);

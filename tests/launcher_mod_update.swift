@@ -423,6 +423,18 @@ import Darwin
       game: recovery.game, backup: backupA, team: recovery.team)
     let localB = ModUpdateRecoveryChoice(current: recovery.current.identity, currentSha256: backupB.sha256,
       game: recovery.game, backup: backupB, team: recovery.team)
+    let publishedA = ModUpdateMaintenanceChoice.published(ModUpdateReleaseChoice(tag: localA.tag,
+      publishedAt: "", recommended: false, channel: localA.backup.release.channel))
+    let publishedB = ModUpdateMaintenanceChoice.published(ModUpdateReleaseChoice(tag: localB.tag,
+      publishedAt: "", recommended: false, channel: localB.backup.release.channel))
+    let readyA = ModUpdateFeedback(heading: "Ready to install A", message: "Choose Install", choiceID: publishedA.id)
+    try require(readyA.forSelection(publishedB).heading == "Version selected"
+      && readyA.forSelection(.saved(localA)).heading == "Saved version selected"
+      && readyA.forSelection(nil).heading == "Choose a version" && readyA.forSelection(publishedA) == readyA,
+      "A verified download is only shown for its exact published choice, even when a saved version has the same tag")
+    let problemA = ModUpdateFeedback.failure(.download, target: localA.tag, choiceID: publishedA.id, error: transferError)
+    try require(problemA.forSelection(publishedB).technical == nil && problemA.forSelection(publishedA) == problemA,
+      "A download failure and its details stay with the attempted version")
     try require(ModUpdateRecoveryChoice.ordered([localB, localA], currentSha256: backupB.sha256).first == localA,
       "Local restore prefers a distinct verified version over identical reinstall bytes")
     let changedTarget = ModUpdateRecoveryChoice(current: recovery.current.identity,

@@ -329,6 +329,14 @@ namespace
             {"details", observed.details}};
   }
 
+  nlohmann::json MaintenanceResultJson(const MaintenanceResult& result)
+  {
+    return {{"ok", result.ok},
+            {"changed", result.changed},
+            {"cancelled", result.cancelled},
+            {result.ok ? "result" : "error", result.message}};
+  }
+
   void MaintenanceOutput(const nlohmann::json& value, bool json, bool allow_dialog = true)
   {
     const std::string text   = (json ? value.dump() : value.dump(2)) + "\r\n";
@@ -556,10 +564,8 @@ int RunMaintenanceCommand(std::wstring_view command)
         return 0;
       }
       const auto result = RestoreMaintenanceBackup(game, selected->identity);
-      MaintenanceOutput(
-          {{"ok", true}, {"changed", result.changed}, {"cancelled", result.cancelled}, {"result", result.message}},
-          json);
-      return 0;
+      MaintenanceOutput(MaintenanceResultJson(result), json);
+      return result.ok ? 0 : 1;
     }
     const auto observation = ObserveInstallation(game);
     if (action == "--status") {
@@ -651,13 +657,10 @@ int RunMaintenanceCommand(std::wstring_view command)
       return 0;
     }
     const auto result = InstallMaintenanceChoice(game, *selected, {}, !reinstall);
-    MaintenanceOutput({{"ok", true},
-                       {"changed", result.changed},
-                       {"cancelled", result.cancelled},
-                       {"result", result.message},
-                       {"target", selected->tag}},
-                      json);
-    return 0;
+    auto       reply   = MaintenanceResultJson(result);
+    reply["target"]    = selected->tag;
+    MaintenanceOutput(reply, json);
+    return result.ok ? 0 : 1;
   } catch (const std::exception& error) {
     MaintenanceOutput({{"ok", false}, {"error", error.what()}}, json);
     return 1;
