@@ -248,11 +248,16 @@ void CompactChoiceClick(auto original, SettingsChoiceDrawerWidget* widget)
       row, visit, [original, saved, visit] { OpenCompactChoice(original, saved->first, saved->second, visit); });
 }
 
+bool MatchesDrawer(SettingsChoiceDrawerController* controller, const CompactChoiceOpening& opening)
+{
+  return controller && (!opening.bound || opening.controller.Get() == controller)
+         && controller->Get<"CanvasContext", SettingsChoiceDrawerData*>() == opening.drawer.Get();
+}
+
 void CompactChoiceDrawerRelease(auto original, SettingsChoiceDrawerController* controller)
 {
   auto& active = CompactChoice().opening;
-  if (ChoiceThread() && active && (!active->bound || active->controller.Get() == controller)
-      && controller->Get<"CanvasContext", SettingsChoiceDrawerData*>() == active->drawer.Get()) {
+  if (ChoiceThread() && active && MatchesDrawer(controller, *active)) {
     RestoreCompactChoiceDrawer(*active);
     active.reset();
   }
@@ -263,8 +268,7 @@ void CompactChoiceDrawerBind(auto original, SettingsChoiceDrawerController* cont
 {
   original(controller);
   auto& active = CompactChoice().opening;
-  if (ChoiceThread() && active
-      && controller->Get<"CanvasContext", SettingsChoiceDrawerData*>() == active->drawer.Get()) {
+  if (ChoiceThread() && active && MatchesDrawer(controller, *active)) {
     active->controller = il2cpp::GcHandle::Weak(controller);
     active->bound      = true;
   }
@@ -272,18 +276,12 @@ void CompactChoiceDrawerBind(auto original, SettingsChoiceDrawerController* cont
 
 void CompactChoiceDrawerSelect(auto original, SettingsChoiceDrawerController* controller, int index, int secondary)
 {
-  // The game has already routed this click to the drawer. A passive canvas above it can still
-  // be first in the global screen stack, so check this opening's visible controller instead.
+  // A drawer can receive a native button click without a visible parent CanvasController.
+  // Only accept the synchronous callback from the controller bound to this exact opening.
   auto&                  active = CompactChoice().opening;
   CompactChoiceSelection selection;
-  if (ChoiceThread() && active && active->bound && controller && active->controller.Get() == controller) {
-    const auto data = controller->TryCall<"get_CanvasContext", SettingsChoiceDrawerData*>();
-    if (data && data.value == active->drawer.Get() && unity::ActiveAndEnabled(controller)
-        && CanvasController::Shows(controller))
-      selection = {controller, index};
-    else
-      spdlog::warn("[NativeSettingsChoiceDrawer] Ignored a selection from a hidden or rebound drawer");
-  }
+  if (ChoiceThread() && active && active->bound && MatchesDrawer(controller, *active))
+    selection = {controller, index};
   struct RestoreSelection {
     CompactChoiceSelection previous;
     ~RestoreSelection()
@@ -429,11 +427,7 @@ void CompactChoiceFrame()
   if (active && active->bound) {
     auto       root       = il2cpp::GcHandle::Strong(active->controller.Get());
     auto*      controller = root.Get<SettingsChoiceDrawerController>();
-    const auto data = unity::Alive(controller) ? controller->TryCall<"get_CanvasContext", SettingsChoiceDrawerData*>()
-                                               : il2cpp::CallResult<SettingsChoiceDrawerData*>{};
-    if (!data || data.value != active->drawer.Get()
-        || ((now >= active->bind_deadline || !IsPageVisitCurrent(active->visit))
-            && !CanvasController::Shows(controller)))
+    if (!unity::Alive(controller) || !MatchesDrawer(controller, *active) || !IsPageVisitCurrent(active->visit))
       active.reset();
   } else if (active && now >= active->bind_deadline) {
     active.reset();
