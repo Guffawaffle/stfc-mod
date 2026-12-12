@@ -21,6 +21,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -29,6 +30,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -200,6 +202,7 @@ private:
 // One stream per wire record type. Player and alliance resources, and active and completed missions, are separate
 // streams because the wire protocol keeps them apart.
 enum class Stream {
+  kAlliance,
   kAway,
   kBattles,
   kBuffs,
@@ -212,6 +215,7 @@ enum class Stream {
   kJobs,
   kActiveMissions,
   kCompletedMissions,
+  kMissionRequirements,
   kOfficers,
   kProfile,
   kResearch,
@@ -219,8 +223,11 @@ enum class Stream {
   kAllianceResources,
   kShips,
   kSlots,
+  kStoreBundles,
   kStoreOffers,
+  kStoreOrders,
   kTech,
+  kTerritories,
   kTraits,
   kCount
 };
@@ -235,6 +242,59 @@ using Snapshot = std::map<json, std::shared_ptr<const json>, RecordKeyLess>;
 
 // Journals are large and only the recent ones matter to a target; older ones are forgotten.
 inline constexpr size_t kRecentBattles = 300;
+inline constexpr size_t kRecentStoreOrders = 300;
+
+// The battle journals one target has acknowledged, kept across sessions so a login does not send it, or fetch from
+// the game server, what it already holds. Most recent last. The fingerprint identifies the endpoint they were
+// delivered to: a target whose URL changed starts over. The bound is twice the journal's own: an id still in the
+// game's header list (the fetch queue and journal store hold kRecentBattles) must not be pruned while the list is
+// full, or it would be fetched and sent again at every login.
+class AckedBattles
+{
+public:
+  static constexpr size_t kMax = 2 * kRecentBattles;
+
+  const std::string& Fingerprint() const
+  { return fingerprint_; }
+  const std::deque<uint64_t>& Ids() const
+  { return ids_; }
+  bool Contains(uint64_t id) const
+  { return set_.contains(id); }
+  // Appends a new id and prunes the oldest beyond kMax; false for one already held, which keeps its place.
+  bool Add(uint64_t id);
+  // Forgets every id and names the endpoint the next ones belong to.
+  void Reset(std::string fingerprint);
+  // Keeps the most recent kMax of `ids`, oldest first.
+  void Restore(std::string fingerprint, const std::vector<uint64_t>& ids);
+
+private:
+  std::string                  fingerprint_;
+  std::deque<uint64_t>         ids_;
+  std::unordered_set<uint64_t> set_;
+};
+using AckedByTarget = std::map<std::string, AckedBattles>;
+
+// A stable name for a target's URL (FNV-1a, 64 bits as 16 hex digits), so that the URL itself is not stored.
+std::string DestinationFingerprint(std::string_view url, std::string_view token = {});
+// The file format: {"version":1,"targets":{"<name>":{"fingerprint":"...","ids":[...]}}}.
+json          AckedToJson(const AckedByTarget& acked);
+AckedByTarget AckedFromJson(const json& document);
+// A missing file is empty without a problem. An unreadable or malformed one is empty, with `problem` set; so is one
+// from a newer version, which also sets `newer` so that the caller does not overwrite it.
+AckedByTarget LoadAcked(const std::filesystem::path& file, std::string& problem, bool& newer);
+// Writes through a temporary file and a rename, so a crash leaves the old file or the new one. False with `problem`.
+bool SaveAcked(const std::filesystem::path& file, const AckedByTarget& acked, std::string& problem);
+
+// The battle ids a session has been told about, newest first, kept so that a target that comes on later can have the
+// ones it lacks fetched. Several message sources report the list and none is known to be complete, so reports are
+// merged, never replaced.
+struct HeaderList {
+  uint64_t              generation = 0;
+  std::vector<uint64_t> ids;
+};
+// Merges a report into the list: its ids come first in their order, followed by the known ones it did not repeat,
+// without duplicates and cut to kRecentBattles. An empty report changes nothing; a new generation starts over.
+void MergeHeaderList(HeaderList& list, uint64_t generation, const std::vector<uint64_t>& ids);
 
 // Full lists establish the initial-sync marker; Replace also prunes entities absent from the list.
 enum class Update { kMerge, kFull, kReplace };
@@ -247,6 +307,7 @@ public:
   void     Reset();
   bool     Apply(Stream stream, RecordSet records, Update mode = Update::kMerge);
   bool     Contains(Stream stream, const json& key) const;
+  std::shared_ptr<const json> Find(Stream stream, const json& key) const;
   uint64_t Generation() const
   { return generation_; }
 
@@ -256,13 +317,12 @@ private:
   // complete list has arrived this session; until then no target can be sent a full baseline.
   struct Collection {
     Snapshot records;
+    std::deque<json> order;
     uint64_t version = 0;
     bool     full    = false;
   };
-  // battle_order_ holds journal keys, oldest first, for pruning to kRecentBattles.
   uint64_t                                                                   generation_ = 0;
   std::array<std::optional<Collection>, static_cast<size_t>(Stream::kCount)> streams_;
-  std::deque<json>                                                           battle_order_;
 };
 
 // One request to one target. `generation` and `revision` are the session and target configuration it was built
@@ -292,6 +352,18 @@ public:
   { return config_; }
   uint64_t Revision() const
   { return revision_; }
+  // The battle journals this target acknowledged, across sessions. Configure drops them when the URL changes.
+  const AckedBattles& Acked() const
+  { return acked_; }
+  // Takes what a file held for this target, once, unless the endpoint differs. Later calls do nothing.
+  void AdoptAcked(const AckedBattles& stored);
+  bool AckedAdopted() const
+  { return acked_adopted_; }
+  // True once after the acknowledged ids changed, for the saver.
+  bool TakeAckedDirty();
+  // True once after something changed what this target lacks: its battle logs came on, its endpoint changed, or its
+  // record was adopted. The battle queue then decides again for the last header list.
+  bool TakeBattleReplay();
 
 private:
   struct Cursor {
@@ -306,6 +378,8 @@ private:
   SyncTargetConfig                                        config_;
   uint64_t                                                revision_ = 0, generation_ = 0;
   size_t                                                  next_ = 0;
+  AckedBattles                                            acked_;
+  bool acked_adopted_ = false, acked_dirty_ = false, battle_replay_ = false;
   std::array<Cursor, static_cast<size_t>(Stream::kCount)> cursors_;
 };
 
@@ -366,7 +440,7 @@ struct Input {
   std::string bytes;
   // Captured on the game thread for owner-qualified Haven map responses and the own profile.
   std::string user_id;
-  // The local player's level, captured with user_id for the own profile: its server record carries level 0.
+  // The local player's level, captured with user_id for the own profile instead of using the record's level.
   int32_t level = 0;
 };
 using Processor = void (*)(const Input&);
@@ -392,12 +466,18 @@ std::optional<Message> Parse(const Input& input, std::string_view about, bool re
 Processor ProcessorFor(EntityGroup::Kind kind);
 void      ProcessRealtimeSlot(const Input& input);
 void      ProcessStoreOffers(const Input& input);
+void      ProcessStoreBundles(const Input& input);
+void      ProcessStoreOrder(const Input& input);
+void      ProcessStoreOrders(const Input& input);
+void      ProcessAllianceLeague(const Input& input);
 // The local player's own record from a UserProfiles response; needs user_id and level.
 void ProcessOwnProfile(const Input& input);
 
 // sync.cc. Publish drops records from an older session.
 void     Publish(Stream stream, RecordSet records, uint64_t generation, Update mode = Update::kMerge);
-bool     HasBattle(uint64_t id, uint64_t generation);
+std::shared_ptr<const json> LoadRecord(Stream stream, const json& key, uint64_t generation);
+bool                        BattleNeeded(uint64_t id, uint64_t generation);
+void                        AdoptBattleAcks(const std::string& name, Delivery& delivery);
 void     FollowSettings();
 uint64_t SessionGeneration();
 // Also copies the request headers, unlike SessionGeneration.
@@ -411,6 +491,7 @@ std::string NewUuid();
 // RunBattleLogs is the battle-log thread and never returns.
 void RunBattleLogs() noexcept;
 void QueueNewBattles(const std::vector<uint64_t>& ids, uint64_t generation);
+void RequeueLastBattles(uint64_t generation);
 void ForgetOldBattleRequests(uint64_t generation);
 void CachePlayerNames(const Input& input);
 void CacheAllianceNames(const Input& input);

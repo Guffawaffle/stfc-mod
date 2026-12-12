@@ -24,21 +24,47 @@ Processor ProcessorFor(EntityGroup::Kind kind)
 }
 void ProcessRealtimeSlot(const Input&) {}
 void ProcessStoreOffers(const Input&) {}
+void          ProcessStoreBundles(const Input&) {}
+void          ProcessStoreOrder(const Input&) {}
+void          ProcessStoreOrders(const Input&) {}
 void ProcessOwnProfile(const Input&) {}
 void CachePlayerNames(const Input&) {}
 void CacheAllianceNames(const Input&) {}
 void RunBattleLogs() noexcept {}
 void UploadTarget(std::weak_ptr<Destination>, std::string) {}
 void ForgetOldBattleRequests(uint64_t) {}
+void          RequeueLastBattles(uint64_t) {}
+AckedByTarget LoadAcked(const std::filesystem::path&, std::string&, bool&)
+{ return {}; }
+bool SaveAcked(const std::filesystem::path&, const AckedByTarget&, std::string&)
+{ return false; }
 void RecordStore::Reset()
 { ++generation_; }
 bool RecordStore::Apply(Stream, RecordSet, Update)
 { return true; }
 bool RecordStore::Contains(Stream, const json&) const
 { return false; }
+std::shared_ptr<const json> RecordStore::Find(Stream, const json&) const
+{ return {}; }
+void Delivery::AdoptAcked(const AckedBattles&) {}
+bool Delivery::TakeAckedDirty()
+{ return false; }
+bool Delivery::TakeBattleReplay()
+{ return false; }
 void Delivery::Configure(const SyncTargetConfig&) {}
 void Delivery::Retire() {}
 } // namespace data_sync
+
+namespace File
+{
+const std::string& BattleAcks()
+{
+  static const std::string unused;
+  return unused;
+}
+std::filesystem::path Path(std::string_view, bool)
+{ return {}; }
+} // namespace File
 
 namespace
 {

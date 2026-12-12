@@ -22,12 +22,13 @@ constexpr std::string_view kDefaultConfig  = "community_patch_settings.toml";
 constexpr std::string_view kDefaultVars    = "community_patch_runtime.vars";
 constexpr std::string_view kDefaultLog     = "community_patch.log";
 constexpr std::string_view kDefaultBattles = "patch_battlelogs_sent.json";
+constexpr std::string_view kDefaultBattleAcks = "community_patch_battlelogs.json";
 
 // Names used by older releases; "path" is their typo.
 constexpr std::string_view kLegacyVars   = "community_path_runtime.vars";
 constexpr std::string_view kLegacyParsed = "community_patch_settings_parsed.toml";
 
-std::string           config_name, vars_name, log_name, battles_name, profile, profile_display_name;
+std::string           config_name, vars_name, log_name, battles_name, battle_acks_name, profile, profile_display_name;
 const std::string     default_config{kDefaultConfig};
 std::filesystem::path profile_path;
 std::filesystem::path admitted_directory;
@@ -123,6 +124,7 @@ void Init()
     vars_name            = ToUtf8(admitted_directory / "runtime.toml");
     log_name             = ToUtf8(admitted_directory / "logs" / "community-mod.log");
     battles_name         = ToUtf8(admitted_directory / "logs" / "battles.log");
+    battle_acks_name     = ToUtf8(admitted_directory / "battle-acks.json");
     profile              = profile_launch::Id();
     profile_display_name = profile_launch::DisplayName();
     return;
@@ -134,6 +136,7 @@ void Init()
     vars_name    = kDefaultVars;
     log_name     = kDefaultLog;
     battles_name = kDefaultBattles;
+    battle_acks_name = kDefaultBattleAcks;
     return;
   }
 
@@ -145,6 +148,7 @@ void Init()
   vars_name    = with_extension(".vars");
   log_name     = with_extension(".log");
   battles_name = with_extension(".json");
+  battle_acks_name = with_extension(".battlelogs.json");
 }
 
 const std::string& Config()
@@ -158,6 +162,9 @@ const std::string& Log()
 
 const std::string& Battles()
 { return battles_name; }
+
+const std::string& BattleAcks()
+{ return battle_acks_name; }
 
 const std::string& DefaultConfig()
 { return default_config; }

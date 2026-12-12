@@ -9,6 +9,7 @@
 #include "sync/input_queue.h"
 
 #include "features/features.h"
+#include "file.h"
 
 #include "game/app.h"
 #include "game/server.h"
@@ -16,6 +17,7 @@
 #include <il2cpp/hook.h>
 #include <il2cpp/il2cpp.h>
 
+#include <set>
 #include <thread>
 #include <utility>
 
@@ -175,7 +177,14 @@ namespace
     return true;
   }
 
-  void HandlePlatformResponse(PlatformServiceResponse* response) noexcept
+  void ProcessStoreOffersAndBundles(const Input& input)
+  {
+    ProcessStoreOffers(input);
+    if (OrdinarySessionOpen(input.generation))
+      ProcessStoreBundles(input);
+  }
+
+  void HandlePlatformResponse(PlatformServiceResponse* response, const SyncConfig& options) noexcept
   {
     const auto generation = SessionGeneration();
     if (!OrdinarySessionOpen(generation))
@@ -187,7 +196,23 @@ namespace
               SealOrdinarySession(generation);
               return;
             }
-            if (type.value != PlatformEntityGroup::Kind::StoreOffers)
+            using Kind        = PlatformEntityGroup::Kind;
+            Processor process = nullptr;
+            if (type.value == Kind::StoreOffers) {
+              const bool bundles = options.store_bundles || options.store_orders;
+              if (options.store_offers && bundles)
+                process = ProcessStoreOffersAndBundles;
+              else if (options.store_offers)
+                process = ProcessStoreOffers;
+              else if (bundles)
+                process = ProcessStoreBundles;
+            } else if (options.store_orders) {
+              if (type.value == Kind::OrderVirtualGood)
+                process = ProcessStoreOrder;
+              else if (type.value == Kind::OrdersVirtualGood)
+                process = ProcessStoreOrders;
+            }
+            if (!process)
               return;
             const auto group = entity_group->TryGroup();
             if (!group) {
@@ -203,7 +228,7 @@ namespace
             }
             const auto bytes = payload.value.bytes;
             Submit(generation, bytes.size(), 0, true,
-                   [&] { return Job{ProcessStoreOffers, false, {generation, {bytes.begin(), bytes.end()}}}; });
+                   [&] { return Job{process, false, {generation, {bytes.begin(), bytes.end()}}}; });
           }))
         SealOrdinarySession(generation);
     } catch (...) {
@@ -255,9 +280,11 @@ namespace
       if (OrdinarySessionOpen(generation) && service_response && service_response->Is<ServiceResponse>()) {
         if (!VisitEntityGroups<EntityGroup>(service_response, HandleEntityGroup))
           SealOrdinarySession(generation);
-      } else if (service_response && Config::Sync::Get()->options.store_offers) {
-        if (auto* platform = service_response->As<PlatformServiceResponse>())
-          HandlePlatformResponse(platform);
+      } else if (OrdinarySessionOpen(generation) && service_response) {
+        const auto config = Config::Sync::Get();
+        if (config->options.store_offers || config->options.store_bundles || config->options.store_orders)
+          if (auto* platform = service_response->As<PlatformServiceResponse>())
+            HandlePlatformResponse(platform, config->options);
       }
     } catch (...) {
       SealOrdinarySession(generation);
@@ -359,6 +386,61 @@ namespace
       return false;
     }
   }
+
+  // --- Acknowledged battle journals ---
+
+  // The file the acknowledged journals persist in. `io` serializes reading and writing it and is taken before the
+  // state mutex, never after. The game thread records removals under the state mutex. Upload threads adopt saved
+  // acknowledgements, and a single background writer persists the file even after the last uploader retires.
+  //
+  // Known limits, all of which only ever cost a replay: two game processes in one folder overwrite each other's
+  // record, the file is renamed into place without a flush to disk, and acknowledgements from the last second or two
+  // before the game exits are not written.
+  struct BattleAckFile {
+    std::mutex            io;
+    bool                  loaded  = false;
+    bool                  failing = false;
+    bool                  retry   = false;
+    std::set<std::string> removed;
+    bool                  read_only = false;
+    AckedByTarget         stored;
+    Clock::time_point     saved_at{};
+    std::chrono::seconds  wait{1};
+  };
+  BattleAckFile& AckFile()
+  {
+    static auto& file = *new BattleAckFile; // Leaked, like the threads that use it.
+    return file;
+  }
+
+  // Reads the file once. Missing, unreadable or malformed means empty: every journal is replayed, as without the
+  // file. A file from a newer version is left alone for the whole session. Never throws. Holds `io`.
+  void LoadBattleAcks(BattleAckFile& file)
+  {
+    if (std::exchange(file.loaded, true))
+      return;
+    std::string problem;
+    bool        newer = false;
+    try {
+      file.stored = LoadAcked(File::Path(File::BattleAcks()), problem, newer);
+    } catch (...) {
+      file.stored = {};
+      problem     = "the file could not be read";
+    }
+    file.read_only = newer;
+    if (!problem.empty())
+      logging::Error("load", "battle acknowledgements", "{}; every battle journal will be sent again", problem);
+  }
+
+  // A save that failed is tried again after a wait that doubles up to a minute; the first failure is logged.
+  void NoteBattleAckFailure(BattleAckFile& file, const char* problem)
+  {
+    file.retry = true;
+    file.wait  = file.failing ? std::min(file.wait * 2, std::chrono::seconds(60)) : std::chrono::seconds(2);
+    if (!std::exchange(file.failing, true))
+      logging::Error("save", "battle acknowledgements", "{}; trying again", problem);
+  }
+
 } // namespace
 
 // --- Shared state ---
@@ -394,11 +476,113 @@ void Publish(Stream stream, RecordSet records, uint64_t generation, Update mode)
   state.ready.notify_all();
 }
 
-bool HasBattle(uint64_t id, uint64_t generation)
+std::shared_ptr<const json> LoadRecord(Stream stream, const json& key, uint64_t generation)
 {
   auto&            state = State();
   std::scoped_lock lock(state.mutex);
-  return OrdinarySessionOpen(generation) && state.records.Contains(Stream::kBattles, id);
+  return OrdinarySessionOpen(generation) ? state.records.Find(stream, key) : nullptr;
+}
+
+bool BattleNeeded(uint64_t id, uint64_t generation)
+{
+  auto&            state = State();
+  std::scoped_lock lock(state.mutex);
+  if (!OrdinarySessionOpen(generation) || state.records.Contains(Stream::kBattles, id))
+    return false;
+  // If no target has read its acknowledgement file yet, keep the header and decide again after adoption.
+  for (const auto& [name, destination] : state.targets) {
+    const auto& delivery = destination->delivery;
+    if (!destination->unavailable && delivery.Config().battlelogs && delivery.AckedAdopted()
+        && !delivery.Acked().Contains(id))
+      return true;
+  }
+  return false;
+}
+
+void AdoptBattleAcks(const std::string& name, Delivery& delivery)
+{
+  bool replay = false;
+  {
+    auto&            file = AckFile();
+    std::scoped_lock io(file.io);
+    LoadBattleAcks(file);
+    std::scoped_lock   lock(State().mutex);
+    const auto         stored = file.stored.find(name);
+    const AckedBattles empty;
+    delivery.AdoptAcked(stored != file.stored.end() && !file.removed.contains(name) ? stored->second : empty);
+    replay = delivery.TakeBattleReplay();
+  }
+  if (replay)
+    RequeueLastBattles(SessionGeneration());
+}
+
+// At most one write a second, however many journals were acknowledged in between: a login acknowledges hundreds.
+// Never throws: a failure is retried later.
+static void FlushBattleAcks()
+{
+  auto&            file = AckFile();
+  std::unique_lock io(file.io, std::try_to_lock);
+  if (!io.owns_lock())
+    return;
+  const auto now = Clock::now();
+  if (now - file.saved_at < file.wait)
+    return;
+  try {
+    LoadBattleAcks(file);
+    if (file.read_only)
+      return;
+    AckedByTarget snapshot;
+    bool          dirty = file.retry;
+    {
+      auto&            state = State();
+      std::scoped_lock lock(state.mutex);
+      dirty |= !file.removed.empty();
+      for (const auto& [name, target] : state.targets) {
+        auto& delivery = target->delivery;
+        dirty |= delivery.TakeAckedDirty();
+        const auto before = file.stored.find(name);
+        if (!delivery.AckedAdopted() && before != file.stored.end() && !file.removed.contains(name))
+          snapshot.emplace(name, before->second);
+        else if (!delivery.Acked().Ids().empty())
+          snapshot.emplace(name, delivery.Acked());
+      }
+      // An I/O failure must not re-introduce a retired target on a later adoption.
+      for (const auto& name : file.removed)
+        file.stored.erase(name);
+      file.removed.clear();
+    }
+    if (!dirty)
+      return;
+    std::string problem;
+    file.saved_at = now;
+    if (!SaveAcked(File::Path(File::BattleAcks(), true), snapshot, problem))
+      return NoteBattleAckFailure(file, problem.c_str());
+    // What the file holds now. A target removed from the settings is gone from it, so one added again later starts
+    // without a record and is replayed everything.
+    file.stored  = std::move(snapshot);
+    file.retry   = false;
+    file.failing = false;
+    file.wait    = std::chrono::seconds(1);
+  } catch (...) {
+    file.saved_at = now;
+    NoteBattleAckFailure(file, "the file could not be written");
+  }
+}
+
+static void StartBattleAckWriter()
+{
+  static const bool started = [] {
+    std::thread([] {
+      auto& state = State();
+      for (;;) {
+        FlushBattleAcks();
+        std::unique_lock lock(state.mutex);
+        state.ready.wait_for(lock, std::chrono::seconds(1));
+      }
+    }).detach();
+    return true;
+  }();
+  (void)started;
 }
 
 // Starts, reconfigures and retires target threads to match [sync] after a settings reload. Runs every frame, so
@@ -428,7 +612,10 @@ void FollowSettings()
   const auto                                 config = Config::Sync::Get();
   if (applied == config)
     return;
-  auto& state = State();
+  if (!config->targets.empty())
+    StartBattleAckWriter();
+  auto& state   = State();
+  bool  requeue = false;
   {
     std::scoped_lock lock(state.mutex);
     // Dropping the registry's reference ends the target's thread after its current request (see UploadTarget).
@@ -436,12 +623,16 @@ void FollowSettings()
       if (config->targets.contains(entry.first))
         return false;
       entry.second->delivery.Retire();
+      AckFile().removed.insert(entry.first);
       return true;
     });
     for (const auto& [name, options] : config->targets) {
       if (const auto found = state.targets.find(name); found != state.targets.end()) {
-        if (!found->second->unavailable)
-          found->second->delivery.Configure(options);
+        if (!found->second->unavailable) {
+          auto& delivery = found->second->delivery;
+          delivery.Configure(options);
+          requeue |= delivery.AckedAdopted() && delivery.TakeBattleReplay();
+        }
         continue;
       }
       auto target = std::make_shared<Destination>();
@@ -451,6 +642,8 @@ void FollowSettings()
     }
   }
   applied = config;
+  if (requeue)
+    RequeueLastBattles(SessionGeneration());
   state.ready.notify_all();
 }
 

@@ -111,6 +111,16 @@ template <typename T> il2cpp::Array<T*>* FindObjectsOfType(bool include_inactive
   return type ? UnityObject::Class::Call<"FindObjectsOfType", il2cpp::Array<T*>*>(type) : nullptr;
 }
 
+// Includes loaded assets and inactive objects. The managed overload returns Object[].
+template <typename T> il2cpp::Array<il2cpp::Object*>* FindObjectsOfTypeAll()
+{
+  using Resources  = il2cpp::Class<"UnityEngine.CoreModule", "UnityEngine", "Resources">;
+  auto*      type  = T::Class::TypeObject();
+  const auto found = type ? Resources::TryCall<"FindObjectsOfTypeAll", il2cpp::ArrayObject*>(type)
+                          : il2cpp::CallResult<il2cpp::ArrayObject*>{};
+  return found ? il2cpp::TryReferenceArray<il2cpp::Object*>(found.value).value : nullptr;
+}
+
 // Behaviour.isActiveAndEnabled for any MonoBehaviour. The getter resolves once on Behaviour itself, so bindings
 // resolved on their runtime class, such as Widget`1, can share it. It goes through the managed getter rather than an
 // internal call: Unity 6 registers only get_isActiveAndEnabled_Injected, which takes the native object pointer.
@@ -139,6 +149,8 @@ struct GameObject : il2cpp::Object {
   { return Get<"transform", Transform*>(); }
   void SetActive(bool active)
   { Call<"SetActive">(active); }
+  bool activeSelf()
+  { return Get<"activeSelf", bool>(); }
   // Whether it and every parent are active.
   bool activeInHierarchy()
   { return Get<"activeInHierarchy", bool>(); }
@@ -259,6 +271,10 @@ struct Transform : il2cpp::Object {
   { Call<"SetParent">(parent, worldPositionStays); }
   void SetAsFirstSibling()
   { Call<"SetAsFirstSibling">(); }
+  int32_t GetSiblingIndex()
+  { return Call<"GetSiblingIndex", int32_t>(); }
+  void SetSiblingIndex(int32_t index)
+  { Call<"SetSiblingIndex">(index); }
   // A descendant by slash-separated path below this one, e.g. "Hint/Background".
   Transform* Find(std::string_view path)
   { return Call<"Find", Transform*>(il2cpp::NewString(path)); }
@@ -313,6 +329,14 @@ struct RectTransform : Transform {
   { Set<"offsetMin">(value); }
   void SetOffsetMax(Vector2 value)
   { Set<"offsetMax">(value); }
+  Vector2 anchoredPosition()
+  { return Get<"anchoredPosition", Vector2>(); }
+  void SetAnchoredPosition(Vector2 value)
+  { Set<"anchoredPosition">(value); }
+  Vector2 pivot()
+  { return Get<"pivot", Vector2>(); }
+  Vector2 sizeDelta()
+  { return Get<"sizeDelta", Vector2>(); }
 
   void Place(Vector2 anchor_min, Vector2 anchor_max, Vector2 pivot, Vector2 size, Vector2 position)
   {

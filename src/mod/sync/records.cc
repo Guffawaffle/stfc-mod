@@ -10,10 +10,12 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <map>
 #include <ranges>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 NLOHMANN_JSON_NAMESPACE_BEGIN
 template <typename T> struct adl_serializer<google::protobuf::RepeatedField<T>> {
@@ -47,6 +49,21 @@ namespace
 
   json Seconds(bool has, int64_t seconds)
   { return has ? json(seconds) : json(nullptr); }
+
+  // 1234 not 1234.0, and 14.364 not 14.36400032043457.
+  json ShortNumber(float value)
+  {
+    if (std::trunc(value) == value && std::abs(value) < 9.0e15f)
+      return static_cast<int64_t>(value);
+    char   buffer[32];
+    double widened = value;
+    if (const auto [end, ec] = std::to_chars(std::begin(buffer), std::end(buffer), value); ec == std::errc{}) {
+      // Float from_chars needs macOS 26 in Apple's libc++; the JSON parser reads the shortest form back instead.
+      if (auto parsed = json::parse(std::begin(buffer), end, nullptr, false); parsed.is_number())
+        return parsed;
+    }
+    return widened;
+  }
 
   json AwayAssignment(const pb::AwayAssignmentInstance& instance)
   {
@@ -273,6 +290,83 @@ namespace
     Read<pb::CompletedMissionsResponse>(input, Stream::kCompletedMissions, [](const auto& response, auto& records) {
       for (const auto id : response.completedmissions())
         records[id] = {{"mid", id}};
+    });
+  }
+  // Requirement types: 3 {v: mission id}; 2 {m: module type, v: level}; 7 {min, max}; 8 {f: faction id, v: amount};
+  // 0 and 1 {s: core stat, v}; 4 {h: hull type, v}; 5 {g: grade, v}; 6 {c: component, v}. An unset oneof is {t} only.
+  json Requirement(const pb::MissionRequirement& requirement)
+  {
+    json out{{"t", static_cast<int>(requirement.type())}};
+    switch (requirement.Params_case()) {
+      case pb::MissionRequirement::kAllOfficersCoreStatTotalParams: {
+        const auto& p = requirement.allofficerscorestattotalparams();
+        out.update({{"s", static_cast<int>(p.type())}, {"v", p.value()}});
+        break;
+      }
+      case pb::MissionRequirement::kAtLeastOneOfficerWithCoreStatParams: {
+        const auto& p = requirement.atleastoneofficerwithcorestatparams();
+        out.update({{"s", static_cast<int>(p.type())}, {"v", p.value()}});
+        break;
+      }
+      case pb::MissionRequirement::kStarbaseModuleLevelParams: {
+        const auto& p = requirement.starbasemodulelevelparams();
+        out.update({{"m", p.type()}, {"v", p.value()}});
+        break;
+      }
+      case pb::MissionRequirement::kPreviouslyCompletedMissionParams:
+        out["v"] = requirement.previouslycompletedmissionparams().value();
+        break;
+      case pb::MissionRequirement::kHullTypeParams: {
+        const auto& p = requirement.hulltypeparams();
+        out.update({{"h", static_cast<int>(p.type())}, {"v", p.value()}});
+        break;
+      }
+      case pb::MissionRequirement::kHullGradeParams: {
+        const auto& p = requirement.hullgradeparams();
+        out.update({{"g", p.grade()}, {"v", p.value()}});
+        break;
+      }
+      case pb::MissionRequirement::kComponentValueParams: {
+        const auto& p = requirement.componentvalueparams();
+        out.update({{"c", p.type()}, {"v", ShortNumber(p.value())}});
+        break;
+      }
+      case pb::MissionRequirement::kPlayerLevelRangeParams: {
+        const auto& p = requirement.playerlevelrangeparams();
+        out.update({{"min", p.minvalue()}, {"max", p.maxvalue()}});
+        break;
+      }
+      case pb::MissionRequirement::kFactionStandingParams: {
+        const auto& p = requirement.factionstandingparams();
+        out.update({{"f", p.id()}, {"v", p.amount()}});
+        break;
+      }
+      case pb::MissionRequirement::PARAMS_NOT_SET:
+        break;
+    }
+    return out;
+  }
+  // One record per spec, empty lists too, so a target can tell "needs nothing" from "unseen". Specs are static game
+  // data: the store sends a spec once, and again only when its list changes.
+  void AddRequirements(const google::protobuf::RepeatedPtrField<pb::Mission>& specs, RecordSet& records)
+  {
+    for (const auto& spec : specs) {
+      auto req = json::array();
+      for (const auto& requirement : spec.acceptancerequirements())
+        req.push_back(Requirement(requirement));
+      records[spec.id()] = {{"mid", spec.id()}, {"req", std::move(req)}};
+    }
+  }
+  void ProcessMissionSpecs(const Input& input)
+  {
+    Read<pb::MissionSpecsResponse>(input, Stream::kMissionRequirements, [](const auto& response, auto& records) {
+      AddRequirements(response.missionspecs(), records);
+    });
+  }
+  void ProcessNodeMissions(const Input& input)
+  {
+    Read<pb::NodeMissionsResponse>(input, Stream::kMissionRequirements, [](const auto& response, auto& records) {
+      AddRequirements(response.missionspecs(), records);
     });
   }
   void ProcessOfficers(const Input& input)
@@ -508,20 +602,31 @@ namespace
     }
   }
 
+  // The territory processors, defined with the own alliance they filter by.
+  void ProcessTerritoryStaticData(const Input& input);
+  void ProcessTerritoryAllianceSlots(const Input& input);
+  void ProcessAllTerritoryTakeovers(const Input& input);
+  void ProcessTerritoryTakeover(const Input& input);
+
   // The processor for each response kind.
   struct Route {
     EntityGroup::Kind type;
     Processor         process;
-    // Battle log routes only run while a target wants battle logs.
-    bool battle_logs = false;
+    // Optional routes only claim input when a target has enabled their stream.
+    bool SyncConfig::* enabled = nullptr;
   };
   constexpr Route kRoutes[] = {
       {EntityGroup::Kind::AwayAssignmentsList, ProcessAwayAssignments},
       {EntityGroup::Kind::AwayAssignmentsInstance, ProcessAwayAssignment},
-      {EntityGroup::Kind::BattleResultHeaders, ProcessBattleHeaders, true},
-      {EntityGroup::Kind::UserProfiles, CachePlayerNames, true},
-      {EntityGroup::Kind::AllianceProfiles, CacheAllianceNames, true},
+      {EntityGroup::Kind::BattleResultHeaders, ProcessBattleHeaders, &SyncConfig::battlelogs},
+      {EntityGroup::Kind::UserProfiles, CachePlayerNames, &SyncConfig::battlelogs},
+      {EntityGroup::Kind::AllianceProfiles, CacheAllianceNames, &SyncConfig::battlelogs},
+      {EntityGroup::Kind::AllianceDetails, ProcessAllianceLeague, &SyncConfig::alliance},
       {EntityGroup::Kind::GlobalActiveBuffs, ProcessBuffs},
+      {EntityGroup::Kind::TerritoryStaticData, ProcessTerritoryStaticData, &SyncConfig::territories},
+      {EntityGroup::Kind::TerritoryAllianceSlots, ProcessTerritoryAllianceSlots, &SyncConfig::territories},
+      {EntityGroup::Kind::TerritoryAllTakeovers, ProcessAllTerritoryTakeovers, &SyncConfig::territories},
+      {EntityGroup::Kind::TerritoryTakeover, ProcessTerritoryTakeover, &SyncConfig::territories},
       {EntityGroup::Kind::AllianceGetGameProperties, ProcessAllianceGameProperties},
       {EntityGroup::Kind::StarbaseModules, ProcessStarbaseModules},
       {EntityGroup::Kind::PlanetaryBaseData, ProcessHavenBase},
@@ -532,6 +637,8 @@ namespace
       {EntityGroup::Kind::Jobs, ProcessJobs},
       {EntityGroup::Kind::ActiveMissions, ProcessActiveMissions},
       {EntityGroup::Kind::CompletedMissions, ProcessCompletedMissions},
+      {EntityGroup::Kind::MissionSpecs, ProcessMissionSpecs, &SyncConfig::mission_requirements},
+      {EntityGroup::Kind::NodeMissions, ProcessNodeMissions, &SyncConfig::mission_requirements},
       {EntityGroup::Kind::Officers, ProcessOfficers},
       {EntityGroup::Kind::ResearchTreesState, ProcessResearch},
       {EntityGroup::Kind::Resources, ProcessResources},
@@ -567,6 +674,213 @@ namespace
         if (item.type() == "consumable")
           return &item;
     return nullptr;
+  }
+
+  // The categories the store bundle stream carries, as the game names them.
+  constexpr std::array<std::string_view, 3> kBundleCategories{"refining_materials", "refining_ship_parts",
+                                                              "alliance_games"};
+
+  json BundleItems(const content::ContentItemList& list)
+  {
+    auto items = json::array();
+    for (const auto& item : list.items())
+      items.push_back({{"id", OfferId(item.id())}, {"kind", item.type()}, {"qty", item.quantity()}});
+    return items;
+  }
+
+  // Epoch seconds, or null when the game sends no time or 0.
+  json BundleTime(bool has, int64_t seconds)
+  { return has && seconds > 0 ? json(seconds) : json(nullptr); }
+
+  json StoreBundle(const content::Bundle& bundle)
+  {
+    auto cost = json::array();
+    for (const auto& entry : bundle.cost()) {
+      auto resources = json::array();
+      for (const auto& resource : entry.cost_())
+        resources.push_back({{"rid", OfferId(resource.id())}, {"amount", OfferAmount(resource)}});
+      cost.push_back({{"qty", entry.quantity()}, {"res", std::move(resources)}});
+    }
+    auto requirements = json::array();
+    for (const auto& resource : bundle.requirements())
+      requirements.push_back(
+          {{"type", resource.type()}, {"id", OfferId(resource.id())}, {"amount", OfferAmount(resource)}});
+    auto dynamic = json::array();
+    for (const auto& list : bundle.content().dynamic())
+      dynamic.push_back(BundleItems(list));
+    const auto& details = bundle.offerdetails();
+    const auto  from    = BundleTime(details.has_validfromtimestamp(), details.validfromtimestamp().seconds());
+    const auto  until   = BundleTime(details.has_validuntiltimestamp(), details.validuntiltimestamp().seconds());
+    return {{"bid", bundle.bundleid()},
+            {"sort", bundle.sortorder()},
+            {"cost", std::move(cost)},
+            {"req", std::move(requirements)},
+            {"dynamic", std::move(dynamic)},
+            {"static", BundleItems(bundle.content().static_())},
+            {"uses_left", details.validcount()},
+            {"same_left", details.sameremainingcount()},
+            {"valid_from", from},
+            {"valid_until", until},
+            {"cooldown", details.cooldownconfigured()}};
+  }
+  // The alliance the own profile record listed in this session, kept for ProcessAllianceLeague. Both processors run
+  // on the processing thread, in response order.
+  struct OwnAlliance {
+    uint64_t generation = 0;
+    int64_t  id         = 0;
+  } own_alliance;
+
+  // What this session's territory responses said, kept because the own alliance's territories are assembled from
+  // several of them and they arrive in any order. Static data and takeover windows cover every territory; only the
+  // own alliance's are ever published, and nothing else about the other territories is kept: no owner, no score.
+  struct TerritoryCache {
+    uint64_t generation = 0;
+    // Territory id -> {node_ids, tier, takeover_periods}, from the static data.
+    std::map<int64_t, json> specs;
+    bool                    has_specs = false;
+    // The territory slots of one alliance: territory id -> slot state.
+    int64_t                slots_alliance = 0;
+    std::map<int64_t, int> slots;
+    bool                   has_slots = false;
+    // Territory id -> the last takeover window the game reported, as epoch seconds {start, end}.
+    std::map<int64_t, std::pair<int64_t, int64_t>> windows;
+    // The last own alliance the profile listed in this session, 0 until it listed one.
+    int64_t alliance_seen = 0;
+  } territory_cache;
+
+  TerritoryCache& Territories(uint64_t generation)
+  {
+    if (territory_cache.generation != generation) {
+      territory_cache            = {};
+      territory_cache.generation = generation;
+    }
+    return territory_cache;
+  }
+
+  // One record per territory the own alliance holds or is taking over, replacing the previous set: a territory that
+  // is no longer in it is reported as lost. Nothing is sent until the own alliance is known, its slots have arrived
+  // for that alliance and the static data has been read.
+  void PublishTerritories(uint64_t generation)
+  {
+    const auto& cache = Territories(generation);
+    if (own_alliance.generation != generation || own_alliance.id <= 0 || !cache.has_specs || !cache.has_slots
+        || cache.slots_alliance != own_alliance.id)
+      return;
+    RecordSet records;
+    for (const auto& [id, state] : cache.slots) {
+      const auto spec = cache.specs.find(id);
+      if (spec == cache.specs.end()) {
+        logging::Debug("process", "territory", "not sent: the static data does not list the territory");
+        continue;
+      }
+      // A state this version does not know goes out as its number, so a new one is not lost.
+      const json name   = state == pb::AllianceAssignedTerritorySlot::TERRITORYSLOTSTATE_OWNED      ? json("owned")
+                          : state == pb::AllianceAssignedTerritorySlot::TERRITORYSLOTSTATE_TAKEOVER ? json("takeover")
+                                                                                                    : json(state);
+      auto       record = spec->second;
+      record["territory_id"]  = id;
+      record["state"]         = name;
+      const auto window       = cache.windows.find(id);
+      record["last_takeover"] = window == cache.windows.end()
+                                    ? json(nullptr)
+                                    : json{{"start", window->second.first}, {"end", window->second.second}};
+      records[id]             = std::move(record);
+    }
+    Publish(Stream::kTerritories, std::move(records), generation, Update::kReplace);
+  }
+
+  // The territory the response is about, from the static data: the nodes (systems) it covers, its tier and its
+  // weekly takeover windows (weekday 0 is Sunday, the start hour is UTC).
+  void ProcessTerritoryStaticData(const Input& input)
+  {
+    const auto response = Parse<pb::TerritoriesStaticDataResponse>(input, "territory static data");
+    if (!response)
+      return;
+    auto& cache = Territories(input.generation);
+    for (const auto& [key, territory] : response->territories()) {
+      auto periods = json::array();
+      for (const auto& period : territory.takeoverperiods())
+        periods.push_back({{"weekday", period.weekday()},
+                           {"start_hour_utc", period.starthour()},
+                           {"duration_min", period.duration()},
+                           {"type", period.type()}});
+      // Merged, not replaced: a response that lists fewer territories must not make held ones unknown.
+      cache.specs[territory.territoryid() ? territory.territoryid() : key] = {
+          {"node_ids", territory.nodeids()}, {"tier", territory.tier()}, {"takeover_periods", std::move(periods)}};
+    }
+    cache.has_specs = true;
+    PublishTerritories(input.generation);
+  }
+
+  // The territories one alliance holds or is taking over. Only the own alliance's slots are used.
+  void ProcessTerritoryAllianceSlots(const Input& input)
+  {
+    const auto response = Parse<pb::AllianceTerritorySlotsResponse>(input, "territory alliance slots");
+    if (!response || !response->has_allianceterritoryslots())
+      return;
+    const auto& slots = response->allianceterritoryslots();
+    // Once the own alliance is known another alliance's slots are not even cached.
+    if (own_alliance.generation == input.generation && own_alliance.id > 0 && slots.allianceid() != own_alliance.id)
+      return;
+    auto& cache          = Territories(input.generation);
+    cache.slots_alliance = slots.allianceid();
+    cache.slots.clear();
+    for (const auto& [key, slot] : slots.assignedslots())
+      cache.slots[slot.territoryid()] = static_cast<int>(slot.state());
+    cache.has_slots = true;
+    PublishTerritories(input.generation);
+  }
+
+  // The own profile listed `id` as the own alliance. Leaving the alliance or joining another one ends the old set: the
+  // cached slots go and an empty set replaces the records, so each held territory is reported as lost. Only a change
+  // from an alliance this session has seen counts, so a profile that lists none (or one not yet filled in) at login
+  // removes nothing; the new alliance's own slots, if already read, are kept.
+  void OwnAllianceListed(uint64_t generation, int64_t id)
+  {
+    auto&         cache  = Territories(generation);
+    const int64_t before = std::exchange(cache.alliance_seen, std::max<int64_t>(id, 0));
+    if (before == 0 || before == cache.alliance_seen || cache.slots_alliance == cache.alliance_seen)
+      return;
+    cache.slots.clear();
+    cache.has_slots = false;
+    Publish(Stream::kTerritories, {}, generation, Update::kReplace);
+  }
+
+  // Remembers a takeover window of any territory; its scores are never read. False when it changed nothing.
+  bool RememberTakeover(TerritoryCache& cache, const pb::TerritoryTakeover& takeover)
+  {
+    if (takeover.territoryid() == 0 || !takeover.has_starttime() || !takeover.has_endtime()
+        || takeover.starttime().seconds() <= 0 || takeover.endtime().seconds() <= 0)
+      return false;
+    const std::pair window{takeover.starttime().seconds(), takeover.endtime().seconds()};
+    auto&           known = cache.windows[takeover.territoryid()];
+    if (known == window)
+      return false;
+    known = window;
+    return true;
+  }
+
+  // Every territory's takeover, on the map screen.
+  void ProcessAllTerritoryTakeovers(const Input& input)
+  {
+    const auto response = Parse<pb::AllTerritoryTakeoversResponse>(input, "territory takeovers");
+    if (!response)
+      return;
+    auto& cache   = Territories(input.generation);
+    bool  changed = false;
+    for (const auto& [key, takeover] : response->territorytakeovers())
+      changed |= RememberTakeover(cache, takeover);
+    if (changed)
+      PublishTerritories(input.generation);
+  }
+
+  // One territory's takeover, for a territory screen.
+  void ProcessTerritoryTakeover(const Input& input)
+  {
+    const auto response = Parse<pb::TerritoryTakeoverResponse>(input, "territory takeover");
+    if (response && response->has_territorytakeover()
+        && RememberTakeover(Territories(input.generation), response->territorytakeover()))
+      PublishTerritories(input.generation);
   }
 } // namespace
 
@@ -683,9 +997,148 @@ void ProcessStoreOffers(const Input& input)
   Publish(Stream::kStoreOffers, std::move(records), input.generation);
 }
 
-// UserProfiles responses also list other players; only the local player's record is read. The server record carries
-// level 0, so the in-memory Level captured with the response is used: it lags one own-record response after a
-// level-up.
+// Store bundles: one record per category in kBundleCategories, the whole snapshot of its bundles in bundle id order.
+// A response without a category says nothing about it, so its last record stays.
+void ProcessStoreBundles(const Input& input)
+{
+  const auto parsed = Parse<content::Bundles>(input, "store bundles");
+  if (!parsed)
+    return;
+
+  std::map<std::string_view, std::vector<const content::Bundle*>> found;
+  for (const auto& bundle : parsed->bundles_())
+    if (std::ranges::find(kBundleCategories, bundle.category()) != kBundleCategories.end())
+      found[bundle.category()].push_back(&bundle);
+
+  RecordSet records;
+  for (auto& [category, bundles] : found) {
+    std::ranges::stable_sort(bundles, {}, [](const content::Bundle* bundle) { return bundle->bundleid(); });
+    auto snapshot = json::array();
+    for (const auto* bundle : bundles)
+      snapshot.push_back(StoreBundle(*bundle));
+    records[std::string(category)] = {{"category", category}, {"bundles", std::move(snapshot)}};
+  }
+  if (!records.empty())
+    Publish(Stream::kStoreBundles, std::move(records), input.generation);
+}
+
+// A refining store purchase: the platform's result of an order, resolved against the last store bundle snapshot.
+// The order identifies the bundle and grant. The matching offer supplies its inferred cost. Skip ambiguous or
+// visibly stale offers. The order id only keys the
+// record, so a repeated response is skipped for as long as the order is among the kRecentStoreOrders most recent kept;
+// an older one has been pruned and would be sent again. It is never part of the event or of a log line.
+// Adds the record to `records` when the order resolves; an order that does not is skipped on its own.
+void AddStoreOrder(const content::Order& order, uint64_t generation, RecordSet& records)
+{
+  const auto skip = [](std::string_view reason) { logging::Debug("process", "store order", "not sent: {}", reason); };
+  if (order.orderid().empty() || !order.has_created() || order.created().seconds() <= 0 || order.orderitems().empty())
+    return skip("the order is incomplete");
+  if (records.contains(order.orderid()) || LoadRecord(Stream::kStoreOrders, order.orderid(), generation))
+    return;
+  const uint32_t bundle_id = order.orderitems(0).bundleid();
+  const uint32_t version   = order.orderitems(0).bundleversion();
+  if (bundle_id == 0 || !std::ranges::all_of(order.orderitems(), [bundle_id, version](const content::OrderItem& item) {
+        return item.bundleid() == bundle_id && item.bundleversion() == version;
+      }))
+    return skip("the items do not share one bundle and version");
+
+  const auto  purchased = order.created().seconds();
+  json        bundle;
+  std::string category;
+  for (const auto name : kBundleCategories) {
+    const auto snapshot = LoadRecord(Stream::kStoreBundles, std::string(name), generation);
+    if (!snapshot)
+      continue;
+    for (const auto& candidate : snapshot->at("bundles")) {
+      if (candidate.at("bid").get<int64_t>() != bundle_id)
+        continue;
+      const auto& valid_from  = candidate.at("valid_from");
+      const auto& valid_until = candidate.at("valid_until");
+      if ((!valid_from.is_null() && purchased < valid_from.get<int64_t>())
+          || (!valid_until.is_null() && purchased >= valid_until.get<int64_t>()))
+        continue;
+      if (!category.empty())
+        return skip("several offers match the order");
+      bundle   = candidate;
+      category = std::string(name);
+    }
+  }
+  if (category.empty())
+    return skip("no store snapshot lists the bundle");
+  if (category != "refining_materials" && category != "refining_ship_parts")
+    return skip("the bundle is not in a refining category");
+
+  const auto  count = static_cast<int64_t>(order.orderitems_size());
+  const json* tier  = nullptr;
+  size_t      index = 0;
+  size_t      match = 0;
+  size_t      at    = 0;
+  for (const auto& cost : bundle.at("cost")) {
+    if (cost.at("qty").get<int64_t>() == count) {
+      tier  = &cost;
+      index = at;
+      ++match;
+    }
+    ++at;
+  }
+  if (match != 1)
+    return skip(match ? "several prices match the item count" : "no price matches the item count");
+  if (tier->at("res").empty())
+    return skip("the matching price has no resources");
+
+  auto chests = json::array();
+  for (const auto& item : order.orderitems()) {
+    const auto& customized = item.content().customized();
+    chests.push_back(customized.empty() ? json::array() : BundleItems(customized.Get(0).contents()));
+  }
+  records[order.orderid()] = {{"bid", bundle_id}, {"at", order.created().seconds()}, {"category", category},
+                              {"tier", index},    {"paid", tier->at("res")},         {"chests", std::move(chests)}};
+}
+
+// One order, delivered alone as the platform's order result.
+void ProcessStoreOrder(const Input& input)
+{
+  const auto parsed = Parse<content::Order>(input, "store order");
+  if (!parsed)
+    return;
+  RecordSet records;
+  AddStoreOrder(*parsed, input.generation, records);
+  if (!records.empty())
+    Publish(Stream::kStoreOrders, std::move(records), input.generation);
+}
+
+// A list of orders, which the game delivers for a bulk purchase: every order goes through the same rules as a single
+// one, an order that fails them is skipped on its own, and the records of one response are published together.
+void ProcessStoreOrders(const Input& input)
+{
+  const auto parsed = Parse<content::Orders>(input, "store orders");
+  if (!parsed)
+    return;
+  RecordSet records;
+  for (const auto& order : parsed->orders_())
+    AddStoreOrder(order, input.generation, records);
+  if (!records.empty())
+    Publish(Stream::kStoreOrders, std::move(records), input.generation);
+}
+
+// AllianceDetails is an AllianceProfile. Only the league and level are kept: no id, name, tag, slogan or members.
+// The group may describe an alliance the player is looking at, so it counts only when it is the alliance the own
+// profile record lists; before that record has been read, nothing is sent.
+void ProcessAllianceLeague(const Input& input)
+{
+  const auto parsed = Parse<pb::AllianceProfile>(input, "alliance details");
+  if (!parsed)
+    return;
+  if (own_alliance.generation != input.generation || own_alliance.id == 0 || parsed->id() != own_alliance.id)
+    return;
+  RecordSet records;
+  records["alliance_league"] = {{"league", parsed->league()}, {"level", parsed->level()}};
+  Publish(Stream::kAlliance, std::move(records), input.generation);
+}
+
+// UserProfiles responses also list other players; only the local player's record is read. The level is the in-memory
+// Level captured with the response: it lags one own-record response after a level-up. (The record's own level is a
+// fixed32 field; it read 0 while it was declared as a varint.)
 void ProcessOwnProfile(const Input& input)
 {
   const auto response = Parse<pb::UserProfilesResponse>(input, "own profile");
@@ -696,6 +1149,10 @@ void ProcessOwnProfile(const Input& input)
       profiles, [&input](const pb::UserProfile& profile) { return profile.userid() == input.user_id; });
   if (own == profiles.end())
     return;
+  if (own_alliance.generation == input.generation && own_alliance.id != own->allianceid())
+    Publish(Stream::kAlliance, {}, input.generation, Update::kReplace);
+  own_alliance = {input.generation, own->allianceid()};
+  OwnAllianceListed(input.generation, own->allianceid());
   RecordSet records;
   records[input.user_id] = {{"uid", input.user_id},
                             {"level", input.level},
@@ -703,16 +1160,17 @@ void ProcessOwnProfile(const Input& input)
                             {"military_might", own->militarymight()},
                             {"planetary_base_unlocked", own->planetarybaseunlocked()}};
   Publish(Stream::kProfile, std::move(records), input.generation, Update::kFull);
+  // Territories may have been read before the own alliance was known.
+  PublishTerritories(input.generation);
 }
 
-// Every category is parsed and stored, and each target filters what it receives at delivery: a target or category
-// switched on by a settings reload then gets the current state at once, not after the next login. Battle logs are
-// the exception, because processing their headers downloads every journal.
+// Established routes retain their baseline for targets enabled later. Gate battle acquisition and the new opt-in
+// routes before required input admission: disabled streams must not seal an unrelated active sync generation.
 Processor ProcessorFor(EntityGroup::Kind kind)
 {
   const auto route = std::ranges::find(kRoutes, kind, &Route::type);
   if (route == std::end(kRoutes))
     return nullptr;
-  return !route->battle_logs || Config::Sync::Get()->options.battlelogs ? route->process : nullptr;
+  return !route->enabled || Config::Sync::Get()->options.*route->enabled ? route->process : nullptr;
 }
 } // namespace data_sync

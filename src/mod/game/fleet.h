@@ -4,6 +4,7 @@
 // management screens and dock, and the way into the player's own Haven.
 
 #include "app.h"
+#include "battle.h"
 #include "server.h"
 #include "ui.h"
 
@@ -115,6 +116,8 @@ struct FleetDeployedData : il2cpp::Object {
   { return TryCall<"get_FleetType", DeployedFleetType>(); }
   int64_t Id()
   { return Get<"ID", int64_t>(); }
+  int32_t Level()
+  { return Get<"Level", int32_t>(); }
   il2cpp::CallResult<int64_t> TryId()
   { return TryCall<"get_ID", int64_t>(); }
   il2cpp::CallResult<bool> TryIsLocalPlayer()
@@ -136,6 +139,11 @@ struct FleetDeployedData : il2cpp::Object {
   { return Field<"_address", NodeAddress*>(); }
   DeployedFleetModel* deploymentFleet()
   { return Field<"_deploymentFleet", DeployedFleetModel*>(); }
+  il2cpp::List<int64_t>* ShipLayout()
+  { return Get<"ShipLayout", il2cpp::List<int64_t>*>(); }
+  // The game's list can contain other IBuffData implementations in addition to BuffData.
+  il2cpp::List<il2cpp::Object*>* activeBuffs()
+  { return Field<"_activeBuffs", il2cpp::List<il2cpp::Object*>*>(); }
 };
 
 struct BattleTargetData : il2cpp::Object {
@@ -143,6 +151,8 @@ struct BattleTargetData : il2cpp::Object {
 
   FleetDeployedData* TargetFleetDeployedData()
   { return Field<"TargetFleetDeployedData", FleetDeployedData*>(); }
+  BattleResultData* battleResultData()
+  { return Field<"BattleResultData", BattleResultData*>(); }
   il2cpp::CallResult<FleetDeployedData*> TryTargetFleetData()
   {
     static const bool available = Class::HasField<"TargetFleetDeployedData", FleetDeployedData*>();
@@ -234,6 +244,10 @@ struct ForbiddenTechManager : MonoSingleton<ForbiddenTechManager> {
   { return Call<"TryGetActiveForbiddenTechSlot", bool>(ship_id, std::ref(slots)); }
   bool TryGetEntitySlotFromForbiddenTech(int64_t tech_id, EntitySlot*& slot)
   { return Call<"TryGetEntitySlotFromForbiddenTech", bool>(tech_id, std::ref(slot)); }
+  ForbiddenTechSpec* GetForbiddenTechSpecById(int64_t spec_id)
+  { return Call<"GetForbiddenTechSpecById", ForbiddenTechSpec*>(spec_id); }
+  ForbiddenTech* CreateSyntheticForbiddenTech(ForbiddenTechSpec* spec, int32_t level, int32_t tier)
+  { return Call<"CreateSyntheticForbiddenTech", ForbiddenTech*>(spec, level, tier); }
 
   // Until the cache holds the service, the cache's Service getter looks it up and keeps it. Named after the service,
   // so the type needs `::` here.
@@ -304,6 +318,8 @@ struct StatusEffect : il2cpp::Object {
   }
 };
 
+struct Officer;
+
 struct FleetPlayerData : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "FleetPlayerData">;
 
@@ -355,6 +371,8 @@ struct FleetPlayerData : il2cpp::Object {
   { return Get<"HasShip", bool>(); }
   int64_t HullId()
   { return Get<"HullId", int64_t>(); }
+  il2cpp::List<Officer*>* FleetOfficersWithLockedCrew()
+  { return Get<"FleetOfficersWithLockedCrew", il2cpp::List<Officer*>*>(); }
   int64_t GetLocaId()
   { return Call<"GetLocaId", int64_t>(); }
 
@@ -645,6 +663,13 @@ struct FleetsManager : MonoSingleton<FleetsManager> {
   { return TryCall<"GetPlayerFleetIndex", int32_t(int64_t)>(fleet_id); }
   FleetPlayerData* GetSelectedFleetData()
   { return Call<"GetSelectedFleetData", FleetPlayerData*>(); }
+  il2cpp::CallResult<bool> TryRequestRepairSpeedup(FleetPlayerData* fleet)
+  {
+    constexpr auto confirmation = static_cast<ActionBehaviour>(
+        static_cast<int32_t>(ActionBehaviour::Speedup) | static_cast<int32_t>(ActionBehaviour::RequestConfirmation));
+    return TryCall<"RequestAction", bool(FleetPlayerData*, ActionType, int64_t, ActionBehaviour, il2cpp::Object*)>(
+        fleet, ActionType::Repair, int64_t{0}, confirmation, nullptr);
+  }
   void RequestViewFleet(FleetPlayerData* fleetData, bool showSystemInfo = false)
   { Call<"RequestViewFleet">(fleetData, showSystemInfo); }
 };
@@ -984,6 +1009,8 @@ struct ShipManagementViewContext : il2cpp::Object {
   { return Field<"SortedIdleShips", il2cpp::List<FleetPlayerData*>*>(); }
   FleetPlayerData* CurrentFleet()
   { return Get<"CurrentFleet", FleetPlayerData*>(); }
+  il2cpp::List<FleetPlayerData*>* FleetList()
+  { return Field<"FleetList", il2cpp::List<FleetPlayerData*>*>(); }
   int32_t CurrentIndex()
   { return Get<"CurrentIndex", int32_t>(); }
   void SetCurrentIndex(int32_t index)
@@ -996,12 +1023,24 @@ struct ShipManagementViewContext : il2cpp::Object {
   { Call<"Sort">(); }
 };
 
+struct FleetActionHandlerWidget : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Actions", "FleetActionHandlerWidget">;
+};
+
 struct ShipManagementViewController : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Ships", "ShipManagementViewController">;
 
   // m_context lives on the generic ViewController`1 base; field lookup walks the parents.
   ShipManagementViewContext* Context()
   { return Field<"m_context", ShipManagementViewContext*>(); }
+  il2cpp::Object* fleetOfficersWidget()
+  { return Field<"_fleetOfficersWidget", il2cpp::Object*>(); }
+  il2cpp::Object* forbiddenTechSlot()
+  { return Field<"_forbiddenTechSlot", il2cpp::Object*>(); }
+  il2cpp::Object* chaosTechSlot()
+  { return Field<"_chaosTechSlot", il2cpp::Object*>(); }
+  FleetActionHandlerWidget* fleetActionHandler()
+  { return Field<"_fleetActionHandler", FleetActionHandlerWidget*>(); }
 };
 
 struct ShipManagementScreenStateViewController : unity::Behaviour {

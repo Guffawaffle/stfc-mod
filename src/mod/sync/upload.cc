@@ -44,6 +44,8 @@ void UploadTarget(std::weak_ptr<Destination> target, std::string name)
   uint64_t                      configured        = 0;
   bool                          prefer_diagnostic = false;
   try {
+    if (const auto destination = target.lock())
+      AdoptBattleAcks(name, destination->delivery);
     for (;;) {
       std::unique_lock lock(state.mutex);
       const auto       destination = target.lock();

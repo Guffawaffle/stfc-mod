@@ -532,6 +532,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Require a visible target for the primary action shortcut.");
   BOOL("controls", control, primary_protects_queue, "Protect queue from primary action", hotkeys, Live,
        "Block primary-action shortcuts while the selected ship has queued targets. Queueing and clearing still work.");
+  BOOL("controls", control, repair_speedups, "Repair shortcut uses speedups", hotkeys, Live,
+       "On the selected ship, Repair can use speedup tokens and finish the repair when it becomes free.");
   INT("controls", control, select_timer, "Ship locate double-press window", hotkeys, Live,
       "Select a ship immediately. Press the same selected ship again before this window expires to locate it. "
       "Zero disables repeated-press locate. Larger values allow slower presses but may recenter ordinary repeats.",
@@ -670,6 +672,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
         .05f, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipIcon)].maximum, 3, .05f);
   BOOL("interface", ui, round_diplomacy_badges, "Round diplomacy badges", Owner("DiplomacyMarkers", true), Live,
        "Use round alliance markers. Turn off to restore the original symbols.");
+  BOOL("interface", ui, new_cosmetics_first, "New cosmetics first", Owner("NewCosmeticsFirst"), Live,
+       "List new avatars, frames and player titles first. Reopen Avatars to see the new order.");
 #if _WIN32
   BOOL("interface", graphics, allow_cursor, "Allow cursor changes", Either(scale, Owner("Cursor")), Live,
        "Allow the game to change the cursor.");
@@ -784,6 +788,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
 
   BOOL("officers", ui, double_click_to_assign_ship, "Double-click to assign ship", Owner("DoubleClickAssign"), Live,
        "Assign the selected ship by double-click or Enter.");
+  BOOL("officers", ui, lower_decks, "Below-deck officers and tech", Owner("LowerDecks"), Live,
+       "Show below-deck officers on ship screens, scans and battle reports. Reports can show tech recorded in the "
+       "battle. "
+       "Reopen the screen to refresh its rows.");
   BOOL("officers", ui, officer_sort, "Below Deck Ability sorting", Owner("OfficerSort"), Restart,
        "Add Below Deck Ability sorting to supported screens.");
   BOOL("officers", graphics, officer_preview_controls, "Officer preview controls", Owner("OfficerPreviewControls"),
