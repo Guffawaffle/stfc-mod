@@ -461,21 +461,8 @@ void RetireUiScaleCanvases()
   });
 }
 
-void RefreshCanvasUiScales(CanvasController* opening = nullptr)
+void TrackCanvasUiScale(CanvasController* canvas, bool navigation_overlay = false)
 {
-  const bool split       = !UiScaleNear(ui_scale_hud_factor, ui_scale_menu_factor);
-  const auto needs_scale = [split](const CanvasUiScaleState& state) { return split || state.ratio != 1.0f; };
-  if (std::ranges::none_of(ui_scale_canvases, needs_scale))
-    return;
-  RetireUiScaleCanvases();
-  for (auto& state : ui_scale_canvases)
-    if (needs_scale(state))
-      ApplyCanvasUiScale(state, opening && state.owner.Get() == opening);
-}
-
-void ObserveCanvasUiScale(CanvasController* canvas)
-{
-  RetireUiScaleCanvases();
   const auto name      = il2cpp::ToUtf8(canvas->name());
   auto*      transform = canvas->transform();
   auto*      rect      = transform ? transform->As<unity::RectTransform>() : nullptr;
@@ -486,6 +473,7 @@ void ObserveCanvasUiScale(CanvasController* canvas)
       ui_scale_canvases.erase(found);
     return;
   }
+  const bool hud   = navigation_overlay || IsHudScaleCanvas(canvas, rect);
   int32_t depth = 0;
   for (auto* parent = rect->parent(); parent; parent = parent->parent())
     ++depth;
@@ -493,7 +481,7 @@ void ObserveCanvasUiScale(CanvasController* canvas)
     CanvasUiScaleState state;
     state.owner     = il2cpp::GcHandle::Weak(canvas);
     state.transform = il2cpp::GcHandle::Weak(transform);
-    state.hud       = IsHudScaleCanvas(canvas, rect);
+    state.hud       = hud;
     state.side_chat = name == "MainChatScreen_Canvas";
     state.depth     = depth;
     if (state.owner && state.transform) {
@@ -503,10 +491,41 @@ void ObserveCanvasUiScale(CanvasController* canvas)
         *found = std::move(state);
     }
   } else {
-    found->hud   = IsHudScaleCanvas(canvas, rect);
+    found->hud   = hud;
     found->depth = depth;
   }
   std::ranges::stable_sort(ui_scale_canvases, {}, &CanvasUiScaleState::depth);
+}
+
+CanvasController* NavigationEntityScaleCanvas()
+{
+  auto* section    = NavigationSectionManager::Instance();
+  auto* navigation = section ? section->NavigationManager() : nullptr;
+  auto* overlay    = navigation ? navigation->EntityUICanvas() : nullptr;
+  return unity::Alive(overlay) ? overlay->Controller() : nullptr;
+}
+
+void RefreshCanvasUiScales(CanvasController* opening = nullptr)
+{
+  const bool split       = !UiScaleNear(ui_scale_hud_factor, ui_scale_menu_factor);
+  const auto needs_scale = [split](const CanvasUiScaleState& state) { return split || state.ratio != 1.0f; };
+  if (split) {
+    // Name and level plates live in the navigation entity overlay. It can be present independently of Show.
+    if (auto* canvas = NavigationEntityScaleCanvas(); unity::Alive(canvas))
+      TrackCanvasUiScale(canvas, true);
+  } else if (std::ranges::none_of(ui_scale_canvases, needs_scale)) {
+    return;
+  }
+  RetireUiScaleCanvases();
+  for (auto& state : ui_scale_canvases)
+    if (needs_scale(state))
+      ApplyCanvasUiScale(state, opening && state.owner.Get() == opening);
+}
+
+void ObserveCanvasUiScale(CanvasController* canvas)
+{
+  RetireUiScaleCanvases();
+  TrackCanvasUiScale(canvas);
   RefreshCanvasUiScales(canvas);
 }
 

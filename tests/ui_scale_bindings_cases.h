@@ -97,6 +97,10 @@ struct UiScaleCanvasObject {
   bool               active            = true;
   bool               fail_active       = false;
 };
+struct UiScaleNavigationOverlayObject {
+  Il2CppObject      header;
+  CanvasController* controller = nullptr;
+};
 struct UiScaleRectObject {
   UiScaleTransformObject transform;
   unity::Transform*      parent = nullptr;
@@ -152,6 +156,8 @@ struct UiScaleVector2Box {
 const MethodInfo *               ui_scale_normalized_method = nullptr, *ui_scale_notify_method = nullptr;
 int                              ui_scale_scroller_scans = 0, ui_scale_position_reads = 0;
 Il2CppObject                     ui_scale_sections{};
+Il2CppObject                     ui_scale_navigation_sections{};
+UiScaleNavigationOverlayObject   ui_scale_entity_overlay{};
 SectionID                        ui_scale_section          = SectionID::Navigation_System;
 bool                             ui_scale_section_changing = false;
 std::array<CanvasController*, 7> ui_scale_foreground{};
@@ -160,6 +166,17 @@ int32_t                          ui_scale_foreground_failure = -1;
 
 Il2CppObject* UiScaleSections(const MethodInfo*)
 { return &ui_scale_sections; }
+Il2CppObject* UiScaleNavigationSections(const MethodInfo*)
+{ return &ui_scale_navigation_sections; }
+NavigationManager* UiScaleNavigationManager(Il2CppObject*, const MethodInfo*)
+{ return reinterpret_cast<NavigationManager*>(&warp_navigation); }
+NavigationOverlayCanvas* UiScaleEntityOverlay(Il2CppObject*, const MethodInfo*)
+{
+  return ui_scale_entity_overlay.controller ? reinterpret_cast<NavigationOverlayCanvas*>(&ui_scale_entity_overlay)
+                                            : nullptr;
+}
+CanvasController* UiScaleEntityController(UiScaleNavigationOverlayObject* overlay, const MethodInfo*)
+{ return overlay->controller; }
 SectionID UiScaleSection(Il2CppObject*, const MethodInfo*)
 { return ui_scale_section; }
 bool UiScaleSectionChanging(Il2CppObject*, const MethodInfo*)
@@ -342,6 +359,26 @@ void UiScaleNativeCases(std::string_view mode)
   AddMethod(screen_class, "GetTopCanvas", reinterpret_cast<void*>(&UiScaleForeground), T(canvas_class),
             {T(int_class), T(bool_class)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
   ui_scale_sections.klass = &sections_class.klass;
+  auto& navigation_sections =
+      Define("Digit.Prime.Navigation", "NavigationSectionManager", IL2CPP_TYPE_CLASS, &behaviour_class);
+  auto& overlay_class =
+      Define("Digit.Prime.Navigation", "NavigationOverlayCanvas", IL2CPP_TYPE_CLASS, &behaviour_class);
+  auto& navigation_instance =
+      AddMethod(navigation_sections, "get_Instance", reinterpret_cast<void*>(&UiScaleNavigationSections),
+                T(navigation_sections), {}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddProperty(navigation_sections, "Instance", &navigation_instance);
+  auto& navigation_manager =
+      AddMethod(navigation_sections, "get_NavigationManager", reinterpret_cast<void*>(&UiScaleNavigationManager),
+                T(warp_navigation_class), {});
+  AddProperty(navigation_sections, "NavigationManager", &navigation_manager);
+  auto& entity_overlay = AddMethod(warp_navigation_class, "get_EntityUICanvas",
+                                   reinterpret_cast<void*>(&UiScaleEntityOverlay), T(overlay_class), {});
+  AddProperty(warp_navigation_class, "EntityUICanvas", &entity_overlay);
+  auto& entity_controller = AddMethod(overlay_class, "get_Controller",
+                                      reinterpret_cast<void*>(&UiScaleEntityController), T(canvas_class), {});
+  AddProperty(overlay_class, "Controller", &entity_controller);
+  ui_scale_navigation_sections.klass   = &navigation_sections.klass;
+  ui_scale_entity_overlay.header.klass = &overlay_class.klass;
   auto& scaler_class      = Define("UnityEngine.UI", "CanvasScaler", IL2CPP_TYPE_CLASS, &unity_object_class);
   auto& frame_class       = Define("Digit.Client.UI", "UIFrameComponent", IL2CPP_TYPE_CLASS, &behaviour_class);
   auto& resizer_class     = Define("Digit.Client.UI", "UIFrameResizeHandler", IL2CPP_TYPE_CLASS, &behaviour_class);
@@ -931,6 +968,51 @@ void UiScaleNativeCases(std::string_view mode)
           "restoring equal factors releases the target card's geometry back to native Show");
   ResetUiScaleState();
   Require(warp_roots.size() == roots, "layout reset releases both observed canvas handles");
+
+  {
+    auto&      graphics     = Config::Get().graphics;
+    const auto previous     = graphics;
+    const auto previous_dpi = ui_scale_fixture_dpi;
+    ui_scale_fixture_dpi    = 1.0f;
+    graphics.ui_scale       = .5f;
+    graphics.ui_scale_menu  = .75f;
+    UiScaleRectObject overlay_rect{{{&rect_transform_class.klass}}};
+    overlay_rect.transform.scale = {2, 3, 4};
+    overlay_rect.parent          = reinterpret_cast<unity::Transform*>(&menu_rect);
+    UiScaleCanvasObject overlay{
+        {&canvas_class.klass}, InstantWarpString("Generic_Canvas"), reinterpret_cast<unity::Transform*>(&overlay_rect)};
+    ui_scale_entity_overlay.controller = reinterpret_cast<CanvasController*>(&overlay);
+
+    // Only the menu goes through Show. The nameplate canvas is already live through its native owner.
+    CanvasController_Show_Hook([](auto*, int32_t, bool) {}, reinterpret_cast<CanvasController*>(&menu), 0, false);
+    const auto resize = [&] {
+      ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
+    };
+    const auto menu_size  = [&] { return menu_rect.transform.scale.x * scaler.applied_factor; };
+    const auto label_size = [&] { return overlay_rect.transform.scale.x * menu_size(); };
+
+    resize();
+    Require(UiScaleNear(menu_size(), .75f) && UiScaleNear(label_size(), 1.0f),
+            "the live navigation entity canvas follows HUD scale without Show or a context");
+    graphics.ui_scale_menu = 1.25f;
+    resize();
+    Require(UiScaleNear(menu_size(), 1.25f) && UiScaleNear(label_size(), 1.0f),
+            "a menu scale edit resizes the menu while its nested ship nameplate retains its size");
+    graphics.ui_scale = .8f;
+    resize();
+    Require(UiScaleNear(menu_size(), 1.25f) && UiScaleNear(label_size(), 1.6f),
+            "a HUD scale edit resizes the ship nameplate while the menu retains its size");
+
+    graphics.ui_scale_menu = graphics.ui_scale;
+    resize();
+    Require(UiScaleNear(overlay_rect.transform.scale, {2, 3, 4}) && UiScaleNear(overlay_rect.delta, {}),
+            "equal HUD and menu scales restore the navigation overlay's authored geometry");
+    ui_scale_entity_overlay.controller = nullptr;
+    graphics                           = previous;
+    ui_scale_fixture_dpi               = previous_dpi;
+    ResetUiScaleState();
+    Require(warp_roots.size() == roots, "layout reset releases the discovered entity canvas handles");
+  }
 
   const auto opening_graphics = Config::Get().graphics;
   const auto opening_dpi      = ui_scale_fixture_dpi;
