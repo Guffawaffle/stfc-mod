@@ -4,7 +4,13 @@
 // Native section changes, Canvas visibility and Button.Press are counted substitutes, not Unity UI qualification.
 #include "../src/mod/features/screens.cc"
 
-// These fixtures exercise the game's own search fields. No mod-created field is visible.
+int  screen_settings_focus_calls = 0;
+bool screen_settings_focus_ready = false;
+bool mod_settings::native::FocusSettingsSearch()
+{
+  ++screen_settings_focus_calls;
+  return screen_settings_focus_ready;
+}
 bool FocusModSearchBox()
 { return false; }
 

@@ -516,6 +516,12 @@ ChoiceDrawerAppend mod_settings::native::AppendChoiceDrawer(SettingsSectionDirec
   return ChoiceDrawerAppend::Added;
 }
 
+bool mod_settings::native::ChoiceDrawerActive(PageVisitToken visit)
+{
+  const auto& opening = CompactChoice().opening;
+  return ChoiceThread() && opening && opening->visit == visit;
+}
+
 std::optional<PageItemIdentity> mod_settings::native::ChoiceDrawerIdentity(SettingsOptionContext* row)
 {
   auto* owned = OwnedDrawerRow(row);

@@ -21,6 +21,7 @@ inline bool HasBinding(Action)
 #undef InstallKeybindBadges
 #undef Shortcut
 #include "game/base_card.h"
+#include "game/settings_search.h"
 namespace navigation_fixture_base_card
 {
 bool Available();
@@ -168,6 +169,25 @@ void NavigationBadgeCases()
 void NavigationSearchCases()
 {
   ScreenActionsNativeCases("screen-actions-dispatch", [] {
+    static int activations = 0;
+    auto       activate    = +[](unity::TMP_InputField* field, const MethodInfo*) {
+      Require(field == &input_field, "activation targets the selected Settings input");
+      ++activations;
+    };
+    AddMethod(input_field_class, "ActivateInputField", reinterpret_cast<void*>(activate), T(void_class), {});
+    unity::GameObject search{};
+    search.klass = &game_object_class.klass;
+    SettingsSearchSurface surface;
+    surface.object      = il2cpp::GcHandle::Strong(&search);
+    surface.input       = il2cpp::GcHandle::Strong(&input_field);
+    input_field_focused = false;
+    redirect_selection  = true;
+    Require(!surface.Focus() && activations == 0, "redirected selection cannot activate Settings search");
+    redirect_selection = false;
+    Require(surface.Focus() && selected == &search && activations == 1 && !surface.Focused(),
+            "Settings accepts exact selection before TMP reports focus on a later frame");
+    selected = nullptr;
+
     auto& behaviour  = Fake(OfficerAssignmentViewController::Class::Raw()->parent);
     auto& inventory  = Define("Digit.Prime.Inventories", "InventoryListViewController", IL2CPP_TYPE_CLASS, &behaviour);
     auto& input      = Define("Digit.Client.UI", "InputFieldWidget", IL2CPP_TYPE_CLASS, &behaviour);
@@ -180,6 +200,20 @@ void NavigationSearchCases()
     ScreenActionsController row{{&inventory.klass}, reinterpret_cast<unity::Button*>(&field)};
     fleet_native_widgets[&inventory.klass] = {&row.header};
     Config::Get().ui.focus_search          = true;
+    screen_actions_section                 = SectionID::GameSettings;
+    fleet_native_keys                      = {Action::kFocusSearch};
+    screen_settings_focus_ready            = true;
+    Require(ScreenShortcuts() && screen_settings_focus_calls == 1 && navigation_ui_focus == 0,
+            "the focus shortcut selects Mod Settings before a covered inventory field");
+    Config::Get().ui.focus_search = false;
+    Require(!ScreenShortcuts() && screen_settings_focus_calls == 1 && navigation_ui_focus == 0,
+            "disabling search focus also disables it in Mod Settings");
+    Config::Get().ui.focus_search = true;
+    screen_settings_focus_ready   = false;
+    Require(!ScreenShortcuts() && screen_settings_focus_calls == 2 && navigation_ui_focus == 0,
+            "a blocked or absent Settings field cannot send focus to inventory behind it");
+    screen_actions_section = SectionID::InventoryList;
+    fleet_native_keys.clear();
     Require(FocusSearchBox() && navigation_ui_focus == 1, "visible inventory search receives native focus once");
     Config::Get().ui.focus_search = false;
     Require(!FocusSearchBox() && navigation_ui_focus == 1, "disabled search does not act");

@@ -2,9 +2,11 @@
 // maintenance_pages. Native page binding projects existing controls into the results panel.
 #include "game/settings_search.h"
 #include "features/features.h"
+#include "game/app.h"
 #include "game/ui.h"
 #include "settings/input_release.h"
 #include "settings/maintenance_pages.h"
+#include "settings/native_choice_drawer.h"
 #include "settings/native_controls.h"
 #include "shortcuts.h"
 #include <algorithm>
@@ -241,24 +243,23 @@ bool mod_settings::native::SettingsSearchAvailable()
 { return SearchThread() && SearchDelivery(); }
 bool mod_settings::native::FocusSettingsSearch()
 {
-  if (!SettingsSearchAvailable() || TextEntryActive())
+  if (!SettingsSearchAvailable() || TextEntryActive() || Shortcut::CaptureBlocksShortcuts()
+      || !unity::Application::isFocused())
     return false;
   auto&                     state      = NativeSearch();
   SettingsPageController*   controller = nullptr;
   SettingsContainerContext* context    = nullptr;
   PageVisitToken            token      = 0;
-  if (!RootSearchVisit(controller, context, token))
+  if (!RootSearchVisit(controller, context, token) || state.visit != token
+      || state.surface.controller.Get() != controller || state.opening || state.closing || state.pending
+      || ChoiceDrawerActive(token))
     return false;
   try {
-    if (!state.surface.object && !OpenSearch(controller, token))
+    auto*      sections = Hub::Sections();
+    const auto changing = sections ? sections->TryIsSectionChangeInProgress() : il2cpp::CallResult<bool>{};
+    if (!changing || changing.value || !state.surface.CanFocus() || !IsPageVisitCurrent(token))
       return false;
-    // A side drawer can cover the root without changing the selected settings page.
-    if (state.visit != token || state.surface.controller.Get() != controller
-        || !unity::ActiveAndEnabled(state.surface.input.Get<unity::TMP_InputField>())
-        || !ScreenManager::IsForegroundCanvas(controller) || !IsPageVisitCurrent(token))
-      return false;
-    state.surface.Focus();
-    if (!state.surface.Focused() || !IsPageVisitCurrent(token))
+    if (!state.surface.Focus() || !IsPageVisitCurrent(token))
       return false;
     ArmSearchInput();
     return true;

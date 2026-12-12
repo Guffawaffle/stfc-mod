@@ -4,6 +4,7 @@
 
 #include "config.h"
 #include "features/features.h"
+#include "settings/native_controls.h"
 #include "shortcuts.h"
 
 #include "game/app.h"
@@ -425,6 +426,9 @@ bool FocusSearchBox()
 {
   if (!Config::Get().ui.focus_search || unity::Key::IsInputFocused())
     return false;
+  // Other search fields can remain visible behind Settings, including while a drawer owns input.
+  if (Hub::CurrentSection() == SectionID::GameSettings)
+    return mod_settings::native::FocusSettingsSearch();
   const auto focus = [](auto* owner) {
     auto source = il2cpp::GcHandle::Strong(owner);
     auto field  = source && CanvasController::OnScreen(owner) ? il2cpp::GcHandle::Strong(owner->inputField())
