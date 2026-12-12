@@ -30,6 +30,11 @@ struct PendingEditor {
   bool             use_overlay = false;
 };
 
+struct NativeEditorDialog {
+  il2cpp::GcHandle context, view;
+  bool             exit_requested = false;
+};
+
 struct NativeTextEntryState {
   SettingsTextEntrySurface       surface;
   TextEntrySession               session;
@@ -38,12 +43,12 @@ struct NativeTextEntryState {
   PageVisitToken                 visit         = 0;
   TextEntrySession::Token        session_token = 0;
   std::shared_ptr<PendingEditor> pending;
-  il2cpp::GcHandle               context, view;
+  NativeEditorDialog             popup, retired;
   Clock::time_point              dialog_deadline, close_deadline;
-  bool                           exit_requested = false;
   std::thread::id                thread;
   bool                           installed = false, invoking = false, closing = false, opening = false;
   bool                           reload_invalidated = false;
+  bool                           native_requested   = false;
 };
 NativeTextEntryState& NativeTextEntry()
 {
@@ -66,48 +71,58 @@ bool EditorPageCurrent(NativeTextEntryState& state)
          && unity::Application::isFocused() && IsPageVisitCurrent(visit) && state.visit == visit
          && state.capture == capture && !state.closing && !state.reload_invalidated && !ModSessionSuspended();
 }
+bool EditorOverlayAllowed(const NativeTextEntryState& state)
+{ return (!state.native_requested && !state.retired.context) || dialog::CanPresentOverlay(); }
 bool EditorCurrent(NativeTextEntryState& state)
 {
   if (!EditorPageCurrent(state))
     return false;
   // A MessageBox view can be recycled while a button callback or a Return press is still pending.
-  if (!state.context)
-    return state.surface.OwnerActive() && !state.closing && !state.reload_invalidated && !ModSessionSuspended();
-  auto context = il2cpp::GcHandle::Strong(state.context.Get());
-  auto view    = il2cpp::GcHandle::Strong(state.view.Get());
+  if (!state.popup.context)
+    return state.surface.OwnerActive() && EditorOverlayAllowed(state) && !state.closing && !state.reload_invalidated
+           && !ModSessionSuspended();
+  auto context = il2cpp::GcHandle::Strong(state.popup.context.Get());
+  auto view    = il2cpp::GcHandle::Strong(state.popup.view.Get());
   return context && view && dialog::Visible(view.Get<dialog::View>(), context.Get<MessageBoxContext>())
          && state.surface.OwnerActive()
          && dialog::Foreground(view.Get<dialog::View>(), context.Get<MessageBoxContext>()) && !state.closing
          && !state.reload_invalidated && !ModSessionSuspended();
 }
+bool TryDismissNativeDialog(NativeEditorDialog& popup)
+{
+  auto* context = popup.context.Get<MessageBoxContext>();
+  if (!context)
+    return true;
+  if (!popup.view)
+    popup.view = dialog::FindShowing(context);
+  auto* view = popup.view.Get<dialog::View>();
+  if (!view)
+    return false; // A submitted popup can still be loading.
+  const auto alive = unity::TryAlive(view);
+  const auto bound = alive && alive.value ? view->TryContext() : il2cpp::CallResult<MessageBoxContext*>{};
+  if ((alive && !alive.value) || (bound && bound.value != context)) {
+    unity::Destroy(context);
+    popup = {};
+    return true;
+  }
+  if (!popup.exit_requested && dialog::Visible(view, context))
+    popup.exit_requested = dialog::PressExit(view, context);
+  return false;
+}
+
 enum class DialogClose { Waiting, Closed, Unconfirmed };
 
 DialogClose DismissNativeDialog(NativeTextEntryState& state)
 {
-  auto* context = state.context.Get<MessageBoxContext>();
-  if (!context)
+  if (TryDismissNativeDialog(state.popup))
     return DialogClose::Closed;
   if (state.close_deadline == Clock::time_point{})
     state.close_deadline = Clock::now() + kDialogWait;
-  if (!state.view)
-    state.view = dialog::FindShowing(context);
-  auto* view     = state.view.Get<dialog::View>();
-  bool  detached = false;
-  if (view) {
-    const auto alive = unity::TryAlive(view);
-    const auto bound = alive && alive.value ? view->TryContext() : il2cpp::CallResult<MessageBoxContext*>{};
-    detached         = (alive && !alive.value) || (bound && bound.value != context);
-    if (!detached && !state.exit_requested && dialog::Visible(view, context))
-      state.exit_requested = dialog::PressExit(view, context);
-  }
-  if (!detached && Clock::now() < state.close_deadline)
+  if (Clock::now() < state.close_deadline)
     return DialogClose::Waiting;
-  // A hidden or still-loading popup can retain the context. Dispose of it only after observed release.
-  if (detached)
-    unity::Destroy(context);
-  state.view.Reset();
-  state.context.Reset();
-  return detached ? DialogClose::Closed : DialogClose::Unconfirmed;
+  // Keep one unresolved stock context under observation. Further editors can use the overlay until it detaches.
+  state.retired = std::exchange(state.popup, {});
+  return DialogClose::Unconfirmed;
 }
 void CleanupTextEntry()
 {
@@ -116,7 +131,8 @@ void CleanupTextEntry()
     return;
   if (!state.surface.DestroySurface())
     return;
-  DismissNativeDialog(state);
+  if (DismissNativeDialog(state) == DialogClose::Waiting)
+    return;
   if (state.capture) {
     Shortcut::ReleaseCapture(state.capture);
     state.capture = 0;
@@ -148,7 +164,7 @@ bool MountEditor(NativeTextEntryState& state, il2cpp::Object* host, TextEntryReq
   state.opening = false;
   if (!EditorCurrent(state))
     return false;
-  state.session_token = state.session.Open(std::move(request), [] { return EditorCurrent(NativeTextEntry()); });
+  state.session_token = state.session.Open(std::exchange(request, {}), [] { return EditorCurrent(NativeTextEntry()); });
   if (!state.session_token)
     return false;
   ValidateTextEntry();
@@ -157,7 +173,7 @@ bool MountEditor(NativeTextEntryState& state, il2cpp::Object* host, TextEntryReq
 void AdvancePendingEditor(NativeTextEntryState& state)
 {
   auto  pending = state.pending;
-  auto* context = state.context.Get<MessageBoxContext>();
+  auto* context = state.popup.context.Get<MessageBoxContext>();
   if (pending->use_overlay) {
     const auto closed = DismissNativeDialog(state);
     if (closed == DialogClose::Waiting)
@@ -168,21 +184,25 @@ void AdvancePendingEditor(NativeTextEntryState& state)
     }
     if (state.pending != pending)
       return;
-    if (!MountEditor(state, pending->host.Get<il2cpp::Object>(), pending->request))
+    if (!dialog::CanPresentOverlay() || !MountEditor(state, pending->host.Get<il2cpp::Object>(), pending->request))
       CloseTextEntry();
   } else {
-    if (!state.view)
-      state.view = dialog::FindShowing(context);
+    if (!state.popup.view)
+      state.popup.view = dialog::FindShowing(context);
     if (state.pending != pending)
       return;
-    auto* view = state.view.Get<dialog::View>();
+    auto* view = state.popup.view.Get<dialog::View>();
     if (!dialog::Visible(view, context)) {
       if (view || Clock::now() >= state.dialog_deadline)
         CloseTextEntry();
       return;
     }
     auto* viewport = view->Viewport();
-    if (!dialog::Foreground(view, context) || !SettingsTextEntrySurface::CanMount(viewport)) {
+    if (!dialog::Foreground(view, context)) {
+      CloseTextEntry();
+      return;
+    }
+    if (!SettingsTextEntrySurface::CanMount(viewport)) {
       if (Clock::now() >= state.dialog_deadline) {
         pending->use_overlay = true;
       }
@@ -226,6 +246,8 @@ void TextEntryClick(Il2CppObject* token, const MethodInfo*)
   if (!TextEntryThread() || !state.session.Active() || state.invoking || state.closing
       || !Shortcut::CaptureReady(state.capture))
     return;
+  if (!token || !std::ranges::any_of(state.surface.tokens, [token](const auto& owned) { return token == owned.Get(); }))
+    return;
   state.invoking = true;
   struct Guard {
     bool& value;
@@ -256,6 +278,7 @@ void NativeTextEntryFrame()
   if (!TextEntryThread() || ModSessionSuspended())
     return;
   try {
+    TryDismissNativeDialog(state.retired);
     if (state.closing) {
       CleanupTextEntry();
       return;
@@ -360,14 +383,15 @@ bool mod_settings::OpenTextEntry(TextEntryRequest request)
   auto       host  = il2cpp::GcHandle::Strong(InvokingActionWidget());
   if (!TextEntryThread() || ModSessionSuspended() || !TextEntryDelivery() || !host || !visit || !request.commit
       || state.invoking || (request.record_frame && !request.read_only) || TextEntryActive() || state.closing
-      || state.opening || state.context || state.surface.object || state.surface.HasInputHold()
+      || state.opening || state.popup.context || state.surface.object || state.surface.HasInputHold()
       || Shortcut::CaptureBlocksShortcuts())
     return false;
   state.capture            = Shortcut::ClaimCapture();
   state.visit              = visit;
   state.reload_invalidated = false;
+  state.native_requested   = request.native_dialog;
   try {
-    if (request.native_dialog && EditorPageCurrent(state)) {
+    if (request.native_dialog && !state.retired.context && EditorPageCurrent(state)) {
       auto pending = std::make_shared<PendingEditor>();
       auto context = dialog::MakeContext(request.title, "");
       if (context) {
@@ -376,10 +400,9 @@ bool mod_settings::OpenTextEntry(TextEntryRequest request)
             EditorPageCurrent(state) ? dialog::Show(context.Get<MessageBoxContext>()) : dialog::ShowResult::Refused;
         state.opening = false;
         if (submitted != dialog::ShowResult::Refused) {
-          state.context         = std::move(context);
+          state.popup.context   = std::move(context);
           state.dialog_deadline = Clock::now() + kDialogWait;
           state.close_deadline  = {};
-          state.exit_requested  = false;
           pending->request      = std::move(request);
           pending->host         = std::move(host);
           state.pending         = std::move(pending);
@@ -391,7 +414,8 @@ bool mod_settings::OpenTextEntry(TextEntryRequest request)
         unity::Destroy(context.Get<MessageBoxContext>());
       }
     }
-    if (EditorPageCurrent(state) && MountEditor(state, host.Get<il2cpp::Object>(), request))
+    if (EditorPageCurrent(state) && EditorOverlayAllowed(state)
+        && MountEditor(state, host.Get<il2cpp::Object>(), request))
       return true;
   } catch (...) {
   }

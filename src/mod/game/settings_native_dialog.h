@@ -6,6 +6,8 @@
 
 namespace settings_native_dialog
 {
+constexpr int32_t kMessageBoxPriority = 5; // Both stock show paths use UIPriority.Error.
+
 struct View : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "MessageBoxViewController">;
 
@@ -29,11 +31,16 @@ inline bool Foreground(View* view, MessageBoxContext* expected)
 {
   if (!Visible(view, expected))
     return false;
-  const auto canvas = CanvasController::TryOf(view);
-  // Both MessageBox show paths use the game's Error layer.
-  const auto top     = ScreenManager::TryGetTopCanvas(5, true);
+  const auto canvas  = CanvasController::TryOf(view);
+  const auto top     = ScreenManager::TryGetTopCanvas(kMessageBoxPriority, true);
   const auto context = view->TryContext();
   return canvas && canvas.value && top && top.value == canvas.value && context && context.value == expected;
+}
+
+inline bool CanPresentOverlay()
+{
+  const auto top = ScreenManager::TryGetTopCanvas(kMessageBoxPriority, true);
+  return top && !top.value;
 }
 
 inline il2cpp::GcHandle FindShowing(MessageBoxContext* expected)
