@@ -97,6 +97,17 @@ struct UiScaleCanvasObject {
   bool               active            = true;
   bool               fail_active       = false;
 };
+struct UiScaleNavigationOverlayObject {
+  Il2CppObject      header;
+  CanvasController* controller = nullptr;
+};
+struct UiScaleFleetLabelWidget {
+  Il2CppObject            header;
+  FleetDeployedData*      fleet = nullptr;
+  unity::GameObject*      inner = nullptr;
+  unity::TextMeshProUGUI* name  = nullptr;
+  unity::TextMeshProUGUI* level = nullptr;
+};
 struct UiScaleRectObject {
   UiScaleTransformObject transform;
   unity::Transform*      parent = nullptr;
@@ -152,6 +163,8 @@ struct UiScaleVector2Box {
 const MethodInfo *               ui_scale_normalized_method = nullptr, *ui_scale_notify_method = nullptr;
 int                              ui_scale_scroller_scans = 0, ui_scale_position_reads = 0;
 Il2CppObject                     ui_scale_sections{};
+Il2CppObject                     ui_scale_navigation_sections{};
+UiScaleNavigationOverlayObject   ui_scale_entity_overlay{};
 SectionID                        ui_scale_section          = SectionID::Navigation_System;
 bool                             ui_scale_section_changing = false;
 std::array<CanvasController*, 7> ui_scale_foreground{};
@@ -160,6 +173,19 @@ int32_t                          ui_scale_foreground_failure = -1;
 
 Il2CppObject* UiScaleSections(const MethodInfo*)
 { return &ui_scale_sections; }
+Il2CppObject* UiScaleNavigationSections(const MethodInfo*)
+{ return &ui_scale_navigation_sections; }
+NavigationManager* UiScaleNavigationManager(Il2CppObject*, const MethodInfo*)
+{ return reinterpret_cast<NavigationManager*>(&warp_navigation); }
+NavigationOverlayCanvas* UiScaleEntityOverlay(Il2CppObject*, const MethodInfo*)
+{
+  return ui_scale_entity_overlay.controller ? reinterpret_cast<NavigationOverlayCanvas*>(&ui_scale_entity_overlay)
+                                            : nullptr;
+}
+CanvasController* UiScaleEntityController(UiScaleNavigationOverlayObject* overlay, const MethodInfo*)
+{ return overlay->controller; }
+FleetDeployedData* UiScaleFleetContext(UiScaleFleetLabelWidget* widget, const MethodInfo*)
+{ return widget->fleet; }
 SectionID UiScaleSection(Il2CppObject*, const MethodInfo*)
 { return ui_scale_section; }
 bool UiScaleSectionChanging(Il2CppObject*, const MethodInfo*)
@@ -342,6 +368,36 @@ void UiScaleNativeCases(std::string_view mode)
   AddMethod(screen_class, "GetTopCanvas", reinterpret_cast<void*>(&UiScaleForeground), T(canvas_class),
             {T(int_class), T(bool_class)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
   ui_scale_sections.klass = &sections_class.klass;
+  auto& navigation_sections =
+      Define("Digit.Prime.Navigation", "NavigationSectionManager", IL2CPP_TYPE_CLASS, &behaviour_class);
+  auto& overlay_class =
+      Define("Digit.Prime.Navigation", "NavigationOverlayCanvas", IL2CPP_TYPE_CLASS, &behaviour_class);
+  auto& navigation_instance =
+      AddMethod(navigation_sections, "get_Instance", reinterpret_cast<void*>(&UiScaleNavigationSections),
+                T(navigation_sections), {}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddProperty(navigation_sections, "Instance", &navigation_instance);
+  auto& navigation_manager =
+      AddMethod(navigation_sections, "get_NavigationManager", reinterpret_cast<void*>(&UiScaleNavigationManager),
+                T(warp_navigation_class), {});
+  AddProperty(navigation_sections, "NavigationManager", &navigation_manager);
+  auto& entity_overlay = AddMethod(warp_navigation_class, "get_EntityUICanvas",
+                                   reinterpret_cast<void*>(&UiScaleEntityOverlay), T(overlay_class), {});
+  AddProperty(warp_navigation_class, "EntityUICanvas", &entity_overlay);
+  auto& entity_controller = AddMethod(overlay_class, "get_Controller",
+                                      reinterpret_cast<void*>(&UiScaleEntityController), T(canvas_class), {});
+  AddProperty(overlay_class, "Controller", &entity_controller);
+  ui_scale_navigation_sections.klass   = &navigation_sections.klass;
+  ui_scale_entity_overlay.header.klass = &overlay_class.klass;
+  auto& fleet_class = Define("Digit.PrimeServer.Models", "FleetDeployedData", IL2CPP_TYPE_CLASS, &object_class);
+  auto& fleet_widget_class =
+      Define("Digit.Prime.Navigation", "NavigationFleetWidget", IL2CPP_TYPE_CLASS, &behaviour_class);
+  auto& text_class = Define("TMPro", "TextMeshProUGUI", IL2CPP_TYPE_CLASS, &behaviour_class);
+  auto& fleet_context =
+      AddMethod(fleet_widget_class, "get_Context", reinterpret_cast<void*>(&UiScaleFleetContext), T(fleet_class), {});
+  AddProperty(fleet_widget_class, "Context", &fleet_context);
+  AddField(fleet_widget_class, "_widgetInnerParentObject", game_object_class, offsetof(UiScaleFleetLabelWidget, inner));
+  AddField(fleet_widget_class, "_fleetNameUIText", text_class, offsetof(UiScaleFleetLabelWidget, name));
+  AddField(fleet_widget_class, "_fleetLevelUIText", text_class, offsetof(UiScaleFleetLabelWidget, level));
   auto& scaler_class      = Define("UnityEngine.UI", "CanvasScaler", IL2CPP_TYPE_CLASS, &unity_object_class);
   auto& frame_class       = Define("Digit.Client.UI", "UIFrameComponent", IL2CPP_TYPE_CLASS, &behaviour_class);
   auto& resizer_class     = Define("Digit.Client.UI", "UIFrameResizeHandler", IL2CPP_TYPE_CLASS, &behaviour_class);
@@ -520,11 +576,16 @@ void UiScaleNativeCases(std::string_view mode)
   };
   const auto invoke_before = std::exchange(
       tow_runtime_invoke_override,
-      +[](const MethodInfo* method, void* target, void**, Il2CppException**, bool& handled) -> Il2CppObject* {
+      +[](const MethodInfo* method, void* target, void**, Il2CppException** exception, bool& handled) -> Il2CppObject* {
         if (std::string_view(method->name) != "get_localScale")
           return nullptr;
         handled               = true;
-        warp_vector_box.value = UiScaleLocalScale(static_cast<unity::Transform*>(target), method);
+        const auto* transform = static_cast<const UiScaleTransformObject*>(target);
+        if (transform->fail_read) {
+          *exception = &thrown;
+          return nullptr;
+        }
+        warp_vector_box.value = transform->scale;
         return &warp_vector_box.header;
       });
   select_pip();
@@ -564,6 +625,195 @@ void UiScaleNativeCases(std::string_view mode)
   Require(Config::Get().graphics.ui_scale_ship_icon == 1.0f && UiScaleNear(replacement.scale, {2, 3, 4}),
           "one reverse icon shortcut step restores native size");
   Config::Get().graphics.ui_scale_step = original_step;
+
+  {
+    UiScaleRectObject inner_root{{{&rect_transform_class.klass}, {1, 1, 1}}};
+    auto*             inner_transform = reinterpret_cast<unity::Transform*>(&inner_root);
+    UiScaleGameObject inner_object{{&game_object_class.klass}, inner_transform};
+    UiScaleRectObject label_root{{{&rect_transform_class.klass}}, inner_transform};
+    auto*             root_transform = reinterpret_cast<unity::Transform*>(&label_root);
+    const auto        native_scale   = label_root.transform.scale;
+    UiScaleRectObject mission_marker{{{&rect_transform_class.klass}, {3, 2, 1}}, inner_transform};
+    // The four nameplate parts share one parent, with the mission marker on a sibling branch.
+    constexpr std::array<unity::Vector2, 4>          part_sizes{{{48, 12}, {12, 12}, {80, 16}, {12, 10}}};
+    std::array<UiScaleRectObject, part_sizes.size()> parts{};
+    for (size_t i = 0; i < parts.size(); ++i) {
+      parts[i].transform.header.klass = &rect_transform_class.klass;
+      parts[i].transform.scale = {1, 1, 1};
+      parts[i].parent          = root_transform;
+      parts[i].delta           = part_sizes[i];
+    }
+    UiScaleCanvasObject     name{{&text_class.klass}, nullptr, reinterpret_cast<unity::Transform*>(&parts[0])};
+    UiScaleCanvasObject     level{{&text_class.klass}, nullptr, reinterpret_cast<unity::Transform*>(&parts[1])};
+    UiScaleFleetLabelWidget widget{{&fleet_widget_class.klass},
+                                   nullptr,
+                                   reinterpret_cast<unity::GameObject*>(&inner_object),
+                                   reinterpret_cast<unity::TextMeshProUGUI*>(&name),
+                                   reinterpret_cast<unity::TextMeshProUGUI*>(&level)};
+    Il2CppObject            fleet{&fleet_class.klass};
+    auto*                   label_widget     = reinterpret_cast<NavigationFleetWidget*>(&widget);
+    auto&                   setting          = Config::Get().graphics.ui_scale_ship_label;
+    const auto              previous_setting = setting;
+    const auto              previous_native = ui_scale_native_factor, previous_hud = ui_scale_hud_factor,
+                            previous_menu = ui_scale_menu_factor;
+    setting                               = 0.0f;
+    ui_scale_native_factor                = .75f;
+    ui_scale_hud_factor                   = .5f;
+    ui_scale_menu_factor                  = .8f;
+    ship_label_scale_installed            = true;
+    BindShipLabelScale(label_widget);
+    Require(ship_label_scales.empty() && label_root.transform.writes == 0,
+            "ship labels wait for the pooled widget to bind a fleet");
+
+    widget.fleet = reinterpret_cast<FleetDeployedData*>(&fleet);
+    parts[0].parent = inner_transform;
+    BindShipLabelScale(label_widget);
+    Require(ship_label_scales.empty(), "text on different branches cannot identify a shared nameplate");
+    parts[1].parent = inner_transform;
+    BindShipLabelScale(label_widget);
+    Require(ship_label_scales.empty(), "the shared plate must be narrower than the entire inner widget");
+    parts[0].parent = parts[1].parent = root_transform;
+    BindShipLabelScale(label_widget);
+    ShipLabelScaleFrame();
+    const auto nameplate_at_size = [&](float expected_factor) {
+      const auto expected_root_scale = native_scale * expected_factor;
+      for (size_t i = 0; i < parts.size(); ++i) {
+        const auto&          part                = parts[i];
+        const auto*          root                = reinterpret_cast<const UiScaleRectObject*>(part.parent);
+        const auto           rendered_root_scale = root->transform.scale * ui_scale_hud_factor;
+        const unity::Vector2 rendered{part.delta.x * part.transform.scale.x * rendered_root_scale.x,
+                                      part.delta.y * part.transform.scale.y * rendered_root_scale.y};
+        const unity::Vector2 expected{part_sizes[i].x * expected_root_scale.x, part_sizes[i].y * expected_root_scale.y};
+        if (!UiScaleNear(part.delta, part_sizes[i]) || !UiScaleNear(part.transform.scale, {1, 1, 1})
+            || !UiScaleNear(rendered, expected))
+          return false;
+      }
+      return true;
+    };
+    Require(nameplate_at_size(.5f) && label_root.transform.writes == 0,
+            "Follow HUD uses the authored scale for the whole nameplate");
+    ui_scale_hud_factor = 1.2f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(1.2f) && label_root.transform.writes == 0,
+            "the authored nameplate inherits live HUD scaling");
+
+    const auto label_saved = fleet_native_save_calls;
+    const auto label_step  = std::exchange(Config::Get().graphics.ui_scale_step, .05f);
+    ui_scale_native_factor = 0.0f;
+    AdjustUiShipLabelScale(true);
+    Require(setting == 0.0f && fleet_native_save_calls == label_saved,
+            "a label shortcut leaves Follow HUD active until the rendered scale is known");
+    ui_scale_native_factor = .75f;
+    AdjustUiShipLabelScale(true);
+    Require(UiScaleNear(setting, 1.65f) && nameplate_at_size(1.2f + .75f * .05f)
+                && fleet_native_save_calls == label_saved + 1 && fleet_native_saved_key == "ui_scale_ship_label"
+                && std::get<double>(fleet_native_saved_any) == 1.65,
+            "the first label shortcut adds one step to the rendered HUD size and saves the custom size");
+    ui_scale_hud_factor = .5f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.75f * 1.65f), "the shortcut-established custom size ignores later HUD changes");
+    setting = 0.0f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.5f) && UiScaleNear(label_root.transform.scale, native_scale),
+            "returning to Follow HUD restores the authored scale in place");
+    AdjustUiShipLabelScale(false);
+    Require(UiScaleNear(setting, .5f / .75f - .05f) && nameplate_at_size(.5f - .75f * .05f)
+                && fleet_native_save_calls == label_saved + 2,
+            "the reverse shortcut also starts its custom size at the current HUD size");
+    Config::Get().graphics.ui_scale_step = label_step;
+    setting                              = 1.5f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.75f * 1.5f), "the entire nameplate can use an explicit size relative to native UI");
+
+    const auto writes_before_menu = label_root.transform.writes;
+    ui_scale_menu_factor          = 1.8f;
+    ShipLabelScaleFrame();
+    Require(label_root.transform.writes == writes_before_menu && nameplate_at_size(.75f * 1.5f),
+            "menu-only scale changes leave the nameplate's size and transform unchanged");
+    ui_scale_hud_factor = 1.2f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.75f * 1.5f) && UiScaleNear(triangle.scale, {2, 3, 4}),
+            "HUD changes leave rendered nameplate size constant and never scale the ship triangle");
+
+    setting = .5f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.75f * .5f) && inner_root.transform.writes == 0 && mission_marker.transform.writes == 0
+                && UiScaleNear(inner_root.transform.scale, {1, 1, 1})
+                && UiScaleNear(mission_marker.transform.scale, {3, 2, 1}),
+            "a ship label edit resizes the four nameplate parts while preserving the widget and mission marker");
+    visual_throws = true;
+    setting       = .6f;
+    ShipLabelScaleFrame();
+    visual_throws = false;
+    Require(ship_label_scales.size() == 1 && nameplate_at_size(.75f * .5f),
+            "an unavailable Unity liveness observation preserves the nameplate's original scale");
+    label_root.transform.fail_read = true;
+    ReleaseShipLabelScale(label_widget);
+    Require(ship_label_scales.empty() && ship_label_restores.size() == 1 && nameplate_at_size(.75f * .5f),
+            "a failed unbind restore retains the nameplate's original scale");
+    setting = .8f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.75f * .5f), "a pending restore does not apply new scale settings");
+    label_root.transform.fail_read = false;
+    BindShipLabelScale(label_widget);
+    Require(ship_label_restores.empty() && nameplate_at_size(.75f * .8f),
+            "a rebind after a failed restore sizes from the original nameplate");
+
+    label_root.transform.fail_read = true;
+    ReleaseShipLabelScale(label_widget);
+    label_root.transform.scale.x   = native_scale.x;
+    label_root.transform.fail_read = false;
+    BindShipLabelScale(label_widget);
+    Require(nameplate_at_size(.75f * .8f), "reusing the same multiplier still sizes an axis reauthored during pooling");
+
+    visual_throws = true;
+    ReleaseShipLabelScale(label_widget);
+    BindShipLabelScale(label_widget);
+    setting = .9f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.75f * .8f), "a rebind with unavailable observations preserves the current scale");
+    visual_throws = false;
+    setting       = 1.1f;
+    ShipLabelScaleFrame();
+    Require(ship_label_restores.empty() && nameplate_at_size(.75f * 1.1f),
+            "a delayed rebind of the same plate uses its original scale");
+
+    UiScaleRectObject replacement_plate{{{&rect_transform_class.klass}, native_scale}, inner_transform};
+    label_root.transform.fail_read = true;
+    ReleaseShipLabelScale(label_widget);
+    for (auto& part : parts)
+      part.parent = reinterpret_cast<unity::Transform*>(&replacement_plate);
+    BindShipLabelScale(label_widget);
+    Require(ship_label_restores.size() == 1 && nameplate_at_size(.75f * 1.1f),
+            "the replacement plate scales while the old plate waits for restoration");
+    label_root.transform.fail_read = false;
+    setting                        = 1.2f;
+    ShipLabelScaleFrame();
+    Require(ship_label_restores.empty() && UiScaleNear(label_root.transform.scale, native_scale)
+                && nameplate_at_size(.75f * 1.2f),
+            "restoring the old plate preserves live resizing of the replacement");
+    ReleaseShipLabelScale(label_widget);
+    Require(UiScaleNear(replacement_plate.transform.scale, native_scale) && ship_label_scales.empty()
+                && warp_roots.size() == roots,
+            "releasing the fleet restores the authored nameplate root and releases weak handles");
+
+    visual_throws = true;
+    BindShipLabelScale(label_widget);
+    ReleaseShipLabelScale(label_widget);
+    visual_throws = false;
+    setting       = 1.25f;
+    ShipLabelScaleFrame();
+    Require(ship_label_scales.empty() && ship_label_restores.empty() && warp_roots.size() == roots
+                && UiScaleNear(replacement_plate.transform.scale, native_scale),
+            "releasing an unobserved binding cancels deferred discovery");
+    setting                    = previous_setting;
+    ui_scale_native_factor     = previous_native;
+    ui_scale_hud_factor        = previous_hud;
+    ui_scale_menu_factor       = previous_menu;
+    ship_label_scale_installed = false;
+    ResetShipLabelScales();
+  }
+
   tow_runtime_invoke_override          = invoke_before;
 
   RescaleLoadedShips(std::numeric_limits<float>::min(), std::numeric_limits<float>::max());
@@ -931,6 +1181,51 @@ void UiScaleNativeCases(std::string_view mode)
           "restoring equal factors releases the target card's geometry back to native Show");
   ResetUiScaleState();
   Require(warp_roots.size() == roots, "layout reset releases both observed canvas handles");
+
+  {
+    auto&      graphics     = Config::Get().graphics;
+    const auto previous     = graphics;
+    const auto previous_dpi = ui_scale_fixture_dpi;
+    ui_scale_fixture_dpi    = 1.0f;
+    graphics.ui_scale       = .5f;
+    graphics.ui_scale_menu  = .75f;
+    UiScaleRectObject overlay_rect{{{&rect_transform_class.klass}}};
+    overlay_rect.transform.scale = {2, 3, 4};
+    overlay_rect.parent          = reinterpret_cast<unity::Transform*>(&menu_rect);
+    UiScaleCanvasObject overlay{
+        {&canvas_class.klass}, InstantWarpString("Generic_Canvas"), reinterpret_cast<unity::Transform*>(&overlay_rect)};
+    ui_scale_entity_overlay.controller = reinterpret_cast<CanvasController*>(&overlay);
+
+    // Only the menu goes through Show. The nameplate canvas is already live through its native owner.
+    CanvasController_Show_Hook([](auto*, int32_t, bool) {}, reinterpret_cast<CanvasController*>(&menu), 0, false);
+    const auto resize = [&] {
+      ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
+    };
+    const auto menu_size  = [&] { return menu_rect.transform.scale.x * scaler.applied_factor; };
+    const auto label_size = [&] { return overlay_rect.transform.scale.x * menu_size(); };
+
+    resize();
+    Require(UiScaleNear(menu_size(), .75f) && UiScaleNear(label_size(), 1.0f),
+            "the live navigation entity canvas follows HUD scale without Show or a context");
+    graphics.ui_scale_menu = 1.25f;
+    resize();
+    Require(UiScaleNear(menu_size(), 1.25f) && UiScaleNear(label_size(), 1.0f),
+            "a menu scale edit resizes the menu while its nested ship nameplate retains its size");
+    graphics.ui_scale = .8f;
+    resize();
+    Require(UiScaleNear(menu_size(), 1.25f) && UiScaleNear(label_size(), 1.6f),
+            "a HUD scale edit resizes the ship nameplate while the menu retains its size");
+
+    graphics.ui_scale_menu = graphics.ui_scale;
+    resize();
+    Require(UiScaleNear(overlay_rect.transform.scale, {2, 3, 4}) && UiScaleNear(overlay_rect.delta, {}),
+            "equal HUD and menu scales restore the navigation overlay's authored geometry");
+    ui_scale_entity_overlay.controller = nullptr;
+    graphics                           = previous;
+    ui_scale_fixture_dpi               = previous_dpi;
+    ResetUiScaleState();
+    Require(warp_roots.size() == roots, "layout reset releases the discovered entity canvas handles");
+  }
 
   const auto opening_graphics = Config::Get().graphics;
   const auto opening_dpi      = ui_scale_fixture_dpi;

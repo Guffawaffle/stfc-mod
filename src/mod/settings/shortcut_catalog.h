@@ -160,6 +160,8 @@ inline constexpr auto ShortcutCatalog = std::to_array<ShortcutInfo>({
     {Action::kUiShipScaleDown, ShortcutGroup::Interface, "Decrease ship panel size"},
     {Action::kUiShipIconScaleUp, ShortcutGroup::Interface, "Increase ship icon size"},
     {Action::kUiShipIconScaleDown, ShortcutGroup::Interface, "Decrease ship icon size"},
+    {Action::kUiShipLabelScaleUp, ShortcutGroup::Interface, "Increase ship label size"},
+    {Action::kUiShipLabelScaleDown, ShortcutGroup::Interface, "Decrease ship label size"},
     {Action::kActionPrimary, ShortcutGroup::Fleet, "Primary action"},
     {Action::kActionSecondary, ShortcutGroup::Fleet, "Secondary action"},
     {Action::kActionQueue, ShortcutGroup::Fleet, "Queue action"},

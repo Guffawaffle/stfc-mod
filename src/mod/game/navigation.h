@@ -239,6 +239,12 @@ struct NavigationFleetWidget : Widget<FleetDeployedData> {
 
   NavigationLOD* lod()
   { return Field<"_lod", NavigationLOD*>(); }
+  unity::GameObject* widgetInnerParentObject()
+  { return Field<"_widgetInnerParentObject", unity::GameObject*>(); }
+  unity::TextMeshProUGUI* fleetNameUIText()
+  { return Field<"_fleetNameUIText", unity::TextMeshProUGUI*>(); }
+  unity::TextMeshProUGUI* fleetLevelUIText()
+  { return Field<"_fleetLevelUIText", unity::TextMeshProUGUI*>(); }
   il2cpp::CallResult<TextLocalizer*> TryFleetLevel()
   {
     static const bool available = Class::HasField<"_fleetLevel", TextLocalizer*>();
@@ -341,11 +347,20 @@ struct FleetNavigationHelper : il2cpp::Object {
   }
 };
 struct NavigationInteractionUIViewController;
+struct NavigationOverlayCanvas : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Navigation", "NavigationOverlayCanvas">;
+
+  CanvasController* Controller()
+  { return Get<"Controller", CanvasController*>(); }
+};
+
 struct NavigationManager : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Navigation", "NavigationManager">;
 
   void HideInteraction()
   { Call<"HideInteraction">(); }
+  NavigationOverlayCanvas* EntityUICanvas()
+  { return Get<"EntityUICanvas", NavigationOverlayCanvas*>(); }
   il2cpp::CallResult<NavigationInteractionUIViewController*> TryInteractionController();
   il2cpp::CallResult<NavigationTransitionAnimator*>          TryTransitionAnimator()
   {

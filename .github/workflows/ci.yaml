@@ -279,12 +279,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The relocation test only has work on x86_64.
           - arch: arm64
             target: aarch64-macos.14.6
             runner: macos-26
             artifact: macos-arm64-build
-            tests: test-sync test-launcher
+            tests: test-sync test-launcher test-spud
           - arch: x86_64
             target: x86_64-macos.14.6
             runner: macos-26-intel

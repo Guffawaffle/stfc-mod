@@ -118,8 +118,7 @@ pub fn capstone(ctx: *const Ctx) Lib {
     return lib;
 }
 
-/// The vendored SPUD detour library. third_party/spud is SPUD's unmodified include/, src/ and LICENSE; the pinned
-/// commit is in docs/THIRD_PARTY.md.
+/// The vendored SPUD detour library. The base revision and local changes are in docs/THIRD_PARTY.md.
 pub fn spud(ctx: *const Ctx, zy: Lib, cs: Lib) Lib {
     const b = ctx.b;
     const src = b.path("third_party/spud");

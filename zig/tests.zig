@@ -39,7 +39,7 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
     if (!ctx.isWindows() and !ctx.isMacos())
         test_sync_upload.dependOn(&b.addFail("The production CPR uploader fixture requires the Windows/macOS product dependency closure; pure sync fixtures remain portable").step);
     const test_launcher = b.step("test-launcher", "Run launcher delta and archive tests (Linux/macOS targets)");
-    const test_spud = b.step("test-spud", "Run the x64 trampoline relocation test (native x86_64 targets only)");
+    const test_spud = b.step("test-spud", "Run the native SPUD trampoline relocation test");
     const flags = ctx.cxxFlags("c++23", &.{});
     const mod_flags = ctx.cxxFlags("c++23", &.{ "-Wno-deprecated-literal-operator", "-Wno-invalid-offsetof", "-Wno-deprecated-declarations" });
 
@@ -884,15 +884,21 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
         test_launcher.dependOn(&b.addFail("The launcher rsync tests require a Linux or macOS target").step);
     }
 
-    // A prologue where two RIP-relative instructions expand ahead of a relative call, detoured and run. ARM64
-    // relocates differently and has nothing to check here.
+    // x64 runs an installed hook. ARM64 checks emission at a synthetic distant address.
     if (ctx.target.result.cpu.arch == .x86_64) {
         const module = ctx.createModule(true);
         libs.spud.linkInto(module);
         module.addCSourceFile(.{ .file = b.path("tests/spud_relocation.cc"), .flags = flags });
         addFixture(ctx, build_tests, test_spud, "spud-relocation-tests", module);
+    } else if (ctx.isAarch64()) {
+        const module = ctx.createModule(true);
+        libs.spud.linkInto(module);
+        module.addIncludePath(b.path("third_party/spud/src"));
+        module.addCMacro("SPUD_AARCH64_SUPPORT", "1");
+        module.addCSourceFile(.{ .file = b.path("tests/spud_arm64_return.cc"), .flags = flags });
+        addFixture(ctx, build_tests, test_spud, "spud-arm64-return-tests", module);
     } else {
-        test_spud.dependOn(&b.addFail("The SPUD relocation test requires an x86_64 target").step);
+        test_spud.dependOn(&b.addFail("The SPUD relocation test requires an x86_64 or ARM64 target").step);
     }
     return .{ .build_tests = build_tests, .test_sync = test_sync, .test_sync_upload = test_sync_upload };
 }
