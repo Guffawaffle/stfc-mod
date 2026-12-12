@@ -573,14 +573,14 @@ struct UiTransformScale {
 };
 
 // Pooled transforms can acquire new authored values one axis at a time between mod writes.
-void WriteUiTransformScale(unity::Transform* transform, UiTransformScale& state, float multiplier)
+bool WriteUiTransformScale(unity::Transform* transform, UiTransformScale& state, float multiplier)
 {
   auto  transform_root = il2cpp::GcHandle::Strong(transform);
   if (!transform_root)
-    return;
+    return false;
   const auto current = transform->TryLocalScale();
   if (!current)
-    return;
+    return false;
   const auto  baseline = [](float value, float applied, float native) { return value == applied ? native : value; };
   const auto& value    = current.value;
   const unity::Vector3 native{baseline(value.x, state.applied.x, state.native.x),
@@ -588,44 +588,76 @@ void WriteUiTransformScale(unity::Transform* transform, UiTransformScale& state,
                               baseline(value.z, state.applied.z, state.native.z)};
   const auto           next = native * multiplier;
   if (!std::isfinite(next.x) || !std::isfinite(next.y) || !std::isfinite(next.z))
-    return;
+    return false;
   if ((value.x != next.x || value.y != next.y || value.z != next.z) && !transform->TrySetLocalScale(next))
-    return;
+    return false;
   state.native     = native;
   state.applied    = next;
   state.multiplier = multiplier;
+  return true;
 }
 
 // --- System View ship labels ---
 
-struct ShipLabelScaleBinding {
-  il2cpp::GcHandle widget;
+struct ShipLabelScaleTarget {
   il2cpp::GcHandle transform;
   UiTransformScale scale;
-  bool             restore_pending = false;
+  bool             recheck_scale = false;
+};
+struct ShipLabelScaleBinding {
+  il2cpp::GcHandle     widget;
+  ShipLabelScaleTarget target;
 };
 auto& ship_label_scales          = *new std::unordered_map<NavigationFleetWidget*, ShipLabelScaleBinding>;
+auto& ship_label_restores        = *new std::vector<ShipLabelScaleTarget>;
 float ship_label_last_multiplier = 1.0f;
 bool  ship_label_scale_installed = false;
 
-unity::Transform* ShipNameplateTransform(NavigationFleetWidget* widget)
+il2cpp::CallResult<unity::Transform*> ObserveShipNameplate(NavigationFleetWidget* widget)
 {
-  auto* inner           = widget->widgetInnerParentObject();
-  auto* root            = unity::Alive(inner) ? inner->transform() : nullptr;
-  auto* name            = widget->fleetNameUIText();
-  auto* level           = widget->fleetLevelUIText();
-  auto* name_transform  = unity::Alive(name) ? name->transform() : nullptr;
-  auto* level_transform = unity::Alive(level) ? level->transform() : nullptr;
-  auto* plate           = name_transform ? name_transform->parent() : nullptr;
-  if (!root || !plate || plate == root || !level_transform || level_transform->parent() != plate)
-    return nullptr;
+  const auto context = widget->TryCall<"get_Context", FleetDeployedData*>();
+  if (!context)
+    return {};
+  if (!context.value)
+    return {true, nullptr};
+
+  const auto observe_transform = [](auto* object) -> il2cpp::CallResult<unity::Transform*> {
+    const auto alive = unity::TryAlive(object);
+    if (!alive)
+      return {};
+    return alive.value ? object->template TryCall<"get_transform", unity::Transform*>()
+                       : il2cpp::CallResult<unity::Transform*>{true, nullptr};
+  };
+  const auto root  = observe_transform(widget->widgetInnerParentObject());
+  const auto name  = observe_transform(widget->fleetNameUIText());
+  const auto level = observe_transform(widget->fleetLevelUIText());
+  if (!root || !name || !level)
+    return {};
+  if (!root.value || !name.value || !level.value)
+    return {true, nullptr};
+  const auto plate        = name.value->TryCall<"get_parent", unity::Transform*>();
+  const auto level_parent = level.value->TryCall<"get_parent", unity::Transform*>();
+  if (!plate || !level_parent)
+    return {};
+  if (!plate.value || plate.value == root.value || plate.value != level_parent.value)
+    return {true, nullptr};
+  const auto alive = unity::TryAlive(plate.value);
+  if (!alive)
+    return {};
+  if (!alive.value)
+    return {true, nullptr};
 
   // The name and level share the background transform inside the fleet presentation. The outer group also
   // contains mission and event markers, so scale only the verified plate subtree.
-  for (auto* ancestor = plate->parent(); ancestor; ancestor = ancestor->parent())
-    if (ancestor == root)
+  for (auto* child = plate.value; child;) {
+    const auto parent = child->TryCall<"get_parent", unity::Transform*>();
+    if (!parent)
+      return {};
+    if (parent.value == root.value)
       return plate;
-  return nullptr;
+    child = parent.value;
+  }
+  return {true, nullptr};
 }
 
 float ShipLabelMultiplier()
@@ -636,23 +668,56 @@ float ShipLabelMultiplier()
   return UiScaleShipMultiplier(multiplier);
 }
 
-bool ApplyShipLabelScale(ShipLabelScaleBinding& binding, float multiplier)
+bool ApplyShipLabelScale(ShipLabelScaleTarget& target, float multiplier)
 {
-  if (binding.scale.multiplier == multiplier)
+  if (!target.recheck_scale && target.scale.multiplier == multiplier)
     return true;
-  auto*      transform = binding.transform.Get<unity::Transform>();
+  auto*      transform = target.transform.Get<unity::Transform>();
   const auto alive     = unity::TryAlive(transform);
   if (!alive)
     return false;
   if (!alive.value)
     return true;
-  WriteUiTransformScale(transform, binding.scale, multiplier);
-  return binding.scale.multiplier == multiplier;
+  if (!WriteUiTransformScale(transform, target.scale, multiplier))
+    return false;
+  target.recheck_scale = false;
+  return true;
+}
+
+void RetireShipLabel(ShipLabelScaleTarget& target)
+{
+  if (target.transform && !ApplyShipLabelScale(target, 1.0f))
+    ship_label_restores.emplace_back(std::move(target));
+}
+
+bool RefreshShipLabelBinding(NavigationFleetWidget* widget, ShipLabelScaleTarget& target, float multiplier)
+{
+  if (!target.transform) {
+    const auto plate = ObserveShipNameplate(widget);
+    if (!plate)
+      return true; // Keep the live binding so discovery can retry.
+    if (!plate.value)
+      return false;
+    const auto pending = std::ranges::find_if(
+        ship_label_restores, [&](const auto& retired) { return retired.transform.Get() == plate.value; });
+    if (pending != ship_label_restores.end()) {
+      target = std::move(*pending);
+      ship_label_restores.erase(pending);
+      // The game may reauthor the pooled scale even when the requested multiplier stayed the same.
+      target.recheck_scale = true;
+    } else {
+      target.transform = il2cpp::GcHandle::Weak(plate.value);
+      if (!target.transform)
+        return true;
+    }
+  }
+  ApplyShipLabelScale(target, multiplier);
+  return true;
 }
 
 void ShipLabelScaleFrame()
 {
-  if (ship_label_scales.empty())
+  if (ship_label_scales.empty() && ship_label_restores.empty())
     return;
   const auto multiplier = ShipLabelMultiplier();
   static auto next_sweep = std::chrono::steady_clock::time_point{};
@@ -662,22 +727,27 @@ void ShipLabelScaleFrame()
   next_sweep = now + std::chrono::seconds(10);
   for (auto it = ship_label_scales.begin(); it != ship_label_scales.end();) {
     auto&      binding = it->second;
-    const auto alive   = unity::TryAlive(binding.widget.Get());
-    if (alive && !alive.value)
-      binding.restore_pending = true;
-    if (binding.restore_pending && ApplyShipLabelScale(binding, 1.0f)) {
+    auto*      widget  = binding.widget.Get<NavigationFleetWidget>();
+    const auto alive   = unity::TryAlive(widget);
+    if (alive && (!alive.value || !RefreshShipLabelBinding(widget, binding.target, multiplier))) {
+      RetireShipLabel(binding.target);
       it = ship_label_scales.erase(it);
       continue;
     }
-    if (!binding.restore_pending && alive)
-      ApplyShipLabelScale(binding, multiplier);
     ++it;
+  }
+  for (auto it = ship_label_restores.begin(); it != ship_label_restores.end();) {
+    if (ApplyShipLabelScale(*it, 1.0f))
+      it = ship_label_restores.erase(it);
+    else
+      ++it;
   }
 }
 
 void ResetShipLabelScales()
 {
   ship_label_scales.clear();
+  ship_label_restores.clear();
   ship_label_last_multiplier = 1.0f;
 }
 
@@ -866,37 +936,20 @@ bool InstallUiScale()
 
 void BindShipLabelScale(NavigationFleetWidget* widget)
 {
-  if (!ship_label_scale_installed || !widget->Context())
+  if (!ship_label_scale_installed)
     return;
 
-  auto* transform = ShipNameplateTransform(widget);
-  if (!unity::Alive(transform))
+  const auto alive = unity::TryAlive(widget);
+  if (alive && !alive.value)
     return;
-  const auto existing = ship_label_scales.find(widget);
-  if (existing != ship_label_scales.end()) {
-    auto& binding = existing->second;
-    if (binding.transform.Get() == transform) {
-      // A pooled widget can bind the same plate again before a failed restore is retried.
-      if (binding.widget.Get() != widget) {
-        auto owner = il2cpp::GcHandle::Weak(widget);
-        if (!owner)
-          return;
-        binding.widget = std::move(owner);
-      }
-      binding.restore_pending = false;
-      ApplyShipLabelScale(binding, ShipLabelMultiplier());
-      return;
-    }
-    binding.restore_pending = true;
-    if (!ApplyShipLabelScale(binding, 1.0f))
-      return;
-    ship_label_scales.erase(existing);
+  auto [it, inserted] = ship_label_scales.try_emplace(widget);
+  auto& binding       = it->second;
+  if (inserted || binding.widget.Get() != widget) {
+    RetireShipLabel(binding.target);
+    binding = {il2cpp::GcHandle::Weak(widget), {}};
   }
-  ShipLabelScaleBinding binding{il2cpp::GcHandle::Weak(widget), il2cpp::GcHandle::Weak(transform), {}};
-  if (!binding.widget || !binding.transform)
-    return;
-  auto& saved = ship_label_scales.insert_or_assign(widget, std::move(binding)).first->second;
-  ApplyShipLabelScale(saved, ShipLabelMultiplier());
+  if (!binding.widget || (alive && !RefreshShipLabelBinding(widget, binding.target, ShipLabelMultiplier())))
+    ship_label_scales.erase(it);
 }
 
 void ReleaseShipLabelScale(NavigationFleetWidget* widget)
@@ -906,10 +959,8 @@ void ReleaseShipLabelScale(NavigationFleetWidget* widget)
   const auto found = ship_label_scales.find(widget);
   if (found == ship_label_scales.end() || found->second.widget.Get() != widget)
     return;
-  auto& binding           = found->second;
-  binding.restore_pending = true;
-  if (ApplyShipLabelScale(binding, 1.0f))
-    ship_label_scales.erase(found);
+  RetireShipLabel(found->second.target);
+  ship_label_scales.erase(found);
 }
 
 UiScaleContext CurrentUiScaleContext()

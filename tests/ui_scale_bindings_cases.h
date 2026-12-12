@@ -576,11 +576,16 @@ void UiScaleNativeCases(std::string_view mode)
   };
   const auto invoke_before = std::exchange(
       tow_runtime_invoke_override,
-      +[](const MethodInfo* method, void* target, void**, Il2CppException**, bool& handled) -> Il2CppObject* {
+      +[](const MethodInfo* method, void* target, void**, Il2CppException** exception, bool& handled) -> Il2CppObject* {
         if (std::string_view(method->name) != "get_localScale")
           return nullptr;
         handled               = true;
-        warp_vector_box.value = UiScaleLocalScale(static_cast<unity::Transform*>(target), method);
+        const auto* transform = static_cast<const UiScaleTransformObject*>(target);
+        if (transform->fail_read) {
+          *exception = &thrown;
+          return nullptr;
+        }
+        warp_vector_box.value = transform->scale;
         return &warp_vector_box.header;
       });
   select_pip();
@@ -712,18 +717,63 @@ void UiScaleNativeCases(std::string_view mode)
             "an unavailable Unity liveness observation preserves the nameplate's original scale");
     label_root.transform.fail_read = true;
     ReleaseShipLabelScale(label_widget);
-    Require(ship_label_scales.size() == 1 && nameplate_at_size(.75f * .5f),
+    Require(ship_label_scales.empty() && ship_label_restores.size() == 1 && nameplate_at_size(.75f * .5f),
             "a failed unbind restore retains the nameplate's original scale");
     setting = .8f;
     ShipLabelScaleFrame();
     Require(nameplate_at_size(.75f * .5f), "a pending restore does not apply new scale settings");
     label_root.transform.fail_read = false;
     BindShipLabelScale(label_widget);
-    Require(nameplate_at_size(.75f * .8f), "a rebind after a failed restore sizes from the original nameplate");
+    Require(ship_label_restores.empty() && nameplate_at_size(.75f * .8f),
+            "a rebind after a failed restore sizes from the original nameplate");
+
+    label_root.transform.fail_read = true;
     ReleaseShipLabelScale(label_widget);
-    Require(UiScaleNear(label_root.transform.scale, native_scale) && ship_label_scales.empty()
+    label_root.transform.scale.x   = native_scale.x;
+    label_root.transform.fail_read = false;
+    BindShipLabelScale(label_widget);
+    Require(nameplate_at_size(.75f * .8f), "reusing the same multiplier still sizes an axis reauthored during pooling");
+
+    visual_throws = true;
+    ReleaseShipLabelScale(label_widget);
+    BindShipLabelScale(label_widget);
+    setting = .9f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.75f * .8f), "a rebind with unavailable observations preserves the current scale");
+    visual_throws = false;
+    setting       = 1.1f;
+    ShipLabelScaleFrame();
+    Require(ship_label_restores.empty() && nameplate_at_size(.75f * 1.1f),
+            "a delayed rebind of the same plate uses its original scale");
+
+    UiScaleRectObject replacement_plate{{{&rect_transform_class.klass}, native_scale}, inner_transform};
+    label_root.transform.fail_read = true;
+    ReleaseShipLabelScale(label_widget);
+    for (auto& part : parts)
+      part.parent = reinterpret_cast<unity::Transform*>(&replacement_plate);
+    BindShipLabelScale(label_widget);
+    Require(ship_label_restores.size() == 1 && nameplate_at_size(.75f * 1.1f),
+            "the replacement plate scales while the old plate waits for restoration");
+    label_root.transform.fail_read = false;
+    setting                        = 1.2f;
+    ShipLabelScaleFrame();
+    Require(ship_label_restores.empty() && UiScaleNear(label_root.transform.scale, native_scale)
+                && nameplate_at_size(.75f * 1.2f),
+            "restoring the old plate preserves live resizing of the replacement");
+    ReleaseShipLabelScale(label_widget);
+    Require(UiScaleNear(replacement_plate.transform.scale, native_scale) && ship_label_scales.empty()
                 && warp_roots.size() == roots,
             "releasing the fleet restores the authored nameplate root and releases weak handles");
+
+    visual_throws = true;
+    BindShipLabelScale(label_widget);
+    ReleaseShipLabelScale(label_widget);
+    visual_throws = false;
+    setting       = 1.25f;
+    ShipLabelScaleFrame();
+    Require(ship_label_scales.empty() && ship_label_restores.empty() && warp_roots.size() == roots
+                && UiScaleNear(replacement_plate.transform.scale, native_scale),
+            "releasing an unobserved binding cancels deferred discovery");
     setting                    = previous_setting;
     ui_scale_native_factor     = previous_native;
     ui_scale_hud_factor        = previous_hud;
