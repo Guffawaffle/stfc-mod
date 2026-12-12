@@ -4,6 +4,7 @@
 // Native page publication/rendering and the game process are not exercised.
 #include "../src/mod/features/settings_values.cc"
 #include "settings/native_controls.h"
+#include "settings/text_entry.h"
 
 namespace
 {
@@ -17,6 +18,19 @@ PageVisitToken CurrentPageVisit()
 { return settings_consumer_visit; }
 bool IsPageVisitCurrent(PageVisitToken token)
 { return token == settings_consumer_visit; }
+std::string InlineSettingsSearchLocation(SettingsOptionContext*, PageVisitToken)
+{ return {}; }
+bool CanUseSettingsControlRow(SettingsOptionContext*, PageVisitToken token)
+{ return IsPageVisitCurrent(token); }
+bool RunAfterSettingsSearchInput(SettingsOptionContext*, PageVisitToken, std::function<void()> open)
+{
+  if (!open)
+    return false;
+  open();
+  return true;
+}
+bool OpenTextEntryOnRow(TextEntryRequest, il2cpp::Object*, TextLocalizer*, PageVisitToken)
+{ return false; }
 void ShowInlineSettingHelp(il2cpp::Object*, SettingsOptionContext*, TextLocalizer*) {}
 bool PageRefreshInProgress()
 { return settings_consumer_page_refresh; }

@@ -1,5 +1,6 @@
 #pragma once
 #include "setting_metadata.h"
+#include "text_entry.h"
 #include <charconv>
 #include <functional>
 #include <optional>
@@ -30,6 +31,7 @@ struct ActionSetting {
   std::function<std::string()>           status, default_label;
   std::function<SaveStatus()>            save_status;
   std::function<PreparedSettingAction()> prepare_reset;
+  std::function<std::optional<TextEntryRequest>()> make_text_entry;
   std::size_t                            Count() const
   { return count ? count() : 1; }
   Presentation Read(std::size_t index) const

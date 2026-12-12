@@ -130,7 +130,7 @@ void UpdateInlineHelp(InlineSettingHelp& help)
     object->SetActive(fits);
 }
 
-void InlineHelpClick(Il2CppObject* token, const MethodInfo*)
+void OpenInlineHelp(Il2CppObject* token)
 {
   if (!token || !TextEntryThread() || ModSessionSuspended() || !unity::Application::isFocused()
       || !dialog::CanPresentOverlay())
@@ -161,6 +161,22 @@ void InlineHelpClick(Il2CppObject* token, const MethodInfo*)
                          visit);
   } catch (...) {
   }
+}
+
+void InlineHelpClick(Il2CppObject* token, const MethodInfo*)
+{
+  if (!token || !TextEntryThread() || ModSessionSuspended() || !unity::Application::isFocused())
+    return;
+  const auto& helps = NativeTextEntry().row_help;
+  const auto  found =
+      std::ranges::find_if(helps, [token](const auto& entry) { return entry.second.token.Get() == token; });
+  const auto visit = CurrentPageVisit();
+  if (found == helps.end() || !InlineHelpCurrent(found->second, visit))
+    return;
+  auto identity = std::make_shared<il2cpp::GcHandle>(il2cpp::GcHandle::Strong(token));
+  if (identity->Get())
+    RunAfterSettingsSearchInput(found->second.row.Get<SettingsOptionContext>(), visit,
+                                [identity] { OpenInlineHelp(identity->Get()); });
 }
 
 void RefreshInlineHelp(NativeTextEntryState& state)
@@ -565,6 +581,10 @@ bool mod_settings::OpenTextEntry(TextEntryRequest request)
   return widget && OpenSettingsEditor(std::move(request), widget, widget->Label(), CurrentPageVisit());
 }
 
+bool mod_settings::native::OpenTextEntryOnRow(TextEntryRequest request, il2cpp::Object* widget, TextLocalizer* label,
+                                              PageVisitToken visit)
+{ return OpenSettingsEditor(std::move(request), widget, label, visit); }
+
 void mod_settings::native::ShowInlineSettingHelp(il2cpp::Object* widget, SettingsOptionContext* row,
                                                  TextLocalizer* label)
 {
@@ -634,6 +654,8 @@ const Feature kNativeSettingsTextEntry{"NativeSettingsTextEntry",     &Config::P
                                        InstallRequirement::kOptional, ResetNativeTextEntry};
 #else
 void mod_settings::native::ShowInlineSettingHelp(il2cpp::Object*, SettingsOptionContext*, TextLocalizer*) {}
+bool mod_settings::native::OpenTextEntryOnRow(TextEntryRequest, il2cpp::Object*, TextLocalizer*, PageVisitToken)
+{ return false; }
 namespace
 {
 bool InstallNativeTextEntry()

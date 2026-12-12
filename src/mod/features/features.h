@@ -284,6 +284,7 @@ extern const Feature kOfficerPresetReorder;
 // settings.cc: native FC/FT confirmation core; full Mod Settings pages are restored separately.
 extern const Feature kNativeSettings;
 extern const Feature kNativeSettingsValues;
+extern const Feature kNativeSettingsChoiceDrawer;
 extern const Feature kNativeSettingsActions;
 extern const Feature kNativeSettingsTextEntry;
 extern const Feature kNativeSettingsPages;

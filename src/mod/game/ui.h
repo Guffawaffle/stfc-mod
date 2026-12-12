@@ -549,6 +549,26 @@ struct ScreenManager : MonoSingleton<ScreenManager> {
   static il2cpp::CallResult<CanvasController*> TryGetTopCanvas(int32_t priority, bool visible_only)
   { return Class::TryCall<"GetTopCanvas", CanvasController*(int32_t, bool)>(priority, visible_only); }
 
+  static bool IsForegroundCanvas(il2cpp::Object* view)
+  {
+    const auto owner = CanvasController::TryOf(view);
+    if (!owner || !owner.value)
+      return false;
+    // Native priorities run from Debug down to Background. Covered canvases can remain visible.
+    for (int32_t priority = 6; priority >= -1; --priority) {
+      const auto top = TryGetTopCanvas(priority, true);
+      if (!top)
+        return false;
+      if (top.value == owner.value) {
+        const auto transition = owner.value->TryCall<"get_InTransition", bool>();
+        return transition && !transition.value;
+      }
+      if (top.value)
+        return false;
+    }
+    return false;
+  }
+
   // HUD owners can live on separate registered canvases, outside the top interaction hierarchy.
   // Read the existing singleton only: Instance may create one during a scene transition.
   template <typename Controller, typename Context> static Controller* RegisteredController()

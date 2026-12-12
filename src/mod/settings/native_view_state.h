@@ -70,7 +70,8 @@ public:
                                   : slider_->unavailableReason();
     switch (reason) {
       case UnavailableReason::OutsideRange:
-        return "Outside slider range; use Edit";
+        return sliderSetting_ && sliderSetting_->exact_editor ? "Outside slider range; click the value"
+                                                              : "Outside slider range";
       case UnavailableReason::InvalidValue:
         return "Invalid value; edit TOML";
       case UnavailableReason::ProtectionUnavailable:

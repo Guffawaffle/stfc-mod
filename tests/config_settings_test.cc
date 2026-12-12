@@ -14,10 +14,12 @@
 #include "settings/config_settings.h"
 #include "settings/confirmation_settings.h"
 #include "settings/image_file_picker.h"
+#include "settings/maintenance.h"
 #include "settings/maintenance_pages.h"
 #include "settings/mod_pages.h"
 #include "settings/native_controls.h"
 #include "settings/native_view_state.h"
+#include "settings/settings_search.h"
 #include "settings/shortcut_capture.h"
 #include "settings/shortcut_catalog.h"
 #include "settings/shortcut_settings.h"
@@ -102,7 +104,7 @@ template <class T> mod_settings::ValueSetting<T>* Number(std::string_view key)
       return *value;
   return nullptr;
 }
-mod_settings::ActionSetting* Exact(std::string_view key)
+mod_settings::ActionSetting* ExactRow(std::string_view key)
 {
   for (const auto& page : mod_settings::BuildModPages().RegisteredPages())
     for (const auto& item : page.items)
@@ -110,6 +112,13 @@ mod_settings::ActionSetting* Exact(std::string_view key)
           action && (*action)->metadata && (*action)->metadata->TomlKey() == key)
         return *action;
   return nullptr;
+}
+mod_settings::ActionSetting* Exact(std::string_view key)
+{
+  if (auto* row = ExactRow(key))
+    return row;
+  const auto* slider = Find<mod_settings::SliderSetting>(mod_settings::BuildModPages(), key);
+  return slider ? slider->exact_editor : nullptr;
 }
 mod_settings::ActionSetting& ShortcutRow(Action action, std::string_view suffix)
 {
@@ -1142,7 +1151,7 @@ int main()
             && std::get<double>(saved.at("graphics.system_backdrop_scale")) == 1.25
             && !saved.contains("graphics.fr_scale"),
         "backdrop edits persist the new key and keep the running value until restart");
-  Check(Number<int>("ui.extend_donation_max") && Exact("ui.extend_donation_max")
+  Check(Number<int>("ui.extend_donation_max") && ExactRow("ui.extend_donation_max")
             && !Find<SliderSetting>(catalog, "ui.extend_donation_max"),
         "integer controls without an explicit slider range remain exact-entry only");
   auto* interval        = Number<int>("control.select_timer");
@@ -1160,8 +1169,16 @@ int main()
         "integer exact-entry models retain integer saves");
 #if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
   auto* exact = Exact("control.select_timer");
-  Check(exact && interval_slider->exact_editor == exact && exact->Read(0).actionable(),
-        "the slider links to the canonical integer Edit command");
+  Check(exact && interval_slider->exact_editor == exact && exact->Read(0).actionable()
+            && !ExactRow("control.select_timer"),
+        "the slider owns the canonical integer editor without publishing a duplicate action row");
+  SettingsSearch search;
+  search.Build(catalog.RegisteredPages());
+  const auto timer_matches = search.Find("control.select_timer");
+  Check(std::ranges::any_of(
+            timer_matches,
+            [&](const auto* hit) { return hit->item == interval_slider->state().id() && hit->label == exact->label; }),
+        "slider search uses its native row ID and the canonical label without the slider range markup");
   exact->invoke(0);
   Check(editor && editor->value == "321" && !editor->validate("12.5").empty() && !editor->validate("2147483648").empty()
             && editor->validate(" 1000 ").empty(),
@@ -1173,10 +1190,14 @@ int main()
   Check(editor->commit("0") && Config::Get().control.select_timer == 0
             && interval_slider->state().Observe().state.reason == UnavailableReason::OutsideRange,
         "the exact editor can turn repeated-press Locate off without clamping it to the slider range");
-  exact->invoke(0);
-  Check(editor->commit("2000") && std::get<int64_t>(saved.at("control.select_timer")) == 2000
+  auto slider_request = exact->make_text_entry();
+  Check(slider_request && slider_request->value == "0" && slider_request->commit("2000")
+            && std::get<int64_t>(saved.at("control.select_timer")) == 2000
             && interval_slider->state().Observe().state.reason == UnavailableReason::OutsideRange,
-        "the exact editor accepts custom integer timings beyond the slider range");
+        "the slider editor accepts exact integer timings outside its own range");
+  const auto slider_help = SettingMaintenanceFor(PageCatalog::Item{interval_slider});
+  Check(slider_help && slider_help->label == exact->label && slider_help->prepare_reset().current(),
+        "slider maintenance uses the canonical model even when the current value is outside the slider range");
   exact->invoke(0);
   Config::Get().control.select_timer = 1001;
   Check(!editor->commit("2000") && Config::Get().control.select_timer == 1001,

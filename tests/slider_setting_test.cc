@@ -79,9 +79,9 @@ int main()
   assert(speedView.disabledReason().empty()); // Generic sliders have no feature-specific instruction.
   value = 2000.0f;
   speedView.Bind();
-  assert(!speedView.known() && speedView.unavailableReason() == "Outside slider range; use Edit");
+  assert(!speedView.known() && speedView.unavailableReason() == "Outside slider range");
   speedView.Bind(); // Reopening cannot repair a value outside this editor's range.
-  assert(value == 2000.0f && speedView.unavailableReason() == "Outside slider range; use Edit");
+  assert(value == 2000.0f && speedView.unavailableReason() == "Outside slider range");
   value = 382.1429f;
   speedView.Bind();
   assert(speedView.displayNumber() == 382 && value == 382.1429f);

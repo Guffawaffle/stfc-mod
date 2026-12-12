@@ -30,6 +30,7 @@ struct SettingsBooleanView {
   std::array<il2cpp::GcHandle, 2> indicators;
   std::array<bool, 2>             active{};
   std::optional<NativeViewState>  state;
+  native::PageVisitToken          page_visit = 0;
   bool hidden = false, overridden = false, rendering = false, requesting = false, clearing = false;
   bool preserve_refresh = false, binding = false, cleanup_pending = false, rebind_pending = false, usable = false;
   std::array<bool, 2> restore_indicator{};
@@ -398,9 +399,15 @@ void RenderBoolean(const std::shared_ptr<SettingsBooleanView>& view, auto origin
   original(widget);
   if (!SameBooleanBinding(widget, view))
     return;
+  if (const auto visit = native::CurrentPageVisit())
+    view->page_visit = visit;
   auto label_root = il2cpp::GcHandle::Strong(view->label.Get());
   if (auto* label = label_root.Get<TextLocalizer>()) {
     view->applied_label = view->state->presentation_label();
+    const auto location =
+        native::InlineSettingsSearchLocation(context_root.Get<ToggleOptionContext>(), view->page_visit);
+    if (!location.empty())
+      view->applied_label = location + "  ·  " + view->applied_label;
     const auto changed =
         label->TryCall<"OverrideLocalizedText", void(Il2CppString*)>(il2cpp::NewString(view->applied_label));
     const auto text  = label->TryCall<"CurrentText", Il2CppString*>();
@@ -501,7 +508,10 @@ void ToggleOptionWidget_OnToggleValueChanged_Hook(auto original, ToggleOptionWid
     return original(widget, desired);
   auto view = BooleanViewFor(widget);
   if (!view || !view->state || !view->usable || view->cleanup_pending || view->rebind_pending || view->requesting
-      || view->rendering || view->clearing || view->binding || !SameBooleanBinding(widget, view))
+      || view->rendering || view->clearing || view->binding || native::PageRefreshInProgress()
+      || (view->page_visit
+          && !native::CanUseSettingsControlRow(context_root.Get<ToggleOptionContext>(), view->page_visit))
+      || !SameBooleanBinding(widget, view))
     return;
   view->requesting  = true;
   const auto result = view->state->Request(desired);

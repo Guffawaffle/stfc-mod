@@ -69,6 +69,9 @@ public:
                 } else {
                   metadata = &setting.metadata();
                   label    = setting.label();
+                  if constexpr (std::is_same_v<T, SliderSetting*>)
+                    if (value->exact_editor)
+                      label = value->exact_editor->label;
                 }
                 const auto key = metadata->TomlKey();
                 if (!key.empty()) {

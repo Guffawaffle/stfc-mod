@@ -323,8 +323,7 @@ namespace
     return value >= minimum && value <= maximum ? std::optional<T>(value) : std::nullopt;
   }
   template <class T>
-  std::shared_ptr<ActionSetting> ExactNumber(PageCatalog& catalog, const char* page,
-                                             const std::shared_ptr<ValueSetting<T>>& setting, T minimum, T maximum)
+  std::shared_ptr<ActionSetting> ExactNumber(const std::shared_ptr<ValueSetting<T>>& setting, T minimum, T maximum)
   {
     auto action              = Keep<ActionSetting>();
     action->identity         = setting->id() + ".exact";
@@ -346,34 +345,37 @@ namespace
                                                        : UnavailableSettingText(state.reason),
                                          state.known()};
     };
-    action->invoke = [setting, minimum, maximum, default_label](size_t) {
-      const auto snapshot = setting->Observe();
+    action->make_text_entry = [setting, minimum, maximum, default_label]() -> std::optional<TextEntryRequest> {
       const auto visit    = native::CurrentPageVisit();
+      const auto snapshot = setting->Observe();
       if (!snapshot.state.known() || !native::IsPageVisitCurrent(visit))
-        return;
+        return {};
       const auto initial = ExactNumberText(*snapshot.state.value);
       const auto range   = NumberRangeText(minimum, maximum);
       auto       help    = SettingHelpText(setting->metadata(), default_label(), range);
-      OpenTextEntry(
-          {.title = setting->label(),
-           .value = initial,
-           .help  = std::move(help),
-           .validate =
-               [minimum, maximum, range](std::string_view text) {
-                 return ParseExactNumber<T>(text, minimum, maximum) ? std::string{} : "Enter a valid number. " + range;
-               },
-           .commit =
-               [setting, snapshot, visit, initial, minimum, maximum](std::string_view text) {
-                 const auto parsed = ParseExactNumber<T>(text, minimum, maximum);
-                 if (!parsed || !native::IsPageVisitCurrent(visit))
-                   return false;
-                 const auto result =
-                     setting->SetFromUser(text == initial ? *snapshot.state.value : *parsed, snapshot).outcome;
-                 return result == Outcome::AppliedVerified || result == Outcome::Unchanged;
-               },
-           .native_dialog = true});
+      return TextEntryRequest{
+          .title = setting->label(),
+          .value = initial,
+          .help  = std::move(help),
+          .validate =
+              [minimum, maximum, range](std::string_view text) {
+                return ParseExactNumber<T>(text, minimum, maximum) ? std::string{} : "Enter a valid number. " + range;
+              },
+          .commit =
+              [setting, snapshot, visit, initial, minimum, maximum](std::string_view text) {
+                const auto parsed = ParseExactNumber<T>(text, minimum, maximum);
+                if (!parsed || !native::IsPageVisitCurrent(visit))
+                  return false;
+                const auto result =
+                    setting->SetFromUser(text == initial ? *snapshot.state.value : *parsed, snapshot).outcome;
+                return result == Outcome::AppliedVerified || result == Outcome::Unchanged;
+              },
+          .native_dialog = true};
     };
-    catalog.AddAction(page, *action);
+    action->invoke = [make = action->make_text_entry](size_t) {
+      if (auto request = make())
+        OpenTextEntry(std::move(*request));
+    };
     return action;
   }
 
@@ -463,14 +465,13 @@ namespace
     };
     auto canonical = Keep<ValueSetting<T>>(definition);
     numbers.push_back({page, canonical.get(), double(minimum), double(maximum)});
-    auto editor = ExactNumber(catalog, page, canonical, minimum, maximum);
-    if constexpr (std::is_same_v<T, int>)
-      if (!slider_floor)
-        return;
+    auto editor = ExactNumber(canonical, minimum, maximum);
     // Positive-only convenience sliders start at a usable step; the exact editor retains its own range.
     const float slider_minimum = slider_floor.value_or(minimum > 0 && minimum < step ? step : minimum);
-    if (slider_maximum <= slider_minimum)
+    if ((std::is_same_v<T, int> && !slider_floor) || slider_maximum <= slider_minimum) {
+      catalog.AddAction(page, *editor);
       return;
+    }
     auto range = "Slider: " + NumberDisplayText(slider_minimum) + "–" + NumberDisplayText(slider_maximum);
     if (static_cast<double>(minimum) != slider_minimum || static_cast<double>(maximum) != slider_maximum) {
       if (maximum == std::numeric_limits<T>::max())
@@ -1080,14 +1081,14 @@ void RegisterConfigSettings(PageCatalog& catalog)
 #undef ACCESS
 
   Choice(
-      catalog, "community_mod.travel", "ui", "auto_confirm_instant_warp", "Instant warp confirmation", 0,
+      catalog, "community_mod.travel", "ui", "auto_confirm_instant_warp", "Instant warp auto-confirm", 0,
       [] { return int(Config::Get().ui.auto_confirm_instant_warp); },
       [](int value) {
         Config::Get().ui.auto_confirm_instant_warp = static_cast<InstantWarpConfirmation>(value);
         return true;
       },
       Owner("InstantWarp"), Timing::Live, "Choose whether the selected warp or jump route is confirmed automatically.",
-      {"Ask", "Automatically warp", "Automatically jump"}, {"none", "warp", "jump"});
+      {"Ask", "Warp", "Jump"}, {"none", "warp", "jump"});
 
   constexpr std::array<const char*, 4> overlay_keys{"galaxy_overlay_default", "galaxy_overlay_mining",
                                                     "galaxy_overlay_hostiles", "galaxy_overlay_hazards"};

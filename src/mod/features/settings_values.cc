@@ -3,6 +3,7 @@
 #include "game/settings_values.h"
 #include "community_badge.h"
 #include "features/features.h"
+#include "game/settings_text_entry.h"
 #include "runtime_config.h"
 #include "settings/native_boolean_callback.h"
 #include "settings/native_controls.h"
@@ -28,12 +29,14 @@ struct SettingsValueRow {
   SliderSetting*   slider = nullptr;
   int              index  = 0;
 };
-// The decorative number is independent of the native text and receives no clicks.
 struct SettingsSliderLayout {
   il2cpp::GcHandle     value, native_text, track;
   std::optional<float> native_alpha, native_y;
   float                applied_y   = 0.0f;
   bool                 hid_raycast = false;
+};
+struct SettingsSliderEdit {
+  il2cpp::GcHandle object, rect, token;
 };
 struct SettingsSliderBadge {
   il2cpp::GcHandle image, original, applied;
@@ -45,6 +48,7 @@ struct SettingsValueView {
   bool                           group_detached = false, interactable_applied = false, last_interactable = false;
   std::optional<NativeViewState> state;
   SettingsSliderLayout           slider_layout;
+  SettingsSliderEdit             slider_edit;
   SettingsSliderBadge            slider_badge;
   ChoiceSetting*                 choice = nullptr;
   SliderSetting*                 slider = nullptr;
@@ -61,6 +65,7 @@ struct SettingsValuesState {
   NativeCallback<void, int>                                     choice_set;
   NativeCallback<float>                                         slider_get;
   NativeCallback<void, float>                                   slider_set;
+  NativeCallback<void>                                          slider_click;
   std::thread::id                                               thread;
   bool                                                          active = false;
 };
@@ -271,7 +276,119 @@ void RestoreSliderLayout(SettingsSliderWidget* widget, SettingsSliderLayout& lay
   layout = {};
 }
 
-void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<SettingsValueView>& view)
+void ReleaseSliderEdit(SettingsSliderEdit& edit)
+{
+  auto retired = std::exchange(edit, {});
+  if (auto* object = retired.object.Get<unity::GameObject>(); unity::Alive(object)) {
+    object->SetActive(false);
+    unity::Destroy(object);
+  }
+}
+
+bool SliderEditCurrent(const std::shared_ptr<SettingsValueView>& view, Il2CppObject* token)
+{
+  if (!ValuesThread() || !token || view->slider_edit.token.Get() != token || !view->slider || view->rendering
+      || view->requesting || view->clearing)
+    return false;
+  auto*      widget = view->widget.Get<il2cpp::Object>();
+  auto*      object = view->slider_edit.object.Get<unity::GameObject>();
+  const auto visible =
+      unity::Alive(object) ? object->TryCall<"get_activeInHierarchy", bool>() : il2cpp::CallResult<bool>{};
+  return visible && visible.value && unity::Alive(widget) && SameValue(widget, view)
+         && CanUseSettingsControlRow(view->context.Get<SettingsOptionContext>(), view->visit)
+         && view->slider_edit.token.Get() == token;
+}
+
+void SliderEditClick(Il2CppObject* token, const MethodInfo*)
+{
+  if (!ValuesThread() || !token)
+    return;
+  const auto found = std::ranges::find_if(
+      ValuesState().views, [token](const auto& entry) { return entry.second->slider_edit.token.Get() == token; });
+  if (found == ValuesState().views.end())
+    return;
+  const auto view = found->second;
+  if (!SliderEditCurrent(view, token))
+    return;
+  auto owned_token = std::make_shared<il2cpp::GcHandle>(il2cpp::GcHandle::Strong(token));
+  if (!*owned_token)
+    return;
+  RunAfterSettingsSearchInput(view->context.Get<SettingsOptionContext>(), view->visit, [view, owned_token] {
+    auto* expected = owned_token->Get();
+    if (!SliderEditCurrent(view, expected))
+      return;
+    auto* editor = view->slider->exact_editor;
+    if (!editor || !editor->make_text_entry)
+      return;
+    auto widget = il2cpp::GcHandle::Strong(view->widget.Get());
+    auto label  = il2cpp::GcHandle::Strong(view->label.Get());
+    if (!widget || !label)
+      return;
+    if (auto request = editor->make_text_entry();
+        request && widget.Get<SettingsSliderWidget>()->Label() == label.Get() && SliderEditCurrent(view, expected))
+      OpenTextEntryOnRow(std::move(*request), widget.Get<il2cpp::Object>(), label.Get<TextLocalizer>(), view->visit);
+  });
+}
+
+void PlaceSliderEdit(SettingsSliderWidget* widget, const std::shared_ptr<SettingsValueView>& view, bool enabled)
+{
+  using namespace settings_text_entry_binding;
+  auto&       edit          = view->slider_edit;
+  auto*       side          = view->slider_layout.value.Get<unity::GameObject>();
+  auto*       text          = unity::Alive(side) ? side->GetComponent<unity::TextMeshProUGUI>() : nullptr;
+  auto*       number        = text ? static_cast<unity::TMP_Text*>(text) : SliderText(widget->ValueLabel());
+  auto*       transform     = number ? number->transform() : nullptr;
+  auto*       target        = transform ? transform->As<unity::RectTransform>() : nullptr;
+  auto*       component     = widget->As<unity::Component>();
+  auto*       row_transform = component ? component->transform() : nullptr;
+  auto*       row           = row_transform ? row_transform->As<unity::RectTransform>() : nullptr;
+  const auto  glyph = target ? number->TryCall<"get_textBounds", unity::Bounds>() : il2cpp::CallResult<unity::Bounds>{};
+  const auto  visible = target ? number->TryCall<"get_isActiveAndEnabled", bool>() : il2cpp::CallResult<bool>{};
+  const auto  color   = target ? number->TryCall<"get_color", unity::Color>() : il2cpp::CallResult<unity::Color>{};
+  const auto  box     = target ? target->rect() : unity::Rect{};
+  const float left    = glyph ? std::max(box.x, glyph.value.center.x - glyph.value.extents.x) : box.x;
+  const float right   = glyph ? std::min(box.x + box.width, glyph.value.center.x + glyph.value.extents.x) : left;
+  const float height  = glyph ? std::min(box.height, glyph.value.extents.y * 2) : 0;
+  if (!enabled || !row || !target || !visible || !visible.value || !color || color.value.a <= 0 || !glyph
+      || !std::isfinite(right - left) || !std::isfinite(glyph.value.center.y) || right <= left || !std::isfinite(height)
+      || height <= 0 || !ValuesState().slider_click.method()) {
+    if (auto* object = edit.object.Get<unity::GameObject>(); unity::Alive(object) && object->activeSelf())
+      object->SetActive(false);
+    return;
+  }
+  try {
+    if (!edit.object) {
+      auto part    = Object("CommunityMod_SliderEdit", row);
+      edit.object  = std::move(part.root);
+      edit.rect    = il2cpp::GcHandle::Weak(part.rect);
+      edit.token   = il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsEditorToken>());
+      auto* image  = Image(part, {.18f, .34f, .43f, .015f});
+      auto* button = Add<unity::Button>(part.object);
+      Checked<"set_targetGraphic", void(unity::Image*)>(button, image);
+      auto* ignore = Add<unity::LayoutElement>(part.object);
+      Checked<"set_ignoreLayout", void(bool)>(ignore, true);
+      BindClick(button, edit.token.Get<SettingsEditorToken>(), ValuesState().slider_click.method());
+    }
+    auto* rect = edit.rect.Get<unity::RectTransform>();
+    if (!rect || !SameValue(widget, view)) {
+      ReleaseSliderEdit(edit);
+      return;
+    }
+    const float center_y = box.y + std::clamp(glyph.value.center.y - box.y, height * .5f, box.height - height * .5f);
+    const auto  low      = row->InverseTransformPoint(target->TransformPoint({left, center_y - height * .5f, 0}));
+    const auto  high     = row->InverseTransformPoint(target->TransformPoint({right, center_y + height * .5f, 0}));
+    const auto  row_box  = row->rect();
+    Layout(rect, {std::abs(high.x - low.x), std::abs(high.y - low.y)},
+           {(low.x + high.x - row_box.width) * .5f - row_box.x, (low.y + high.y - row_box.height) * .5f - row_box.y});
+    auto* object = edit.object.Get<unity::GameObject>();
+    if (!object->activeSelf() && SameValue(widget, view))
+      object->SetActive(true);
+  } catch (...) {
+    ReleaseSliderEdit(edit);
+  }
+}
+
+void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<SettingsValueView>& view, bool editable)
 {
   auto& layout    = view->slider_layout;
   auto* native    = SliderText(widget->ValueLabel());
@@ -315,8 +432,8 @@ void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<Settin
   const float half   = std::abs(in_row(handle, knob.x, knob_y).x - in_row(handle, knob_x, knob_y).x);
   const float gap    = 0.6f * font;
   const float right  = in_row(area, slide.x, slide.y).x - half - gap;
-  const float help  = name->fontSize() * (kInlineHelpSize + kInlineHelpGap);
-  const float left  = in_row(label, text.value.center.x + text.value.extents.x + help, text.value.center.y).x + gap;
+  const float help   = name->fontSize() * (kInlineHelpSize + kInlineHelpGap);
+  const float left   = in_row(label, text.value.center.x + text.value.extents.x + help, text.value.center.y).x + gap;
   const float width  = right - std::max(row_box.x, left);
   const auto  from   = parent->InverseTransformPoint(handle->TransformPoint({knob_x, knob_y, 0}));
   const auto  to     = parent->InverseTransformPoint(row->TransformPoint(middle));
@@ -343,7 +460,7 @@ void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<Settin
     number->SetAlignment(static_cast<unity::TMP_Text::Alignment>(0x204)); // TextMeshPro MiddleRight
     number->SetEnableWordWrapping(false);
     number->SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
-    number->SetRichText(false);
+    number->SetRichText(true);
     number->SetRaycastTarget(false);
     if (auto* element = object->AddComponent<unity::LayoutElement>())
       element->SetIgnoreLayout(true);
@@ -359,7 +476,7 @@ void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<Settin
   }
 
   number->SetFontSize(font);
-  number->SetText(view->value_text);
+  number->SetText(editable ? "<u>" + view->value_text + "</u>" : view->value_text);
   const auto preferred = number->TryCall<"get_preferredWidth", float>();
   if (!preferred || !std::isfinite(preferred.value) || preferred.value <= 0 || preferred.value > width
       || !SameValue(widget, view)) {
@@ -414,6 +531,7 @@ bool ReleaseValue(il2cpp::Object* widget)
     ~Clearing()
     { flag = false; }
   } clearing{view->clearing};
+  ReleaseSliderEdit(view->slider_edit);
   bool complete = RestoreSliderBadge(view->slider_badge);
   if (auto* slider = widget->As<SettingsSliderWidget>(); view->slider && slider)
     RestoreSliderLayout(slider, view->slider_layout);
@@ -642,7 +760,10 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
   auto  label_root = il2cpp::GcHandle::Strong(view->label.Get());
   auto* label      = label_root.template Get<TextLocalizer>();
   view->label_text = view->state->presentation_label();
-  auto label_text  = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(view->label_text)));
+  if (auto location = InlineSettingsSearchLocation(context_root.template Get<SettingsOptionContext>(), view->visit);
+      !location.empty())
+    view->label_text = location + ": " + view->label_text;
+  auto label_text = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(view->label_text)));
   if (label && label_text && SameValue(widget, view) && widget->Label() == label) {
     view->label_applied = true; // A contained exception can still follow a native mutation.
     (void)label->template TryCall<"OverrideLocalizedText", void(Il2CppString*)>(
@@ -668,11 +789,15 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
       if (SameValue(widget, view) && widget->Slider() == slider)
         (void)slider->template TryCall<"SetValueWithoutNotify", void(float)>(view->state->number());
     }
+    const auto* exact       = view->slider->exact_editor;
+    const auto  exact_value = exact ? exact->Read(0) : ActionSetting::Presentation{"", "", "", false};
+    const bool  editable =
+        exact && exact->make_text_entry && exact_value.actionable() && ValuesState().slider_click.method();
     auto value_root = il2cpp::GcHandle::Strong(view->value_label.Get());
     if (auto* value = value_root.template Get<TextLocalizer>()) {
       const auto& zero_label = view->slider->state().metadata().zero_label;
       if (!view->state->known())
-        view->value_text = "Unavailable";
+        view->value_text = exact ? exact_value.value : "Unavailable";
       else if (view->state->number() == 0.0f && !zero_label.empty())
         view->value_text = zero_label;
       else if (view->slider->label() == SliderLabel::Percentage)
@@ -690,8 +815,10 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
     }
     if (SameValue(widget, view))
       ShowSliderBadge(widget, view);
-    if (SameValue(widget, view))
-      PlaceSliderValue(widget, view);
+    if (SameValue(widget, view)) {
+      PlaceSliderValue(widget, view, editable);
+      PlaceSliderEdit(widget, view, editable);
+    }
   }
   if (SameValue(widget, view))
     ShowInlineSettingHelp(widget, context_root.template Get<SettingsOptionContext>(), widget->Label());
@@ -722,7 +849,7 @@ void SelectionValueChanged(auto original, SettingsSelectionWidget* widget, bool 
     original(widget, desired);
     return;
   }
-  if (!SameValue(widget, view))
+  if (!SameValue(widget, view) || !CanUseSettingsControlRow(current.value, view->visit))
     return;
   view->requesting = true;
   struct Requesting {
@@ -753,7 +880,7 @@ void SliderValueChanged(auto original, SettingsSliderWidget* widget, float desir
     original(widget, desired);
     return;
   }
-  if (!SameValue(widget, view))
+  if (!SameValue(widget, view) || !CanUseSettingsControlRow(current.value, view->visit))
     return;
   view->requesting = true;
   struct Requesting {
@@ -921,6 +1048,7 @@ void SettingsValuesFrame()
     if (!alive)
       continue;
     if (!alive.value) {
+      ReleaseSliderEdit(view->slider_edit);
       if (!RestoreSliderBadge(view->slider_badge))
         continue;
       if (view->state)
@@ -999,6 +1127,7 @@ bool InstallSettingsValues()
                   SliderValueRelease);
   if (!hooks.Commit())
     return false;
+  (void)state.slider_click.Initialize(SettingsEditorToken::Class::Method<void()>(".ctor").Info(), SliderEditClick);
   state.thread = std::this_thread::get_id();
   state.active = RegisterPageItemAdapter(PageItemKind::Choice, AppendValue, ValueIdentity, InvalidateValues)
                  && RegisterPageItemAdapter(PageItemKind::Slider, AppendValue, ValueIdentity, InvalidateValues);

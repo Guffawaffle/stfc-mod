@@ -29,6 +29,9 @@ inline std::optional<SettingMaintenanceControl> SettingMaintenanceFor(const Page
           return SettingMaintenanceControl{value->metadata, value->label,         value->prepare_reset, value->retry,
                                            value->status,   value->default_label, value->save_status};
         } else {
+          if constexpr (std::is_same_v<T, SliderSetting*>)
+            if (value->exact_editor)
+              return SettingMaintenanceFor(PageCatalog::Item{value->exact_editor});
           auto* setting = [&] {
             if constexpr (std::is_same_v<T, BooleanSetting*>)
               return value;

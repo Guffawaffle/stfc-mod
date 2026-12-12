@@ -11,7 +11,6 @@ namespace mod_settings
 {
 namespace
 {
-  constexpr auto results_id = "community_mod.search.results";
   constexpr auto notice_id  = "community_mod.save_notice";
   struct MaintenanceState {
     SettingsSearch                              index;
@@ -132,6 +131,11 @@ const std::string& SettingsSearchQuery()
 { return Tools().query; }
 std::uint64_t SettingsSearchRevision()
 { return Tools().revision; }
+std::span<const SettingsSearchEntry> CurrentSettingsSearchMatches()
+{
+  return std::span<const SettingsSearchEntry>(Tools().matches)
+      .first(std::min(Tools().matches.size(), SettingsSearch::ResultLimit));
+}
 void SetSettingsSearchError(std::string text)
 {
   Tools().navigation_error = std::move(text);
@@ -152,7 +156,7 @@ void SetSettingsSearchQuery(std::string text)
   native::RequestPageRefresh();
 }
 bool FilterMaintenanceSearch(const PageCatalog::Page& page, std::string_view item)
-{ return page.id != Tools().root || Tools().query.empty() || item == results_id || item == notice_id; }
+{ return page.id != Tools().root || Tools().query.empty() || item == kSettingsSearchResultsId || item == notice_id; }
 void RegisterMaintenanceTools(PageCatalog& catalog)
 {
   auto& state = Tools();
@@ -169,7 +173,7 @@ void RegisterMaintenanceTools(PageCatalog& catalog)
 
   // The native root-page header owns search input; only its results need rows.
   auto results      = std::make_shared<ActionSetting>();
-  results->identity = results_id;
+  results->identity = kSettingsSearchResultsId;
   results->label    = "Search results";
   results->count    = [] {
     if (Tools().query.empty())

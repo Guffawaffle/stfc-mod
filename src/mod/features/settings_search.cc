@@ -1,5 +1,5 @@
 // Native root-page search. The inline TMP field reuses PLAY's panel layout and font; metadata/results stay in
-// maintenance_pages. Search result navigation is deferred through the existing native page owner.
+// maintenance_pages. Native page binding projects existing controls into the results panel.
 #include "game/settings_search.h"
 #include "features/features.h"
 #include "settings/input_release.h"
@@ -16,6 +16,12 @@ namespace
 {
 using namespace mod_settings;
 using namespace mod_settings::native;
+struct PendingSearchInput {
+  il2cpp::GcHandle      row;
+  PageVisitToken        visit;
+  std::uint64_t         revision;
+  std::function<void()> open;
+};
 struct NativeSearchState {
   SettingsSearchSurface  surface;
   Shortcut::CaptureToken capture = 0;
@@ -23,6 +29,7 @@ struct NativeSearchState {
   PageVisitToken         visit = 0, attempted = 0;
   std::uint64_t          revision = 0;
   std::thread::id        thread;
+  std::optional<PendingSearchInput> pending;
   bool                   active = false, closing = false, opening = false;
 };
 NativeSearchState& NativeSearch()
@@ -64,6 +71,7 @@ void CleanupSearch()
 void CloseSearch()
 {
   auto& state   = NativeSearch();
+  state.pending.reset();
   state.closing = true;
   if (state.opening)
     return;
@@ -71,6 +79,31 @@ void CloseSearch()
     CleanupSearch();
   } catch (...) {
   }
+}
+void DeliverPendingSearchInput(NativeSearchState& state)
+{
+  if (!state.pending)
+    return;
+  const auto visit    = state.pending->visit;
+  const auto revision = state.pending->revision;
+  auto       row_hold = il2cpp::GcHandle::Strong(state.pending->row.Get());
+  auto*      row      = row_hold.Get<SettingsOptionContext>();
+  const auto current  = [&] {
+    return state.pending && state.pending->visit == visit && state.pending->revision == revision
+           && state.pending->row.Get() == row;
+  };
+  if (TextEntryActive() || !unity::Application::isFocused() || state.surface.Focused()
+      || revision != SettingsSearchRevision() || !CanUseSettingsControlRow(row, visit)
+      || InlineSettingsSearchLocation(row, visit).empty()) {
+    if (current())
+      state.pending.reset();
+    return;
+  }
+  if (!current() || state.capture || Shortcut::CaptureBlocksShortcuts() || state.surface.navigation.HasInputHold())
+    return;
+  auto open = std::move(state.pending->open);
+  state.pending.reset();
+  open(); // The original callback qualifies its exact widget and token again before opening.
 }
 void ArmSearchInput()
 {
@@ -148,10 +181,13 @@ void NativeSearchFrame()
     }
     if (!state.surface.object && state.attempted != token)
       OpenSearch(controller, token);
-    if (!state.surface.object || !IsPageVisitCurrent(state.visit) || TextEntryActive())
+    if (!state.surface.object || !IsPageVisitCurrent(state.visit) || TextEntryActive()) {
+      state.pending.reset();
       return;
+    }
     state.surface.UpdateLayout();
     if (!unity::Application::isFocused()) {
+      state.pending.reset();
       state.release.Tick(false, false);
       return; // Keep field/query while unfocused; input ownership waits too.
     }
@@ -182,6 +218,7 @@ void NativeSearchFrame()
     }
     if (!state.capture && !Shortcut::CaptureBlocksShortcuts())
       state.surface.navigation.RestoreInput();
+    DeliverPendingSearchInput(state);
   } catch (...) {
     CloseSearch();
     SetSettingsSearchQuery({});
@@ -226,11 +263,34 @@ bool mod_settings::native::FocusSettingsSearch()
 }
 bool mod_settings::native::AllowsSettingsSearchAction(std::string_view id)
 {
-  if (!SearchThread() || (id != "community_mod.search.results" && id != "community_mod.search.focus"))
+  if (!SearchThread() || (id != kSettingsSearchResultsId && id != "community_mod.search.focus"))
     return false;
   auto& state = NativeSearch();
   return !state.closing && state.surface.object && state.capture && Shortcut::CaptureOwnedBy(state.capture)
          && IsPageVisitCurrent(state.visit) && !TextEntryActive();
+}
+bool mod_settings::native::RunAfterSettingsSearchInput(SettingsOptionContext* row, PageVisitToken visit,
+                                                       std::function<void()> open)
+{
+  if (!open || !CanUseSettingsControlRow(row, visit) || PageRefreshInProgress())
+    return false;
+  auto&      state = NativeSearch();
+  const bool owns_input =
+      SearchThread() && !state.closing && state.visit == visit && state.surface.object
+      && (state.capture ? Shortcut::CaptureOwnedBy(state.capture) : state.surface.navigation.HasInputHold());
+  if (!owns_input && !Shortcut::CaptureBlocksShortcuts()) {
+    open();
+    return true;
+  }
+  if (!owns_input || TextEntryActive() || state.pending || !unity::Application::isFocused()
+      || InlineSettingsSearchLocation(row, visit).empty())
+    return false;
+  auto handle = il2cpp::GcHandle::Weak(row);
+  if (!handle)
+    return false;
+  state.pending.emplace(PendingSearchInput{std::move(handle), visit, SettingsSearchRevision(), std::move(open)});
+  unity::Key::ClearInputFocus();
+  return true;
 }
 const Feature kNativeSettingsSearch{"NativeSettingsSearch", &Config::Patches::nativesettingshooks, InstallNativeSearch,
                                     NativeSearchFrame};
