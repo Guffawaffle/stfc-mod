@@ -60,7 +60,7 @@ bool                                         ChoiceThread()
 
 CompactChoiceRow* OwnedDrawerRow(SettingsOptionContext* row)
 {
-  if (!ChoiceThread() || !row || row->klass != SettingsChoiceDrawerRow::Class::Raw())
+  if (!ChoiceThread() || !row)
     return nullptr;
   auto& rows  = CompactChoice().rows;
   auto  found = rows.find(row);
@@ -68,11 +68,11 @@ CompactChoiceRow* OwnedDrawerRow(SettingsOptionContext* row)
     return nullptr;
   auto&       record  = found->second;
   const auto  query   = settings_pages_binding::Query(row);
-  const auto  drawer  = row->TryCall<"get_DropdownContext", SettingsChoiceDrawerData*>();
+  auto*       drawer  = SettingsChoiceDrawerRow::DataFor(row);
   const auto& opening = CompactChoice().opening;
-  return query && query.value && query.value == record.query.Get() && drawer && drawer.value
-                 && (drawer.value == record.dormant.Get()
-                     || (opening && opening->row.Get() == row && drawer.value == opening->drawer.Get()))
+  return query && query.value && query.value == record.query.Get() && drawer
+                 && (drawer == record.dormant.Get()
+                     || (opening && opening->row.Get() == row && drawer == opening->drawer.Get()))
              ? &record
              : nullptr;
 }
@@ -154,9 +154,7 @@ void RestoreCompactChoiceDrawer(CompactChoiceOpening& opening)
 {
   auto*      row     = opening.row.Get<SettingsChoiceDrawerRow>();
   auto*      owned   = OwnedDrawerRow(row);
-  const auto current = row ? row->TryCall<"get_DropdownContext", SettingsChoiceDrawerData*>()
-                           : il2cpp::CallResult<SettingsChoiceDrawerData*>{};
-  if (owned && opening.dormant && current && current.value == opening.drawer.Get())
+  if (owned && opening.dormant && opening.drawer && SettingsChoiceDrawerRow::DataFor(row) == opening.drawer.Get())
     (void)row->TryCall<"set_DropdownContext", void(SettingsChoiceDrawerData*)>(
         opening.dormant.Get<SettingsChoiceDrawerData>());
 }
@@ -197,7 +195,7 @@ void OpenCompactChoice(auto original, const il2cpp::GcHandle& widget, const il2c
   // Stock reads DropdownContext from the currently bound row before opening its own drawer. It retains
   // that data independently, so the pooled settings row can return to its original context immediately.
   const bool installed = native_row->TryCall<"set_DropdownContext", void(SettingsChoiceDrawerData*)>(data)
-                         && native_row->Get<"DropdownContext", SettingsChoiceDrawerData*>() == data;
+                         && SettingsChoiceDrawerRow::DataFor(native_row) == data;
   if (installed) {
     try {
       original(bound);
@@ -506,10 +504,11 @@ ChoiceDrawerAppend mod_settings::native::AppendChoiceDrawer(SettingsSectionDirec
   if (!added || after->size() != before->size() + 1)
     return ChoiceDrawerAppend::Failed;
   auto* row = after->back().Get<SettingsOptionContext>();
-  if (!row || row->klass != SettingsChoiceDrawerRow::Class::Raw() || !row->HasLabel(choice.state().id())
-      || row->Get<"DropdownContext", SettingsChoiceDrawerData*>() != drawer.Get()
-      || row->Get<"Parent", SettingsContainerContext*>() != parent
-      || row->Get<"QueryOptionState", SettingsDrawerDelegate*>() != query.Get())
+  if (!row || SettingsChoiceDrawerRow::DataFor(row) != drawer.Get() || !row->HasLabel(choice.state().id()))
+    return ChoiceDrawerAppend::Failed;
+  const auto owner = settings_pages_binding::Parent(row);
+  const auto state = settings_pages_binding::Query(row);
+  if (!owner || owner.value != parent || !state || state.value != query.Get())
     return ChoiceDrawerAppend::Failed;
   auto record = CompactChoiceRow{il2cpp::GcHandle::Weak(row), il2cpp::GcHandle::Weak(query.Get()),
                                  il2cpp::GcHandle::Weak(drawer.Get()), &choice};

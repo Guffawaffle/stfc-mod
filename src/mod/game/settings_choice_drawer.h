@@ -28,6 +28,14 @@ struct SettingsChoiceDrawerData : il2cpp::Object {
 
 struct SettingsChoiceDrawerRow : SettingsOptionContext {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.GameSettings", "DropdownDrawerOptionContext">;
+
+  // The settings tree hands out OptionContext pointers. Only the derived row declares this getter.
+  static SettingsChoiceDrawerData* DataFor(SettingsOptionContext* row)
+  {
+    if (!row || !row->klass || row->klass != Class::Raw())
+      return nullptr;
+    return static_cast<SettingsChoiceDrawerRow*>(row)->Call<"get_DropdownContext", SettingsChoiceDrawerData*>();
+  }
 };
 
 struct SettingsChoiceDrawerWidget : Widget<SettingsChoiceDrawerRow> {
