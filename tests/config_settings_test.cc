@@ -1176,12 +1176,17 @@ int main()
   SettingsSearch search;
   search.Build(catalog.RegisteredPages());
   const auto audio_hits = search.Find("audio.alert_victory");
-  Check(audio_hits.size() == 1 && audio_hits.front()->page == "community_mod.audio.alert_victory"
-            && audio_hits.front()->item.empty()
+  // Broader matches (including Armada victory) may follow the exact cue.
+  Check(std::ranges::count_if(audio_hits, [](const auto* hit) { return hit->key == "audio.alert_victory"; }) == 1
+            && audio_hits.front()->page == "community_mod.audio.alert_victory" && audio_hits.front()->item.empty()
             && std::ranges::any_of(
                 catalog.RegisteredPages(),
                 [](const auto& page) { return page.id == "community_mod.audio.alert_victory.defaults"; }),
         "audio search opens the full editor and keeps Defaults & Help");
+  const auto notification_hits = search.Find("ui.notify_incoming_player_attack");
+  Check(!notification_hits.empty()
+            && notification_hits.front()->item == "community_mod.ui.notify_incoming_player_attack",
+        "the incoming attack sound editor also exposes its independent desktop toggle to search");
   const auto hud_hits = search.Find("ui.hud_missions");
   Check(hud_hits.size() == 1 && hud_hits.front()->item == "community_mod.ui.hud_missions",
         "a HUD search result targets the single choice directly");

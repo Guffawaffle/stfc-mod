@@ -38,14 +38,14 @@ public:
       return text;
     };
     for (const auto& page : pages) {
-      const auto location = path(page);
-      // Compound editors expose a single result that opens the complete page.
-      if (page.metadata) {
-        Add(page.id, {}, page.label, location, page.metadata->TomlKey(), page.metadata->description);
-        continue;
-      }
+      const auto               location = path(page);
       std::vector<std::string> seen;
-      std::string              section;
+      // A compound editor owns one key. Its other settings are still searchable on their own.
+      if (page.metadata) {
+        seen.push_back(page.metadata->TomlKey());
+        Add(page.id, {}, page.label, location, seen.back(), page.metadata->description);
+      }
+      std::string section;
       for (const auto& item : page.items)
         std::visit(
             [&](const auto& value) {
