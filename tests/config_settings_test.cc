@@ -1053,7 +1053,7 @@ int main()
       {"graphics.ui_scale_menu", 0, 2, 0, "0"},
       {"graphics.ui_scale_ship", .05f, 20, 1, "1× (100%)"},
       {"graphics.ui_scale_ship_icon", .05f, 20, 1, "1× (100%)"},
-      {"graphics.ui_scale_ship_label", .05f, 20, 1, "1× (100%)"},
+      {"graphics.ui_scale_ship_label", 0, 20, 0, "Follow HUD"},
       {"graphics.ui_scale_step", .01f, .5f, .05f, "0.05× (5%)"},
       {"graphics.system_backdrop_scale", .1f, 4, 2, "2× (200%)"},
       {"graphics.loader_logo_scale", .1f, 3, 1, "1× (100%)"},
@@ -1122,6 +1122,13 @@ int main()
             && Config::Get().graphics.ui_scale_ship_icon == 2.0f && Config::Get().graphics.ui_scale_ship == 1.5f
             && Config::Get().graphics.ui_scale == 1.175f && Config::Get().graphics.ui_scale_menu == 1.125f,
         "ship label edits save their own multiplier and preserve the other scales");
+  auto* label_slider = Find<SliderSetting>(catalog, "graphics.ui_scale_ship_label");
+  Check(label_scale->Reset(label_scale->Observe()).outcome == Outcome::AppliedVerified
+            && std::get<double>(saved.at("graphics.ui_scale_ship_label")) == 0.0
+            && Exact("graphics.ui_scale_ship_label")->Read(0).value == "Follow HUD" && label_slider
+            && label_slider->state().Observe().state.value == 0.0f
+            && label_slider->state().metadata().zero_label == "Follow HUD",
+        "reset saves Follow HUD and exposes its label on both settings controls");
   auto* backdrop = Number<float>("graphics.system_backdrop_scale");
   Check(backdrop && backdrop->metadata().timing == ApplyTiming::Restart
             && backdrop->metadata().description.find("scenery layer in System View") != std::string::npos

@@ -1,6 +1,6 @@
 // [graphics] ui_scale and ui_scale_menu independently size the HUD and menus. Zero uses native scaling.
 // Map target cards and docked chat are part of the HUD. ui_scale_ship and ui_scale_ship_icon size hulls and fleet pips.
-// ui_scale_ship_label independently sizes ship nameplates.
+// ui_scale_ship_label overrides the HUD size for ship nameplates when positive.
 
 #include "config.h"
 #include "features/features.h"
@@ -662,10 +662,11 @@ il2cpp::CallResult<unity::Transform*> ObserveShipNameplate(NavigationFleetWidget
 
 float ShipLabelMultiplier()
 {
-  // The root canvas runs at HUD scale. Size the nameplate relative to native UI.
-  const auto setting    = UiScaleShipMultiplier(Config::Get().graphics.ui_scale_ship_label);
-  const auto multiplier = ui_scale_hud_factor > 0.0f ? setting * ui_scale_native_factor / ui_scale_hud_factor : 1.0f;
-  return UiScaleShipMultiplier(multiplier);
+  const auto setting = Config::Get().graphics.ui_scale_ship_label;
+  if (!std::isfinite(setting) || setting <= 0.0f || ui_scale_hud_factor <= 0.0f)
+    return 1.0f; // The authored nameplate inherits the HUD scale.
+  // Custom size is relative to the native HUD factor.
+  return UiScaleShipMultiplier(setting * (ui_scale_native_factor / ui_scale_hud_factor));
 }
 
 bool ApplyShipLabelScale(ShipLabelScaleTarget& target, float multiplier)
@@ -1067,7 +1068,15 @@ void AdjustUiShipIconScale(bool up)
 void AdjustUiShipLabelScale(bool up)
 {
   auto&      graphics = Config::Get().graphics;
-  auto       next     = UiScaleShipMultiplier(graphics.ui_scale_ship_label);
+  auto       next     = graphics.ui_scale_ship_label;
+  if (!std::isfinite(next) || next <= 0.0f) {
+    if (ui_scale_native_factor <= 0.0f || ui_scale_hud_factor <= 0.0f)
+      return;
+    // Start at the rendered HUD size in units of the native scale, including the applied DPI.
+    next = ui_scale_hud_factor / ui_scale_native_factor;
+    if (!std::isfinite(next) || next <= 0.0f)
+      return;
+  }
   const auto change   = gameplay_settings::AdjustScale(next, graphics.ui_scale_step, up,
                                                        gameplay_settings::Scale::ShipLabel, SaveUiScaleValue);
   if (!change.applied)

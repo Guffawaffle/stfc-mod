@@ -212,11 +212,13 @@ namespace
     return ExactNumberText(value);
   }
 
-  template <class T> std::string SettingNumberText(T value, std::string_view unit)
+  template <class T> std::string SettingNumberText(T value, const SettingMetadata& metadata)
   {
+    if (value == 0 && !metadata.zero_label.empty())
+      return metadata.zero_label;
     auto text = NumberDisplayText(value);
     if constexpr (std::is_floating_point_v<T>) {
-      if (unit == "multiplier" && value != 0) {
+      if (metadata.unit == "multiplier" && value != 0) {
         text += "×";
         const T percent = value * T{100};
         if (std::isfinite(percent))
@@ -333,13 +335,13 @@ namespace
     action->status           = [setting] { return setting->status_text(); };
     action->save_status      = [setting] { return setting->save_status(); };
     const auto default_label = [setting] {
-      return setting->default_value() ? SettingNumberText(*setting->default_value(), setting->metadata().unit) : "";
+      return setting->default_value() ? SettingNumberText(*setting->default_value(), setting->metadata()) : "";
     };
     action->default_label = default_label;
     action->read          = [setting](size_t) {
       const auto state = setting->Observe().state;
       return ActionSetting::Presentation{setting->label(), "Edit",
-                                         state.known() ? SettingNumberText(*state.value, setting->metadata().unit)
+                                         state.known() ? SettingNumberText(*state.value, setting->metadata())
                                                        : UnavailableSettingText(state.reason),
                                          state.known()};
     };
@@ -377,7 +379,7 @@ namespace
   void Number(PageCatalog& catalog, const char* page, const char* section, const char* key, const char* label,
               Access access, Available available, Timing timing, const char* help, const char* unit, T minimum,
               T maximum, float slider_maximum = 0, float step = 1, std::function<bool(T)> apply = {},
-              Available slider_enabled = {})
+              Available slider_enabled = {}, const char* zero_label = "")
   {
     auto definition = MakeConfigDefinition<T>(
         section, key, label, access(Defaults()), [access](const Config& config) { return access(config); },
@@ -393,6 +395,7 @@ namespace
           return true;
         },
         available, timing, help, unit);
+    definition.metadata.zero_label = zero_label;
     if constexpr (std::is_floating_point_v<T>) {
       const auto read = definition.read;
       definition.read = [read] {
@@ -673,10 +676,13 @@ void RegisterConfigSettings(PageCatalog& catalog)
   FLOAT("interface", graphics, ui_scale_ship_icon, "Ship icon scale", ship_icon_scale, Live,
         "Scale the zoomed-out ship triangles in System View. 1.0 uses the game size and 2.0 doubles it.", "multiplier",
         .05f, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipIcon)].maximum, 3, .05f);
-  FLOAT("interface", graphics, ui_scale_ship_label, "Ship label scale", ship_label_scale, Live,
-        "Scale the whole ship label in System View, including its text, background and icons. 1.0 uses the game size.",
-        "multiplier", .05f, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipLabel)].maximum,
-        3, .05f);
+  Number<float>(
+      catalog, "community_mod.interface", "graphics", "ui_scale_ship_label", "Ship label scale",
+      ACCESS(graphics, ui_scale_ship_label), ship_label_scale, Timing::Live,
+      "Size the whole ship label in System View. Choose Follow HUD (0) to match the HUD. A custom value of 1.0 uses "
+      "the game's native size. Alt + Page Up and Alt + Page Down start from the current size.",
+      "multiplier", 0, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipLabel)].maximum, 3,
+      .05f, {}, {}, "Follow HUD");
   BOOL("interface", ui, round_diplomacy_badges, "Round diplomacy badges", Owner("DiplomacyMarkers", true), Live,
        "Use round alliance markers. Turn off to restore the original symbols.");
   BOOL("interface", ui, new_cosmetics_first, "New cosmetics first", Owner("NewCosmeticsFirst"), Live,

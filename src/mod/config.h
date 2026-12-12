@@ -233,7 +233,7 @@ public:
     float ui_scale_step       = 0.05f;
     float ui_scale_ship       = 1.0f;
     float ui_scale_ship_icon  = 1.0f;
-    float ui_scale_ship_label = 1.0f;
+    float ui_scale_ship_label = 0.0f; // Follow HUD.
     // Show the active mod ship shortcut on local-player fleet labels in system view.
     bool                         ship_hotkey_badges        = true;
     bool                         galaxy_extended_selection = true;

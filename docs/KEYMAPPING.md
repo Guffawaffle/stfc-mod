@@ -60,7 +60,7 @@ tutorial mask and input restrictions until Settings closes. Typing and shortcut 
 | HUD or menu scale up, down | `PGUP`, `PGDOWN` | `ui_scaleup`, `ui_scaledown` |
 | Ship scale up, down | `CTRL-PGUP`, `CTRL-PGDOWN` | `ui_scaleshipup`, `ui_scaleshipdown` |
 | Ship icon scale up, down | `SHIFT-PGUP`, `SHIFT-PGDOWN` | `ui_scaleshipiconup`, `ui_scaleshipicondown` |
-| Ship label scale up, down | `ALT-PGUP`, `ALT-PGDOWN` | `ui_scaleshiplabelup`, `ui_scaleshiplabeldown` |
+| Set or adjust a custom ship label size | `ALT-PGUP`, `ALT-PGDOWN` | `ui_scaleshiplabelup`, `ui_scaleshiplabeldown` |
 
 `[ui].disable_move_keys = true` disables keyboard panning.
 Existing bindings take precedence, so `move_left = "LEFT"` keeps movement on the left arrow only.

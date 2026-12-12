@@ -656,7 +656,7 @@ void UiScaleNativeCases(std::string_view mode)
     const auto              previous_setting = setting;
     const auto              previous_native = ui_scale_native_factor, previous_hud = ui_scale_hud_factor,
                             previous_menu = ui_scale_menu_factor;
-    setting                               = 1.5f;
+    setting                               = 0.0f;
     ui_scale_native_factor                = .75f;
     ui_scale_hud_factor                   = .5f;
     ui_scale_menu_factor                  = .8f;
@@ -690,8 +690,40 @@ void UiScaleNativeCases(std::string_view mode)
       }
       return true;
     };
-    Require(nameplate_at_size(.75f * 1.5f),
-            "the entire nameplate uses the selected multiplier relative to native UI size");
+    Require(nameplate_at_size(.5f) && label_root.transform.writes == 0,
+            "Follow HUD uses the authored scale for the whole nameplate");
+    ui_scale_hud_factor = 1.2f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(1.2f) && label_root.transform.writes == 0,
+            "the authored nameplate inherits live HUD scaling");
+
+    const auto label_saved = fleet_native_save_calls;
+    const auto label_step  = std::exchange(Config::Get().graphics.ui_scale_step, .05f);
+    ui_scale_native_factor = 0.0f;
+    AdjustUiShipLabelScale(true);
+    Require(setting == 0.0f && fleet_native_save_calls == label_saved,
+            "a label shortcut leaves Follow HUD active until the rendered scale is known");
+    ui_scale_native_factor = .75f;
+    AdjustUiShipLabelScale(true);
+    Require(UiScaleNear(setting, 1.65f) && nameplate_at_size(1.2f + .75f * .05f)
+                && fleet_native_save_calls == label_saved + 1 && fleet_native_saved_key == "ui_scale_ship_label"
+                && std::get<double>(fleet_native_saved_any) == 1.65,
+            "the first label shortcut adds one step to the rendered HUD size and saves the custom size");
+    ui_scale_hud_factor = .5f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.75f * 1.65f), "the shortcut-established custom size ignores later HUD changes");
+    setting = 0.0f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.5f) && UiScaleNear(label_root.transform.scale, native_scale),
+            "returning to Follow HUD restores the authored scale in place");
+    AdjustUiShipLabelScale(false);
+    Require(UiScaleNear(setting, .5f / .75f - .05f) && nameplate_at_size(.5f - .75f * .05f)
+                && fleet_native_save_calls == label_saved + 2,
+            "the reverse shortcut also starts its custom size at the current HUD size");
+    Config::Get().graphics.ui_scale_step = label_step;
+    setting                              = 1.5f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.75f * 1.5f), "the entire nameplate can use an explicit size relative to native UI");
 
     const auto writes_before_menu = label_root.transform.writes;
     ui_scale_menu_factor          = 1.8f;

@@ -414,10 +414,15 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
     }
     auto value_root = il2cpp::GcHandle::Strong(view->value_label.Get());
     if (auto* value = value_root.template Get<TextLocalizer>()) {
-      view->value_text = view->state->known() ? (view->slider->label() == SliderLabel::Percentage
-                                                     ? std::format("{}%", view->state->displayNumber() * 100.0f)
-                                                     : std::format("{}", view->state->displayNumber()))
-                                              : "Unavailable";
+      const auto& zero_label = view->slider->state().metadata().zero_label;
+      if (!view->state->known())
+        view->value_text = "Unavailable";
+      else if (view->state->number() == 0.0f && !zero_label.empty())
+        view->value_text = zero_label;
+      else if (view->slider->label() == SliderLabel::Percentage)
+        view->value_text = std::format("{}%", view->state->displayNumber() * 100.0f);
+      else
+        view->value_text = std::format("{}", view->state->displayNumber());
       auto text        = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(view->value_text)));
       if (text && SameValue(widget, view) && widget->ValueLabel() == value) {
         view->value_applied = true;
