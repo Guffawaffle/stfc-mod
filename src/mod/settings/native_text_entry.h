@@ -90,7 +90,7 @@ public:
     const auto value   = state->value;
     bool       applied = false;
     try {
-      applied = state->current() && state->request.commit(value);
+      applied = state->current() && state_ == state && state->request.commit(value);
     } catch (...) {
     }
     if (applied) {

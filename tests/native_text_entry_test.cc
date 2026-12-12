@@ -125,6 +125,14 @@ int main()
             && session.Value() == "new",
         "an old successful callback cannot close a replacement request opened during reentry");
   session.Cancel();
+  int observations = 0;
+  const auto revoked = session.Open(request(), [&] {
+    if (++observations == 3)
+      session.Cancel();
+    return true;
+  });
+  Check(revoked && session.Apply() == TextEntrySession::Result::Stale && commits == previous_commits,
+        "reentry during the final ownership check cannot commit a revoked action");
   std::optional<std::string> recorded;
   int                        recording_commits = 0, rerecords = 0;
   const auto                 recording = session.Open(

@@ -144,7 +144,8 @@ inline void RegisterMaintenancePages(PageCatalog& catalog, std::function<bool(co
              .commit = [plan = std::move(plan)](
                            std::string_view) { return plan.current && plan.current() && plan.apply && plan.apply(); },
              .read_only   = true,
-             .apply_label = "Reset"});
+             .apply_label = "Reset",
+             .native_dialog = true});
       };
       add(std::move(details));
       auto retry      = std::make_shared<ActionSetting>();

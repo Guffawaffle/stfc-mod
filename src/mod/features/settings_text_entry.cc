@@ -2,6 +2,8 @@
 // holds one native editor, its page visit and Back/EventSystem suppression through the dismissal key release.
 #include "game/settings_text_entry.h"
 #include "features/features.h"
+#include "frame.h"
+#include "game/settings_native_dialog.h"
 #include "settings/native_boolean_callback.h"
 #include "settings/native_controls.h"
 #include "settings/native_text_entry.h"
@@ -18,15 +20,30 @@ namespace
 {
 using namespace mod_settings;
 using namespace mod_settings::native;
+namespace dialog           = settings_native_dialog;
+using Clock                = std::chrono::steady_clock;
+constexpr auto kDialogWait = std::chrono::seconds(2);
+
+struct PendingEditor {
+  TextEntryRequest request;
+  il2cpp::GcHandle host;
+  bool             use_overlay = false;
+};
+
 struct NativeTextEntryState {
-  SettingsTextEntrySurface surface;
-  TextEntrySession         session;
-  NativeCallback<void>     click;
-  Shortcut::CaptureToken   capture       = 0;
-  PageVisitToken           visit         = 0;
-  TextEntrySession::Token  session_token = 0;
-  std::thread::id          thread;
-  bool                     installed = false, invoking = false, closing = false, opening = false;
+  SettingsTextEntrySurface       surface;
+  TextEntrySession               session;
+  NativeCallback<void>           click;
+  Shortcut::CaptureToken         capture       = 0;
+  PageVisitToken                 visit         = 0;
+  TextEntrySession::Token        session_token = 0;
+  std::shared_ptr<PendingEditor> pending;
+  il2cpp::GcHandle               context, view;
+  Clock::time_point              dialog_deadline, close_deadline;
+  bool                           exit_requested = false;
+  std::thread::id                thread;
+  bool                           installed = false, invoking = false, closing = false, opening = false;
+  bool                           reload_invalidated = false;
 };
 NativeTextEntryState& NativeTextEntry()
 {
@@ -41,13 +58,64 @@ bool TextEntryDelivery()
     return feature.name && std::string_view(feature.name) == "NativeSettingsTextEntry" && feature.frame_ready;
   });
 }
+bool EditorPageCurrent(NativeTextEntryState& state)
+{
+  const auto visit   = state.visit;
+  const auto capture = state.capture;
+  return !state.closing && !state.reload_invalidated && !ModSessionSuspended() && Shortcut::CaptureOwnedBy(capture)
+         && unity::Application::isFocused() && IsPageVisitCurrent(visit) && state.visit == visit
+         && state.capture == capture && !state.closing && !state.reload_invalidated && !ModSessionSuspended();
+}
+bool EditorCurrent(NativeTextEntryState& state)
+{
+  if (!EditorPageCurrent(state))
+    return false;
+  // A MessageBox view can be recycled while a button callback or a Return press is still pending.
+  if (!state.context)
+    return state.surface.OwnerActive() && !state.closing && !state.reload_invalidated && !ModSessionSuspended();
+  auto context = il2cpp::GcHandle::Strong(state.context.Get());
+  auto view    = il2cpp::GcHandle::Strong(state.view.Get());
+  return context && view && dialog::Visible(view.Get<dialog::View>(), context.Get<MessageBoxContext>())
+         && state.surface.OwnerActive() && dialog::Visible(view.Get<dialog::View>(), context.Get<MessageBoxContext>())
+         && !state.closing && !state.reload_invalidated && !ModSessionSuspended();
+}
+enum class DialogClose { Waiting, Closed, Unconfirmed };
+
+DialogClose DismissNativeDialog(NativeTextEntryState& state)
+{
+  auto* context = state.context.Get<MessageBoxContext>();
+  if (!context)
+    return DialogClose::Closed;
+  if (state.close_deadline == Clock::time_point{})
+    state.close_deadline = Clock::now() + kDialogWait;
+  if (!state.view)
+    state.view = dialog::FindShowing(context);
+  auto* view     = state.view.Get<dialog::View>();
+  bool  detached = false;
+  if (view) {
+    const auto alive = unity::TryAlive(view);
+    const auto bound = alive && alive.value ? view->TryContext() : il2cpp::CallResult<MessageBoxContext*>{};
+    detached         = (alive && !alive.value) || (bound && bound.value != context);
+    if (!detached && !state.exit_requested && dialog::Visible(view, context))
+      state.exit_requested = dialog::PressExit(view, context);
+  }
+  if (!detached && Clock::now() < state.close_deadline)
+    return DialogClose::Waiting;
+  // A hidden or still-loading popup can retain the context. Dispose of it only after observed release.
+  if (detached)
+    unity::Destroy(context);
+  state.view.Reset();
+  state.context.Reset();
+  return detached ? DialogClose::Closed : DialogClose::Unconfirmed;
+}
 void CleanupTextEntry()
 {
   auto& state = NativeTextEntry();
-  if (state.session.Active())
+  if (state.session.Active() || state.pending || state.opening || ModSessionSuspended())
     return;
   if (!state.surface.DestroySurface())
     return;
+  DismissNativeDialog(state);
   if (state.capture) {
     Shortcut::ReleaseCapture(state.capture);
     state.capture = 0;
@@ -55,8 +123,9 @@ void CleanupTextEntry()
   // The shared capture owner drains every held raw key/mouse input. Back polls Escape independently from
   // ScreenManager/EventSystem, so keep both native holds until that boundary has ended too.
   if (!Shortcut::CaptureBlocksShortcuts() && state.surface.RestoreInput()) {
-    state.closing = false;
-    state.visit   = 0;
+    state.closing            = false;
+    state.visit              = 0;
+    state.reload_invalidated = false;
   }
 }
 void ValidateTextEntry()
@@ -70,6 +139,70 @@ void ValidateTextEntry()
   const auto* request = state.session.Request();
   state.surface.Status(state.session.Error().empty() ? request->help : state.session.Error(), valid);
 }
+bool MountEditor(NativeTextEntryState& state, il2cpp::Object* host, TextEntryRequest& request,
+                 unity::RectTransform* viewport = nullptr)
+{
+  state.opening = true;
+  state.surface.Build(host, request, state.click.method(), viewport);
+  state.opening = false;
+  if (!EditorCurrent(state))
+    return false;
+  state.session_token = state.session.Open(std::move(request), [] { return EditorCurrent(NativeTextEntry()); });
+  if (!state.session_token)
+    return false;
+  ValidateTextEntry();
+  return state.session.Current(state.session_token);
+}
+void AdvancePendingEditor(NativeTextEntryState& state)
+{
+  auto  pending = state.pending;
+  auto* context = state.context.Get<MessageBoxContext>();
+  if (pending->use_overlay) {
+    const auto closed = DismissNativeDialog(state);
+    if (closed == DialogClose::Waiting)
+      return;
+    if (closed == DialogClose::Unconfirmed) {
+      CloseTextEntry();
+      return;
+    }
+    if (state.pending != pending)
+      return;
+    if (!MountEditor(state, pending->host.Get<il2cpp::Object>(), pending->request))
+      CloseTextEntry();
+  } else {
+    if (!state.view)
+      state.view = dialog::FindShowing(context);
+    if (state.pending != pending)
+      return;
+    auto* view = state.view.Get<dialog::View>();
+    if (!dialog::Visible(view, context)) {
+      if (view || Clock::now() >= state.dialog_deadline)
+        CloseTextEntry();
+      return;
+    }
+    auto* viewport = view->Viewport();
+    if (!SettingsTextEntrySurface::CanMount(viewport)) {
+      if (Clock::now() >= state.dialog_deadline) {
+        pending->use_overlay = true;
+      }
+      return;
+    }
+    try {
+      if (!MountEditor(state, pending->host.Get<il2cpp::Object>(), pending->request, viewport))
+        CloseTextEntry();
+    } catch (...) {
+      state.opening = false;
+      if (state.pending == pending && !state.session.Active() && EditorPageCurrent(state)
+          && state.surface.DestroySurface() && state.surface.RestoreInput()) {
+        pending->use_overlay = true;
+        return;
+      }
+      throw;
+    }
+  }
+  if (state.pending == pending)
+    state.pending.reset();
+}
 void ApplyTextEntry()
 {
   auto&      state = NativeTextEntry();
@@ -80,7 +213,6 @@ void ApplyTextEntry()
     return;
   if (result == TextEntrySession::Result::Applied) {
     state.closing = true;
-    CleanupTextEntry();
     RefreshActions();
     RequestPageRefresh();
   } else if (state.session.Current(token)) {
@@ -100,7 +232,7 @@ void TextEntryClick(Il2CppObject* token, const MethodInfo*)
     { value = false; }
   } guard{state.invoking};
   try {
-    if (!unity::Application::isFocused() || !state.surface.OwnerActive() || !IsPageVisitCurrent(state.visit)) {
+    if (!EditorCurrent(state)) {
       CloseTextEntry();
       return;
     }
@@ -120,14 +252,25 @@ void TextEntryClick(Il2CppObject* token, const MethodInfo*)
 void NativeTextEntryFrame()
 {
   auto& state = NativeTextEntry();
-  if (!TextEntryThread() || (!state.session.Active() && !state.closing))
+  if (!TextEntryThread() || ModSessionSuspended())
     return;
   try {
-    if (!state.session.Active()) {
+    if (state.closing) {
       CleanupTextEntry();
       return;
     }
-    if (!unity::Application::isFocused() || !state.surface.OwnerActive() || !IsPageVisitCurrent(state.visit)) {
+    if (state.pending) {
+      if (EditorPageCurrent(state))
+        AdvancePendingEditor(state);
+      else
+        CloseTextEntry();
+      return;
+    }
+    if (!state.session.Active()) {
+      DismissNativeDialog(state);
+      return;
+    }
+    if (!EditorCurrent(state) || !state.session.Active()) {
       CloseTextEntry();
       return;
     }
@@ -175,9 +318,12 @@ void NativeTextEntryFrame()
       }
     }
   } catch (...) {
+    state.opening = false;
     CloseTextEntry();
   }
 }
+void ResetNativeTextEntry()
+{ NativeTextEntry().reload_invalidated = true; }
 bool InstallNativeTextEntry()
 {
   auto&      state  = NativeTextEntry();
@@ -191,18 +337,18 @@ bool InstallNativeTextEntry()
 } // namespace
 
 bool mod_settings::TextEntryActive()
-{ return TextEntryThread() && NativeTextEntry().session.Active(); }
+{ return TextEntryThread() && (NativeTextEntry().session.Active() || NativeTextEntry().pending); }
 void mod_settings::CloseTextEntry()
 {
   if (!TextEntryThread())
     return;
-  auto& state   = NativeTextEntry();
-  state.closing = true;
+  auto& state        = NativeTextEntry();
+  state.closing      = true;
+  const auto pending = std::exchange(state.pending, {});
   state.session.Cancel(); // Revokes request identity before an optional cancel callback can reenter.
-  if (state.opening)
-    return; // Construction owns live local surfaces until the binding returns or fails.
   try {
-    CleanupTextEntry();
+    if (pending && pending->request.cancel)
+      pending->request.cancel();
   } catch (...) {
   }
 }
@@ -211,35 +357,53 @@ bool mod_settings::OpenTextEntry(TextEntryRequest request)
   auto&      state = NativeTextEntry();
   const auto visit = CurrentPageVisit();
   auto       host  = il2cpp::GcHandle::Strong(InvokingActionWidget());
-  if (!TextEntryThread() || !TextEntryDelivery() || !host || !visit || !request.commit || state.invoking
-      || (request.record_frame && !request.read_only) || state.session.Active() || state.closing || state.opening
-      || state.surface.object || state.surface.HasInputHold() || Shortcut::CaptureBlocksShortcuts())
+  if (!TextEntryThread() || ModSessionSuspended() || !TextEntryDelivery() || !host || !visit || !request.commit
+      || state.invoking || (request.record_frame && !request.read_only) || TextEntryActive() || state.closing
+      || state.opening || state.context || state.surface.object || state.surface.HasInputHold()
+      || Shortcut::CaptureBlocksShortcuts())
     return false;
-  state.capture      = Shortcut::ClaimCapture();
-  const auto capture = state.capture;
-  state.visit        = visit;
-  state.opening      = true;
+  state.capture            = Shortcut::ClaimCapture();
+  state.visit              = visit;
+  state.reload_invalidated = false;
   try {
-    state.surface.Build(host.Get<il2cpp::Object>(), request, state.click.method());
-    state.opening = false;
-    if (state.closing || state.capture != capture || !IsPageVisitCurrent(visit))
-      throw std::runtime_error("settings editor page changed during construction");
-    state.session_token = state.session.Open(std::move(request), [visit] { return IsPageVisitCurrent(visit); });
-    if (!state.session_token)
-      throw std::runtime_error("settings editor request unavailable");
-    ValidateTextEntry();
-    return state.session.Current(state.session_token);
+    if (request.native_dialog && EditorPageCurrent(state)) {
+      auto pending = std::make_shared<PendingEditor>();
+      auto context = dialog::MakeContext(request.title, "");
+      if (context) {
+        state.opening = true;
+        const auto submitted =
+            EditorPageCurrent(state) ? dialog::Show(context.Get<MessageBoxContext>()) : dialog::ShowResult::Refused;
+        state.opening = false;
+        if (submitted != dialog::ShowResult::Refused) {
+          state.context         = std::move(context);
+          state.dialog_deadline = Clock::now() + kDialogWait;
+          state.close_deadline  = {};
+          state.exit_requested  = false;
+          pending->request      = std::move(request);
+          pending->host         = std::move(host);
+          state.pending         = std::move(pending);
+          if (EditorPageCurrent(state))
+            return true;
+          CloseTextEntry();
+          return false;
+        }
+        unity::Destroy(context.Get<MessageBoxContext>());
+      }
+    }
+    if (EditorPageCurrent(state) && MountEditor(state, host.Get<il2cpp::Object>(), request))
+      return true;
   } catch (...) {
-    state.opening      = false;
-    static bool warned = false;
-    if (!std::exchange(warned, true))
-      spdlog::warn("[NativeSettingsTextEntry] native editor unavailable");
-    CloseTextEntry();
-    return false;
   }
+  state.opening      = false;
+  static bool warned = false;
+  if (!std::exchange(warned, true))
+    spdlog::warn("[NativeSettingsTextEntry] native editor unavailable");
+  CloseTextEntry();
+  return false;
 }
-const Feature kNativeSettingsTextEntry{"NativeSettingsTextEntry", &Config::Patches::nativesettingshooks,
-                                       InstallNativeTextEntry, NativeTextEntryFrame};
+const Feature kNativeSettingsTextEntry{"NativeSettingsTextEntry",     &Config::Patches::nativesettingshooks,
+                                       InstallNativeTextEntry,        NativeTextEntryFrame,
+                                       InstallRequirement::kOptional, ResetNativeTextEntry};
 #else
 namespace
 {

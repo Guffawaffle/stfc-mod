@@ -353,7 +353,8 @@ namespace
            recording->error.clear();
            recording->capture.Begin();
          })
-                                   : std::function<void()>{}});
+                                   : std::function<void()>{},
+         .native_dialog = true});
     if (!opened) {
       Cancel(editor, false);
       editor.status = "Native text entry unavailable; no binding changed.";

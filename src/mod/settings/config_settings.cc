@@ -292,7 +292,8 @@ namespace
                            const auto result =
                                setting->SetFromUser(text == initial ? *observed.state.value : *value, observed).outcome;
                            return result == Outcome::AppliedVerified || result == Outcome::Unchanged;
-                         }});
+                         },
+                     .native_dialog = true});
     };
     catalog.AddAction(page, *action);
   }
@@ -369,7 +370,8 @@ namespace
                  const auto result =
                      setting->SetFromUser(text == initial ? *snapshot.state.value : *parsed, snapshot).outcome;
                  return result == Outcome::AppliedVerified || result == Outcome::Unchanged;
-               }});
+               },
+           .native_dialog = true});
     };
     catalog.AddAction(page, *action);
     return action;
