@@ -504,8 +504,8 @@ void ArtifactHallInventoryViewController_OnDidBindCanvasContext_Hook(auto       
 ArtifactHallInventoryViewController* ArtifactSearchOwner()
 {
   auto* gallery = ArtifactGallery();
-  return Config::Get().ui.artifact_search && artifact_on_screen && gallery && artifact_context
-                 && gallery->Context() == artifact_context.Get()
+  auto* context = artifact_context.Get<ArtifactHallInventoryContext>();
+  return Config::Get().ui.artifact_search && artifact_on_screen && gallery && context && gallery->Context() == context
              ? gallery
              : nullptr;
 }
