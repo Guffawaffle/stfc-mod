@@ -254,6 +254,8 @@ namespace
                      },
                      [&alert](std::size_t) { ChooseFile(alert); }};
     catalog.AddPage(page, alert.label, "community_mod.audio");
+    // Open the whole cue from search so the picker, file status and preview stay with the sound.
+    catalog.SetMetadata(page, alert.choice->state().metadata());
     catalog.SetSummary(page, [&alert] {
       if (!alert.available())
         return std::string("Unavailable");

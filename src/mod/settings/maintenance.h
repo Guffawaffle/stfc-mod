@@ -81,8 +81,7 @@ inline void RegisterMaintenancePages(PageCatalog& catalog, std::function<bool(co
   static std::vector<std::shared_ptr<ActionSetting>> commands;
   const auto                                         pages = catalog.RegisteredPages();
   for (const auto& page : pages) {
-    if (page.metadata)
-      continue; // Shortcut pages own their draft/default workflow.
+    // Page metadata controls search routing. Only items with reset support contribute here.
     auto                  controls = std::make_shared<std::vector<SettingMaintenanceControl>>();
     std::set<std::string> seen;
     for (const auto& item : page.items) {

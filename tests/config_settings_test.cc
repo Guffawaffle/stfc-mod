@@ -1175,6 +1175,16 @@ int main()
         "the slider owns the canonical integer editor without publishing a duplicate action row");
   SettingsSearch search;
   search.Build(catalog.RegisteredPages());
+  const auto audio_hits = search.Find("audio.alert_victory");
+  Check(audio_hits.size() == 1 && audio_hits.front()->page == "community_mod.audio.alert_victory"
+            && audio_hits.front()->item.empty()
+            && std::ranges::any_of(
+                catalog.RegisteredPages(),
+                [](const auto& page) { return page.id == "community_mod.audio.alert_victory.defaults"; }),
+        "audio search opens the full editor and keeps Defaults & Help");
+  const auto hud_hits = search.Find("ui.hud_missions");
+  Check(hud_hits.size() == 1 && hud_hits.front()->item == "community_mod.ui.hud_missions",
+        "a HUD search result targets the single choice directly");
   const auto timer_matches = search.Find("control.select_timer");
   Check(std::ranges::any_of(
             timer_matches,

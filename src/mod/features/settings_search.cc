@@ -2,6 +2,7 @@
 // maintenance_pages. Native page binding projects existing controls into the results panel.
 #include "game/settings_search.h"
 #include "features/features.h"
+#include "game/ui.h"
 #include "settings/input_release.h"
 #include "settings/maintenance_pages.h"
 #include "settings/native_controls.h"
@@ -251,11 +252,16 @@ bool mod_settings::native::FocusSettingsSearch()
   try {
     if (!state.surface.object && !OpenSearch(controller, token))
       return false;
-    if (!IsPageVisitCurrent(state.visit))
+    // A side drawer can cover the root without changing the selected settings page.
+    if (state.visit != token || state.surface.controller.Get() != controller
+        || !unity::ActiveAndEnabled(state.surface.input.Get<unity::TMP_InputField>())
+        || !ScreenManager::IsForegroundCanvas(controller) || !IsPageVisitCurrent(token))
       return false;
     state.surface.Focus();
+    if (!state.surface.Focused() || !IsPageVisitCurrent(token))
+      return false;
     ArmSearchInput();
-    return state.surface.Focused();
+    return true;
   } catch (...) {
     CloseSearch();
     return false;

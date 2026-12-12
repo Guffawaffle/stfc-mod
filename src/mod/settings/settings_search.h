@@ -39,7 +39,7 @@ public:
     };
     for (const auto& page : pages) {
       const auto location = path(page);
-      // Action-only editors expose their one model explicitly.
+      // Compound editors expose a single result that opens the complete page.
       if (page.metadata) {
         Add(page.id, {}, page.label, location, page.metadata->TomlKey(), page.metadata->description);
         continue;
