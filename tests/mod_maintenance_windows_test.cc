@@ -618,13 +618,23 @@ void RecoveryCommands()
   options.secondary_action(snapshot.secondary_action_key, [] { return false; });
   Check(backups == offline_restores + 1 && shortcut_repairs == 2 && profile_repairs == 1 && network_calls == offline_calls,
         "A local recovery row fetched online release data or lost its backend dispatch.");
+  incomplete_install = true;
+  bool displayed_incomplete = false;
+  try {
+    invoke(std::string("local-backup:") + std::string(64, 'b'));
+  } catch (const std::runtime_error& error) {
+    displayed_incomplete = std::string_view(error.what()).starts_with("The saved version is installed.");
+  }
+  incomplete_install = false;
+  Check(displayed_incomplete, "The shared panel must display the partial install as a failure with recovery guidance.");
   needs_handoff             = true;
   const auto before_handoff = handoffs.load();
+  const auto before_restore = backups.load();
   reply                     = Command(L"--restore-backup " + std::wstring(64, L'a') + L" --json");
   Check(reply.code == 0 && reply.value["started"] == true && reply.value["installed"] == false
             && handoffs == before_handoff + 1
             && relayed_arguments == L"--restore-backup " + std::wstring(64, L'a') + L" --json"
-            && backups == restores + 2,
+            && backups == before_restore,
         "Installed-DLL local restore did not release its mapping through retained-host handoff.");
   needs_handoff    = false;
   retained_backups = false;

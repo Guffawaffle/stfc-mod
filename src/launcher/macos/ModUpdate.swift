@@ -681,7 +681,7 @@ enum ModUpdateMaintenanceChoice: Equatable, Identifiable, Sendable {
   var sourceText: String {
     switch self {
     case .published(let release):
-      return release.publishedAt.isEmpty ? "Published release · download needed."
+      return release.publishedAt.isEmpty ? "Published release"
         : "Published: " + release.publishedAt
     case .saved: return "Signed backup on this Mac · no download needed."
     }
@@ -1796,7 +1796,10 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       do {
         try await captureCurrentBinding(gameApp: gameApp)
       } catch { applyProblem = error.localizedDescription; trustedTeam = nil }
-      report("Update available · \(ModUpdateCandidate.displayTag(update.tag, channel: update.channel))", "Download to verify the complete launcher before installing.")
+      let choiceID = ModUpdateMaintenanceChoice.canRecommend(tag: update.tag, channel: update.channel)
+        ? ModUpdateMaintenanceChoice.publishedID(tag: update.tag, channel: update.channel) : nil
+      report("Update available · \(ModUpdateCandidate.displayTag(update.tag, channel: update.channel))",
+        "Download to verify the complete launcher before installing.", choiceID: choiceID)
       checkSucceeded = true
     } catch is CancellationError { report("Check cancelled", "Choose Check to try again. The installed launcher is unchanged.") }
     catch { feedback = .failure(.check, target: checkedTag, error: error) }
@@ -1916,7 +1919,6 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       feedback = ModUpdateFeedback(heading: "\(release) is restored", message: "Reopen the launcher to use it.",
         technical: result.recoveryWarning.isEmpty ? nil : result.recoveryWarning)
     } catch {
-      recoveryProblem = error.localizedDescription
       feedback = .failure(.restore, target: selection.tag, choiceID: ModUpdateMaintenanceChoice.saved(selection).id,
         error: error)
     }

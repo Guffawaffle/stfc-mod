@@ -375,11 +375,14 @@ stfc::profiles::WindowsMaintenancePanelOptions MakeMaintenancePanelOptions(const
   options.install = [game](const auto& choice, const auto& cancelled) {
     if (cancelled && cancelled())
       return std::string("Recovery cancelled; no files changed or sessions closed.");
-    if (choice.key.starts_with(local_backup_prefix))
-      return RestoreMaintenanceBackup(game, std::string_view(choice.key).substr(local_backup_prefix.size())).message;
     ReleaseChoice release;
     release.tag = choice.key;
-    return InstallMaintenanceChoice(game, release, cancelled).message;
+    const auto result = choice.key.starts_with(local_backup_prefix)
+                            ? RestoreMaintenanceBackup(game, std::string_view(choice.key).substr(local_backup_prefix.size()))
+                            : InstallMaintenanceChoice(game, release, cancelled);
+    if (!result.ok)
+      throw std::runtime_error(result.message);
+    return result.message;
   };
   options.show_restore_button     = false;
   options.require_explicit_choice = true;
