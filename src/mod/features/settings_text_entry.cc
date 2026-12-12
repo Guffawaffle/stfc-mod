@@ -76,8 +76,9 @@ bool EditorCurrent(NativeTextEntryState& state)
   auto context = il2cpp::GcHandle::Strong(state.context.Get());
   auto view    = il2cpp::GcHandle::Strong(state.view.Get());
   return context && view && dialog::Visible(view.Get<dialog::View>(), context.Get<MessageBoxContext>())
-         && state.surface.OwnerActive() && dialog::Visible(view.Get<dialog::View>(), context.Get<MessageBoxContext>())
-         && !state.closing && !state.reload_invalidated && !ModSessionSuspended();
+         && state.surface.OwnerActive()
+         && dialog::Foreground(view.Get<dialog::View>(), context.Get<MessageBoxContext>()) && !state.closing
+         && !state.reload_invalidated && !ModSessionSuspended();
 }
 enum class DialogClose { Waiting, Closed, Unconfirmed };
 
@@ -181,7 +182,7 @@ void AdvancePendingEditor(NativeTextEntryState& state)
       return;
     }
     auto* viewport = view->Viewport();
-    if (!SettingsTextEntrySurface::CanMount(viewport)) {
+    if (!dialog::Foreground(view, context) || !SettingsTextEntrySurface::CanMount(viewport)) {
       if (Clock::now() >= state.dialog_deadline) {
         pending->use_overlay = true;
       }

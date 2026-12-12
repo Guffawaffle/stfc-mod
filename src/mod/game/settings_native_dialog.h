@@ -25,6 +25,17 @@ inline bool Visible(View* view, MessageBoxContext* expected)
   return context && context.value == expected;
 }
 
+inline bool Foreground(View* view, MessageBoxContext* expected)
+{
+  if (!Visible(view, expected))
+    return false;
+  const auto canvas = CanvasController::TryOf(view);
+  // Both MessageBox show paths use the game's Error layer.
+  const auto top     = ScreenManager::TryGetTopCanvas(5, true);
+  const auto context = view->TryContext();
+  return canvas && canvas.value && top && top.value == canvas.value && context && context.value == expected;
+}
+
 inline il2cpp::GcHandle FindShowing(MessageBoxContext* expected)
 {
   if (!expected)
