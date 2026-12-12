@@ -760,9 +760,7 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
   auto  label_root = il2cpp::GcHandle::Strong(view->label.Get());
   auto* label      = label_root.template Get<TextLocalizer>();
   view->label_text = view->state->presentation_label();
-  if (auto location = InlineSettingsSearchLocation(context_root.template Get<SettingsOptionContext>(), view->visit);
-      !location.empty())
-    view->label_text = location + ": " + view->label_text;
+  PrefixSettingsSearchLocation(view->label_text, context_root.template Get<SettingsOptionContext>(), view->visit);
   auto label_text = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(view->label_text)));
   if (label && label_text && SameValue(widget, view) && widget->Label() == label) {
     view->label_applied = true; // A contained exception can still follow a native mutation.

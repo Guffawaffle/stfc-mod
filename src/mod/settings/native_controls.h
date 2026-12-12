@@ -55,6 +55,11 @@ bool                             IsPageVisitCurrent(PageVisitToken token);
 std::optional<PageCatalog::Item> SettingItemForRow(SettingsOptionContext* row, PageVisitToken visit);
 bool OpenTextEntryOnRow(TextEntryRequest request, il2cpp::Object* widget, TextLocalizer* label, PageVisitToken visit);
 std::string InlineSettingsSearchLocation(SettingsOptionContext* row, PageVisitToken visit);
+inline void PrefixSettingsSearchLocation(std::string& label, SettingsOptionContext* row, PageVisitToken visit)
+{
+  if (auto location = InlineSettingsSearchLocation(row, visit); !location.empty())
+    label = location + ": " + label;
+}
 bool        CanUseSettingsControlRow(SettingsOptionContext* row, PageVisitToken visit);
 bool        RunAfterSettingsSearchInput(SettingsOptionContext* row, PageVisitToken visit, std::function<void()> open);
 inline constexpr float kInlineHelpSize = 1.2f, kInlineHelpGap = .4f; // Multiples of the setting label's font size.

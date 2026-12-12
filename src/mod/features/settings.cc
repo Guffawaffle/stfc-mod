@@ -404,10 +404,8 @@ void RenderBoolean(const std::shared_ptr<SettingsBooleanView>& view, auto origin
   auto label_root = il2cpp::GcHandle::Strong(view->label.Get());
   if (auto* label = label_root.Get<TextLocalizer>()) {
     view->applied_label = view->state->presentation_label();
-    const auto location =
-        native::InlineSettingsSearchLocation(context_root.Get<ToggleOptionContext>(), view->page_visit);
-    if (!location.empty())
-      view->applied_label = location + "  ·  " + view->applied_label;
+    native::PrefixSettingsSearchLocation(view->applied_label, context_root.Get<ToggleOptionContext>(),
+                                         view->page_visit);
     const auto changed =
         label->TryCall<"OverrideLocalizedText", void(Il2CppString*)>(il2cpp::NewString(view->applied_label));
     const auto text  = label->TryCall<"CurrentText", Il2CppString*>();

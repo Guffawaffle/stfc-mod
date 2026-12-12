@@ -17,6 +17,7 @@
 #include "config.h"
 #include "features/features.h"
 #include "frame.h"
+#include "settings/native_controls.h"
 #include "text.h"
 
 #include "game/app.h"
@@ -1806,8 +1807,9 @@ bool FocusModSearchBox()
     return true;
   if (auto* store = StoreScreen(); store && focus(store, StoreSearchBox()))
     return true;
-  auto* tech = TechScreen();
-  return tech && focus(tech, TechSearchBox());
+  if (auto* tech = TechScreen(); tech && focus(tech, TechSearchBox()))
+    return true;
+  return mod_settings::native::FocusSettingsSearch();
 }
 
 const Feature kArtifactSearch{"ArtifactSearch",    &Config::Patches::artifactsearchhooks, InstallArtifactSearch,

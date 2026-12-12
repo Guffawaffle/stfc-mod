@@ -703,9 +703,7 @@ ActionSetting::Presentation ReadSettingsActionPresentation(ActionSetting& action
                                                            PageVisitToken         visit = 0)
 {
   auto presentation = action.Read(index);
-  const auto location     = InlineSettingsSearchLocation(row, visit);
-  if (!location.empty())
-    presentation.label = location + "  ·  " + presentation.label;
+  PrefixSettingsSearchLocation(presentation.label, row, visit);
   if (!presentation.visible || !action.status || !action.save_status)
     return presentation;
   // The native value donor truncates at one line. Keep its multiplier/value

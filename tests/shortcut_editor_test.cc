@@ -34,6 +34,8 @@ int main()
         "opening inventory/artifacts belongs to game screens");
   Check(DescribeShortcut(Action::kToggleAutoConfirmInstantWarp, "toggle_instant_warp").group == ShortcutGroup::Travel,
         "instant warp shortcut belongs to map and travel");
+  Check(DescribeShortcut(Action::kReloadSettings, "reload_settings").group == ShortcutGroup::Client,
+        "reload settings belongs to client shortcuts");
   Check(DescribeShortcut(Action::kRestart, "restart").label == "Clear localization cache and reload",
         "cache-clearing shortcut must not promise a plain restart");
   Check(DescribeShortcut(Action::kQuit, "quit").label == "Force close client"

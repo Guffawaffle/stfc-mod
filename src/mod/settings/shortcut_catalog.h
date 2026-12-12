@@ -63,6 +63,8 @@ constexpr std::string_view ShortcutExplanation(Action action)
     case Action::kMoveLeft:
     case Action::kMoveRight:
       return "Pan the map, rotate the station exterior, or change selection in supported screens.";
+    case Action::kReloadSettings:
+      return "Reload settings from the configuration file.";
     case Action::kQuit:
       return "Force closes the client; allows up to 0.5s for pending saves.";
     case Action::kNativeShortcutGalaxy:
@@ -194,6 +196,7 @@ inline constexpr auto ShortcutCatalog = std::to_array<ShortcutInfo>({
     {Action::kLogLevelError, ShortcutGroup::Diagnostics, "Set logging to Error"},
     {Action::kLogLevelWarn, ShortcutGroup::Diagnostics, "Set logging to Warning"},
     {Action::kLogLevelOff, ShortcutGroup::Diagnostics, "Turn logging off"},
+    {Action::kReloadSettings, ShortcutGroup::Client, "Reload settings"},
     {Action::kRestart, ShortcutGroup::Client, "Clear localization cache and reload"},
     {Action::kQuit, ShortcutGroup::Client, "Force close client"},
     {Action::kFocusSearch, ShortcutGroup::Interface, "Focus search"},

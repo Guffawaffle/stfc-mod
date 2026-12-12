@@ -335,10 +335,11 @@ bool Available()
 } // namespace navigation_orbit
 namespace mission_hud
 {
+bool available = false;
 bool Available() noexcept
-{ return false; }
+{ return available; }
 bool CanChange() noexcept
-{ return false; }
+{ return available; }
 void Refresh() noexcept {}
 } // namespace mission_hud
 namespace runtime_config
@@ -404,7 +405,7 @@ BooleanSetting& ForbiddenTechConfirmationSetting()
 {
   static BooleanSetting setting(
       {"community_mod.ft_confirmation",
-       "Confirm Forbidden Tech upgrades",
+       "Ask before upgrading Forbidden Tech",
        [] { return ReadResult{}; },
        [](bool, uint64_t) { return ApplyResult::Rejected; },
        {"ui", "auto_confirm_ft_upgrade", "Ask before upgrading Forbidden Tech.", "", ApplyTiming::Live},
@@ -1293,9 +1294,23 @@ int main()
   editor.reset();
 #endif
 
+  mission_hud::available = true;
+  for (const auto* key : {"ui.hud_q_trials", "ui.hud_field_training", "ui.hud_outposts", "ui.hud_missions"}) {
+    auto* button = Find<ChoiceSetting>(catalog, key);
+    Check(button && !button->multiple() && button->labels() == std::vector<std::string>{"Auto", "Always", "Never"},
+          "each HUD button offers one choice in drawer order");
+    constexpr std::array names{"auto", "always", "never"};
+    for (int index : {1, 2, 0}) {
+      Check(button->state().SetFromUser(index, button->state().Observe()).outcome == Outcome::AppliedVerified
+                && button->state().Observe().state.value == index
+                && std::get<std::string>(saved.at(key)) == names[index],
+            "the HUD choice reads back and saves the corresponding visibility");
+    }
+  }
+  mission_hud::available = false;
   auto* factions = Find<ChoiceSetting>(catalog, "ui.daily_bulk_claim_factions");
   Config::Get().ui.daily_bulk_claim_factions.clear();
-  Check(factions && *factions->state().Observe().state.value == 7,
+  Check(factions && factions->multiple() && *factions->state().Observe().state.value == 7,
         "blank/native faction context displays all selected");
   for (int mask = 0; mask < 8; ++mask) {
     const auto outcome = factions->state().SetFromUser(mask, factions->state().Observe()).outcome;

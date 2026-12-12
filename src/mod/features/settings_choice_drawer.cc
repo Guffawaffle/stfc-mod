@@ -376,8 +376,7 @@ void CompactChoiceBind(auto original, SettingsChoiceDrawerWidget* widget)
   if (!owned || !CanUseSettingsControlRow(row, visit))
     return;
   auto title = owned->choice->state().label();
-  if (auto location = InlineSettingsSearchLocation(row, visit); !location.empty())
-    title = location + ": " + title;
+  PrefixSettingsSearchLocation(title, row, visit);
   auto* value = CompactChoiceReadout(widget);
   auto  view  = CompactChoiceView{il2cpp::GcHandle::Weak(widget), il2cpp::GcHandle::Weak(row),
                                   il2cpp::GcHandle::Weak(value), visit, std::move(title)};
@@ -483,7 +482,7 @@ ChoiceDrawerAppend mod_settings::native::AppendChoiceDrawer(SettingsSectionDirec
                                                             SettingsContext* settings, SettingsContainerContext* parent,
                                                             ChoiceSetting& choice)
 {
-  if (!ChoiceThread() || choice.multiple() || choice.state().id() != "ui.auto_confirm_instant_warp")
+  if (!ChoiceThread() || choice.multiple())
     return ChoiceDrawerAppend::Unavailable;
   const auto add      = AddSettingsChoiceDrawerMethod();
   auto       buttons  = NewCompactChoiceButtons(choice);
