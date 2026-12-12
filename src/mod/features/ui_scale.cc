@@ -979,6 +979,19 @@ void AdjustUiShipIconScale(bool up)
   ShipIconScaleFrame();
 }
 
+void AdjustUiShipLabelScale(bool up)
+{
+  auto&      graphics = Config::Get().graphics;
+  auto       next     = UiScaleShipMultiplier(graphics.ui_scale_ship_label);
+  const auto change   = gameplay_settings::AdjustScale(next, graphics.ui_scale_step, up,
+                                                       gameplay_settings::Scale::ShipLabel, SaveUiScaleValue);
+  if (!change.applied)
+    return;
+  graphics.ui_scale_ship_label = next;
+  spdlog::info("[ShipLabelScale] {} -> {} (asked {})", change.previous, change.value, change.requested);
+  ShipLabelScaleFrame();
+}
+
 void UiScaleChatWidthInitialized()
 { ui_scale_dock_width = {}; }
 

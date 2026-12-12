@@ -364,6 +364,7 @@ UiScaleContext CurrentUiScaleContext();
 void AdjustUiScale(bool up, UiScaleGroup group = UiScaleGroup::Hud);
 void AdjustUiShipScale(bool up);
 void AdjustUiShipIconScale(bool up);
+void AdjustUiShipLabelScale(bool up);
 // Exact Settings edits use the same loaded-model refresh as the ship-scale shortcut. Persistence remains with caller.
 bool SetUiShipScale(float value);
 // The startup chat width supplies a new preference for the native side frame.

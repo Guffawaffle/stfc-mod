@@ -106,6 +106,28 @@ constexpr SettingShortcut kSettingShortcuts[] = {
     {Action::kReloadSettings, [] { Config::Reload(); }},
 };
 
+struct SystemScaleShortcuts {
+  Action increase, decrease;
+  bool (*available)(unity::KeyCode);
+  void (*adjust)(bool);
+};
+
+bool SystemScaleAvailable(std::string_view owner)
+{
+  const auto context = CurrentUiScaleContext();
+  return context.group == UiScaleGroup::Hud && context.section == static_cast<int32_t>(SectionID::Navigation_System)
+         && std::ranges::any_of(FeatureInstallations(), [owner](const FeatureInstallation& feature) {
+              return feature.name && std::string_view(feature.name) == owner && feature.frame_ready;
+            });
+}
+
+constexpr SystemScaleShortcuts kSystemScaleShortcuts[] = {
+    {Action::kUiShipIconScaleUp, Action::kUiShipIconScaleDown,
+     [](unity::KeyCode) { return SystemScaleAvailable("ShipIconScale"); }, AdjustUiShipIconScale},
+    {Action::kUiShipLabelScaleUp, Action::kUiShipLabelScaleDown,
+     [](unity::KeyCode) { return SystemScaleAvailable("ShipLabelScale"); }, AdjustUiShipLabelScale},
+};
+
 bool SettingShortcuts()
 {
   for (const auto action : {Action::kUiScaleUp, Action::kUiScaleDown}) {
@@ -122,17 +144,12 @@ bool SettingShortcuts()
       return true;
     }
   }
-  const auto icon_scale_available = [](unity::KeyCode) {
-    const auto context = CurrentUiScaleContext();
-    return context.group == UiScaleGroup::Hud && context.section == static_cast<int32_t>(SectionID::Navigation_System)
-           && std::ranges::any_of(FeatureInstallations(), [](const FeatureInstallation& feature) {
-                return feature.name && std::string_view(feature.name) == "ShipIconScale" && feature.frame_ready;
-              });
-  };
-  for (const auto action : {Action::kUiShipIconScaleUp, Action::kUiShipIconScaleDown}) {
-    if (Shortcut::IsDownWhen(action, icon_scale_available)) {
-      AdjustUiShipIconScale(action == Action::kUiShipIconScaleUp);
-      return true;
+  for (const auto& scale : kSystemScaleShortcuts) {
+    for (const auto action : {scale.increase, scale.decrease}) {
+      if (Shortcut::IsDownWhen(action, scale.available)) {
+        scale.adjust(action == scale.increase);
+        return true;
+      }
     }
   }
   return false;

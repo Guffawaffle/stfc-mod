@@ -658,10 +658,12 @@ void RegisterConfigSettings(PageCatalog& catalog)
         "Scale menus and store cards independently of the HUD. Scale shortcuts adjust this with a menu in front. Zero "
         "uses native scaling. Values are multipliers: 1.0 = 100%, 0.8 = 80%. Choose a value, then Apply.",
         "multiplier", 0, 2, 0, .05f);
-  FLOAT("interface", graphics, ui_scale_step, "Scale shortcut step", Either(scale, ship_icon_scale), Live,
-        "Shared step for the HUD, menu, ship hull and ship icon scale shortcuts. 0.05 changes the multiplier by five "
-        "percentage points. A press that would cross 1.0 stops at 100%.",
-        "multiplier", .01f, .5f, .5f, .01f);
+  FLOAT(
+      "interface", graphics, ui_scale_step, "Scale shortcut step",
+      Either(scale, Either(ship_icon_scale, ship_label_scale)), Live,
+      "Shared step for the HUD, menu, ship hull, ship icon and ship label scale shortcuts. 0.05 changes the multiplier "
+      "by five percentage points. A press that would cross 1.0 stops at 100%.",
+      "multiplier", .01f, .5f, .5f, .01f);
   Number<float>(catalog, "community_mod.interface", "graphics", "ui_scale_ship", "Ship scale",
                 ACCESS(graphics, ui_scale_ship), scale, Timing::Live,
                 "Scale 3D ship hulls in System View, including ships already loaded. 1.0× = 100%, 0.5× = 50%.",
@@ -673,7 +675,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
         .05f, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipIcon)].maximum, 3, .05f);
   FLOAT("interface", graphics, ui_scale_ship_label, "Ship label scale", ship_label_scale, Live,
         "Scale the whole ship label in System View, including its text, background and icons. 1.0 uses the game size.",
-        "multiplier", .05f, 20, 3, .05f);
+        "multiplier", .05f, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipLabel)].maximum,
+        3, .05f);
   BOOL("interface", ui, round_diplomacy_badges, "Round diplomacy badges", Owner("DiplomacyMarkers", true), Live,
        "Use round alliance markers. Turn off to restore the original symbols.");
   BOOL("interface", ui, new_cosmetics_first, "New cosmetics first", Owner("NewCosmeticsFirst"), Live,

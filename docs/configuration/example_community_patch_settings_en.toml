@@ -229,7 +229,8 @@ ui_scale_ship_icon = 1.0
 # Size of whole ship labels in System View, independent of HUD and menus. 1.0 uses the game size.
 ui_scale_ship_label = 1.0
 
-# Shared shortcut step for HUD, menu, ship hull and ship icon scale. 0.05 changes the multiplier by five percentage points.
+# Shared shortcut step for HUD, menu, ship hull, ship icon and ship label scale.
+# A step of 0.05 changes the multiplier by five percentage points.
 # Each press applies one step. A step toward 100% stops at exactly 1.0. In-game Edit accepts 0.01 to 0.5.
 ui_scale_step = 0.05
 
@@ -831,6 +832,12 @@ ui_scaleshipicondown = "SHIFT-PGDOWN"
 
 # Increase zoomed-out ship icon size in System View
 ui_scaleshipiconup = "SHIFT-PGUP"
+
+# Decrease ship label size in System View
+ui_scaleshiplabeldown = "ALT-PGDOWN"
+
+# Increase ship label size in System View
+ui_scaleshiplabelup = "ALT-PGUP"
 
 # Increase the active HUD or menu size
 ui_scaleup = "PGUP"
