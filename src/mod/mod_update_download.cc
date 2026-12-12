@@ -10,6 +10,7 @@
 #include <cpr/cpr.h>
 #include <spdlog/spdlog.h>
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <stdexcept>
@@ -71,12 +72,29 @@ namespace
 {
   enum class UpdateWork { Download, Restore, Install, Restart, Manage };
 
+  struct UpdateResult {
+    std::string details;
+    UpdateResult(std::string text)
+        : details(std::move(text))
+    {
+    }
+#if _WIN32
+    windows::ReviewOutcome review = windows::ReviewOutcome::Failed;
+    UpdateResult(windows::ApplyResult result)
+        : details(std::move(result.details))
+        , review(result.outcome)
+    {
+    }
+#endif
+  };
+
   struct DownloadState {
-    std::future<std::string> pending;
+    std::future<UpdateResult> pending;
     std::string              status;
     std::string              details;
     UpdateWork               operation = UpdateWork::Download;
     bool                     closing   = false;
+    bool                      download_failed = false;
 #if _WIN32
     std::future<windows::RecoveryInfo>      inspection;
     windows::RecoveryInfo                   previous;
@@ -85,6 +103,8 @@ namespace
     std::future<std::string>                review_action;
     windows::RecoveryEntryInfo              entry;
     bool                                    entry_started = false;
+    std::atomic<bool>                       verifying_download = false;
+    bool                                    existing_review = false, reveal_failed = false;
 #endif
   };
 
@@ -99,18 +119,20 @@ namespace
     auto& state   = Download();
     state.status  = std::move(status);
     state.details = std::move(details);
+    state.download_failed = false;
   }
 
   std::string FailureStatus(UpdateWork operation)
   {
     switch (operation) {
       case UpdateWork::Download:
-        return "Download failed";
+        return "Couldn’t download update";
       case UpdateWork::Restore:
         return "Restore blocked";
       case UpdateWork::Install:
+        return "Couldn’t open update window";
       case UpdateWork::Restart:
-        return "Restart blocked";
+        return "Couldn’t open restart window";
       case UpdateWork::Manage:
         return "Maintenance blocked";
     }
@@ -122,9 +144,16 @@ namespace
     auto& state = Download();
     if (!UpdateFrameAvailable() || Downloading() || state.closing)
       return;
+#if _WIN32
+    if (state.review_action.valid())
+      return;
+#endif
     SetDownloadStatus(std::move(status), std::move(details));
+#if _WIN32
+    state.existing_review = state.reveal_failed = false;
+#endif
     try {
-      auto result     = mod_tasks::RunBackground(std::move(work));
+      auto result     = mod_tasks::RunBackground([work = std::move(work)]() mutable -> UpdateResult { return work(); });
       state.operation = operation;
       state.pending   = std::move(result);
     } catch (const std::exception& error) {
@@ -163,6 +192,7 @@ namespace
     }
     const auto body =
         FetchReleaseBody(std::string(package_release_root) + tag + "/version.dll", max_windows_update_bytes, true);
+    Download().verifying_download = true;
     const auto error = windows::VerifyAndStage(body, *package, previous);
     if (!error.empty())
       throw std::runtime_error(error);
@@ -173,6 +203,7 @@ namespace
   {
     if (!DownloadAvailable())
       return;
+    Download().verifying_download = false;
     const auto installed = IdentifyRelease(InstalledVersion());
     const auto channel   = science ? Channel::Release : SelectedChannel();
     StartWork(UpdateWork::Download, "Downloading…", "Downloading and verifying the signed mod package.",
@@ -257,6 +288,8 @@ std::string DownloadStatus()
     return "Preparing recovery…";
   if (Download().inspection.valid())
     return "Checking…";
+  if (Download().pending.valid() && Download().operation == UpdateWork::Download && Download().verifying_download)
+    return "Checking download…";
   return Download().status.empty() ? "Not downloaded" : Download().status;
 #else
   return "Use Mod update in the Mac launcher.";
@@ -278,7 +311,7 @@ void ViewDownloadDetails()
   if (!Download().entry.shortcut.empty())
     details += "\n" + Download().entry.shortcut;
 #endif
-  mod_settings::OpenTextEntry({.title       = "Mod update details",
+  mod_settings::OpenTextEntry({.title       = "Details for support",
                                .value       = "",
                                .help        = std::move(details),
                                .commit      = [](std::string_view) { return true; },
@@ -324,32 +357,29 @@ void ConfirmInstall()
   if (!InstallAvailable())
     return;
   const auto tag = windows::StagedTag();
-  mod_settings::OpenTextEntry(
-      {.title = "Install mod update",
-       .value = "",
-       .help  = "Install " + tag
-                + ". If only this ordinary game is running and automatic reopening is supported, "
-                  "no further session review is needed. "
-                  "Otherwise Profiles will ask you to review the running sessions before anything closes. "
-                  "A recovery copy will be kept.",
-       .commit =
-           [tag](std::string_view) {
-             if (!InstallAvailable() || windows::StagedTag() != tag)
-               return false;
-             StartWork(UpdateWork::Install, "Preparing…",
-                       "Checking running sessions. Only a lone ordinary game can restart without a session review.",
-                       [] { return windows::ApplyStaged(); });
-             return Download().pending.valid();
-           },
-       .read_only   = true,
-       .apply_label = "Restart"});
+  const auto version = tag.starts_with('v') ? tag.substr(1) : tag;
+  mod_settings::OpenTextEntry({.title = "Install " + version,
+                               .value = "",
+                               .help  = "The game will close during installation. If several games are open, "
+                                        "STFC Profiles will show you which ones will close.",
+                               .commit =
+                                   [tag](std::string_view) {
+                                     if (!InstallAvailable() || windows::StagedTag() != tag)
+                                       return false;
+                                     StartWork(UpdateWork::Install, "Checking running games…",
+                                               "Looking for the game sessions to update.",
+                                               [] { return windows::ApplyStaged(); });
+                                     return Download().pending.valid();
+                                   },
+                               .read_only   = true,
+                               .apply_label = "Continue"});
 #endif
 }
 
 void RestartAllSessions()
 {
 #if _WIN32
-  StartWork(UpdateWork::Restart, "Opening sessions…", "Review the running sessions in Profiles before restarting.",
+  StartWork(UpdateWork::Restart, "Opening the restart window…", "Choose which games to reopen in STFC Profiles.",
             [] { return windows::OpenSessionRestart(); });
 #endif
 }
@@ -361,7 +391,7 @@ void ManageInstallation()
     const auto error = windows::OpenMaintenance();
     if (!error.empty())
       throw std::runtime_error(error);
-    return std::string("Update & repair opened. Your games remain running until you confirm a session review.");
+    return std::string("Update & repair is open in STFC Profiles.");
   });
 #endif
 }
@@ -404,9 +434,7 @@ void ConfirmRestore()
   mod_settings::OpenTextEntry(
       {.title = "Restore previous version",
        .value = "",
-       .help  = "Prepare the verified previous version " + previous.version
-                + ". Your current profile and settings will be kept. Choose Restart afterward to install it. "
-                  "An older version may not have these update controls.",
+       .help  = "Get version " + previous.version + " ready from the backup on this PC. Then choose Install update.",
        .commit =
            [previous](std::string_view) {
              if (!RestoreAvailable() || Download().previous.identity != previous.identity)
@@ -437,6 +465,11 @@ namespace
     state.working         = Downloading();
 #if _WIN32
     state.review_pending = windows::ReviewPending();
+    state.existing_review = download.existing_review;
+    state.reveal_failed   = download.reveal_failed;
+    state.staged_version  = windows::StagedTag();
+    if (state.staged_version.starts_with('v'))
+      state.staged_version.erase(0, 1);
 #endif
     state.checking = Checking();
 #if _WIN32
@@ -447,6 +480,7 @@ namespace
     state.published         = IdentifyRelease(InstalledVersion()).has_value();
     state.can_download      = DownloadAvailable();
     state.can_check         = Available();
+    state.download_failed   = download.download_failed;
     state.channel           = SelectedChannel();
     state.installed         = InstalledVersion();
     state.available_version = AvailableVersion();
@@ -467,8 +501,10 @@ void RunPrimaryUpdateAction()
   switch (decision.command) {
     case PrimaryUpdateCommand::ShowReview:
 #if _WIN32
-      if (!Download().review_action.valid())
-        Download().review_action = mod_tasks::RunBackground([] { return windows::ShowUpdateReview(); });
+      if (!Download().review_action.valid()) {
+        const auto existing      = Download().existing_review && !windows::ReviewPending();
+        Download().review_action = mod_tasks::RunBackground([existing] { return windows::ShowUpdateReview(existing); });
+      }
 #endif
       return;
     case PrimaryUpdateCommand::Restart:
@@ -495,17 +531,24 @@ void DownloadFrame()
   const bool  review_pending     = windows::ReviewPending();
   if (review_pending != review_was_pending) {
     review_was_pending = review_pending;
+    state.reveal_failed = false;
     mod_settings::native::RequestPageRefresh();
   }
   if (state.review_action.valid()
       && state.review_action.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
     try {
       const auto error = state.review_action.get();
-      if (!error.empty()) {
+      state.reveal_failed = !error.empty();
+      if (state.reveal_failed) {
+        state.existing_review = false;
+        state.status          = "Look for the update window on the taskbar";
         state.details = error;
         spdlog::warn("[ModUpdates] {}", error);
       }
     } catch (const std::exception& error) {
+      state.reveal_failed   = true;
+      state.existing_review = false;
+      state.status          = "Couldn’t show the update window";
       state.details = error.what();
     }
     mod_settings::native::RequestPageRefresh();
@@ -513,8 +556,8 @@ void DownloadFrame()
   if (state.closing && !windows::HandoffRunning()) {
     state.closing = false;
     SetDownloadStatus(
-        "Restart incomplete",
-        "The session window closed while this game remained running. Review the sessions before trying again.");
+        "Restart didn’t finish",
+        "Open STFC Profiles → Mod to check which version is installed and which games still need to reopen.");
     mod_settings::native::RequestPageRefresh();
   }
   if (state.entry_setup.valid() && state.entry_setup.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
@@ -555,29 +598,53 @@ void DownloadFrame()
     auto completed = state.pending.get();
 #if _WIN32
     if (state.operation == UpdateWork::Install) {
-      if (completed.empty()) {
-        state.closing = true;
-        SetDownloadStatus("Restarting…");
-        spdlog::info("[ModUpdates] Session controller accepted custody; waiting for normal game shutdown");
-        return;
+      using Outcome = windows::ReviewOutcome;
+      switch (completed.review) {
+        case Outcome::Accepted:
+          state.closing = true;
+          SetDownloadStatus("Restarting…");
+          spdlog::info("[ModUpdates] Session controller accepted custody; waiting for normal game shutdown");
+          mod_settings::native::RequestPageRefresh();
+          return;
+        case Outcome::Existing:
+          state.existing_review = true;
+          SetDownloadStatus("Another window is open", "Finish or close that window before installing this update.");
+          break;
+        case Outcome::Cancelled:
+          SetDownloadStatus("Update cancelled", "The download is ready. Choose Install update to try again.");
+          break;
+        case Outcome::Unconfirmed:
+          SetDownloadStatus("Update still ready", "Check the taskbar for the update window or choose Install update.");
+          break;
+        default:
+          SetDownloadStatus("Update didn’t start", "Open STFC Profiles → Mod to try again."
+                                                       + (completed.details.empty() ? "" : "\n\n" + completed.details));
+          break;
       }
-      SetDownloadStatus("Restart blocked", std::move(completed));
       spdlog::warn("[ModUpdates] {}", state.details);
-    } else if (state.operation == UpdateWork::Restart && !completed.empty()) {
-      SetDownloadStatus("Restart blocked", std::move(completed));
+    } else if (state.operation == UpdateWork::Restart && !completed.details.empty()) {
+      SetDownloadStatus("Couldn’t open restart window", std::move(completed.details));
       spdlog::warn("[ModUpdates] {}", state.details);
     } else {
-      SetDownloadStatus("Ready", std::move(completed));
+      SetDownloadStatus(state.operation == UpdateWork::Download ? "Ready to install" : "Ready",
+                        std::move(completed.details));
       spdlog::info("[ModUpdates] {}", state.details);
     }
 #else
-    SetDownloadStatus("Download complete", std::move(completed));
+    SetDownloadStatus("Download complete", std::move(completed.details));
 #endif
   } catch (const std::exception& error) {
-    SetDownloadStatus(FailureStatus(state.operation), error.what());
+    SetDownloadStatus(
+#if _WIN32
+        state.operation == UpdateWork::Download && state.verifying_download ? "Couldn’t check the download" :
+#endif
+                                                                            FailureStatus(state.operation),
+        error.what());
+    state.download_failed = state.operation == UpdateWork::Download;
     spdlog::warn("[ModUpdates] {}: {}", state.status, state.details);
   } catch (...) {
     SetDownloadStatus(FailureStatus(state.operation), "Update preparation failed. The installed mod is unchanged.");
+    state.download_failed = state.operation == UpdateWork::Download;
   }
 #if _WIN32
   if (state.operation == UpdateWork::Restore && !windows::Staged())

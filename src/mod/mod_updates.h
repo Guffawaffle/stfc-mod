@@ -42,9 +42,10 @@ enum class PrimaryUpdateCommand { None, Check, Download, CurrentRelease, Restart
 struct PrimaryUpdateState {
   bool        frame_available = false, closing = false, working = false, checking = false, review_pending = false;
   bool        windows = false, staged = false, has_release = false, published = true;
-  bool        can_download = false, can_check = false;
+  bool        can_download = false, can_check = false, existing_review = false, reveal_failed = false;
+  bool        download_failed = false;
   Channel     channel = Channel::Release;
-  std::string installed, available_version, operation_status, check_status;
+  std::string installed, available_version, staged_version, operation_status, check_status;
 };
 struct PrimaryUpdateDecision {
   PrimaryUpdateCommand                      command;
@@ -55,25 +56,36 @@ inline PrimaryUpdateDecision DecidePrimaryUpdate(const PrimaryUpdateState& state
 {
   using Command        = PrimaryUpdateCommand;
   const auto installed = state.installed.substr(0, state.installed.find(" · "));
-  const auto value     = [&](std::string status) { return installed + " · " + status; };
+  const auto value     = [&](const std::string& status, const std::string& target = {}) {
+    return installed + (target.empty() ? "" : " → " + target) + " · " + status;
+  };
   if (!state.frame_available)
     return {Command::None, {"Mod update", "", "Unavailable", false}};
   if (state.closing)
     return {Command::None, {"Mod update", "", value("Restarting…"), false}};
   if (state.review_pending)
-    return {Command::ShowReview, {"Mod update", "Show window", value("Waiting for your review"), true}};
+    return {Command::ShowReview,
+            {"Mod update", "Show update window",
+             value(state.reveal_failed ? "Check the taskbar" : "Waiting for you to confirm", state.staged_version),
+             true}};
+  if (state.existing_review)
+    return {Command::ShowReview, {"Mod update", "Show open window", value("Another window is open"), true}};
   if (state.working)
     return {Command::None, {"Mod update", "", value(state.operation_status), false}};
   if (state.checking)
     return {Command::None, {"Mod update", "Check", value("Checking…"), false}};
   if (state.windows && state.staged)
     return {Command::Restart,
-            {"Mod update", "Restart", value(state.operation_status.empty() ? "Ready" : state.operation_status), true}};
+            {"Mod update", "Install update",
+             value(state.operation_status.empty() ? "Ready to install" : state.operation_status, state.staged_version),
+             true}};
+  if (!state.download_failed && state.check_status.starts_with("Couldn’t check"))
+    return {Command::Check, {"Mod update", "Check again", value("Couldn’t check for updates"), state.can_check}};
   if (state.has_release) {
     if (state.windows && state.channel != Channel::Dev)
       return {Command::Download,
-              {"Mod update", "Download",
-               value(state.operation_status.empty() ? "Update available" : state.operation_status),
+              {"Mod update", state.download_failed ? "Try again" : "Download",
+               value(state.download_failed ? state.operation_status : "Update available", state.available_version),
                state.can_download}};
     return {Command::ViewRelease,
             {state.windows ? "Mod update · manual install" : "Mod update · use Mac launcher", "View release",

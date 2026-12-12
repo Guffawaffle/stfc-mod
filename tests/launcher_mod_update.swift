@@ -361,19 +361,22 @@ import Darwin
     }
     try require(candidate.downloadURL.absoluteString == "https://github.com/Guffawaffle/stfc-mod/releases/download/v2.5.0/stfc-community-mod-installer.dmg", "Fixed repository/asset URL")
     let releasesURL = "https://github.com/Guffawaffle/stfc-mod/releases"
-    let downloads = ModUpdateCandidate.officialDownloadsURL(candidateTag: candidate.tag, candidateChannel: candidate.channel,
-      installedTag: "v2.4.0", installedChannel: .release)
-    try require(downloads.absoluteString == releasesURL + "/tag/v2.5.0", "Official download fallback prefers the selected release")
-    try require(ModUpdateCandidate.officialDownloadsURL(candidateTag: nil, candidateChannel: nil,
-      installedTag: "v2.4.0", installedChannel: .release).absoluteString == releasesURL + "/tag/v2.4.0", "Installed release fallback")
-    try require(ModUpdateCandidate.officialDownloadsURL(candidateTag: "../foreign", candidateChannel: .release,
-      installedTag: "v2.4.0", installedChannel: .release).absoluteString == releasesURL + "/tag/v2.4.0", "Invalid candidate cannot override the installed release")
+    try require(ModUpdateCandidate.officialDownloadsURL.absoluteString == releasesURL, "Official downloads opens the release list")
     try require(ModUpdateCandidate.releasePageURL(tag: "v2.6.0-rc.1", channel: .pre)?.absoluteString == releasesURL + "/tag/v2.6.0-rc.1", "Canonical Pre release page")
     for unsafe in ["https://example.invalid/", "../../foreign", "v2.5.0?redirect=foreign", "v2.5.0\r\nheader", "v2.6.0-rc.1", "v1.1.9.5-guffa.13"] {
-      let fallback = ModUpdateCandidate.officialDownloadsURL(candidateTag: unsafe, candidateChannel: .release,
-        installedTag: "local-study", installedChannel: nil)
-      try require(fallback.absoluteString == releasesURL && fallback.scheme == "https" && fallback.host == "github.com", "Unrecognized versions stay on the fixed official Releases page")
+      try require(ModUpdateCandidate.releasePageURL(tag: unsafe, channel: .release) == nil, "Only validated tags open version pages")
     }
+    let transferError = NSError(domain: NSURLErrorDomain, code: -1005, userInfo: [
+      NSLocalizedDescriptionKey: "Lost connection to https://example.invalid/file?token=secret at /Users/Example/game.dmg"
+    ])
+    let interrupted = ModUpdateFeedback.failure(.download, target: candidate.tag, error: transferError)
+    let verified = ModUpdateFeedback.failure(.verify, target: candidate.tag, error: ModUpdateFailure("Hash mismatch"))
+    try require(interrupted.heading == "Couldn’t download 2.5.0" && verified.stage == .verify
+      && verified.heading == "Couldn’t check the download for 2.5.0", "Each failure names its own phase and target")
+    let copied = interrupted.supportText(runningTag: "v2.4.0") ?? ""
+    try require(copied.contains("v2.4.0") && copied.contains("v2.5.0") && copied.contains("-1005")
+      && !copied.contains("/Users") && !copied.contains("token=") && !copied.contains("example.invalid"),
+      "Copied details include versions and safe codes without local paths or signed URLs")
     for (key, value) in [("repository", "Other/fork"), ("tag", "v2.4.0"), ("sourceCommit", "../unsafe"), ("profilesRevision", ""), ("sourceBranch", "play"), ("buildRun", "0")] {
       var invalid = fixture; invalid[key] = value
       try rejects(key) { _ = try parse(invalid) }

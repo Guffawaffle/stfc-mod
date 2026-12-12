@@ -137,14 +137,31 @@ namespace
     return {asset->tag, asset->version, asset->source_commit, asset->sha256, asset->profiles_revision};
   }
 
-  std::string InstallMaintenanceChoice(const std::filesystem::path& game, const ReleaseChoice& choice,
-                                       const std::function<bool()>& cancelled = {}, bool newer_only = false)
+  MaintenanceResult InstallMaintenanceChoice(const std::filesystem::path& game, const ReleaseChoice& choice,
+                                             const std::function<bool()>& cancelled = {}, bool newer_only = false)
   {
-    const auto package = MaintenancePackage(choice.tag, cancelled);
-    const auto bytes   = FetchReleaseBodyCancellable(std::string(package_release_root) + choice.tag + "/version.dll",
-                                                     max_windows_update_bytes, true, cancelled);
+    Package package;
+    try {
+      package = MaintenancePackage(choice.tag, cancelled);
+    } catch (const std::exception& error) {
+      if (cancelled && cancelled())
+        return {"Update cancelled.", false, true};
+      throw std::runtime_error("Couldn’t find the files for " + MaintenanceVersionLabel(choice.tag)
+                               + ". Choose Refresh to check again.\r\n\r\nDetails for support\r\n" + error.what());
+    }
+    std::string bytes;
+    try {
+      bytes = FetchReleaseBodyCancellable(std::string(package_release_root) + choice.tag + "/version.dll",
+                                          max_windows_update_bytes, true, cancelled);
+    } catch (const std::exception& error) {
+      if (cancelled && cancelled())
+        return {"Update cancelled.", false, true};
+      throw std::runtime_error("Couldn’t download " + MaintenanceVersionLabel(choice.tag)
+                               + ". Select the same version and try again.\r\n\r\nDetails for support\r\n"
+                               + error.what());
+    }
     if (cancelled && cancelled())
-      return "Installation cancelled. Your games are still open.";
+      return {"Update cancelled.", false, true};
     return ReinstallRelease(game, bytes, package, newer_only);
   }
 
@@ -153,7 +170,7 @@ namespace
     // These published releases remain valid explicit repair choices. They are
     // never confused with the stable recommendation while its feed is held.
     if (tag == "v2.7.0" || tag == "v2.7.1" || tag == "v2.8.0")
-      return "Known Windows updater issue: the session-review window can open hidden in this release.";
+      return "The update window can open behind the game in this version. Look for it on the taskbar.";
     return {};
   }
 
@@ -193,7 +210,7 @@ namespace
     try {
       std::string discovery_note;
       releases = MaintenanceReleases(cancelled, &discovery_note, request.include_prereleases);
-      snapshot.details += "\r\n\r\nChoose a version. You'll review any open games before they close.";
+      snapshot.details += "\r\n\r\nChoose a version. Before any games close, you’ll see which ones will restart.";
       if (!discovery_note.empty())
         snapshot.details += "\r\n" + discovery_note;
       if (std::none_of(releases.begin(), releases.end(), [](const auto& choice) { return choice.recommended; }))
@@ -244,8 +261,7 @@ namespace
                                + " with an older version.\n\n";
       if (!notes.empty())
         choice.confirmation += notes + "\n\n";
-      choice.confirmation += "The download will be verified first. A session review will ask before any game closes. "
-                             "Your profiles and settings will be kept.";
+      choice.confirmation += "We’ll check the download first. Then you can choose when to close and reopen any games.";
       snapshot.choices.push_back(std::move(choice));
     }
     std::vector<RecoveryInfo> backups;
@@ -272,9 +288,9 @@ namespace
       choice.notes                                      = "Release notes aren't available for this backup.\r\n\r\n"
                                                           "This backup is already on this PC. Your profiles and settings will be kept.";
       choice.action_label                               = "Install backup";
-      choice.confirmation = "Install the " + tag
-                            + " backup?\n\nNo download is needed. You'll review any open games before they close. "
-                              "Your profiles and settings will be kept.";
+      choice.confirmation =
+          "Install the " + tag
+          + " backup?\n\nThe backup is on this PC. You can choose when to close and reopen any games.";
       if (!SupportsUnifiedLauncher(backup.version))
         choice.confirmation += "\n\nThis version uses older launcher controls.";
       snapshot.choices.push_back(std::move(choice));
@@ -286,7 +302,7 @@ namespace
     if (const auto pending = stfc::profiles::InspectWindowsInterruptedReopen(game); !pending.id.empty()) {
       if (pending.running < pending.total) {
         snapshot.details = std::to_string(pending.running) + " of " + std::to_string(pending.total)
-                           + " games from the last restart are running. Choose Reopen games to review the rest.\r\n\r\n"
+                           + " games from the last restart are running. Choose Reopen games to see the rest.\r\n\r\n"
                            + snapshot.details;
         snapshot.secondary_action_label = "Reopen games";
         snapshot.secondary_action_key   = std::string(reopen_prefix) + pending.id;
@@ -352,10 +368,10 @@ stfc::profiles::WindowsMaintenancePanelOptions MakeMaintenancePanelOptions(const
     if (cancelled && cancelled())
       return std::string("Recovery cancelled; no files changed or sessions closed.");
     if (choice.key.starts_with(local_backup_prefix))
-      return RestoreMaintenanceBackup(game, std::string_view(choice.key).substr(local_backup_prefix.size()));
+      return RestoreMaintenanceBackup(game, std::string_view(choice.key).substr(local_backup_prefix.size())).message;
     ReleaseChoice release;
     release.tag = choice.key;
-    return InstallMaintenanceChoice(game, release, cancelled);
+    return InstallMaintenanceChoice(game, release, cancelled).message;
   };
   options.show_restore_button     = false;
   options.require_explicit_choice = true;
@@ -462,7 +478,7 @@ int RunMaintenanceCommand(std::wstring_view command)
                      "[--status|--check|--releases "
                      "[--include-prereleases]|--backups|--show|--resume|--update|--reinstall vX.Y.Z[-rc.N]|"
                      "--restore-backup ID|--repair-shortcuts --confirm|--profiles-repair] [--json]"},
-           {"confirmation", "Update and reinstall always show a session review before closing games."}},
+           {"confirmation", "Confirm in the update window before any games close."}},
           json);
       return 0;
     }
@@ -481,13 +497,14 @@ int RunMaintenanceCommand(std::wstring_view command)
 #endif
       MaintenanceOutput({{"ok", shown},
                          {"shown", shown},
-                         {"message", shown ? "Update window shown." : "No active session-review window was found."}},
+                         {"message", shown ? "Update window shown." : "No open update or restart window was found."}},
                         json);
       return shown ? 0 : 1;
     }
     if (action == "--resume") {
       if (json)
-        throw std::runtime_error("--resume opens the review/repair window; use --status for JSON observation.");
+        throw std::runtime_error(
+            "--resume opens update and repair. Use --status to check the installed version as JSON.");
       RunMaintenanceWindow();
       return 0;
     }
@@ -534,16 +551,14 @@ int RunMaintenanceCommand(std::wstring_view command)
                            {"started", true},
                            {"installed", false},
                            {"confirmationRequired", true},
-                           {"message", "The retained worker will recheck the local backup and show session review."}},
+                           {"message", "Checking the saved version. The update window will open when it’s ready."}},
                           json, false);
         return 0;
       }
       const auto result = RestoreMaintenanceBackup(game, selected->identity);
-      MaintenanceOutput({{"ok", true},
-                         {"changed", result.starts_with("Installed ")},
-                         {"cancelled", result.starts_with("Installation cancelled")},
-                         {"result", result}},
-                        json);
+      MaintenanceOutput(
+          {{"ok", true}, {"changed", result.changed}, {"cancelled", result.cancelled}, {"result", result.message}},
+          json);
       return 0;
     }
     const auto observation = ObserveInstallation(game);
@@ -613,12 +628,11 @@ int RunMaintenanceCommand(std::wstring_view command)
     }
     if (MaintenanceRequiresHandoff()) {
       if (ShowMaintenance()) {
-        MaintenanceOutput(
-            {{"ok", true},
-             {"changed", false},
-             {"existing", true},
-             {"message", "An existing session review was shown. This request has not installed another release."}},
-            json);
+        MaintenanceOutput({{"ok", true},
+                           {"changed", false},
+                           {"existing", true},
+                           {"message", "A window for these games is already open. Look for it on the taskbar."}},
+                          json);
         return 0;
       }
       auto relay = reinstall ? L"--reinstall " + MaintenanceWide(selected->tag) : std::wstring(L"--update");
@@ -632,17 +646,17 @@ int RunMaintenanceCommand(std::wstring_view command)
            {"started", true},
            {"installed", false},
            {"confirmationRequired", true},
-           {"message",
-            "The retained DLL worker will verify the release and show session review. Final results appear there."}},
+           {"message", "Checking the download. The update window will open when it’s ready."}},
           json, false); // The retained worker is waiting for this host to exit; never hold it in a modal dialog.
       return 0;
     }
-    const auto result    = InstallMaintenanceChoice(game, *selected, {}, !reinstall);
-    const bool changed   = result.starts_with("Installed ");
-    const bool cancelled = result.starts_with("Installation cancelled");
-    MaintenanceOutput(
-        {{"ok", true}, {"changed", changed}, {"cancelled", cancelled}, {"result", result}, {"target", selected->tag}},
-        json);
+    const auto result = InstallMaintenanceChoice(game, *selected, {}, !reinstall);
+    MaintenanceOutput({{"ok", true},
+                       {"changed", result.changed},
+                       {"cancelled", result.cancelled},
+                       {"result", result.message},
+                       {"target", selected->tag}},
+                      json);
     return 0;
   } catch (const std::exception& error) {
     MaintenanceOutput({{"ok", false}, {"error", error.what()}}, json);

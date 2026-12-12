@@ -257,8 +257,8 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& directo
           fixture::backup_available ? fixture::restore_version : "",
           fixture::local_test_build};
 }
-std::string ReinstallRelease(const std::filesystem::path& directory, std::string_view bytes, const Package& package,
-                             bool newer_only)
+MaintenanceResult ReinstallRelease(const std::filesystem::path& directory, std::string_view bytes,
+                                   const Package& package, bool newer_only)
 {
   fixture::Check(directory == fixture::game && bytes == "signed-fixture-payload",
                  "Frontend admitted an unintended installation or payload.");
@@ -270,8 +270,8 @@ std::string ReinstallRelease(const std::filesystem::path& directory, std::string
   ++fixture::reinstalls;
   while (fixture::hold_reinstall && !fixture::allow_reinstall)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  return fixture::hold_reinstall ? "Installation cancelled. Your games are still open."
-                                 : "Installed " + package.version;
+  return fixture::hold_reinstall ? MaintenanceResult{"Update cancelled.", false, true}
+                                 : MaintenanceResult{package.version + " is installed.", true};
 }
 bool ShowMaintenance()
 { return false; }
@@ -291,7 +291,7 @@ bool MaintenanceRequiresHandoff()
 { return fixture::needs_handoff; }
 void AwaitMaintenanceHostExit(uint32_t, uint64_t)
 { ++fixture::waits; }
-std::string RestoreMaintenanceBackup(const std::filesystem::path& game, std::string_view identity)
+MaintenanceResult RestoreMaintenanceBackup(const std::filesystem::path& game, std::string_view identity)
 {
   fixture::Check(
       game == fixture::game
@@ -300,7 +300,7 @@ std::string RestoreMaintenanceBackup(const std::filesystem::path& game, std::str
   ++fixture::backups;
   while (fixture::hold_backup && !fixture::allow_backup)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  return "Installation cancelled. Your mod hasn't changed.";
+  return {"Update cancelled.", false, true};
 }
 std::vector<RecoveryInfo> LocalMaintenanceBackups(const std::filesystem::path& directory)
 {
