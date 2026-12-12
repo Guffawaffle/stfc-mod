@@ -51,11 +51,18 @@ struct ProfileReply: Decodable, Sendable {
       return lines.joined(separator: "\n")
     }
   }
-  struct Problem: Decodable, Sendable {
+  struct Problem: Decodable, LocalizedError, Sendable {
     let id: String?
     let code: String?
     let message: String
     let diagnostics: ProcessDiagnostic?
+
+    var errorDescription: String? { message }
+
+    var processDetails: String {
+      guard let diagnostics else { return "" }
+      return "Code: \(code ?? "process_unobservable")\n\(diagnostics.text)"
+    }
   }
   struct Session: Decodable, Sendable { let id: String }
   let ok: Bool
@@ -81,21 +88,71 @@ enum ProfileActivity: String, Equatable, Sendable {
   case running, stopped, unavailable
 }
 
+struct ProfileLaunchFailure: Identifiable {
+  let id = UUID()
+  let message: String
+  let details: String
+
+  init(_ error: Error) {
+    guard let problem = error as? ProfileReply.Problem else {
+      message = error.localizedDescription
+      details = ""
+      return
+    }
+    switch problem.code {
+    case "game_exited":
+      message = "The game closed before the profile was ready. Try again."
+    case "isolation_failed":
+      message = "The game couldn’t start with this profile. Wait for it to close, then try again."
+    case "process_unobservable" where problem.diagnostics?.stage.hasPrefix("launch.readiness.") == true:
+      message = "The launcher couldn’t tell if the game finished starting. Check whether the game is open before trying again."
+    case "readiness_timeout":
+      message = "The game didn’t finish starting this profile. Check whether it’s open before trying again."
+    default:
+      message = problem.message
+    }
+    var support = problem.processDetails
+    if support.isEmpty, let code = problem.code { support = "Code: \(code)" }
+    if message != problem.message {
+      support = [support, problem.message].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+    details = support
+  }
+}
+
+struct ProfileLaunchFailureSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  let failure: ProfileLaunchFailure
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Text("Couldn’t start this profile").font(.headline)
+      Text(failure.message).fixedSize(horizontal: false, vertical: true)
+      if !failure.details.isEmpty {
+        DisclosureGroup("Details for support") {
+          ScrollView {
+            Text(verbatim: failure.details).font(.caption.monospaced()).textSelection(.enabled)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .frame(maxHeight: 150)
+          .padding(.top, 6)
+        }
+      }
+      HStack {
+        Spacer()
+        Button("OK") { dismiss() }.keyboardShortcut(.defaultAction)
+      }
+    }
+    .padding(24)
+    .frame(width: 420)
+  }
+}
+
 enum ProfileCoordinator {
   static var directory: URL { Bundle.main.bundleURL.appendingPathComponent("Contents", isDirectory: true) }
 
-  static func failure(_ message: String, diagnostics: String = "") -> NSError {
-    NSError(domain: "STFCProfilesPreview", code: 1,
-            userInfo: [NSLocalizedDescriptionKey: message, "STFCProfileDiagnostic": diagnostics])
-  }
-
-  static func diagnosticDetails(_ error: Error) -> String {
-    (error as NSError).userInfo["STFCProfileDiagnostic"] as? String ?? ""
-  }
-
-  static func failureDescription(_ error: Error) -> String {
-    let details = diagnosticDetails(error)
-    return error.localizedDescription + (details.isEmpty ? "" : "\n\n\(details)")
+  static func failure(_ message: String) -> NSError {
+    NSError(domain: "STFCProfilesPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
   }
 
   // The coordinator returns structured failures on stdout. Reading that pipe while it runs also lets the
@@ -120,10 +177,8 @@ enum ProfileCoordinator {
       throw failure("The profiles helper did not return a valid response. Check whether its game is still running before retrying.")
     }
     guard process.terminationReason == .exit, process.terminationStatus == 0, reply.ok else {
-      let details = reply.error?.diagnostics.map { diagnostic in
-        "Code: \(reply.error?.code ?? "process_unobservable")\n\(diagnostic.text)"
-      } ?? ""
-      throw failure(reply.error?.message ?? "The profile operation failed.", diagnostics: details)
+      if let error = reply.error { throw error }
+      throw failure("The profile operation failed.")
     }
     return reply
   }
@@ -211,6 +266,7 @@ struct ProfilesPreviewView: View {
   @State private var status = ""
   @State private var problem = ""
   @State private var diagnostics = ""
+  @State private var launchFailure: ProfileLaunchFailure?
   @State private var catalogWarning = ""
   @State private var labelWarning = ""
   @State private var browserDescription = ""
@@ -282,6 +338,7 @@ struct ProfilesPreviewView: View {
     .padding(24)
     .frame(width: 590, height: 560)
     .interactiveDismissDisabled(operationBusy)
+    .sheet(item: $launchFailure) { failure in ProfileLaunchFailureSheet(failure: failure) }
     .task {
       gameApp = initialGameApp ?? ProfileCoordinator.installedGameApp()
       await refresh()
@@ -500,7 +557,7 @@ struct ProfilesPreviewView: View {
         status = ""
       } catch {
         status = ""
-        report(error, profile: profile)
+        launchFailure = ProfileLaunchFailure(error)
       }
     }
   }
@@ -581,7 +638,7 @@ struct ProfilesPreviewView: View {
 
   private func report(_ error: Error, profile: LaunchProfile? = nil) {
     problem = error.localizedDescription
-    let detail = ProfileCoordinator.diagnosticDetails(error)
+    let detail = (error as? ProfileReply.Problem)?.processDetails ?? ""
     diagnostics = detail.isEmpty ? "" : (profile.map { "Profile: \($0.name)\nProfile ID: \($0.id)\n" } ?? "") + detail
   }
 

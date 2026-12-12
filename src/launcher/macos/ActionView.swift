@@ -17,6 +17,7 @@ struct ActionView: View {
   @State private var profiles: [LaunchProfile] = []
   @State private var selectedProfileID: String?
   @State private var profileLaunching = false
+  @State private var profileLaunchFailure: ProfileLaunchFailure?
   @State private var profileActivity: ProfileActivity?
   @State private var ordinaryActivity: ProfileActivity?
   @State private var ordinaryLaunching = false
@@ -102,6 +103,7 @@ struct ActionView: View {
     }
     #if PROFILES_PREVIEW
     .task { await refreshProfiles() }
+    .sheet(item: $profileLaunchFailure) { failure in ProfileLaunchFailureSheet(failure: failure) }
     .task(id: monitoredLaunchTarget) {
       guard let target = monitoredLaunchTarget else { return }
       await monitorLaunchActivity(target)
@@ -508,7 +510,8 @@ struct ActionView: View {
 
   private func launchProfile(_ profile: LaunchProfile) {
     guard let app = ProfileCoordinator.installedGameApp() else {
-      showError("The installed game could not be found. Open Profiles to choose its game app.")
+      let error = ProfileCoordinator.failure("The installed game could not be found. Open Profiles to choose its game app.")
+      profileLaunchFailure = ProfileLaunchFailure(error)
       return
     }
     profileLaunching = true
@@ -522,7 +525,10 @@ struct ActionView: View {
         launchStatus = ""
       } catch is CancellationError {
         launchStatus = ""
-      } catch { launchStatus = ""; showError(ProfileCoordinator.failureDescription(error)) }
+      } catch {
+        launchStatus = ""
+        profileLaunchFailure = ProfileLaunchFailure(error)
+      }
     }
   }
   #endif
