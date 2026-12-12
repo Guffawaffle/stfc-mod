@@ -1,12 +1,13 @@
 #pragma once
 
 #include <functional>
-#include <optional>
+#include <memory>
 #include <string>
 #include <string_view>
 
 namespace mod_settings
 {
+class ShortcutDialog;
 // The owning setting captures its observed revision in commit. Validation has
 // no side effects; a rejected/stale commit keeps the editor open for correction.
 struct TextEntryRequest {
@@ -16,13 +17,11 @@ struct TextEntryRequest {
   std::function<void()>                        cancel;
   bool                                         read_only   = false;
   std::string                                  apply_label = "Apply";
-  // A read-only recording popup samples raw input; Return is a candidate, never implicit Apply.
-  std::function<std::optional<std::string>()> record_frame;
-  std::function<void()>                       record_again;
   // Owned validation may complete without a text edit. No worker calls the UI.
-  std::function<bool()> validation_changed;
-  bool                  native_dialog  = false;
-  bool                  apply_on_enter = true;
+  std::function<bool()>           validation_changed;
+  bool                            native_dialog  = false;
+  bool                            apply_on_enter = true;
+  std::shared_ptr<ShortcutDialog> shortcut;
 };
 #if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
 bool OpenTextEntry(TextEntryRequest request);

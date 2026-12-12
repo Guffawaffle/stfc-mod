@@ -286,6 +286,10 @@ void ValidateTextEntry()
 {
   auto&      state = NativeTextEntry();
   const auto token = state.session_token;
+  if (const auto* request = state.session.Request(); request && request->shortcut) {
+    state.surface.ShowShortcut(*request->shortcut, request->help);
+    return;
+  }
   state.session.Draft(state.surface.Read());
   const auto valid = state.session.Validate();
   if (!state.session.Current(token))
@@ -368,7 +372,8 @@ void ApplyTextEntry()
 {
   auto&      state = NativeTextEntry();
   const auto token = state.session_token;
-  state.session.Draft(state.surface.Read());
+  if (!state.session.Request()->shortcut)
+    state.session.Draft(state.surface.Read());
   const auto result = state.session.Apply();
   if (state.session_token != token)
     return;
@@ -377,7 +382,10 @@ void ApplyTextEntry()
     RefreshActions();
     RequestPageRefresh();
   } else if (state.session.Current(token)) {
-    state.surface.Status(state.session.Error(), false);
+    if (state.session.Request()->shortcut)
+      ValidateTextEntry();
+    else
+      state.surface.Status(state.session.Error(), false);
   }
 }
 void TextEntryClick(Il2CppObject* token, const MethodInfo*)
@@ -386,7 +394,9 @@ void TextEntryClick(Il2CppObject* token, const MethodInfo*)
   if (!TextEntryThread() || !state.session.Active() || state.invoking || state.closing
       || !Shortcut::CaptureReady(state.capture))
     return;
-  if (!token || !std::ranges::any_of(state.surface.tokens, [token](const auto& owned) { return token == owned.Get(); }))
+  const auto& buttons = state.surface.buttons;
+  const auto  button = std::ranges::find_if(buttons, [token](const auto& owned) { return token == owned.token.Get(); });
+  if (!token || button == buttons.end())
     return;
   state.invoking = true;
   struct Guard {
@@ -399,14 +409,16 @@ void TextEntryClick(Il2CppObject* token, const MethodInfo*)
       CloseTextEntry();
       return;
     }
-    if (token == state.surface.tokens[0].Get())
+    const auto index = static_cast<size_t>(button - buttons.begin());
+    if (index == SettingsTextEntrySurface::Save)
       ApplyTextEntry();
-    else if (token == state.surface.tokens[1].Get())
+    else if (index == SettingsTextEntrySurface::Cancel)
       CloseTextEntry();
-    else if (token == state.surface.tokens[2].Get() && state.session.RecordAgain()) {
-      state.capture = Shortcut::ClaimCapture();
-      state.surface.Write(state.session.Value());
-      ValidateTextEntry();
+    else if (auto shortcut = state.session.Request()->shortcut) {
+      const auto session = state.session_token;
+      state.surface.ShortcutClick(*shortcut, index);
+      if (state.session.Current(session))
+        ValidateTextEntry();
     }
   } catch (...) {
     CloseTextEntry();
@@ -442,24 +454,25 @@ void NativeTextEntryFrame()
     unity::Key::Poll();
     if (!Shortcut::CaptureReady(state.capture))
       return;
-    if (unity::Key::Down(unity::KeyCode::Escape)) {
+    const bool escape = unity::Key::Down(unity::KeyCode::Escape);
+    if (auto shortcut = state.session.Request()->shortcut) {
+      const auto session = state.session_token;
+      if (escape && (shortcut->recording() || shortcut->typing())) {
+        shortcut->Click(ShortcutCommand::Stop);
+        ValidateTextEntry();
+      } else if (escape) {
+        CloseTextEntry();
+      } else if (shortcut->recording()) {
+        const auto before = shortcut->warning();
+        shortcut->Frame();
+        if (state.session.Current(session) && (!shortcut->recording() || shortcut->warning() != before))
+          ValidateTextEntry();
+      }
+      return; // Enter is a bindable key. Saving always requires a click.
+    }
+    if (escape) {
       CloseTextEntry();
       return;
-    }
-    if (state.session.Request()->record_frame) {
-      const auto token   = state.session_token;
-      const auto sampled = state.session.SampleRecording();
-      if (!state.session.Current(token))
-        return;
-      if (sampled == TextEntrySession::Recording::Changed) {
-        state.surface.Write(state.session.Value());
-        ValidateTextEntry();
-      } else if (sampled == TextEntrySession::Recording::Unavailable) {
-        state.surface.Status(state.session.Error(), false);
-      } else if (sampled == TextEntrySession::Recording::Stale) {
-        CloseTextEntry();
-      }
-      return; // Return/KeypadEnter are recordable; only explicit Confirm submits a recording request.
     }
     const auto  token              = state.session_token;
     const auto* request            = state.session.Request();
@@ -528,9 +541,8 @@ bool OpenSettingsEditor(TextEntryRequest request, il2cpp::Object* widget, TextLo
   auto  host  = il2cpp::GcHandle::Strong(widget);
   auto  label = il2cpp::GcHandle::Strong(localizer);
   if (!TextEntryThread() || ModSessionSuspended() || !TextEntryDelivery() || !host || !label || !visit
-      || !request.commit || state.invoking || (request.record_frame && !request.read_only) || TextEntryActive()
-      || state.closing || state.opening || state.popup.context || state.surface.object || state.surface.HasInputHold()
-      || Shortcut::CaptureBlocksShortcuts())
+      || !request.commit || state.invoking || TextEntryActive() || state.closing || state.opening || state.popup.context
+      || state.surface.object || state.surface.HasInputHold() || Shortcut::CaptureBlocksShortcuts())
     return false;
   state.capture            = Shortcut::ClaimCapture();
   state.visit              = visit;

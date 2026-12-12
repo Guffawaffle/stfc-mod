@@ -22,6 +22,7 @@
 #include "settings/settings_search.h"
 #include "settings/shortcut_capture.h"
 #include "settings/shortcut_catalog.h"
+#include "settings/shortcut_dialog.h"
 #include "settings/shortcut_settings.h"
 #include "settings/text_entry.h"
 #include "text.h"
@@ -120,17 +121,22 @@ mod_settings::ActionSetting* Exact(std::string_view key)
   const auto* slider = Find<mod_settings::SliderSetting>(mod_settings::BuildModPages(), key);
   return slider ? slider->exact_editor : nullptr;
 }
-mod_settings::ActionSetting& ShortcutRow(Action action, std::string_view suffix)
+mod_settings::ActionSetting& ShortcutRow(Action action)
 {
   const auto* setting = mod_settings::ShortcutEditorSetting(action);
   Check(setting != nullptr, "registered shortcut has an editor model");
-  const auto id = setting->id() + "." + std::string(suffix);
-  for (const auto& page : mod_settings::BuildModPages().RegisteredPages())
+  mod_settings::ActionSetting* result = nullptr;
+  for (const auto& page : mod_settings::BuildModPages().RegisteredPages()) {
+    Check(page.id != setting->id(), "a shortcut does not publish a separate command page");
     for (auto* row : page.Controls<mod_settings::ActionSetting>())
-      if (row->id() == id)
-        return *row;
-  Check(false, "registered shortcut has its concrete command row");
-  std::abort();
+      if (row->id() == setting->id()) {
+        Check(!result && row->Count() == 1 && page.parent == "community_mod.shortcuts",
+              "a shortcut has a single editor row in its group");
+        result = row;
+      }
+  }
+  Check(result != nullptr, "registered shortcut has an editor row");
+  return *result;
 }
 } // namespace
 
@@ -1435,150 +1441,249 @@ int main()
   auto first = shortcuts->Observe();
   Check(first.state.value == ShortcutList{"LCTRL-G", "F8"},
         "shortcut observation preserves alternative order and sides");
-  const auto save_key = std::string("shortcuts.move_left");
+  for (const auto& entry : Shortcut::Catalog())
+    ShortcutRow(entry.action);
 #if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
-  ShortcutRow(action, "type").invoke(0);
-  Check(editor && !editor->read_only && !editor->validate("F8 | F9").empty() && editor->validate("SHIFT-F14").empty(),
-        "exact shortcut entry uses the strict dispatch parser");
-  Check(editor->commit("SHIFT-F14") && !saved.contains(save_key)
-            && Shortcut::Read(action).alternatives == ShortcutList{"LCTRL-G", "F8"},
-        "staging a shortcut proposal never mutates bindings or saves");
-  editor.reset();
-  ShortcutRow(action, "confirm").invoke(0);
-  Check(Shortcut::Read(action).alternatives == ShortcutList{"LCTRL-G", "F8", "SHIFT-F14"}
+  const std::string save_key      = "shortcuts.move_left";
+  const auto        shortcut_hits = search.Find(save_key);
+  Check(!shortcut_hits.empty() && shortcut_hits.front()->page == "community_mod.shortcuts.camera"
+            && shortcut_hits.front()->item == shortcuts->id(),
+        "search targets the shortcut editor row directly in its group");
+  const auto open_shortcut = [&] {
+    auto& row = ShortcutRow(action);
+    Check(!editor && row.Read(0).actionable(), "the available shortcut has one actionable row");
+    row.invoke(0);
+    Check(editor && editor->native_dialog && !editor->apply_on_enter && editor->shortcut && editor->commit
+              && editor->cancel && editor->shortcut->bindings() == Shortcut::Read(action).alternatives,
+          "the native shortcut dialog opens with the complete live list");
+    return editor->shortcut;
+  };
+  const auto save_shortcut = [&] {
+    const auto prior_saves = save_calls;
+    Check(editor->shortcut->can_save() && editor->commit("") && save_calls == prior_saves + 1,
+          "Save commits the draft and submits the shortcut key exactly once");
+    editor.reset();
+  };
+  auto       dialog        = open_shortcut();
+  const auto initial_saves = save_calls;
+  Check(!dialog->can_save() && !dialog->can_undo() && dialog->can_add(),
+        "a new draft accepts additions and starts without Save or Undo");
+  dialog->Click(ShortcutCommand::Type);
+  dialog->Click(ShortcutCommand::Submit, 0, "F8 | F9");
+  Check(dialog->typing() && !dialog->warning().empty() && dialog->bindings() == *first.state.value,
+        "manual entry rejects multiple chords and stays open for correction");
+  dialog->Click(ShortcutCommand::Submit, 0, "F8");
+  Check(dialog->typing() && !dialog->warning().empty() && dialog->bindings() == *first.state.value,
+        "manual entry rejects an existing alternative without losing the draft");
+  dialog->Click(ShortcutCommand::Submit, 0, "SHIFT-F14");
+  const ShortcutList accepted{"LCTRL-G", "F8", "SHIFT-F14"};
+  Check(!dialog->typing() && dialog->bindings() == accepted && Shortcut::Read(action).alternatives == *first.state.value
+            && !saved.contains(save_key) && save_calls == initial_saves,
+        "typing a valid shortcut changes only the draft");
+  save_shortcut();
+  Check(Shortcut::Read(action).alternatives == accepted
             && std::get<std::string>(saved.at(save_key)) == "LCTRL-G | F8 | SHIFT-F14",
-        "explicit confirmation verifies the live replacement before registering the canonical save");
+        "Save applies alternatives in order and persists their canonical spelling");
 
-  const auto accepted_before_cancel = Shortcut::Read(action).alternatives;
-  const auto saves_before_cancel    = save_calls;
-  ShortcutRow(action, "type").invoke(0);
-  Check(editor && editor->commit("F15"), "a cancellable proposal stages");
-  editor.reset();
-  ShortcutRow(action, "cancel").invoke(0);
-  Check(Shortcut::Read(action).alternatives == accepted_before_cancel && save_calls == saves_before_cancel
-            && !ShortcutRow(action, "confirm").Read(0).visible,
-        "explicit proposal cancellation preserves live bindings and performs no save");
-  ShortcutRow(action, "type").invoke(0);
-  Check(editor && editor->commit("F15"), "a page-owned proposal stages");
-  editor.reset();
-  const auto delayed_confirm = ShortcutRow(action, "confirm").invoke;
-  const auto proposal_page   = std::ranges::find(catalog.RegisteredPages(), shortcuts->id(), &PageCatalog::Page::id);
-  proposal_page->leave();
-  delayed_confirm(0);
-  Check(Shortcut::Read(action).alternatives == accepted_before_cancel && save_calls == saves_before_cancel
-            && !ShortcutRow(action, "confirm").Read(0).visible,
-        "page departure revokes a staged proposal and its delayed confirm without saving");
-  ShortcutRow(action, "type").invoke(0);
-  Check(editor && editor->commit("F15"), "a second proposal stages");
-  editor.reset();
-  const auto accepted = Shortcut::Read(action).alternatives;
-  Check(replace(Action::kMoveRight, {"F12"}), "unrelated action advances the global replacement generation");
-  ShortcutRow(action, "confirm").invoke(0);
-  Check(Shortcut::Read(action).alternatives == accepted,
-        "global generation changes invalidate a pending shortcut proposal");
+  const auto accepted_saves = save_calls;
+  Check(replace(Action::kMoveRight, {"F15"}), "prepare an overlapping shortcut");
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Type);
+  dialog->Click(ShortcutCommand::Submit, 0, "F15");
+  Check(dialog->bindings().size() == accepted.size() + 1 && dialog->bindings().back() == "F15"
+            && dialog->warning().find("Pan right") != std::string::npos && dialog->can_save(),
+        "an overlapping shortcut names the other action and leaves Save available");
+  const auto cancelled_save = editor->commit;
+  CloseTextEntry();
+  Check(!cancelled_save("") && Shortcut::Read(action).alternatives == accepted && save_calls == accepted_saves,
+        "Cancel discards the draft and revokes its delayed Save");
 
-  ShortcutRow(action, "binding").invoke(0);
-  Check(editor && editor->read_only && editor->record_frame && editor->record_again,
-        "Change opens the actual native recording request with an explicit reset");
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Remove, 0);
+  Check(dialog->can_save(), "a removal stages a page-owned change");
+  ++visit;
+  Check(!editor->commit("") && Shortcut::Read(action).alternatives == accepted && save_calls == accepted_saves,
+        "a departed page cannot commit its draft");
+  CloseTextEntry();
+
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Remove, 0);
+  Check(replace(Action::kMoveRight, {"F12"}), "another action advances the global shortcut generation");
+  Check(!editor->commit("") && Shortcut::Read(action).alternatives == accepted && save_calls == accepted_saves,
+        "an unrelated global replacement invalidates the open shortcut draft");
+  CloseTextEntry();
+
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Add);
   raw_held[static_cast<int>(unity::KeyCode::Mouse0)] = raw_down[static_cast<int>(unity::KeyCode::Mouse0)] = true;
-  Check(!editor->record_frame(), "the opening click cannot become a recorded shortcut");
+  dialog->Frame();
+  Check(dialog->recording() && dialog->bindings() == accepted, "recording ignores the opening mouse click");
   raw_held = raw_down = {};
-  Check(!editor->record_frame(), "recording waits for the opening input release");
+  dialog->Frame();
   raw_held[static_cast<int>(unity::KeyCode::Return)] = raw_down[static_cast<int>(unity::KeyCode::Return)] = true;
-  const auto recorded = editor->record_frame();
-  Check(recorded == "RETURN" && editor->validate(*recorded).empty(),
-        "Return records as a chord rather than applying itself");
+  dialog->Frame();
+  auto recorded = accepted;
+  recorded.push_back("RETURN");
+  Check(!dialog->recording() && dialog->bindings() == recorded && save_calls == accepted_saves,
+        "Return records an alternative without committing the dialog");
   raw_held = raw_down                                = {};
   raw_held[static_cast<int>(unity::KeyCode::Mouse0)] = raw_down[static_cast<int>(unity::KeyCode::Mouse0)] = true;
-  Check(!editor->record_frame(), "a recorded candidate is latched before the confirmation click");
-  editor->record_again();
-  Check(!editor->record_frame(), "Record again drains its own opening click");
+  dialog->Frame();
+  Check(dialog->bindings() == recorded, "a click after recording leaves the captured alternative intact");
+  dialog->Click(ShortcutCommand::Add);
+  dialog->Frame();
+  Check(dialog->recording() && dialog->bindings() == recorded, "a new recording drains its own opening click");
   raw_held = raw_down = {};
-  editor->record_frame();
+  dialog->Frame();
+  dialog->Click(ShortcutCommand::Stop);
+  Check(!dialog->recording() && dialog->bindings() == recorded, "Stop cancels only the current recording");
+  dialog->Click(ShortcutCommand::Add);
+  dialog->Frame();
   raw_held[static_cast<int>(unity::KeyCode::LeftControl)] = true;
   raw_held[static_cast<int>(unity::KeyCode::LeftShift)]   = true;
   raw_held[static_cast<int>(unity::KeyCode::I)] = raw_down[static_cast<int>(unity::KeyCode::I)] = true;
-  const auto modified = editor->record_frame();
-  Check(modified == "CTRL-SHIFT-I" && Shortcut::Read(action).alternatives == accepted,
-        "raw recording uses canonical generic modifiers and still stages without mutation");
-  auto        delayed = editor->commit;
-  const auto* page    = &*std::ranges::find(catalog.RegisteredPages(), shortcuts->id(), &PageCatalog::Page::id);
-  page->leave();
-  Check(!editor && !delayed(*modified) && Shortcut::Read(action).alternatives == accepted,
-        "page departure cancels recording and revokes its delayed commit");
+  dialog->Frame();
   raw_held = raw_down = {};
-#endif
-  Check(replace(action, {"F8", "F9"}), "prepare removal fixture");
-  ShortcutRow(action, "remove").invoke(0);
-  Check(Shortcut::Read(action).alternatives == ShortcutList{"F9"} && ShortcutRow(action, "status").Read(0).actionable(),
-        "per-binding removal applies immediately and offers Undo");
-  ShortcutRow(action, "status").invoke(0);
-  Check(Shortcut::Read(action).alternatives == ShortcutList{"F8", "F9"}, "Undo restores the exact observed list");
-  {
-    Check(save_settings->SetFromUser(false, save_settings->Observe()).outcome == Outcome::AppliedVerified,
-          "prepare temporary shortcut editing");
-    save_status_override[save_key] = SaveState::SessionOnly; // Controlled receipt; the real gate has disk coverage.
-    ShortcutRow(action, "unbind").invoke(0);
-    auto&      save_bindings        = ShortcutRow(action, "save");
-    const auto empty                = Shortcut::Read(action);
-    const auto temporary_save_calls = save_calls;
-    Check(empty.alternatives.empty() && save_bindings.Read(0).visible && !save_bindings.Read(0).actionable(),
-          "an empty temporary shortcut list has a visible explicit save command disabled in session mode");
-    save_bindings.invoke(0);
-    Check(save_calls == temporary_save_calls && Shortcut::Read(action).generation == empty.generation,
-          "a stale direct save command rechecks saving mode without mutating bindings or submitting a write");
-    Check(save_settings->SetFromUser(true, save_settings->Observe()).outcome == Outcome::AppliedVerified
-              && save_bindings.Read(0).actionable() && save_status_override.at(save_key) == SaveState::SessionOnly,
-          "reenabling exposes explicit shortcut saving without relabeling or replaying the temporary receipt");
-    const auto explicit_save_calls = save_calls;
-    const auto undo_available      = ShortcutRow(action, "status").Read(0).actionable();
-    save_bindings.invoke(0);
-    Check(save_calls == explicit_save_calls + 1 && std::get<std::string>(saved.at(save_key)) == "NONE"
-              && Shortcut::Read(action).generation == empty.generation && Shortcut::Read(action).alternatives.empty()
-              && ShortcutRow(action, "status").Read(0).actionable() == undo_available && !save_bindings.Read(0).visible,
-          "explicitly saving NONE submits the canonical shortcut key without changing live or Undo state");
-    ShortcutRow(action, "status").invoke(0);
-    Check(Shortcut::Read(action).alternatives == ShortcutList{"F8", "F9"},
-          "saving a temporary shortcut list preserves its existing Undo operation");
-  }
-  ShortcutRow(action, "unbind").invoke(0);
-  Check(Shortcut::Read(action).alternatives.empty() && std::get<std::string>(saved.at(save_key)) == "NONE",
-        "unbinding the final alternative persists explicit NONE");
-  ShortcutRow(action, "status").invoke(0);
-  ShortcutRow(action, "default").invoke(0);
-  Check(Shortcut::Read(action).alternatives == *shortcuts->default_value(),
-        "Restore default uses the registered action default");
-  ShortcutRow(action, "status").invoke(0);
-  Check(Shortcut::Read(action).alternatives == ShortcutList{"F8", "F9"}, "default restoration has exact Undo");
-  ShortcutRow(action, "remove").invoke(0);
-  Check(replace(Action::kMoveRight, {"F11"}), "prepare unrelated edit during Undo");
-  ShortcutRow(action, "status").invoke(0);
-  Check(Shortcut::Read(action).alternatives == ShortcutList{"F9"},
-        "Undo cannot overwrite an unrelated newer global replacement");
+  recorded.push_back("CTRL-SHIFT-I");
+  Check(dialog->bindings() == recorded && Shortcut::Read(action).alternatives == accepted
+            && save_calls == accepted_saves,
+        "raw recording uses canonical generic modifiers without applying or saving the draft");
+  const auto delayed_recording = editor->commit;
+  ++visit;
+  CloseTextEntry();
+  Check(!delayed_recording("") && Shortcut::Read(action).alternatives == accepted && save_calls == accepted_saves,
+        "page departure revokes a delayed Save after recording");
+
+  const ShortcutList pair{"F8", "F9"};
+  Check(replace(action, pair), "prepare shortcut removal");
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Remove, 0);
+  Check(dialog->bindings() == ShortcutList{"F9"} && dialog->can_undo() && Shortcut::Read(action).alternatives == pair,
+        "removing one alternative affects only the draft");
+  dialog->Click(ShortcutCommand::Undo);
+  Check(dialog->bindings() == pair && !dialog->can_save() && !dialog->can_undo(),
+        "Undo restores the original draft in order");
+  dialog->Click(ShortcutCommand::UseDefault);
+  Check(dialog->bindings() == *shortcuts->default_value() && Shortcut::Read(action).alternatives == pair,
+        "Use default stages the registered action defaults");
+  dialog->Click(ShortcutCommand::Undo);
+  Check(dialog->bindings() == pair && save_calls == accepted_saves, "undoing defaults never submits a write");
+  dialog->Click(ShortcutCommand::UseDefault);
+  save_shortcut();
+  Check(Shortcut::Read(action).alternatives == *shortcuts->default_value(), "Save applies the staged defaults");
+
+  Check(replace(action, pair), "prepare a temporary shortcut list");
+  Check(save_settings->SetFromUser(false, save_settings->Observe()).outcome == Outcome::AppliedVerified,
+        "prepare temporary shortcut editing");
+  save_status_override[save_key] = SaveState::SessionOnly; // The actual disk gate has separate integration coverage.
+  dialog                         = open_shortcut();
+  dialog->Click(ShortcutCommand::Remove, 1);
+  dialog->Click(ShortcutCommand::Remove, 0);
+  Check(dialog->bindings().empty() && Shortcut::Read(action).alternatives == pair,
+        "removing every binding leaves the live list intact until Save");
+  save_shortcut();
+  const auto empty = Shortcut::Read(action);
+  Check(empty.alternatives.empty(), "Save applies an empty list for this session");
+  const auto temporary_saves = save_calls;
+  dialog                     = open_shortcut();
+  Check(!dialog->can_save() && !editor->commit("") && save_calls == temporary_saves
+            && Shortcut::Read(action).generation == empty.generation,
+        "unchanged temporary bindings cannot be resubmitted while saving is disabled");
+  CloseTextEntry();
+  Check(save_settings->SetFromUser(true, save_settings->Observe()).outcome == Outcome::AppliedVerified
+            && save_status_override.at(save_key) == SaveState::SessionOnly,
+        "enabling saving preserves the temporary receipt without replaying it");
+  dialog = open_shortcut();
+  Check(dialog->can_save() && dialog->bindings().empty(), "reopening offers explicit Save for temporary bindings");
+  save_shortcut();
+  Check(std::get<std::string>(saved.at(save_key)) == "NONE" && !save_status_override.contains(save_key)
+            && Shortcut::Read(action).generation == empty.generation && Shortcut::Read(action).alternatives.empty(),
+        "explicitly saving NONE persists the shortcut without replacing live bindings");
+
   {
     toml::table configured{{"shortcuts", toml::table{{"move_left", "LCTRL-G | F8 | LCTRL-G"}}}}, parsed;
     Shortcut::Set(Shortcut::Parse(configured, parsed, true, true));
-    ShortcutRow(action, "remove").invoke(1);
-    Check(Shortcut::Read(action).alternatives == ShortcutList{"LCTRL-G", "LCTRL-G"},
-          "deletion retains an exact ordered subset including existing TOML duplicates");
-    ShortcutRow(action, "status").invoke(0);
-    Check(Shortcut::Read(action).alternatives == ShortcutList{"LCTRL-G", "F8", "LCTRL-G"},
-          "Undo preserves existing duplicate alternatives and their original order");
+    ShortcutRow(Action::kActionView).invoke(0);
+    Check(editor && editor->shortcut && editor->shortcut->warning().empty(),
+          "View and mining preview share keys intentionally");
+    CloseTextEntry();
+    ShortcutRow(Action::kMoveUp).invoke(0);
+    Check(editor && editor->shortcut && editor->shortcut->bindings() == ShortcutList{"W", "UP"},
+          "Pan up opens with its two built-in alternatives");
+    dialog = editor->shortcut;
+    dialog->Click(ShortcutCommand::Add);
+    dialog->Frame();
+    raw_held[static_cast<int>(unity::KeyCode::Mouse0)] = true;
+    raw_held[static_cast<int>(unity::KeyCode::F)] = raw_down[static_cast<int>(unity::KeyCode::F)] = true;
+    dialog->Frame();
+    Check(dialog->recording(), "recording does not change a dialog button while it is pressed");
+    raw_held = raw_down = {};
+    dialog->Frame();
+    raw_held[static_cast<int>(unity::KeyCode::F)] = raw_down[static_cast<int>(unity::KeyCode::F)] = true;
+    dialog->Frame();
+    raw_held = raw_down = {};
+    Check(dialog->bindings() == ShortcutList{"W", "UP", "F"} && dialog->can_save()
+              && dialog->warning() == "F is also used by Open factions.",
+          "the Pan up dialog names the action sharing F without blocking Save");
+    dialog->Click(ShortcutCommand::Undo);
+    Check(dialog->warning().empty() && !dialog->can_save(), "Undo removes the new overlap and its warning");
+    CloseTextEntry();
+    const auto         duplicate_saves = save_calls;
+    const auto         original        = Shortcut::Read(action);
+    const ShortcutList mixed{"LCTRL-G", "F8", "LCTRL-G", "F9"};
+    dialog = open_shortcut();
+    dialog->Click(ShortcutCommand::Type);
+    dialog->Click(ShortcutCommand::Submit, 0, "F9");
+    Check(!dialog->typing() && dialog->bindings() == mixed && !dialog->can_save() && !dialog->warning().empty(),
+          "adding a key alongside existing TOML duplicates stages the draft with a warning and disables Save");
+    dialog->Click(ShortcutCommand::Remove, 2);
+    Check(dialog->bindings() == ShortcutList{"LCTRL-G", "F8", "F9"} && dialog->can_save(),
+          "removing the duplicate enables Save for the mixed edit");
+    dialog->Click(ShortcutCommand::Undo);
+    Check(dialog->bindings() == mixed && !dialog->can_save() && !dialog->warning().empty(),
+          "Undo restores the duplicate and its Save restriction");
+    CloseTextEntry();
+    Check(save_calls == duplicate_saves && Shortcut::Read(action).generation == original.generation
+              && Shortcut::Read(action).alternatives == original.alternatives,
+          "cancelling a mixed duplicate edit leaves live bindings and persistence untouched");
+
+    dialog = open_shortcut();
+    dialog->Click(ShortcutCommand::Remove, 1);
+    Check(dialog->bindings() == ShortcutList{"LCTRL-G", "LCTRL-G"}, "deletion retains existing TOML duplicates");
+    dialog->Click(ShortcutCommand::Undo);
+    Check(dialog->bindings() == ShortcutList{"LCTRL-G", "F8", "LCTRL-G"},
+          "draft Undo preserves duplicate alternatives and their original order");
+    dialog->Click(ShortcutCommand::Remove, 1);
+    save_shortcut();
+    Check(Shortcut::Read(action).alternatives == ShortcutList{"LCTRL-G", "LCTRL-G"}
+              && std::get<std::string>(saved.at(save_key)) == "LCTRL-G | LCTRL-G",
+          "Save retains the exact ordered subset of duplicate alternatives");
+
     std::string oversized = "F8";
     for (size_t count = 1; count < ShortcutBindingDisplayLimit + 2; ++count)
       oversized += " | F8";
     configured = toml::table{{"shortcuts", toml::table{{"move_left", oversized}}}};
     parsed     = {};
     Shortcut::Set(Shortcut::Parse(configured, parsed, true, true));
-    Check(ShortcutRow(action, "binding").Count() == ShortcutBindingDisplayLimit,
-          "oversized source lists retain their live values while presenting a bounded prefix");
-    ShortcutRow(action, "remove").invoke(0);
+    dialog = open_shortcut();
+    Check(dialog->bindings().size() == ShortcutBindingDisplayLimit + 2 && !dialog->can_add()
+              && ShortcutRow(action).Count() == 1,
+          "an oversized list opens intact from one native row without allowing growth");
+    dialog->Click(ShortcutCommand::Remove, 0);
+    Check(dialog->bindings().size() == ShortcutBindingDisplayLimit + 1, "an oversized draft permits deletion");
+    dialog->Click(ShortcutCommand::Undo);
+    Check(dialog->bindings() == Shortcut::Read(action).alternatives && !dialog->can_save(),
+          "draft Undo restores the original oversized list");
+    dialog->Click(ShortcutCommand::Remove, 0);
+    save_shortcut();
     Check(Shortcut::Read(action).alternatives.size() == ShortcutBindingDisplayLimit + 1,
-          "oversized observed duplicate lists allow deletion");
-    ShortcutRow(action, "status").invoke(0);
-    Check(Shortcut::Read(action).alternatives.size() == ShortcutBindingDisplayLimit + 2,
-          "exact removal Undo may recover the original oversized list without granting ordinary growth");
+          "saving a shortened oversized list preserves every remaining binding");
+    dialog = open_shortcut();
+    Check(!dialog->can_add() && !dialog->can_undo() && !dialog->can_save(),
+          "a reopened oversized list retains its size restriction and starts with a clean draft");
+    CloseTextEntry();
   }
+#endif
   Config::Get().control.hotkeys_extended = false;
   Check(!ShortcutEditorSetting(Action::kShowAlliance)->Observe().state.known(),
         "extended action availability follows the active tier");

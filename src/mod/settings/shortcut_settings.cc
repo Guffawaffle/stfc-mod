@@ -10,27 +10,18 @@
 #include "runtime_config.h"
 #include "shortcut_capture.h"
 #include "shortcut_catalog.h"
-#include "shortcut_undo.h"
+#include "shortcut_dialog.h"
 #include "text_entry.h"
 
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <unordered_set>
 
 namespace mod_settings
 {
 namespace
 {
-  struct ShortcutEditor;
-  ShortcutEditor* editing        = nullptr;
-  void (*presentation_changed)() = nullptr;
-
-  void Notify()
-  {
-    native::RequestPageRefresh();
-    if (presentation_changed)
-      presentation_changed();
-  }
   const Shortcut::ActionInfo* Info(Action action)
   {
     const auto catalog = Shortcut::Catalog();
@@ -86,22 +77,14 @@ namespace
   }
 
   struct ShortcutEditor {
-    const Shortcut::ActionInfo&                 info;
-    uint64_t                                    observed_global = 0, model_generation = 1, edit_serial = 0;
-    native::PageVisitToken                      visit = 0;
-    ValueSetting<ShortcutList>                  state;
-    ShortcutDraft                               draft;
-    ShortcutUndo                                undo;
-    std::optional<Shortcut::BindingSnapshot>    undo_original;
-    std::vector<std::unique_ptr<ActionSetting>> rows;
-    std::string                                 status;
-    std::vector<std::string>                    overlaps;
+    const Shortcut::ActionInfo& info;
+    uint64_t                    observed_global = 0, model_generation = 1;
+    ValueSetting<ShortcutList>  state;
+    ActionSetting               row;
 
     ShortcutEditor(const Shortcut::ActionInfo& info, std::string label)
         : info(info)
         , state(MakeDefinition(std::move(label)))
-        , draft(state, SameBinding)
-        , undo(state)
     {
     }
     ValueDefinition<ShortcutList> MakeDefinition(std::string label)
@@ -123,20 +106,17 @@ namespace
           [this](ShortcutList desired, uint64_t generation) {
             if (!Available() || generation != model_generation)
               return ApplyResult::Rejected;
-            const auto current   = Shortcut::Read(info.action);
-            const bool restoring = undo.Restoring(desired) && undo_original && undo_original->alternatives == desired;
+            const auto current = Shortcut::Read(info.action);
             if (current.generation != observed_global
-                || (!restoring && !ShortcutCountFitsEdit(current.alternatives.size(), desired.size())))
+                || !ShortcutCountFitsEdit(current.alternatives.size(), desired.size()))
               return ApplyResult::Rejected;
             const bool deleting = IsDeletionOf(current.alternatives, desired);
             auto       retained = current;
             if (deleting)
               retained.alternatives = desired;
-            // A deletion retains an exact ordered subset of the observed source. Like exact Undo, it may
-            // preserve duplicates already authored in TOML; no new alternative uses the restoration path.
-            if (!(restoring  ? Shortcut::Restore(info.action, *undo_original, current.generation)
-                  : deleting ? Shortcut::Restore(info.action, retained, current.generation)
-                             : Shortcut::Replace(info.action, desired, current.generation)))
+            // Only an exact, ordered deletion may retain duplicates already in TOML.
+            if (!(deleting ? Shortcut::Restore(info.action, retained, current.generation)
+                           : Shortcut::Replace(info.action, desired, current.generation)))
               return ApplyResult::Rejected;
             const auto after = Shortcut::Read(info.action);
             if (after.alternatives != desired || !after.generation)
@@ -160,38 +140,26 @@ namespace
     }
     bool Available() const
     { return ShortcutUnavailableReason(info.action).empty(); }
-    ShortcutList Current()
-    { return state.Observe().state.value.value_or(ShortcutList{}); }
   };
   std::vector<std::unique_ptr<ShortcutEditor>> editors;
 
-  void Cancel(ShortcutEditor& editor, bool close, bool clear_undo = false)
-  {
-    const bool owned = editing == &editor;
-    if (owned)
-      editing = nullptr;
-    ++editor.edit_serial;
-    editor.draft.Cancel();
-    editor.overlaps.clear();
-    if (clear_undo) {
-      editor.undo.Clear();
-      editor.undo_original.reset();
-    }
-    if (owned && close)
-      CloseTextEntry();
-  }
   std::vector<std::string> Overlaps(ShortcutEditor& editor, const std::string& candidate)
   {
     std::vector<std::string> result;
     const auto               parsed = KeyChord::ParseExact(candidate);
     if (!parsed)
       return result;
-    bool unknown = false;
-    for (const auto& info : Shortcut::Catalog()) {
-      if (info.action == editor.info.action)
+    bool       unknown  = false;
+    const bool standard = std::ranges::contains(*editor.state.default_value(), candidate);
+    for (const auto& peer : editors) {
+      if (peer.get() == &editor)
         continue;
-      const auto current = Shortcut::Read(info.action);
+      const auto& info    = peer->info;
+      const auto  current = Shortcut::Read(info.action);
       if (std::ranges::any_of(current.alternatives, [&](const auto& binding) {
+            // Shared defaults (for example View and mining preview) are intentional.
+            if (standard && std::ranges::contains(*peer->state.default_value(), binding))
+              return false;
             const auto other = KeyChord::ParseExact(binding);
             if (!other)
               return false;
@@ -199,7 +167,7 @@ namespace
             unknown |= !overlaps.has_value();
             return overlaps.value_or(false);
           }))
-        result.push_back("Also assigned to " + DescribeShortcut(info.action, info.key).label);
+        result.push_back(candidate + " is also used by " + peer->state.label() + ".");
     }
     if (unknown)
       result.push_back("Some overlaps cannot be checked until the configured keyboard layout is available.");
@@ -228,21 +196,25 @@ namespace
     }
   }
   struct Recording {
-    ShortcutCapture            capture;
-    std::optional<std::string> candidate;
-    std::string                error;
+    ShortcutCapture capture;
+    std::string     error;
     Recording()
     { capture.Begin(); }
     std::optional<std::string> Sample()
     {
-      if (candidate)
+      // Do not let a chord change a pressed button's meaning before mouse-up.
+      if (unity::Key::Pressed(unity::KeyCode::Mouse0)) {
+        capture.Begin();
         return {};
+      }
       ShortcutCapture::Keys held{}, down{};
       // KeyToken is the parser's catalog. Unsupported enum holes are never queried or assigned a second spelling.
       static const auto sampled_keys = [] {
         std::vector<unity::KeyCode> result;
         for (int index = 1; index < static_cast<int>(unity::KeyCode::Max); ++index) {
           const auto key = static_cast<unity::KeyCode>(index);
+          if (key == unity::KeyCode::Mouse0)
+            continue; // A click on a dialog button must never become a binding.
           if (IsCaptureModifier(key) || key == unity::KeyCode::Escape || !Shortcut::KeyToken(key).empty())
             result.push_back(key);
         }
@@ -253,8 +225,11 @@ namespace
         held[index]      = unity::Key::Pressed(key);
         down[index]      = unity::Key::Down(key);
       }
-      const auto primary = capture.Tick(held, down, true, IsCaptureModifier);
+      const bool listening = capture.listening();
+      const auto primary   = capture.Tick(held, down, true, IsCaptureModifier);
       if (!primary) {
+        if (listening && !capture.listening())
+          error = "Press one key at a time, with any modifiers.";
         if (!capture.active())
           capture.Begin();
         return {};
@@ -263,278 +238,182 @@ namespace
       const auto identity = keyboard_layout::CaptureIdentity(*primary, is_held(unity::KeyCode::LeftShift)
                                                                            || is_held(unity::KeyCode::RightShift));
       const auto token    = Shortcut::KeyToken(identity);
-      if (identity == unity::KeyCode::None || token.empty() || is_held(unity::KeyCode::AltGr)) {
-        error = "This key is unavailable; release it and record another.";
-        return std::string("Unavailable key");
+      if (identity == unity::KeyCode::None || token.empty()) {
+        error = "That key is unavailable. Try another key.";
+        capture.Begin();
+        return {};
       }
-      candidate = CaptureModifierPrefix(is_held) + token;
-      error.clear();
-      return candidate;
+      return CaptureModifierPrefix(is_held) + token;
     }
   };
-  void OpenEditor(ShortcutEditor& editor, size_t index, bool record)
+  class BindingDialog final : public ShortcutDialog
   {
-    if (!editor.Available() || editor.draft.pending())
-      return;
-    if (editing)
-      Cancel(*editing, true);
-    const auto current = editor.Current();
-    if (index > current.size()
-        || (index == current.size() && !ShortcutCountFitsEdit(current.size(), current.size() + 1)))
-      return;
-    editor.undo.Clear();
-    editor.undo_original.reset();
-    editor.status.clear();
-    editor.draft.Begin();
-    editor.visit = native::CurrentPageVisit();
-    if (!native::IsPageVisitCurrent(editor.visit)) {
-      editor.draft.Cancel();
-      return;
+  public:
+    explicit BindingDialog(ShortcutEditor& editor)
+        : editor_(editor)
+        , draft_(editor.state, SameBinding)
+        , visit_(native::CurrentPageVisit())
+    {
+      draft_.Begin();
+      CheckConflicts();
     }
-    const auto serial    = ++editor.edit_serial;
-    auto       recording = record ? std::make_shared<Recording>() : nullptr;
-    editing              = &editor;
-    const bool opened    = OpenTextEntry(
-        {.title = editor.state.label(),
-         .value = record                   ? ""
-                  : index < current.size() ? current[index]
-                                           : "",
-         .help =
-             record ? "Release the opening keys, then press a shortcut. Escape cancels. Current: "
-                          + (index < current.size() ? current[index] : std::string("Unbound"))
-                          + ". Stage the recorded chord, then confirm the proposal on this shortcut page."
-                    : "Enter one exact chord, for example CTRL-SHIFT-F8 or MOUSE4. Stage it, then confirm the proposal "
-                      "on this shortcut page.",
-         .validate =
-             [recording](std::string_view text) {
-               if (recording && !recording->error.empty())
-                 return recording->error;
-               return KeyChord::ParseExact(text)
-                          ? std::string{}
-                          : std::string(recording ? "Press a shortcut to record it."
-                                                  : "Enter one complete key chord with supported key names.");
-             },
-         .commit =
-             [&editor, serial, index](std::string_view text) {
-               const auto parsed = KeyChord::ParseExact(text);
-               if (!parsed || editing != &editor || editor.edit_serial != serial || !editor.Available()
-                   || !native::IsPageVisitCurrent(editor.visit))
-                 return false;
-               const auto staged = editor.draft.Stage(index, parsed->Text());
-               if (staged == ShortcutStage::AlreadyBound) {
-                 editor.status = "This action already has that binding.";
-                 return false;
-               }
-               if (staged != ShortcutStage::Staged)
-                 return false;
-               editor.overlaps = Overlaps(editor, parsed->Text());
-               editor.status   = "Proposed: " + parsed->Text();
-               editing         = nullptr;
-               Notify();
-               return true;
-             },
-         .cancel =
-             [&editor, serial] {
-               if (editing == &editor && editor.edit_serial == serial) {
-                 Cancel(editor, false);
-                 Notify();
-               }
-             },
-         .read_only    = record,
-         .apply_label  = "Stage",
-         .record_frame = recording ? std::function<std::optional<std::string>()>([&editor, serial, recording] {
-           if (editing != &editor || editor.edit_serial != serial || !native::IsPageVisitCurrent(editor.visit))
-             return std::optional<std::string>{};
-           return recording->Sample();
-         })
-                                   : std::function<std::optional<std::string>()>{},
-         .record_again = recording ? std::function<void()>([recording] {
-           recording->candidate.reset();
-           recording->error.clear();
-           recording->capture.Begin();
-         })
-                                   : std::function<void()>{},
-         .native_dialog = true});
-    if (!opened) {
-      Cancel(editor, false);
-      editor.status = "Native text entry unavailable; no binding changed.";
+
+    bool Current() const
+    { return native::IsPageVisitCurrent(visit_) && draft_.Current(); }
+    const ShortcutList& bindings() const override
+    { return draft_.bindings(); }
+    bool recording() const override
+    { return recording_.has_value(); }
+    bool typing() const override
+    { return typing_; }
+    bool can_undo() const override
+    { return draft_.CanUndo(); }
+    bool can_add() const override
+    { return bindings().size() < ShortcutBindingDisplayLimit; }
+    bool can_save() const override
+    {
+      if (typing() || recording() || duplicate_ || !Current())
+        return false;
+      if (draft_.Changed())
+        return true;
+      const auto  state = editor_.state.save_status().state;
+      const auto& key   = editor_.state.metadata();
+      return (state == SaveState::SessionOnly || state == SaveState::Failed || state == SaveState::Conflict
+              || state == SaveState::Unavailable)
+             && runtime_config::CanSaveSetting(key.section.c_str(), key.key.c_str());
     }
-  }
-  void AddRows(PageCatalog& catalog, ShortcutEditor& editor)
-  {
-    using P         = ActionSetting::Presentation;
-    const auto page = editor.state.id();
-    catalog.OnLeave(page, [&editor] {
-      Cancel(editor, true, true);
-      editor.state.InvalidateSession();
-      editor.status.clear();
-    });
-    catalog.SetSummary(page,
-                       [&editor] { return editor.Available() ? Join(editor.Current()) : "Unavailable this session"; });
-    auto add = [&](const char* id, const char* label, auto read, auto invoke, std::function<size_t()> count = {}) {
-      auto action      = std::make_unique<ActionSetting>();
-      action->identity = page + "." + id;
-      action->label    = label;
-      action->read     = [&editor, read](size_t index) {
-        auto result = read(index);
-        result.enabled &= editor.Available();
-        return result;
-      };
-      action->invoke = [&editor, invoke](size_t index) {
-        if (editor.Available()) {
-          invoke(index);
-          Notify();
+    const std::string& warning() const override
+    { return recording_ ? recording_->error : warning_; }
+
+    void Click(ShortcutCommand command, size_t index, std::string_view text) override
+    {
+      if (!Current())
+        return;
+      if (command == ShortcutCommand::Stop) {
+        typing_ = false;
+        recording_.reset();
+      } else if (typing() && command == ShortcutCommand::Submit) {
+        Add(text);
+        return;
+      } else if (typing() || recording()) {
+        return;
+      } else if (command == ShortcutCommand::Add && can_add()) {
+        recording_.emplace();
+        return;
+      } else if (command == ShortcutCommand::Type && can_add()) {
+        warning_.clear();
+        typing_ = true;
+        return;
+      } else if (command == ShortcutCommand::Remove) {
+        draft_.Stage(index, std::nullopt);
+      } else if (command == ShortcutCommand::UseDefault) {
+        draft_.Restore(*editor_.state.default_value());
+      } else if (command == ShortcutCommand::Undo) {
+        draft_.Undo();
+      }
+      CheckConflicts();
+    }
+
+    void Frame() override
+    {
+      if (!recording_ || !Current())
+        return;
+      if (const auto candidate = recording_->Sample()) {
+        recording_.reset();
+        Add(*candidate);
+      }
+    }
+
+    bool Save()
+    {
+      if (!can_save()) {
+        if (!Current())
+          warning_ = "These shortcuts changed. Close and reopen this dialog.";
+        return false;
+      }
+      const auto result = draft_.Changed() ? draft_.Apply() : editor_.state.RetrySave(editor_.state.Observe()).outcome;
+      if (result != Outcome::AppliedVerified && result != Outcome::Unchanged) {
+        warning_ = "Could not apply these keys. Close and reopen this dialog.";
+        return false;
+      }
+      Cancel();
+      return true;
+    }
+    void Cancel()
+    {
+      recording_.reset();
+      typing_ = false;
+      draft_.Cancel();
+    }
+
+  private:
+    void Add(std::string_view text)
+    {
+      const auto chord = KeyChord::ParseExact(text);
+      if (!chord) {
+        warning_ = "Enter one shortcut, like CTRL-F8 or MOUSE4.";
+        return;
+      }
+      if (draft_.Stage(bindings().size(), chord->Text()) != ShortcutStage::Staged) {
+        warning_ = "This shortcut already has those keys.";
+        return;
+      }
+      typing_ = false;
+      CheckConflicts();
+    }
+    void CheckConflicts()
+    {
+      warning_.clear();
+      duplicate_ = false;
+      // Existing TOML duplicates can survive a pure deletion. Replace rejects
+      // them for every other edit, so keep the draft editable until resolved.
+      if (draft_.Changed() && !IsDeletionOf(Shortcut::Read(editor_.info.action).alternatives, bindings())) {
+        std::unordered_set<std::string_view> seen;
+        for (const auto& key : bindings()) {
+          if (!seen.insert(key).second) {
+            duplicate_ = true;
+            warning_   = "Remove the extra " + key + " before saving.";
+            return;
+          }
         }
-      };
-      action->count = std::move(count);
-      catalog.AddAction(page, *action);
-      editor.rows.push_back(std::move(action));
-    };
-    add(
-        "status", "Shortcut status",
-        [&editor](size_t) {
-          auto text = ShortcutUnavailableReason(editor.info.action);
-          if (text.empty()) {
-            text = ShortcutExplanation(editor.info.action);
-            if (!text.empty() && !editor.status.empty())
-              text += '\n';
-            text += editor.status;
-          }
-          for (const auto& warning : editor.overlaps) {
-            if (!text.empty())
-              text += '\n';
-            text += warning;
-          }
-          const auto saving = editor.state.status_text();
-          if (!saving.empty()) {
-            if (!text.empty())
-              text += '\n';
-            text += SaveStatusMarkup(saving, editor.state.save_status().state);
-          }
-          return P{text, editor.undo.available() ? "Undo" : "", "", editor.undo.available() && !editor.draft.pending(),
-                   !text.empty() || editor.undo.available()};
-        },
-        [&editor](size_t) {
-          if (!editor.undo.available() || editor.draft.pending())
-            return;
-          const auto result = editor.undo.Undo();
-          editor.undo_original.reset();
-          editor.status = result == Outcome::AppliedVerified ? "Undone" : "Bindings changed; undo unavailable.";
-        });
-    const auto can_save = [&editor] {
-      const auto& metadata = editor.state.metadata();
-      return runtime_config::CanSaveSetting(metadata.section.c_str(), metadata.key.c_str());
-    };
-    add(
-        "save", "Save current bindings",
-        [&editor, can_save](size_t) {
-          const auto state   = editor.state.save_status().state;
-          const bool unsaved = state == SaveState::SessionOnly || state == SaveState::Failed
-                               || state == SaveState::Conflict || state == SaveState::Unavailable;
-          return P{"Save current bindings", "Save", "",
-                   !editor.draft.pending() && !editing && editor.state.Observe().state.known() && can_save(), unsaved};
-        },
-        [&editor, can_save](size_t) {
-          if (!editor.draft.pending() && !editing && can_save())
-            editor.state.RetrySave(editor.state.Observe());
-        });
-    const auto count = [&editor] { return VisibleShortcutBindingCount(editor.Current().size()); };
-    add(
-        "binding", "Shortcut",
-        [&editor](size_t index) {
-          const auto list = editor.Current();
-          return P{index < list.size() ? list[index] : "", "Change", "", !editor.draft.pending() && !editing,
-                   index < list.size()};
-        },
-        [&editor](size_t index) { OpenEditor(editor, index, true); }, count);
-    add(
-        "remove", "Remove shortcut",
-        [&editor](size_t index) {
-          const auto list = editor.Current();
-          return P{index < list.size() ? list[index] : "", "Remove", "", !editor.draft.pending() && !editing,
-                   index < list.size()};
-        },
-        [&editor](size_t index) {
-          if (editor.draft.pending() || editing)
-            return;
-          editor.undo_original = Shortcut::Read(editor.info.action);
-          const auto result    = editor.undo.Remove(index);
-          if (result != Outcome::AppliedVerified)
-            editor.undo_original.reset();
-          editor.status = result == Outcome::AppliedVerified ? editor.undo.message() : "Could not verify removal.";
-        },
-        count);
-    add(
-        "add", "Add shortcut",
-        [&editor](size_t) {
-          const auto size = editor.Current().size();
-          return P{size >= ShortcutBindingDisplayLimit ? "Remove a binding or edit a larger list in TOML"
-                                                       : "Add shortcut",
-                   "Record", "", size < ShortcutBindingDisplayLimit && !editor.draft.pending() && !editing};
-        },
-        [&editor](size_t) { OpenEditor(editor, editor.Current().size(), true); });
-    add(
-        "type", "Enter exact shortcut",
-        [&editor](size_t) {
-          return P{"Add an alternative using its exact TOML chord", "Enter chord", "",
-                   editor.Current().size() < ShortcutBindingDisplayLimit && !editor.draft.pending() && !editing};
-        },
-        [&editor](size_t) { OpenEditor(editor, editor.Current().size(), false); });
-    add(
-        "confirm", "Confirm proposed shortcut",
-        [&editor](size_t) {
-          return P{editor.status, editor.overlaps.empty() ? "Confirm" : "Use anyway", "",
-                   editor.draft.pending() && !editing, editor.draft.pending()};
-        },
-        [&editor](size_t) {
-          if (!editor.draft.pending() || editing || !native::IsPageVisitCurrent(editor.visit))
-            return;
-          const auto result = editor.draft.Apply();
-          editor.overlaps.clear();
-          editor.status = result == Outcome::AppliedVerified || result == Outcome::Unchanged
-                              ? "Binding applied"
-                              : "Bindings changed; reopen the editor to try again.";
-        });
-    add(
-        "cancel", "Cancel proposed shortcut",
-        [&editor](size_t) {
-          return P{"Discard the proposal", "Cancel", "", editor.draft.pending(), editor.draft.pending()};
-        },
-        [&editor](size_t) {
-          Cancel(editor, true);
-          editor.status = "Proposal cancelled";
-        });
-    add(
-        "default", "Restore default",
-        [&editor](size_t) {
-          return P{"Default: " + std::string(editor.info.defaults), "Restore", "", !editor.draft.pending() && !editing,
-                   editor.Current() != *editor.state.default_value()};
-        },
-        [&editor](size_t) {
-          if (editor.draft.pending() || editing)
-            return;
-          editor.undo_original = Shortcut::Read(editor.info.action);
-          const auto result    = editor.undo.Restore(*editor.state.default_value());
-          if (result != Outcome::AppliedVerified)
-            editor.undo_original.reset();
-          editor.status =
-              result == Outcome::AppliedVerified ? "Restored defaults" : "Could not verify default restoration.";
-        });
-    add(
-        "unbind", "Unbind all alternatives",
-        [&editor](size_t) {
-          return P{"Remove every shortcut for this action", "Unbind", "", !editor.draft.pending() && !editing,
-                   !editor.Current().empty()};
-        },
-        [&editor](size_t) {
-          if (editor.draft.pending() || editing)
-            return;
-          editor.undo_original = Shortcut::Read(editor.info.action);
-          const auto result    = editor.undo.Restore({});
-          if (result != Outcome::AppliedVerified)
-            editor.undo_original.reset();
-          editor.status = result == Outcome::AppliedVerified ? "Action unbound" : "Could not verify unbinding.";
-        });
+      }
+      // Show the newly added key first. Existing overlaps remain advisory.
+      for (auto it = bindings().rbegin(); it != bindings().rend(); ++it) {
+        const auto warnings = Overlaps(editor_, *it);
+        if (!warnings.empty()) {
+          warning_ = warnings.front();
+          break;
+        }
+      }
+      if (warning_.empty() && !can_add())
+        warning_ = "Remove a shortcut before adding another.";
+    }
+
+    ShortcutEditor&          editor_;
+    ShortcutDraft            draft_;
+    native::PageVisitToken   visit_;
+    std::optional<Recording> recording_;
+    bool                     typing_    = false;
+    bool                     duplicate_ = false;
+    std::string              warning_;
+  };
+
+  void OpenEditor(ShortcutEditor& editor)
+  {
+    if (!editor.Available() || TextEntryActive())
+      return;
+    auto dialog = std::make_shared<BindingDialog>(editor);
+    if (!dialog->Current())
+      return;
+    OpenTextEntry({.title          = editor.state.label(),
+                   .help           = std::string(ShortcutExplanation(editor.info.action)),
+                   .commit         = [dialog](std::string_view) { return dialog->Save(); },
+                   .cancel         = [dialog] { dialog->Cancel(); },
+                   .read_only      = true,
+                   .apply_label    = "Save",
+                   .native_dialog  = true,
+                   .apply_on_enter = false,
+                   .shortcut       = dialog});
   }
 } // namespace
 
@@ -558,11 +437,11 @@ std::string ShortcutUnavailableReason(Action action)
   if (action == Action::kNavigationOrbitDrag || action == Action::kNavigationOrbitReset) {
     if (!control.hotkeys_enabled)
       return "Mod shortcuts are disabled.";
-    const bool orbit = navigation_orbit::Available()
-                       && std::ranges::any_of(FeatureInstallations(), [](const auto& feature) {
-                            return feature.name && std::string_view(feature.name) == "NavigationOrbit"
-                                   && feature.state == InstallState::kInstalled && feature.frame_ready;
-                          });
+    const bool orbit =
+        navigation_orbit::Available() && std::ranges::any_of(FeatureInstallations(), [](const auto& feature) {
+          return feature.name && std::string_view(feature.name) == "NavigationOrbit"
+                 && feature.state == InstallState::kInstalled && feature.frame_ready;
+        });
     if (!orbit)
       return "System camera rotation hooks are unavailable this session.";
     if (!Config::Get().graphics.system_camera_orbit)
@@ -585,10 +464,22 @@ void RegisterShortcutPages(PageCatalog& catalog)
   for (const auto& description : ordered) {
     auto       editor = std::make_unique<ShortcutEditor>(*Info(description.action), description.label);
     const auto group  = std::ranges::find(ShortcutGroups, description.group, &ShortcutGroupInfo::group);
-    catalog.AddPage(editor->state.id(), editor->state.label(),
-                    std::string("community_mod.shortcuts.") + std::string(group->id));
-    catalog.SetMetadata(editor->state.id(), editor->state.metadata());
-    AddRows(catalog, *editor);
+    auto&      row    = editor->row;
+    row.identity      = editor->state.id();
+    row.label         = editor->state.label();
+    row.metadata      = &editor->state.metadata();
+    row.status        = [item = editor.get()] { return item->state.status_text(); };
+    row.save_status   = [item = editor.get()] { return item->state.save_status(); };
+    row.read          = [item = editor.get()](size_t) {
+      const auto current = item->state.Observe().state;
+      if (!current.known())
+        return ActionSetting::Presentation{item->state.label(), "", ShortcutUnavailableReason(item->info.action),
+                                           false};
+      const auto& keys = *current.value;
+      return ActionSetting::Presentation{item->state.label(), "Edit", keys.empty() ? "No keys" : Join(keys)};
+    };
+    row.invoke = [item = editor.get()](size_t) { OpenEditor(*item); };
+    catalog.AddAction(std::string("community_mod.shortcuts.") + std::string(group->id), row);
     editors.push_back(std::move(editor));
   }
 }
@@ -598,11 +489,4 @@ ValueSetting<ShortcutList>* ShortcutEditorSetting(Action action)
       std::ranges::find_if(editors, [action](const auto& editor) { return editor->info.action == action; });
   return found == editors.end() ? nullptr : &(*found)->state;
 }
-void CancelShortcutEditing()
-{
-  if (editing)
-    Cancel(*editing, true);
-}
-void SetShortcutPresentationObserver(void (*observer)())
-{ presentation_changed = observer; }
 } // namespace mod_settings

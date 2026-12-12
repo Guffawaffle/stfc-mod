@@ -1,8 +1,7 @@
-// Retained PLAY draft, undo, catalog and raw capture policies against Foundation action identities.
+// Draft, catalog and raw capture policies for shortcut editing.
 #include "settings/shortcut_capture.h"
 #include "settings/shortcut_catalog.h"
 #include "settings/shortcut_draft.h"
-#include "settings/shortcut_undo.h"
 #include <cstdlib>
 #include <iostream>
 
@@ -18,17 +17,10 @@ int main()
 {
   constexpr auto limit = ShortcutBindingDisplayLimit;
   Check(ShortcutCountFitsEdit(limit - 1, limit) && !ShortcutCountFitsEdit(limit, limit + 1),
-        "native row budget rejects oversized growth before publication");
-  Check(ShortcutCountFitsEdit(62, 62) && ShortcutCountFitsEdit(62, 61) && !ShortcutCountFitsEdit(62, 63),
-        "existing oversized TOML lists can be rebound/reduced but not grown in UI");
-  Check(VisibleShortcutBindingCount(0) == 0 && VisibleShortcutBindingCount(1) == 1,
-        "empty/single-binding pages have no extra binding rows");
-  for (std::size_t count : {61u, 62u, 1000u}) {
-    Check(VisibleShortcutBindingCount(count) == limit,
-          "existing long lists present a bounded prefix without dropping other settings pages");
-    Check(2 * VisibleShortcutBindingCount(count) + ShortcutFixedRowLimit <= PageCatalog::NativeChildLimit,
-          "Change and Remove plus fixed rows fit native page capacity");
-  }
+        "bindings may grow up to the editor limit");
+  Check(ShortcutCountFitsEdit(limit + 2, limit + 2) && ShortcutCountFitsEdit(limit + 2, limit + 1)
+            && !ShortcutCountFitsEdit(limit + 2, limit + 3),
+        "existing oversized TOML lists can be rebound or reduced but cannot grow in the editor");
   Check(DescribeShortcut(Action::kShowInventory, "show_inventory").group == ShortcutGroup::Screens
             && DescribeShortcut(Action::kShowArtifacts, "show_artifacts").group == ShortcutGroup::Screens,
         "opening inventory/artifacts belongs to game screens");
@@ -147,10 +139,14 @@ int main()
   live = {"SHIFT-I", "ALT-I"};
   draft.Begin();
   Check(draft.Stage(1, "F8") == ShortcutStage::Staged && draft.pending(), "stage another alternative");
-  Check(draft.Stage(1, "SHIFT-I") == ShortcutStage::AlreadyBound && !draft.pending(),
-        "duplicate replacement clears any preceding draft");
-  Check(draft.Apply() == Outcome::Suppressed && writes == beforeDuplicates && live == ShortcutList{"SHIFT-I", "ALT-I"},
-        "duplicate replacement preserves all alternatives without writing");
+  Check(draft.Stage(1, "SHIFT-I") == ShortcutStage::AlreadyBound && draft.pending()
+            && draft.Stage(2, {}) == ShortcutStage::Invalid && draft.Stage(3, "F9") == ShortcutStage::Invalid
+            && draft.Stage(1, "") == ShortcutStage::Invalid && draft.bindings() == ShortcutList{"SHIFT-I", "F8"},
+        "duplicate or invalid edits keep the pending proposal");
+  draft.Undo();
+  Check(!draft.CanUndo() && !draft.Changed() && draft.Apply() == Outcome::Suppressed && writes == beforeDuplicates
+            && live == ShortcutList{"SHIFT-I", "ALT-I"},
+        "rejected edits add no undo steps and undoing the only edit suppresses Save");
   live = {"SHIFT-I", "SHIFT-I", "ALT-I"};
   draft.Begin();
   Check(writes == beforeDuplicates && live.size() == 3, "opening does not clean up existing duplicates");
@@ -175,88 +171,121 @@ int main()
   draft.Begin();
   Check(draft.Restore({}) == ShortcutStage::AlreadyBound && !draft.pending(),
         "restoring an already active default is a no-op");
-  ShortcutUndo removal(owner);
-  live                     = {"LCTRL-G", "F8", "LCTRL-G"};
-  const auto beforeRemoval = writes;
-  Check(removal.Remove(1) == Outcome::AppliedVerified && writes == beforeRemoval + 1
-            && live == ShortcutList{"LCTRL-G", "LCTRL-G"} && removal.available() && removal.message() == "Removed F8",
-        "Remove writes immediately without a pending Apply and offers the removed key for Undo");
-  Check(removal.Undo() == Outcome::AppliedVerified && writes == beforeRemoval + 2
-            && live == ShortcutList{"LCTRL-G", "F8", "LCTRL-G"} && !removal.available(),
-        "Undo writes immediately and restores ordering, sided modifiers and existing duplicates exactly");
-  Check(removal.Undo() == Outcome::Suppressed && writes == beforeRemoval + 2, "repeated Undo cannot write again");
-  live = {"F8"};
-  Check(removal.Remove(0) == Outcome::AppliedVerified && live.empty() && removal.Undo() == Outcome::AppliedVerified
-            && live == ShortcutList{"F8"},
-        "removing the last binding makes the action unbound and remains undoable");
-  removal.Remove(0);
-  live                       = {"F9"};
-  const auto beforeStaleUndo = writes;
-  Check(removal.Undo() == Outcome::Conflict && live == ShortcutList{"F9"} && writes == beforeStaleUndo
-            && !removal.available(),
-        "stale Undo cannot overwrite a newer binding or persist it");
-  live = {"F7", "F8", "F9"};
-  removal.Remove(0);
-  removal.Remove(0);
-  Check(removal.message() == "Removed F8" && removal.Undo() == Outcome::AppliedVerified
-            && live == ShortcutList{"F8", "F9"},
-        "Undo belongs to the most recent removal only");
-  Check(removal.Remove(99) == Outcome::Rejected && !removal.available(), "invalid removal cannot offer Undo");
-  removal.Remove(0);
-  removal.Clear();
-  const auto afterClear = writes;
-  Check(removal.Undo() == Outcome::Suppressed && writes == afterClear,
-        "leaving the editor or starting another edit clears Undo without changing bindings");
-  live                     = {"LEFT", "N"};
-  const auto beforeDefault = writes;
-  Check(removal.Restore({"LEFT"}) == Outcome::AppliedVerified && live == ShortcutList{"LEFT"}
-            && writes == beforeDefault + 1 && removal.message() == "Restored defaults" && removal.available(),
-        "Restore replaces the complete list and persists immediately, without pending Apply");
-  Check(removal.Undo() == Outcome::AppliedVerified && live == ShortcutList{"LEFT", "N"} && writes == beforeDefault + 2,
-        "Undo default restoration immediately restores every previous alternative");
-  Check(removal.Restore({}) == Outcome::AppliedVerified && live.empty() && removal.Undo() == Outcome::AppliedVerified
-            && live == ShortcutList{"LEFT", "N"},
-        "NONE defaults apply immediately and can be undone");
-  const auto beforeNoopRestore = writes;
-  Check(removal.Restore(live) == Outcome::Unchanged && writes == beforeNoopRestore && !removal.available(),
-        "restoring an already matching default neither writes nor advertises Undo");
-  removal.Restore({"LEFT"});
-  live                             = {"RIGHT"};
-  const auto beforeRestoreConflict = writes;
-  Check(removal.Undo() == Outcome::Conflict && live == ShortcutList{"RIGHT"} && writes == beforeRestoreConflict,
-        "Undo restoration cannot overwrite a subsequent edit");
+  live = {"LCTRL-G", "F8", "LCTRL-G"};
+  draft.Begin();
+  const auto beforeSequence = writes;
+  Check(draft.Current() && !draft.Changed() && !draft.CanUndo() && draft.bindings() == live,
+        "opening a draft retains exact bindings and starts with no history");
+  Check(draft.Stage(1, {}) == ShortcutStage::Staged && draft.bindings() == ShortcutList{"LCTRL-G", "LCTRL-G"},
+        "removing one binding preserves existing duplicates and sided modifiers");
+  Check(draft.Stage(1, "F7") == ShortcutStage::Staged && draft.Stage(2, "F8") == ShortcutStage::Staged
+            && draft.bindings() == ShortcutList{"LCTRL-G", "F7", "F8"},
+        "replacements and additions use the updated list and can reuse a removed binding");
+  Check(draft.Restore({"LEFT"}) == ShortcutStage::Staged && draft.Restore({"LEFT"}) == ShortcutStage::AlreadyBound
+            && draft.pending() && draft.bindings() == ShortcutList{"LEFT"},
+        "restoring defaults twice stages one step");
+  Check(draft.Restore({}) == ShortcutStage::Staged && draft.bindings().empty() && draft.CanUndo(),
+        "unbinding every key can be undone");
+  draft.Undo();
+  Check(draft.bindings() == ShortcutList{"LEFT"}, "Undo reverses only the last edit");
+  draft.Undo();
+  Check(draft.bindings() == ShortcutList{"LCTRL-G", "F7", "F8"}, "Undo defaults restores the entire prior draft");
+  draft.Undo();
+  Check(draft.bindings() == ShortcutList{"LCTRL-G", "F7"}, "Undo addition retains earlier changes");
+  draft.Undo();
+  Check(draft.bindings() == ShortcutList{"LCTRL-G", "LCTRL-G"}, "Undo replacement restores existing duplicates");
+  draft.Undo();
+  draft.Undo();
+  Check(!draft.CanUndo() && !draft.Changed() && draft.bindings() == live && writes == beforeSequence,
+        "undoing all steps restores exact original order and never writes");
+  draft.Stage(2, {});
+  draft.Stage(1, "F7");
+  draft.Stage(2, "F9");
+  Check(draft.Current() && draft.Changed() && writes == beforeSequence
+            && live == ShortcutList{"LCTRL-G", "F8", "LCTRL-G"},
+        "multiple staged edits do not write or change the owner snapshot");
+  Check(draft.Apply() == Outcome::AppliedVerified && live == ShortcutList{"LCTRL-G", "F7", "F9"}
+            && writes == beforeSequence + 1 && !draft.CanUndo() && !draft.Current() && !draft.pending(),
+        "Save commits the final list exactly once and closes the draft");
+  draft.Begin();
+  draft.Stage(0, {});
+  draft.Restore({"F10"});
+  draft.Cancel();
+  draft.Undo();
+  Check(!draft.CanUndo() && !draft.Current() && draft.bindings().empty()
+            && draft.Stage(0, "F10") == ShortcutStage::Invalid && draft.Restore({}) == ShortcutStage::Invalid
+            && draft.Apply() == Outcome::Suppressed && writes == beforeSequence + 1,
+        "cancelling a sequence discards all proposals and makes late callbacks harmless");
+  draft.Begin();
+  draft.Stage(0, {});
+  draft.Restore({"LEFT"});
+  owner.InvalidateSession();
+  draft.Undo();
+  Check(!draft.Current() && draft.Apply() == Outcome::Conflict && writes == beforeSequence + 1
+            && live == ShortcutList{"LCTRL-G", "F7", "F9"},
+        "Undo cannot refresh a stale snapshot even when the current list looks identical");
+
   {
-    ShortcutList               oversized(limit + 2, "F8");
-    ShortcutUndo*              activeRemoval = nullptr;
-    bool                       reject        = false;
+    auto          canonical = [](const std::string& chord) { return chord == "ALT-CTRL-I" ? "CTRL-ALT-I" : chord; };
+    ShortcutDraft chords(owner, [&](const auto& a, const auto& b) { return canonical(a) == canonical(b); });
+    live = {"CTRL-ALT-I", "F7"};
+    chords.Begin();
+    Check(chords.Restore({"ALT-CTRL-I", "F7"}) == ShortcutStage::AlreadyBound && !chords.CanUndo(),
+          "restoring equivalent chords is a no-op");
+    chords.Stage(0, "F9");
+    chords.Stage(0, "ALT-CTRL-I");
+    Check(!chords.Changed() && !chords.pending() && chords.CanUndo() && chords.bindings() == live,
+          "returning to equivalent bindings preserves original spelling and requires no Save");
+    chords.Undo();
+    Check(chords.bindings() == ShortcutList{"F9", "F7"} && chords.Changed(),
+          "returning to the original bindings is undoable");
+    chords.Restore({"F7", "ALT-CTRL-I"});
+    Check(chords.Changed() && chords.Stage(0, "CTRL-ALT-I") == ShortcutStage::AlreadyBound
+              && chords.bindings() == ShortcutList{"F7", "ALT-CTRL-I"},
+          "order matters and equivalent duplicates are detected in the draft");
+    chords.Cancel();
+  }
+  {
+    live = {"F8"};
+    draft.Begin();
+    for (int i = 0; i < 33; ++i)
+      draft.Stage(0, i % 2 ? "F8" : "F9");
+    for (int i = 0; i < 32; ++i) {
+      Check(draft.CanUndo(), "the last 32 changes can each be undone");
+      draft.Undo();
+    }
+    Check(!draft.CanUndo() && draft.bindings() == ShortcutList{"F9"} && draft.Changed(),
+          "history discards only the oldest steps and keeps the original snapshot for comparison");
+    draft.Cancel();
+  }
+  {
+    ShortcutList oversized(1000, "F8");
+    oversized.back() = "LCTRL-G";
     ValueSetting<ShortcutList> boundedOwner({"shortcuts.large", "Large",
                                              [&] { return ValueReadResult<ShortcutList>::Known(oversized, 1); },
                                              [&](ShortcutList value, std::uint64_t) {
-                                               if (reject
-                                                   || (!ShortcutCountFitsEdit(oversized.size(), value.size())
-                                                       && !(activeRemoval && activeRemoval->Restoring(value))))
+                                               if (!ShortcutCountFitsEdit(oversized.size(), value.size()))
                                                  return ApplyResult::Rejected;
                                                oversized = std::move(value);
                                                return ApplyResult::Applied;
                                              }});
-    ShortcutUndo               largeRemoval(boundedOwner);
-    activeRemoval = &largeRemoval;
-    Check(largeRemoval.Remove(0) == Outcome::AppliedVerified && oversized.size() == limit + 1
-              && largeRemoval.Undo() == Outcome::AppliedVerified && oversized.size() == limit + 2,
-          "oversized TOML lists permit an exact removal undo");
-    auto addition = oversized;
-    addition.push_back("F9");
-    Check(boundedOwner.SetFromUser(addition, boundedOwner.Observe()).outcome == Outcome::Rejected,
-          "Undo does not grant ordinary additions permission to exceed the row budget");
-    Check(largeRemoval.Restore({"LEFT"}) == Outcome::AppliedVerified && largeRemoval.Undo() == Outcome::AppliedVerified
-              && oversized.size() == limit + 2,
-          "Undo default restoration can recover the original oversized player list");
-    reject = true;
-    Check(largeRemoval.Remove(0) == Outcome::Rejected && !largeRemoval.available() && oversized.size() == limit + 2,
-          "failed removal cannot offer success or Undo");
-    Check(largeRemoval.Restore({"LEFT"}) == Outcome::Rejected && !largeRemoval.available()
-              && oversized.size() == limit + 2,
-          "failed restoration cannot offer success or Undo");
+    ShortcutDraft              large(boundedOwner);
+    large.Begin();
+    large.Stage(0, {});
+    large.Restore({"LEFT"});
+    large.Undo();
+    Check(large.bindings().size() == 999 && large.bindings().back() == "LCTRL-G",
+          "Undo defaults restores the complete shortened list, including its hidden tail");
+    large.Undo();
+    Check(large.bindings() == oversized && !large.Changed() && !large.CanUndo(),
+          "Undo removal recovers the original oversized list without a special writer");
+    large.Stage(0, {});
+    Check(large.Apply() == Outcome::AppliedVerified && oversized.size() == 999 && oversized.back() == "LCTRL-G",
+          "saving a deletion preserves every alternative past the display limit");
+    large.Begin();
+    large.Stage(large.bindings().size(), "F9");
+    Check(large.Apply() == Outcome::Rejected && !large.CanUndo() && oversized.size() == 999,
+          "a rejected oversized addition neither publishes nor leaves a live Undo");
   }
   ShortcutCapture       capture;
   ShortcutCapture::Keys held{}, down{};
@@ -265,6 +294,9 @@ int main()
           held[static_cast<int>(KeyCode::LeftWindows)] = true;
   Check(CaptureModifierPrefix([&](KeyCode key) { return held[static_cast<int>(key)]; }) == "CTRL-ALT-SHIFT-CMD-",
         "recorded modifier families retain canonical order and prefer Command over duplicate Windows reports");
+  held[static_cast<int>(KeyCode::AltGr)] = true;
+  Check(CaptureModifierPrefix([&](KeyCode key) { return held[static_cast<int>(key)]; }) == "ALTGR-SHIFT-CMD-",
+        "AltGr does not record extra Ctrl and Alt modifiers");
   held          = {};
   auto modifier = [](KeyCode key) { return key == KeyCode::LeftControl; };
   auto tick     = [&] { return capture.Tick(held, down, true, modifier); };

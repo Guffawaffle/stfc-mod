@@ -125,48 +125,38 @@ int main()
             && session.Value() == "new",
         "an old successful callback cannot close a replacement request opened during reentry");
   session.Cancel();
-  int observations = 0;
-  const auto revoked = session.Open(request(), [&] {
+  int        observations = 0;
+  const auto revoked      = session.Open(request(), [&] {
     if (++observations == 3)
       session.Cancel();
     return true;
   });
   Check(revoked && session.Apply() == TextEntrySession::Result::Stale && commits == previous_commits,
         "reentry during the final ownership check cannot commit a revoked action");
-  std::optional<std::string> recorded;
-  int                        recording_commits = 0, rerecords = 0;
-  const auto                 recording = session.Open(
-      {.title    = "Record shortcut",
-       .value    = "",
-       .validate = [](std::string_view text) { return text.empty() ? std::string("Press a shortcut") : std::string{}; },
-       .commit =
-           [&](std::string_view text) {
-             ++recording_commits;
-             return text == "RETURN";
-           },
-       .read_only    = true,
-       .apply_label  = "Confirm",
-       .record_frame = [&] { return recorded; },
-       .record_again =
-           [&] {
-             ++rerecords;
-             recorded.reset();
-           }},
-      [] { return true; });
-  Check(recording && session.SampleRecording() == TextEntrySession::Recording::Unchanged,
-        "recording without a candidate does not manufacture a draft");
-  recorded = "RETURN";
-  Check(session.SampleRecording() == TextEntrySession::Recording::Changed && session.Value() == "RETURN"
-            && recording_commits == 0,
-        "raw Return becomes a read-only candidate without implicitly applying");
-  session.Draft("MOUSE0");
-  Check(session.Value() == "RETURN", "ordinary text/pointer input cannot overwrite a recording candidate");
-  Check(session.RecordAgain() && session.Current(recording) && session.Value().empty() && rerecords == 1
-            && !session.Validate() && recording_commits == 0,
-        "Record again clears only the candidate and waits for another explicit recording");
-  recorded = "RETURN";
-  Check(session.SampleRecording() == TextEntrySession::Recording::Changed
-            && session.Apply() == TextEntrySession::Result::Applied && recording_commits == 1,
-        "the explicit Confirm commits the recorded Return exactly once");
+
+  bool       ready         = false;
+  int        confirmations = 0;
+  const auto details =
+      session.Open({.title    = "Confirm changes",
+                    .validate = [&](std::string_view) { return ready ? std::string{} : "Waiting for changes"; },
+                    .commit =
+                        [&](std::string_view text) {
+                          ++confirmations;
+                          return text.empty();
+                        },
+                    .read_only      = true,
+                    .apply_label    = "Save",
+                    .apply_on_enter = false},
+                   [] { return true; });
+  session.Draft("ignored");
+  Check(session.Current(details) && session.Value().empty() && session.Apply() == TextEntrySession::Result::Invalid
+            && !session.Error().empty() && confirmations == 0,
+        "read-only dialogs reject premature confirmation without accepting text or closing");
+  ready = true;
+  Check(session.Validate() && session.Error().empty() && session.Current(details) && confirmations == 0,
+        "read-only validation can recover without a text edit or an implicit commit");
+  Check(session.Apply() == TextEntrySession::Result::Applied && !session.Active()
+            && session.Apply() == TextEntrySession::Result::Stale && confirmations == 1,
+        "only explicit confirmation commits the read-only request, exactly once");
   std::cout << "PASS native text-entry request ownership, exact validation, canonical commit and cancellation\n";
 }

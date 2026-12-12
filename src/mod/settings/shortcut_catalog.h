@@ -1,5 +1,4 @@
 #pragma once
-#include "page_catalog.h"
 #include "shortcuts.h"
 #include <algorithm>
 #include <array>
@@ -11,14 +10,10 @@
 
 namespace mod_settings
 {
-// Change + Remove per binding, Add, status/Undo, Restore, optional explanation
-// and save notice, including the shared maintenance notice added at publication.
-// Oversized player-authored lists stay live; the editor presents their prefix.
-inline constexpr std::size_t ShortcutFixedRowLimit       = 9;
-inline constexpr std::size_t ShortcutBindingDisplayLimit = (PageCatalog::NativeChildLimit - ShortcutFixedRowLimit) / 2;
-constexpr std::size_t        VisibleShortcutBindingCount(std::size_t count)
-{ return std::min(count, ShortcutBindingDisplayLimit); }
-constexpr bool ShortcutCountFitsEdit(std::size_t before, std::size_t after)
+// Keep the existing limit on adding bindings. Longer lists from a config file
+// may still be edited in place or shortened without dropping any keys.
+inline constexpr std::size_t ShortcutBindingDisplayLimit = 59;
+constexpr bool               ShortcutCountFitsEdit(std::size_t before, std::size_t after)
 { return after <= ShortcutBindingDisplayLimit || after <= before; }
 enum class ShortcutGroup {
   Screens,
@@ -53,158 +48,196 @@ struct ShortcutInfo {
   Action           action;
   ShortcutGroup    group;
   std::string_view label;
+  std::string_view explanation = {};
 };
-constexpr std::string_view ShortcutExplanation(Action action)
-{
-  switch (action) {
-    case Action::kMoveUp:
-    case Action::kMoveDown:
-      return "Pan the system or galaxy map. Disabled when keyboard movement is turned off.";
-    case Action::kMoveLeft:
-    case Action::kMoveRight:
-      return "Pan the map, rotate the station exterior, or change selection in supported screens.";
-    case Action::kReloadSettings:
-      return "Reload settings from the configuration file.";
-    case Action::kQuit:
-      return "Force closes the client; allows up to 0.5s for pending saves.";
-    case Action::kNativeShortcutGalaxy:
-    case Action::kNativeShortcutEvents:
-      return "Uses the game's own shortcut behavior for this screen.";
-    case Action::kHavenOrbitDrag:
-      return "Hold and drag in Haven or inside the station to rotate or tilt. Release to keep the view.";
-    case Action::kHavenOrbitReset:
-      return "Restore native rotation and tilt in Haven or inside the station.";
-    case Action::kNavigationOrbitDrag:
-      return "Hold and drag on the system map: sideways rotates, up/down adjusts tilt (5 to 90 degrees).";
-    case Action::kNavigationOrbitReset:
-      return "Restore the system map's native rotation and tilt.";
-    case Action::kCycleMiningPreview:
-      return "On another player's occupied mining node, cycle the node, occupant ship and cargo. The first card "
-             "follows Mining node: cargo before ship in Previews & Cargo. Empty nodes and your own miners retain "
-             "native controls.";
-    default:
-      return {};
-  }
-}
+
+inline constexpr std::string_view kSelectShipShortcutHelp =
+    "Select this ship in the fleet bar or Manage Ships. On the map, press twice quickly to locate it.";
+inline constexpr std::string_view kSideChatShortcutHelp =
+    "Open alliance chat at the side of the screen or focus its message box if already open.";
+inline constexpr std::string_view kUseZoomShortcutHelp  = "Use this preset's saved zoom level in System View.";
+inline constexpr std::string_view kSaveZoomShortcutHelp = "Save the current system zoom to this preset.";
+
 // Optional presentation overrides. Missing actions use their registered config
 // key for a fallback label in Uncategorized. Config/defaults/dispatch/save
 // identities remain owned by the parser/config; opening a screen is a UI action.
 inline constexpr auto ShortcutCatalog = std::to_array<ShortcutInfo>({
-    {Action::kMoveLeft, ShortcutGroup::Camera, "Pan left"},
-    {Action::kMoveRight, ShortcutGroup::Camera, "Pan right"},
-    {Action::kMoveUp, ShortcutGroup::Camera, "Pan up"},
-    {Action::kMoveDown, ShortcutGroup::Camera, "Pan down"},
-    {Action::kSelectChatAlliance, ShortcutGroup::Chat, "Switch to alliance chat"},
-    {Action::kSelectChatGlobal, ShortcutGroup::Chat, "Switch to global chat"},
-    {Action::kSelectChatPrivate, ShortcutGroup::Chat, "Switch to private chat"},
-    {Action::kSelectShip1, ShortcutGroup::Fleet, "Select ship 1"},
-    {Action::kSelectShip2, ShortcutGroup::Fleet, "Select ship 2"},
-    {Action::kSelectShip3, ShortcutGroup::Fleet, "Select ship 3"},
-    {Action::kSelectShip4, ShortcutGroup::Fleet, "Select ship 4"},
-    {Action::kSelectShip5, ShortcutGroup::Fleet, "Select ship 5"},
-    {Action::kSelectShip6, ShortcutGroup::Fleet, "Select ship 6"},
-    {Action::kSelectShip7, ShortcutGroup::Fleet, "Select ship 7"},
-    {Action::kSelectShip8, ShortcutGroup::Fleet, "Select ship 8"},
-    {Action::kSelectCurrent, ShortcutGroup::Fleet, "Locate selected ship"},
-    {Action::kShowAlliance, ShortcutGroup::Screens, "Open alliance"},
-    {Action::kShowAllianceArmada, ShortcutGroup::Screens, "Open alliance armadas"},
-    {Action::kShowAllianceHelp, ShortcutGroup::Screens, "Open alliance help"},
-    {Action::kShowArtifacts, ShortcutGroup::Screens, "Open artifacts"},
-    {Action::kShowOfficers, ShortcutGroup::Screens, "Open officers"},
-    {Action::kShowOfficerPresets, ShortcutGroup::Screens, "Open officer presets"},
-    {Action::kShowOfficerSwap, ShortcutGroup::Fleet, "Swap officers"},
-    {Action::kShowShipSwap, ShortcutGroup::Fleet, "Swap ship"},
-    {Action::kShowHaven, ShortcutGroup::Screens, "Open Haven"},
-    {Action::kShowCommander, ShortcutGroup::Screens, "Open Fleet Commanders"},
-    {Action::kShowRefinery, ShortcutGroup::Screens, "Open refinery"},
-    {Action::kShowQTrials, ShortcutGroup::Screens, "Open Q's Trials"},
-    {Action::kShowBookmarks, ShortcutGroup::Travel, "Open bookmarks"},
-    {Action::kShowLookup, ShortcutGroup::Travel, "Find coordinates"},
-    {Action::kShowExoComp, ShortcutGroup::Screens, "Open Exocomps"},
-    {Action::kShowFactions, ShortcutGroup::Screens, "Open factions"},
-    {Action::kShowGifts, ShortcutGroup::Screens, "Open gifts"},
-    {Action::kShowDaily, ShortcutGroup::Screens, "Open daily goals"},
-    {Action::kShowAwayTeam, ShortcutGroup::Screens, "Open Away Teams"},
-    {Action::kShowMissions, ShortcutGroup::Screens, "Open missions"},
-    {Action::kShowResearch, ShortcutGroup::Screens, "Open research"},
-    {Action::kShowScrapYard, ShortcutGroup::Screens, "Open scrapyard"},
-    {Action::kShowShips, ShortcutGroup::Screens, "Manage selected ship"},
-    {Action::kShowInventory, ShortcutGroup::Screens, "Open inventory"},
-    {Action::kShowStationInterior, ShortcutGroup::Travel, "View station interior"},
-    {Action::kShowStationExterior, ShortcutGroup::Travel, "View station exterior"},
-    {Action::kShowGalaxy, ShortcutGroup::Travel, "View galaxy"},
-    {Action::kNativeShortcutGalaxy, ShortcutGroup::Travel, "View galaxy (native shortcut)"},
-    {Action::kShowSystem, ShortcutGroup::Travel, "View system"},
-    {Action::kShowChat, ShortcutGroup::Chat, "Open chat"},
-    {Action::kShowChatSide1, ShortcutGroup::Chat, "Open side chat 1"},
-    {Action::kShowChatSide2, ShortcutGroup::Chat, "Open side chat 2"},
-    {Action::kShowEvents, ShortcutGroup::Screens, "Open events"},
-    {Action::kNativeShortcutEvents, ShortcutGroup::Screens, "Open events (native shortcut)"},
-    {Action::kShowSettings, ShortcutGroup::Screens, "Open settings"},
-    {Action::kToggleShortcutHints, ShortcutGroup::Interface, "Toggle shortcut hints"},
-    {Action::kZoomPreset1, ShortcutGroup::Camera, "Use zoom preset 1"},
-    {Action::kZoomPreset2, ShortcutGroup::Camera, "Use zoom preset 2"},
-    {Action::kZoomPreset3, ShortcutGroup::Camera, "Use zoom preset 3"},
-    {Action::kZoomPreset4, ShortcutGroup::Camera, "Use zoom preset 4"},
-    {Action::kZoomPreset5, ShortcutGroup::Camera, "Use zoom preset 5"},
-    {Action::kZoomIn, ShortcutGroup::Camera, "Zoom in"},
-    {Action::kZoomOut, ShortcutGroup::Camera, "Zoom out"},
-    {Action::kZoomMin, ShortcutGroup::Camera, "Zoom to minimum"},
-    {Action::kZoomMax, ShortcutGroup::Camera, "Zoom to maximum"},
-    {Action::kHavenOrbitDrag, ShortcutGroup::Camera, "Orbit Haven or station interior (hold)"},
-    {Action::kHavenOrbitReset, ShortcutGroup::Camera, "Reset Haven or station interior orbit"},
-    {Action::kNavigationOrbitDrag, ShortcutGroup::Camera, "Rotate and tilt system (hold)"},
-    {Action::kNavigationOrbitReset, ShortcutGroup::Camera, "Reset system rotation and tilt"},
-    {Action::kZoomReset, ShortcutGroup::Camera, "Reset zoom"},
-    {Action::kUiScaleUp, ShortcutGroup::Interface, "Increase active screen size"},
-    {Action::kUiScaleDown, ShortcutGroup::Interface, "Decrease active screen size"},
-    {Action::kUiShipScaleUp, ShortcutGroup::Interface, "Increase ship panel size"},
-    {Action::kUiShipScaleDown, ShortcutGroup::Interface, "Decrease ship panel size"},
-    {Action::kUiShipIconScaleUp, ShortcutGroup::Interface, "Increase ship icon size"},
-    {Action::kUiShipIconScaleDown, ShortcutGroup::Interface, "Decrease ship icon size"},
-    {Action::kUiShipLabelScaleUp, ShortcutGroup::Interface, "Increase ship label size"},
-    {Action::kUiShipLabelScaleDown, ShortcutGroup::Interface, "Decrease ship label size"},
-    {Action::kActionPrimary, ShortcutGroup::Fleet, "Primary action"},
-    {Action::kActionSecondary, ShortcutGroup::Fleet, "Secondary action"},
-    {Action::kActionQueue, ShortcutGroup::Fleet, "Queue action"},
-    {Action::kActionQueueClear, ShortcutGroup::Fleet, "Clear action queue"},
-    {Action::kActionView, ShortcutGroup::Fleet, "View target details"},
-    {Action::kCycleMiningPreview, ShortcutGroup::Previews, "Cycle mining node / ship / cargo"},
-    {Action::kActionRecall, ShortcutGroup::Fleet, "Recall selected ship"},
-    {Action::kActionRecallCancel, ShortcutGroup::Fleet, "Cancel recall"},
-    {Action::kActionRepair, ShortcutGroup::Fleet, "Repair selected ship"},
-    {Action::kSetZoomPreset1, ShortcutGroup::Camera, "Save zoom preset 1"},
-    {Action::kSetZoomPreset2, ShortcutGroup::Camera, "Save zoom preset 2"},
-    {Action::kSetZoomPreset3, ShortcutGroup::Camera, "Save zoom preset 3"},
-    {Action::kSetZoomPreset4, ShortcutGroup::Camera, "Save zoom preset 4"},
-    {Action::kSetZoomPreset5, ShortcutGroup::Camera, "Save zoom preset 5"},
-    {Action::kSetZoomDefault, ShortcutGroup::Camera, "Save default zoom"},
-    {Action::kDisableHotKeys, ShortcutGroup::Client, "Disable mod shortcuts"},
-    {Action::kEnableHotKeys, ShortcutGroup::Client, "Enable mod shortcuts"},
-    {Action::kToggleQueue, ShortcutGroup::Fleet, "Toggle action queue"},
-    {Action::kToggleAutoConfirmInstantWarp, ShortcutGroup::Travel, "Cycle instant warp mode"},
-    {Action::kTogglePreviewLocate, ShortcutGroup::Previews, "Toggle Locate on previews"},
-    {Action::kTogglePreviewRecall, ShortcutGroup::Previews, "Toggle Recall on previews"},
-    {Action::kToggleCargoDefault, ShortcutGroup::Previews, "Toggle automatic cargo previews"},
-    {Action::kToggleCargoPlayer, ShortcutGroup::Previews, "Toggle player cargo previews"},
-    {Action::kToggleCargoStation, ShortcutGroup::Previews, "Toggle station cargo previews"},
-    {Action::kToggleCargoHostile, ShortcutGroup::Previews, "Toggle hostile cargo previews"},
-    {Action::kToggleCargoArmada, ShortcutGroup::Previews, "Toggle armada cargo previews"},
-    {Action::kLogLevelDebug, ShortcutGroup::Diagnostics, "Set logging to Debug"},
-    {Action::kLogLevelInfo, ShortcutGroup::Diagnostics, "Set logging to Info"},
-    {Action::kLogLevelTrace, ShortcutGroup::Diagnostics, "Set logging to Trace"},
-    {Action::kLogLevelError, ShortcutGroup::Diagnostics, "Set logging to Error"},
-    {Action::kLogLevelWarn, ShortcutGroup::Diagnostics, "Set logging to Warning"},
-    {Action::kLogLevelOff, ShortcutGroup::Diagnostics, "Turn logging off"},
-    {Action::kReloadSettings, ShortcutGroup::Client, "Reload settings"},
-    {Action::kRestart, ShortcutGroup::Client, "Clear localization cache and reload"},
-    {Action::kQuit, ShortcutGroup::Client, "Force close client"},
-    {Action::kFocusSearch, ShortcutGroup::Interface, "Focus search"},
-    {Action::kShowShipConstruction, ShortcutGroup::Screens, "Open ship construction"},
-    {Action::kShowShields, ShortcutGroup::Screens, "Open shields"},
-    {Action::kShowBattlelogs, ShortcutGroup::Screens, "Open battle logs"},
+    {Action::kMoveLeft, ShortcutGroup::Camera, "Pan left",
+     "Hold to pan left or rotate the station exterior. Press to select the previous item on supported screens."},
+    {Action::kMoveRight, ShortcutGroup::Camera, "Pan right",
+     "Hold to pan right or rotate the station exterior. Press to select the next item on supported screens."},
+    {Action::kMoveUp, ShortcutGroup::Camera, "Pan up", "Hold to pan up on the system or galaxy map."},
+    {Action::kMoveDown, ShortcutGroup::Camera, "Pan down", "Hold to pan down on the system or galaxy map."},
+    {Action::kSelectChatAlliance, ShortcutGroup::Chat, "Switch to alliance chat",
+     "Switch to the alliance channel while chat is open."},
+    {Action::kSelectChatGlobal, ShortcutGroup::Chat, "Switch to global chat",
+     "Switch to the global channel while chat is open."},
+    {Action::kSelectChatPrivate, ShortcutGroup::Chat, "Switch to private chat",
+     "Show private messages while chat is open."},
+    {Action::kSelectShip1, ShortcutGroup::Fleet, "Select ship 1", kSelectShipShortcutHelp},
+    {Action::kSelectShip2, ShortcutGroup::Fleet, "Select ship 2", kSelectShipShortcutHelp},
+    {Action::kSelectShip3, ShortcutGroup::Fleet, "Select ship 3", kSelectShipShortcutHelp},
+    {Action::kSelectShip4, ShortcutGroup::Fleet, "Select ship 4", kSelectShipShortcutHelp},
+    {Action::kSelectShip5, ShortcutGroup::Fleet, "Select ship 5", kSelectShipShortcutHelp},
+    {Action::kSelectShip6, ShortcutGroup::Fleet, "Select ship 6", kSelectShipShortcutHelp},
+    {Action::kSelectShip7, ShortcutGroup::Fleet, "Select ship 7", kSelectShipShortcutHelp},
+    {Action::kSelectShip8, ShortcutGroup::Fleet, "Select ship 8", kSelectShipShortcutHelp},
+    {Action::kSelectCurrent, ShortcutGroup::Fleet, "Locate selected ship", "Move the camera to the selected ship."},
+    {Action::kShowAlliance, ShortcutGroup::Screens, "Open alliance", "Open your alliance's main screen."},
+    {Action::kShowAllianceArmada, ShortcutGroup::Screens, "Open alliance armadas", "View your alliance's armadas."},
+    {Action::kShowAllianceHelp, ShortcutGroup::Screens, "Open alliance help",
+     "View help requests from alliance members."},
+    {Action::kShowArtifacts, ShortcutGroup::Screens, "Open artifacts", "Open the Artifact Gallery."},
+    {Action::kShowOfficers, ShortcutGroup::Screens, "Open officers", "View your officer roster."},
+    {Action::kShowOfficerPresets, ShortcutGroup::Screens, "Open officer presets",
+     "Open saved crews for the selected ship."},
+    {Action::kShowOfficerSwap, ShortcutGroup::Fleet, "Swap officers", "Choose officers for the selected ship."},
+    {Action::kShowShipSwap, ShortcutGroup::Fleet, "Swap ship", "Choose a different ship for the selected dock."},
+    {Action::kShowHaven, ShortcutGroup::Screens, "Open Haven", "Go to your Haven."},
+    {Action::kShowCommander, ShortcutGroup::Screens, "Open Fleet Commanders", "Open the Fleet Commanders screen."},
+    {Action::kShowRefinery, ShortcutGroup::Screens, "Open refinery", "Open the refinery to convert resources."},
+    {Action::kShowQTrials, ShortcutGroup::Screens, "Open Q's Trials", "Open the challenge selection for Q's Trials."},
+    {Action::kShowBookmarks, ShortcutGroup::Travel, "Open bookmarks", "View your saved map locations."},
+    {Action::kShowLookup, ShortcutGroup::Travel, "Find coordinates", "Open the coordinate search in Bookmarks."},
+    {Action::kShowExoComp, ShortcutGroup::Screens, "Open Exocomps", "View available Exocomps."},
+    {Action::kShowFactions, ShortcutGroup::Screens, "Open factions", "Open the faction store."},
+    {Action::kShowGifts, ShortcutGroup::Screens, "Open gifts", "Open the gifts section of the store."},
+    {Action::kShowDaily, ShortcutGroup::Screens, "Open daily goals", "View today's goals and rewards."},
+    {Action::kShowAwayTeam, ShortcutGroup::Screens, "Open Away Teams", "Open Away Team assignments."},
+    {Action::kShowMissions, ShortcutGroup::Screens, "Open missions", "View your accepted missions."},
+    {Action::kShowResearch, ShortcutGroup::Screens, "Open research", "Open the research trees."},
+    {Action::kShowScrapYard, ShortcutGroup::Screens, "Open scrapyard", "Open the Scrapyard to choose a ship to scrap."},
+    {Action::kShowShips, ShortcutGroup::Screens, "Manage selected ship", "Open Manage Ships for the selected ship."},
+    {Action::kShowInventory, ShortcutGroup::Screens, "Open inventory", "View the items in your inventory."},
+    {Action::kShowStationInterior, ShortcutGroup::Travel, "View station interior", "Go inside your station."},
+    {Action::kShowStationExterior, ShortcutGroup::Travel, "View station exterior", "View your station from outside."},
+    {Action::kShowGalaxy, ShortcutGroup::Travel, "View galaxy", "Go directly to the galaxy map."},
+    {Action::kNativeShortcutGalaxy, ShortcutGroup::Travel, "View galaxy (native shortcut)",
+     "Open the galaxy map using the game's own shortcut action."},
+    {Action::kShowSystem, ShortcutGroup::Travel, "View system", "Switch to System View."},
+    {Action::kShowChat, ShortcutGroup::Chat, "Open chat",
+     "Open alliance chat full screen. If side chat is already open, focus its message box."},
+    {Action::kShowChatSide1, ShortcutGroup::Chat, "Open side chat 1", kSideChatShortcutHelp},
+    {Action::kShowChatSide2, ShortcutGroup::Chat, "Open side chat 2", kSideChatShortcutHelp},
+    {Action::kShowEvents, ShortcutGroup::Screens, "Open events", "Open the list of events."},
+    {Action::kNativeShortcutEvents, ShortcutGroup::Screens, "Open events (native shortcut)",
+     "Open events using the game's own shortcut action."},
+    {Action::kShowSettings, ShortcutGroup::Screens, "Open settings", "Open the game's Settings menu."},
+    {Action::kToggleShortcutHints, ShortcutGroup::Interface, "Toggle shortcut hints",
+     "Show or hide shortcut keys next to the game's buttons."},
+    {Action::kZoomPreset1, ShortcutGroup::Camera, "Use zoom preset 1", kUseZoomShortcutHelp},
+    {Action::kZoomPreset2, ShortcutGroup::Camera, "Use zoom preset 2", kUseZoomShortcutHelp},
+    {Action::kZoomPreset3, ShortcutGroup::Camera, "Use zoom preset 3", kUseZoomShortcutHelp},
+    {Action::kZoomPreset4, ShortcutGroup::Camera, "Use zoom preset 4", kUseZoomShortcutHelp},
+    {Action::kZoomPreset5, ShortcutGroup::Camera, "Use zoom preset 5", kUseZoomShortcutHelp},
+    {Action::kZoomIn, ShortcutGroup::Camera, "Zoom in", "Hold to zoom in toward the pointer."},
+    {Action::kZoomOut, ShortcutGroup::Camera, "Zoom out", "Hold to zoom out around the pointer."},
+    {Action::kZoomMin, ShortcutGroup::Camera, "Zoom to minimum", "Zoom the system map all the way out."},
+    {Action::kZoomMax, ShortcutGroup::Camera, "Zoom to maximum", "Zoom the system map all the way in."},
+    {Action::kHavenOrbitDrag, ShortcutGroup::Camera, "Orbit Haven or station interior (hold)",
+     "Hold and drag in Haven or inside the station to rotate or tilt the camera. Release to keep the view."},
+    {Action::kHavenOrbitReset, ShortcutGroup::Camera, "Reset Haven or station interior orbit",
+     "Restore the original camera angle in Haven or inside the station."},
+    {Action::kNavigationOrbitDrag, ShortcutGroup::Camera, "Rotate and tilt system (hold)",
+     "Hold and drag sideways to rotate the system map or vertically to tilt it from 5 to 90 degrees."},
+    {Action::kNavigationOrbitReset, ShortcutGroup::Camera, "Reset system rotation and tilt",
+     "Restore the original camera angle in System View."},
+    {Action::kZoomReset, ShortcutGroup::Camera, "Reset zoom", "Return to the default system zoom."},
+    {Action::kUiScaleUp, ShortcutGroup::Interface, "Increase active screen size",
+     "Enlarge the active menu or map HUD by one step."},
+    {Action::kUiScaleDown, ShortcutGroup::Interface, "Decrease active screen size",
+     "Shrink the active menu or map HUD by one step."},
+    {Action::kUiShipScaleUp, ShortcutGroup::Interface, "Increase ship panel size",
+     "Make the 3D ships in System View one step larger."},
+    {Action::kUiShipScaleDown, ShortcutGroup::Interface, "Decrease ship panel size",
+     "Make the 3D ships in System View one step smaller."},
+    {Action::kUiShipIconScaleUp, ShortcutGroup::Interface, "Increase ship icon size",
+     "Enlarge the ship icons shown when you zoom out in System View."},
+    {Action::kUiShipIconScaleDown, ShortcutGroup::Interface, "Decrease ship icon size",
+     "Shrink the ship icons shown when you zoom out in System View."},
+    {Action::kUiShipLabelScaleUp, ShortcutGroup::Interface, "Increase ship label size",
+     "Enlarge whole ship labels by one step in System View. This switches Follow HUD to a custom size."},
+    {Action::kUiShipLabelScaleDown, ShortcutGroup::Interface, "Decrease ship label size",
+     "Shrink whole ship labels by one step in System View. This switches Follow HUD to a custom size."},
+    {Action::kActionPrimary, ShortcutGroup::Fleet, "Primary action",
+     "Use the selected target's main action, such as Attack, Mine or Warp."},
+    {Action::kActionSecondary, ShortcutGroup::Fleet, "Secondary action",
+     "Use the selected target's second action, such as Scan."},
+    {Action::kActionQueue, ShortcutGroup::Fleet, "Queue action",
+     "Add the selected target to the ship's Kir'Shara queue."},
+    {Action::kActionQueueClear, ShortcutGroup::Fleet, "Clear action queue",
+     "Clear the selected ship's queued targets. An attack already underway continues."},
+    {Action::kActionView, ShortcutGroup::Fleet, "View target details", "View details for the selected target."},
+    {Action::kCycleMiningPreview, ShortcutGroup::Previews, "Cycle mining node / ship / cargo",
+     "Cycle through another player's ship, cargo and mining node. Choose ship or cargo first in Previews & Cargo."},
+    {Action::kActionRecall, ShortcutGroup::Fleet, "Recall selected ship",
+     "Send the selected ship back to your station."},
+    {Action::kActionRecallCancel, ShortcutGroup::Fleet, "Cancel recall",
+     "Use Cancel while the selected ship is charging or in warp."},
+    {Action::kActionRepair, ShortcutGroup::Fleet, "Repair selected ship",
+     "Repair the selected ship. This can spend speedups if you enable that option in Controls."},
+    {Action::kSetZoomPreset1, ShortcutGroup::Camera, "Save zoom preset 1", kSaveZoomShortcutHelp},
+    {Action::kSetZoomPreset2, ShortcutGroup::Camera, "Save zoom preset 2", kSaveZoomShortcutHelp},
+    {Action::kSetZoomPreset3, ShortcutGroup::Camera, "Save zoom preset 3", kSaveZoomShortcutHelp},
+    {Action::kSetZoomPreset4, ShortcutGroup::Camera, "Save zoom preset 4", kSaveZoomShortcutHelp},
+    {Action::kSetZoomPreset5, ShortcutGroup::Camera, "Save zoom preset 5", kSaveZoomShortcutHelp},
+    {Action::kSetZoomDefault, ShortcutGroup::Camera, "Save default zoom",
+     "Use the current zoom whenever you enter a system."},
+    {Action::kDisableHotKeys, ShortcutGroup::Client, "Disable mod shortcuts",
+     "Turn off mod shortcuts. Use Enable mod shortcuts to turn them back on."},
+    {Action::kEnableHotKeys, ShortcutGroup::Client, "Enable mod shortcuts", "Turn the mod's shortcuts back on."},
+    {Action::kToggleQueue, ShortcutGroup::Fleet, "Toggle action queue", "Turn the Kir'Shara action queue on or off."},
+    {Action::kToggleAutoConfirmInstantWarp, ShortcutGroup::Travel, "Cycle instant warp mode",
+     "Cycle the instant warp choice between Ask, Warp and Jump."},
+    {Action::kTogglePreviewLocate, ShortcutGroup::Previews, "Toggle Locate on previews",
+     "Allow or block double-pressing a ship shortcut to locate it while a target card is open."},
+    {Action::kTogglePreviewRecall, ShortcutGroup::Previews, "Toggle Recall on previews",
+     "Allow or block the Recall shortcut while a target card is open."},
+    {Action::kToggleCargoDefault, ShortcutGroup::Previews, "Toggle automatic cargo previews",
+     "Choose whether previews show cargo automatically when they open."},
+    {Action::kToggleCargoPlayer, ShortcutGroup::Previews, "Toggle player cargo previews",
+     "Show or hide cargo in player ship previews."},
+    {Action::kToggleCargoStation, ShortcutGroup::Previews, "Toggle station cargo previews",
+     "Show or hide cargo in station previews."},
+    {Action::kToggleCargoHostile, ShortcutGroup::Previews, "Toggle hostile cargo previews",
+     "Show or hide cargo in hostile ship previews."},
+    {Action::kToggleCargoArmada, ShortcutGroup::Previews, "Toggle armada cargo previews",
+     "Show or hide cargo in armada previews."},
+    {Action::kLogLevelDebug, ShortcutGroup::Diagnostics, "Set logging to Debug",
+     "Include debugging details in the mod log."},
+    {Action::kLogLevelInfo, ShortcutGroup::Diagnostics, "Set logging to Info",
+     "Log normal activity, warnings and errors."},
+    {Action::kLogLevelTrace, ShortcutGroup::Diagnostics, "Set logging to Trace",
+     "Include the most detailed diagnostic messages in the mod log."},
+    {Action::kLogLevelError, ShortcutGroup::Diagnostics, "Set logging to Error",
+     "Log only errors and critical failures."},
+    {Action::kLogLevelWarn, ShortcutGroup::Diagnostics, "Set logging to Warning",
+     "Log warnings, errors and critical failures."},
+    {Action::kLogLevelOff, ShortcutGroup::Diagnostics, "Turn logging off", "Stop writing messages to the mod log."},
+    {Action::kReloadSettings, ShortcutGroup::Client, "Reload settings",
+     "Reload the mod's settings from the configuration file."},
+    {Action::kRestart, ShortcutGroup::Client, "Clear localization cache and reload",
+     "Clear the game's cached text and reload the game."},
+    {Action::kQuit, ShortcutGroup::Client, "Force close client",
+     "Close the game without asking. On Windows, pending settings saves have up to half a second to finish."},
+    {Action::kFocusSearch, ShortcutGroup::Interface, "Focus search",
+     "Move the cursor to the search box on a supported screen so you can start typing."},
+    {Action::kShowShipConstruction, ShortcutGroup::Screens, "Open ship construction",
+     "Open the shipyard's Build Ship screen."},
+    {Action::kShowShields, ShortcutGroup::Screens, "Open shields", "Open your station's peace shield options."},
+    {Action::kShowBattlelogs, ShortcutGroup::Screens, "Open battle logs", "Open battle reports in your inbox."},
 });
-constexpr bool        ValidShortcutCatalog(std::span<const ShortcutInfo> catalog)
+
+static_assert(std::ranges::all_of(ShortcutCatalog, [](const auto& info) { return !info.explanation.empty(); }),
+              "Each listed shortcut needs player-facing help");
+
+constexpr std::string_view ShortcutExplanation(Action action)
+{
+  const auto info = std::ranges::find(ShortcutCatalog, action, &ShortcutInfo::action);
+  return info == ShortcutCatalog.end() ? std::string_view{} : info->explanation;
+}
+
+constexpr bool ValidShortcutCatalog(std::span<const ShortcutInfo> catalog)
 {
   std::array<bool, std::to_underlying(Action::kCount)> seen{};
   for (const auto& info : catalog) {

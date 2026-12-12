@@ -2,6 +2,7 @@
 
 // PLAY's native Settings text-entry surface: the existing Canvas/font with Unity UI and TMP components.
 // Managed lookup, construction, callback connection and navigation holds stay at this binding boundary.
+#include "settings/shortcut_dialog.h"
 #include "settings/text_entry.h"
 #include "settings_actions.h"
 #include <algorithm>
@@ -149,8 +150,19 @@ inline bool RestoreBoolean(il2cpp::Object* object, bool previous, bool navigatio
 } // namespace settings_text_entry_binding
 
 struct SettingsTextEntrySurface {
-  il2cpp::GcHandle                object, owner, input, status, scroll, apply, back, navigation, native_mount;
-  std::array<il2cpp::GcHandle, 3> tokens;
+  il2cpp::GcHandle        object, owner, input, status, scroll, back, navigation, native_mount;
+  static constexpr size_t kSlots = 4;
+  enum ButtonId : size_t { Save, Cancel, AddKeys, DefaultKeys, UndoKeys, Previous, Next, RemoveKey };
+  struct ButtonView {
+    il2cpp::GcHandle object, control, label, token;
+  };
+  std::array<ButtonView, RemoveKey + kSlots> buttons;
+  struct {
+    std::array<il2cpp::GcHandle, kSlots> slots, keys;
+    il2cpp::GcHandle                     entry, empty, help, warning;
+    size_t                               page = 0, count = 0;
+    bool                                 typing = false;
+  } shortcut;
   bool  back_previous = false, navigation_previous = false, back_held = false, navigation_held = false;
   float status_height = 130, native_scale = 0;
 
@@ -224,11 +236,10 @@ struct SettingsTextEntrySurface {
     input.Reset();
     status.Reset();
     scroll.Reset();
-    apply.Reset();
+    buttons  = {};
+    shortcut = {};
     native_mount.Reset();
     native_scale = 0;
-    for (auto& token : tokens)
-      token.Reset();
     return true;
   }
   bool OwnerActive()
@@ -277,23 +288,130 @@ struct SettingsTextEntrySurface {
     auto* rect = Checked<"get_transform", unity::RectTransform*>(label);
     Checked<"set_sizeDelta", void(unity::Vector2)>(rect, unity::Vector2{590, std::max(status_height, height)});
     Checked<"set_verticalNormalizedPosition", void(float)>(scroll.Get<unity::ScrollRect>(), 1.f);
-    Checked<"set_interactable", void(bool)>(apply.Get<unity::Button>(), enabled);
+    Checked<"set_interactable", void(bool)>(buttons[Save].control.Get<unity::Button>(), enabled);
   }
   void Button(unity::Transform* parent, il2cpp::Object* font, std::size_t index, std::string_view title, float x,
-              float y, const MethodInfo* callback)
+              float y, const MethodInfo* callback, unity::Vector2 size = {190, 52},
+              unity::Color color = {.18f, .34f, .43f, 1}, float font_size = 24)
   {
     using namespace settings_text_entry_binding;
     auto child = Object(title, parent);
-    Layout(child.rect, {190, 52}, {x, y});
-    auto* image  = Image(child, {.18f, .34f, .43f, 1});
+    Layout(child.rect, size, {x, y});
+    auto* image  = Image(child, color);
     auto* button = Add<unity::Button>(child.object);
     Checked<"set_targetGraphic", void(unity::Image*)>(button, image);
-    Label(child.rect, font, "Label", {178, 46}, {0, 0}, 24, title);
-    if (index == 0)
-      apply = il2cpp::GcHandle::Strong(button);
-    tokens[index] = il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsEditorToken>());
-    BindClick(button, tokens[index].Get<SettingsEditorToken>(), callback);
+    auto& view   = buttons[index];
+    view.object  = std::move(child.root);
+    view.control = il2cpp::GcHandle::Strong(button);
+    view.label =
+        il2cpp::GcHandle::Strong(Label(child.rect, font, "Label", {size.x - 8, size.y - 4}, {0, 0}, font_size, title));
+    view.token = il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsEditorToken>());
+    BindClick(button, view.token.Get<SettingsEditorToken>(), callback);
     Checked<"SetActive", void(bool)>(child.object, true);
+  }
+  void BuildShortcut(unity::Transform* panel, il2cpp::Object* font, const MethodInfo* callback)
+  {
+    using namespace settings_text_entry_binding;
+    constexpr unity::Color blue{.1f, .4f, .65f, 1};
+    for (size_t i = 0; i < kSlots; ++i) {
+      auto slot = Object("Binding", panel);
+      Layout(slot.rect, {307, 43}, {i % 2 ? 158.f : -158.f, i < 2 ? 133.f : 83.f});
+      Image(slot, {.035f, .09f, .12f, 1});
+      auto* label = Label(slot.rect, font, "Keys", {188, 41}, {-53, 0}, 20, "");
+      Checked<"set_alignment", void(int32_t)>(label, 0x201);
+      Checked<"set_enableAutoSizing", void(bool)>(label, true);
+      Checked<"set_fontSizeMin", void(float)>(label, 12.f);
+      Checked<"set_fontSizeMax", void(float)>(label, 20.f);
+      shortcut.slots[i] = std::move(slot.root);
+      shortcut.keys[i]  = il2cpp::GcHandle::Strong(label);
+      Button(slot.rect, font, RemoveKey + i, "REMOVE", 98, 0, callback, {99, 31}, blue, 17);
+    }
+    shortcut.empty = il2cpp::GcHandle::Strong(Label(panel, font, "Empty", {610, 65}, {0, 108}, 22, ""));
+    shortcut.help  = il2cpp::GcHandle::Strong(Label(panel, font, "Help", {510, 48}, {0, 34}, 18, ""));
+    auto* warning  = Label(panel, font, "Warning", {620, 44}, {0, -12}, 18, "");
+    Checked<"set_color", void(unity::Color)>(warning, unity::Color{1.f, .59f, .34f, 1});
+    shortcut.warning = il2cpp::GcHandle::Strong(warning);
+    Button(panel, font, Previous, "<", -286, 34, callback, {48, 36}, blue, 22);
+    Button(panel, font, Next, ">", 286, 34, callback, {48, 36}, blue, 22);
+    Button(panel, font, AddKeys, "ADD KEYS", -210, -60, callback, {196, 40}, blue, 22);
+    Button(panel, font, DefaultKeys, "USE DEFAULT", 0, -60, callback, {196, 40}, blue, 22);
+    Button(panel, font, UndoKeys, "UNDO", 210, -60, callback, {196, 40}, blue, 22);
+    Button(panel, font, Cancel, "CANCEL", -161, -123, callback, {304, 51}, blue, 26);
+    Button(panel, font, Save, "SAVE", 161, -123, callback, {304, 51}, {.05f, .61f, .18f, 1}, 26);
+  }
+
+  void ShowShortcut(const mod_settings::ShortcutDialog& dialog, std::string_view help)
+  {
+    using namespace settings_text_entry_binding;
+    auto set_text = [](const il2cpp::GcHandle& label, std::string_view text) {
+      Checked<"set_text", void(Il2CppString*)>(label.Get<unity::TMP_Text>(), il2cpp::NewString(text));
+    };
+    auto enable = [&](size_t index, bool enabled) {
+      Checked<"set_interactable", void(bool)>(buttons[index].control.Get<unity::Button>(), enabled);
+    };
+    const auto&  keys   = dialog.bindings();
+    const bool   typing = dialog.typing(), recording = dialog.recording(), busy = typing || recording;
+    const size_t last = keys.empty() ? 0 : (keys.size() - 1) / kSlots;
+    if (keys.size() > shortcut.count && shortcut.count)
+      shortcut.page = last;
+    shortcut.count = keys.size();
+    shortcut.page  = std::min(shortcut.page, last);
+    for (size_t slot = 0; slot < kSlots; ++slot) {
+      const auto index   = shortcut.page * kSlots + slot;
+      const bool visible = !busy && index < keys.size();
+      Checked<"SetActive", void(bool)>(shortcut.slots[slot].Get<unity::GameObject>(), visible);
+      if (visible)
+        set_text(shortcut.keys[slot], keys[index]);
+    }
+    Checked<"SetActive", void(bool)>(shortcut.entry.Get<unity::GameObject>(), typing);
+    if (typing && !shortcut.typing) {
+      Write("");
+      Checked<"Select", void>(input.Get<unity::TMP_InputField>());
+      Checked<"ActivateInputField", void>(input.Get<unity::TMP_InputField>());
+    }
+    shortcut.typing = typing;
+    set_text(shortcut.empty, recording                 ? "Press the keys you want to add."
+                             : !typing && keys.empty() ? "No keys assigned"
+                                                       : "");
+    set_text(shortcut.help, typing      ? "Enter one shortcut, like CTRL-F8 or MOUSE4."
+                            : recording ? "Press Esc to stop, or choose Type keys."
+                                        : help);
+    set_text(shortcut.warning, dialog.warning());
+    for (auto index : {Previous, Next})
+      Checked<"SetActive", void(bool)>(buttons[index].object.Get<unity::GameObject>(), last && !busy);
+    enable(Previous, shortcut.page > 0);
+    enable(Next, shortcut.page < last);
+    set_text(buttons[AddKeys].label, recording ? "STOP" : typing ? "ADD" : "ADD KEYS");
+    set_text(buttons[DefaultKeys].label, recording ? "TYPE KEYS" : typing ? "STOP" : "USE DEFAULT");
+    enable(AddKeys, busy || dialog.can_add());
+    enable(UndoKeys, !busy && dialog.can_undo());
+    enable(Save, dialog.can_save());
+  }
+
+  void ShortcutClick(mod_settings::ShortcutDialog& dialog, size_t index)
+  {
+    using enum mod_settings::ShortcutCommand;
+    if (index == AddKeys) {
+      if (dialog.typing())
+        dialog.Click(Submit, 0, Read());
+      else
+        dialog.Click(dialog.recording() ? Stop : Add);
+    } else if (index == DefaultKeys) {
+      if (dialog.recording()) {
+        dialog.Click(Stop);
+        dialog.Click(Type);
+      } else {
+        dialog.Click(dialog.typing() ? Stop : UseDefault);
+      }
+    } else if (index == UndoKeys) {
+      dialog.Click(Undo);
+    } else if (index >= RemoveKey && index < RemoveKey + kSlots) {
+      dialog.Click(Remove, shortcut.page * kSlots + index - RemoveKey);
+    } else if (index == Previous && shortcut.page) {
+      --shortcut.page;
+    } else if (index == Next && (shortcut.page + 1) * kSlots < dialog.bindings().size()) {
+      ++shortcut.page;
+    }
   }
   void Build(il2cpp::Object* invoking, TextLocalizer* localizer, const mod_settings::TextEntryRequest& request,
              const MethodInfo* callback, unity::RectTransform* native_viewport = nullptr)
@@ -348,8 +466,14 @@ struct SettingsTextEntrySurface {
       panel = overlay.rect;
     }
     Checked<"set_localScale", void(unity::Vector3)>(panel, unity::Vector3{scale, scale, 1});
+    if (request.shortcut && !native_viewport) {
+      auto body = Object("Shortcut editor", panel);
+      Layout(body.rect, kNativeEditorSize, {0, -34});
+      Checked<"SetActive", void(bool)>(body.object, true);
+      panel = body.rect;
+    }
     auto entry = Object("Input", panel);
-    Layout(entry.rect, {610, 80}, {0, native_viewport ? 106.f : 72.f});
+    Layout(entry.rect, {610, 80}, {0, native_viewport || request.shortcut ? 106.f : 72.f});
     auto* background = Image(entry, {.06f, .12f, .16f, 1});
     auto  viewport   = Object("Text Area", entry.rect);
     Layout(viewport.rect, {580, 64}, {0, 0});
@@ -367,9 +491,17 @@ struct SettingsTextEntrySurface {
     Checked<"set_lineType", void(int32_t)>(field, 0);
     Checked<"set_richText", void(bool)>(field, false);
     Checked<"set_restoreOriginalTextOnEscape", void(bool)>(field, false);
-    Checked<"set_readOnly", void(bool)>(field, request.read_only);
+    Checked<"set_readOnly", void(bool)>(field, request.read_only && !request.shortcut);
     Checked<"set_text", void(Il2CppString*)>(field, il2cpp::NewString(request.value));
-    const bool details = request.read_only && request.value.empty() && !request.record_frame;
+    if (request.shortcut) {
+      shortcut.entry = std::move(entry.root);
+      BuildShortcut(panel, font.Get<il2cpp::Object>(), callback);
+      HoldInput(settings_back);
+      Checked<"SetActive", void(bool)>(viewport.object, true);
+      Checked<"SetActive", void(bool)>(object.Get<unity::GameObject>(), true);
+      return;
+    }
+    const bool details = request.read_only && request.value.empty();
     status_height      = details ? (native_viewport ? 220.f : 250.f) : 130.f;
     const float help_y = native_viewport ? (details ? 37.f : -10.f) : (details ? 2.f : -58.f);
     auto        help   = Object("Help", panel);
@@ -392,13 +524,9 @@ struct SettingsTextEntrySurface {
     Checked<"set_vertical", void(bool)>(scroller, true);
     Checked<"set_movementType", void(int32_t)>(scroller, 2);
     Checked<"set_scrollSensitivity", void(float)>(scroller, 24.f);
-    const bool  record_again = request.record_frame && request.record_again;
-    const float button_x     = record_again ? 210.f : 124.f;
-    const float button_y     = native_viewport ? -127.f : -166.f;
-    Button(panel, font.Get<il2cpp::Object>(), 1, "Cancel", -button_x, button_y, callback);
-    if (record_again)
-      Button(panel, font.Get<il2cpp::Object>(), 2, "Record again", 0, button_y, callback);
-    Button(panel, font.Get<il2cpp::Object>(), 0, request.apply_label, button_x, button_y, callback);
+    const float button_y = native_viewport ? -127.f : -166.f;
+    Button(panel, font.Get<il2cpp::Object>(), Cancel, "Cancel", -124, button_y, callback);
+    Button(panel, font.Get<il2cpp::Object>(), Save, request.apply_label, 124, button_y, callback);
     HoldInput(settings_back);
     Checked<"SetActive", void(bool)>(viewport.object, true);
     Checked<"SetActive", void(bool)>(entry.object, !details);
