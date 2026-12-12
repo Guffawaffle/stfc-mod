@@ -36,7 +36,7 @@ struct CompactChoiceOpening {
   ChoiceSetting*                        choice;
   PageVisitToken                        visit;
   ValueSnapshot<int>                    snapshot;
-  std::chrono::steady_clock::time_point expires_if_unbound;
+  std::chrono::steady_clock::time_point bind_deadline;
   bool                                  bound = false;
 };
 struct CompactChoiceState {
@@ -412,9 +412,10 @@ void CompactChoiceFrame()
     const auto data = unity::Alive(controller) ? controller->TryCall<"get_CanvasContext", SettingsChoiceDrawerData*>()
                                                : il2cpp::CallResult<SettingsChoiceDrawerData*>{};
     if (!data || data.value != active->drawer.Get()
-        || (!IsPageVisitCurrent(active->visit) && !CanvasController::Shows(controller)))
+        || ((now >= active->bind_deadline || !IsPageVisitCurrent(active->visit))
+            && !CanvasController::Shows(controller)))
       active.reset();
-  } else if (active && now >= active->expires_if_unbound) {
+  } else if (active && now >= active->bind_deadline) {
     active.reset();
   }
   std::erase_if(state.rows, [](const auto& item) { return !item.second.row.Get(); });
@@ -436,8 +437,11 @@ bool InstallCompactChoiceDrawer()
 {
   auto& state = CompactChoice();
   using Token = DrawerCallbackToken::Class;
+  using Row   = SettingsChoiceDrawerRow::Class;
   if (!SettingsSectionDirector::QualifiedQueryState() || !AddSettingsChoiceDrawerMethod()
       || !SettingsChoiceDrawerData::Constructor()
+      || !Row::Method<SettingsChoiceDrawerData*()>("get_DropdownContext")
+      || !Row::Method<void(SettingsChoiceDrawerData*)>("set_DropdownContext")
       || !SettingsChoiceDrawerWidget::Class::HasField<"_label", TextLocalizer*>()
       || !GenericButtonWidget::Class::HasField<"_mainText", TextLocalizer*>()
       || !state.get.Initialize(Token::Method<int()>("get_Length").Info(), CompactChoiceGet)
