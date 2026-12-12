@@ -39,7 +39,7 @@ struct ShownModDialog {
   il2cpp::GcHandle                                      context, view;
   bool                                                  filled = false;
   ModDialogPart                                         panel, viewport, title;
-  float                                                 extra = 0.f;
+  float                                                 extra = 0.f, scale = 1.f;
   std::vector<ModDialogLabel>                           texts;
   il2cpp::GcHandle                                      body, grid;
   unity::Vector2                                        cell{};
@@ -243,7 +243,22 @@ void SizeModDialog(ShownModDialog& rendered, View* view)
   const float height = own ? rendered.content.height : text->rect().height + kTextMargin;
   const float needed = height - rendered.viewport.size.y;
   const float extra  = std::min(own ? needed : std::max(needed, 0.0f), std::max(room, 0.0f));
-  if (!std::isfinite(extra) || !Mounted(rendered) || std::abs(extra - rendered.extra) < 0.5f)
+  if (!std::isfinite(extra) || !Mounted(rendered))
+    return;
+  // The native text viewport scrolls. A custom body hangs from its top edge,
+  // so reduce it uniformly when a long list cannot fit above the footer.
+  if (own && height > 0.f) {
+    const float scale = std::min(1.f, (rendered.viewport.size.y + extra) / height);
+    if (scale > 0.f && std::abs(scale - rendered.scale) > .001f) {
+      auto* body      = rendered.body.Get<unity::GameObject>();
+      auto* transform = unity::Alive(body) ? body->transform() : nullptr;
+      if (!transform || !Mounted(rendered))
+        return;
+      transform->SetLocalScale({scale, scale, 1.f});
+      rendered.scale = scale;
+    }
+  }
+  if (std::abs(extra - rendered.extra) < 0.5f || !Mounted(rendered))
     return;
   rendered.extra = extra;
   panel->SetSizeDelta({rendered.panel.size.x, rendered.panel.size.y + extra});

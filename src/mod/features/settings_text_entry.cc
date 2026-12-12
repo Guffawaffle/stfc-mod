@@ -278,6 +278,7 @@ void CleanupTextEntry()
   state.status_end    = 0.f;
   if (!state.surface.DestroySurface())
     return;
+  state.surface.owner.Reset();
   if (DismissNativeDialog(state) == DialogClose::Waiting)
     return;
   if (state.capture) {
@@ -371,7 +372,10 @@ bool MountGameEditor(NativeTextEntryState& state, const TextEntryRequest& reques
 bool MountEditor(NativeTextEntryState& state, il2cpp::Object* host, TextLocalizer* label, TextEntryRequest& request)
 {
   state.opening = true;
-  state.surface.BindOwner(host);
+  if (!state.surface.OwnerActive()) {
+    state.opening = false;
+    return false;
+  }
   if (state.popup.context) {
     if (!MountGameEditor(state, request)) {
       state.opening = false;
@@ -401,7 +405,8 @@ void UseOverlay(NativeTextEntryState& state, const std::shared_ptr<PendingEditor
   UnmountModDialog();
   state.shortcuts     = {};
   state.focus_pending = false;
-  if (!state.surface.DestroySurface() || !state.surface.RestoreInput()) {
+  // Keep Back and navigation suppressed through dismissal and the fallback.
+  if (!state.surface.DestroySurface()) {
     CloseTextEntry();
     return;
   }
@@ -667,6 +672,13 @@ bool OpenSettingsEditor(TextEntryRequest request, il2cpp::Object* widget, TextLo
   state.reload_invalidated = false;
   state.native_requested   = request.native_dialog;
   try {
+    if (!EditorPageCurrent(state)) {
+      CloseTextEntry();
+      return false;
+    }
+    state.opening = true;
+    state.surface.BindOwner(host.Get<il2cpp::Object>());
+    state.opening = false;
     if (request.native_dialog && state.dialogs_available && !state.retired.context && EditorPageCurrent(state)) {
       auto       pending = std::make_shared<PendingEditor>();
       const bool details = request.read_only && request.value.empty() && !request.shortcut;

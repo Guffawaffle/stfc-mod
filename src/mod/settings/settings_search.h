@@ -125,8 +125,8 @@ public:
           bound.push_back(&entry);
           continue;
         }
-        // A complete chord must occur in one alternative. Combining CTRL-G
-        // and F8 must not produce a match for CTRL-F8.
+        // Joined keys match within one alternative. Space-separated words
+        // can describe different bindings or the action itself.
         found = found || std::ranges::all_of(terms, [&](const auto& term) {
                   return entry.words.contains(term)
                          || std::ranges::any_of(keys, [&](const auto& key) { return key.contains(term); });
@@ -141,7 +141,7 @@ public:
   }
 
 private:
-  // CTRL-G, Ctrl+G and Ctrl G are the same query. Keep punctuation keys,
+  // Rank CTRL-G, Ctrl+G and Ctrl G equally for exact hits. Keep punctuation keys,
   // including a trailing +, distinct from modifier separators.
   static std::string ChordText(std::string_view text)
   {

@@ -1457,8 +1457,12 @@ int main()
             && first_match("camera lctrl+g", save_key) && first_match("pgup", "shortcuts.ui_scaleup")
             && first_match("-", "shortcuts.zoom_max"),
         "search matches live alternatives, modifier separators and combinations with page names");
-  Check(std::ranges::none_of(search.Find("LCTRL-F8"), [&](const auto* hit) { return hit->key == save_key; }),
-        "a modifier from another alternative cannot synthesize a binding");
+  const auto finds_left = [&](std::string_view query) {
+    return std::ranges::any_of(search.Find(query), [&](const auto* hit) { return hit->key == save_key; });
+  };
+  Check(!finds_left("LCTRL-F8") && !finds_left("LCTRL+F8"), "joined keys must match one alternative");
+  Check(finds_left("LCTRL F8") && finds_left("camera LCTRL F8") && first_match("LCTRL G", save_key),
+        "spaced search terms can match different bindings and still prioritize an exact combination");
   SetSettingsSearchQuery("SHIFT-F14");
   const auto before_binding_save = SettingsSearchRevision();
   Check(CurrentSettingsSearchMatches().empty() && raw_queries == 0,

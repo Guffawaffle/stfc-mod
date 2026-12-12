@@ -3,6 +3,12 @@
 #include "settings_values.h"
 
 using SettingsDrawerDelegate = settings_binding::ReferenceDelegate;
+using SettingsChoiceButtons  = il2cpp::List<GenericButtonContext*>;
+
+struct DrawerCallbackToken : il2cpp::Object {
+  // Only donor metadata is used. Each token is a distinct managed receiver of the two exact Int32 signatures.
+  using Class = il2cpp::Class<"mscorlib", "System.Text", "StringBuilder">;
+};
 
 struct SettingsChoiceDrawerData : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "DropdownDrawerDataContext">;
@@ -23,6 +29,36 @@ struct SettingsChoiceDrawerData : il2cpp::Object {
                    && settings_values_binding::ClosedValue(types[2], Func::Raw(), i32)
                ? method
                : il2cpp::Method{};
+  }
+  static il2cpp::GcHandle Create(SettingsChoiceButtons* items, DrawerCallbackToken* receiver, il2cpp::Method set,
+                                 il2cpp::Method get)
+  {
+    const auto ctor = SettingsChoiceDrawerData::Constructor();
+    if (!ctor || !items || !receiver)
+      return {};
+    auto on_select = il2cpp::GcHandle::Strong(
+        il2cpp::NewClosedDelegate(il2cpp_class_from_type(ctor.Info()->parameters[1]), receiver, set));
+    auto get_selected = il2cpp::GcHandle::Strong(
+        il2cpp::NewClosedDelegate(il2cpp_class_from_type(ctor.Info()->parameters[2]), receiver, get));
+    if (!on_select || !get_selected)
+      return {};
+    auto drawer = il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsChoiceDrawerData>());
+    return drawer
+                   && il2cpp::detail::TryInvoke<void>(ctor.Info(), drawer.Get(), items, on_select.Get(),
+                                                      get_selected.Get())
+               ? std::move(drawer)
+               : il2cpp::GcHandle{};
+  }
+  static il2cpp::GcHandle NewButtons()
+  {
+    const auto ctor = SettingsChoiceDrawerData::Constructor();
+    if (!ctor)
+      return {};
+    auto  list  = il2cpp::GcHandle::Strong(il2cpp_object_new(il2cpp_class_from_type(ctor.Info()->parameters[0])));
+    auto* items = list.Get<SettingsChoiceButtons>();
+    if (!items || !items->TryCall<".ctor", void>())
+      return {};
+    return list;
   }
 };
 
@@ -60,4 +96,12 @@ inline il2cpp::Method AddSettingsChoiceDrawerMethod()
                         == il2cpp_class_from_type(query.Info()->parameters[3])
              ? method
              : il2cpp::Method{};
+}
+
+inline bool TryAddSettingsChoiceDrawer(il2cpp::Method method, SettingsContext* settings,
+                                       SettingsContainerContext* parent, Il2CppString* id, Il2CppObject* drawer,
+                                       Il2CppObject* query)
+{
+  return method && settings && parent && id && drawer && query
+         && il2cpp::detail::TryInvoke<void>(method.Info(), settings, parent, id, drawer, query);
 }

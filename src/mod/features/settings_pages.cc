@@ -861,7 +861,7 @@ bool PopulateSettingsPage(const std::shared_ptr<SettingsPageTree>& tree, Setting
       AppendBooleanRow(director, settings, category, **boolean);
       const auto rows = settings_pages_binding::Children(category);
       if (!rows || !std::ranges::any_of(*rows, [&](const auto& row) {
-            return row.Get() && OwnedBooleanSetting(row.Get<SettingsOptionContext>()) == *boolean;
+            return row.Get() && OwnedBooleanSetting(row.template Get<SettingsOptionContext>()) == *boolean;
           }))
         return failed();
     } else {

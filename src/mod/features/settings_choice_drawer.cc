@@ -16,12 +16,6 @@ using namespace mod_settings;
 using namespace mod_settings::native;
 
 constexpr std::string_view kDrawerLiteral = "community-mod-choice-drawer-literal";
-using ChoiceButtons                       = il2cpp::List<GenericButtonContext*>;
-
-struct DrawerCallbackToken : il2cpp::Object {
-  // Only donor metadata is used. Each token is a distinct managed receiver of the two exact Int32 signatures.
-  using Class = il2cpp::Class<"mscorlib", "System.Text", "StringBuilder">;
-};
 struct CompactChoiceRow {
   il2cpp::GcHandle row, query, dormant;
   ChoiceSetting*   choice;
@@ -126,34 +120,18 @@ void CompactChoiceSet(Il2CppObject* receiver, int index, const MethodInfo*)
   RequestPageRefresh();
 }
 
-il2cpp::GcHandle NewCompactChoiceData(ChoiceButtons* items, DrawerCallbackToken* receiver)
+il2cpp::GcHandle NewCompactChoiceData(SettingsChoiceButtons* items, DrawerCallbackToken* receiver)
 {
-  const auto ctor = SettingsChoiceDrawerData::Constructor();
-  if (!ctor || !items || !receiver)
-    return {};
-  auto& state        = CompactChoice();
-  auto  on_select    = il2cpp::GcHandle::Strong(il2cpp::NewClosedDelegate(
-      il2cpp_class_from_type(ctor.Info()->parameters[1]), receiver, il2cpp::Method(state.set.method())));
-  auto  get_selected = il2cpp::GcHandle::Strong(il2cpp::NewClosedDelegate(
-      il2cpp_class_from_type(ctor.Info()->parameters[2]), receiver, il2cpp::Method(state.get.method())));
-  if (!on_select || !get_selected)
-    return {};
-  auto drawer = il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsChoiceDrawerData>());
-  return drawer
-                 && il2cpp::detail::TryInvoke<void>(ctor.Info(), drawer.Get(), items, on_select.Get(),
-                                                    get_selected.Get())
-             ? std::move(drawer)
-             : il2cpp::GcHandle{};
+  auto& state = CompactChoice();
+  return SettingsChoiceDrawerData::Create(items, receiver, il2cpp::Method(state.set.method()),
+                                          il2cpp::Method(state.get.method()));
 }
 
 il2cpp::GcHandle NewCompactChoiceButtons(const ChoiceSetting& choice)
 {
-  const auto ctor = SettingsChoiceDrawerData::Constructor();
-  if (!ctor)
-    return {};
-  auto  list  = il2cpp::GcHandle::Strong(il2cpp_object_new(il2cpp_class_from_type(ctor.Info()->parameters[0])));
-  auto* items = list.Get<ChoiceButtons>();
-  if (!items || !items->TryCall<".ctor", void>())
+  auto  list  = SettingsChoiceDrawerData::NewButtons();
+  auto* items = list.Get<SettingsChoiceButtons>();
+  if (!items)
     return {};
   for (const auto& label : choice.labels()) {
     auto text = il2cpp::GcHandle::Strong(
@@ -170,8 +148,8 @@ il2cpp::GcHandle NewCompactChoiceButtons(const ChoiceSetting& choice)
 
 void RestoreCompactChoiceDrawer(CompactChoiceOpening& opening)
 {
-  auto*      row     = opening.row.Get<SettingsChoiceDrawerRow>();
-  auto*      owned   = OwnedDrawerRow(row);
+  auto* row   = opening.row.Get<SettingsChoiceDrawerRow>();
+  auto* owned = OwnedDrawerRow(row);
   if (owned && opening.dormant && opening.drawer && SettingsChoiceDrawerRow::DataFor(row) == opening.drawer.Get())
     (void)row->TryCall<"set_DropdownContext", void(SettingsChoiceDrawerData*)>(
         opening.dormant.Get<SettingsChoiceDrawerData>());
@@ -194,9 +172,10 @@ void OpenCompactChoice(auto original, const il2cpp::GcHandle& widget, const il2c
   auto dormant = il2cpp::GcHandle::Strong(owned && owned->choice == choice ? owned->dormant.Get() : nullptr);
   if (!dormant)
     return;
-  auto items    = il2cpp::GcHandle::Strong(dormant.Get<SettingsChoiceDrawerData>()->Get<"Items", ChoiceButtons*>());
+  auto items =
+      il2cpp::GcHandle::Strong(dormant.Get<SettingsChoiceDrawerData>()->Get<"Items", SettingsChoiceButtons*>());
   auto receiver = il2cpp::GcHandle::Strong(il2cpp::New<DrawerCallbackToken>());
-  auto drawer   = NewCompactChoiceData(items.Get<ChoiceButtons>(), receiver.Get<DrawerCallbackToken>());
+  auto drawer   = NewCompactChoiceData(items.Get<SettingsChoiceButtons>(), receiver.Get<DrawerCallbackToken>());
   auto row_root = il2cpp::GcHandle::Strong(native_row);
   if (!drawer || !row_root || !CanUseSettingsControlRow(native_row, visit) || bound->Context() != native_row || active)
     return;
@@ -425,8 +404,8 @@ void CompactChoiceFrame()
   auto& state  = CompactChoice();
   auto& active = state.opening;
   if (active && active->bound) {
-    auto       root       = il2cpp::GcHandle::Strong(active->controller.Get());
-    auto*      controller = root.Get<SettingsChoiceDrawerController>();
+    auto  root       = il2cpp::GcHandle::Strong(active->controller.Get());
+    auto* controller = root.Get<SettingsChoiceDrawerController>();
     if (!unity::Alive(controller) || !MatchesDrawer(controller, *active) || !IsPageVisitCurrent(active->visit))
       active.reset();
   } else if (active && now >= active->bind_deadline) {
@@ -447,14 +426,20 @@ void CompactChoiceFrame()
   }
 }
 
+// A removed override must not install a drawer callback on the shared base widget.
+template <class Owner, class Signature = void()> void* DrawerEntry(const char* name)
+{
+  const auto method = Owner::template Method<Signature>(name);
+  return method && method.Info()->klass == Owner::Raw() ? il2cpp::CheckedEntry(method) : nullptr;
+}
+
 bool InstallCompactChoiceDrawer()
 {
   auto& state = CompactChoice();
   using Token = DrawerCallbackToken::Class;
   using Row   = SettingsChoiceDrawerRow::Class;
   if (!SettingsSectionDirector::QualifiedQueryState() || !AddSettingsChoiceDrawerMethod()
-      || !SettingsChoiceDrawerData::Constructor()
-      || !Row::Method<SettingsChoiceDrawerData*()>("get_DropdownContext")
+      || !SettingsChoiceDrawerData::Constructor() || !Row::Method<SettingsChoiceDrawerData*()>("get_DropdownContext")
       || !Row::Method<void(SettingsChoiceDrawerData*)>("set_DropdownContext")
       || !SettingsChoiceDrawerWidget::Class::HasField<"_label", TextLocalizer*>()
       || !GenericButtonWidget::Class::HasField<"_mainText", TextLocalizer*>()
@@ -466,18 +451,14 @@ bool InstallCompactChoiceDrawer()
   using Widget     = SettingsChoiceDrawerWidget::Class;
   using Controller = SettingsChoiceDrawerController::Class;
   il2cpp::HookSet hooks("NativeSettingsChoiceDrawer");
-  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Widget::Method<void()>("OnDidBindContext")), CompactChoiceBind);
-  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Widget::Method<void()>("OnAboutToReleaseContext")), CompactChoiceRelease);
-  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Widget::Method<void()>("OnDropdownDrawerOptionSelected")),
-                  CompactChoiceClick);
-  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Controller::Method<void()>("OnDidBindCanvasContext")),
-                  CompactChoiceDrawerBind);
-  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Controller::Method<void()>("OnAboutToReleaseCanvasContext")),
-                  CompactChoiceDrawerRelease);
-  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Controller::Method<void(int32_t, int32_t)>("OnDrawerOptionSelected")),
+  IL2CPP_STAGE_AT(hooks, DrawerEntry<Widget>("OnDidBindContext"), CompactChoiceBind);
+  IL2CPP_STAGE_AT(hooks, DrawerEntry<Widget>("OnAboutToReleaseContext"), CompactChoiceRelease);
+  IL2CPP_STAGE_AT(hooks, DrawerEntry<Widget>("OnDropdownDrawerOptionSelected"), CompactChoiceClick);
+  IL2CPP_STAGE_AT(hooks, DrawerEntry<Controller>("OnDidBindCanvasContext"), CompactChoiceDrawerBind);
+  IL2CPP_STAGE_AT(hooks, DrawerEntry<Controller>("OnAboutToReleaseCanvasContext"), CompactChoiceDrawerRelease);
+  IL2CPP_STAGE_AT(hooks, (DrawerEntry<Controller, void(int32_t, int32_t)>("OnDrawerOptionSelected")),
                   CompactChoiceDrawerSelect);
-  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(GenericButtonWidget::Class::Method<void()>("SetWidgetData")),
-                  CompactChoiceLiteral);
+  IL2CPP_STAGE_AT(hooks, DrawerEntry<GenericButtonWidget::Class>("SetWidgetData"), CompactChoiceLiteral);
   if (!hooks.Commit())
     return false;
   state.thread = std::this_thread::get_id();
@@ -502,14 +483,14 @@ ChoiceDrawerAppend mod_settings::native::AppendChoiceDrawer(SettingsSectionDirec
   const auto add      = AddSettingsChoiceDrawerMethod();
   auto       buttons  = NewCompactChoiceButtons(choice);
   auto       receiver = il2cpp::GcHandle::Strong(il2cpp::New<DrawerCallbackToken>());
-  auto       drawer   = NewCompactChoiceData(buttons.Get<ChoiceButtons>(), receiver.Get<DrawerCallbackToken>());
+  auto       drawer   = NewCompactChoiceData(buttons.Get<SettingsChoiceButtons>(), receiver.Get<DrawerCallbackToken>());
   auto       query =
       il2cpp::GcHandle::Strong(settings_values_binding::DelegateFor(add, 3, director, CompactChoice().query.method()));
   auto  before = settings_pages_binding::Children(parent);
   auto* id     = il2cpp::NewString(choice.state().id());
   if (!drawer || !query || !before || !id)
     return ChoiceDrawerAppend::Unavailable;
-  const auto added = il2cpp::detail::TryInvoke<void>(add.Info(), settings, parent, id, drawer.Get(), query.Get());
+  const auto added = TryAddSettingsChoiceDrawer(add, settings, parent, id, drawer.Get(), query.Get());
   auto       after = settings_pages_binding::Children(parent);
   if (!after || after->size() < before->size())
     return ChoiceDrawerAppend::Failed;

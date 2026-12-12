@@ -232,7 +232,6 @@ struct SettingsTextEntrySurface {
         return false;
     }
     object.Reset();
-    owner.Reset();
     input.Reset();
     status.Reset();
     scroll.Reset();
@@ -409,6 +408,7 @@ struct SettingsTextEntrySurface {
     show(SubmitKeys, typing);
     show(StopTyping, typing);
     enable(AddKeys, dialog.can_add());
+    enable(DefaultKeys, !busy && dialog.can_restore());
     enable(UndoKeys, !busy && dialog.can_undo());
     enable(Save, dialog.can_save());
   }
@@ -429,7 +429,7 @@ struct SettingsTextEntrySurface {
         dialog.Click(Stop);
     } else if (index == AddKeys) {
       dialog.Click(Add);
-    } else if (index == DefaultKeys) {
+    } else if (index == DefaultKeys && dialog.can_restore()) {
       dialog.Click(UseDefault);
     } else if (index == UndoKeys) {
       dialog.Click(Undo);
