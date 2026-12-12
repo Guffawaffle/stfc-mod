@@ -602,6 +602,7 @@ struct ShipLabelScaleBinding {
   il2cpp::GcHandle widget;
   il2cpp::GcHandle transform;
   UiTransformScale scale;
+  bool             restore_pending = false;
 };
 auto& ship_label_scales          = *new std::unordered_map<NavigationFleetWidget*, ShipLabelScaleBinding>;
 float ship_label_last_multiplier = 1.0f;
@@ -635,13 +636,18 @@ float ShipLabelMultiplier()
   return UiScaleShipMultiplier(multiplier);
 }
 
-void ApplyShipLabelScale(ShipLabelScaleBinding& binding, float multiplier)
+bool ApplyShipLabelScale(ShipLabelScaleBinding& binding, float multiplier)
 {
   if (binding.scale.multiplier == multiplier)
-    return;
-  auto* transform = binding.transform.Get<unity::Transform>();
-  if (unity::Alive(transform))
-    WriteUiTransformScale(transform, binding.scale, multiplier);
+    return true;
+  auto*      transform = binding.transform.Get<unity::Transform>();
+  const auto alive     = unity::TryAlive(transform);
+  if (!alive)
+    return false;
+  if (!alive.value)
+    return true;
+  WriteUiTransformScale(transform, binding.scale, multiplier);
+  return binding.scale.multiplier == multiplier;
 }
 
 void ShipLabelScaleFrame()
@@ -654,9 +660,19 @@ void ShipLabelScaleFrame()
   if (std::exchange(ship_label_last_multiplier, multiplier) == multiplier && now < next_sweep)
     return;
   next_sweep = now + std::chrono::seconds(10);
-  std::erase_if(ship_label_scales, [](const auto& binding) { return !unity::Alive(binding.second.widget.Get()); });
-  for (auto& [widget, binding] : ship_label_scales)
-    ApplyShipLabelScale(binding, multiplier);
+  for (auto it = ship_label_scales.begin(); it != ship_label_scales.end();) {
+    auto&      binding = it->second;
+    const auto alive   = unity::TryAlive(binding.widget.Get());
+    if (alive && !alive.value)
+      binding.restore_pending = true;
+    if (binding.restore_pending && ApplyShipLabelScale(binding, 1.0f)) {
+      it = ship_label_scales.erase(it);
+      continue;
+    }
+    if (!binding.restore_pending && alive)
+      ApplyShipLabelScale(binding, multiplier);
+    ++it;
+  }
 }
 
 void ResetShipLabelScales()
@@ -852,13 +868,30 @@ void BindShipLabelScale(NavigationFleetWidget* widget)
 {
   if (!ship_label_scale_installed || !widget->Context())
     return;
-  auto existing = ship_label_scales.find(widget);
-  if (existing != ship_label_scales.end() && existing->second.widget.Get() == widget)
-    return;
 
   auto* transform = ShipNameplateTransform(widget);
   if (!unity::Alive(transform))
     return;
+  const auto existing = ship_label_scales.find(widget);
+  if (existing != ship_label_scales.end()) {
+    auto& binding = existing->second;
+    if (binding.transform.Get() == transform) {
+      // A pooled widget can bind the same plate again before a failed restore is retried.
+      if (binding.widget.Get() != widget) {
+        auto owner = il2cpp::GcHandle::Weak(widget);
+        if (!owner)
+          return;
+        binding.widget = std::move(owner);
+      }
+      binding.restore_pending = false;
+      ApplyShipLabelScale(binding, ShipLabelMultiplier());
+      return;
+    }
+    binding.restore_pending = true;
+    if (!ApplyShipLabelScale(binding, 1.0f))
+      return;
+    ship_label_scales.erase(existing);
+  }
   ShipLabelScaleBinding binding{il2cpp::GcHandle::Weak(widget), il2cpp::GcHandle::Weak(transform), {}};
   if (!binding.widget || !binding.transform)
     return;
@@ -873,9 +906,10 @@ void ReleaseShipLabelScale(NavigationFleetWidget* widget)
   const auto found = ship_label_scales.find(widget);
   if (found == ship_label_scales.end() || found->second.widget.Get() != widget)
     return;
-  auto binding = std::move(found->second);
-  ship_label_scales.erase(found);
-  ApplyShipLabelScale(binding, 1.0f);
+  auto& binding           = found->second;
+  binding.restore_pending = true;
+  if (ApplyShipLabelScale(binding, 1.0f))
+    ship_label_scales.erase(found);
 }
 
 UiScaleContext CurrentUiScaleContext()

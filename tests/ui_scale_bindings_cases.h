@@ -704,6 +704,22 @@ void UiScaleNativeCases(std::string_view mode)
                 && UiScaleNear(inner_root.transform.scale, {1, 1, 1})
                 && UiScaleNear(mission_marker.transform.scale, {3, 2, 1}),
             "a ship label edit resizes the four nameplate parts while preserving the widget and mission marker");
+    visual_throws = true;
+    setting       = .6f;
+    ShipLabelScaleFrame();
+    visual_throws = false;
+    Require(ship_label_scales.size() == 1 && nameplate_at_size(.75f * .5f),
+            "an unavailable Unity liveness observation preserves the nameplate's original scale");
+    label_root.transform.fail_read = true;
+    ReleaseShipLabelScale(label_widget);
+    Require(ship_label_scales.size() == 1 && nameplate_at_size(.75f * .5f),
+            "a failed unbind restore retains the nameplate's original scale");
+    setting = .8f;
+    ShipLabelScaleFrame();
+    Require(nameplate_at_size(.75f * .5f), "a pending restore does not apply new scale settings");
+    label_root.transform.fail_read = false;
+    BindShipLabelScale(label_widget);
+    Require(nameplate_at_size(.75f * .8f), "a rebind after a failed restore sizes from the original nameplate");
     ReleaseShipLabelScale(label_widget);
     Require(UiScaleNear(label_root.transform.scale, native_scale) && ship_label_scales.empty()
                 && warp_roots.size() == roots,
