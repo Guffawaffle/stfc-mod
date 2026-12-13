@@ -86,10 +86,12 @@ void Set(Bindings bindings) noexcept;
 
 // The native editor claims before reading raw input, and releases on acceptance, cancellation or page departure.
 // Tokens prevent a pooled editor's delayed cleanup from releasing its replacement. Game thread only.
+// Pause handles focus loss observed after the frame poll while retaining token ownership.
 using CaptureToken = std::uint64_t;
 CaptureToken ClaimCapture() noexcept;
 bool         CaptureOwnedBy(CaptureToken token) noexcept;
 bool         CaptureReady(CaptureToken token) noexcept;
+bool         PauseCapture(CaptureToken token) noexcept;
 bool         ReleaseCapture(CaptureToken token) noexcept;
 bool         CaptureBlocksShortcuts() noexcept;
 // Once per frame, after Key::Poll and before feature callbacks. Focus is application focus; held includes all

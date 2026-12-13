@@ -552,6 +552,9 @@ bool CaptureOwnedBy(CaptureToken token) noexcept
 bool CaptureReady(CaptureToken token) noexcept
 { return capture_guard.Ready(token); }
 
+bool PauseCapture(CaptureToken token) noexcept
+{ return capture_guard.Pause(token); }
+
 bool ReleaseCapture(CaptureToken token) noexcept
 { return capture_guard.Release(token); }
 

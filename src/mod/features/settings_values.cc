@@ -247,11 +247,16 @@ void ShowSliderBadge(SettingsSliderWidget* widget, const std::shared_ptr<Setting
     RestoreSliderBadge(badge);
 }
 
-void RestoreSliderLayout(SettingsSliderWidget* widget, SettingsSliderLayout& layout)
+void RestoreSliderLayout(SettingsSliderWidget* widget, SettingsSliderLayout& layout, bool keep_value = false)
 {
-  if (auto* value = layout.value.Get<unity::GameObject>(); unity::Alive(value)) {
-    value->SetActive(false);
-    unity::Destroy(value);
+  auto value_root = std::move(layout.value);
+  if (auto* value = value_root.Get<unity::GameObject>(); unity::Alive(value)) {
+    if (value->activeSelf())
+      value->SetActive(false);
+    if (!keep_value || value->activeSelf()) {
+      unity::Destroy(value);
+      value_root.Reset();
+    }
   }
   // A reused row can already be rebound. Only undo writes on its same live
   // components when they still carry the presentation values we set.
@@ -274,6 +279,8 @@ void RestoreSliderLayout(SettingsSliderWidget* widget, SettingsSliderLayout& lay
       track->SetAnchoredPosition({position.x, *layout.native_y});
   }
   layout = {};
+  if (keep_value)
+    layout.value = std::move(value_root);
 }
 
 void ReleaseSliderEdit(SettingsSliderEdit& edit)
@@ -335,7 +342,8 @@ void PlaceSliderEdit(SettingsSliderWidget* widget, const std::shared_ptr<Setting
   using namespace settings_text_entry_binding;
   auto&       edit          = view->slider_edit;
   auto*       side          = view->slider_layout.value.Get<unity::GameObject>();
-  auto*       text          = unity::Alive(side) ? side->GetComponent<unity::TextMeshProUGUI>() : nullptr;
+  const bool  side_active   = unity::Alive(side) && side->activeSelf();
+  auto*       text          = side_active ? side->GetComponent<unity::TextMeshProUGUI>() : nullptr;
   auto*       number        = text ? static_cast<unity::TMP_Text*>(text) : SliderText(widget->ValueLabel());
   auto*       transform     = number ? number->transform() : nullptr;
   auto*       target        = transform ? transform->As<unity::RectTransform>() : nullptr;
@@ -439,7 +447,7 @@ void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<Settin
   const auto  to     = parent->InverseTransformPoint(row->TransformPoint(middle));
   const float rise   = to.y - from.y;
   if (!std::isfinite(width) || !std::isfinite(rise) || width < 2.0f * font) {
-    RestoreSliderLayout(widget, layout); // Keep the native layout on a crowded row.
+    RestoreSliderLayout(widget, layout, /*keep_value=*/true);
     return;
   }
 
@@ -456,7 +464,6 @@ void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<Settin
       RestoreSliderLayout(widget, layout);
       return;
     }
-    number->SetFont(font_asset);
     number->SetAlignment(static_cast<unity::TMP_Text::Alignment>(0x204)); // TextMeshPro MiddleRight
     number->SetEnableWordWrapping(false);
     number->SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
@@ -475,12 +482,18 @@ void PlaceSliderValue(SettingsSliderWidget* widget, const std::shared_ptr<Settin
     return;
   }
 
+  if (number->font() != font_asset)
+    number->SetFont(font_asset);
   number->SetFontSize(font);
   number->SetText(editable ? "<u>" + view->value_text + "</u>" : view->value_text);
   const auto preferred = number->TryCall<"get_preferredWidth", float>();
-  if (!preferred || !std::isfinite(preferred.value) || preferred.value <= 0 || preferred.value > width
-      || !SameValue(widget, view)) {
+  if (!preferred || !std::isfinite(preferred.value) || preferred.value <= 0 || !SameValue(widget, view)) {
     RestoreSliderLayout(widget, layout);
+    return;
+  }
+  if (preferred.value > width) {
+    // Reuse the inactive label on the next measurement as the text or row width changes.
+    RestoreSliderLayout(widget, layout, /*keep_value=*/true);
     return;
   }
   layout.native_text = il2cpp::GcHandle::Weak(native);
