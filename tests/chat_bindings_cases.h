@@ -23,6 +23,82 @@ void ChatNativePlayNotificationSound(const NotificationAudioCue&, std::optional<
 
 namespace
 {
+void KeyboardConfirmSubmitNativeCases()
+{
+  using namespace unity;
+  ChatMessageListLocalViewController chat{};
+  auto*                              popup = reinterpret_cast<KeyboardConfirmHandler*>(&event_system);
+  auto*                              text  = il2cpp::NewString("fixture message");
+  const InputActionCallbackContext   context{&selected_object, 23};
+  int                                confirms = 0, submits = 0;
+  const auto                         confirm = [&] {
+    KeyboardConfirmHandler_OnConfirmPerformed_Hook(
+        [&](auto* receiver, InputActionCallbackContext received) {
+          Require(receiver == popup && received.state == context.state && received.action_index == context.action_index,
+                  "the popup callback receives its original receiver and context");
+          ++confirms;
+        },
+        popup, context);
+  };
+  const auto submit = [&] {
+    ChatMessageListLocalViewController_OnSubmit_Hook(
+        [&](auto* receiver, Il2CppString* message) {
+          Require(receiver == &chat && message == text, "chat forwards the original receiver and text");
+          ++submits;
+          selected            = nullptr;
+          input_field_focused = false;
+          confirm();
+        },
+        &chat, text);
+  };
+
+  for (const bool confirm_first : {false, true}) {
+    ++input_frame;
+    confirms = submits  = 0;
+    selected            = &selected_object;
+    input_field_focused = true;
+    any_held = any_down = false;
+    held_keys.fill(false);
+    down_keys.fill(false);
+    if (confirm_first)
+      confirm();
+    submit();
+    confirm();
+    Require(submits == 1 && confirms == 0, "chat submit reserves confirmation before and after focus clears");
+
+    any_down                                  = true;
+    down_keys[std::to_underlying(KeyCode::A)] = true;
+    Key::Poll();
+    Require(Key::Down(KeyCode::A), "early chat and popup callbacks leave normal keyboard polling alone");
+
+    ++input_frame;
+    confirm();
+    Require(confirms == 1, "the next frame restores ordinary popup confirmation before the legacy poll");
+  }
+
+  ++input_frame;
+  Key::Poll();
+  Require(!Key::IsInputFocused(), "the shortcut snapshot starts with no text focus");
+  selected            = &selected_object;
+  input_field_focused = true;
+  confirm();
+  Require(confirms == 1, "confirmation sees focus acquired after the shortcut poll");
+  Require(!Key::IsInputFocused(), "the fresh popup check leaves the shortcut snapshot alone");
+
+  ++input_frame;
+  fleet_native_capture                           = true;
+  down_keys[std::to_underlying(KeyCode::Return)] = true;
+  submit();
+  submit();
+  fleet_native_capture = false;
+  Key::Poll();
+  Require(Key::IsInputFocused(), "repeated early submits preserve the first focus observation for shortcuts");
+  ++input_frame;
+  Key::Poll();
+  Require(!Key::IsInputFocused(), "the next shortcut frame reads current focus");
+  std::cout << "Chat submit and popup confirmation order, focus changes and keyboard polling passed\n";
+}
+
 struct ChatNativeReference {
   Il2CppObject  header;
   Il2CppObject* value = nullptr;

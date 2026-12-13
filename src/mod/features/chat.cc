@@ -217,18 +217,18 @@ void ChatMessageListLocalViewController_OnSubmit_Hook(auto original, ChatMessage
 {
   bool submit_down = false, capture = true, keys_observed = false, reconciled = false;
   try {
-    unity::Key::Poll();
-    // Poll can leave an old cache when frame-count observation is unavailable. Query the engine's current edge
-    // directly, matching the native submit gate, rather than treating an old cached Return as this user's intent.
+    // The selection repair still requires a physical key edge, matching the native chat send gate.
     submit_down =
         unity::Input::GetKeyDown(unity::KeyCode::Return) || unity::Input::GetKeyDown(unity::KeyCode::KeypadEnter);
     capture       = Shortcut::CaptureBlocksShortcuts();
     keys_observed = true;
-    // Native submit can clear text selection before the popup's keyboard-confirm callback runs. Preserve this
-    // frame's text ownership so that the same Enter does not also confirm the window behind side chat.
-    if (submit_down)
-      (void)unity::Key::IsInputFocused();
   } catch (...) {
+  }
+  try {
+    // Native submit and the popup action can share a frame even when legacy input misses the Enter edge.
+    unity::Key::TextInputSubmitted(keys_observed && submit_down);
+  } catch (...) {
+    // Focus observation must leave the selection repair and native callback available.
   }
 #ifdef _MODDBG
   const auto trace = ObserveChatSubmit(_this);

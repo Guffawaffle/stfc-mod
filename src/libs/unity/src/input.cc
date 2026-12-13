@@ -22,8 +22,13 @@ namespace
                                                    KeyCode::RightAlt,     KeyCode::RightControl, KeyCode::RightShift,
                                                    KeyCode::AltGr,        KeyCode::LeftCommand,  KeyCode::LeftWindows,
                                                    KeyCode::RightCommand, KeyCode::RightWindows};
-  std::atomic<uint64_t> navigation_mouse_revision{1};
+  std::atomic<uint64_t>                 navigation_mouse_revision{1};
   std::atomic<Key::NavigationMousePoll> navigation_mouse_poll{nullptr};
+  int32_t                               text_input_frame = -1;
+  struct SubmitFocus {
+    int32_t                  number = -1;
+    il2cpp::CallResult<bool> focused;
+  } submit_focus;
   // On an idle frame anyKey is false and no key is asked about at all; otherwise each key is one internal call.
   // The optional members cache a read for the rest of the frame.
   struct Frame {
@@ -103,6 +108,13 @@ namespace
     const auto focused = field.value->TryCall<"get_isFocused", bool>();
     return focused ? std::optional{focused.value} : std::nullopt;
   }
+
+  il2cpp::CallResult<bool> ReadInputFocus()
+  {
+    const auto event_system = EventSystem::Class::TryCall<"get_current", EventSystem*>();
+    const auto focus        = event_system ? InputFocused(event_system.value) : std::nullopt;
+    return focus ? il2cpp::CallResult<bool>{true, *focus} : il2cpp::CallResult<bool>{};
+  }
 } // namespace
 
 namespace Key
@@ -121,6 +133,8 @@ namespace Key
     const bool consecutive = frame.number >= 0 && frame.number == number - 1;
 #endif
     frame = {.number = number, .any_held = Input::anyKey(), .any_down = Input::anyKeyDown()};
+    if (submit_focus.number == number)
+      frame.focused = submit_focus.focused;
 #if _WIN32
     PollWindowsModifierReleases(consecutive);
 #endif
@@ -199,12 +213,36 @@ namespace Key
 
   il2cpp::CallResult<bool> TryIsInputFocused()
   {
-    if (!frame.focused) {
-      const auto event_system = EventSystem::Class::TryCall<"get_current", EventSystem*>();
-      const auto focus        = event_system ? InputFocused(event_system.value) : std::nullopt;
-      frame.focused           = focus ? il2cpp::CallResult<bool>{true, *focus} : il2cpp::CallResult<bool>{};
-    }
+    if (!frame.focused)
+      frame.focused = ReadInputFocus();
     return *frame.focused;
+  }
+
+  void TextInputSubmitted(bool physical)
+  {
+    const int32_t number = Time::frameCount();
+    text_input_frame     = number;
+    if (!physical || number < 0)
+      return;
+    // A physical Enter previously seeded the shortcut focus cache. Preserve that observation without sampling
+    // the rest of the keyboard ahead of the normal poll.
+    if (frame.number == number)
+      (void)TryIsInputFocused();
+    else if (submit_focus.number != number)
+      submit_focus = {.number = number, .focused = ReadInputFocus()};
+  }
+
+  il2cpp::CallResult<bool> CheckInputFocus(int32_t frame_number)
+  {
+    if (frame_number < 0)
+      return {};
+    const auto cached = frame.focused.value_or(il2cpp::CallResult<bool>{});
+    if (text_input_frame == frame_number || (frame.number == frame_number && cached && cached.value))
+      return {true, true};
+    const auto focus = ReadInputFocus();
+    if (focus && focus.value)
+      text_input_frame = frame_number;
+    return focus;
   }
 
   il2cpp::CallResult<bool> ClearInputFocus()
@@ -215,8 +253,11 @@ namespace Key
     if (focus) {
       if (!*focus)
         cleared = {true, false};
-      else if (event_system.value->TryCall<"SetSelectedGameObject", void(GameObject*)>(nullptr))
-        cleared = {true, true};
+      else {
+        text_input_frame = Time::frameCount();
+        if (event_system.value->TryCall<"SetSelectedGameObject", void(GameObject*)>(nullptr))
+          cleared = {true, true};
+      }
     }
     // Selection callbacks can focus another field. Re-read the actual focus on the next query this frame.
     frame.focused.reset();

@@ -511,6 +511,11 @@ namespace Key
   bool IsInputFocused();
   // The same frame-cached observation, preserving unavailable versus a known focus value.
   il2cpp::CallResult<bool> TryIsInputFocused();
+  // A submit can clear focus before another callback sees the same key. A physical submit also preserves
+  // the focus observation for ordinary shortcuts when their poll runs later.
+  void TextInputSubmitted(bool physical);
+  // Respect text ownership already seen this frame. Otherwise check live focus without polling legacy keys.
+  il2cpp::CallResult<bool> CheckInputFocus(int32_t frame_number);
   // Takes keyboard focus away from the focused input field. Unity UI only does this on a click elsewhere.
   // Unavailable focus or a failed clear is failure; success/false means no focused field, success/true means a
   // clear-selection invocation succeeded. A successful invocation does not establish observed blur.

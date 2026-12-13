@@ -398,10 +398,12 @@ void ShortcutsManager_InitializeActions_Hook(auto original, ShortcutsManager* _t
 void KeyboardConfirmHandler_OnConfirmPerformed_Hook(auto original, KeyboardConfirmHandler* _this,
                                                     unity::InputActionCallbackContext context)
 {
-  unity::Key::Poll();
-  if (Shortcut::CaptureBlocksShortcuts() || unity::Key::IsInputFocused())
+  if (Shortcut::CaptureBlocksShortcuts())
     return;
-  original(_this, context);
+  // The original invokes the popup click. A failed focus read cannot authorize it.
+  const auto focus = unity::Key::CheckInputFocus(unity::Time::frameCount());
+  if (focus && !focus.value)
+    original(_this, context);
 }
 
 bool InstallKeyboardConfirm()

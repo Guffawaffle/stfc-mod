@@ -2599,6 +2599,7 @@ try {
   }
   if (argc == 2 && std::string_view(argv[1]) == "keyboard-confirm-focus") {
     KeyboardConfirmFocusNativeCases();
+    KeyboardConfirmSubmitNativeCases();
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "chat-focus-unavailable") {
