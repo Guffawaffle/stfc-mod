@@ -42,6 +42,7 @@ enum class Network {
 std::filesystem::path    game;
 std::atomic<Network>     network     = Network::Full;
 std::atomic_bool         hold_lookup = false, allow_lookup = true, hold_reinstall = false, allow_reinstall = true;
+std::atomic_bool         incomplete_install = false;
 std::atomic_int          observations = 0, reinstalls = 0, backups = 0, network_calls = 0;
 std::atomic_int          shortcut_repairs = 0, profile_repairs = 0;
 std::string              interrupted_id;
@@ -257,8 +258,8 @@ InstallationObservation ObserveInstallation(const std::filesystem::path& directo
           fixture::backup_available ? fixture::restore_version : "",
           fixture::local_test_build};
 }
-std::string ReinstallRelease(const std::filesystem::path& directory, std::string_view bytes, const Package& package,
-                             bool newer_only)
+MaintenanceResult ReinstallRelease(const std::filesystem::path& directory, std::string_view bytes,
+                                   const Package& package, bool newer_only)
 {
   fixture::Check(directory == fixture::game && bytes == "signed-fixture-payload",
                  "Frontend admitted an unintended installation or payload.");
@@ -270,8 +271,10 @@ std::string ReinstallRelease(const std::filesystem::path& directory, std::string
   ++fixture::reinstalls;
   while (fixture::hold_reinstall && !fixture::allow_reinstall)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  return fixture::hold_reinstall ? "Installation cancelled. Your games are still open."
-                                 : "Installed " + package.version;
+  if (fixture::incomplete_install)
+    return {.message = package.version + " is installed. Some games may still be closed.", .changed = true, .ok = false};
+  return fixture::hold_reinstall ? MaintenanceResult{"Update cancelled.", false, true}
+                                 : MaintenanceResult{package.version + " is installed.", true};
 }
 bool ShowMaintenance()
 { return false; }
@@ -291,7 +294,7 @@ bool MaintenanceRequiresHandoff()
 { return fixture::needs_handoff; }
 void AwaitMaintenanceHostExit(uint32_t, uint64_t)
 { ++fixture::waits; }
-std::string RestoreMaintenanceBackup(const std::filesystem::path& game, std::string_view identity)
+MaintenanceResult RestoreMaintenanceBackup(const std::filesystem::path& game, std::string_view identity)
 {
   fixture::Check(
       game == fixture::game
@@ -300,7 +303,9 @@ std::string RestoreMaintenanceBackup(const std::filesystem::path& game, std::str
   ++fixture::backups;
   while (fixture::hold_backup && !fixture::allow_backup)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  return "Installation cancelled. Your mod hasn't changed.";
+  if (fixture::incomplete_install)
+    return {.message = "The saved version is installed. The update window couldn’t finish.", .changed = true, .ok = false};
+  return {"Update cancelled.", false, true};
 }
 std::vector<RecoveryInfo> LocalMaintenanceBackups(const std::filesystem::path& directory)
 {
@@ -464,8 +469,14 @@ void Commands()
   Check(reply.code == 0 && reply.value["changed"] == true && reinstalls == 3 && last_tag == "v2.6.2",
         "Explicit same-version reinstall was incorrectly blocked by update monotonicity.");
   Check(!last_newer_only, "Explicit reinstall incorrectly requested automatic-update monotonicity.");
+  incomplete_install = true;
+  reply              = Command(L"--reinstall v2.6.2 --json");
+  incomplete_install = false;
+  Check(reply.code != 0 && reply.value["ok"] == false && reply.value["changed"] == true
+            && reply.value["cancelled"] == false && reply.value.contains("error"),
+        "Reinstall must report an incomplete restart separately from the installed change.");
   observed_state         = "unavailable";
-  const auto final_calls = network_calls.load();
+  const auto final_calls = network_calls.load(), final_reinstalls = reinstalls.load();
   reply                  = Command(L"--status --json");
   Check(reply.code != 0 && reply.value["ok"] == false && network_calls == final_calls,
         "Unavailable installation state was reported as healthy or triggered network access.");
@@ -473,7 +484,7 @@ void Commands()
   for (const auto& arguments : {std::wstring(L"--status --json --json"), std::wstring(4100, L'x') + L" --json",
                                 std::wstring(L"--status ") + wchar_t(0xd800) + L" --json"}) {
     reply = Command(arguments);
-    Check(reply.code != 0 && reply.value["ok"] == false && reinstalls == 3 && network_calls == final_calls,
+    Check(reply.code != 0 && reply.value["ok"] == false && reinstalls == final_reinstalls && network_calls == final_calls,
           "Malformed CLI syntax escaped structured refusal or reached network/package work.");
   }
 }
@@ -573,6 +584,12 @@ void RecoveryCommands()
   reply = Command(L"--restore-backup " + std::wstring(64, L'a') + L" --json");
   Check(reply.code == 0 && backups == restores + 1 && network_calls == calls,
         "Explicit local backup restore depended on online release discovery.");
+  incomplete_install = true;
+  reply              = Command(L"--restore-backup " + std::wstring(64, L'a') + L" --json");
+  incomplete_install = false;
+  Check(reply.code != 0 && reply.value["ok"] == false && reply.value["changed"] == true
+            && reply.value["cancelled"] == false && reply.value.contains("error"),
+        "Backup restore must report an incomplete outcome after the installed change.");
   reply = Command(L"--repair-shortcuts --json");
   Check(reply.code != 0 && shortcut_repairs == 0, "Shortcut repair ran without explicit confirmation.");
   reply = Command(L"--repair-shortcuts --confirm --json");
@@ -596,18 +613,28 @@ void RecoveryCommands()
     Check(row != snapshot.choices.end() && !row->confirmation.empty(), "A recovery row lacks its explicit review.");
     return options.install(*row, [] { return false; });
   };
-  const auto offline_calls = network_calls.load();
+  const auto offline_calls = network_calls.load(), offline_restores = backups.load();
   invoke(std::string("local-backup:") + std::string(64, 'b'));
   options.secondary_action(snapshot.secondary_action_key, [] { return false; });
-  Check(backups == restores + 2 && shortcut_repairs == 2 && profile_repairs == 1 && network_calls == offline_calls,
+  Check(backups == offline_restores + 1 && shortcut_repairs == 2 && profile_repairs == 1 && network_calls == offline_calls,
         "A local recovery row fetched online release data or lost its backend dispatch.");
+  incomplete_install = true;
+  bool displayed_incomplete = false;
+  try {
+    invoke(std::string("local-backup:") + std::string(64, 'b'));
+  } catch (const std::runtime_error& error) {
+    displayed_incomplete = std::string_view(error.what()).starts_with("The saved version is installed.");
+  }
+  incomplete_install = false;
+  Check(displayed_incomplete, "The shared panel must display the partial install as a failure with recovery guidance.");
   needs_handoff             = true;
   const auto before_handoff = handoffs.load();
+  const auto before_restore = backups.load();
   reply                     = Command(L"--restore-backup " + std::wstring(64, L'a') + L" --json");
   Check(reply.code == 0 && reply.value["started"] == true && reply.value["installed"] == false
             && handoffs == before_handoff + 1
             && relayed_arguments == L"--restore-backup " + std::wstring(64, L'a') + L" --json"
-            && backups == restores + 2,
+            && backups == before_restore,
         "Installed-DLL local restore did not release its mapping through retained-host handoff.");
   needs_handoff    = false;
   retained_backups = false;

@@ -202,13 +202,22 @@ int Cases(int argc, char** argv)
   rejects([&] { VerifyComments(L"stfc-identity-v1;build=github:", released); });
   const std::wstring nonce(32, L'a');
   const std::string  consent_nonce(32, 'a'), candidate_hash(64, 'b');
-  assert(!HelperReady("WAIT " + consent_nonce, consent_nonce, candidate_hash));
-  assert(!HelperReady("REVIEW " + consent_nonce, consent_nonce, candidate_hash));
-  assert(HelperReady("READY " + consent_nonce + " " + candidate_hash, consent_nonce, candidate_hash));
-  for (const auto& reply : {"CANCEL " + consent_nonce, "WAIT " + std::string(32, 'c'),
-                            "READY " + consent_nonce + " " + std::string(64, 'c'),
+  assert(HelperReviewReply("WAIT " + consent_nonce, consent_nonce, candidate_hash, true) == ReviewOutcome::Waiting);
+  assert(HelperReviewReply("REVIEW " + consent_nonce, consent_nonce, candidate_hash, true) == ReviewOutcome::Presented);
+  assert(HelperReviewReply("READY " + consent_nonce + " " + candidate_hash, consent_nonce, candidate_hash, true)
+         == ReviewOutcome::Accepted);
+  assert(HelperReviewReply("CANCEL " + consent_nonce, consent_nonce, candidate_hash, true)
+         == ReviewOutcome::Unconfirmed);
+  assert(HelperReviewReply("EXISTING " + consent_nonce, consent_nonce, candidate_hash, true)
+         == ReviewOutcome::Existing);
+  assert(HelperReviewReply("DECLINED " + consent_nonce, consent_nonce, candidate_hash, true)
+         == ReviewOutcome::Cancelled);
+  assert(HelperReviewReply("FAILED " + consent_nonce, consent_nonce, candidate_hash, true) == ReviewOutcome::Failed);
+  rejects([&] { (void)HelperReviewReply("EXISTING " + consent_nonce, consent_nonce, candidate_hash, false); });
+  for (const auto& reply : {"EXISTING " + std::string(32, 'c'), "DECLINED " + consent_nonce + " extra",
+                            "WAIT " + std::string(32, 'c'), "READY " + consent_nonce + " " + std::string(64, 'c'),
                             "READY " + consent_nonce + " " + candidate_hash + " extra", std::string("READY")})
-    rejects([&] { (void)HelperReady(reply, consent_nonce, candidate_hash); });
+    rejects([&] { (void)HelperReviewReply(reply, consent_nonce, candidate_hash, true); });
   assert(ParseHostRequest(nonce + L" 123 456").parent == 123);
   for (const auto* input : {L"", L"../stage 123 456", L"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 01 456",
                             L"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 123 456 extra"})
@@ -228,7 +237,7 @@ int Cases(int argc, char** argv)
   rejects([] { RelaunchArguments({"prime.exe", "-logFile"}); });
   rejects([] { ValidateRelaunchArguments({"-logFile", "first.log", "-logFile", "second.log"}); });
   rejects([] { ValidateRelaunchArguments({"-logFile", "bad\npath"}); });
-  assert(!Staged() && !ApplyStaged().empty());
+  assert(!Staged() && ApplyStaged().outcome == ReviewOutcome::Failed);
   assert(!VerifyAndStage({}, released).empty() && !Staged());
   assert(InspectRecovery().version.empty());
   assert(!StageRecovery("not-a-confirmation-identity").empty());

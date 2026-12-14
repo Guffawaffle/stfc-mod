@@ -436,12 +436,30 @@ int main()
     state.windows = true;
     Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::Download,
           "eligible Windows releases offer the download execution path");
+    state.operation_status = "Ready";
+    Check(DecidePrimaryUpdate(state).presentation.button == "Download",
+          "an earlier maintenance action does not turn a fresh download into a retry");
+    state.download_failed = true;
+    Check(DecidePrimaryUpdate(state).presentation.button == "Try again", "a failed download offers a retry");
+    state.download_failed = false;
+    state.operation_status.clear();
     state.channel = Channel::Dev;
     Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::ViewRelease,
           "DEV updates offer manual release viewing rather than a guaranteed download refusal");
     state.staged = true;
+    state.staged_version = "2.6.0";
     Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::Restart,
           "an immutable staged package takes precedence over a later subscription");
+    Check(DecidePrimaryUpdate(state).presentation.value == "2.5.0 → 2.6.0 · Ready to install",
+          "the update row distinguishes installed and staged versions");
+    state.existing_review = true;
+    Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::ShowReview
+              && DecidePrimaryUpdate(state).presentation.value == "2.5.0 · Another window is open",
+          "a duplicate reveals a same-installation window without a claim about its purpose or target");
+    state.existing_review  = false;
+    state.operation_status = "Update cancelled";
+    Check(DecidePrimaryUpdate(state).presentation.button == "Install update",
+          "a cancelled review leaves the verified update ready for another review");
     state.checking = true;
     Check(!DecidePrimaryUpdate(state).presentation.actionable(), "checking cannot issue another command");
     state.closing = true;
