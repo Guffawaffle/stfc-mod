@@ -141,19 +141,20 @@ Both tables retain publication, channel and no-backwards-movement validation.
 The legacy v1 feed remains separate. This lets older clients update through
 2.6.2 to the latest package without a manual installation.
 
-Players can check from **Settings → Mod Settings → Updates**. The first updater
-release always follows **Release** (stable versions), with channel controls hidden.
-Existing saved preferences are retained but inactive. The default-off build option
-`-Dupdate-channel-selection=true` restores selection in both the mod and Mac launcher.
-With selection enabled, **Pre-release** includes
-stable versions and previews, whichever is newer, so an older preview still
-receives the final release. Selecting another channel never silently downgrades
-the installed version. Windows saves this choice in `[ui] mod_update_channel`;
-on Mac, the launcher owns the choice and the in-game checker follows it.
+Players can check from **Settings → Mod Settings → Updates**. By default,
+the updater offers stable releases. Turn on **Include pre-release** to
+also check for signed previews. The Mac launcher and the in-game Updates
+menu share this preference.
 
-Manual and optional daily checks use that subscription. Windows offers
-**Download**, then **Restart** after verification. Mac installs the complete
-signed app through the launcher's **Mod update** panel. **View release**
+Manual and optional daily checks require a higher logical version than the
+installed version and a publication time at least as recent as the installed
+release. A final release can replace a preview of the same base version when
+it meets both conditions. Turning previews off keeps the installed version
+until an eligible stable release is available. **Update & Repair** still lets
+you deliberately choose a version.
+
+Windows offers **Download**, then **Restart** after verification. Mac installs
+the complete signed app through the launcher's **Mod update** panel. **View release**
 opens the release notes in the browser. A manual or automatic check can show
 the mod badge across from the level on the HUD portrait. The mod icon in your
 **Player Profile** opens **Updates** while an update is flagged and opens

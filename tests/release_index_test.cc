@@ -1,6 +1,8 @@
-#include "release_index.h"
+#include "release_publication.h"
 
 #include <cassert>
+#include <map>
+#include <vector>
 
 int main()
 {
@@ -117,6 +119,88 @@ int main()
   assert(RestoreCheck("v2.6.0-rc.1", *rc, Channel::Pre).status == CheckStatus::Current);
   assert(RestoreCheck("v2.5.0", *rc, Channel::Release).status == CheckStatus::Current);
   assert(RestoreCheck("v2.6.0-rc.10", *stable, Channel::Release).status == CheckStatus::Idle);
+
+  // The ordinary updater checks the exact installed and candidate publication dates.
+  assert(stable->tag == "v2.5.0" && rc->tag == "v2.6.0-rc.2");
+  const auto dated_feed = feed("v2.6.0", "v2.7.0-rc.1").dump();
+  std::map<std::string_view, std::string> dates{{"v2.5.0", "2026-12-14T10:00:00Z"},
+                                              {"v2.6.0", "2026-12-14T10:00:00Z"},
+                                              {"v2.7.0-rc.1", "2026-12-13T23:59:59Z"}};
+  std::vector<std::pair<std::string, Channel>> lookups;
+  const auto publication = [&](std::string_view tag, Channel track) -> std::optional<std::string> {
+    lookups.emplace_back(tag, track);
+    const auto date = dates.find(tag);
+    if (date == dates.end())
+      return {};
+    const nlohmann::json release{{"tag_name", tag}, {"draft", false}, {"prerelease", track == Channel::Pre},
+                                 {"published_at", date->second}};
+    return ReadReleasePublication(release.dump(), tag, track);
+  };
+  const auto dated_stable = CheckPublishedIndex(dated_feed, *stable, Channel::Pre, publication);
+  assert(dated_stable.status == CheckStatus::Available && dated_stable.tag == "v2.6.0" && dated_stable.publication);
+  assert((lookups == std::vector<std::pair<std::string, Channel>>{
+                         {"v2.5.0", Channel::Release}, {"v2.7.0-rc.1", Channel::Pre}, {"v2.6.0", Channel::Release}}));
+  dates["v2.7.0-rc.1"] = "2026-12-14T11:00:00Z";
+  lookups.clear();
+  const auto dated_preview = CheckPublishedIndex(dated_feed, *stable, Channel::Pre, publication);
+  assert(dated_preview.status == CheckStatus::Available && dated_preview.tag == "v2.7.0-rc.1" && lookups.size() == 2);
+  lookups.clear();
+  assert(CheckPublishedIndex(dated_feed, *stable, Channel::Release, publication).tag == "v2.6.0");
+  assert(lookups.size() == 2 && lookups.back().first == "v2.6.0");
+  const auto higher_installed = IdentifyRelease("2.7.0 · Release");
+  assert(higher_installed);
+  lookups.clear();
+  assert(CheckPublishedIndex(dated_feed, *higher_installed, Channel::Pre, publication).status == CheckStatus::Current);
+  assert(lookups.empty());
+  dates["v2.6.0-rc.2"] = "2026-12-14T10:00:00Z";
+  assert(CheckPublishedIndex(rc_final.dump(), *rc, Channel::Release, publication).tag == "v2.6.0");
+  dates["v2.6.0"] = "2026-12-13T23:00:00Z";
+  assert(CheckPublishedIndex(dated_feed, *stable, Channel::Release, publication).status == CheckStatus::Current);
+  dates["v2.6.0"] = "2026-12-14T12:00:00Z";
+  dates.erase("v2.7.0-rc.1");
+  assert(CheckPublishedIndex(dated_feed, *stable, Channel::Pre, publication).tag == "v2.6.0");
+  dates["v2.6.0"] = "2026-02-30T00:00:00Z";
+  assert(CheckPublishedIndex(dated_feed, *stable, Channel::Pre, publication).status == CheckStatus::Failed);
+  dates.erase("v2.5.0");
+  lookups.clear();
+  assert(CheckPublishedIndex(dated_feed, *stable, Channel::Pre, publication).status == CheckStatus::Failed);
+  assert(lookups.size() == 1 && lookups.front().first == stable->tag);
+
+  // A duplicate legacy tag is checked once, using the stable track.
+  const auto duplicate_track = feed("v1.1.9.5-guffa.10", "v1.1.9.5-guffa.10");
+  dates[release->tag] = "2026-12-14T10:00:00Z";
+  lookups.clear();
+  assert(CheckPublishedIndex(duplicate_track.dump(), *release, Channel::Pre, publication).status == CheckStatus::Failed);
+  assert((lookups == std::vector<std::pair<std::string, Channel>>{
+                         {release->tag, Channel::Release}, {"v1.1.9.5-guffa.10", Channel::Release}}));
+
+  const nlohmann::json published_release{{"tag_name", "v2.7.0-rc.1"}, {"draft", false}, {"prerelease", true},
+                                         {"published_at", "2028-02-29T00:00:00Z"}};
+  assert(ReadReleasePublication(published_release.dump(), "v2.7.0-rc.1", Channel::Pre) == "2028-02-29T00:00:00Z");
+  assert(!ReadReleasePublication(published_release.dump(), "v2.7.0-rc.2", Channel::Pre));
+  assert(!ReadReleasePublication(published_release.dump(), "v2.7.0-rc.1", Channel::Release));
+  auto unavailable_release = published_release;
+  unavailable_release["draft"] = true;
+  assert(!ReadReleasePublication(unavailable_release.dump(), "v2.7.0-rc.1", Channel::Pre));
+  unavailable_release = published_release;
+  unavailable_release["published_at"] = nullptr;
+  unavailable_release["created_at"] = published_release["published_at"];
+  assert(!ReadReleasePublication(unavailable_release.dump(), "v2.7.0-rc.1", Channel::Pre));
+  assert(!ReadReleasePublication(std::string(max_release_publication_bytes + 1, ' '), "v2.7.0-rc.1", Channel::Pre));
+
+  const auto saved_preview = SavePublishedCheck(dated_preview, *stable);
+  assert(RestorePublishedCheck(saved_preview, *stable, Channel::Pre).tag == dated_preview.tag);
+  assert(RestorePublishedCheck(saved_preview, *stable, Channel::Release).status == CheckStatus::Idle);
+  assert(RestorePublishedCheck(saved_preview, *rc, Channel::Pre).status == CheckStatus::Idle);
+  assert(RestorePublishedCheck(dated_preview.tag, *stable, Channel::Pre).status == CheckStatus::Idle);
+  auto altered_receipt = saved_preview;
+  altered_receipt["available_published_at"] = "2026-12-14T09:59:59Z";
+  assert(RestorePublishedCheck(altered_receipt, *stable, Channel::Pre).status == CheckStatus::Idle);
+  altered_receipt = saved_preview;
+  altered_receipt.erase("installed_published_at");
+  assert(RestorePublishedCheck(altered_receipt, *stable, Channel::Pre).status == CheckStatus::Idle);
+  assert(RestorePublishedCheck(SavePublishedCheck({CheckStatus::Current, {}}, *stable), *stable, Channel::Pre).status
+         == CheckStatus::Current);
 
   auto optional_pre = feed("v2.6.0", "");
   assert(CheckIndex(optional_pre.dump(), *stable, Channel::Pre).tag == "v2.6.0");

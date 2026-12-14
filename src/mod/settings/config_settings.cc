@@ -984,28 +984,39 @@ void RegisterConfigSettings(PageCatalog& catalog)
   update_action->invoke   = [](size_t) { mod_updates::RunPrimaryUpdateAction(); };
   catalog.AddAction("community_mod.updates", *update_action);
   if constexpr (mod_updates::kChannelSelectionEnabled) {
+    constexpr auto label = "Include pre-release";
+    constexpr auto help  = "Include previews when checking for updates. Offers must be newer than your installed "
+                           "version and published on or after it.";
 #if __APPLE__
-    auto update_channel      = Keep<ActionSetting>();
-    update_channel->identity = "community_mod.updates.channel";
-    update_channel->label    = "Update channel";
-    update_channel->read     = [](size_t) {
-      return ActionSetting::Presentation{"Update channel", "", "Choose in Mac launcher", false};
-    };
-    catalog.AddAction("community_mod.updates", *update_channel);
+    Definition preference{
+        "community_mod.updates.include_pre_release", label,
+        [] {
+          return mod_updates::ChannelSelectionAvailable()
+                     ? ReadResult::Known(mod_updates::SelectedChannel() == mod_updates::Channel::Pre, 1)
+                     : ReadResult{};
+        },
+        [](bool enabled, uint64_t generation) {
+          if (generation != 1 || !mod_updates::ChannelSelectionAvailable()
+              || !mod_updates::SetPreReleaseUpdatesMac(enabled))
+            return ApplyResult::Rejected;
+          mod_updates::ChannelPreferenceChanged();
+          return ApplyResult::Applied;
+        }};
+    preference.metadata.description = help;
+    preference.default_value       = false;
 #else
-    Choice(
-        catalog, "community_mod.updates", "ui", "mod_update_channel", "Update channel", 0,
-        [] { return Config::Get().ui.mod_update_channel == "pre" ? 1 : 0; },
-        [](int value) {
-          Config::Get().ui.mod_update_channel = value == 1 ? "pre" : "release";
+    auto preference = MakeConfigDefinition<bool>(
+        "ui", "mod_update_channel", label, false,
+        [](const Config& config) { return config.ui.mod_update_channel == "pre"; },
+        [](bool enabled) {
+          Config::Get().ui.mod_update_channel = enabled ? "pre" : "release";
           mod_updates::ChannelPreferenceChanged();
           return true;
         },
-        mod_updates::ChannelSelectionAvailable, Timing::Live,
-        "Release offers stable updates. Pre-release includes stable releases and previews, whichever is newer. "
-        "Changing channels never silently downgrades your installed version.",
-        {"Release", "Pre-release"}, {"release", "pre"});
+        mod_updates::ChannelSelectionAvailable, Timing::Live, help, "",
+        [](bool enabled) -> config_edit::Value { return std::string(enabled ? "pre" : "release"); });
 #endif
+    catalog.AddBoolean("community_mod.updates", *Keep<BooleanSetting>(std::move(preference)));
   }
   auto update_version      = Keep<ActionSetting>();
   update_version->identity = "community_mod.updates.version";

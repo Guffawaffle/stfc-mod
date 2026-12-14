@@ -12,6 +12,9 @@ namespace mod_updates
 Channel          SelectedChannel();
 bool             ChannelSelectionAvailable();
 void             ChannelPreferenceChanged();
+#if __APPLE__
+bool             SetPreReleaseUpdatesMac(bool enabled);
+#endif
 void             ResetDownloadSelection();
 void             Prepare();
 bool             Available();

@@ -10,6 +10,7 @@
 #include "mod_state.h"
 #include "release_index.h"
 #include "release_package.h"
+#include "release_publication.h"
 #include "settings/native_boolean_callback.h"
 #include "settings/native_controls.h"
 
@@ -42,7 +43,6 @@ namespace
   using Clock = std::chrono::steady_clock;
   using namespace std::chrono_literals;
 
-  constexpr auto index_url   = "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json";
   constexpr auto release_url = "https://github.com/Guffawaffle/stfc-mod/releases/tag/";
   constexpr auto check_interval = 24h;
   constexpr auto startup_delay  = 30s;
@@ -50,6 +50,8 @@ namespace
   constexpr auto settings_page  = "community_mod.settings";
   constexpr auto updates_page   = "community_mod.updates";
   constexpr auto available_key  = "last_available_tag";
+  constexpr auto verified_check_key = "last_verified_check";
+  constexpr auto checked_install_key = "last_checked_installed_tag";
 
   struct WorkResult {
     CheckResult          result;
@@ -413,10 +415,10 @@ namespace
     profile->Show(profile_section, pending);
   }
 
-  CheckResult FetchIndex(const InstalledRelease& installed, Channel subscription)
+  CheckResult FetchIndex(const InstalledRelease& installed, Channel subscription, std::stop_token stop)
   {
     try {
-      return CheckIndex(FetchReleaseBody(index_url, max_index_bytes), installed, subscription);
+      return FetchUpdateRecommendation(installed, subscription, [stop] { return stop.stop_requested(); });
     } catch (const std::exception&) {
       return {};
     }
@@ -431,10 +433,19 @@ namespace
     return entry != checks->end() && entry->is_object() ? &*entry : nullptr;
   }
 
-  std::chrono::seconds UntilDue(const nlohmann::json& state, std::string_view channel, int64_t now)
+  std::string StoredTag(const nlohmann::json& channel, std::string_view key)
   {
-    const auto* channel_state = FindChannelState(state, channel);
-    if (!channel_state)
+    const auto entry = channel.find(key);
+    return entry != channel.end() && entry->is_string() ? entry->get<std::string>() : std::string{};
+  }
+
+  std::chrono::seconds UntilDue(const nlohmann::json& state, Channel subscription, const InstalledRelease& installed,
+                               int64_t now)
+  {
+    const auto* channel_state = FindChannelState(state, ChannelKey(subscription));
+    // A tag-only check from an older client does not satisfy this installation's dated check.
+    if (!channel_state
+        || (subscription != Channel::Dev && StoredTag(*channel_state, checked_install_key) != installed.tag))
       return {};
     const auto last = channel_state->find("last_attempt");
     if (last == channel_state->end() || !last->is_number_integer())
@@ -456,12 +467,6 @@ namespace
     return entry;
   }
 
-  std::string StoredTag(const nlohmann::json& channel, std::string_view key)
-  {
-    const auto entry = channel.find(key);
-    return entry != channel.end() && entry->is_string() ? entry->get<std::string>() : std::string{};
-  }
-
   WorkResult ReadCheckState(const InstalledRelease& installed, Channel subscription,
                             const std::optional<std::string>& session_ignore)
   {
@@ -470,9 +475,13 @@ namespace
       if (const auto* channel = FindChannelState(*snapshot, ChannelKey(subscription))) {
         if (!session_ignore)
           work.ignored_tag = StoredTag(*channel, "ignored_tag");
-        const auto entry = channel->find(available_key);
-        if (entry != channel->end() && entry->is_string())
-          work.cached = RestoreCheck(entry->get_ref<const std::string&>(), installed, subscription);
+        if (subscription == Channel::Dev) {
+          const auto entry = channel->find(available_key);
+          if (entry != channel->end() && entry->is_string())
+            work.cached = RestoreCheck(entry->get_ref<const std::string&>(), installed, subscription);
+        } else if (const auto entry = channel->find(verified_check_key); entry != channel->end()) {
+          work.cached = RestorePublishedCheck(*entry, installed, subscription);
+        }
       }
     }
     return work;
@@ -487,15 +496,19 @@ namespace
           std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
       std::chrono::seconds remaining{};
       if (const auto saved = mod_state::Read()) {
-        remaining = UntilDue(*saved, channel, now);
+        remaining = UntilDue(*saved, subscription, installed, now);
       }
 
       // Claim the daily attempt before issuing the GET across processes for this profile.
       if (remaining == 0s) {
         mod_state::Update([&](nlohmann::json& state) {
-          remaining = UntilDue(state, channel, now);
-          if (remaining == 0s)
-            ChannelState(state, channel)["last_attempt"] = now;
+          remaining = UntilDue(state, subscription, installed, now);
+          if (remaining == 0s) {
+            auto& saved = ChannelState(state, channel);
+            saved["last_attempt"] = now;
+            if (subscription != Channel::Dev)
+              saved[checked_install_key] = installed.tag;
+          }
         });
       }
       if (remaining > 0s) {
@@ -508,14 +521,19 @@ namespace
     if (stop.stop_requested())
       return {};
 
-    auto result = FetchIndex(installed, subscription);
+    auto result = FetchIndex(installed, subscription, stop);
     if (stop.stop_requested())
       return {};
     // Keep the most recent successful result so the badge can return after a restart without another GET.
     if (result.status != CheckStatus::Failed)
       mod_state::Update([&](nlohmann::json& state) {
-        if (!stop.stop_requested())
-          ChannelState(state, channel)[available_key] = result.tag;
+        if (stop.stop_requested())
+          return;
+        auto& saved = ChannelState(state, channel);
+        if (subscription == Channel::Dev)
+          saved[available_key] = result.tag;
+        else
+          saved[verified_check_key] = SavePublishedCheck(result, installed);
       });
     auto work   = ReadCheckState(installed, subscription, session_ignore);
     work.result = std::move(result);

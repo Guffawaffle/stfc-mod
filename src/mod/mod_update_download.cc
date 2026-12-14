@@ -3,6 +3,7 @@
 #include "background_task.h"
 #include "mod_updates.h"
 #include "release_package.h"
+#include "release_publication.h"
 #include "settings/native_controls.h"
 #include "settings/text_entry.h"
 #include "version.h"
@@ -66,6 +67,24 @@ std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool asse
     throw std::runtime_error("The release service did not return an update. Try again later.");
   }
   throw std::runtime_error("The release download redirected too many times.");
+}
+
+CheckResult FetchUpdateRecommendation(const InstalledRelease& installed, Channel subscription,
+                                      const std::function<bool()>& cancelled)
+{
+  const auto index = FetchReleaseBodyCancellable(std::string(update_index_url), max_index_bytes, false, cancelled);
+  if (subscription == Channel::Dev)
+    return CheckIndex(index, installed, subscription);
+  return CheckPublishedIndex(index, installed, subscription, [&](std::string_view tag, Channel channel) {
+    constexpr auto root = "https://api.github.com/repos/Guffawaffle/stfc-mod/releases/tags/";
+    try {
+      return ReadReleasePublication(
+          FetchReleaseBodyCancellable(root + std::string(tag), max_release_publication_bytes, false, cancelled),
+          tag, channel);
+    } catch (const std::exception&) {
+      return std::optional<std::string>{};
+    }
+  });
 }
 
 namespace
@@ -182,10 +201,8 @@ namespace
       throw std::runtime_error("The release metadata does not match this signed package/channel.");
     std::optional<windows::Package> previous;
     if (installed && installed->channel != Channel::Dev) {
-      const auto display   = InstalledVersion();
-      const auto delimiter = display.rfind(" · ");
       try {
-        previous = PublishedPackage("v" + std::string(display.substr(0, delimiter)), installed->channel);
+        previous = PublishedPackage(installed->tag, installed->channel);
       } catch (
           const std::exception&) { /* The native adapter keeps a raw backup without offering unverified recovery. */
       }
@@ -217,15 +234,18 @@ namespace
                 }
                 if (!current || channel == Channel::Dev)
                   throw std::runtime_error("Only signed Release and Pre packages are supported by this study.");
-                const auto index = FetchReleaseBody(
-                    "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json",
-                    max_index_bytes);
-                const auto selected = CheckIndex(index, *current, channel);
-                if (selected.status == CheckStatus::Failed || selected.tag.empty())
-                  throw std::runtime_error("The release feed is unavailable or invalid.");
+                const auto selected = science
+                                          ? CheckIndex(FetchReleaseBody(std::string(update_index_url), max_index_bytes),
+                                                       *current, channel)
+                                          : FetchUpdateRecommendation(*current, channel);
+                if (selected.status == CheckStatus::Failed)
+                  throw std::runtime_error(science ? "The release feed is unavailable or invalid."
+                                                   : "The release feed or publication dates could not be verified.");
+                if (!science && selected.status != CheckStatus::Available)
+                  throw std::runtime_error("No newer signed update is available on this channel.");
                 const auto actual_channel = PublishedChannel(selected.tag);
                 const auto target = actual_channel ? ParseReleaseTag(selected.tag, *actual_channel) : std::nullopt;
-                if (!target || *target < current->version || (!science && *target == current->version))
+                if (!target || (science && *target < current->version))
                   throw std::runtime_error("No newer signed update is available on this channel.");
                 return StageRelease(selected.tag, *actual_channel, installed);
               });

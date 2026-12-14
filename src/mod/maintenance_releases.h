@@ -2,7 +2,7 @@
 
 // Recovery history is release discovery, not package authority. The selected
 // manifest, payload hash and publisher still require verification before use.
-#include "release_index.h"
+#include "release_publication.h"
 
 #include <algorithm>
 #include <map>
@@ -95,30 +95,6 @@ namespace maintenance_detail
     return page.size() < maintenance_release_page_size;
   }
 
-  inline bool PublishedTimestamp(std::string_view text)
-  {
-    if (text.size() != 20 || text[4] != '-' || text[7] != '-' || text[10] != 'T' || text[13] != ':' || text[16] != ':'
-        || text[19] != 'Z')
-      return false;
-    const auto number = [&](size_t start, size_t count) {
-      int result = 0;
-      for (size_t i = start; i != start + count; ++i) {
-        if (text[i] < '0' || text[i] > '9')
-          return -1;
-        result = result * 10 + text[i] - '0';
-      }
-      return result;
-    };
-    const auto year = number(0, 4), month = number(5, 2), day = number(8, 2);
-    const auto hour = number(11, 2), minute = number(14, 2), second = number(17, 2);
-    if (year < 1970 || month < 1 || month > 12 || day < 1 || hour < 0 || hour > 23 || minute < 0 || minute > 59
-        || second < 0 || second > 59)
-      return false;
-    constexpr std::array days{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    const bool           leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    return day <= days[month - 1] + (month == 2 && leap);
-  }
-
   inline bool StableTag(std::string_view tag)
   {
     if (tag.size() > 64)
@@ -187,7 +163,7 @@ inline std::vector<ReleaseChoice> SelectMaintenanceReleases(std::string_view git
     if (!release["published_at"].is_string())
       throw std::runtime_error("Release discovery returned an invalid publication date.");
     const auto published = release["published_at"].get<std::string>();
-    if (!maintenance_detail::PublishedTimestamp(published))
+    if (!PublishedTimestamp(published))
       throw std::runtime_error("Release discovery returned an invalid UTC publication date.");
     ReleaseChoice choice{tag,       tag.substr(1),
                          published, tag == recommended && SupportsUnifiedLauncher(tag),

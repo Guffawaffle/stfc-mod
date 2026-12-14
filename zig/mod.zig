@@ -285,7 +285,7 @@ pub fn addUniversal(b: *std.Build, optimize: std.builtin.OptimizeMode, options: 
             b.fmt("-Duse_original_bg={}", .{options.use_original_bg}),
         });
         child.addArg(b.fmt("-Dprofiles={}", .{options.profiles}));
-        if (options.update_channel_selection) child.addArg("-Dupdate-channel-selection=true");
+        child.addArg(b.fmt("-Dupdate-channel-selection={}", .{options.update_channel_selection}));
         if (options.bg_image.len != 0) child.addArg(b.fmt("-Dbg_image={s}", .{options.bg_image}));
         if (options.macos_sdk) |sdk| child.addArg(b.fmt("-Dmacos-sdk={s}", .{sdk}));
         if (aai_options.host) {

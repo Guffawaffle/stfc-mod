@@ -969,8 +969,8 @@ auto_open_bulk_claim_flyout = false
 # Check for Community Mod updates in the background on published downstream builds.
 # Settings → Mod Settings → Updates can also check on demand.
 check_for_mod_updates = false
-# Reserved for a later channel-selection rollout. This release always checks stable Release updates.
-# Existing choices are retained but inactive. Mac uses its launcher preference when selection is enabled.
+# Windows: Mod Settings → Updates → Include pre-release uses "pre" when on and "release" when off.
+# macOS shares this preference with the launcher instead of using this TOML value.
 mod_update_channel = "release"
 
 # Prevent "escape" from prompting to exit the game

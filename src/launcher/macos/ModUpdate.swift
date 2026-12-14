@@ -215,15 +215,13 @@ struct ModUpdateCandidate: Sendable {
     let tag: String
     let channel: ModUpdateChannel
     let version: ModUpdateVersion
-
-    func isNewer(than installedTag: String, channel installedChannel: ModUpdateChannel?) -> Bool {
-      guard let installedChannel,
-        let installed = try? ModUpdateVersion(tag: installedTag, channel: installedChannel) else { return true }
-      return version > installed
-    }
   }
 
   static func select(in data: Data, subscription: ModUpdateChannel) throws -> Selection {
+    try selections(in: data, subscription: subscription)[0]
+  }
+
+  static func selections(in data: Data, subscription: ModUpdateChannel) throws -> [Selection] {
     struct Entry: Decodable {
       let tag: String?
       init(from decoder: Decoder) throws { tag = try? decoder.singleValueContainer().decode(String.self) }
@@ -247,11 +245,55 @@ struct ModUpdateCandidate: Sendable {
       throw ModUpdateFailure("The mod update index does not contain a valid Release channel.")
     }
     let stable = Selection(tag: stableTag, channel: .release, version: try ModUpdateVersion(tag: stableTag, channel: .release))
-    guard subscription == .pre, let entry = index.channels["pre"] else { return stable }
+    guard subscription == .pre, let entry = index.channels["pre"] else { return [stable] }
     guard let preTag = entry.tag else { throw ModUpdateFailure("The Pre-release channel is invalid.") }
-    guard !preTag.isEmpty else { return stable }
+    guard !preTag.isEmpty else { return [stable] }
     let pre = Selection(tag: preTag, channel: .pre, version: try ModUpdateVersion(tag: preTag, channel: .pre))
-    return pre.version > stable.version ? pre : stable
+    guard pre.version != stable.version else { return [stable] }
+    return pre.version > stable.version ? [pre, stable] : [stable, pre]
+  }
+
+  @MainActor static func selectUpdate(from selections: [Selection], installedTag: String, installedChannel: ModUpdateChannel?,
+    metadata: (URL) async throws -> Data) async throws -> Selection? {
+    guard let installedChannel, let installed = try? ModUpdateVersion(tag: installedTag, channel: installedChannel) else {
+      throw ModUpdateFailure("The installed launcher has no published version to compare. Choose a signed release in More options.")
+    }
+    let newer = selections.filter { $0.version > installed }
+    guard !newer.isEmpty else { return nil }
+    let installedDate = try await publicationDate(tag: installedTag, channel: installedChannel, metadata: metadata)
+    var lookupError: Error?
+    for candidate in newer {
+      do {
+        let date = try await publicationDate(tag: candidate.tag, channel: candidate.channel, metadata: metadata)
+        // Validated timestamps have the same fixed-width UTC representation.
+        if date >= installedDate { return candidate }
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        if lookupError == nil { lookupError = error }
+      }
+    }
+    if let lookupError { throw lookupError }
+    return nil
+  }
+
+  @MainActor private static func publicationDate(tag: String, channel: ModUpdateChannel,
+    metadata: (URL) async throws -> Data) async throws -> String {
+    struct Publication: Decodable {
+      let tag: String
+      let draft: Bool
+      let prerelease: Bool
+      let publishedAt: String?
+      enum CodingKeys: String, CodingKey { case tag = "tag_name", draft, prerelease, publishedAt = "published_at" }
+    }
+    let url = URL(string: "https://api.github.com/repos/\(repository)/releases/tags/\(tag)")!
+    let data = try await metadata(url)
+    guard let release = try? JSONDecoder().decode(Publication.self, from: data),
+      release.tag == tag, !release.draft, release.prerelease == (channel == .pre),
+      let date = release.publishedAt, ModUpdateReleaseHistory.publishedTimestamp(date) else {
+      throw ModUpdateFailure("GitHub did not provide a matching publication date for \(tag).")
+    }
+    return date
   }
 
   static func read(_ data: Data, tag: String, channel: ModUpdateChannel) throws -> Self {
@@ -1766,6 +1808,9 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
 
   func check(gameApp: URL?, unifiedLauncher: Bool = false) async {
     guard !busy, !installed else { return }
+    // The game can change this preference in another process while the launcher is open.
+    subscription = ModUpdatePreferences.channelSelectionEnabled && UserDefaults.standard.synchronize()
+      ? ModUpdatePreferences.channel() : .release
     busy = true; defer { busy = false; progress = nil }
     cancelRequested = false
     checkSucceeded = false
@@ -1778,18 +1823,23 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     do {
       let feedURL = URL(string: "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json")!
       let feed = try await metadata(feedURL, limit: 4096)
-      let selection = try ModUpdateCandidate.select(in: feed, subscription: subscription)
-      checkedTag = selection.tag
-      if unifiedLauncher && ModUpdateMaintenanceChoice.usesOlderLauncher(tag: selection.tag, channel: selection.channel) {
+      let subscribed = try ModUpdateCandidate.selections(in: feed, subscription: subscription)
+      let supported = unifiedLauncher ? subscribed.filter {
+        !ModUpdateMaintenanceChoice.usesOlderLauncher(tag: $0.tag, channel: $0.channel)
+      } : subscribed
+      if supported.isEmpty {
         checkSucceeded = true
         report("Choose a version", "The release feed has no newer unified launcher to recommend yet. You can explicitly choose an older signed version below; it uses older launcher controls.")
         return
       }
-      if !selection.isNewer(than: installedTag, channel: channel) {
+      checkedTag = supported.first?.tag
+      guard let selection = try await ModUpdateCandidate.selectUpdate(from: supported, installedTag: installedTag,
+        installedChannel: channel, metadata: { try await self.metadata($0) }) else {
         checkSucceeded = true
         report("Up to date", "No newer version is available on this subscription. Installed: \(installedDisplay).")
         return
       }
+      checkedTag = selection.tag
       let manifestURL = URL(string: "https://github.com/Guffawaffle/stfc-mod/releases/download/\(selection.tag)/release-manifest.json")!
       let update = try ModUpdateCandidate.read(await metadata(manifestURL), tag: selection.tag, channel: selection.channel)
       candidate = update

@@ -13,6 +13,8 @@ namespace mod_updates
 {
 inline constexpr std::string_view package_repository   = "Guffawaffle/stfc-mod";
 inline constexpr std::string_view package_release_root = "https://github.com/Guffawaffle/stfc-mod/releases/download/";
+inline constexpr std::string_view update_index_url =
+    "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json";
 inline constexpr size_t           max_package_manifest_bytes = 128 * 1024;
 inline constexpr size_t           max_windows_update_bytes   = 128 * 1024 * 1024;
 
@@ -21,6 +23,8 @@ inline constexpr size_t           max_windows_update_bytes   = 128 * 1024 * 1024
 std::string FetchReleaseBody(std::string url, size_t limit, bool asset_redirects = false);
 std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool asset_redirects,
                                         const std::function<bool()>& cancelled);
+CheckResult FetchUpdateRecommendation(const InstalledRelease& installed, Channel subscription,
+                                      const std::function<bool()>& cancelled = {});
 
 inline bool LowerHex(std::string_view value, size_t count)
 { return value.size() == count && value.find_first_not_of("0123456789abcdef") == std::string_view::npos; }
