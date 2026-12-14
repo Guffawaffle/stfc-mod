@@ -1681,7 +1681,8 @@ bool SelectShipShortcutsAt(FleetSelectionClock::time_point now)
   // camera to it. With disable_preview_locate, the second press only selects while a target card is open.
   constexpr std::array kShips{Action::kSelectShip1, Action::kSelectShip2, Action::kSelectShip3, Action::kSelectShip4,
                               Action::kSelectShip5, Action::kSelectShip6, Action::kSelectShip7, Action::kSelectShip8};
-  const bool tow  = unity::Key::Pressed(unity::KeyCode::LeftShift) || unity::Key::Pressed(unity::KeyCode::RightShift);
+  const bool           tow =
+      unity::Key::ModifierHeld(unity::KeyCode::LeftShift) || unity::Key::ModifierHeld(unity::KeyCode::RightShift);
   const auto ship = std::ranges::find_if(
       kShips, [tow](Action action) { return tow ? Shortcut::IsDownWithShift(action) : Shortcut::IsDown(action); });
   if (ship == kShips.end())

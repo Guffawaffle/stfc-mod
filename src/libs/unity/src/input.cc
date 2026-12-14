@@ -165,7 +165,10 @@ namespace Key
 
   bool ModifierHeld(KeyCode key)
   {
+    const bool held = Pressed(key);
 #if _WIN32
+    if (!held)
+      return false;
     const auto can_clear = [] {
       if (!frame.can_clear_modifier) {
         // Sticky Keys can hold a modifier logically after the physical key is released.
@@ -178,7 +181,7 @@ namespace Key
     if (windows_modifier_releases.ShouldSuppress(key, can_clear))
       return false;
 #endif
-    return Pressed(key);
+    return held;
   }
 
   bool IsModified()

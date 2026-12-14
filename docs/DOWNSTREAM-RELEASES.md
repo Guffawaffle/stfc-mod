@@ -41,9 +41,10 @@ Windows version resource and each Mac launcher's metadata in CI. Keep the
 platform signing, source, artifact and producer-attempt checks in place.
 
 Integrate changes through `play`. Existing PR checks, reviews, and player
-test results can support individual merges. Before cutting a named Pre (RC),
-have the assigned player smoke the full combined core Windows DLL from the
-successful **push** Build for the intended `play` commit. For a
+test results can support individual merges. For a named Pre (RC), select the
+successful **push** Build for the intended `play` commit and have the assigned
+player smoke its full combined, signed core Windows DLL in step 4 below
+before publishing the RC. For a
 full Release, fast-forward `main` to the reviewed `play` commit and select the
 successful **push** Build from `main` for that exact commit. Build eligibility
 includes the producing branch, even when both branches point to the same SHA.
