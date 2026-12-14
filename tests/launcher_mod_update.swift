@@ -537,6 +537,15 @@ import Darwin
       backups: [localA, localPre], includePrereleases: false)
     try require(stableMenu.count == 2 && stableMenu.allSatisfy { $0.channel == .release },
       "One picker hides both published and saved prereleases unless explicitly included")
+    let checkedPre = ModUpdateReleaseChoice(tag: "v2.11.0-rc.1", publishedAt: "", recommended: false, channel: .pre)
+    let checkedMenu = ModUpdateMaintenanceChoice.available(releases: [publishedSame, publishedPre],
+      backups: [localA, localPre], includePrereleases: false, checkedUpdate: checkedPre)
+    try require(checkedMenu.filter { $0.channel == .pre } == [.published(checkedPre)],
+      "The checked prerelease can be selected while unrelated published and saved previews stay hidden")
+    let checkedWithNotes = ModUpdateMaintenanceChoice.available(releases: [publishedPre], backups: [localPre],
+      includePrereleases: false, checkedUpdate: publishedPre)
+    try require(checkedWithNotes == [.published(publishedPre)],
+      "A checked preview already in history keeps one published choice and its release notes")
     let previewMenu = ModUpdateMaintenanceChoice.available(releases: [publishedSame, publishedPre],
       backups: [localA, localPre], includePrereleases: true)
     try require(previewMenu.count == 4 && Set(previewMenu.map(\.id)).count == 4,

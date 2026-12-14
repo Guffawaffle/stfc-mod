@@ -737,14 +737,18 @@ enum ModUpdateMaintenanceChoice: Equatable, Identifiable, Sendable {
     return selected == current ? "Reinstall" : "Update"
   }
   static func available(releases: [ModUpdateReleaseChoice], backups: [ModUpdateRecoveryChoice],
-    includePrereleases: Bool) -> [Self] {
-    let published = releases.map { release -> Self in
+    includePrereleases: Bool, checkedUpdate: ModUpdateReleaseChoice? = nil) -> [Self] {
+    let checkedID = checkedUpdate.map { publishedID(tag: $0.tag, channel: $0.channel) }
+    var published = releases.map { release -> Self in
       var choice = release
       choice.recommended = choice.recommended && canRecommend(tag: choice.tag, channel: choice.channel)
       return .published(choice)
     }
+    if let checkedUpdate, !published.contains(where: { $0.id == checkedID }) {
+      published.append(.published(checkedUpdate))
+    }
     return (published + backups.map(Self.saved))
-      .filter { includePrereleases || $0.channel != .pre }
+      .filter { includePrereleases || $0.channel != .pre || $0.id == checkedID }
   }
 }
 
@@ -1603,6 +1607,12 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     return ModUpdateInstallChoice(identity: preparationIdentity, tag: prepared.release.tag)
   }
   var updateAvailable: Bool { candidate != nil && !installed }
+  var checkedUpdate: ModUpdateReleaseChoice? {
+    guard checkSucceeded, !explicitRepair, let candidate else { return nil }
+    return ModUpdateReleaseChoice(tag: candidate.tag, publishedAt: "",
+      recommended: ModUpdateMaintenanceChoice.canRecommend(tag: candidate.tag, channel: candidate.channel),
+      channel: candidate.channel)
+  }
   var canChangeSubscription: Bool { ModUpdatePreferences.channelSelectionEnabled && !busy && !installed && prepared == nil }
   var releaseNotesURL: URL? {
     ModUpdateCandidate.releasePageURL(tag: candidate?.tag ?? installedTag, channel: candidate?.channel ?? channel)
@@ -1773,17 +1783,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
 
   func selectRelease(_ tag: String, gameApp: URL?) async {
     guard !busy, !installed else { return }
-    var requested = releases.first(where: { $0.tag == tag })
-    if requested == nil, checkSucceeded, !explicitRepair, let candidate, candidate.tag == tag,
-      ModUpdateMaintenanceChoice.canRecommend(tag: candidate.tag, channel: candidate.channel) {
-      // Check already validated this feed/manifest identity. Keep its explicit
-      // choice available if history was offline or has not caught up yet.
-      let checked = ModUpdateReleaseChoice(tag: candidate.tag, publishedAt: "", recommended: true,
-        channel: candidate.channel)
-      releases.append(checked)
-      requested = checked
-    }
-    guard let selection = requested else {
+    guard let selection = releases.first(where: { $0.tag == tag }) else {
       report("Select a release", "Refresh recent releases and choose one of the displayed signed release choices."); return
     }
     let choiceID = ModUpdateMaintenanceChoice.publishedID(tag: tag, channel: selection.channel)
@@ -1846,8 +1846,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       do {
         try await captureCurrentBinding(gameApp: gameApp)
       } catch { applyProblem = error.localizedDescription; trustedTeam = nil }
-      let choiceID = ModUpdateMaintenanceChoice.canRecommend(tag: update.tag, channel: update.channel)
-        ? ModUpdateMaintenanceChoice.publishedID(tag: update.tag, channel: update.channel) : nil
+      let choiceID = ModUpdateMaintenanceChoice.publishedID(tag: update.tag, channel: update.channel)
       report("Update available · \(ModUpdateCandidate.displayTag(update.tag, channel: update.channel))",
         "Download to verify the complete launcher before installing.", choiceID: choiceID)
       checkSucceeded = true
@@ -1875,9 +1874,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       let team = trustedTeam ?? ModUpdateSystem.officialTeam
       prepared = try await Task.detached { try ModUpdateSystem.prepare(file, candidate: candidate, team: team) }.value
       inspected = true
-      // A CLI-prepared RC is already an explicit selection. Show that selection
-      // in the shared picker without changing the automatic update subscription.
-      if candidate.channel == .pre { includePrereleases = true }
+      if explicitRepair && candidate.channel == .pre { includePrereleases = true }
       report(applyProblem.isEmpty ? "Ready to install \(candidate.tag)" : "Couldn’t prepare this installation",
         applyProblem.isEmpty ? "The download has been checked. You can install it when you’re ready." : applyProblem,
         choiceID: choiceID)
@@ -2006,19 +2003,14 @@ struct ModUpdatePanel: View {
 
   private var choices: [ModUpdateMaintenanceChoice] {
     var releases = update.releases
-    // A command may have prepared an exact release outside the history window,
-    // or Check may find a stable release after history was last fetched. Keep
-    // that manifest identity visible; this adds no download or admission.
-    if let candidate = update.candidate,
-      update.inspected || (update.checkSucceeded
-        && ModUpdateMaintenanceChoice.canRecommend(tag: candidate.tag, channel: candidate.channel)),
+    // A command may have prepared an exact repair outside the history window.
+    if update.inspected, update.explicitRepair, let candidate = update.candidate,
       !releases.contains(where: { $0.tag == candidate.tag && $0.channel == candidate.channel }) {
-      releases.append(ModUpdateReleaseChoice(tag: candidate.tag, publishedAt: "",
-        recommended: update.checkSucceeded && ModUpdateMaintenanceChoice.canRecommend(tag: candidate.tag, channel: candidate.channel),
+      releases.append(ModUpdateReleaseChoice(tag: candidate.tag, publishedAt: "", recommended: false,
         channel: candidate.channel))
     }
     return ModUpdateMaintenanceChoice.available(releases: releases, backups: update.localBackups,
-      includePrereleases: update.includePrereleases)
+      includePrereleases: update.includePrereleases, checkedUpdate: update.checkedUpdate)
   }
   private var selectedChoice: ModUpdateMaintenanceChoice? { choices.first { $0.id == selectedChoiceID } }
   private var feedback: ModUpdateFeedback { update.feedback.forSelection(selectedChoice) }
@@ -2055,9 +2047,6 @@ struct ModUpdatePanel: View {
     if !update.applyProblem.isEmpty && !update.inspected { paragraphs.append(update.applyProblem) }
     if !update.historyProblem.isEmpty { paragraphs.append(update.historyProblem) }
     if !update.recoveryProblem.isEmpty { paragraphs.append(update.recoveryProblem) }
-    if update.candidate?.channel == .pre && !update.includePrereleases {
-      paragraphs.append("Turn on Include prereleases to choose the preview found by the update check.")
-    }
     if update.channel == nil {
       paragraphs.append("This build can show signed releases. Choose a version to check whether it can be installed here.")
     }
@@ -2073,12 +2062,9 @@ struct ModUpdatePanel: View {
   private func checkForUpdates() {
     Task { @MainActor in
       await update.check(gameApp: try? gameApp(), unifiedLauncher: true)
-      if let candidate = update.candidate,
-        ModUpdateMaintenanceChoice.canRecommend(tag: candidate.tag, channel: candidate.channel),
-        let choice = choices.first(where: {
-          if case .published = $0 { return $0.tag == candidate.tag && $0.channel == candidate.channel }
-          return false
-        }) { selectedChoiceID = choice.id }
+      if let checked = update.checkedUpdate {
+        selectedChoiceID = ModUpdateMaintenanceChoice.publishedID(tag: checked.tag, channel: checked.channel)
+      }
     }
   }
 
@@ -2245,10 +2231,8 @@ struct ModUpdatePanel: View {
       return
     }
     Task { @MainActor in
-      if update.candidate?.tag != choice.tag || update.candidate?.channel != choice.channel
-        || (!update.inspected && !update.explicitRepair) {
-        // Choosing Install/Reinstall is explicit maintenance, including when a
-        // normal check could only inspect a damaged or local baseline.
+      if update.candidate?.tag != choice.tag || update.candidate?.channel != choice.channel {
+        // A different version is an explicit selection from maintenance history.
         await update.selectRelease(choice.tag, gameApp: try? gameApp())
       }
       guard selectedChoiceID == choice.id, update.candidate?.tag == choice.tag,
