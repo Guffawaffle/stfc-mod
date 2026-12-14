@@ -980,10 +980,10 @@ void ForgetStoreSearchBox()
   store_box_retry_frames = 0;
 }
 
-CanvasController* VisibleStoreCanvas(ShopListScrollerViewController* store, bool require_active = true)
+CanvasController* VisibleStoreCanvas(ShopListScrollerViewController* store)
 {
   auto* view = store ? store->As<unity::Behaviour>() : nullptr;
-  if (!unity::Alive(view) || (require_active && !unity::ActiveAndEnabled(view)))
+  if (!view || !unity::ActiveAndEnabled(view))
     return nullptr;
   auto* canvas = CanvasController::Of(view);
   return unity::Alive(canvas) && canvas->Visible() ? canvas : nullptr;
@@ -1364,6 +1364,14 @@ void SelectStoreSearchScreen()
   const bool viewing_offer = store_offer_return && opening_offer;
   if (store_offer_return && !viewing_offer && section != store_offer_return->section)
     store_offer_return.reset();
+  if (store_offer_return && !viewing_offer && !changing) {
+    // The foreground tournament retains its tab context even when its shop list is hidden.
+    auto* foreground = search_focus::Foreground();
+    auto* context    = foreground ? foreground->Context() : nullptr;
+    auto* tournament = context ? context->As<TournamentShopContext>() : nullptr;
+    if (tournament && tournament->ShopContext() && !tournament->IsStoreSection())
+      store_offer_return.reset();
+  }
 
   // Regeneration can precede opening its canvas. Probe again after layout without polling hidden stores every frame.
   if (store_probe_retry_frames && section == store_section) {
@@ -1374,14 +1382,9 @@ void SelectStoreSearchScreen()
   auto*                           previous_canvas = store_canvas.Get<CanvasController>();
   ShopListScrollerViewController* store           = nullptr;
   CanvasController*               canvas          = nullptr;
-  // Outside the store tab, the tournament canvas can stay visible while the shop list is inactive.
-  auto* return_canvas = store_offer_return && !viewing_offer && !changing ? search_focus::Foreground() : nullptr;
-  TournamentShopContext* return_context = nullptr;
   for (auto it = store_lists.rbegin(); !viewing_offer && it != store_lists.rend(); ++it) {
     auto* candidate        = it->controller.Get<ShopListScrollerViewController>();
     auto* candidate_canvas = VisibleStoreCanvas(candidate);
-    if (return_canvas && !return_context && VisibleStoreCanvas(candidate, false) == return_canvas)
-      return_context = candidate->TournamentShop();
     if (!candidate_canvas || (IsTournamentHub(section) && !IsEventStoreTab(candidate)))
       continue;
     const bool same_visit = section == store_section && candidate_canvas == previous_canvas;
@@ -1392,9 +1395,6 @@ void SelectStoreSearchScreen()
     if (same_visit)
       break;
   }
-
-  if (!store && return_context && return_context->ShopContext() && !return_context->IsStoreSection())
-    store_offer_return.reset();
 
   if (canvas != previous_canvas || section != store_section) {
     store_search_text.clear();
