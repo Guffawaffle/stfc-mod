@@ -531,6 +531,8 @@ struct UIFrameComponent : unity::Behaviour {
 
   unity::RectTransform* rectTransform()
   { return Get<"RectTransform", unity::RectTransform*>(); }
+  il2cpp::CallResult<float> TryMinWidth()
+  { return TryCall<"get_MinWidth", float>(); }
 };
 
 struct UIFrameResizeHandler : unity::Behaviour {
