@@ -148,12 +148,13 @@ menu share this preference. With **Check automatically** enabled in the game,
 the updater checks once a day for stable releases or once an hour with
 **Include pre-release** on.
 
-Normal update checks require a higher logical version than the
+In-game update checks and ordinary Mac launcher checks require a higher logical version than the
 installed version and a publication time at least as recent as the installed
 release. A final release can replace a preview of the same base version when
 it meets both conditions. Turning previews off keeps the installed version
-until an eligible stable release is available. **Update & Repair** still lets
-you deliberately choose a version.
+until an eligible stable release is available. The Windows maintenance CLI's
+recommended update compares logical versions. **Update & Repair** also lets you
+deliberately choose a version.
 
 Windows offers **Download**, then **Restart** after verification. Mac installs
 the complete signed app through the launcher's **Mod update** panel. **View release**

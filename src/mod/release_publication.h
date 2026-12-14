@@ -48,8 +48,20 @@ inline std::optional<std::string> ReadReleasePublication(std::string_view body, 
   return PublishedTimestamp(published) ? std::optional{published} : std::nullopt;
 }
 
-// The caller supplies exact, verified publication metadata. A date comparison is
-// needed only after a candidate passes the logical version check.
+inline CheckResult CheckPublication(std::string_view tag, Channel channel, const std::string& installed_date,
+                                    const auto& publication)
+{
+  auto date = publication(tag, channel);
+  if (!date)
+    return {};
+  // Both dates are canonical UTC strings, so their lexicographic order is chronological.
+  if (*date < installed_date)
+    return {CheckStatus::Current, {}};
+  return {CheckStatus::Available, std::string(tag), PublicationDates{installed_date, std::move(*date)}};
+}
+
+// Ordinary callers supply an installation identified by IdentifyRelease and exact,
+// verified publication metadata for each requested tag.
 inline CheckResult CheckPublishedIndex(std::string_view body, const InstalledRelease& installed, Channel subscription,
                                        const auto& publication)
 {
@@ -65,26 +77,35 @@ inline CheckResult CheckPublishedIndex(std::string_view body, const InstalledRel
   if (ordered[0]->version <= installed.version)
     return {CheckStatus::Current, {}};
 
-  const auto baseline = ParseReleaseTag(installed.tag, installed.channel);
-  if (!baseline || *baseline != installed.version)
-    return {};
-  auto installed_date = publication(installed.tag, installed.channel);
+  const auto installed_date = publication(installed.tag, installed.channel);
   if (!installed_date)
     return {};
   bool unverified = false;
   for (const auto* candidate : ordered) {
     if (!candidate || candidate->version <= installed.version)
       continue;
-    auto date = publication(candidate->tag, candidate->channel);
-    if (!date) {
-      unverified = true;
-      continue;
-    }
-    // Both dates are canonical UTC strings, so their lexicographic order is chronological.
-    if (*date >= *installed_date)
-      return {CheckStatus::Available, candidate->tag, PublicationDates{std::move(*installed_date), std::move(*date)}};
+    auto result = CheckPublication(candidate->tag, candidate->channel, *installed_date, publication);
+    if (result.status == CheckStatus::Available)
+      return result;
+    unverified |= result.status == CheckStatus::Failed;
   }
   return {unverified ? CheckStatus::Failed : CheckStatus::Current, {}};
+}
+
+// Download honors the checked offer. A new Check is required to select another release.
+inline std::optional<Channel> VerifyPublishedOffer(std::string_view tag, const InstalledRelease& installed,
+                                                   Channel subscription, const auto& publication)
+{
+  const auto version = ParseSubscribedTag(tag, subscription);
+  if (!version || *version <= installed.version)
+    return {};
+  const auto channel = PublishedChannel(*version);
+  if (!channel)
+    return {};
+  const auto installed_date = publication(installed.tag, installed.channel);
+  if (!installed_date || CheckPublication(tag, *channel, *installed_date, publication).status != CheckStatus::Available)
+    return {};
+  return channel;
 }
 
 inline nlohmann::json SavePublishedCheck(const CheckResult& checked, const InstalledRelease& installed)

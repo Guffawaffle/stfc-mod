@@ -14,6 +14,11 @@ int main()
   static_assert(AutomaticCheckInterval(Channel::Release) == std::chrono::hours{24});
   static_assert(AutomaticCheckInterval(Channel::Pre) == std::chrono::hours{1});
   static_assert(AutomaticCheckInterval(Channel::Dev) == std::chrono::hours{24});
+  using namespace std::chrono_literals;
+  static_assert(AutomaticCheckDelay(Channel::Pre, 0, 1'800'000'000) == 0s);
+  static_assert(AutomaticCheckDelay(Channel::Pre, 1'800'000'000, 1'800'000'030) == 59min + 30s);
+  static_assert(AutomaticCheckDelay(Channel::Pre, 1'800'000'000, 1'800'003'600) == 0s);
+  static_assert(AutomaticCheckDelay(Channel::Release, 1'800'000'000, 1'800'003'600) == 23h);
   constexpr auto index   = R"({"schema":1,"channels":{
     "release":"v1.1.9.5-guffa.10",
     "pre":"v1.1.9.5-guffa.8",
@@ -148,6 +153,12 @@ int main()
   const auto dated_preview = CheckPublishedIndex(dated_feed, *stable, Channel::Pre, publication);
   assert(dated_preview.status == CheckStatus::Available && dated_preview.tag == "v2.7.0-rc.1" && lookups.size() == 2);
   lookups.clear();
+  assert(VerifyPublishedOffer(dated_preview.tag, *stable, Channel::Pre, publication) == Channel::Pre);
+  assert(lookups.size() == 2 && lookups.back().first == dated_preview.tag);
+  lookups.clear();
+  assert(!VerifyPublishedOffer(dated_preview.tag, *stable, Channel::Release, publication));
+  assert(lookups.empty());
+  lookups.clear();
   assert(CheckPublishedIndex(dated_feed, *stable, Channel::Release, publication).tag == "v2.6.0");
   assert(lookups.size() == 2 && lookups.back().first == "v2.6.0");
   const auto higher_installed = IdentifyRelease("2.7.0 · Release");
@@ -162,6 +173,10 @@ int main()
   dates["v2.6.0"] = "2026-12-14T12:00:00Z";
   dates.erase("v2.7.0-rc.1");
   assert(CheckPublishedIndex(dated_feed, *stable, Channel::Pre, publication).tag == "v2.6.0");
+  lookups.clear();
+  assert(!VerifyPublishedOffer(dated_preview.tag, *stable, Channel::Pre, publication));
+  assert(lookups.size() == 2 && lookups.back().first == dated_preview.tag);
+  assert(VerifyPublishedOffer("v2.6.0", *stable, Channel::Pre, publication) == Channel::Release);
   dates["v2.6.0"] = "2026-02-30T00:00:00Z";
   assert(CheckPublishedIndex(dated_feed, *stable, Channel::Pre, publication).status == CheckStatus::Failed);
   dates.erase("v2.5.0");

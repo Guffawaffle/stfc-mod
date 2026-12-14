@@ -750,6 +750,13 @@ enum ModUpdateMaintenanceChoice: Equatable, Identifiable, Sendable {
     return (published + backups.map(Self.saved))
       .filter { includePrereleases || $0.channel != .pre || $0.id == checkedID }
   }
+
+  static func selected(in choices: [Self], historyID: String, checkedUpdate: ModUpdateReleaseChoice?) -> Self? {
+    if !historyID.isEmpty { return choices.first { $0.id == historyID } }
+    guard let checkedUpdate else { return nil }
+    let id = publishedID(tag: checkedUpdate.tag, channel: checkedUpdate.channel)
+    return choices.first { $0.id == id }
+  }
 }
 
 #if os(macOS)
@@ -1592,7 +1599,6 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   private let app = Bundle.main.bundleURL.standardizedFileURL
   private var original: ModUpdateFileIdentity?
   private var originalBundleHash: String?
-  private var trustedTeam: String?
   let channel = (Bundle.main.object(forInfoDictionaryKey: "STFCBuildChannel") as? String).flatMap(ModUpdateChannel.init(rawValue:))
   let installedTag = Bundle.main.object(forInfoDictionaryKey: "STFCReleaseTag") as? String ?? ""
   var installedDisplay: String {
@@ -1664,8 +1670,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     guard canChangeSubscription, subscription != value else { return }
     ModUpdatePreferences.save(value)
     subscription = value
-    candidate = nil; inspected = false; applyProblem = ""
-    target = nil; original = nil; originalBundleHash = nil; trustedTeam = nil
+    clearOffer()
     report("Not checked", "Check for updates on the selected channel.")
   }
 
@@ -1675,26 +1680,29 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       ? ModUpdatePreferences.channel() : .release
   }
 
-  private func mayUsePreview(_ tag: String, channel: ModUpdateChannel) -> Bool {
+  private func mayUsePreview(_ channel: ModUpdateChannel) -> Bool {
     guard channel == .pre, !explicitRepair else { return true }
     refreshSubscription()
     guard subscription != .pre else { return true }
-    report("Prerelease updates are off", "Enable Include pre-release or check again for a stable release.",
-      choiceID: ModUpdateMaintenanceChoice.publishedID(tag: tag, channel: channel))
+    clearOffer()
+    report("Prerelease updates are off", "Check again for a stable release, or enable Include pre-release.")
     return false
+  }
+
+  @discardableResult private func clearOffer() -> Task<Void, Never>? {
+    let oldPreparation = prepared
+    prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = false
+    original = nil; originalBundleHash = nil; target = nil; checkSucceeded = false
+    guard let oldPreparation else { return nil }
+    return Task.detached { _ = try? oldPreparation.workspace.removeIfOwned() }
   }
 
   func selectedGameChanged() {
     guard !busy, !installed else { return }
-    let oldPreparation = prepared
-    prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = false
-    original = nil; originalBundleHash = nil; trustedTeam = nil; target = nil
-    previous = nil; localBackups = []; checkSucceeded = false
+    clearOffer()
+    previous = nil; localBackups = []
     recoveryProblem = "Open Mod to look for a backup for the selected game."
     report("Game selection changed", "Check for updates or prepare a signed reinstall for the selected game.")
-    if let oldPreparation {
-      _ = Task.detached { try? oldPreparation.workspace.removeIfOwned() }
-    }
   }
 
   func selectLocalBackup(_ id: String) {
@@ -1724,11 +1732,9 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     if let requestedFilter, requestedFilter != includePrereleases {
       includePrereleases = requestedFilter
       releases = []
-      let oldPreparation = prepared
-      prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = false
-      original = nil; originalBundleHash = nil; trustedTeam = nil; target = nil
+      let cleanup = clearOffer()
       report("Release filter changed", "Choose and prepare a release before installing. Automatic update checks are unchanged.")
-      if let oldPreparation { try? await Task.detached { try oldPreparation.workspace.removeIfOwned() }.value }
+      await cleanup?.value
     }
     cancelRequested = false
     historyProblem = "Loading available releases…"
@@ -1770,7 +1776,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     catch { historyProblem = error.localizedDescription }
   }
 
-  private func captureCurrentBinding(gameApp: URL?) async throws {
+  private func captureCurrentBinding(gameApp: URL?) async throws -> String {
     guard explicitRepair || (channel.flatMap { try? ModUpdateVersion(tag: installedTag, channel: $0) } != nil) else {
       throw ModUpdateFailure("This test launcher can show releases. Install a signed Release or Pre launcher to use normal updates.")
     }
@@ -1786,34 +1792,31 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
         }
       }
     }
-    let repairing = explicitRepair
-    let currentApp = app
-    trustedTeam = try await Task.detached { try ModUpdateSystem.baselinePublisher(currentApp, explicitRepair: repairing) }.value
     target = gameApp.flatMap { try? ModUpdateFileIdentity($0) }
     guard target != nil else { throw ModUpdateFailure("The configured game installation is unavailable. Select an installed game first.") }
-    #if !PROFILES_PREVIEW
+    #if PROFILES_PREVIEW
+    let repairing = explicitRepair
+    let currentApp = app
+    return try await Task.detached { try ModUpdateSystem.baselinePublisher(currentApp, explicitRepair: repairing) }.value
+    #else
     throw ModUpdateFailure("This launcher can show releases, but it cannot install them. Install a signed Profiles-enabled launcher first.")
     #endif
   }
 
-  func selectRelease(_ tag: String, gameApp: URL?) async {
+  func selectRelease(_ tag: String) async {
     guard !busy, !installed else { return }
     guard let selection = releases.first(where: { $0.tag == tag }) else {
       report("Select a release", "Refresh recent releases and choose one of the displayed signed release choices."); return
     }
     let choiceID = ModUpdateMaintenanceChoice.publishedID(tag: tag, channel: selection.channel)
     busy = true; defer { busy = false; progress = nil }
-    checkSucceeded = false
     cancelRequested = false
-    if let prepared { try? await Task.detached { try prepared.workspace.removeIfOwned() }.value }
-    prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = true
-    original = nil; originalBundleHash = nil; trustedTeam = nil; target = nil
+    await clearOffer()?.value
+    explicitRepair = true
     report("Checking \(tag)…", "Preparing an explicitly selected release. No game or launcher files are being replaced.")
     do {
       let manifest = URL(string: "https://github.com/Guffawaffle/stfc-mod/releases/download/\(tag)/release-manifest.json")!
       candidate = try ModUpdateCandidate.read(await metadata(manifest), tag: tag, channel: selection.channel)
-      do { try await captureCurrentBinding(gameApp: gameApp) }
-      catch { applyProblem = error.localizedDescription; trustedTeam = nil }
       let preview = selection.channel == .pre ? "This is a prerelease for testing. " : ""
       report("Version selected · \(ModUpdateCandidate.displayTag(tag, channel: selection.channel))",
         "\(preview)Download this version when you’re ready.", choiceID: choiceID)
@@ -1821,25 +1824,20 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     catch { feedback = .failure(.check, target: tag, choiceID: choiceID, error: error) }
   }
 
-  func check(gameApp: URL?, unifiedLauncher: Bool = false) async {
+  func check() async {
     guard !busy, !installed else { return }
     refreshSubscription()
     busy = true; defer { busy = false; progress = nil }
     cancelRequested = false
-    checkSucceeded = false
-    if let prepared { try? await Task.detached { try prepared.workspace.removeIfOwned() }.value }
-    prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = false
-    original = nil; originalBundleHash = nil; trustedTeam = nil
-    target = gameApp.flatMap { try? ModUpdateFileIdentity($0) }
+    await clearOffer()?.value
     report("Checking for updates…", "Looking for a newer version.")
     var checkedTag: String?
     do {
       let feedURL = URL(string: "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json")!
       let feed = try await metadata(feedURL, limit: 4096)
-      let subscribed = try ModUpdateCandidate.selections(in: feed, subscription: subscription)
-      let supported = unifiedLauncher ? subscribed.filter {
+      let supported = try ModUpdateCandidate.selections(in: feed, subscription: subscription).filter {
         !ModUpdateMaintenanceChoice.usesOlderLauncher(tag: $0.tag, channel: $0.channel)
-      } : subscribed
+      }
       if supported.isEmpty {
         checkSucceeded = true
         report("Choose a version", "The release feed has no newer unified launcher to recommend yet. You can explicitly choose an older signed version below; it uses older launcher controls.")
@@ -1855,7 +1853,6 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       checkedTag = selection.tag
       let manifestURL = URL(string: "https://github.com/Guffawaffle/stfc-mod/releases/download/\(selection.tag)/release-manifest.json")!
       let update = try ModUpdateCandidate.read(await metadata(manifestURL), tag: selection.tag, channel: selection.channel)
-      try await captureCurrentBinding(gameApp: gameApp)
       candidate = update
       let choiceID = ModUpdateMaintenanceChoice.publishedID(tag: update.tag, channel: update.channel)
       report("Update available · \(ModUpdateCandidate.displayTag(update.tag, channel: update.channel))",
@@ -1871,24 +1868,31 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     return try Data(contentsOf: file)
   }
 
-  func download() async {
-    guard !busy, !installed, let candidate else { return }
-    guard mayUsePreview(candidate.tag, channel: candidate.channel) else { return }
+  func download(gameApp: URL?) async {
+    guard !busy, !installed, !inspected, let candidate else { return }
+    guard mayUsePreview(candidate.channel) else { return }
     let choiceID = ModUpdateMaintenanceChoice.publishedID(tag: candidate.tag, channel: candidate.channel)
     busy = true; defer { busy = false; progress = nil }
     cancelRequested = false
+    applyProblem = ""
+    let team: String
+    do {
+      team = try await captureCurrentBinding(gameApp: gameApp)
+    } catch {
+      applyProblem = error.localizedDescription
+      report("Couldn’t prepare this installation", applyProblem, choiceID: choiceID)
+      return
+    }
     report("Downloading \(candidate.tag)…", "You can keep playing while the download runs."); progress = 0
     var stage = ModUpdateFeedback.Stage.download
     do {
       let file = try await fetch(candidate.downloadURL, limit: 1_073_741_824, showProgress: true)
       stage = .verify
       report("Checking the download…", "Checking that the launcher is ready to install."); progress = nil
-      let team = trustedTeam ?? ModUpdateSystem.officialTeam
       prepared = try await Task.detached { try ModUpdateSystem.prepare(file, candidate: candidate, team: team) }.value
       inspected = true
       if explicitRepair && candidate.channel == .pre { includePrereleases = true }
-      report(applyProblem.isEmpty ? "Ready to install \(candidate.tag)" : "Couldn’t prepare this installation",
-        applyProblem.isEmpty ? "The download has been checked. You can install it when you’re ready." : applyProblem,
+      report("Ready to install \(candidate.tag)", "The download has been checked. You can install it when you’re ready.",
         choiceID: choiceID)
     } catch is CancellationError {
       report("Download cancelled", "Choose the update again when you’re ready.", choiceID: choiceID)
@@ -1938,7 +1942,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       return
     }
     guard canApply, let prepared, let original, let originalBundleHash, let target else { return }
-    guard mayUsePreview(prepared.release.tag, channel: prepared.release.channel) else { return }
+    guard mayUsePreview(prepared.release.channel) else { return }
     busy = true; defer { busy = false }
     report("Installing…", "Installing the verified launcher.")
     do {
@@ -2010,7 +2014,7 @@ struct ModUpdatePanel: View {
   @State private var restoreSelection: ModUpdateRecoveryChoice?
   @State private var confirmationAction = "Install"
   @State private var moreOptions = false
-  @State private var selectedChoiceID = ""
+  @State private var selectedHistoryID = ""
   @State private var gameNeedsQuit = false
   @State private var copiedDetails = false
 
@@ -2025,7 +2029,9 @@ struct ModUpdatePanel: View {
     return ModUpdateMaintenanceChoice.available(releases: releases, backups: update.localBackups,
       includePrereleases: update.includePrereleases, checkedUpdate: update.checkedUpdate)
   }
-  private var selectedChoice: ModUpdateMaintenanceChoice? { choices.first { $0.id == selectedChoiceID } }
+  private var selectedChoice: ModUpdateMaintenanceChoice? {
+    ModUpdateMaintenanceChoice.selected(in: choices, historyID: selectedHistoryID, checkedUpdate: update.checkedUpdate)
+  }
   private var feedback: ModUpdateFeedback { update.feedback.forSelection(selectedChoice) }
   private var selectedDownloadReady: Bool {
     guard let choice = selectedChoice, case .published = choice, let candidate = update.candidate else { return false }
@@ -2073,11 +2079,9 @@ struct ModUpdatePanel: View {
   }
 
   private func checkForUpdates() {
+    selectedHistoryID = ""
     Task { @MainActor in
-      await update.check(gameApp: try? gameApp(), unifiedLauncher: true)
-      if let checked = update.checkedUpdate {
-        selectedChoiceID = ModUpdateMaintenanceChoice.publishedID(tag: checked.tag, channel: checked.channel)
-      }
+      await update.check()
     }
   }
 
@@ -2220,16 +2224,16 @@ struct ModUpdatePanel: View {
   }
 
   private func reconcileSelection() {
-    if !choices.contains(where: { $0.id == selectedChoiceID }) {
-      selectedChoiceID = ""; installSelection = nil; restoreSelection = nil; confirmApply = false
+    if !selectedHistoryID.isEmpty, !choices.contains(where: { $0.id == selectedHistoryID }) {
+      selectedHistoryID = ""; installSelection = nil; restoreSelection = nil; confirmApply = false
     }
     // Reuse an explicit CLI preparation, never guess a local backup or a version
     // from a numeric build label. Other openings start with Choose a version.
-    if selectedChoiceID.isEmpty, update.inspected, let candidate = update.candidate,
+    if selectedHistoryID.isEmpty, update.explicitRepair, update.inspected, let candidate = update.candidate,
       let choice = choices.first(where: {
         if case .published = $0 { return $0.tag == candidate.tag && $0.channel == candidate.channel }
         return false
-      }) { selectedChoiceID = choice.id }
+      }) { selectedHistoryID = choice.id }
   }
 
   private func performSelectedAction() {
@@ -2244,20 +2248,20 @@ struct ModUpdatePanel: View {
       return
     }
     Task { @MainActor in
-      if update.candidate?.tag != choice.tag || update.candidate?.channel != choice.channel {
-        // A different version is an explicit selection from maintenance history.
-        await update.selectRelease(choice.tag, gameApp: try? gameApp())
+      if update.candidate?.tag != choice.tag || update.candidate?.channel != choice.channel
+        || (!selectedHistoryID.isEmpty && !update.explicitRepair) {
+        await update.selectRelease(choice.tag)
       }
-      guard selectedChoiceID == choice.id, update.candidate?.tag == choice.tag,
+      guard selectedChoice?.id == choice.id, update.candidate?.tag == choice.tag,
         update.candidate?.channel == choice.channel else { return }
       if !update.inspected {
-        await update.download()
+        await update.download(gameApp: try? gameApp())
         observeGame()
         return
       }
       observeGame()
       guard !gameNeedsQuit else { return }
-      guard selectedChoiceID == choice.id, update.candidate?.tag == choice.tag,
+      guard selectedChoice?.id == choice.id, update.candidate?.tag == choice.tag,
         update.candidate?.channel == choice.channel, let prepared = update.installChoice else { return }
       installSelection = prepared
       confirmApply = true
@@ -2270,13 +2274,13 @@ struct ModUpdatePanel: View {
         Text("Choose a version").fontWeight(.medium)
           .frame(height: 22, alignment: .leading)
         Toggle("Include prereleases", isOn: Binding(get: { update.includePrereleases }, set: { value in
-          selectedChoiceID = ""; installSelection = nil; restoreSelection = nil; confirmApply = false
+          selectedHistoryID = ""; installSelection = nil; restoreSelection = nil; confirmApply = false
           Task { await update.refreshHistory(includePrereleases: value) }
         })).disabled(update.busy || update.installed)
         Text("Shows published and saved previews. Automatic update checks keep their current subscription.")
           .font(.caption).foregroundStyle(.secondary)
-        Picker("Version", selection: Binding(get: { selectedChoiceID }, set: {
-          selectedChoiceID = $0; installSelection = nil; restoreSelection = nil; confirmApply = false
+        Picker("Version", selection: Binding(get: { selectedHistoryID }, set: {
+          selectedHistoryID = $0; installSelection = nil; restoreSelection = nil; confirmApply = false
         })) {
           Text(choices.isEmpty ? "Refresh versions to see choices" : "Choose a version").tag("")
           ForEach(choices) { choice in

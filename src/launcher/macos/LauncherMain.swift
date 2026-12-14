@@ -58,10 +58,10 @@ import SwiftUI
             Darwin.exit(0)
           }
           guard let tag = request.tag else { throw ModUpdateFailure("Choose the Release or Pre tag to reinstall.") }
-          await update.selectRelease(tag, gameApp: game)
+          await update.selectRelease(tag)
           guard update.candidate?.tag == tag else { throw ModUpdateFailure(update.details) }
         } else {
-          await update.check(gameApp: game, unifiedLauncher: true)
+          await update.check()
           guard update.checkSucceeded else { throw ModUpdateFailure(update.details) }
           if request.action == .check {
             commandOutput(["ok": true, "installed": update.installedTag, "updateAvailable": update.updateAvailable,
@@ -72,8 +72,7 @@ import SwiftUI
             commandOutput(["ok": true, "changed": false, "status": update.status]); Darwin.exit(0)
           }
         }
-        guard update.applyProblem.isEmpty else { throw ModUpdateFailure(update.applyProblem) }
-        await update.download()
+        await update.download(gameApp: game)
         guard update.inspected, update.canApply else { throw ModUpdateFailure(update.details) }
         maintenanceController = update
         #if PROFILES_PREVIEW

@@ -75,7 +75,6 @@ namespace
     bool                    check_failed = false;
     std::optional<Channel>  subscription;
     uint64_t                subscription_generation = 0, pending_generation = 0;
-    bool                    force_check = false;
     std::string             ignored_tag, ignore_edit_tag;
     uint64_t                ignore_revision = 0, release_generation = 1;
   };
@@ -105,7 +104,6 @@ namespace
     state.ignore_edit_tag.clear();
     state.ignore_revision = 0;
     ++state.release_generation;
-    state.force_check = true;
     state.next_check  = Clock::now();
     ResetDownloadSelection();
     mod_settings::native::RequestPageRefresh();
@@ -449,10 +447,7 @@ namespace
     const auto last = channel_state->find("last_attempt");
     if (last == channel_state->end() || !last->is_number_integer())
       return {};
-    const auto stamp = last->get<int64_t>();
-    if (stamp <= 0 || stamp > now)
-      return {};
-    return std::max(0s, AutomaticCheckInterval(subscription) - std::chrono::seconds(now - stamp));
+    return AutomaticCheckDelay(subscription, last->get<int64_t>(), now);
   }
 
   nlohmann::json& ChannelState(nlohmann::json& state, std::string_view channel)
@@ -556,7 +551,6 @@ namespace
                                       : std::nullopt;
       state.stop                = automatic ? std::stop_source{} : std::stop_source{std::nostopstate};
       state.pending_generation  = state.subscription_generation;
-      state.force_check         = false;
       state.pending =
           mod_tasks::RunBackground([installed = *Installed(), subscription, automatic,
                                     stop = state.stop.get_token(), session_ignore = std::move(session_ignore)] {
@@ -601,7 +595,7 @@ namespace
       }
     }
     if (enabled && Installed() && Clock::now() >= state.next_check)
-      Start(!state.force_check);
+      Start(true);
     RefreshHudAndProfile(UpdatePending());
   }
 } // namespace
@@ -683,8 +677,19 @@ bool HasRelease()
   return !Checking() && State().result.status == CheckStatus::Available;
 }
 
+std::string AvailableTag()
+{ return HasRelease() ? State().result.tag : std::string{}; }
+
 std::string AvailableVersion()
 { return HasRelease() ? State().result.tag.substr(1) : std::string{}; }
+
+void InvalidateUpdateOffer()
+{
+  auto& state        = State();
+  state.result       = {CheckStatus::Idle, {}};
+  state.check_failed = true;
+  ++state.release_generation;
+}
 
 void ViewRelease()
 {

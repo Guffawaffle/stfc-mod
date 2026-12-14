@@ -46,15 +46,21 @@ inline std::optional<ReleaseVersion> ParseReleaseTag(std::string_view tag, Chann
 
 // A package's published track is separate from the player's update subscription.
 // Legacy labels and development packages do not identify a supported signed-package track.
-inline std::optional<Channel> PublishedChannel(std::string_view tag)
+inline std::optional<Channel> PublishedChannel(const ReleaseVersion& version)
 {
-  if (const auto version = ParseReleaseTag(tag, Channel::Release);
-      version && version->family == mod_version::Family::Independent)
+  if (version.family != mod_version::Family::Independent)
+    return {};
+  if (version.stage == mod_version::Stage::Release)
     return Channel::Release;
-  if (const auto version = ParseReleaseTag(tag, Channel::Pre);
-      version && version->family == mod_version::Family::Independent)
+  if (version.stage == mod_version::Stage::Rc)
     return Channel::Pre;
   return {};
+}
+
+inline std::optional<Channel> PublishedChannel(std::string_view tag)
+{
+  const auto version = tag.starts_with('v') ? mod_version::Parse(tag.substr(1)) : std::nullopt;
+  return version ? PublishedChannel(*version) : std::nullopt;
 }
 
 struct InstalledRelease {

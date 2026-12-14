@@ -546,6 +546,12 @@ import Darwin
       includePrereleases: false, checkedUpdate: publishedPre)
     try require(checkedWithNotes == [.published(publishedPre)],
       "A checked preview already in history keeps one published choice and its release notes")
+    let previewID = ModUpdateMaintenanceChoice.publishedID(tag: publishedPre.tag, channel: .pre)
+    try require(ModUpdateMaintenanceChoice.selected(in: checkedWithNotes, historyID: "", checkedUpdate: publishedPre)
+      == .published(publishedPre), "A checked preview supplies the primary action independently of history selection")
+    try require(ModUpdateMaintenanceChoice.selected(in: checkedWithNotes, historyID: "", checkedUpdate: nil) == nil
+      && ModUpdateMaintenanceChoice.selected(in: checkedWithNotes, historyID: previewID, checkedUpdate: nil)
+        == .published(publishedPre), "Clearing the preview offer returns to Check and leaves deliberate selection available")
     let previewMenu = ModUpdateMaintenanceChoice.available(releases: [publishedSame, publishedPre],
       backups: [localA, localPre], includePrereleases: true)
     try require(previewMenu.count == 4 && Set(previewMenu.map(\.id)).count == 4,

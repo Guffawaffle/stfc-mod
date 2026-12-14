@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 
 namespace mod_updates
 {
@@ -19,4 +21,12 @@ inline constexpr Channel EffectiveUpdateSubscription(Channel requested)
 
 inline constexpr std::chrono::hours AutomaticCheckInterval(Channel subscription)
 { return std::chrono::hours{subscription == Channel::Pre ? 1 : 24}; }
+
+inline constexpr std::chrono::seconds AutomaticCheckDelay(Channel subscription, int64_t last, int64_t now)
+{
+  using namespace std::chrono_literals;
+  if (last <= 0 || last > now)
+    return 0s;
+  return std::max(0s, AutomaticCheckInterval(subscription) - std::chrono::seconds(now - last));
+}
 } // namespace mod_updates

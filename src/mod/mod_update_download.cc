@@ -69,13 +69,11 @@ std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool asse
   throw std::runtime_error("The release download redirected too many times.");
 }
 
-CheckResult FetchUpdateRecommendation(const InstalledRelease& installed, Channel subscription,
-                                      const std::function<bool()>& cancelled)
+namespace
 {
-  const auto index = FetchReleaseBodyCancellable(std::string(update_index_url), max_index_bytes, false, cancelled);
-  if (subscription == Channel::Dev)
-    return CheckIndex(index, installed, subscription);
-  return CheckPublishedIndex(index, installed, subscription, [&](std::string_view tag, Channel channel) {
+  std::optional<std::string> FetchPublication(std::string_view tag, Channel channel,
+                                              const std::function<bool()>& cancelled = {})
+  {
     constexpr auto root = "https://api.github.com/repos/Guffawaffle/stfc-mod/releases/tags/";
     try {
       return ReadReleasePublication(
@@ -84,12 +82,27 @@ CheckResult FetchUpdateRecommendation(const InstalledRelease& installed, Channel
     } catch (const std::exception&) {
       return std::optional<std::string>{};
     }
+  }
+} // namespace
+
+CheckResult FetchUpdateRecommendation(const InstalledRelease& installed, Channel subscription,
+                                      const std::function<bool()>& cancelled)
+{
+  const auto index = FetchReleaseBodyCancellable(std::string(update_index_url), max_index_bytes, false, cancelled);
+  if (subscription == Channel::Dev)
+    return CheckIndex(index, installed, subscription);
+  return CheckPublishedIndex(index, installed, subscription, [&](std::string_view tag, Channel channel) {
+    return FetchPublication(tag, channel, cancelled);
   });
 }
 
 namespace
 {
   enum class UpdateWork { Download, Restore, Install, Restart, Manage };
+
+  struct UpdateOfferUnverified : std::runtime_error {
+    using std::runtime_error::runtime_error;
+  };
 
   struct UpdateResult {
     std::string details;
@@ -216,36 +229,37 @@ namespace
     return "Verified and staged · " + package->version;
   }
 
-  void StartDownload(bool science)
+  void StartDownload(std::optional<std::string> offered_tag)
   {
     if (!DownloadAvailable())
       return;
     Download().verifying_download = false;
     const auto installed = IdentifyRelease(InstalledVersion());
-    const auto channel   = science ? Channel::Release : SelectedChannel();
+    if (offered_tag && !installed)
+      return;
+    const auto channel = SelectedChannel();
     StartWork(UpdateWork::Download, "Downloading…", "Downloading and verifying the signed mod package.",
-              [science, channel, installed] {
-                auto current = installed;
-                if (science) {
-                  const auto version = ParseReleaseTag("v" VER_FORK_VERSION_STR, Channel::Release);
-                  if (!version)
-                    throw std::runtime_error("This study has no comparable independent version.");
-                  current = InstalledRelease{Channel::Release, *version};
+              [offered_tag = std::move(offered_tag), channel, installed] {
+                if (offered_tag) {
+                  const auto verified =
+                      VerifyPublishedOffer(*offered_tag, *installed, channel, [](std::string_view tag, Channel track) {
+                        return FetchPublication(tag, track);
+                      });
+                  if (!verified)
+                    throw UpdateOfferUnverified("The offered release could not be verified. Check for updates again.");
+                  return StageRelease(*offered_tag, *verified, installed);
                 }
-                if (!current || channel == Channel::Dev)
-                  throw std::runtime_error("Only signed Release and Pre packages are supported by this study.");
-                const auto selected = science
-                                          ? CheckIndex(FetchReleaseBody(std::string(update_index_url), max_index_bytes),
-                                                       *current, channel)
-                                          : FetchUpdateRecommendation(*current, channel);
+
+                const auto current = ParseReleaseTag("v" VER_FORK_VERSION_STR, Channel::Release);
+                if (!current)
+                  throw std::runtime_error("This study has no comparable independent version.");
+                const auto selected = CheckIndex(FetchReleaseBody(std::string(update_index_url), max_index_bytes),
+                                                 InstalledRelease{Channel::Release, *current}, Channel::Release);
                 if (selected.status == CheckStatus::Failed)
-                  throw std::runtime_error(science ? "The release feed is unavailable or invalid."
-                                                   : "The release feed or publication dates could not be verified.");
-                if (!science && selected.status != CheckStatus::Available)
-                  throw std::runtime_error("No newer signed update is available on this channel.");
+                  throw std::runtime_error("The release feed is unavailable or invalid.");
                 const auto actual_channel = PublishedChannel(selected.tag);
                 const auto target = actual_channel ? ParseReleaseTag(selected.tag, *actual_channel) : std::nullopt;
-                if (!target || (science && *target < current->version))
+                if (!target || *target < *current)
                   throw std::runtime_error("No newer signed update is available on this channel.");
                 return StageRelease(selected.tag, *actual_channel, installed);
               });
@@ -342,8 +356,9 @@ void ViewDownloadDetails()
 void DownloadUpdate()
 {
 #if _WIN32
-  if (HasRelease())
-    StartDownload(false);
+  auto tag = AvailableTag();
+  if (!tag.empty())
+    StartDownload(std::move(tag));
 #endif
 }
 
@@ -358,7 +373,7 @@ void ResetDownloadSelection()
 void DownloadScienceRelease()
 {
 #if _WIN32
-  StartDownload(true);
+  StartDownload(std::nullopt);
 #endif
 }
 
@@ -653,6 +668,9 @@ void DownloadFrame()
 #else
     SetDownloadStatus("Download complete", std::move(completed.details));
 #endif
+  } catch (const UpdateOfferUnverified& error) {
+    InvalidateUpdateOffer();
+    SetDownloadStatus("Update offer could not be verified", error.what());
   } catch (const std::exception& error) {
     SetDownloadStatus(
 #if _WIN32
