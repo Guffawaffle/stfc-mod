@@ -142,6 +142,16 @@ mod_settings::ActionSetting& ShortcutRow(Action action)
 
 namespace mod_updates
 {
+#if __APPLE__
+static bool update_preference_mac = false;
+Channel SelectedChannel()
+{ return update_preference_mac ? Channel::Pre : Channel::Release; }
+bool SetPreReleaseUpdatesMac(bool enabled)
+{
+  update_preference_mac = enabled;
+  return true;
+}
+#endif
 bool ChannelSelectionAvailable()
 { return update_channels_available; }
 void ChannelPreferenceChanged()
@@ -530,27 +540,35 @@ int main()
   const auto  update_page  = std::ranges::find(update_pages, "community_mod.updates", &PageCatalog::Page::id);
   const auto  update_more  = std::ranges::find(update_pages, "community_mod.updates.more", &PageCatalog::Page::id);
   Check(update_page != update_pages.end()
-            && update_page->ControlRows()
-                   == 2 +
-#if __APPLE__
-                          (mod_updates::kChannelSelectionEnabled ? 1 : 0)
-#else
-          (mod_updates::kChannelSelectionEnabled ? 2 : 0)
-#endif
+            && update_page->ControlRows() == 2 + (mod_updates::kChannelSelectionEnabled ? 1 : 0)
             && update_more != update_pages.end() && update_more->parent == "community_mod.updates"
             && std::ranges::any_of(update_page->Controls<ActionSetting>(),
                                    [](const auto* row) { return row->id() == "community_mod.updates.action"; }),
-        "Updates keeps its primary action and automatic checks, with channel controls behind the build flag");
+        "Updates keeps its primary action and automatic checks, with one prerelease toggle when enabled");
 #if !__APPLE__
-  auto* update_channel = Find<ChoiceSetting>(catalog, "ui.mod_update_channel");
+  auto* update_channel = Find<BooleanSetting>(catalog, "ui.mod_update_channel");
   if constexpr (mod_updates::kChannelSelectionEnabled) {
-    Check(update_channel && update_channel->state().default_value() == 0 && registered.contains("ui.mod_update_channel")
-              && !update_channel->state().Observe().state.known() && path_reads == 0,
+    Check(update_channel && update_channel->label() == "Include pre-release" && update_channel->default_value() == false
+              && registered.contains("ui.mod_update_channel") && !update_channel->Observe().state.known()
+              && path_reads == 0,
           "enabled update subscription defaults to Release and stays unavailable without its owner");
   } else {
     Check(!update_channel && !registered.contains("ui.mod_update_channel"),
           "disabled channel selection has neither a menu control nor a settings writer");
   }
+#else
+  auto* update_channel = [&]() -> BooleanSetting* {
+    for (auto* setting : update_page->Controls<BooleanSetting>())
+      if (setting->id() == "community_mod.updates.include_pre_release")
+        return setting;
+    return nullptr;
+  }();
+  Check(!registered.contains("ui.mod_update_channel")
+            && (mod_updates::kChannelSelectionEnabled
+                    ? update_channel && update_channel->label() == "Include pre-release"
+                          && update_channel->default_value() == false && !update_channel->Observe().state.known()
+                    : !update_channel),
+        "Mac prerelease toggle uses the launcher preference without registering a TOML writer");
 #endif
   {
     toml::table effective;
@@ -1876,19 +1894,28 @@ int main()
     Check(rows <= PageCatalog::NativeChildLimit,
           "final published pages including oversized shortcuts and shared notices fit the native child budget");
   }
-#if !__APPLE__
   if constexpr (mod_updates::kChannelSelectionEnabled) {
-    update_channels_available           = true;
+    update_channels_available = true;
+#if !__APPLE__
     Config::Get().ui.mod_update_channel = "release";
-    Check(update_channel->state().SetFromUser(1, update_channel->state().Observe()).outcome == Outcome::AppliedVerified
+    Check(update_channel->SetFromUser(true, update_channel->Observe()).outcome == Outcome::AppliedVerified
               && Config::Get().ui.mod_update_channel == "pre"
               && std::get<std::string>(saved.at("ui.mod_update_channel")) == "pre" && update_channel_refreshes == 1,
-          "Pre subscription uses the existing live choice and registered-key persistence");
-    Check(update_channel->state().Reset(update_channel->state().Observe()).outcome == Outcome::AppliedVerified
-              && Config::Get().ui.mod_update_channel == "release" && update_channel_refreshes == 2,
+          "the preview toggle saves the existing Pre subscription");
+    Check(update_channel->Reset(update_channel->Observe()).outcome == Outcome::AppliedVerified
+              && Config::Get().ui.mod_update_channel == "release"
+              && std::get<std::string>(saved.at("ui.mod_update_channel")) == "release" && update_channel_refreshes == 2,
           "reset returns to stable subscriptions and refreshes discovery");
-  }
+#else
+    Check(update_channel->SetFromUser(true, update_channel->Observe()).outcome == Outcome::AppliedVerified
+              && mod_updates::SelectedChannel() == mod_updates::Channel::Pre && update_channel_refreshes == 1,
+          "the Mac toggle changes the launcher subscription");
+    Check(update_channel->Reset(update_channel->Observe()).outcome == Outcome::AppliedVerified
+              && mod_updates::SelectedChannel() == mod_updates::Channel::Release && update_channel_refreshes == 2
+              && !saved.contains("ui.mod_update_channel"),
+          "reset restores the shared stable subscription without changing TOML");
 #endif
+  }
   {
     auto*      ship   = Number<float>("graphics.ui_scale_ship");
     const auto before = ship->Observe();

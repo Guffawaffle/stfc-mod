@@ -257,9 +257,12 @@ import Darwin
     let stableOverPre = try ModUpdateCandidate.select(in: index, subscription: .pre)
     try require(stableOverPre.tag == "v2.5.0" && stableOverPre.channel == .release,
       "Pre subscription selects stable when it overtakes its previous release candidate")
-    try require(stableOverPre.isNewer(than: "v2.5.0-rc.1", channel: .pre), "Stable announces an update for an installed older Pre build")
-    try require(!stableOverPre.isNewer(than: "v2.5.0", channel: .release), "Equal installed stable is current on Pre subscription")
-    try require(!stableOverPre.isNewer(than: "v2.6.0-rc.1", channel: .pre), "Switching to Release cannot downgrade a newer installed Pre")
+    try require(try stableOverPre.version > ModUpdateVersion(tag: "v2.5.0-rc.1", channel: .pre),
+      "Stable follows an older Pre build of the same base version")
+    try require(try stableOverPre.version == ModUpdateVersion(tag: "v2.5.0", channel: .release),
+      "Equal installed stable is current on Pre subscription")
+    try require(try stableOverPre.version < ModUpdateVersion(tag: "v2.6.0-rc.1", channel: .pre),
+      "Switching to Release cannot downgrade a newer installed Pre")
     func feed(_ release: String, _ pre: Any? = nil) throws -> Data {
       var channels: [String: Any] = ["release": release]
       if let pre { channels["pre"] = pre }
@@ -277,9 +280,9 @@ import Darwin
         _ = try ModUpdateCandidate.select(in: JSONSerialization.data(withJSONObject: malformed), subscription: .release)
       }
     }
-    try require(bridgedRelease.tag == "v2.7.0" && bridgedRelease.isNewer(than: "v2.6.2", channel: .release),
+    try require(try bridgedRelease.tag == "v2.7.0" && bridgedRelease.version > ModUpdateVersion(tag: "v2.6.2", channel: .release),
       "Current channels advance an automatic bridge to the current release")
-    try require(!bridgedRelease.isNewer(than: "v2.8.0", channel: .release),
+    try require(try bridgedRelease.version < ModUpdateVersion(tag: "v2.8.0", channel: .release),
       "Current channels cannot downgrade a newer installed release")
     let bridgedPre = try ModUpdateCandidate.select(in: currentFeed(["release": "v2.7.0", "pre": "v2.8.0-rc.1"]), subscription: .pre)
     try require(bridgedPre.tag == "v2.8.0-rc.1" && bridgedPre.channel == .pre,
@@ -301,8 +304,10 @@ import Darwin
     let newerPre = try ModUpdateCandidate.select(in: feed("v2.5.0", "v2.6.0-rc.2"), subscription: .pre)
     try require(newerPre.tag == "v2.6.0-rc.2" && newerPre.channel == .pre,
       "Pre selects a newer preview while retaining the package's actual channel")
-    try require(newerPre.isNewer(than: "v2.5.0", channel: .release), "Stable install can move forward to an opted-in preview")
-    try require(!newerPre.isNewer(than: "v2.6.0", channel: .release), "Pre subscription cannot downgrade a newer installed stable")
+    try require(try newerPre.version > ModUpdateVersion(tag: "v2.5.0", channel: .release),
+      "Stable install can move forward to an opted-in preview")
+    try require(try newerPre.version < ModUpdateVersion(tag: "v2.6.0", channel: .release),
+      "Pre subscription cannot downgrade a newer installed stable")
     let equalLegacy = try ModUpdateCandidate.select(in: feed("v1.1.9.5-guffa.13", "v1.1.9.5-guffa.13"), subscription: .pre)
     try require(equalLegacy.channel == .release, "Stable wins equal feed versions")
     for absent in [nil, ""] as [String?] {
@@ -318,6 +323,79 @@ import Darwin
     try rejects("wrong index schema") {
       _ = try ModUpdateCandidate.select(in: Data(#"{"schema":2,"channels":{"release":"v2.5.0"}}"#.utf8), subscription: .release)
     }
+    let installedTag = "v2.5.0", stableTag = "v2.6.0", previewTag = "v2.7.0-rc.1"
+    let installedDate = "2026-12-04T14:00:00Z", olderDate = "2026-12-04T13:59:59Z"
+    let candidates = try ModUpdateCandidate.selections(in: feed(stableTag, previewTag), subscription: .pre)
+    var dates = try [installedTag: JSONSerialization.data(withJSONObject: historyRow(installedTag, installedDate)),
+      stableTag: JSONSerialization.data(withJSONObject: historyRow(stableTag, installedDate)),
+      previewTag: JSONSerialization.data(withJSONObject: historyRow(previewTag, olderDate, prerelease: true))]
+    var publicationRequests: [String] = []
+    func publication(_ url: URL) async throws -> Data {
+      let tag = url.lastPathComponent
+      try require(url.absoluteString == "https://api.github.com/repos/Guffawaffle/stfc-mod/releases/tags/\(tag)",
+        "Publication lookup uses the exact GitHub tag endpoint")
+      publicationRequests.append(tag)
+      guard let data = dates[tag] else { throw ModUpdateFailure("Publication is unavailable") }
+      return data
+    }
+    func selectPublished(_ choices: [ModUpdateCandidate.Selection] = candidates, installed: String = installedTag,
+      channel: ModUpdateChannel? = .release) async throws -> ModUpdateCandidate.Selection? {
+      try await ModUpdateCandidate.selectUpdate(from: choices, installedTag: installed, installedChannel: channel,
+        metadata: publication)
+    }
+    try require(try await selectPublished()?.tag == stableTag,
+      "A logically newer but earlier-published preview falls back to stable at the same publication second")
+    try require(publicationRequests == [installedTag, previewTag, stableTag], "Lookups use the installed tag and ranked candidates")
+    publicationRequests.removeAll()
+    dates[previewTag] = try JSONSerialization.data(withJSONObject: historyRow(previewTag, installedDate, prerelease: true))
+    try require(try await selectPublished()?.tag == previewTag, "A logically newer preview can share the installed version's publication second")
+    try require(publicationRequests == [installedTag, previewTag], "A qualifying preview needs no duplicate stable lookup")
+    let stableOnly = try ModUpdateCandidate.selections(in: feed(stableTag, previewTag), subscription: .release)
+    publicationRequests.removeAll()
+    try require(try await selectPublished(stableOnly)?.tag == stableTag, "Stable subscription never offers a preview")
+    try require(publicationRequests == [installedTag, stableTag], "A stable subscription never queries preview metadata")
+    publicationRequests.removeAll()
+    try require(try await selectPublished(installed: previewTag, channel: .pre) == nil, "Lower and equal versions offer no update")
+    try require(publicationRequests.isEmpty, "Lower and equal versions trigger no publication lookups")
+    do {
+      _ = try await ModUpdateCandidate.selectUpdate(from: candidates, installedTag: installedTag, installedChannel: .release) { url in
+        if url.lastPathComponent == previewTag { throw CancellationError() }
+        return try await publication(url)
+      }
+      throw ModUpdateFailure("A cancelled lookup continued selecting updates")
+    } catch is CancellationError {
+      try require(publicationRequests == [installedTag], "Cancellation ends the check instead of looking up stable")
+    }
+    for invalid in [historyRow(previewTag, installedDate, draft: true, prerelease: true),
+      historyRow(previewTag, installedDate), historyRow(stableTag, installedDate, prerelease: true),
+      historyRow(previewTag, "2026-02-29T14:00:00Z", prerelease: true),
+      ["tag_name": previewTag, "draft": false, "prerelease": true, "published_at": NSNull()]] {
+      dates[previewTag] = try JSONSerialization.data(withJSONObject: invalid)
+      try require(try await selectPublished()?.tag == stableTag, "Invalid preview metadata falls back to verified stable")
+    }
+    dates.removeValue(forKey: previewTag)
+    try require(try await selectPublished()?.tag == stableTag, "Unavailable preview metadata falls back to verified stable")
+    dates[previewTag] = try JSONSerialization.data(withJSONObject: historyRow(previewTag, olderDate, prerelease: true))
+    dates[stableTag] = try JSONSerialization.data(withJSONObject: historyRow(stableTag, olderDate))
+    try require(try await selectPublished() == nil, "Older publication dates disqualify both channels")
+    dates.removeValue(forKey: previewTag)
+    dates.removeValue(forKey: stableTag)
+    do {
+      _ = try await selectPublished()
+      throw ModUpdateFailure("Accepted an update check without any verified candidate publication")
+    } catch let error as ModUpdateFailure {
+      try require(error.message == "Publication is unavailable", "Report unavailable candidate publication")
+    }
+    dates.removeValue(forKey: installedTag)
+    publicationRequests.removeAll()
+    do {
+      _ = try await selectPublished()
+      throw ModUpdateFailure("Accepted an update check without the installed publication")
+    } catch let error as ModUpdateFailure {
+      try require(error.message == "Publication is unavailable", "Report unavailable installed publication")
+    }
+    try require(publicationRequests == [installedTag], "Unverified installed publication prevents candidate lookups")
+
     let preferenceDomain = "mod-update-channel-tests-" + UUID().uuidString
     guard let preferences = UserDefaults(suiteName: preferenceDomain) else { throw ModUpdateFailure("Create isolated update preferences") }
     defer { preferences.removePersistentDomain(forName: preferenceDomain) }
@@ -459,6 +537,21 @@ import Darwin
       backups: [localA, localPre], includePrereleases: false)
     try require(stableMenu.count == 2 && stableMenu.allSatisfy { $0.channel == .release },
       "One picker hides both published and saved prereleases unless explicitly included")
+    let checkedPre = ModUpdateReleaseChoice(tag: "v2.11.0-rc.1", publishedAt: "", recommended: false, channel: .pre)
+    let checkedMenu = ModUpdateMaintenanceChoice.available(releases: [publishedSame, publishedPre],
+      backups: [localA, localPre], includePrereleases: false, checkedUpdate: checkedPre)
+    try require(checkedMenu.filter { $0.channel == .pre } == [.published(checkedPre)],
+      "The checked prerelease can be selected while unrelated published and saved previews stay hidden")
+    let checkedWithNotes = ModUpdateMaintenanceChoice.available(releases: [publishedPre], backups: [localPre],
+      includePrereleases: false, checkedUpdate: publishedPre)
+    try require(checkedWithNotes == [.published(publishedPre)],
+      "A checked preview already in history keeps one published choice and its release notes")
+    let previewID = ModUpdateMaintenanceChoice.publishedID(tag: publishedPre.tag, channel: .pre)
+    try require(ModUpdateMaintenanceChoice.selected(in: checkedWithNotes, historyID: "", checkedUpdate: publishedPre)
+      == .published(publishedPre), "A checked preview supplies the primary action independently of history selection")
+    try require(ModUpdateMaintenanceChoice.selected(in: checkedWithNotes, historyID: "", checkedUpdate: nil) == nil
+      && ModUpdateMaintenanceChoice.selected(in: checkedWithNotes, historyID: previewID, checkedUpdate: nil)
+        == .published(publishedPre), "Clearing the preview offer returns to Check and leaves deliberate selection available")
     let previewMenu = ModUpdateMaintenanceChoice.available(releases: [publishedSame, publishedPre],
       backups: [localA, localPre], includePrereleases: true)
     try require(previewMenu.count == 4 && Set(previewMenu.map(\.id)).count == 4,

@@ -1,31 +1,44 @@
+#include "mod_updates.h"
 #include <chrono>
 #include <string_view>
 
 #import <AppKit/AppKit.h>
 #include <CoreFoundation/CoreFoundation.h>
 
+namespace
+{
+  using Clock = std::chrono::steady_clock;
+  const auto        channel_key = CFSTR("launcher.modUpdateChannel");
+  const auto        domain      = CFSTR("com.stfcmod.startrekpatch");
+  Clock::time_point next_read{};
+  bool              include_pre_release = false;
+
+  // The preference belongs to the launcher and is shared by all profiles.
+  bool RefreshPreference()
+  {
+    next_read = Clock::now() + std::chrono::seconds{5};
+    if (!CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost))
+      return false;
+    const auto value = CFPreferencesCopyValue(channel_key, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    include_pre_release = value && CFEqual(value, CFSTR("pre"));
+    if (value)
+      CFRelease(value);
+    return true;
+  }
+} // namespace
+
 bool ReadModPreReleaseUpdatesMac()
 {
-  // Game-thread reads share the launcher's subscription, independent of the active profile.
-  // This adapter never sets preferences. Refresh only this explicit domain's cached reads.
-  using Clock = std::chrono::steady_clock;
-  static auto next = Clock::time_point{};
-  static bool pre = false;
-  const auto now = Clock::now();
-  if (now < next)
-    return pre;
-  next = now + std::chrono::seconds{5};
+  if (Clock::now() >= next_read)
+    RefreshPreference();
+  return include_pre_release;
+}
 
-  const auto domain = CFSTR("com.stfcmod.startrekpatch");
-  const bool refreshed = CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-  const auto value = refreshed ? CFPreferencesCopyValue(CFSTR("launcher.modUpdateChannel"), domain,
-                                                       kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
-                               : nullptr;
-  pre = value && CFGetTypeID(value) == CFStringGetTypeID()
-        && CFStringCompare(static_cast<CFStringRef>(value), CFSTR("pre"), 0) == kCFCompareEqualTo;
-  if (value)
-    CFRelease(value);
-  return pre;
+bool mod_updates::SetPreReleaseUpdatesMac(bool enabled)
+{
+  CFPreferencesSetValue(channel_key, enabled ? CFSTR("pre") : CFSTR("release"), domain,
+                        kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+  return RefreshPreference() && include_pre_release == enabled;
 }
 
 bool OpenModReleaseMac(std::string_view url)

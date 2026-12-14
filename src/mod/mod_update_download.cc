@@ -3,6 +3,7 @@
 #include "background_task.h"
 #include "mod_updates.h"
 #include "release_package.h"
+#include "release_publication.h"
 #include "settings/native_controls.h"
 #include "settings/text_entry.h"
 #include "version.h"
@@ -70,7 +71,43 @@ std::string FetchReleaseBodyCancellable(std::string url, size_t limit, bool asse
 
 namespace
 {
+  std::optional<std::string> FetchPublication(std::string_view tag, Channel channel,
+                                              const std::function<bool()>& cancelled = {})
+  {
+    constexpr auto root = "https://api.github.com/repos/Guffawaffle/stfc-mod/releases/tags/";
+    try {
+      return ReadReleasePublication(
+          FetchReleaseBodyCancellable(root + std::string(tag), max_release_publication_bytes, false, cancelled),
+          tag, channel);
+    } catch (const std::exception&) {
+      return std::optional<std::string>{};
+    }
+  }
+} // namespace
+
+CheckResult FetchUpdateRecommendation(const InstalledRelease& installed, Channel subscription,
+                                      const std::function<bool()>& cancelled)
+{
+  const auto index = FetchReleaseBodyCancellable(std::string(update_index_url), max_index_bytes, false, cancelled);
+  if (subscription == Channel::Dev)
+    return CheckIndex(index, installed, subscription);
+  return CheckPublishedIndex(index, installed, subscription, [&](std::string_view tag, Channel channel) {
+    return FetchPublication(tag, channel, cancelled);
+  });
+}
+
+namespace
+{
   enum class UpdateWork { Download, Restore, Install, Restart, Manage };
+
+  struct UpdateOfferUnverified : std::runtime_error {
+    uint64_t generation;
+    explicit UpdateOfferUnverified(uint64_t offered_generation)
+        : std::runtime_error("The offered release could not be verified. Check for updates again.")
+        , generation(offered_generation)
+    {
+    }
+  };
 
   struct UpdateResult {
     std::string details;
@@ -182,10 +219,8 @@ namespace
       throw std::runtime_error("The release metadata does not match this signed package/channel.");
     std::optional<windows::Package> previous;
     if (installed && installed->channel != Channel::Dev) {
-      const auto display   = InstalledVersion();
-      const auto delimiter = display.rfind(" · ");
       try {
-        previous = PublishedPackage("v" + std::string(display.substr(0, delimiter)), installed->channel);
+        previous = PublishedPackage(installed->tag, installed->channel);
       } catch (
           const std::exception&) { /* The native adapter keeps a raw backup without offering unverified recovery. */
       }
@@ -199,33 +234,38 @@ namespace
     return "Verified and staged · " + package->version;
   }
 
-  void StartDownload(bool science)
+  void StartDownload(std::optional<std::string> offered_tag)
   {
     if (!DownloadAvailable())
       return;
     Download().verifying_download = false;
     const auto installed = IdentifyRelease(InstalledVersion());
-    const auto channel   = science ? Channel::Release : SelectedChannel();
+    if (offered_tag && !installed)
+      return;
+    const auto channel = SelectedChannel();
+    const auto generation = ReleaseGeneration();
     StartWork(UpdateWork::Download, "Downloading…", "Downloading and verifying the signed mod package.",
-              [science, channel, installed] {
-                auto current = installed;
-                if (science) {
-                  const auto version = ParseReleaseTag("v" VER_FORK_VERSION_STR, Channel::Release);
-                  if (!version)
-                    throw std::runtime_error("This study has no comparable independent version.");
-                  current = InstalledRelease{Channel::Release, *version};
+              [offered_tag = std::move(offered_tag), channel, generation, installed] {
+                if (offered_tag) {
+                  const auto verified =
+                      VerifyPublishedOffer(*offered_tag, *installed, channel, [](std::string_view tag, Channel track) {
+                        return FetchPublication(tag, track);
+                      });
+                  if (!verified)
+                    throw UpdateOfferUnverified(generation);
+                  return StageRelease(*offered_tag, *verified, installed);
                 }
-                if (!current || channel == Channel::Dev)
-                  throw std::runtime_error("Only signed Release and Pre packages are supported by this study.");
-                const auto index = FetchReleaseBody(
-                    "https://raw.githubusercontent.com/Guffawaffle/stfc-mod/play/releases/update-index-v2.json",
-                    max_index_bytes);
-                const auto selected = CheckIndex(index, *current, channel);
-                if (selected.status == CheckStatus::Failed || selected.tag.empty())
+
+                const auto current = ParseReleaseTag("v" VER_FORK_VERSION_STR, Channel::Release);
+                if (!current)
+                  throw std::runtime_error("This study has no comparable independent version.");
+                const auto selected = CheckIndex(FetchReleaseBody(std::string(update_index_url), max_index_bytes),
+                                                 InstalledRelease{Channel::Release, *current}, Channel::Release);
+                if (selected.status == CheckStatus::Failed)
                   throw std::runtime_error("The release feed is unavailable or invalid.");
                 const auto actual_channel = PublishedChannel(selected.tag);
                 const auto target = actual_channel ? ParseReleaseTag(selected.tag, *actual_channel) : std::nullopt;
-                if (!target || *target < current->version || (!science && *target == current->version))
+                if (!target || *target < *current)
                   throw std::runtime_error("No newer signed update is available on this channel.");
                 return StageRelease(selected.tag, *actual_channel, installed);
               });
@@ -322,8 +362,9 @@ void ViewDownloadDetails()
 void DownloadUpdate()
 {
 #if _WIN32
-  if (HasRelease())
-    StartDownload(false);
+  auto tag = AvailableTag();
+  if (!tag.empty())
+    StartDownload(std::move(tag));
 #endif
 }
 
@@ -338,7 +379,7 @@ void ResetDownloadSelection()
 void DownloadScienceRelease()
 {
 #if _WIN32
-  StartDownload(true);
+  StartDownload(std::nullopt);
 #endif
 }
 
@@ -633,6 +674,11 @@ void DownloadFrame()
 #else
     SetDownloadStatus("Download complete", std::move(completed.details));
 #endif
+  } catch (const UpdateOfferUnverified& error) {
+    if (InvalidateUpdateOffer(error.generation))
+      SetDownloadStatus("Update offer could not be verified", error.what());
+    else
+      SetDownloadStatus({});
   } catch (const std::exception& error) {
     SetDownloadStatus(
 #if _WIN32

@@ -169,9 +169,9 @@ int main()
                            "2026-04-31T08:00:00Z", "2026-12-06T24:00:00Z", "2026-12-06T08:60:00Z",
                            "2026-12-06T08:00:60Z", "2026-12-00T08:00:00Z", "202x-12-06T08:00:00Z"})
     Refused([&] { SelectMaintenanceReleases(json::array({Release("v2.8.0", date)}).dump(), Feed().dump()); });
-  assert(maintenance_detail::PublishedTimestamp("2024-02-29T08:00:00Z"));
-  assert(maintenance_detail::PublishedTimestamp("2000-02-29T08:00:00Z"));
-  assert(!maintenance_detail::PublishedTimestamp("2100-02-29T08:00:00Z"));
+  assert(PublishedTimestamp("2024-02-29T08:00:00Z"));
+  assert(PublishedTimestamp("2000-02-29T08:00:00Z"));
+  assert(!PublishedTimestamp("2100-02-29T08:00:00Z"));
   auto old_feed = Feed();
   old_feed.erase("currentChannels");
   assert(!SelectMaintenanceReleases(list.dump(), old_feed.dump())[3].recommended);

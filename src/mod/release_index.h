@@ -46,20 +46,27 @@ inline std::optional<ReleaseVersion> ParseReleaseTag(std::string_view tag, Chann
 
 // A package's published track is separate from the player's update subscription.
 // Legacy labels and development packages do not identify a supported signed-package track.
-inline std::optional<Channel> PublishedChannel(std::string_view tag)
+inline std::optional<Channel> PublishedChannel(const ReleaseVersion& version)
 {
-  if (const auto version = ParseReleaseTag(tag, Channel::Release);
-      version && version->family == mod_version::Family::Independent)
+  if (version.family != mod_version::Family::Independent)
+    return {};
+  if (version.stage == mod_version::Stage::Release)
     return Channel::Release;
-  if (const auto version = ParseReleaseTag(tag, Channel::Pre);
-      version && version->family == mod_version::Family::Independent)
+  if (version.stage == mod_version::Stage::Rc)
     return Channel::Pre;
   return {};
+}
+
+inline std::optional<Channel> PublishedChannel(std::string_view tag)
+{
+  const auto version = tag.starts_with('v') ? mod_version::Parse(tag.substr(1)) : std::nullopt;
+  return version ? PublishedChannel(*version) : std::nullopt;
 }
 
 struct InstalledRelease {
   Channel        channel;
   ReleaseVersion version;
+  std::string    tag{};
 };
 
 inline std::optional<InstalledRelease> IdentifyRelease(std::string_view display)
@@ -72,16 +79,21 @@ inline std::optional<InstalledRelease> IdentifyRelease(std::string_view display)
       continue;
     const auto tag = "v" + std::string(display.substr(0, display.size() - suffix.size()));
     if (const auto version = ParseReleaseTag(tag, channel))
-      return InstalledRelease{channel, *version};
+      return InstalledRelease{channel, *version, tag};
   }
   return {};
 }
 
 enum class CheckStatus { Idle, Current, Available, Failed };
 
+struct PublicationDates {
+  std::string installed, available;
+};
+
 struct CheckResult {
-  CheckStatus status = CheckStatus::Failed;
-  std::string tag;
+  CheckStatus                     status = CheckStatus::Failed;
+  std::string                     tag;
+  std::optional<PublicationDates> publication{};
 };
 
 inline bool IsIgnoredUpdate(const CheckResult& result, std::string_view ignored_tag)
@@ -132,6 +144,50 @@ namespace detail
       return current->is_object() ? std::move(*current) : nlohmann::json{};
     return std::move(index["channels"]);
   }
+
+  struct ReleaseCandidate {
+    std::string    tag;
+    ReleaseVersion version;
+    Channel        channel;
+  };
+
+  struct SubscriptionCandidates {
+    ReleaseCandidate                 stable;
+    std::optional<ReleaseCandidate> preview;
+  };
+
+  inline std::optional<SubscriptionCandidates> ReadSubscriptionCandidates(std::string_view body,
+                                                                          Channel subscription)
+  {
+    if (subscription != Channel::Release && subscription != Channel::Pre)
+      return {};
+    const auto channels = IndexChannels(body);
+    if (!channels.is_object())
+      return {};
+    const auto release = channels.find(ChannelKey(Channel::Release));
+    if (release == channels.end() || !release->is_string())
+      return {};
+    const auto& stable_tag = release->get_ref<const std::string&>();
+    const auto stable      = ParseReleaseTag(stable_tag, Channel::Release);
+    if (!stable)
+      return {};
+    SubscriptionCandidates candidates{{stable_tag, *stable, Channel::Release}, {}};
+    if (subscription == Channel::Pre) {
+      const auto pre = channels.find(ChannelKey(Channel::Pre));
+      if (pre != channels.end()) {
+        if (!pre->is_string())
+          return {};
+        const auto& pre_tag = pre->get_ref<const std::string&>();
+        if (!pre_tag.empty()) {
+          const auto preview = ParseReleaseTag(pre_tag, Channel::Pre);
+          if (!preview)
+            return {};
+          candidates.preview = ReleaseCandidate{pre_tag, *preview, Channel::Pre};
+        }
+      }
+    }
+    return candidates;
+  }
 } // namespace detail
 
 inline CheckResult CheckIndex(std::string_view body, const InstalledRelease& installed)
@@ -150,36 +206,14 @@ inline CheckResult CheckIndex(std::string_view body, const InstalledRelease& ins
 {
   if (subscription == Channel::Dev)
     return CheckIndex(body, InstalledRelease{Channel::Dev, installed.version});
-  if (subscription != Channel::Release && subscription != Channel::Pre)
+  auto candidates = detail::ReadSubscriptionCandidates(body, subscription);
+  if (!candidates)
     return {};
-  const auto channels = detail::IndexChannels(body);
-  if (!channels.is_object())
-    return {};
-  const auto release = channels.find(ChannelKey(Channel::Release));
-  if (release == channels.end() || !release->is_string())
-    return {};
-  auto tag       = release->get<std::string>();
-  auto available = ParseReleaseTag(tag, Channel::Release);
-  if (!available)
-    return {};
-  if (subscription == Channel::Pre) {
-    const auto pre = channels.find(ChannelKey(Channel::Pre));
-    if (pre != channels.end()) {
-      if (!pre->is_string())
-        return {};
-      const auto& pre_tag = pre->get_ref<const std::string&>();
-      if (!pre_tag.empty()) {
-        const auto preview = ParseReleaseTag(pre_tag, Channel::Pre);
-        if (!preview)
-          return {};
-        // Keep the Release entry on ties, including historical identical channel tags.
-        if (*preview > *available) {
-          available = preview;
-          tag       = pre_tag;
-        }
-      }
-    }
-  }
-  return {*available > installed.version ? CheckStatus::Available : CheckStatus::Current, std::move(tag)};
+  // Keep the Release entry on ties, including historical identical channel tags.
+  auto& candidate = candidates->preview && candidates->preview->version > candidates->stable.version
+                        ? *candidates->preview
+                        : candidates->stable;
+  return {candidate.version > installed.version ? CheckStatus::Available : CheckStatus::Current,
+          std::move(candidate.tag)};
 }
 } // namespace mod_updates
