@@ -1125,7 +1125,7 @@ hide_instant_repair_button = false
 artifact_search = true
 # Add a name search box to the owned exocomps on the Exocomps screen.
 exocomp_search = true
-# Add a name search box to the stores, such as the faction and Alliance Tournaments stores.
+# Search store offers and Event Store groups by name.
 store_search = true
 # Add a "Can build" checkbox to ship construction for hulls with all their blueprints or schematics.
 ship_can_build = true

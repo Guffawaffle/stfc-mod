@@ -116,6 +116,20 @@ struct Bundle : il2cpp::Object {
   { return Get<"BundleType", Type>(); }
 };
 
+struct ShopBucket : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Content", "Bucket">;
+
+  Il2CppString* TransId()
+  { return Get<"TransId", Il2CppString*>(); }
+};
+
+struct BundleBucket : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.PrimePlatform.Content", "BundleBucket">;
+
+  ShopBucket* Bucket()
+  { return Field<"Bucket", ShopBucket*>(); }
+};
+
 // A store card's data: the offer, and the bucket it came from.
 struct BundleContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BundleContext">;
@@ -123,6 +137,8 @@ struct BundleContext : il2cpp::Object {
   // A property in current clients; older ones had a readonly field.
   ::Bundle* Bundle()
   { return Get<"Bundle", ::Bundle*>(); }
+  ::BundleBucket* BundleBucket()
+  { return Field<"BundleBucket", ::BundleBucket*>(); }
 };
 
 // Item texts. GetNameContext gives the context of any item's name.
@@ -242,10 +258,23 @@ struct RefineSelectionHeader : unity::Behaviour {
   }
 };
 
+// The Events hub keeps its store context while switching among its tabs.
+struct TournamentShopContext : il2cpp::Object {
+  using Class =
+      il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentSelectionSectionViewControllerContext">;
+
+  il2cpp::Object* ShopContext()
+  { return Get<"ShopContext", il2cpp::Object*>(); }
+  bool IsStoreSection()
+  { return Get<"IsStoreSection", bool>(); }
+};
+
 // The shop list shared by the Refinery, gifts and other stores.
 struct ShopListScrollerViewController : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "ShopListScrollerViewController">;
 
+  il2cpp::Object* CanvasContext()
+  { return Get<"CanvasContext", il2cpp::Object*>(); }
   DrawerWidget* selectionDrawerWidget()
   { return Field<"_selectionDrawerWidget", DrawerWidget*>(); }
   RefineSelectionHeader* refineSelectionHeader()
