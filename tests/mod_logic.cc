@@ -1457,6 +1457,8 @@ bool IsInputFocused()
 { return false; }
 bool Pressed(unity::KeyCode key)
 { return held[std::to_underlying(key)]; }
+bool ModifierHeld(unity::KeyCode key)
+{ return Pressed(key); }
 bool Down(unity::KeyCode key)
 { return Pressed(key); }
 bool IsModified()

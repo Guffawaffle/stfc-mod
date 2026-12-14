@@ -166,53 +166,65 @@ void KeyboardSnapshot()
       ModifierCase{KeyCode::LeftWindows, VK_LWIN},     ModifierCase{KeyCode::RightWindows, VK_RWIN},
   };
   const auto no_edge = [](KeyCode) { return false; };
+  const auto can_clear = [] { return true; };
   for (const auto& test : cases) {
-    input_detail::WindowsHeldModifiers modifiers;
-    bool                               native_held = false;
-    int                                reads       = 0;
-    const auto                         observe     = [&](int key) -> std::optional<bool> {
+    input_detail::WindowsModifierReleases releases;
+    bool                                  native_held = false;
+    int                                   reads       = 0;
+    const auto                            released    = [&](int key) {
       Require(key == test.virtual_key, "modifier confirmation reads the same physical side");
       ++reads;
-      return native_held;
+      return !native_held;
     };
-    Require(modifiers.Confirm(test.key, true, observe, no_edge), "first disagreement preserves the Unity chord");
+    const auto suppress = [&] { return releases.ShouldSuppress(test.key, can_clear); };
+    releases.Observe(test.key, released, no_edge);
+    Require(!suppress(), "first disagreement preserves the Unity chord");
     native_held = true;
-    Require(modifiers.Confirm(test.key, true, observe, no_edge) && reads == 1, "the frame retains its first sample");
+    releases.Observe(test.key, released, no_edge);
+    Require(!suppress() && reads == 1, "the frame retains its first sample");
     native_held = false;
-    modifiers.BeginFrame(true);
-    Require(!modifiers.Confirm(test.key, true, observe, no_edge), "persistent disagreement clears a stale hold");
+    releases.BeginFrame(true);
+    releases.Observe(test.key, released, no_edge);
+    Require(suppress(), "persistent disagreement clears a stale hold");
+    Require(!releases.ShouldSuppress(test.key, [] { return false; }),
+            "physical release cannot clear a hold when Sticky Keys is enabled or unreadable");
     const auto new_edge = [&](KeyCode key) { return key == test.key; };
-    modifiers.BeginFrame(true);
-    Require(modifiers.Confirm(test.key, true, observe, new_edge), "a fresh Unity edge preserves its modified action");
-    modifiers.BeginFrame(true);
-    Require(modifiers.Confirm(test.key, true, observe, no_edge), "the new edge resets release evidence");
-    modifiers.BeginFrame(false);
-    Require(modifiers.Confirm(test.key, true, observe, no_edge), "a skipped frame breaks release evidence");
+    releases.BeginFrame(true);
+    releases.Observe(test.key, released, new_edge);
+    Require(!suppress(), "a fresh Unity edge preserves its modified action");
+    releases.BeginFrame(true);
+    releases.Observe(test.key, released, no_edge);
+    Require(!suppress(), "the new edge resets release evidence");
+    releases.BeginFrame(false);
+    releases.Observe(test.key, released, no_edge);
+    Require(!suppress(), "a skipped frame breaks release evidence");
     native_held = true;
-    modifiers.BeginFrame(true);
-    const int before_native_only = reads;
-    Require(!modifiers.Confirm(test.key, false, observe, no_edge) && reads == before_native_only,
-            "Windows never adds a Unity modifier");
-    Require(modifiers.Confirm(test.key, true, observe, no_edge), "fresh frames recognize a real held modifier");
+    releases.BeginFrame(true);
+    releases.Observe(test.key, released, no_edge);
+    Require(!suppress(), "fresh frames recognize a real held modifier");
   }
-  input_detail::WindowsHeldModifiers aliases;
-  const auto                         win_up = [](int key) -> std::optional<bool> {
+  input_detail::WindowsModifierReleases aliases;
+  const auto                            win_up = [](int key) {
     Require(key == VK_LWIN, "Unity's left Command alias follows the left Windows key");
-    return false;
+    return true;
   };
-  Require(aliases.Confirm(KeyCode::LeftWindows, true, win_up, no_edge), "Win preserves a freshly sampled chord");
+  aliases.Observe(KeyCode::LeftWindows, win_up, no_edge);
+  Require(!aliases.ShouldSuppress(KeyCode::LeftWindows, can_clear), "Win preserves a freshly sampled chord");
   aliases.BeginFrame(true);
-  Require(!aliases.Confirm(KeyCode::LeftCommand, true, win_up, no_edge),
-          "Win and Command use the same release evidence");
-  const auto alt_held = [](int key) -> std::optional<bool> {
+  aliases.Observe(KeyCode::LeftCommand, win_up, no_edge);
+  Require(aliases.ShouldSuppress(KeyCode::LeftCommand, can_clear), "Win and Command use the same release evidence");
+  const auto alt_up = [](int key) {
     Require(key == VK_RMENU, "AltGr confirmation reads right Alt");
     return true;
   };
-  Require(!aliases.Confirm(KeyCode::AltGr, false, alt_held, no_edge), "right Alt never creates an AltGr hold");
-  Require(aliases.Confirm(KeyCode::AltGr, true, alt_held, no_edge), "a real AltGr hold keeps Unity's classification");
-  const auto unavailable = [](int) -> std::optional<bool> { return {}; };
-  Require(aliases.Confirm(KeyCode::RightControl, true, unavailable, no_edge),
-          "unavailable Windows state preserves Unity");
+  aliases.Observe(KeyCode::RightAlt, alt_up, no_edge);
+  aliases.BeginFrame(true);
+  aliases.Observe(KeyCode::AltGr, alt_up, no_edge);
+  Require(aliases.ShouldSuppress(KeyCode::AltGr, can_clear), "AltGr shares right Alt release evidence");
+  const auto unavailable = [](int) { return false; };
+  aliases.BeginFrame(true);
+  aliases.Observe(KeyCode::AltGr, unavailable, no_edge);
+  Require(!aliases.ShouldSuppress(KeyCode::AltGr, can_clear), "unavailable Windows state preserves Unity");
 #endif
 }
 

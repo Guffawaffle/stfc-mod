@@ -47,6 +47,8 @@ namespace unity::Key
 void ClearNavigationMouse() noexcept {}
 bool Pressed(KeyCode key)
 { return held_keys[std::to_underlying(key)]; }
+bool ModifierHeld(KeyCode key)
+{ return Pressed(key); }
 bool Down(KeyCode key)
 { return down_keys[std::to_underlying(key)]; }
 bool IsInputFocused()
