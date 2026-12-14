@@ -100,6 +100,7 @@ struct UiScaleCanvasObject {
   bool               active            = true;
   bool               fail_active       = false;
   float              minimum_width     = 120.0f;
+  float              preferred_width   = 850.0f;
 };
 struct UiScaleNavigationOverlayObject {
   Il2CppObject      header;
@@ -314,6 +315,13 @@ unity::RectTransform* UiScaleDockRect(UIFrameComponent* side, const MethodInfo*)
 { return reinterpret_cast<unity::RectTransform*>(reinterpret_cast<UiScaleCanvasObject*>(side)->transform); }
 unity::Vector2 UiScaleDockDesiredSize(UIFrameResizeHandler* resizer, const MethodInfo*)
 { return reinterpret_cast<UiScaleDockResizerObject*>(resizer)->desired; }
+float UiScaleDockPreferredWidth(UIFrameComponent* frame, const MethodInfo*)
+{ return reinterpret_cast<UiScaleCanvasObject*>(frame)->preferred_width; }
+float UiScaleDockMaxWidth(UIFrameManager* frames, const MethodInfo*)
+{
+  auto* manager = reinterpret_cast<UiScaleDockManagerObject*>(frames);
+  return std::min(UiScaleDockPreferredWidth(manager->side, nullptr), UiScaleBounds(manager->root, nullptr).width - 350);
+}
 void UiScaleDockResize(UIFrameManager* frames, float desired, const MethodInfo*)
 {
   auto*      manager = reinterpret_cast<UiScaleDockManagerObject*>(frames);
@@ -321,7 +329,7 @@ void UiScaleDockResize(UIFrameManager* frames, float desired, const MethodInfo*)
   const auto root    = UiScaleBounds(manager->root, nullptr).width;
   // Native writes paired anchors after applying the side minimum, side preferred width and main minimum.
   const auto minimum          = reinterpret_cast<UiScaleCanvasObject*>(manager->side)->minimum_width;
-  const auto fraction         = std::clamp(desired, minimum, std::min(850.0f, root - 350.0f)) / root;
+  const auto fraction         = std::clamp(desired, minimum, UiScaleDockMaxWidth(frames, nullptr)) / root;
   side->anchor_max.x          = fraction;
   manager->main->anchor_min.x = fraction;
   ++manager->writes;
@@ -391,6 +399,9 @@ void UiScaleNativeCases(std::string_view mode)
   AddMethod(unity_object_class, "FindObjectsOfType", reinterpret_cast<void*>(&UiScaleFindSelectors), T(scene_objects),
             {T(type_class)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
   auto&       screen_class   = Define("Digit.Client.UI", "ScreenManager", IL2CPP_TYPE_CLASS, &unity_object_class);
+  static ScreenManager* screen_instance = nullptr;
+  screen_class.klass.static_fields      = &screen_instance;
+  AddField(screen_class, "s_instance", screen_class, 0, true);
   auto&       behaviour_class = Define("UnityEngine", "Behaviour", IL2CPP_TYPE_CLASS, &component_class);
   auto&       canvas_class    = Define("Digit.Client.UI", "CanvasController", IL2CPP_TYPE_CLASS, &behaviour_class);
   auto&       hub_class       = Define("Digit.Client.Core", "Hub", IL2CPP_TYPE_CLASS, &object_class);
@@ -482,9 +493,11 @@ void UiScaleNativeCases(std::string_view mode)
                                T(rect_transform_class), {});
   AddProperty(frame_class, "RectTransform", &frame_rect);
   AddMethod(frame_class, "get_MinWidth", reinterpret_cast<void*>(&UiScaleDockMinWidth), T(float_class), {});
+  AddMethod(frame_class, "get_PreferredWidth", reinterpret_cast<void*>(&UiScaleDockPreferredWidth), T(float_class), {});
   AddMethod(resizer_class, "get_DesiredSize", reinterpret_cast<void*>(&UiScaleDockDesiredSize), T(vector2_class), {});
   AddMethod(frame_manager, "ResizeSideFrame", reinterpret_cast<void*>(&UiScaleDockResize), T(void_class),
             {T(float_class)});
+  AddMethod(frame_manager, "GetMaxSideFrameWidth", reinterpret_cast<void*>(&UiScaleDockMaxWidth), T(float_class), {});
   auto& canvas_name =
       AddMethod(canvas_class, "get_name", reinterpret_cast<void*>(&UiScaleCanvasName), T(string_class), {});
   AddProperty(canvas_class, "name", &canvas_name);
@@ -1109,6 +1122,7 @@ void UiScaleNativeCases(std::string_view mode)
     const auto chat_saves       = fleet_native_save_calls;
     settings.ui_scale_step      = .05f;
     ui_scale_installed          = true;
+    screen_instance             = reinterpret_cast<ScreenManager*>(&screen);
     AdjustUiSideChatScale(true);
     update();
     Require(UiScaleNear(settings.ui_scale_side_chat, 1.65f) && fleet_native_save_calls == chat_saves + 1
@@ -1180,9 +1194,47 @@ void UiScaleNativeCases(std::string_view mode)
     update();
     Require(UiScaleNear(chat_size(), 1.0625f) && has_width(531.25f, 531.25f) && chat_fits_dock(),
             "decreasing a width-limited side chat starts from its displayed size and cannot enlarge the dock");
+
+    frame.minimum_width         = 650;
+    frame.preferred_width       = 1000;
+    root.bounds.width           = 1400;
+    settings.ui_scale_step      = .2f;
+    settings.ui_scale_side_chat = .4f;
+    update();
+    Require(UiScaleNear(chat_size(), .65f) && has_width(650, 650) && chat_fits_dock()
+                && UiScaleNear(settings.ui_scale_side_chat, .4f),
+            "compact chat fits the native preferred layout width and retains the exact saved preference");
+    const auto floor_saves = fleet_native_save_calls;
+    AdjustUiSideChatScale(false);
+    update();
+    Require(UiScaleNear(chat_size(), .65f) && fleet_native_save_calls == floor_saves,
+            "decreasing from the compact floor does not save an invisible change");
+    AdjustUiSideChatScale(true);
+    update();
+    Require(UiScaleNear(chat_size(), .75f) && has_width(750, 750) && chat_fits_dock()
+                && fleet_native_save_calls == floor_saves + 1,
+            "increasing from the compact floor takes a visible step and expands the dock");
+    AdjustUiSideChatScale(false);
+    update();
+    Require(UiScaleNear(chat_size(), .65f) && has_width(650, 650)
+                && UiScaleNear(settings.ui_scale_side_chat, .65f / .75f),
+            "a shortcut crossing the compact floor lands on the visible minimum");
+
+    root.bounds.width           = 1300;
+    settings.ui_scale_side_chat = 3.0f;
+    update();
+    Require(UiScaleNear(chat_size(), 950.0f / 650.0f) && has_width(950, 950),
+            "expanded chat fits the root-limited dock ceiling");
+    const auto ceiling_saves = fleet_native_save_calls;
+    AdjustUiSideChatScale(true);
+    update();
+    Require(UiScaleNear(chat_size(), 950.0f / 650.0f) && fleet_native_save_calls == ceiling_saves
+                && UiScaleNear(settings.ui_scale_side_chat, 3.0f),
+            "increasing at the ceiling retains a larger exact preference");
     settings.ui_scale_side_chat = 0.0f;
     update();
 
+    screen_instance        = nullptr;
     screen.frames          = nullptr;
     settings.ui_scale_menu = before_menu;
     settings.ui_scale_step = before_step;

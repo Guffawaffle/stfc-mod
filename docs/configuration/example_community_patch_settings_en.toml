@@ -221,7 +221,7 @@ ui_scale = 0.0
 ui_scale_menu = 0.0
 
 # Docked chat scale. 0.0 follows HUD scale, and 1.0 uses the game's native size. Full-screen chat uses Menu scale.
-# The dock grows with the scale when space allows. A narrow dock can limit the displayed size.
+# The dock grows with the scale when space allows. Its layout limits the smallest and largest displayed sizes.
 # Ctrl+Alt+Page Up/Down steps from the current size and saves a custom value when TOML saving is enabled.
 ui_scale_side_chat = 0.0
 

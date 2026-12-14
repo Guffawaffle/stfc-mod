@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -363,26 +364,31 @@ bool IsDockedChatParent(unity::Transform* parent)
   return object && object->NameIs("SideFrame");
 }
 
-float FitSideChatRatio(unity::RectTransform* parent, float parent_width, float ratio)
+bool HasSideChatWidth(il2cpp::CallResult<float> width)
+{ return width && std::isfinite(width.value) && width.value > 0.0f; }
+
+float FitSideChatRatio(UIFrameComponent* frame, float width, float ratio)
 {
-  auto* frame = ui_scale_dock_width.frame.Get<UIFrameComponent>();
-  if (!unity::Alive(frame) || frame->rectTransform() != parent)
+  const auto layout_width = ratio > 1.0f ? frame->TryMinWidth() : frame->TryPreferredWidth();
+  if (!HasSideChatWidth(layout_width))
     return 1.0f;
-  const auto minimum = frame->TryMinWidth();
-  if (!minimum || !std::isfinite(minimum.value) || minimum.value <= 0.0f)
-    return 1.0f;
-  return std::min(ratio, std::max(1.0f, parent_width / minimum.value));
+  // Transform scaling changes the chat's layout width to width / ratio. Keep it within native side-frame sizes.
+  const auto limit = width / layout_width.value;
+  return ratio > 1.0f ? std::min(ratio, std::max(1.0f, limit)) : std::max(ratio, std::min(1.0f, limit));
 }
 
 struct SideChatFit {
   float width, ratio;
+  gameplay_settings::ScaleLimits limits;
+  bool                           fitted;
 };
 
 std::optional<SideChatFit> CurrentSideChatFit()
 {
-  const auto ratio = SideChatScaleFactor() / ui_scale_hud_factor;
-  auto*      frame = ui_scale_dock_width.frame.Get<UIFrameComponent>();
-  if (ratio <= 1.0f || !unity::Alive(frame))
+  auto* screen = ScreenManager::Existing();
+  auto* frames = unity::Alive(screen) ? screen->frameManager() : nullptr;
+  auto* frame  = frames ? frames->sideFrame() : nullptr;
+  if (!unity::Alive(frame))
     return {};
   auto*      object = frame->gameObject();
   const auto active = object ? object->TryActiveInHierarchy() : il2cpp::CallResult<bool>{};
@@ -392,8 +398,17 @@ std::optional<SideChatFit> CurrentSideChatFit()
   const auto width = UiScaleRectWidth(rect);
   if (!width)
     return {};
-  const auto fitted = FitSideChatRatio(rect, *width, ratio);
-  return UiScaleNear(fitted, ratio) ? std::nullopt : std::optional{SideChatFit{*width, fitted}};
+  const auto                     units     = ui_scale_hud_factor / ui_scale_native_factor;
+  const auto                     ratio     = SideChatScaleFactor() / ui_scale_hud_factor;
+  const auto                     fitted    = ratio == 1.0f ? ratio : FitSideChatRatio(frame, *width, ratio);
+  const auto                     narrowest = frame->TryMinWidth();
+  const auto                     widest    = frames->TryMaxSideFrameWidth();
+  gameplay_settings::ScaleLimits limits;
+  if (HasSideChatWidth(narrowest))
+    limits.minimum = FitSideChatRatio(frame, narrowest.value, 0.0f) * units;
+  if (HasSideChatWidth(widest))
+    limits.maximum = FitSideChatRatio(frame, widest.value, std::numeric_limits<float>::max()) * units;
+  return SideChatFit{*width, fitted, limits, !UiScaleNear(fitted, ratio)};
 }
 
 bool IsHudScaleCanvas(CanvasController* canvas, unity::RectTransform* rect)
@@ -484,8 +499,12 @@ void ApplyCanvasUiScale(CanvasUiScaleState& state, bool allow_hidden = false)
   const auto bounds = parent_rect->TryCall<"get_rect", unity::Rect>();
   if (!bounds || !std::isfinite(bounds.value.width) || bounds.value.width <= 0 || bounds.value.height <= 0)
     return;
-  if (state.side_chat && state.hud && desired > ui_scale_hud_factor && ratio > 1.0f)
-    ratio = FitSideChatRatio(parent_rect, bounds.value.width, ratio);
+  if (state.side_chat && state.hud && ratio != 1.0f) {
+    auto* frame = ui_scale_dock_width.frame.Get<UIFrameComponent>();
+    ratio       = unity::Alive(frame) && frame->rectTransform() == parent_rect
+                      ? FitSideChatRatio(frame, bounds.value.width, ratio)
+                      : 1.0f;
+  }
   if (ratio == 1.0f && !compensated)
     return;
   const auto scale  = rect->TryCall<"get_localScale", unity::Vector3>();
@@ -1305,19 +1324,21 @@ void AdjustUiSideChatScale(bool up)
   if (!ui_scale_installed || ui_scale_native_factor <= 0.0f || ui_scale_hud_factor <= 0.0f)
     return;
   auto& graphics = Config::Get().graphics;
-  // A narrow dock can display less than the saved size. Step from what the player is seeing.
+  // The dock can constrain the saved size. Step from what the player is seeing.
   const auto fit  = CurrentSideChatFit();
+  const auto units = ui_scale_hud_factor / ui_scale_native_factor;
   auto       next = graphics.ui_scale_side_chat;
-  if (fit)
-    next = fit->ratio * ui_scale_hud_factor / ui_scale_native_factor;
+  if (fit && fit->fitted)
+    next = fit->ratio * units;
   else if (next == 0.0f)
-    next = ui_scale_hud_factor / ui_scale_native_factor;
-  const auto change = gameplay_settings::AdjustScale(next, graphics.ui_scale_step, up,
-                                                     gameplay_settings::Scale::SideChat, SaveUiScaleValue);
+    next = units;
+  const auto change =
+      gameplay_settings::AdjustScale(next, graphics.ui_scale_step, up, gameplay_settings::Scale::SideChat,
+                                     SaveUiScaleValue, fit ? fit->limits : gameplay_settings::ScaleLimits{});
   if (!change.applied)
     return;
-  if (fit) {
-    // Resize from the displayed width and scale, so a step up can expand a manually narrowed dock.
+  if (fit && fit->fitted) {
+    // Resize from the displayed width and scale after a step away from a fitted size.
     ui_scale_dock_width.chat_ratio = fit->ratio;
     ui_scale_dock_width.preferred  = fit->width / fit->ratio;
     ui_scale_dock_width.applied    = fit->width;

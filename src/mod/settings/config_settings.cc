@@ -740,7 +740,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       catalog, "community_mod.interface", "graphics", "ui_scale_side_chat", "Side chat scale",
       ACCESS(graphics, ui_scale_side_chat), scale, Timing::Live,
       "Resize docked chat. Choose Follow HUD (0) to match the HUD. A custom value of 1.0 uses the game's native size. "
-      "The dock grows with the scale when there is room. Narrow docks can limit the displayed size. "
+      "The dock grows with the scale when there is room. The displayed size stays within the dock's layout limits. "
       "Ctrl + Alt + Page Up and Ctrl + Alt + Page Down start from the current size. Full-screen chat uses Menu scale.",
       "multiplier", 0, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::SideChat)].maximum, 3,
       .05f, {}, {}, "Follow HUD");

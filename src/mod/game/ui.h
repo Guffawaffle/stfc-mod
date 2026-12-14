@@ -533,6 +533,8 @@ struct UIFrameComponent : unity::Behaviour {
   { return Get<"RectTransform", unity::RectTransform*>(); }
   il2cpp::CallResult<float> TryMinWidth()
   { return TryCall<"get_MinWidth", float>(); }
+  il2cpp::CallResult<float> TryPreferredWidth()
+  { return TryCall<"get_PreferredWidth", float>(); }
 };
 
 struct UIFrameResizeHandler : unity::Behaviour {
@@ -556,6 +558,8 @@ struct UIFrameManager : il2cpp::Object {
   { return Field<"_sideFrameResizer", UIFrameResizeHandler*>(); }
   unity::RectTransform* canvasRoot()
   { return Field<"_canvasRoot", unity::RectTransform*>(); }
+  il2cpp::CallResult<float> TryMaxSideFrameWidth()
+  { return TryCall<"GetMaxSideFrameWidth", float>(); }
 
   // Native code clamps width to the side frame's minimum and the available canvas space.
   bool ResizeSideFrame(float width)
