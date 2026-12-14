@@ -179,6 +179,7 @@ int                              ui_scale_scroller_scans = 0, ui_scale_position_
 Il2CppObject                     ui_scale_sections{};
 int                              ui_scale_section_reads = 0;
 Il2CppObject                     ui_scale_navigation_sections{};
+int                              ui_scale_navigation_reads = 0;
 UiScaleNavigationOverlayObject   ui_scale_entity_overlay{};
 SectionID                        ui_scale_section          = SectionID::Navigation_System;
 bool                             ui_scale_section_changing = false;
@@ -192,7 +193,10 @@ Il2CppObject* UiScaleSections(const MethodInfo*)
   return &ui_scale_sections;
 }
 Il2CppObject* UiScaleNavigationSections(const MethodInfo*)
-{ return &ui_scale_navigation_sections; }
+{
+  ++ui_scale_navigation_reads;
+  return &ui_scale_navigation_sections;
+}
 NavigationManager* UiScaleNavigationManager(Il2CppObject*, const MethodInfo*)
 { return reinterpret_cast<NavigationManager*>(&warp_navigation); }
 NavigationOverlayCanvas* UiScaleEntityOverlay(Il2CppObject*, const MethodInfo*)
@@ -492,8 +496,12 @@ void UiScaleNativeCases(std::string_view mode)
   auto& frame_rect = AddMethod(frame_class, "get_RectTransform", reinterpret_cast<void*>(&UiScaleDockRect),
                                T(rect_transform_class), {});
   AddProperty(frame_class, "RectTransform", &frame_rect);
-  AddMethod(frame_class, "get_MinWidth", reinterpret_cast<void*>(&UiScaleDockMinWidth), T(float_class), {});
-  AddMethod(frame_class, "get_PreferredWidth", reinterpret_cast<void*>(&UiScaleDockPreferredWidth), T(float_class), {});
+  auto& min_width =
+      AddMethod(frame_class, "get_MinWidth", reinterpret_cast<void*>(&UiScaleDockMinWidth), T(float_class), {});
+  AddProperty(frame_class, "MinWidth", &min_width);
+  auto& preferred_width = AddMethod(frame_class, "get_PreferredWidth",
+                                    reinterpret_cast<void*>(&UiScaleDockPreferredWidth), T(float_class), {});
+  AddProperty(frame_class, "PreferredWidth", &preferred_width);
   AddMethod(resizer_class, "get_DesiredSize", reinterpret_cast<void*>(&UiScaleDockDesiredSize), T(vector2_class), {});
   AddMethod(frame_manager, "ResizeSideFrame", reinterpret_cast<void*>(&UiScaleDockResize), T(void_class),
             {T(float_class)});
@@ -1123,12 +1131,14 @@ void UiScaleNativeCases(std::string_view mode)
     settings.ui_scale_step      = .05f;
     ui_scale_installed          = true;
     screen_instance             = reinterpret_cast<ScreenManager*>(&screen);
+    const auto nav_reads        = ui_scale_navigation_reads;
     AdjustUiSideChatScale(true);
     update();
     Require(UiScaleNear(settings.ui_scale_side_chat, 1.65f) && fleet_native_save_calls == chat_saves + 1
                 && fleet_native_saved_key == "ui_scale_side_chat" && UiScaleNear(chat_size(), 1.2375f)
                 && chat_fits_dock() && has_width(510 * 1.2375f / 1.2f, 510 * 1.2375f),
             "the first side chat step starts from the HUD size and widens the dock in the same proportion");
+    Require(ui_scale_navigation_reads == nav_reads, "chat-only scaling does not rediscover the navigation overlay");
     settings.ui_scale_side_chat = 2.0f;
     update();
     Require(UiScaleNear(chat_size(), 1.5f) && chat_fits_dock() && has_width(637.5f, 765),
@@ -1198,6 +1208,8 @@ void UiScaleNativeCases(std::string_view mode)
     frame.minimum_width         = 650;
     frame.preferred_width       = 1000;
     root.bounds.width           = 1400;
+    UiScaleDockResize(screen.frames, 650, nullptr);
+    UiScaleChatWidthInitialized();
     settings.ui_scale_step      = .2f;
     settings.ui_scale_side_chat = .4f;
     update();
@@ -1219,6 +1231,15 @@ void UiScaleNativeCases(std::string_view mode)
     Require(UiScaleNear(chat_size(), .65f) && has_width(650, 650)
                 && UiScaleNear(settings.ui_scale_side_chat, .65f / .75f),
             "a shortcut crossing the compact floor lands on the visible minimum");
+
+    settings.ui_scale_side_chat = 1.0f / .75f;
+    update();
+    Require(UiScaleNear(chat_size(), 1.0f) && has_width(1000, 1000),
+            "the fitted shortcut width can persist across custom values up to the current HUD size");
+    settings.ui_scale_side_chat = 0.0f;
+    update();
+    Require(UiScaleNear(chat_size(), 1.0f) && has_width(650, 650),
+            "Follow HUD restores the original width after a fitted shortcut even if the scale is already equal");
 
     root.bounds.width           = 1300;
     settings.ui_scale_side_chat = 3.0f;
