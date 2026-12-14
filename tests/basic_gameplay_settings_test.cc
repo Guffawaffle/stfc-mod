@@ -66,8 +66,9 @@ int main()
     assert(registered.emplace(key.section, key.name).second);
     return writer.Register(key.section, key.name, Initial(startup, key));
   }));
-  assert(registered.size() == 22);
+  assert(registered.size() == 23);
   assert(registered.contains({"graphics", "ui_scale_menu"}));
+  assert(registered.contains({"graphics", "ui_scale_side_chat"}));
   assert(registered.contains({"graphics", "ui_scale_ship_icon"}));
   assert(registered.contains({"graphics", "ui_scale_ship_label"}));
   assert(!registered.contains({"graphics", "ui_scale_viewer"}));

@@ -19,9 +19,12 @@ std::span<const FeatureInstallation> HotkeyFixtureInstallations()
 { return hotkey_installations; }
 } // namespace
 void HotkeyFixtureAdjustShipLabelScale(bool up);
+void HotkeyFixtureAdjustSideChatScale(bool up);
 #define FeatureInstallations HotkeyFixtureInstallations
 #define AdjustUiShipLabelScale HotkeyFixtureAdjustShipLabelScale
+#define AdjustUiSideChatScale HotkeyFixtureAdjustSideChatScale
 #include "../src/mod/features/hotkeys.cc"
+#undef AdjustUiSideChatScale
 #undef AdjustUiShipLabelScale
 #undef FeatureInstallations
 #ifdef HOTKEY_FIXTURE_DEFINED_MODDBG
@@ -819,6 +822,25 @@ void HotkeyOrderNativeCases()
     tap(Action::kUiShipLabelScaleUp);
     Require(label_scale == original_label, "the shortcut is inactive without ship label frame delivery");
     hotkey_installations[2].frame_ready = true;
+
+    auto&      side_chat_scale = Config::Get().graphics.ui_scale_side_chat;
+    const auto original_chat   = side_chat_scale;
+    for (const bool up : {true, false}) {
+      fleet_native_keys =
+          up ? std::vector<Action>{Action::kUiSideChatScaleUp, Action::kUiShipScaleUp, Action::kUiShipLabelScaleUp}
+             : std::vector<Action>{Action::kUiSideChatScaleDown, Action::kUiShipScaleDown,
+                                   Action::kUiShipLabelScaleDown};
+      *fleet_native_down_keys = fleet_native_keys;
+      const auto expected     = side_chat_scale + (up ? 1 : -1);
+      HandleShortcuts();
+      fleet_native_down_keys->clear();
+      HandleShortcuts();
+      Require(side_chat_scale == expected && Config::Get().graphics.ui_scale_ship == hull_scale
+                  && label_scale == original_label && hotkey_order_scale == original_hud_steps
+                  && hotkey_order_menu_scale == original_menu_steps,
+              "Ctrl+Alt scale shortcuts change only side chat, once per key press");
+    }
+    Require(side_chat_scale == original_chat, "decreasing side chat reverses a single increase");
     fleet_native_keys.clear();
     fleet_native_down_keys.reset();
     hotkey_order_context = {UiScaleGroup::Hud, 1, 0};
@@ -847,6 +869,8 @@ void AdjustUiShipIconScale(bool up)
 { Config::Get().graphics.ui_scale_ship_icon += up ? 1 : -1; }
 void HotkeyFixtureAdjustShipLabelScale(bool up)
 { Config::Get().graphics.ui_scale_ship_label += up ? 1 : -1; }
+void HotkeyFixtureAdjustSideChatScale(bool up)
+{ Config::Get().graphics.ui_scale_side_chat += up ? 1 : -1; }
 void InstallKeybindBadges() {}
 bool ToggleKeybindBadges()
 { return false; }

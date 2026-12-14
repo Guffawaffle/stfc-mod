@@ -1450,9 +1450,22 @@ void Matching()
         "the modified label chord accepts another modifier while the bare chord remains suppressed");
   Hold({});
   Check(!Shortcut::IsPressed(Action::kMoveDown), "retire the released ship label chords");
+  Hold({unity::KeyCode::LeftControl, unity::KeyCode::RightAlt, unity::KeyCode::PageUp});
+  Check(Shortcut::IsDown(Action::kUiSideChatScaleUp) && !Shortcut::IsPressed(Action::kUiScaleUp),
+        "Ctrl-Alt-Page Up matches side chat and suppresses bare HUD scaling");
+  Hold({});
+  Hold({unity::KeyCode::RightControl, unity::KeyCode::LeftAlt, unity::KeyCode::PageDown});
+  Check(Shortcut::IsDown(Action::kUiSideChatScaleDown) && !Shortcut::IsPressed(Action::kUiScaleDown),
+        "Ctrl-Alt-Page Down matches side chat and suppresses bare HUD scaling");
+  Hold({});
+  Hold({unity::KeyCode::LeftAlt, unity::KeyCode::PageUp});
+  Check(!Shortcut::IsPressed(Action::kUiSideChatScaleUp), "Alt alone does not match side chat scale");
+  Hold({});
+  Check(!Shortcut::IsPressed(Action::kMoveDown), "retire the released side chat chords");
   // Releasing the modifier first must not turn a held CTRL-PGUP into PGUP.
   Hold({unity::KeyCode::LeftControl, unity::KeyCode::PageUp});
-  Check(Shortcut::IsPressed(Action::kUiShipScaleUp), "modified chord");
+  Check(Shortcut::IsPressed(Action::kUiShipScaleUp) && !Shortcut::IsPressed(Action::kUiSideChatScaleUp),
+        "Ctrl-Page Up matches ship scale without the Alt required for side chat");
   Check(!Shortcut::IsPressed(Action::kUiScaleUp), "plain chord blocked while modified");
   Check(Shortcut::Owns(unity::KeyCode::PageUp), "the modified chord owns its key");
   Hold({unity::KeyCode::PageUp});

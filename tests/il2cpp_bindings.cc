@@ -946,7 +946,9 @@ void BuildRuntime()
             {T(unity_object_class)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
   AddMethod(unity_object_class, "GetInstanceID", reinterpret_cast<void*>(&VisualId), T(int_class), {});
   AddMethod(unity_object_class, "get_name", reinterpret_cast<void*>(&VisualName), T(string_class), {});
-  AddMethod(game_object_class, "get_activeInHierarchy", reinterpret_cast<void*>(&VisualActive), T(bool_class), {});
+  auto& hierarchy =
+      AddMethod(game_object_class, "get_activeInHierarchy", reinterpret_cast<void*>(&VisualActive), T(bool_class), {});
+  AddProperty(game_object_class, "activeInHierarchy", &hierarchy);
   AddMethod(game_object_class, "GetComponentsInChildren", reinterpret_cast<void*>(&VisualComponents),
             T(component_array_class), {T(type_class), T(bool_class)});
   AddMethod(renderer_class, "get_sharedMaterials", reinterpret_cast<void*>(&VisualMaterials), T(material_array_class),

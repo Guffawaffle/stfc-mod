@@ -479,6 +479,8 @@ namespace
       else
         range += " · Edit: " + NumberDisplayText(minimum) + "–" + NumberDisplayText(maximum);
     }
+    if (slider_minimum == 0.0f && !definition.metadata.zero_label.empty())
+      range += " · 0 = " + definition.metadata.zero_label;
     definition.label += "\n<size=75%>" + range + "</size>";
     auto slider_definition = [&] {
       if constexpr (std::is_same_v<T, int>)
@@ -728,19 +730,29 @@ void RegisterConfigSettings(PageCatalog& catalog)
           ACCESS(ui, streamer_compact_player_ship_labels), streamer_mode::CompactPlayerShipLabelsAvailable,
           "Use Compact for player ship labels in System view. The Compact layout omits names and alliance tags.");
   FLOAT("interface", graphics, ui_scale, "HUD scale", scale, Live,
-        "Scale the map HUD, target cards and side chat independently of menus. Scale shortcuts adjust this in map "
-        "views. Zero uses "
-        "native scaling. Values are multipliers: 1.0 = 100%, 0.8 = 80%. Choose a value, then Apply.",
+        "Scale the map HUD and target cards. Docked chat follows the HUD by default. Scale shortcuts adjust this in "
+        "map views. Zero uses native scaling. A value of 1.0 is 100%, and 0.8 is 80%. "
+        "Choose a value, then Apply.",
         "multiplier", 0, 2, 0, .05f);
   FLOAT("interface", graphics, ui_scale_menu, "Menu scale", scale, Live,
         "Scale menus and store cards independently of the HUD. Scale shortcuts adjust this with a menu in front. Zero "
         "uses native scaling. Values are multipliers: 1.0 = 100%, 0.8 = 80%. Choose a value, then Apply.",
         "multiplier", 0, 2, 0, .05f);
+  const auto side_chat_maximum =
+      gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::SideChat)].maximum;
+  Number<float>(
+      catalog, "community_mod.interface", "graphics", "ui_scale_side_chat", "Side chat scale",
+      ACCESS(graphics, ui_scale_side_chat), scale, Timing::Live,
+      "Resize docked chat. Set the slider to 0 or enter 0 in the value editor to follow the HUD. "
+      "A custom value of 1.0 uses the game's native size. "
+      "The dock grows with the scale when there is room. The displayed size stays within the dock's layout limits. "
+      "Ctrl + Alt + Page Up and Ctrl + Alt + Page Down start from the current size. Full-screen chat uses Menu scale.",
+      "multiplier", 0, side_chat_maximum, side_chat_maximum, .05f, {}, {}, "Follow HUD");
   FLOAT(
       "interface", graphics, ui_scale_step, "Scale shortcut step",
       Either(scale, Either(ship_icon_scale, ship_label_scale)), Live,
-      "Shared step for the HUD, menu, ship hull, ship icon and ship label scale shortcuts. 0.05 changes the multiplier "
-      "by five percentage points. A press that would cross 1.0 stops at 100%.",
+      "Shared step for the HUD, menu, side chat, ship hull, ship icon and ship label scale shortcuts. 0.05 changes the "
+      "multiplier by five percentage points. A press that would cross 1.0 stops at 100%.",
       "multiplier", .01f, .5f, .5f, .01f);
   Number<float>(catalog, "community_mod.interface", "graphics", "ui_scale_ship", "Ship scale",
                 ACCESS(graphics, ui_scale_ship), scale, Timing::Live,

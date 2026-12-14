@@ -80,6 +80,9 @@ struct SettingShortcut {
 
 // Shortcuts that change a setting. The game sees their keys too. The first pressed one runs.
 constexpr SettingShortcut kSettingShortcuts[] = {
+    // Ctrl+Alt also matches the Ctrl-only ship scale binding, so handle side chat first.
+    {Action::kUiSideChatScaleUp, [] { AdjustUiSideChatScale(true); }},
+    {Action::kUiSideChatScaleDown, [] { AdjustUiSideChatScale(false); }},
     {Action::kUiShipScaleUp, [] { AdjustUiShipScale(true); }},
     {Action::kUiShipScaleDown, [] { AdjustUiShipScale(false); }},
     {Action::kToggleAutoConfirmInstantWarp, CycleInstantWarpConfirmation},

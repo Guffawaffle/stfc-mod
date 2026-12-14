@@ -1093,6 +1093,7 @@ int main()
   const ScaleControl scale_controls[]{
       {"graphics.ui_scale", 0, 2, 0, "0"},
       {"graphics.ui_scale_menu", 0, 2, 0, "0"},
+      {"graphics.ui_scale_side_chat", 0, 2, 0, "Follow HUD"},
       {"graphics.ui_scale_ship", .05f, 20, 1, "1× (100%)"},
       {"graphics.ui_scale_ship_icon", .05f, 20, 1, "1× (100%)"},
       {"graphics.ui_scale_ship_label", 0, 20, 0, "Follow HUD"},
@@ -1113,6 +1114,10 @@ int main()
               && action->default_label && action->default_label() == expected.default_label,
           "scale editors expose practical bounds and multiplier defaults rather than float storage limits");
   }
+  auto* side_chat_slider = Find<SliderSetting>(catalog, "graphics.ui_scale_side_chat");
+  Check(side_chat_slider && side_chat_slider->minimum() == 0 && side_chat_slider->maximum() == 2
+            && side_chat_slider->state().label().find("0 = Follow HUD") != std::string::npos,
+        "the side chat slider advertises Follow HUD and uses the same bounds as its exact editor");
   auto*      canonical               = Number<float>("graphics.ui_scale");
   auto*      menu                    = Number<float>("graphics.ui_scale_menu");
   const auto scale_observation_saves = save_calls;
