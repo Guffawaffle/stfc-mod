@@ -3,6 +3,7 @@
 // Production scaling callbacks and setting mutations. The existing controlled
 // runtime supplies metadata, tracking snapshots and the setting-writer sink.
 // DPI/cursor calls are replaced here; this does not qualify a real display.
+#include <spdlog/sinks/callback_sink.h>
 #include <unity/tracker.h>
 #if _WIN32
 #include <Windows.h>
@@ -67,6 +68,7 @@ struct UiScaleGameObject {
   Il2CppObject         header;
   unity::Transform*    transform = nullptr;
   il2cpp::ArrayObject* scrollers = nullptr;
+  unity::Canvas*       canvas    = nullptr;
 };
 struct UiScalePipObject {
   Il2CppObject       header;
@@ -132,13 +134,18 @@ struct UiScaleDockManagerObject {
   int                   writes = 0;
 };
 struct UiScaleScalerObject {
-  Il2CppObject   header;
-  unity::Canvas* canvas           = nullptr;
-  float          factor           = 0.75f;
-  float          applied_factor   = 0.75f;
-  int            writes           = 0;
-  int            immediate_writes = 0;
-  bool           fail_apply       = false;
+  Il2CppObject       header;
+  unity::Canvas*     canvas           = nullptr;
+  unity::GameObject* object           = nullptr;
+  float              factor           = 0.75f;
+  float              applied_factor   = 0.75f;
+  int                writes           = 0;
+  int                immediate_writes = 0;
+  bool               fail_apply       = false;
+};
+struct UiScaleRootCanvasObject {
+  Il2CppObject header;
+  float*       applied_factor;
 };
 struct UiScaleScrollerObject {
   Il2CppObject          header;
@@ -165,6 +172,7 @@ struct UiScaleVector2Box {
 const MethodInfo *               ui_scale_normalized_method = nullptr, *ui_scale_notify_method = nullptr;
 int                              ui_scale_scroller_scans = 0, ui_scale_position_reads = 0;
 Il2CppObject                     ui_scale_sections{};
+int                              ui_scale_section_reads = 0;
 Il2CppObject                     ui_scale_navigation_sections{};
 UiScaleNavigationOverlayObject   ui_scale_entity_overlay{};
 SectionID                        ui_scale_section          = SectionID::Navigation_System;
@@ -174,7 +182,10 @@ std::vector<int32_t>             ui_scale_foreground_queries;
 int32_t                          ui_scale_foreground_failure = -1;
 
 Il2CppObject* UiScaleSections(const MethodInfo*)
-{ return &ui_scale_sections; }
+{
+  ++ui_scale_section_reads;
+  return &ui_scale_sections;
+}
 Il2CppObject* UiScaleNavigationSections(const MethodInfo*)
 { return &ui_scale_navigation_sections; }
 NavigationManager* UiScaleNavigationManager(Il2CppObject*, const MethodInfo*)
@@ -233,7 +244,11 @@ il2cpp::ArrayObject* UiScaleScrollerChildren(unity::GameObject* object, Il2CppRe
   return reinterpret_cast<UiScaleGameObject*>(object)->scrollers;
 }
 unity::GameObject* UiScaleCanvasGameObject(unity::Component* canvas, const MethodInfo*)
-{ return reinterpret_cast<UiScaleCanvasObject*>(canvas)->object; }
+{
+  if (canvas->Is<unity::CanvasScaler>())
+    return reinterpret_cast<UiScaleScalerObject*>(canvas)->object;
+  return reinterpret_cast<UiScaleCanvasObject*>(canvas)->object;
+}
 bool UiScaleCanvasInTransition(CanvasController* canvas, const MethodInfo*)
 { return reinterpret_cast<UiScaleCanvasObject*>(canvas)->in_transition; }
 unity::Vector2 UiScaleAnchoredPosition(unity::RectTransform* rect, const MethodInfo*)
@@ -327,6 +342,10 @@ void UiScaleSetFactor(unity::CanvasScaler* scaler, float factor, const MethodInf
 }
 float UiScaleFactor(unity::CanvasScaler* scaler, const MethodInfo*)
 { return reinterpret_cast<UiScaleScalerObject*>(scaler)->factor; }
+unity::Canvas* UiScaleRootCanvas(unity::GameObject* object, Il2CppReflectionType*, const MethodInfo*)
+{ return reinterpret_cast<UiScaleGameObject*>(object)->canvas; }
+float UiScaleAppliedFactor(unity::Canvas* canvas, const MethodInfo*)
+{ return *reinterpret_cast<UiScaleRootCanvasObject*>(canvas)->applied_factor; }
 void UiScaleApplyFactor(unity::CanvasScaler* scaler, float factor, const MethodInfo*)
 {
   auto* value = reinterpret_cast<UiScaleScalerObject*>(scaler);
@@ -402,7 +421,7 @@ void UiScaleNativeCases(std::string_view mode)
   AddField(fleet_widget_class, "_widgetInnerParentObject", game_object_class, offsetof(UiScaleFleetLabelWidget, inner));
   AddField(fleet_widget_class, "_fleetNameUIText", text_class, offsetof(UiScaleFleetLabelWidget, name));
   AddField(fleet_widget_class, "_fleetLevelUIText", text_class, offsetof(UiScaleFleetLabelWidget, level));
-  auto& scaler_class      = Define("UnityEngine.UI", "CanvasScaler", IL2CPP_TYPE_CLASS, &unity_object_class);
+  auto& scaler_class      = Define("UnityEngine.UI", "CanvasScaler", IL2CPP_TYPE_CLASS, &behaviour_class);
   auto& frame_class       = Define("Digit.Client.UI", "UIFrameComponent", IL2CPP_TYPE_CLASS, &behaviour_class);
   auto& resizer_class     = Define("Digit.Client.UI", "UIFrameResizeHandler", IL2CPP_TYPE_CLASS, &behaviour_class);
   auto& frame_manager     = Define("Digit.Client.UI", "UIFrameManager", IL2CPP_TYPE_CLASS, &object_class);
@@ -431,6 +450,9 @@ void UiScaleNativeCases(std::string_view mode)
             {T(float_class)});
   auto& root_canvas_class = Define("UnityEngine", "Canvas", IL2CPP_TYPE_CLASS, &behaviour_class);
   AddField(scaler_class, "m_Canvas", root_canvas_class, offsetof(UiScaleScalerObject, canvas));
+  auto& get_applied = AddMethod(root_canvas_class, "get_scaleFactor", reinterpret_cast<void*>(&UiScaleAppliedFactor),
+                                T(float_class), {});
+  AddProperty(root_canvas_class, "scaleFactor", &get_applied);
   AddField(screen_class, "m_canvasRootScaler", scaler_class, offsetof(UiScaleScreenObject, scaler));
   AddField(screen_class, "_frameManager", frame_manager, offsetof(UiScaleScreenObject, frames));
   AddField(frame_manager, "_sideFrame", frame_class, offsetof(UiScaleDockManagerObject, side));
@@ -511,12 +533,18 @@ void UiScaleNativeCases(std::string_view mode)
   ui_scale_normalized_method                        = &normalized;
   ui_scale_notify_method                            = &notify;
   ui_scale_position_box.header.klass                = &vector2_class.klass;
-  for (auto* method : game_object_class.methods)
+  for (auto* method : game_object_class.methods) {
     if (std::string_view(method->name) == "GetComponentsInChildren") {
       auto* mutable_method                 = const_cast<MethodInfo*>(method);
       mutable_method->methodPointer        = reinterpret_cast<Il2CppMethodPointer>(&UiScaleScrollerChildren);
       mutable_method->virtualMethodPointer = mutable_method->methodPointer;
+    } else if (std::string_view(method->name) == "GetComponent") {
+      auto* mutable_method                 = const_cast<MethodInfo*>(method);
+      mutable_method->return_type          = T(component_class);
+      mutable_method->methodPointer        = reinterpret_cast<Il2CppMethodPointer>(&UiScaleRootCanvas);
+      mutable_method->virtualMethodPointer = mutable_method->methodPointer;
     }
+  }
 
   UiScaleTransformObject model{{&transform_class.klass}}, empty{{&transform_class.klass}},
       failed{{&transform_class.klass}};
@@ -859,9 +887,12 @@ void UiScaleNativeCases(std::string_view mode)
   SystemViewShip_TryGetShipAssetBundleResource_Hook(asset_original, reinterpret_cast<il2cpp::Object*>(&ship), nullptr,
                                                     &returned_resource);
 
-  Il2CppObject        root_canvas{&root_canvas_class.klass};
-  auto*               live_canvas = reinterpret_cast<unity::Canvas*>(&root_canvas);
-  UiScaleScalerObject scaler{{&scaler_class.klass}, live_canvas};
+  UiScaleScalerObject     scaler{{&scaler_class.klass}};
+  UiScaleRootCanvasObject root_canvas{{&root_canvas_class.klass}, &scaler.applied_factor};
+  auto*                   live_canvas = reinterpret_cast<unity::Canvas*>(&root_canvas);
+  UiScaleGameObject       root_object{{&game_object_class.klass}, nullptr, nullptr, live_canvas};
+  scaler.canvas = live_canvas;
+  scaler.object = reinterpret_cast<unity::GameObject*>(&root_object);
   UiScaleScreenObject screen{{&screen_class.klass}, reinterpret_cast<unity::CanvasScaler*>(&scaler)};
   int                 canvas_updates  = 0;
   const auto          canvas_original = [&](auto*) {
@@ -949,7 +980,7 @@ void UiScaleNativeCases(std::string_view mode)
                 && scaler.immediate_writes == immediate_before && has_width(480, 480) && manager.writes == 0,
             "a scaler without a canvas stores the request and leaves applied scale and dock width alone");
     scaler.canvas      = live_canvas;
-    visual_dead_object = &root_canvas;
+    visual_dead_object = &root_canvas.header;
     update();
     Require(scaler.immediate_writes == immediate_before, "a destroyed cached canvas also defers immediate scaling");
     visual_dead_object = nullptr;
@@ -957,8 +988,18 @@ void UiScaleNativeCases(std::string_view mode)
     update();
     Require(UiScaleNear(ui_scale_hud_factor, 1.0f) && has_width(480, 480) && manager.writes == 0,
             "an exception leaves applied scale and dock width alone");
-    scaler.fail_apply = false;
+    scaler.canvas         = nullptr;
+    scaler.applied_factor = scaler.factor; // Unity consumes the property before the next mod update.
     update();
+    Require(UiScaleNear(ui_scale_hud_factor, 1.2f) && UiScaleNear(ui_scale_menu_factor, settings.ui_scale_menu),
+            "ordinary Unity scaling is observed without the scaler's cached canvas");
+    update();
+    scaler.canvas = live_canvas;
+    scale_hud(1.3f);
+    Require(UiScaleNear(scaler.factor, 1.3f) && UiScaleNear(ui_scale_hud_factor, 1.2f) && has_width(480, 576),
+            "a repeated immediate failure uses the observed canvas factor rather than the newer request");
+    scaler.fail_apply = false;
+    scale_hud(1.2f);
     Require(has_width(480, 576) && manager.writes == 1,
             "a successful retry applies HUD scale and recomputes both anchors at the same logical width");
     scale_hud(1.0f);
@@ -1231,6 +1272,27 @@ void UiScaleNativeCases(std::string_view mode)
     resize();
     Require(UiScaleNear(menu_size(), .75f) && UiScaleNear(label_size(), 1.0f),
             "the live navigation entity canvas follows HUD scale without Show or a context");
+
+    const auto section_reads = ui_scale_section_reads;
+    TraceNavigationUiScale();
+    Require(ui_scale_section_reads == section_reads, "disabled scale logging does not read the managed section");
+    std::string trace;
+    auto        logger = std::make_shared<spdlog::logger>(
+        "ui-scale", std::make_shared<spdlog::sinks::callback_sink_mt>([&](const spdlog::details::log_msg& message) {
+          const std::string_view line(message.payload.data(), message.payload.size());
+          if (line.starts_with("[UiScale] section="))
+            trace = line;
+        }));
+    const auto previous_logger = spdlog::default_logger();
+    spdlog::set_default_logger(logger);
+    graphics.ui_scale_logging = true;
+    TraceNavigationUiScale();
+    graphics.ui_scale_logging = false;
+    spdlog::set_default_logger(previous_logger);
+    Require(ui_scale_section_reads == section_reads + 1 && trace.contains("root_factor=?")
+                && trace.contains("overlay_world=?") && trace.contains("hud=true ratio=0.667"),
+            "scale logging preserves unavailable observations and records the overlay's assigned HUD compensation");
+
     graphics.ui_scale_menu = 1.25f;
     resize();
     Require(UiScaleNear(menu_size(), 1.25f) && UiScaleNear(label_size(), 1.0f),
@@ -1385,6 +1447,8 @@ void UiScaleNativeCases(std::string_view mode)
     root_pass();
     Require(ui_scale_scroller_scans == 0 && smart.notifications == 0,
             "requested show does not discover recycled rows during the native appearance transition");
+    scaler.canvas             = nullptr;
+    root_object.canvas        = nullptr;
     list_canvas.state         = VisibilityState::Visible;
     list_canvas.in_transition = false;
     root_pass();
@@ -1392,7 +1456,9 @@ void UiScaleNativeCases(std::string_view mode)
     root_pass();
     Require(smart.notifications == 1 && smart.current_index == 7 && smart.first_row == 5
                 && UiScaleNear(content.position, {0, 3435.58545f}),
-            "settled native position notification recycles bottom rows without moving the player's viewport");
+            "settled native position notification still recycles rows during deferred HUD scaling");
+    scaler.canvas      = live_canvas;
+    root_object.canvas = live_canvas;
     Require(UiScaleNear(list_rect.transform.scale, shown_scale) && UiScaleNear(list_rect.delta, shown_delta)
                 && list_rect.transform.writes + list_rect.delta_writes == shown_writes,
             "purchase recycling correction preserves already-correct independent menu geometry");

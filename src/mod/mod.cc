@@ -89,7 +89,7 @@ void LogSeparator()
 
 void LogBanner()
 {
-  if constexpr (VERSION_PATCH && sizeof(VERSION_COMMIT_HASH) > 1)
+  if constexpr (sizeof(VERSION_COMMIT_HASH) > 1)
     spdlog::info("Initializing STFC Community Mod ({} [{}])", VER_PRODUCT_VERSION_STR, VERSION_COMMIT_HASH);
   else
     spdlog::info("Initializing STFC Community Mod ({})", VER_PRODUCT_VERSION_STR);
