@@ -497,12 +497,12 @@ namespace Key
   // Game thread only. Retires pending producers too and clears this frame's synthetic overlay, never physical keys.
   void ClearNavigationMouse() noexcept;
 
-  // Held during this frame, with stale Windows modifier holds reconciled for shortcuts.
+  // Held during this frame.
   bool Pressed(KeyCode key);
-  // The Unity hold from this frame, for callers that need the game's own input semantics.
-  bool UnityPressed(KeyCode key);
   // Went down this frame.
   bool Down(KeyCode key);
+  // Modifier for shortcut matching. On Windows, confirmed physical releases can invalidate a stale Unity hold.
+  bool ModifierHeld(KeyCode key);
   // Any of Ctrl, Alt, AltGr, Shift, Cmd, or Win is held.
   bool IsModified();
 

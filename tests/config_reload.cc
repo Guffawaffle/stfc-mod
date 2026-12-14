@@ -95,6 +95,8 @@ bool IsInputFocused()
 { return false; }
 bool Pressed(KeyCode)
 { return false; }
+bool ModifierHeld(KeyCode)
+{ return false; }
 bool Down(KeyCode)
 { return false; }
 bool IsModified()

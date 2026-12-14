@@ -251,6 +251,8 @@ bool Pressed(KeyCode key)
   ++raw_queries;
   return raw_held[static_cast<int>(key)];
 }
+bool ModifierHeld(KeyCode key)
+{ return Pressed(key); }
 bool Down(KeyCode key)
 {
   ++raw_queries;

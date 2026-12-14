@@ -196,8 +196,9 @@ bool IsUsed(unity::KeyCode key)
 
 bool ModifiersHeld(const KeyChord& chord)
 {
-  return std::ranges::all_of(
-      chord.modifiers, [](const auto* modifier) { return std::ranges::any_of(modifier->keys, unity::Key::Pressed); });
+  return std::ranges::all_of(chord.modifiers, [](const auto* modifier) {
+    return std::ranges::any_of(modifier->keys, unity::Key::ModifierHeld);
+  });
 }
 
 template <bool (*KeyState)(unity::KeyCode), bool ExtraShift = false>
@@ -213,8 +214,8 @@ bool Matches(Action action, bool allow_mouse = true,
     const auto resolved = keyboard_layout::ResolveChord(chord.key);
     if (resolved.key == unity::KeyCode::None || !KeyState(resolved.key))
       continue;
-    if (resolved.shift && !unity::Key::Pressed(unity::KeyCode::LeftShift)
-        && !unity::Key::Pressed(unity::KeyCode::RightShift))
+    if (resolved.shift && !unity::Key::ModifierHeld(unity::KeyCode::LeftShift)
+        && !unity::Key::ModifierHeld(unity::KeyCode::RightShift))
       continue;
     if (chord.modifiers.empty()) {
       bool modified = unity::Key::IsModified();
@@ -225,7 +226,7 @@ bool Matches(Action action, bool allow_mouse = true,
             std::array{unity::KeyCode::LeftControl,  unity::KeyCode::RightControl, unity::KeyCode::LeftAlt,
                        unity::KeyCode::RightAlt,     unity::KeyCode::AltGr,        unity::KeyCode::LeftCommand,
                        unity::KeyCode::RightCommand, unity::KeyCode::LeftWindows,  unity::KeyCode::RightWindows};
-        modified = std::ranges::any_of(other_modifiers, unity::Key::Pressed);
+        modified = std::ranges::any_of(other_modifiers, unity::Key::ModifierHeld);
       }
       if (modified || (!resolved.shift && std::ranges::contains(used_keys, resolved.key)))
         continue;
@@ -605,7 +606,8 @@ bool IsDown(Action action, bool allow_mouse)
 bool IsDownWithShift(Action action)
 {
   return !capture_guard.BlocksShortcuts()
-         && (unity::Key::Pressed(unity::KeyCode::LeftShift) || unity::Key::Pressed(unity::KeyCode::RightShift))
+         && (unity::Key::ModifierHeld(unity::KeyCode::LeftShift)
+             || unity::Key::ModifierHeld(unity::KeyCode::RightShift))
          && Matches<unity::Key::Down, true>(action);
 }
 

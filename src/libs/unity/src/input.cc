@@ -18,28 +18,6 @@ namespace unity
 {
 namespace
 {
-#if _WIN32
-  input_detail::WindowsHeldModifiers windows_modifiers;
-  HWND                               foreground_game_window = nullptr;
-
-  HWND ForegroundGameWindow()
-  {
-    const HWND foreground = GetForegroundWindow();
-    DWORD      owner      = 0;
-    if (!foreground || !GetWindowThreadProcessId(foreground, &owner) || owner != GetCurrentProcessId())
-      return nullptr;
-    return foreground;
-  }
-
-  std::optional<bool> ObserveWindowsModifier(int key)
-  {
-    if (!foreground_game_window || GetForegroundWindow() != foreground_game_window)
-      return {};
-    const bool held = GetAsyncKeyState(key) < 0;
-    return GetForegroundWindow() == foreground_game_window ? std::optional{held} : std::nullopt;
-  }
-#endif
-
   constexpr std::array                  kModifiers{KeyCode::LeftAlt,      KeyCode::LeftControl,  KeyCode::LeftShift,
                                                    KeyCode::RightAlt,     KeyCode::RightControl, KeyCode::RightShift,
                                                    KeyCode::AltGr,        KeyCode::LeftCommand,  KeyCode::LeftWindows,
@@ -54,6 +32,9 @@ namespace
     bool                                    any_down = false;
     std::optional<il2cpp::CallResult<bool>> focused;
     std::optional<bool>                     modified;
+#if _WIN32
+    std::optional<bool> can_clear_modifier;
+#endif
     std::array<bool, 2>                     navigation_mouse{};
     uint64_t                                navigation_revision = 0;
     // Indexed [down][key].
@@ -72,6 +53,29 @@ namespace
       return *value;
     }
   } frame;
+
+#if _WIN32
+  input_detail::WindowsModifierReleases windows_modifier_releases;
+
+  void PollWindowsModifierReleases(bool consecutive)
+  {
+    windows_modifier_releases.BeginFrame(consecutive);
+    if (!frame.any_held)
+      return;
+    const HWND foreground = GetForegroundWindow();
+    DWORD      owner      = 0;
+    if (!foreground || !GetWindowThreadProcessId(foreground, &owner) || owner != GetCurrentProcessId())
+      return;
+
+    const auto released = [foreground](int key) {
+      return GetForegroundWindow() == foreground && GetAsyncKeyState(key) >= 0 && GetForegroundWindow() == foreground;
+    };
+    // Collect release evidence between shortcut presses so the next press can work after system UI closes.
+    for (const auto key : kModifiers)
+      if (Key::Pressed(key))
+        windows_modifier_releases.Observe(key, released, Key::Down);
+  }
+#endif
 
   std::optional<bool> InputFocused(EventSystem* event_system)
   {
@@ -108,25 +112,17 @@ namespace Key
     // Without the frame count nothing is ever read: no key counts as pressed.
     const int32_t number = Time::frameCount();
     if (number < 0) {
-#if _WIN32
-      windows_modifiers.BeginFrame(false);
-      foreground_game_window = nullptr;
-#endif
       ClearNavigationMouse();
       return;
     }
     if (number == frame.number)
       return;
 #if _WIN32
-    windows_modifiers.BeginFrame(frame.number >= 0 && frame.number == number - 1);
+    const bool consecutive = frame.number >= 0 && frame.number == number - 1;
 #endif
     frame = {.number = number, .any_held = Input::anyKey(), .any_down = Input::anyKeyDown()};
 #if _WIN32
-    // Sample even when no shortcut was pressed in this frame, so a stale hold can clear before the next press.
-    foreground_game_window = frame.any_held ? ForegroundGameWindow() : nullptr;
-    if (foreground_game_window)
-      for (const auto key : kModifiers)
-        (void)Pressed(key);
+    PollWindowsModifierReleases(consecutive);
 #endif
     if (const auto producer = navigation_mouse_poll.load(std::memory_order_acquire))
       producer();
@@ -162,26 +158,36 @@ namespace Key
   }
 
   bool Pressed(KeyCode key)
-  {
-    const auto held = UnityPressed(key);
-#if _WIN32
-    // System UI can take focus between the press and release of a modifier, leaving Unity's hold set.
-    return windows_modifiers.Confirm(key, held, ObserveWindowsModifier, Down);
-#else
-    return held;
-#endif
-  }
-
-  bool UnityPressed(KeyCode key)
   { return frame.Read(key, false); }
 
   bool Down(KeyCode key)
   { return frame.Read(key, true); }
 
+  bool ModifierHeld(KeyCode key)
+  {
+    const bool held = Pressed(key);
+#if _WIN32
+    if (!held)
+      return false;
+    const auto can_clear = [] {
+      if (!frame.can_clear_modifier) {
+        // Sticky Keys can hold a modifier logically after the physical key is released.
+        STICKYKEYS sticky_keys{.cbSize = sizeof(STICKYKEYS)};
+        frame.can_clear_modifier = SystemParametersInfoW(SPI_GETSTICKYKEYS, sticky_keys.cbSize, &sticky_keys, 0)
+                                   && !(sticky_keys.dwFlags & SKF_STICKYKEYSON);
+      }
+      return *frame.can_clear_modifier;
+    };
+    if (windows_modifier_releases.ShouldSuppress(key, can_clear))
+      return false;
+#endif
+    return held;
+  }
+
   bool IsModified()
   {
     if (!frame.modified)
-      frame.modified = frame.any_held && std::ranges::any_of(kModifiers, Pressed);
+      frame.modified = frame.any_held && std::ranges::any_of(kModifiers, ModifierHeld);
     return *frame.modified;
   }
 

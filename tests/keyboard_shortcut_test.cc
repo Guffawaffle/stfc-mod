@@ -11,6 +11,7 @@
 namespace
 {
 std::array<bool, std::to_underlying(unity::KeyCode::Max)> held{};
+unity::KeyCode                                            stale_modifier = unity::KeyCode::None;
 std::array<bool, 2>                                       navigation_buttons{};
 uint64_t                                                  navigation_revision = 1;
 bool                                                      text_focused        = false;
@@ -49,6 +50,8 @@ bool Pressed(KeyCode key)
   const auto button = std::to_underlying(key) - std::to_underlying(KeyCode::Mouse3);
   return (button >= 0 && button < 2 && navigation_buttons[button]) || held[std::to_underlying(key)];
 }
+bool ModifierHeld(KeyCode key)
+{ return key != stale_modifier && Pressed(key); }
 bool Down(KeyCode key)
 { return Pressed(key); }
 bool IsModified()
@@ -57,7 +60,7 @@ bool IsModified()
       std::array{KeyCode::LeftShift,    KeyCode::RightShift,  KeyCode::LeftControl, KeyCode::RightControl,
                  KeyCode::LeftAlt,      KeyCode::RightAlt,    KeyCode::AltGr,       KeyCode::LeftCommand,
                  KeyCode::RightCommand, KeyCode::LeftWindows, KeyCode::RightWindows};
-  return std::ranges::any_of(modifiers, Pressed);
+  return std::ranges::any_of(modifiers, ModifierHeld);
 }
 } // namespace unity::Key
 
@@ -84,6 +87,9 @@ int main()
   Hold({KeyCode::Alpha7});
   Check(!Shortcut::IsPressed(Action::kShowGalaxy), "inferred Shift is required for the mapped character");
   Hold({KeyCode::Alpha7, KeyCode::LeftShift});
+  stale_modifier = KeyCode::LeftShift;
+  Check(!Shortcut::IsPressed(Action::kShowGalaxy), "stale Shift cannot type the mapped character");
+  stale_modifier = KeyCode::None;
   Check(Shortcut::IsPressed(Action::kShowGalaxy) && Shortcut::IsPressed(Action::kShowGalaxy),
         "inferred-Shift actions continue to match while held");
   Check(Shortcut::Owns(KeyCode::Alpha7) && !Shortcut::Owns(KeyCode::Slash), "ownership tracks the physical key");
@@ -95,11 +101,17 @@ int main()
   Check(Shortcut::IsPressed(Action::kShowChat), "a later plain key press works after release");
   Hold({KeyCode::Alpha7, KeyCode::LeftShift, KeyCode::LeftControl});
   Check(!Shortcut::IsDown(Action::kShowGalaxy), "inferred Shift never admits extra Control to a bare binding");
+  stale_modifier = KeyCode::LeftControl;
+  Check(Shortcut::IsDown(Action::kShowGalaxy), "stale Control does not block the mapped character");
+  stale_modifier = KeyCode::None;
 
   Bind("[shortcuts]\nshow_galaxy='CTRL-/'\n");
   Hold({KeyCode::Alpha7, KeyCode::LeftControl});
   Check(!Shortcut::IsPressed(Action::kShowGalaxy), "explicit Control does not replace inferred Shift");
   Hold({KeyCode::Alpha7, KeyCode::LeftControl, KeyCode::LeftShift});
+  stale_modifier = KeyCode::LeftControl;
+  Check(!Shortcut::IsPressed(Action::kShowGalaxy), "stale Control cannot complete a configured chord");
+  stale_modifier = KeyCode::None;
   Check(Shortcut::IsPressed(Action::kShowGalaxy), "explicit and inferred modifiers both apply");
 
   Bind("[shortcuts]\nmove_right='/'\n");
@@ -117,6 +129,10 @@ int main()
   Hold({KeyCode::A});
   Check(!Shortcut::IsDownWithShift(Action::kSelectShip1), "towing requires a held Shift");
   Hold({KeyCode::A, KeyCode::RightShift});
+  stale_modifier = KeyCode::RightShift;
+  Check(!Shortcut::IsDownWithShift(Action::kSelectShip1) && Shortcut::IsDown(Action::kSelectShip1),
+        "stale Shift preserves ordinary ship selection instead of towing");
+  stale_modifier = KeyCode::None;
   Check(!Shortcut::IsDown(Action::kSelectShip1) && Shortcut::IsDownWithShift(Action::kSelectShip1),
         "towing adds Shift to the configured selection binding");
   Check(Shortcut::Owns(KeyCode::A), "towing claims the resolved physical key");
