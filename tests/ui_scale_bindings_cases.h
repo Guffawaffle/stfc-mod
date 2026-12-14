@@ -135,6 +135,7 @@ struct UiScaleDockManagerObject {
   UIFrameResizeHandler* resizer;
   unity::RectTransform* root;
   UiScaleRectObject*    main;
+  UIFrameComponent*     main_frame = nullptr;
   int                   writes = 0;
 };
 struct UiScaleScalerObject {
@@ -324,7 +325,9 @@ float UiScaleDockPreferredWidth(UIFrameComponent* frame, const MethodInfo*)
 float UiScaleDockMaxWidth(UIFrameManager* frames, const MethodInfo*)
 {
   auto* manager = reinterpret_cast<UiScaleDockManagerObject*>(frames);
-  return std::min(UiScaleDockPreferredWidth(manager->side, nullptr), UiScaleBounds(manager->root, nullptr).width - 350);
+  const auto minimum = reinterpret_cast<UiScaleCanvasObject*>(manager->main_frame)->minimum_width;
+  return std::min(UiScaleDockPreferredWidth(manager->side, nullptr),
+                  UiScaleBounds(manager->root, nullptr).width - minimum);
 }
 void UiScaleDockResize(UIFrameManager* frames, float desired, const MethodInfo*)
 {
@@ -489,6 +492,7 @@ void UiScaleNativeCases(std::string_view mode)
   AddProperty(root_canvas_class, "scaleFactor", &get_applied);
   AddField(screen_class, "m_canvasRootScaler", scaler_class, offsetof(UiScaleScreenObject, scaler));
   AddField(screen_class, "_frameManager", frame_manager, offsetof(UiScaleScreenObject, frames));
+  AddField(frame_manager, "_mainFrame", frame_class, offsetof(UiScaleDockManagerObject, main_frame));
   AddField(frame_manager, "_sideFrame", frame_class, offsetof(UiScaleDockManagerObject, side));
   AddField(frame_manager, "_sideFrameResizer", resizer_class, offsetof(UiScaleDockManagerObject, resizer));
   AddField(frame_manager, "_canvasRoot", rect_transform_class, offsetof(UiScaleDockManagerObject, root));
@@ -502,6 +506,8 @@ void UiScaleNativeCases(std::string_view mode)
   auto& preferred_width = AddMethod(frame_class, "get_PreferredWidth",
                                     reinterpret_cast<void*>(&UiScaleDockPreferredWidth), T(float_class), {});
   AddProperty(frame_class, "PreferredWidth", &preferred_width);
+  AddField(frame_class, "_minWidth", float_class, offsetof(UiScaleCanvasObject, minimum_width));
+  AddField(frame_class, "_preferredWidth", float_class, offsetof(UiScaleCanvasObject, preferred_width));
   AddMethod(resizer_class, "get_DesiredSize", reinterpret_cast<void*>(&UiScaleDockDesiredSize), T(vector2_class), {});
   AddMethod(frame_manager, "ResizeSideFrame", reinterpret_cast<void*>(&UiScaleDockResize), T(void_class),
             {T(float_class)});
@@ -985,12 +991,16 @@ void UiScaleNativeCases(std::string_view mode)
     UiScaleGameObject   frame_object{{&game_object_class.klass}};
     UiScaleCanvasObject frame{{&frame_class.klass}, nullptr, reinterpret_cast<unity::Transform*>(&dock)};
     frame.object = reinterpret_cast<unity::GameObject*>(&frame_object);
+    UiScaleCanvasObject main_frame_component{
+        {&frame_class.klass}, nullptr, reinterpret_cast<unity::Transform*>(&main_frame)};
+    main_frame_component.minimum_width = 350.0f;
     UiScaleDockResizerObject resizer{{&resizer_class.klass}};
     UiScaleDockManagerObject manager{{&frame_manager.klass},
                                      reinterpret_cast<UIFrameComponent*>(&frame),
                                      reinterpret_cast<UIFrameResizeHandler*>(&resizer),
                                      reinterpret_cast<unity::RectTransform*>(&root),
-                                     &main_frame};
+                                     &main_frame,
+                                     reinterpret_cast<UIFrameComponent*>(&main_frame_component)};
     screen.frames = reinterpret_cast<UIFrameManager*>(&manager);
 
     auto&      settings    = Config::Get().graphics;
@@ -1098,7 +1108,7 @@ void UiScaleNativeCases(std::string_view mode)
     scale_hud(1.0f);
     visual_active = true;
     UiScaleDockResize(screen.frames, 510, nullptr);
-    UiScaleChatWidthInitialized();
+    UiScaleChatWidthInitialized(510);
     update();
     Require(has_width(510, 510), "a configured startup width replaces an older deferred HUD resize");
     scale_hud(1.2f);
@@ -1111,6 +1121,7 @@ void UiScaleNativeCases(std::string_view mode)
     frame_object.name         = InstantWarpString("SideFrame");
     dock.object               = frame.object;
     frame.minimum_width       = 500.0f;
+    frame.preferred_width     = 1100.0f;
     UiScaleCanvasObject chat{{&canvas_class.klass},
                              InstantWarpString("MainChatScreen_Canvas"),
                              reinterpret_cast<unity::Transform*>(&chat_rect)};
@@ -1146,6 +1157,15 @@ void UiScaleNativeCases(std::string_view mode)
     scale_hud(1.0f);
     Require(UiScaleNear(chat_size(), 1.5f) && chat_fits_dock() && has_width(765, 765),
             "a custom chat scale keeps its size and physical dock width through an independent HUD change");
+    for (const auto hud : {.6f, .4f, 1.2f, 1.0f}) {
+      scale_hud(hud);
+      Require(UiScaleNear(chat_size(), 1.5f) && chat_fits_dock() && has_width(765 / hud, 765)
+                  && UiScaleNear(frame.minimum_width * hud, 500 * .75f)
+                  && UiScaleNear(frame.preferred_width * hud, 1100 * .75f),
+              "large changes in HUD scale preserve custom chat size and keep native drag limits in screen units");
+      UiScaleDockResize(screen.frames, 765 / hud, nullptr); // Native reopen or window sanitization.
+      Require(has_width(765 / hud, 765), "native resizing uses the same custom width limits");
+    }
     resizer.desired.x = 550;
     UiScaleDockResize(screen.frames, resizer.desired.x, nullptr);
     update();
@@ -1174,7 +1194,7 @@ void UiScaleNativeCases(std::string_view mode)
     settings.ui_scale_menu      = settings.ui_scale;
     update();
     Require(UiScaleNear(chat_size(), 1.0f) && UiScaleNear(chat_rect.delta, {}) && chat_fits_dock()
-                && has_width(510, 510),
+                && has_width(510, 510) && frame.minimum_width == 500.0f && frame.preferred_width == 1100.0f,
             "returning to Follow HUD restores the original chat geometry with both preferences equal");
 
     settings.ui_scale_side_chat = 2.0f;
@@ -1205,56 +1225,77 @@ void UiScaleNativeCases(std::string_view mode)
     Require(UiScaleNear(chat_size(), 1.0625f) && has_width(531.25f, 531.25f) && chat_fits_dock(),
             "decreasing a width-limited side chat starts from its displayed size and cannot enlarge the dock");
 
+    settings.ui_scale_side_chat = 0.0f;
+    update();
     frame.minimum_width         = 650;
     frame.preferred_width       = 1000;
     root.bounds.width           = 1400;
     UiScaleDockResize(screen.frames, 650, nullptr);
-    UiScaleChatWidthInitialized();
+    UiScaleChatWidthInitialized(650);
     settings.ui_scale_step      = .2f;
     settings.ui_scale_side_chat = .4f;
     update();
-    Require(UiScaleNear(chat_size(), .65f) && has_width(650, 650) && chat_fits_dock()
+    Require(UiScaleNear(chat_size(), .4875f) && has_width(487.5f, 487.5f) && chat_fits_dock()
                 && UiScaleNear(settings.ui_scale_side_chat, .4f),
             "compact chat fits the native preferred layout width and retains the exact saved preference");
     const auto floor_saves = fleet_native_save_calls;
     AdjustUiSideChatScale(false);
     update();
-    Require(UiScaleNear(chat_size(), .65f) && fleet_native_save_calls == floor_saves,
+    Require(UiScaleNear(chat_size(), .4875f) && fleet_native_save_calls == floor_saves,
             "decreasing from the compact floor does not save an invisible change");
     AdjustUiSideChatScale(true);
     update();
-    Require(UiScaleNear(chat_size(), .75f) && has_width(750, 750) && chat_fits_dock()
+    Require(UiScaleNear(chat_size(), .6375f) && has_width(637.5f, 637.5f) && chat_fits_dock()
                 && fleet_native_save_calls == floor_saves + 1,
             "increasing from the compact floor takes a visible step and expands the dock");
     AdjustUiSideChatScale(false);
     update();
-    Require(UiScaleNear(chat_size(), .65f) && has_width(650, 650)
-                && UiScaleNear(settings.ui_scale_side_chat, .65f / .75f),
+    Require(UiScaleNear(chat_size(), .4875f) && has_width(487.5f, 487.5f)
+                && UiScaleNear(settings.ui_scale_side_chat, .65f),
             "a shortcut crossing the compact floor lands on the visible minimum");
 
     settings.ui_scale_side_chat = 1.0f / .75f;
     update();
-    Require(UiScaleNear(chat_size(), 1.0f) && has_width(1000, 1000),
+    Require(UiScaleNear(chat_size(), 1.0f) && has_width(750, 750),
             "the fitted shortcut width can persist across custom values up to the current HUD size");
     settings.ui_scale_side_chat = 0.0f;
     update();
     Require(UiScaleNear(chat_size(), 1.0f) && has_width(650, 650),
             "Follow HUD restores the original width after a fitted shortcut even if the scale is already equal");
 
-    root.bounds.width           = 1300;
+    root.bounds.width           = 1050;
     settings.ui_scale_side_chat = 3.0f;
     update();
-    Require(UiScaleNear(chat_size(), 950.0f / 650.0f) && has_width(950, 950),
+    Require(UiScaleNear(chat_size(), 700.0f / 650.0f) && has_width(700, 700),
             "expanded chat fits the root-limited dock ceiling");
     const auto ceiling_saves = fleet_native_save_calls;
     AdjustUiSideChatScale(true);
     update();
-    Require(UiScaleNear(chat_size(), 950.0f / 650.0f) && fleet_native_save_calls == ceiling_saves
+    Require(UiScaleNear(chat_size(), 700.0f / 650.0f) && fleet_native_save_calls == ceiling_saves
                 && UiScaleNear(settings.ui_scale_side_chat, 3.0f),
             "increasing at the ceiling retains a larger exact preference");
+    root.bounds.width = 800;
+    update();
+    Require(UiScaleNear(chat_size(), 450.0f / 650.0f) && has_width(450, 450) && frame.minimum_width == 450,
+            "a narrower window preserves the main frame's space before applying the side chat minimum");
+    root.bounds.width = 1050;
+    update();
+    Require(UiScaleNear(chat_size(), 700.0f / 650.0f) && has_width(700, 700) && frame.minimum_width == 487.5f,
+            "expanding the window restores the independent chat geometry and normal drag limit");
     settings.ui_scale_side_chat = 0.0f;
     update();
 
+    scale_hud(.4f);
+    UiScaleDockResize(screen.frames, 650, nullptr);
+    UiScaleChatWidthInitialized(650);
+    AdjustUiSideChatScale(true);
+    update();
+    Require(UiScaleNear(chat_size(), .55f) && has_width(487.5f / .4f, 487.5f),
+            "the first custom shortcut at a small HUD uses the custom limits and scales the startup width once");
+    ResetUiScaleState();
+    Require(frame.minimum_width == 650.0f && frame.preferred_width == 1000.0f,
+            "releasing the custom dock restores its native width fields while the frame is still live");
+    settings.ui_scale_side_chat = 0.0f;
     screen_instance        = nullptr;
     screen.frames          = nullptr;
     settings.ui_scale_menu = before_menu;

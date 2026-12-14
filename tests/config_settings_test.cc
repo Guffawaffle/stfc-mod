@@ -1114,6 +1114,10 @@ int main()
               && action->default_label && action->default_label() == expected.default_label,
           "scale editors expose practical bounds and multiplier defaults rather than float storage limits");
   }
+  auto* side_chat_slider = Find<SliderSetting>(catalog, "graphics.ui_scale_side_chat");
+  Check(side_chat_slider && side_chat_slider->minimum() == 0 && side_chat_slider->maximum() == 2
+            && side_chat_slider->state().label().find("0 = Follow HUD") != std::string::npos,
+        "the side chat slider advertises Follow HUD and uses the same bounds as its exact editor");
   auto*      canonical               = Number<float>("graphics.ui_scale");
   auto*      menu                    = Number<float>("graphics.ui_scale_menu");
   const auto scale_observation_saves = save_calls;

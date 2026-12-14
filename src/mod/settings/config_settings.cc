@@ -479,6 +479,8 @@ namespace
       else
         range += " · Edit: " + NumberDisplayText(minimum) + "–" + NumberDisplayText(maximum);
     }
+    if (slider_minimum == 0.0f && !definition.metadata.zero_label.empty())
+      range += " · 0 = " + definition.metadata.zero_label;
     definition.label += "\n<size=75%>" + range + "</size>";
     auto slider_definition = [&] {
       if constexpr (std::is_same_v<T, int>)
@@ -736,14 +738,16 @@ void RegisterConfigSettings(PageCatalog& catalog)
         "Scale menus and store cards independently of the HUD. Scale shortcuts adjust this with a menu in front. Zero "
         "uses native scaling. Values are multipliers: 1.0 = 100%, 0.8 = 80%. Choose a value, then Apply.",
         "multiplier", 0, 2, 0, .05f);
+  const auto side_chat_maximum =
+      gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::SideChat)].maximum;
   Number<float>(
       catalog, "community_mod.interface", "graphics", "ui_scale_side_chat", "Side chat scale",
       ACCESS(graphics, ui_scale_side_chat), scale, Timing::Live,
-      "Resize docked chat. Choose Follow HUD (0) to match the HUD. A custom value of 1.0 uses the game's native size. "
+      "Resize docked chat. Set the slider to 0 or enter 0 in the value editor to follow the HUD. "
+      "A custom value of 1.0 uses the game's native size. "
       "The dock grows with the scale when there is room. The displayed size stays within the dock's layout limits. "
       "Ctrl + Alt + Page Up and Ctrl + Alt + Page Down start from the current size. Full-screen chat uses Menu scale.",
-      "multiplier", 0, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::SideChat)].maximum, 3,
-      .05f, {}, {}, "Follow HUD");
+      "multiplier", 0, side_chat_maximum, side_chat_maximum, .05f, {}, {}, "Follow HUD");
   FLOAT(
       "interface", graphics, ui_scale_step, "Scale shortcut step",
       Either(scale, Either(ship_icon_scale, ship_label_scale)), Live,

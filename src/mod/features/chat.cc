@@ -147,7 +147,7 @@ void ChatFrame()
     auto frames  = il2cpp::GcHandle::Strong(screens ? screens.Get<ScreenManager>()->frameManager() : nullptr);
     if (frames && frames.Get<UIFrameManager>()->ResizeSideFrame(ui.default_chat_width)) {
       chat_width_applied = true;
-      UiScaleChatWidthInitialized();
+      UiScaleChatWidthInitialized(ui.default_chat_width);
     }
   }
   if (!ui.auto_open_chat || chat_startup.completed)

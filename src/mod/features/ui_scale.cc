@@ -59,6 +59,17 @@ struct UiScaleDockWidth {
 // Reset releases the weak owner while the runtime is available.
 auto& ui_scale_dock_width = *new UiScaleDockWidth;
 
+struct SideChatWidthLimits {
+  float minimum, preferred;
+};
+struct SideChatFrameLimits {
+  il2cpp::GcHandle    frame;
+  SideChatWidthLimits authored{};
+  float               units      = 1.0f;
+  float               root_width = 0.0f, available_width = 0.0f;
+};
+auto& side_chat_frame_limits = *new SideChatFrameLimits;
+
 struct UiScaleScrollerRefresh {
   il2cpp::GcHandle           owner;
   ui_scroller_game::Snapshot previous{};
@@ -262,6 +273,62 @@ struct UiScaleDockLayout {
 bool ValidUiScaleWidth(float width)
 { return std::isfinite(width) && width > 0.0f; }
 
+std::optional<SideChatWidthLimits> AuthoredSideChatWidths(UIFrameComponent* frame)
+{
+  if (side_chat_frame_limits.frame && side_chat_frame_limits.frame.Get() == frame)
+    return side_chat_frame_limits.authored;
+  const auto minimum = frame->MinWidth(), preferred = frame->PreferredWidth();
+  if (!ValidUiScaleWidth(minimum) || !ValidUiScaleWidth(preferred) || preferred < minimum)
+    return {};
+  return SideChatWidthLimits{minimum, preferred};
+}
+
+bool RestoreSideChatFrameLimits()
+{
+  auto* frame = side_chat_frame_limits.frame.Get<UIFrameComponent>();
+  if (unity::Alive(frame))
+    frame->SetWidthLimits(side_chat_frame_limits.authored.minimum, side_chat_frame_limits.authored.preferred);
+  side_chat_frame_limits = {};
+  return frame != nullptr;
+}
+
+std::optional<float> SideChatAvailableWidth(UIFrameManager* frames, float root_width)
+{
+  auto*      main    = frames->mainFrame();
+  const auto minimum = unity::Alive(main) ? main->MinWidth() : 0.0f;
+  if (!ValidUiScaleWidth(minimum))
+    return {};
+  return root_width - minimum;
+}
+
+bool UpdateSideChatFrameLimits(UIFrameManager* manager, float units, float root_width)
+{
+  auto& state = side_chat_frame_limits;
+  auto* frame = manager->sideFrame();
+  if (state.frame.Get() != frame)
+    RestoreSideChatFrameLimits();
+  if (!unity::Alive(frame))
+    return false;
+  const auto authored  = AuthoredSideChatWidths(frame);
+  const auto available = SideChatAvailableWidth(manager, root_width);
+  if (!authored || !available)
+    return false;
+  auto owner = state.frame ? il2cpp::GcHandle{} : il2cpp::GcHandle::Weak(frame);
+  if (!state.frame && !owner)
+    return false;
+  // Native Show, drag and window sanitization all clamp the same two fields in HUD units.
+  const auto minimum = std::min(authored->minimum * units, std::max(0.0f, *available));
+  if (!frame->SetWidthLimits(minimum, authored->preferred * units))
+    return false;
+  if (owner)
+    state.frame = std::move(owner);
+  state.authored        = *authored;
+  state.units           = units;
+  state.root_width      = root_width;
+  state.available_width = *available;
+  return true;
+}
+
 std::optional<float> UiScaleRectWidth(unity::RectTransform* rect)
 {
   if (!unity::Alive(rect))
@@ -294,15 +361,19 @@ std::optional<UiScaleDockLayout> ObserveUiScaleDockLayout(UIFrameManager* frames
                            drag.value.x,     visible.value,   dragging.value};
 }
 
-void CaptureUiScaleDockWidth(const UiScaleDockLayout& layout)
+void CaptureUiScaleDockWidth(const UiScaleDockLayout& layout, bool custom)
 {
   auto& state = ui_scale_dock_width;
   if (state.frame.Get() != layout.frame.Get()) {
+    const auto startup_width = state.frame ? 0.0f : state.preferred;
     state       = {};
     state.frame = il2cpp::GcHandle::Weak(layout.frame.Get());
     if (!state.frame)
       return;
     state.preferred = layout.width;
+    if (custom && startup_width > 0.0f)
+      if (const auto authored = AuthoredSideChatWidths(layout.frame.Get<UIFrameComponent>()))
+        state.preferred = std::clamp(startup_width, authored->minimum, authored->preferred);
   } else if (state.drag_request != layout.drag_request
              || (!state.pending && UiScaleNear(state.root_width, layout.root_width)
                  && !UiScaleNear(state.applied, layout.width))) {
@@ -315,16 +386,18 @@ void CaptureUiScaleDockWidth(const UiScaleDockLayout& layout)
 }
 
 void ApplyUiScaleDockWidth(UIFrameManager* frames, const UiScaleDockLayout& layout,
-                           const std::optional<UiScaleDockLayout>& before, float chat_ratio, bool restore_width)
+                           const std::optional<UiScaleDockLayout>& before, float chat_ratio, bool restore_width,
+                           bool bounds_changed)
 {
   auto& state = ui_scale_dock_width;
   if (state.frame.Get() != layout.frame.Get()) {
     state = {};
     return;
   }
-  const bool chat_changed = restore_width || !UiScaleNear(state.chat_ratio, chat_ratio);
+  const bool chat_changed = restore_width || bounds_changed || !UiScaleNear(state.chat_ratio, chat_ratio);
   // Resizing a hidden side frame moves the main frame. A drag owns both anchors until it finishes.
   if (!layout.visible || layout.dragging
+      || (side_chat_frame_limits.frame && side_chat_frame_limits.available_width <= 0.0f)
       || (!chat_changed && before && UiScaleNear(before->root_width, layout.root_width)))
     return;
   if (state.drag_request != layout.drag_request) {
@@ -333,14 +406,13 @@ void ApplyUiScaleDockWidth(UIFrameManager* frames, const UiScaleDockLayout& layo
   } else {
     const auto base_width    = restore_width ? state.preferred : state.shortcut_width.value_or(state.preferred);
     auto       desired_width = base_width * chat_ratio;
-    if (chat_ratio > 1.0f) {
-      const auto minimum = layout.frame.Get<UIFrameComponent>()->MinWidth();
-      desired_width      = ValidUiScaleWidth(minimum) ? std::max(desired_width, minimum * chat_ratio) : layout.width;
-    }
+    if (chat_ratio != 1.0f)
+      if (const auto authored = AuthoredSideChatWidths(layout.frame.Get<UIFrameComponent>()))
+        desired_width = std::max(desired_width, authored->minimum * chat_ratio);
     // A smaller chat scale must not widen a dock the player has narrowed below the requested size.
     if (!restore_width && chat_ratio < state.chat_ratio && before && UiScaleNear(before->root_width, layout.root_width))
       desired_width = std::min(desired_width, layout.width);
-    if (!UiScaleNear(desired_width, layout.width) && !frames->ResizeSideFrame(desired_width))
+    if ((bounds_changed || !UiScaleNear(desired_width, layout.width)) && !frames->ResizeSideFrame(desired_width))
       return;
   }
   const auto applied = UiScaleRectWidth(layout.rect.Get<unity::RectTransform>());
@@ -370,19 +442,10 @@ bool IsDockedChatParent(unity::Transform* parent)
   return object && object->NameIs("SideFrame");
 }
 
-float SideChatRatioLimit(float width, float layout_width, bool expanding)
+float FitSideChatRatio(float width, float ratio, SideChatWidthLimits authored)
 {
-  if (!ValidUiScaleWidth(layout_width))
-    return 1.0f;
-  // Transform scaling changes the chat's layout width to width / ratio. Keep it within native side-frame sizes.
-  const auto limit = width / layout_width;
-  return expanding ? std::max(1.0f, limit) : std::min(1.0f, limit);
-}
-
-float FitSideChatRatio(float width, float ratio, float layout_width)
-{
-  const auto limit = SideChatRatioLimit(width, layout_width, ratio > 1.0f);
-  return ratio > 1.0f ? std::min(ratio, limit) : std::max(ratio, limit);
+  // The chat draws into width / ratio Unity units, regardless of the HUD's frame bounds.
+  return std::clamp(ratio, width / authored.preferred, width / authored.minimum);
 }
 
 struct SideChatFit {
@@ -403,19 +466,27 @@ std::optional<SideChatFit> CurrentSideChatFit()
     return {};
   auto*      rect  = frame->rectTransform();
   const auto width = UiScaleRectWidth(rect);
-  if (!width)
+  const auto authored = AuthoredSideChatWidths(frame);
+  if (!width || !authored)
     return {};
   const auto                     units     = ui_scale_hud_factor / ui_scale_native_factor;
   const auto                     ratio     = SideChatScaleFactor() / ui_scale_hud_factor;
-  const auto                     narrowest = frame->MinWidth();
-  const auto                     preferred = frame->PreferredWidth();
-  const auto                     widest    = frames->MaxSideFrameWidth();
-  const auto                     fitted    = FitSideChatRatio(*width, ratio, ratio > 1.0f ? narrowest : preferred);
+  const auto                     custom    = Config::Get().graphics.ui_scale_side_chat > 0.0f;
+  const auto                     fitted    = custom ? FitSideChatRatio(*width, ratio, *authored) : ratio;
+  float                          widest    = 0.0f;
+  if (custom) {
+    widest = frames->MaxSideFrameWidth();
+  } else {
+    // The first shortcut will switch the frame to custom width limits.
+    const auto root_width = UiScaleRectWidth(frames->canvasRoot());
+    if (root_width)
+      if (const auto available = SideChatAvailableWidth(frames, *root_width))
+        widest = std::min(*available, authored->preferred / units);
+  }
   gameplay_settings::ScaleLimits limits;
-  if (ValidUiScaleWidth(narrowest))
-    limits.minimum = SideChatRatioLimit(narrowest, preferred, false) * units;
+  limits.minimum = authored->minimum / authored->preferred;
   if (ValidUiScaleWidth(widest))
-    limits.maximum = SideChatRatioLimit(widest, narrowest, true) * units;
+    limits.maximum = widest / authored->minimum * units;
   return SideChatFit{*width, fitted, limits, !UiScaleNear(fitted, ratio)};
 }
 
@@ -502,17 +573,17 @@ void ApplyCanvasUiScale(CanvasUiScaleState& state, bool allow_hidden = false)
   }
   auto       ratio       = desired / ui_scale_hud_factor / inherited;
   const bool compensated = state.ratio != 1.0f;
-  if (!std::isfinite(ratio) || ratio <= 0.0f || (ratio == 1.0f && !compensated))
+  const bool fit_chat    = state.side_chat && state.hud && Config::Get().graphics.ui_scale_side_chat > 0.0f;
+  if (!std::isfinite(ratio) || ratio <= 0.0f || (ratio == 1.0f && !compensated && !fit_chat))
     return;
   const auto bounds = parent_rect->TryCall<"get_rect", unity::Rect>();
   if (!bounds || !std::isfinite(bounds.value.width) || bounds.value.width <= 0 || bounds.value.height <= 0)
     return;
-  if (state.side_chat && state.hud && ratio != 1.0f) {
+  if (fit_chat) {
     auto* frame = ui_scale_dock_width.frame.Get<UIFrameComponent>();
-    ratio =
-        unity::Alive(frame) && frame->rectTransform() == parent_rect
-            ? FitSideChatRatio(bounds.value.width, ratio, ratio > 1.0f ? frame->MinWidth() : frame->PreferredWidth())
-            : 1.0f;
+    const auto authored =
+        unity::Alive(frame) && frame->rectTransform() == parent_rect ? AuthoredSideChatWidths(frame) : std::nullopt;
+    ratio = authored ? FitSideChatRatio(bounds.value.width, ratio, *authored) : 1.0f;
   }
   if (ratio == 1.0f && !compensated)
     return;
@@ -607,9 +678,9 @@ CanvasController* NavigationEntityScaleCanvas()
 void RefreshCanvasUiScales(CanvasController* opening = nullptr)
 {
   const bool menu_split  = !UiScaleNear(ui_scale_hud_factor, ui_scale_menu_factor);
-  const bool chat_split  = !UiScaleNear(ui_scale_hud_factor, SideChatScaleFactor());
-  const auto needs_scale = [menu_split, chat_split](const CanvasUiScaleState& state) {
-    return menu_split || (chat_split && state.side_chat) || state.ratio != 1.0f;
+  const bool custom_chat = Config::Get().graphics.ui_scale_side_chat > 0.0f;
+  const auto needs_scale = [menu_split, custom_chat](const CanvasUiScaleState& state) {
+    return menu_split || (custom_chat && state.side_chat) || state.ratio != 1.0f;
   };
   if (!menu_split && std::ranges::none_of(ui_scale_canvases, needs_scale))
     return;
@@ -645,6 +716,7 @@ void ResetUiScaleState()
   ui_scale_canvases.clear();
   ui_scale_scroller_refreshes.clear();
   ui_scale_loaded_ship_multiplier.reset();
+  RestoreSideChatFrameLimits();
   ui_scale_dock_width = {};
   ui_scale_native_factor = ui_scale_menu_factor = ui_scale_hud_factor = 0.0f;
 }
@@ -1089,16 +1161,23 @@ void UpdateHudScale(ScreenManager* screen)
   const auto  chat_ratio_for = [&](float hud_factor) {
     return UiScaleRenderFactor(graphics.ui_scale_side_chat, hud_factor, native) / hud_factor;
   };
-  const bool restore_width = graphics.ui_scale_side_chat == 0.0f && ui_scale_dock_width.shortcut_width.has_value();
-  const bool dock_changed =
-      hud_changed || restore_width || !UiScaleNear(ui_scale_dock_width.chat_ratio, chat_ratio_for(hud));
-  auto       frames =
-      il2cpp::GcHandle::Strong(dock_changed || ui_scale_dock_width.pending ? screen->frameManager() : nullptr);
-  auto* manager = frames.Get<UIFrameManager>();
+  const bool custom_chat = graphics.ui_scale_side_chat > 0.0f;
+  const bool restore_width =
+      !custom_chat && (side_chat_frame_limits.frame || ui_scale_dock_width.shortcut_width.has_value());
+  auto*      manager          = custom_chat || side_chat_frame_limits.frame ? screen->frameManager() : nullptr;
+  auto*      side             = manager ? manager->sideFrame() : nullptr;
+  const auto root_width       = custom_chat && manager ? UiScaleRectWidth(manager->canvasRoot()) : std::nullopt;
+  const bool viewport_changed = root_width && !UiScaleNear(side_chat_frame_limits.root_width, *root_width);
+  const bool new_side_frame   = custom_chat && side && ui_scale_dock_width.frame.Get() != side;
+  const bool dock_changed     = hud_changed || restore_width || new_side_frame || viewport_changed
+                                || !UiScaleNear(ui_scale_dock_width.chat_ratio, chat_ratio_for(hud));
+  auto       frames           = il2cpp::GcHandle::Strong(
+      dock_changed || ui_scale_dock_width.pending ? (manager ? manager : screen->frameManager()) : nullptr);
+  manager = frames.Get<UIFrameManager>();
   // The original updates the scaler's requested factor. Its canvas still uses the old logical width until Apply.
   const auto before = dock_changed ? ObserveUiScaleDockLayout(manager) : std::nullopt;
   if (before)
-    CaptureUiScaleDockWidth(*before);
+    CaptureUiScaleDockWidth(*before, custom_chat);
   const auto applied_hud = ApplyHudScale(scaler, hud, native);
   if (!std::isfinite(applied_hud) || applied_hud <= 0.0f)
     return;
@@ -1106,8 +1185,23 @@ void UpdateHudScale(ScreenManager* screen)
   ui_scale_menu_factor   = menu;
   ui_scale_hud_factor    = applied_hud;
   const auto chat_ratio  = chat_ratio_for(applied_hud);
-  const bool apply_dock =
-      ui_scale_dock_width.pending || restore_width || !UiScaleNear(ui_scale_dock_width.chat_ratio, chat_ratio);
+  const auto bounds_units   = native / applied_hud;
+  bool       bounds_changed = false;
+  if (!custom_chat && side_chat_frame_limits.frame) {
+    bounds_changed = RestoreSideChatFrameLimits();
+  } else if (custom_chat
+             && (side_chat_frame_limits.frame.Get() != side || viewport_changed
+                 || !UiScaleNear(side_chat_frame_limits.units, bounds_units))) {
+    if (!manager) {
+      frames  = il2cpp::GcHandle::Strong(screen->frameManager());
+      manager = frames.Get<UIFrameManager>();
+    }
+    if (manager)
+      if (const auto applied_width = UiScaleRectWidth(manager->canvasRoot()))
+        bounds_changed = UpdateSideChatFrameLimits(manager, bounds_units, *applied_width);
+  }
+  const bool apply_dock = ui_scale_dock_width.pending || restore_width || bounds_changed
+                          || !UiScaleNear(ui_scale_dock_width.chat_ratio, chat_ratio);
   if (apply_dock && (!before || before->visible)) {
     if (!manager) {
       frames  = il2cpp::GcHandle::Strong(screen->frameManager());
@@ -1115,8 +1209,8 @@ void UpdateHudScale(ScreenManager* screen)
     }
     if (const auto layout = ObserveUiScaleDockLayout(manager)) {
       if (!ui_scale_dock_width.pending)
-        CaptureUiScaleDockWidth(*layout);
-      ApplyUiScaleDockWidth(manager, *layout, before, chat_ratio, restore_width);
+        CaptureUiScaleDockWidth(*layout, custom_chat);
+      ApplyUiScaleDockWidth(manager, *layout, before, chat_ratio, restore_width, bounds_changed);
     }
   }
   RefreshCanvasUiScales();
@@ -1349,6 +1443,10 @@ void AdjustUiSideChatScale(bool up)
     next = fit->ratio * units;
   else if (next == 0.0f)
     next = units;
+  if (fit && UiScaleNear(next, fit->limits.minimum))
+    next = fit->limits.minimum;
+  if (fit && UiScaleNear(next, fit->limits.maximum))
+    next = fit->limits.maximum;
   const auto change =
       gameplay_settings::AdjustScale(next, graphics.ui_scale_step, up, gameplay_settings::Scale::SideChat,
                                      SaveUiScaleValue, fit ? fit->limits : gameplay_settings::ScaleLimits{});
@@ -1364,8 +1462,11 @@ void AdjustUiSideChatScale(bool up)
   spdlog::info("[UiScale] side chat scale {} -> {} (asked {})", change.previous, change.value, change.requested);
 }
 
-void UiScaleChatWidthInitialized()
-{ ui_scale_dock_width = {}; }
+void UiScaleChatWidthInitialized(float width)
+{
+  ui_scale_dock_width           = {};
+  ui_scale_dock_width.preferred = width;
+}
 
 const Feature kUiScale{"UiScale",    &Config::Patches::uiscalehooks, InstallUiScale,
                        UiScaleFrame, InstallRequirement::kOptional,  ResetUiScaleState};

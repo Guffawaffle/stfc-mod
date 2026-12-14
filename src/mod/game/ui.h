@@ -535,6 +535,15 @@ struct UIFrameComponent : unity::Behaviour {
   { return Get<"MinWidth", float>(); }
   float PreferredWidth()
   { return Get<"PreferredWidth", float>(); }
+  bool SetWidthLimits(float minimum, float preferred)
+  {
+    static const bool available = Class::HasField<"_minWidth", float>() && Class::HasField<"_preferredWidth", float>();
+    if (!available)
+      return false;
+    SetField<"_minWidth">(minimum);
+    SetField<"_preferredWidth">(preferred);
+    return true;
+  }
 };
 
 struct UIFrameResizeHandler : unity::Behaviour {
@@ -552,6 +561,8 @@ struct UIFrameResizeHandler : unity::Behaviour {
 struct UIFrameManager : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "UIFrameManager">;
 
+  UIFrameComponent* mainFrame()
+  { return Field<"_mainFrame", UIFrameComponent*>(); }
   UIFrameComponent* sideFrame()
   { return Field<"_sideFrame", UIFrameComponent*>(); }
   UIFrameResizeHandler* sideFrameResizer()

@@ -368,7 +368,7 @@ void AdjustUiSideChatScale(bool up);
 // Exact Settings edits use the same loaded-model refresh as the ship-scale shortcut. Persistence remains with caller.
 bool SetUiShipScale(float value);
 // The startup chat width supplies a new preference for the native side frame.
-void UiScaleChatWidthInitialized();
+void UiScaleChatWidthInitialized(float width);
 
 // window.cc. Resizing and the cursor are Windows only.
 #if _WIN32
