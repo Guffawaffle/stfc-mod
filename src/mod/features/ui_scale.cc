@@ -875,11 +875,24 @@ void ScreenManager_UpdateCanvasRootScaleFactor_Hook(auto original, ScreenManager
   const auto before = hud_changed ? ObserveUiScaleDockLayout(manager) : std::nullopt;
   if (before)
     CaptureUiScaleDockWidth(*before);
+  scaler->SetScaleFactor(hud);
+  // OnEnable binds the canvas. Until then the ordinary property write lets Unity apply the scale when ready.
+  if (!unity::Alive(scaler->canvas())) {
+    static bool reported = false;
+    if (!std::exchange(reported, true))
+      spdlog::info("[UiScale] Waiting for the HUD canvas to apply scale {}", hud);
+    return;
+  }
+  if (!scaler->TryApplyScaleFactor(hud)) {
+    static bool reported = false;
+    if (!std::exchange(reported, true))
+      spdlog::warn("[UiScale] Immediate HUD scaling failed on a live canvas (requested {}, game scale {})", hud,
+                   native);
+    return;
+  }
   ui_scale_native_factor = native;
   ui_scale_menu_factor   = menu;
   ui_scale_hud_factor    = hud;
-  scaler->SetScaleFactor(ui_scale_hud_factor);
-  scaler->ApplyScaleFactor(ui_scale_hud_factor);
   if (ui_scale_dock_width.pending)
     if (const auto layout = ObserveUiScaleDockLayout(manager))
       ApplyUiScaleDockWidth(manager, *layout, before);

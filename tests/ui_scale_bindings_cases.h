@@ -132,11 +132,13 @@ struct UiScaleDockManagerObject {
   int                   writes = 0;
 };
 struct UiScaleScalerObject {
-  Il2CppObject header;
-  float        factor           = 0.75f;
-  float        applied_factor   = 0.75f;
-  int          writes           = 0;
-  int          immediate_writes = 0;
+  Il2CppObject   header;
+  unity::Canvas* canvas           = nullptr;
+  float          factor           = 0.75f;
+  float          applied_factor   = 0.75f;
+  int            writes           = 0;
+  int            immediate_writes = 0;
+  bool           fail_apply       = false;
 };
 struct UiScaleScrollerObject {
   Il2CppObject          header;
@@ -329,6 +331,8 @@ void UiScaleApplyFactor(unity::CanvasScaler* scaler, float factor, const MethodI
 {
   auto* value = reinterpret_cast<UiScaleScalerObject*>(scaler);
   ++value->immediate_writes;
+  if (value->fail_apply)
+    throw Il2CppExceptionWrapper(&thrown);
   value->factor         = factor;
   value->applied_factor = factor;
 }
@@ -425,6 +429,8 @@ void UiScaleNativeCases(std::string_view mode)
   AddProperty(scaler_class, "scaleFactor", &get_factor, &set_factor);
   AddMethod(scaler_class, "SetScaleFactor", reinterpret_cast<void*>(&UiScaleApplyFactor), T(void_class),
             {T(float_class)});
+  auto& root_canvas_class = Define("UnityEngine", "Canvas", IL2CPP_TYPE_CLASS, &behaviour_class);
+  AddField(scaler_class, "m_Canvas", root_canvas_class, offsetof(UiScaleScalerObject, canvas));
   AddField(screen_class, "m_canvasRootScaler", scaler_class, offsetof(UiScaleScreenObject, scaler));
   AddField(screen_class, "_frameManager", frame_manager, offsetof(UiScaleScreenObject, frames));
   AddField(frame_manager, "_sideFrame", frame_class, offsetof(UiScaleDockManagerObject, side));
@@ -853,7 +859,9 @@ void UiScaleNativeCases(std::string_view mode)
   SystemViewShip_TryGetShipAssetBundleResource_Hook(asset_original, reinterpret_cast<il2cpp::Object*>(&ship), nullptr,
                                                     &returned_resource);
 
-  UiScaleScalerObject scaler{{&scaler_class.klass}};
+  Il2CppObject        root_canvas{&root_canvas_class.klass};
+  auto*               live_canvas = reinterpret_cast<unity::Canvas*>(&root_canvas);
+  UiScaleScalerObject scaler{{&scaler_class.klass}, live_canvas};
   UiScaleScreenObject screen{{&screen_class.klass}, reinterpret_cast<unity::CanvasScaler*>(&scaler)};
   int                 canvas_updates  = 0;
   const auto          canvas_original = [&](auto*) {
@@ -934,9 +942,25 @@ void UiScaleNativeCases(std::string_view mode)
     ui_scale_fixture_dpi = 1.0f;
     scale_hud(1.0f);
     Require(has_width(480, 480), "the dock begins at its native width at 1.0");
+    const auto immediate_before = scaler.immediate_writes;
+    scaler.canvas               = nullptr;
     scale_hud(1.2f);
+    Require(UiScaleNear(scaler.factor, 1.2f) && UiScaleNear(ui_scale_hud_factor, 1.0f)
+                && scaler.immediate_writes == immediate_before && has_width(480, 480) && manager.writes == 0,
+            "a scaler without a canvas stores the request and leaves applied scale and dock width alone");
+    scaler.canvas      = live_canvas;
+    visual_dead_object = &root_canvas;
+    update();
+    Require(scaler.immediate_writes == immediate_before, "a destroyed cached canvas also defers immediate scaling");
+    visual_dead_object = nullptr;
+    scaler.fail_apply  = true;
+    update();
+    Require(UiScaleNear(ui_scale_hud_factor, 1.0f) && has_width(480, 480) && manager.writes == 0,
+            "an exception leaves applied scale and dock width alone");
+    scaler.fail_apply = false;
+    update();
     Require(has_width(480, 576) && manager.writes == 1,
-            "HUD scaling recomputes both anchors at the same logical width");
+            "a successful retry applies HUD scale and recomputes both anchors at the same logical width");
     scale_hud(1.0f);
     Require(has_width(480, 480) && manager.writes == 2, "returning to 1.0 shrinks the dock to its starting width");
     scale_hud(1.2f);
