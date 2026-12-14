@@ -1278,12 +1278,39 @@ void UiScaleNativeCases(std::string_view mode)
     update();
     Require(UiScaleNear(chat_size(), 450.0f / 650.0f) && has_width(450, 450) && frame.minimum_width == 450,
             "a narrower window preserves the main frame's space before applying the side chat minimum");
+    root.bounds.width = 550;
+    update();
+    AdjustUiSideChatScale(false);
+    update();
+    Require(has_width(200, 200) && UiScaleNear(chat_size(), .2f),
+            "a cramped dock can still shrink the chat from its fitted ceiling to its visible minimum");
+    settings.ui_scale_side_chat = 3.0f;
+    update();
+    const auto no_room_writes = manager.writes;
+    root.bounds.width         = 320;
+    update();
+    Require(manager.writes == no_room_writes && frame.minimum_width == 650.0f && frame.preferred_width == 1000.0f,
+            "a window with no side room keeps the game's original limits and avoids a paired resize");
     root.bounds.width = 1050;
     update();
     Require(UiScaleNear(chat_size(), 700.0f / 650.0f) && has_width(700, 700) && frame.minimum_width == 487.5f,
             "expanding the window restores the independent chat geometry and normal drag limit");
     settings.ui_scale_side_chat = 0.0f;
     update();
+
+    root.bounds.width = 1600;
+    UiScaleDockResize(screen.frames, 900, nullptr);
+    UiScaleChatWidthInitialized(900);
+    settings.ui_scale_side_chat = 2.0f;
+    update();
+    Require(has_width(750, 750), "the custom scale limits a previously wider dock");
+    visual_active               = false;
+    settings.ui_scale_side_chat = 0.0f;
+    update();
+    visual_active = true;
+    UiScaleDockResize(screen.frames, 750, nullptr);
+    update();
+    Require(has_width(900, 900), "Follow HUD selected while closed restores the dock preference on reopen");
 
     scale_hud(.4f);
     UiScaleDockResize(screen.frames, 650, nullptr);
