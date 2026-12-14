@@ -8,22 +8,36 @@
 
 namespace unity::input_detail
 {
-// The frame owns this cache. Windows can rule out a stale Unity hold, while Unity still classifies
-// distinctions such as AltGr versus right Alt and Command versus the Windows key.
+// Windows can rule out a stale Unity hold, while Unity still classifies distinctions such as AltGr versus
+// right Alt and Command versus the Windows key.
 class WindowsHeldModifiers
 {
 public:
-  template <typename Observe> bool Confirm(KeyCode key, bool held, Observe observe)
+  void BeginFrame(bool consecutive)
+  {
+    for (std::size_t slot = 0; slot < Count; ++slot)
+      released_before_[slot] = consecutive && observed_[slot] == false;
+    observed_ = {};
+  }
+
+  template <typename Observe, typename Down> bool Confirm(KeyCode key, bool held, Observe observe, Down down)
   {
     if (!held)
       return false;
     const auto slot = ModifierSlot(key);
     if (slot == Count)
       return true;
-    auto& confirmed = confirmed_[slot];
-    if (!confirmed)
-      confirmed = observe(kVirtualKeys[slot]).value_or(true);
-    return *confirmed;
+    auto& observed = observed_[slot];
+    if (!observed)
+      observed = observe(kVirtualKeys[slot]).value_or(true);
+    // A physical release can follow a valid Unity chord in the same frame. Let the first disagreement
+    // preserve that chord. A new Unity key-down also supersedes the previous release sample.
+    if (*observed || !released_before_[slot])
+      return true;
+    if (!down(key))
+      return false;
+    observed = true;
+    return true;
   }
 
 private:
@@ -58,6 +72,7 @@ private:
 
   static constexpr std::array<int, Count> kVirtualKeys{VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL,
                                                        VK_LMENU,  VK_RMENU,  VK_LWIN,     VK_RWIN};
-  std::array<std::optional<bool>, Count>  confirmed_{};
+  std::array<std::optional<bool>, Count>  observed_{};
+  std::array<bool, Count>                 released_before_{};
 };
 } // namespace unity::input_detail
