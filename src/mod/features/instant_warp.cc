@@ -49,10 +49,13 @@ template <class T> il2cpp::GcHandle InstantWarpRoot(const il2cpp::CallResult<T*>
 bool WarpChoiceModifierHeld()
 {
   unity::Key::Poll();
+  // This modifier qualifies a native mouse click and requests its confirmation prompt.
 #if __APPLE__
-  return unity::Key::Pressed(unity::KeyCode::LeftCommand) || unity::Key::Pressed(unity::KeyCode::RightCommand);
+  return unity::Key::UnityPressed(unity::KeyCode::LeftCommand)
+         || unity::Key::UnityPressed(unity::KeyCode::RightCommand);
 #else
-  return unity::Key::Pressed(unity::KeyCode::LeftControl) || unity::Key::Pressed(unity::KeyCode::RightControl);
+  return unity::Key::UnityPressed(unity::KeyCode::LeftControl)
+         || unity::Key::UnityPressed(unity::KeyCode::RightControl);
 #endif
 }
 

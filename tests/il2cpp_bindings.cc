@@ -14,6 +14,10 @@
 #include <unity/input.h>
 #include <unity/ui.h>
 
+#if _WIN32
+#include "../src/libs/unity/src/input_windows.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -83,23 +87,26 @@ void KeyboardSnapshot()
   held_keys[std::to_underlying(KeyCode::A)] = true;
   down_keys[std::to_underlying(KeyCode::A)] = true;
   Key::Poll();
+  const int activation_reads = held_reads;
   for (int i = 0; i < 100; ++i) {
     Key::Poll();
     Require(Key::Pressed(KeyCode::A) && Key::Down(KeyCode::A), "held and down snapshot");
     Require(!Key::Pressed(KeyCode::B) && !Key::Down(KeyCode::B), "negative key queries are cached too");
   }
-  Require(held_reads == 2 && down_reads == 2, "each key is queried once per state per frame");
+  Require(held_reads == activation_reads + 2 && down_reads == 2, "each key is queried once per state per frame");
   ++input_frame;
   held_keys[std::to_underlying(KeyCode::A)] = false;
   down_keys[std::to_underlying(KeyCode::A)] = false;
   Key::Poll();
+  const int next_frame_reads = held_reads;
   Require(!Key::Pressed(KeyCode::A) && !Key::Down(KeyCode::A), "new frames refresh the snapshot");
-  Require(held_reads == 3 && down_reads == 3, "new frame queries keys again");
+  Require(held_reads == next_frame_reads + 1 && down_reads == 3, "new frame queries keys again");
   ++input_frame;
   any_held = any_down = false;
+  const int before_idle = held_reads;
   Key::Poll();
   Require(!Key::Pressed(KeyCode::A) && !Key::Down(KeyCode::A), "return to idle clears held keys");
-  Require(held_reads == 3 && down_reads == 3, "idle frame stays query-free");
+  Require(held_reads == before_idle && down_reads == 3, "idle frame stays query-free");
   Key::PublishNavigationMouse({true, false}, Key::NavigationMouseRevision());
   Require(Key::Down(KeyCode::Mouse3) && Key::Pressed(KeyCode::Mouse3), "idle snapshot sees a synthetic mouse pulse");
   Key::Poll();
@@ -146,6 +153,67 @@ void KeyboardSnapshot()
   input_frame = valid_navigation_frame + 1;
   Key::Poll();
   Require(!Key::Down(KeyCode::Mouse4), "the next frame cannot replay the producer's pulse");
+
+#if _WIN32
+  struct ModifierCase {
+    KeyCode key;
+    int     virtual_key;
+  };
+  const std::array cases{
+      ModifierCase{KeyCode::LeftShift, VK_LSHIFT},     ModifierCase{KeyCode::RightShift, VK_RSHIFT},
+      ModifierCase{KeyCode::LeftControl, VK_LCONTROL}, ModifierCase{KeyCode::RightControl, VK_RCONTROL},
+      ModifierCase{KeyCode::LeftAlt, VK_LMENU},        ModifierCase{KeyCode::RightAlt, VK_RMENU},
+      ModifierCase{KeyCode::LeftWindows, VK_LWIN},     ModifierCase{KeyCode::RightWindows, VK_RWIN},
+  };
+  const auto no_edge = [](KeyCode) { return false; };
+  for (const auto& test : cases) {
+    input_detail::WindowsHeldModifiers modifiers;
+    bool                               native_held = false;
+    int                                reads       = 0;
+    const auto                         observe     = [&](int key) -> std::optional<bool> {
+      Require(key == test.virtual_key, "modifier confirmation reads the same physical side");
+      ++reads;
+      return native_held;
+    };
+    Require(modifiers.Confirm(test.key, true, observe, no_edge), "first disagreement preserves the Unity chord");
+    native_held = true;
+    Require(modifiers.Confirm(test.key, true, observe, no_edge) && reads == 1, "the frame retains its first sample");
+    native_held = false;
+    modifiers.BeginFrame(true);
+    Require(!modifiers.Confirm(test.key, true, observe, no_edge), "persistent disagreement clears a stale hold");
+    const auto new_edge = [&](KeyCode key) { return key == test.key; };
+    modifiers.BeginFrame(true);
+    Require(modifiers.Confirm(test.key, true, observe, new_edge), "a fresh Unity edge preserves its modified action");
+    modifiers.BeginFrame(true);
+    Require(modifiers.Confirm(test.key, true, observe, no_edge), "the new edge resets release evidence");
+    modifiers.BeginFrame(false);
+    Require(modifiers.Confirm(test.key, true, observe, no_edge), "a skipped frame breaks release evidence");
+    native_held = true;
+    modifiers.BeginFrame(true);
+    const int before_native_only = reads;
+    Require(!modifiers.Confirm(test.key, false, observe, no_edge) && reads == before_native_only,
+            "Windows never adds a Unity modifier");
+    Require(modifiers.Confirm(test.key, true, observe, no_edge), "fresh frames recognize a real held modifier");
+  }
+  input_detail::WindowsHeldModifiers aliases;
+  const auto                         win_up = [](int key) -> std::optional<bool> {
+    Require(key == VK_LWIN, "Unity's left Command alias follows the left Windows key");
+    return false;
+  };
+  Require(aliases.Confirm(KeyCode::LeftWindows, true, win_up, no_edge), "Win preserves a freshly sampled chord");
+  aliases.BeginFrame(true);
+  Require(!aliases.Confirm(KeyCode::LeftCommand, true, win_up, no_edge),
+          "Win and Command use the same release evidence");
+  const auto alt_held = [](int key) -> std::optional<bool> {
+    Require(key == VK_RMENU, "AltGr confirmation reads right Alt");
+    return true;
+  };
+  Require(!aliases.Confirm(KeyCode::AltGr, false, alt_held, no_edge), "right Alt never creates an AltGr hold");
+  Require(aliases.Confirm(KeyCode::AltGr, true, alt_held, no_edge), "a real AltGr hold keeps Unity's classification");
+  const auto unavailable = [](int) -> std::optional<bool> { return {}; };
+  Require(aliases.Confirm(KeyCode::RightControl, true, unavailable, no_edge),
+          "unavailable Windows state preserves Unity");
+#endif
 }
 
 struct FakeClass {

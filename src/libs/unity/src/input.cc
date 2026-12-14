@@ -10,10 +10,40 @@
 #include <optional>
 #include <utility>
 
+#if _WIN32
+#include "input_windows.h"
+#endif
+
 namespace unity
 {
 namespace
 {
+#if _WIN32
+  input_detail::WindowsHeldModifiers windows_modifiers;
+  HWND                               foreground_game_window = nullptr;
+
+  HWND ForegroundGameWindow()
+  {
+    const HWND foreground = GetForegroundWindow();
+    DWORD      owner      = 0;
+    if (!foreground || !GetWindowThreadProcessId(foreground, &owner) || owner != GetCurrentProcessId())
+      return nullptr;
+    return foreground;
+  }
+
+  std::optional<bool> ObserveWindowsModifier(int key)
+  {
+    if (!foreground_game_window || GetForegroundWindow() != foreground_game_window)
+      return {};
+    const bool held = GetAsyncKeyState(key) < 0;
+    return GetForegroundWindow() == foreground_game_window ? std::optional{held} : std::nullopt;
+  }
+#endif
+
+  constexpr std::array                  kModifiers{KeyCode::LeftAlt,      KeyCode::LeftControl,  KeyCode::LeftShift,
+                                                   KeyCode::RightAlt,     KeyCode::RightControl, KeyCode::RightShift,
+                                                   KeyCode::AltGr,        KeyCode::LeftCommand,  KeyCode::LeftWindows,
+                                                   KeyCode::RightCommand, KeyCode::RightWindows};
   std::atomic<uint64_t> navigation_mouse_revision{1};
   std::atomic<Key::NavigationMousePoll> navigation_mouse_poll{nullptr};
   // On an idle frame anyKey is false and no key is asked about at all; otherwise each key is one internal call.
@@ -28,7 +58,6 @@ namespace
     uint64_t                                navigation_revision = 0;
     // Indexed [down][key].
     std::array<std::array<std::optional<bool>, std::to_underlying(KeyCode::Max)>, 2> keys{};
-
     bool Read(KeyCode key, bool down)
     {
       const auto button = std::to_underlying(key) - std::to_underlying(KeyCode::Mouse3);
@@ -79,12 +108,26 @@ namespace Key
     // Without the frame count nothing is ever read: no key counts as pressed.
     const int32_t number = Time::frameCount();
     if (number < 0) {
+#if _WIN32
+      windows_modifiers.BeginFrame(false);
+      foreground_game_window = nullptr;
+#endif
       ClearNavigationMouse();
       return;
     }
     if (number == frame.number)
       return;
+#if _WIN32
+    windows_modifiers.BeginFrame(frame.number >= 0 && frame.number == number - 1);
+#endif
     frame = {.number = number, .any_held = Input::anyKey(), .any_down = Input::anyKeyDown()};
+#if _WIN32
+    // Sample even when no shortcut was pressed in this frame, so a stale hold can clear before the next press.
+    foreground_game_window = frame.any_held ? ForegroundGameWindow() : nullptr;
+    if (foreground_game_window)
+      for (const auto key : kModifiers)
+        (void)Pressed(key);
+#endif
     if (const auto producer = navigation_mouse_poll.load(std::memory_order_acquire))
       producer();
   }
@@ -119,6 +162,17 @@ namespace Key
   }
 
   bool Pressed(KeyCode key)
+  {
+    const auto held = UnityPressed(key);
+#if _WIN32
+    // System UI can take focus between the press and release of a modifier, leaving Unity's hold set.
+    return windows_modifiers.Confirm(key, held, ObserveWindowsModifier, Down);
+#else
+    return held;
+#endif
+  }
+
+  bool UnityPressed(KeyCode key)
   { return frame.Read(key, false); }
 
   bool Down(KeyCode key)
@@ -126,10 +180,6 @@ namespace Key
 
   bool IsModified()
   {
-    constexpr std::array kModifiers{KeyCode::LeftAlt,      KeyCode::LeftControl,  KeyCode::LeftShift,
-                                    KeyCode::RightAlt,     KeyCode::RightControl, KeyCode::RightShift,
-                                    KeyCode::AltGr,        KeyCode::LeftCommand,  KeyCode::LeftWindows,
-                                    KeyCode::RightCommand, KeyCode::RightWindows};
     if (!frame.modified)
       frame.modified = frame.any_held && std::ranges::any_of(kModifiers, Pressed);
     return *frame.modified;
