@@ -15,6 +15,7 @@
 //   cards are regenerated from a filtered copy each time the store regenerates them.
 
 #include "config.h"
+#include "features/event_store_search.h"
 #include "features/features.h"
 #include "features/search_focus.h"
 #include "frame.h"
@@ -915,12 +916,7 @@ struct StoreSearchList {
   std::string      last_query;
   uint32_t         retry_frames = 0;
   uint8_t          attempts     = 0;
-  bool             has_event_store_titles = false;
-};
-
-struct EventStoreOfferReturn {
-  SectionID   section;
-  std::string text;
+  std::optional<bool> event_store_titles;
 };
 
 std::vector<StoreSearchList> store_lists;
@@ -931,7 +927,7 @@ il2cpp::GcHandle             store_search_box;
 SectionID                    store_section = SectionID::AppInit;
 std::string                  store_search_text;
 std::string                  store_query;
-std::optional<EventStoreOfferReturn> store_offer_return;
+event_store_search::OfferReturn store_offer_return;
 uint32_t                     store_probe_retry_frames = 0;
 uint32_t                     store_box_retry_frames   = 0;
 // Card names by bundle id, built as cards are filtered. The language only changes with a restart.
@@ -1135,9 +1131,8 @@ il2cpp::GcHandle BuildEventStoreOfferCards(ShopListScrollerViewController* store
   if (offers->Count() == 0)
     return {};
   // The native factory applies store eligibility rules and creates normal offer contexts.
-  const auto found  = TryBuildShopOfferCards(offers);
-  auto       result = il2cpp::GcHandle::Strong(found ? found.value : nullptr);
-  auto*      cards  = result.Get<il2cpp::List<il2cpp::Object*>>();
+  auto  result = il2cpp::GcHandle::Strong(BuildShopOfferCards(offers));
+  auto* cards  = result.Get<il2cpp::List<il2cpp::Object*>>();
   if (!cards || (cards->Count() > 0 && !store->PrepareSearchOfferCards(cards)))
     return {};
   return result;
@@ -1359,19 +1354,18 @@ void SelectStoreSearchScreen()
     const auto next       = activation ? activation->TryNextSection() : il2cpp::CallResult<SectionID>{};
     opening_offer         = next && next.value == SectionID::Shop_Showcase;
   }
-  if (opening_offer && from_event_store && !store_offer_return)
-    store_offer_return.emplace(store_section, std::move(store_search_text));
-  const bool viewing_offer = store_offer_return && opening_offer;
-  if (store_offer_return && !viewing_offer && section != store_offer_return->section)
-    store_offer_return.reset();
-  if (store_offer_return && !viewing_offer && !changing) {
+  using event_store_search::Destination;
+  auto destination = opening_offer ? Destination::Offer : Destination::Unresolved;
+  if (!opening_offer && !changing && store_offer_return.PendingIn(section)) {
     // The foreground tournament retains its tab context even when its shop list is hidden.
     auto* foreground = search_focus::Foreground();
     auto* context    = foreground ? foreground->Context() : nullptr;
     auto* tournament = context ? context->As<TournamentShopContext>() : nullptr;
     if (tournament && tournament->ShopContext() && !tournament->IsStoreSection())
-      store_offer_return.reset();
+      destination = Destination::OtherTab;
   }
+  const auto source        = from_event_store ? std::optional{store_section} : std::nullopt;
+  const bool viewing_offer = store_offer_return.Visit(section, destination, source, store_search_text);
 
   // Regeneration can precede opening its canvas. Probe again after layout without polling hidden stores every frame.
   if (store_probe_retry_frames && section == store_section) {
@@ -1407,11 +1401,10 @@ void SelectStoreSearchScreen()
   ForgetStoreSearchBox();
   store_search_parent.Reset();
   if (store) {
-    if (IsTournamentHub(section)) {
-      const bool has_titles = HasEventStoreTitles(store);
-      if (auto entry = FindStoreSearchList(store); entry != store_lists.end())
-        entry->has_event_store_titles = has_titles || (store_offer_return && entry->has_event_store_titles);
-    }
+    if (IsTournamentHub(section))
+      if (auto entry = FindStoreSearchList(store);
+          entry != store_lists.end() && !(store_offer_return && entry->event_store_titles.value_or(false)))
+        entry->event_store_titles.reset();
     spdlog::debug("[StoreSearch] selected a store in section {}", static_cast<int32_t>(section));
   }
 }
@@ -1447,15 +1440,25 @@ void StoreSearchFrame()
   if (ModSessionSuspended())
     return;
   if (!Config::Get().ui.store_search)
-    store_offer_return.reset();
+    store_offer_return.Clear();
   SelectStoreSearchScreen();
   auto* store = StoreScreen();
   if (!store || ModSessionSuspended())
     return;
   bool enabled = Config::Get().ui.store_search;
-  if (enabled && IsTournamentHub(store_section)) {
+  if (IsTournamentHub(store_section)) {
     const auto entry = FindStoreSearchList(store);
-    enabled          = entry != store_lists.end() && entry->has_event_store_titles;
+    if (entry == store_lists.end()) {
+      enabled = false;
+    } else if (!enabled) {
+      entry->event_store_titles.reset();
+    } else if (entry->event_store_titles) {
+      enabled = *entry->event_store_titles;
+    } else {
+      enabled = HasEventStoreTitles(store);
+      if (auto owner = FindStoreSearchList(store); owner != store_lists.end())
+        owner->event_store_titles = enabled;
+    }
   }
   auto*      header  = IsRefinerySearchSection(store_section) ? store->refineSelectionHeader() : nullptr;
   if (!unity::Alive(header))
@@ -1497,15 +1500,13 @@ void StoreSearchFrame()
     }
   }
   const bool placed = box && parent && PlaceStoreSearchBox(store, header, parent, box);
-  if (store_offer_return && store_section == store_offer_return->section && IsCurrentStoreList(store)) {
+  if (store_offer_return.PendingIn(store_section) && IsCurrentStoreList(store)) {
     // Seed the field only when the list and its search control are ready to take over the draft.
     auto*      tournament = store->TournamentShop();
     const auto bucket     = tournament ? tournament->SelectedBundleBucket() : il2cpp::CallResult<BundleBucket*>{};
-    if (bucket && bucket.value) {
-      store_offer_return.reset();
-    } else if (bucket && placed) {
-      box->SetText(store_offer_return->text);
-      store_offer_return.reset();
+    const auto selected   = bucket ? std::optional{bucket.value != nullptr} : std::nullopt;
+    if (auto draft = store_offer_return.Take(store_section, selected, placed); !draft.empty()) {
+      box->SetText(draft);
       if (auto entry = FindStoreSearchList(store); entry != store_lists.end())
         entry->last_query.clear();
     }
@@ -1533,7 +1534,7 @@ void ResetStoreSearch()
   store_search_box.Reset();
   store_search_text.clear();
   store_query.clear();
-  store_offer_return.reset();
+  store_offer_return.Clear();
   store_section            = SectionID::AppInit;
   store_probe_retry_frames = 0;
   store_box_retry_frames   = 0;
@@ -2062,27 +2063,27 @@ void StoreSearchRegenerated(ShopListScrollerViewController* store)
   if (!store_search_installed || ModSessionSuspended())
     return;
   store_probe_retry_frames = 0;
-  const bool event_store   = IsTournamentHub(Hub::CurrentSection()) && IsEventStoreTab(store);
+  const bool enabled       = Config::Get().ui.store_search;
+  const bool event_store   = enabled && IsTournamentHub(Hub::CurrentSection()) && IsEventStoreTab(store);
   // Measure the native list before filtering, including when the query will leave no cards visible.
-  const bool has_event_store_titles = event_store && HasEventStoreTitles(store);
-  const bool searchable             = !event_store || has_event_store_titles;
-  const auto query =
-      Config::Get().ui.store_search && searchable && IsCurrentStoreList(store) ? store_query : std::string{};
+  const auto titles     = event_store ? std::optional{HasEventStoreTitles(store)} : std::nullopt;
+  const bool searchable = titles.value_or(true);
+  const auto query      = enabled && searchable && IsCurrentStoreList(store) ? store_query : std::string{};
   const bool applied = query.empty() || FilterStore(store, query, event_store);
   if (ModSessionSuspended())
     return;
   const auto owner = FindStoreSearchList(store);
   if (owner == store_lists.end()) {
-    store_lists.push_back({.controller             = il2cpp::GcHandle::Weak(store),
-                           .last_query             = query,
-                           .retry_frames           = applied ? 0 : kStoreFilterRetryFrames,
-                           .has_event_store_titles = has_event_store_titles});
+    store_lists.push_back({.controller         = il2cpp::GcHandle::Weak(store),
+                           .last_query         = query,
+                           .retry_frames       = applied ? 0 : kStoreFilterRetryFrames,
+                           .event_store_titles = titles});
   } else {
     if (applied || owner->last_query != query)
       owner->attempts = 0;
     owner->last_query   = query;
     owner->retry_frames = !applied && owner->attempts < kStoreFilterAttempts ? kStoreFilterRetryFrames : 0;
-    owner->has_event_store_titles = has_event_store_titles;
+    owner->event_store_titles = titles;
   }
 }
 

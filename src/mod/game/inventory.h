@@ -313,10 +313,10 @@ struct ShopListScrollerViewController : il2cpp::Object {
 // The shop's offer catalog, reveal sequences, and popups.
 using ShopSceneManager = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "ShopSceneManager">;
 
-inline auto TryBuildShopOfferCards(il2cpp::List<Bundle*>* offers)
+inline auto BuildShopOfferCards(il2cpp::List<Bundle*>* offers)
 {
-  return ShopSceneManager::TryCall<"GetBundleContexts",
-                                   il2cpp::List<il2cpp::Object*>*(il2cpp::Object*, il2cpp::Object*)>(offers, nullptr);
+  return ShopSceneManager::Call<"GetBundleContexts", il2cpp::List<il2cpp::Object*>*(il2cpp::Object*, il2cpp::Object*)>(
+      offers, nullptr);
 }
 
 // The forbidden tech inventory tiles and the large selected-item panel.
