@@ -635,8 +635,13 @@ void RegisterConfigSettings(PageCatalog& catalog)
         "Mouse/touch and keyboard panning in System view. One is normal speed.", "multiplier", .1f, 10, 3, .1f);
   FLOAT("camera", graphics, galaxy_pan_speed, "Galaxy pan speed", pan, Live,
         "Mouse/touch and keyboard panning in Galaxy view. One is normal speed.", "multiplier", .1f, 10, 3, .1f);
-  FLOAT("camera", graphics, system_pan_momentum_falloff, "Pan glide", pan, Live,
-        "Retained motion per pan update in both keyboard modes; zero stops immediately and 0.99 gives a long glide.",
+  FLOAT("camera", graphics, system_pan_glide, "System pan glide", pan, Live,
+        "How much movement carries over after you release a drag or movement key in System View. Zero stops "
+        "immediately and 0.99 gives a long glide.",
+        "ratio", 0, .99f, .99f, .01f);
+  FLOAT("camera", graphics, galaxy_pan_glide, "Galaxy pan glide", pan, Live,
+        "How much movement carries over after you release a drag or movement key in Galaxy View. Zero stops "
+        "immediately and 0.99 gives a long glide.",
         "ratio", 0, .99f, .99f, .01f);
   BOOL("camera", graphics, use_presets_as_default, "Use last preset as default zoom", zoom, Live,
        "Selecting a preset updates the session's default zoom.");

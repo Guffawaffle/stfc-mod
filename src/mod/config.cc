@@ -1012,15 +1012,20 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
               [](float v) { return std::isfinite(v) && v >= 0.1f && v <= 10.0f; });
   if (control.enable_experimental)
     r.Read("graphics", "system_pan_momentum", g.system_pan_momentum);
-  r.ReadValid("graphics", "system_pan_momentum_falloff", g.system_pan_momentum_falloff,
-              [](float v) { return std::isfinite(v); });
-  const auto bounded_falloff = std::clamp(g.system_pan_momentum_falloff, 0.0f, 0.99f);
-  if (g.system_pan_momentum_falloff != bounded_falloff) {
-    spdlog::warn("config graphics.system_pan_momentum_falloff: '{}' clamped to {}", g.system_pan_momentum_falloff,
-                 bounded_falloff);
-    g.system_pan_momentum_falloff = bounded_falloff;
-    r.Record("graphics", "system_pan_momentum_falloff", bounded_falloff);
-  }
+  const auto read_glide = [&r](std::string_view key, float& value) {
+    r.ReadValid("graphics", key, value, [](float v) { return std::isfinite(v); });
+    const float bounded = std::clamp(value, 0.0f, 0.99f);
+    if (value != bounded) {
+      spdlog::warn("config graphics.{}: '{}' clamped to {}", key, value, bounded);
+      value = bounded;
+      r.Record("graphics", key, value);
+    }
+  };
+  read_glide("system_pan_momentum_falloff", g.system_pan_momentum_falloff);
+  g.system_pan_glide = g.system_pan_momentum_falloff;
+  g.galaxy_pan_glide = g.system_pan_momentum_falloff;
+  read_glide("system_pan_glide", g.system_pan_glide);
+  read_glide("galaxy_pan_glide", g.galaxy_pan_glide);
   r.Read("graphics", "disable_target_camera_lock", g.disable_target_camera_lock);
   r.Read("graphics", "borderless_fullscreen", g.borderless_fullscreen);
   r.Read("graphics", "transition_time", g.transition_time);

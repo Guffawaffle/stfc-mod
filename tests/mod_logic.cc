@@ -1115,14 +1115,36 @@ void PanGlideLimits()
     }
   const Case cases[]{{"0", 0},      {"0.8", 0.8f}, {"0.99", 0.99f}, {"1", 0.99f},      {"1.5", 0.99f}, {"-0.1", 0},
                      {"nan", 0.8f}, {"inf", 0.8f}, {"-inf", 0.8f},  {"\"bad\"", 0.8f}, {"[]", 0.8f}};
-  for (const auto& item : cases) {
+  for (const auto& [key, member] :
+       std::array{std::pair{"system_pan_momentum_falloff", &Config::Graphics::system_pan_momentum_falloff},
+                  std::pair{"system_pan_glide", &Config::Graphics::system_pan_glide},
+                  std::pair{"galaxy_pan_glide", &Config::Graphics::galaxy_pan_glide}})
+    for (const auto& item : cases) {
+      toml::table effective;
+      const auto  parsed =
+          Config::Parse(toml::parse(std::string("[graphics]\n") + key + " = " + item.text), effective, false);
+      Check(parsed->graphics.*member == item.expected,
+            "pan glide clamps finite values and keeps the fallback for unreadable or nonfinite values");
+      Check(effective["graphics"][key].value<double>() == double(item.expected),
+            "runtime vars record the bounded pan glide actually used");
+    }
+
+  struct GlidePair {
+    const char* keys;
+    float       system, galaxy;
+  };
+  for (const auto& [keys, system, galaxy] : std::array{
+           GlidePair{"", .8f, .8f}, GlidePair{"system_pan_momentum_falloff = 0.9", .9f, .9f},
+           GlidePair{"system_pan_momentum_falloff = 0.9\nsystem_pan_glide = 0", 0, .9f},
+           GlidePair{"system_pan_momentum_falloff = 0.9\ngalaxy_pan_glide = 0.99", .9f, .99f},
+           GlidePair{"system_pan_momentum_falloff = 0.9\nsystem_pan_glide = 0\ngalaxy_pan_glide = 0.99", 0, .99f}}) {
     toml::table effective;
-    const auto parsed = Config::Parse(
-        toml::parse(std::string("[graphics]\nsystem_pan_momentum_falloff = ") + item.text), effective, false);
-    Check(parsed->graphics.system_pan_momentum_falloff == item.expected,
-          "pan glide saturates finite values below one and keeps the default for unreadable or nonfinite values");
-    Check(effective["graphics"]["system_pan_momentum_falloff"].value<double>() == double(item.expected),
-          "runtime vars record the bounded pan glide actually used");
+    const auto  parsed = Config::Parse(toml::parse(std::string("[graphics]\n") + keys), effective, false);
+    Check(parsed->graphics.system_pan_glide == system && parsed->graphics.galaxy_pan_glide == galaxy,
+          "each view uses its saved glide or the legacy shared value");
+    Check(effective["graphics"]["system_pan_glide"].value<double>() == double(system)
+              && effective["graphics"]["galaxy_pan_glide"].value<double>() == double(galaxy),
+          "runtime vars list both per-view glide values");
   }
 }
 

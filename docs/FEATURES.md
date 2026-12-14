@@ -28,7 +28,7 @@ compatibility limits and the manual-download fallback.
 | Ship label scale | Whole ship labels in System View follow HUD scale by default. Set a custom size in Mod Settings → Interface & Scale, or press Alt+Page Up or Alt+Page Down to step from the current size. In TOML, `graphics.ui_scale_ship_label = 0.0` follows the HUD and `1.0` fixes the labels at the game's native size. |
 | System backdrop layer scale | `graphics.system_backdrop_scale` adjusts one authored scenery layer in System View to cover more of the screen at far zoom. The layer varies by system. Find it in Mod Settings → Camera. `1.0` uses the authored size and `2.0` doubles it. Restart to apply the change. Older TOMLs can use `graphics.fr_scale` when the new key is absent. |
 | System zoom | Set the maximum range, entry zoom, keyboard speed, and five presets. Save a preset or the current zoom as the default. |
-| Camera movement | Pan with configurable keys and set momentum falloff. Keyboard panning can be disabled. The camera can also stop following a selected target, so you can pan away from it. |
+| Camera movement | Set **System pan glide** and **Galaxy pan glide** separately in Mod Settings → Camera. Use `0` to stop immediately or `0.99` for a long glide. Pan with configurable keys and turn off keyboard movement or target following when needed. |
 | Station interior | Zoom further out inside the station. `graphics.interior_zoom_scale` multiplies the native distance; `1.0` keeps it. |
 | Haven | Extend camera range while keeping road surfaces above the ground. `graphics.haven_zoom = 0.0` uses the native range. |
 | Fleet labels | Choose native, expanded, compact, or zoom-threshold detail separately for player and non-player fleets. |
