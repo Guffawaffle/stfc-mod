@@ -1080,7 +1080,7 @@ int main()
   Check(galaxy_glide->SetFromUser(.99f, galaxy_glide->Observe()).outcome == Outcome::AppliedVerified
             && Config::Get().graphics.system_pan_glide == 0.0f && Config::Get().graphics.galaxy_pan_glide == .99f
             && std::get<double>(saved.at("graphics.system_pan_glide")) == 0.0
-            && std::get<double>(saved.at("graphics.galaxy_pan_glide")) == double(.99f),
+            && std::get<double>(saved.at("graphics.galaxy_pan_glide")) == .99,
         "Galaxy can use the longest glide while each view saves its own setting");
 
   struct ScaleControl {
