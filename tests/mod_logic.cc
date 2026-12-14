@@ -1,13 +1,15 @@
 // Settings parsing and shortcut matching, run against production code with Unity input replaced by a fake.
 #include "config.h"
 #include "features/chat_startup.h"
+#include "features/event_store_search.h"
 #include "features/hyperthermic_decay_state.h"
 #include "features/mouse_navigation.h"
-#include "features/officer_preview_state.h"
 #include "features/notification_audio.h"
+#include "features/officer_preview_state.h"
 #include "features/private_message_audio.h"
 #include "features/ship_shortcut_hint.h"
 #include "features/toast_text.h"
+#include "game/app.h"
 #include "reload.h"
 #include "shortcuts.h"
 #include "text.h"
@@ -1771,6 +1773,43 @@ void PrivateMessageAudio()
   Check(gate.Observe({"incoming", "other"}, "different-local", true), "a different account owns a fresh ID cache");
 }
 
+void EventStoreOfferSearch()
+{
+  using event_store_search::Destination;
+  constexpr auto root   = SectionID::Tournament_Selection;
+  constexpr auto offer  = SectionID::Shop_Showcase;
+  constexpr auto bucket = SectionID::Tournament_Store_Bucket_Content;
+
+  event_store_search::OfferReturn search;
+  std::string                     field = "Par/Ore";
+  Check(search.Visit(offer, Destination::Offer, root, field) && field.empty(), "View saves the Event Store query");
+  Check(search.Visit(offer, Destination::Offer, std::nullopt, field), "The draft stays saved while viewing the offer");
+  Check(!search.Visit(root, Destination::Unresolved, std::nullopt, field) && search.PendingIn(root),
+        "Back can reach the Event Store before its tab or scroller is ready");
+  Check(search.Take(root, std::nullopt, true).empty() && search.PendingIn(root),
+        "An unavailable bucket read must wait for a confirmed root");
+  Check(search.Take(root, false, false).empty() && search.PendingIn(root), "The draft waits for a visible search box");
+  Check(search.Take(root, false, true) == "Par/Ore", "Back restores the top-level query");
+  Check(search.Take(root, false, true).empty(), "A restored query cannot be replayed");
+
+  field = "Ore";
+  search.Visit(offer, Destination::Offer, root, field);
+  search.Visit(root, Destination::OtherTab, std::nullopt, field);
+  search.Visit(root, Destination::Unresolved, std::nullopt, field);
+  Check(!search && search.Take(root, false, true).empty(),
+        "A confirmed non-Store tab clears the query before its scroller binds");
+
+  field = "Parsteel";
+  search.Visit(offer, Destination::Offer, root, field);
+  search.Visit(bucket, Destination::Unresolved, std::nullopt, field);
+  Check(!search && search.Take(root, false, true).empty(), "Opening a bucket clears a pending query");
+
+  field = "Parsteel";
+  search.Visit(offer, Destination::Offer, root, field);
+  search.Visit(root, Destination::Unresolved, std::nullopt, field);
+  Check(search.Take(root, true, false).empty() && !search, "A selected bucket clears the draft before field placement");
+}
+
 int main()
 {
   OfficerPreviewGestures();
@@ -1786,6 +1825,7 @@ int main()
   ToastText();
   ShipNames();
   SearchText();
+  EventStoreOfferSearch();
   Chords();
   KeyRanges();
   DefaultBindings();

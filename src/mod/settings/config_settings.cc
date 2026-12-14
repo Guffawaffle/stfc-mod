@@ -881,7 +881,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Search the Artifact Gallery by name or hide artifacts already at their maximum level.");
   BOOL("search", ui, exocomp_search, "Exocomp search", Owner("ExocompSearch", true), Live,
        "Search owned exocomps by name.");
-  BOOL("search", ui, store_search, "Store search", Owner("StoreSearch", true), Live, "Search store offers by name.");
+  BOOL("search", ui, store_search, "Event Store Search", Owner("StoreSearch", true), Live,
+       "Search store offers, Event Store groups, and the offers inside them by name.");
   BOOL("search", ui, ship_can_build, "Can build filter", Owner("CanBuildFilter", true), Live,
        "Show a checkbox in Ship Construction to list hulls with all their blueprints or schematics.");
   BOOL("search", ui, tech_search, "Forbidden and Chaos Tech search", Owner("TechSearch", true), Live,

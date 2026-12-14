@@ -11,10 +11,11 @@
 //   without all their blueprints or schematics. The sort receives a shorter input, then applies the stock filters.
 // - [ui] tech_search: a search box left of the sort dropdown on the Forbidden Tech and Chaos Tech screen. The grid is
 //   regenerated from a filtered copy each time the screen sorts it.
-// - [ui] store_search: a search box above the card grid of the stores, such as the faction and Alliance Tournaments
-//   stores, at its top right. The cards are regenerated from a filtered copy each time the store regenerates them.
+// - [ui] store_search: searches offer names, Event Store group titles, and offers inside those groups. The visible
+//   cards are regenerated from a filtered copy each time the store regenerates them.
 
 #include "config.h"
+#include "features/event_store_search.h"
 #include "features/features.h"
 #include "features/search_focus.h"
 #include "frame.h"
@@ -37,9 +38,11 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -252,25 +255,25 @@ unity::RectTransform* CreateSearchPart(std::string_view name, unity::RectTransfo
   return rect;
 }
 
-// A stretched child of `parent` with `inset` on every side. Inactive until the caller is done with it.
-unity::RectTransform* AddSearchPart(unity::RectTransform* parent, std::string_view name, float inset,
+// A stretched child of `parent`, inset horizontally and vertically. Inactive until the caller is done with it.
+unity::RectTransform* AddSearchPart(unity::RectTransform* parent, std::string_view name, unity::Vector2 inset,
                                     il2cpp::GcHandle& object)
 {
   auto* rect = CreateSearchPart(name, parent, object);
   if (rect)
-    rect->Place({0.0f, 0.0f}, {1.0f, 1.0f}, {0.5f, 0.5f}, {-2.0f * inset, -2.0f * inset}, {0.0f, 0.0f});
+    rect->Place({0.0f, 0.0f}, {1.0f, 1.0f}, {0.5f, 0.5f}, {-2.0f * inset.x, -2.0f * inset.y}, {0.0f, 0.0f});
   return rect;
 }
 
-unity::TMP_Text* AddSearchText(unity::RectTransform* area, std::string_view name, unity::TMP_Text* font_source,
+unity::TMP_Text* AddSearchText(unity::RectTransform* area, std::string_view name, il2cpp::Object* font, float font_size,
                                unity::Color color, il2cpp::GcHandle& object)
 {
-  auto* rect = AddSearchPart(area, name, 0.0f, object);
+  auto* rect = AddSearchPart(area, name, {}, object);
   auto* text = rect ? object.Get<unity::GameObject>()->AddComponent<unity::TextMeshProUGUI>() : nullptr;
   if (!text)
     return nullptr;
-  text->SetFont(font_source->font());
-  text->SetFontSize(font_source->fontSize());
+  text->SetFont(font);
+  text->SetFontSize(font_size);
   text->SetColor(color);
   text->SetAlignment(unity::TMP_Text::Alignment::Left);
   text->SetEnableWordWrapping(false);
@@ -279,10 +282,13 @@ unity::TMP_Text* AddSearchText(unity::RectTransform* area, std::string_view name
   return text;
 }
 
+enum class SearchBoxStyle { Default, EventStore };
+
 // Builds a search box under `parent`, out of any layout: a grey frame around a dark field, with a "Search"
 // placeholder, in the font of the nearest text. Built rather than copied from a game screen, so it does not depend on
 // which screens have been opened. The caller places it. Null on failure, with `failure` saying why.
-unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*& failure)
+unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*& failure,
+                                       SearchBoxStyle style = SearchBoxStyle::Default)
 {
   failure = nullptr;
   if (auto* existing = FindSearchControl<unity::TMP_InputField>(parent, kSearchBoxName))
@@ -293,6 +299,12 @@ unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*
     failure = "no text nearby to take a font from";
     return nullptr;
   }
+  auto*       font        = font_source->font();
+  const float source_size = font_source->fontSize();
+  // Event Store cards can supply a title font taller than the 40-unit search field's masked text area.
+  const bool  event_store    = style == SearchBoxStyle::EventStore;
+  const float font_size      = event_store ? std::min(source_size, 24.0f) : source_size;
+  const float vertical_inset = event_store ? 4.0f : 8.0f;
   failure = "a Unity UI class is missing";
   // Only the root is kept; the hierarchy owns the parts once they are parented.
   SearchControlRoot root;
@@ -306,19 +318,19 @@ unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*
   if (auto* layout = object->AddComponent<unity::LayoutElement>())
     layout->SetIgnoreLayout(true);
 
-  auto* fill_rect  = AddSearchPart(root_rect, "Fill", 1.5f, fill);
+  auto* fill_rect  = AddSearchPart(root_rect, "Fill", {1.5f, 1.5f}, fill);
   auto* fill_image = fill_rect ? fill.Get<unity::GameObject>()->AddComponent<unity::Image>() : nullptr;
   if (!fill_image)
     return nullptr;
   fill_image->SetColor({0.04f, 0.07f, 0.1f, 1.0f});
   fill_image->SetRaycastTarget(false);
 
-  auto* area_rect = AddSearchPart(root_rect, "Text Area", 8.0f, area);
+  auto* area_rect = AddSearchPart(root_rect, "Text Area", {8.0f, vertical_inset}, area);
   if (!area_rect || !area.Get<unity::GameObject>()->AddComponent<unity::RectMask2D>())
     return nullptr;
   auto* placeholder =
-      AddSearchText(area_rect, "Placeholder", font_source, {0.55f, 0.6f, 0.65f, 1.0f}, placeholder_object);
-  auto* text = AddSearchText(area_rect, "Text", font_source, {0.92f, 0.94f, 0.96f, 1.0f}, text_object);
+      AddSearchText(area_rect, "Placeholder", font, font_size, {0.55f, 0.6f, 0.65f, 1.0f}, placeholder_object);
+  auto* text = AddSearchText(area_rect, "Text", font, font_size, {0.92f, 0.94f, 0.96f, 1.0f}, text_object);
   if (!placeholder || !text)
     return nullptr;
   placeholder->SetText("Search");
@@ -330,8 +342,8 @@ unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*
   input->SetTextViewport(area_rect);
   input->SetTextComponent(text);
   input->SetPlaceholder(placeholder);
-  input->SetFontAsset(font_source->font());
-  input->SetPointSize(font_source->fontSize());
+  input->SetFontAsset(font);
+  input->SetPointSize(font_size);
   input->SetCaretColor({0.92f, 0.94f, 0.96f, 1.0f});
   for (auto* part : {&fill, &area, &placeholder_object, &text_object})
     part->Get<unity::GameObject>()->SetActive(true);
@@ -913,6 +925,7 @@ struct StoreSearchList {
   std::string      last_query;
   uint32_t         retry_frames = 0;
   uint8_t          attempts     = 0;
+  std::optional<bool> event_store_titles;
 };
 
 std::vector<StoreSearchList> store_lists;
@@ -923,10 +936,28 @@ il2cpp::GcHandle             store_search_box;
 SectionID                    store_section = SectionID::AppInit;
 std::string                  store_search_text;
 std::string                  store_query;
+event_store_search::OfferReturn store_offer_return;
 uint32_t                     store_probe_retry_frames = 0;
 uint32_t                     store_box_retry_frames   = 0;
 // Card names by bundle id, built as cards are filtered. The language only changes with a restart.
 std::unordered_map<int64_t, std::string> store_names;
+std::unordered_map<std::string, std::string> store_bucket_names;
+
+bool IsTournamentHub(SectionID section)
+{ return section == SectionID::Tournament_Group_Selection || section == SectionID::Tournament_Selection; }
+
+bool IsEventStoreTab(ShopListScrollerViewController* store)
+{
+  auto* tournament = store->TournamentShop();
+  // IsStoreSection reads ShopContext before checking the selected tab.
+  return tournament && tournament->ShopContext() && tournament->IsStoreSection();
+}
+
+auto FindStoreSearchList(ShopListScrollerViewController* store)
+{
+  return std::ranges::find_if(store_lists,
+                              [store](const StoreSearchList& entry) { return entry.controller.Get() == store; });
+}
 
 ShopListScrollerViewController* StoreScreen()
 {
@@ -966,7 +997,8 @@ CanvasController* VisibleStoreCanvas(ShopListScrollerViewController* store)
 bool IsCurrentStoreList(ShopListScrollerViewController* store)
 {
   auto* canvas = store_canvas.Get<CanvasController>();
-  return canvas && store_section == Hub::CurrentSection() && VisibleStoreCanvas(store) == canvas;
+  return canvas && store_section == Hub::CurrentSection() && VisibleStoreCanvas(store) == canvas
+         && (!IsTournamentHub(store_section) || IsEventStoreTab(store));
 }
 
 // The card's name as the store shows it: the name text for the bundle's type, with the bundle id as its parameter.
@@ -997,9 +1029,162 @@ std::string_view StoreCardName(Bundle* bundle)
   return store_names.emplace(id, std::move(name)).first->second;
 }
 
-// Regenerates the cards from a copy of what the store put in its grid, without the cards that do not match. The
-// store's own list is left whole.
-bool FilterStore(ShopListScrollerViewController* store, std::string_view query)
+std::string_view StoreBucketName(BundleBucket* group)
+{
+  auto* bucket         = group->Bucket();
+  auto* translation_id = bucket ? bucket->TransId() : nullptr;
+  auto  key            = il2cpp::ToUtf8(translation_id);
+  if (key.empty())
+    return {};
+  if (auto found = store_bucket_names.find(key); found != store_bucket_names.end())
+    return found->second;
+  // BundleBucketWidget uses the bucket's translation id in this category for the displayed title.
+  auto* context = il2cpp::New<LocaleTextContext>(translation_id, il2cpp::NewString("buckets"));
+  auto  name    = context ? il2cpp::ToUtf8(Localizer::Localise(context)) : std::string{};
+  if (name.empty() || name == key)
+    return {};
+  return store_bucket_names.emplace(std::move(key), std::move(name)).first->second;
+}
+
+struct StoreSearchCard {
+  Bundle*       offer = nullptr;
+  BundleBucket* group = nullptr;
+};
+
+struct EventStoreOfferMatches {
+  il2cpp::List<Bundle*>* source = nullptr;
+  std::vector<Bundle*>   offers;
+};
+
+StoreSearchCard ReadStoreSearchCard(il2cpp::Object* item, bool event_store)
+{
+  if (!item)
+    return {};
+  auto* card = item->As<BundleContext>();
+  if (auto* group = event_store && card ? card->BundleBucket() : nullptr)
+    return {.group = group};
+  return {.offer = card ? card->Bundle() : item->As<Bundle>()};
+}
+
+std::string_view StoreSearchTitle(const StoreSearchCard& card)
+{
+  if (card.group)
+    return StoreBucketName(card.group);
+  return card.offer ? StoreCardName(card.offer) : std::string_view{};
+}
+
+// A row with no readable group or offer title stays visible but cannot establish that the list is searchable.
+std::optional<bool> StoreCardMatches(const StoreSearchCard& card, std::string_view query,
+                                     EventStoreOfferMatches* expanded = nullptr)
+{
+  const auto title = StoreSearchTitle(card);
+  bool       matched = !title.empty() && (query.empty() || SearchMatches(title, query));
+  if (matched && !expanded)
+    return true;
+  bool has_title = !title.empty();
+  if (card.group) {
+    auto* bundles = card.group->Bundles();
+    for (auto* offer : il2cpp::Items(bundles)) {
+      const auto name = offer ? StoreCardName(offer) : std::string_view{};
+      if (name.empty())
+        continue;
+      has_title = true;
+      if (query.empty() || SearchMatches(name, query)) {
+        if (!expanded)
+          return true;
+        matched = true;
+        if (!expanded->source)
+          expanded->source = bundles;
+        expanded->offers.push_back(offer);
+      }
+    }
+  }
+  return has_title ? std::optional{matched} : std::nullopt;
+}
+
+bool HasEventStoreTitles(ShopListScrollerViewController* store)
+{
+  auto*         list  = store->bundleScroller();
+  auto*         data  = list ? list->data() : nullptr;
+  const int32_t count = data ? data->Count() : 0;
+  for (int32_t index = 0; index < count; ++index)
+    if (StoreCardMatches(ReadStoreSearchCard((*data)[index], true), {}).value_or(false))
+      return true;
+  return false;
+}
+
+il2cpp::GcHandle BuildEventStoreOfferCards(ShopListScrollerViewController* store, const EventStoreOfferMatches& matches,
+                                           std::unordered_set<int64_t> existing_ids)
+{
+  if (!matches.source)
+    return {};
+  auto* tournament = store->TournamentShop();
+  auto* root       = tournament ? tournament->RootOffers() : nullptr;
+  if (!root)
+    return {};
+  // The native detail view selects a card by exact pointer in this catalog.
+  std::unordered_set<Bundle*> present;
+  for (auto* offer : il2cpp::Items(root))
+    present.insert(offer);
+
+  auto  input  = il2cpp::GcHandle::Strong(matches.source->GetRange(0, 0));
+  auto* offers = input.Get<il2cpp::List<Bundle*>>();
+  if (!offers)
+    return {};
+  for (auto* offer : matches.offers) {
+    const int64_t id = offer->BundleId();
+    if (id != 0 && present.contains(offer) && existing_ids.insert(id).second
+        && !offers->TryCall<"Add", void(Bundle*)>(offer))
+      return {};
+  }
+  if (offers->Count() == 0)
+    return {};
+  // The native factory applies store eligibility rules and creates normal offer contexts.
+  auto  result = il2cpp::GcHandle::Strong(BuildShopOfferCards(offers));
+  auto* cards  = result.Get<il2cpp::List<il2cpp::Object*>>();
+  if (!cards || (cards->Count() > 0 && !store->PrepareSearchOfferCards(cards)))
+    return {};
+  return result;
+}
+
+std::optional<bool> OrderEventStoreResults(il2cpp::List<il2cpp::Object*>* cards, int32_t count,
+                                           il2cpp::List<il2cpp::Object*>* source)
+{
+  struct Result {
+    il2cpp::Object* item;
+    int32_t         original_index;
+    bool            is_offer;
+  };
+  std::vector<Result>  results;
+  std::vector<int32_t> slots;
+  for (int32_t index = 0; index < count; ++index) {
+    auto*      item = (*cards)[index];
+    const auto card = ReadStoreSearchCard(item, true);
+    if (card.offer || card.group) {
+      results.push_back({item, index, card.offer != nullptr});
+      slots.push_back(index);
+    }
+  }
+  const auto offer_first = [](const Result& result) { return result.is_offer; };
+  if (std::ranges::is_partitioned(results, offer_first))
+    return false;
+  // Only offer and bucket cards exchange slots. Other cards keep their positions.
+  std::stable_partition(results.begin(), results.end(), offer_first);
+  // Root the native cards while overwriting slots. The caller roots the newly built offer cards.
+  auto source_root = il2cpp::GcHandle::Strong(source);
+  if (!source_root)
+    return {};
+  for (size_t index = 0; index < results.size(); ++index) {
+    const auto& result = results[index];
+    if (result.original_index != slots[index]
+        && !cards->TryCall<"set_Item", void(int32_t, il2cpp::Object*)>(slots[index], result.item))
+      return {};
+  }
+  return true;
+}
+
+// Build the visible search results from a copy of the native list.
+bool FilterStore(ShopListScrollerViewController* store, std::string_view query, bool event_store)
 {
   auto* list  = store->bundleScroller();
   auto* shown = list ? list->data() : nullptr;
@@ -1012,19 +1197,43 @@ bool FilterStore(ShopListScrollerViewController* store, std::string_view query)
   auto* kept = copy.Get<il2cpp::List<il2cpp::Object*>>();
   if (!kept || kept->Count() != count)
     return false;
-  for (int32_t index = count - 1; index >= 0; --index) {
-    auto* item   = (*kept)[index];
-    auto* card   = item ? item->As<BundleContext>() : nullptr;
-    auto* bundle = card ? card->Bundle() : item ? item->As<Bundle>() : nullptr;
-    // Anything that is not an offer, such as a web store card, stays, and so does an offer without a name to match.
-    const auto name = bundle ? StoreCardName(bundle) : std::string_view{};
-    if (!name.empty() && !SearchMatches(name, query))
-      kept->RemoveAt(index);
+  std::string event_terms;
+  if (event_store) {
+    event_terms = query;
+    std::ranges::replace(event_terms, '/', ' ');
   }
+  const auto                  match_query   = event_store ? std::string_view(event_terms) : query;
+  const bool                  order_results = event_store && !StripAsciiWhitespace(SearchText(match_query)).empty();
+  EventStoreOfferMatches      expanded;
+  std::unordered_set<int64_t> visible_offer_ids;
+  std::vector<int32_t>        remove;
+  for (int32_t index = 0; index < count; ++index) {
+    const auto card = ReadStoreSearchCard((*kept)[index], event_store);
+    const auto matches = StoreCardMatches(card, match_query, order_results ? &expanded : nullptr);
+    if (!matches.value_or(true))
+      remove.push_back(index);
+    else if (order_results && card.offer)
+      visible_offer_ids.insert(card.offer->BundleId());
+  }
+  for (int32_t index : remove | std::views::reverse)
+    kept->RemoveAt(index);
+  if (kept->Count() != count - static_cast<int32_t>(remove.size()))
+    return false;
+
+  // Retain matching groups, even if the native factory declines to display one of their offers directly.
+  auto       promoted = BuildEventStoreOfferCards(store, expanded, std::move(visible_offer_ids));
+  const auto added    = il2cpp::Items(promoted.Get<il2cpp::List<il2cpp::Object*>>());
+  for (auto* item : added)
+    if (!kept->TryCall<"Add", void(il2cpp::Object*)>(item))
+      return false;
+  const int32_t remaining = kept->Count();
+  const auto    reordered = order_results ? OrderEventStoreResults(kept, remaining, shown) : std::optional{false};
+  if (!reordered)
+    return false;
   if (ModSessionSuspended() || !IsCurrentStoreList(store) || !Config::Get().ui.store_search || query != store_query
       || store->bundleScroller() != list || !unity::Alive(list) || list->data() != shown)
     return false;
-  return kept->Count() == count || list->ClearAndGenerateContents(store, kept);
+  return (remove.empty() && added.empty() && !*reordered) || list->ClearAndGenerateContents(store, kept);
 }
 
 // Use local coordinates in the field's parent so the placement anchor can be another part of the same view.
@@ -1143,6 +1352,30 @@ void SelectStoreSearchScreen()
   if (IsCurrentStoreList(StoreScreen()))
     return;
   const auto section = Hub::CurrentSection();
+  const bool from_event_store =
+      IsTournamentHub(store_section) && store_screen && Config::Get().ui.store_search && !store_search_text.empty();
+  auto*      sections      = (from_event_store || store_offer_return) ? Hub::Sections() : nullptr;
+  const bool changing      = sections && sections->IsSectionChangeInProgress();
+  bool       opening_offer = section == SectionID::Shop_Showcase;
+  // A transition can hide the store before CurrentSection is updated.
+  if (!opening_offer && IsTournamentHub(section) && changing) {
+    auto*      activation = sections->Activation();
+    const auto next       = activation ? activation->TryNextSection() : il2cpp::CallResult<SectionID>{};
+    opening_offer         = next && next.value == SectionID::Shop_Showcase;
+  }
+  using event_store_search::Destination;
+  auto destination = opening_offer ? Destination::Offer : Destination::Unresolved;
+  if (!opening_offer && !changing && store_offer_return.PendingIn(section)) {
+    // The foreground tournament retains its tab context even when its shop list is hidden.
+    auto* foreground = search_focus::Foreground();
+    auto* context    = foreground ? foreground->Context() : nullptr;
+    auto* tournament = context ? context->As<TournamentShopContext>() : nullptr;
+    if (tournament && tournament->ShopContext() && !tournament->IsStoreSection())
+      destination = Destination::OtherTab;
+  }
+  const auto source        = from_event_store ? std::optional{store_section} : std::nullopt;
+  const bool viewing_offer = store_offer_return.Visit(section, destination, source, store_search_text);
+
   // Regeneration can precede opening its canvas. Probe again after layout without polling hidden stores every frame.
   if (store_probe_retry_frames && section == store_section) {
     --store_probe_retry_frames;
@@ -1152,10 +1385,10 @@ void SelectStoreSearchScreen()
   auto*                           previous_canvas = store_canvas.Get<CanvasController>();
   ShopListScrollerViewController* store           = nullptr;
   CanvasController*               canvas          = nullptr;
-  for (auto it = store_lists.rbegin(); it != store_lists.rend(); ++it) {
+  for (auto it = store_lists.rbegin(); !viewing_offer && it != store_lists.rend(); ++it) {
     auto* candidate        = it->controller.Get<ShopListScrollerViewController>();
     auto* candidate_canvas = VisibleStoreCanvas(candidate);
-    if (!candidate_canvas)
+    if (!candidate_canvas || (IsTournamentHub(section) && !IsEventStoreTab(candidate)))
       continue;
     const bool same_visit = section == store_section && candidate_canvas == previous_canvas;
     if (!store || same_visit) {
@@ -1176,8 +1409,13 @@ void SelectStoreSearchScreen()
   store_probe_retry_frames = canvas ? 0 : 15;
   ForgetStoreSearchBox();
   store_search_parent.Reset();
-  if (store)
+  if (store) {
+    if (IsTournamentHub(section))
+      if (auto entry = FindStoreSearchList(store);
+          entry != store_lists.end() && !(store_offer_return && entry->event_store_titles.value_or(false)))
+        entry->event_store_titles.reset();
     spdlog::debug("[StoreSearch] selected a store in section {}", static_cast<int32_t>(section));
+  }
 }
 
 void RefreshStoreCatalogs()
@@ -1210,11 +1448,27 @@ void StoreSearchFrame()
 {
   if (ModSessionSuspended())
     return;
+  if (!Config::Get().ui.store_search)
+    store_offer_return.Clear();
   SelectStoreSearchScreen();
   auto* store = StoreScreen();
   if (!store || ModSessionSuspended())
     return;
-  const bool enabled = Config::Get().ui.store_search;
+  bool enabled = Config::Get().ui.store_search;
+  if (IsTournamentHub(store_section)) {
+    const auto entry = FindStoreSearchList(store);
+    if (entry == store_lists.end()) {
+      enabled = false;
+    } else if (!enabled) {
+      entry->event_store_titles.reset();
+    } else if (entry->event_store_titles) {
+      enabled = *entry->event_store_titles;
+    } else {
+      enabled = HasEventStoreTitles(store);
+      if (auto owner = FindStoreSearchList(store); owner != store_lists.end())
+        owner->event_store_titles = enabled;
+    }
+  }
   auto*      header  = IsRefinerySearchSection(store_section) ? store->refineSelectionHeader() : nullptr;
   if (!unity::Alive(header))
     header = nullptr;
@@ -1237,7 +1491,9 @@ void StoreSearchFrame()
     --store_box_retry_frames;
   if (enabled && parent && !box && store_box_retry_frames == 0) {
     const char* failure = nullptr;
-    box                 = CreateSearchBox(parent, failure);
+    const bool  event_store =
+        IsTournamentHub(store_section) || store_section == SectionID::Tournament_Store_Bucket_Content;
+    box = CreateSearchBox(parent, failure, event_store ? SearchBoxStyle::EventStore : SearchBoxStyle::Default);
     if (ModSessionSuspended())
       return;
     if (box) {
@@ -1255,6 +1511,17 @@ void StoreSearchFrame()
     }
   }
   const bool placed = box && parent && PlaceStoreSearchBox(store, header, parent, box);
+  if (store_offer_return.PendingIn(store_section) && IsCurrentStoreList(store)) {
+    // Seed the field only when the list and its search control are ready to take over the draft.
+    auto*      tournament = store->TournamentShop();
+    const auto bucket     = tournament ? tournament->SelectedBundleBucket() : il2cpp::CallResult<BundleBucket*>{};
+    const auto selected   = bucket ? std::optional{bucket.value != nullptr} : std::nullopt;
+    if (auto draft = store_offer_return.Take(store_section, selected, placed); !draft.empty()) {
+      box->SetText(draft);
+      if (auto entry = FindStoreSearchList(store); entry != store_lists.end())
+        entry->last_query.clear();
+    }
+  }
   if (box) {
     if (!ModSessionSuspended() && placed && header && (adopted || !unity::ActiveAndEnabled(box)))
       spdlog::debug("[StoreSearch] showing the field on the Refinery toolbar");
@@ -1278,10 +1545,12 @@ void ResetStoreSearch()
   store_search_box.Reset();
   store_search_text.clear();
   store_query.clear();
+  store_offer_return.Clear();
   store_section            = SectionID::AppInit;
   store_probe_retry_frames = 0;
   store_box_retry_frames   = 0;
   store_names.clear();
+  store_bucket_names.clear();
 }
 
 // --- Ship construction: Can build ---
@@ -1805,19 +2074,27 @@ void StoreSearchRegenerated(ShopListScrollerViewController* store)
   if (!store_search_installed || ModSessionSuspended())
     return;
   store_probe_retry_frames = 0;
-  const auto query         = Config::Get().ui.store_search && IsCurrentStoreList(store) ? store_query : std::string{};
-  const bool applied       = query.empty() || FilterStore(store, query);
+  const bool enabled       = Config::Get().ui.store_search;
+  const bool event_store   = enabled && IsTournamentHub(Hub::CurrentSection()) && IsEventStoreTab(store);
+  // Measure the native list before filtering, including when the query will leave no cards visible.
+  const auto titles     = event_store ? std::optional{HasEventStoreTitles(store)} : std::nullopt;
+  const bool searchable = titles.value_or(true);
+  const auto query      = enabled && searchable && IsCurrentStoreList(store) ? store_query : std::string{};
+  const bool applied = query.empty() || FilterStore(store, query, event_store);
   if (ModSessionSuspended())
     return;
-  const auto owner = std::ranges::find_if(
-      store_lists, [store](const StoreSearchList& entry) { return entry.controller.Get() == store; });
+  const auto owner = FindStoreSearchList(store);
   if (owner == store_lists.end()) {
-    store_lists.push_back({il2cpp::GcHandle::Weak(store), query, applied ? 0 : kStoreFilterRetryFrames});
+    store_lists.push_back({.controller         = il2cpp::GcHandle::Weak(store),
+                           .last_query         = query,
+                           .retry_frames       = applied ? 0 : kStoreFilterRetryFrames,
+                           .event_store_titles = titles});
   } else {
     if (applied || owner->last_query != query)
       owner->attempts = 0;
     owner->last_query   = query;
     owner->retry_frames = !applied && owner->attempts < kStoreFilterAttempts ? kStoreFilterRetryFrames : 0;
+    owner->event_store_titles = titles;
   }
 }
 

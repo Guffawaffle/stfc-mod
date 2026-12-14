@@ -116,6 +116,22 @@ struct Bundle : il2cpp::Object {
   { return Get<"BundleType", Type>(); }
 };
 
+struct ShopBucket : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Content", "Bucket">;
+
+  Il2CppString* TransId()
+  { return Get<"TransId", Il2CppString*>(); }
+};
+
+struct BundleBucket : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.PrimePlatform.Content", "BundleBucket">;
+
+  ShopBucket* Bucket()
+  { return Field<"Bucket", ShopBucket*>(); }
+  il2cpp::List<Bundle*>* Bundles()
+  { return Get<"Bundles", il2cpp::List<Bundle*>*>(); }
+};
+
 // A store card's data: the offer, and the bucket it came from.
 struct BundleContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BundleContext">;
@@ -123,6 +139,8 @@ struct BundleContext : il2cpp::Object {
   // A property in current clients; older ones had a readonly field.
   ::Bundle* Bundle()
   { return Get<"Bundle", ::Bundle*>(); }
+  ::BundleBucket* BundleBucket()
+  { return Field<"BundleBucket", ::BundleBucket*>(); }
 };
 
 // Item texts. GetNameContext gives the context of any item's name.
@@ -242,10 +260,37 @@ struct RefineSelectionHeader : unity::Behaviour {
   }
 };
 
+// The Events hub keeps its store context while switching among its tabs.
+struct TournamentShopContext : il2cpp::Object {
+  using Class =
+      il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentSelectionSectionViewControllerContext">;
+
+  il2cpp::Object* ShopContext()
+  { return Get<"ShopContext", il2cpp::Object*>(); }
+  bool IsStoreSection()
+  { return Get<"IsStoreSection", bool>(); }
+  auto SelectedBundleBucket()
+  { return TryCall<"get_SelectedBundleBucket", BundleBucket*()>(); }
+
+  il2cpp::List<Bundle*>* RootOffers()
+  {
+    if (!ShopContext())
+      return nullptr;
+    // PlayerChests switches to the selected bucket's list when one is open.
+    const auto bucket = SelectedBundleBucket();
+    return bucket && !bucket.value ? Get<"PlayerChests", il2cpp::List<Bundle*>*>() : nullptr;
+  }
+};
+
 // The shop list shared by the Refinery, gifts and other stores.
 struct ShopListScrollerViewController : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "ShopListScrollerViewController">;
 
+  TournamentShopContext* TournamentShop()
+  {
+    auto* context = Get<"CanvasContext", il2cpp::Object*>();
+    return context ? context->As<TournamentShopContext>() : nullptr;
+  }
   DrawerWidget* selectionDrawerWidget()
   { return Field<"_selectionDrawerWidget", DrawerWidget*>(); }
   RefineSelectionHeader* refineSelectionHeader()
@@ -256,10 +301,23 @@ struct ShopListScrollerViewController : il2cpp::Object {
   // Sorts the store's offers again and regenerates the cards; `instant` skips their entry animation.
   void RegenerateSortedBundles(bool instant)
   { Call<"RegenerateSortedBundles", void(bool)>(instant); }
+
+  // These native routines write to the contexts, so supply only the newly created offer cards.
+  bool PrepareSearchOfferCards(il2cpp::Object* contexts)
+  {
+    return TryCall<"SetBundlesInstantAnimation", void(bool, il2cpp::Object*)>(true, contexts)
+           && TryCall<"SetBundleClaimSemaphoreIdentifiers", void(il2cpp::Object*)>(contexts);
+  }
 };
 
-// Shows the shop's reveal sequences and offer popups. Only hooked.
+// The shop's offer catalog, reveal sequences, and popups.
 using ShopSceneManager = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "ShopSceneManager">;
+
+inline auto BuildShopOfferCards(il2cpp::List<Bundle*>* offers)
+{
+  return ShopSceneManager::Call<"GetBundleContexts", il2cpp::List<il2cpp::Object*>*(il2cpp::Object*, il2cpp::Object*)>(
+      offers, nullptr);
+}
 
 // The forbidden tech inventory tiles and the large selected-item panel.
 struct ForbiddenTechInventoryItemWidget : Widget<InventoryItem> {
