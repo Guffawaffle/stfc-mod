@@ -128,6 +128,8 @@ struct BundleBucket : il2cpp::Object {
 
   ShopBucket* Bucket()
   { return Field<"Bucket", ShopBucket*>(); }
+  il2cpp::List<Bundle*>* Bundles()
+  { return Get<"Bundles", il2cpp::List<Bundle*>*>(); }
 };
 
 // A store card's data: the offer, and the bucket it came from.

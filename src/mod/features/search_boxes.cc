@@ -11,8 +11,8 @@
 //   without all their blueprints or schematics. The sort receives a shorter input, then applies the stock filters.
 // - [ui] tech_search: a search box left of the sort dropdown on the Forbidden Tech and Chaos Tech screen. The grid is
 //   regenerated from a filtered copy each time the screen sorts it.
-// - [ui] store_search: searches offer names and Event Store group titles. The visible cards are regenerated from a
-//   filtered copy each time the store regenerates them.
+// - [ui] store_search: searches offer names, Event Store group titles, and offers inside those groups. The visible
+//   cards are regenerated from a filtered copy each time the store regenerates them.
 
 #include "config.h"
 #include "features/features.h"
@@ -1034,16 +1034,46 @@ std::string_view StoreBucketName(BundleBucket* group)
   return store_bucket_names.emplace(std::move(key), std::move(name)).first->second;
 }
 
-std::string_view StoreSearchTitle(il2cpp::Object* item, bool event_store)
+struct StoreSearchCard {
+  Bundle*       offer = nullptr;
+  BundleBucket* group = nullptr;
+};
+
+StoreSearchCard ReadStoreSearchCard(il2cpp::Object* item, bool event_store)
 {
   if (!item)
     return {};
   auto* card = item->As<BundleContext>();
   if (auto* group = event_store && card ? card->BundleBucket() : nullptr)
-    return StoreBucketName(group);
-  if (auto* bundle = card ? card->Bundle() : item->As<Bundle>())
-    return StoreCardName(bundle);
-  return {};
+    return {.group = group};
+  return {.offer = card ? card->Bundle() : item->As<Bundle>()};
+}
+
+std::string_view StoreSearchTitle(const StoreSearchCard& card)
+{
+  if (card.group)
+    return StoreBucketName(card.group);
+  return card.offer ? StoreCardName(card.offer) : std::string_view{};
+}
+
+// An unavailable title keeps the row visible but cannot establish that the list is searchable.
+std::optional<bool> StoreCardMatches(const StoreSearchCard& card, std::string_view query)
+{
+  const auto title = StoreSearchTitle(card);
+  if (!title.empty() && (query.empty() || SearchMatches(title, query)))
+    return true;
+  bool has_title = !title.empty();
+  if (card.group) {
+    for (auto* offer : il2cpp::Items(card.group->Bundles())) {
+      const auto name = offer ? StoreCardName(offer) : std::string_view{};
+      if (name.empty())
+        continue;
+      if (query.empty() || SearchMatches(name, query))
+        return true;
+      has_title = true;
+    }
+  }
+  return has_title ? std::optional{false} : std::nullopt;
 }
 
 bool HasEventStoreTitles(ShopListScrollerViewController* store)
@@ -1052,9 +1082,45 @@ bool HasEventStoreTitles(ShopListScrollerViewController* store)
   auto*         data  = list ? list->data() : nullptr;
   const int32_t count = data ? data->Count() : 0;
   for (int32_t index = 0; index < count; ++index)
-    if (!StoreSearchTitle((*data)[index], true).empty())
+    if (StoreCardMatches(ReadStoreSearchCard((*data)[index], true), {}).value_or(false))
       return true;
   return false;
+}
+
+std::optional<bool> OrderEventStoreResults(il2cpp::List<il2cpp::Object*>* cards, int32_t count,
+                                           il2cpp::List<il2cpp::Object*>* source)
+{
+  struct Result {
+    il2cpp::Object* item;
+    int32_t         original_index;
+    bool            is_offer;
+  };
+  std::vector<Result>  results;
+  std::vector<int32_t> slots;
+  for (int32_t index = 0; index < count; ++index) {
+    auto*      item = (*cards)[index];
+    const auto card = ReadStoreSearchCard(item, true);
+    if (card.offer || card.group) {
+      results.push_back({item, index, card.offer != nullptr});
+      slots.push_back(index);
+    }
+  }
+  const auto offer_first = [](const Result& result) { return result.is_offer; };
+  if (std::ranges::is_partitioned(results, offer_first))
+    return false;
+  // Only offer and bucket cards exchange slots. Other cards keep their positions.
+  std::stable_partition(results.begin(), results.end(), offer_first);
+  // The original managed list keeps all cards alive while the copy's slots are overwritten.
+  auto source_root = il2cpp::GcHandle::Strong(source);
+  if (!source_root)
+    return {};
+  for (size_t index = 0; index < results.size(); ++index) {
+    const auto& result = results[index];
+    if (result.original_index != slots[index]
+        && !cards->TryCall<"set_Item", void(int32_t, il2cpp::Object*)>(slots[index], result.item))
+      return {};
+  }
+  return true;
 }
 
 // Regenerates the cards from a copy of what the store put in its grid, without the cards that do not match. The
@@ -1073,15 +1139,19 @@ bool FilterStore(ShopListScrollerViewController* store, std::string_view query, 
   if (!kept || kept->Count() != count)
     return false;
   for (int32_t index = count - 1; index >= 0; --index) {
-    // Cards without a reliable title stay visible.
-    const auto name = StoreSearchTitle((*kept)[index], event_store);
-    if (!name.empty() && !SearchMatches(name, query))
+    const auto card = ReadStoreSearchCard((*kept)[index], event_store);
+    if (!StoreCardMatches(card, query).value_or(true))
       kept->RemoveAt(index);
   }
+  const int32_t remaining     = kept->Count();
+  const bool    order_results = event_store && !StripAsciiWhitespace(SearchText(query)).empty();
+  const auto    reordered     = order_results ? OrderEventStoreResults(kept, remaining, shown) : std::optional{false};
+  if (!reordered)
+    return false;
   if (ModSessionSuspended() || !IsCurrentStoreList(store) || !Config::Get().ui.store_search || query != store_query
       || store->bundleScroller() != list || !unity::Alive(list) || list->data() != shown)
     return false;
-  return kept->Count() == count || list->ClearAndGenerateContents(store, kept);
+  return (remaining == count && !*reordered) || list->ClearAndGenerateContents(store, kept);
 }
 
 // Use local coordinates in the field's parent so the placement anchor can be another part of the same view.
@@ -1277,10 +1347,11 @@ void StoreSearchFrame()
   auto* store = StoreScreen();
   if (!store || ModSessionSuspended())
     return;
-  const auto entry = FindStoreSearchList(store);
-  const bool enabled =
-      Config::Get().ui.store_search
-      && (!IsTournamentHub(store_section) || (entry != store_lists.end() && entry->has_event_store_titles));
+  bool enabled = Config::Get().ui.store_search;
+  if (enabled && IsTournamentHub(store_section)) {
+    const auto entry = FindStoreSearchList(store);
+    enabled          = entry != store_lists.end() && entry->has_event_store_titles;
+  }
   auto*      header  = IsRefinerySearchSection(store_section) ? store->refineSelectionHeader() : nullptr;
   if (!unity::Alive(header))
     header = nullptr;
