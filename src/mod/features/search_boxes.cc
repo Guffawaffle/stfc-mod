@@ -919,9 +919,8 @@ struct StoreSearchList {
 };
 
 struct EventStoreOfferReturn {
-  SectionID        section;
-  il2cpp::GcHandle context;
-  std::string      text;
+  SectionID   section;
+  std::string text;
 };
 
 std::vector<StoreSearchList> store_lists;
@@ -981,10 +980,10 @@ void ForgetStoreSearchBox()
   store_box_retry_frames = 0;
 }
 
-CanvasController* VisibleStoreCanvas(ShopListScrollerViewController* store)
+CanvasController* VisibleStoreCanvas(ShopListScrollerViewController* store, bool require_active = true)
 {
   auto* view = store ? store->As<unity::Behaviour>() : nullptr;
-  if (!view || !unity::ActiveAndEnabled(view))
+  if (!unity::Alive(view) || (require_active && !unity::ActiveAndEnabled(view)))
     return nullptr;
   auto* canvas = CanvasController::Of(view);
   return unity::Alive(canvas) && canvas->Visible() ? canvas : nullptr;
@@ -1360,11 +1359,8 @@ void SelectStoreSearchScreen()
     const auto next       = activation ? activation->TryNextSection() : il2cpp::CallResult<SectionID>{};
     opening_offer         = next && next.value == SectionID::Shop_Showcase;
   }
-  if (opening_offer && from_event_store && !store_offer_return) {
-    auto* previous = StoreScreen();
-    store_offer_return.emplace(store_section, il2cpp::GcHandle::Weak(previous ? previous->TournamentShop() : nullptr),
-                               std::move(store_search_text));
-  }
+  if (opening_offer && from_event_store && !store_offer_return)
+    store_offer_return.emplace(store_section, std::move(store_search_text));
   const bool viewing_offer = store_offer_return && opening_offer;
   if (store_offer_return && !viewing_offer && section != store_offer_return->section)
     store_offer_return.reset();
@@ -1378,9 +1374,14 @@ void SelectStoreSearchScreen()
   auto*                           previous_canvas = store_canvas.Get<CanvasController>();
   ShopListScrollerViewController* store           = nullptr;
   CanvasController*               canvas          = nullptr;
+  // Outside the store tab, the tournament canvas can stay visible while the shop list is inactive.
+  auto* return_canvas = store_offer_return && !viewing_offer && !changing ? search_focus::Foreground() : nullptr;
+  TournamentShopContext* return_context = nullptr;
   for (auto it = store_lists.rbegin(); !viewing_offer && it != store_lists.rend(); ++it) {
     auto* candidate        = it->controller.Get<ShopListScrollerViewController>();
     auto* candidate_canvas = VisibleStoreCanvas(candidate);
+    if (return_canvas && !return_context && VisibleStoreCanvas(candidate, false) == return_canvas)
+      return_context = candidate->TournamentShop();
     if (!candidate_canvas || (IsTournamentHub(section) && !IsEventStoreTab(candidate)))
       continue;
     const bool same_visit = section == store_section && candidate_canvas == previous_canvas;
@@ -1392,15 +1393,8 @@ void SelectStoreSearchScreen()
       break;
   }
 
-  if (store_offer_return && !viewing_offer) {
-    // After Back, the store may still be opening or the tournament context may have been recreated.
-    auto* tournament = store ? store->TournamentShop() : store_offer_return->context.Get<TournamentShopContext>();
-    if (tournament && tournament->ShopContext() && sections && !changing) {
-      const auto bucket = tournament->SelectedBundleBucket();
-      if (!tournament->IsStoreSection() || (bucket && bucket.value))
-        store_offer_return.reset();
-    }
-  }
+  if (!store && return_context && return_context->ShopContext() && !return_context->IsStoreSection())
+    store_offer_return.reset();
 
   if (canvas != previous_canvas || section != store_section) {
     store_search_text.clear();
@@ -1503,13 +1497,13 @@ void StoreSearchFrame()
     }
   }
   const bool placed = box && parent && PlaceStoreSearchBox(store, header, parent, box);
-  if (placed && store_offer_return && store_section == store_offer_return->section) {
+  if (store_offer_return && store_section == store_offer_return->section && IsCurrentStoreList(store)) {
     // Seed the field only when the list and its search control are ready to take over the draft.
     auto*      tournament = store->TournamentShop();
-    const auto bucket     = tournament && tournament->ShopContext() && tournament->IsStoreSection()
-                                ? tournament->SelectedBundleBucket()
-                                : il2cpp::CallResult<BundleBucket*>{};
-    if (bucket && !bucket.value) {
+    const auto bucket     = tournament ? tournament->SelectedBundleBucket() : il2cpp::CallResult<BundleBucket*>{};
+    if (bucket && bucket.value) {
+      store_offer_return.reset();
+    } else if (bucket && placed) {
       box->SetText(store_offer_return->text);
       store_offer_return.reset();
       if (auto entry = FindStoreSearchList(store); entry != store_lists.end())
