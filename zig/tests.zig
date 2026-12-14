@@ -573,7 +573,7 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
             preview_case.addArg(mode);
             test_il2cpp.dependOn(&preview_case.step);
         }
-        inline for (.{ "camera-native", "camera-missing-minimum", "galaxy-presentation-lifecycle", "galaxy-presentation-overlays", "galaxy-presentation-profiles", "galaxy-presentation-alias", "galaxy-selection-native", "galaxy-selection-alias", "galaxy-selection-fallback-alias", "galaxy-selection-resolved-alias" }) |mode| {
+        inline for (.{ "camera-native", "camera-missing-minimum", "camera-pan-coast", "camera-pan-native", "galaxy-presentation-lifecycle", "galaxy-presentation-overlays", "galaxy-presentation-profiles", "galaxy-presentation-alias", "galaxy-selection-native", "galaxy-selection-alias", "galaxy-selection-fallback-alias", "galaxy-selection-resolved-alias" }) |mode| {
             const map_case = b.addRunArtifact(exe);
             map_case.addArg(mode);
             if (mac_native_detour_target) |image| {

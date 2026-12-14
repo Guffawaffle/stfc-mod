@@ -1067,15 +1067,21 @@ int main()
       Check(control->state().label().find("Slider: ") != std::string::npos
                 && (control->minimum() <= 0 || control->DisplayValue(control->minimum()) > 0),
             "every slider declares its range and a positive minimum never displays as zero");
-  auto* glide = Number<float>("graphics.system_pan_momentum_falloff");
-  Check(glide && glide->SetFromUser(1.0f, glide->Observe()).outcome == Outcome::Rejected,
-        "exact pan glide editing cannot select non-decaying motion");
-  Check(glide->SetFromUser(.99f, glide->Observe()).outcome == Outcome::AppliedVerified
-            && Config::Get().graphics.system_pan_momentum_falloff == .99f,
-        "the longest allowed pan glide applies through the production setting model");
-  Check(glide->SetFromUser(0.0f, glide->Observe()).outcome == Outcome::AppliedVerified
-            && Config::Get().graphics.system_pan_momentum_falloff == 0.0f,
-        "pan glide exact editing still permits immediate stopping");
+  auto* system_glide = Number<float>("graphics.system_pan_glide");
+  auto* galaxy_glide = Number<float>("graphics.galaxy_pan_glide");
+  for (auto* glide : {system_glide, galaxy_glide}) {
+    Check(glide && glide->metadata().timing == ApplyTiming::Live, "both pan glides are editable live");
+    Check(glide->SetFromUser(1.0f, glide->Observe()).outcome == Outcome::Rejected,
+          "neither glide editor permits non-decaying motion");
+  }
+  Check(system_glide->SetFromUser(0.0f, system_glide->Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().graphics.system_pan_glide == 0.0f && Config::Get().graphics.galaxy_pan_glide == .8f,
+        "System glide can stop immediately without changing Galaxy glide");
+  Check(galaxy_glide->SetFromUser(.99f, galaxy_glide->Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().graphics.system_pan_glide == 0.0f && Config::Get().graphics.galaxy_pan_glide == .99f
+            && std::get<double>(saved.at("graphics.system_pan_glide")) == 0.0
+            && std::get<double>(saved.at("graphics.galaxy_pan_glide")) == double(.99f),
+        "Galaxy can use the longest glide while each view saves its own setting");
 
   struct ScaleControl {
     const char* key;

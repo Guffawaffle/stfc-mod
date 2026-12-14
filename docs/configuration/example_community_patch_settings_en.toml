@@ -291,9 +291,11 @@ galaxy_pan_speed = 1.0
 # Retained compatibility key; has no runtime effect. Use system_pan_speed above.
 system_pan_momentum = 0.4
 
-# Momentum retained each frame after releasing the mouse, touch or movement keys, in both keyboard modes.
-# Lower = quicker stop; 0 = immediate stop; 0.99 = long glide. Clamped to 0 to 0.99. Defaults to 0.8. Applies live.
-system_pan_momentum_falloff = 0.8
+# System and Galaxy glide after releasing a drag or movement key. 0 stops immediately and 0.99 gives a long glide.
+# Both default to 0.8, clamp to 0–0.99, and apply live. Older files can use the shared
+# system_pan_momentum_falloff value for either setting when its own key is missing.
+system_pan_glide = 0.8
+galaxy_pan_glide = 0.8
 
 # Subgroup: Loader
 # ----------------

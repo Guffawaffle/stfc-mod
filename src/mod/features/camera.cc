@@ -758,8 +758,20 @@ bool ModMovesCamera()
 
 struct PanSettings {
   bool  hotkeys, native_hotkeys, move_disabled, hotkey_hooks, unlock;
-  float falloff, system_speed, galaxy_speed;
+  float legacy_glide, system_glide, galaxy_glide, system_speed, galaxy_speed;
   bool  operator==(const PanSettings&) const = default;
+
+  float Falloff(NodeDepth depth) const
+  {
+    switch (depth) {
+      case NodeDepth::SolarSystem:
+        return system_glide;
+      case NodeDepth::Galaxy:
+        return galaxy_glide;
+      default:
+        return legacy_glide;
+    }
+  }
 };
 PanSettings ReadPanSettings()
 {
@@ -770,6 +782,8 @@ PanSettings ReadPanSettings()
           config.patches.hotkeyhooks,
           config.graphics.disable_target_camera_lock,
           config.graphics.system_pan_momentum_falloff,
+          config.graphics.system_pan_glide,
+          config.graphics.galaxy_pan_glide,
           config.graphics.system_pan_speed,
           config.graphics.galaxy_pan_speed};
 }
@@ -831,6 +845,7 @@ bool NavigationPan_LateUpdate_Hook(auto original, NavigationPan* _this)
 
   const auto  depth     = _this->nodeDepth();
   const float pan_speed = CameraPanSpeed(depth, settings.system_speed, settings.galaxy_speed);
+  const float falloff   = settings.Falloff(depth);
 
   auto       owner         = il2cpp::GcHandle::Strong(_this);
   const auto pointer_state = unity::Input::TryPointerHeld();
@@ -850,13 +865,13 @@ bool NavigationPan_LateUpdate_Hook(auto original, NavigationPan* _this)
   const auto current_pointer = unity::Input::TryPointerHeld();
   if (!current_pointer || (current_pointer.value || _this->panningStarted()) != pointer
       || _this->trackingPOI() != tracked || (_this->BlockPan() || (tracked && !settings.unlock)) != blocked
-      || !std::isfinite(d.x) || !std::isfinite(d.y) || !std::isfinite(settings.falloff) || _this->nodeDepth() != depth
+      || !std::isfinite(d.x) || !std::isfinite(d.y) || !std::isfinite(falloff) || _this->nodeDepth() != depth
       || !std::isfinite(pan_speed))
     return true;
   if (native) {
     if (!pointer) {
       const float native_delta = _this->deltaScaler(), native_keyboard = _this->keyboardDeltaScaler();
-      const auto  faded = blocked ? unity::Vector2{} : d * settings.falloff;
+      const auto  faded = blocked ? unity::Vector2{} : d * falloff;
       if (!std::isfinite(native_delta) || !std::isfinite(native_keyboard * native_delta * pan_speed)
           || !std::isfinite(faded.x) || !std::isfinite(faded.y))
         return true;
@@ -891,7 +906,7 @@ bool NavigationPan_LateUpdate_Hook(auto original, NavigationPan* _this)
     d = {};
   } else if (!by_keys && !pointer) {
     // Glide: the last drag or key delta shrinks by the falloff every frame.
-    d = d * settings.falloff;
+    d = d * falloff;
     if (!std::isfinite(d.x) || !std::isfinite(d.y))
       return true;
     _this->MoveCamera(d, true);

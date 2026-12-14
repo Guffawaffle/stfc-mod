@@ -266,8 +266,11 @@ public:
     float             galaxy_pan_speed    = 1.0f;
     // Retained for frozen configuration compatibility; this legacy setting has no runtime effect.
     float system_pan_momentum = 0.4f;
-    // How much of the pan speed is kept each frame after a drag or key is released.
+    // The legacy shared glide seeds both map settings and still supplies the value on other camera views.
     float system_pan_momentum_falloff = 0.8f;
+    // Fraction of movement retained per update after a drag or key is released.
+    float system_pan_glide            = 0.8f;
+    float galaxy_pan_glide            = 0.8f;
     bool  disable_target_camera_lock  = false;
     // Retained compatibility key; PLAY never activates its F11 hook. Do not revive it during migration.
     bool borderless_fullscreen = true;

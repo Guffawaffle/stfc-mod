@@ -35,7 +35,7 @@ void ReplacePolicy()
     return;
   bindings_replace_config                   = true;
   auto& next                                = Config::Get();
-  next.graphics.system_pan_momentum_falloff = 0.25f;
+  next.graphics.system_pan_glide            = 0.25f;
   if (replacement == Replacement::DisableKeyboard)
     next.control.hotkeys_enabled = false;
   replacement_config = &next;
@@ -164,7 +164,7 @@ void Run(std::string_view mode)
   config.patches.hotkeyhooks                  = true;
   config.ui.disable_move_keys                 = false;
   config.graphics.disable_target_camera_lock  = false;
-  config.graphics.system_pan_momentum_falloff = 0.5f;
+  config.graphics.system_pan_glide            = 0.5f;
   config.graphics.system_pan_speed            = 1.0f;
   config.graphics.galaxy_pan_speed            = 2.5f;
   auto* previous_selection                    = selected;
@@ -174,6 +174,29 @@ void Run(std::string_view mode)
   const auto frame                            = [&] {
     ++input_frame;
     return NavigationPan_LateUpdate_Hook(original, receiver);
+  };
+  const auto check_view_glide = [&](bool native) {
+    config.graphics.system_pan_glide            = 0.0f;
+    config.graphics.galaxy_pan_glide            = 0.99f;
+    config.graphics.system_pan_momentum_falloff = 0.25f;
+    fleet_native_keys.clear();
+    for (auto [depth, falloff] :
+         std::array{std::pair{NodeDepth::SolarSystem, 0.0f}, std::pair{NodeDepth::Galaxy, .99f},
+                    std::pair{NodeDepth::PlanetSystem, .25f}, std::pair{NodeDepth::SolarSystem, 0.0f}}) {
+      object.depth                  = depth;
+      object.last                   = {4.0f, -2.0f};
+      const auto expected           = object.last * falloff;
+      const auto previous_moves     = moves.size();
+      const auto previous_originals = originals;
+      frame();
+      if (native)
+        Require(originals == previous_originals + 1 && moves.size() == previous_moves && Near(observed_last, expected),
+                "native pan receives exactly one fade for the current view");
+      else
+        Require(originals == previous_originals && moves.size() == previous_moves + 1 && Near(moves.back(), expected)
+                    && Near(object.last, expected),
+                "mod coast selects the current view's glide on the same controller");
+    }
   };
 
   // Both keyboard routes use this controller's depth, independently of the displayed section.
@@ -242,6 +265,8 @@ void Run(std::string_view mode)
     frame();
     Require(originals == 1 && Near(object.last, last),
             "recognizer-only dragging suppresses native replay when legacy pointer input is false");
+    object.panning = false;
+    check_view_glide(true);
   } else if (mode == "camera-pan-diagonal") {
     config.graphics.system_pan_speed = 1.5f;
     fleet_native_keys = {Action::kMoveRight, Action::kMoveUp};
@@ -261,6 +286,7 @@ void Run(std::string_view mode)
     frame();
     Require(moves.size() == 1 && Near(moves.back(), {2.0f, -1.0f}) && Near(object.last, {2.0f, -1.0f}),
             "released drag delta decays by the configured per-update falloff and moves once");
+    check_view_glide(false);
   } else if (mode == "camera-pan-pointer" || mode == "camera-pan-touch") {
     mouse_held      = mode == "camera-pan-pointer";
     touch_count     = mode == "camera-pan-touch" ? 1 : 0;
