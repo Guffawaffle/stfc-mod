@@ -1463,6 +1463,9 @@ int main()
   Check(!finds_left("LCTRL-F8") && !finds_left("LCTRL+F8"), "joined keys must match one alternative");
   Check(finds_left("LCTRL F8") && finds_left("camera LCTRL F8") && first_match("LCTRL G", save_key),
         "spaced search terms can match different bindings and still prioritize an exact combination");
+  Check(!finds_left("camera -") && !finds_left("camera .") && !finds_left("camera _")
+            && first_match("camera\t-", "shortcuts.zoom_max") && first_match("zoom-max -", "shortcuts.zoom_max"),
+        "standalone separator keys stay required while names can include separators");
   SetSettingsSearchQuery("SHIFT-F14");
   const auto before_binding_save = SettingsSearchRevision();
   Check(CurrentSettingsSearchMatches().empty() && raw_queries == 0,
@@ -1522,6 +1525,30 @@ int main()
   CloseTextEntry();
   Check(!cancelled_save("") && Shortcut::Read(action).alternatives == accepted && save_calls == accepted_saves,
         "Cancel discards the draft and revokes its delayed Save");
+
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Change, 0);
+  Check(dialog->recording() && dialog->replacing(), "selecting a binding records a replacement");
+  dialog->Click(ShortcutCommand::Clear);
+  Check(dialog->bindings() == accepted, "Clear all cannot change the list during recording");
+  dialog->Frame();
+  raw_held[static_cast<int>(unity::KeyCode::F7)] = raw_down[static_cast<int>(unity::KeyCode::F7)] = true;
+  dialog->Frame();
+  raw_held = raw_down = {};
+  const ShortcutList changed_first{"F7", "F8", "SHIFT-F14"};
+  Check(!dialog->recording() && !dialog->replacing() && dialog->bindings() == changed_first
+            && Shortcut::Read(action).alternatives == accepted && save_calls == accepted_saves,
+        "recording a replacement for the first binding preserves the order and only changes the draft");
+  dialog->Click(ShortcutCommand::Clear);
+  dialog->Click(ShortcutCommand::Clear);
+  Check(dialog->bindings().empty() && dialog->can_save() && Shortcut::Read(action).alternatives == accepted,
+        "Clear all stages an empty list without unbinding the live shortcut");
+  dialog->Click(ShortcutCommand::Undo);
+  Check(dialog->bindings() == changed_first, "one Undo reverses Clear all and retains prior staged changes");
+  dialog->Click(ShortcutCommand::Undo);
+  Check(dialog->bindings() == accepted && !dialog->can_save() && !dialog->can_undo() && save_calls == accepted_saves,
+        "Undo also restores the changed binding without writing");
+  CloseTextEntry();
 
   dialog = open_shortcut();
   dialog->Click(ShortcutCommand::Remove, 0);
@@ -1616,10 +1643,9 @@ int main()
         "prepare temporary shortcut editing");
   save_status_override[save_key] = SaveState::SessionOnly; // The actual disk gate has separate integration coverage.
   dialog                         = open_shortcut();
-  dialog->Click(ShortcutCommand::Remove, 1);
-  dialog->Click(ShortcutCommand::Remove, 0);
+  dialog->Click(ShortcutCommand::Clear);
   Check(dialog->bindings().empty() && Shortcut::Read(action).alternatives == pair,
-        "removing every binding leaves the live list intact until Save");
+        "clearing the list leaves the live bindings intact until Save");
   save_shortcut();
   const auto empty = Shortcut::Read(action);
   Check(empty.alternatives.empty(), "Save applies an empty list for this session");
@@ -1727,13 +1753,15 @@ int main()
     Check(replace(action, distinct), "prepare a long list of different shortcuts");
     dialog = open_shortcut();
     Check(!dialog->can_add(), "an oversized list cannot grow");
-    dialog->Click(ShortcutCommand::Remove, 0);
-    Check(dialog->can_add(), "a long list can replace a removed shortcut");
+    dialog->Click(ShortcutCommand::Change, 0);
     dialog->Click(ShortcutCommand::Type);
+    Check(dialog->typing() && dialog->replacing(), "an oversized list can switch from recording to typing a replacement");
+    dialog->Click(ShortcutCommand::Submit, 0, distinct[1]);
+    Check(dialog->typing() && dialog->bindings() == distinct && !dialog->can_undo(),
+          "a duplicate replacement stays in typed entry without changing the draft");
     dialog->Click(ShortcutCommand::Submit, 0, "CTRL-F13");
-    distinct.erase(distinct.begin());
-    distinct.push_back("CTRL-F13");
-    Check(dialog->bindings() == distinct && !dialog->can_add(), "a replacement respects the opening size");
+    distinct.front() = "CTRL-F13";
+    Check(dialog->bindings() == distinct && !dialog->can_add(), "a typed replacement respects the opening size and order");
     save_shortcut();
     Check(Shortcut::Read(action).alternatives == distinct, "Save keeps the rest of the oversized list");
 

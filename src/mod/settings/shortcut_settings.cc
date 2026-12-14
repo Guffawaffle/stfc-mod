@@ -266,6 +266,8 @@ namespace
     { return recording_.has_value(); }
     bool typing() const override
     { return typing_; }
+    bool replacing() const override
+    { return edit_index_ && *edit_index_ < bindings().size(); }
     bool can_restore() const override
     { return !typing() && !recording() && Current() && !draft_.Matches(*editor_.state.default_value()); }
     bool can_undo() const override
@@ -289,28 +291,35 @@ namespace
 
     void Click(ShortcutCommand command, size_t index, std::string_view text) override
     {
+      using enum ShortcutCommand;
       if (!CheckCurrent())
         return;
-      if (command == ShortcutCommand::Stop) {
-        typing_ = false;
+      if (command == Stop) {
+        StopInput();
+      } else if (typing()) {
+        if (command == Submit)
+          StageKey(text);
+        return;
+      } else if (command == Type && (recording() || can_add())) {
+        if (!edit_index_)
+          edit_index_ = bindings().size();
         recording_.reset();
-      } else if (typing() && command == ShortcutCommand::Submit) {
-        Add(text);
-        return;
-      } else if (typing() || recording()) {
-        return;
-      } else if (command == ShortcutCommand::Add && can_add()) {
-        recording_.emplace();
-        return;
-      } else if (command == ShortcutCommand::Type && can_add()) {
         warning_.clear();
         typing_ = true;
         return;
-      } else if (command == ShortcutCommand::Remove) {
+      } else if (recording()) {
+        return;
+      } else if ((command == Add && can_add()) || (command == Change && index < bindings().size())) {
+        edit_index_ = command == Change ? index : bindings().size();
+        recording_.emplace();
+        return;
+      } else if (command == Remove) {
         draft_.Stage(index, std::nullopt);
-      } else if (command == ShortcutCommand::UseDefault) {
+      } else if (command == Clear) {
+        draft_.Restore({});
+      } else if (command == UseDefault) {
         draft_.Restore(*editor_.state.default_value());
-      } else if (command == ShortcutCommand::Undo) {
+      } else if (command == Undo) {
         draft_.Undo();
       }
       CheckConflicts();
@@ -320,10 +329,8 @@ namespace
     {
       if (!recording_ || !CheckCurrent())
         return;
-      if (const auto candidate = recording_->Sample()) {
-        recording_.reset();
-        Add(*candidate);
-      }
+      if (const auto candidate = recording_->Sample())
+        StageKey(*candidate);
     }
 
     bool Save()
@@ -344,37 +351,44 @@ namespace
     }
     void Cancel()
     {
-      recording_.reset();
-      typing_ = false;
+      StopInput();
       draft_.Cancel();
     }
 
   private:
+    void StopInput()
+    {
+      recording_.reset();
+      edit_index_.reset();
+      typing_ = false;
+    }
     bool CheckCurrent()
     {
       if (Current())
         return true;
-      recording_.reset();
-      typing_  = false;
+      StopInput();
       warning_ = "These shortcuts changed. Close and reopen this dialog.";
       return false;
     }
 
-    void Add(std::string_view text)
+    void StageKey(std::string_view text)
     {
+      const auto index = *edit_index_;
+      if (recording())
+        StopInput();
       const auto chord = KeyChord::ParseExact(text);
       if (!chord) {
         warning_ = "Enter one shortcut, like CTRL-F8 or MOUSE4.";
         return;
       }
-      if (draft_.Stage(bindings().size(), chord->Text()) != ShortcutStage::Staged) {
+      if (draft_.Stage(index, chord->Text()) != ShortcutStage::Staged) {
         warning_ = "This shortcut already has those keys.";
         return;
       }
-      typing_ = false;
-      CheckConflicts();
+      StopInput();
+      CheckConflicts(index);
     }
-    void CheckConflicts()
+    void CheckConflicts(std::optional<size_t> edited = std::nullopt)
     {
       warning_.clear();
       invalid_ = false;
@@ -396,22 +410,27 @@ namespace
           }
         }
       }
-      // Show the newly added key first. Existing overlaps remain advisory.
-      for (auto it = bindings().rbegin(); it != bindings().rend(); ++it) {
-        const auto warnings = Overlaps(editor_, *it);
-        if (!warnings.empty()) {
+      // Prioritize the key just edited, even when replacing a key in place.
+      const auto check = [&](const std::string& key) {
+        const auto warnings = Overlaps(editor_, key);
+        if (!warnings.empty())
           warning_ = warnings.front();
-          break;
-        }
-      }
-      if (warning_.empty() && !can_add())
-        warning_ = "Remove a shortcut before adding another.";
+        return !warnings.empty();
+      };
+      if (edited && check(bindings()[*edited]))
+        return;
+      for (auto it = bindings().rbegin(); it != bindings().rend(); ++it)
+        if ((!edited || &*it != &bindings()[*edited]) && check(*it))
+          return;
+      if (!can_add())
+        warning_ = "Remove a key before adding another, or select a key to change it.";
     }
 
     ShortcutEditor&          editor_;
     ShortcutDraft            draft_;
     native::PageVisitToken   visit_;
     std::optional<Recording> recording_;
+    std::optional<size_t>    edit_index_;
     bool                     typing_  = false;
     bool                     invalid_ = false;
     std::string              warning_;

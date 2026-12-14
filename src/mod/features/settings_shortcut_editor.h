@@ -24,14 +24,14 @@ struct SettingsShortcutEditor {
 private:
   static constexpr std::size_t kSlots = 6;
   struct EditorChord {
-    il2cpp::GcHandle box, text, remove;
+    il2cpp::GcHandle box, change, remove;
   };
 
-  bool AddEditorChord(unity::Transform* body, il2cpp::Object* font, std::size_t index);
+  bool AddEditorChord(unity::Transform* body, std::size_t index);
 
   std::array<EditorChord, kSlots> chords;
-  il2cpp::GcHandle                input, message, conflicts, toolbar;
-  il2cpp::GcHandle                add, use_default, undo, stop_recording, type, submit, stop_typing;
+  il2cpp::GcHandle                input, empty, message, conflicts, toolbar;
+  il2cpp::GcHandle                add, use_default, clear, undo, stop_recording, type, submit, stop_typing;
   il2cpp::GcHandle                pager, page_label, previous, next;
   std::size_t                     page = 0, count = 0;
   bool                            typing = false;

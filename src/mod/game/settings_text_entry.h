@@ -146,6 +146,7 @@ struct SettingsTextEntrySurface {
     Cancel,
     AddKeys,
     DefaultKeys,
+    ClearKeys,
     UndoKeys,
     StopRecording,
     TypeKeys,
@@ -153,7 +154,8 @@ struct SettingsTextEntrySurface {
     StopTyping,
     Previous,
     Next,
-    RemoveKey
+    ChangeKey,
+    RemoveKey = ChangeKey + kSlots
   };
   struct ButtonView {
     il2cpp::GcHandle object, control, token;
@@ -161,7 +163,7 @@ struct SettingsTextEntrySurface {
   std::array<ButtonView, RemoveKey + kSlots> buttons;
   struct {
     std::array<il2cpp::GcHandle, kSlots> slots, keys;
-    il2cpp::GcHandle                     entry, empty, help, warning;
+    il2cpp::GcHandle                     entry, empty, help, hint, warning, submit_label;
     size_t                               page = 0, count = 0;
     bool                                 typing = false;
   } shortcut;
@@ -302,9 +304,9 @@ struct SettingsTextEntrySurface {
     Checked<"set_verticalNormalizedPosition", void(float)>(scroll.Get<unity::ScrollRect>(), 1.f);
     Checked<"set_interactable", void(bool)>(buttons[Save].control.Get<unity::Button>(), enabled);
   }
-  void Button(unity::Transform* parent, il2cpp::Object* font, std::size_t index, std::string_view title, float x,
-              float y, const MethodInfo* callback, unity::Vector2 size = {190, 52},
-              unity::Color color = {.18f, .34f, .43f, 1}, float font_size = 24)
+  unity::TMP_Text* Button(unity::Transform* parent, il2cpp::Object* font, std::size_t index, std::string_view title,
+                          float x, float y, const MethodInfo* callback, unity::Vector2 size = {190, 52},
+                          unity::Color color = {.18f, .34f, .43f, 1}, float font_size = 24)
   {
     using namespace settings_text_entry_binding;
     auto child = Object(title, parent);
@@ -315,10 +317,11 @@ struct SettingsTextEntrySurface {
     auto& view   = buttons[index];
     view.object  = std::move(child.root);
     view.control = il2cpp::GcHandle::Strong(button);
-    Label(child.rect, font, "Label", {size.x - 8, size.y - 4}, {0, 0}, font_size, title);
+    auto* label  = Label(child.rect, font, "Label", {size.x - 8, size.y - 4}, {0, 0}, font_size, title);
     view.token = il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsEditorToken>());
     BindClick(button, view.token.Get<SettingsEditorToken>(), callback);
     Checked<"SetActive", void(bool)>(child.object, true);
+    return label;
   }
   void BuildShortcut(unity::Transform* panel, il2cpp::Object* font, const MethodInfo* callback)
   {
@@ -326,33 +329,35 @@ struct SettingsTextEntrySurface {
     constexpr unity::Color blue{.1f, .4f, .65f, 1};
     for (size_t i = 0; i < kSlots; ++i) {
       auto slot = Object("Binding", panel);
-      Layout(slot.rect, {307, 43}, {i % 2 ? 158.f : -158.f, i < 2 ? 133.f : 83.f});
+      Layout(slot.rect, {307, 43}, {i % 2 ? 158.f : -158.f, i < 2 ? 135.f : 90.f});
       Image(slot, {.035f, .09f, .12f, 1});
-      auto* label = Label(slot.rect, font, "Keys", {188, 41}, {-53, 0}, 20, "");
-      Checked<"set_alignment", void(int32_t)>(label, 0x201);
+      shortcut.slots[i] = std::move(slot.root);
+      auto* label = Button(slot.rect, font, ChangeKey + i, "CHANGE", -53, 0, callback, {188, 31}, blue, 20);
       Checked<"set_enableAutoSizing", void(bool)>(label, true);
       Checked<"set_fontSizeMin", void(float)>(label, 12.f);
       Checked<"set_fontSizeMax", void(float)>(label, 20.f);
-      shortcut.slots[i] = std::move(slot.root);
-      shortcut.keys[i]  = il2cpp::GcHandle::Strong(label);
+      shortcut.keys[i] = il2cpp::GcHandle::Strong(label);
       Button(slot.rect, font, RemoveKey + i, "REMOVE", 98, 0, callback, {99, 31}, blue, 17);
     }
     shortcut.empty = il2cpp::GcHandle::Strong(Label(panel, font, "Empty", {610, 65}, {0, 108}, 22, ""));
-    shortcut.help  = il2cpp::GcHandle::Strong(Label(panel, font, "Help", {510, 48}, {0, 34}, 18, ""));
-    auto* warning  = Label(panel, font, "Warning", {620, 44}, {0, -12}, 18, "");
+    shortcut.help  = il2cpp::GcHandle::Strong(Label(panel, font, "Help", {510, 42}, {0, 26}, 18, ""));
+    shortcut.hint  = il2cpp::GcHandle::Strong(Label(panel, font, "Hint", {610, 20}, {0, 57}, 16, ""));
+    auto* warning  = Label(panel, font, "Warning", {620, 44}, {0, -17}, 18, "");
     Checked<"set_color", void(unity::Color)>(warning, unity::Color{1.f, .59f, .34f, 1});
     shortcut.warning = il2cpp::GcHandle::Strong(warning);
-    Button(panel, font, Previous, "<", -286, 34, callback, {48, 36}, blue, 22);
-    Button(panel, font, Next, ">", 286, 34, callback, {48, 36}, blue, 22);
-    Button(panel, font, AddKeys, "ADD KEYS", -210, -60, callback, {196, 40}, blue, 22);
-    Button(panel, font, DefaultKeys, "USE DEFAULT", 0, -60, callback, {196, 40}, blue, 22);
+    Button(panel, font, Previous, "<", -286, 26, callback, {48, 36}, blue, 22);
+    Button(panel, font, Next, ">", 286, 26, callback, {48, 36}, blue, 22);
+    Button(panel, font, AddKeys, "ADD KEYS", -236, -60, callback, {150, 40}, blue, 20);
+    Button(panel, font, DefaultKeys, "USE DEFAULT", -79, -60, callback, {150, 40}, blue, 20);
+    Button(panel, font, ClearKeys, "CLEAR ALL", 79, -60, callback, {150, 40}, blue, 20);
+    Button(panel, font, UndoKeys, "UNDO", 236, -60, callback, {150, 40}, blue, 20);
     // Give each mode its own click targets. A press started before Escape
     // must never become a click on the action that takes its place.
     Button(panel, font, StopRecording, "STOP", -210, -60, callback, {196, 40}, blue, 22);
     Button(panel, font, TypeKeys, "TYPE KEYS", 0, -60, callback, {196, 40}, blue, 22);
-    Button(panel, font, SubmitKeys, "ADD", -210, -60, callback, {196, 40}, blue, 22);
+    shortcut.submit_label = il2cpp::GcHandle::Strong(
+        Button(panel, font, SubmitKeys, "ADD", -210, -60, callback, {196, 40}, blue, 22));
     Button(panel, font, StopTyping, "STOP", 0, -60, callback, {196, 40}, blue, 22);
-    Button(panel, font, UndoKeys, "UNDO", 210, -60, callback, {196, 40}, blue, 22);
     Button(panel, font, Cancel, "CANCEL", -161, -123, callback, {304, 51}, blue, 26);
     Button(panel, font, Save, "SAVE", 161, -123, callback, {304, 51}, {.05f, .61f, .18f, 1}, 26);
   }
@@ -366,19 +371,22 @@ struct SettingsTextEntrySurface {
     auto enable = [&](size_t index, bool enabled) {
       Checked<"set_interactable", void(bool)>(buttons[index].control.Get<unity::Button>(), enabled);
     };
-    const auto&  keys   = dialog.bindings();
+    const auto   size   = dialog.bindings().size();
     const bool   typing = dialog.typing(), recording = dialog.recording(), busy = typing || recording;
-    const size_t last = keys.empty() ? 0 : (keys.size() - 1) / kSlots;
-    if (keys.size() > shortcut.count && shortcut.count)
+    const size_t last   = size ? (size - 1) / kSlots : 0;
+    if (size > shortcut.count && shortcut.count)
       shortcut.page = last;
-    shortcut.count = keys.size();
+    shortcut.count = size;
     shortcut.page  = std::min(shortcut.page, last);
+    const size_t                    first = shortcut.page * kSlots, shown = std::min(size - first, kSlots);
+    std::array<std::string, kSlots> labels;
+    if (!busy && shown)
+      std::copy_n(dialog.bindings().begin() + first, shown, labels.begin());
     for (size_t slot = 0; slot < kSlots; ++slot) {
-      const auto index   = shortcut.page * kSlots + slot;
-      const bool visible = !busy && index < keys.size();
+      const bool visible = !busy && slot < shown;
       Checked<"SetActive", void(bool)>(shortcut.slots[slot].Get<unity::GameObject>(), visible);
       if (visible)
-        set_text(shortcut.keys[slot], keys[index]);
+        set_text(shortcut.keys[slot], labels[slot]);
     }
     Checked<"SetActive", void(bool)>(shortcut.entry.Get<unity::GameObject>(), typing);
     if (typing && !shortcut.typing) {
@@ -387,12 +395,16 @@ struct SettingsTextEntrySurface {
       Checked<"ActivateInputField", void>(input.Get<unity::TMP_InputField>());
     }
     shortcut.typing = typing;
-    set_text(shortcut.empty, recording                 ? "Press the keys you want to add."
-                             : !typing && keys.empty() ? "No keys assigned"
-                                                       : "");
+    if (typing)
+      set_text(shortcut.submit_label, dialog.replacing() ? "CHANGE" : "ADD");
+    set_text(shortcut.empty, recording        ? (dialog.replacing() ? "Press the replacement keys."
+                                                                    : "Press the keys you want to add.")
+                             : !typing && !size ? "No keys assigned"
+                                                : "");
     set_text(shortcut.help, typing      ? "Enter one shortcut, like CTRL-F8 or MOUSE4."
                             : recording ? "Press Esc to stop, or choose Type keys."
                                         : help);
+    set_text(shortcut.hint, !busy && size ? mod_settings::kShortcutEditHint : "");
     set_text(shortcut.warning, dialog.warning());
     auto show = [&](ButtonId index, bool visible) {
       Checked<"SetActive", void(bool)>(buttons[index].object.Get<unity::GameObject>(), visible);
@@ -403,12 +415,15 @@ struct SettingsTextEntrySurface {
     enable(Next, shortcut.page < last);
     show(AddKeys, !busy);
     show(DefaultKeys, !busy);
+    show(ClearKeys, !busy);
+    show(UndoKeys, !busy);
     show(StopRecording, recording);
     show(TypeKeys, recording);
     show(SubmitKeys, typing);
     show(StopTyping, typing);
     enable(AddKeys, dialog.can_add());
     enable(DefaultKeys, !busy && dialog.can_restore());
+    enable(ClearKeys, !busy && size != 0);
     enable(UndoKeys, !busy && dialog.can_undo());
     enable(Save, dialog.can_save());
   }
@@ -417,11 +432,10 @@ struct SettingsTextEntrySurface {
   {
     using enum mod_settings::ShortcutCommand;
     if (dialog.recording()) {
-      if (index == StopRecording || index == TypeKeys) {
+      if (index == StopRecording)
         dialog.Click(Stop);
-        if (index == TypeKeys)
-          dialog.Click(Type);
-      }
+      else if (index == TypeKeys)
+        dialog.Click(Type);
     } else if (dialog.typing()) {
       if (index == SubmitKeys)
         dialog.Click(Submit, 0, Read());
@@ -431,8 +445,12 @@ struct SettingsTextEntrySurface {
       dialog.Click(Add);
     } else if (index == DefaultKeys && dialog.can_restore()) {
       dialog.Click(UseDefault);
+    } else if (index == ClearKeys) {
+      dialog.Click(Clear);
     } else if (index == UndoKeys) {
       dialog.Click(Undo);
+    } else if (index >= ChangeKey && index < RemoveKey) {
+      dialog.Click(Change, shortcut.page * kSlots + index - ChangeKey);
     } else if (index >= RemoveKey && index < RemoveKey + kSlots) {
       dialog.Click(Remove, shortcut.page * kSlots + index - RemoveKey);
     } else if (index == Previous && shortcut.page) {

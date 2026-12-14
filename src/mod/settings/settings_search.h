@@ -95,22 +95,35 @@ public:
     query = StripAsciiWhitespace(query.substr(0, QueryLimit));
     if (query.empty())
       return {};
-    const auto               exact = SearchWords(query);
-    std::vector<std::string> tokens;
-    std::istringstream       input{exact};
-    for (std::string token; input >> token;)
-      tokens.push_back(std::move(token));
-    const auto chord = ChordText(query);
-    auto       terms = StrSplit(query, ' ');
-    for (auto& term : terms)
-      term = ChordText(term);
+    const auto split = [](const std::string& text) {
+      std::vector<std::string> words;
+      std::istringstream       input{text};
+      for (std::string word; input >> word;)
+        words.push_back(std::move(word));
+      return words;
+    };
+    const auto exact  = SearchWords(query);
+    const auto tokens = split(exact);
+    const auto chord  = ChordText(query);
+    struct Term {
+      std::vector<std::string> words;
+      std::string              binding;
+    };
+    std::vector<Term> terms;
+    for (const auto& term : split(std::string(query)))
+      terms.push_back({split(SearchWords(term)), ChordText(term)});
+    // Standalone separator keys must survive the normalization used for names.
+    const bool requires_binding = std::ranges::any_of(terms, [](const Term& term) { return term.words.empty(); });
 
     // Keep single-key searches visible within the result limit. Preserve catalog
     // order within exact names, exact bindings and broader matches.
     std::vector<const SettingsSearchEntry*> result, bound, broad;
     for (const auto& entry : entries_) {
-      bool       found = !tokens.empty()
-                         && std::ranges::all_of(tokens, [&](const auto& token) { return entry.words.contains(token); });
+      const auto matches_words = [&](const std::vector<std::string>& words) {
+        return !words.empty()
+               && std::ranges::all_of(words, [&](const auto& word) { return entry.words.contains(word); });
+      };
+      bool       found = !requires_binding && matches_words(tokens);
       const auto name  = std::string_view(entry.key).substr(entry.key.find('.') + 1);
       if (found
           && (SearchWords(entry.key) == exact || SearchWords(name) == exact || SearchWords(entry.label) == exact)) {
@@ -127,9 +140,10 @@ public:
         }
         // Joined keys match within one alternative. Space-separated words
         // can describe different bindings or the action itself.
-        found = found || std::ranges::all_of(terms, [&](const auto& term) {
-                  return entry.words.contains(term)
-                         || std::ranges::any_of(keys, [&](const auto& key) { return key.contains(term); });
+        found = found || std::ranges::all_of(terms, [&](const Term& term) {
+                  return matches_words(term.words)
+                         || (!term.binding.empty()
+                             && std::ranges::any_of(keys, [&](const auto& key) { return key.contains(term.binding); }));
                 });
       }
       if (found)
