@@ -1669,6 +1669,21 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     report("Not checked", "Check for updates on the selected channel.")
   }
 
+  private func refreshSubscription() {
+    // The game can change the shared preference while the launcher is open.
+    subscription = ModUpdatePreferences.channelSelectionEnabled && UserDefaults.standard.synchronize()
+      ? ModUpdatePreferences.channel() : .release
+  }
+
+  private func mayUsePreview(_ tag: String, channel: ModUpdateChannel) -> Bool {
+    guard channel == .pre, !explicitRepair else { return true }
+    refreshSubscription()
+    guard subscription != .pre else { return true }
+    report("Prerelease updates are off", "Enable Include pre-release or check again for a stable release.",
+      choiceID: ModUpdateMaintenanceChoice.publishedID(tag: tag, channel: channel))
+    return false
+  }
+
   func selectedGameChanged() {
     guard !busy, !installed else { return }
     let oldPreparation = prepared
@@ -1808,9 +1823,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
 
   func check(gameApp: URL?, unifiedLauncher: Bool = false) async {
     guard !busy, !installed else { return }
-    // The game can change this preference in another process while the launcher is open.
-    subscription = ModUpdatePreferences.channelSelectionEnabled && UserDefaults.standard.synchronize()
-      ? ModUpdatePreferences.channel() : .release
+    refreshSubscription()
     busy = true; defer { busy = false; progress = nil }
     cancelRequested = false
     checkSucceeded = false
@@ -1860,6 +1873,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
 
   func download() async {
     guard !busy, !installed, let candidate else { return }
+    guard mayUsePreview(candidate.tag, channel: candidate.channel) else { return }
     let choiceID = ModUpdateMaintenanceChoice.publishedID(tag: candidate.tag, channel: candidate.channel)
     busy = true; defer { busy = false; progress = nil }
     cancelRequested = false
@@ -1924,6 +1938,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       return
     }
     guard canApply, let prepared, let original, let originalBundleHash, let target else { return }
+    guard mayUsePreview(prepared.release.tag, channel: prepared.release.channel) else { return }
     busy = true; defer { busy = false }
     report("Installing…", "Installing the verified launcher.")
     do {
