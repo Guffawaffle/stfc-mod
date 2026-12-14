@@ -37,9 +37,11 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1039,6 +1041,11 @@ struct StoreSearchCard {
   BundleBucket* group = nullptr;
 };
 
+struct EventStoreOfferMatches {
+  il2cpp::List<Bundle*>* source = nullptr;
+  std::vector<Bundle*>   offers;
+};
+
 StoreSearchCard ReadStoreSearchCard(il2cpp::Object* item, bool event_store)
 {
   if (!item)
@@ -1056,24 +1063,33 @@ std::string_view StoreSearchTitle(const StoreSearchCard& card)
   return card.offer ? StoreCardName(card.offer) : std::string_view{};
 }
 
-// An unavailable title keeps the row visible but cannot establish that the list is searchable.
-std::optional<bool> StoreCardMatches(const StoreSearchCard& card, std::string_view query)
+// A row with no readable group or offer title stays visible but cannot establish that the list is searchable.
+std::optional<bool> StoreCardMatches(const StoreSearchCard& card, std::string_view query,
+                                     EventStoreOfferMatches* expanded = nullptr)
 {
   const auto title = StoreSearchTitle(card);
-  if (!title.empty() && (query.empty() || SearchMatches(title, query)))
+  bool       matched = !title.empty() && (query.empty() || SearchMatches(title, query));
+  if (matched && !expanded)
     return true;
   bool has_title = !title.empty();
   if (card.group) {
-    for (auto* offer : il2cpp::Items(card.group->Bundles())) {
+    auto* bundles = card.group->Bundles();
+    for (auto* offer : il2cpp::Items(bundles)) {
       const auto name = offer ? StoreCardName(offer) : std::string_view{};
       if (name.empty())
         continue;
-      if (query.empty() || SearchMatches(name, query))
-        return true;
       has_title = true;
+      if (query.empty() || SearchMatches(name, query)) {
+        if (!expanded)
+          return true;
+        matched = true;
+        if (!expanded->source)
+          expanded->source = bundles;
+        expanded->offers.push_back(offer);
+      }
     }
   }
-  return has_title ? std::optional{false} : std::nullopt;
+  return has_title ? std::optional{matched} : std::nullopt;
 }
 
 bool HasEventStoreTitles(ShopListScrollerViewController* store)
@@ -1085,6 +1101,31 @@ bool HasEventStoreTitles(ShopListScrollerViewController* store)
     if (StoreCardMatches(ReadStoreSearchCard((*data)[index], true), {}).value_or(false))
       return true;
   return false;
+}
+
+il2cpp::GcHandle BuildEventStoreOfferCards(ShopListScrollerViewController* store, const EventStoreOfferMatches& matches,
+                                           std::unordered_set<int64_t> existing_ids)
+{
+  if (!matches.source)
+    return {};
+  auto  input  = il2cpp::GcHandle::Strong(matches.source->GetRange(0, 0));
+  auto* offers = input.Get<il2cpp::List<Bundle*>>();
+  if (!offers)
+    return {};
+  for (auto* offer : matches.offers) {
+    const int64_t id = offer->BundleId();
+    if (id != 0 && existing_ids.insert(id).second && !offers->TryCall<"Add", void(Bundle*)>(offer))
+      return {};
+  }
+  if (offers->Count() == 0)
+    return {};
+  // The native factory applies store eligibility rules and creates normal offer contexts.
+  const auto found  = TryBuildShopOfferCards(offers);
+  auto       result = il2cpp::GcHandle::Strong(found ? found.value : nullptr);
+  auto*      cards  = result.Get<il2cpp::List<il2cpp::Object*>>();
+  if (!cards || (cards->Count() > 0 && !store->PrepareSearchOfferCards(cards)))
+    return {};
+  return result;
 }
 
 std::optional<bool> OrderEventStoreResults(il2cpp::List<il2cpp::Object*>* cards, int32_t count,
@@ -1110,7 +1151,7 @@ std::optional<bool> OrderEventStoreResults(il2cpp::List<il2cpp::Object*>* cards,
     return false;
   // Only offer and bucket cards exchange slots. Other cards keep their positions.
   std::stable_partition(results.begin(), results.end(), offer_first);
-  // The original managed list keeps all cards alive while the copy's slots are overwritten.
+  // Root the native cards while overwriting slots. The caller roots the newly built offer cards.
   auto source_root = il2cpp::GcHandle::Strong(source);
   if (!source_root)
     return {};
@@ -1123,8 +1164,7 @@ std::optional<bool> OrderEventStoreResults(il2cpp::List<il2cpp::Object*>* cards,
   return true;
 }
 
-// Regenerates the cards from a copy of what the store put in its grid, without the cards that do not match. The
-// store's own list is left whole.
+// Build the visible search results from a copy of the native list.
 bool FilterStore(ShopListScrollerViewController* store, std::string_view query, bool event_store)
 {
   auto* list  = store->bundleScroller();
@@ -1138,20 +1178,43 @@ bool FilterStore(ShopListScrollerViewController* store, std::string_view query, 
   auto* kept = copy.Get<il2cpp::List<il2cpp::Object*>>();
   if (!kept || kept->Count() != count)
     return false;
-  for (int32_t index = count - 1; index >= 0; --index) {
-    const auto card = ReadStoreSearchCard((*kept)[index], event_store);
-    if (!StoreCardMatches(card, query).value_or(true))
-      kept->RemoveAt(index);
+  std::string event_terms;
+  if (event_store) {
+    event_terms = query;
+    std::ranges::replace(event_terms, '/', ' ');
   }
-  const int32_t remaining     = kept->Count();
-  const bool    order_results = event_store && !StripAsciiWhitespace(SearchText(query)).empty();
-  const auto    reordered     = order_results ? OrderEventStoreResults(kept, remaining, shown) : std::optional{false};
+  const auto                  match_query   = event_store ? std::string_view(event_terms) : query;
+  const bool                  order_results = event_store && !StripAsciiWhitespace(SearchText(match_query)).empty();
+  EventStoreOfferMatches      expanded;
+  std::unordered_set<int64_t> visible_offer_ids;
+  std::vector<int32_t>        remove;
+  for (int32_t index = 0; index < count; ++index) {
+    const auto card = ReadStoreSearchCard((*kept)[index], event_store);
+    const auto matches = StoreCardMatches(card, match_query, order_results ? &expanded : nullptr);
+    if (!matches.value_or(true))
+      remove.push_back(index);
+    else if (order_results && card.offer)
+      visible_offer_ids.insert(card.offer->BundleId());
+  }
+  for (int32_t index : remove | std::views::reverse)
+    kept->RemoveAt(index);
+  if (kept->Count() != count - static_cast<int32_t>(remove.size()))
+    return false;
+
+  // Retain matching groups, even if the native factory declines to display one of their offers directly.
+  auto       promoted = BuildEventStoreOfferCards(store, expanded, std::move(visible_offer_ids));
+  const auto added    = il2cpp::Items(promoted.Get<il2cpp::List<il2cpp::Object*>>());
+  for (auto* item : added)
+    if (!kept->TryCall<"Add", void(il2cpp::Object*)>(item))
+      return false;
+  const int32_t remaining = kept->Count();
+  const auto    reordered = order_results ? OrderEventStoreResults(kept, remaining, shown) : std::optional{false};
   if (!reordered)
     return false;
   if (ModSessionSuspended() || !IsCurrentStoreList(store) || !Config::Get().ui.store_search || query != store_query
       || store->bundleScroller() != list || !unity::Alive(list) || list->data() != shown)
     return false;
-  return (remaining == count && !*reordered) || list->ClearAndGenerateContents(store, kept);
+  return (remove.empty() && added.empty() && !*reordered) || list->ClearAndGenerateContents(store, kept);
 }
 
 // Use local coordinates in the field's parent so the placement anchor can be another part of the same view.

@@ -287,10 +287,23 @@ struct ShopListScrollerViewController : il2cpp::Object {
   // Sorts the store's offers again and regenerates the cards; `instant` skips their entry animation.
   void RegenerateSortedBundles(bool instant)
   { Call<"RegenerateSortedBundles", void(bool)>(instant); }
+
+  // These native routines write to the contexts, so supply only the newly created offer cards.
+  bool PrepareSearchOfferCards(il2cpp::Object* contexts)
+  {
+    return TryCall<"SetBundlesInstantAnimation", void(bool, il2cpp::Object*)>(true, contexts)
+           && TryCall<"SetBundleClaimSemaphoreIdentifiers", void(il2cpp::Object*)>(contexts);
+  }
 };
 
-// Shows the shop's reveal sequences and offer popups. Only hooked.
+// The shop's offer catalog, reveal sequences, and popups.
 using ShopSceneManager = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "ShopSceneManager">;
+
+inline auto TryBuildShopOfferCards(il2cpp::List<Bundle*>* offers)
+{
+  return ShopSceneManager::TryCall<"GetBundleContexts",
+                                   il2cpp::List<il2cpp::Object*>*(il2cpp::Object*, il2cpp::Object*)>(offers, nullptr);
+}
 
 // The forbidden tech inventory tiles and the large selected-item panel.
 struct ForbiddenTechInventoryItemWidget : Widget<InventoryItem> {
