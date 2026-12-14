@@ -967,6 +967,7 @@ auto_confirm_discovery = true
 auto_open_bulk_claim_flyout = false
 
 # Check for Community Mod updates in the background on published downstream builds.
+# Stable checks run daily. Include pre-release changes the interval to one hour.
 # Settings → Mod Settings → Updates can also check on demand.
 check_for_mod_updates = false
 # Windows: Mod Settings → Updates → Include pre-release uses "pre" when on and "release" when off.

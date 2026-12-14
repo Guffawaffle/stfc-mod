@@ -144,9 +144,11 @@ The legacy v1 feed remains separate. This lets older clients update through
 Players can check from **Settings → Mod Settings → Updates**. By default,
 the updater offers stable releases. Turn on **Include pre-release** to
 also check for signed previews. The Mac launcher and the in-game Updates
-menu share this preference.
+menu share this preference. With **Check automatically** enabled in the game,
+the updater checks once a day for stable releases or once an hour with
+**Include pre-release** on.
 
-Manual and optional daily checks require a higher logical version than the
+Normal update checks require a higher logical version than the
 installed version and a publication time at least as recent as the installed
 release. A final release can replace a preview of the same base version when
 it meets both conditions. Turning previews off keeps the installed version

@@ -1775,6 +1775,8 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       throw ModUpdateFailure("This test launcher can show releases. Install a signed Release or Pre launcher to use normal updates.")
     }
     try ModUpdateSystem.writableSelf(app)
+    original = try ModUpdateFileIdentity(app)
+    originalBundleHash = try ModUpdateSystem.bundleHash(app)
     if !explicitRepair {
       let currentInfo = try ModUpdateSystem.info(app)
       for key in ["STFCReleaseTag", "STFCBuildChannel", "STFCSourceCommit", "STFCBuildRunID"] {
@@ -1784,8 +1786,6 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
         }
       }
     }
-    original = try ModUpdateFileIdentity(app)
-    originalBundleHash = try ModUpdateSystem.bundleHash(app)
     let repairing = explicitRepair
     let currentApp = app
     trustedTeam = try await Task.detached { try ModUpdateSystem.baselinePublisher(currentApp, explicitRepair: repairing) }.value

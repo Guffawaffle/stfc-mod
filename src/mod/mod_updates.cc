@@ -44,7 +44,6 @@ namespace
   using namespace std::chrono_literals;
 
   constexpr auto release_url = "https://github.com/Guffawaffle/stfc-mod/releases/tag/";
-  constexpr auto check_interval = 24h;
   constexpr auto startup_delay  = 30s;
   constexpr auto state_key      = "mod_update_checks";
   constexpr auto settings_page  = "community_mod.settings";
@@ -453,7 +452,7 @@ namespace
     const auto stamp = last->get<int64_t>();
     if (stamp <= 0 || stamp > now)
       return {};
-    return std::max(0s, check_interval - std::chrono::seconds(now - stamp));
+    return std::max(0s, AutomaticCheckInterval(subscription) - std::chrono::seconds(now - stamp));
   }
 
   nlohmann::json& ChannelState(nlohmann::json& state, std::string_view channel)
@@ -499,7 +498,7 @@ namespace
         remaining = UntilDue(*saved, subscription, installed, now);
       }
 
-      // Claim the daily attempt before issuing the GET across processes for this profile.
+      // Claim the scheduled attempt before issuing the GET across processes for this profile.
       if (remaining == 0s) {
         mod_state::Update([&](nlohmann::json& state) {
           remaining = UntilDue(state, subscription, installed, now);
@@ -546,7 +545,8 @@ namespace
     auto& state = State();
     if (state.pending.valid() || !Installed())
       return;
-    state.next_check = Clock::now() + check_interval;
+    const auto subscription = SelectedChannel();
+    state.next_check = Clock::now() + AutomaticCheckInterval(subscription);
     try {
       // A check can start while the background writer still owns the latest toggle edit.
       const auto save           = mod_state::Status(mod_state::Group::UpdateIgnore);
@@ -558,7 +558,7 @@ namespace
       state.pending_generation  = state.subscription_generation;
       state.force_check         = false;
       state.pending =
-          mod_tasks::RunBackground([installed = *Installed(), subscription = SelectedChannel(), automatic,
+          mod_tasks::RunBackground([installed = *Installed(), subscription, automatic,
                                     stop = state.stop.get_token(), session_ignore = std::move(session_ignore)] {
             return Check(installed, subscription, automatic, stop, session_ignore);
           });

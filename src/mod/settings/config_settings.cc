@@ -1085,7 +1085,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
   ignore_update.save_status = [](bool) { return mod_updates::IgnoreSaveStatus(); };
   catalog.AddBoolean(update_more, *Keep<BooleanSetting>(std::move(ignore_update)), mod_updates::IgnoreAvailable);
   BOOL("updates", ui, check_for_mod_updates, "Check automatically", mod_updates::Available, Live,
-       "Check GitHub once a day for a newer Community Mod version on your selected update channel.");
+       mod_updates::kChannelSelectionEnabled
+           ? "Check for a newer Community Mod version once a day, or once an hour with Include pre-release on."
+           : "Check for a newer Community Mod version once a day.");
   BOOL("galaxy", graphics, galaxy_extended_selection, "Extended system selection", galaxy_controls::SelectionAvailable,
        Live, "Extend supported Far-tier Galaxy selection.");
   Boolean(catalog, "community_mod.galaxy", "graphics", "galaxy_station_housing", "Station housing",

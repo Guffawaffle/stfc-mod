@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+
 namespace mod_updates
 {
 enum class Channel { Release, Pre, Dev };
@@ -14,4 +16,7 @@ inline constexpr bool kChannelSelectionEnabled =
 
 inline constexpr Channel EffectiveUpdateSubscription(Channel requested)
 { return kChannelSelectionEnabled || requested == Channel::Dev ? requested : Channel::Release; }
+
+inline constexpr std::chrono::hours AutomaticCheckInterval(Channel subscription)
+{ return std::chrono::hours{subscription == Channel::Pre ? 1 : 24}; }
 } // namespace mod_updates

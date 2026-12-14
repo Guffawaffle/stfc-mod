@@ -11,6 +11,9 @@ int main()
   static_assert(EffectiveUpdateSubscription(Channel::Dev) == Channel::Dev);
   static_assert(EffectiveUpdateSubscription(Channel::Pre)
                 == (kChannelSelectionEnabled ? Channel::Pre : Channel::Release));
+  static_assert(AutomaticCheckInterval(Channel::Release) == std::chrono::hours{24});
+  static_assert(AutomaticCheckInterval(Channel::Pre) == std::chrono::hours{1});
+  static_assert(AutomaticCheckInterval(Channel::Dev) == std::chrono::hours{24});
   constexpr auto index   = R"({"schema":1,"channels":{
     "release":"v1.1.9.5-guffa.10",
     "pre":"v1.1.9.5-guffa.8",
