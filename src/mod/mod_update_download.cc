@@ -101,7 +101,12 @@ namespace
   enum class UpdateWork { Download, Restore, Install, Restart, Manage };
 
   struct UpdateOfferUnverified : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    uint64_t generation;
+    explicit UpdateOfferUnverified(uint64_t offered_generation)
+        : std::runtime_error("The offered release could not be verified. Check for updates again.")
+        , generation(offered_generation)
+    {
+    }
   };
 
   struct UpdateResult {
@@ -238,15 +243,16 @@ namespace
     if (offered_tag && !installed)
       return;
     const auto channel = SelectedChannel();
+    const auto generation = ReleaseGeneration();
     StartWork(UpdateWork::Download, "Downloading…", "Downloading and verifying the signed mod package.",
-              [offered_tag = std::move(offered_tag), channel, installed] {
+              [offered_tag = std::move(offered_tag), channel, generation, installed] {
                 if (offered_tag) {
                   const auto verified =
                       VerifyPublishedOffer(*offered_tag, *installed, channel, [](std::string_view tag, Channel track) {
                         return FetchPublication(tag, track);
                       });
                   if (!verified)
-                    throw UpdateOfferUnverified("The offered release could not be verified. Check for updates again.");
+                    throw UpdateOfferUnverified(generation);
                   return StageRelease(*offered_tag, *verified, installed);
                 }
 
@@ -669,8 +675,10 @@ void DownloadFrame()
     SetDownloadStatus("Download complete", std::move(completed.details));
 #endif
   } catch (const UpdateOfferUnverified& error) {
-    InvalidateUpdateOffer();
-    SetDownloadStatus("Update offer could not be verified", error.what());
+    if (InvalidateUpdateOffer(error.generation))
+      SetDownloadStatus("Update offer could not be verified", error.what());
+    else
+      SetDownloadStatus({});
   } catch (const std::exception& error) {
     SetDownloadStatus(
 #if _WIN32

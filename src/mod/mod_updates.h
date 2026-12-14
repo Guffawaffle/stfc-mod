@@ -25,7 +25,7 @@ std::string_view InstalledVersion();
 std::string      Status();
 std::string      AvailableTag();
 std::string      AvailableVersion();
-void             InvalidateUpdateOffer();
+bool             InvalidateUpdateOffer(uint64_t generation);
 bool             HasRelease();
 void             ViewRelease();
 // Manual science study. Download never changes the installed mod or closes the game.

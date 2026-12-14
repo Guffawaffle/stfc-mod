@@ -2249,7 +2249,7 @@ struct ModUpdatePanel: View {
     }
     Task { @MainActor in
       if update.candidate?.tag != choice.tag || update.candidate?.channel != choice.channel
-        || (!selectedHistoryID.isEmpty && !update.explicitRepair) {
+        || (!selectedHistoryID.isEmpty && !update.explicitRepair && !update.inspected) {
         await update.selectRelease(choice.tag)
       }
       guard selectedChoice?.id == choice.id, update.candidate?.tag == choice.tag,

@@ -683,12 +683,16 @@ std::string AvailableTag()
 std::string AvailableVersion()
 { return HasRelease() ? State().result.tag.substr(1) : std::string{}; }
 
-void InvalidateUpdateOffer()
+bool InvalidateUpdateOffer(uint64_t generation)
 {
+  SyncSubscription();
   auto& state        = State();
+  if (generation != state.release_generation)
+    return false;
   state.result       = {CheckStatus::Idle, {}};
   state.check_failed = true;
   ++state.release_generation;
+  return true;
 }
 
 void ViewRelease()
