@@ -1842,10 +1842,8 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       checkedTag = selection.tag
       let manifestURL = URL(string: "https://github.com/Guffawaffle/stfc-mod/releases/download/\(selection.tag)/release-manifest.json")!
       let update = try ModUpdateCandidate.read(await metadata(manifestURL), tag: selection.tag, channel: selection.channel)
+      try await captureCurrentBinding(gameApp: gameApp)
       candidate = update
-      do {
-        try await captureCurrentBinding(gameApp: gameApp)
-      } catch { applyProblem = error.localizedDescription; trustedTeam = nil }
       let choiceID = ModUpdateMaintenanceChoice.publishedID(tag: update.tag, channel: update.channel)
       report("Update available · \(ModUpdateCandidate.displayTag(update.tag, channel: update.channel))",
         "Download to verify the complete launcher before installing.", choiceID: choiceID)
