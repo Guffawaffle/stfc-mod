@@ -69,6 +69,7 @@ struct UiScaleGameObject {
   unity::Transform*    transform = nullptr;
   il2cpp::ArrayObject* scrollers = nullptr;
   unity::Canvas*       canvas    = nullptr;
+  Il2CppString*        name      = nullptr;
 };
 struct UiScalePipObject {
   Il2CppObject       header;
@@ -119,6 +120,7 @@ struct UiScaleRectObject {
   bool                   dynamic_rect   = false;
   float*                 applied_factor = nullptr;
   unity::Vector2         position{};
+  unity::GameObject*     object = nullptr;
 };
 struct UiScaleDockResizerObject {
   Il2CppObject   header;
@@ -260,6 +262,10 @@ unity::GameObject* UiScaleLoadedObject(FleetMeshSelector* selector, const Method
 { return reinterpret_cast<UiScaleSelectorObject*>(selector)->object; }
 unity::Transform* UiScaleObjectTransform(unity::GameObject* object, const MethodInfo*)
 { return reinterpret_cast<UiScaleGameObject*>(object)->transform; }
+Il2CppString* UiScaleObjectName(unity::GameObject* object, const MethodInfo*)
+{ return reinterpret_cast<UiScaleGameObject*>(object)->name; }
+unity::GameObject* UiScaleTransformObjectOwner(unity::Transform* transform, const MethodInfo*)
+{ return reinterpret_cast<UiScaleRectObject*>(transform)->object; }
 unity::Transform* UiScaleCanvasTransform(unity::Component* canvas, const MethodInfo*)
 { return reinterpret_cast<UiScaleCanvasObject*>(canvas)->transform; }
 Il2CppString* UiScaleCanvasName(CanvasController* canvas, const MethodInfo*)
@@ -434,6 +440,12 @@ void UiScaleNativeCases(std::string_view mode)
   auto& object_transform = AddMethod(game_object_class, "get_transform",
                                      reinterpret_cast<void*>(&UiScaleObjectTransform), T(transform_class), {});
   AddProperty(game_object_class, "transform", &object_transform);
+  auto& object_name =
+      AddMethod(game_object_class, "get_name", reinterpret_cast<void*>(&UiScaleObjectName), T(string_class), {});
+  AddProperty(game_object_class, "name", &object_name);
+  auto& transform_object = AddMethod(transform_class, "get_gameObject",
+                                     reinterpret_cast<void*>(&UiScaleTransformObjectOwner), T(game_object_class), {});
+  AddProperty(transform_class, "gameObject", &transform_object);
   const MethodInfo* get_scale = nullptr;
   if (!missing_local) {
     auto& getter =
@@ -1066,10 +1078,69 @@ void UiScaleNativeCases(std::string_view mode)
     scale_hud(1.2f);
     Require(has_width(510, 612), "the next HUD change preserves the configured startup width");
 
+    UiScaleRectObject chat_rect{{{&rect_transform_class.klass}}};
+    chat_rect.parent          = reinterpret_cast<unity::Transform*>(&dock);
+    chat_rect.transform.scale = {1, 1, 1};
+    chat_rect.dynamic_rect    = true;
+    frame_object.name         = InstantWarpString("SideFrame");
+    dock.object               = frame.object;
+    UiScaleCanvasObject chat{{&canvas_class.klass},
+                             InstantWarpString("MainChatScreen_Canvas"),
+                             reinterpret_cast<unity::Transform*>(&chat_rect)};
+    CanvasController_Show_Hook([](auto*, int32_t, bool) {}, reinterpret_cast<CanvasController*>(&chat), 0, true);
+    const auto chat_size      = [&] { return chat_rect.transform.scale.x * scaler.applied_factor; };
+    const auto chat_fits_dock = [&] {
+      auto* chat_transform = reinterpret_cast<unity::RectTransform*>(&chat_rect);
+      return UiScaleNear(UiScaleBounds(chat_transform, nullptr).width * chat_size(),
+                         UiScaleBounds(dock_rect, nullptr).width * scaler.applied_factor);
+    };
+    settings.ui_scale_menu = settings.ui_scale;
+    update();
+    Require(UiScaleNear(chat_size(), 1.2f) && chat_fits_dock(), "docked chat starts at the HUD size");
+
+    const auto before_step      = settings.ui_scale_step;
+    const auto before_installed = ui_scale_installed;
+    const auto chat_saves       = fleet_native_save_calls;
+    settings.ui_scale_step      = .05f;
+    ui_scale_installed          = true;
+    AdjustUiSideChatScale(true);
+    update();
+    Require(UiScaleNear(settings.ui_scale_side_chat, 1.65f) && fleet_native_save_calls == chat_saves + 1
+                && fleet_native_saved_key == "ui_scale_side_chat" && UiScaleNear(chat_size(), 1.2375f)
+                && chat_fits_dock() && has_width(510, 612),
+            "the first side chat step starts from the applied HUD size and keeps the dock anchors and width");
+    settings.ui_scale_side_chat = 2.0f;
+    update();
+    Require(UiScaleNear(chat_size(), 1.5f) && chat_fits_dock() && has_width(510, 612),
+            "side chat scales independently even when Menu and HUD match");
+    scale_hud(1.0f);
+    Require(UiScaleNear(chat_size(), 1.5f) && chat_fits_dock() && has_width(510, 510),
+            "a custom chat scale survives an independent HUD change");
+
+    chat_rect.parent       = reinterpret_cast<unity::Transform*>(&root);
+    settings.ui_scale_menu = 1.35f;
+    CanvasController_Show_Hook([](auto*, int32_t, bool) {}, reinterpret_cast<CanvasController*>(&chat), 0, true);
+    update();
+    Require(UiScaleNear(chat_size(), 1.35f), "the same chat canvas follows Menu after moving to full-screen chat");
+    chat_rect.parent = reinterpret_cast<unity::Transform*>(&dock);
+    RefreshCanvasUiScales();
+    Require(UiScaleNear(chat_size(), 1.5f) && chat_fits_dock(), "docking the canvas again restores its chat size");
+    settings.ui_scale_side_chat = 1.8f;
+    RefreshCanvasUiScales();
+    Require(UiScaleNear(chat_size(), 1.35f) && ui_scale_scroller_refreshes.empty(),
+            "docked chat scales without queuing a menu scroller refresh after a reparent without Show");
+    settings.ui_scale_side_chat = 0.0f;
+    settings.ui_scale_menu      = settings.ui_scale;
+    update();
+    Require(UiScaleNear(chat_size(), 1.0f) && UiScaleNear(chat_rect.delta, {}) && chat_fits_dock(),
+            "returning to Follow HUD restores the original chat geometry with both preferences equal");
+
     screen.frames          = nullptr;
-    ui_scale_dock_width    = {};
     settings.ui_scale_menu = before_menu;
+    settings.ui_scale_step = before_step;
     ui_scale_fixture_dpi   = before_dpi;
+    ui_scale_installed     = before_installed;
+    ResetUiScaleState();
     scale_hud(before_hud);
   }
   const auto stretched = UiScaleViewportDelta({0, 0}, {1600, 900}, {0, 0}, {1, 1}, .5f);

@@ -1093,6 +1093,7 @@ int main()
   const ScaleControl scale_controls[]{
       {"graphics.ui_scale", 0, 2, 0, "0"},
       {"graphics.ui_scale_menu", 0, 2, 0, "0"},
+      {"graphics.ui_scale_side_chat", 0, 2, 0, "Follow HUD"},
       {"graphics.ui_scale_ship", .05f, 20, 1, "1× (100%)"},
       {"graphics.ui_scale_ship_icon", .05f, 20, 1, "1× (100%)"},
       {"graphics.ui_scale_ship_label", 0, 20, 0, "Follow HUD"},

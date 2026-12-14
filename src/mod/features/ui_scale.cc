@@ -1,5 +1,6 @@
 // [graphics] ui_scale and ui_scale_menu independently size the HUD and menus. Zero uses native scaling.
-// Map target cards and docked chat are part of the HUD. ui_scale_ship and ui_scale_ship_icon size hulls and fleet pips.
+// Map target cards follow the HUD; ui_scale_side_chat can override docked chat size.
+// ui_scale_ship and ui_scale_ship_icon size hulls and fleet pips.
 // ui_scale_ship_label overrides the HUD size for ship nameplates when positive.
 
 #include "config.h"
@@ -243,6 +244,13 @@ float UiScaleRenderFactor(float setting, float native, float dpi)
   return std::isnan(factor) ? 1.0f : std::clamp(factor, 0.1f, 5.0f);
 }
 
+float SideChatScaleFactor()
+{
+  if (ui_scale_native_factor <= 0.0f)
+    return ui_scale_hud_factor;
+  return UiScaleRenderFactor(Config::Get().graphics.ui_scale_side_chat, ui_scale_hud_factor, ui_scale_native_factor);
+}
+
 struct UiScaleDockLayout {
   il2cpp::GcHandle frame, rect;
   float            width, root_width, drag_request;
@@ -333,6 +341,12 @@ unity::Vector2 UiScaleViewportDelta(unity::Vector2 native_delta, unity::Vector2 
           native_delta.y + ((anchor_max.y - anchor_min.y) * parent_size.y + native_delta.y) * inverse};
 }
 
+bool IsDockedChatParent(unity::Transform* parent)
+{
+  auto* object = parent ? parent->gameObject() : nullptr;
+  return object && object->NameIs("SideFrame");
+}
+
 bool IsHudScaleCanvas(CanvasController* canvas, unity::RectTransform* rect)
 {
   const auto name = il2cpp::ToUtf8(canvas->name());
@@ -346,12 +360,7 @@ bool IsHudScaleCanvas(CanvasController* canvas, unity::RectTransform* rect)
           || context->Is<NavigationInteractionUIContext>()))
     return true;
   // The same chat screen is used fullscreen and docked. Only its native side-frame placement is part of the HUD.
-  if (name == "MainChatScreen_Canvas") {
-    auto* parent = rect->parent();
-    auto* object = parent ? parent->gameObject() : nullptr;
-    return object && object->NameIs("SideFrame");
-  }
-  return false;
+  return name == "MainChatScreen_Canvas" && IsDockedChatParent(rect->parent());
 }
 
 // Known absence is ID zero; unavailable observations stay distinct from a hidden or passive canvas.
@@ -413,11 +422,14 @@ void ApplyCanvasUiScale(CanvasUiScaleState& state, bool allow_hidden = false)
     for (const auto& other : ui_scale_canvases)
       if (&other != &state && other.transform.Get() == ancestor)
         inherited *= other.ratio;
-  auto*      parent_object = state.side_chat ? parent->gameObject() : nullptr;
-  const auto hud           = state.side_chat ? parent_object && parent_object->NameIs("SideFrame") : state.hud;
-  const auto desired       = hud ? ui_scale_hud_factor : ui_scale_menu_factor;
-  const auto ratio         = desired / ui_scale_hud_factor / inherited;
-  const bool compensated   = state.ratio != 1.0f;
+  float desired = state.hud ? ui_scale_hud_factor : ui_scale_menu_factor;
+  if (state.side_chat) {
+    // Chat can move between frames without Show. Keep scroller classification aligned with its placement.
+    state.hud = IsDockedChatParent(parent);
+    desired   = state.hud ? SideChatScaleFactor() : ui_scale_menu_factor;
+  }
+  const auto ratio       = desired / ui_scale_hud_factor / inherited;
+  const bool compensated = state.ratio != 1.0f;
   if (!std::isfinite(ratio) || ratio <= 0.0f || (ratio == 1.0f && !compensated))
     return;
   const auto scale  = rect->TryCall<"get_localScale", unity::Vector3>();
@@ -511,9 +523,12 @@ CanvasController* NavigationEntityScaleCanvas()
 
 void RefreshCanvasUiScales(CanvasController* opening = nullptr)
 {
-  const bool split       = !UiScaleNear(ui_scale_hud_factor, ui_scale_menu_factor);
-  const auto needs_scale = [split](const CanvasUiScaleState& state) { return split || state.ratio != 1.0f; };
-  if (!split && std::ranges::none_of(ui_scale_canvases, needs_scale))
+  const bool menu_split  = !UiScaleNear(ui_scale_hud_factor, ui_scale_menu_factor);
+  const bool chat_split  = !UiScaleNear(ui_scale_hud_factor, SideChatScaleFactor());
+  const auto needs_scale = [menu_split, chat_split](const CanvasUiScaleState& state) {
+    return menu_split || (chat_split && state.side_chat) || state.ratio != 1.0f;
+  };
+  if (!menu_split && std::ranges::none_of(ui_scale_canvases, needs_scale))
     return;
 
   // The navigation owner can display name and level plates while its controller still reports hidden.
@@ -1214,6 +1229,23 @@ void AdjustUiShipLabelScale(bool up)
   graphics.ui_scale_ship_label = next;
   spdlog::info("[ShipLabelScale] {} -> {} (asked {})", change.previous, change.value, change.requested);
   ShipLabelScaleFrame();
+}
+
+void AdjustUiSideChatScale(bool up)
+{
+  if (!ui_scale_installed || ui_scale_native_factor <= 0.0f || ui_scale_hud_factor <= 0.0f)
+    return;
+  auto& graphics = Config::Get().graphics;
+  // Start a new override from the displayed HUD size in units of the game's native scale.
+  auto next = graphics.ui_scale_side_chat;
+  if (next == 0.0f)
+    next = ui_scale_hud_factor / ui_scale_native_factor;
+  const auto change = gameplay_settings::AdjustScale(next, graphics.ui_scale_step, up,
+                                                     gameplay_settings::Scale::SideChat, SaveUiScaleValue);
+  if (!change.applied)
+    return;
+  graphics.ui_scale_side_chat = next;
+  spdlog::info("[UiScale] side chat scale {} -> {} (asked {})", change.previous, change.value, change.requested);
 }
 
 void UiScaleChatWidthInitialized()

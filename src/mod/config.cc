@@ -956,6 +956,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   auto& g = graphics;
   r.Read("graphics", "ui_scale", g.ui_scale);
   r.Read("graphics", "ui_scale_menu", g.ui_scale_menu);
+  r.ReadValid("graphics", "ui_scale_side_chat", g.ui_scale_side_chat,
+              [](float value) { return std::isfinite(value) && value >= 0.0f; });
   r.ReadRenamed("graphics", "ui_scale_step", "ui_scale_adjust", g.ui_scale_step);
   r.Read("graphics", "ui_scale_ship", g.ui_scale_ship);
   r.Read("graphics", "ui_scale_ship_icon", g.ui_scale_ship_icon);
