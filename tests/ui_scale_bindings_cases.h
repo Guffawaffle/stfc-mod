@@ -1329,6 +1329,52 @@ void UiScaleNativeCases(std::string_view mode)
     Require(warp_roots.size() == roots, "layout reset releases the discovered entity canvas handles");
   }
 
+  for (const bool matching_scales : {false, true}) {
+    UiScaleRectObject overlay_rect{{{&rect_transform_class.klass}}}, hidden_menu_rect{{{&rect_transform_class.klass}}};
+    overlay_rect.parent              = reinterpret_cast<unity::Transform*>(&frame);
+    overlay_rect.transform.scale     = {1, 1, 1};
+    overlay_rect.delta               = {-10, -20};
+    hidden_menu_rect.parent          = overlay_rect.parent;
+    hidden_menu_rect.transform.scale = {1, 1, 1};
+    UiScaleCanvasObject overlay{{&canvas_class.klass},
+                                InstantWarpString("Generic_Canvas"),
+                                reinterpret_cast<unity::Transform*>(&overlay_rect),
+                                false};
+    UiScaleCanvasObject hidden_menu{{&canvas_class.klass},
+                                    InstantWarpString("Store_Canvas"),
+                                    reinterpret_cast<unity::Transform*>(&hidden_menu_rect),
+                                    false};
+    auto*               overlay_controller = reinterpret_cast<CanvasController*>(&overlay);
+    const auto          show               = [](auto*, int32_t, bool) {};
+
+    ui_scale_hud_factor  = .7f;
+    ui_scale_menu_factor = .9f;
+    CanvasController_Show_Hook(show, overlay_controller, 0, true);
+    CanvasController_Show_Hook(show, reinterpret_cast<CanvasController*>(&hidden_menu), 0, true);
+    Require(UiScaleNear(overlay_rect.transform.scale.x, .9f / .7f) && !UiScaleNear(overlay_rect.delta, {-10, -20}),
+            "a generic Show before navigation ownership can apply the menu scale to a new overlay");
+    const auto menu_writes = hidden_menu_rect.transform.writes + hidden_menu_rect.delta_writes;
+
+    ui_scale_entity_overlay.controller = overlay_controller;
+    if (matching_scales)
+      ui_scale_menu_factor = ui_scale_hud_factor;
+    RefreshCanvasUiScales();
+    Require(!overlay.visible && UiScaleNear(overlay_rect.transform.scale, {1, 1, 1})
+                && UiScaleNear(overlay_rect.delta, {-10, -20}),
+            "the published navigation overlay restores HUD geometry even while the controller reports hidden");
+    Require(hidden_menu_rect.transform.writes + hidden_menu_rect.delta_writes == menu_writes,
+            "a hidden ordinary menu is not refreshed with the navigation overlay");
+
+    const auto overlay_writes = overlay_rect.transform.writes + overlay_rect.delta_writes;
+    RefreshCanvasUiScales();
+    Require(overlay_rect.transform.writes + overlay_rect.delta_writes == overlay_writes,
+            "the navigation overlay keeps its geometry on later refreshes");
+
+    ui_scale_entity_overlay.controller = nullptr;
+    ResetUiScaleState();
+    Require(warp_roots.size() == roots, "layout reset releases the overlay and hidden menu handles");
+  }
+
   const auto opening_graphics = Config::Get().graphics;
   const auto opening_dpi      = ui_scale_fixture_dpi;
   ui_scale_fixture_dpi        = 1.0f;

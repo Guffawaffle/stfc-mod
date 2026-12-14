@@ -397,11 +397,11 @@ il2cpp::CallResult<int32_t> UiScaleDialogId(int32_t priority)
 void SaveUiScaleValue(const gameplay_settings::Key& key, double value)
 { runtime_config::SaveSetting(key.section, key.name, value, key.delay); }
 
-void ApplyCanvasUiScale(CanvasUiScaleState& state, bool opening = false)
+void ApplyCanvasUiScale(CanvasUiScaleState& state, bool allow_hidden = false)
 {
   auto* canvas = state.owner.Get<CanvasController>();
   auto* rect   = state.transform.Get<unity::RectTransform>();
-  if (!unity::Alive(canvas) || !unity::Alive(rect) || (!opening && !canvas->Visible()))
+  if (!unity::Alive(canvas) || !unity::Alive(rect) || (!allow_hidden && !canvas->Visible()))
     return;
 
   auto* parent      = rect->parent();
@@ -513,17 +513,22 @@ void RefreshCanvasUiScales(CanvasController* opening = nullptr)
 {
   const bool split       = !UiScaleNear(ui_scale_hud_factor, ui_scale_menu_factor);
   const auto needs_scale = [split](const CanvasUiScaleState& state) { return split || state.ratio != 1.0f; };
-  if (split) {
-    // Name and level plates live in the navigation entity overlay. It can be present independently of Show.
-    if (auto* canvas = NavigationEntityScaleCanvas(); unity::Alive(canvas))
-      TrackCanvasUiScale(canvas, true);
-  } else if (std::ranges::none_of(ui_scale_canvases, needs_scale)) {
+  if (!split && std::ranges::none_of(ui_scale_canvases, needs_scale))
     return;
-  }
+
+  // The navigation owner can display name and level plates while its controller still reports hidden.
+  auto* overlay = NavigationEntityScaleCanvas();
+  if (unity::Alive(overlay))
+    TrackCanvasUiScale(overlay, true);
+  else
+    overlay = nullptr;
   RetireUiScaleCanvases();
-  for (auto& state : ui_scale_canvases)
-    if (needs_scale(state))
-      ApplyCanvasUiScale(state, opening && state.owner.Get() == opening);
+  for (auto& state : ui_scale_canvases) {
+    if (!needs_scale(state))
+      continue;
+    auto* owner = state.owner.Get<CanvasController>();
+    ApplyCanvasUiScale(state, owner == opening || owner == overlay);
+  }
 }
 
 void ObserveCanvasUiScale(CanvasController* canvas)
