@@ -937,8 +937,7 @@ bool IsTournamentHub(SectionID section)
 
 bool IsEventStoreTab(ShopListScrollerViewController* store)
 {
-  auto* context    = store->CanvasContext();
-  auto* tournament = context ? context->As<TournamentShopContext>() : nullptr;
+  auto* tournament = store->TournamentShop();
   // IsStoreSection reads ShopContext before checking the selected tab.
   return tournament && tournament->ShopContext() && tournament->IsStoreSection();
 }
@@ -1108,13 +1107,23 @@ il2cpp::GcHandle BuildEventStoreOfferCards(ShopListScrollerViewController* store
 {
   if (!matches.source)
     return {};
+  auto* tournament = store->TournamentShop();
+  auto* root       = tournament ? tournament->RootOffers() : nullptr;
+  if (!root)
+    return {};
+  // The native detail view selects a card by exact pointer in this catalog.
+  std::unordered_set<Bundle*> present;
+  for (auto* offer : il2cpp::Items(root))
+    present.insert(offer);
+
   auto  input  = il2cpp::GcHandle::Strong(matches.source->GetRange(0, 0));
   auto* offers = input.Get<il2cpp::List<Bundle*>>();
   if (!offers)
     return {};
   for (auto* offer : matches.offers) {
     const int64_t id = offer->BundleId();
-    if (id != 0 && existing_ids.insert(id).second && !offers->TryCall<"Add", void(Bundle*)>(offer))
+    if (id != 0 && present.contains(offer) && existing_ids.insert(id).second
+        && !offers->TryCall<"Add", void(Bundle*)>(offer))
       return {};
   }
   if (offers->Count() == 0)

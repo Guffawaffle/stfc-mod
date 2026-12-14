@@ -269,14 +269,26 @@ struct TournamentShopContext : il2cpp::Object {
   { return Get<"ShopContext", il2cpp::Object*>(); }
   bool IsStoreSection()
   { return Get<"IsStoreSection", bool>(); }
+
+  il2cpp::List<Bundle*>* RootOffers()
+  {
+    if (!ShopContext())
+      return nullptr;
+    // PlayerChests switches to the selected bucket's list when one is open.
+    const auto bucket = TryCall<"get_SelectedBundleBucket", BundleBucket*()>();
+    return bucket && !bucket.value ? Get<"PlayerChests", il2cpp::List<Bundle*>*>() : nullptr;
+  }
 };
 
 // The shop list shared by the Refinery, gifts and other stores.
 struct ShopListScrollerViewController : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "ShopListScrollerViewController">;
 
-  il2cpp::Object* CanvasContext()
-  { return Get<"CanvasContext", il2cpp::Object*>(); }
+  TournamentShopContext* TournamentShop()
+  {
+    auto* context = Get<"CanvasContext", il2cpp::Object*>();
+    return context ? context->As<TournamentShopContext>() : nullptr;
+  }
   DrawerWidget* selectionDrawerWidget()
   { return Field<"_selectionDrawerWidget", DrawerWidget*>(); }
   RefineSelectionHeader* refineSelectionHeader()
