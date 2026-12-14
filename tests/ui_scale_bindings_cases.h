@@ -1158,6 +1158,20 @@ void UiScaleNativeCases(std::string_view mode)
     resizer.desired.x = 550;
     UiScaleDockResize(screen.frames, resizer.desired.x, nullptr);
     update();
+    AdjustUiSideChatScale(true);
+    update();
+    Require(UiScaleNear(chat_size(), 1.1375f) && has_width(568.75f, 568.75f) && chat_fits_dock(),
+            "increasing a narrowed side chat makes one visible step even below the old saved scale");
+    AdjustUiSideChatScale(true);
+    update();
+    Require(UiScaleNear(chat_size(), 1.175f) && has_width(587.5f, 587.5f) && chat_fits_dock(),
+            "consecutive increases keep widening a previously narrowed dock by one step");
+
+    settings.ui_scale_side_chat = 2.0f;
+    update();
+    resizer.desired.x = 550;
+    UiScaleDockResize(screen.frames, resizer.desired.x, nullptr);
+    update();
     settings.ui_scale_side_chat = 1.96f;
     update();
     Require(UiScaleNear(chat_size(), 1.1f) && has_width(550, 550),
