@@ -516,7 +516,7 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
         module.addIncludePath(b.path("src/libs/unity/include"));
         @import("mod.zig").embedImages(ctx, module);
         module.addCSourceFile(.{ .file = b.path("src/libs/unity/src/input.cc"), .flags = flags });
-        if (ctx.isWindows()) inline for (.{ "runtimeobject", "ole32", "oleaut32" }) |lib| module.linkSystemLibrary(lib, .{});
+        if (ctx.isWindows()) inline for (.{ "runtimeobject", "ole32", "oleaut32", "user32" }) |lib| module.linkSystemLibrary(lib, .{});
         module.addCSourceFile(.{ .file = b.path("tests/system_orbit_test.cc"), .flags = ctx.cxxFlags("c++23", &.{ "-Wno-deprecated-literal-operator", "-Wno-invalid-constexpr", "-Wno-invalid-offsetof", "-Wno-deprecated-declarations", "-UNDEBUG" }) });
         const exe = ctx.executable("system_orbit-tests", module);
         test_navigation.dependOn(&b.addRunArtifact(exe).step);
@@ -543,7 +543,7 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
         keyboard_confirm.addArg("keyboard-confirm-focus");
         b.step("test-keyboard-confirm", "Run native popup confirmation focus and submit-order regressions").dependOn(&keyboard_confirm.step);
         test_il2cpp.dependOn(&keyboard_confirm.step);
-        if (ctx.isWindows()) inline for (.{ "runtimeobject", "ole32", "oleaut32" }) |lib| module.linkSystemLibrary(lib, .{});
+        if (ctx.isWindows()) inline for (.{ "runtimeobject", "ole32", "oleaut32", "user32" }) |lib| module.linkSystemLibrary(lib, .{});
         build_tests.dependOn(&b.addInstallArtifact(exe, .{}).step);
         test_il2cpp.dependOn(&b.addRunArtifact(exe).step);
         inline for (.{ "haven-visual-events", "haven-history-native", "haven-zoom-native", "haven-zoom-missing-position", "haven-zoom-missing-orthographic", "haven-zoom-foreign-position", "haven-zoom-foreign-rotation", "haven-zoom-widened-provider", "haven-zoom-widened-frame", "haven-zoom-widened-output-frame", "haven-orbit-native", "scale-native", "scale-missing-local", "loading-login-consumer", "loading-transition-consumer", "loading-tips-consumer" }) |mode| {

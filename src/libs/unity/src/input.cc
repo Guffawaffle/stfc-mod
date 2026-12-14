@@ -10,10 +10,26 @@
 #include <optional>
 #include <utility>
 
+#if _WIN32
+#include "input_windows.h"
+#endif
+
 namespace unity
 {
 namespace
 {
+#if _WIN32
+  std::optional<bool> ObserveWindowsModifier(int key)
+  {
+    const HWND foreground = GetForegroundWindow();
+    DWORD      owner      = 0;
+    if (!foreground || !GetWindowThreadProcessId(foreground, &owner) || owner != GetCurrentProcessId())
+      return {};
+    const bool held = GetAsyncKeyState(key) < 0;
+    return GetForegroundWindow() == foreground ? std::optional{held} : std::nullopt;
+  }
+#endif
+
   std::atomic<uint64_t> navigation_mouse_revision{1};
   std::atomic<Key::NavigationMousePoll> navigation_mouse_poll{nullptr};
   // On an idle frame anyKey is false and no key is asked about at all; otherwise each key is one internal call.
@@ -28,6 +44,9 @@ namespace
     uint64_t                                navigation_revision = 0;
     // Indexed [down][key].
     std::array<std::array<std::optional<bool>, std::to_underlying(KeyCode::Max)>, 2> keys{};
+#if _WIN32
+    input_detail::WindowsHeldModifiers windows_modifiers;
+#endif
 
     bool Read(KeyCode key, bool down)
     {
@@ -119,6 +138,17 @@ namespace Key
   }
 
   bool Pressed(KeyCode key)
+  {
+    const auto held = UnityPressed(key);
+#if _WIN32
+    // System UI can take focus between the press and release of a modifier, leaving Unity's hold set.
+    return frame.windows_modifiers.Confirm(key, held, ObserveWindowsModifier);
+#else
+    return held;
+#endif
+  }
+
+  bool UnityPressed(KeyCode key)
   { return frame.Read(key, false); }
 
   bool Down(KeyCode key)

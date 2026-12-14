@@ -14,6 +14,10 @@
 #include <unity/input.h>
 #include <unity/ui.h>
 
+#if _WIN32
+#include "../src/libs/unity/src/input_windows.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -146,6 +150,49 @@ void KeyboardSnapshot()
   input_frame = valid_navigation_frame + 1;
   Key::Poll();
   Require(!Key::Down(KeyCode::Mouse4), "the next frame cannot replay the producer's pulse");
+
+#if _WIN32
+  struct ModifierCase {
+    KeyCode key;
+    int     virtual_key;
+  };
+  const std::array cases{
+      ModifierCase{KeyCode::LeftShift, VK_LSHIFT},     ModifierCase{KeyCode::RightShift, VK_RSHIFT},
+      ModifierCase{KeyCode::LeftControl, VK_LCONTROL}, ModifierCase{KeyCode::RightControl, VK_RCONTROL},
+      ModifierCase{KeyCode::LeftAlt, VK_LMENU},        ModifierCase{KeyCode::RightAlt, VK_RMENU},
+      ModifierCase{KeyCode::LeftWindows, VK_LWIN},     ModifierCase{KeyCode::RightWindows, VK_RWIN},
+  };
+  for (const auto& test : cases) {
+    input_detail::WindowsHeldModifiers modifiers;
+    bool                               native_held = false;
+    int                                reads       = 0;
+    const auto                         observe     = [&](int key) -> std::optional<bool> {
+      Require(key == test.virtual_key, "modifier confirmation reads the same physical side");
+      ++reads;
+      return native_held;
+    };
+    Require(!modifiers.Confirm(test.key, true, observe), "a released Windows modifier clears a stale Unity hold");
+    native_held = true;
+    Require(!modifiers.Confirm(test.key, true, observe) && reads == 1, "the frame retains the first confirmation");
+    modifiers = {};
+    Require(!modifiers.Confirm(test.key, false, observe) && reads == 1, "Windows never adds a Unity modifier");
+    Require(modifiers.Confirm(test.key, true, observe) && reads == 2, "fresh frames recognize a real held modifier");
+  }
+  input_detail::WindowsHeldModifiers aliases;
+  const auto                         win_up = [](int key) -> std::optional<bool> {
+    Require(key == VK_LWIN, "Unity's left Command alias follows the left Windows key");
+    return false;
+  };
+  Require(!aliases.Confirm(KeyCode::LeftCommand, true, win_up), "a released Win key clears its stale Command alias");
+  const auto alt_held = [](int key) -> std::optional<bool> {
+    Require(key == VK_RMENU, "AltGr confirmation reads right Alt");
+    return true;
+  };
+  Require(!aliases.Confirm(KeyCode::AltGr, false, alt_held), "right Alt never creates an AltGr hold");
+  Require(aliases.Confirm(KeyCode::AltGr, true, alt_held), "a real AltGr hold keeps Unity's classification");
+  const auto unavailable = [](int) -> std::optional<bool> { return {}; };
+  Require(aliases.Confirm(KeyCode::RightControl, true, unavailable), "unavailable Windows state preserves Unity");
+#endif
 }
 
 struct FakeClass {

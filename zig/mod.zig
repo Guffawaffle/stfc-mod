@@ -38,7 +38,10 @@ pub fn il2cpp(ctx: *const Ctx, spud: Lib) Lib {
 /// Unity engine bindings over il2cpp: core types, UI, input and instance tracking. Knows nothing about the game.
 pub fn unity(ctx: *const Ctx, runtime: Lib, spud: Lib) Lib {
     const b = ctx.b;
-    var lib: Lib = .{ .include_dirs = ctx.dirs(&.{b.path("src/libs/unity/include")}) };
+    var lib: Lib = .{
+        .include_dirs = ctx.dirs(&.{b.path("src/libs/unity/include")}),
+        .system_libs = if (ctx.isWindows()) &.{"user32"} else &.{},
+    };
     const module = ctx.createModule(true);
     lib.includeInto(module);
     runtime.includeInto(module);
