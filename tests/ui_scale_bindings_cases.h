@@ -142,6 +142,7 @@ struct UiScaleScalerObject {
   int                writes           = 0;
   int                immediate_writes = 0;
   bool               fail_apply       = false;
+  bool               skip_apply       = false;
 };
 struct UiScaleRootCanvasObject {
   Il2CppObject header;
@@ -352,6 +353,8 @@ void UiScaleApplyFactor(unity::CanvasScaler* scaler, float factor, const MethodI
   ++value->immediate_writes;
   if (value->fail_apply)
     throw Il2CppExceptionWrapper(&thrown);
+  if (value->skip_apply)
+    return;
   value->factor         = factor;
   value->applied_factor = factor;
 }
@@ -999,6 +1002,19 @@ void UiScaleNativeCases(std::string_view mode)
     Require(UiScaleNear(scaler.factor, 1.3f) && UiScaleNear(ui_scale_hud_factor, 1.2f) && has_width(480, 576),
             "a repeated immediate failure uses the observed canvas factor rather than the newer request");
     scaler.fail_apply = false;
+    scaler.skip_apply = true; // The managed method can return normally without changing Canvas.scaleFactor.
+    update();
+    Require(UiScaleNear(scaler.factor, 1.3f) && UiScaleNear(ui_scale_hud_factor, 1.2f) && has_width(480, 576),
+            "successful immediate calls still use the observed Canvas factor when the setter skips its write");
+    scaler.skip_apply        = false;
+    visual_dead_object       = &scaler.header;
+    const auto request_count = scaler.writes;
+    const auto apply_count   = scaler.immediate_writes;
+    update();
+    Require(scaler.writes == request_count && scaler.immediate_writes == apply_count
+                && UiScaleNear(ui_scale_hud_factor, 1.2f),
+            "a destroyed scaler is skipped even while its cached canvas is live");
+    visual_dead_object = nullptr;
     scale_hud(1.2f);
     Require(has_width(480, 576) && manager.writes == 1,
             "a successful retry applies HUD scale and recomputes both anchors at the same logical width");

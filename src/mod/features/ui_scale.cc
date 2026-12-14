@@ -861,21 +861,19 @@ float ApplyHudScale(unity::CanvasScaler* scaler, float hud, float native)
   scaler->SetScaleFactor(hud);
   auto* canvas = scaler->canvas();
   if (unity::Alive(canvas)) {
-    if (scaler->TryApplyScaleFactor(hud))
-      return hud;
     static bool reported = false;
-    if (!std::exchange(reported, true))
+    if (!scaler->TryApplyScaleFactor(hud) && !std::exchange(reported, true))
       spdlog::warn("[UiScale] Immediate HUD scaling failed on a live canvas (requested {}, game scale {})", hud,
                    native);
-    return canvas->scaleFactor();
+  } else {
+    // OnEnable sets the scaler's cached canvas. The attached component can report Unity's current scale meanwhile.
+    static bool reported = false;
+    if (!std::exchange(reported, true))
+      spdlog::info("[UiScale] Waiting for the HUD canvas to apply scale {}", hud);
+    canvas = AttachedCanvas(scaler);
   }
-
-  // OnEnable sets the scaler's cached canvas. The attached component can still report the factor that Unity applied.
-  static bool reported = false;
-  if (!std::exchange(reported, true))
-    spdlog::info("[UiScale] Waiting for the HUD canvas to apply scale {}", hud);
-  canvas = AttachedCanvas(scaler);
-  return canvas ? canvas->scaleFactor() : 0.0f;
+  // Native SetScaleFactor can return early when the requested factor matches its last value.
+  return unity::Alive(canvas) ? canvas->scaleFactor() : 0.0f;
 }
 
 template <typename T> std::string UiScaleTraceValue(il2cpp::CallResult<T> value)
@@ -968,6 +966,39 @@ void UiScaleFrame()
   TraceNavigationUiScale();
 }
 
+void UpdateHudScale(ScreenManager* screen)
+{
+  auto* scaler = screen->canvasRootScaler();
+  if (!unity::Alive(scaler))
+    return;
+  const auto native = scaler->scaleFactor();
+  if (!std::isfinite(native) || native <= 0.0f)
+    return;
+  const auto  dpi         = WindowDpiScale();
+  const auto& graphics    = Config::Get().graphics;
+  const auto  hud         = UiScaleRenderFactor(graphics.ui_scale, native, dpi);
+  const auto  menu        = UiScaleRenderFactor(graphics.ui_scale_menu, native, dpi);
+  const bool  hud_changed = ui_scale_hud_factor > 0.0f && !UiScaleNear(ui_scale_hud_factor, hud);
+  auto frames = il2cpp::GcHandle::Strong(hud_changed || ui_scale_dock_width.pending ? screen->frameManager() : nullptr);
+  auto* manager = frames.Get<UIFrameManager>();
+  // The original updates the scaler's requested factor. Its canvas still uses the old logical width until Apply.
+  const auto before = hud_changed ? ObserveUiScaleDockLayout(manager) : std::nullopt;
+  if (before)
+    CaptureUiScaleDockWidth(*before);
+  const auto applied_hud = ApplyHudScale(scaler, hud, native);
+  if (!std::isfinite(applied_hud) || applied_hud <= 0.0f)
+    return;
+  ui_scale_native_factor = native;
+  ui_scale_menu_factor   = menu;
+  ui_scale_hud_factor    = applied_hud;
+  if (ui_scale_dock_width.pending)
+    if (const auto layout = ObserveUiScaleDockLayout(manager))
+      ApplyUiScaleDockWidth(manager, *layout, before);
+  RefreshCanvasUiScales();
+  if (ship_label_scale_installed)
+    ShipLabelScaleFrame();
+}
+
 void ScreenManager_UpdateCanvasRootScaleFactor_Hook(auto original, ScreenManager* _this)
 {
   original(_this);
@@ -979,35 +1010,7 @@ void ScreenManager_UpdateCanvasRootScaleFactor_Hook(auto original, ScreenManager
     SetCursor(cursor);
 #endif
 
-  auto* scaler = _this->canvasRootScaler();
-  if (!scaler)
-    return;
-  const auto native = scaler->scaleFactor();
-  if (!std::isfinite(native) || native <= 0.0f)
-    return;
-  const auto  dpi         = WindowDpiScale();
-  const auto& graphics    = Config::Get().graphics;
-  const auto  hud         = UiScaleRenderFactor(graphics.ui_scale, native, dpi);
-  const auto  menu        = UiScaleRenderFactor(graphics.ui_scale_menu, native, dpi);
-  const bool  hud_changed = ui_scale_hud_factor > 0.0f && !UiScaleNear(ui_scale_hud_factor, hud);
-  auto  frames = il2cpp::GcHandle::Strong(hud_changed || ui_scale_dock_width.pending ? _this->frameManager() : nullptr);
-  auto* manager = frames.Get<UIFrameManager>();
-  // The original updates the scaler's requested factor. Its canvas still uses the old logical width until Apply.
-  const auto before = hud_changed ? ObserveUiScaleDockLayout(manager) : std::nullopt;
-  if (before)
-    CaptureUiScaleDockWidth(*before);
-  const auto applied_hud = ApplyHudScale(scaler, hud, native);
-  if (std::isfinite(applied_hud) && applied_hud > 0.0f) {
-    ui_scale_native_factor = native;
-    ui_scale_menu_factor   = menu;
-    ui_scale_hud_factor    = applied_hud;
-    if (ui_scale_dock_width.pending)
-      if (const auto layout = ObserveUiScaleDockLayout(manager))
-        ApplyUiScaleDockWidth(manager, *layout, before);
-    RefreshCanvasUiScales();
-    if (ship_label_scale_installed)
-      ShipLabelScaleFrame();
-  }
+  UpdateHudScale(_this);
   RefreshCanvasUiScaleScrollers();
 }
 
