@@ -255,25 +255,25 @@ unity::RectTransform* CreateSearchPart(std::string_view name, unity::RectTransfo
   return rect;
 }
 
-// A stretched child of `parent` with `inset` on every side. Inactive until the caller is done with it.
-unity::RectTransform* AddSearchPart(unity::RectTransform* parent, std::string_view name, float inset,
+// A stretched child of `parent`, inset horizontally and vertically. Inactive until the caller is done with it.
+unity::RectTransform* AddSearchPart(unity::RectTransform* parent, std::string_view name, unity::Vector2 inset,
                                     il2cpp::GcHandle& object)
 {
   auto* rect = CreateSearchPart(name, parent, object);
   if (rect)
-    rect->Place({0.0f, 0.0f}, {1.0f, 1.0f}, {0.5f, 0.5f}, {-2.0f * inset, -2.0f * inset}, {0.0f, 0.0f});
+    rect->Place({0.0f, 0.0f}, {1.0f, 1.0f}, {0.5f, 0.5f}, {-2.0f * inset.x, -2.0f * inset.y}, {0.0f, 0.0f});
   return rect;
 }
 
-unity::TMP_Text* AddSearchText(unity::RectTransform* area, std::string_view name, unity::TMP_Text* font_source,
+unity::TMP_Text* AddSearchText(unity::RectTransform* area, std::string_view name, il2cpp::Object* font, float font_size,
                                unity::Color color, il2cpp::GcHandle& object)
 {
-  auto* rect = AddSearchPart(area, name, 0.0f, object);
+  auto* rect = AddSearchPart(area, name, {}, object);
   auto* text = rect ? object.Get<unity::GameObject>()->AddComponent<unity::TextMeshProUGUI>() : nullptr;
   if (!text)
     return nullptr;
-  text->SetFont(font_source->font());
-  text->SetFontSize(font_source->fontSize());
+  text->SetFont(font);
+  text->SetFontSize(font_size);
   text->SetColor(color);
   text->SetAlignment(unity::TMP_Text::Alignment::Left);
   text->SetEnableWordWrapping(false);
@@ -282,10 +282,13 @@ unity::TMP_Text* AddSearchText(unity::RectTransform* area, std::string_view name
   return text;
 }
 
+enum class SearchBoxStyle { Default, EventStore };
+
 // Builds a search box under `parent`, out of any layout: a grey frame around a dark field, with a "Search"
 // placeholder, in the font of the nearest text. Built rather than copied from a game screen, so it does not depend on
 // which screens have been opened. The caller places it. Null on failure, with `failure` saying why.
-unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*& failure)
+unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*& failure,
+                                       SearchBoxStyle style = SearchBoxStyle::Default)
 {
   failure = nullptr;
   if (auto* existing = FindSearchControl<unity::TMP_InputField>(parent, kSearchBoxName))
@@ -296,6 +299,12 @@ unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*
     failure = "no text nearby to take a font from";
     return nullptr;
   }
+  auto*       font        = font_source->font();
+  const float source_size = font_source->fontSize();
+  // Event Store cards can supply a title font taller than the 40-unit search field's masked text area.
+  const bool  event_store    = style == SearchBoxStyle::EventStore;
+  const float font_size      = event_store ? std::min(source_size, 24.0f) : source_size;
+  const float vertical_inset = event_store ? 4.0f : 8.0f;
   failure = "a Unity UI class is missing";
   // Only the root is kept; the hierarchy owns the parts once they are parented.
   SearchControlRoot root;
@@ -309,19 +318,19 @@ unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*
   if (auto* layout = object->AddComponent<unity::LayoutElement>())
     layout->SetIgnoreLayout(true);
 
-  auto* fill_rect  = AddSearchPart(root_rect, "Fill", 1.5f, fill);
+  auto* fill_rect  = AddSearchPart(root_rect, "Fill", {1.5f, 1.5f}, fill);
   auto* fill_image = fill_rect ? fill.Get<unity::GameObject>()->AddComponent<unity::Image>() : nullptr;
   if (!fill_image)
     return nullptr;
   fill_image->SetColor({0.04f, 0.07f, 0.1f, 1.0f});
   fill_image->SetRaycastTarget(false);
 
-  auto* area_rect = AddSearchPart(root_rect, "Text Area", 8.0f, area);
+  auto* area_rect = AddSearchPart(root_rect, "Text Area", {8.0f, vertical_inset}, area);
   if (!area_rect || !area.Get<unity::GameObject>()->AddComponent<unity::RectMask2D>())
     return nullptr;
   auto* placeholder =
-      AddSearchText(area_rect, "Placeholder", font_source, {0.55f, 0.6f, 0.65f, 1.0f}, placeholder_object);
-  auto* text = AddSearchText(area_rect, "Text", font_source, {0.92f, 0.94f, 0.96f, 1.0f}, text_object);
+      AddSearchText(area_rect, "Placeholder", font, font_size, {0.55f, 0.6f, 0.65f, 1.0f}, placeholder_object);
+  auto* text = AddSearchText(area_rect, "Text", font, font_size, {0.92f, 0.94f, 0.96f, 1.0f}, text_object);
   if (!placeholder || !text)
     return nullptr;
   placeholder->SetText("Search");
@@ -333,8 +342,8 @@ unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*
   input->SetTextViewport(area_rect);
   input->SetTextComponent(text);
   input->SetPlaceholder(placeholder);
-  input->SetFontAsset(font_source->font());
-  input->SetPointSize(font_source->fontSize());
+  input->SetFontAsset(font);
+  input->SetPointSize(font_size);
   input->SetCaretColor({0.92f, 0.94f, 0.96f, 1.0f});
   for (auto* part : {&fill, &area, &placeholder_object, &text_object})
     part->Get<unity::GameObject>()->SetActive(true);
@@ -1482,7 +1491,9 @@ void StoreSearchFrame()
     --store_box_retry_frames;
   if (enabled && parent && !box && store_box_retry_frames == 0) {
     const char* failure = nullptr;
-    box                 = CreateSearchBox(parent, failure);
+    const bool  event_store =
+        IsTournamentHub(store_section) || store_section == SectionID::Tournament_Store_Bucket_Content;
+    box = CreateSearchBox(parent, failure, event_store ? SearchBoxStyle::EventStore : SearchBoxStyle::Default);
     if (ModSessionSuspended())
       return;
     if (box) {
