@@ -1,7 +1,6 @@
 // Native Mod Settings page/category navigation. The complete native context tree is staged off-screen, then its
 // exact root is published under query custody. Native navigation retains Back/Escape and pooled widget ownership.
 #include "game/settings_pages.h"
-#include "build_identity.h"
 #include "config.h"
 #include "features/features.h"
 #include "game/settings_search.h"
@@ -10,12 +9,14 @@
 #include "settings/mod_pages.h"
 #include "settings/native_boolean_callback.h"
 #include "settings/native_category_publication.h"
+#include "settings/native_choice_drawer.h"
 #include "settings/native_controls.h"
 #include "settings/page_sections.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <il2cpp/hook.h>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -35,7 +36,6 @@ struct SettingsPageBinding {
   const PageCatalog::Heading* heading = nullptr;
   std::string                 id, label;
   bool                        category = false;
-  std::string                 category_label;
   ChoiceSetting*              choice = nullptr;
 };
 struct SettingsPageTree {
@@ -48,12 +48,19 @@ struct SettingsPageReference {
   std::shared_ptr<SettingsPageTree> tree;
   std::size_t                       index;
 };
+struct InlineSettingsSearchRow {
+  il2cpp::GcHandle         row, parent;
+  const PageCatalog::Page* page;
+  std::string              item, location;
+};
 struct SettingsPageVisit {
   il2cpp::GcHandle                    controller, context;
   il2cpp::GcHandle                    search_return;
   std::shared_ptr<SettingsPageTree>   tree;
   const PageCatalog::Page*            page = nullptr;
   PageSections                        sections;
+  std::vector<InlineSettingsSearchRow> search_rows;
+  std::optional<std::uint64_t>         search_revision, failed_search_revision;
   std::vector<SettingsOptionContext*> shown; // Comparison only; native contexts own these rows.
   bool                                refreshing = false, has_shown = false;
   std::string                         focus_item;
@@ -343,12 +350,88 @@ std::optional<PageItemIdentity> PageRowIdentity(SettingsOptionContext* row)
     return PageItemIdentity{setting->id()};
   if (auto binding = PageBinding(row))
     return PageItemIdentity{binding->tree->bindings[binding->index].id};
+  if (auto choice = ChoiceDrawerIdentity(row))
+    return choice;
   for (const auto& adapter : NativePages().adapters)
     if (adapter.resolve)
       if (auto identity = adapter.resolve(row))
         return identity;
   return {};
 }
+const InlineSettingsSearchRow* ProjectedSearchRow(const SettingsPageVisit& visit, SettingsOptionContext* row)
+{
+  if (visit.search_revision != SettingsSearchRevision() || SettingsSearchQuery().empty())
+    return nullptr;
+  const auto found =
+      std::ranges::find_if(visit.search_rows, [row](const auto& entry) { return entry.row.Get() == row; });
+  return found == visit.search_rows.end() ? nullptr : &*found;
+}
+
+std::vector<std::optional<InlineSettingsSearchRow>> BuildInlineSearchRows(const SettingsPageVisit& visit)
+{
+  if (visit.page != &NativePages().pages.front() || SettingsSearchQuery().empty()
+      || visit.failed_search_revision == SettingsSearchRevision())
+    return {};
+  const auto                                          current_hits = CurrentSettingsSearchMatches();
+  std::vector<SettingsSearchEntry>                    hits(current_hits.begin(), current_hits.end());
+  std::vector<std::optional<InlineSettingsSearchRow>> projected(hits.size());
+  struct SourceRow {
+    il2cpp::GcHandle context;
+    std::string      id;
+  };
+  struct SourcePage {
+    il2cpp::GcHandle         parent;
+    const PageCatalog::Page* page = nullptr;
+    std::vector<SourceRow>   rows;
+  };
+  // Several hits can share a source page. Enumerate that page's owned rows once per refresh.
+  std::map<std::string, SourcePage> sources;
+  for (std::size_t i = 0; i < hits.size(); ++i) {
+    const auto& hit = hits[i];
+    if (hit.item.empty())
+      continue;
+    auto [source, inserted] = sources.try_emplace(hit.page);
+    auto& page              = source->second;
+    if (inserted) {
+      const auto binding = std::ranges::find_if(visit.tree->bindings, [&](const auto& candidate) {
+        return candidate.category && !candidate.heading && candidate.page && candidate.page->id == hit.page;
+      });
+      if (binding != visit.tree->bindings.end()) {
+        page.parent      = il2cpp::GcHandle::Strong(binding->context.Get());
+        page.page        = binding->page;
+        const auto owner = page.parent ? PageBinding(page.parent.Get<SettingsOptionContext>()) : std::nullopt;
+        if (!owner || owner->tree != visit.tree)
+          page.page = nullptr;
+        auto children =
+            page.page ? settings_pages_binding::Children(page.parent.Get<SettingsContainerContext>()) : std::nullopt;
+        if (children)
+          for (auto& native : *children) {
+            auto* row = native.Get<SettingsOptionContext>();
+            // Expanded choices publish a text heading plus multiple controls.
+            if (!row || row->As<SettingsTextContext>() || row->As<SettingsCategoryContext>())
+              continue;
+            const auto parent   = settings_pages_binding::Parent(row);
+            const auto identity = PageRowIdentity(row);
+            if (parent && parent.value == page.parent.Get() && identity && identity->visible)
+              page.rows.push_back({std::move(native), std::move(identity->id)});
+          }
+      }
+    }
+    if (!page.page || !page.page->IsVisible(hit.item))
+      continue;
+    const auto row = std::ranges::find(page.rows, hit.item, &SourceRow::id);
+    if (row == page.rows.end()
+        || std::ranges::find(std::next(row), page.rows.end(), hit.item, &SourceRow::id) != page.rows.end())
+      continue; // Empty, unavailable, or multi-row owners retain the existing Open navigation.
+    auto owned_row    = il2cpp::GcHandle::Weak(row->context.Get());
+    auto owned_parent = il2cpp::GcHandle::Weak(page.parent.Get());
+    if (owned_row && owned_parent)
+      projected[i] =
+          InlineSettingsSearchRow{std::move(owned_row), std::move(owned_parent), page.page, hit.item, hit.location};
+  }
+  return projected;
+}
+
 bool RefreshPageVisit(const std::shared_ptr<SettingsPageVisit>& visit)
 {
   if (!CurrentVisit(visit) || visit->refreshing)
@@ -379,6 +462,7 @@ bool RefreshPageVisit(const std::shared_ptr<SettingsPageVisit>& visit)
   struct Row {
     SettingsOptionContext* context;
     std::size_t            position, index;
+    bool                   fallback;
   };
   std::vector<Row> ordered;
   for (const auto& child : *children) {
@@ -392,7 +476,7 @@ bool RefreshPageVisit(const std::shared_ptr<SettingsPageVisit>& visit)
       continue;
     if (!identity || visit->sections.Visible(*visit->page, identity->id))
       ordered.push_back({row, identity ? visit->page->PositionFor(identity->id) : visit->page->items.size(),
-                         identity ? identity->index : 0});
+                         identity ? identity->index : 0, identity && identity->id == kSettingsSearchResultsId});
   }
   if (!CurrentVisit(visit))
     return false;
@@ -400,14 +484,48 @@ bool RefreshPageVisit(const std::shared_ptr<SettingsPageVisit>& visit)
     return std::tie(a.position, a.index) < std::tie(b.position, b.index);
   });
   std::vector<SettingsOptionContext*> shown;
-  for (const auto& row : ordered)
+  shown.reserve(ordered.size());
+  const auto revision  = SettingsSearchRevision();
+  auto       projected = BuildInlineSearchRows(*visit);
+  if (!CurrentVisit(visit) || SettingsSearchRevision() != revision)
+    return false;
+  std::vector<InlineSettingsSearchRow> search_rows;
+  for (const auto& row : ordered) {
+    if (row.fallback && row.index > 0 && row.index <= projected.size() && projected[row.index - 1]) {
+      auto& hit = *projected[row.index - 1];
+      if (auto* current = hit.row.Get<SettingsOptionContext>()) {
+        shown.push_back(current);
+        search_rows.push_back(std::move(hit));
+        continue;
+      }
+    }
     shown.push_back(row.context);
+  }
+  // Binding renders rows synchronously, so stage the matching source ownership before handing them to the panel.
+  visit->search_rows     = std::move(search_rows);
+  visit->search_revision = visit->search_rows.empty() ? std::nullopt : std::optional(revision);
   if (visit->has_shown && shown == visit->shown)
     return true;
-  if (BindPageRows(controller.Get<SettingsPageController>(), context.Get<SettingsContainerContext>(), shown)
-          != PageBindResult::Bound
-      || !CurrentVisit(visit))
+  const auto bind = [&] {
+    return BindPageRows(controller.Get<SettingsPageController>(), context.Get<SettingsContainerContext>(), shown);
+  };
+  auto result = bind();
+  if (result == PageBindResult::Unavailable && !visit->search_rows.empty() && CurrentVisit(visit)
+      && SettingsSearchRevision() == revision) {
+    visit->search_rows.clear();
+    visit->search_revision.reset();
+    visit->failed_search_revision = revision;
+    shown.clear();
+    for (const auto& row : ordered)
+      shown.push_back(row.context);
+    result = bind();
+  }
+  if (result != PageBindResult::Bound || !CurrentVisit(visit) || SettingsSearchRevision() != revision) {
+    visit->search_rows.clear();
+    visit->search_revision.reset();
+    visit->has_shown = false;
     return false;
+  }
   visit->shown     = std::move(shown);
   visit->has_shown = true;
   return true;
@@ -483,8 +601,7 @@ void RenderPageWidget(il2cpp::Object* widget, SettingsPageLabelKind kind)
   if (!binding)
     return;
   const auto& record = binding->tree->bindings[binding->index];
-  auto        text =
-      kind == SettingsPageLabelKind::Category && !record.category_label.empty() ? record.category_label : record.label;
+  auto        text = record.label;
   if (binding->tree->publication.state() != CategoryPublicationState::Published)
     text += " — unavailable";
   else if (record.heading && record.heading->collapsible) {
@@ -672,7 +789,6 @@ bool AddPageText(const std::shared_ptr<SettingsPageTree>& tree, SettingsSectionD
                             canonical.empty() ? std::move(id) : std::move(canonical),
                             std::move(label),
                             false,
-                            {},
                             choice});
   return bool(tree->bindings.back().context) && bool(tree->bindings.back().query);
 }
@@ -697,11 +813,8 @@ SettingsCategoryContext* AddPageCategory(const std::shared_ptr<SettingsPageTree>
   if (!observed_query || observed_query.value != query.Get() || !observed_parent || observed_parent.value != parent
       || !count || *count != 1)
     return nullptr;
-  std::string category_label;
-  if (!heading && page.id == "community_mod.settings")
-    category_label = page.label + " · " + std::string(build_identity::DisplayVersion());
   tree->bindings.push_back({il2cpp::GcHandle::Weak(category), il2cpp::GcHandle::Weak(query.Get()), &page, heading, id,
-                            heading ? heading->label : page.label, true, std::move(category_label)});
+                            heading ? heading->label : page.label, true});
   return tree->bindings.back().context && tree->bindings.back().query ? category : nullptr;
 }
 std::optional<PageItemKind> PageItemFamily(const PageCatalog::Item& item)
@@ -748,14 +861,20 @@ bool PopulateSettingsPage(const std::shared_ptr<SettingsPageTree>& tree, Setting
       AppendBooleanRow(director, settings, category, **boolean);
       const auto rows = settings_pages_binding::Children(category);
       if (!rows || !std::ranges::any_of(*rows, [&](const auto& row) {
-            return row.Get() && OwnedBooleanSetting(row.Get<SettingsOptionContext>()) == *boolean;
+            return row.Get() && OwnedBooleanSetting(row.template Get<SettingsOptionContext>()) == *boolean;
           }))
         return failed();
     } else {
-      if (auto* const* choice = std::get_if<ChoiceSetting*>(&item))
+      if (auto* const* choice = std::get_if<ChoiceSetting*>(&item)) {
+        const auto compact = AppendChoiceDrawer(director, settings, category, **choice);
+        if (compact == ChoiceDrawerAppend::Added)
+          continue;
+        if (compact == ChoiceDrawerAppend::Failed)
+          return failed();
         if (!AddPageText(tree, director, settings, category, page, (*choice)->title_id(), (*choice)->state().label(),
                          nullptr, (*choice)->state().id(), *choice))
           return failed();
+      }
       const auto kind = PageItemFamily(item);
       if (!kind || !NativePages().adapters[static_cast<std::size_t>(*kind)].append(director, settings, category, item))
         return failed();
@@ -1180,6 +1299,48 @@ mod_settings::native::PageVisitToken mod_settings::native::CurrentPageVisit()
 }
 bool mod_settings::native::IsPageVisitCurrent(PageVisitToken token)
 { return token != 0 && token == CurrentPageVisit(); }
+bool mod_settings::native::CanUseSettingsControlRow(SettingsOptionContext* row, PageVisitToken token)
+{
+  if (!row || !IsPageVisitCurrent(token))
+    return false;
+  const auto visit  = NativePages().visit;
+  const auto parent = settings_pages_binding::Parent(row);
+  if (!parent || !parent.value || !IsPageVisitCurrent(token))
+    return false;
+  if (parent.value == visit->context.Get())
+    return true;
+  const auto* hit = ProjectedSearchRow(*visit, row);
+  if (!hit || hit->parent.Get() != parent.value || !hit->page)
+    return false;
+  const auto* page     = hit->page;
+  const auto  item     = hit->item;
+  const auto  identity = PageRowIdentity(row);
+  return identity && identity->visible && identity->id == item && page->IsVisible(item) && IsPageVisitCurrent(token)
+         && ProjectedSearchRow(*visit, row);
+}
+std::string mod_settings::native::InlineSettingsSearchLocation(SettingsOptionContext* row, PageVisitToken token)
+{
+  if (!row || !IsPageVisitCurrent(token))
+    return {};
+  const auto* hit = ProjectedSearchRow(*NativePages().visit, row);
+  return hit ? hit->location : std::string{};
+}
+std::optional<mod_settings::PageCatalog::Item>
+mod_settings::native::SettingItemForRow(SettingsOptionContext* row, PageVisitToken token)
+{
+  if (!CanUseSettingsControlRow(row, token))
+    return {};
+  const auto visit = NativePages().visit;
+  const auto item  = PageRowIdentity(row);
+  if (!item || !item->visible || !CanUseSettingsControlRow(row, token))
+    return {};
+  const auto* hit      = ProjectedSearchRow(*visit, row);
+  const auto* page     = hit ? hit->page : visit->page;
+  const auto  position = page->PositionFor(item->id);
+  if (position == page->items.size())
+    return {};
+  return page->items[position];
+}
 bool mod_settings::native::PageRefreshInProgress()
 { return PagesThread() && NativePages().visit && NativePages().visit->refreshing; }
 bool mod_settings::native::RegisterPageVisitObserver(PageVisitObserver observer)

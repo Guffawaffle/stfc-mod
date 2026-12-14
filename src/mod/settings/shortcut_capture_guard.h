@@ -18,23 +18,26 @@ public:
     if (++serial_ == 0)
       ++serial_;
     owner_ = serial_;
-    ready_ = false;
-    release_.Hold();
-    frame_blocked_ = true;
+    Hold();
     return owner_;
   }
   bool Owns(Token token) const
   { return token != 0 && token == owner_; }
   bool Ready(Token token) const
   { return Owns(token) && ready_; }
+  bool Pause(Token token)
+  {
+    if (!Owns(token))
+      return false;
+    Hold();
+    return true;
+  }
   bool Release(Token token)
   {
     if (!Owns(token))
       return false; // A stale pooled-row cancel cannot release the replacement editor.
     owner_ = 0;
-    ready_ = false;
-    release_.Hold();
-    frame_blocked_ = true;
+    Hold();
     return true;
   }
 
@@ -47,12 +50,10 @@ public:
     if (!frame_blocked_)
       return false;
     if (owner_ != 0) {
-      if (!focused) {
-        ready_ = false;
-        release_.Hold();
-      } else if (!ready_) {
+      if (!focused)
+        Hold();
+      else if (!ready_)
         ready_ = release_.Tick(true, held);
-      }
     } else {
       release_.Tick(focused, held);
     }
@@ -63,6 +64,13 @@ public:
   { return frame_blocked_ || owner_ != 0 || release_.active(); }
 
 private:
+  void Hold()
+  {
+    ready_         = false;
+    frame_blocked_ = true;
+    release_.Hold();
+  }
+
   InputRelease release_;
   Token        serial_ = 0, owner_ = 0;
   bool         ready_ = false, frame_blocked_ = false;

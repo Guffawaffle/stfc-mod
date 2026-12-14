@@ -4,9 +4,13 @@
 // Native section changes, Canvas visibility and Button.Press are counted substitutes, not Unity UI qualification.
 #include "../src/mod/features/screens.cc"
 
-// These fixtures exercise the game's own search fields. No mod-created field is visible.
-bool FocusModSearchBox()
-{ return false; }
+int  screen_settings_focus_calls = 0;
+bool screen_settings_focus_ready = false;
+bool mod_settings::native::FocusSettingsSearch()
+{
+  ++screen_settings_focus_calls;
+  return screen_settings_focus_ready;
+}
 
 namespace
 {
@@ -52,8 +56,10 @@ SectionID ScreenActionsSection(Il2CppObject*, const MethodInfo*)
     screen_actions_section_callback();
   return screen_actions_section;
 }
-Il2CppObject* ScreenActionsCanvas(Il2CppObject*, Il2CppReflectionType*, const MethodInfo*)
-{ return &screen_actions_canvas; }
+Il2CppObject* screen_covered_owner = nullptr;
+Il2CppObject  screen_other_canvas{};
+Il2CppObject* ScreenActionsCanvas(Il2CppObject* owner, Il2CppReflectionType*, const MethodInfo*)
+{ return owner == screen_covered_owner ? &screen_other_canvas : &screen_actions_canvas; }
 bool ScreenActionsVisible(Il2CppObject*, const MethodInfo*)
 {
   if (screen_actions_visibility_callback)

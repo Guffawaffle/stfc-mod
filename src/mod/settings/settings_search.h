@@ -1,5 +1,6 @@
 #pragma once
 #include "page_catalog.h"
+#include "text.h"
 #include <cctype>
 #include <sstream>
 
@@ -15,7 +16,8 @@ inline std::string SearchWords(std::string_view text)
   return result;
 }
 struct SettingsSearchEntry {
-  std::string page, item, label, location, key, words;
+  std::string                   page, item, label, location, key, words;
+  ActionSetting::SearchBindings search_bindings;
 };
 class SettingsSearch
 {
@@ -38,14 +40,14 @@ public:
       return text;
     };
     for (const auto& page : pages) {
-      const auto location = path(page);
-      // Action-only editors expose their one model explicitly.
-      if (page.metadata) {
-        Add(page.id, {}, page.label, location, page.metadata->TomlKey(), page.metadata->description);
-        continue;
-      }
+      const auto               location = path(page);
       std::vector<std::string> seen;
-      std::string              section;
+      // A compound editor owns one key. Its other settings are still searchable on their own.
+      if (page.metadata) {
+        seen.push_back(page.metadata->TomlKey());
+        Add(page.id, {}, page.label, location, seen.back(), page.metadata->description);
+      }
+      std::string section;
       for (const auto& item : page.items)
         std::visit(
             [&](const auto& value) {
@@ -69,6 +71,9 @@ public:
                 } else {
                   metadata = &setting.metadata();
                   label    = setting.label();
+                  if constexpr (std::is_same_v<T, SliderSetting*>)
+                    if (value->exact_editor)
+                      label = value->exact_editor->label;
                 }
                 const auto key = metadata->TomlKey();
                 if (!key.empty()) {
@@ -78,6 +83,8 @@ public:
                 }
                 Add(page.id, setting.id(), label, location + (section.empty() ? "" : " > " + section), key,
                     metadata->description);
+                if constexpr (std::is_same_v<T, ActionSetting*>)
+                  entries_.back().search_bindings = setting.search_bindings;
               }
             },
             item);
@@ -85,27 +92,81 @@ public:
   }
   std::vector<const SettingsSearchEntry*> Find(std::string_view query) const
   {
-    std::vector<std::string> tokens;
-    std::istringstream       input(SearchWords(query.substr(0, QueryLimit)));
-    for (std::string token; input >> token;)
-      tokens.push_back(std::move(token));
-    std::vector<const SettingsSearchEntry*> result;
-    if (tokens.empty())
-      return result;
-    for (const auto& entry : entries_)
-      if (std::ranges::all_of(tokens, [&](const auto& token) { return entry.words.find(token) != std::string::npos; }))
+    query = StripAsciiWhitespace(query.substr(0, QueryLimit));
+    if (query.empty())
+      return {};
+    const auto split = [](const std::string& text) {
+      std::vector<std::string> words;
+      std::istringstream       input{text};
+      for (std::string word; input >> word;)
+        words.push_back(std::move(word));
+      return words;
+    };
+    const auto exact  = SearchWords(query);
+    const auto tokens = split(exact);
+    const auto chord  = ChordText(query);
+    struct Term {
+      std::vector<std::string> words;
+      std::string              binding;
+    };
+    std::vector<Term> terms;
+    for (const auto& term : split(std::string(query)))
+      terms.push_back({split(SearchWords(term)), ChordText(term)});
+    // Standalone separator keys must survive the normalization used for names.
+    const bool requires_binding = std::ranges::any_of(terms, [](const Term& term) { return term.words.empty(); });
+
+    // Keep single-key searches visible within the result limit. Preserve catalog
+    // order within exact names, exact bindings and broader matches.
+    std::vector<const SettingsSearchEntry*> result, bound, broad;
+    for (const auto& entry : entries_) {
+      const auto matches_words = [&](const std::vector<std::string>& words) {
+        return !words.empty()
+               && std::ranges::all_of(words, [&](const auto& word) { return entry.words.contains(word); });
+      };
+      bool       found = !requires_binding && matches_words(tokens);
+      const auto name  = std::string_view(entry.key).substr(entry.key.find('.') + 1);
+      if (found
+          && (SearchWords(entry.key) == exact || SearchWords(name) == exact || SearchWords(entry.label) == exact)) {
         result.push_back(&entry);
-    // Exact key/name matches precede broad matches while registration order
-    // remains stable within each group.
-    const auto exact = SearchWords(query);
-    std::stable_partition(result.begin(), result.end(), [&](auto* entry) {
-      const auto key = entry->key.substr(entry->key.find('.') + 1);
-      return SearchWords(entry->key) == exact || SearchWords(key) == exact || SearchWords(entry->label) == exact;
-    });
+        continue;
+      }
+      if (entry.search_bindings && !chord.empty()) {
+        auto keys = entry.search_bindings();
+        for (auto& key : keys)
+          key = ChordText(key);
+        if (std::ranges::contains(keys, chord)) {
+          bound.push_back(&entry);
+          continue;
+        }
+        // Joined keys match within one alternative. Space-separated words
+        // can describe different bindings or the action itself.
+        found = found || std::ranges::all_of(terms, [&](const Term& term) {
+                  return matches_words(term.words)
+                         || (!term.binding.empty()
+                             && std::ranges::any_of(keys, [&](const auto& key) { return key.contains(term.binding); }));
+                });
+      }
+      if (found)
+        broad.push_back(&entry);
+    }
+    result.insert(result.end(), bound.begin(), bound.end());
+    result.insert(result.end(), broad.begin(), broad.end());
     return result;
   }
 
 private:
+  // Rank CTRL-G, Ctrl+G and Ctrl G equally for exact hits. Keep punctuation keys,
+  // including a trailing +, distinct from modifier separators.
+  static std::string ChordText(std::string_view text)
+  {
+    auto result = AsciiStrToLower(text);
+    std::erase_if(result, [](char c) { return c == '-' || c == ' ' || c == '\t' || c == '+'; });
+    if (text == "-" || text.ends_with("--") || text.ends_with("+-"))
+      result += "minus";
+    if (text.ends_with('+'))
+      result += '+';
+    return result;
+  }
   void Add(std::string page, std::string item, std::string label, std::string location, std::string key,
            std::string_view description = {})
   {

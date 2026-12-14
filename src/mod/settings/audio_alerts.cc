@@ -254,6 +254,8 @@ namespace
                      },
                      [&alert](std::size_t) { ChooseFile(alert); }};
     catalog.AddPage(page, alert.label, "community_mod.audio");
+    // Open the whole cue from search so the picker, file status and preview stay with the sound.
+    catalog.SetMetadata(page, alert.choice->state().metadata());
     catalog.SetSummary(page, [&alert] {
       if (!alert.available())
         return std::string("Unavailable");
@@ -288,13 +290,14 @@ void RegisterAudioAlertPages(PageCatalog& catalog)
                 SetNotificationAudioCoalescing(mode);
                 return ApplyResult::Applied;
               }},
-          {"audio", "coalescing", "How concurrent audio requests are combined.", "", ApplyTiming::Live},
+          {"audio", "coalescing",
+           "While a sound is playing, play every alert, skip repeats of that sound, or skip all new sounds.", "",
+           ApplyTiming::Live},
           static_cast<int>(AudioCoalescing::Same),
           [](const int& value) -> config_edit::Value {
             return std::string(audio_coalescing_name(static_cast<AudioCoalescing>(value)));
           }),
-      std::vector<std::string>{"None - play every request", "Same - absorb repeats of the playing sound",
-                               "All - absorb all requests while a sound plays"});
+      std::vector<std::string>{"Play every alert", "Skip repeats", "Skip all while playing"});
   catalog.AddChoice("community_mod.audio", *s_coalescing);
   Add(
       catalog, "alert_private_message", "Private message",

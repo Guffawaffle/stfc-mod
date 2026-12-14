@@ -109,7 +109,7 @@ BooleanSetting& ForbiddenTechConfirmationSetting()
   static BooleanSetting setting([] {
     runtime_config::RegisterSetting("ui", "auto_confirm_ft_upgrade");
     Definition definition{
-        "community_mod.ft_confirmation", "Confirm Forbidden Tech upgrades",
+        "community_mod.ft_confirmation", "Ask before upgrading Forbidden Tech",
         [] { return FtAvailable() ? ReadResult::Known(!Config::Get().ui.auto_confirm_ft_upgrade, 1) : ReadResult{}; },
         [](bool confirm, uint64_t generation) {
           if (generation != 1 || !FtAvailable())

@@ -184,10 +184,23 @@ void HostPolicy()
   Shortcut::Set(bindings);
   Check(!Shortcut::IsDown(Action::kDisableHotKeys) && Shortcut::CaptureReady(capture),
         "replacing live bindings neither releases capture nor duplicates its input owner");
+  Check(Shortcut::PauseCapture(capture) && Shortcut::CaptureOwnedBy(capture) && !Shortcut::CaptureReady(capture),
+        "editor-observed blur after the poll pauses input without surrendering the draft's capture owner");
+  PollCapture();
+  Check(!Shortcut::CaptureReady(capture), "refocus cannot replay held keys after editor-observed blur");
+  SetKeys({});
+  PollCapture();
+  Check(!Shortcut::CaptureReady(capture), "editor-observed blur restarts the focused release boundary");
+  PollCapture();
+  Check(Shortcut::CaptureReady(capture), "the same editor can resume after a focused release boundary");
   PollCapture(false);
   Check(!Shortcut::CaptureReady(capture) && Shortcut::CaptureBlocksShortcuts(), "production blur revokes readiness");
 
   const auto replacement = Shortcut::ClaimCapture();
+  PollCapture();
+  PollCapture();
+  Check(!Shortcut::PauseCapture(capture) && Shortcut::CaptureReady(replacement),
+        "an old editor cannot pause a replacement's capture on blur");
   Check(!Shortcut::ReleaseCapture(capture) && Shortcut::CaptureBlocksShortcuts(),
         "a stale native unbind cannot release the replacement production capture");
   SetKeys({KeyCode::Return}, {KeyCode::Return});

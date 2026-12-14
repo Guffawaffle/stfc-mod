@@ -13,10 +13,9 @@ class TextEntrySession
 public:
   using Token = std::uint64_t;
   enum class Result { Applied, Invalid, Rejected, Stale, Busy };
-  enum class Recording { Unchanged, Changed, Unavailable, Stale, Busy };
   Token Open(TextEntryRequest request, std::function<bool()> current)
   {
-    if (state_ || !request.commit || !current || (request.record_frame && !request.read_only))
+    if (state_ || !request.commit || !current)
       return 0;
     auto state     = std::make_shared<State>();
     state->request = std::move(request);
@@ -75,7 +74,7 @@ public:
     auto state = state_;
     if (!state)
       return Result::Stale;
-    if (state->applying || state->validating || state->recording)
+    if (state->applying || state->validating)
       return Result::Busy;
     state->applying = true;
     struct Guard {
@@ -90,7 +89,7 @@ public:
     const auto value   = state->value;
     bool       applied = false;
     try {
-      applied = state->current() && state->request.commit(value);
+      applied = state->current() && state_ == state && state->request.commit(value);
     } catch (...) {
     }
     if (applied) {
@@ -112,62 +111,6 @@ public:
       } catch (...) {
       }
   }
-  Recording SampleRecording()
-  {
-    auto state = state_;
-    if (!state || !state->request.record_frame)
-      return Recording::Stale;
-    if (state->applying || state->validating || state->recording)
-      return Recording::Busy;
-    state->recording = true;
-    struct Guard {
-      bool& value;
-      ~Guard()
-      { value = false; }
-    } guard{state->recording};
-    try {
-      if (!state->current())
-        return Recording::Stale;
-      const auto value = state->request.record_frame();
-      if (state_ != state || !state->current())
-        return Recording::Stale;
-      if (!value || *value == state->value)
-        return Recording::Unchanged;
-      state->value = *value;
-      return Recording::Changed;
-    } catch (...) {
-      if (state_ == state)
-        state->error = "Shortcut recording unavailable. Cancel and reopen to try again.";
-      return Recording::Unavailable;
-    }
-  }
-  bool RecordAgain()
-  {
-    auto state = state_;
-    if (!state || !state->request.record_frame || !state->request.record_again || state->applying || state->validating
-        || state->recording)
-      return false;
-    state->recording = true;
-    struct Guard {
-      bool& value;
-      ~Guard()
-      { value = false; }
-    } guard{state->recording};
-    try {
-      if (!state->current())
-        return false;
-      state->request.record_again();
-      if (state_ != state || !state->current())
-        return false;
-      state->value = state->request.value;
-      state->error.clear();
-      return true;
-    } catch (...) {
-      if (state_ == state)
-        state->error = "Shortcut recording unavailable. Cancel and reopen to try again.";
-      return false;
-    }
-  }
 
 private:
   struct State {
@@ -175,7 +118,7 @@ private:
     std::function<bool()> current;
     std::string           value, error;
     Token                 token    = 0;
-    bool                  applying = false, validating = false, recording = false;
+    bool                  applying = false, validating = false;
   };
   std::shared_ptr<State>          state_;
   Token                           serial_ = 0;

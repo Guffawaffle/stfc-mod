@@ -419,6 +419,7 @@ bool InstallHotkeys()
   if (hooks.Commit())
     InstallKeybindBadges();
   InstallFleetActions();
+  RegisterNativeSearchFields();
 #ifdef _MODDBG
   fleet_watch::InstallRuntimeProbe();
 #endif

@@ -28,6 +28,11 @@ mod_settings::ActionSetting& Action(const std::vector<mod_settings::PageCatalog:
   std::exit(1);
 }
 } // namespace
+namespace Shortcut
+{
+std::uint64_t BindingGeneration() noexcept
+{ return 1; }
+} // namespace Shortcut
 namespace runtime_config
 {
 bool HasSaveFailures() noexcept
@@ -177,6 +182,13 @@ int main()
   const auto defaults = std::ranges::find(pages, "camera.defaults", &PageCatalog::Page::id);
   Check(defaults != pages.end() && defaults->items.size() == 6,
         "maintenance deduplicates slider/exact metadata and adds one real save notice after pruning");
+  auto& details = Action(pages, "camera.defaults.graphics.zoom_speed");
+  details.invoke(0);
+  Check(editor && editor->read_only && editor->native_dialog && !editor->apply_on_enter
+            && editor->apply_label == "Use default" && editor->help.find("Default: 2") != std::string::npos
+            && writes == 0 && saves == 0,
+        "setting help uses the canonical description and requires an explicit default action");
+  CloseTextEntry();
   auto& reset = Action(pages, "camera.defaults.reset");
   reset.invoke(0);
   Check(editor && editor->read_only && writes == 0 && saves == 0,

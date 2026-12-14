@@ -14,12 +14,15 @@
 #include "settings/config_settings.h"
 #include "settings/confirmation_settings.h"
 #include "settings/image_file_picker.h"
+#include "settings/maintenance.h"
 #include "settings/maintenance_pages.h"
 #include "settings/mod_pages.h"
 #include "settings/native_controls.h"
 #include "settings/native_view_state.h"
+#include "settings/settings_search.h"
 #include "settings/shortcut_capture.h"
 #include "settings/shortcut_catalog.h"
+#include "settings/shortcut_dialog.h"
 #include "settings/shortcut_settings.h"
 #include "settings/text_entry.h"
 #include "text.h"
@@ -102,7 +105,7 @@ template <class T> mod_settings::ValueSetting<T>* Number(std::string_view key)
       return *value;
   return nullptr;
 }
-mod_settings::ActionSetting* Exact(std::string_view key)
+mod_settings::ActionSetting* ExactRow(std::string_view key)
 {
   for (const auto& page : mod_settings::BuildModPages().RegisteredPages())
     for (const auto& item : page.items)
@@ -111,17 +114,29 @@ mod_settings::ActionSetting* Exact(std::string_view key)
         return *action;
   return nullptr;
 }
-mod_settings::ActionSetting& ShortcutRow(Action action, std::string_view suffix)
+mod_settings::ActionSetting* Exact(std::string_view key)
+{
+  if (auto* row = ExactRow(key))
+    return row;
+  const auto* slider = Find<mod_settings::SliderSetting>(mod_settings::BuildModPages(), key);
+  return slider ? slider->exact_editor : nullptr;
+}
+mod_settings::ActionSetting& ShortcutRow(Action action)
 {
   const auto* setting = mod_settings::ShortcutEditorSetting(action);
   Check(setting != nullptr, "registered shortcut has an editor model");
-  const auto id = setting->id() + "." + std::string(suffix);
-  for (const auto& page : mod_settings::BuildModPages().RegisteredPages())
+  mod_settings::ActionSetting* result = nullptr;
+  for (const auto& page : mod_settings::BuildModPages().RegisteredPages()) {
+    Check(page.id != setting->id(), "a shortcut does not publish a separate command page");
     for (auto* row : page.Controls<mod_settings::ActionSetting>())
-      if (row->id() == id)
-        return *row;
-  Check(false, "registered shortcut has its concrete command row");
-  std::abort();
+      if (row->id() == setting->id()) {
+        Check(!result && row->Count() == 1 && page.parent == "community_mod.shortcuts",
+              "a shortcut has a single editor row in its group");
+        result = row;
+      }
+  }
+  Check(result != nullptr, "registered shortcut has an editor row");
+  return *result;
 }
 } // namespace
 
@@ -326,10 +341,11 @@ bool Available()
 } // namespace navigation_orbit
 namespace mission_hud
 {
+bool available = false;
 bool Available() noexcept
-{ return false; }
+{ return available; }
 bool CanChange() noexcept
-{ return false; }
+{ return available; }
 void Refresh() noexcept {}
 } // namespace mission_hud
 namespace runtime_config
@@ -395,7 +411,7 @@ BooleanSetting& ForbiddenTechConfirmationSetting()
 {
   static BooleanSetting setting(
       {"community_mod.ft_confirmation",
-       "Confirm Forbidden Tech upgrades",
+       "Ask before upgrading Forbidden Tech",
        [] { return ReadResult{}; },
        [](bool, uint64_t) { return ApplyResult::Rejected; },
        {"ui", "auto_confirm_ft_upgrade", "Ask before upgrading Forbidden Tech.", "", ApplyTiming::Live},
@@ -1160,14 +1176,49 @@ int main()
             && std::get<double>(saved.at("graphics.system_backdrop_scale")) == 1.25
             && !saved.contains("graphics.fr_scale"),
         "backdrop edits persist the new key and keep the running value until restart");
-  auto* interval = Number<int>("control.select_timer");
-  Check(interval && !Find<SliderSetting>(catalog, "control.select_timer")
-            && interval->SetFromUser(321, interval->Observe()).outcome == Outcome::AppliedVerified
+  Check(Number<int>("ui.extend_donation_max") && ExactRow("ui.extend_donation_max")
+            && !Find<SliderSetting>(catalog, "ui.extend_donation_max"),
+        "integer controls without an explicit slider range remain exact-entry only");
+  auto* interval        = Number<int>("control.select_timer");
+  auto* interval_slider = Find<SliderSetting>(catalog, "control.select_timer");
+  Check(interval && interval_slider && interval_slider->minimum() == 100 && interval_slider->maximum() == 1500
+            && interval_slider->Snap(526) == 550 && interval_slider->state().metadata().unit == "ms"
+            && interval_slider->state().SetFromUser(550.5f, interval_slider->state().Observe()).outcome
+                   == Outcome::Rejected
+            && interval_slider->state().SetFromUser(550, interval_slider->state().Observe()).outcome
+                   == Outcome::AppliedVerified
+            && Config::Get().control.select_timer == 550 && std::get<int64_t>(saved.at("control.select_timer")) == 550,
+        "the ship selection slider steps in milliseconds and saves a TOML integer");
+  Check(interval->SetFromUser(321, interval->Observe()).outcome == Outcome::AppliedVerified
             && std::get<int64_t>(saved.at("control.select_timer")) == 321,
-        "integer exact-entry models retain integer saves without inventing sliders");
+        "integer exact-entry models retain integer saves");
 #if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
   auto* exact = Exact("control.select_timer");
-  Check(exact && exact->Read(0).actionable(), "canonical integer has a real Edit command");
+  Check(exact && interval_slider->exact_editor == exact && exact->Read(0).actionable()
+            && !ExactRow("control.select_timer"),
+        "the slider owns the canonical integer editor without publishing a duplicate action row");
+  SettingsSearch search;
+  search.Build(catalog.RegisteredPages());
+  const auto audio_hits = search.Find("audio.alert_victory");
+  // Broader matches (including Armada victory) may follow the exact cue.
+  Check(std::ranges::count_if(audio_hits, [](const auto* hit) { return hit->key == "audio.alert_victory"; }) == 1
+            && audio_hits.front()->page == "community_mod.audio.alert_victory" && audio_hits.front()->item.empty()
+            && std::ranges::any_of(
+                catalog.RegisteredPages(),
+                [](const auto& page) { return page.id == "community_mod.audio.alert_victory.defaults"; }),
+        "audio search opens the full editor and keeps Defaults & Help");
+  const auto notification_hits = search.Find("ui.notify_incoming_player_attack");
+  Check(!notification_hits.empty()
+            && notification_hits.front()->item == "community_mod.ui.notify_incoming_player_attack",
+        "the incoming attack sound editor also exposes its independent desktop toggle to search");
+  const auto hud_hits = search.Find("ui.hud_missions");
+  Check(hud_hits.size() == 1 && hud_hits.front()->item == "community_mod.ui.hud_missions",
+        "a HUD search result targets the single choice directly");
+  const auto timer_matches = search.Find("control.select_timer");
+  Check(std::ranges::any_of(
+            timer_matches,
+            [&](const auto* hit) { return hit->item == interval_slider->state().id() && hit->label == exact->label; }),
+        "slider search uses its native row ID and the canonical label without the slider range markup");
   exact->invoke(0);
   Check(editor && editor->value == "321" && !editor->validate("12.5").empty() && !editor->validate("2147483648").empty()
             && editor->validate(" 1000 ").empty(),
@@ -1175,6 +1226,18 @@ int main()
   Check(Config::Get().control.select_timer == 321 && editor->commit("1000")
             && Config::Get().control.select_timer == 1000,
         "accepted integer edit mutates and persists its canonical model");
+  exact->invoke(0);
+  Check(editor->commit("0") && Config::Get().control.select_timer == 0
+            && interval_slider->state().Observe().state.reason == UnavailableReason::OutsideRange,
+        "the exact editor can turn repeated-press Locate off without clamping it to the slider range");
+  auto slider_request = exact->make_text_entry();
+  Check(slider_request && slider_request->value == "0" && slider_request->commit("2000")
+            && std::get<int64_t>(saved.at("control.select_timer")) == 2000
+            && interval_slider->state().Observe().state.reason == UnavailableReason::OutsideRange,
+        "the slider editor accepts exact integer timings outside its own range");
+  const auto slider_help = SettingMaintenanceFor(PageCatalog::Item{interval_slider});
+  Check(slider_help && slider_help->label == exact->label && slider_help->prepare_reset().current(),
+        "slider maintenance uses the canonical model even when the current value is outside the slider range");
   exact->invoke(0);
   Config::Get().control.select_timer = 1001;
   Check(!editor->commit("2000") && Config::Get().control.select_timer == 1001,
@@ -1270,9 +1333,23 @@ int main()
   editor.reset();
 #endif
 
-  auto* factions = Find<ChoiceSetting>(catalog, "ui.daily_bulk_claim_factions");
+  mission_hud::available = true;
+  for (const auto* key : {"ui.hud_q_trials", "ui.hud_field_training", "ui.hud_outposts", "ui.hud_missions"}) {
+    auto* button = Find<ChoiceSetting>(catalog, key);
+    Check(button && !button->multiple() && button->labels() == std::vector<std::string>{"Auto", "Always", "Never"},
+          "each HUD button offers one choice in drawer order");
+    constexpr std::array names{"auto", "always", "never"};
+    for (int index : {1, 2, 0}) {
+      Check(button->state().SetFromUser(index, button->state().Observe()).outcome == Outcome::AppliedVerified
+                && button->state().Observe().state.value == index
+                && std::get<std::string>(saved.at(key)) == names[index],
+            "the HUD choice reads back and saves the corresponding visibility");
+    }
+  }
+  mission_hud::available = false;
+  auto* factions         = Find<ChoiceSetting>(catalog, "ui.daily_bulk_claim_factions");
   Config::Get().ui.daily_bulk_claim_factions.clear();
-  Check(factions && *factions->state().Observe().state.value == 7,
+  Check(factions && factions->multiple() && *factions->state().Observe().state.value == 7,
         "blank/native faction context displays all selected");
   for (int mask = 0; mask < 8; ++mask) {
     const auto outcome = factions->state().SetFromUser(mask, factions->state().Observe()).outcome;
@@ -1382,150 +1459,355 @@ int main()
   auto first = shortcuts->Observe();
   Check(first.state.value == ShortcutList{"LCTRL-G", "F8"},
         "shortcut observation preserves alternative order and sides");
-  const auto save_key = std::string("shortcuts.move_left");
+  for (const auto& entry : Shortcut::Catalog())
+    ShortcutRow(entry.action);
 #if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
-  ShortcutRow(action, "type").invoke(0);
-  Check(editor && !editor->read_only && !editor->validate("F8 | F9").empty() && editor->validate("SHIFT-F14").empty(),
-        "exact shortcut entry uses the strict dispatch parser");
-  Check(editor->commit("SHIFT-F14") && !saved.contains(save_key)
-            && Shortcut::Read(action).alternatives == ShortcutList{"LCTRL-G", "F8"},
-        "staging a shortcut proposal never mutates bindings or saves");
-  editor.reset();
-  ShortcutRow(action, "confirm").invoke(0);
-  Check(Shortcut::Read(action).alternatives == ShortcutList{"LCTRL-G", "F8", "SHIFT-F14"}
+  const std::string save_key      = "shortcuts.move_left";
+  const auto        shortcut_hits = search.Find(save_key);
+  Check(!shortcut_hits.empty() && shortcut_hits.front()->page == "community_mod.shortcuts.camera"
+            && shortcut_hits.front()->item == shortcuts->id(),
+        "search targets the shortcut editor row directly in its group");
+  const auto first_match = [&](std::string_view query, std::string_view key) {
+    const auto hits = search.Find(query);
+    return !hits.empty() && hits.front()->key == key;
+  };
+  Check(first_match("lctrl-g", save_key) && first_match("Lctrl+G", save_key) && first_match("F8", save_key)
+            && first_match("camera lctrl+g", save_key) && first_match("pgup", "shortcuts.ui_scaleup")
+            && first_match("-", "shortcuts.zoom_max"),
+        "search matches live alternatives, modifier separators and combinations with page names");
+  const auto finds_left = [&](std::string_view query) {
+    return std::ranges::any_of(search.Find(query), [&](const auto* hit) { return hit->key == save_key; });
+  };
+  Check(!finds_left("LCTRL-F8") && !finds_left("LCTRL+F8"), "joined keys must match one alternative");
+  Check(finds_left("LCTRL F8") && finds_left("camera LCTRL F8") && first_match("LCTRL G", save_key),
+        "spaced search terms can match different bindings and still prioritize an exact combination");
+  Check(!finds_left("camera -") && !finds_left("camera .") && !finds_left("camera _")
+            && first_match("camera\t-", "shortcuts.zoom_max") && first_match("zoom-max -", "shortcuts.zoom_max"),
+        "standalone separator keys stay required while names can include separators");
+  SetSettingsSearchQuery("SHIFT-F14");
+  const auto before_binding_save = SettingsSearchRevision();
+  Check(CurrentSettingsSearchMatches().empty() && raw_queries == 0,
+        "searching for a new binding never samples raw keyboard input");
+  const auto open_shortcut = [&] {
+    auto& row = ShortcutRow(action);
+    Check(!editor && row.Read(0).actionable(), "the available shortcut has one actionable row");
+    row.invoke(0);
+    Check(editor && editor->native_dialog && !editor->apply_on_enter && editor->shortcut && editor->commit
+              && editor->cancel && editor->shortcut->bindings() == Shortcut::Read(action).alternatives,
+          "the native shortcut dialog opens with the complete live list");
+    return editor->shortcut;
+  };
+  const auto save_shortcut = [&] {
+    const auto prior_saves = save_calls;
+    Check(editor->shortcut->can_save() && editor->commit("") && save_calls == prior_saves + 1,
+          "Save commits the draft and submits the shortcut key exactly once");
+    editor.reset();
+  };
+  auto       dialog        = open_shortcut();
+  const auto initial_saves = save_calls;
+  Check(!dialog->can_save() && !dialog->can_undo() && dialog->can_add(),
+        "a new draft accepts additions and starts without Save or Undo");
+  dialog->Click(ShortcutCommand::Type);
+  dialog->Click(ShortcutCommand::Submit, 0, "F8 | F9");
+  Check(dialog->typing() && !dialog->warning().empty() && dialog->bindings() == *first.state.value,
+        "manual entry rejects multiple chords and stays open for correction");
+  dialog->Click(ShortcutCommand::Submit, 0, "F8");
+  Check(dialog->typing() && !dialog->warning().empty() && dialog->bindings() == *first.state.value,
+        "manual entry rejects an existing alternative without losing the draft");
+  dialog->Click(ShortcutCommand::Submit, 0, "SHIFT-F14");
+  const ShortcutList accepted{"LCTRL-G", "F8", "SHIFT-F14"};
+  Check(!dialog->typing() && dialog->bindings() == accepted && Shortcut::Read(action).alternatives == *first.state.value
+            && !saved.contains(save_key) && save_calls == initial_saves,
+        "typing a valid shortcut changes only the draft");
+  Check(CurrentSettingsSearchMatches().empty() && SettingsSearchRevision() == before_binding_save,
+        "an uncommitted shortcut stays out of search results");
+  save_shortcut();
+  Check(SettingsSearchRevision() != before_binding_save && SettingsSearchQuery() == "SHIFT-F14"
+            && CurrentSettingsSearchMatches().size() == 1 && CurrentSettingsSearchMatches().front().key == save_key,
+        "Save updates the current search without changing the query");
+  Check(Shortcut::Read(action).alternatives == accepted
             && std::get<std::string>(saved.at(save_key)) == "LCTRL-G | F8 | SHIFT-F14",
-        "explicit confirmation verifies the live replacement before registering the canonical save");
+        "Save applies alternatives in order and persists their canonical spelling");
 
-  const auto accepted_before_cancel = Shortcut::Read(action).alternatives;
-  const auto saves_before_cancel    = save_calls;
-  ShortcutRow(action, "type").invoke(0);
-  Check(editor && editor->commit("F15"), "a cancellable proposal stages");
-  editor.reset();
-  ShortcutRow(action, "cancel").invoke(0);
-  Check(Shortcut::Read(action).alternatives == accepted_before_cancel && save_calls == saves_before_cancel
-            && !ShortcutRow(action, "confirm").Read(0).visible,
-        "explicit proposal cancellation preserves live bindings and performs no save");
-  ShortcutRow(action, "type").invoke(0);
-  Check(editor && editor->commit("F15"), "a page-owned proposal stages");
-  editor.reset();
-  const auto delayed_confirm = ShortcutRow(action, "confirm").invoke;
-  const auto proposal_page   = std::ranges::find(catalog.RegisteredPages(), shortcuts->id(), &PageCatalog::Page::id);
-  proposal_page->leave();
-  delayed_confirm(0);
-  Check(Shortcut::Read(action).alternatives == accepted_before_cancel && save_calls == saves_before_cancel
-            && !ShortcutRow(action, "confirm").Read(0).visible,
-        "page departure revokes a staged proposal and its delayed confirm without saving");
-  ShortcutRow(action, "type").invoke(0);
-  Check(editor && editor->commit("F15"), "a second proposal stages");
-  editor.reset();
-  const auto accepted = Shortcut::Read(action).alternatives;
-  Check(replace(Action::kMoveRight, {"F12"}), "unrelated action advances the global replacement generation");
-  ShortcutRow(action, "confirm").invoke(0);
-  Check(Shortcut::Read(action).alternatives == accepted,
-        "global generation changes invalidate a pending shortcut proposal");
+  const auto accepted_saves   = save_calls;
+  const auto binding_revision = SettingsSearchRevision();
+  Check(replace(Action::kMoveRight, {"F15"}), "prepare an overlapping shortcut");
+  Check(SettingsSearchRevision() == binding_revision, "unrelated rebinding preserves current search rows");
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Type);
+  dialog->Click(ShortcutCommand::Submit, 0, "F15");
+  Check(dialog->bindings().size() == accepted.size() + 1 && dialog->bindings().back() == "F15"
+            && dialog->warning().find("Pan right") != std::string::npos && dialog->can_save(),
+        "an overlapping shortcut names the other action and leaves Save available");
+  const auto cancelled_save = editor->commit;
+  CloseTextEntry();
+  Check(!cancelled_save("") && Shortcut::Read(action).alternatives == accepted && save_calls == accepted_saves,
+        "Cancel discards the draft and revokes its delayed Save");
 
-  ShortcutRow(action, "binding").invoke(0);
-  Check(editor && editor->read_only && editor->record_frame && editor->record_again,
-        "Change opens the actual native recording request with an explicit reset");
-  raw_held[static_cast<int>(unity::KeyCode::Mouse0)] = raw_down[static_cast<int>(unity::KeyCode::Mouse0)] = true;
-  Check(!editor->record_frame(), "the opening click cannot become a recorded shortcut");
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Change, 0);
+  Check(dialog->recording() && dialog->replacing(), "selecting a binding records a replacement");
+  dialog->Click(ShortcutCommand::Clear);
+  Check(dialog->bindings() == accepted, "Clear all cannot change the list during recording");
+  dialog->Frame();
+  raw_held[static_cast<int>(unity::KeyCode::F7)] = raw_down[static_cast<int>(unity::KeyCode::F7)] = true;
+  dialog->Frame();
   raw_held = raw_down = {};
-  Check(!editor->record_frame(), "recording waits for the opening input release");
+  const ShortcutList changed_first{"F7", "F8", "SHIFT-F14"};
+  Check(!dialog->recording() && !dialog->replacing() && dialog->bindings() == changed_first
+            && Shortcut::Read(action).alternatives == accepted && save_calls == accepted_saves,
+        "recording a replacement for the first binding preserves the order and only changes the draft");
+  dialog->Click(ShortcutCommand::Clear);
+  dialog->Click(ShortcutCommand::Clear);
+  Check(dialog->bindings().empty() && dialog->can_save() && Shortcut::Read(action).alternatives == accepted,
+        "Clear all stages an empty list without unbinding the live shortcut");
+  dialog->Click(ShortcutCommand::Undo);
+  Check(dialog->bindings() == changed_first, "one Undo reverses Clear all and retains prior staged changes");
+  dialog->Click(ShortcutCommand::Undo);
+  Check(dialog->bindings() == accepted && !dialog->can_save() && !dialog->can_undo() && save_calls == accepted_saves,
+        "Undo also restores the changed binding without writing");
+  CloseTextEntry();
+
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Remove, 0);
+  Check(dialog->can_save(), "a removal stages a page-owned change");
+  ++visit;
+  Check(!editor->commit("") && Shortcut::Read(action).alternatives == accepted && save_calls == accepted_saves,
+        "a departed page cannot commit its draft");
+  CloseTextEntry();
+
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Remove, 0);
+  Check(replace(Action::kMoveRight, {"F12"}), "another action advances the global shortcut generation");
+  Check(!editor->commit("") && Shortcut::Read(action).alternatives == accepted && save_calls == accepted_saves,
+        "an unrelated global replacement invalidates the open shortcut draft");
+  CloseTextEntry();
+
+  for (auto mode : {ShortcutCommand::Add, ShortcutCommand::Type}) {
+    dialog = open_shortcut();
+    dialog->Click(mode);
+    Check(replace(Action::kMoveRight, {mode == ShortcutCommand::Add ? "F13" : "F12"}), "reload bindings during input");
+    dialog->Click(ShortcutCommand::Stop);
+    Check(!dialog->recording() && !dialog->typing() && !dialog->can_save() && !dialog->warning().empty()
+              && save_calls == accepted_saves,
+          "a stale dialog can leave input mode without changing the new bindings");
+    CloseTextEntry();
+  }
+
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Add);
+  raw_held[static_cast<int>(unity::KeyCode::Mouse0)] = raw_down[static_cast<int>(unity::KeyCode::Mouse0)] = true;
+  dialog->Frame();
+  Check(dialog->recording() && dialog->bindings() == accepted, "recording ignores the opening mouse click");
+  raw_held = raw_down = {};
+  dialog->Frame();
   raw_held[static_cast<int>(unity::KeyCode::Return)] = raw_down[static_cast<int>(unity::KeyCode::Return)] = true;
-  const auto recorded = editor->record_frame();
-  Check(recorded == "RETURN" && editor->validate(*recorded).empty(),
-        "Return records as a chord rather than applying itself");
+  dialog->Frame();
+  auto recorded = accepted;
+  recorded.push_back("RETURN");
+  Check(!dialog->recording() && dialog->bindings() == recorded && save_calls == accepted_saves,
+        "Return records an alternative without committing the dialog");
   raw_held = raw_down                                = {};
   raw_held[static_cast<int>(unity::KeyCode::Mouse0)] = raw_down[static_cast<int>(unity::KeyCode::Mouse0)] = true;
-  Check(!editor->record_frame(), "a recorded candidate is latched before the confirmation click");
-  editor->record_again();
-  Check(!editor->record_frame(), "Record again drains its own opening click");
+  dialog->Frame();
+  Check(dialog->bindings() == recorded, "a click after recording leaves the captured alternative intact");
+  dialog->Click(ShortcutCommand::Add);
+  dialog->Frame();
+  Check(dialog->recording() && dialog->bindings() == recorded, "a new recording drains its own opening click");
   raw_held = raw_down = {};
-  editor->record_frame();
+  dialog->Frame();
+  dialog->Click(ShortcutCommand::Stop);
+  Check(!dialog->recording() && dialog->bindings() == recorded, "Stop cancels only the current recording");
+  dialog->Click(ShortcutCommand::Add);
+  dialog->Frame();
   raw_held[static_cast<int>(unity::KeyCode::LeftControl)] = true;
   raw_held[static_cast<int>(unity::KeyCode::LeftShift)]   = true;
   raw_held[static_cast<int>(unity::KeyCode::I)] = raw_down[static_cast<int>(unity::KeyCode::I)] = true;
-  const auto modified = editor->record_frame();
-  Check(modified == "CTRL-SHIFT-I" && Shortcut::Read(action).alternatives == accepted,
-        "raw recording uses canonical generic modifiers and still stages without mutation");
-  auto        delayed = editor->commit;
-  const auto* page    = &*std::ranges::find(catalog.RegisteredPages(), shortcuts->id(), &PageCatalog::Page::id);
-  page->leave();
-  Check(!editor && !delayed(*modified) && Shortcut::Read(action).alternatives == accepted,
-        "page departure cancels recording and revokes its delayed commit");
+  dialog->Frame();
   raw_held = raw_down = {};
-#endif
-  Check(replace(action, {"F8", "F9"}), "prepare removal fixture");
-  ShortcutRow(action, "remove").invoke(0);
-  Check(Shortcut::Read(action).alternatives == ShortcutList{"F9"} && ShortcutRow(action, "status").Read(0).actionable(),
-        "per-binding removal applies immediately and offers Undo");
-  ShortcutRow(action, "status").invoke(0);
-  Check(Shortcut::Read(action).alternatives == ShortcutList{"F8", "F9"}, "Undo restores the exact observed list");
-  {
-    Check(save_settings->SetFromUser(false, save_settings->Observe()).outcome == Outcome::AppliedVerified,
-          "prepare temporary shortcut editing");
-    save_status_override[save_key] = SaveState::SessionOnly; // Controlled receipt; the real gate has disk coverage.
-    ShortcutRow(action, "unbind").invoke(0);
-    auto&      save_bindings        = ShortcutRow(action, "save");
-    const auto empty                = Shortcut::Read(action);
-    const auto temporary_save_calls = save_calls;
-    Check(empty.alternatives.empty() && save_bindings.Read(0).visible && !save_bindings.Read(0).actionable(),
-          "an empty temporary shortcut list has a visible explicit save command disabled in session mode");
-    save_bindings.invoke(0);
-    Check(save_calls == temporary_save_calls && Shortcut::Read(action).generation == empty.generation,
-          "a stale direct save command rechecks saving mode without mutating bindings or submitting a write");
-    Check(save_settings->SetFromUser(true, save_settings->Observe()).outcome == Outcome::AppliedVerified
-              && save_bindings.Read(0).actionable() && save_status_override.at(save_key) == SaveState::SessionOnly,
-          "reenabling exposes explicit shortcut saving without relabeling or replaying the temporary receipt");
-    const auto explicit_save_calls = save_calls;
-    const auto undo_available      = ShortcutRow(action, "status").Read(0).actionable();
-    save_bindings.invoke(0);
-    Check(save_calls == explicit_save_calls + 1 && std::get<std::string>(saved.at(save_key)) == "NONE"
-              && Shortcut::Read(action).generation == empty.generation && Shortcut::Read(action).alternatives.empty()
-              && ShortcutRow(action, "status").Read(0).actionable() == undo_available && !save_bindings.Read(0).visible,
-          "explicitly saving NONE submits the canonical shortcut key without changing live or Undo state");
-    ShortcutRow(action, "status").invoke(0);
-    Check(Shortcut::Read(action).alternatives == ShortcutList{"F8", "F9"},
-          "saving a temporary shortcut list preserves its existing Undo operation");
-  }
-  ShortcutRow(action, "unbind").invoke(0);
-  Check(Shortcut::Read(action).alternatives.empty() && std::get<std::string>(saved.at(save_key)) == "NONE",
-        "unbinding the final alternative persists explicit NONE");
-  ShortcutRow(action, "status").invoke(0);
-  ShortcutRow(action, "default").invoke(0);
-  Check(Shortcut::Read(action).alternatives == *shortcuts->default_value(),
-        "Restore default uses the registered action default");
-  ShortcutRow(action, "status").invoke(0);
-  Check(Shortcut::Read(action).alternatives == ShortcutList{"F8", "F9"}, "default restoration has exact Undo");
-  ShortcutRow(action, "remove").invoke(0);
-  Check(replace(Action::kMoveRight, {"F11"}), "prepare unrelated edit during Undo");
-  ShortcutRow(action, "status").invoke(0);
-  Check(Shortcut::Read(action).alternatives == ShortcutList{"F9"},
-        "Undo cannot overwrite an unrelated newer global replacement");
+  recorded.push_back("CTRL-SHIFT-I");
+  Check(dialog->bindings() == recorded && Shortcut::Read(action).alternatives == accepted
+            && save_calls == accepted_saves,
+        "raw recording uses canonical generic modifiers without applying or saving the draft");
+  const auto delayed_recording = editor->commit;
+  ++visit;
+  CloseTextEntry();
+  Check(!delayed_recording("") && Shortcut::Read(action).alternatives == accepted && save_calls == accepted_saves,
+        "page departure revokes a delayed Save after recording");
+
+  const ShortcutList pair{"F8", "F9"};
+  Check(replace(action, pair), "prepare shortcut removal");
+  dialog = open_shortcut();
+  dialog->Click(ShortcutCommand::Remove, 0);
+  Check(dialog->bindings() == ShortcutList{"F9"} && dialog->can_undo() && Shortcut::Read(action).alternatives == pair,
+        "removing one alternative affects only the draft");
+  dialog->Click(ShortcutCommand::Undo);
+  Check(dialog->bindings() == pair && !dialog->can_save() && !dialog->can_undo(),
+        "Undo restores the original draft in order");
+  dialog->Click(ShortcutCommand::UseDefault);
+  Check(dialog->bindings() == *shortcuts->default_value() && Shortcut::Read(action).alternatives == pair,
+        "Use default stages the registered action defaults");
+  dialog->Click(ShortcutCommand::Undo);
+  Check(dialog->bindings() == pair && save_calls == accepted_saves, "undoing defaults never submits a write");
+  dialog->Click(ShortcutCommand::UseDefault);
+  save_shortcut();
+  Check(Shortcut::Read(action).alternatives == *shortcuts->default_value(), "Save applies the staged defaults");
+  Check(CurrentSettingsSearchMatches().empty() && first_match("a", save_key),
+        "restoring defaults removes outdated binding matches and promotes a single bound key above text matches");
+  SetSettingsSearchQuery({});
+
+  Check(replace(action, pair), "prepare a temporary shortcut list");
+  Check(save_settings->SetFromUser(false, save_settings->Observe()).outcome == Outcome::AppliedVerified,
+        "prepare temporary shortcut editing");
+  save_status_override[save_key] = SaveState::SessionOnly; // The actual disk gate has separate integration coverage.
+  dialog                         = open_shortcut();
+  dialog->Click(ShortcutCommand::Clear);
+  Check(dialog->bindings().empty() && Shortcut::Read(action).alternatives == pair,
+        "clearing the list leaves the live bindings intact until Save");
+  save_shortcut();
+  const auto empty = Shortcut::Read(action);
+  Check(empty.alternatives.empty(), "Save applies an empty list for this session");
+  const auto temporary_saves = save_calls;
+  dialog                     = open_shortcut();
+  Check(!dialog->can_save() && !editor->commit("") && save_calls == temporary_saves
+            && Shortcut::Read(action).generation == empty.generation,
+        "unchanged temporary bindings cannot be resubmitted while saving is disabled");
+  CloseTextEntry();
+  Check(save_settings->SetFromUser(true, save_settings->Observe()).outcome == Outcome::AppliedVerified
+            && save_status_override.at(save_key) == SaveState::SessionOnly,
+        "enabling saving preserves the temporary receipt without replaying it");
+  dialog = open_shortcut();
+  Check(dialog->can_save() && dialog->bindings().empty(), "reopening offers explicit Save for temporary bindings");
+  save_shortcut();
+  Check(std::get<std::string>(saved.at(save_key)) == "NONE" && !save_status_override.contains(save_key)
+            && Shortcut::Read(action).generation == empty.generation && Shortcut::Read(action).alternatives.empty(),
+        "explicitly saving NONE persists the shortcut without replacing live bindings");
+
   {
     toml::table configured{{"shortcuts", toml::table{{"move_left", "LCTRL-G | F8 | LCTRL-G"}}}}, parsed;
+    SetSettingsSearchQuery("LCTRL-G");
+    Check(CurrentSettingsSearchMatches().empty(), "an unbound shortcut is absent from a key search");
     Shortcut::Set(Shortcut::Parse(configured, parsed, true, true));
-    ShortcutRow(action, "remove").invoke(1);
-    Check(Shortcut::Read(action).alternatives == ShortcutList{"LCTRL-G", "LCTRL-G"},
-          "deletion retains an exact ordered subset including existing TOML duplicates");
-    ShortcutRow(action, "status").invoke(0);
-    Check(Shortcut::Read(action).alternatives == ShortcutList{"LCTRL-G", "F8", "LCTRL-G"},
-          "Undo preserves existing duplicate alternatives and their original order");
+    Check(CurrentSettingsSearchMatches().size() == 1 && CurrentSettingsSearchMatches().front().key == save_key,
+          "a reload updates an existing key search once per action, even with duplicate alternatives");
+    SetSettingsSearchQuery({});
+    Check(first_match("f", "shortcuts.show_factions") && first_match("W", "shortcuts.move_up"),
+          "the shortcut behind a common letter is visible in the first result page");
+    ShortcutRow(Action::kActionView).invoke(0);
+    Check(editor && editor->shortcut && editor->shortcut->warning().empty(),
+          "View and mining preview share keys intentionally");
+    CloseTextEntry();
+    ShortcutRow(Action::kMoveUp).invoke(0);
+    Check(editor && editor->shortcut && editor->shortcut->bindings() == ShortcutList{"W", "UP"}
+              && !editor->shortcut->can_restore(),
+          "Pan up opens with its two built-in alternatives and Use default disabled");
+    dialog = editor->shortcut;
+    dialog->Click(ShortcutCommand::Add);
+    dialog->Frame();
+    raw_held[static_cast<int>(unity::KeyCode::Mouse0)] = true;
+    raw_held[static_cast<int>(unity::KeyCode::F)] = raw_down[static_cast<int>(unity::KeyCode::F)] = true;
+    dialog->Frame();
+    Check(dialog->recording(), "recording does not change a dialog button while it is pressed");
+    raw_held = raw_down = {};
+    dialog->Frame();
+    raw_held[static_cast<int>(unity::KeyCode::F)] = raw_down[static_cast<int>(unity::KeyCode::F)] = true;
+    dialog->Frame();
+    raw_held = raw_down = {};
+    Check(dialog->bindings() == ShortcutList{"W", "UP", "F"} && dialog->can_save() && dialog->can_restore()
+              && dialog->warning() == "F is also used by Open factions.",
+          "the Pan up dialog names the action sharing F without blocking Save");
+    dialog->Click(ShortcutCommand::Undo);
+    Check(dialog->warning().empty() && !dialog->can_save() && !dialog->can_restore(),
+          "Undo removes the overlap and disables Use default again");
+    CloseTextEntry();
+    const auto         duplicate_saves = save_calls;
+    const auto         original        = Shortcut::Read(action);
+    const ShortcutList mixed{"LCTRL-G", "F8", "LCTRL-G", "F9"};
+    dialog = open_shortcut();
+    dialog->Click(ShortcutCommand::Type);
+    dialog->Click(ShortcutCommand::Submit, 0, "F9");
+    Check(!dialog->typing() && dialog->bindings() == mixed && !dialog->can_save() && !dialog->warning().empty(),
+          "adding a key alongside existing TOML duplicates stages the draft with a warning and disables Save");
+    dialog->Click(ShortcutCommand::Remove, 2);
+    Check(dialog->bindings() == ShortcutList{"LCTRL-G", "F8", "F9"} && dialog->can_save(),
+          "removing the duplicate enables Save for the mixed edit");
+    dialog->Click(ShortcutCommand::Undo);
+    Check(dialog->bindings() == mixed && !dialog->can_save() && !dialog->warning().empty(),
+          "Undo restores the duplicate and its Save restriction");
+    CloseTextEntry();
+    Check(save_calls == duplicate_saves && Shortcut::Read(action).generation == original.generation
+              && Shortcut::Read(action).alternatives == original.alternatives,
+          "cancelling a mixed duplicate edit leaves live bindings and persistence untouched");
+
+    dialog = open_shortcut();
+    dialog->Click(ShortcutCommand::Remove, 1);
+    Check(dialog->bindings() == ShortcutList{"LCTRL-G", "LCTRL-G"}, "deletion retains existing TOML duplicates");
+    dialog->Click(ShortcutCommand::Undo);
+    Check(dialog->bindings() == ShortcutList{"LCTRL-G", "F8", "LCTRL-G"},
+          "draft Undo preserves duplicate alternatives and their original order");
+    dialog->Click(ShortcutCommand::Remove, 1);
+    save_shortcut();
+    Check(Shortcut::Read(action).alternatives == ShortcutList{"LCTRL-G", "LCTRL-G"}
+              && std::get<std::string>(saved.at(save_key)) == "LCTRL-G | LCTRL-G",
+          "Save retains the exact ordered subset of duplicate alternatives");
+
+    configured = toml::table{{"shortcuts", toml::table{{"move_left", "CTRL-CTRL-G | F8"}}}};
+    parsed     = {};
+    Shortcut::Set(Shortcut::Parse(configured, parsed, true, true));
+    dialog = open_shortcut();
+    dialog->Click(ShortcutCommand::Remove, 1);
+    Check(!dialog->can_save() && !dialog->warning().empty() && dialog->can_undo(),
+          "an old malformed key blocks Save without dropping the draft");
+    dialog->Click(ShortcutCommand::Undo);
+    dialog->Click(ShortcutCommand::Remove, 0);
+    Check(dialog->bindings() == ShortcutList{"F8"} && dialog->can_save(),
+          "removing the unsupported key fixes the draft");
+    CloseTextEntry();
+
+    ShortcutList distinct;
+    for (const auto* modifier : {"CTRL-", "ALT-", "SHIFT-", "CMD-", "WIN-"})
+      for (int number = 1; number <= 12; ++number)
+        distinct.push_back(std::string(modifier) + "F" + std::to_string(number));
+    Check(replace(action, distinct), "prepare a long list of different shortcuts");
+    dialog = open_shortcut();
+    Check(!dialog->can_add(), "an oversized list cannot grow");
+    dialog->Click(ShortcutCommand::Change, 0);
+    dialog->Click(ShortcutCommand::Type);
+    Check(dialog->typing() && dialog->replacing(), "an oversized list can switch from recording to typing a replacement");
+    dialog->Click(ShortcutCommand::Submit, 0, distinct[1]);
+    Check(dialog->typing() && dialog->bindings() == distinct && !dialog->can_undo(),
+          "a duplicate replacement stays in typed entry without changing the draft");
+    dialog->Click(ShortcutCommand::Submit, 0, "CTRL-F13");
+    distinct.front() = "CTRL-F13";
+    Check(dialog->bindings() == distinct && !dialog->can_add(), "a typed replacement respects the opening size and order");
+    save_shortcut();
+    Check(Shortcut::Read(action).alternatives == distinct, "Save keeps the rest of the oversized list");
+
     std::string oversized = "F8";
     for (size_t count = 1; count < ShortcutBindingDisplayLimit + 2; ++count)
       oversized += " | F8";
     configured = toml::table{{"shortcuts", toml::table{{"move_left", oversized}}}};
     parsed     = {};
     Shortcut::Set(Shortcut::Parse(configured, parsed, true, true));
-    Check(ShortcutRow(action, "binding").Count() == ShortcutBindingDisplayLimit,
-          "oversized source lists retain their live values while presenting a bounded prefix");
-    ShortcutRow(action, "remove").invoke(0);
+    dialog = open_shortcut();
+    Check(dialog->bindings().size() == ShortcutBindingDisplayLimit + 2 && !dialog->can_add()
+              && ShortcutRow(action).Count() == 1,
+          "an oversized list opens intact from one native row without allowing growth");
+    dialog->Click(ShortcutCommand::Remove, 0);
+    Check(dialog->bindings().size() == ShortcutBindingDisplayLimit + 1, "an oversized draft permits deletion");
+    dialog->Click(ShortcutCommand::Undo);
+    Check(dialog->bindings() == Shortcut::Read(action).alternatives && !dialog->can_save(),
+          "draft Undo restores the original oversized list");
+    dialog->Click(ShortcutCommand::Remove, 0);
+    save_shortcut();
     Check(Shortcut::Read(action).alternatives.size() == ShortcutBindingDisplayLimit + 1,
-          "oversized observed duplicate lists allow deletion");
-    ShortcutRow(action, "status").invoke(0);
-    Check(Shortcut::Read(action).alternatives.size() == ShortcutBindingDisplayLimit + 2,
-          "exact removal Undo may recover the original oversized list without granting ordinary growth");
+          "saving a shortened oversized list preserves every remaining binding");
+    dialog = open_shortcut();
+    Check(!dialog->can_add() && !dialog->can_undo() && !dialog->can_save(),
+          "a reopened oversized list retains its size restriction and starts with a clean draft");
+    CloseTextEntry();
   }
+#endif
   Config::Get().control.hotkeys_extended = false;
   Check(!ShortcutEditorSetting(Action::kShowAlliance)->Observe().state.known(),
         "extended action availability follows the active tier");

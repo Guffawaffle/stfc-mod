@@ -3,6 +3,7 @@
 // Included after il2cpp_bindings.cc's controlled runtime. Calls the production
 // binding; native choice/slider bodies are never used as discovery probes.
 #include "game/settings_actions.h"
+#include "game/settings_choice_drawer.h"
 #include "game/settings_values.h"
 #include <functional>
 
@@ -64,6 +65,16 @@ struct ValuesRefObject {
   Il2CppObject  header;
   Il2CppObject* reference = nullptr;
 };
+SettingsChoiceDrawerData* ValuesDrawerData(Il2CppObject* object, const MethodInfo*)
+{ return reinterpret_cast<SettingsChoiceDrawerData*>(reinterpret_cast<ValuesRefObject*>(object)->reference); }
+struct ValuesDrawerButton : GenericButtonContext {
+  LocaleTextContext* caption        = nullptr;
+  bool               override_label = false;
+};
+void ValuesDrawerCaption(Il2CppObject* object, LocaleTextContext* text, const MethodInfo*)
+{ static_cast<ValuesDrawerButton*>(object)->caption = text; }
+void ValuesDrawerOverride(Il2CppObject* object, bool enabled, const MethodInfo*)
+{ static_cast<ValuesDrawerButton*>(object)->override_label = enabled; }
 struct ValuesContextObject {
   Il2CppObject  header;
   Il2CppObject *get = nullptr, *set = nullptr;
@@ -132,6 +143,20 @@ void ValuesWrapper(FakeClass& func, FakeClass& action, FakeClass& list, FakeClas
 void SettingsValuesCallbackObservations()
 {
   auto& option            = ValuesClass("Digit.Prime.GameSettings", "OptionContext");
+  auto& drawer_row        = ValuesClass("Digit.Prime.GameSettings", "DropdownDrawerOptionContext", &option);
+  auto& drawer_data       = ValuesClass("Digit.Client.UI", "DropdownDrawerDataContext");
+  AddMethod(drawer_row, "get_DropdownContext", reinterpret_cast<void*>(&ValuesDrawerData), T(drawer_data), {});
+  SettingsChoiceDrawerData data{};
+  data.klass = &drawer_data.klass;
+  ValuesRefObject drawer{};
+  drawer.header.klass = &drawer_row.klass;
+  drawer.reference    = &data;
+  auto* base_row      = reinterpret_cast<SettingsOptionContext*>(&drawer);
+  Require(SettingsChoiceDrawerRow::DataFor(base_row) == &data,
+          "a generic settings row resolves the dropdown getter on the concrete drawer class");
+  drawer.header.klass = &option.klass;
+  Require(!SettingsChoiceDrawerRow::DataFor(base_row) && !SettingsChoiceDrawerRow::DataFor(nullptr),
+          "plain and absent options have no drawer data");
   auto& selection         = ValuesClass("Digit.Prime.GameSettings", "SelectionItemOptionContext", &option);
   auto& slider            = ValuesClass("Digit.Prime.GameSettings", "SliderOptionContext", &option);
   auto& safe_func         = ValuesClass("Digit.Client.Core", "SafeFunc`1");
@@ -224,7 +249,19 @@ void SettingsValuesCallbackObservations()
   Require(owns && *owns && settings_values_trigger_calls == 0 && warp_roots.size() == roots_before,
           "refused observations leave the original qualified choice usable without invoking source delegates");
 
-  auto& locale = ValuesClass("Digit.Client.UI", "LocaleTextContext");
+  auto& locale         = ValuesClass("Digit.Client.UI", "LocaleTextContext");
+  auto& button_context = ValuesClass("Digit.Client.UI", "GenericButtonContext");
+  AddMethod(button_context, "set_MainTextContext", reinterpret_cast<void*>(&ValuesDrawerCaption), T(void_class),
+            {T(locale)});
+  AddMethod(button_context, "set_OverrideLabelConfiguration", reinterpret_cast<void*>(&ValuesDrawerOverride),
+            T(void_class), {T(bool_class)});
+  ValuesDrawerButton button{};
+  button.klass = &button_context.klass;
+  LocaleTextContext caption{};
+  caption.klass = &locale.klass;
+  Require(!button.TrySetMainText(nullptr) && !button.override_label, "a missing drawer caption keeps the prefab label");
+  Require(button.TrySetMainText(&caption) && button.caption == &caption && button.override_label,
+          "drawer buttons must opt into displaying the supplied caption");
   AddMethod(selection, "get_Index", reinterpret_cast<void*>(&ValuesChoiceIndex), T(int_class), {});
   auto& label_get = AddMethod(option, "get_LabelContext", reinterpret_cast<void*>(&ValuesChoiceLabel), T(locale), {});
   auto& identifier_get =

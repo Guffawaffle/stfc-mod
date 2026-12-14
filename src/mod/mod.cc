@@ -238,6 +238,7 @@ constexpr const Feature* kFeatures[] = {
     // settings.cc
     &kNativeSettings,
     &kNativeSettingsValues,
+    &kNativeSettingsChoiceDrawer,
     &kNativeSettingsActions,
     &kNativeSettingsTextEntry,
     &kNativeSettingsPages,

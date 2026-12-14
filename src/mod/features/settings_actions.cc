@@ -6,6 +6,7 @@
 #include "features/streamer_mode.h"
 #include "features/streamer_surface_cover.h"
 #include "frame.h"
+#include "settings/maintenance_pages.h"
 #include "settings/native_boolean_callback.h"
 #include "settings/native_controls.h"
 #include "settings/native_row_insertion.h"
@@ -697,9 +698,12 @@ void RebindActionPresentation(SettingsActionWidget* widget, const std::shared_pt
   }
   ReleaseAction(widget);
 }
-ActionSetting::Presentation ReadSettingsActionPresentation(ActionSetting& action, size_t index)
+ActionSetting::Presentation ReadSettingsActionPresentation(ActionSetting& action, size_t index,
+                                                           SettingsOptionContext* row   = nullptr,
+                                                           PageVisitToken         visit = 0)
 {
   auto presentation = action.Read(index);
+  PrefixSettingsSearchLocation(presentation.label, row, visit);
   if (!presentation.visible || !action.status || !action.save_status)
     return presentation;
   // The native value donor truncates at one line. Keep its multiplier/value
@@ -728,7 +732,8 @@ void RenderAction(SettingsActionWidget* widget, const std::shared_ptr<SettingsAc
     RebindActionPresentation(widget, view);
     return false;
   };
-  const auto presentation = ReadSettingsActionPresentation(*view->action, view->index);
+  auto*      row          = view->context.Get<SettingsOptionContext>();
+  const auto presentation = ReadSettingsActionPresentation(*view->action, view->index, row, view->visit);
   if (!current())
     return;
   const std::array text{presentation.label, presentation.button, presentation.value};
@@ -794,8 +799,10 @@ void RenderAction(SettingsActionWidget* widget, const std::shared_ptr<SettingsAc
   }
   if (!attached())
     return;
-  const bool enabled  = presentation.actionable() && bool(view->action->invoke)
-                        && (!Shortcut::CaptureBlocksShortcuts() || AllowsSettingsSearchAction(view->action->id()));
+  const bool projected = !InlineSettingsSearchLocation(row, view->visit).empty();
+  const bool enabled   = presentation.actionable() && bool(view->action->invoke)
+                         && (!Shortcut::CaptureBlocksShortcuts() || AllowsSettingsSearchAction(view->action->id())
+                             || (projected && AllowsSettingsSearchAction(kSettingsSearchResultsId)));
   const auto previous = button->TryInteractable();
   if (!attached())
     return;
@@ -808,6 +815,8 @@ void RenderAction(SettingsActionWidget* widget, const std::shared_ptr<SettingsAc
     ActionWarning();
   else
     view->ready = attached();
+  if (view->ready && view->action->metadata && view->action->prepare_reset)
+    ShowInlineSettingHelp(widget, view->context.Get<SettingsOptionContext>(), view->labels[0].Get<TextLocalizer>());
 }
 void CancelActionRebind(SettingsActionWidget* widget, const std::shared_ptr<SettingsActionView>& retired,
                         const std::shared_ptr<SettingsActionRebind>& request)
@@ -956,6 +965,43 @@ void SettingsActionWidget_OnAboutToReleaseContext_Hook(auto original, SettingsAc
   }
   original(_this);
 }
+void InvokeActionView(const std::shared_ptr<SettingsActionView>& view)
+{
+  if (!ActionsThread() || PageRefreshInProgress())
+    return;
+  auto  root    = il2cpp::GcHandle::Strong(view->widget.Get());
+  auto  row     = il2cpp::GcHandle::Strong(view->context.Get());
+  auto* widget  = root.Get<SettingsActionWidget>();
+  auto* context = row.Get<SettingsOptionContext>();
+  if (!widget || !CanUseSettingsControlRow(context, view->visit) || !SameAction(widget, view) || !view->ready
+      || view->rendering || view->invoking
+      || (Shortcut::CaptureBlocksShortcuts() && !AllowsSettingsSearchAction(view->action->id())))
+    return;
+  view->invoking = true;
+  struct Done {
+    bool& flag;
+    ~Done()
+    { flag = false; }
+  } done{view->invoking};
+  try {
+    const auto presentation = ReadSettingsActionPresentation(*view->action, view->index, context, view->visit);
+    const bool enabled = presentation.actionable()
+                         && view->applied == std::array{presentation.label, presentation.button, presentation.value};
+    if (enabled && view->action->invoke && CanUseSettingsControlRow(context, view->visit) && SameAction(widget, view)
+        && (!Shortcut::CaptureBlocksShortcuts() || AllowsSettingsSearchAction(view->action->id()))) {
+      const auto previous = std::exchange(invoking_action_widget, widget);
+      struct Invocation {
+        il2cpp::Object* previous;
+        ~Invocation()
+        { invoking_action_widget = previous; }
+      } invoking{previous};
+      view->action->invoke(view->index);
+      RequestPageRefresh();
+    }
+  } catch (...) {
+    ActionWarning();
+  }
+}
 void InvokeAction(Il2CppObject* token, const MethodInfo*)
 {
   if (!ActionsThread() || PageRefreshInProgress())
@@ -969,32 +1015,11 @@ void InvokeAction(Il2CppObject* token, const MethodInfo*)
     auto* widget = root.Get<SettingsActionWidget>();
     if (!widget || !SameAction(widget, view) || !view->ready || view->rendering || view->invoking)
       continue;
-    if (Shortcut::CaptureBlocksShortcuts() && !AllowsSettingsSearchAction(view->action->id()))
-      continue;
-    view->invoking = true;
-    struct Done {
-      bool& flag;
-      ~Done()
-      { flag = false; }
-    } done{view->invoking};
-    try {
-      const auto presentation = ReadSettingsActionPresentation(*view->action, view->index);
-      const bool enabled = presentation.actionable()
-                           && view->applied == std::array{presentation.label, presentation.button, presentation.value};
-      if (enabled && view->action->invoke && SameAction(widget, view)
-          && (!Shortcut::CaptureBlocksShortcuts() || AllowsSettingsSearchAction(view->action->id()))) {
-        const auto previous = std::exchange(invoking_action_widget, widget);
-        struct Invocation {
-          il2cpp::Object* previous;
-          ~Invocation()
-          { invoking_action_widget = previous; }
-        } invoking{previous};
-        view->action->invoke(view->index);
-        RequestPageRefresh();
-      }
-    } catch (...) {
-      ActionWarning();
-    }
+    auto* context = view->context.Get<SettingsOptionContext>();
+    if (InlineSettingsSearchLocation(context, view->visit).empty())
+      InvokeActionView(view);
+    else
+      RunAfterSettingsSearchInput(context, view->visit, [view] { InvokeActionView(view); });
     return;
   }
 }

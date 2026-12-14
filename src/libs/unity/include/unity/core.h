@@ -337,6 +337,8 @@ struct RectTransform : Transform {
   { return Get<"pivot", Vector2>(); }
   Vector2 sizeDelta()
   { return Get<"sizeDelta", Vector2>(); }
+  void SetSizeDelta(Vector2 value)
+  { Set<"sizeDelta">(value); }
 
   void Place(Vector2 anchor_min, Vector2 anchor_max, Vector2 pivot, Vector2 size, Vector2 position)
   {

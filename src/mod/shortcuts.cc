@@ -425,6 +425,9 @@ std::string KeyToken(unity::KeyCode key)
   return found == std::end(kKeys) ? std::string{} : std::string(found->name);
 }
 
+std::uint64_t BindingGeneration() noexcept
+{ return binding_generation; }
+
 BindingSnapshot Read(Action action)
 {
   if (std::to_underlying(action) >= bindings.actions.size())
@@ -548,6 +551,9 @@ bool CaptureOwnedBy(CaptureToken token) noexcept
 
 bool CaptureReady(CaptureToken token) noexcept
 { return capture_guard.Ready(token); }
+
+bool PauseCapture(CaptureToken token) noexcept
+{ return capture_guard.Pause(token); }
 
 bool ReleaseCapture(CaptureToken token) noexcept
 { return capture_guard.Release(token); }

@@ -402,6 +402,16 @@ struct SemaphoreButtonListener : SemaphoreListenerBase {
 struct GenericButtonContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "GenericButtonContext">;
 
+  enum class Appearance : int32_t { Primary = 0, Secondary = 1 };
+  void SetAppearance(Appearance value)
+  { Set<"AppearanceType">(value); }
+
+  // The widget keeps its prefab caption unless it is told to use the context's label.
+  bool TrySetMainText(LocaleTextContext* value)
+  {
+    return value && TryCall<"set_MainTextContext", void(LocaleTextContext*)>(value)
+           && TryCall<"set_OverrideLabelConfiguration", void(bool)>(true);
+  }
   bool Interactable()
   { return Get<"Interactable", bool>(); }
   void SetInteractable(bool value)
@@ -422,6 +432,14 @@ struct GenericButtonWidget : Widget<GenericButtonContext> {
   }
   bool Interactable()
   { return Get<"Interactable", bool>(); }
+
+  // Over what its context says, until the widget shows another. A button without a context takes them as well.
+  void OverrideInteractable(bool value)
+  { Call<"OverrideInteractable">(value); }
+  void OverrideTextContext(LocaleTextContext* value)
+  { Call<"OverrideTextContext">(value); }
+  void OverrideAppearance(GenericButtonContext::Appearance value)
+  { Call<"OverrideAppearance">(value); }
 
   // The Unity button behind the widget, or null.
   unity::Button* UnityButton()
@@ -548,6 +566,26 @@ struct ScreenManager : MonoSingleton<ScreenManager> {
   // Native layers are Default=0, Hud=1 and Dialog=2. The bool-only overload queries Default, not every layer.
   static il2cpp::CallResult<CanvasController*> TryGetTopCanvas(int32_t priority, bool visible_only)
   { return Class::TryCall<"GetTopCanvas", CanvasController*(int32_t, bool)>(priority, visible_only); }
+
+  static bool IsForegroundCanvas(il2cpp::Object* view)
+  {
+    const auto owner = CanvasController::TryOf(view);
+    if (!owner || !owner.value)
+      return false;
+    // Native priorities run from Debug down to Background. Covered canvases can remain visible.
+    for (int32_t priority = 6; priority >= -1; --priority) {
+      const auto top = TryGetTopCanvas(priority, true);
+      if (!top)
+        return false;
+      if (top.value == owner.value) {
+        const auto transition = owner.value->TryCall<"get_InTransition", bool>();
+        return transition && !transition.value;
+      }
+      if (top.value)
+        return false;
+    }
+    return false;
+  }
 
   // HUD owners can live on separate registered canvases, outside the top interaction hierarchy.
   // Read the existing singleton only: Instance may create one during a scene transition.

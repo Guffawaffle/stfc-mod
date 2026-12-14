@@ -13,10 +13,15 @@ using unity::KeyCode;
 template <typename Held> std::string CaptureModifierPrefix(Held held)
 {
   std::string token;
-  if (held(KeyCode::LeftControl) || held(KeyCode::RightControl))
-    token += "CTRL-";
-  if (held(KeyCode::LeftAlt) || held(KeyCode::RightAlt))
-    token += "ALT-";
+  // Windows may also report Ctrl and Alt for a single AltGr press.
+  if (held(KeyCode::AltGr))
+    token += "ALTGR-";
+  else {
+    if (held(KeyCode::LeftControl) || held(KeyCode::RightControl))
+      token += "CTRL-";
+    if (held(KeyCode::LeftAlt) || held(KeyCode::RightAlt))
+      token += "ALT-";
+  }
   if (held(KeyCode::LeftShift) || held(KeyCode::RightShift))
     token += "SHIFT-";
   if (held(KeyCode::LeftCommand) || held(KeyCode::RightCommand))

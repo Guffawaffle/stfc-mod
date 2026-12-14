@@ -1,8 +1,10 @@
 // Native Settings boolean controls. Retained models own values/qualification; this adapter owns pooled views,
 // native callback metadata and the single SettingsSectionDirector.AddGeneralSettings hook.
 #include "game/settings.h"
+#include "build_identity.h"
 #include "config.h"
 #include "features/features.h"
+#include "game/settings_actions.h"
 #include "runtime_config.h"
 #include "settings/confirmation_settings.h"
 #include "settings/native_boolean_callback.h"
@@ -28,6 +30,7 @@ struct SettingsBooleanView {
   std::array<il2cpp::GcHandle, 2> indicators;
   std::array<bool, 2>             active{};
   std::optional<NativeViewState>  state;
+  native::PageVisitToken          page_visit = 0;
   bool hidden = false, overridden = false, rendering = false, requesting = false, clearing = false;
   bool preserve_refresh = false, binding = false, cleanup_pending = false, rebind_pending = false, usable = false;
   std::array<bool, 2> restore_indicator{};
@@ -396,9 +399,13 @@ void RenderBoolean(const std::shared_ptr<SettingsBooleanView>& view, auto origin
   original(widget);
   if (!SameBooleanBinding(widget, view))
     return;
+  if (const auto visit = native::CurrentPageVisit())
+    view->page_visit = visit;
   auto label_root = il2cpp::GcHandle::Strong(view->label.Get());
   if (auto* label = label_root.Get<TextLocalizer>()) {
     view->applied_label = view->state->presentation_label();
+    native::PrefixSettingsSearchLocation(view->applied_label, context_root.Get<ToggleOptionContext>(),
+                                         view->page_visit);
     const auto changed =
         label->TryCall<"OverrideLocalizedText", void(Il2CppString*)>(il2cpp::NewString(view->applied_label));
     const auto text  = label->TryCall<"CurrentText", Il2CppString*>();
@@ -435,6 +442,8 @@ void RenderBoolean(const std::shared_ptr<SettingsBooleanView>& view, auto origin
       }
     }
   }
+  if (SameBooleanBinding(widget, view))
+    native::ShowInlineSettingHelp(widget, context_root.Get<ToggleOptionContext>(), label_root.Get<TextLocalizer>());
 }
 void ToggleOptionWidget_SetWidgetData_Hook(auto original, ToggleOptionWidget* widget)
 {
@@ -497,7 +506,10 @@ void ToggleOptionWidget_OnToggleValueChanged_Hook(auto original, ToggleOptionWid
     return original(widget, desired);
   auto view = BooleanViewFor(widget);
   if (!view || !view->state || !view->usable || view->cleanup_pending || view->rebind_pending || view->requesting
-      || view->rendering || view->clearing || view->binding || !SameBooleanBinding(widget, view))
+      || view->rendering || view->clearing || view->binding || native::PageRefreshInProgress()
+      || (view->page_visit
+          && !native::CanUseSettingsControlRow(context_root.Get<ToggleOptionContext>(), view->page_visit))
+      || !SameBooleanBinding(widget, view))
     return;
   view->requesting  = true;
   const auto result = view->state->Request(desired);
@@ -570,6 +582,155 @@ void AddConfirmationRow(SettingsSectionDirector* director, SettingsContext* cont
   RetrySettingsCleanup();
 }
 
+constexpr std::string_view kModVersionLabel  = "Mod Version";
+constexpr std::string_view kGameVersionLabel = "game_settings_option_18";
+
+Il2CppString* ModVersionText(Il2CppObject*, const MethodInfo*)
+{ return il2cpp::NewString(build_identity::DisplayVersion()); }
+
+void CopyModVersion(Il2CppObject* director, const MethodInfo*)
+{
+  auto version =
+      il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(build_identity::DisplayVersion())));
+  if (version)
+    (void)reinterpret_cast<SettingsSectionDirector*>(director)->TryCall<"CopyText", void(Il2CppString*)>(
+        reinterpret_cast<Il2CppString*>(version.Get()));
+}
+
+il2cpp::GcHandle GameVersionCopyLabel(SettingsActionContext* game_version)
+{
+  const auto button      = game_version->TryCall<"get_ButtonContext", GenericButtonContext*>();
+  auto       button_root = il2cpp::GcHandle::Strong(button ? button.value : nullptr);
+  if (!button_root)
+    return {};
+  const auto text      = button_root.Get<GenericButtonContext>()->TryCall<"get_MainTextContext", LocaleTextContext*>();
+  auto       text_root = il2cpp::GcHandle::Strong(text ? text.value : nullptr);
+  if (!text_root)
+    return {};
+  const auto id = text_root.Get<LocaleTextContext>()->TryCall<"get_Identifier", Il2CppString*>();
+  return id ? il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(id.value)) : il2cpp::GcHandle{};
+}
+
+void PlaceModVersionAfter(SettingsContainerContext* parent, const std::vector<il2cpp::GcHandle>& stock,
+                          int32_t game_index, SettingsActionContext* row)
+{
+  const auto last = static_cast<int32_t>(stock.size());
+  if (game_index + 1 == last)
+    return;
+
+  // The native AddChild appends. Check its mutable backing list and move only our new row.
+  using Ref     = settings_binding::ReferenceObject;
+  auto  backing = il2cpp::GcHandle::Strong(parent->Field<"_children", Ref*>());
+  auto* list    = backing.Get<il2cpp::Object>();
+  if (!list)
+    return;
+  using il2cpp::detail::ResolveMethod;
+  using il2cpp::detail::SignatureOf;
+  if (!ResolveMethod(list->klass, "RemoveAt", SignatureOf<void, int32_t>(), false)
+      || !ResolveMethod(list->klass, "Insert", SignatureOf<void, int32_t, SettingsOptionContext*>(), false)
+      || !ResolveMethod(list->klass, "Add", SignatureOf<void, SettingsOptionContext*>(), false))
+    return;
+  const auto count = list->TryCall<"get_Count", int32_t>();
+  const auto added = list->TryCall<"get_Item", SettingsOptionContext*(int32_t)>(last);
+  if (!count || count.value != last + 1 || !added || added.value != row)
+    return;
+  for (int32_t i = 0; i < last; ++i) {
+    const auto existing = list->TryCall<"get_Item", SettingsOptionContext*(int32_t)>(i);
+    if (!existing || existing.value != stock[i].Get())
+      return;
+  }
+  (void)list->TryCall<"RemoveAt", void(int32_t)>(last);
+  const auto remaining = list->TryCall<"get_Count", int32_t>();
+  if (!remaining || remaining.value != last)
+    return;
+  (void)list->TryCall<"Insert", void(int32_t, SettingsOptionContext*)>(game_index + 1, row);
+  const auto placed = list->TryCall<"get_Count", int32_t>();
+  if (placed && placed.value == last)
+    (void)list->TryCall<"Add", void(SettingsOptionContext*)>(row);
+}
+
+void AddModVersionRow(SettingsSectionDirector* director, SettingsContext* context, SettingsOptionContext* root)
+{
+  using Delegate  = settings_binding::ReferenceDelegate;
+  auto* container = root ? root->As<SettingsContainerContext>() : nullptr;
+  if (!director || !container)
+    return;
+  const auto categories = settings_pages_binding::Children(container);
+  if (!categories || categories->size() > PageCatalog::NativeChildLimit)
+    return;
+
+  for (const auto& category : *categories) {
+    auto*      option = category.Get<SettingsOptionContext>();
+    auto*      parent = option ? option->As<SettingsContainerContext>() : nullptr;
+    const auto stock  = parent ? settings_pages_binding::Children(parent) : std::nullopt;
+    if (!stock || stock->size() >= PageCatalog::NativeChildLimit)
+      continue;
+    const auto game = std::ranges::find_if(*stock, [](const auto& child) {
+      auto* value = child.template Get<SettingsOptionContext>();
+      return value && value->HasLabel(kGameVersionLabel);
+    });
+    if (game == stock->end())
+      continue;
+    for (const auto& child : *stock) {
+      auto* value = child.Get<SettingsOptionContext>();
+      if (!value)
+        continue;
+      const auto id = settings_pages_binding::LabelIdentifier(value);
+      if (!id || il2cpp::Equals(id.value, kModVersionLabel))
+        return;
+    }
+
+    auto*      game_row   = game->Get<SettingsOptionContext>()->As<SettingsActionContext>();
+    auto       copy_label = game_row ? GameVersionCopyLabel(game_row) : il2cpp::GcHandle{};
+    const auto factory    = SettingsActionOwner::AddMethod();
+    if (!copy_label || !factory || !SettingsSectionDirector::Class::Method<void(Il2CppString*)>("CopyText"))
+      return;
+    static NativeCallback<void>          copy;
+    static NativeCallback<Il2CppString*> read;
+    static const bool                    ready =
+        copy.Initialize(SettingsActionToken::Class::Method<void()>(".ctor").Info(), CopyModVersion)
+        && read.Initialize(SettingsSectionDirector::Class::Method<Il2CppString*()>("GetClientVersion").Info(),
+                           ModVersionText);
+    if (!ready)
+      return;
+    auto       click = il2cpp::GcHandle::Strong(SettingsActionOwner::DelegateFor(factory, 3, director, copy.method()));
+    auto       value = il2cpp::GcHandle::Strong(SettingsActionOwner::DelegateFor(factory, 4, director, read.method()));
+    auto       label = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(kModVersionLabel)));
+    auto       icon  = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString("")));
+    const auto staging = settings_pages_binding::NewStagingContainer();
+    auto       stage   = il2cpp::GcHandle::Strong(staging ? staging.value : nullptr);
+    if (!click || !value || !label || !icon || !stage)
+      return;
+
+    // Keep a partial factory append offscreen. Publish only the row identified by its Copy delegate.
+    auto* staged_parent = stage.Get<SettingsContainerContext>();
+    if (!il2cpp::detail::TryInvoke<void>(factory.Info(), context, staged_parent,
+                                         reinterpret_cast<Il2CppString*>(label.Get()),
+                                         reinterpret_cast<Il2CppString*>(copy_label.Get()), click.Get<Delegate>(),
+                                         value.Get<Delegate>(), reinterpret_cast<Il2CppString*>(icon.Get())))
+      return;
+    const auto staged = settings_pages_binding::Children(staged_parent);
+    if (!staged || staged->size() != 1 || !staged->front())
+      return;
+    auto* row = staged->front().Get<SettingsOptionContext>()->As<SettingsActionContext>();
+    if (!row || !row->HasLabel(kModVersionLabel) || !row->CreatedWith(click.Get()).value_or(false))
+      return;
+    const auto staged_owner = settings_pages_binding::Parent(row);
+    if (!staged_owner || staged_owner.value != staged_parent
+        || !staged_parent->TryCall<"RemoveChild", void(SettingsOptionContext*)>(row))
+      return;
+    const auto detached      = settings_pages_binding::Parent(row);
+    const auto left_in_stage = settings_pages_binding::Children(staged_parent);
+    if (!detached || detached.value || !left_in_stage || !left_in_stage->empty())
+      return;
+    (void)parent->TryCall<"AddChild", void(SettingsOptionContext*)>(row);
+    const auto owner = settings_pages_binding::Parent(row);
+    if (owner && owner.value == parent)
+      PlaceModVersionAfter(parent, *stock, static_cast<int32_t>(game - stock->begin()), row);
+    return;
+  }
+}
+
 void SettingsSectionDirector_AddGeneralSettings_Hook(auto original, SettingsSectionDirector* director,
                                                      SettingsContext* context)
 {
@@ -580,6 +741,7 @@ void SettingsSectionDirector_AddGeneralSettings_Hook(auto original, SettingsSect
   auto context_root  = il2cpp::GcHandle::Strong(context);
   auto root          = il2cpp::GcHandle::Strong(context->RootOption());
   RetrySettingsCleanup();
+  AddModVersionRow(director, context, root.Get<SettingsOptionContext>());
   int  remaining = 128;
   auto category  = il2cpp::GcHandle::Strong(ConfirmationCategory(root.Get<SettingsOptionContext>(), 0, remaining));
   if (auto* parent = category.Get<SettingsContainerContext>()) {

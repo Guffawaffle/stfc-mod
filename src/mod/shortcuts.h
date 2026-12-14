@@ -67,6 +67,8 @@ struct BindingSnapshot {
   std::uint64_t            generation = 0;
 };
 BindingSnapshot Read(Action action);
+// Same generation as Read(), without copying an action's alternatives. Game thread only.
+std::uint64_t BindingGeneration() noexcept;
 // Prepare and validate all alternatives before replacing one action. Reload/replacement invalidates old drafts.
 // This owns no persistence: the Settings definition submits the verified canonical value to its registered writer.
 bool Replace(Action action, std::span<const std::string> alternatives, std::uint64_t expected_generation);
@@ -84,10 +86,12 @@ void Set(Bindings bindings) noexcept;
 
 // The native editor claims before reading raw input, and releases on acceptance, cancellation or page departure.
 // Tokens prevent a pooled editor's delayed cleanup from releasing its replacement. Game thread only.
+// Pause handles focus loss observed after the frame poll while retaining token ownership.
 using CaptureToken = std::uint64_t;
 CaptureToken ClaimCapture() noexcept;
 bool         CaptureOwnedBy(CaptureToken token) noexcept;
 bool         CaptureReady(CaptureToken token) noexcept;
+bool         PauseCapture(CaptureToken token) noexcept;
 bool         ReleaseCapture(CaptureToken token) noexcept;
 bool         CaptureBlocksShortcuts() noexcept;
 // Once per frame, after Key::Poll and before feature callbacks. Focus is application focus; held includes all
