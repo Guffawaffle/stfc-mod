@@ -918,6 +918,12 @@ struct StoreSearchList {
   bool             has_event_store_titles = false;
 };
 
+struct EventStoreOfferReturn {
+  SectionID        section;
+  il2cpp::GcHandle context;
+  std::string      text;
+};
+
 std::vector<StoreSearchList> store_lists;
 il2cpp::GcHandle             store_canvas;
 il2cpp::GcHandle             store_screen;
@@ -926,6 +932,7 @@ il2cpp::GcHandle             store_search_box;
 SectionID                    store_section = SectionID::AppInit;
 std::string                  store_search_text;
 std::string                  store_query;
+std::optional<EventStoreOfferReturn> store_offer_return;
 uint32_t                     store_probe_retry_frames = 0;
 uint32_t                     store_box_retry_frames   = 0;
 // Card names by bundle id, built as cards are filtered. The language only changes with a restart.
@@ -1342,6 +1349,26 @@ void SelectStoreSearchScreen()
   if (IsCurrentStoreList(StoreScreen()))
     return;
   const auto section = Hub::CurrentSection();
+  const bool from_event_store =
+      IsTournamentHub(store_section) && store_screen && Config::Get().ui.store_search && !store_search_text.empty();
+  auto*      sections      = (from_event_store || store_offer_return) ? Hub::Sections() : nullptr;
+  const bool changing      = sections && sections->IsSectionChangeInProgress();
+  bool       opening_offer = section == SectionID::Shop_Showcase;
+  // A transition can hide the store before CurrentSection is updated.
+  if (!opening_offer && IsTournamentHub(section) && changing) {
+    auto*      activation = sections->Activation();
+    const auto next       = activation ? activation->TryNextSection() : il2cpp::CallResult<SectionID>{};
+    opening_offer         = next && next.value == SectionID::Shop_Showcase;
+  }
+  if (opening_offer && from_event_store && !store_offer_return) {
+    auto* previous = StoreScreen();
+    store_offer_return.emplace(store_section, il2cpp::GcHandle::Weak(previous ? previous->TournamentShop() : nullptr),
+                               std::move(store_search_text));
+  }
+  const bool viewing_offer = store_offer_return && opening_offer;
+  if (store_offer_return && !viewing_offer && section != store_offer_return->section)
+    store_offer_return.reset();
+
   // Regeneration can precede opening its canvas. Probe again after layout without polling hidden stores every frame.
   if (store_probe_retry_frames && section == store_section) {
     --store_probe_retry_frames;
@@ -1351,7 +1378,7 @@ void SelectStoreSearchScreen()
   auto*                           previous_canvas = store_canvas.Get<CanvasController>();
   ShopListScrollerViewController* store           = nullptr;
   CanvasController*               canvas          = nullptr;
-  for (auto it = store_lists.rbegin(); it != store_lists.rend(); ++it) {
+  for (auto it = store_lists.rbegin(); !viewing_offer && it != store_lists.rend(); ++it) {
     auto* candidate        = it->controller.Get<ShopListScrollerViewController>();
     auto* candidate_canvas = VisibleStoreCanvas(candidate);
     if (!candidate_canvas || (IsTournamentHub(section) && !IsEventStoreTab(candidate)))
@@ -1363,6 +1390,16 @@ void SelectStoreSearchScreen()
     }
     if (same_visit)
       break;
+  }
+
+  if (store_offer_return && !viewing_offer) {
+    // After Back, the store may still be opening or the tournament context may have been recreated.
+    auto* tournament = store ? store->TournamentShop() : store_offer_return->context.Get<TournamentShopContext>();
+    if (tournament && tournament->ShopContext() && sections && !changing) {
+      const auto bucket = tournament->SelectedBundleBucket();
+      if (!tournament->IsStoreSection() || (bucket && bucket.value))
+        store_offer_return.reset();
+    }
   }
 
   if (canvas != previous_canvas || section != store_section) {
@@ -1379,7 +1416,7 @@ void SelectStoreSearchScreen()
     if (IsTournamentHub(section)) {
       const bool has_titles = HasEventStoreTitles(store);
       if (auto entry = FindStoreSearchList(store); entry != store_lists.end())
-        entry->has_event_store_titles = has_titles;
+        entry->has_event_store_titles = has_titles || (store_offer_return && entry->has_event_store_titles);
     }
     spdlog::debug("[StoreSearch] selected a store in section {}", static_cast<int32_t>(section));
   }
@@ -1415,6 +1452,8 @@ void StoreSearchFrame()
 {
   if (ModSessionSuspended())
     return;
+  if (!Config::Get().ui.store_search)
+    store_offer_return.reset();
   SelectStoreSearchScreen();
   auto* store = StoreScreen();
   if (!store || ModSessionSuspended())
@@ -1464,6 +1503,19 @@ void StoreSearchFrame()
     }
   }
   const bool placed = box && parent && PlaceStoreSearchBox(store, header, parent, box);
+  if (placed && store_offer_return && store_section == store_offer_return->section) {
+    // Seed the field only when the list and its search control are ready to take over the draft.
+    auto*      tournament = store->TournamentShop();
+    const auto bucket     = tournament && tournament->ShopContext() && tournament->IsStoreSection()
+                                ? tournament->SelectedBundleBucket()
+                                : il2cpp::CallResult<BundleBucket*>{};
+    if (bucket && !bucket.value) {
+      box->SetText(store_offer_return->text);
+      store_offer_return.reset();
+      if (auto entry = FindStoreSearchList(store); entry != store_lists.end())
+        entry->last_query.clear();
+    }
+  }
   if (box) {
     if (!ModSessionSuspended() && placed && header && (adopted || !unity::ActiveAndEnabled(box)))
       spdlog::debug("[StoreSearch] showing the field on the Refinery toolbar");
@@ -1487,6 +1539,7 @@ void ResetStoreSearch()
   store_search_box.Reset();
   store_search_text.clear();
   store_query.clear();
+  store_offer_return.reset();
   store_section            = SectionID::AppInit;
   store_probe_retry_frames = 0;
   store_box_retry_frames   = 0;

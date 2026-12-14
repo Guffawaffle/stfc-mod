@@ -269,13 +269,15 @@ struct TournamentShopContext : il2cpp::Object {
   { return Get<"ShopContext", il2cpp::Object*>(); }
   bool IsStoreSection()
   { return Get<"IsStoreSection", bool>(); }
+  auto SelectedBundleBucket()
+  { return TryCall<"get_SelectedBundleBucket", BundleBucket*()>(); }
 
   il2cpp::List<Bundle*>* RootOffers()
   {
     if (!ShopContext())
       return nullptr;
     // PlayerChests switches to the selected bucket's list when one is open.
-    const auto bucket = TryCall<"get_SelectedBundleBucket", BundleBucket*()>();
+    const auto bucket = SelectedBundleBucket();
     return bucket && !bucket.value ? Get<"PlayerChests", il2cpp::List<Bundle*>*>() : nullptr;
   }
 };
