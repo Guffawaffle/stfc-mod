@@ -37,9 +37,11 @@ struct CanvasScaler : Behaviour {
   { Set<"scaleFactor">(value); }
   float scaleFactor()
   { return Get<"scaleFactor", float>(); }
+  Canvas* canvas()
+  { return Field<"m_Canvas", Canvas*>(); }
   // Apply the cached factor to the Canvas now, before dependent layouts use its dimensions.
-  void ApplyScaleFactor(float value)
-  { Call<"SetScaleFactor", void(float)>(value); }
+  bool TryApplyScaleFactor(float value)
+  { return static_cast<bool>(TryCall<"SetScaleFactor", void(float)>(value)); }
 };
 
 // UnityEngine.UI.Image; color and raycastTarget come from Graphic.

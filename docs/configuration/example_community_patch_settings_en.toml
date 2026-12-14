@@ -230,6 +230,9 @@ ui_scale_ship_icon = 1.0
 # Alt+Page Up/Down steps from the current size and saves a custom value when TOML saving is enabled.
 ui_scale_ship_label = 0.0
 
+# Log HUD and ship label scale changes when switching views to help diagnose resizing issues.
+ui_scale_logging = false
+
 # Shared shortcut step for HUD, menu, ship hull, ship icon and ship label scale.
 # A step of 0.05 changes the multiplier by five percentage points.
 # Each press applies one step. A step toward 100% stops at exactly 1.0. In-game Edit accepts 0.01 to 0.5.

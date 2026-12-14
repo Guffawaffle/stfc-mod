@@ -758,6 +758,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "the game's native size. Alt + Page Up and Alt + Page Down start from the current size.",
       "multiplier", 0, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipLabel)].maximum, 3,
       .05f, {}, {}, "Follow HUD");
+  BOOL("interface", graphics, ui_scale_logging, "Log HUD scale changes", scale, Live,
+       "Record how the HUD and map labels scale when switching views. Turn this on to capture an issue for support.");
   FLOAT("interface", graphics, system_backdrop_scale, "System backdrop layer scale", zoom, Restart,
         "Resize one scenery layer in System View to extend its coverage when zoomed far out. The affected layer "
         "varies by system. 1.0× uses the game's size and 2.0× doubles it.",

@@ -469,6 +469,9 @@ struct Renderer : Component {
 
 struct Canvas : Behaviour {
   using Class = il2cpp::Class<"UnityEngine.UIModule", "UnityEngine", "Canvas">;
+
+  float scaleFactor()
+  { return Get<"scaleFactor", float>(); }
 };
 
 struct Screen {

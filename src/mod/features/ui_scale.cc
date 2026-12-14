@@ -23,6 +23,8 @@
 #include <chrono>
 #include <cmath>
 #include <optional>
+#include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -395,11 +397,11 @@ il2cpp::CallResult<int32_t> UiScaleDialogId(int32_t priority)
 void SaveUiScaleValue(const gameplay_settings::Key& key, double value)
 { runtime_config::SaveSetting(key.section, key.name, value, key.delay); }
 
-void ApplyCanvasUiScale(CanvasUiScaleState& state, bool opening = false)
+void ApplyCanvasUiScale(CanvasUiScaleState& state, bool allow_hidden = false)
 {
   auto* canvas = state.owner.Get<CanvasController>();
   auto* rect   = state.transform.Get<unity::RectTransform>();
-  if (!unity::Alive(canvas) || !unity::Alive(rect) || (!opening && !canvas->Visible()))
+  if (!unity::Alive(canvas) || !unity::Alive(rect) || (!allow_hidden && !canvas->Visible()))
     return;
 
   auto* parent      = rect->parent();
@@ -511,17 +513,22 @@ void RefreshCanvasUiScales(CanvasController* opening = nullptr)
 {
   const bool split       = !UiScaleNear(ui_scale_hud_factor, ui_scale_menu_factor);
   const auto needs_scale = [split](const CanvasUiScaleState& state) { return split || state.ratio != 1.0f; };
-  if (split) {
-    // Name and level plates live in the navigation entity overlay. It can be present independently of Show.
-    if (auto* canvas = NavigationEntityScaleCanvas(); unity::Alive(canvas))
-      TrackCanvasUiScale(canvas, true);
-  } else if (std::ranges::none_of(ui_scale_canvases, needs_scale)) {
+  if (!split && std::ranges::none_of(ui_scale_canvases, needs_scale))
     return;
-  }
+
+  // The navigation owner can display name and level plates while its controller still reports hidden.
+  auto* overlay = NavigationEntityScaleCanvas();
+  if (unity::Alive(overlay))
+    TrackCanvasUiScale(overlay, true);
+  else
+    overlay = nullptr;
   RetireUiScaleCanvases();
-  for (auto& state : ui_scale_canvases)
-    if (needs_scale(state))
-      ApplyCanvasUiScale(state, opening && state.owner.Get() == opening);
+  for (auto& state : ui_scale_canvases) {
+    if (!needs_scale(state))
+      continue;
+    auto* owner = state.owner.Get<CanvasController>();
+    ApplyCanvasUiScale(state, owner == opening || owner == overlay);
+  }
 }
 
 void ObserveCanvasUiScale(CanvasController* canvas)
@@ -847,6 +854,156 @@ bool SystemViewShip_TryGetShipAssetBundleResource_Hook(auto original, il2cpp::Ob
   return result;
 }
 
+unity::Canvas* AttachedCanvas(unity::Component* component)
+{
+  auto* object = component->gameObject();
+  auto* canvas = unity::Alive(object) ? object->GetComponent<unity::Canvas>() : nullptr;
+  return unity::Alive(canvas) ? canvas : nullptr;
+}
+
+float ApplyHudScale(unity::CanvasScaler* scaler, float hud, float native)
+{
+  scaler->SetScaleFactor(hud);
+  auto* canvas = scaler->canvas();
+  if (unity::Alive(canvas)) {
+    static bool reported = false;
+    if (!scaler->TryApplyScaleFactor(hud) && !std::exchange(reported, true))
+      spdlog::warn("[UiScale] Immediate HUD scaling failed on a live canvas (requested {}, game scale {})", hud,
+                   native);
+  } else {
+    // OnEnable sets the scaler's cached canvas. The attached component can report Unity's current scale meanwhile.
+    static bool reported = false;
+    if (!std::exchange(reported, true))
+      spdlog::info("[UiScale] Waiting for the HUD canvas to apply scale {}", hud);
+    canvas = AttachedCanvas(scaler);
+  }
+  // Native SetScaleFactor can return early when the requested factor matches its last value.
+  return unity::Alive(canvas) ? canvas->scaleFactor() : 0.0f;
+}
+
+template <typename T> std::string UiScaleTraceValue(il2cpp::CallResult<T> value)
+{
+  if (!value)
+    return "?";
+  if constexpr (std::is_same_v<T, unity::Vector3>)
+    return fmt::format("{:.3f}", value.value.x);
+  else if constexpr (std::is_same_v<T, float>)
+    return fmt::format("{:.3f}", value.value);
+  else if constexpr (std::is_enum_v<T>)
+    return fmt::format("{}", static_cast<std::underlying_type_t<T>>(value.value));
+  else
+    return fmt::format("{}", value.value);
+}
+
+void TraceNavigationUiScale()
+{
+  static std::chrono::steady_clock::time_point next_sample;
+  static std::string                           previous;
+  const auto&                                  graphics = Config::Get().graphics;
+  if (!graphics.ui_scale_logging) {
+    previous.clear();
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (now < next_sample)
+    return;
+  next_sample = now + std::chrono::milliseconds(250);
+
+  auto*      sections = Hub::Sections();
+  const auto scene = sections ? sections->TryCall<"get_CurrentSection", SectionID>() : il2cpp::CallResult<SectionID>{};
+  auto*      manager = ScreenManager::Existing();
+  auto*      scaler  = unity::Alive(manager) ? manager->canvasRootScaler() : nullptr;
+  if (!unity::Alive(scaler))
+    scaler = nullptr;
+  auto*      cached      = scaler ? scaler->canvas() : nullptr;
+  const auto cache_alive = scaler ? unity::TryAlive(cached) : il2cpp::CallResult<bool>{};
+  auto*      root        = cache_alive && cache_alive.value ? cached : (scaler ? AttachedCanvas(scaler) : nullptr);
+  auto*      overlay     = NavigationEntityScaleCanvas();
+  auto*      canvas      = unity::Alive(overlay) ? overlay : nullptr;
+  auto*      overlay_ui  = canvas ? AttachedCanvas(canvas) : nullptr;
+  auto*      rect        = canvas ? canvas->transform() : nullptr;
+  auto*      parent      = unity::Alive(rect) ? rect->parent() : nullptr;
+  const auto local_scale = [](unity::Transform* transform) {
+    return unity::Alive(transform) ? transform->TryCall<"get_localScale", unity::Vector3>()
+                                   : il2cpp::CallResult<unity::Vector3>{};
+  };
+  const auto world_scale = [](unity::Transform* transform) {
+    return unity::Alive(transform) ? transform->TryCall<"get_lossyScale", unity::Vector3>()
+                                   : il2cpp::CallResult<unity::Vector3>{};
+  };
+  const auto canvas_factor = [](unity::Canvas* value) {
+    return value ? value->TryCall<"get_scaleFactor", float>() : il2cpp::CallResult<float>{};
+  };
+  auto snapshot = fmt::format(
+      "section={} hud_setting={:.3f} menu_setting={:.3f} native={:.3f} hud_applied={:.3f} menu_target={:.3f} "
+      "root_canvas={} root_factor={} cached_canvas_live={} ship_label={:.3f} label_multiplier={:.3f} "
+      "overlay={} overlay_visible={} overlay_factor={} overlay_local={} overlay_world={} parent={} parent_world={}",
+      UiScaleTraceValue(scene), graphics.ui_scale, graphics.ui_scale_menu, ui_scale_native_factor, ui_scale_hud_factor,
+      ui_scale_menu_factor, UiScaleTraceValue(unity::TryInstanceId(root)), UiScaleTraceValue(canvas_factor(root)),
+      UiScaleTraceValue(cache_alive), graphics.ui_scale_ship_label, ShipLabelMultiplier(),
+      UiScaleTraceValue(unity::TryInstanceId(canvas)),
+      UiScaleTraceValue(canvas ? canvas->TryCall<"get_Visible", bool>() : il2cpp::CallResult<bool>{}),
+      UiScaleTraceValue(canvas_factor(overlay_ui)), UiScaleTraceValue(local_scale(rect)),
+      UiScaleTraceValue(world_scale(rect)), UiScaleTraceValue(unity::TryInstanceId(parent)),
+      UiScaleTraceValue(world_scale(parent)));
+  for (auto* ancestor = rect; unity::Alive(ancestor); ancestor = ancestor->parent()) {
+    for (const auto& state : ui_scale_canvases) {
+      if (state.transform.Get() != ancestor || (ancestor != rect && state.ratio == 1.0f))
+        continue;
+      auto* owner = state.owner.Get<CanvasController>();
+      snapshot += fmt::format(
+          " | canvas={} visible={} hud={} ratio={:.3f} local={} expected={:.3f} baseline={:.3f}",
+          UiScaleTraceValue(unity::TryInstanceId(owner)),
+          UiScaleTraceValue(unity::Alive(owner) ? owner->TryCall<"get_Visible", bool>() : il2cpp::CallResult<bool>{}),
+          state.hud, state.ratio, UiScaleTraceValue(local_scale(ancestor)), state.applied_scale.x,
+          state.native_scale.x);
+    }
+  }
+  if (snapshot != previous) {
+    spdlog::info("[UiScale] {}", snapshot);
+    previous = snapshot;
+  }
+}
+
+void UiScaleFrame()
+{
+  UiScaleShipFrame();
+  TraceNavigationUiScale();
+}
+
+void UpdateHudScale(ScreenManager* screen)
+{
+  auto* scaler = screen->canvasRootScaler();
+  if (!unity::Alive(scaler))
+    return;
+  const auto native = scaler->scaleFactor();
+  if (!std::isfinite(native) || native <= 0.0f)
+    return;
+  const auto  dpi         = WindowDpiScale();
+  const auto& graphics    = Config::Get().graphics;
+  const auto  hud         = UiScaleRenderFactor(graphics.ui_scale, native, dpi);
+  const auto  menu        = UiScaleRenderFactor(graphics.ui_scale_menu, native, dpi);
+  const bool  hud_changed = ui_scale_hud_factor > 0.0f && !UiScaleNear(ui_scale_hud_factor, hud);
+  auto frames = il2cpp::GcHandle::Strong(hud_changed || ui_scale_dock_width.pending ? screen->frameManager() : nullptr);
+  auto* manager = frames.Get<UIFrameManager>();
+  // The original updates the scaler's requested factor. Its canvas still uses the old logical width until Apply.
+  const auto before = hud_changed ? ObserveUiScaleDockLayout(manager) : std::nullopt;
+  if (before)
+    CaptureUiScaleDockWidth(*before);
+  const auto applied_hud = ApplyHudScale(scaler, hud, native);
+  if (!std::isfinite(applied_hud) || applied_hud <= 0.0f)
+    return;
+  ui_scale_native_factor = native;
+  ui_scale_menu_factor   = menu;
+  ui_scale_hud_factor    = applied_hud;
+  if (ui_scale_dock_width.pending)
+    if (const auto layout = ObserveUiScaleDockLayout(manager))
+      ApplyUiScaleDockWidth(manager, *layout, before);
+  RefreshCanvasUiScales();
+  if (ship_label_scale_installed)
+    ShipLabelScaleFrame();
+}
+
 void ScreenManager_UpdateCanvasRootScaleFactor_Hook(auto original, ScreenManager* _this)
 {
   original(_this);
@@ -858,34 +1015,7 @@ void ScreenManager_UpdateCanvasRootScaleFactor_Hook(auto original, ScreenManager
     SetCursor(cursor);
 #endif
 
-  auto* scaler = _this->canvasRootScaler();
-  if (!scaler)
-    return;
-  const auto native = scaler->scaleFactor();
-  if (!std::isfinite(native) || native <= 0.0f)
-    return;
-  const auto  dpi         = WindowDpiScale();
-  const auto& graphics    = Config::Get().graphics;
-  const auto  hud         = UiScaleRenderFactor(graphics.ui_scale, native, dpi);
-  const auto  menu        = UiScaleRenderFactor(graphics.ui_scale_menu, native, dpi);
-  const bool  hud_changed = ui_scale_hud_factor > 0.0f && !UiScaleNear(ui_scale_hud_factor, hud);
-  auto  frames = il2cpp::GcHandle::Strong(hud_changed || ui_scale_dock_width.pending ? _this->frameManager() : nullptr);
-  auto* manager = frames.Get<UIFrameManager>();
-  // The original updates the scaler's requested factor. Its canvas still uses the old logical width until Apply.
-  const auto before = hud_changed ? ObserveUiScaleDockLayout(manager) : std::nullopt;
-  if (before)
-    CaptureUiScaleDockWidth(*before);
-  ui_scale_native_factor = native;
-  ui_scale_menu_factor   = menu;
-  ui_scale_hud_factor    = hud;
-  scaler->SetScaleFactor(ui_scale_hud_factor);
-  scaler->ApplyScaleFactor(ui_scale_hud_factor);
-  if (ui_scale_dock_width.pending)
-    if (const auto layout = ObserveUiScaleDockLayout(manager))
-      ApplyUiScaleDockWidth(manager, *layout, before);
-  RefreshCanvasUiScales();
-  if (ship_label_scale_installed)
-    ShipLabelScaleFrame();
+  UpdateHudScale(_this);
   RefreshCanvasUiScaleScrollers();
 }
 
@@ -1089,8 +1219,8 @@ void AdjustUiShipLabelScale(bool up)
 void UiScaleChatWidthInitialized()
 { ui_scale_dock_width = {}; }
 
-const Feature kUiScale{"UiScale",        &Config::Patches::uiscalehooks, InstallUiScale,
-                       UiScaleShipFrame, InstallRequirement::kOptional,  ResetUiScaleState};
+const Feature kUiScale{"UiScale",    &Config::Patches::uiscalehooks, InstallUiScale,
+                       UiScaleFrame, InstallRequirement::kOptional,  ResetUiScaleState};
 const Feature kShipIconScale{"ShipIconScale", &Config::Patches::shipiconscalehooks, InstallShipIconScale,
                              ShipIconScaleFrame};
 const Feature kShipLabelScale{"ShipLabelScale",    &Config::Patches::uiscalehooks, InstallShipLabelScale,

@@ -961,6 +961,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("graphics", "ui_scale_ship_icon", g.ui_scale_ship_icon);
   r.ReadValid("graphics", "ui_scale_ship_label", g.ui_scale_ship_label,
               [](float value) { return std::isfinite(value) && value >= 0.0f; });
+  r.Read("graphics", "ui_scale_logging", g.ui_scale_logging);
   r.Retired("graphics.ui_scale_viewer", "use graphics.ui_scale for map card size");
   r.Read("graphics", "ship_hotkey_badges", g.ship_hotkey_badges);
   r.Read("graphics", "galaxy_extended_selection", g.galaxy_extended_selection);
