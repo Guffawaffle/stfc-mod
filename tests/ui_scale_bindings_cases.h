@@ -1153,6 +1153,22 @@ void UiScaleNativeCases(std::string_view mode)
                 && has_width(510, 510),
             "returning to Follow HUD restores the original chat geometry with both preferences equal");
 
+    settings.ui_scale_side_chat = 2.0f;
+    update();
+    resizer.desired.x = 550;
+    UiScaleDockResize(screen.frames, resizer.desired.x, nullptr);
+    update();
+    settings.ui_scale_side_chat = 1.96f;
+    update();
+    Require(UiScaleNear(chat_size(), 1.1f) && has_width(550, 550),
+            "a smaller exact chat setting cannot widen a dock the player narrowed");
+    AdjustUiSideChatScale(false);
+    update();
+    Require(UiScaleNear(chat_size(), 1.0625f) && has_width(531.25f, 531.25f) && chat_fits_dock(),
+            "decreasing a width-limited side chat starts from its displayed size and cannot enlarge the dock");
+    settings.ui_scale_side_chat = 0.0f;
+    update();
+
     screen.frames          = nullptr;
     settings.ui_scale_menu = before_menu;
     settings.ui_scale_step = before_step;

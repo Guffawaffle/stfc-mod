@@ -325,13 +325,16 @@ void ApplyUiScaleDockWidth(UIFrameManager* frames, const UiScaleDockLayout& layo
   if (state.drag_request != layout.drag_request) {
     state.preferred = layout.width / chat_ratio;
   } else {
-    auto preferred = state.preferred;
+    auto desired_width = state.preferred * chat_ratio;
     if (chat_ratio > 1.0f) {
       const auto minimum = layout.frame.Get<UIFrameComponent>()->TryMinWidth();
-      if (minimum && std::isfinite(minimum.value) && minimum.value > 0.0f)
-        preferred = std::max(preferred, minimum.value);
+      desired_width      = minimum && std::isfinite(minimum.value) && minimum.value > 0.0f
+                               ? std::max(desired_width, minimum.value * chat_ratio)
+                               : layout.width;
     }
-    const auto desired_width = preferred * chat_ratio;
+    // A smaller chat scale must not widen a dock the player has narrowed below the requested size.
+    if (chat_ratio < state.chat_ratio && before && UiScaleNear(before->root_width, layout.root_width))
+      desired_width = std::min(desired_width, layout.width);
     if (!UiScaleNear(desired_width, layout.width) && !frames->ResizeSideFrame(desired_width))
       return;
   }
@@ -369,6 +372,27 @@ float FitSideChatRatio(unity::RectTransform* parent, float parent_width, float r
   if (!minimum || !std::isfinite(minimum.value) || minimum.value <= 0.0f)
     return 1.0f;
   return std::min(ratio, std::max(1.0f, parent_width / minimum.value));
+}
+
+float CurrentSideChatMultiplier()
+{
+  const auto setting = Config::Get().graphics.ui_scale_side_chat;
+  if (setting == 0.0f)
+    return ui_scale_hud_factor / ui_scale_native_factor;
+  const auto ratio = SideChatScaleFactor() / ui_scale_hud_factor;
+  auto*      frame = ui_scale_dock_width.frame.Get<UIFrameComponent>();
+  if (ratio <= 1.0f || !unity::Alive(frame))
+    return setting;
+  auto*      object = frame->gameObject();
+  const auto active = object ? object->TryActiveInHierarchy() : il2cpp::CallResult<bool>{};
+  if (!active || !active.value)
+    return setting;
+  auto*      rect  = frame->rectTransform();
+  const auto width = UiScaleRectWidth(rect);
+  if (!width)
+    return setting;
+  const auto fitted = FitSideChatRatio(rect, *width, ratio);
+  return UiScaleNear(fitted, ratio) ? setting : fitted * ui_scale_hud_factor / ui_scale_native_factor;
 }
 
 bool IsHudScaleCanvas(CanvasController* canvas, unity::RectTransform* rect)
@@ -1280,10 +1304,8 @@ void AdjustUiSideChatScale(bool up)
   if (!ui_scale_installed || ui_scale_native_factor <= 0.0f || ui_scale_hud_factor <= 0.0f)
     return;
   auto& graphics = Config::Get().graphics;
-  // Start a new override from the displayed HUD size in units of the game's native scale.
-  auto next = graphics.ui_scale_side_chat;
-  if (next == 0.0f)
-    next = ui_scale_hud_factor / ui_scale_native_factor;
+  // A narrow dock can display less than the saved size. Step from what the player is seeing.
+  auto       next   = CurrentSideChatMultiplier();
   const auto change = gameplay_settings::AdjustScale(next, graphics.ui_scale_step, up,
                                                      gameplay_settings::Scale::SideChat, SaveUiScaleValue);
   if (!change.applied)
