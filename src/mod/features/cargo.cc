@@ -45,9 +45,9 @@ CargoProgressData* CargoForBar(LegacyComparableProgressBar* bar)
   auto* label = bar->currentValue_X_of_Y();
   if (!label || !label->IdentifierIs(kCargoIdentifier))
     return nullptr;
-  auto* context = bar->context();
-  if (auto* cargo = context ? context->As<CargoProgressData>() : nullptr)
-    return cargo;
+  il2cpp::Object* context = bar->context();
+  if (context && context->klass == CargoProgressData::Class::Raw())
+    return static_cast<CargoProgressData*>(context);
   static bool reported = false;
   if (!reported) {
     reported = true;
@@ -69,8 +69,12 @@ bool CargoIsFull(CargoProgressData* cargo)
 
 void UpdateCargoMarker(TextLocalizer* label, bool full)
 {
-  auto* target = label->Target();
-  if (!target || label->textOverride())
+  const auto overridden = label->TryTextOverride();
+  if (!overridden || overridden.value)
+    return;
+  // The untyped Target getter also accepts native pointers. Require a managed graphic before reading its text.
+  il2cpp::Object* target = label->Get<"Target", ServerManagedReference*>();
+  if (!target)
     return;
   // Preserve the localized numbers and colors. A refresh can leave the same rounded string in place.
   constexpr std::string_view marker   = "  FULL";

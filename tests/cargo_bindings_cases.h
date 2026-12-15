@@ -8,10 +8,11 @@ namespace
 {
 struct CargoNativeText {
   Il2CppObject  header;
-  Il2CppString* identifier = nullptr;
-  int32_t       decimals   = 3;
-  bool          overridden = false;
-  Il2CppString* rendered   = nullptr;
+  Il2CppString* identifier   = nullptr;
+  int32_t       decimals     = 3;
+  bool          overridden   = false;
+  Il2CppString* rendered     = nullptr;
+  int           target_reads = 0;
 };
 struct CargoNativeData {
   Il2CppObject header;
@@ -40,7 +41,8 @@ void CargoNativeCases(std::string_view mode)
   base.klass.instance_size = bar_class.klass.instance_size = sizeof(CargoNativeBar);
   AddField(text, "m_identifier", string_class, offsetof(CargoNativeText, identifier));
   AddField(text, "m_significantDecimals", int_class, offsetof(CargoNativeText, decimals));
-  AddField(text, "_textOverride", bool_class, offsetof(CargoNativeText, overridden));
+  if (mode != "cargo-override-missing")
+    AddField(text, "_textOverride", bool_class, offsetof(CargoNativeText, overridden));
   cargo.klass.instance_size = sizeof(CargoNativeData);
   AddField(cargo, "_projectedCargo", bool_class, offsetof(CargoNativeData, projected));
   auto& number  = Define("System", "Double", IL2CPP_TYPE_R8, nullptr, sizeof(double));
@@ -52,10 +54,11 @@ void CargoNativeCases(std::string_view mode)
       reinterpret_cast<void*>(+[](CargoNativeData* self, const MethodInfo*) { return self->maximum; }), T(number), {});
   AddProperty(cargo, "CurrentValue", &current);
   AddProperty(cargo, "MaxValue", &maximum);
-  auto& target =
-      AddMethod(text, "get_Target",
-                reinterpret_cast<void*>(+[](CargoNativeText* self, const MethodInfo*) { return &self->header; }),
-                T(object_class), {});
+  auto& target = AddMethod(text, "get_Target", reinterpret_cast<void*>(+[](CargoNativeText* self, const MethodInfo*) {
+                             ++self->target_reads;
+                             return &self->header;
+                           }),
+                           mode == "cargo-target-pointer" ? T(intptr_class) : T(object_class), {});
   auto& get_text =
       AddMethod(text, "get_text",
                 reinterpret_cast<void*>(+[](CargoNativeText* self, const MethodInfo*) { return self->rendered; }),
@@ -115,6 +118,16 @@ void CargoNativeCases(std::string_view mode)
 
   Require(TextLocalizer::CargoFormatFieldsAvailable() && LegacyComparableProgressBar::CargoFieldsAvailable(),
           "canonical cargo field contracts qualify complete metadata");
+  if (mode == "cargo-override-missing" || mode == "cargo-target-pointer") {
+    auto original  = make_string(u"100/100");
+    label.rendered = original.get();
+    data.used      = data.maximum;
+    int calls      = 0;
+    LegacyComparableProgressBar_SetWidgetData_Hook([&](auto*) { ++calls; }, native_bar);
+    Require(calls == 1 && !bar.snap && !label.target_reads && label.rendered == original.get(),
+            "unknown override or unmanaged target retains the native label without invoking its getter");
+    return;
+  }
   if (mode == "cargo-custody") {
     const auto roots_before = warp_roots.size();
     int        originals    = 0;
@@ -224,6 +237,15 @@ void CargoNativeCases(std::string_view mode)
   ui.instant_cargo_counter = false;
   auto rounded             = make_string(u"<color=red>3.17M</color>/3.17M");
   label.rendered           = rounded.get();
+  auto&           derived  = Define("Digit.PrimeServer.Models", "DerivedCargo", IL2CPP_TYPE_CLASS, &cargo);
+  CargoNativeData child{{&derived.klass}, 10, 10};
+  bar.context              = &child.header;
+  ui.instant_cargo_counter = true;
+  LegacyComparableProgressBar_SetWidgetData_Hook(native, native_bar);
+  Require(render_originals == 7 && label.rendered == rounded.get(),
+          "a derived context with the cargo label keeps the native animation and text");
+  bar.context              = &cargo_context;
+  ui.instant_cargo_counter = false;
   const auto check_full    = [&](double used, double capacity, bool full) {
     data.used        = used;
     data.maximum     = capacity;
