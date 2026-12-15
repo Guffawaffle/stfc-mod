@@ -540,12 +540,12 @@ void MaintenancePanelProducer()
                    != std::string::npos
             && selected->confirmation.find("This version uses older launcher controls") != std::string::npos,
         "The panel confused the held recommendation with an automatic upgrade.");
-  Check(current != snapshot.choices.end() && current->action_label == "Reinstall"
-            && current->notes.starts_with("v2.8.0")
+  Check(current != snapshot.choices.end() && current->action_label == "Reinstall" && current->published
+            && current->hint.find("taskbar") != std::string::npos
             && current->notes.find("Officer preview controls and DM sounds.") != std::string::npos
             && reinstalls == prior_reinstalls,
         "The panel lost same-version reinstall or prepared an install during inspection.");
-  Check(selected->notes.find("Release notes aren't available for this version.") != std::string::npos,
+  Check(selected->published && selected->notes.empty() && !snapshot.summary.empty() && !snapshot.warning,
         "A release without published notes borrowed another version's notes.");
   network = Network::Offline;
   installed.clear();
@@ -553,6 +553,8 @@ void MaintenancePanelProducer()
   backup_available = true;
   snapshot         = options.inspect({}, [] { return false; });
   Check(snapshot.choices.size() == 1 && snapshot.choices.front().key == "local-backup:backup-identity"
+            && !snapshot.choices.front().published && snapshot.choices.front().notes.empty() && snapshot.warning
+            && snapshot.summary.find("Refresh") != std::string::npos
             && snapshot.choices.front().confirmation.find("2.6.2") != std::string::npos && !options.show_restore_button
             && snapshot.installed == "Mod not installed" && reinstalls == prior_reinstalls,
         "The producer hid its verified offline backup when online discovery and installed DLL were absent.");
@@ -560,7 +562,8 @@ void MaintenancePanelProducer()
   games_running  = 1;
   snapshot       = options.inspect({}, [] { return false; });
   Check(snapshot.secondary_action_key == "reopen:fixture-group" && snapshot.secondary_action_label == "Reopen games"
-            && snapshot.details.starts_with("1 of 2 games") && reopen_reviews == 0,
+            && snapshot.warning && snapshot.summary.starts_with("1 of 2 games")
+            && snapshot.details.find("load the release list") != std::string::npos && reopen_reviews == 0,
         "Offline Mod did not offer a reopen-only review for its unfinished group.");
   options.secondary_action(snapshot.secondary_action_key, [] { return false; });
   Check(reopen_reviews == 1 && reinstalls == prior_reinstalls, "Reopen entered package admission.");
@@ -745,7 +748,14 @@ void Window(std::string_view mode)
             Wait([&] { return observations >= 2 && IsWindowEnabled(GetDlgItem(window, 506)); },
                  "Long-content refresh did not finish.");
             Unchanged(window, geometry);
-            Check(Text(GetDlgItem(window, 505)).size() > 6000, "Long recovery details were truncated.");
+            Check(Text(GetDlgItem(window, 505)).size() < 200, "The picker showed the full recovery report.");
+            SendMessageW(window, WM_COMMAND, MAKEWPARAM(512, BN_CLICKED),
+                         reinterpret_cast<LPARAM>(GetDlgItem(window, 512)));
+            Check(IsWindowVisible(GetDlgItem(window, 514)) && Text(GetDlgItem(window, 514)).size() > 6000,
+                  "Long recovery details were truncated.");
+            SendMessageW(window, WM_COMMAND, MAKEWPARAM(515, BN_CLICKED),
+                         reinterpret_cast<LPARAM>(GetDlgItem(window, 515)));
+            Unchanged(window, geometry);
           } else if (mode == "confirm-cancel") {
             PostMessageW(window, WM_COMMAND, MAKEWPARAM(507, BN_CLICKED),
                          reinterpret_cast<LPARAM>(GetDlgItem(window, 507)));
@@ -820,6 +830,7 @@ void PrereleaseSelection()
   const auto preview =
       std::ranges::find_if(snapshot.choices, [](const auto& choice) { return choice.key == "v2.9.0-rc.1"; });
   Check(preview != snapshot.choices.end() && preview->label.find("Pre-release") != std::string::npos
+            && preview->hint.find("For testing") != std::string::npos
             && preview->confirmation.find("prerelease for testing") != std::string::npos && !preview->selected,
         "Explicit preview was missing its testing label or displaced the recommendation.");
   Check(reinstalls == prior, "Changing preview discovery entered install admission.");

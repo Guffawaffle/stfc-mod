@@ -10,6 +10,11 @@ Start the game normally once, then open `STFC Profiles.lnk` beside `prime.exe`.
 The updater refreshes this link after installing a verified package; startup
 retries setup if needed. Existing unrelated links are preserved.
 
+For a second modded installation, open **STFC Profiles.lnk** in that game's
+folder. Play, Mod and session restart all use that installation and its
+`version.dll`. You can select the same named profile once its previous game
+has closed. The profile keeps its existing login and settings.
+
 The picker lists the existing Windows setup and named isolated profiles. Select
 a setup and choose Play, or create and rename profiles in the same window.
 The picker marks both the existing setup and named profiles as running when it
@@ -93,7 +98,11 @@ to use the Xsolla installation.
 
 If a saved game is missing, restore the app at its original location. Launch
 will stay unavailable until that copy is back. **Game update** only updates
-the Xsolla installation. **Mod** manages the shared launcher.
+the Xsolla installation. **Mod** manages the shared launcher. Quit all copies
+of STFC before installing or restoring a launcher version.
+
+Choosing another copy of the game keeps the same profile data. If you want
+to try an older game client with separate preferences, create a new profile.
 
 ## Presentation and shared ownership
 

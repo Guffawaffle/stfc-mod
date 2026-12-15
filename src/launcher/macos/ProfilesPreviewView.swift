@@ -270,6 +270,7 @@ struct ProfilesPreviewView: View {
   private enum Pane: Hashable { case profiles, mod }
   @State private var pane: Pane = .profiles
   @State private var modPageLoaded = false
+  @State private var readingMod = false
   @State private var profiles: [LaunchProfile] = []
   @State private var selectedID = ""
   @State private var newName = ""
@@ -308,7 +309,7 @@ struct ProfilesPreviewView: View {
 
   var body: some View {
     VStack(spacing: 16) {
-      if initialGameApp == nil {
+      if initialGameApp == nil && !readingMod {
         Picker("View", selection: paneSelection) {
           Text("Play").tag(Pane.profiles)
           Text("Mod").tag(Pane.mod)
@@ -326,7 +327,8 @@ struct ProfilesPreviewView: View {
         .allowsHitTesting(pane == .profiles)
         .accessibilityHidden(pane != .profiles)
         if modPageLoaded {
-          ModUpdatePanel(update: modUpdate, gameApp: modUpdateGameApp, presentation: .embedded)
+          ModUpdatePanel(update: modUpdate, gameApp: modUpdateGameApp, presentation: .embedded,
+            readingChanged: { readingMod = $0 })
             .disabled(pane != .mod || busy)
             .opacity(pane == .mod ? 1 : 0)
             .allowsHitTesting(pane == .mod)
@@ -334,43 +336,11 @@ struct ProfilesPreviewView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      VStack(spacing: 10) {
-        if !creating && !showArchived {
-          HStack {
-            Text(initialGameApp == nil ? selected?.name ?? ordinaryLabel : "Game").lineLimit(1)
-              .frame(maxWidth: 150, alignment: .leading)
-            Text(gamePath)
-              .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-              .foregroundStyle(.secondary).help(gamePath)
-            Spacer(minLength: 0)
-            if isOrdinary {
-              Button("Choose Game…") {
-                if let chosen = chooseGame() { changeOrdinaryGame(to: chosen) }
-              }.disabled(profileActionsDisabled)
-            }
-          }
-          .frame(height: 28)
-        }
-        HStack {
-          if isOrdinary, !creating, ordinaryPath != nil {
-            Button("Use Xsolla Game") { changeOrdinaryGame(to: nil) }.disabled(profileActionsDisabled)
-          }
-          if pane == .mod && !problem.isEmpty {
-            Text(problem).font(.caption).foregroundStyle(.red).lineLimit(2).help(problem)
-          }
-          Spacer()
-          Button("Done") {
-            guard !operationBusy else { return }
-            if let closeWindow { closeWindow() } else { dismiss() }
-          }
-            .disabled(operationBusy).keyboardShortcut(.cancelAction)
-        }
-        .frame(height: 28)
-      }
+      if !readingMod { gameFooter }
     }
     .padding(24)
     .frame(width: 590, height: 560)
-    .interactiveDismissDisabled(operationBusy)
+    .interactiveDismissDisabled(operationBusy || readingMod)
     .sheet(item: $launchFailure) { failure in ProfileLaunchFailureSheet(failure: failure) }
     .task {
       if let initialGameApp {
@@ -391,6 +361,42 @@ struct ProfilesPreviewView: View {
     }
     .onChange(of: modUpdate.busy) { _, value in if value { showModPage() } }
     .onChange(of: modUpdate.installed) { _, value in if value { showModPage() } }
+  }
+
+  private var gameFooter: some View {
+    VStack(spacing: 10) {
+      if !creating && !showArchived {
+        HStack {
+          Text(initialGameApp == nil ? selected?.name ?? ordinaryLabel : "Game").lineLimit(1)
+            .frame(maxWidth: 150, alignment: .leading)
+          Text(gamePath)
+            .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            .foregroundStyle(.secondary).help(gamePath)
+          Spacer(minLength: 0)
+          if isOrdinary {
+            Button("Choose Game…") {
+              if let chosen = chooseGame() { changeOrdinaryGame(to: chosen) }
+            }.disabled(profileActionsDisabled)
+          }
+        }
+        .frame(height: 28)
+      }
+      HStack {
+        if isOrdinary, !creating, ordinaryPath != nil {
+          Button("Use Xsolla Game") { changeOrdinaryGame(to: nil) }.disabled(profileActionsDisabled)
+        }
+        if pane == .mod && !problem.isEmpty {
+          Text(problem).font(.caption).foregroundStyle(.red).lineLimit(2).help(problem)
+        }
+        Spacer()
+        Button("Done") {
+          guard !operationBusy else { return }
+          if let closeWindow { closeWindow() } else { dismiss() }
+        }
+          .disabled(operationBusy).keyboardShortcut(.cancelAction)
+      }
+      .frame(height: 28)
+    }
   }
 
   private func showModPage() {

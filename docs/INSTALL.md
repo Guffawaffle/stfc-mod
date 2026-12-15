@@ -141,7 +141,7 @@ Versions 2.7.0 through 2.8.0 always use the session preview.
 session preview without installing an update.
 
 On Mac, download and verify
-the complete signed launcher, quit the selected game, install, then reopen the
+the complete signed launcher, quit all copies of STFC, install, then reopen the
 launcher. Checks and downloads offer **Cancel transfer** until verification
 starts. The game updater remains a separate control.
 
@@ -149,8 +149,8 @@ Automatic checks keep their existing opt-in; they do not download or install
 updates automatically. Channel selection is reserved for a later rollout.
 Existing saved channel choices are retained but inactive in this release.
 
-**More options → Previous version → Restore** is available when a retained
-previous package passes verification. Windows also creates **Recover STFC
+In **Mod**, choose a saved version to restore a verified backup.
+Windows also creates **Recover STFC
 Mod.lnk** beside `prime.exe`: close all game sessions, open it, and restore a
 verified backup without starting the game. After a refusal, fix the reported
 issue and choose **Check again** to revalidate. It does not relaunch the game for
