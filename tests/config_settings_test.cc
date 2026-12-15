@@ -646,6 +646,14 @@ int main()
         "research visibility registers its default-on live Claims control without initializing an unavailable owner");
   Enable("Hotkeys");
   Enable("UiScale");
+  Enable("HyperthermicDecay");
+  for (const char* key : {"ui.hyperthermic_decay_tracker", "ui.mantis_buff_tracker"}) {
+    auto* tracker = Find<BooleanSetting>(catalog, key);
+    features.back().frame_ready = false;
+    Check(tracker && !tracker->Observe().state.known(), "System trackers require frame delivery");
+    features.back().frame_ready = true;
+    Check(tracker->Observe().state.known(), "System trackers use the same active frame handler");
+  }
   Enable("ShipIconScale");
   features.back().frame_ready = false;
   auto* icon_scale            = Number<float>("graphics.ui_scale_ship_icon");

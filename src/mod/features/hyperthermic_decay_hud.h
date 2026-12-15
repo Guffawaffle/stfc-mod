@@ -138,7 +138,9 @@ public:
       root_.Get<unity::GameObject>()->SetActive(true);
       visible_ = true;
     }
-    return true;
+    // Native rings can render before the map font arrives. Retry labels on
+    // the next sample and only report readiness once the captions are present.
+    return font != nullptr;
   }
 
   void Hide()

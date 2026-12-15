@@ -33,7 +33,7 @@ struct BuffTracker {
   BuffTracker()
   { observations.reserve(system_buffs::kSlots); }
 
-  bool Read(bool amplifiers, FleetPlayerData* mantis, hyperthermic_decay_hud::BuffRoots& sources)
+  bool Read(bool& amplifiers, FleetPlayerData* mantis, hyperthermic_decay_hud::BuffRoots& sources)
   {
     observations.clear();
     const auto current = decay_binding::TryCurrentManager();
@@ -80,9 +80,11 @@ struct BuffTracker {
                                ? il2cpp::CallResult<bool>{true, expiry.value && *expiry.value <= server_time.value}
                                : buff->TryHasExpired();
       if (!value || !expired) {
-        if (*slot >= system_buffs::kAmplifiers)
-          continue;
-        return false;
+        // Never show a partial Beam total. Once we know the ID, a bad
+        // amplifier cannot invalidate the selected ship's Actian effects.
+        if (*slot < system_buffs::kAmplifiers)
+          amplifiers = false;
+        continue;
       }
       // Rank participates in native context refresh even when diagnostics are off.
       const auto             rank = buff->TryRank();
@@ -197,19 +199,23 @@ struct BuffTracker {
     system_buffs::Display             display;
     if (!diagnostics || !ui.hyperthermic_decay_tracker)
       previous.reset();
-    auto* mantis = fleet.Get<FleetPlayerData>();
-    if (!Read(ui.hyperthermic_decay_tracker, mantis, sources)) {
+    auto* mantis     = fleet.Get<FleetPlayerData>();
+    bool  amplifiers = ui.hyperthermic_decay_tracker;
+    if (!Read(amplifiers, mantis, sources)) {
       hud.Hide();
       if (previous)
         spdlog::debug("[HyperthermicDecay] observation=unavailable");
       previous.reset();
       return;
     }
-    if (ui.hyperthermic_decay_tracker) {
+    if (amplifiers) {
       const auto canonical = hyperthermic_decay::CanonicalRows(observations);
       if (diagnostics)
         Trace(canonical);
       display.AddAmplifiers(canonical);
+    } else if (previous) {
+      spdlog::debug("[HyperthermicDecay] observation=unavailable");
+      previous.reset();
     }
     if (mantis)
       display.AddMantis(observations);

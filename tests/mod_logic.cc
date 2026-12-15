@@ -250,6 +250,15 @@ void MantisBuffs()
         "Each timer stays identifiable while the hostile label font is unavailable");
   Check(Countdown(300) == "5:00" && Countdown(61) == "1:01" && Countdown(9) == "0:09", "Countdown uses minutes");
 
+  auto partial = buffs;
+  partial[1].value = std::numeric_limits<double>::quiet_NaN();
+  Display independent;
+  independent.AddAmplifiers(hyperthermic_decay::CanonicalRows(partial));
+  independent.AddMantis(partial);
+  Check(!independent.entries[0] && independent.entries[attacks] && independent.entries[chance]
+            && independent.entries[damage],
+        "An invalid amplifier suppresses the Beam total without hiding valid Actian effects");
+
   Display switched;
   switched.AddAmplifiers(player);
   Check(switched.entries[0] && !switched.entries[attacks] && !switched.entries[chance] && !switched.entries[damage],
