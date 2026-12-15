@@ -708,10 +708,6 @@ struct InventoryItem : il2cpp::Object {
 struct CargoProgressData : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "CargoProgressData">;
 
-  double CurrentValue()
-  { return Get<"CurrentValue", double>(); }
-  double MaxValue()
-  { return Get<"MaxValue", double>(); }
   bool IsCurrentCargo()
   {
     // A missing projection flag must not turn a forecast into an actual cargo reading.

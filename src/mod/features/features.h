@@ -133,6 +133,7 @@ float CameraPanSpeed(NodeDepth depth, float system_speed, float galaxy_speed);
 // cargo.cc
 extern const Feature kCargoFormat;
 extern const Feature kInstantCargo;
+void                 ResetCargoDiagnostics();
 
 // chat.cc
 extern const Feature kChat;
