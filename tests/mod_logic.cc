@@ -8,6 +8,7 @@
 #include "features/officer_preview_state.h"
 #include "features/private_message_audio.h"
 #include "features/ship_shortcut_hint.h"
+#include "features/system_buffs.h"
 #include "features/toast_text.h"
 #include "game/app.h"
 #include "reload.h"
@@ -203,6 +204,78 @@ void HyperthermicDecay()
         "An unchanged unreadable numeric value must not flood diagnostics every second");
   Check(!SameNativeSnapshot(CanonicalRows(baseline), CanonicalRows({})),
         "Removing all observed amplifiers is a native-state change rather than another countdown tick");
+}
+
+void MantisBuffs()
+{
+  using namespace system_buffs;
+  toml::table effective;
+  Check(Config::Parse({}, effective, false)->ui.mantis_buff_tracker, "Mantis timers default on");
+  const auto decay = Config::Parse(toml::parse("[ui]\nmantis_buff_tracker = false"), effective, false);
+  Check(!decay->ui.mantis_buff_tracker && decay->ui.hyperthermic_decay_tracker, "Mantis can be disabled separately");
+  const auto mantis = Config::Parse(toml::parse("[ui]\nhyperthermic_decay_tracker = false"), effective, false);
+  Check(mantis->ui.mantis_buff_tracker && !mantis->ui.hyperthermic_decay_tracker, "Mantis can run alone");
+
+  std::array<Observation, 4> buffs{{
+      {2880415454, 0.5, false, 59, 1, 590000000},
+      {203039085, 0.04, false, 90, 74, 900000000},
+      {3592496735, 1, false, 300, 1, 3000000000},
+      {1163357351, 1, false, 70, 1, 700000000},
+  }};
+  int                        checks   = 0;
+  bool                       eligible = false;
+  const auto                 applies  = [&] {
+    ++checks;
+    return eligible;
+  };
+  Check(Slot(203039085, true, applies) == 0 && !Slot(203039085, false, applies) && !Slot(3758259646, true, applies)
+            && !Slot(208132275, true, applies) && checks == 0,
+        "Player buffs and unrelated consumables never query the selected fleet");
+  Check(!Slot(3592496735, true, applies) && checks == 1, "An ineligible fleet cannot inherit a player timer");
+  eligible = true;
+  Check(Slot(3592496735, false, applies) == kAmplifiers && checks == 2, "A new ship gets a fresh eligibility check");
+  const auto player = hyperthermic_decay::CanonicalRows(buffs);
+  Display    selected;
+  selected.AddAmplifiers(player);
+  selected.AddMantis(buffs);
+  Check(selected.entries[0] && Caption(0, false) == "51" && hyperthermic_decay::SummarizeRows(player).active == 1,
+        "Mantis does not change the amplifier total or hostile level");
+  constexpr auto attacks = kAmplifiers, chance = attacks + 1, damage = chance + 1;
+  Check(selected.entries[attacks] && selected.entries[attacks]->id == 3592496735 && Caption(attacks, true) == "\u21c2"
+            && selected.entries[chance] && selected.entries[chance]->id == 1163357351
+            && Caption(chance, true) == "\u21c1" && selected.entries[damage]
+            && selected.entries[damage]->id == 2880415454 && Caption(damage, true) == "\u21c0",
+        "Each effect keeps the matching ACT symbol regardless of native list order");
+  Check(Caption(attacks, false) == "+1" && Caption(chance, false) == "CC" && Caption(damage, false) == "CD",
+        "Each timer stays identifiable while the hostile label font is unavailable");
+  Check(Countdown(300) == "5:00" && Countdown(61) == "1:01" && Countdown(9) == "0:09", "Countdown uses minutes");
+
+  auto partial = buffs;
+  partial[1].value = std::numeric_limits<double>::quiet_NaN();
+  Display independent;
+  independent.AddAmplifiers(hyperthermic_decay::CanonicalRows(partial));
+  independent.AddMantis(partial);
+  Check(!independent.entries[0] && independent.entries[attacks] && independent.entries[chance]
+            && independent.entries[damage],
+        "An invalid amplifier suppresses the Beam total without hiding valid Actian effects");
+
+  Display switched;
+  switched.AddAmplifiers(player);
+  Check(switched.entries[0] && !switched.entries[attacks] && !switched.entries[chance] && !switched.entries[damage],
+        "Changing away from a Mantis leaves the player-wide amplifier");
+  buffs[0].remainingSeconds = 0;
+  buffs[2].expired          = true;
+  buffs[3].remainingSeconds.reset();
+  switched.AddMantis(buffs);
+  Check(!switched.entries[attacks] && !switched.entries[chance] && !switched.entries[damage],
+        "Expired buffs and an unavailable clock never get a fabricated timer");
+  buffs[3].remainingSeconds = 280;
+  buffs[3].expiryTicks      = 3400000000;
+  Display refreshed;
+  refreshed.AddMantis(buffs);
+  Check(refreshed.entries[chance] && refreshed.entries[chance]->remainingSeconds == 280
+            && !hyperthermic_decay::SameNativeObservation(*selected.entries[chance], *refreshed.entries[chance]),
+        "A new expiry refreshes the native context even when the value is unchanged");
 }
 
 void StringHelpers()
@@ -1856,6 +1929,7 @@ int main()
   MouseNavigationGestures();
   ShipHints();
   HyperthermicDecay();
+  MantisBuffs();
   ChatStartupOptions();
   StringHelpers();
   Timestamps();

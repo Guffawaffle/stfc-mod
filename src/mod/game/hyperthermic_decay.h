@@ -1,6 +1,6 @@
 #pragma once
 
-// Read the game's current player-wide automatic buffs. No service creation,
+// Read the game's current automatic buffs. No service creation,
 // scene discovery, network requests, or combat-history reconstruction.
 #include "fleet.h"
 #include "settings.h"
@@ -310,6 +310,15 @@ struct Manager : unity::Behaviour {
     auto* service = il2cpp::detail::ReadField<CachedService>(field, this).service;
     return !service || service->As<Service>() ? il2cpp::CallResult<Service*>{true, service}
                                               : il2cpp::CallResult<Service*>{};
+  }
+
+  // GetActiveAutoBuffs builds a filtered list. Apply its fleet condition to the
+  // three known Actian effects while traversing the existing player list instead.
+  bool AppliesTo(BuffData* buff, FleetPlayerData* fleet)
+  {
+    auto* data     = buff->As<IBuffData>();
+    auto* comparer = fleet->As<IBuffComparer>();
+    return data && comparer && Call<"AreAllBuffConditionsMet", bool(IBuffData*, IBuffComparer*)>(data, comparer);
   }
 
   // The returned list is borrowed. Root it while traversing; any retained buff

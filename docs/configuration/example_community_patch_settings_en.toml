@@ -957,6 +957,10 @@ system_player_ship_counter = true
 # Click an icon for the game's buff details.
 hyperthermic_decay_tracker = true
 
+# Show Actian buff icons and timers for the selected Mantis in System view.
+# Click an icon for bonus attacks, critical chance or critical damage details.
+mantis_buff_tracker = true
+
 # Native Battle Analysis when built with AAI; applies live, without changing the native Battle Log.
 battle_log_summary_preview = true
 # Skip the reveal box animation, and just open the boxes

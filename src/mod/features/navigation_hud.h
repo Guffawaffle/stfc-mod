@@ -8,6 +8,9 @@
 
 namespace navigation_hud
 {
+// Borrows the special-symbol style from an already tracked fleet label.
+il2cpp::GcHandle FindHostileSymbolLabel();
+
 inline bool Active(HudNavigationViewController* navigation)
 { return unity::Alive(navigation) && navigation->isActiveAndEnabled(); }
 

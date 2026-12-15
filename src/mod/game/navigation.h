@@ -243,6 +243,8 @@ struct NavigationFleetWidget : Widget<FleetDeployedData> {
   { return Field<"_widgetInnerParentObject", unity::GameObject*>(); }
   unity::TextMeshProUGUI* fleetNameUIText()
   { return Field<"_fleetNameUIText", unity::TextMeshProUGUI*>(); }
+  unity::TextMeshProUGUI* specialHostileNameUIText()
+  { return Field<"_specialHostileNameUIText", unity::TextMeshProUGUI*>(); }
   unity::TextMeshProUGUI* fleetLevelUIText()
   { return Field<"_fleetLevelUIText", unity::TextMeshProUGUI*>(); }
   il2cpp::CallResult<TextLocalizer*> TryFleetLevel()
