@@ -73,9 +73,17 @@ void UpdateCargoMarker(TextLocalizer* label, bool full)
   if (!target || label->textOverride())
     return;
   // Preserve the localized numbers and colors. A refresh can leave the same rounded string in place.
-  constexpr std::string_view marker = "  FULL";
-  auto                       text   = il2cpp::ToUtf8(target->Get<"text", Il2CppString*>());
-  if (text.empty() || text.ends_with(marker) == full)
+  constexpr std::string_view marker   = "  FULL";
+  const auto*                rendered = target->Get<"text", Il2CppString*>();
+  if (!rendered || rendered->length <= 0)
+    return;
+  // Most updates keep the same state. Convert the managed text only when changing it.
+  const bool marked = static_cast<size_t>(rendered->length) >= marker.size()
+                      && std::equal(marker.begin(), marker.end(), rendered->chars + rendered->length - marker.size());
+  if (marked == full)
+    return;
+  auto text = il2cpp::ToUtf8(rendered);
+  if (text.empty())
     return;
   if (full)
     text += marker;
