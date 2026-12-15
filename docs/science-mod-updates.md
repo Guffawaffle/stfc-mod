@@ -14,9 +14,9 @@ are hidden, and existing saved choices remain intact but inactive. Installed Pre
 identity and version ordering are preserved, so previews can advance to a newer
 stable release without offering a downgrade.
 
-Channel selection is retained behind the default-off build option
-`-Dupdate-channel-selection=true`. It enables the mod and Mac launcher together,
-including universal-build children and the existing native fixtures. When enabled:
+Current builds enable channel selection by default. The build option
+`-Dupdate-channel-selection=false` disables the controls in the mod and Mac
+launcher together, including universal-build children and the native fixtures.
 
 Choose Release for stable versions or Pre-release for stable versions plus
 previews, whichever is newer. A stale Pre feed cannot hide a newer stable

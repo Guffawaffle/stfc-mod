@@ -18,6 +18,34 @@ import Darwin
   }
 
   static func main() async throws {
+    do {
+      let first = try reserveModLauncher(forUpdate: false)
+      let other = try reserveModLauncher(forUpdate: false)
+      try rejects("replacing a launcher during game startup") { _ = try reserveModLauncher(forUpdate: true) }
+      try first.close()
+      try other.close()
+      let update = try reserveModLauncher(forUpdate: true)
+      try rejects("game launch during replacement") { _ = try reserveModLauncher(forUpdate: false) }
+      try update.close()
+      let files = FileManager.default
+      let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try files.createDirectory(at: folder, withIntermediateDirectories: false)
+      defer { try? files.removeItem(at: folder) }
+      let app = folder.appendingPathComponent("launcher")
+      let staged = folder.appendingPathComponent("staged")
+      let saved = folder.appendingPathComponent("saved")
+      try Data().write(to: app)
+      try Data().write(to: staged)
+      let current = try reserveModLauncher(forUpdate: true, executable: app)
+      let replacement = try reserveModLauncher(forUpdate: true, executable: staged)
+      defer { try? current.close(); try? replacement.close() }
+      try files.moveItem(at: app, to: saved)
+      try files.moveItem(at: staged, to: app)
+      try rejects("launch during post-install verification") { _ = try reserveModLauncher(forUpdate: false, executable: app) }
+      try files.moveItem(at: app, to: staged)
+      try files.moveItem(at: saved, to: app)
+      try rejects("launch during rollback") { _ = try reserveModLauncher(forUpdate: false, executable: app) }
+    }
     #if os(macOS)
     if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--exchange-child" {
       if CommandLine.arguments[2] == "before" { _exit(71) }
@@ -35,6 +63,18 @@ import Darwin
       cancelled.cancel()
     }
     #endif
+    let game = URL(fileURLWithPath: "/Applications/Managed.app")
+    let alternate = URL(fileURLWithPath: "/Applications/Alternate.APP")
+    func blocksInstall(_ bundle: URL?, _ id: String?, _ executable: URL? = nil) -> Bool {
+      modUpdateRequiresQuit(game: game, gameID: "test.stfc", bundle: bundle, bundleID: id, executable: executable)
+    }
+    try require(blocksInstall(game, nil) && blocksInstall(nil, "test.stfc"),
+      "The selected game or a game with missing bundle location was ignored")
+    try require(blocksInstall(alternate, "test.stfc")
+      && blocksInstall(alternate, nil, alternate.appendingPathComponent("Contents/MacOS/Star Trek Fleet Command")),
+      "A second game copy was allowed to keep running during launcher replacement")
+    try require(!blocksInstall(alternate, "test.launcher", alternate.appendingPathComponent("Contents/MacOS/Launcher")),
+      "An unrelated app prevented launcher replacement")
     func historyRow(_ tag: String, _ date: String, draft: Bool = false, prerelease: Bool = false,
       body: Any? = nil) -> [String: Any] {
       var row: [String: Any] = ["tag_name": tag, "published_at": date, "draft": draft, "prerelease": prerelease]
@@ -55,8 +95,8 @@ import Darwin
       "Five latest publications plus older recommendation, without previews or drafts")
     try require(!recent.contains(where: { $0.recommended }), "An older feed choice is selectable without a recommendation")
     try require(recent.first?.releaseNotes == patchNotes, "Fetched release body remains plain display text")
-    try require(recent.last?.notesText == ModUpdateReleaseHistory.missingReleaseNotes,
-      "Missing body uses the explicit release-notes fallback")
+    try require(recent.last.map { ModUpdateMaintenanceChoice.published($0).publishedNotes == nil } == true,
+      "A missing body has no release notes to open")
     var notesPages = ModUpdateReleaseHistory.Pages()
     try notesPages.append(history, recommendation: historyFeed)
     try require(try notesPages.select(recommendation: historyFeed).first?.releaseNotes == patchNotes,
@@ -65,7 +105,7 @@ import Darwin
     for body in malformedBodies {
       let rows = try JSONSerialization.data(withJSONObject: [historyRow("v2.8.0", "2026-12-06T12:00:00Z", body: body)])
       let choices = try ModUpdateReleaseHistory.select(rows)
-      try require(choices.first?.tag == "v2.8.0" && choices.first?.notesText == ModUpdateReleaseHistory.missingReleaseNotes,
+      try require(choices.first?.tag == "v2.8.0" && choices.first?.releaseNotes == "",
         "Malformed optional notes cannot alter release eligibility")
     }
     try require(ModUpdateReleaseHistory.boundedReleaseNotes(" \r\nFix\0 notes\t\rNext\r\n ") == "Fix notes\t\nNext",
@@ -506,6 +546,10 @@ import Darwin
     let publishedB = ModUpdateMaintenanceChoice.published(ModUpdateReleaseChoice(tag: localB.tag,
       publishedAt: "", recommended: false, channel: localB.backup.release.channel))
     let readyA = ModUpdateFeedback(heading: "Ready to install A", message: "Choose Install", choiceID: publishedA.id)
+    let filterChanged = ModUpdateFeedback(heading: "Release filter changed", message: "Choose a version")
+    try require(filterChanged.forSelection(publishedA).heading == "Version selected"
+      && filterChanged.forSelection(.saved(localA)).heading == "Saved version selected",
+      "A new selection must replace the previous filter hint")
     try require(readyA.forSelection(publishedB).heading == "Version selected"
       && readyA.forSelection(.saved(localA)).heading == "Saved version selected"
       && readyA.forSelection(nil).heading == "Choose a version" && readyA.forSelection(publishedA) == readyA,
@@ -537,6 +581,13 @@ import Darwin
       backups: [localA, localPre], includePrereleases: false)
     try require(stableMenu.count == 2 && stableMenu.allSatisfy { $0.channel == .release },
       "One picker hides both published and saved prereleases unless explicitly included")
+    try require(ModUpdateMaintenanceChoice.available(releases: [], backups: [localPre], includePrereleases: false).isEmpty
+      && ModUpdateMaintenanceChoice.available(releases: [], backups: [localPre], includePrereleases: true) == [.saved(localPre)],
+      "A single saved preview is selectable only with the list filter enabled")
+    let warning = ModUpdateFeedback.completed(release: "2.10.0", restored: true, recoveryWarning: "history unavailable")
+    let success = ModUpdateFeedback.completed(release: "2.10.0", restored: false, recoveryWarning: "")
+    try require(warning.message.contains("Installation details") && warning.technical == "history unavailable"
+      && success.message.contains("Reopen") && success.technical == nil, "A successful swap surfaces any backup warning")
     let checkedPre = ModUpdateReleaseChoice(tag: "v2.11.0-rc.1", publishedAt: "", recommended: false, channel: .pre)
     let checkedMenu = ModUpdateMaintenanceChoice.available(releases: [publishedSame, publishedPre],
       backups: [localA, localPre], includePrereleases: false, checkedUpdate: checkedPre)
@@ -556,10 +607,13 @@ import Darwin
       backups: [localA, localPre], includePrereleases: true)
     try require(previewMenu.count == 4 && Set(previewMenu.map(\.id)).count == 4,
       "Published and saved copies of the same tag retain distinct operation identities")
-    try require(previewMenu[0].notesText == "Published release notes"
-      && previewMenu[1].notesText == "Preview release notes"
-      && previewMenu[2].notesText == ModUpdateReleaseHistory.missingReleaseNotes,
-      "Notes follow the selected source, with the explicit local-backup fallback")
+    try require(previewMenu[0].publishedNotes == "Published release notes"
+      && previewMenu[1].publishedNotes == "Preview release notes"
+      && previewMenu[2].publishedNotes == nil && previewMenu[3].publishedNotes == nil,
+      "Only the selected publication can open notes, even with same-tag backups")
+    try require(ModUpdateMaintenanceChoice.published(ModUpdateReleaseChoice(tag: oldRelease.tag,
+      publishedAt: "", recommended: false)).publishedNotes == nil,
+      "A publication with no body cannot open another release’s notes")
     try require(previewMenu[3].label.contains("Pre-release") && previewMenu[3].label.contains("Saved on this Mac"),
       "Saved RC choices retain explicit prerelease and local-source labels")
     try require(ModUpdateMaintenanceChoice.saved(localA).actionLabel(installedTag: oldRelease.tag,

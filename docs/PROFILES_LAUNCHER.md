@@ -10,6 +10,11 @@ Start the game normally once, then open `STFC Profiles.lnk` beside `prime.exe`.
 The updater refreshes this link after installing a verified package; startup
 retries setup if needed. Existing unrelated links are preserved.
 
+For a second modded installation, open **STFC Profiles.lnk** in that game's
+folder. Play, Mod and session restart all use that installation and its
+`version.dll`. You can select the same named profile once its previous game
+has closed. The profile keeps its existing login and settings.
+
 The picker lists the existing Windows setup and named isolated profiles. Select
 a setup and choose Play, or create and rename profiles in the same window.
 The picker marks both the existing setup and named profiles as running when it
@@ -76,6 +81,31 @@ Successful restarts are not repeated when retrying failed sessions. Lost
 continuation results require fresh session inspection instead of replaying an
 uncertain plan. Ordinary startup confirms installation admission without
 claiming isolated-profile readiness.
+
+## Choose a game app on macOS
+
+In **Profiles → Play**, select **Default** (or the name you gave your ordinary
+game) and click **Choose Game…**. Quick Launch remembers that app after you
+close the window or restart the launcher. **Use Xsolla Game** returns Default
+to the managed installation when available. Quit the ordinary game before
+changing its app. Only one ordinary session can use that login at a time,
+even across different copies of the game.
+
+For a separate login, choose **New Profile…**, enter a name and check the app
+before choosing **Create**. The picker starts with Default's current app.
+You can choose a different copy during creation. Afterward the app is read-only
+in the launcher. Both launch buttons use that profile's saved app. Changing
+Default leaves named profiles alone. Older profiles with no saved app continue
+to use the Xsolla installation.
+
+If a named profile’s game is missing, restore the app at its original location,
+then choose **Refresh**. For mod maintenance in the meantime, select a profile
+with an available game in **Play**. **Game update** only updates
+the Xsolla installation. **Mod** manages the shared launcher. Quit all copies
+of STFC before installing or restoring a launcher version.
+
+Choosing another copy of the game keeps the same profile data. If you want
+to try an older game client with separate preferences, create a new profile.
 
 ## Presentation and shared ownership
 

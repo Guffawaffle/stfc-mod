@@ -7,23 +7,22 @@ struct ContentView: View {
   #if PROFILES_PREVIEW
   @State private var showingProfiles = false
   @State private var profilesStartInMod = false
-  @State private var profilesInitialGame: URL?
+  @State private var selectedProfileID: String?
   #endif
 
   var body: some View {
     #if PROFILES_PREVIEW
-    ActionView(showingProfiles: $showingProfiles, openModMaintenance: { game in
-      profilesInitialGame = game
+    ActionView(showingProfiles: $showingProfiles, selectedProfileID: $selectedProfileID, openModMaintenance: {
       profilesStartInMod = true
       showingProfiles = true
     })
       // Commands follow the active window even before a control has keyboard focus.
       .focusedSceneValue(\.profilesPresentation, $showingProfiles)
       .sheet(isPresented: $showingProfiles) {
-        ProfilesPreviewView(startInMod: profilesStartInMod, initialGameApp: profilesInitialGame)
+        ProfilesPreviewView(launchProfileID: $selectedProfileID, startInMod: profilesStartInMod)
       }
       .onChange(of: showingProfiles) { _, presented in
-        if !presented { profilesStartInMod = false; profilesInitialGame = nil }
+        if !presented { profilesStartInMod = false }
       }
     #else
     ActionView()

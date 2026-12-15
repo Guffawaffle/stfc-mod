@@ -116,10 +116,11 @@ only to later edits. Manual TOML edits still reload in either mode.
 
 ## Updating and recovery
 
-Version 2.6 adds manual mod installation from **Settings → Mod Settings →
-Updates** on Windows and **Mod update** in the Mac launcher. Checks follow stable
-Release versions. An installed preview waits for a newer stable release;
-ordinary checks never offer a downgrade.
+Check for mod updates under **Settings → Mod Settings → Updates** on Windows
+or **Profiles → Mod** in the Mac launcher. Checks follow stable releases by
+default. Enable **Include pre-release** in the game or select **Pre-release**
+under **Automatic updates** on Mac to also check for newer previews.
+Ordinary checks never offer a downgrade.
 
 Existing 2.6.x installations receive the **2.6.2 updater fix** first. Install it
 through **Check → Download → Restart**, then check again for 2.7.0 or later.
@@ -141,16 +142,15 @@ Versions 2.7.0 through 2.8.0 always use the session preview.
 session preview without installing an update.
 
 On Mac, download and verify
-the complete signed launcher, quit the selected game, install, then reopen the
+the complete signed launcher, quit all copies of STFC, install, then reopen the
 launcher. Checks and downloads offer **Cancel transfer** until verification
 starts. The game updater remains a separate control.
 
-Automatic checks keep their existing opt-in; they do not download or install
-updates automatically. Channel selection is reserved for a later rollout.
-Existing saved channel choices are retained but inactive in this release.
+Automatic checks are optional. You choose when to download and install.
+Showing prereleases in the version list affects only that list.
 
-**More options → Previous version → Restore** is available when a retained
-previous package passes verification. Windows also creates **Recover STFC
+In **Mod**, choose a saved version to restore a verified backup.
+Windows also creates **Recover STFC
 Mod.lnk** beside `prime.exe`: close all game sessions, open it, and restore a
 verified backup without starting the game. After a refusal, fix the reported
 issue and choose **Check again** to revalidate. It does not relaunch the game for
@@ -194,8 +194,11 @@ In Finder, press `Command-Shift-G` and enter:
 ```
 
 This works even when Finder hides `Library`.
-If the launcher shows **Game not installed** and game version `00`, it cannot read the game's install path or version.
-Reinstall the game with the Xsolla launcher, then open the Community Mod launcher again.
-You do not need to reinstall the mod launcher.
+If Quick Launch says **Choose a game in Profiles**, open **Profiles → Play**,
+select your ordinary game and use **Choose Game…**. For **Profile game unavailable**,
+restore the app at the path shown for that profile and choose **Refresh**.
+See [Mac game selection](PROFILES_LAUNCHER.md#choose-a-game-app-on-macos).
+For **Game build unknown** or **Game not installed**, check the managed game
+in Xsolla and repair it there if needed, then reopen the mod launcher.
 
 For further help, use the [Discord server](https://discord.gg/PrpHgs7Vjs).

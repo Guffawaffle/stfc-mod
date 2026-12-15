@@ -26,17 +26,16 @@ current channel. Changing the filter clears the previous selection.
 The launcher only marks a stable release **Recommended** starting at v2.9.0,
 the first version with these controls. Older signed versions can still be
 chosen for repair or rollback. The confirmation explains that they use older
-launcher controls. Known updater issues are shown beside
-affected choices in Notes. The action changes between **Install**, **Update**,
+launcher controls. Known updater issues appear below the selected version
+and in **Installation details**. The action changes between **Install**, **Update**,
 **Reinstall** and **Install older version** to match the selected release. Every selected package still requires
 its release manifest, SHA-256, publisher, source and version checks before any
 game closes.
 
-The selected version's published release notes appear in **Release notes &
-details**. Installation checks and available backups appear separately in
-**Installation status**. Both areas keep their size and scroll independently;
-changing versions or showing longer notes does not move the controls. When notes
-are unavailable, the panel says so rather than showing another version's notes.
+Choose **Release notes** to read the selected release's published notes.
+The button is unavailable for local backups or releases without notes.
+**Installation details** opens the full report, including errors you can copy.
+Each opens in the same window. Use **Back to Mod** to return to your selection.
 
 After download and verification, review the ordinary and named sessions that
 will close. The coordinator rechecks the installation and session set, requests
@@ -46,9 +45,9 @@ installation. Cancellation before commit keeps the installed files. If some game
 didn't reopen, Mod shows how many are running and offers **Reopen games**. The
 review checks again and leaves already running games open.
 
-The Play and Mod tabs share a fixed window. Changing the selected release,
-status or progress does not move the controls; long details scroll. Profile
-launches and catalog changes remain separate from installation maintenance.
+The Play and Mod tabs share a fixed window. The current status and any action
+you need to take stay on Mod. Profile launches and catalog changes remain
+separate from installation maintenance.
 After replacing the DLL, reopen the refreshed Profiles shortcut before launching
 another profile through that window.
 
@@ -123,17 +122,20 @@ the generated shortcut to its retained copy instead of the installed-DLL command
 
 ## macOS
 
-Open the existing Mac launcher update panel, expand **More options**, refresh
-recent releases and prepare the selected reinstall. The same signed/notarized
+In **Profiles → Mod**, choose a version. In the standalone update panel,
+expand **More options** to reach the same picker. **Release notes** opens
+the selected release's notes when available. **Installation details** shows
+saved versions, diagnostics and a link to official downloads. Use **Back to Mod**
+to return to the same selection. The same signed/notarized
 package engine handles ordinary updates, same-version reinstalls and explicitly
 selected older releases. Normal update checks still never offer a downgrade.
-The Profiles sheet also offers a **Mod** tab with these shared controls and uses
-the game selected in that Profiles sheet.
-**Include prereleases** adds published RC choices to explicit selection and is
-off by default. It does not change ordinary update subscriptions. Changing it
+**Include prereleases in this list** shows published and saved RCs and is
+off by default. **Check for updates** still follows the channel under **Automatic updates**.
+Changing the list filter
 clears the previous choice and any prepared replacement.
-The game must be closed before installation; these controls do not automatically
-close Mac game sessions.
+You can browse and download while playing. Installing or restoring replaces
+the launcher shared by all profiles, so quit every running copy of STFC first.
+The launcher leaves Mac game sessions open for you to close.
 
 An explicit reinstall or local restore can repair damaged launcher resources
 when the running host can still authenticate its pinned publisher. The
@@ -173,8 +175,9 @@ kept when an operation cannot finish safely.
 Release discovery searches up to 1,000 recent entries, including prereleases,
 within an 8 MiB metadata limit, then selects the five most recently published
 releases matching the selected filter. Stable is the default; RCs require the
-explicit prerelease choice. A search limit or network failure is shown in Notes; Refresh
-retries discovery without changing the installed files.
+explicit prerelease choice. If the list is incomplete or offline, check the
+status in **Mod** and open **Installation details**. **Refresh** retries
+discovery without changing the installed files.
 
 The Windows single-DLL design still requires one intact, loadable installed or
 retained worker and its native dependencies. It cannot repair every copy of

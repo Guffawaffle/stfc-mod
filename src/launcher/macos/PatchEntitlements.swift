@@ -59,7 +59,8 @@ func ensureGameHasLoaderEntitlements() throws {
   try ensureGameHasLoaderEntitlements(gameApp: gameApp, requireExactSelection: true, requireConfiguredGame: true)
 }
 
-// Named launches use the game selected in Profiles. Ordinary launches also recheck their Xsolla selection.
+// Both launch paths require the exact selected bundle. An Xsolla-managed
+// ordinary launch also rechecks the configured install after the picker.
 func ensureGameHasLoaderEntitlements(
   gameApp: URL, requireExactSelection: Bool = false, requireConfiguredGame: Bool = false
 ) throws {

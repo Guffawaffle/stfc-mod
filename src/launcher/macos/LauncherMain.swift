@@ -76,7 +76,7 @@ import SwiftUI
         guard update.inspected, update.canApply else { throw ModUpdateFailure(update.details) }
         maintenanceController = update
         #if PROFILES_PREVIEW
-        let panel = ProfilesPreviewView(startInMod: true, initialGameApp: game,
+        let panel = ProfilesPreviewView(launchProfileID: .constant(nil), startInMod: true, initialGameApp: game,
           closeWindow: { NSApplication.shared.terminate(nil) }).environmentObject(update)
         #else
         let panel = ModUpdatePanel(update: update, gameApp: { game }, closeWindow: { NSApplication.shared.terminate(nil) })
@@ -92,7 +92,7 @@ import SwiftUI
         NSApplication.shared.activate(ignoringOtherApps: true)
         commandOutput(["ok": true, "prepared": true, "installed": false,
                        "target": update.candidate?.tag ?? "", "confirmationRequired": true,
-                       "message": "Review the verified release in Profiles > Mod, quit the selected game, then confirm installation. No game closes automatically."])
+                       "message": "Review the verified release in Profiles > Mod, quit all copies of STFC, then confirm installation. No game closes automatically."])
       } catch {
         commandOutput(["ok": false, "error": error.localizedDescription])
         Darwin.exit(1)
