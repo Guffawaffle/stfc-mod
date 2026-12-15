@@ -115,9 +115,11 @@ struct CargoLogFilter {
 
   bool Accept(CargoLogEntry entry, Clock::time_point now)
   {
-    // A forecast or a pooled bar can precede the real totals in the same frame.
-    const bool recovered = entry.reading.Available() && !last.reading.Available();
-    if (entry == last || (now < next && !recovered))
+    // A forecast or a nearly full bar can precede the only full redraw.
+    // Let progress toward FULL through, but keep alternating pooled bars bounded.
+    const bool recovered    = entry.reading.Available() && !last.reading.Available();
+    const bool reached_full = entry.reading.Full() && !last.reading.Full();
+    if (entry == last || (now < next && !recovered && !reached_full))
       return false;
     next = now + std::chrono::milliseconds(250);
     last = entry;

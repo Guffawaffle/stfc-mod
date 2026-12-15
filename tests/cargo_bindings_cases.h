@@ -189,6 +189,13 @@ void CargoNativeCases(std::string_view mode)
           "pooled bars and unchanged refreshes cannot flood the log");
   ResetCargoDiagnostics();
   Require(cargo_log.Accept(full, now), "a fresh diagnostic session accepts an unchanged baseline");
+  ResetCargoDiagnostics();
+  const CargoLogEntry nearly_full{{99, 100}, true, "absent"};
+  Require(cargo_log.Accept(nearly_full, now) && cargo_log.Accept(full, now + std::chrono::milliseconds(30)),
+          "a single transition to FULL survives the label log cooldown");
+  Require(!cargo_log.Accept(nearly_full, now + std::chrono::milliseconds(40))
+              && !cargo_log.Accept(full, now + std::chrono::milliseconds(50)),
+          "alternating pooled bars stay throttled after the first FULL reading");
 
   auto* progress_data = reinterpret_cast<CargoProgressData*>(&data);
   const auto label_sample = [&] {
