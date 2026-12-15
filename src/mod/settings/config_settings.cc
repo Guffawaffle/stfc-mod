@@ -810,6 +810,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("travel", ui, hyperthermic_decay_tracker, "Hyperthermic Decay tracker", Owner("HyperthermicDecay"), Live,
        "Show native Beam Amplifier countdown rings with hostile levels and contributions in System view. Click a "
        "ring for the game's buff details.");
+  BOOL("travel", ui, mantis_buff_tracker, "Mantis buff tracker", Owner("HyperthermicDecay"), Live,
+       "Show bonus attacks, critical chance and critical damage timers for the selected Mantis in System view. "
+       "Click a buff icon for details.");
 
   BOOL("previews", ui, disable_preview_locate, "Block Locate with an open preview", hotkeys, Live,
        "Keep Locate from dismissing a target preview.");
