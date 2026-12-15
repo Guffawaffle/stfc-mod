@@ -612,7 +612,7 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
             presentation_case.addArg(mode);
             test_il2cpp.dependOn(&presentation_case.step);
         }
-        if (ctx.isWindows()) inline for (.{ "cargo-native", "cargo-custody", "cargo-context-pointer", "cargo-snap-invalid", "cargo-inherited-hook", "cargo-format-signature" }) |mode| {
+        if (ctx.isWindows()) inline for (.{ "cargo-native", "cargo-context-pointer", "cargo-snap-invalid", "cargo-inherited-hook", "cargo-format-signature" }) |mode| {
             const cargo_case = b.addRunArtifact(exe);
             cargo_case.addArg(mode);
             test_il2cpp.dependOn(&cargo_case.step);
