@@ -72,7 +72,7 @@ alert_fleet_miner_opc = "none"
 # Comma-separated audio event names to suppress; leave blank to allow all audio events
 disabled_events = ""
 
-# Write audio event names to the trace log for troubleshooting
+# Diagnostics. Write each game sound event name to the mod log. Turn off after testing.
 trace_events = false
 
 #  <[=======================================]>
@@ -168,6 +168,13 @@ keyboard_layout_mode = "physical" # "layout" follows supported printable charact
 # Enable experimental features
 enable_experimental = false
 
+[diagnostics]
+# Local support logs only. Turn these off after reproducing the issue.
+# Capture cargo amounts, capacity and the state of the FULL marker.
+cargo = false
+# Capture changes to the enabled Beam Amplifier and Mantis trackers in System view.
+system_buffs = false
+
 #  <[===========================================================================================================================]>
 #
 #        ****                       *        *                          ****          *      *       *
@@ -235,7 +242,7 @@ ui_scale_ship_icon = 1.0
 # Alt+Page Up/Down steps from the current size and saves a custom value when TOML saving is enabled.
 ui_scale_ship_label = 0.0
 
-# Log HUD and ship label scale changes when switching views to help diagnose resizing issues.
+# Diagnostics. Log HUD and ship label scale changes when switching views.
 ui_scale_logging = false
 
 # Shared shortcut step for HUD, menu, side chat, ship hull, ship icon and ship label scale.
@@ -378,6 +385,9 @@ station_camera_orbit = true
 # The mouse wheel zooms. Right-drag turns the officer.
 # Double-right-click or Reset officer restores their original facing.
 officer_preview_controls = false
+
+# Diagnostics. Log camera input while officer preview controls are active.
+officer_preview_logging = false
 
 # Zoom preset F1 for system view
 system_zoom_preset_1 = 50.0

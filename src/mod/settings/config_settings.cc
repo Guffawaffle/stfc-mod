@@ -20,6 +20,8 @@
 #include "runtime_config.h"
 #include "text_entry.h"
 
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -530,6 +532,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
                                                                   {"labels", "Fleet Labels"},
                                                                   {"loading", "Loading Screens"},
                                                                   {"advanced", "Advanced & Configuration"},
+                                                                  {"diagnostics", "Diagnostics"},
                                                                   {"updates", "Updates"},
                                                                   {"galaxy", "Galaxy Labels"}})
     catalog.AddPage(std::string("community_mod.") + id, label, root);
@@ -770,8 +773,6 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "the game's native size. Alt + Page Up and Alt + Page Down start from the current size.",
       "multiplier", 0, gameplay_settings::scales[static_cast<size_t>(gameplay_settings::Scale::ShipLabel)].maximum, 3,
       .05f, {}, {}, "Follow HUD");
-  BOOL("interface", graphics, ui_scale_logging, "Log HUD scale changes", scale, Live,
-       "Record how the HUD and map labels scale when switching views. Turn this on to capture an issue for support.");
   FLOAT("interface", graphics, system_backdrop_scale, "System backdrop layer scale", zoom, Restart,
         "Resize one scenery layer in System View to extend its coverage when zoomed far out. The affected layer "
         "varies by system. 1.0× uses the game's size and 2.0× doubles it.",
@@ -1114,6 +1115,27 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("hud", ui, hide_instant_repair_button, "Hide Instant Repair button", instant_repair, Live,
        "Hide ordinary Instant Repair for damaged ships. Arena repairs, normal Repair and in-progress repair speedups "
        "stay available.");
+  BOOL("diagnostics", graphics, ui_scale_logging, "Log HUD scale changes", Owner("UiScale", true), Live,
+       "Write HUD and map label scale changes to the mod log as you switch views.");
+  BOOL("diagnostics", graphics, officer_preview_logging, "Log officer preview controls",
+       Owner("OfficerPreviewControls"), Live,
+       "Write camera movement and input details to the mod log while Officer preview controls are active.");
+  BOOL("diagnostics", audio, trace_events, "Log audio events", Owner("Audio"), Live,
+       "Write each game sound event name to the mod log. This can fill the log quickly. Turn it off after testing.");
+
+  Boolean(
+      catalog, "community_mod.diagnostics", "diagnostics", "cargo", "Log ship cargo", ACCESS(diagnostics, cargo),
+      Owner("InstantCargo", true), Timing::Live,
+      "Write selected ship cargo and capacity changes to the mod log. Compare them with FULL when the label redraws.",
+      [] {
+        ResetCargoDiagnostics();
+        spdlog::info("[Diagnostics] cargo={}", Config::Get().diagnostics.cargo);
+      });
+  Boolean(catalog, "community_mod.diagnostics", "diagnostics", "system_buffs", "Log System buff trackers",
+          ACCESS(diagnostics, system_buffs), system_trackers, Timing::Live,
+          "Record changes to active Beam Amplifiers and Mantis buffs in the mod log while their trackers are enabled.",
+          [] { spdlog::info("[Diagnostics] system_buffs={}", Config::Get().diagnostics.system_buffs); });
+
 #undef BOOL
 #undef FLOAT
 #undef INT

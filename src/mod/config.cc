@@ -6,6 +6,7 @@
 #include "config_filters.h"
 #include "config_save.h"
 #include "features/action_queue.h"
+#include "features/features.h"
 #include "features/notification_audio.h"
 #include "file.h"
 #include "keyboard_layout.h"
@@ -158,7 +159,7 @@ constexpr Choice<MissionHudVisibility> kHudVisibility[] = {
     {"", MissionHudVisibility::kAuto},
 };
 
-constexpr Choice<InstantWarpConfirmation> kInstantWarp[] = {
+constexpr Choice<InstantWarpConfirmation> kInstantWarpConfirmation[] = {
     {"none", InstantWarpConfirmation::kNone},  {"warp", InstantWarpConfirmation::kWarp},
     {"jump", InstantWarpConfirmation::kJump},  {"left", InstantWarpConfirmation::kWarp},
     {"right", InstantWarpConfirmation::kJump}, {"", InstantWarpConfirmation::kNone},
@@ -792,6 +793,8 @@ void Config::Activate(std::unique_ptr<Config> next)
       && (current_config->control.queue_enabled != next->control.queue_enabled
           || current_config->control.kirshara_fixes != next->control.kirshara_fixes))
     ResetQueueRecoveryTracking();
+  if (current_config && current_config->diagnostics.cargo != next->diagnostics.cargo)
+    ResetCargoDiagnostics();
   current_config = std::move(next);
   ++activation_generation;
 }
@@ -951,6 +954,9 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
     r.Record("control", "select_timer", control.select_timer);
   }
   r.Read("control", "enable_experimental", control.enable_experimental);
+
+  r.Read("diagnostics", "cargo", diagnostics.cargo);
+  r.Read("diagnostics", "system_buffs", diagnostics.system_buffs);
 
   // [graphics]
   auto& g = graphics;
@@ -1131,7 +1137,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "auto_open_bulk_claim_flyout", u.auto_open_bulk_claim_flyout);
   u.daily_bulk_claim_factions = ReadFactions(r);
   r.Read("ui", "daily_bulk_claim_toggle_default_on", u.daily_bulk_claim_toggle_default_on);
-  r.Choose("ui", "auto_confirm_instant_warp", u.auto_confirm_instant_warp, kInstantWarp);
+  r.Choose("ui", "auto_confirm_instant_warp", u.auto_confirm_instant_warp, kInstantWarpConfirmation);
   u.instant_warp_auto_jump  = ReadShipFilter(r, "instant_warp_auto_jump");
   u.instant_warp_auto_warp  = ReadShipFilter(r, "instant_warp_auto_warp");
   u.instant_warp_always_ask = ReadShipFilter(r, "instant_warp_always_ask");

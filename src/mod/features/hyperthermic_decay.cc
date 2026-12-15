@@ -13,6 +13,7 @@
 #include <chrono>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -21,11 +22,18 @@ namespace decay_binding = hyperthermic_decay_binding;
 using DecayClock        = std::chrono::steady_clock;
 
 struct BuffTracker {
+  struct MantisTrace {
+    int                                                      seen{}, eligible{};
+    std::array<int64_t, system_buffs::kMantisEffects.size()> expiry{};
+    bool                                                     operator==(const MantisTrace&) const = default;
+  };
+  std::optional<MantisTrace>                   previous_mantis;
   hyperthermic_decay_hud::Hud                  hud;
   std::vector<hyperthermic_decay::Observation> observations;
   DecayClock::time_point                       next_context{}, next_update{};
   std::optional<hyperthermic_decay::Rows>      previous;
-  std::optional<bool>                          native_ready;
+  std::string_view                             last_status;
+  spdlog::level::level_enum                    trace_level = spdlog::level::off;
   il2cpp::GcHandle                             manager_root;
   std::optional<int64_t>                       selected_mantis;
   bool                                         enabled = false, in_system = false;
@@ -33,7 +41,7 @@ struct BuffTracker {
   BuffTracker()
   { observations.reserve(system_buffs::kSlots); }
 
-  bool Read(bool& amplifiers, FleetPlayerData* mantis, hyperthermic_decay_hud::BuffRoots& sources)
+  bool Read(bool& amplifiers, FleetPlayerData* mantis, hyperthermic_decay_hud::BuffRoots& sources, MantisTrace& sample)
   {
     observations.clear();
     const auto current = decay_binding::TryCurrentManager();
@@ -64,8 +72,13 @@ struct BuffTracker {
       const auto id = buff->TryId();
       if (!id)
         return false;
-      const auto slot =
-          system_buffs::Slot(id.value, amplifiers, [&] { return mantis && owner->AppliesTo(buff, mantis); });
+      const auto slot = system_buffs::Slot(id.value, amplifiers, [&] {
+        ++sample.seen;
+        if (!mantis || !owner->AppliesTo(buff, mantis))
+          return false;
+        ++sample.eligible;
+        return true;
+      });
       if (!slot)
         continue;
       const auto value  = buff->TryValue();
@@ -101,7 +114,7 @@ struct BuffTracker {
     return true;
   }
 
-  void Trace(const hyperthermic_decay::Rows& rows)
+  void Trace(const hyperthermic_decay::Rows& rows, spdlog::level::level_enum level)
   {
     if (previous && hyperthermic_decay::SameNativeSnapshot(*previous, rows))
       return;
@@ -110,7 +123,7 @@ struct BuffTracker {
       const auto* before = previous && previous->entries[index] ? &*previous->entries[index] : nullptr;
       if (!after) {
         if (before)
-          spdlog::debug("[HyperthermicDecay] event=removed level={}", before->hostileLevel);
+          spdlog::log(level, "[HyperthermicDecay] event=removed level={}", before->hostileLevel);
         continue;
       }
       const auto& observation = after->observation;
@@ -124,27 +137,37 @@ struct BuffTracker {
                && *observation.expiryTicks > *before->observation.expiryTicks)
         event = "expiry_extended";
       const auto number = [](auto value) { return value ? std::to_string(*value) : "unavailable"; };
-      spdlog::debug("[HyperthermicDecay] event={} level={} value={:.3f}% rank={} expires_ticks={} "
-                    "previous_expires_ticks={} remaining_s={} observed_entries={}",
-                    event, after->hostileLevel, observation.value * 100, number(observation.rank),
-                    number(observation.expiryTicks), before ? number(before->observation.expiryTicks) : "none",
-                    number(observation.remainingSeconds), after->occurrences);
+      spdlog::log(level,
+                  "[HyperthermicDecay] event={} level={} value={:.3f}% rank={} expires_ticks={} "
+                  "previous_expires_ticks={} remaining_s={} observed_entries={}",
+                  event, after->hostileLevel, observation.value * 100, number(observation.rank),
+                  number(observation.expiryTicks), before ? number(before->observation.expiryTicks) : "none",
+                  number(observation.remainingSeconds), after->occurrences);
     }
     const auto summary = hyperthermic_decay::SummarizeRows(rows);
-    spdlog::debug("[HyperthermicDecay] active_levels={} contributing_levels={} decay={:.3f}% values_valid={} "
-                  "duplicate_entries={}",
-                  summary.active, summary.contributing, summary.decayPercent, summary.valuesValid,
-                  rows.duplicateEntries);
+    spdlog::log(level,
+                "[HyperthermicDecay] active_levels={} contributing_levels={} decay={:.3f}% values_valid={} "
+                "duplicate_entries={}",
+                summary.active, summary.contributing, summary.decayPercent, summary.valuesValid, rows.duplicateEntries);
     previous = rows;
+  }
+
+  void Status(std::string_view state)
+  {
+    if (trace_level != spdlog::level::off && state != last_status) {
+      spdlog::log(trace_level, "[SystemBuffs] status={}", state);
+      last_status = state;
+    }
   }
 
   void Clear()
   {
     hud.Clear();
     selected_mantis.reset();
+    previous_mantis.reset();
     observations.clear();
     previous.reset();
-    native_ready.reset();
+    last_status = {};
     manager_root.Reset();
     next_update = {};
     in_system   = false;
@@ -181,6 +204,19 @@ struct BuffTracker {
         selected && selected->HullId() == system_buffs::kMantisHull ? selected->ShipInstanceId() : std::nullopt;
     if (now < next_update && ship == selected_mantis)
       return;
+    // Keep the original Beam debug trace. Mantis detail requires the Diagnostics switch.
+    const bool logging = Config::Get().diagnostics.system_buffs && spdlog::should_log(spdlog::level::info);
+    const bool debug   = ui.hyperthermic_decay_tracker && spdlog::should_log(spdlog::level::debug);
+    const auto level   = logging ? spdlog::level::info : debug ? spdlog::level::debug : spdlog::level::off;
+    if (trace_level != level) {
+      trace_level = level;
+      previous.reset();
+      last_status = {};
+    }
+    if (logging && ui.mantis_buff_tracker && (last_status.empty() || selected_mantis != ship))
+      spdlog::info("[Mantis] selected={}", ship.has_value());
+    if (!logging || selected_mantis != ship)
+      previous_mantis.reset();
     selected_mantis = ship;
     auto fleet      = il2cpp::GcHandle::Strong(ship ? selected : nullptr);
     // Keep elapsed frame time from accumulating into a skipped countdown second.
@@ -188,42 +224,55 @@ struct BuffTracker {
     if (!ui.hyperthermic_decay_tracker && !fleet) {
       hud.Hide();
       previous.reset();
+      Status(ship ? "fleet_unavailable" : "waiting_for_mantis");
       return;
     }
     if (!hud.Prepare()) {
       previous.reset();
+      previous_mantis.reset();
+      Status("hud_unavailable");
       return;
     }
-    const bool                        diagnostics = spdlog::should_log(spdlog::level::debug);
+    MantisTrace                       sample;
     hyperthermic_decay_hud::BuffRoots sources;
     system_buffs::Display             display;
-    if (!diagnostics || !ui.hyperthermic_decay_tracker)
+    if (!ui.hyperthermic_decay_tracker)
       previous.reset();
     auto* mantis     = fleet.Get<FleetPlayerData>();
     bool  amplifiers = ui.hyperthermic_decay_tracker;
-    if (!Read(amplifiers, mantis, sources)) {
+    if (!Read(amplifiers, mantis, sources, sample)) {
       hud.Hide();
-      if (previous)
-        spdlog::debug("[HyperthermicDecay] observation=unavailable");
+      Status("buff_list_unavailable");
       previous.reset();
+      previous_mantis.reset();
       return;
     }
     if (amplifiers) {
       const auto canonical = hyperthermic_decay::CanonicalRows(observations);
-      if (diagnostics)
-        Trace(canonical);
+      if (logging || debug)
+        Trace(canonical, level);
       display.AddAmplifiers(canonical);
-    } else if (previous) {
-      spdlog::debug("[HyperthermicDecay] observation=unavailable");
+    } else {
       previous.reset();
     }
     if (mantis)
       display.AddMantis(observations);
+    if (logging && mantis) {
+      for (size_t i = 0; i < sample.expiry.size(); ++i) {
+        const auto& entry = display.entries[system_buffs::kAmplifiers + i];
+        if (entry)
+          sample.expiry[i] = *entry->expiryTicks;
+      }
+      if (sample != previous_mantis) {
+        spdlog::info("[Mantis] seen={} eligible={} expiry_ticks attacks={} chance={} damage={}", sample.seen,
+                     sample.eligible, sample.expiry[0], sample.expiry[1], sample.expiry[2]);
+        previous_mantis = sample;
+      }
+    }
     const auto& graphics = Config::Get().graphics;
     const bool  ready    = hud.Show(display, sources, graphics.galactic_anomaly_timer || graphics.mirror_space_timer);
-    if (diagnostics && native_ready != ready)
-      spdlog::debug("[HyperthermicDecay] native_widgets_ready={}", ready);
-    native_ready = ready;
+    Status(!ready ? "widgets_unavailable"
+                  : ui.hyperthermic_decay_tracker && !amplifiers ? "amplifiers_unavailable" : "ready");
   }
 };
 

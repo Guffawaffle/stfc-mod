@@ -227,6 +227,11 @@ public:
     bool enable_experimental = false;
   } control;
 
+  struct Diagnostics {
+    bool cargo        = false;
+    bool system_buffs = false;
+  } diagnostics;
+
   struct Graphics {
     float ui_scale            = 0.0f;
     float ui_scale_menu       = 0.0f;
