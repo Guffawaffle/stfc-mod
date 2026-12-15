@@ -299,11 +299,11 @@ struct XsollaUpdater {
   // The update runs on the main actor, so `progress` can update the UI directly. Its file work blocks the UI while
   // it runs; only the network waits suspend.
   @MainActor
-  func updateGame(onProgress progress: @MainActor (XsollaUpdateProgress) -> Void) async throws {
+  func updateGame(expectedApp: URL?, onProgress progress: @MainActor (XsollaUpdateProgress) -> Void) async throws {
     let installedVersion = self.installedVersion()
     logger.info("Starting game update from installed version \(installedVersion, privacy: .public)")
     do {
-      try await runUpdate(from: installedVersion, onProgress: progress)
+      try await runUpdate(from: installedVersion, expectedApp: expectedApp, onProgress: progress)
     } catch {
       logger.error(
         "Game update failed from installed version \(installedVersion, privacy: .public): \(error.localizedDescription, privacy: .public)"
@@ -313,7 +313,7 @@ struct XsollaUpdater {
   }
 
   @MainActor
-  private func runUpdate(from installedVersion: Int, onProgress progress: @MainActor (XsollaUpdateProgress) -> Void)
+  private func runUpdate(from installedVersion: Int, expectedApp: URL?, onProgress progress: @MainActor (XsollaUpdateProgress) -> Void)
     async throws
   {
     let files = FileManager.default
@@ -321,11 +321,15 @@ struct XsollaUpdater {
     let tempGamePath = withoutTrailingSeparator(try gameTempPath())
     let gamePath = withoutTrailingSeparator(try self.gamePath())
     #if PROFILES_PREVIEW
-    let gameDirectory = URL(fileURLWithPath: gamePath, isDirectory: true)
-      .appendingPathComponent("Star Trek Fleet Command.app/Contents/MacOS", isDirectory: true)
+    let managedApp = URL(fileURLWithPath: gamePath, isDirectory: true)
+      .appendingPathComponent("Star Trek Fleet Command.app", isDirectory: true)
+    let gameDirectory = managedApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
     let reservation = try InstallationReservation.acquire(gameDirectory: gameDirectory, forUpdate: true)
     defer { reservation.release() }
-    guard self.installedVersion() == installedVersion else {
+    // A second installation can have the same build. Never redirect a game
+    // update if Xsolla changed its selected copy during the network requests.
+    guard managedApp.resolvingSymlinksInPath().standardizedFileURL.path == expectedApp?.path,
+      self.installedVersion() == installedVersion else {
       throw XsollaError.invalidUpdatePlan("The installed game changed while checking for an update. Check again.")
     }
     #endif

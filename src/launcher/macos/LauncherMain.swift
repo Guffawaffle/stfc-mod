@@ -76,7 +76,7 @@ import SwiftUI
         guard update.inspected, update.canApply else { throw ModUpdateFailure(update.details) }
         maintenanceController = update
         #if PROFILES_PREVIEW
-        let panel = ProfilesPreviewView(startInMod: true, initialGameApp: game,
+        let panel = ProfilesPreviewView(launchProfileID: .constant(nil), startInMod: true, initialGameApp: game,
           closeWindow: { NSApplication.shared.terminate(nil) }).environmentObject(update)
         #else
         let panel = ModUpdatePanel(update: update, gameApp: { game }, closeWindow: { NSApplication.shared.terminate(nil) })

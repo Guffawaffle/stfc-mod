@@ -77,6 +77,24 @@ continuation results require fresh session inspection instead of replaying an
 uncertain plan. Ordinary startup confirms installation admission without
 claiming isolated-profile readiness.
 
+## Choose a game app on macOS
+
+In **Profiles → Play**, select **Default** (or the name you gave your ordinary
+game) and click **Choose Game…**. Quick Launch remembers that app after you
+close the window or restart the launcher. **Use Xsolla Game** returns Default
+to the managed installation. Quit the ordinary game before changing its app.
+
+For a separate login, choose **New Profile…**, enter a name and check the app
+before choosing **Create**. The picker starts with Default's current app.
+You can choose a different copy during creation. Afterward the app is read-only
+in the launcher. Both launch buttons use that profile's saved app. Changing
+Default leaves named profiles alone. Older profiles with no saved app continue
+to use the Xsolla installation.
+
+If a saved game is missing, restore the app at its original location. Launch
+will stay unavailable until that copy is back. **Game update** only updates
+the Xsolla installation. **Mod** manages the shared launcher.
+
 ## Presentation and shared ownership
 
 The Windows picker and maintenance window use the Mac launcher's navy/pale
