@@ -27,7 +27,8 @@ struct LauncherGameTests {
     let custom = try fixture("prime-1.000.53781.app")
     let other = try fixture("Another game.app")
     precondition(LauncherGame.ordinary(installed: managed, defaults: defaults)?.app == managed)
-    defaults.set(custom.path, forKey: LauncherGame.ordinaryKey)
+    precondition(LauncherGame.setOrdinary(LauncherGame(custom), installed: nil, defaults: defaults)?.app == custom)
+    precondition(LauncherGame.setOrdinary(nil, installed: nil, defaults: defaults) == nil)
     let reopened = UserDefaults(suiteName: suite)!
     let chosen = LauncherGame.ordinary(installed: nil, defaults: reopened)!
     precondition(chosen.app == custom)
@@ -52,7 +53,10 @@ struct LauncherGameTests {
     try files.createSymbolicLink(at: custom, withDestinationURL: other)
     precondition(LauncherGame.ordinary(installed: managed, defaults: defaults) == nil)
     precondition(LauncherGame.named(directory: saved, installed: managed) == nil)
-    defaults.removeObject(forKey: LauncherGame.ordinaryKey)
+    precondition(LauncherGame.setOrdinary(chosen, installed: managed, defaults: defaults) == nil)
+    precondition(defaults.string(forKey: LauncherGame.ordinaryKey) == custom.path)
+    precondition(LauncherGame.setOrdinary(nil, installed: managed, defaults: defaults)?.app == managed)
+    precondition(defaults.string(forKey: LauncherGame.ordinaryKey) == nil)
     precondition(LauncherGame.ordinary(installed: managed, defaults: defaults)?.app == managed)
     print("PASS: ordinary app persistence, named game selection, legacy profiles and missing apps")
   }

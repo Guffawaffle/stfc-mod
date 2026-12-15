@@ -194,8 +194,11 @@ In Finder, press `Command-Shift-G` and enter:
 ```
 
 This works even when Finder hides `Library`.
-If the launcher shows **Game not installed** and game version `00`, it cannot read the game's install path or version.
-Reinstall the game with the Xsolla launcher, then open the Community Mod launcher again.
-You do not need to reinstall the mod launcher.
+If Quick Launch says **Choose a game in Profiles**, open **Profiles → Play**,
+select your ordinary game and use **Choose Game…**. For **Profile game unavailable**,
+restore the app at the path shown for that profile and choose **Refresh**.
+See [Mac game selection](PROFILES_LAUNCHER.md#choose-a-game-app-on-macos).
+For **Game build unknown** or **Game not installed**, check the managed game
+in Xsolla and repair it there if needed, then reopen the mod launcher.
 
 For further help, use the [Discord server](https://discord.gg/PrpHgs7Vjs).

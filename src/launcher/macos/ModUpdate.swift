@@ -30,6 +30,22 @@ struct ModUpdateFailure: LocalizedError {
   init(_ message: String) { self.message = message }
 }
 
+// An installation reservation covers one game. Every game uses the same
+// launcher, including during startup before it appears in NSWorkspace.
+// Lock an existing file so launching never needs write access to Applications.
+func reserveModLauncher(forUpdate: Bool) throws -> FileHandle {
+  guard let executable = Bundle.main.executableURL else {
+    throw ModUpdateFailure("Couldn’t locate the running launcher.")
+  }
+  let handle = try FileHandle(forReadingFrom: executable)
+  guard flock(handle.fileDescriptor, (forUpdate ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0 else {
+    try? handle.close()
+    throw ModUpdateFailure(forUpdate ? "A game is starting or running. Quit it before updating the launcher."
+      : "A launcher update is in progress. Wait for it to finish before starting the game.")
+  }
+  return handle
+}
+
 struct ModUpdateFeedback: Equatable {
   enum Stage: String {
     case check = "Check for updates"
@@ -47,6 +63,13 @@ struct ModUpdateFeedback: Equatable {
   var errorCode: Int? = nil
   var errorDomain: String? = nil
   var choiceID: String? = nil
+
+  static func completed(release: String, restored: Bool, recoveryWarning: String) -> Self {
+    let heading = restored ? "\(release) is restored" : "\(release) is installed"
+    let message = recoveryWarning.isEmpty ? "Reopen the launcher to use this version."
+      : "Backup history may be incomplete. Check Installation details before reopening the launcher."
+    return Self(heading: heading, message: message, technical: recoveryWarning.isEmpty ? nil : recoveryWarning)
+  }
 
   static func failure(_ stage: Stage, target: String? = nil, choiceID: String? = nil, error: Error) -> Self {
     let knownTarget = target.flatMap { safeTag($0) }
@@ -341,7 +364,6 @@ struct ModUpdateReleaseChoice: Equatable, Identifiable, Sendable {
   var channel: ModUpdateChannel = .release
   var releaseNotes = ""
   var id: String { tag }
-  var notesText: String { releaseNotes.isEmpty ? ModUpdateReleaseHistory.missingReleaseNotes : releaseNotes }
 }
 
 enum ModUpdateReleaseHistory {
@@ -1474,6 +1496,8 @@ enum ModUpdateSystem {
     guard descriptor >= 0 else { throw ModUpdateFailure("Could not reserve this launcher for replacement.") }
     defer { close(descriptor) }
     guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { throw ModUpdateFailure("Another launcher update is active.") }
+    let launcher = try reserveModLauncher(forUpdate: true)
+    defer { try? launcher.close() }
     guard try original.matches(app), try target.matches(game),
       try baselinePublisher(app, explicitRepair: explicitRepair) == prepared.team,
       try bundleHash(app) == originalBundleHash else {
@@ -1949,11 +1973,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     do {
       let result = try await performInstall(prepared, original: original, originalBundleHash: originalBundleHash,
         target: target, explicitRepair: explicitRepair, resolveGame: resolveGame)
-      installed = true
-      let release = ModUpdateCandidate.displayTag(prepared.release.tag, channel: prepared.release.channel)
-      installedRelease = release
-      feedback = ModUpdateFeedback(heading: "\(release) is installed", message: "Reopen the launcher to use the update.",
-        technical: result.recoveryWarning.isEmpty ? nil : result.recoveryWarning)
+      finishInstall(prepared, result: result, restored: false)
       try? await Task.detached { try prepared.workspace.removeIfOwned() }.value
       self.prepared = nil
     } catch {
@@ -1978,15 +1998,22 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       report("Restoring…", "Restoring verified \(copy.release.tag).")
       let result = try await performInstall(copy, original: original, originalBundleHash: originalBundleHash,
         target: target, explicitRepair: true, resolveGame: resolveGame)
-      installed = true
-      let release = ModUpdateCandidate.displayTag(copy.release.tag, channel: copy.release.channel)
-      installedRelease = release
-      feedback = ModUpdateFeedback(heading: "\(release) is restored", message: "Reopen the launcher to use it.",
-        technical: result.recoveryWarning.isEmpty ? nil : result.recoveryWarning)
+      finishInstall(copy, result: result, restored: true)
     } catch {
       feedback = .failure(.restore, target: selection.tag, choiceID: ModUpdateMaintenanceChoice.saved(selection).id,
         error: error)
     }
+  }
+
+  private func finishInstall(_ copy: ModUpdatePrepared, result: ModUpdateInstallResult, restored: Bool) {
+    let release = ModUpdateCandidate.displayTag(copy.release.tag, channel: copy.release.channel)
+    installed = true
+    installedRelease = release
+    // Recovery choices were verified against the launcher we just replaced.
+    localBackups = []
+    recoveryProblem = ""
+    recoveryFailed = false
+    feedback = .completed(release: release, restored: restored, recoveryWarning: result.recoveryWarning)
   }
 
   func reopen() {
@@ -2010,6 +2037,7 @@ struct ModUpdatePanel: View {
   let gameApp: @MainActor () throws -> URL
   var closeWindow: (() -> Void)? = nil
   var presentation: ModUpdatePanelPresentation = .sheet
+  var active = true
   var readingChanged: ((Bool) -> Void)? = nil
   private enum Page { case versions, notes, installation }
   private enum Control: Hashable { case notes, installation, back }
@@ -2022,6 +2050,7 @@ struct ModUpdatePanel: View {
   @State private var moreOptions = false
   @State private var selectedHistoryID = ""
   @State private var gameNeedsQuit = false
+  @State private var gameProblem = ""
   @State private var copiedDetails = false
 
   private var choices: [ModUpdateMaintenanceChoice] {
@@ -2068,9 +2097,11 @@ struct ModUpdatePanel: View {
   private var primaryEnabled: Bool {
     guard !update.busy else { return false }
     if update.installed { return true }
+    if selectedChoice != nil && !gameProblem.isEmpty { return false }
     return !selectedDownloadReady || update.canApply
   }
   private var installationStatus: String {
+    if update.installed { return "" }
     var paragraphs: [String] = []
     if !update.applyProblem.isEmpty && !update.inspected { paragraphs.append(update.applyProblem) }
     if !update.historyProblem.isEmpty { paragraphs.append(update.historyProblem) }
@@ -2081,10 +2112,17 @@ struct ModUpdatePanel: View {
     return paragraphs.joined(separator: "\n\n")
   }
 
-  private func observeGame() {
-    gameNeedsQuit = (try? gameApp()).map {
-      ModUpdateController.gameCloseProblem($0.resolvingSymlinksInPath().standardizedFileURL) != nil
-    } ?? false
+  @discardableResult private func observeGame() -> URL? {
+    do {
+      let game = try gameApp().resolvingSymlinksInPath().standardizedFileURL
+      gameProblem = ""
+      gameNeedsQuit = ModUpdateController.gameCloseProblem(game) != nil
+      return game
+    } catch {
+      gameProblem = error.localizedDescription
+      gameNeedsQuit = false
+      return nil
+    }
   }
 
   private func checkForUpdates() {
@@ -2116,9 +2154,9 @@ struct ModUpdatePanel: View {
     .padding(presentation == .sheet ? 24 : 0)
     .frame(width: presentation == .sheet ? 560 : nil, height: presentation == .sheet ? 620 : nil)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .task {
-      observeGame()
-      await update.refreshRecovery(gameApp: try? gameApp())
+    .task(id: active) {
+      guard active, !update.installed else { return }
+      await update.refreshRecovery(gameApp: observeGame())
       if update.releases.isEmpty { await update.refreshHistory() }
     }
     .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)
@@ -2178,13 +2216,13 @@ struct ModUpdatePanel: View {
   }
 
   private func performSelectedAction() {
-    guard page == .versions, !update.busy else { return }
+    guard active, page == .versions, !update.busy else { return }
     if update.installed { update.reopen(); return }
     guard let choice = selectedChoice else { checkForUpdates(); return }
+    guard observeGame() != nil else { return }
     installSelection = nil; restoreSelection = nil
     confirmationAction = choice.actionLabel(installedTag: update.installedTag, installedChannel: update.channel)
     if case .saved(let backup) = choice {
-      observeGame()
       guard !gameNeedsQuit else { return }
       restoreSelection = backup
       confirmApply = true
@@ -2221,14 +2259,18 @@ struct ModUpdatePanel: View {
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-          if presentation == .sheet {
-            DisclosureGroup("More options", isExpanded: $moreOptions) { versionPicker.padding(.top, 8) }
-          } else {
-            versionPicker
+          if !update.installed {
+            Text("Mod updates replace the launcher for all profiles. Game updates are separate.")
+              .font(.caption).foregroundStyle(.secondary)
+            if presentation == .sheet {
+              DisclosureGroup("More options", isExpanded: $moreOptions) { versionPicker.padding(.top, 8) }
+            } else {
+              versionPicker
+            }
+            Divider()
           }
-          Divider()
           status
-          if ModUpdatePreferences.channelSelectionEnabled {
+          if !update.installed && ModUpdatePreferences.channelSelectionEnabled {
             DisclosureGroup("Automatic updates") {
               Picker("Update channel", selection: Binding(get: { update.subscription }, set: { update.setSubscription($0) })) {
                 Text("Release").tag(ModUpdateChannel.release)
@@ -2276,13 +2318,13 @@ struct ModUpdatePanel: View {
         .labelsHidden().disabled(choices.isEmpty)
         Button("Refresh") {
           Task {
-            await update.refreshRecovery(gameApp: try? gameApp())
+            await update.refreshRecovery(gameApp: observeGame())
             await update.refreshHistory()
           }
         }.help("Refresh published releases and saved versions on this Mac.")
       }.disabled(update.busy || update.installed)
       HStack {
-        Toggle("Include prereleases", isOn: Binding(get: { update.includePrereleases }, set: { value in
+        Toggle("Include prereleases in this list", isOn: Binding(get: { update.includePrereleases }, set: { value in
           selectedHistoryID = ""; installSelection = nil; restoreSelection = nil; confirmApply = false
           Task { await update.refreshHistory(includePrereleases: value) }
         })).disabled(update.busy || update.installed)
@@ -2316,7 +2358,9 @@ struct ModUpdatePanel: View {
         ? "Every profile shares this launcher. Leave it open while you quit the games, then check again."
         : feedback.message)
         .font(.callout).foregroundStyle(.secondary)
-      if !update.busy, !update.historyProblem.isEmpty || update.recoveryFailed {
+      if !update.installed && !update.busy && !gameProblem.isEmpty {
+        Text(gameProblem).font(.callout).foregroundStyle(.orange)
+      } else if !update.installed, !update.busy, !update.historyProblem.isEmpty || update.recoveryFailed {
         Text(update.recoveryFailed ? "Couldn’t check saved versions. See Installation details."
           : "Some versions may be missing. See Installation details.")
           .font(.callout).foregroundStyle(.orange)
@@ -2382,6 +2426,10 @@ struct ModUpdatePanel: View {
         Text(ModUpdateMaintenanceChoice.saved(backup).label).textSelection(.enabled)
       }
       Text("Choose a saved version in the Version menu to restore it. Your current launcher will be kept.")
+      if !update.includePrereleases && update.localBackups.contains(where: { $0.backup.release.channel == .pre }) {
+        Text("Turn on Include prereleases in this list to see saved prereleases in the Version menu.")
+          .foregroundStyle(.secondary)
+      }
     }
     Text("If installation fails, use Official downloads to install a signed launcher. Your profiles are stored separately.")
       .foregroundStyle(.secondary)

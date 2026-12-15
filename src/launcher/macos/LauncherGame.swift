@@ -23,6 +23,13 @@ struct LauncherGame: Equatable, Sendable {
     return Self(URL(fileURLWithPath: path, isDirectory: true))
   }
 
+  // Clearing the override is safe only if Xsolla can supply a working app.
+  static func setOrdinary(_ choice: Self?, installed: @autoclosure () -> URL?, defaults: UserDefaults = .standard) -> Self? {
+    guard let app = choice?.app ?? installed(), let next = Self(app) else { return nil }
+    defaults.set(choice?.app.path, forKey: ordinaryKey)
+    return next
+  }
+
   static func named(directory: String, installed: @autoclosure () -> URL?) -> Self? {
     // Profiles created before the picker used the Xsolla install. A later
     // change to Default must never redirect them, even when their app is gone.

@@ -214,6 +214,7 @@ struct ActionView: View {
     }
     if !gameRunning {
       if ordinaryActivity == nil { return "Checking \(ordinaryLaunchName)…" }
+      if selectedGame == nil { return "Game unavailable" }
       if ordinaryActivity == .unavailable { return "Game status unavailable" }
     }
     #endif
@@ -238,6 +239,10 @@ struct ActionView: View {
 
   private var launchHelp: String {
     #if PROFILES_PREVIEW
+    if selectedGame == nil && (profileActivity == .unavailable || ordinaryActivity == .unavailable) {
+      return selectedProfileID == nil ? "Open Profiles and choose a game for \(ordinaryLaunchName)."
+        : "Open Profiles to see where to restore this profile’s game."
+    }
     if selectedProfile != nil && profileActivity == .unavailable {
       return "Profile status is unavailable. The launcher checks again before starting."
     }
@@ -507,23 +512,24 @@ struct ActionView: View {
   @MainActor private func refreshLaunchActivity(_ target: String) async {
     let selection = selectedProfileID
     guard !Task.isCancelled, monitoredLaunchTarget == target else { return }
-    let game = ProfileCoordinator.game(for: selectedProfile)
+    let installed = ProfileCoordinator.installedGameApp()
+    let game = ProfileCoordinator.game(for: selectedProfile, installed: installed)
     if selectedGame != game {
       profileActivity = nil
       ordinaryActivity = nil
       selectedGame = game
     }
-    managedGame = game != nil && game?.app.path == ProfileCoordinator.installedGameApp()?.path
+    managedGame = game != nil && game?.app.path == installed?.path
     guard let game else {
       ordinaryActivity = .unavailable
       if selection != nil { profileActivity = .unavailable }
       return
     }
     do {
-      let reply = try await ProfileCoordinator.call(["launcher-state", "--game", game.directory.path])
+      let reply = try await ProfileCoordinator.launchState()
       guard !Task.isCancelled, monitoredLaunchTarget == target, selectedProfileID == selection,
         ProfileCoordinator.game(for: selectedProfile) == game else { return }
-      ordinaryActivity = reply.ordinaryActivity.flatMap { ProfileActivity(rawValue: $0) } ?? .unavailable
+      ordinaryActivity = reply.ordinaryStatus
       if let selection {
         let current = reply.profiles?.first { $0.id == selection }
         if current?.gameDirectory != selectedProfile?.gameDirectory {
@@ -714,11 +720,11 @@ struct ActionView: View {
         guard let game = selectedGame, game == ProfileCoordinator.game(for: nil) else {
           throw ProfileCoordinator.failure("The configured game installation is unavailable.")
         }
-        let reply = try await ProfileCoordinator.call(["launcher-state", "--game", game.directory.path])
+        let reply = try await ProfileCoordinator.launchState()
         guard selectedProfileID == nil, ProfileCoordinator.game(for: nil) == game else {
           throw CancellationError()
         }
-        ordinaryActivity = reply.ordinaryActivity.flatMap { ProfileActivity(rawValue: $0) } ?? .unavailable
+        ordinaryActivity = reply.ordinaryStatus
         guard ordinaryActivity == .stopped else {
           throw ProfileCoordinator.failure(ordinaryActivity == .running
             ? "Your ordinary game is already running."
@@ -775,6 +781,8 @@ private enum LaunchError: LocalizedError {
 // Runs the game through the mod's loader until it exits. A free function, so it can run off the main actor.
 private func runGame(expectedGameApp: URL? = nil) throws {
   #if PROFILES_PREVIEW
+  let launcher = try reserveModLauncher(forUpdate: false)
+  defer { try? launcher.close() }
   guard let game = ProfileCoordinator.game(for: nil), game.app.path == expectedGameApp?.path else {
     throw ProfileCoordinator.failure("The configured installation changed before launch. Check it and try again.")
   }

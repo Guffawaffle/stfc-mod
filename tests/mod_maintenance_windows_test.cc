@@ -558,6 +558,12 @@ void MaintenancePanelProducer()
             && snapshot.choices.front().confirmation.find("2.6.2") != std::string::npos && !options.show_restore_button
             && snapshot.installed == "Mod not installed" && reinstalls == prior_reinstalls,
         "The producer hid its verified offline backup when online discovery and installed DLL were absent.");
+  restore_version = "2.8.0";
+  snapshot        = options.inspect({}, [] { return false; });
+  Check(snapshot.choices.size() == 1 && snapshot.choices.front().hint.find("taskbar") != std::string::npos
+            && snapshot.choices.front().confirmation.find(snapshot.choices.front().hint) != std::string::npos,
+        "The offline backup lost the taskbar warning for its release.");
+  restore_version = "2.6.2";
   interrupted_id = "fixture-group";
   games_running  = 1;
   snapshot       = options.inspect({}, [] { return false; });

@@ -63,9 +63,10 @@ are signed ad hoc and are not notarized; macOS may require explicit approval to 
 Keep your ordinary launcher available so you can return to it afterward.
 
 1. Open **Profiles** below the launch button or in the View menu (Command–Shift–P).
-2. Enter a profile name and choose **Create**. New profiles start fresh; they do not copy your existing login.
-3. Check the selected game app. Use **Choose Game…** if the launcher did not find the intended
-   `Star Trek Fleet Command.app`.
+2. Choose **New Profile…** and enter a name. Each new profile starts with a separate login.
+3. Check the app path and use **Choose Game…** if needed, then choose **Create**.
+   [Choose a permanent location](PROFILES_LAUNCHER.md#choose-a-game-app-on-macos) first.
+   The launcher saves the path at creation and won’t let you change it later.
 4. Choose **Launch Profile**, pick a sign-in browser when prompted, then sign in to the account you want.
    Later launches use that profile's saved game login and settings.
 

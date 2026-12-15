@@ -18,6 +18,16 @@ import Darwin
   }
 
   static func main() async throws {
+    do {
+      let first = try reserveModLauncher(forUpdate: false)
+      let other = try reserveModLauncher(forUpdate: false)
+      try rejects("replacing a launcher during game startup") { _ = try reserveModLauncher(forUpdate: true) }
+      try first.close()
+      try other.close()
+      let update = try reserveModLauncher(forUpdate: true)
+      try rejects("game launch during replacement") { _ = try reserveModLauncher(forUpdate: false) }
+      try update.close()
+    }
     #if os(macOS)
     if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--exchange-child" {
       if CommandLine.arguments[2] == "before" { _exit(71) }
@@ -67,8 +77,8 @@ import Darwin
       "Five latest publications plus older recommendation, without previews or drafts")
     try require(!recent.contains(where: { $0.recommended }), "An older feed choice is selectable without a recommendation")
     try require(recent.first?.releaseNotes == patchNotes, "Fetched release body remains plain display text")
-    try require(recent.last?.notesText == ModUpdateReleaseHistory.missingReleaseNotes,
-      "Missing body uses the explicit release-notes fallback")
+    try require(recent.last.map { ModUpdateMaintenanceChoice.published($0).publishedNotes == nil } == true,
+      "A missing body has no release notes to open")
     var notesPages = ModUpdateReleaseHistory.Pages()
     try notesPages.append(history, recommendation: historyFeed)
     try require(try notesPages.select(recommendation: historyFeed).first?.releaseNotes == patchNotes,
@@ -77,7 +87,7 @@ import Darwin
     for body in malformedBodies {
       let rows = try JSONSerialization.data(withJSONObject: [historyRow("v2.8.0", "2026-12-06T12:00:00Z", body: body)])
       let choices = try ModUpdateReleaseHistory.select(rows)
-      try require(choices.first?.tag == "v2.8.0" && choices.first?.notesText == ModUpdateReleaseHistory.missingReleaseNotes,
+      try require(choices.first?.tag == "v2.8.0" && choices.first?.releaseNotes == "",
         "Malformed optional notes cannot alter release eligibility")
     }
     try require(ModUpdateReleaseHistory.boundedReleaseNotes(" \r\nFix\0 notes\t\rNext\r\n ") == "Fix notes\t\nNext",
@@ -553,6 +563,13 @@ import Darwin
       backups: [localA, localPre], includePrereleases: false)
     try require(stableMenu.count == 2 && stableMenu.allSatisfy { $0.channel == .release },
       "One picker hides both published and saved prereleases unless explicitly included")
+    try require(ModUpdateMaintenanceChoice.available(releases: [], backups: [localPre], includePrereleases: false).isEmpty
+      && ModUpdateMaintenanceChoice.available(releases: [], backups: [localPre], includePrereleases: true) == [.saved(localPre)],
+      "A single saved preview is selectable only with the list filter enabled")
+    let warning = ModUpdateFeedback.completed(release: "2.10.0", restored: true, recoveryWarning: "history unavailable")
+    let success = ModUpdateFeedback.completed(release: "2.10.0", restored: false, recoveryWarning: "")
+    try require(warning.message.contains("Installation details") && warning.technical == "history unavailable"
+      && success.message.contains("Reopen") && success.technical == nil, "A successful swap surfaces any backup warning")
     let checkedPre = ModUpdateReleaseChoice(tag: "v2.11.0-rc.1", publishedAt: "", recommended: false, channel: .pre)
     let checkedMenu = ModUpdateMaintenanceChoice.available(releases: [publishedSame, publishedPre],
       backups: [localA, localPre], includePrereleases: false, checkedUpdate: checkedPre)

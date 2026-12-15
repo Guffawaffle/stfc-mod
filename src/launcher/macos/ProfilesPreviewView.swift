@@ -77,6 +77,10 @@ struct ProfileReply: Decodable, Sendable {
   let ordinaryActivity: String?
   let labelWarning: String?
 
+  var ordinaryStatus: ProfileActivity {
+    ordinaryActivity.flatMap(ProfileActivity.init(rawValue:)) ?? .unavailable
+  }
+
   var catalogWarningText: String {
     issues?.map { issue in
       guard let id = issue.id, !id.isEmpty else { return issue.message }
@@ -101,6 +105,8 @@ struct ProfileLaunchFailure: Identifiable {
       return
     }
     switch problem.code {
+    case "stale_revision":
+      message = "This profile changed. Refresh Profiles and check its game before trying again."
     case "game_exited":
       message = "The game closed before the profile was ready. Try again."
     case "isolation_failed":
@@ -193,17 +199,6 @@ enum ProfileCoordinator {
     }
   }
 
-  static func activity(for profileID: String) async -> ProfileActivity {
-    // The helper validates the process identity and its admission or writer lock.
-    guard let reply = try? await call(["launcher-state"]),
-          let profile = reply.profiles?.first(where: { $0.id == profileID }) else { return .unavailable }
-    switch profile.activity {
-    case "running": return .running
-    case "stopped": return .stopped
-    default: return .unavailable
-    }
-  }
-
   static func prepareGame(_ app: URL) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       DispatchQueue.global(qos: .userInitiated).async {
@@ -222,9 +217,14 @@ enum ProfileCoordinator {
       .resolvingSymlinksInPath().standardizedFileURL
   }
 
-  static func game(for profile: LaunchProfile?) -> LauncherGame? {
-    if let profile { return .named(directory: profile.gameDirectory, installed: installedGameApp()) }
-    return .ordinary(installed: installedGameApp())
+  static func game(for profile: LaunchProfile?, installed: @autoclosure () -> URL? = installedGameApp()) -> LauncherGame? {
+    if let profile { return .named(directory: profile.gameDirectory, installed: installed()) }
+    return .ordinary(installed: installed())
+  }
+
+  // All ordinary copies share one login. Named sessions are isolated by the helper.
+  static func launchState() async throws -> ProfileReply {
+    try await call(["launcher-state", "--all-games"])
   }
 
   // Both launcher entry points use the same exact game selection, bundled runtime and isolation handshake.
@@ -237,20 +237,22 @@ enum ProfileCoordinator {
       throw failure("The profiles helper or runtime is missing. Reinstall the complete STFC Mod app.")
     }
     guard let browser = try ProfileBrowserPrompt.choice(for: profile) else { throw CancellationError() }
-    // The helper's explicit --game takes precedence over the catalog. Don't
-    // override a newer catalog selection with a stale launcher row.
-    func validateSelection() async throws {
-      let state = try await call(["launcher-state"])
-      guard let current = state.profiles?.first(where: { $0.id == profile.id }),
-        Self.game(for: current) == game else {
-        throw failure("This profile or its game changed. Refresh Profiles and try again.")
-      }
+    let launcher = try reserveModLauncher(forUpdate: false)
+    defer { try? launcher.close() }
+    // Check before changing entitlements. The helper checks this revision again
+    // under its catalog lock so --game cannot override a concurrent edit.
+    let state = try await call(["launcher-state"])
+    guard let current = state.profiles?.first(where: { $0.id == profile.id }),
+      current.revision == profile.revision, Self.game(for: current) == game else {
+      throw failure("This profile or its game changed. Refresh Profiles and try again.")
     }
-    try await validateSelection()
     try await prepareGame(game.app)
-    try await validateSelection()
+    guard Self.game(for: current) == game else {
+      throw failure("The game changed during setup. Refresh Profiles and try again.")
+    }
     let reply = try await call([
-      "launcher-launch", "--profile", profile.id, "--game", game.directory.path, "--runtime", runtime.path,
+      "launcher-launch", "--profile", profile.id, "--expected-revision", profile.revision,
+      "--game", game.directory.path, "--runtime", runtime.path,
     ] + browser.arguments)
     guard reply.readiness == "ready", let pid = reply.processId, pid > 0, reply.profile?.id == profile.id else {
       throw failure("The game did not confirm profile isolation. Check whether it is still running before retrying.")
@@ -298,11 +300,7 @@ struct ProfilesPreviewView: View {
   private var paneSelection: Binding<Pane> {
     Binding(get: { pane }, set: { value in
       guard !operationBusy, !modUpdate.installed else { return }
-      if value == .mod {
-        let refreshRecovery = modPageLoaded
-        modPageLoaded = true
-        if refreshRecovery { Task { await modUpdate.refreshRecovery(gameApp: gameApp) } }
-      }
+      if value == .mod { modPageLoaded = true }
       pane = value
     })
   }
@@ -327,7 +325,7 @@ struct ProfilesPreviewView: View {
         .allowsHitTesting(pane == .profiles)
         .accessibilityHidden(pane != .profiles)
         if modPageLoaded {
-          ModUpdatePanel(update: modUpdate, gameApp: modUpdateGameApp, presentation: .embedded,
+          ModUpdatePanel(update: modUpdate, gameApp: modUpdateGameApp, presentation: .embedded, active: pane == .mod,
             readingChanged: { readingMod = $0 })
             .disabled(pane != .mod || busy)
             .opacity(pane == .mod ? 1 : 0)
@@ -353,13 +351,12 @@ struct ProfilesPreviewView: View {
       selectedID = launchProfileID ?? ""
       if isOrdinary { game = ProfileCoordinator.game(for: nil) }
       await refresh()
-      if startInMod || modUpdate.busy || modUpdate.installed { showModPage() }
+      if startInMod || modUpdate.installed { showModPage() }
     }
     .onChange(of: selectedID) { _, _ in
       refreshBrowserDescription()
       if !busy { selectGame() }
     }
-    .onChange(of: modUpdate.busy) { _, value in if value { showModPage() } }
     .onChange(of: modUpdate.installed) { _, value in if value { showModPage() } }
   }
 
@@ -373,7 +370,7 @@ struct ProfilesPreviewView: View {
             .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             .foregroundStyle(.secondary).help(gamePath)
           Spacer(minLength: 0)
-          if isOrdinary {
+          if pane == .profiles && isOrdinary {
             Button("Choose Game…") {
               if let chosen = chooseGame() { changeOrdinaryGame(to: chosen) }
             }.disabled(profileActionsDisabled)
@@ -382,7 +379,7 @@ struct ProfilesPreviewView: View {
         .frame(height: 28)
       }
       HStack {
-        if isOrdinary, !creating, ordinaryPath != nil {
+        if pane == .profiles, isOrdinary, !creating, ordinaryPath != nil {
           Button("Use Xsolla Game") { changeOrdinaryGame(to: nil) }.disabled(profileActionsDisabled)
         }
         if pane == .mod && !problem.isEmpty {
@@ -406,15 +403,22 @@ struct ProfilesPreviewView: View {
 
   private var gamePath: String {
     if let gameApp { return gameApp.path }
-    let missing = selected?.gameDirectory ?? ordinaryPath ?? ""
+    let missing = initialGameApp?.path ?? selected?.gameDirectory ?? ordinaryPath ?? ""
     return missing.isEmpty ? "Game unavailable" : "Missing game · \(missing)"
+  }
+
+  private var missingGameHelp: String {
+    if initialGameApp != nil { return "Run the command again with an installed STFC app." }
+    if isOrdinary { return "In Play, select \(ordinaryLabel) and choose an installed game." }
+    return "Restore this profile’s game and refresh Play, or select a profile with a working game in Play."
   }
 
   private func modUpdateGameApp() throws -> URL {
     guard !busy else { throw ModUpdateFailure("Wait for the profile operation to finish first.") }
-    guard let game, game.isAvailable, initialGameApp != nil || ProfileCoordinator.game(for: selected) == game else {
-      throw ModUpdateFailure("Choose an installed game before updating or repairing the mod.")
-    }
+    let current: LauncherGame?
+    if let initialGameApp { current = LauncherGame(initialGameApp) }
+    else { current = ProfileCoordinator.game(for: selected) }
+    guard let game, game == current else { throw ModUpdateFailure(missingGameHelp) }
     return game.app
   }
 
@@ -427,14 +431,16 @@ struct ProfilesPreviewView: View {
           Text(newGame?.app.path ?? "Choose a game for this profile")
             .lineLimit(1).truncationMode(.middle).help(newGame?.app.path ?? "")
           Spacer()
-          Button("Choose Game…") { if let chosen = chooseGame() { newGame = chosen } }
+          Button("Choose Game…") {
+            if let chosen = chooseGame() { newGame = chosen; problem = "" }
+          }
         }
-          Text("You can only choose this profile’s game during setup. New profiles use separate logins, settings and browser storage.")
+        Text("Keep the game in a permanent folder. You can’t change its path here after creating the profile. Each profile has its own login, settings and browser storage.")
           .font(.caption).foregroundStyle(.secondary)
         HStack {
           Button("Create") { createProfile() }
             .disabled(newGame == nil || newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          Button("Cancel") { creating = false; newName = ""; newGame = nil }
+          Button("Cancel") { creating = false; newName = ""; newGame = nil; problem = ""; diagnostics = "" }
         }
       } else {
         existingProfiles
@@ -446,9 +452,15 @@ struct ProfilesPreviewView: View {
   @ViewBuilder private var existingProfiles: some View {
     profileSelection
     if isOrdinary {
-      Text("Choose the game for your existing login. Named profiles keep their own game and settings.")
+      Text("Choose Game changes the app for your existing login. Select Done to return to Quick Launch.")
         .foregroundStyle(.secondary)
     } else if !showArchived {
+      if game == nil {
+        Text("Restore the game at its saved location, then choose Refresh.").foregroundStyle(.orange)
+      } else {
+        Text("Done selects this profile for Quick Launch. Its game was set when you created it.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
       HStack {
         Text(browserDescription).font(.caption).foregroundStyle(.secondary)
         Spacer(minLength: 0)
@@ -469,6 +481,9 @@ struct ProfilesPreviewView: View {
     if !showArchived {
       Divider()
       Button("New Profile…") {
+        status = ""
+        problem = ""
+        diagnostics = ""
         newGame = ProfileCoordinator.game(for: nil)
         creating = true
       }
@@ -487,7 +502,12 @@ struct ProfilesPreviewView: View {
         Text("Archived").tag(true)
       }
       .pickerStyle(.segmented)
-      Picker("Profile", selection: $selectedID) {
+      Picker("Profile", selection: Binding(get: { selectedID }, set: { id in
+        status = ""
+        problem = ""
+        diagnostics = ""
+        selectedID = id
+      })) {
         Text(showArchived ? "Choose an archived profile" : "\(ordinaryLabel) · Ordinary game").tag("")
         ForEach(profiles) { profile in Text(profile.name).tag(profile.id) }
       }
@@ -601,7 +621,7 @@ struct ProfilesPreviewView: View {
   private func chooseGame() -> LauncherGame? {
     guard !profileActionsDisabled else { return nil }
     let panel = NSOpenPanel()
-    panel.title = "Choose Star Trek Fleet Command.app"
+    panel.title = "Choose a Star Trek Fleet Command app"
     panel.canChooseFiles = true
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = false
@@ -610,7 +630,7 @@ struct ProfilesPreviewView: View {
     // The open panel runs a nested event loop, where shared maintenance can become busy.
     guard !profileActionsDisabled else { return nil }
     guard let chosen = LauncherGame(app.resolvingSymlinksInPath()) else {
-      problem = "Choose Star Trek Fleet Command.app containing the game executable."
+      problem = "Choose an installed Star Trek Fleet Command app containing the game executable."
       return nil
     }
     return chosen
@@ -624,24 +644,26 @@ struct ProfilesPreviewView: View {
       do {
         // Ordinary sessions share one login. Changing the app must not make
         // an already running session disappear from the activity check.
-        let current = ProfileCoordinator.game(for: nil)
-        if let current {
-          let state = try await ProfileCoordinator.call(["launcher-state", "--game", current.directory.path])
-          guard state.ordinaryActivity == "stopped" else {
-            throw ProfileCoordinator.failure("Quit the ordinary game before changing its app.")
-          }
+        let previous = ordinaryPath
+        let state = try await ProfileCoordinator.launchState()
+        guard state.ordinaryStatus == .stopped else {
+          throw ProfileCoordinator.failure(state.ordinaryStatus == .running
+            ? "Quit the ordinary game before changing its app."
+            : "Couldn’t check whether the ordinary game is open. Check running games and try again.")
         }
-        guard current == ProfileCoordinator.game(for: nil), chosen?.isAvailable != false else {
+        guard ordinaryPath == previous else {
           throw ProfileCoordinator.failure("The game selection changed. Choose the game again.")
         }
-        ordinaryPath = chosen?.app.path
-        let next = ProfileCoordinator.game(for: nil)
+        guard let next = LauncherGame.setOrdinary(chosen, installed: ProfileCoordinator.installedGameApp()) else {
+          throw ProfileCoordinator.failure(chosen == nil
+            ? "Couldn’t find a working Xsolla game. Your saved app hasn’t changed."
+            : "This game is unavailable. Choose another app.")
+        }
         if game != next { modUpdate.selectedGameChanged() }
         game = next
-        status = ""
+        status = "Saved \(next.app.lastPathComponent) for \(ordinaryLabel)."
         problem = ""
         diagnostics = ""
-        if pane == .mod { await modUpdate.refreshRecovery(gameApp: gameApp) }
       } catch { report(error) }
     }
   }
@@ -663,9 +685,6 @@ struct ProfilesPreviewView: View {
           profiles[index] = updated
         }
         labelWarning = reply.labelWarning ?? ""
-        guard reply.processId != nil else {
-          throw ProfileCoordinator.failure("The game did not return its process ID.")
-        }
         status = "\(profile.name) is running."
       } catch is CancellationError {
         status = ""

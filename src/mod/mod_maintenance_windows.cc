@@ -170,7 +170,7 @@ namespace
     // These published releases remain valid explicit repair choices. They are
     // never confused with the stable recommendation while its feed is held.
     if (tag == "v2.7.0" || tag == "v2.7.1" || tag == "v2.8.0")
-      return "The update window can open behind the game in this version. Look for it on the taskbar.";
+      return "The update window may open behind the game. Check the taskbar.";
     return {};
   }
 
@@ -308,6 +308,10 @@ namespace
           + " backup?\n\nThe backup is on this PC. You can choose when to close and reopen any games.";
       if (!SupportsUnifiedLauncher(backup.version))
         choice.confirmation += "\n\nThis version uses older launcher controls.";
+      if (const auto warning = MaintenanceNotes("v" + backup.version); !warning.empty()) {
+        choice.hint = warning;
+        choice.confirmation += "\n\n" + warning;
+      }
       snapshot.choices.push_back(std::move(choice));
     }
     snapshot.secondary_action_label        = "Fix shortcuts";

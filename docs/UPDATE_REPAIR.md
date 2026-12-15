@@ -129,8 +129,9 @@ saved versions, diagnostics and a link to official downloads. Use **Back to Mod*
 to return to the same selection. The same signed/notarized
 package engine handles ordinary updates, same-version reinstalls and explicitly
 selected older releases. Normal update checks still never offer a downgrade.
-**Include prereleases** adds published RC choices to explicit selection and is
-off by default. It does not change ordinary update subscriptions. Changing it
+**Include prereleases in this list** shows published and saved RCs and is
+off by default. **Check for updates** still follows the channel under **Automatic updates**.
+Changing the list filter
 clears the previous choice and any prepared replacement.
 You can browse and download while playing. Installing or restoring replaces
 the launcher shared by all profiles, so quit every running copy of STFC first.
@@ -174,8 +175,9 @@ kept when an operation cannot finish safely.
 Release discovery searches up to 1,000 recent entries, including prereleases,
 within an 8 MiB metadata limit, then selects the five most recently published
 releases matching the selected filter. Stable is the default; RCs require the
-explicit prerelease choice. A search limit or network failure is shown in Notes; Refresh
-retries discovery without changing the installed files.
+explicit prerelease choice. If the list is incomplete or offline, check the
+status in **Mod** and open **Installation details**. **Refresh** retries
+discovery without changing the installed files.
 
 The Windows single-DLL design still requires one intact, loadable installed or
 retained worker and its native dependencies. It cannot repair every copy of

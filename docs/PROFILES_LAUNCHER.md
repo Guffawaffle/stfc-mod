@@ -87,7 +87,9 @@ claiming isolated-profile readiness.
 In **Profiles → Play**, select **Default** (or the name you gave your ordinary
 game) and click **Choose Game…**. Quick Launch remembers that app after you
 close the window or restart the launcher. **Use Xsolla Game** returns Default
-to the managed installation. Quit the ordinary game before changing its app.
+to the managed installation when available. Quit the ordinary game before
+changing its app. Only one ordinary session can use that login at a time,
+even across different copies of the game.
 
 For a separate login, choose **New Profile…**, enter a name and check the app
 before choosing **Create**. The picker starts with Default's current app.
@@ -96,8 +98,9 @@ in the launcher. Both launch buttons use that profile's saved app. Changing
 Default leaves named profiles alone. Older profiles with no saved app continue
 to use the Xsolla installation.
 
-If a saved game is missing, restore the app at its original location. Launch
-will stay unavailable until that copy is back. **Game update** only updates
+If a named profile’s game is missing, restore the app at its original location,
+then choose **Refresh**. For mod maintenance in the meantime, select a profile
+with an available game in **Play**. **Game update** only updates
 the Xsolla installation. **Mod** manages the shared launcher. Quit all copies
 of STFC before installing or restoring a launcher version.
 
