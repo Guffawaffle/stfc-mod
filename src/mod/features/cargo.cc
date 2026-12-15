@@ -1,5 +1,5 @@
-// Cargo labels: [ui] format_cargo_values and cargo_significant_decimals, the precision of abbreviated totals (1.25M),
-// and on Windows [ui] instant_cargo_counter, which shows the real total at once instead of the count-up animation.
+// Cargo labels: [ui] format_cargo_values and cargo_significant_decimals control abbreviated totals (1.25M).
+// show_cargo_full marks actual capacity. On Windows instant_cargo_counter skips the count-up animation.
 
 #include "config.h"
 #include "features/features.h"
@@ -12,8 +12,9 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cmath>
+#include <string>
 #include <string_view>
-#include <utility>
 
 namespace
 {
@@ -36,45 +37,70 @@ void ColourTextLocalizer_SetLocalTextParameters_Hook(auto original, ColourTextLo
   original(_this, parse_id, args);
 }
 
-// --- Instant cargo counter ---
-//
-// TODO: Windows only. Enabling it on macOS needs SetWidgetData's prologue checked against SPUD's detour size.
-#if _WIN32
-bool IsCargoText(LegacyComparableProgressBar* bar)
+// --- Selected ship cargo ---
+CargoProgressData* CargoForBar(LegacyComparableProgressBar* bar)
 {
   if (!LegacyComparableProgressBar::CargoFieldsAvailable())
-    return false;
+    return nullptr;
   auto* label = bar->currentValue_X_of_Y();
   if (!label || !label->IdentifierIs(kCargoIdentifier))
-    return false;
+    return nullptr;
   auto* context = bar->context();
-  if (context && context->klass == CargoProgressData::Raw())
-    return true;
+  if (auto* cargo = context ? context->As<CargoProgressData>() : nullptr)
+    return cargo;
   static bool reported = false;
   if (!reported) {
     reported = true;
     spdlog::warn("[InstantCargo] the cargo label shows a {}, not cargo; keeping the game's count-up",
                  context ? il2cpp::ClassName(context->klass) : "null");
   }
-  return false;
+  return nullptr;
 }
 
+// The animated label uses a float. Even before abbreviation, that can round a hold one unit short up to full.
+bool CargoIsFull(CargoProgressData* cargo)
+{
+  if (!cargo->IsCurrentCargo())
+    return false;
+  const double capacity = cargo->MaxValue();
+  const double used     = cargo->CurrentValue();
+  return std::isfinite(capacity) && capacity > 0 && std::isfinite(used) && used >= capacity;
+}
+
+void UpdateCargoMarker(TextLocalizer* label, bool full)
+{
+  auto* target = label->Target();
+  if (!target || label->textOverride())
+    return;
+  // Preserve the localized numbers and colors. A refresh can leave the same rounded string in place.
+  constexpr std::string_view marker = "  FULL";
+  auto                       text   = il2cpp::ToUtf8(target->Get<"text", Il2CppString*>());
+  if (text.empty() || text.ends_with(marker) == full)
+    return;
+  if (full)
+    text += marker;
+  else
+    text.resize(text.size() - marker.size());
+  target->Set<"text">(il2cpp::NewString(text));
+}
+
+#if _WIN32
 struct CargoSnapScope {
-  il2cpp::GcHandle             owner;
   LegacyComparableProgressBar* bar;
   bool                         previous;
-  explicit CargoSnapScope(il2cpp::GcHandle value)
-      : owner(std::move(value))
-      , bar(owner.Get<LegacyComparableProgressBar>())
+  explicit CargoSnapScope(LegacyComparableProgressBar* value)
+      : bar(value)
       , previous(bar->snapToValue())
   { bar->SetSnapToValue(true); }
   ~CargoSnapScope()
   { bar->SetSnapToValue(previous); }
 };
+#endif
 
 void LegacyComparableProgressBar_SetWidgetData_Hook(auto original, LegacyComparableProgressBar* _this)
 {
-  if (!Config::Get().ui.instant_cargo_counter || !IsCargoText(_this)) {
+  auto* cargo = CargoForBar(_this);
+  if (!cargo) {
     original(_this);
     return;
   }
@@ -83,10 +109,17 @@ void LegacyComparableProgressBar_SetWidgetData_Hook(auto original, LegacyCompara
     original(_this);
     return;
   }
-  // Render the current total through the game's own formatting with the prefab's snap flag set, then restore
-  // the flag so reward updates and interpolation carry on normally. Retain the widget through restoration.
-  CargoSnapScope scope(std::move(owner));
-  original(_this);
+#if _WIN32
+  if (Config::Get().ui.instant_cargo_counter) {
+    CargoSnapScope scope(_this);
+    original(_this);
+  } else
+#endif
+    original(_this);
+  // The native refresh can rebind a pooled bar. Only decorate the cargo context we saw render.
+  auto* bar = owner.Get<LegacyComparableProgressBar>();
+  if (bar && CargoForBar(bar) == cargo)
+    UpdateCargoMarker(bar->currentValue_X_of_Y(), Config::Get().ui.show_cargo_full && CargoIsFull(cargo));
 }
 
 bool InstallInstantCargo()
@@ -102,10 +135,9 @@ bool InstallInstantCargo()
     return false;
   }
   il2cpp::HookSet hooks("InstantCargo");
-  IL2CPP_STAGE(hooks, method, LegacyComparableProgressBar_SetWidgetData_Hook);
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(method), LegacyComparableProgressBar_SetWidgetData_Hook);
   return hooks.Commit();
 }
-#endif
 
 bool InstallCargoFormat()
 {
@@ -121,6 +153,4 @@ bool InstallCargoFormat()
 } // namespace
 
 const Feature kCargoFormat{"CargoFormat", &Config::Patches::cargoformathooks, InstallCargoFormat};
-#if _WIN32
 const Feature kInstantCargo{"InstantCargo", &Config::Patches::instantcargocounterhooks, InstallInstantCargo};
-#endif

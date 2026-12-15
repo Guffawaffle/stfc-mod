@@ -1169,6 +1169,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "show_hostile_cargo", u.show_hostile_cargo);
   r.Read("ui", "show_armada_cargo", u.show_armada_cargo);
   r.Read("ui", "instant_cargo_counter", u.instant_cargo_counter);
+  r.Read("ui", "show_cargo_full", u.show_cargo_full);
   r.Read("ui", "cargo_significant_decimals", u.cargo_significant_decimals);
   r.Read("ui", "always_skip_reveal_sequence", u.always_skip_reveal_sequence);
   r.ReadRenamed("ui", "disable_exchange_all", "hide_artifact_exchange_all", u.disable_exchange_all);

@@ -705,8 +705,20 @@ struct InventoryItem : il2cpp::Object {
 };
 
 // The context of a cargo bar.
-using CargoProgressData =
-    il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "CargoProgressData">;
+struct CargoProgressData : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "CargoProgressData">;
+
+  double CurrentValue()
+  { return Get<"CurrentValue", double>(); }
+  double MaxValue()
+  { return Get<"MaxValue", double>(); }
+  bool IsCurrentCargo()
+  {
+    // A missing projection flag must not turn a forecast into an actual cargo reading.
+    static const bool available = Class::HasField<"_projectedCargo", bool>();
+    return available && !Field<"_projectedCargo", bool>();
+  }
+};
 
 // Works out which buffs apply. The hooks only pass the buff types through.
 using BuffService = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Services", "BuffService">;
