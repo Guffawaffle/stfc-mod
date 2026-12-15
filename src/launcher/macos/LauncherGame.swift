@@ -43,6 +43,22 @@ struct LauncherGame: Equatable, Sendable {
 
   var isAvailable: Bool { Self(app) != nil }
 
+  // Two launcher windows can both see "stopped" until the first child starts.
+  // Reserve the ordinary login before checking processes, independent of app path.
+  static func reserveOrdinary(in directory: URL) throws -> FileHandle? {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let path = directory.appendingPathComponent(".ordinary-launch.lock").path
+    let fd = open(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+      let code = errno
+      close(fd)
+      if code == EWOULDBLOCK { return nil }
+      throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+    return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+  }
+
   func createArguments(name: String) -> [String] {
     ["create", name, "--game", directory.path]
   }

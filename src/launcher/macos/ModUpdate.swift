@@ -33,8 +33,8 @@ struct ModUpdateFailure: LocalizedError {
 // An installation reservation covers one game. Every game uses the same
 // launcher, including during startup before it appears in NSWorkspace.
 // Lock an existing file so launching never needs write access to Applications.
-func reserveModLauncher(forUpdate: Bool) throws -> FileHandle {
-  guard let executable = Bundle.main.executableURL else {
+func reserveModLauncher(forUpdate: Bool, executable: URL? = Bundle.main.executableURL) throws -> FileHandle {
+  guard let executable else {
     throw ModUpdateFailure("Couldn’t locate the running launcher.")
   }
   let handle = try FileHandle(forReadingFrom: executable)
@@ -1519,6 +1519,10 @@ enum ModUpdateSystem {
     try FileManager.default.copyItem(at: prepared.app, to: staged)
     try safeTree(staged)
     try validateContents(staged, release: prepared.release, team: prepared.team)
+    // The public path will name this file during verification and any rollback.
+    let replacement = try reserveModLauncher(forUpdate: true,
+      executable: staged.appendingPathComponent("Contents/MacOS/macOSLauncher"))
+    defer { try? replacement.close() }
     let stagedIdentity = try ModUpdateFileIdentity(staged)
     guard try original.matches(app), try target.matches(game),
       try bundleHash(app) == originalBundleHash,

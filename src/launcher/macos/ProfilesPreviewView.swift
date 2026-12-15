@@ -227,6 +227,16 @@ enum ProfileCoordinator {
     try await call(["launcher-state", "--all-games"])
   }
 
+  static func reserveOrdinary() throws -> FileHandle {
+    guard let directory = ModFiles.ordinary?.directoryURL else {
+      throw failure("Couldn’t find the settings folder for the ordinary game.")
+    }
+    guard let access = try LauncherGame.reserveOrdinary(in: directory) else {
+      throw failure("The ordinary game is starting or running. Quit it before trying again.")
+    }
+    return access
+  }
+
   // Both launcher entry points use the same exact game selection, bundled runtime and isolation handshake.
   // The coordinator owns the installation reservation through the launched session; the UI does not acquire one.
   @MainActor static func launch(profile: LaunchProfile, game: LauncherGame) async throws -> ProfileReply {
@@ -644,6 +654,8 @@ struct ProfilesPreviewView: View {
       do {
         // Ordinary sessions share one login. Changing the app must not make
         // an already running session disappear from the activity check.
+        let access = try ProfileCoordinator.reserveOrdinary()
+        defer { try? access.close() }
         let previous = ordinaryPath
         let state = try await ProfileCoordinator.launchState()
         guard state.ordinaryStatus == .stopped else {

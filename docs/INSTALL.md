@@ -116,10 +116,11 @@ only to later edits. Manual TOML edits still reload in either mode.
 
 ## Updating and recovery
 
-Version 2.6 adds manual mod installation from **Settings → Mod Settings →
-Updates** on Windows and **Mod update** in the Mac launcher. Checks follow stable
-Release versions. An installed preview waits for a newer stable release;
-ordinary checks never offer a downgrade.
+Check for mod updates under **Settings → Mod Settings → Updates** on Windows
+or **Profiles → Mod** in the Mac launcher. Checks follow stable releases by
+default. Enable **Include pre-release** in the game or select **Pre-release**
+under **Automatic updates** on Mac to also check for newer previews.
+Ordinary checks never offer a downgrade.
 
 Existing 2.6.x installations receive the **2.6.2 updater fix** first. Install it
 through **Check → Download → Restart**, then check again for 2.7.0 or later.
@@ -145,9 +146,8 @@ the complete signed launcher, quit all copies of STFC, install, then reopen the
 launcher. Checks and downloads offer **Cancel transfer** until verification
 starts. The game updater remains a separate control.
 
-Automatic checks keep their existing opt-in; they do not download or install
-updates automatically. Channel selection is reserved for a later rollout.
-Existing saved channel choices are retained but inactive in this release.
+Automatic checks are optional. You choose when to download and install.
+Showing prereleases in the version list affects only that list.
 
 In **Mod**, choose a saved version to restore a verified backup.
 Windows also creates **Recover STFC

@@ -225,7 +225,7 @@ struct ActionView: View {
   private var launchDisabled: Bool {
     if updating || modUpdate.busy || modUpdate.installed { return true }
     #if PROFILES_PREVIEW
-    if showingProfiles || selectedGame == nil || (managedGame && !gameInstalled) { return true }
+    if showingProfiles || selectedGame == nil { return true }
     if profileLaunching || ordinaryLaunching { return true }
     if selectedProfileID != nil {
       return selectedProfile == nil || profileActivity == nil || profileActivity == .running
@@ -720,6 +720,7 @@ struct ActionView: View {
         guard let game = selectedGame, game == ProfileCoordinator.game(for: nil) else {
           throw ProfileCoordinator.failure("The configured game installation is unavailable.")
         }
+        let access = try ProfileCoordinator.reserveOrdinary()
         let reply = try await ProfileCoordinator.launchState()
         guard selectedProfileID == nil, ProfileCoordinator.game(for: nil) == game else {
           throw CancellationError()
@@ -731,7 +732,7 @@ struct ActionView: View {
             : "Game status could not be verified. Inspect running sessions before launching.")
         }
         ordinaryLaunching = false
-        startOrdinaryGame(expectedGameApp: game.app)
+        startOrdinaryGame(expectedGameApp: game.app, access: access)
       } catch {
         ordinaryLaunching = false
         if error is CancellationError {
@@ -747,9 +748,10 @@ struct ActionView: View {
     #endif
   }
 
-  private func startOrdinaryGame(expectedGameApp: URL? = nil) {
+  private func startOrdinaryGame(expectedGameApp: URL? = nil, access: FileHandle? = nil) {
     gameRunning = true
     DispatchQueue.global().async {
+      defer { try? access?.close() }
       let result = Result { try runGame(expectedGameApp: expectedGameApp) }
       DispatchQueue.main.async {
         gameRunning = false

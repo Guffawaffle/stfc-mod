@@ -27,6 +27,24 @@ import Darwin
       let update = try reserveModLauncher(forUpdate: true)
       try rejects("game launch during replacement") { _ = try reserveModLauncher(forUpdate: false) }
       try update.close()
+      let files = FileManager.default
+      let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try files.createDirectory(at: folder, withIntermediateDirectories: false)
+      defer { try? files.removeItem(at: folder) }
+      let app = folder.appendingPathComponent("launcher")
+      let staged = folder.appendingPathComponent("staged")
+      let saved = folder.appendingPathComponent("saved")
+      try Data().write(to: app)
+      try Data().write(to: staged)
+      let current = try reserveModLauncher(forUpdate: true, executable: app)
+      let replacement = try reserveModLauncher(forUpdate: true, executable: staged)
+      defer { try? current.close(); try? replacement.close() }
+      try files.moveItem(at: app, to: saved)
+      try files.moveItem(at: staged, to: app)
+      try rejects("launch during post-install verification") { _ = try reserveModLauncher(forUpdate: false, executable: app) }
+      try files.moveItem(at: app, to: staged)
+      try files.moveItem(at: saved, to: app)
+      try rejects("launch during rollback") { _ = try reserveModLauncher(forUpdate: false, executable: app) }
     }
     #if os(macOS)
     if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--exchange-child" {
