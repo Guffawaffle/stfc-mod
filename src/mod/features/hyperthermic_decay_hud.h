@@ -1,7 +1,7 @@
 #pragma once
 
-#include "features/hyperthermic_decay_state.h"
 #include "features/navigation_hud.h"
+#include "features/system_buffs.h"
 
 #include "game/hyperthermic_decay.h"
 
@@ -19,7 +19,7 @@
 
 namespace hyperthermic_decay_hud
 {
-using BuffRoots = std::array<il2cpp::GcHandle, hyperthermic_decay::kBuffDefinitions.size()>;
+using BuffRoots = std::array<il2cpp::GcHandle, system_buffs::kSlots>;
 
 // Own the mount, cloned native widgets and change-only labels. The game owns
 // the countdown rings and click tooltip. All work stays on the main thread.
@@ -37,12 +37,12 @@ public:
     return true;
   }
 
-  bool Show(const hyperthermic_decay::Rows& rows, const BuffRoots& sources, bool anomaly_timer)
+  bool Show(const system_buffs::Display& rows, const BuffRoots& sources, bool anomaly_timer)
   {
-    std::array<bool, hyperthermic_decay::kBuffDefinitions.size()> wanted{};
-    size_t                                                        count = 0;
+    std::array<bool, system_buffs::kSlots> wanted{};
+    size_t                                 count = 0;
     for (size_t index = 0; index < rows.entries.size(); ++index) {
-      wanted[index] = rows.entries[index] && hyperthermic_decay::IsActive(rows.entries[index]->observation);
+      wanted[index] = rows.entries[index].has_value();
       count += wanted[index];
     }
     if (!count) {
@@ -86,7 +86,7 @@ public:
         }
         layout_changed = true;
       }
-      const auto& observation = rows.entries[index]->observation;
+      const auto& observation = *rows.entries[index];
       bool        rebound     = false;
       if (dot.context.Get() != context || !dot.observation
           || !hyperthermic_decay::SameNativeObservation(*dot.observation, observation)) {
@@ -99,7 +99,7 @@ public:
         }
         rebound = true;
       }
-      if (font && !dot.Decorate(font, *rows.entries[index], dot_width_, rebound)) {
+      if (font && !dot.Decorate(font, index, observation, dot_width_, rebound)) {
         Hide();
         return false;
       }
@@ -138,7 +138,9 @@ public:
       root_.Get<unity::GameObject>()->SetActive(true);
       visible_ = true;
     }
-    return true;
+    // Native rings can render before the map font arrives. Retry labels on
+    // the next sample and only report readiness once the captions are present.
+    return font != nullptr;
   }
 
   void Hide()
@@ -166,12 +168,13 @@ private:
   using Clock = std::chrono::steady_clock;
   struct Dot {
     il2cpp::GcHandle                               object, widget, rect, context;
-    il2cpp::GcHandle                               level_object, level_label, percent_object, percent_label, font;
+    il2cpp::GcHandle                               caption_object, caption_label, detail_object, detail_label, font;
     std::optional<hyperthermic_decay::Observation> observation;
     std::optional<double>                          shown_value;
-    int32_t                                        shown_level = -1;
-    bool                                           decorated   = false;
-    bool                                           visible     = false;
+    std::optional<int64_t>                         shown_seconds;
+    bool                                           decorated    = false;
+    bool                                           hostile_font = false;
+    bool                                           visible      = false;
 
     bool Valid() const
     { return unity::Alive(object.Get()) && unity::Alive(widget.Get()) && unity::Alive(rect.Get()); }
@@ -195,8 +198,8 @@ private:
 
     bool LabelsValid() const
     {
-      return unity::Alive(level_object.Get()) && unity::Alive(level_label.Get()) && unity::Alive(percent_object.Get())
-             && unity::Alive(percent_label.Get());
+      return unity::Alive(caption_object.Get()) && unity::Alive(caption_label.Get())
+             && unity::Alive(detail_object.Get()) && unity::Alive(detail_label.Get());
     }
 
     bool CreateLabels(il2cpp::Object* native_font, float width)
@@ -225,37 +228,62 @@ private:
         text->SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
         return true;
       };
-      if (!font || !create("HostileLevel", level_object, level_label, true)
-          || !create("AmplifierPercent", percent_object, percent_label, false)) {
+      if (!font || !create("BuffCaption", caption_object, caption_label, true)
+          || !create("BuffDetail", detail_object, detail_label, false)) {
         DestroyLabels();
         return false;
       }
       return true;
     }
 
-    bool Decorate(il2cpp::Object* native_font, const hyperthermic_decay::Row& row, float width, bool rebound)
+    // The buff widget can bind a valid timer with a blank icon. The map renders
+    // the ACT suffix through a separate TMP label. Only copy its font and atlas.
+    static bool UseHostileFont(unity::TextMeshProUGUI* caption)
+    {
+      auto  root   = navigation_hud::FindHostileSymbolLabel();
+      auto* source = root.Get<unity::TextMeshProUGUI>();
+      auto  asset  = il2cpp::GcHandle::Strong(unity::Alive(source) ? source->font() : nullptr);
+      if (!unity::Alive(asset.Get()))
+        return false;
+      caption->SetFont(asset.Get<il2cpp::Object>());
+      if (caption->font() != asset.Get())
+        return false;
+      if (auto* sprites = source->Get<"spriteAsset", il2cpp::Object*>(); unity::Alive(sprites))
+        caption->Set<"spriteAsset">(sprites);
+      return true;
+    }
+
+    bool Decorate(il2cpp::Object* native_font, size_t slot, const hyperthermic_decay::Observation& buff, float width,
+                  bool rebound)
     {
       if ((!LabelsValid() || font.Get() != native_font) && !CreateLabels(native_font, width))
         return false;
-      auto* level   = level_label.Get<unity::TextMeshProUGUI>();
-      auto* percent = percent_label.Get<unity::TextMeshProUGUI>();
-      if (shown_level != row.hostileLevel) {
-        level->SetText(std::to_string(row.hostileLevel));
-        shown_level = row.hostileLevel;
-      }
-      if (shown_value != row.observation.value) {
-        percent->SetText(std::format("{:.3g}%", row.observation.value * 100));
-        percent->SetColor(row.observation.value > 0 ? unity::Color{0.35f, 0.95f, 0.55f, 1}
-                                                    : unity::Color{0.72f, 0.78f, 0.82f, 1});
-        shown_value = row.observation.value;
+      auto* caption = caption_label.Get<unity::TextMeshProUGUI>();
+      auto* detail  = detail_label.Get<unity::TextMeshProUGUI>();
+      // A fleet label can arrive after the first buff sample. Keep a readable
+      // fallback until it does, then leave the caption alone for the timer's life.
+      const bool acquired = slot >= system_buffs::kAmplifiers && !hostile_font && UseHostileFont(caption);
+      if (acquired)
+        hostile_font = true;
+      if (!decorated || acquired)
+        caption->SetText(system_buffs::Caption(slot, hostile_font));
+      if (slot >= system_buffs::kAmplifiers) {
+        if (shown_seconds != buff.remainingSeconds) {
+          detail->SetText(system_buffs::Countdown(*buff.remainingSeconds));
+          shown_seconds = buff.remainingSeconds;
+        }
+      } else if (shown_value != buff.value) {
+        detail->SetText(std::format("{:.3g}%", buff.value * 100));
+        detail->SetColor(buff.value > 0 ? unity::Color{0.35f, 0.95f, 0.55f, 1} : unity::Color{0.72f, 0.78f, 0.82f, 1});
+        shown_value = buff.value;
       }
       // Native binding can refresh the icon; apply our copy's decoration only
       // afterwards, without altering its timer image or click target.
       if ((!decorated || rebound) && !widget.Get<hyperthermic_decay_binding::AutoBuffWidget>()->TryMuteCenterIcon())
         return false;
       if (!decorated) {
-        level_object.Get<unity::GameObject>()->SetActive(true);
-        percent_object.Get<unity::GameObject>()->SetActive(true);
+        caption_object.Get<unity::GameObject>()->SetActive(true);
+        detail_object.Get<unity::GameObject>()->SetActive(true);
         decorated = true;
       }
       return true;
@@ -263,18 +291,19 @@ private:
 
     void DestroyLabels()
     {
-      if (unity::Alive(level_object.Get()))
-        unity::Destroy(level_object.Get());
-      if (unity::Alive(percent_object.Get()))
-        unity::Destroy(percent_object.Get());
-      level_label.Reset();
-      percent_label.Reset();
-      level_object.Reset();
-      percent_object.Reset();
+      if (unity::Alive(caption_object.Get()))
+        unity::Destroy(caption_object.Get());
+      if (unity::Alive(detail_object.Get()))
+        unity::Destroy(detail_object.Get());
+      caption_label.Reset();
+      detail_label.Reset();
+      caption_object.Reset();
+      detail_object.Reset();
       font.Reset();
       shown_value.reset();
-      shown_level = -1;
-      decorated   = false;
+      shown_seconds.reset();
+      decorated    = false;
+      hostile_font = false;
     }
 
     void Release()
@@ -424,10 +453,10 @@ private:
   }
 
   il2cpp::GcHandle navigation_, drawer_, promotion_, chest_, parent_, parent_object_, prefab_, root_, rect_, font_;
-  std::array<Dot, hyperthermic_decay::kBuffDefinitions.size()>  dots_{};
-  std::array<bool, hyperthermic_decay::kBuffDefinitions.size()> shown_{};
-  Clock::time_point                                             next_registry_check_{};
-  float                                                         dot_width_ = 48;
-  bool layout_valid_ = false, anomaly_timer_ = false, visible_ = false;
+  std::array<Dot, system_buffs::kSlots>  dots_{};
+  std::array<bool, system_buffs::kSlots> shown_{};
+  Clock::time_point                      next_registry_check_{};
+  float                                  dot_width_    = 48;
+  bool                                   layout_valid_ = false, anomaly_timer_ = false, visible_ = false;
 };
 } // namespace hyperthermic_decay_hud

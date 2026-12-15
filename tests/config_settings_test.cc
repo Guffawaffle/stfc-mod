@@ -45,7 +45,7 @@ namespace
 const ConfigSaveFixtureDirectory               directory;
 const std::string                              config_name = "settings.toml", vars_name = "runtime.vars";
 size_t                                         path_reads = 0, ship_rescales = 0, queue_resets = 0;
-size_t                                         fleet_label_refreshes                = 0;
+size_t                                         fleet_label_refreshes = 0, cargo_log_resets = 0;
 size_t                                         galaxy_refreshes                     = 0;
 bool                                           starbase_available                   = false;
 bool                                           orbit_available                      = true;
@@ -324,6 +324,8 @@ bool FleetNotificationAudioAvailable(FleetNotificationKind)
 void RefreshFleetNotificationAudio() {}
 void ResetQueueRecoveryTracking()
 { ++queue_resets; }
+void ResetCargoDiagnostics()
+{ ++cargo_log_resets; }
 void RefreshFleetLabelControls()
 { ++fleet_label_refreshes; }
 bool SetUiShipScale(float value)
@@ -646,6 +648,14 @@ int main()
         "research visibility registers its default-on live Claims control without initializing an unavailable owner");
   Enable("Hotkeys");
   Enable("UiScale");
+  Enable("HyperthermicDecay");
+  for (const char* key : {"ui.hyperthermic_decay_tracker", "ui.mantis_buff_tracker"}) {
+    auto* tracker = Find<BooleanSetting>(catalog, key);
+    features.back().frame_ready = false;
+    Check(tracker && !tracker->Observe().state.known(), "System trackers require frame delivery");
+    features.back().frame_ready = true;
+    Check(tracker->Observe().state.known(), "System trackers use the same active frame handler");
+  }
   Enable("ShipIconScale");
   features.back().frame_ready = false;
   auto* icon_scale            = Number<float>("graphics.ui_scale_ship_icon");
@@ -960,10 +970,29 @@ int main()
   Check(officer_preview && registered.contains("graphics.officer_preview_controls")
             && !officer_preview->Observe().state.known(),
         "officer preview control is registered but unavailable without its own hooks");
-  Check(!Find<BooleanSetting>(catalog, "graphics.officer_preview_logging")
-            && !registered.contains("graphics.officer_preview_logging"),
-        "officer preview diagnostic logging remains TOML-only and outside the settings catalog");
+  const auto diagnostics =
+      std::ranges::find(catalog.RegisteredPages(), "community_mod.diagnostics", &PageCatalog::Page::id);
+  Check(diagnostics != catalog.RegisteredPages().end(), "Diagnostics has its own page");
+  auto* preview_log = Find<BooleanSetting>(catalog, "graphics.officer_preview_logging");
+  Check(preview_log && !preview_log->Observe().state.known(), "preview logging requires its own installed feature");
   Enable("OfficerPreviewControls");
+  Enable("Audio");
+  Enable("InstantCargo");
+  const auto resets = cargo_log_resets;
+  for (const char* key : {"graphics.ui_scale_logging", "graphics.officer_preview_logging", "audio.trace_events",
+                          "diagnostics.cargo", "diagnostics.system_buffs"}) {
+    auto* row = Find<BooleanSetting>(catalog, key);
+    Check(row && registered.contains(key) && row->default_value() == false
+              && row->metadata().timing == ApplyTiming::Live
+              && std::ranges::any_of(diagnostics->Controls<BooleanSetting>(),
+                                     [&](const auto* item) { return item == row; }),
+          "a local logging control is live, opt-in and filed under Diagnostics");
+    Check(row->SetFromUser(true, row->Observe()).outcome == Outcome::AppliedVerified && std::get<bool>(saved.at(key))
+              && row->SetFromUser(false, row->Observe()).outcome == Outcome::AppliedVerified
+              && !std::get<bool>(saved.at(key)),
+          "diagnostic changes persist to the existing key and can be turned off");
+  }
+  Check(cargo_log_resets == resets + 2, "both cargo logging changes reset the baseline even without a render");
   Check(officer_preview->Observe().state.known() && officer_preview->Observe().state.value == false,
         "qualified officer preview owner exposes an opt-in default");
   Check(officer_preview->SetFromUser(true, officer_preview->Observe()).outcome == Outcome::AppliedVerified

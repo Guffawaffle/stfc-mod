@@ -227,6 +227,11 @@ public:
     bool enable_experimental = false;
   } control;
 
+  struct Diagnostics {
+    bool cargo        = false;
+    bool system_buffs = false;
+  } diagnostics;
+
   struct Graphics {
     float ui_scale            = 0.0f;
     float ui_scale_menu       = 0.0f;
@@ -354,6 +359,7 @@ public:
     bool system_player_ship_counter = true;
     bool round_diplomacy_badges      = true;
     bool hyperthermic_decay_tracker = true;
+    bool mantis_buff_tracker        = true;
     // The optional private native product reads this live, including teardown.
     bool battle_log_summary_preview = true;
 

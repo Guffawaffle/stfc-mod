@@ -19,6 +19,7 @@ struct CargoNativeData {
   double       used      = 0;
   double       maximum   = 3170000;
   bool         projected = false;
+  bool         fail_used = false;
 };
 struct CargoNativeBar {
   Il2CppObject     header;
@@ -48,7 +49,11 @@ void CargoNativeCases(std::string_view mode)
   auto& number  = Define("System", "Double", IL2CPP_TYPE_R8, nullptr, sizeof(double));
   auto& current = AddMethod(
       cargo, "get_CurrentValue",
-      reinterpret_cast<void*>(+[](CargoNativeData* self, const MethodInfo*) { return self->used; }), T(number), {});
+      reinterpret_cast<void*>(+[](CargoNativeData* self, const MethodInfo*) {
+        if (self->fail_used)
+          throw std::runtime_error("controlled cargo getter failure");
+        return self->used;
+      }), T(number), {});
   auto& maximum = AddMethod(
       cargo, "get_MaxValue",
       reinterpret_cast<void*>(+[](CargoNativeData* self, const MethodInfo*) { return self->maximum; }), T(number), {});
@@ -174,6 +179,53 @@ void CargoNativeCases(std::string_view mode)
     std::cout << "Cargo custody: snap baselines, native render, unwind and unavailable roots passed\n";
     return;
   }
+  ResetCargoDiagnostics();
+  const auto          now = CargoLogFilter::Clock::time_point{};
+  const CargoLogEntry pending{{}, true, "projected_or_unavailable"};
+  const CargoLogEntry full{{100, 100}, true, "kept"};
+  Require(cargo_log.Accept(pending, now) && cargo_log.Accept(full, now),
+          "a projection cannot suppress the actual reading in the same frame");
+  Require(!cargo_log.Accept(pending, now) && !cargo_log.Accept(full, now + std::chrono::seconds(1)),
+          "pooled bars and unchanged refreshes cannot flood the log");
+  ResetCargoDiagnostics();
+  Require(cargo_log.Accept(full, now), "a fresh diagnostic session accepts an unchanged baseline");
+  ResetCargoDiagnostics();
+  const CargoLogEntry nearly_full{{99, 100}, true, "absent"};
+  Require(cargo_log.Accept(nearly_full, now) && cargo_log.Accept(full, now + std::chrono::milliseconds(30)),
+          "a single transition to FULL survives the label log cooldown");
+  Require(!cargo_log.Accept(nearly_full, now + std::chrono::milliseconds(40))
+              && !cargo_log.Accept(full, now + std::chrono::milliseconds(50)),
+          "alternating pooled bars stay throttled after the first FULL reading");
+
+  auto* progress_data = reinterpret_cast<CargoProgressData*>(&data);
+  const auto label_sample = [&] {
+    ResetCargoDiagnostics();
+    Config::Get().diagnostics.cargo = true;
+    LegacyComparableProgressBar_SetWidgetData_Hook([](auto*) {}, native_bar);
+    Config::Get().diagnostics.cargo = false;
+    Require(!cargo_log.last.marker.empty(), "the label path recorded a cargo sample");
+    return cargo_log.last.reading;
+  };
+  Require(label_sample() == CargoReading{0, data.maximum} && ReadCurrentHold(progress_data).Available(),
+          "a genuine zero is a readable empty hold in both diagnostics");
+  data.fail_used = true;
+  Require(!label_sample().Available() && !ReadCurrentHold(progress_data).Available(),
+          "a failed getter with valid capacity must not be reported as zero cargo");
+  data.fail_used = false;
+  ResetCargoDiagnostics();
+  Require(HoldSample{1, {}, true, true, false} != HoldSample{1, {}, true, false, false},
+          "loss of the hold is a distinct diagnostic even if the previous progress was unavailable");
+  data.used           = data.maximum - 1;
+  Require(ReadCurrentHold(progress_data) == CargoReading{data.used, data.maximum},
+          "the selected hold exposes unrounded values without rendering a label");
+  data.used = data.maximum;
+  Require(ReadCurrentHold(progress_data).Full(), "the selected hold can reach capacity without a label refresh");
+  data.projected = true;
+  Require(!ReadCurrentHold(progress_data).Available() && !ReadCurrentHold(nullptr).Available(),
+          "a projected or missing hold is not an actual cargo sample");
+  data.projected = false;
+  data.used      = 0;
+
   int        format_originals = 0;
   const auto format           = [&](auto* receiver, bool parse, void* args) {
     Require(receiver == native_text && parse && args == nullptr, "format preserves original receiver and arguments");

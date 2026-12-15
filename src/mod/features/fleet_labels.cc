@@ -5,6 +5,7 @@
 #include "config.h"
 #include "features/features.h"
 #include "features/galaxy.h"
+#include "features/navigation_hud.h"
 #include "features/ship_shortcut_badges.h"
 #include "features/streamer_mode.h"
 
@@ -44,6 +45,20 @@ public:
   { installed_ = bases_installed_ = true; }
   bool FleetsInstalled() const
   { return fleets_installed_; }
+
+  il2cpp::GcHandle HostileSymbolLabel() const
+  {
+    // Every fleet prefab has the same symbol field, including when its label is inactive.
+    for (const auto& [_, binding] : widgets_) {
+      if (binding.base)
+        continue;
+      auto  root  = il2cpp::GcHandle::Strong(binding.widget.Get());
+      auto* fleet = root.Get<NavigationFleetWidget>();
+      if (unity::Alive(fleet))
+        return il2cpp::GcHandle::Strong(fleet->specialHostileNameUIText());
+    }
+    return {};
+  }
 
   // Settings writers do no managed work. The next live system camera update owns the refresh.
   void Refresh()
@@ -717,6 +732,9 @@ void FleetLabelsAfterZoom(NavigationZoom* zoom)
 
 void RefreshFleetLabelControls()
 { fleet_labels.Refresh(); }
+
+il2cpp::GcHandle navigation_hud::FindHostileSymbolLabel()
+{ return fleet_labels.HostileSymbolLabel(); }
 
 bool streamer_mode::CompactPlayerShipLabelsAvailable()
 { return Config::Get().patches.streamermodehooks && fleet_labels.FleetsInstalled(); }

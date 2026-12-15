@@ -55,6 +55,7 @@ const toml::table& AcceptedRaw() noexcept
 
 void ResetQueueRecoveryTracking()
 { ++queue_resets; }
+void ResetCargoDiagnostics() {}
 
 namespace runtime_config
 {
