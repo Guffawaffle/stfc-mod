@@ -829,6 +829,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("previews", ui, instant_cargo_counter, "Instant ship cargo counter", Owner("InstantCargo"), Live,
        "Remove the animated cargo-counter delay.");
 #endif
+  BOOL("previews", ui, show_cargo_full, "Show FULL on ship cargo", Owner("InstantCargo"), ReopenView,
+       "Mark the selected ship's cargo FULL only when the actual amount reaches capacity.");
   BOOL("previews", ui, format_cargo_values, "Format cargo values", Owner("CargoFormat"), Restart,
        "Use configured decimal precision for abbreviated cargo.");
   INT("previews", ui, cargo_significant_decimals, "Cargo decimal places", Owner("CargoFormat"), ReopenView,

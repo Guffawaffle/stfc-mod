@@ -130,11 +130,9 @@ void ResetStationInteriorCamera();
 // Fresh pan speed for this camera's own depth; unrelated or unknown depths retain native speed.
 float CameraPanSpeed(NodeDepth depth, float system_speed, float galaxy_speed);
 
-// cargo.cc. The instant counter is Windows only.
+// cargo.cc
 extern const Feature kCargoFormat;
-#if _WIN32
 extern const Feature kInstantCargo;
-#endif
 
 // chat.cc
 extern const Feature kChat;

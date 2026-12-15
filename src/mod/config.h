@@ -410,6 +410,7 @@ public:
     bool show_hostile_cargo    = true;
     bool show_armada_cargo     = true;
     bool instant_cargo_counter = true;
+    bool show_cargo_full       = true;
 
     // Occupied mining-node cycle: node -> cargo -> ship -> node, or ship before cargo when false.
     bool mining_preview_cargo_first = true;

@@ -146,9 +146,7 @@ constexpr const Feature* kFeatures[] = {
     &kInteriorZoom,
     // cargo.cc
     &kCargoFormat,
-#if _WIN32
     &kInstantCargo,
-#endif
     // chat.cc
     &kChat,
     &kChatAvatarRetention,

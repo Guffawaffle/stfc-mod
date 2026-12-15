@@ -484,7 +484,7 @@ hotkeyhooks = true
 # Persist registered runtime settings; drain the writer before normal quit.
 runtimeconfighooks = true
 
-# Show cargo totals immediately instead of counting up
+# Selected ship cargo label, including the FULL marker and the Windows instant counter
 instantcargocounterhooks = true
 instantrepairbuttonhooks = true
 
@@ -1192,8 +1192,11 @@ keep_base_card_open = false
 # Keep the player ship card open after attacks. For miners, switch to the ship card.
 keep_player_ship_card_open = false
 
-# Show cargo used and capacity immediately instead of counting up. Restart after changing. Windows client 263 only; other builds keep native behavior
+# Show cargo used and capacity immediately instead of counting up on Windows
 instant_cargo_counter = true
+
+# Show FULL on the selected ship only when the unrounded cargo reaches capacity
+show_cargo_full = true
 
 # Set to true to always show the rewards for selected ships/stations
 show_armada_cargo = true

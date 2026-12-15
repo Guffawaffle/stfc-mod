@@ -8,8 +8,17 @@ namespace
 {
 struct CargoNativeText {
   Il2CppObject  header;
-  Il2CppString* identifier = nullptr;
-  int32_t       decimals   = 3;
+  Il2CppString* identifier   = nullptr;
+  int32_t       decimals     = 3;
+  bool          overridden   = false;
+  Il2CppString* rendered     = nullptr;
+  int           target_reads = 0;
+};
+struct CargoNativeData {
+  Il2CppObject header;
+  double       used      = 0;
+  double       maximum   = 3170000;
+  bool         projected = false;
 };
 struct CargoNativeBar {
   Il2CppObject     header;
@@ -32,6 +41,34 @@ void CargoNativeCases(std::string_view mode)
   base.klass.instance_size = bar_class.klass.instance_size = sizeof(CargoNativeBar);
   AddField(text, "m_identifier", string_class, offsetof(CargoNativeText, identifier));
   AddField(text, "m_significantDecimals", int_class, offsetof(CargoNativeText, decimals));
+  if (mode != "cargo-override-missing")
+    AddField(text, "_textOverride", bool_class, offsetof(CargoNativeText, overridden));
+  cargo.klass.instance_size = sizeof(CargoNativeData);
+  AddField(cargo, "_projectedCargo", bool_class, offsetof(CargoNativeData, projected));
+  auto& number  = Define("System", "Double", IL2CPP_TYPE_R8, nullptr, sizeof(double));
+  auto& current = AddMethod(
+      cargo, "get_CurrentValue",
+      reinterpret_cast<void*>(+[](CargoNativeData* self, const MethodInfo*) { return self->used; }), T(number), {});
+  auto& maximum = AddMethod(
+      cargo, "get_MaxValue",
+      reinterpret_cast<void*>(+[](CargoNativeData* self, const MethodInfo*) { return self->maximum; }), T(number), {});
+  AddProperty(cargo, "CurrentValue", &current);
+  AddProperty(cargo, "MaxValue", &maximum);
+  auto& target = AddMethod(text, "get_Target", reinterpret_cast<void*>(+[](CargoNativeText* self, const MethodInfo*) {
+                             ++self->target_reads;
+                             return &self->header;
+                           }),
+                           mode == "cargo-target-pointer" ? T(intptr_class) : T(object_class), {});
+  auto& get_text =
+      AddMethod(text, "get_text",
+                reinterpret_cast<void*>(+[](CargoNativeText* self, const MethodInfo*) { return self->rendered; }),
+                T(string_class), {});
+  auto& set_text = AddMethod(text, "set_text",
+                             reinterpret_cast<void*>(+[](CargoNativeText* self, Il2CppString* value,
+                                                         const MethodInfo*) { self->rendered = value; }),
+                             T(void_class), {T(string_class)});
+  AddProperty(text, "Target", &target);
+  AddProperty(text, "text", &get_text, &set_text);
   AddField(base, "_currentValue_X_of_Y", text, offsetof(CargoNativeBar, label));
   AddField(base, "m_context", mode == "cargo-context-pointer" ? intptr_class : progress,
            offsetof(CargoNativeBar, context));
@@ -52,7 +89,9 @@ void CargoNativeCases(std::string_view mode)
   auto            unrelated  = make_string(u"shared_x_of_y_x_colourEd");
   auto            lookalike  = make_string(u"\u0173hared_x_of_y_x_coloured");
   CargoNativeText label{{&colour.klass}, identifier.get(), 3};
-  Il2CppObject    cargo_context{&cargo.klass}, other_context{&object_class.klass};
+  CargoNativeData data{{&cargo.klass}};
+  auto&           cargo_context = data.header;
+  Il2CppObject    other_context{&object_class.klass};
   CargoNativeBar  bar{{&bar_class.klass}, &label, &cargo_context, false};
   auto*           native_bar  = reinterpret_cast<LegacyComparableProgressBar*>(&bar);
   auto*           native_text = reinterpret_cast<ColourTextLocalizer*>(&label);
@@ -61,7 +100,7 @@ void CargoNativeCases(std::string_view mode)
 
   if (mode == "cargo-context-pointer" || mode == "cargo-snap-invalid") {
     bar.context = reinterpret_cast<Il2CppObject*>(uintptr_t{1});
-    Require(!LegacyComparableProgressBar::CargoFieldsAvailable() && !IsCargoText(native_bar) && !InstallInstantCargo(),
+    Require(!LegacyComparableProgressBar::CargoFieldsAvailable() && !CargoForBar(native_bar) && !InstallInstantCargo(),
             "missing snap or native-pointer context metadata declines before reading an unsafe cargo object");
     int originals = 0;
     LegacyComparableProgressBar_SetWidgetData_Hook([&](auto*) { ++originals; }, native_bar);
@@ -79,6 +118,16 @@ void CargoNativeCases(std::string_view mode)
 
   Require(TextLocalizer::CargoFormatFieldsAvailable() && LegacyComparableProgressBar::CargoFieldsAvailable(),
           "canonical cargo field contracts qualify complete metadata");
+  if (mode == "cargo-override-missing" || mode == "cargo-target-pointer") {
+    auto original  = make_string(u"100/100");
+    label.rendered = original.get();
+    data.used      = data.maximum;
+    int calls      = 0;
+    LegacyComparableProgressBar_SetWidgetData_Hook([&](auto*) { ++calls; }, native_bar);
+    Require(calls == 1 && !bar.snap && !label.target_reads && label.rendered == original.get(),
+            "unknown override or unmanaged target retains the native label without invoking its getter");
+    return;
+  }
   if (mode == "cargo-custody") {
     const auto roots_before = warp_roots.size();
     int        originals    = 0;
@@ -183,6 +232,49 @@ void CargoNativeCases(std::string_view mode)
   label.identifier = unrelated.get();
   LegacyComparableProgressBar_SetWidgetData_Hook(native, native_bar);
   Require(render_originals == 6 && format_originals == 7, "all guarded paths preserve one original invocation");
+
+  label.identifier         = identifier.get();
+  ui.instant_cargo_counter = false;
+  auto rounded             = make_string(u"<color=red>3.17M</color>/3.17M");
+  label.rendered           = rounded.get();
+  auto&           derived  = Define("Digit.PrimeServer.Models", "DerivedCargo", IL2CPP_TYPE_CLASS, &cargo);
+  CargoNativeData child{{&derived.klass}, 10, 10};
+  bar.context              = &child.header;
+  ui.instant_cargo_counter = true;
+  LegacyComparableProgressBar_SetWidgetData_Hook(native, native_bar);
+  Require(render_originals == 7 && label.rendered == rounded.get(),
+          "a derived context with the cargo label keeps the native animation and text");
+  bar.context              = &cargo_context;
+  ui.instant_cargo_counter = false;
+  const auto check_full    = [&](double used, double capacity, bool full) {
+    data.used        = used;
+    data.maximum     = capacity;
+    const int before = render_originals;
+    LegacyComparableProgressBar_SetWidgetData_Hook(native, native_bar);
+    Require(render_originals == before + 1
+                && il2cpp::Equals(label.rendered,
+                                  full ? "<color=red>3.17M</color>/3.17M  FULL" : "<color=red>3.17M</color>/3.17M"),
+            "cargo state follows raw values even if the localized text stays unchanged");
+  };
+  check_full(3169999, 3170000, false);
+  check_full(3170000, 3170000, true);
+  check_full(3170001, 3170000, true);
+  check_full(16777219, 16777220, false);
+  check_full(0, 0, false);
+  check_full(std::numeric_limits<double>::infinity(), 10, false);
+  data.projected = true;
+  check_full(10, 10, false);
+  data.projected = false;
+  check_full(10, 10, true);
+  ui.show_cargo_full = false;
+  check_full(10, 10, false);
+  ui.show_cargo_full = true;
+  label.overridden   = true;
+  check_full(10, 10, false);
+  label.overridden = false;
+  LegacyComparableProgressBar_SetWidgetData_Hook([&](auto*) { bar.context = &other_context; }, native_bar);
+  Require(label.rendered && il2cpp::Equals(label.rendered, "<color=red>3.17M</color>/3.17M"),
+          "native rebind leaves another context's label untouched");
   std::cout << "Cargo production adapters: precision, live/disabled/reused labels, exact context and snap restoration "
                "passed\n";
 }
