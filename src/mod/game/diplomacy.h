@@ -37,7 +37,10 @@ struct GenericToggleGroup : unity::Component {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.UI", "GenericToggleGroup">;
 
   il2cpp::Array<GenericToggleWidget*>* ToggleWidgets()
-  { return Get<"ToggleWidgets", il2cpp::Array<GenericToggleWidget*>*>(); }
+  {
+    auto* source = Get<"ToggleWidgets", il2cpp::ArrayObject*>();
+    return il2cpp::TryReferenceArray<GenericToggleWidget*>(source).value;
+  }
 };
 
 struct AllianceDiplomacyStatusViewController : unity::Component {
