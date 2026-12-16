@@ -7,7 +7,7 @@
   },
   "currentChannels": {
     "release": "v2.10.0",
-    "pre": "v2.11.0-rc.2",
+    "pre": "v2.11.0-rc.3",
     "dev": "v1.1.9.5-guffa.7-dev.5"
   }
 }
