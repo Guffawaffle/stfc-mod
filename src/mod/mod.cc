@@ -147,6 +147,7 @@ constexpr const Feature* kFeatures[] = {
     // cargo.cc
     &kCargoFormat,
     &kInstantCargo,
+    &kCargoIndicators,
     // chat.cc
     &kChat,
     &kChatAvatarRetention,

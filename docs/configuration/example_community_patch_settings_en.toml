@@ -170,7 +170,7 @@ enable_experimental = false
 
 [diagnostics]
 # Local support logs only. Turn these off after reproducing the issue.
-# Capture cargo amounts, capacity and the state of the FULL marker.
+# Capture cargo amounts, capacity and full cargo indicators.
 cargo = false
 # Capture changes to the enabled Beam Amplifier and Mantis trackers in System view.
 system_buffs = false
@@ -494,7 +494,7 @@ hotkeyhooks = true
 # Persist registered runtime settings; drain the writer before normal quit.
 runtimeconfighooks = true
 
-# Selected ship cargo label, including the FULL marker and the Windows instant counter
+# Ship cargo indicators and the Windows instant counter
 instantcargocounterhooks = true
 instantrepairbuttonhooks = true
 
@@ -1209,7 +1209,7 @@ keep_player_ship_card_open = false
 # Show cargo used and capacity immediately instead of counting up on Windows
 instant_cargo_counter = true
 
-# Show FULL on the selected ship only when the unrounded cargo reaches capacity
+# Show native full cargo indicators on the ship panel and fleet bar at capacity or one unit short
 show_cargo_full = true
 
 # Set to true to always show the rewards for selected ships/stations

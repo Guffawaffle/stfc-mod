@@ -1,5 +1,5 @@
 // Cargo labels: [ui] format_cargo_values and cargo_significant_decimals control abbreviated totals (1.25M).
-// show_cargo_full marks actual capacity. On Windows instant_cargo_counter skips the count-up animation.
+// show_cargo_full corrects the native cargo indicators. On Windows instant_cargo_counter skips the count-up animation.
 
 #include "config.h"
 #include "features/features.h"
@@ -16,7 +16,6 @@
 #include <chrono>
 #include <cmath>
 #include <optional>
-#include <string>
 #include <string_view>
 
 namespace
@@ -60,45 +59,18 @@ CargoProgressData* CargoForBar(LegacyComparableProgressBar* bar)
   return nullptr;
 }
 
-// The animated label uses a float. Even before abbreviation, that can round a hold one unit short up to full.
+// Use the hold's unrounded values. The animated label can lose several units to float precision.
 struct CargoReading {
   double used{}, capacity{};
   bool   operator==(const CargoReading&) const = default;
   bool   Available() const
   { return std::isfinite(capacity) && capacity > 0 && std::isfinite(used); }
   bool Full() const
-  { return Available() && used >= capacity; }
+  {
+    // Loot can stop one unit below the client's calculated capacity. Allow that gap only for display.
+    return Available() && used > 0 && (used >= capacity || capacity - used == 1);
+  }
 };
-
-std::string_view UpdateCargoMarker(TextLocalizer* label, bool full)
-{
-  const auto overridden = label->TryTextOverride();
-  if (!overridden || overridden.value)
-    return "override_or_unavailable";
-  // The untyped Target getter also accepts native pointers. Require a managed graphic before reading its text.
-  il2cpp::Object* target = label->Get<"Target", ServerManagedReference*>();
-  if (!target)
-    return "no_target";
-  // Preserve the localized numbers and colors. A refresh can leave the same rounded string in place.
-  constexpr std::string_view marker   = "  FULL";
-  const auto*                rendered = target->Get<"text", Il2CppString*>();
-  if (!rendered || rendered->length <= 0)
-    return "empty";
-  // Most updates keep the same state. Convert the managed text only when changing it.
-  const bool marked = static_cast<size_t>(rendered->length) >= marker.size()
-                      && std::equal(marker.begin(), marker.end(), rendered->chars + rendered->length - marker.size());
-  if (marked == full)
-    return marked ? "kept" : "absent";
-  auto text = il2cpp::ToUtf8(rendered);
-  if (text.empty())
-    return "unreadable";
-  if (full)
-    text += marker;
-  else
-    text.resize(text.size() - marker.size());
-  target->Set<"text">(il2cpp::NewString(text));
-  return full ? "append_requested" : "removal_requested";
-}
 
 // Some bars redraw continuously. Never copy localized text, player IDs or pointers into the log.
 struct CargoLogEntry {
@@ -127,7 +99,10 @@ struct CargoLogFilter {
   }
 };
 
-CargoLogFilter cargo_log;
+CargoLogFilter cargo_log, fleet_icon_log, cargo_panel_log;
+
+bool CargoLoggingEnabled()
+{ return Config::Get().diagnostics.cargo && spdlog::should_log(spdlog::level::info); }
 
 // A ship switch can update the hold without redrawing the X-of-Y label.
 // While diagnosing, sample the model independently so the two can be compared.
@@ -163,20 +138,21 @@ CargoReading ReadCurrentHold(il2cpp::Object* data)
 
 void TraceSelectedCargo()
 {
-  if (!Config::Get().diagnostics.cargo || !spdlog::should_log(spdlog::level::info))
+  if (!CargoLoggingEnabled())
     return;
   const auto now = CargoLogFilter::Clock::now();
   if (now < next_hold_sample)
     return;
-  next_hold_sample   = now + std::chrono::seconds(1);
-  auto*      fleets  = FleetsManager::Existing();
-  auto*      fleet   = fleets ? fleets->GetSelectedFleetData() : nullptr;
-  const auto ship    = fleet ? fleet->ShipInstanceId() : std::nullopt;
-  const auto cargo   = fleet_opc_binding::Cargo(fleet);
-  auto       hold    = il2cpp::GcHandle::Strong(cargo ? cargo.value : nullptr);
-  auto       current = hold ? hold.Get<fleet_opc_binding::Hold>()->Get<"CurrentCargo", ProgressData*>() : nullptr;
-  auto       root    = il2cpp::GcHandle::Strong(current);
-  const auto reading = ReadCurrentHold(root.Get<il2cpp::Object>());
+  next_hold_sample = now + std::chrono::seconds(1);
+  auto* fleets     = FleetsManager::Existing();
+  // On startup the manager exists before the service that backs GetSelectedFleetData.
+  auto*            fleet   = fleets && fleets->HasFleetService() ? fleets->GetSelectedFleetData() : nullptr;
+  const auto       ship    = fleet ? fleet->ShipInstanceId() : std::nullopt;
+  const auto       cargo   = fleet_opc_binding::Cargo(fleet);
+  auto             hold    = il2cpp::GcHandle::Strong(cargo ? cargo.value : nullptr);
+  auto             current = hold ? hold.Get<fleet_opc_binding::Hold>()->Current() : nullptr;
+  auto             root    = il2cpp::GcHandle::Strong(current);
+  const auto       reading = ReadCurrentHold(root.Get<il2cpp::Object>());
   const HoldSample sample{ship, reading, fleet != nullptr, static_cast<bool>(hold), static_cast<bool>(root)};
   if (sample == last_hold)
     return;
@@ -185,21 +161,78 @@ void TraceSelectedCargo()
     spdlog::info("[Cargo] source=hold used={:.17g} capacity={:.17g} full={}", reading.used, reading.capacity,
                  reading.Full());
   else
-    spdlog::info("[Cargo] source=hold totals=unavailable selected={} hold={} progress={}", sample.selected,
-                 sample.hold, sample.progress);
+    spdlog::info("[Cargo] source=hold totals=unavailable selected={} hold={} progress={}", sample.selected, sample.hold,
+                 sample.progress);
 }
 
-void LogCargo(CargoLogEntry entry)
+void LogCargo(CargoLogEntry entry, CargoLogFilter& filter = cargo_log, std::string_view source = "label")
 {
-  if (!cargo_log.Accept(entry, CargoLogFilter::Clock::now()))
+  if (!filter.Accept(entry, CargoLogFilter::Clock::now()))
     return;
   const auto& reading = entry.reading;
   if (!reading.Available()) {
-    spdlog::info("[Cargo] source=label totals=unavailable marker_enabled={} render={}", entry.enabled, entry.marker);
+    spdlog::info("[Cargo] source={} totals=unavailable correction_enabled={} render={}", source, entry.enabled,
+                 entry.marker);
     return;
   }
-  spdlog::info("[Cargo] source=label used={:.17g} capacity={:.17g} full={} marker_enabled={} render={}", reading.used,
-               reading.capacity, reading.Full(), entry.enabled, entry.marker);
+  spdlog::info("[Cargo] source={} used={:.17g} capacity={:.17g} full={} correction_enabled={} render={}", source,
+               reading.used, reading.capacity, reading.Full(), entry.enabled, entry.marker);
+}
+
+// Only the visuals change. Mining and other gameplay decisions still use the game's original fill level.
+void CargoHoldWidget_SetProtectedCargoState_Hook(auto original, CargoHoldWidget* widget)
+{
+  const bool enabled = Config::Get().ui.show_cargo_full;
+  const bool logging = CargoLoggingEnabled();
+  auto*      hold    = enabled || logging ? widget->context() : nullptr;
+  original(widget);
+  if (!hold || widget->context() != hold)
+    return;
+  const auto state    = widget->state();
+  const bool eligible = state == CargoHoldWidget::State::CargoOverProtected;
+  if (!logging && !eligible)
+    return;
+  const auto  reading = ReadCurrentHold(hold->Current());
+  const char* render  = state == CargoHoldWidget::State::CargoFull ? "native_full" : "native";
+  if (enabled && eligible && reading.Full())
+    render = widget->ShowFull(hold) ? "corrected_full" : "unavailable";
+  if (logging)
+    LogCargo({reading, enabled, render}, cargo_panel_log, "panel");
+}
+
+FleetPipType FleetsManager_FleetPipTypeForFleet_Hook(auto original, FleetsManager* manager, FleetPlayerData* fleet)
+{
+  const auto icon    = original(manager, fleet);
+  const bool enabled = Config::Get().ui.show_cargo_full;
+  const bool logging = CargoLoggingEnabled();
+  if (!fleet || (!enabled && !logging))
+    return icon;
+
+  // A depleted mine can also use the idle icon. Preserve that warning and higher priority icons such as warp.
+  const bool eligible = icon == FleetPipType::HasCargo
+                        || (icon == FleetPipType::IdleInSpace && fleet->CurrentState() == FleetState::IdleInSpace);
+  if (!eligible && !(logging && icon == FleetPipType::CargoFull))
+    return icon;
+
+  const auto hold    = fleet_opc_binding::Cargo(fleet);
+  const auto reading = ReadCurrentHold(hold && hold.value ? hold.value->Current() : nullptr);
+  const bool correct = enabled && eligible && reading.Full();
+  if (logging) {
+    const auto native = icon == FleetPipType::CargoFull ? "native_full" : "native";
+    LogCargo({reading, enabled, correct ? "corrected_full" : native}, fleet_icon_log, "fleet_bar");
+  }
+  return correct ? FleetPipType::CargoFull : icon;
+}
+
+bool InstallCargoIndicators()
+{
+  il2cpp::HookSet hooks("CargoIndicators");
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(CargoHoldWidget::Class::Method<void()>("SetProtectedCargoState")),
+                  CargoHoldWidget_SetProtectedCargoState_Hook);
+  IL2CPP_STAGE_AT(
+      hooks, il2cpp::CheckedEntry(FleetsManager::Class::Method<FleetPipType(FleetPlayerData*)>("FleetPipTypeForFleet")),
+      FleetsManager_FleetPipTypeForFleet_Hook);
+  return hooks.Commit();
 }
 
 #if _WIN32
@@ -217,7 +250,13 @@ struct CargoSnapScope {
 
 void LegacyComparableProgressBar_SetWidgetData_Hook(auto original, LegacyComparableProgressBar* _this)
 {
-  auto* cargo = CargoForBar(_this);
+#if _WIN32
+  const bool instant = Config::Get().ui.instant_cargo_counter;
+#else
+  constexpr bool instant = false;
+#endif
+  const bool logging = CargoLoggingEnabled();
+  auto*      cargo   = instant || logging ? CargoForBar(_this) : nullptr;
   if (!cargo) {
     original(_this);
     return;
@@ -228,28 +267,23 @@ void LegacyComparableProgressBar_SetWidgetData_Hook(auto original, LegacyCompara
     return;
   }
 #if _WIN32
-  if (Config::Get().ui.instant_cargo_counter) {
+  if (instant) {
     CargoSnapScope scope(_this);
     original(_this);
   } else
 #endif
     original(_this);
-  // The native refresh can rebind a pooled bar. Only decorate the cargo context we saw render.
+  if (!logging)
+    return;
+  // A pooled bar can bind to a different ship during the native redraw.
   auto*      bar     = owner.Get<LegacyComparableProgressBar>();
   const bool enabled = Config::Get().ui.show_cargo_full;
-  const bool logging = Config::Get().diagnostics.cargo && spdlog::should_log(spdlog::level::info);
-  if (!logging && !cargo_log.last.marker.empty())
-    ResetCargoDiagnostics();
   if (!bar || CargoForBar(bar) != cargo) {
-    if (logging)
-      LogCargo({{}, enabled, "rebound"});
+    LogCargo({{}, enabled, "rebound"});
     return;
   }
-  const bool current = (enabled || logging) && cargo->IsCurrentCargo();
-  const auto reading = current ? ReadTotals(cargo) : CargoReading{};
-  const auto marker  = UpdateCargoMarker(bar->currentValue_X_of_Y(), enabled && reading.Full());
-  if (logging)
-    LogCargo({reading, enabled, current ? marker : "projected_or_unavailable"});
+  const bool current = cargo->IsCurrentCargo();
+  LogCargo({current ? ReadTotals(cargo) : CargoReading{}, enabled, current ? "native" : "projected_or_unavailable"});
 }
 
 bool InstallInstantCargo()
@@ -286,10 +320,13 @@ bool InstallCargoFormat()
 void ResetCargoDiagnostics()
 {
   cargo_log        = {};
+  fleet_icon_log   = {};
+  cargo_panel_log  = {};
   next_hold_sample = {};
   last_hold.reset();
 }
 
 const Feature kCargoFormat{"CargoFormat", &Config::Patches::cargoformathooks, InstallCargoFormat};
+const Feature kCargoIndicators{"CargoIndicators", &Config::Patches::instantcargocounterhooks, InstallCargoIndicators};
 const Feature kInstantCargo{"InstantCargo", &Config::Patches::instantcargocounterhooks, InstallInstantCargo,
                             TraceSelectedCargo};

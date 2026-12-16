@@ -834,8 +834,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("previews", ui, instant_cargo_counter, "Instant ship cargo counter", Owner("InstantCargo"), Live,
        "Remove the animated cargo-counter delay.");
 #endif
-  BOOL("previews", ui, show_cargo_full, "Show FULL on ship cargo", Owner("InstantCargo"), ReopenView,
-       "Mark the selected ship's cargo FULL only when the actual amount reaches capacity.");
+  BOOL("previews", ui, show_cargo_full, "Correct full cargo indicators", Owner("CargoIndicators"), ReopenView,
+       "Show the game's full cargo indicators on the ship panel and fleet bar even when cargo is one unit short.");
   BOOL("previews", ui, format_cargo_values, "Format cargo values", Owner("CargoFormat"), Restart,
        "Use configured decimal precision for abbreviated cargo.");
   INT("previews", ui, cargo_significant_decimals, "Cargo decimal places", Owner("CargoFormat"), ReopenView,
@@ -1123,14 +1123,12 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("diagnostics", audio, trace_events, "Log audio events", Owner("Audio"), Live,
        "Write each game sound event name to the mod log. This can fill the log quickly. Turn it off after testing.");
 
-  Boolean(
-      catalog, "community_mod.diagnostics", "diagnostics", "cargo", "Log ship cargo", ACCESS(diagnostics, cargo),
-      Owner("InstantCargo", true), Timing::Live,
-      "Write selected ship cargo and capacity changes to the mod log. Compare them with FULL when the label redraws.",
-      [] {
-        ResetCargoDiagnostics();
-        spdlog::info("[Diagnostics] cargo={}", Config::Get().diagnostics.cargo);
-      });
+  Boolean(catalog, "community_mod.diagnostics", "diagnostics", "cargo", "Log ship cargo", ACCESS(diagnostics, cargo),
+          Either(Owner("InstantCargo"), Owner("CargoIndicators")), Timing::Live,
+          "Log cargo amounts, capacities and full cargo indicators on the ship panel and fleet bar.", [] {
+            ResetCargoDiagnostics();
+            spdlog::info("[Diagnostics] cargo={}", Config::Get().diagnostics.cargo);
+          });
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "system_buffs", "Log System buff trackers",
           ACCESS(diagnostics, system_buffs), system_trackers, Timing::Live,
           "Record changes to active Beam Amplifiers and Mantis buffs in the mod log while their trackers are enabled.",
