@@ -19,7 +19,7 @@
 
 namespace
 {
-using Selector = ship_tech_binding::ImageSelector;
+using Selector = ImageSelector;
 constexpr const char* kIcons[]{"CommunityMod_SwapShipFT", "CommunityMod_SwapShipCT"};
 constexpr const char* kBackings[]{"CommunityMod_SwapShipFTBacking", "CommunityMod_SwapShipCTBacking"};
 constexpr uint8_t     kRoundedBackground[]{
@@ -255,7 +255,7 @@ bool InstallShipTechIndicators()
     spdlog::warn("[ShipTechIndicators] native equipment/art preflight unavailable (nullable-int64-slot={} "
                  "scalar-art-setter={}); tile artwork unchanged",
                  ship_tech_binding::SlotItemGetter() != nullptr,
-                 static_cast<bool>(ship_tech_binding::ImageSelector::ArtSetter()));
+                 static_cast<bool>(Selector::ArtSetter()));
     return false;
   }
   ShipTech().installed = EnsureShipTileBinding();

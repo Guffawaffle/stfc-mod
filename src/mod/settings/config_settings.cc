@@ -785,7 +785,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
         return true;
       },
       Owner("DiplomacyMarkers", true), Timing::Live,
-      "Choose alliance markers for System and Galaxy maps and system cards.",
+      "Choose alliance icons for System and Galaxy maps, system cards and the Alliance Diplomacy screen.",
       {"Game symbols", "Round badges", "Abaldron's Icons"}, {"native", "round", "abaldron"});
   BOOL("interface", ui, new_cosmetics_first, "New cosmetics first", Owner("NewCosmeticsFirst"), Live,
        "List new avatars, frames and player titles first. Reopen Avatars to see the new order.");

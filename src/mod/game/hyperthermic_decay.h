@@ -4,7 +4,7 @@
 // scene discovery, network requests, or combat-history reconstruction.
 #include "fleet.h"
 #include "settings.h"
-#include "ship_tech.h"
+#include "ui.h"
 
 #include <il2cpp/il2cpp.h>
 
@@ -115,8 +115,8 @@ struct AutoBuffWidget : Widget<BuffData> {
   // timer ring is a separate Image. Overlay labels must not receive raycasts.
   il2cpp::CallResult<void> TryMuteCenterIcon()
   {
-    auto  selector_root = il2cpp::GcHandle::Strong(Field<"_iconImage", ship_tech_binding::ImageSelector*>());
-    auto* selector      = selector_root.Get<ship_tech_binding::ImageSelector>();
+    auto  selector_root = il2cpp::GcHandle::Strong(Field<"_iconImage", ImageSelector*>());
+    auto* selector      = selector_root.Get<ImageSelector>();
     if (!unity::Alive(selector))
       return {};
     auto  image_root = il2cpp::GcHandle::Strong(selector->Target());

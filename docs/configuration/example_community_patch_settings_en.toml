@@ -932,7 +932,7 @@ zoom_reset = "="
 
 [ui]
 
-# Alliance markers on maps and system cards default to Abaldron's Icons.
+# Alliance markers on maps, system cards and the Alliance Diplomacy screen default to Abaldron's Icons.
 # Use "native" for game symbols or "round" for the original round badges.
 # If this key is absent, an existing round_diplomacy_badges toggle still applies.
 diplomacy_icons = "abaldron"

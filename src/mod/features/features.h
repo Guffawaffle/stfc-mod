@@ -192,6 +192,7 @@ bool FleetActionShortcuts();
 
 // diplomacy_markers.cc
 extern const Feature kDiplomacyMarkers;
+extern const Feature kAllianceDiplomacyIcons;
 
 // fleet_labels.cc
 bool                 EnsureNavigationFleetLifecycle();

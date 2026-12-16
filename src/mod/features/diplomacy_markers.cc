@@ -1,4 +1,5 @@
 // [ui].diplomacy_icons selects the game's alliance symbols, round badges or Abaldron's Icons.
+#include "diplomacy_text.h"
 #include "features.h"
 #include "game/galaxy.h"
 #include "game/ui.h"
@@ -14,6 +15,7 @@
 #include <atomic>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace
 {
@@ -23,31 +25,23 @@ struct BadgeLayout {
   float            center_height;
 };
 
-enum DiplomacyBadgeStyle : size_t { kSystemBadgeStyle, kGalaxyBadgeStyle, kSystemCardBadgeStyle, kBadgeStyleCount };
+enum DiplomacyBadgeStyle : size_t {
+  kSystemBadgeStyle,
+  kGalaxyBadgeStyle,
+  kSystemCardBadgeStyle,
+  kLegendBadgeStyle,
+  kBadgeStyleCount
+};
 
 // System badges align with level digits. Galaxy labels and the selected system card have different bars.
 constexpr std::array<BadgeLayout, kBadgeStyleCount> kDiplomacyBadgeLayouts{{
     {"STFC_DIPLOMACY_BADGES", 1.45f, 0.4875f},
     {"STFC_DIPLOMACY_GALAXY", 1.68f, 0.13f},
     {"STFC_DIPLOMACY_SYSTEM_CARD", 1.45f, 0.05f},
+    {"STFC_DIPLOMACY_LEGEND", 1.18f, 0.36f},
 }};
 constexpr std::string_view                          kBadgeTagStart = "<sprite=\"STFC_DIPLOMACY_";
 constexpr std::string_view                          kBadgeTagEnd   = " tint=0>";
-
-struct DiplomacyMarker {
-  // Client 281: standalone status and alliance tag entries in the alliances category.
-  std::array<uint32_t, 2> keys;
-  std::string_view        native_token;
-};
-
-constexpr std::array<DiplomacyMarker, 6> kDiplomacyMarkers{{
-    {{0x0AB12102, 0x5482F565}, "<color=#b580ff>\xE2\x87\xA0</color>"}, // Ally
-    {{0x7D1A837A, 0x194BF657}, "<color=#b580ff>\xE2\x87\x9E</color>"}, // Friendly
-    {{0xF8587308, 0xA6FECE03}, "<color=#6ce8d0>\xE2\x86\xB7</color>"}, // Civil
-    {{0x16549ACA, 0xFE17968F}, "<color=#fbdb50>\xE2\x86\xB6</color>"}, // Caution
-    {{0x3F6CF4AD, 0x8F013641}, "<color=#ff8080>\xE2\x86\xB8</color>"}, // Unfriendly
-    {{0x3D409DE1, 0x1D8A76B1}, "<color=#ff8080>\xE2\x87\x9F</color>"}, // Enemy
-}};
 
 // Each set occupies two rows of the same texture. TMP counts pixels from the bottom left.
 constexpr int32_t kDiplomacyTileSize   = 96;
@@ -72,23 +66,29 @@ std::string DiplomacyBadgeTag(std::string_view atlas_name, size_t index)
   return tag;
 }
 
-using DiplomacyTags   = std::array<std::string, kDiplomacyMarkers.size()>;
+using DiplomacyTags   = diplomacy::Tags;
 using DiplomacyTagSet = std::array<DiplomacyTags, kBadgeStyleCount>;
 
 struct DiplomacyState {
   DiplomacyState()
   {
-    for (size_t set = 0; set < sets.size(); ++set)
+    for (size_t set = 0; set < sets.size(); ++set) {
       for (size_t style = 0; style < kDiplomacyBadgeLayouts.size(); ++style)
-        for (size_t index = 0; index < kDiplomacyMarkers.size(); ++index)
+        for (size_t index = 0; index < diplomacy::kMarkers.size(); ++index)
           sets[set][style][index] =
-              DiplomacyBadgeTag(kDiplomacyBadgeLayouts[style].atlas_name, set * kDiplomacyMarkers.size() + index);
+              DiplomacyBadgeTag(kDiplomacyBadgeLayouts[style].atlas_name, set * diplomacy::kMarkers.size() + index);
+      sets[set][kLegendBadgeStyle] = diplomacy::LegendTokens(&sets[set][kLegendBadgeStyle]);
+    }
   }
 
-  std::array<DiplomacyTagSet, 2>                 sets;
-  std::array<il2cpp::GcHandle, kBadgeStyleCount> atlases;
-  std::atomic<const DiplomacyTagSet*>            active{nullptr};
-  bool                                           atlas_attempted = false;
+  const DiplomacyTags                                       native_legend = diplomacy::LegendTokens();
+  il2cpp::GcHandle                                          texture;
+  std::array<il2cpp::GcHandle, kDiplomacyAtlasRects.size()> sprites;
+  std::array<DiplomacyTagSet, 2>                            sets;
+  std::array<il2cpp::GcHandle, kBadgeStyleCount>            atlases;
+  std::atomic<const DiplomacyTagSet*>                       active{nullptr};
+  bool                                                      atlas_attempted   = false;
+  bool                                                      widgets_installed = false;
 };
 
 DiplomacyState& Diplomacy()
@@ -114,6 +114,7 @@ void PrepareDiplomacyAtlas()
     return;
   }
 
+  state.texture = std::move(texture);
   for (size_t style = 0; style < kDiplomacyBadgeLayouts.size(); ++style) {
     const auto                               badge = kDiplomacyBadgeLayouts[style];
     const unity::inline_sprites::GlyphLayout layout{.scale                = badge.scale,
@@ -127,6 +128,20 @@ void PrepareDiplomacyAtlas()
   }
 }
 
+bool RewriteDiplomacyLegend(std::string& text, const DiplomacyTagSet* active)
+{
+  if (!text.contains("<color="))
+    return false;
+  const auto& state  = Diplomacy();
+  const auto& target = active && state.atlases[kLegendBadgeStyle] ? (*active)[kLegendBadgeStyle] : state.native_legend;
+  if (&target != &state.native_legend && diplomacy::RewriteLegend(text, state.native_legend, target))
+    return true;
+  for (const auto& set : state.sets)
+    if (&set[kLegendBadgeStyle] != &target && diplomacy::RewriteLegend(text, set[kLegendBadgeStyle], target))
+      return true;
+  return false;
+}
+
 bool LanguageManager_Localize_Hook(auto original, LanguageManager* manager, Il2CppString*& translation, int32_t key,
                                    Il2CppString* category)
 {
@@ -135,21 +150,27 @@ bool LanguageManager_Localize_Hook(auto original, LanguageManager* manager, Il2C
   if (!localized || !translation || !active)
     return localized;
 
-  for (size_t i = 0; i < kDiplomacyMarkers.size(); ++i) {
-    const auto& marker = kDiplomacyMarkers[i];
-    if (std::ranges::find(marker.keys, static_cast<uint32_t>(key)) == marker.keys.end())
-      continue;
-    if (!il2cpp::Equals(category, "alliances"))
+  constexpr uint32_t kDiplomacySubtitle = 0xE886C386;
+  const bool         legend             = static_cast<uint32_t>(key) == kDiplomacySubtitle;
+  const auto&        markers            = diplomacy::kMarkers;
+  const auto         marker             = std::ranges::find_if(markers, [key](const auto& item) {
+    return std::ranges::find(item.keys, static_cast<uint32_t>(key)) != item.keys.end();
+  });
+  if ((!legend && marker == markers.end()) || !il2cpp::Equals(category, "alliances"))
+    return localized;
+
+  auto text = il2cpp::ToUtf8(translation);
+  if (legend) {
+    if (!RewriteDiplomacyLegend(text, active))
       return localized;
-    auto       text   = il2cpp::ToUtf8(translation);
-    const auto offset = text.find(marker.native_token);
+  } else {
+    const auto offset = text.find(marker->native_token);
     if (offset == std::string::npos)
       return localized;
-    text.replace(offset, marker.native_token.size(), (*active)[kSystemBadgeStyle][i]);
-    if (auto* updated = il2cpp::NewString(text))
-      il2cpp_gc_wbarrier_set_field(nullptr, reinterpret_cast<void**>(&translation), updated);
-    return localized;
+    text.replace(offset, marker->native_token.size(), (*active)[kSystemBadgeStyle][marker - markers.begin()]);
   }
+  if (auto* updated = il2cpp::NewString(text))
+    il2cpp_gc_wbarrier_set_field(nullptr, reinterpret_cast<void**>(&translation), updated);
   return localized;
 }
 
@@ -199,15 +220,15 @@ bool RewriteDiplomacyBadges(std::string& text, const DiplomacyTags* target)
 {
   const bool has_sprites = text.contains(kBadgeTagStart);
   bool       changed     = false;
-  for (size_t index = 0; index < kDiplomacyMarkers.size(); ++index) {
-    const auto native      = kDiplomacyMarkers[index].native_token;
+  for (size_t index = 0; index < diplomacy::kMarkers.size(); ++index) {
+    const auto native      = diplomacy::kMarkers[index].native_token;
     const auto replacement = target ? std::string_view{(*target)[index]} : native;
     if (target)
       changed |= ReplaceDiplomacyToken(text, native, replacement);
     if (has_sprites)
       for (const auto& set : Diplomacy().sets)
         for (const auto& tags : set)
-          if (&tags != target)
+          if (&tags != target && &tags != &set[kLegendBadgeStyle])
             changed |= ReplaceDiplomacyToken(text, tags[index], replacement);
   }
   return changed;
@@ -220,10 +241,94 @@ void TMP_Text_SetText_Hook(auto original, unity::TMP_Text* label, Il2CppString* 
     return original(label, value);
 
   auto text = il2cpp::ToUtf8(value);
-  if (RewriteDiplomacyBadges(text, active ? &(*active)[DiplomacyStyleFor(label)] : nullptr))
+  if (RewriteDiplomacyLegend(text, active)
+      || RewriteDiplomacyBadges(text, active ? &(*active)[DiplomacyStyleFor(label)] : nullptr))
     if (auto* replacement = il2cpp::NewString(text))
       value = replacement;
   original(label, value);
+}
+
+unity::Sprite* DiplomacySprite(AllianceDiplomacyStatus status)
+{
+  auto&       state  = Diplomacy();
+  const auto* active = state.active.load(std::memory_order_acquire);
+  const auto  marker = diplomacy::MarkerFor(status);
+  if (!active || marker == diplomacy::kMarkers.end())
+    return nullptr;
+
+  const size_t index =
+      (active - state.sets.data()) * diplomacy::kMarkers.size() + (marker - diplomacy::kMarkers.begin());
+  auto& sprite = state.sprites[index];
+  if (!unity::Alive(sprite.Get())) {
+    const auto        cell = kDiplomacyAtlasRects[index];
+    const unity::Rect rect{float(cell.x), float(cell.y), float(cell.width), float(cell.height)};
+    auto*             texture = state.texture.Get<unity::Texture2D>();
+    if (!unity::Alive(texture))
+      return nullptr;
+    sprite = il2cpp::GcHandle::Strong(unity::Sprite::Create(texture, rect, {0.5f, 0.5f}));
+  }
+  return sprite.Get<unity::Sprite>();
+}
+
+void ApplyDiplomacyIcon(ImageSelector* selector, AllianceDiplomacyStatus status)
+{
+  auto* image = unity::Alive(selector) ? selector->Target() : nullptr;
+  if (!unity::Alive(image))
+    return;
+
+  // ImageSelector loads the base sprite asynchronously. Only replace or clear our own override.
+  auto*      current = image->overrideSprite();
+  const bool ours =
+      current && std::ranges::any_of(Diplomacy().sprites, [current](const auto& s) { return s.Get() == current; });
+  if (!ours && current != image->sprite())
+    return;
+  auto* replacement = DiplomacySprite(status);
+  if (replacement != current && (replacement || ours))
+    image->SetOverrideSprite(replacement);
+}
+
+void RefreshDiplomacyRow(AllianceDiplomacyListItemWidget* row)
+{
+  auto* profile = row->Context();
+  ApplyDiplomacyIcon(row->DiplomacyIcon(), profile ? profile->DiplomacyStatus() : AllianceDiplomacyStatus::Neutral);
+}
+
+void RefreshDiplomacyPicker(AllianceDiplomacyStatusViewController* picker)
+{
+  auto* group   = picker->StatusItemGroup();
+  auto* toggles = unity::Alive(group) ? group->ToggleWidgets() : nullptr;
+  if (!toggles || toggles->size() != diplomacy::kMarkers.size() + 1)
+    return;
+  // The serialized array uses status values, independent of the buttons' visual order. Neutral stays native.
+  for (const auto& marker : diplomacy::kMarkers) {
+    auto* toggle = (*toggles)[static_cast<size_t>(marker.status)];
+    if (unity::Alive(toggle))
+      ApplyDiplomacyIcon(toggle->ActionIcon(), marker.status);
+  }
+}
+
+void AllianceDiplomacyListItemWidget_SetWidgetData_Hook(auto original, AllianceDiplomacyListItemWidget* _this)
+{
+  original(_this);
+  if (Diplomacy().active.load(std::memory_order_acquire))
+    RefreshDiplomacyRow(_this);
+}
+
+void AllianceDiplomacyStatusViewController_OnDidBindCanvasContext_Hook(auto                                   original,
+                                                                       AllianceDiplomacyStatusViewController* _this)
+{
+  original(_this);
+  if (Diplomacy().active.load(std::memory_order_acquire))
+    RefreshDiplomacyPicker(_this);
+}
+
+template <typename T> void RefreshDiplomacyWidgets(auto refresh)
+{
+  const il2cpp::GcHandle widgets = il2cpp::GcHandle::Strong(unity::FindObjectsOfType<T>(/*include_inactive=*/true));
+  if (auto* items = widgets.Get<il2cpp::Array<T*>>())
+    for (auto* widget : *items)
+      if (unity::Alive(widget))
+        refresh(widget);
 }
 
 void UpdateDiplomacyBadges()
@@ -240,16 +345,16 @@ void UpdateDiplomacyBadges()
     return;
   state.active.store(active, std::memory_order_release);
 
-  // Update labels already on screen and pooled labels that can be shown again without a new text assignment.
-  const auto labels = il2cpp::GcHandle::Strong(unity::FindObjectsOfType<unity::TMP_Text>(/*include_inactive=*/true));
-  if (auto* items = labels.Get<il2cpp::Array<unity::TMP_Text*>>())
-    for (auto* label : *items) {
-      if (!unity::Alive(label))
-        continue;
-      auto* value = label->Get<"text", Il2CppString*>();
-      if (MayContainDiplomacyBadge(value, active != nullptr))
-        label->Set<"text">(value);
-    }
+  // Refresh visible and pooled widgets only when the player switches icon sets.
+  if (state.widgets_installed) {
+    RefreshDiplomacyWidgets<AllianceDiplomacyListItemWidget>(RefreshDiplomacyRow);
+    RefreshDiplomacyWidgets<AllianceDiplomacyStatusViewController>(RefreshDiplomacyPicker);
+  }
+  RefreshDiplomacyWidgets<unity::TMP_Text>([active](unity::TMP_Text* label) {
+    auto* value = label->Get<"text", Il2CppString*>();
+    if (MayContainDiplomacyBadge(value, active != nullptr))
+      label->Set<"text">(value);
+  });
 }
 
 bool InstallDiplomacyMarkers()
@@ -263,7 +368,28 @@ bool InstallDiplomacyMarkers()
                   TMP_Text_SetText_Hook);
   return hooks.Commit();
 }
+
+// A missing override must never redirect all widgets through a diplomacy-specific hook.
+template <typename Owner> void* DiplomacyOverride(const char* name)
+{
+  auto method = Owner::Class::template Method<void()>(name);
+  return method && method.Info()->klass == Owner::Class::Raw() ? il2cpp::CheckedEntry(method) : nullptr;
+}
+
+bool InstallAllianceDiplomacyIcons()
+{
+  // The existing map and text hooks stay available if the game changes its diplomacy widgets.
+  il2cpp::HookSet hooks("AllianceDiplomacyIcons");
+  IL2CPP_STAGE_AT(hooks, DiplomacyOverride<AllianceDiplomacyListItemWidget>("SetWidgetData"),
+                  AllianceDiplomacyListItemWidget_SetWidgetData_Hook);
+  IL2CPP_STAGE_AT(hooks, DiplomacyOverride<AllianceDiplomacyStatusViewController>("OnDidBindCanvasContext"),
+                  AllianceDiplomacyStatusViewController_OnDidBindCanvasContext_Hook);
+  Diplomacy().widgets_installed = hooks.Commit();
+  return Diplomacy().widgets_installed;
+}
 } // namespace
 
 const Feature kDiplomacyMarkers{"DiplomacyMarkers", &Config::Patches::diplomacymarkerhooks, InstallDiplomacyMarkers,
                                 UpdateDiplomacyBadges};
+const Feature kAllianceDiplomacyIcons{"AllianceDiplomacyIcons", &Config::Patches::diplomacymarkerhooks,
+                                      InstallAllianceDiplomacyIcons};
