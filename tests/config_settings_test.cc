@@ -977,7 +977,20 @@ int main()
   Check(preview_log && !preview_log->Observe().state.known(), "preview logging requires its own installed feature");
   Enable("OfficerPreviewControls");
   Enable("Audio");
+  auto* cargo_log = Find<BooleanSetting>(catalog, "diagnostics.cargo");
+  Check(cargo_log && !cargo_log->Observe().state.known(), "cargo logging requires an installed cargo feature");
+  Enable("CargoIndicators");
+  features.back().frame_ready = false;
+  Check(cargo_log->SetFromUser(true, cargo_log->Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().diagnostics.cargo
+            && cargo_log->SetFromUser(false, cargo_log->Observe()).outcome == Outcome::AppliedVerified
+            && !Config::Get().diagnostics.cargo,
+        "panel and fleet logging can be toggled without the legacy counter");
+  features.pop_back();
   Enable("InstantCargo");
+  features.back().frame_ready = false;
+  Check(cargo_log->Observe().state.known(), "counter redraws can log without the selected-ship frame sampler");
+  features.back().frame_ready = true;
   const auto resets = cargo_log_resets;
   for (const char* key : {"graphics.ui_scale_logging", "graphics.officer_preview_logging", "audio.trace_events",
                           "diagnostics.cargo", "diagnostics.system_buffs"}) {
