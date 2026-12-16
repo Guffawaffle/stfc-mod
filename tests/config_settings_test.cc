@@ -1406,6 +1406,24 @@ int main()
   editor.reset();
 #endif
 
+  auto* icons = Find<ChoiceSetting>(catalog, "ui.diplomacy_icons");
+  Check(icons && !icons->multiple() && !icons->state().Observe().state.known(),
+        "Diplomacy icons require the marker hooks");
+  Enable("DiplomacyMarkers");
+  Check(icons->labels() == std::vector<std::string>{"Game symbols", "Round badges", "Abaldron's Icons"}
+            && icons->state().Observe().state.value == 2,
+        "Diplomacy icons default to Abaldron's Icons");
+  constexpr std::array icon_names{"native", "round", "abaldron"};
+  for (int index : {0, 2, 1})
+    Check(icons->state().SetFromUser(index, icons->state().Observe()).outcome == Outcome::AppliedVerified
+              && icons->state().Observe().state.value == index
+              && std::get<std::string>(saved.at("ui.diplomacy_icons")) == icon_names[index],
+          "Each diplomacy style applies live and saves its canonical name");
+  Check(icons->state().Reset(icons->state().Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().ui.diplomacy_icons == DiplomacyIcons::kAbaldron
+            && std::get<std::string>(saved.at("ui.diplomacy_icons")) == "abaldron",
+        "Use Default restores and saves Abaldron's Icons");
+
   mission_hud::available = true;
   for (const auto* key : {"ui.hud_q_trials", "ui.hud_field_training", "ui.hud_outposts", "ui.hud_missions"}) {
     auto* button = Find<ChoiceSetting>(catalog, key);

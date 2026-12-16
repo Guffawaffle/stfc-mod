@@ -159,6 +159,12 @@ constexpr Choice<MissionHudVisibility> kHudVisibility[] = {
     {"", MissionHudVisibility::kAuto},
 };
 
+constexpr Choice<DiplomacyIcons> kDiplomacyIcons[] = {
+    {"native", DiplomacyIcons::kNative},
+    {"round", DiplomacyIcons::kRound},
+    {"abaldron", DiplomacyIcons::kAbaldron},
+};
+
 constexpr Choice<InstantWarpConfirmation> kInstantWarpConfirmation[] = {
     {"none", InstantWarpConfirmation::kNone},  {"warp", InstantWarpConfirmation::kWarp},
     {"jump", InstantWarpConfirmation::kJump},  {"left", InstantWarpConfirmation::kWarp},
@@ -1131,7 +1137,11 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "allow_officer_preset_reordering", u.allow_officer_preset_reordering);
   r.Read("ui", "battle_log_summary_preview", u.battle_log_summary_preview);
   r.Read("ui", "system_player_ship_counter", u.system_player_ship_counter);
-  r.Read("ui", "round_diplomacy_badges", u.round_diplomacy_badges);
+  // Preserve the former toggle until the player chooses an icon set.
+  if (!r.Node("ui", "diplomacy_icons"))
+    if (auto round = r.Node("ui", "round_diplomacy_badges").value<bool>())
+      u.diplomacy_icons = *round ? DiplomacyIcons::kRound : DiplomacyIcons::kNative;
+  r.Choose("ui", "diplomacy_icons", u.diplomacy_icons, kDiplomacyIcons);
   r.Read("ui", "hyperthermic_decay_tracker", u.hyperthermic_decay_tracker);
   r.Read("ui", "mantis_buff_tracker", u.mantis_buff_tracker);
   r.Read("ui", "auto_open_bulk_claim_flyout", u.auto_open_bulk_claim_flyout);

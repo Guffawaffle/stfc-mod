@@ -103,6 +103,12 @@ enum class InstantWarpConfirmation {
   kJump,
 };
 
+enum class DiplomacyIcons {
+  kNative,
+  kRound,
+  kAbaldron,
+};
+
 enum class FleetLabelDetail {
   kNative,
   kExpanded,
@@ -357,7 +363,7 @@ public:
     bool allow_officer_preset_reordering = true;
     // Only player ships received by this client for the viewed system are counted.
     bool system_player_ship_counter = true;
-    bool round_diplomacy_badges      = true;
+    DiplomacyIcons diplomacy_icons = DiplomacyIcons::kAbaldron;
     bool hyperthermic_decay_tracker = true;
     bool mantis_buff_tracker        = true;
     // The optional private native product reads this live, including teardown.

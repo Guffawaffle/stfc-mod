@@ -1,4 +1,4 @@
-// [ui].round_diplomacy_badges switches between the original alliance symbols and round badges.
+// [ui].diplomacy_icons selects the game's alliance symbols, round badges or Abaldron's Icons.
 #include "features.h"
 #include "game/galaxy.h"
 #include "game/ui.h"
@@ -23,25 +23,16 @@ struct BadgeLayout {
   float            center_height;
 };
 
-enum DiplomacyBadgeStyle : size_t { kSystemBadgeStyle, kGalaxyBadgeStyle, kSystemCardBadgeStyle, kNativeBadgeStyle };
+enum DiplomacyBadgeStyle : size_t { kSystemBadgeStyle, kGalaxyBadgeStyle, kSystemCardBadgeStyle, kBadgeStyleCount };
 
 // System badges align with level digits. Galaxy labels and the selected system card have different bars.
-constexpr std::array<BadgeLayout, kNativeBadgeStyle>      kDiplomacyBadgeLayouts{{
+constexpr std::array<BadgeLayout, kBadgeStyleCount> kDiplomacyBadgeLayouts{{
     {"STFC_DIPLOMACY_BADGES", 1.45f, 0.4875f},
     {"STFC_DIPLOMACY_GALAXY", 1.68f, 0.13f},
     {"STFC_DIPLOMACY_SYSTEM_CARD", 1.45f, 0.05f},
 }};
-constexpr std::string_view                                kBadgeTagStart     = "<sprite=\"STFC_DIPLOMACY_";
-constexpr std::string_view                                kBadgeTagEnd       = " tint=0>";
-constexpr int32_t                                         kDiplomacyTileSize = 96;
-constexpr std::array<unity::inline_sprites::GlyphRect, 6> kDiplomacyAtlasRects{{
-    {0, 96, 96, 96},
-    {96, 96, 96, 96},
-    {192, 96, 96, 96},
-    {0, 0, 96, 96},
-    {96, 0, 96, 96},
-    {192, 0, 96, 96},
-}};
+constexpr std::string_view                          kBadgeTagStart = "<sprite=\"STFC_DIPLOMACY_";
+constexpr std::string_view                          kBadgeTagEnd   = " tint=0>";
 
 struct DiplomacyMarker {
   // Client 281: standalone status and alliance tag entries in the alliances category.
@@ -58,6 +49,19 @@ constexpr std::array<DiplomacyMarker, 6> kDiplomacyMarkers{{
     {{0x3D409DE1, 0x1D8A76B1}, "<color=#ff8080>\xE2\x87\x9F</color>"}, // Enemy
 }};
 
+// Each set occupies two rows of the same texture. TMP counts pixels from the bottom left.
+constexpr int32_t kDiplomacyTileSize   = 96;
+constexpr int32_t kDiplomacyColumns    = 3;
+constexpr int32_t kDiplomacyRows       = 4;
+constexpr auto    kDiplomacyAtlasRects = [] {
+  std::array<unity::inline_sprites::GlyphRect, kDiplomacyColumns * kDiplomacyRows> rects{};
+  for (int32_t i = 0; i < kDiplomacyColumns * kDiplomacyRows; ++i)
+    rects[i] = {(i % kDiplomacyColumns) * kDiplomacyTileSize,
+                (kDiplomacyRows - 1 - i / kDiplomacyColumns) * kDiplomacyTileSize, kDiplomacyTileSize,
+                kDiplomacyTileSize};
+  return rects;
+}();
+
 std::string DiplomacyBadgeTag(std::string_view atlas_name, size_t index)
 {
   std::string tag = "<sprite=\"";
@@ -68,18 +72,23 @@ std::string DiplomacyBadgeTag(std::string_view atlas_name, size_t index)
   return tag;
 }
 
+using DiplomacyTags   = std::array<std::string, kDiplomacyMarkers.size()>;
+using DiplomacyTagSet = std::array<DiplomacyTags, kBadgeStyleCount>;
+
 struct DiplomacyState {
   DiplomacyState()
   {
-    for (size_t style = 0; style < kDiplomacyBadgeLayouts.size(); ++style)
-      for (size_t index = 0; index < kDiplomacyMarkers.size(); ++index)
-        tags[style][index] = DiplomacyBadgeTag(kDiplomacyBadgeLayouts[style].atlas_name, index);
+    for (size_t set = 0; set < sets.size(); ++set)
+      for (size_t style = 0; style < kDiplomacyBadgeLayouts.size(); ++style)
+        for (size_t index = 0; index < kDiplomacyMarkers.size(); ++index)
+          sets[set][style][index] =
+              DiplomacyBadgeTag(kDiplomacyBadgeLayouts[style].atlas_name, set * kDiplomacyMarkers.size() + index);
   }
 
-  std::array<std::array<std::string, kDiplomacyMarkers.size()>, kDiplomacyBadgeLayouts.size()> tags;
-  std::array<il2cpp::GcHandle, kDiplomacyBadgeLayouts.size()>                                  atlases;
-  std::atomic<bool>                                                                            enabled{false};
-  bool                                                                                         atlas_attempted = false;
+  std::array<DiplomacyTagSet, 2>                 sets;
+  std::array<il2cpp::GcHandle, kBadgeStyleCount> atlases;
+  std::atomic<const DiplomacyTagSet*>            active{nullptr};
+  bool                                           atlas_attempted = false;
 };
 
 DiplomacyState& Diplomacy()
@@ -99,8 +108,8 @@ void PrepareDiplomacyAtlas()
   auto texture =
       il2cpp::GcHandle::Strong(unity::Texture2D::Decode(g_embeddedDiplomacyMarkers, g_embeddedDiplomacyMarkers_SIZE));
   auto* atlas_texture = texture.Get<unity::Texture2D>();
-  if (!unity::Alive(atlas_texture) || atlas_texture->width() != 3 * kDiplomacyTileSize
-      || atlas_texture->height() != 2 * kDiplomacyTileSize) {
+  if (!unity::Alive(atlas_texture) || atlas_texture->width() != kDiplomacyColumns * kDiplomacyTileSize
+      || atlas_texture->height() != kDiplomacyRows * kDiplomacyTileSize) {
     spdlog::warn("[DiplomacyMarkers] Could not load the badge texture");
     return;
   }
@@ -122,8 +131,8 @@ bool LanguageManager_Localize_Hook(auto original, LanguageManager* manager, Il2C
                                    Il2CppString* category)
 {
   const bool  localized = original(manager, translation, key, category);
-  const auto& state     = Diplomacy();
-  if (!localized || !translation || !state.enabled.load(std::memory_order_acquire))
+  const auto* active    = Diplomacy().active.load(std::memory_order_acquire);
+  if (!localized || !translation || !active)
     return localized;
 
   for (size_t i = 0; i < kDiplomacyMarkers.size(); ++i) {
@@ -136,7 +145,7 @@ bool LanguageManager_Localize_Hook(auto original, LanguageManager* manager, Il2C
     const auto offset = text.find(marker.native_token);
     if (offset == std::string::npos)
       return localized;
-    text.replace(offset, marker.native_token.size(), state.tags[kSystemBadgeStyle][i]);
+    text.replace(offset, marker.native_token.size(), (*active)[kSystemBadgeStyle][i]);
     if (auto* updated = il2cpp::NewString(text))
       il2cpp_gc_wbarrier_set_field(nullptr, reinterpret_cast<void**>(&translation), updated);
     return localized;
@@ -166,10 +175,8 @@ template <typename T> bool DiplomacyLabelUnder(unity::TMP_Text* label)
   return owner && owner->Is<T>();
 }
 
-DiplomacyBadgeStyle DiplomacyStyleFor(unity::TMP_Text* label, bool enabled)
+DiplomacyBadgeStyle DiplomacyStyleFor(unity::TMP_Text* label)
 {
-  if (!enabled)
-    return kNativeBadgeStyle;
   const auto& atlases = Diplomacy().atlases;
   if (atlases[kSystemCardBadgeStyle] && DiplomacyLabelUnder<StarNodeObjectViewerWidget>(label))
     return kSystemCardBadgeStyle;
@@ -188,30 +195,32 @@ bool ReplaceDiplomacyToken(std::string& text, std::string_view from, std::string
   return changed;
 }
 
-bool RewriteDiplomacyBadges(std::string& text, DiplomacyBadgeStyle target)
+bool RewriteDiplomacyBadges(std::string& text, const DiplomacyTags* target)
 {
-  const auto& tags    = Diplomacy().tags;
-  bool        changed = false;
+  const bool has_sprites = text.contains(kBadgeTagStart);
+  bool       changed     = false;
   for (size_t index = 0; index < kDiplomacyMarkers.size(); ++index) {
     const auto native      = kDiplomacyMarkers[index].native_token;
-    const auto replacement = target == kNativeBadgeStyle ? native : std::string_view{tags[target][index]};
-    if (target != kNativeBadgeStyle)
+    const auto replacement = target ? std::string_view{(*target)[index]} : native;
+    if (target)
       changed |= ReplaceDiplomacyToken(text, native, replacement);
-    for (size_t style = 0; style < tags.size(); ++style)
-      if (style != target)
-        changed |= ReplaceDiplomacyToken(text, tags[style][index], replacement);
+    if (has_sprites)
+      for (const auto& set : Diplomacy().sets)
+        for (const auto& tags : set)
+          if (&tags != target)
+            changed |= ReplaceDiplomacyToken(text, tags[index], replacement);
   }
   return changed;
 }
 
 void TMP_Text_SetText_Hook(auto original, unity::TMP_Text* label, Il2CppString* value)
 {
-  const bool enabled = Diplomacy().enabled.load(std::memory_order_acquire);
-  if (!MayContainDiplomacyBadge(value, enabled))
+  const auto* active = Diplomacy().active.load(std::memory_order_acquire);
+  if (!MayContainDiplomacyBadge(value, active != nullptr))
     return original(label, value);
 
   auto text = il2cpp::ToUtf8(value);
-  if (RewriteDiplomacyBadges(text, DiplomacyStyleFor(label, enabled)))
+  if (RewriteDiplomacyBadges(text, active ? &(*active)[DiplomacyStyleFor(label)] : nullptr))
     if (auto* replacement = il2cpp::NewString(text))
       value = replacement;
   original(label, value);
@@ -219,14 +228,17 @@ void TMP_Text_SetText_Hook(auto original, unity::TMP_Text* label, Il2CppString* 
 
 void UpdateDiplomacyBadges()
 {
-  auto&      state  = Diplomacy();
-  const bool wanted = Config::Get().ui.round_diplomacy_badges;
-  if (wanted && !state.atlas_attempted)
+  auto&                  state  = Diplomacy();
+  const auto             icons  = Config::Get().ui.diplomacy_icons;
+  const DiplomacyTagSet* active = nullptr;
+  if (icons != DiplomacyIcons::kNative) {
     PrepareDiplomacyAtlas();
-  const bool enabled = wanted && static_cast<bool>(state.atlases[kSystemBadgeStyle]);
-  if (enabled == state.enabled.load(std::memory_order_relaxed))
+    if (state.atlases[kSystemBadgeStyle])
+      active = &state.sets[icons == DiplomacyIcons::kAbaldron ? 1 : 0];
+  }
+  if (active == state.active.load(std::memory_order_relaxed))
     return;
-  state.enabled.store(enabled, std::memory_order_release);
+  state.active.store(active, std::memory_order_release);
 
   // Update labels already on screen and pooled labels that can be shown again without a new text assignment.
   const auto labels = il2cpp::GcHandle::Strong(unity::FindObjectsOfType<unity::TMP_Text>(/*include_inactive=*/true));
@@ -235,7 +247,7 @@ void UpdateDiplomacyBadges()
       if (!unity::Alive(label))
         continue;
       auto* value = label->Get<"text", Il2CppString*>();
-      if (MayContainDiplomacyBadge(value, enabled))
+      if (MayContainDiplomacyBadge(value, active != nullptr))
         label->Set<"text">(value);
     }
 }
