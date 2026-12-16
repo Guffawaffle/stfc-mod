@@ -1290,6 +1290,25 @@ void StreamerPrivacySettings()
   }
 }
 
+void DiplomacyIconSettings()
+{
+  auto check = [](const toml::table& ui, DiplomacyIcons expected, std::string_view name) {
+    toml::table effective;
+    const auto  config = Config::Parse(toml::table{{"ui", ui}}, effective, false);
+    Check(config->ui.diplomacy_icons == expected && effective["ui"]["diplomacy_icons"].value<std::string>() == name
+              && !effective["ui"]["round_diplomacy_badges"],
+          "Diplomacy choices take precedence over the legacy toggle and report only their canonical value");
+  };
+  check({}, DiplomacyIcons::kAbaldron, "abaldron");
+  check(toml::table{{"round_diplomacy_badges", false}}, DiplomacyIcons::kNative, "native");
+  check(toml::table{{"round_diplomacy_badges", true}}, DiplomacyIcons::kRound, "round");
+  check(toml::table{{"round_diplomacy_badges", false}, {"diplomacy_icons", "Abaldron"}}, DiplomacyIcons::kAbaldron,
+        "abaldron");
+  check(toml::table{{"diplomacy_icons", "native"}}, DiplomacyIcons::kNative, "native");
+  check(toml::table{{"diplomacy_icons", "round"}}, DiplomacyIcons::kRound, "round");
+  check(toml::table{{"diplomacy_icons", "unknown"}}, DiplomacyIcons::kAbaldron, "abaldron");
+}
+
 // Settings that were renamed still read their old names, and the new name wins when both are set.
 void RenamedSettings()
 {
@@ -1955,6 +1974,7 @@ int main()
   FrozenSettingsDefaults();
   PanGlideLimits();
   StreamerPrivacySettings();
+  DiplomacyIconSettings();
   RenamedSettings();
   ParseDoesNotActivateSettings();
   LegacySyncTargets();

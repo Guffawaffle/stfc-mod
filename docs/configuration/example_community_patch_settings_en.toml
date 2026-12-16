@@ -463,7 +463,7 @@ cosmeticsorthooks = true
 
 # Enable per-faction bulk claiming for Daily Goals
 dailyfactionbulkclaimhooks = true
-# Enable the diplomacy badge hooks. Use [ui].round_diplomacy_badges to switch styles while playing.
+# Enable the diplomacy badge hooks. Use [ui].diplomacy_icons to switch styles while playing.
 diplomacymarkerhooks = true
 doubleclickassignshiphooks = true
 
@@ -932,8 +932,10 @@ zoom_reset = "="
 
 [ui]
 
-# Use round alliance diplomacy badges on maps and system cards. Turn off to restore the original symbols.
-round_diplomacy_badges = true
+# Alliance markers on maps and system cards default to Abaldron's Icons.
+# Use "native" for game symbols or "round" for the original round badges.
+# If this key is absent, an existing round_diplomacy_badges toggle still applies.
+diplomacy_icons = "abaldron"
 # Apply the selected Streamer Mode privacy protections. Applies live.
 streamer_mode = false
 # Hide your displayed Player ID. Copy still uses the real ID.

@@ -777,8 +777,16 @@ void RegisterConfigSettings(PageCatalog& catalog)
         "Resize one scenery layer in System View to extend its coverage when zoomed far out. The affected layer "
         "varies by system. 1.0× uses the game's size and 2.0× doubles it.",
         "multiplier", .1f, 4, 4, .1f);
-  BOOL("interface", ui, round_diplomacy_badges, "Round diplomacy badges", Owner("DiplomacyMarkers", true), Live,
-       "Use round alliance markers. Turn off to restore the original symbols.");
+  Choice(
+      catalog, "community_mod.interface", "ui", "diplomacy_icons", "Diplomacy icons",
+      int(Defaults().ui.diplomacy_icons), [] { return int(Config::Get().ui.diplomacy_icons); },
+      [](int value) {
+        Config::Get().ui.diplomacy_icons = static_cast<DiplomacyIcons>(value);
+        return true;
+      },
+      Owner("DiplomacyMarkers", true), Timing::Live,
+      "Choose alliance markers for System and Galaxy maps and system cards.",
+      {"Game symbols", "Round badges", "Abaldron's Icons"}, {"native", "round", "abaldron"});
   BOOL("interface", ui, new_cosmetics_first, "New cosmetics first", Owner("NewCosmeticsFirst"), Live,
        "List new avatars, frames and player titles first. Reopen Avatars to see the new order.");
 #if _WIN32
