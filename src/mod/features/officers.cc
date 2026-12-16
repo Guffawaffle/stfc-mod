@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "features/features.h"
+#include "features/ship_officer_layout.h"
 #include "officer_sort_compare.h"
 
 #include "game/officers.h"
@@ -21,6 +22,7 @@
 #include <array>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -701,28 +703,30 @@ struct FleetBelowDeckRow {
   // What the mod moved, and where it was.
   struct Moved {
     il2cpp::GcHandle rect;
-    unity::Vector2   position;
+    unity::Vector2   native;
+    unity::Vector2   shifted;
   };
 
   il2cpp::GcHandle              widget;
   il2cpp::GcHandle              holder;
   std::vector<il2cpp::GcHandle> tiles;
   std::vector<Moved>            moved;
-  // The fleet and seats the row shows, held weakly, so a refresh that changes neither keeps it.
+  // A dock can keep the same fleet object and crew when the ship changes.
   il2cpp::GcHandle           fleet;
   std::vector<BelowDeckSeat> seats;
   // Laid out for them, with or without a row: a hull with no below decks seats has none.
-  bool    placed        = false;
-  int32_t settle_frames = 0;
-  int32_t start_frames  = 0;
+  bool                   placed       = false;
+  int32_t                start_frames = 0;
+  ShipOfficerLayout      layout;
+  std::optional<int64_t> ship_id;
 
   FleetOfficersWidget* Widget() const
   { return widget.Get<FleetOfficersWidget>(); }
   // Shows `seats` of `fleet_data`, or is about to.
-  bool Shows(FleetPlayerData* fleet_data, const std::vector<BelowDeckSeat>& now) const
+  bool Shows(FleetPlayerData* fleet_data, std::optional<int64_t> ship, const std::vector<BelowDeckSeat>& now) const
   {
-    const bool made = placed || settle_frames > 0 || start_frames > 0;
-    return made && fleet_data && fleet.Get<FleetPlayerData>() == fleet_data && seats == now;
+    return (placed || layout.Pending()) && fleet_data && fleet.Get<FleetPlayerData>() == fleet_data
+           && (!ship_id || !ship || ship_id == ship) && seats == now;
   }
   // The row only; what was moved stays, so a new crew does not make the screen jump.
   void ClearOfficers()
@@ -732,15 +736,21 @@ struct FleetBelowDeckRow {
     tiles.clear();
     fleet.Reset();
     seats.clear();
-    placed        = false;
-    settle_frames = start_frames = 0;
+    ship_id.reset();
+    layout       = {};
+    placed       = false;
+    start_frames = 0;
   }
-  // Puts back what was moved.
-  void Restore()
+  // Measure at native positions. Reapply the last layout between samples without rereading the restore points.
+  void SetPositions(bool shifted) const
   {
     for (const auto& each : moved)
       if (auto* rect = each.rect.Get<unity::RectTransform>(); unity::Alive(rect))
-        rect->SetAnchoredPosition(each.position);
+        rect->SetAnchoredPosition(shifted ? each.shifted : each.native);
+  }
+  void Restore()
+  {
+    SetPositions(false);
     moved.clear();
   }
   void Clear()
@@ -752,9 +762,8 @@ struct FleetBelowDeckRow {
 std::vector<FleetBelowDeckRow> fleet_below_deck_rows;
 
 // The fleet's below decks seats.
-std::vector<BelowDeckSeat> FleetBelowDeckSeats(FleetOfficersWidget* widget)
+std::vector<BelowDeckSeat> FleetBelowDeckSeats(FleetPlayerData* fleet)
 {
-  auto* fleet = widget->Context();
   return fleet ? BelowDeckSeats(fleet->FleetOfficersWithLockedCrew(), fleet->Hull(), fleet->Level())
                : std::vector<BelowDeckSeat>{};
 }
@@ -791,11 +800,12 @@ void FleetBelowDeckMove(FleetBelowDeckRow& row, unity::RectTransform* rect, unit
   auto* parent = rect->parent();
   if (!parent)
     return;
-  const auto from  = parent->InverseTransformPoint(space->TransformPoint({0, 0, 0}));
-  const auto to    = parent->InverseTransformPoint(space->TransformPoint({delta.x, delta.y, 0}));
-  const auto start = rect->anchoredPosition();
-  row.moved.push_back({il2cpp::GcHandle::Weak(rect), start});
-  rect->SetAnchoredPosition({start.x + to.x - from.x, start.y + to.y - from.y});
+  const auto           from  = parent->InverseTransformPoint(space->TransformPoint({0, 0, 0}));
+  const auto           to    = parent->InverseTransformPoint(space->TransformPoint({delta.x, delta.y, 0}));
+  const auto           start = rect->anchoredPosition();
+  const unity::Vector2 shifted{start.x + to.x - from.x, start.y + to.y - from.y};
+  row.moved.push_back({il2cpp::GcHandle::Weak(rect), start, shifted});
+  rect->SetAnchoredPosition(shifted);
 }
 
 // An area in the officers widget's space.
@@ -822,17 +832,42 @@ struct FleetBelowDeckArea {
 
 // Lays the screen out again and adds the row with a copy of a bridge officer's tile for each below decks seat.
 // Everything is measured in the officers widget's own space, since the tiles may be scaled on the way to it. The
-// copies are bound once they have started. Null when done or not needed, otherwise what failed.
+// copies are bound once they have started. Null on success or while waiting for another measurement.
 const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
 {
-  // Measured from where the game put things.
-  row.Restore();
   // Other screens show the same widget, laid out their own way; only the ship screen's is changed.
   auto* screen = FleetBelowDeckScreen(widget);
-  if (!screen)
+  if (!screen) {
+    row.Restore();
     return nullptr;
-  const auto seats = FleetBelowDeckSeats(widget);
-  auto*      space = BelowDeckRectOf(widget);
+  }
+  // Hidden screens can return without another SetWidgetData. Only probe readiness until then.
+  const auto active = unity::TryActiveAndEnabled(screen);
+  if (!active)
+    return row.layout.RetryMissing() ? nullptr : "the ship screen state could not be read";
+  if (!active.value) {
+    row.layout.WaitForScreen();
+    return nullptr;
+  }
+  auto* canvas = CanvasController::Of(screen);
+  if (!unity::Alive(canvas))
+    return row.layout.RetryMissing() ? nullptr : "the ship screen has no canvas";
+  const auto visible = canvas->TryCall<"get_Visible", bool>();
+  const auto moving  = canvas->TryCall<"get_InTransition", bool>();
+  if (!visible || !moving)
+    return row.layout.RetryMissing() ? nullptr : "the ship screen visibility could not be read";
+  if (!visible.value || moving.value) {
+    row.layout.WaitForScreen();
+    return nullptr;
+  }
+
+  // Measured from where the game put things.
+  row.SetPositions(false);
+  auto wait = [&]() -> const char* {
+    row.SetPositions(true);
+    return nullptr;
+  };
+  auto* space = BelowDeckRectOf(widget);
   // A bridge officer's tile, not the captain's, whose frame marks the captain.
   auto* source = widget->leftOfficerTile();
   auto* root   = BelowDeckRectOf(screen);
@@ -856,17 +891,7 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
     }
   }
   if (width <= 1 || height <= 1 || source_size.x <= 1)
-    return nullptr;
-  // The tech slots, whether or not they are shown, so every ship lines up alike.
-  FleetBelowDeckArea tech;
-  for (auto* slot : {screen->forbiddenTechSlot(), screen->chaosTechSlot()}) {
-    auto* rect = unity::Alive(slot) ? BelowDeckRectOf(slot) : nullptr;
-    if (!rect)
-      continue;
-    const auto corners = FleetBelowDeckCorners(rect, space);
-    if (corners.second.x - corners.first.x > 1)
-      tech.Add(corners);
-  }
+    return row.layout.RetryMissing() ? wait() : "the bridge tiles have no size";
 
   // The action buttons, whatever they say: the row of buttons wider than a tile nearest under the bridge tiles. The
   // action bar's widget sits high in the screen, so most of the screen's buttons are under it.
@@ -894,17 +919,44 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
   for (const auto& corners : button_corners)
     if (corners.second.y >= row_top - 1)
       button_row.Add(corners);
-  static bool reported_buttons = false;
-  if (button_row.Empty() && !std::exchange(reported_buttons, true))
-    spdlog::warn("[LowerDecks] the ship screen's officers are not centred over its buttons: none found");
+  // A single bad measurement would be kept for the lifetime of this crew. Confirm the proposed
+  // shift on the next frame and never move an on-screen bridge past the edge of its canvas.
+  std::optional<float> shift;
+  if (!button_row.Empty()) {
+    if (auto* bounds = BelowDeckRectOf(canvas)) {
+      const float x       = (button_row.left + button_row.right - bridge.left - bridge.right) / 2;
+      const auto [lo, hi] = FleetBelowDeckCorners(bounds, space);
+      if (ShipOfficerLayout::FitsCanvas(bridge.left + x, bridge.right + x, lo.x, hi.x))
+        shift = x;
+    }
+  }
+  const auto decision = row.layout.Measure(shift);
+  if (decision == ShipOfficerLayout::Decision::Wait)
+    return wait();
+  if (decision == ShipOfficerLayout::Decision::KeepNative) {
+    static bool reported_buttons = false;
+    if (!std::exchange(reported_buttons, true))
+      spdlog::warn("[LowerDecks] no stable action button row on the ship screen; keeping the bridge in place");
+  }
+
+  // The tech slots, whether or not they are shown, so every ship lines up alike.
+  FleetBelowDeckArea tech;
+  for (auto* slot : {screen->forbiddenTechSlot(), screen->chaosTechSlot()}) {
+    auto* rect = unity::Alive(slot) ? BelowDeckRectOf(slot) : nullptr;
+    if (!rect)
+      continue;
+    const auto corners = FleetBelowDeckCorners(rect, space);
+    if (corners.second.x - corners.first.x > 1)
+      tech.Add(corners);
+  }
 
   // The bridge tiles centred over the buttons; the tech slots a gap to their right; both up by the row's height.
+  const auto  seats      = FleetBelowDeckSeats(widget->Context());
+  const float bridge_x   = decision == ShipOfficerLayout::Decision::Center ? *shift : 0;
   const float row_gap    = height * kFleetRowGap;
   const float row_height = height * kBelowDeckTileScale + row_gap;
   const float up         = seats.empty() ? 0 : row_height;
-  const float bridge_x =
-      button_row.Empty() ? 0 : (button_row.left + button_row.right) / 2 - (bridge.left + bridge.right) / 2;
-  const float tech_x = tech.Empty() ? 0 : bridge.right + bridge_x + width * kFleetTechGap - tech.left;
+  const float tech_x     = tech.Empty() ? 0 : bridge.right + bridge_x + width * kFleetTechGap - tech.left;
 
   // What moves: the officers widget, the tech slots, and whatever else the screen draws within the bridge's or the
   // tech's area and not under a button, such as the captain's marker under the captain's tile and the officers'
@@ -931,6 +983,7 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
     else if (!tech.Empty() && tech.Holds(corners, margin_x, margin_y))
       group.push_back({rect, {tech_x, up}});
   }
+  row.moved.clear();
   size_t extra = 0;
   for (size_t i = 0; i < group.size(); ++i) {
     auto* rect   = group[i].first;
@@ -986,7 +1039,7 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
 // seat's tile is bound to no officer, as the game's own empty seats are.
 void BindFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
 {
-  const auto seats    = FleetBelowDeckSeats(widget);
+  const auto seats    = FleetBelowDeckSeats(widget->Context());
   auto*      source   = widget->leftOfficerTile();
   auto*      provider = unity::Alive(source) ? source->DataProvider() : nullptr;
   auto*      screen   = FleetBelowDeckScreen(widget);
@@ -1017,13 +1070,13 @@ void FleetBelowDecksFrame(bool enabled)
   std::erase_if(fleet_below_deck_rows, [](const FleetBelowDeckRow& row) { return !unity::Alive(row.Widget()); });
   for (auto& row : fleet_below_deck_rows) {
     auto* widget = row.Widget();
-    if (row.settle_frames > 0 && --row.settle_frames == 0) {
+    if (row.layout.Due()) {
       if (const char* failure = AddFleetBelowDeckRow(row, widget)) {
         row.Clear();
         static bool warned = false;
         if (!std::exchange(warned, true))
           spdlog::warn("[LowerDecks] below decks officers not shown on the ship screen: {}", failure);
-      } else {
+      } else if (!row.layout.Pending()) {
         row.placed = true;
         if (!row.tiles.empty())
           row.start_frames = kBelowDeckStartFrames;
@@ -1044,16 +1097,21 @@ void FleetOfficersWidget_SetWidgetData_Hook(auto original, FleetOfficersWidget* 
   }
   // The screen binds the widget again for any change to the ship: each second of a repair's countdown, and every
   // frame for some repairs. The row stays unless the ship or its seats changed, since it takes frames to make again.
-  auto*      fleet = _this->Context();
-  const auto seats = FleetBelowDeckSeats(_this);
-  if (!Config::Get().ui.lower_decks || !row->Shows(fleet, seats)) {
+  if (!Config::Get().ui.lower_decks) {
     row->ClearOfficers();
-    if (Config::Get().ui.lower_decks) {
-      row->fleet         = il2cpp::GcHandle::Weak(fleet);
-      row->seats         = seats;
-      row->settle_frames = kBelowDeckSettleFrames;
-    }
+    return;
   }
+  auto*      fleet = _this->Context();
+  const auto ship  = fleet ? fleet->ShipInstanceId() : std::nullopt;
+  const auto seats = FleetBelowDeckSeats(fleet);
+  if (!row->Shows(fleet, ship, seats)) {
+    row->ClearOfficers();
+    row->fleet = il2cpp::GcHandle::Weak(fleet);
+    row->seats = seats;
+    row->layout.Begin();
+  }
+  if (ship)
+    row->ship_id = ship;
 }
 
 void LowerDecksFrame()
