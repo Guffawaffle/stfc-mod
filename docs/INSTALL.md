@@ -194,10 +194,15 @@ In Finder, press `Command-Shift-G` and enter:
 ```
 
 This works even when Finder hides `Library`.
-If Quick Launch says **Choose a game in Profiles**, open **Profiles → Play**,
-select your ordinary game and use **Choose Game…**. For **Profile game unavailable**,
-restore the app at the path shown for that profile and choose **Refresh**.
-See [Mac game selection](PROFILES_LAUNCHER.md#choose-a-game-app-on-macos).
+
+### Find a missing game on macOS
+
+If Quick Launch says **Game unavailable**, open **Profiles → Play** and select
+the affected profile. If you see **Missing game**, restore the app to its
+original location and choose **Refresh**. Otherwise install or repair the game
+in Xsolla and choose **Refresh**.
+For **Default**, you can also [return to the Xsolla game](PROFILES_LAUNCHER.md#game-apps-on-macos).
+
 For **Game build unknown** or **Game not installed**, check the managed game
 in Xsolla and repair it there if needed, then reopen the mod launcher.
 

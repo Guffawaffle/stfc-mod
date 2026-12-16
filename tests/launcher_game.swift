@@ -34,38 +34,46 @@ struct LauncherGameTests {
     let retry = try LauncherGame.reserveOrdinary(in: ordinary)
     precondition(retry != nil)
     try retry?.close()
+
     precondition(LauncherGame.ordinary(installed: managed, defaults: defaults)?.app == managed)
-    precondition(LauncherGame.setOrdinary(LauncherGame(custom), installed: nil, defaults: defaults)?.app == custom)
-    precondition(LauncherGame.setOrdinary(nil, installed: nil, defaults: defaults) == nil)
+
+    // Seed the exact preference and catalog paths written by RC.3.
+    let key = "launcher.ordinaryGameApp"
+    let saved = custom.path + "/Contents/MacOS"
+    defaults.set(custom.path, forKey: key)
     let reopened = UserDefaults(suiteName: suite)!
-    let chosen = LauncherGame.ordinary(installed: nil, defaults: reopened)!
-    precondition(chosen.app == custom)
+    precondition(LauncherGame.ordinary(installed: nil, defaults: reopened)?.app == custom)
+    precondition(LauncherGame.resetOrdinary(installed: nil, defaults: defaults) == nil)
+    precondition(defaults.string(forKey: key) == custom.path)
+
+    // New and legacy unbound profiles use Xsolla even with a custom Default.
     precondition(LauncherGame.named(directory: "", installed: managed)?.app == managed)
     precondition(LauncherGame.named(directory: "", installed: nil) == nil)
-
-    let arguments = chosen.createArguments(name: "Profile A")
-    precondition(arguments == ["create", "Profile A", "--game", custom.path + "/Contents/MacOS"])
-    let saved = arguments[3]
-    defaults.set(other.path, forKey: LauncherGame.ordinaryKey)
+    defaults.set(other.path, forKey: key)
     precondition(LauncherGame.ordinary(installed: managed, defaults: defaults)?.app == other)
     precondition(LauncherGame.named(directory: saved, installed: managed)?.app == custom)
     precondition(LauncherGame.named(directory: saved, installed: nil)?.app == custom)
     precondition(LauncherGame.named(directory: "relative/Contents/MacOS", installed: managed) == nil)
     precondition(LauncherGame.named(directory: custom.path + "/bad/path", installed: managed) == nil)
 
-    defaults.set(custom.path, forKey: LauncherGame.ordinaryKey)
+    defaults.set(custom.path, forKey: key)
     try files.removeItem(at: custom)
-    precondition(!chosen.isAvailable)
     precondition(LauncherGame.ordinary(installed: managed, defaults: defaults) == nil)
     precondition(LauncherGame.named(directory: saved, installed: managed) == nil)
     try files.createSymbolicLink(at: custom, withDestinationURL: other)
     precondition(LauncherGame.ordinary(installed: managed, defaults: defaults) == nil)
     precondition(LauncherGame.named(directory: saved, installed: managed) == nil)
-    precondition(LauncherGame.setOrdinary(chosen, installed: managed, defaults: defaults) == nil)
-    precondition(defaults.string(forKey: LauncherGame.ordinaryKey) == custom.path)
-    precondition(LauncherGame.setOrdinary(nil, installed: managed, defaults: defaults)?.app == managed)
-    precondition(defaults.string(forKey: LauncherGame.ordinaryKey) == nil)
+
+    // Only a valid managed install can clear Default, even during recovery.
+    precondition(LauncherGame.resetOrdinary(installed: custom, defaults: defaults) == nil)
+    precondition(defaults.string(forKey: key) == custom.path)
+    precondition(LauncherGame.resetOrdinary(installed: managed, defaults: defaults)?.app == managed)
+    precondition(defaults.string(forKey: key) == nil)
+    precondition(LauncherGame.named(directory: saved, installed: managed) == nil)
+    try files.removeItem(at: custom)
+    _ = try fixture(custom.lastPathComponent)
+    precondition(LauncherGame.named(directory: saved, installed: managed)?.app == custom)
     precondition(LauncherGame.ordinary(installed: managed, defaults: defaults)?.app == managed)
-    print("PASS: ordinary app persistence, named game selection, legacy profiles and missing apps")
+    print("PASS: RC.3 app paths, unbound profiles, redirected apps and Xsolla recovery")
   }
 }

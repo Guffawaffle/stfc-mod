@@ -64,9 +64,8 @@ Keep your ordinary launcher available so you can return to it afterward.
 
 1. Open **Profiles** below the launch button or in the View menu (Command–Shift–P).
 2. Choose **New Profile…** and enter a name. Each new profile starts with a separate login.
-3. Check the app path and use **Choose Game…** if needed, then choose **Create**.
-   [Choose a permanent location](PROFILES_LAUNCHER.md#choose-a-game-app-on-macos) first.
-   The launcher saves the path at creation and won’t let you change it later.
+3. Choose **Create**. New profiles use the Xsolla installation even if **Default**
+   [uses a different game app saved in 2.11.0 RC.3](PROFILES_LAUNCHER.md#game-apps-on-macos).
 4. Choose **Launch Profile**, pick a sign-in browser when prompted, then sign in to the account you want.
    Later launches use that profile's saved game login and settings.
 

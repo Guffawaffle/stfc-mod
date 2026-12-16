@@ -40,7 +40,7 @@ enum EntitlementError: LocalizedError {
     case .differentGameBundle(let path):
       return "Select the game bundle configured in the Xsolla launcher: \(path)"
     case .differentBundleSelected:
-      return "Choose the game selected in Profiles, or return to Profiles and choose this game first."
+      return "Grant access to the game shown in Profiles. The selected app is a different copy."
     case .entitlementVerificationFailed:
       return "Failed to verify game entitlements"
     case .entitlementApplicationFailed:

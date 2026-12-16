@@ -4,7 +4,6 @@
 import AppKit
 import Foundation
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct LaunchProfile: Decodable, Identifiable, Sendable {
   let id: String
@@ -288,7 +287,6 @@ struct ProfilesPreviewView: View {
   @State private var newName = ""
   @State private var game: LauncherGame?
   @State private var creating = false
-  @State private var newGame: LauncherGame?
   @AppStorage("launcher.ordinaryGameName") private var ordinaryName = ""
   @AppStorage(LauncherGame.ordinaryKey) private var ordinaryPath: String?
   @State private var busy = true
@@ -380,17 +378,12 @@ struct ProfilesPreviewView: View {
             .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             .foregroundStyle(.secondary).help(gamePath)
           Spacer(minLength: 0)
-          if pane == .profiles && isOrdinary {
-            Button("Choose Game…") {
-              if let chosen = chooseGame() { changeOrdinaryGame(to: chosen) }
-            }.disabled(profileActionsDisabled)
-          }
         }
         .frame(height: 28)
       }
       HStack {
         if pane == .profiles, isOrdinary, !creating, ordinaryPath != nil {
-          Button("Use Xsolla Game") { changeOrdinaryGame(to: nil) }.disabled(profileActionsDisabled)
+          Button("Use Xsolla Game") { resetOrdinaryGame() }.disabled(profileActionsDisabled)
         }
         if pane == .mod && !problem.isEmpty {
           Text(problem).font(.caption).foregroundStyle(.red).lineLimit(2).help(problem)
@@ -419,8 +412,13 @@ struct ProfilesPreviewView: View {
 
   private var missingGameHelp: String {
     if initialGameApp != nil { return "Run the command again with an installed STFC app." }
-    if isOrdinary { return "In Play, select \(ordinaryLabel) and choose an installed game." }
-    return "Restore this profile’s game and refresh Play, or select a profile with a working game in Play."
+    if isOrdinary && ordinaryPath != nil {
+      return "Restore the saved app and refresh Play, or select Use Xsolla Game in Play."
+    }
+    if let selected, !selected.gameDirectory.isEmpty {
+      return "Restore this profile’s game at its saved location, then refresh Play."
+    }
+    return "Install or repair the game in Xsolla, then refresh Play."
   }
 
   private func modUpdateGameApp() throws -> URL {
@@ -437,20 +435,12 @@ struct ProfilesPreviewView: View {
       Text(creating ? "New Profile" : "Profiles").font(.title2)
       if creating {
         TextField("New profile name", text: $newName).onSubmit { createProfile() }
-        HStack {
-          Text(newGame?.app.path ?? "Choose a game for this profile")
-            .lineLimit(1).truncationMode(.middle).help(newGame?.app.path ?? "")
-          Spacer()
-          Button("Choose Game…") {
-            if let chosen = chooseGame() { newGame = chosen; problem = "" }
-          }
-        }
-        Text("Keep the game in a permanent folder. You can’t change its path here after creating the profile. Each profile has its own login, settings and browser storage.")
+        Text("New profiles use the Xsolla game. Each profile has its own login, settings and browser storage.")
           .font(.caption).foregroundStyle(.secondary)
         HStack {
           Button("Create") { createProfile() }
-            .disabled(newGame == nil || newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          Button("Cancel") { creating = false; newName = ""; newGame = nil; problem = ""; diagnostics = "" }
+            .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          Button("Cancel") { creating = false; newName = ""; problem = ""; diagnostics = "" }
         }
       } else {
         existingProfiles
@@ -461,16 +451,17 @@ struct ProfilesPreviewView: View {
 
   @ViewBuilder private var existingProfiles: some View {
     profileSelection
-    if isOrdinary {
-      Text("Choose Game changes the app for your existing login. Select Done to return to Quick Launch.")
-        .foregroundStyle(.secondary)
-    } else if !showArchived {
+    if !showArchived {
       if game == nil {
-        Text("Restore the game at its saved location, then choose Refresh.").foregroundStyle(.orange)
+        Text(missingGameHelp).foregroundStyle(.orange)
+      } else if isOrdinary && ordinaryPath != nil {
+        Text("This login uses a saved game app. Switching to Xsolla removes the saved choice.").foregroundStyle(.secondary)
       } else {
-        Text("Done selects this profile for Quick Launch. Its game was set when you created it.")
+        Text("Select Done to use this profile for Quick Launch.")
           .font(.caption).foregroundStyle(.secondary)
       }
+    }
+    if selected != nil && !showArchived {
       HStack {
         Text(browserDescription).font(.caption).foregroundStyle(.secondary)
         Spacer(minLength: 0)
@@ -494,7 +485,6 @@ struct ProfilesPreviewView: View {
         status = ""
         problem = ""
         diagnostics = ""
-        newGame = ProfileCoordinator.game(for: nil)
         creating = true
       }
     }
@@ -587,11 +577,7 @@ struct ProfilesPreviewView: View {
 
   private func createProfile() {
     let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !name.isEmpty, !profileActionsDisabled, let newGame else { return }
-    guard newGame.isAvailable else {
-      problem = "Choose an available game for this profile."
-      return
-    }
+    guard !name.isEmpty, !profileActionsDisabled else { return }
     busy = true
     status = ""
     problem = ""
@@ -599,7 +585,8 @@ struct ProfilesPreviewView: View {
     labelWarning = ""
     Task { @MainActor in
       do {
-        let reply = try await ProfileCoordinator.call(newGame.createArguments(name: name))
+        // Leave the profile unbound so it follows Xsolla even if Default has an RC.3 override.
+        let reply = try await ProfileCoordinator.call(["create", name])
         guard let created = reply.profile else { throw ProfileCoordinator.failure("The new profile was missing from the reply.") }
         profiles.append(created)
         selectedID = created.id
@@ -607,7 +594,6 @@ struct ProfilesPreviewView: View {
         showArchived = false
         newName = ""
         creating = false
-        self.newGame = nil
         status = "Created \(created.name)."
         labelWarning = reply.labelWarning ?? ""
         await refresh()
@@ -628,26 +614,8 @@ struct ProfilesPreviewView: View {
     launchProfileID = selected?.id
   }
 
-  private func chooseGame() -> LauncherGame? {
-    guard !profileActionsDisabled else { return nil }
-    let panel = NSOpenPanel()
-    panel.title = "Choose a Star Trek Fleet Command app"
-    panel.canChooseFiles = true
-    panel.canChooseDirectories = false
-    panel.allowsMultipleSelection = false
-    panel.allowedContentTypes = [.applicationBundle]
-    guard panel.runModal() == .OK, let app = panel.url else { return nil }
-    // The open panel runs a nested event loop, where shared maintenance can become busy.
-    guard !profileActionsDisabled else { return nil }
-    guard let chosen = LauncherGame(app.resolvingSymlinksInPath()) else {
-      problem = "Choose an installed Star Trek Fleet Command app containing the game executable."
-      return nil
-    }
-    return chosen
-  }
-
-  private func changeOrdinaryGame(to chosen: LauncherGame?) {
-    guard isOrdinary, !profileActionsDisabled, !creating else { return }
+  private func resetOrdinaryGame() {
+    guard isOrdinary, let previous = ordinaryPath, !profileActionsDisabled, !creating else { return }
     busy = true
     Task { @MainActor in
       defer { busy = false }
@@ -656,7 +624,6 @@ struct ProfilesPreviewView: View {
         // an already running session disappear from the activity check.
         let access = try ProfileCoordinator.reserveOrdinary()
         defer { try? access.close() }
-        let previous = ordinaryPath
         let state = try await ProfileCoordinator.launchState()
         guard state.ordinaryStatus == .stopped else {
           throw ProfileCoordinator.failure(state.ordinaryStatus == .running
@@ -664,16 +631,14 @@ struct ProfilesPreviewView: View {
             : "Couldn’t check whether the ordinary game is open. Check running games and try again.")
         }
         guard ordinaryPath == previous else {
-          throw ProfileCoordinator.failure("The game selection changed. Choose the game again.")
+          throw ProfileCoordinator.failure("The saved app changed. Refresh Play and try again.")
         }
-        guard let next = LauncherGame.setOrdinary(chosen, installed: ProfileCoordinator.installedGameApp()) else {
-          throw ProfileCoordinator.failure(chosen == nil
-            ? "Couldn’t find a working Xsolla game. Your saved app hasn’t changed."
-            : "This game is unavailable. Choose another app.")
+        guard let next = LauncherGame.resetOrdinary(installed: ProfileCoordinator.installedGameApp()) else {
+          throw ProfileCoordinator.failure("Couldn’t find a working Xsolla game. Your saved app hasn’t changed.")
         }
         if game != next { modUpdate.selectedGameChanged() }
         game = next
-        status = "Saved \(next.app.lastPathComponent) for \(ordinaryLabel)."
+        status = "\(ordinaryLabel) now uses the Xsolla game."
         problem = ""
         diagnostics = ""
       } catch { report(error) }
