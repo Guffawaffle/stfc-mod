@@ -19,35 +19,6 @@ struct TechSpec : il2cpp::Object {
 struct Tech : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "ForbiddenTech">;
 };
-struct ImageSelector : unity::Component {
-  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "ImageSelector">;
-
-  unity::Image* Target()
-  {
-    const auto observed = TryCall<"get_Target", il2cpp::Object*>();
-    return observed && observed.value ? observed.value->As<unity::Image>() : nullptr;
-  }
-  bool SetArt(int64_t id)
-  {
-    auto       root   = il2cpp::GcHandle::Strong(il2cpp::Box(id));
-    const auto method = ArtSetter();
-    if (!root || !method)
-      return false;
-    void* args[] = {root.Get()};
-    return il2cpp::detail::TryInvokeBoxed(method.Info(), this, args).succeeded;
-  }
-  static il2cpp::Method ArtSetter()
-  {
-    // Object and object[] overloads are not interchangeable. Preserve the exact
-    // existing native scalar-identifier contract instead of an untyped ref match.
-    static const auto method = Class::Method("SetIdentifierParams", {"System.Object"});
-    const auto*       info   = method.Info();
-    return info && !(info->flags & METHOD_ATTRIBUTE_STATIC) && info->return_type && !info->return_type->byref
-                   && info->return_type->type == IL2CPP_TYPE_VOID
-               ? method
-               : il2cpp::Method{};
-  }
-};
 struct TechSlotWidget : unity::Component {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.ForbiddenTechs", "ForbiddenTechSlotWidget">;
 

@@ -1,6 +1,7 @@
 // Settings parsing and shortcut matching, run against production code with Unity input replaced by a fake.
 #include "config.h"
 #include "features/chat_startup.h"
+#include "features/diplomacy_text.h"
 #include "features/event_store_search.h"
 #include "features/hyperthermic_decay_state.h"
 #include "features/mouse_navigation.h"
@@ -1290,6 +1291,42 @@ void StreamerPrivacySettings()
   }
 }
 
+void AllianceDiplomacyIcons()
+{
+  // Picker order in the prefab follows the enum, while the texture follows the legend.
+  constexpr std::array<size_t, 6> tiles{5, 1, 0, 4, 3, 2};
+  for (size_t i = 0; i < tiles.size(); ++i)
+    Check(diplomacy::MarkerFor(static_cast<AllianceDiplomacyStatus>(i + 1)) == diplomacy::kMarkers.begin() + tiles[i],
+          "The native relationship selects the matching badge");
+  Check(diplomacy::MarkerFor(AllianceDiplomacyStatus::Neutral) == diplomacy::kMarkers.end()
+            && diplomacy::MarkerFor(static_cast<AllianceDiplomacyStatus>(99)) == diplomacy::kMarkers.end(),
+        "Neutral and unknown relationships keep their game symbols");
+
+  const auto            native = diplomacy::LegendTokens();
+  const diplomacy::Tags round{"R0", "R1", "R2", "R3", "R4", "R5"};
+  const diplomacy::Tags abaldron{"A0", "A1", "A2", "A3", "A4", "A5"};
+  const auto            first  = diplomacy::LegendTokens(&round);
+  const auto            second = diplomacy::LegendTokens(&abaldron);
+  const std::string     original =
+      "Relations <color=#ff8080>\xE2\x87\x9F Ennemi</color>, "
+      "<color=#b580ff>\xE2\x87\xA0 Allié</color> / <color=#b580ff>\xE2\x87\x9E Ami</color>, "
+      "<color=#6ce8d0>\xE2\x86\xB7 Civil</color>, <color=#fbdb50>\xE2\x86\xB6 Prudence</color>, "
+      "<color=#ff8080>\xE2\x86\xB8 Hostile</color>.";
+  auto text = original;
+  Check(diplomacy::RewriteLegend(text, native, first) && text.starts_with("Relations <color=#ff8080>R5 Ennemi</color>")
+            && diplomacy::RewriteLegend(text, first, second) && text.contains("<color=#b580ff>A0 Allié</color>")
+            && diplomacy::RewriteLegend(text, second, native) && text == original,
+        "Switching sets and restoring the legend preserves translated names, order, punctuation and colors");
+  auto incomplete = original.substr(0, original.rfind(','));
+  auto unchanged  = incomplete;
+  Check(!diplomacy::RewriteLegend(incomplete, native, first) && incomplete == unchanged,
+        "A partial match cannot rewrite another label");
+  std::string map;
+  for (const auto& marker : diplomacy::kMarkers)
+    map += marker.native_token;
+  Check(!diplomacy::RewriteLegend(map, native, first), "Standalone map symbols do not form a legend");
+}
+
 void DiplomacyIconSettings()
 {
   auto check = [](const toml::table& ui, DiplomacyIcons expected, std::string_view name) {
@@ -1975,6 +2012,7 @@ int main()
   PanGlideLimits();
   StreamerPrivacySettings();
   DiplomacyIconSettings();
+  AllianceDiplomacyIcons();
   RenamedSettings();
   ParseDoesNotActivateSettings();
   LegacySyncTargets();
