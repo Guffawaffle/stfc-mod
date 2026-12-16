@@ -79,7 +79,7 @@ struct ActionView: View {
           #if PROFILES_PREVIEW
           if !managedGame {
             Text(selectedGame?.app.lastPathComponent
-              ?? (selectedProfileID == nil ? "Choose a game in Profiles" : "Profile game unavailable")).lineLimit(1)
+              ?? "Game unavailable").lineLimit(1)
               .truncationMode(.middle).help(selectedGame?.app.path ?? "")
           } else {
             Text(gameInstalled ? "Game build \(gameVersion)" : "Game build unknown")
@@ -240,8 +240,7 @@ struct ActionView: View {
   private var launchHelp: String {
     #if PROFILES_PREVIEW
     if selectedGame == nil && (profileActivity == .unavailable || ordinaryActivity == .unavailable) {
-      return selectedProfileID == nil ? "Open Profiles and choose a game for \(ordinaryLaunchName)."
-        : "Open Profiles to see where to restore this profile’s game."
+      return "Open Profiles to check the game location and recovery options."
     }
     if selectedProfile != nil && profileActivity == .unavailable {
       return "Profile status is unavailable. The launcher checks again before starting."

@@ -23,10 +23,10 @@ struct LauncherGame: Equatable, Sendable {
     return Self(URL(fileURLWithPath: path, isDirectory: true))
   }
 
-  // Clearing the override is safe only if Xsolla can supply a working app.
-  static func setOrdinary(_ choice: Self?, installed: @autoclosure () -> URL?, defaults: UserDefaults = .standard) -> Self? {
-    guard let app = choice?.app ?? installed(), let next = Self(app) else { return nil }
-    defaults.set(choice?.app.path, forKey: ordinaryKey)
+  // RC.3 could save a custom app. Keep it until the player explicitly switches to a working Xsolla install.
+  static func resetOrdinary(installed: URL?, defaults: UserDefaults = .standard) -> Self? {
+    guard let installed, let next = Self(installed) else { return nil }
+    defaults.removeObject(forKey: ordinaryKey)
     return next
   }
 
@@ -40,8 +40,6 @@ struct LauncherGame: Equatable, Sendable {
       game.directory.path == directory else { return nil }
     return game
   }
-
-  var isAvailable: Bool { Self(app) != nil }
 
   // Two launcher windows can both see "stopped" until the first child starts.
   // Reserve the ordinary login before checking processes, independent of app path.
@@ -57,9 +55,5 @@ struct LauncherGame: Equatable, Sendable {
       throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
     }
     return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-  }
-
-  func createArguments(name: String) -> [String] {
-    ["create", name, "--game", directory.path]
   }
 }
