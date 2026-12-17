@@ -32,6 +32,10 @@ inline Track EventTrack(int32_t category)
   }
 }
 
+// Season Passes mixes ordinary milestones and pass tasks with the reward tracks themselves.
+inline bool SeasonTask(Track track)
+{ return track == Track::Milestones || track == Track::PassEvent; }
+
 // A preview owns values only. Never keep a borrowed card, event, or carousel list between frames.
 struct Item {
   std::string                           id;

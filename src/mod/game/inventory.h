@@ -260,17 +260,22 @@ struct RefineSelectionHeader : unity::Behaviour {
   }
 };
 
+enum class TournamentViewTabs : int32_t { Unavailable = -1, BattlePass = 0, Events = 1 };
+
 // The Events hub keeps its store context while switching among its tabs.
 struct TournamentShopContext : il2cpp::Object {
   using Class =
       il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentSelectionSectionViewControllerContext">;
 
-  bool IsEventsTab()
+  TournamentViewTabs FollowTab()
   {
-    enum class TournamentViewTabs : int32_t { Events = 1 };
-    // The native tab getter dereferences ShopContext while switching views.
-    return Get<"ShopContext", ServerManagedReference*>()
-           && Get<"SelectedTab", TournamentViewTabs>() == TournamentViewTabs::Events;
+    // The getter dereferences ShopContext. A failed read must not select Season Passes (zero).
+    if (!ShopContext())
+      return TournamentViewTabs::Unavailable;
+    const auto tab = TryCall<"get_SelectedTab", TournamentViewTabs()>();
+    if (tab && (tab.value == TournamentViewTabs::Events || tab.value == TournamentViewTabs::BattlePass))
+      return tab.value;
+    return TournamentViewTabs::Unavailable;
   }
   il2cpp::Object* ShopContext()
   { return Get<"ShopContext", il2cpp::Object*>(); }
@@ -337,10 +342,10 @@ struct TournamentSelectionCarouselWidget : Widget<TournamentSelectionCarouselWid
   TournamentGroup* EventsBucket()
   {
     auto* hub  = EventsHub();
-    auto* card = hub && hub->IsEventsTab() ? Context() : nullptr;
+    auto* card = hub && hub->FollowTab() == TournamentViewTabs::Events ? Context() : nullptr;
     return card ? card->Bucket() : nullptr;
   }
-  EventModel* ListedEvent()
+  EventModel* ListedEvent(TournamentViewTabs expected)
   {
     auto* hub   = EventsHub();
     auto* card  = hub ? Context() : nullptr;
@@ -354,7 +359,9 @@ struct TournamentSelectionCarouselWidget : Widget<TournamentSelectionCarouselWid
     if (!view)
       return nullptr;
     if (view.value == View::Groups)
-      return hub->IsEventsTab() ? event : nullptr;
+      return expected != TournamentViewTabs::Unavailable && hub->FollowTab() == expected ? event : nullptr;
+    if (expected != TournamentViewTabs::Unavailable)
+      return nullptr;
     auto* group = hub->Get<"SelectedGroup", TournamentGroup*>();
     if (view.value != View::Events || !group || group->klass != TournamentGroup::Class::Raw()
         || group != card->Get<"TournamentGroup", TournamentGroup*>())

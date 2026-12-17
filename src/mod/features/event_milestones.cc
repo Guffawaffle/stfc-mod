@@ -114,7 +114,8 @@ MilestoneRow* RowForMilestones(AnimatedRewardsScreenViewController* screen)
   return &milestone_rows.emplace_back(MilestoneRow{std::move(owner), {}, {}});
 }
 
-std::optional<milestones::Standing> ReadStanding(EventModel* event, std::optional<int32_t> claimed, bool log)
+std::optional<milestones::Standing> ReadStanding(EventModel* event, std::optional<int32_t> claimed, bool log,
+                                                 bool allow_single = false)
 {
   auto*      rank  = event->LocalRank();
   auto*      tiers = event->Tiers();
@@ -122,7 +123,7 @@ std::optional<milestones::Standing> ReadStanding(EventModel* event, std::optiona
   const auto count = tiers ? tiers->Count() : 0;
   if (log && claimed)
     spdlog::info("[EventMilestones] tiers={} claimed={} score_available={}", count, *claimed, score.succeeded);
-  if (!score || count < 2 || (claimed && (*claimed < 1 || *claimed > count)))
+  if (!score || count < (allow_single ? 1 : 2) || (claimed && (*claimed < 1 || *claimed > count)))
     return {};
 
   std::vector<int64_t> thresholds;
@@ -555,7 +556,8 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
     }
     return false;
   }
-  const auto progress = ReadStanding(event, std::nullopt, false);
+  // Season tasks can have just one target. A notification only reaches here for an existing round.
+  const auto progress = ReadStanding(event, std::nullopt, false, true);
   if (!progress)
     return false;
   const auto status = TrackerProgress(*progress);
@@ -595,12 +597,13 @@ bool FollowToggleMatches(unity::Toggle* toggle, bool expected)
 }
 
 struct FollowBox {
-  il2cpp::GcHandle card;
-  il2cpp::GcHandle toggle;
-  std::string      id;
-  int64_t          start;
-  bool             checked;
-  bool             enabled;
+  il2cpp::GcHandle   card;
+  il2cpp::GcHandle   toggle;
+  TournamentViewTabs tab;
+  std::string        id;
+  int64_t            start;
+  bool               checked;
+  bool               enabled;
 
   void Sync(unity::Toggle* control, bool value)
   {
@@ -630,7 +633,24 @@ void ClearFollowBoxes(MilestoneCard* card = nullptr)
   });
 }
 
-void ShowFollowBox(MilestoneCard* card, EventModel* event)
+EventModel* FollowCardEvent(MilestoneCard* card, TournamentViewTabs tab)
+{
+  auto* event = card->ListedEvent(tab);
+  if (!event || tab != TournamentViewTabs::BattlePass)
+    return event;
+  if (!event_follow::SeasonTask(event_follow::EventTrack(event_list::Category(event))))
+    return nullptr;
+  // Results can reuse an active task's config ID and score strip.
+  auto* schedule = event->Schedule();
+  if (!schedule)
+    return nullptr;
+  const auto start = schedule->TryStartTime();
+  const auto end   = schedule->TryEndTime();
+  const auto now   = hyperthermic_decay_binding::TryServerTicks();
+  return start && end && now && EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value) ? event : nullptr;
+}
+
+void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs tab)
 {
   auto& tracker  = event_tracker_state;
   auto* schedule = event->Schedule();
@@ -645,7 +665,7 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event)
     const auto eligible = event->TryScoringMilestones();
     if (!joined || !joined.value || !eligible || !eligible.value)
       return;
-    const auto standing = ReadStanding(event, std::nullopt, false);
+    const auto standing = ReadStanding(event, std::nullopt, false, tab == TournamentViewTabs::BattlePass);
     if (!standing || standing->reached == standing->total)
       return;
   }
@@ -682,7 +702,7 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event)
     return;
   }
   box->Place({1, 0.5f}, {1, 0.5f}, {1, 0.5f}, {control_width, bounds.height}, {-inset, 0});
-  follow_boxes.push_back({std::move(owner), std::move(control), id, start.value.Ticks(), followed, enabled});
+  follow_boxes.push_back({std::move(owner), std::move(control), tab, id, start.value.Ticks(), followed, enabled});
   root->SetActive(true);
   if (Config::Get().diagnostics.event_milestones)
     spdlog::info("[EventTracker] placed follow checkbox checked={}", followed);
@@ -711,8 +731,9 @@ bool ReadFollowBoxes()
     const auto checked = toggle->TryCall<"get_isOn", bool()>();
     if (!checked || checked.value == box.checked)
       continue;
-    auto*      card     = box.card.Get<MilestoneCard>();
-    auto*      event    = enabled && unity::Alive(card) && card->isActiveAndEnabled() ? card->ListedEvent() : nullptr;
+    auto* card = box.card.Get<MilestoneCard>();
+    auto* event =
+        enabled && unity::Alive(card) && card->isActiveAndEnabled() ? FollowCardEvent(card, box.tab) : nullptr;
     auto*      schedule = event ? event->Schedule() : nullptr;
     const auto start    = schedule ? schedule->TryStartTime() : il2cpp::CallResult<EventSchedule::DateTime>{};
     if (start && start.value.Ticks() == box.start && event->ConfigId() == box.id
@@ -728,9 +749,10 @@ bool ReadFollowBoxes()
   return changed;
 }
 
-// --- First-level Events tab ---
+// --- First-level Events and Season Passes tabs ---
 
-std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_list::Cards* cards, bool report)
+std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_list::Cards* cards,
+                                                  TournamentViewTabs tab, bool report)
 {
   const auto now = hyperthermic_decay_binding::TryServerTicks();
   if (!cards || !now || now.value <= 0) {
@@ -740,12 +762,20 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
   }
   event_follow::Preview preview;
   int                   groups = 0, members = 0, standalone = 0, names_missing = 0;
-  // Count the types supplied on the first tab without logging event names, identifiers or scores.
+  const bool            season = tab == TournamentViewTabs::BattlePass;
+  // Count the types supplied on this tab without logging event names, identifiers or scores.
   std::map<std::tuple<int32_t, int32_t, bool, bool>, int> mix;
   auto                                                    inspect = [&](EventModel* event, bool grouped) {
     auto* schedule = event ? event->Schedule() : nullptr;
     if (!schedule) {
       ++preview.unavailable;
+      return;
+    }
+    const auto category = event_list::Category(event);
+    const auto track    = event_follow::EventTrack(category);
+    if (season && !event_follow::SeasonTask(track)) {
+      if (track == event_follow::Track::Unknown)
+        ++preview.unavailable;
       return;
     }
     const auto joined = schedule->TryJoined();
@@ -763,7 +793,7 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     if (!scoring.value)
       return;
     auto* tiers = event->Tiers();
-    if (tiers && tiers->Count() == 1)
+    if (!season && tiers && tiers->Count() == 1)
       return;
     const auto start = schedule->TryStartTime();
     const auto end   = schedule->TryEndTime();
@@ -775,7 +805,7 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     const auto expires = EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value);
     if (!expires)
       return;
-    const auto progress = ReadStanding(event, std::nullopt, false);
+    const auto progress = ReadStanding(event, std::nullopt, false, season);
     const auto solo     = event_list::TrySolo(event);
     const auto alliance = event_list::TryAlliance(event);
     if (!progress || !solo || !alliance || solo.value == alliance.value) {
@@ -794,8 +824,6 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       ++preview.unavailable;
       return;
     }
-    const auto category = event_list::Category(event);
-    const auto track    = event_follow::EventTrack(category);
     const auto before   = preview.items.size();
     preview.Include(
         {id, start.value.Ticks(), solo.value, complete, std::move(title), TrackerProgress(*progress), *expires, track});
@@ -828,9 +856,9 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
   }
   preview.Finish();
   if (report)
-    spdlog::info("[EventTracker] Events cards={} groups={} members={} standalone={} listed={} solo={} unavailable={} "
+    spdlog::info("[EventTracker] {} cards={} groups={} members={} standalone={} listed={} solo={} unavailable={} "
                  "missing_titles={}",
-                 count, groups, members, standalone, preview.items.size(),
+                 season ? "Season Passes" : "Events", count, groups, members, standalone, preview.items.size(),
                  std::count_if(preview.items.begin(), preview.items.end(), [](const auto& x) { return x.solo; }),
                  preview.unavailable, names_missing);
   for (const auto& [key, total] : mix) {
@@ -842,6 +870,7 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
 }
 
 struct EventsTab {
+  TournamentViewTabs            tab = TournamentViewTabs::Unavailable;
   std::vector<il2cpp::GcHandle> sources;
   il2cpp::GcHandle              canvas;
   event_follow::Menu            menu;
@@ -854,13 +883,21 @@ struct EventsTab {
     std::erase_if(sources, [card](const auto& handle) { return !handle.Get() || handle.Get() == card; });
   }
 
-  void Bind(MilestoneCard* card)
+  TournamentViewTabs Bind(MilestoneCard* card)
   {
-    if (event_list::IsRoot(card->EventsHub())) {
-      layout_attempts = 0;
-      restore.Bind(event_tracker_state.choices);
-      sources.push_back(il2cpp::GcHandle::Weak(card));
+    const auto next = event_list::RootTab(card->EventsHub());
+    if (next == TournamentViewTabs::Unavailable)
+      return next;
+    // Switching tabs can reuse the same canvas. Discard the old controls and read the new list once.
+    if (tab != next) {
+      Clear();
+      sources.clear();
+      tab = next;
     }
+    layout_attempts = 0;
+    restore.Bind(event_tracker_state.choices);
+    sources.push_back(il2cpp::GcHandle::Weak(card));
+    return tab;
   }
 
   void Clear()
@@ -887,7 +924,7 @@ struct EventsTab {
     bool expanded = false;
     if (owner) {
       auto* context = owner->Get<"Context", ServerManagedReference*>();
-      if (sources.empty() || !context || !event_list::IsRoot(context->As<TournamentShopContext>()))
+      if (sources.empty() || !context || event_list::RootTab(context->As<TournamentShopContext>()) != tab)
         return Clear();
       if (!menu.Exists())
         return Clear();
@@ -917,7 +954,7 @@ struct EventsTab {
     event_list::Cards* cards  = nullptr;
     for (const auto& weak : sources) {
       auto* card = weak.Get<MilestoneCard>();
-      if (!card || !card->isActiveAndEnabled() || !event_list::IsRoot(card->EventsHub()))
+      if (!card || !card->isActiveAndEnabled() || event_list::RootTab(card->EventsHub()) != tab)
         continue;
       auto* view = CanvasController::Of(card);
       if (!unity::Alive(view) || !view->Visible() || (owner && view != owner))
@@ -945,7 +982,7 @@ struct EventsTab {
         continue;
       source = card;
       // A pooled card may briefly retain the previous list's context. Try another bound source.
-      cards = event_list::RootCards(card);
+      cards = event_list::RootCards(card, tab);
       if (cards)
         break;
     }
@@ -953,7 +990,7 @@ struct EventsTab {
       return Clear();
 
     auto& tracker = event_tracker_state;
-    auto  current = ReadEventTab(source, cards, Config::Get().diagnostics.event_milestones);
+    auto  current = ReadEventTab(source, cards, tab, Config::Get().diagnostics.event_milestones);
     restore.Observe(current ? &*current : nullptr);
     std::string_view note;
     if (!current) {
@@ -1046,9 +1083,9 @@ void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, Milesto
   if (!cleared || ModSessionSuspended())
     return;
   if (config.ui.show_event_tracker && EventTrackerAvailable()) {
-    events_tab.Bind(_this);
-    if (auto* event = _this->ListedEvent()) {
-      ShowFollowBox(_this, event);
+    const auto tab = events_tab.Bind(_this);
+    if (auto* event = FollowCardEvent(_this, tab)) {
+      ShowFollowBox(_this, event, tab);
       return;
     }
   }

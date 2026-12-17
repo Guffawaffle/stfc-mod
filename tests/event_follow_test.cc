@@ -132,6 +132,24 @@ int main()
   assert(EventTrack(25) == Track::Pass && EventTrack(26) == Track::PassEvent);
   assert(EventTrack(0) == Track::Milestones && EventTrack(20) == Track::Milestones);
   assert(sms.Label() == "SMS" && ams.Label() == "AMS");
+  // Season Passes shares the saved list with Events, but each drawer sees its own eligible tasks.
+  assert(SeasonTask(EventTrack(26)) && !SeasonTask(EventTrack(25)));
+  Preview season;
+  for (const auto& item : {pass, task, track, unknown, sms, complete})
+    if (SeasonTask(item.track))
+      season.Include(item);
+  season.Finish();
+  assert(season.items.size() == 3 && season.items.front().id == task.id);
+  Choices mixed;
+  mixed.SetManual(ams.id, true);
+  mixed.SetManual(sms.id, true);
+  assert(!Apply(root, season, {Action::All}, 4, mixed));
+  assert(!Apply(season, root, {Action::Toggle, 0}, 4, mixed));
+  assert(Apply(season, season, {Action::All}, 4, mixed));
+  assert((mixed.ids == std::vector<std::string>{ams.id, sms.id, task.id}));
+  assert(mixed.Origin(sms.id) == Source::Manual && mixed.Origin(task.id) == Source::All);
+  assert(Apply(season, season, {Action::Toggle, 0}, 4, mixed));
+  assert((mixed.ids == std::vector<std::string>{ams.id, sms.id}));
   for (const auto& item : {pass, task, track, unknown})
     root.Include(item);
   root.Finish();
@@ -176,4 +194,10 @@ int main()
   assert(single && single->first == 3 && multiple && multiple->first == 2);
   assert(!event_milestones::Resolve(*progress, 0) && !event_milestones::Resolve(*progress, 4));
   assert(!event_milestones::Measure(tiers, -1));
+  constexpr int64_t target[]      = {6};
+  auto              task_progress = event_milestones::Measure(target, 0);
+  assert(task_progress && task_progress->total == 1 && !task_progress->reached && task_progress->points_to_next == 6);
+  task_progress = event_milestones::Measure(target, 6);
+  assert(task_progress && task_progress->reached == 1 && !task_progress->points_to_next);
+  assert(!event_milestones::Measure({}, 0));
 }

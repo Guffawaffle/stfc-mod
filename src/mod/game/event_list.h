@@ -13,26 +13,27 @@ struct CarouselData : il2cpp::Object {
 };
 using Cards = il2cpp::List<TournamentSelectionCarouselWidgetContext*>;
 
-inline bool IsRoot(TournamentShopContext* context)
+inline TournamentViewTabs RootTab(TournamentShopContext* context)
 {
   // The nested group screen shares the controller. A failed read must never select the zero-valued root view.
   enum class TournamentViewType : int32_t { TournamentGroup = 0 };
   if (!context)
-    return false;
+    return TournamentViewTabs::Unavailable;
   const auto view = context->TryCall<"get_ViewType", TournamentViewType()>();
-  return view && view.value == TournamentViewType::TournamentGroup && context->IsEventsTab();
+  return view && view.value == TournamentViewType::TournamentGroup ? context->FollowTab()
+                                                                   : TournamentViewTabs::Unavailable;
 }
 
 // RefreshCarouselData filters TournamentGroups before handing its full list of contexts to the selectable list.
 // Borrow that list for this call only. Instances would miss the cards outside the scroller's viewport.
-inline Cards* RootCards(TournamentSelectionCarouselWidget* card)
+inline Cards* RootCards(TournamentSelectionCarouselWidget* card, TournamentViewTabs expected)
 {
   if (!unity::Alive(card) || card->klass != TournamentSelectionCarouselWidget::Class::Raw())
     return nullptr;
   auto* canvas  = CanvasController::Of(card);
   auto* context = unity::Alive(canvas) ? canvas->Get<"Context", ServerManagedReference*>() : nullptr;
   auto* hub     = context ? context->As<TournamentShopContext>() : nullptr;
-  if (!IsRoot(hub))
+  if (expected == TournamentViewTabs::Unavailable || RootTab(hub) != expected)
     return nullptr;
   auto* object = canvas->gameObject();
   auto* view =

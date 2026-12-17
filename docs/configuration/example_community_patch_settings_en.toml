@@ -1026,10 +1026,10 @@ show_event_milestones = true
 # Show events with rewards to claim or unfinished milestones beside the event count on group cards.
 show_event_bucket_summaries = true
 
-# Follow events from the Events tab or an individual card. Choices are saved alongside ship pins.
+# Follow active events on Events or Season Passes. Choices are saved alongside ship pins.
 # Add All SMS, Add All AMS and Add All add unfinished events without changing existing picks.
 # Clear Bulk keeps manual picks. Clear All also forgets saved events outside the current list.
-# After each game restart, open the Events tab once to load your saved follows on System and Galaxy.
+# After each restart, open each tab you use once to load its saved follows on System and Galaxy.
 # The tracker shows active events using the latest scores supplied by the game.
 show_event_tracker = false
 
