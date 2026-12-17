@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
 #include <utility>
 
 // Qualify reference acquisition before using a runtime collection facade. An unbound List<T>* also accepts IntPtr.
@@ -655,20 +656,63 @@ struct EventReward : il2cpp::Object {
   }
 };
 
-// The same event model is used by event toasts and the milestone reward screen.
+struct EventSchedule : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventSchedule">;
+
+  // System.DateTime's ticks and kind identify the round for diagnostic comparisons.
+  struct StartTime {
+    uint64_t data;
+  };
+  il2cpp::CallResult<StartTime> TryStartTime()
+  { return TryCall<"get_StartTime", StartTime()>(); }
+  il2cpp::CallResult<bool> TryJoined()
+  { return TryCall<"IsJoined", bool()>(); }
+};
+
+// Shared by event toasts, the event list and the milestone reward screen.
 struct EventModel : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventModel">;
 
   int32_t category()
   { return Field<"category_", EventCategories>().value; }
 
-  bool HasVisibleMilestones()
+  std::string ConfigId()
+  { return il2cpp::ToUtf8(Get<"ConfigId", Il2CppString*>()); }
+  EventSchedule* Schedule()
+  {
+    auto* schedule = Get<"RoundSchedule", ServerManagedReference*>();
+    return schedule ? schedule->As<EventSchedule>() : nullptr;
+  }
+
+  // An inactive link in a chain is a preview even when its schedule is running.
+  il2cpp::CallResult<bool> TryScoringMilestones()
+  {
+    const auto chained = TryCall<"get_IsChainedEvent", bool()>();
+    if (!chained)
+      return {};
+    if (chained.value) {
+      const auto active = TryCall<"get_IsActiveChainedEvent", bool()>();
+      const auto done   = TryCall<"get_IsChainedEventCompleted", bool()>();
+      if (!active || !done)
+        return {};
+      if (!active.value || done.value)
+        return {true, false};
+    }
+    return TryVisibleMilestones();
+  }
+
+  il2cpp::CallResult<bool> TryVisibleMilestones()
   {
     const auto milestones = TryCall<"get_IsMilestoneProgression", bool()>();
     if (!milestones || !milestones.value)
-      return false;
+      return milestones;
     const auto hidden = TryCall<"get_HasHiddenMileStone", bool()>();
-    return hidden && !hidden.value;
+    return {hidden.succeeded, hidden.succeeded && !hidden.value};
+  }
+  bool HasVisibleMilestones()
+  {
+    const auto visible = TryVisibleMilestones();
+    return visible && visible.value;
   }
   EventRank* LocalRank()
   {
@@ -677,6 +721,11 @@ struct EventModel : il2cpp::Object {
   }
   il2cpp::List<ServerManagedReference*>* Tiers()
   { return reinterpret_cast<il2cpp::List<ServerManagedReference*>*>(Get<"Tiers", ServerManagedReference*>()); }
+};
+
+struct TournamentsEventContainer : il2cpp::Object {
+  using Class =
+      il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Content", "TournamentsEventContainer">;
 };
 
 struct ResourceSpec : il2cpp::Object {

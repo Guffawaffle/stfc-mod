@@ -172,7 +172,7 @@ enable_experimental = false
 # Local support logs only. Turn these off after reproducing the issue.
 # Capture cargo amounts, capacity and full cargo indicators.
 cargo = false
-# Record milestone counts, points remaining and display status on event rewards.
+# Record event group summaries, milestone rewards and incoming event score updates.
 event_milestones = false
 # Capture changes to the enabled Beam Amplifier and Mantis trackers in System view.
 system_buffs = false
@@ -469,7 +469,7 @@ dailyfactionbulkclaimhooks = true
 diplomacymarkerhooks = true
 doubleclickassignshiphooks = true
 
-# Enable the milestone reward screen hook. Use [ui].show_event_milestones to change the display.
+# Enable event group, score diagnostic and Milestone Achieved hooks. Each display has its own [ui] setting.
 eventmilestonehooks = true
 # Enable the Exocomps search box.
 exocompsearchhooks = true
@@ -1019,6 +1019,9 @@ show_alliance_games_research = true
 
 # Show earned milestones and points to the next target above the buttons on Milestone Achieved.
 show_event_milestones = true
+
+# Show events with rewards to claim or unfinished milestones beside the event count on group cards.
+show_event_bucket_summaries = true
 
 # Show the newest Haven help-history entries first.
 reverse_haven_history = true

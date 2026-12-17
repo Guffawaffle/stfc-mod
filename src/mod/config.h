@@ -355,6 +355,7 @@ public:
     bool only_show_first_popup           = false;
     bool show_alliance_games_research    = true;
     bool show_event_milestones           = true;
+    bool show_event_bucket_summaries      = true;
     bool reverse_haven_history           = true;
     bool disable_toast_banners           = false;
     bool disable_move_keys               = false;

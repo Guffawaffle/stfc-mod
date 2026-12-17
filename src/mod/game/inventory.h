@@ -265,6 +265,13 @@ struct TournamentShopContext : il2cpp::Object {
   using Class =
       il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentSelectionSectionViewControllerContext">;
 
+  bool IsEventsTab()
+  {
+    enum class TournamentViewTabs : int32_t { Events = 1 };
+    // The native tab getter dereferences ShopContext while switching views.
+    return Get<"ShopContext", ServerManagedReference*>()
+           && Get<"SelectedTab", TournamentViewTabs>() == TournamentViewTabs::Events;
+  }
   il2cpp::Object* ShopContext()
   { return Get<"ShopContext", il2cpp::Object*>(); }
   bool IsStoreSection()
@@ -279,6 +286,59 @@ struct TournamentShopContext : il2cpp::Object {
     // PlayerChests switches to the selected bucket's list when one is open.
     const auto bucket = SelectedBundleBucket();
     return bucket && !bucket.value ? Get<"PlayerChests", il2cpp::List<Bundle*>*>() : nullptr;
+  }
+};
+
+struct TournamentGroup : il2cpp::Object {
+  using Class  = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentGroup">;
+  using Events = il2cpp::List<ServerManagedReference*>;
+
+  // SetNumberOfEvents counts these direct entries, not child buckets or the preview event.
+  Events* DirectEvents()
+  { return reinterpret_cast<Events*>(Get<"Tournaments", ServerManagedReference*>()); }
+};
+
+struct TournamentSelectionCarouselWidgetContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentSelectionCarouselWidgetContext">;
+
+  TournamentGroup* Bucket()
+  {
+    enum class TournamentViewType : int32_t { TournamentGroup = 0 };
+    const auto view = TryCall<"get_ViewType", TournamentViewType()>();
+    if (!view || view.value != TournamentViewType::TournamentGroup || !Call<"IsValid", bool()>())
+      return nullptr;
+    return Get<"TournamentGroup", TournamentGroup*>();
+  }
+};
+
+struct TournamentSelectionCarouselWidget : Widget<TournamentSelectionCarouselWidgetContext> {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentSelectionCarouselWidget">;
+
+  TournamentGroup* EventsBucket()
+  {
+    // Season Hub shares the base widget. Other specialized cards also inherit its rendering path.
+    // The native group setup leaves the previous count in place when its locale is missing.
+    if (klass != Class::Raw() || !unity::Alive(Field<"_tournamentLocale", ServerManagedReference*>()))
+      return nullptr;
+    auto* canvas = CanvasController::Of(this);
+    auto* data   = unity::Alive(canvas) ? canvas->Get<"Context", ServerManagedReference*>() : nullptr;
+    auto* hub    = data ? data->As<TournamentShopContext>() : nullptr;
+    auto* card   = hub && hub->IsEventsTab() ? Context() : nullptr;
+    return card ? card->Bucket() : nullptr;
+  }
+  il2cpp::Object* EventCountText()
+  {
+    auto* source = Field<"_upperText", TextLocalizer*>();
+    auto* target = unity::Alive(source) ? source->Get<"Target", unity::Component*>() : nullptr;
+    // TextLocalizer can target either TMP or legacy Text. Both expose the same score-strip properties.
+    return unity::Alive(target) ? target : nullptr;
+  }
+
+  // This is the predicate used for the Claim button. A full bar or a notification pip is insufficient.
+  static il2cpp::CallResult<bool> TryClaimable(EventModel* event)
+  {
+    using Predicates = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentListPredicates">;
+    return Predicates::TryCall<"IsClaimableEvent", bool(EventModel*, bool)>(event, false);
   }
 };
 
