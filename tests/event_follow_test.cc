@@ -26,6 +26,13 @@ int main()
   assert(!retry.Pending());
   retry.Bind(followed);
   assert(retry.Pending());
+  Preview partial;
+  partial.Include(ams);
+  partial.unavailable = 1;
+  retry.Observe(&partial);
+  assert(!retry.Pending());
+  retry.Bind(followed);
+  assert(retry.Pending());
   retry.Observe(&root);
   retry.Bind(followed);
   assert(!retry.Pending());

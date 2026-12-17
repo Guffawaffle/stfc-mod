@@ -504,12 +504,11 @@ std::string TrackerProgress(const milestones::Standing& progress)
                      progress.points_to_next == 1 ? "pt" : "pts");
 }
 
-std::optional<EventClock::time_point> EventExpiry(EventSchedule* schedule, int64_t start, int64_t now)
+std::optional<EventClock::time_point> EventExpiry(int64_t start, int64_t end, int64_t now)
 {
-  const auto end = schedule->TryEndTime();
-  if (!end || start <= 0 || now < start || end.value.Ticks() <= now)
+  if (start <= 0 || now < start || end <= now)
     return {};
-  const auto remaining = std::chrono::milliseconds((end.value.Ticks() - now) / 10000);
+  const auto remaining = std::chrono::milliseconds((end - now) / 10000);
   const auto current   = EventClock::now();
   if (remaining.count() <= 0
       || remaining > std::chrono::duration_cast<std::chrono::milliseconds>(EventClock::time_point::max() - current))
@@ -571,7 +570,8 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
     return false;
   auto       title   = card->EventTitle();
   const auto now     = hyperthermic_decay_binding::TryServerTicks();
-  const auto expires = now ? EventExpiry(schedule, start.value.Ticks(), now.value) : std::nullopt;
+  const auto end     = schedule->TryEndTime();
+  const auto expires = now && end ? EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value) : std::nullopt;
   if (title.empty() || !expires || !tracker.SetRound({id, start.value.Ticks(), *expires, {std::move(title), status}}))
     return false;
   tracker.Refresh();
@@ -743,24 +743,35 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
   std::map<std::tuple<int32_t, int32_t, bool, bool>, int> mix;
   auto                                                    inspect = [&](EventModel* event, bool grouped) {
     auto* schedule = event ? event->Schedule() : nullptr;
-    if (!schedule)
+    if (!schedule) {
+      ++preview.unavailable;
       return;
+    }
     const auto joined = schedule->TryJoined();
-    if (!joined || !joined.value)
+    if (!joined) {
+      ++preview.unavailable;
+      return;
+    }
+    if (!joined.value)
       return;
     const auto scoring = event->TryScoringMilestones();
-    if (!scoring || !scoring.value)
+    if (!scoring) {
+      ++preview.unavailable;
+      return;
+    }
+    if (!scoring.value)
       return;
     auto* tiers = event->Tiers();
     if (tiers && tiers->Count() == 1)
       return;
     const auto start = schedule->TryStartTime();
+    const auto end   = schedule->TryEndTime();
     const auto id    = event->ConfigId();
-    if (!start || start.value.Ticks() <= 0 || !mod_state::StateWriter::ValidEventId(id)) {
+    if (!start || !end || start.value.Ticks() <= 0 || !mod_state::StateWriter::ValidEventId(id)) {
       ++preview.unavailable;
       return;
     }
-    const auto expires = EventExpiry(schedule, start.value.Ticks(), now.value);
+    const auto expires = EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value);
     if (!expires)
       return;
     const auto progress = ReadStanding(event, std::nullopt, false);
