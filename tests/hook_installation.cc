@@ -292,9 +292,10 @@ void UnsafeCase(std::string_view mode)
   }
   {
     il2cpp::HookSet set("Unsafe");
+    il2cpp::SetHookDiagnostics(true);
     set.Stage(FakeHook(a));
-    set.Stage(FakeHook(b));
-    set.Stage(FakeHook(c));
+    set.Stage(FakeHook(b), "Second_Hook");
+    set.Stage(FakeHook(c), "Third_Hook");
     const auto                before = reports.size();
     InstallGuard              owner;
     il2cpp::HookInstallResult result;
@@ -323,6 +324,9 @@ void UnsafeCase(std::string_view mode)
     Require(il2cpp::HookStateIndeterminate(), "unsafe result did not latch the process");
     Require(reports.size() == before + 1, "unsafe result did not report once");
     if (mode == "rollback-failed") {
+      Require(reports.back().contains("initial failure: prologue could not be decoded")
+                  && reports.back().contains("step=3/3 callback=Third_Hook"),
+              "rollback failure obscured the original failed step");
       Require(result.error == Error::kRollbackFailed && b->installed && !a->installed,
               "rollback failure lost the still-installed member");
       Require(*trace == std::vector<std::string>({"A.install", "B.install", "C.install", "B.uninstall", "A.uninstall"}),
@@ -330,6 +334,7 @@ void UnsafeCase(std::string_view mode)
     } else if (mode == "mutation-then-error") {
       Require(b->installed && !a->installed, "mutation-before-error was not preserved as uncertain evidence");
     } else if (mode == "protection-failed") {
+      Require(reports.back().contains("step=2/3 callback=Second_Hook"), "quarantine lost the failed step");
       Require(result.error == Error::kProtectionFailed, "protection failure lost its underlying result");
     } else if (mode == "suspension-unavailable") {
       Require(result.error == Error::kSuspensionUnavailable, "suspension failure lost its underlying result");

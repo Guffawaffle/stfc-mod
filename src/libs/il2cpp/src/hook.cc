@@ -229,10 +229,12 @@ void HookSet::ReportOutcome(std::string_view why) const noexcept
     std::string description(why);
     if (result_.error != spud::detour_error::kOk)
       description += std::format("; {}", DetourErrorName(result_.error));
-    if (failure_.step && owners_ && failure_.step <= owners_->hooks.size()) {
-      const auto* label = owners_->hooks[failure_.step - 1].label;
-      description += std::format("; step={}/{} callback={} reason={}", failure_.step, owners_->hooks.size(),
-                                 label ? label : "unnamed", failure_.reason ? failure_.reason : "unspecified");
+    if (failure_.step && failure_.step <= step_count_) {
+      if (failure_.error != result_.error)
+        description += std::format("; initial failure: {}", DetourErrorName(failure_.error));
+      description += std::format("; step={}/{} callback={} reason={}", failure_.step, step_count_,
+                                 failed_callback_ ? failed_callback_ : "unnamed",
+                                 failure_.reason ? failure_.reason : "unspecified");
       if (failure_.patch_bytes)
         description += std::format(" patch_bytes={}", failure_.patch_bytes);
     } else if (result_.error != spud::detour_error::kOk && detail.reason)
@@ -302,6 +304,11 @@ HookInstallResult HookSet::CommitDetailed()
     return outcome;
   }
   if (error != spud::detour_error::kOk) {
+    // Copy only static metadata before a possible quarantine releases the owner container.
+    if (failure_.step && failure_.step <= owners_->hooks.size()) {
+      step_count_      = owners_->hooks.size();
+      failed_callback_ = owners_->hooks[failure_.step - 1].label;
+    }
     // Protection failure can follow a target memcpy and failed cache flush.
     // Suspension failure can follow partial thread-IP redirection. Neither error
     // alone proves that native state survived, even if handle flags match.

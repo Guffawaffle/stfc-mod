@@ -164,7 +164,7 @@ private:
     void (*detach)(void*);
     bool (*installed)(void*);
     const char* label;
-    bool before = false;
+    bool        before = false;
   };
   struct Owners {
     std::vector<Owner> hooks;
@@ -175,12 +175,14 @@ private:
   HookInstallResult Refused(HookInstallState state, spud::detour_error error, std::string_view why);
   void              ReportOutcome(std::string_view why) const noexcept;
 
-  std::string       name_;
-  bool              missing_    = false;
-  bool              committing_ = false;
-  HookInstallResult result_;
-  spud::transaction transaction_;
+  std::string               name_;
+  bool                      missing_    = false;
+  bool                      committing_ = false;
+  HookInstallResult         result_;
+  spud::transaction         transaction_;
   spud::transaction_failure failure_{};
+  const char*               failed_callback_ = nullptr;
+  size_t                    step_count_      = 0;
   // Allocated before any patch can run. Releasing this pointer quarantines all
   // owners on an unsafe path without allocation, destruction or detach calls.
   std::unique_ptr<Owners> owners_;
