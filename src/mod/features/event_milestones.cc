@@ -1,5 +1,5 @@
 // Event progress on Milestone Achieved, groups and the map (ui.show_event_milestones, show_event_bucket_summaries,
-// show_event_tracker).
+// show_event_tracker, event_tracker_rows).
 #include "features/event_milestones.h"
 #include "config.h"
 #include "features/checkbox.h"
@@ -497,7 +497,8 @@ std::thread::id milestone_game_thread;
 
 std::string TrackerProgress(const milestones::Standing& progress)
 {
-  const auto prefix = fmt::format("Milestones {}/{}", progress.reached, progress.total);
+  const auto prefix =
+      fmt::format("{} {}/{}", progress.reached == 1 ? "Milestone" : "Milestones", progress.reached, progress.total);
   if (progress.reached == progress.total)
     return prefix + "  ·  Complete";
   return fmt::format("{}  ·  {} {} to next", prefix, fmt::group_digits(progress.points_to_next),
@@ -1019,7 +1020,7 @@ void EventTrackerFrame()
   if (!changing || changing.value
       || (section != SectionID::Navigation_System && section != SectionID::Navigation_Galaxy))
     return tracker.Hide();
-  tracker.hud.Show(tracker.rows);
+  tracker.hud.Show(tracker.rows, Config::Get().ui.event_tracker_rows);
   tracker.showing = true;
 }
 

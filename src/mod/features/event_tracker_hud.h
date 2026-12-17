@@ -6,12 +6,12 @@
 #include <unity/ui.h>
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace event_tracker
 {
@@ -24,14 +24,17 @@ struct Row {
 class Hud
 {
 public:
-  void Show(std::span<const Row> rows)
+  void Show(std::span<const Row> rows, size_t limit)
   {
-    if (rows.empty())
+    if (rows.empty() || !limit)
       return Clear();
     const auto now       = Clock::now();
-    const auto last_page = (rows.size() - 1) / lines_.size();
-    auto       page      = std::min(page_, last_page);
-    if (next_ && rows.size() == count_) {
+    const auto per_page  = std::min(rows.size(), limit);
+    const bool resized   = per_page != lines_.size();
+    const bool rebuild   = resized || rows.size() != count_;
+    const auto last_page = (rows.size() - 1) / per_page;
+    auto       page      = resized ? size_t{0} : std::min(page_, last_page);
+    if (next_ && !rebuild) {
       auto* toggle = next_.Get<unity::Toggle>();
       if (!unity::Alive(toggle))
         return Retry(now);
@@ -44,49 +47,68 @@ public:
         page = page == last_page ? 0 : page + 1;
       }
     }
-    const auto first = page * lines_.size();
-    const auto shown = rows.subspan(first, std::min(rows.size() - first, lines_.size()));
-    if (now < next_layout_ && (!root_ || (rows.size() == count_ && page == page_ && Matches(shown))))
+    const auto first = page * per_page;
+    const auto shown = rows.subspan(first, std::min(rows.size() - first, per_page));
+    if (now < next_layout_ && (!root_ || (!rebuild && page == page_ && Matches(shown))))
       return;
 
-    if (rows.size() != count_ || now >= next_owners_) {
+    if (rebuild || now >= next_owners_) {
       auto navigation = navigation_hud::FindNavigation();
       auto drawer     = navigation_hud::FindAllianceDrawer();
       auto anchor     = navigation_hud::FindDrawerAnchor(drawer.Get<HudAllianceAndNewsViewController>());
       if (!navigation || !unity::Alive(anchor.parent.Get()))
         return Retry(now);
-      if (rows.size() != count_ || navigation.Get() != navigation_.Get() || anchor.parent.Get() != parent_.Get()) {
+      if (rebuild || navigation.Get() != navigation_.Get() || anchor.parent.Get() != parent_.Get()) {
         Clear();
         navigation_ = std::move(navigation);
         parent_     = std::move(anchor.parent);
-        if (!Create(rows.size()))
+        if (!Create(rows.size(), per_page))
           return Retry(now);
       }
       next_owners_ = now + std::chrono::seconds(2);
     }
     next_layout_ = now + std::chrono::milliseconds(250);
-    if (!navigation_hud::Active(navigation_.Get<HudNavigationViewController>()) || !Place())
+    if (!navigation_hud::Active(navigation_.Get<HudNavigationViewController>()))
       return Retry(now);
 
-    // Keep Next in place on the final partial page and clear any unused labels.
+    // TMP initializes its font metrics on activation. Finish layout in this frame before Unity draws the panel.
+    if (!visible_) {
+      auto* panel = root_.Get<unity::GameObject>();
+      if (!unity::Alive(panel))
+        return Retry(now);
+      panel->SetActive(true);
+    }
+
+    // Leave unused slots on the final page so Next stays below the list.
     const Row empty;
-    for (size_t i = 0; i < std::min(count_, lines_.size()); ++i) {
-      auto&       line = lines_[i];
-      const auto& row  = i < shown.size() ? shown[i] : empty;
+    bool      layout = !visible_;
+    for (size_t i = 0; i < lines_.size(); ++i) {
+      auto&       line    = lines_[i];
+      const auto& row     = i < shown.size() ? shown[i] : empty;
+      const bool  changed = row.title != line.shown.title;
       if (!Write(line.title, line.shown.title, row.title) || !Write(line.progress, line.shown.progress, row.progress))
         return Retry(now);
+      if (changed && !row.title.empty()) {
+        // TMP measures the actual localized glyphs at the configured font size. Score changes never remeasure.
+        auto* title = line.title.Get<unity::TextMeshProUGUI>();
+        if (!unity::Alive(title))
+          return Retry(now);
+        const auto width  = title->preferredWidth();
+        const auto height = width > 0 && width <= kWidth - kInset ? kTextHeight : 2 * kTextHeight;
+        layout |= line.title_height != height;
+        line.title_height = height;
+      }
     }
+    if (!Place(layout))
+      return Retry(now);
     if (next_ && (range_.empty() || page_ != page)) {
       const auto caption = std::to_string(first + 1) + "–" + std::to_string(first + shown.size()) + " of "
                            + std::to_string(count_) + "    Next >";
       if (!Write(footer_, range_, caption))
         return Retry(now);
     }
-    page_ = page;
-    if (!visible_) {
-      root_.Get<unity::GameObject>()->SetActive(true);
-      visible_ = true;
-    }
+    page_    = page;
+    visible_ = true;
   }
 
   void Clear()
@@ -104,11 +126,12 @@ public:
 
 private:
   using Clock                   = std::chrono::steady_clock;
-  static constexpr float kWidth = 360, kHeight = 48, kFooterHeight = 36;
+  static constexpr float kWidth = 360, kInset = 20, kTextHeight = 22, kGap = 4, kFooterHeight = 36;
 
   struct Line {
     il2cpp::GcHandle title, progress;
     Row              shown;
+    float            title_height = kTextHeight;
   };
 
   void Retry(Clock::time_point now)
@@ -138,9 +161,20 @@ private:
     return true;
   }
 
+  static bool PlaceLabel(const il2cpp::GcHandle& label, float y, float height)
+  {
+    auto* text      = label.Get<unity::TextMeshProUGUI>();
+    auto* transform = unity::Alive(text) ? text->transform() : nullptr;
+    auto* rect      = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
+    if (!rect)
+      return false;
+    rect->Place({0, 1}, {1, 1}, {0.5f, 1}, {-kInset, height}, {0, y});
+    return true;
+  }
+
   // The drawer and its timer and buff panels share the same canvas scale. Both panels use
   // their top edge as pivot, anchored against the bottom of the drawer.
-  bool Place()
+  bool Place(bool layout)
   {
     auto* parent = parent_.Get<unity::Transform>();
     auto* rect   = rect_.Get<unity::RectTransform>();
@@ -163,9 +197,16 @@ private:
         return false;
       y = std::min(y, top.value.y - height - 8);
     }
-    if (y != top_) {
-      const auto height = kHeight * static_cast<float>(std::min(count_, lines_.size())) + 8;
-      rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, height + (next_ ? kFooterHeight : 0)}, {-4, y});
+    if (layout || y != top_) {
+      float offset = 6;
+      for (const auto& line : lines_) {
+        if (layout
+            && (!PlaceLabel(line.title, -offset, line.title_height)
+                || !PlaceLabel(line.progress, -offset - line.title_height, kTextHeight)))
+          return false;
+        offset += line.title_height + kTextHeight + kGap;
+      }
+      rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, offset + 2 + (next_ ? kFooterHeight : 0)}, {-4, y});
       top_ = y;
     }
     return true;
@@ -191,7 +232,7 @@ private:
   }
 
   enum class Kind { Event, Progress, Footer };
-  static il2cpp::GcHandle Label(unity::RectTransform* parent, il2cpp::Object* font, float y, Kind kind)
+  static il2cpp::GcHandle Label(unity::RectTransform* parent, il2cpp::Object* font, Kind kind)
   {
     const auto       name = kind == Kind::Footer ? "Range" : kind == Kind::Event ? "Event" : "Progress";
     il2cpp::GcHandle child;
@@ -200,13 +241,16 @@ private:
     auto*            text  = rect && owner ? owner->AddComponent<unity::TextMeshProUGUI>() : nullptr;
     if (!text || !text->TryCall<"set_raycastTarget", void(bool)>(false))
       return {};
-    rect->Place({0, 1}, {1, 1}, {0.5f, 1}, {-20, 22}, {0, y});
+    if (kind == Kind::Footer)
+      rect->Place({0, 1}, {1, 1}, {0.5f, 1}, {-kInset, kTextHeight}, {0, -4});
     text->SetFont(font);
     text->SetFontSize(18);
     text->SetAlignment(kind == Kind::Footer ? unity::TMP_Text::Alignment::Center : unity::TMP_Text::Alignment::Right);
     text->SetColor(kind == Kind::Progress ? unity::Color{1, 0.88f, 0.60f, 1} : unity::Color{1, 1, 1, 1});
-    text->SetEnableWordWrapping(false);
-    text->SetEnableAutoSizing(false);
+    text->SetEnableWordWrapping(kind == Kind::Event);
+    const bool fit =
+        kind == Kind::Event && text->TryCall<"set_fontSizeMin">(14.0f) && text->TryCall<"set_fontSizeMax">(18.0f);
+    text->SetEnableAutoSizing(fit);
     text->SetRichText(false);
     text->SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
     owner->SetActive(true);
@@ -229,14 +273,14 @@ private:
       return false;
     toggle->SetTargetGraphic(image);
     next_   = il2cpp::GcHandle::Strong(toggle);
-    footer_ = Label(rect, font, -4, Kind::Footer);
+    footer_ = Label(rect, font, Kind::Footer);
     if (!next_ || !footer_)
       return false;
     owner->SetActive(true);
     return true;
   }
 
-  bool Create(size_t count)
+  bool Create(size_t count, size_t per_page)
   {
     auto font = FindFont();
     if (!font)
@@ -251,11 +295,10 @@ private:
     if (!background || !background->TryCall<"set_raycastTarget", void(bool)>(false))
       return false;
     background->SetColor({0.03f, 0.08f, 0.12f, 0.82f});
-    for (size_t i = 0; i < std::min(count, lines_.size()); ++i) {
-      const float y    = -6 - static_cast<float>(i) * kHeight;
-      auto&       line = lines_[i];
-      line.title       = Label(rect, font.Get<il2cpp::Object>(), y, Kind::Event);
-      line.progress    = Label(rect, font.Get<il2cpp::Object>(), y - 22, Kind::Progress);
+    lines_.resize(per_page);
+    for (auto& line : lines_) {
+      line.title    = Label(rect, font.Get<il2cpp::Object>(), Kind::Event);
+      line.progress = Label(rect, font.Get<il2cpp::Object>(), Kind::Progress);
       if (!line.title || !line.progress)
         return false;
     }
@@ -265,12 +308,12 @@ private:
     return true;
   }
 
-  il2cpp::GcHandle    navigation_, parent_, root_, rect_, next_, footer_;
-  std::array<Line, 3> lines_{};
-  std::string         range_;
-  size_t              count_ = 0, page_ = 0;
-  float               top_     = 0;
-  bool                visible_ = false;
-  Clock::time_point   next_layout_{}, next_owners_{};
+  il2cpp::GcHandle  navigation_, parent_, root_, rect_, next_, footer_;
+  std::vector<Line> lines_;
+  std::string       range_;
+  size_t            count_ = 0, page_ = 0;
+  float             top_     = 0;
+  bool              visible_ = false;
+  Clock::time_point next_layout_{}, next_owners_{};
 };
 } // namespace event_tracker

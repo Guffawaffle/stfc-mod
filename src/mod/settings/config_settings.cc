@@ -881,7 +881,11 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("claims", ui, show_event_tracker, "Follow events on the map", Owner("EventTracker", true), ReopenView,
        "Open Follow Events or use Follow on a card. Bulk actions add unfinished events. Clear Bulk keeps manual picks. "
        "Clear All forgets every saved follow. Open Events to restore saved choices. "
-       "System and Galaxy show three events per page with the latest scores from the game.");
+       "System and Galaxy show the latest scores from the game.");
+  Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_rows", "Events per map page",
+              ACCESS(ui, event_tracker_rows), Owner("EventTracker", true), Timing::Live,
+              "Choose how many followed events to show at once in System and Galaxy. Use Next for the rest.", "events",
+              1, Config::Ui::kMaxEventTrackerRows, Config::Ui::kMaxEventTrackerRows, 1, {}, {}, "", 1);
   BOOL("claims", ui, daily_bulk_claim_toggle_default_on, "Daily bulk claims on by default", Owner("DailyClaimFilter"),
        Restart, "Initial state of the session's faction Claim All toggle.");
   BOOL("claims", ui, always_skip_reveal_sequence, "Skip reward reveal sequences", Owner("SkipRevealSequence"), Live,

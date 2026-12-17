@@ -529,12 +529,21 @@ int main()
     const auto  normal = Config::Parse(toml::table{}, mode_effective, false);
     Check(normal->patches.eventmilestonehooks && normal->ui.show_event_milestones
               && normal->ui.show_event_bucket_summaries && !normal->ui.show_event_tracker
+              && normal->ui.event_tracker_rows == 3
               && !normal->diagnostics.event_milestones,
           "event progress and group summaries default on while following and logging require opt-in");
     const auto tracking = Config::Parse(toml::table{{"ui", toml::table{{"show_event_tracker", true}}}},
                                         mode_effective, false);
     Check(tracking->ui.show_event_tracker && mode_effective["ui"]["show_event_tracker"].value<bool>() == true,
           "a saved tracker preference overrides the default");
+    for (const int rows : {0, 1, 10, 11}) {
+      toml::table effective;
+      const auto  parsed =
+          Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_rows", rows}}}}, effective, false);
+      const int expected = rows == 1 || rows == 10 ? rows : 3;
+      Check(parsed->ui.event_tracker_rows == expected && effective["ui"]["event_tracker_rows"].value<int>() == expected,
+            "tracker page size accepts both endpoints and falls back to three outside the range");
+    }
     Check(normal->control.save_settings && mode_effective["control"]["save_settings"].value<bool>() == true,
           "compiled defaults and the effective configuration expose the enabled save preference");
     const auto temporary =
@@ -982,11 +991,20 @@ int main()
       std::ranges::find(catalog.RegisteredPages(), "community_mod.diagnostics", &PageCatalog::Page::id);
   Check(diagnostics != catalog.RegisteredPages().end(), "Diagnostics has its own page");
   auto* tracker = Find<BooleanSetting>(catalog, "ui.show_event_tracker");
+  auto* rows    = Find<SliderSetting>(catalog, "ui.event_tracker_rows");
   Enable("EventTracker");
   features.back().frame_ready = false;
-  Check(tracker && !tracker->Observe().state.known(), "map tracker requires its frame callback");
+  Check(tracker && !tracker->Observe().state.known() && rows && !rows->state().Observe().state.known(),
+        "both map tracker controls require its frame callback");
   features.back().frame_ready = true;
   Check(tracker->Observe().state.known() && tracker->default_value() == false, "ready map tracker defaults off");
+  Check(rows->minimum() == 1 && rows->maximum() == 10 && rows->Snap(6.7f) == 7
+            && rows->state().metadata().timing == ApplyTiming::Live
+            && rows->state().SetFromUser(10, rows->state().Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().ui.event_tracker_rows == 10 && !Config::Get().ui.show_event_tracker
+            && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 10
+            && rows->state().SetFromUser(3, rows->state().Observe()).outcome == Outcome::AppliedVerified,
+        "the live map page slider saves an integer without enabling tracking");
   features.pop_back();
   auto* hook_log = Find<BooleanSetting>(catalog, "diagnostics.hook_failures");
   Check(

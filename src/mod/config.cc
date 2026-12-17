@@ -1131,6 +1131,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "show_event_milestones", u.show_event_milestones);
   r.Read("ui", "show_event_bucket_summaries", u.show_event_bucket_summaries);
   r.Read("ui", "show_event_tracker", u.show_event_tracker);
+  r.ReadValid("ui", "event_tracker_rows", u.event_tracker_rows,
+              [](int32_t rows) { return rows >= 1 && rows <= Ui::kMaxEventTrackerRows; });
   r.Read("ui", "reverse_haven_history", u.reverse_haven_history);
   r.Read("ui", "disable_move_keys", u.disable_move_keys);
   r.Read("ui", "disable_toast_banners", u.disable_toast_banners);

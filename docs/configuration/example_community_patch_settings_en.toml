@@ -1028,8 +1028,11 @@ show_event_bucket_summaries = true
 # Follow events from the Events tab or an individual card. Choices are saved alongside ship pins.
 # Add All SMS, Add All AMS and Add All add unfinished events without changing existing picks.
 # Clear Bulk keeps manual picks. Clear All also forgets saved events outside the current list.
-# Open Events to restore available rounds. System and Galaxy show three per page using game-supplied scores.
+# Open Events to restore available rounds. System and Galaxy show the latest scores supplied by the game.
 show_event_tracker = false
+
+# Followed events per page on the System and Galaxy maps (1–10). Use Next to see the rest.
+event_tracker_rows = 3
 
 # Show the newest Haven help-history entries first.
 reverse_haven_history = true
