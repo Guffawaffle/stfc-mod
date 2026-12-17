@@ -15,6 +15,7 @@
 //   cards are regenerated from a filtered copy each time the store regenerates them.
 
 #include "config.h"
+#include "features/checkbox.h"
 #include "features/event_store_search.h"
 #include "features/features.h"
 #include "features/search_focus.h"
@@ -406,20 +407,23 @@ unity::Image* AddHideMaxImage(unity::RectTransform* parent, std::string_view nam
 {
   il2cpp::GcHandle object;
   auto*            rect  = CreateSearchPart(name, parent, object);
-  auto*            image = rect ? object.Get<unity::GameObject>()->AddComponent<unity::Image>() : nullptr;
+  auto*            owner = object.Get<unity::GameObject>();
+  auto*            image = rect && owner ? owner->AddComponent<unity::Image>() : nullptr;
   if (!image)
     return nullptr;
   rect->Place({0.0f, 0.0f}, {1.0f, 1.0f}, {0.5f, 0.5f}, {-2.0f * inset, -2.0f * inset}, {0.0f, 0.0f});
   image->SetColor(color);
   image->SetRaycastTarget(false);
-  object.Get<unity::GameObject>()->SetActive(true);
+  owner->SetActive(true);
   return image;
 }
+
+} // namespace
 
 // Builds a checkbox under `parent`, out of any layout: a square box with a checkmark, and `label` in `font`, sized for
 // `height`. Clicking either toggles it. The caller places it. Null on failure, with `failure` saying why.
 unity::Toggle* CreateModCheckbox(unity::RectTransform* parent, std::string_view name, std::string_view label_text,
-                                 il2cpp::Object* font, float height, bool on, const char*& failure)
+                                 il2cpp::Object* font, float height, bool on, const char*& failure, float box_y)
 {
   failure = nullptr;
   if (auto* existing = FindSearchControl<unity::Toggle>(parent, name)) {
@@ -434,25 +438,29 @@ unity::Toggle* CreateModCheckbox(unity::RectTransform* parent, std::string_view 
   il2cpp::GcHandle  box_object, label_object;
   auto*             root_rect = unity::CreateUiObject(name, parent, root.object);
   auto*             object    = root.object.Get<unity::GameObject>();
-  auto*             toggle    = root_rect ? object->AddComponent<unity::Toggle>() : nullptr;
-  auto*             layout    = root_rect ? object->AddComponent<unity::LayoutElement>() : nullptr;
+  if (!root_rect || !object)
+    return nullptr;
+  auto* toggle = object->AddComponent<unity::Toggle>();
+  auto* layout = object->AddComponent<unity::LayoutElement>();
   if (!toggle || !layout)
     return nullptr;
   layout->SetIgnoreLayout(true);
 
   auto* box_rect = CreateSearchPart("Box", root_rect, box_object);
-  auto* border   = box_rect ? box_object.Get<unity::GameObject>()->AddComponent<unity::Image>() : nullptr;
+  auto* box      = box_object.Get<unity::GameObject>();
+  auto* border   = box_rect && box ? box->AddComponent<unity::Image>() : nullptr;
   if (!border)
     return nullptr;
-  box_rect->Place({0.0f, 0.5f}, {0.0f, 0.5f}, {0.0f, 0.5f}, {side, side}, {0.0f, 0.0f});
+  box_rect->Place({0.0f, 0.5f}, {0.0f, 0.5f}, {0.0f, 0.5f}, {side, side}, {0.0f, box_y});
   border->SetColor({0.55f, 0.75f, 0.9f, 1.0f});
   if (!AddHideMaxImage(box_rect, "Fill", {0.04f, 0.09f, 0.14f, 1.0f}, 2.0f))
     return nullptr;
   auto* check = AddHideMaxImage(box_rect, "Check", {0.3f, 0.8f, 1.0f, 1.0f}, side / 4.0f);
-  box_object.Get<unity::GameObject>()->SetActive(true);
+  box->SetActive(true);
 
   auto* label_rect = CreateSearchPart("Label", root_rect, label_object);
-  auto* label = label_rect ? label_object.Get<unity::GameObject>()->AddComponent<unity::TextMeshProUGUI>() : nullptr;
+  auto* label_root = label_object.Get<unity::GameObject>();
+  auto* label      = label_rect && label_root ? label_root->AddComponent<unity::TextMeshProUGUI>() : nullptr;
   if (!check || !label)
     return nullptr;
   label_rect->Place({0.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 0.5f}, {-(side + kArtifactSearchGap), 0.0f},
@@ -463,7 +471,7 @@ unity::Toggle* CreateModCheckbox(unity::RectTransform* parent, std::string_view 
   label->SetColor({1.0f, 1.0f, 1.0f, 1.0f});
   label->SetEnableWordWrapping(false);
   label->SetText(label_text);
-  label_object.Get<unity::GameObject>()->SetActive(true);
+  label_root->SetActive(true);
 
   toggle->SetTargetGraphic(border);
   toggle->SetGraphic(check);
@@ -474,6 +482,8 @@ unity::Toggle* CreateModCheckbox(unity::RectTransform* parent, std::string_view 
   return toggle;
 }
 
+namespace
+{
 constexpr std::string_view kArtifactHideMaxName = "CommunityMod_HideMaxArtifacts";
 
 // Builds the Hide max checkbox under the sort dropdown, in the dropdown's font. Null when built, otherwise what is

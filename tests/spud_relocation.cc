@@ -49,6 +49,8 @@ int main()
   constexpr uint8_t helper[] = {0xff, 0x05, 0, 0, 0, 0, 0xc3};         // inc dword [data+4]; ret
   std::memcpy(code, body, sizeof(body));
   std::memcpy(code + 64, helper, sizeof(helper));
+  // A sequence of prefixes longer than any valid x86 instruction. Never executed.
+  std::memset(code + 128, 0x66, 32);
   // Rosetta publishes patched code as RX. Keep the flag and counter on their own writable page.
   auto* data = code + size;
   // Writes the rel32 at `offset` so the instruction ending at `next` addresses data + `field`.
@@ -81,6 +83,18 @@ int main()
   using Function = int (*)(void*);
   auto function  = reinterpret_cast<Function>(code);
   bool passed    = function(nullptr) == 1;
+  {
+    const auto callback = +[](Function original, void* value) { return original(value); };
+    auto first = spud::detour<int(Function, void*)>::create(function, callback);
+    auto bad = spud::detour<int(Function, void*)>::create(reinterpret_cast<Function>(code + 128), callback);
+    spud::transaction         transaction;
+    spud::transaction_failure failure;
+    const auto error = transaction.install(first).install(bad).commit(&failure);
+    passed = passed && error == spud::detour_error::kDecodeFailed && failure.error == error && failure.step == 2
+             && failure.reason && std::strcmp(failure.reason, "undecodable_instruction") == 0 && failure.patch_bytes > 0
+             && !first.is_installed() && !bad.is_installed() && !std::memcmp(code, body, 4);
+    passed = passed && transaction.commit(&failure) == spud::detour_error::kOk && !failure.step && !failure.reason;
+  }
   {
     auto hook = spud::detour<int(Function, void*)>::create(
         function, +[](Function original, void* value) { return original(value) + 100; });

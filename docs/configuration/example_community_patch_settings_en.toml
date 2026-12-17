@@ -172,6 +172,10 @@ enable_experimental = false
 # Local support logs only. Turn these off after reproducing the issue.
 # Capture cargo amounts, capacity and full cargo indicators.
 cargo = false
+# Record event group summaries, milestone rewards and incoming event score updates.
+event_milestones = false
+# Log the game process architecture and details of failed hooks at startup. Save and restart to apply.
+hook_failures = false
 # Capture changes to the enabled Beam Amplifier and Mantis trackers in System view.
 system_buffs = false
 
@@ -430,7 +434,7 @@ streamermodehooks = true
 # Restart required after changing any [patches] switch.
 abilitybuttonrecoveryhooks = true
 
-# Native Research Lookup tooltips and data-ready currency refresh in Alliance Games Store.
+# Research tooltips in supported stores and currency refresh in Alliance Games.
 # Emergency hook switch; restart required. Use ui.show_alliance_games_research for the live button setting.
 alliancegamesstorehooks = true
 
@@ -467,6 +471,8 @@ dailyfactionbulkclaimhooks = true
 diplomacymarkerhooks = true
 doubleclickassignshiphooks = true
 
+# Enable event group, tracker and Milestone Achieved hooks. Each display has its own [ui] setting.
+eventmilestonehooks = true
 # Enable the Exocomps search box.
 exocompsearchhooks = true
 # Enable the store search box.
@@ -1008,10 +1014,27 @@ disable_toast_banners = false
 # Show only the first popup advert and suppress subsequent popup adverts.
 only_show_first_popup = false
 
-# Show native View Research actions for eligible Alliance Games Store materials. Applies live.
+# Show View Research on eligible rewards in Alliance Games, Faction, Holodeck, Alliance Chests,
+# regular shop lists and shop search. Applies live. The original key also controls the additional stores.
 # Materials with no matching visible research show "No Available Research" in their tooltip.
 # Mod Settings -> Claims & Confirmations; store currency and refresh fixes remain active when off.
 show_alliance_games_research = true
+
+# Show earned milestones and points to the next target above the buttons on Milestone Achieved.
+show_event_milestones = true
+
+# Show events with rewards to claim or unfinished milestones beside the event count on group cards.
+show_event_bucket_summaries = true
+
+# Follow events from the Events tab or an individual card. Choices are saved alongside ship pins.
+# Add All SMS, Add All AMS and Add All add unfinished events without changing existing picks.
+# Clear Bulk keeps manual picks. Clear All also forgets saved events outside the current list.
+# After each game restart, open the Events tab once to load your saved follows on System and Galaxy.
+# The tracker shows active events using the latest scores supplied by the game.
+show_event_tracker = false
+
+# Followed events per page on the System and Galaxy maps (1–10). Use Next to see the rest.
+event_tracker_rows = 3
 
 # Show the newest Haven help-history entries first.
 reverse_haven_history = true

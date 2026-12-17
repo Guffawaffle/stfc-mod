@@ -527,6 +527,23 @@ int main()
   {
     toml::table mode_effective;
     const auto  normal = Config::Parse(toml::table{}, mode_effective, false);
+    Check(normal->patches.eventmilestonehooks && normal->ui.show_event_milestones
+              && normal->ui.show_event_bucket_summaries && !normal->ui.show_event_tracker
+              && normal->ui.event_tracker_rows == 3
+              && !normal->diagnostics.event_milestones,
+          "event progress and group summaries default on while following and logging require opt-in");
+    const auto tracking = Config::Parse(toml::table{{"ui", toml::table{{"show_event_tracker", true}}}},
+                                        mode_effective, false);
+    Check(tracking->ui.show_event_tracker && mode_effective["ui"]["show_event_tracker"].value<bool>() == true,
+          "a saved tracker preference overrides the default");
+    for (const int rows : {0, 1, 10, 11}) {
+      toml::table effective;
+      const auto  parsed =
+          Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_rows", rows}}}}, effective, false);
+      const int expected = rows == 1 || rows == 10 ? rows : 3;
+      Check(parsed->ui.event_tracker_rows == expected && effective["ui"]["event_tracker_rows"].value<int>() == expected,
+            "tracker page size accepts both endpoints and falls back to three outside the range");
+    }
     Check(normal->control.save_settings && mode_effective["control"]["save_settings"].value<bool>() == true,
           "compiled defaults and the effective configuration expose the enabled save preference");
     const auto temporary =
@@ -641,7 +658,7 @@ int main()
     if (page.id == "community_mod.claims" && page.label == "Claims & Confirmations")
       for (auto* setting : page.Controls<BooleanSetting>())
         research_on_claims |= setting == research;
-  Check(research && research_on_claims && research->label() == "Show View Research in Alliance Games Store"
+  Check(research && research_on_claims && research->label() == "Show View Research in stores"
             && research->metadata().timing == ApplyTiming::Live && research->default_value() == true
             && registered.contains("ui.show_alliance_games_research") && !research->Observe().state.known()
             && path_reads == 0,
@@ -973,6 +990,38 @@ int main()
   const auto diagnostics =
       std::ranges::find(catalog.RegisteredPages(), "community_mod.diagnostics", &PageCatalog::Page::id);
   Check(diagnostics != catalog.RegisteredPages().end(), "Diagnostics has its own page");
+  auto* tracker = Find<BooleanSetting>(catalog, "ui.show_event_tracker");
+  auto* rows    = Find<SliderSetting>(catalog, "ui.event_tracker_rows");
+  Enable("EventTracker");
+  features.back().frame_ready = false;
+  Check(tracker && !tracker->Observe().state.known() && rows && !rows->state().Observe().state.known(),
+        "both map tracker controls require its frame callback");
+  features.back().frame_ready = true;
+  Check(tracker->Observe().state.known() && tracker->default_value() == false, "ready map tracker defaults off");
+  Check(rows->minimum() == 1 && rows->maximum() == 10 && rows->Snap(6.7f) == 7
+            && rows->state().metadata().timing == ApplyTiming::Live
+            && rows->state().SetFromUser(10, rows->state().Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().ui.event_tracker_rows == 10 && !Config::Get().ui.show_event_tracker
+            && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 10
+            && rows->state().SetFromUser(3, rows->state().Observe()).outcome == Outcome::AppliedVerified,
+        "the live map page slider saves an integer without enabling tracking");
+  features.pop_back();
+  auto* hook_log = Find<BooleanSetting>(catalog, "diagnostics.hook_failures");
+  Check(
+      hook_log && hook_log->default_value() == false && hook_log->metadata().timing == ApplyTiming::Restart
+          && std::ranges::any_of(diagnostics->Controls<BooleanSetting>(), [&](auto* item) { return item == hook_log; }),
+      "startup hook diagnostics default off on the Diagnostics page");
+  Check(hook_log->SetFromUser(true, hook_log->Observe()).outcome == Outcome::AppliedVerified
+            && hook_log->restart_pending() && !Config::Get().diagnostics.hook_failures
+            && std::get<bool>(saved.at("diagnostics.hook_failures")),
+        "hook diagnostics are opt-in and saved under Diagnostics for the next startup");
+  {
+    toml::table effective;
+    const auto  parsed =
+        Config::Parse(toml::table{{"diagnostics", toml::table{{"hook_failures", true}}}}, effective, false);
+    Check(parsed->diagnostics.hook_failures && !parsed->diagnostics.event_milestones,
+          "startup hook diagnostics do not enable event logs");
+  }
   auto* preview_log = Find<BooleanSetting>(catalog, "graphics.officer_preview_logging");
   Check(preview_log && !preview_log->Observe().state.known(), "preview logging requires its own installed feature");
   Enable("OfficerPreviewControls");

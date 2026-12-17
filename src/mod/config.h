@@ -163,6 +163,7 @@ public:
     bool dailyfactionbulkclaimhooks = true;
     bool diplomacymarkerhooks       = true;
     bool doubleclickassignshiphooks = true;
+    bool eventmilestonehooks        = true;
     bool exocompsearchhooks         = true;
     bool storesearchhooks           = true;
     bool canbuildfilterhooks        = true;
@@ -234,8 +235,10 @@ public:
   } control;
 
   struct Diagnostics {
-    bool cargo        = false;
-    bool system_buffs = false;
+    bool cargo            = false;
+    bool event_milestones = false;
+    bool hook_failures    = false;
+    bool system_buffs     = false;
   } diagnostics;
 
   struct Graphics {
@@ -335,6 +338,8 @@ public:
   } audio;
 
   struct Ui {
+    static constexpr int32_t kMaxEventTrackerRows = 10;
+
     bool streamer_mode                       = false;
     bool streamer_hide_player_id             = true;
     bool streamer_hide_account_id            = true;
@@ -352,6 +357,10 @@ public:
     bool keep_player_ship_card_open      = false;
     bool only_show_first_popup           = false;
     bool show_alliance_games_research    = true;
+    bool show_event_milestones           = true;
+    bool show_event_bucket_summaries     = true;
+    bool show_event_tracker              = false;
+    int32_t event_tracker_rows           = 3;
     bool reverse_haven_history           = true;
     bool disable_toast_banners           = false;
     bool disable_move_keys               = false;

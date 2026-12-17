@@ -1,5 +1,4 @@
 // State owner ported from downstream 45d1deaffddc3706e5c8232cf746ca46ef67be91.
-// Schema, group transactions and worker admission remain unchanged; only the native File adapter is updated.
 #include "mod_state.h"
 #include "release_index.h"
 
@@ -20,6 +19,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <unordered_set>
 
 #if _WIN32
 #include <windows.h>
@@ -154,7 +154,12 @@ bool replace_state_file(const std::filesystem::path& temporary_path, const std::
   return false;
 }
 
-constexpr int state_version = 1;
+constexpr int                                          state_version            = 1;
+constexpr auto                                         event_follows_key        = "event_follows";
+constexpr auto                                         event_follow_sources_key = "event_follow_sources";
+constexpr std::pair<event_follow::Source, const char*> bulk_sources[]           = {{event_follow::Source::Sms, "sms"},
+                                                                                   {event_follow::Source::Ams, "ams"},
+                                                                                   {event_follow::Source::All, "all"}};
 
 bool has_supported_state_version(const nlohmann::json& state, bool allow_missing)
 {
@@ -187,6 +192,47 @@ std::optional<nlohmann::json> Read()
     spdlog::warn("[ModState] ignored invalid state file '{}': {}", path.string(), error.what());
     return std::nullopt;
   }
+}
+
+std::vector<std::string> ReadEventFollows(const nlohmann::json& state)
+{
+  std::vector<std::string> ids;
+  if (!has_supported_state_version(state, true))
+    return ids;
+  const auto entries = state.find(event_follows_key);
+  if (entries == state.end() || !entries->is_array())
+    return ids;
+  std::unordered_set<std::string_view> seen;
+  for (const auto& entry : *entries) {
+    const auto* id = entry.get_ptr<const std::string*>();
+    if (id && StateWriter::ValidEventId(*id) && seen.insert(*id).second)
+      ids.push_back(*id);
+    if (ids.size() == StateWriter::MaximumEventFollows)
+      break;
+  }
+  return ids;
+}
+
+event_follow::Sources ReadEventFollowSources(const nlohmann::json& state, const std::vector<std::string>& ids)
+{
+  event_follow::Sources sources;
+  if (!has_supported_state_version(state, true) || ids.size() > StateWriter::MaximumEventFollows)
+    return sources;
+  const auto entries = state.find(event_follow_sources_key);
+  if (entries == state.end() || !entries->is_object())
+    return sources;
+  // Only look up accepted follows. Unrecognized values protect the choice as handpicked.
+  for (const auto& id : ids) {
+    if (!StateWriter::ValidEventId(id))
+      continue;
+    const auto entry = entries->find(id);
+    if (entry == entries->end() || !entry->is_string())
+      continue;
+    for (const auto& [source, name] : bulk_sources)
+      if (*entry == name)
+        sources.emplace(id, source);
+  }
+  return sources;
 }
 
 static bool update_state(const std::filesystem::path& path, const std::function<void(nlohmann::json&)>& update,
@@ -302,6 +348,17 @@ bool PrepareAsync()
             } else if (edit.group == Group::ShipPins) {
               pinned_ship_state::WriteOrder(state, edit.ids);
               pinned_ship_state::WriteLegacyNames(state, edit.legacy_names);
+            } else if (edit.group == Group::EventFollows) {
+              state[event_follows_key] = edit.event_follows;
+              auto sources             = nlohmann::json::object();
+              for (size_t i = 0; i < edit.event_follows.size(); ++i)
+                for (const auto& [source, name] : bulk_sources)
+                  if (edit.event_follow_sources[i] == source)
+                    sources[edit.event_follows[i]] = name;
+              if (sources.empty())
+                state.erase(event_follow_sources_key);
+              else
+                state[event_follow_sources_key] = std::move(sources);
             } else if (edit.update_tag) {
               const auto& update = *edit.update_tag;
               auto&       scopes = state[update.scope];
@@ -327,6 +384,7 @@ bool PrepareAsync()
         spdlog::warn("[ModState] {} could not be saved; the failed receipt remains visible",
                      edit.group == Group::OfficerOrder   ? "Officer preset order"
                      : edit.group == Group::ShipPins     ? "Ship pin order"
+                     : edit.group == Group::EventFollows ? "Followed events"
                      : edit.group == Group::UpdateIgnore ? "Ignored mod update"
                                                          : "Debug console opacity");
       return saved;
@@ -358,6 +416,31 @@ uint64_t QueueShipPins(const std::vector<int64_t>& ids, const std::vector<std::s
     return 0;
   try {
     return writer->Submit({Group::ShipPins, ids, names});
+  } catch (...) {
+    return 0;
+  }
+}
+
+uint64_t QueueEventFollows(const std::vector<std::string>& ids, const event_follow::Sources& sources)
+{
+  auto* writer = async_writer.load(std::memory_order_acquire);
+  if (!writer || ids.size() > StateWriter::MaximumEventFollows)
+    return 0;
+  try {
+    StateEdit                            edit{Group::EventFollows, {}, {}};
+    std::unordered_set<std::string_view> seen;
+    edit.event_follows.reserve(ids.size());
+    edit.event_follow_sources.reserve(ids.size());
+    for (const auto& id : ids) {
+      if (!StateWriter::ValidEventId(id))
+        return 0;
+      if (!seen.insert(id).second)
+        continue;
+      edit.event_follows.push_back(id);
+      const auto source = sources.find(id);
+      edit.event_follow_sources.push_back(source == sources.end() ? event_follow::Source::Manual : source->second);
+    }
+    return writer->Submit(std::move(edit));
   } catch (...) {
     return 0;
   }

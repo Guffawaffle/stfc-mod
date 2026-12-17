@@ -196,8 +196,9 @@ void SafeCases()
     std::vector<std::shared_ptr<HookState>> states{Make("A", trace), Make("B", trace), Make("C", trace)};
     states[failing]->install_error = Error::kDecodeFailed;
     il2cpp::HookSet set("Rejected");
+    il2cpp::SetHookDiagnostics(failing == 1);
     for (const auto& state : states)
-      set.Stage(FakeHook(state));
+      set.Stage(FakeHook(state), state == states[1] ? "Second_Hook" : "Other_Hook");
     const auto before = reports.size();
     const auto result = set.CommitDetailed();
     Require(result.state == State::kRejected && result.error == Error::kDecodeFailed && !result.Unsafe(),
@@ -209,6 +210,9 @@ void SafeCases()
       expected.push_back(states[index - 1]->name + ".uninstall");
     Require(*trace == expected, "Nth install failure did not roll back newest first");
     Require(reports.size() == before + 1, "clean refusal did not report once");
+    Require(failing == 1 ? reports.back().contains("step=2/3 callback=Second_Hook reason=unspecified")
+                         : !reports.back().contains("step="),
+            "the failing step must be named only with diagnostics enabled");
     for (const auto& state : states)
       Require(!state->installed && state->detaches == 0, "refused set left an installed or detached new hook");
     RequireCached(set, result, trace);
@@ -288,9 +292,10 @@ void UnsafeCase(std::string_view mode)
   }
   {
     il2cpp::HookSet set("Unsafe");
+    il2cpp::SetHookDiagnostics(true);
     set.Stage(FakeHook(a));
-    set.Stage(FakeHook(b));
-    set.Stage(FakeHook(c));
+    set.Stage(FakeHook(b), "Second_Hook");
+    set.Stage(FakeHook(c), "Third_Hook");
     const auto                before = reports.size();
     InstallGuard              owner;
     il2cpp::HookInstallResult result;
@@ -319,6 +324,9 @@ void UnsafeCase(std::string_view mode)
     Require(il2cpp::HookStateIndeterminate(), "unsafe result did not latch the process");
     Require(reports.size() == before + 1, "unsafe result did not report once");
     if (mode == "rollback-failed") {
+      Require(reports.back().contains("initial failure: prologue could not be decoded")
+                  && reports.back().contains("step=3/3 callback=Third_Hook"),
+              "rollback failure obscured the original failed step");
       Require(result.error == Error::kRollbackFailed && b->installed && !a->installed,
               "rollback failure lost the still-installed member");
       Require(*trace == std::vector<std::string>({"A.install", "B.install", "C.install", "B.uninstall", "A.uninstall"}),
@@ -326,6 +334,7 @@ void UnsafeCase(std::string_view mode)
     } else if (mode == "mutation-then-error") {
       Require(b->installed && !a->installed, "mutation-before-error was not preserved as uncertain evidence");
     } else if (mode == "protection-failed") {
+      Require(reports.back().contains("step=2/3 callback=Second_Hook"), "quarantine lost the failed step");
       Require(result.error == Error::kProtectionFailed, "protection failure lost its underlying result");
     } else if (mode == "suspension-unavailable") {
       Require(result.error == Error::kSuspensionUnavailable, "suspension failure lost its underlying result");

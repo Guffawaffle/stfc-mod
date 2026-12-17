@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
 #include <utility>
 
 // Qualify reference acquisition before using a runtime collection facade. An unbound List<T>* also accepts IntPtr.
@@ -636,12 +637,99 @@ struct EventCategories {
   int32_t value;
 };
 
-// What an event toast's Data is.
+struct EventRank : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventRank">;
+
+  il2cpp::CallResult<double> TryScore()
+  { return TryCall<"get_ScoreDouble", double()>(); }
+};
+
+struct EventReward : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventReward">;
+
+  il2cpp::CallResult<int64_t> TryHighScore()
+  { return TryCall<"get_HighScore", int64_t()>(); }
+  bool HasRewardList()
+  {
+    enum class RewardTypes : int32_t { All = 0 };
+    return Call<"GetRewards", ServerManagedReference*>(RewardTypes::All) != nullptr;
+  }
+};
+
+struct EventSchedule : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventSchedule">;
+
+  // System.DateTime's ticks and kind identify the round for diagnostic comparisons.
+  struct DateTime {
+    uint64_t data;
+    int64_t Ticks() const
+    { return static_cast<int64_t>(data & 0x3fffffffffffffffULL); }
+  };
+  il2cpp::CallResult<DateTime> TryStartTime()
+  { return TryCall<"get_StartTime", DateTime()>(); }
+  il2cpp::CallResult<DateTime> TryEndTime()
+  { return TryCall<"get_EndTime", DateTime()>(); }
+  il2cpp::CallResult<bool> TryJoined()
+  { return TryCall<"IsJoined", bool()>(); }
+};
+
+// Shared by event toasts, the event list and the milestone reward screen.
 struct EventModel : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventModel">;
 
   int32_t category()
   { return Field<"category_", EventCategories>().value; }
+
+  std::string ConfigId()
+  { return il2cpp::ToUtf8(Get<"ConfigId", Il2CppString*>()); }
+  EventSchedule* Schedule()
+  {
+    auto* schedule = Get<"RoundSchedule", ServerManagedReference*>();
+    return schedule ? schedule->As<EventSchedule>() : nullptr;
+  }
+
+  // An inactive link in a chain is a preview even when its schedule is running.
+  il2cpp::CallResult<bool> TryScoringMilestones()
+  {
+    const auto chained = TryCall<"get_IsChainedEvent", bool()>();
+    if (!chained)
+      return {};
+    if (chained.value) {
+      const auto active = TryCall<"get_IsActiveChainedEvent", bool()>();
+      const auto done   = TryCall<"get_IsChainedEventCompleted", bool()>();
+      if (!active || !done)
+        return {};
+      if (!active.value || done.value)
+        return {true, false};
+    }
+    return TryVisibleMilestones();
+  }
+
+  il2cpp::CallResult<bool> TryVisibleMilestones()
+  {
+    const auto milestones = TryCall<"get_IsMilestoneProgression", bool()>();
+    if (!milestones || !milestones.value)
+      return milestones;
+    const auto hidden = TryCall<"get_HasHiddenMileStone", bool()>();
+    return {hidden.succeeded, hidden.succeeded && !hidden.value};
+  }
+  bool HasVisibleMilestones()
+  {
+    const auto visible = TryVisibleMilestones();
+    return visible && visible.value;
+  }
+  EventRank* LocalRank()
+  {
+    auto* player = Get<"LocalPlayer", ServerManagedReference*>();
+    return player ? player->As<EventRank>() : nullptr;
+  }
+  il2cpp::List<ServerManagedReference*>* Tiers()
+  { return reinterpret_cast<il2cpp::List<ServerManagedReference*>*>(Get<"Tiers", ServerManagedReference*>()); }
+};
+
+struct TournamentsEventContainer : il2cpp::Object {
+  using Class =
+      il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Content", "TournamentsEventContainer">;
 };
 
 struct ResourceSpec : il2cpp::Object {

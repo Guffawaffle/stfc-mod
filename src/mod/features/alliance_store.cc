@@ -3,13 +3,17 @@
 #include "config.h"
 #include "features/features.h"
 #include "game/alliance_store_research.h"
+#include "game/app.h"
+#include "game/ui.h"
 
 #include <il2cpp/hook.h>
 #include <spdlog/spdlog.h>
 
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -53,6 +57,7 @@ struct OwnedStoreTooltip {
   il2cpp::GcHandle                     widget, plain, action, store;
   il2cpp::GcHandle                     search, locale, settings;
   bool                                 bound = false, plain_enabled = true, retiring = false;
+  bool                                 restore_pending = false;
   uint64_t                             generation = 0;
   std::shared_ptr<StoreResearchNotice> notice;
 };
@@ -60,6 +65,8 @@ auto& alliance_store_tooltips = *new std::vector<std::shared_ptr<OwnedStoreToolt
 
 std::shared_ptr<OwnedStoreTooltip> OwnedTooltip(StoreInventoryTooltip* tooltip)
 {
+  if (!tooltip)
+    return nullptr;
   for (auto& entry : alliance_store_tooltips)
     if (entry->widget.Get() == tooltip)
       return entry;
@@ -116,6 +123,7 @@ bool RestoreStoreNotice(OwnedStoreTooltip& entry)
 
 bool RestoreStoreTooltip(OwnedStoreTooltip& entry)
 {
+  entry.restore_pending = false;
   if (!entry.bound && !entry.notice)
     return true;
   if (entry.retiring)
@@ -175,7 +183,7 @@ bool RestoreStoreTooltip(OwnedStoreTooltip& entry)
 }
 
 std::shared_ptr<OwnedStoreTooltip> OwnStoreTooltip(StoreInventoryTooltip* widget, StoreTooltipTrigger* plain,
-                                                   AllianceStoreScroller* store)
+                                                   il2cpp::Object* store)
 {
   auto entry = OwnedTooltip(widget);
   if (entry && (entry->bound || entry->notice || entry->retiring))
@@ -196,7 +204,7 @@ std::shared_ptr<OwnedStoreTooltip> OwnStoreTooltip(StoreInventoryTooltip* widget
 }
 
 ResearchUpdate AnnotateStoreTooltip(StoreInventoryTooltip* widget, StoreTooltipTrigger* plain, InventoryItem* item,
-                                    AllianceStoreScroller* store, const auto& same_item)
+                                    il2cpp::Object* store, const auto& same_item)
 {
   auto owned = OwnStoreTooltip(widget, plain, store);
   if (!owned || owned->retiring)
@@ -241,8 +249,8 @@ ResearchUpdate AnnotateStoreTooltip(StoreInventoryTooltip* widget, StoreTooltipT
   return ResearchUpdate::Annotated;
 }
 
-ResearchUpdate ReconcileStoreTooltip(StoreInventoryTooltip* tooltip, StoreInventoryTooltip*& donor,
-                                     store_game::Roots& pass_roots, store_game::ResearchChecks& checks)
+ResearchUpdate ReconcileRewardTooltip(StoreInventoryTooltip* tooltip, il2cpp::Object* store, const auto& current_owner,
+                                      const auto& find_donor, store_game::ResearchChecks& checks)
 {
   auto owned = OwnedTooltip(tooltip);
   // Remove only our text before any eligibility decision or appearance copy.
@@ -257,21 +265,23 @@ ResearchUpdate ReconcileStoreTooltip(StoreInventoryTooltip* tooltip, StoreInvent
   store_game::Roots roots;
   if (!roots.Keep(tooltip))
     return ResearchUpdate::Unavailable;
-  const auto epoch = alliance_store_work.epoch;
-  auto*      store = roots.Keep(alliance_store_work.source.Get<AllianceStoreScroller>());
   const auto alive = unity::TryAlive(tooltip);
   const auto observed =
       alive && alive.value ? tooltip->TryCall<"get_Context", InventoryItem*>() : il2cpp::CallResult<InventoryItem*>{};
   auto* item      = observed ? roots.Keep(observed.value) : nullptr;
   auto  same_item = [&] {
-    if (!Config::Get().ui.show_alliance_games_research || !store || alliance_store_work.epoch != epoch
-        || alliance_store_work.source.Get() != store)
+    if (!store || !current_owner() || !Config::Get().ui.show_alliance_games_research)
       return false;
     const auto live_store = unity::TryAlive(store);
-    return live_store && live_store.value && SameStoreItem(tooltip, item) && alliance_store_work.epoch == epoch
-           && alliance_store_work.source.Get() == store;
+    return live_store && live_store.value && SameStoreItem(tooltip, item) && current_owner()
+           && Config::Get().ui.show_alliance_games_research;
   };
-  auto* plain = item ? store_game::PlainComponent(tooltip, roots) : nullptr;
+  if (!item) {
+    if (owned && owned->bound && !RestoreStoreTooltip(*owned))
+      return ResearchUpdate::Failed;
+    return ResearchUpdate::Unavailable;
+  }
+  auto* plain = store_game::PlainComponent(tooltip, roots);
   if (!plain)
     return ResearchUpdate::Unchanged;
   auto& f           = store_game::Members();
@@ -298,8 +308,7 @@ ResearchUpdate ReconcileStoreTooltip(StoreInventoryTooltip* tooltip, StoreInvent
       return AnnotateStoreTooltip(tooltip, plain, item, store, same_item);
     return ResearchUpdate::Unchanged;
   }
-  if (!donor)
-    donor = store_game::Template(pass_roots);
+  auto* donor = find_donor();
   if (!donor)
     return ResearchUpdate::Unavailable;
   auto*      search        = roots.Keep(f.search.Read(donor));
@@ -378,6 +387,114 @@ ResearchUpdate ReconcileStoreTooltip(StoreInventoryTooltip* tooltip, StoreInvent
   return previously_bound ? ResearchUpdate::Unchanged : ResearchUpdate::Upgraded;
 }
 
+ResearchUpdate ReconcileStoreTooltip(StoreInventoryTooltip* tooltip, StoreInventoryTooltip*& donor,
+                                     store_game::Roots& pass_roots, store_game::ResearchChecks& checks)
+{
+  store_game::Roots roots;
+  const auto        epoch = alliance_store_work.epoch;
+  auto*             store = roots.Keep(alliance_store_work.source.Get<AllianceStoreScroller>());
+  auto current    = [&] { return alliance_store_work.epoch == epoch && alliance_store_work.source.Get() == store; };
+  auto find_donor = [&] {
+    if (!donor)
+      donor = store_game::Template(pass_roots);
+    return donor;
+  };
+  return ReconcileRewardTooltip(tooltip, store, current, find_donor, checks);
+}
+
+// --- Standard shop lists ---
+
+// A list can outlive its screen, and several lists can coexist. Track the
+// reward slot of each bound card, never a child tooltip (which can be a price).
+struct ShopResearchCard {
+  il2cpp::GcHandle                 card, owner, reward;
+  std::weak_ptr<OwnedStoreTooltip> publication;
+  int                              attempts = kResearchRefreshAttempts;
+};
+auto&     shop_research_cards   = *new std::vector<std::shared_ptr<ShopResearchCard>>;
+SectionID shop_research_section = SectionID::AppInit;
+
+bool ResearchShopSection(SectionID section)
+{
+  return section == SectionID::Shop_MainFactions || section == SectionID::Shop_Holodeck
+         || section == SectionID::Shop_AllianceChests || section == SectionID::Shop_List
+         || section == SectionID::Shop_Bundle_List || section == SectionID::Shop_Search;
+}
+
+void ForgetShopResearchCard(BundleDataWidget* card)
+{
+  std::erase_if(shop_research_cards, [card](const auto& entry) {
+    auto* observed = entry->card.Get();
+    if (observed && observed != card)
+      return false;
+    entry->card.Reset(); // Revoke in-flight work even on same-item pooled reuse.
+    return true;
+  });
+}
+
+bool StoreNoticeChanged(const OwnedStoreTooltip& entry)
+{
+  if (!entry.notice)
+    return false;
+  auto* plain = entry.plain.Get<StoreTooltipTrigger>();
+  return !plain
+         || store_game::Members().description_override.Read(plain)
+                != reinterpret_cast<Il2CppString*>(entry.notice->published_text.Get());
+}
+
+void RefreshShopResearch(SectionID section, const auto& visible)
+{
+  const bool changed   = std::exchange(shop_research_section, section) != section;
+  const bool supported = ResearchShopSection(section);
+  if (!changed && !supported
+      && std::ranges::none_of(alliance_store_tooltips, [](const auto& owned) { return owned->restore_pending; }))
+    return;
+  auto&                                 fields = store_game::Members();
+  store_game::Roots                     pass_roots;
+  store_game::ResearchChecks            checks{alliance_research_index};
+  std::optional<StoreInventoryTooltip*> donor;
+  auto                                  find_donor = [&] {
+    if (!donor)
+      donor = store_game::Template(pass_roots);
+    return *donor;
+  };
+  // Native setup can release or rebind a card while a pass is running.
+  const auto cards = shop_research_cards;
+  for (const auto& entry : cards) {
+    auto owned = entry->publication.lock();
+    if (changed)
+      entry->attempts = kResearchRefreshAttempts;
+    if (owned && (changed || owned->restore_pending) && entry->card.Get() && owned->store.Get() == entry->owner.Get()) {
+      // RefreshBundle can replace the card observation while the same tooltip still needs restoring.
+      owned->restore_pending = !RestoreStoreTooltip(*owned);
+      if (owned->restore_pending)
+        continue;
+    }
+    if (!supported || !Config::Get().ui.show_alliance_games_research)
+      continue;
+    if (!entry->attempts && (!owned || !StoreNoticeChanged(*owned)))
+      continue;
+    store_game::Roots roots;
+    auto*             card   = roots.Keep(entry->card.Get<BundleDataWidget>());
+    auto*             owner  = roots.Keep(entry->owner.Get<ShopListScrollerViewController>());
+    auto*             widget = roots.Keep(entry->reward.Get<StoreInventoryTooltip>());
+    if (!card || !owner || !widget || !unity::Alive(card) || !unity::Alive(owner) || !visible(owner))
+      continue;
+    auto current = [&] {
+      return entry->card.Get() == card && fields.bundle_owner.Read(card) == owner
+             && fields.bundle_tooltip.Read(card) == widget;
+    };
+    if (!current())
+      continue;
+    if (entry->attempts)
+      --entry->attempts;
+    auto result        = ReconcileRewardTooltip(widget, owner, current, find_donor, checks);
+    entry->publication = OwnedTooltip(widget);
+    if (result != ResearchUpdate::Unavailable && result != ResearchUpdate::Failed)
+      entry->attempts = 0;
+  }
+}
+
 void QueueStore(AllianceStoreScroller* source, bool currency)
 {
   if (!store_game::IsStore(source))
@@ -430,6 +547,9 @@ void ShopListScrollerViewController_RegenerateSortedBundles_Hook(auto original, 
     return;
   StoreSearchRegenerated(controller);
   UiScaleCatalogRegenerated(controller);
+  for (const auto& entry : shop_research_cards)
+    if (entry->owner.Get() == controller)
+      entry->attempts = kResearchRefreshAttempts;
   if (alliance_store_catalog_ready && Config::Get().patches.alliancegamesstorehooks && store_game::IsStore(controller)
       && !alliance_store_work.refreshing_currency)
     QueueStore(reinterpret_cast<AllianceStoreScroller*>(controller), true);
@@ -437,6 +557,7 @@ void ShopListScrollerViewController_RegenerateSortedBundles_Hook(auto original, 
 
 void BundleDataWidget_OnAboutToReleaseContext_Hook(auto original, BundleDataWidget* self)
 {
+  ForgetShopResearchCard(self);
   auto* tooltip = store_game::Members().bundle_tooltip.Read(self);
   if (auto entry = OwnedTooltip(tooltip))
     (void)RestoreStoreTooltip(*entry);
@@ -448,8 +569,23 @@ void QueueStoreCard(BundleDataWidget* self)
   // Native OnDidBindContext sets this AFTER SetupTooltip. Never use the
   // RefreshBundle argument or a pre-bind owner as current-card identity.
   auto* owner = store_game::Members().bundle_owner.Read(self);
-  if (owner && alliance_store_work.source.Get() == owner)
+  ForgetShopResearchCard(self);
+  if (owner && alliance_store_work.source.Get() == owner) {
     QueueStore(reinterpret_cast<AllianceStoreScroller*>(owner), false);
+    return;
+  }
+  if (!owner || owner->klass != ShopListScrollerViewController::Class::Raw())
+    return;
+  auto* reward = store_game::Members().bundle_tooltip.Read(self);
+  if (!reward)
+    return;
+  auto entry         = std::make_shared<ShopResearchCard>();
+  entry->card        = il2cpp::GcHandle::Weak(self);
+  entry->owner       = il2cpp::GcHandle::Weak(owner);
+  entry->reward      = il2cpp::GcHandle::Weak(reward);
+  entry->publication = OwnedTooltip(reward);
+  if (entry->card && entry->owner && entry->reward)
+    shop_research_cards.push_back(std::move(entry));
 }
 void BundleDataWidget_RefreshBundle_Hook(auto original, BundleDataWidget* self, Bundle* bundle)
 {
@@ -468,6 +604,8 @@ void AllianceStoreFrame()
   const auto now              = Clock::now();
   const bool research_enabled = Config::Get().ui.show_alliance_games_research;
   if (research_enabled != work.research_enabled) {
+    shop_research_section  = SectionID::AppInit;
+    work.notice_due        = {};
     work.research_enabled  = research_enabled;
     work.research_pending  = true;
     work.research_attempts = 0;
@@ -493,14 +631,17 @@ void AllianceStoreFrame()
   bool notice_pass = false;
   if (research_enabled && now >= work.notice_due) {
     work.notice_due = now + std::chrono::milliseconds(250);
+    if (!shop_research_cards.empty()) {
+      ForgetShopResearchCard(nullptr);
+      std::erase_if(alliance_store_tooltips, [](const auto& entry) { return !entry->widget.Get(); });
+      RefreshShopResearch(Hub::CurrentSection(), [](ShopListScrollerViewController* owner) {
+        auto* view = owner->As<unity::Behaviour>();
+        return view && CanvasController::OnScreen(view);
+      });
+    }
     if (!work.pending && !work.research_pending && work.source.Get())
       notice_pass = std::ranges::any_of(alliance_store_tooltips, [](const auto& entry) {
-        if (!entry->notice)
-          return false;
-        auto* plain = entry->plain.template Get<StoreTooltipTrigger>();
-        return !plain
-               || store_game::Members().description_override.Read(plain)
-                      != reinterpret_cast<Il2CppString*>(entry->notice->published_text.Get());
+        return entry->store.Get() == alliance_store_work.source.Get() && StoreNoticeChanged(*entry);
       });
   }
   if (!store_pending && !(research_pending && research_enabled) && !notice_pass)

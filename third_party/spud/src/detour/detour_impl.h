@@ -120,11 +120,13 @@ struct relocation_info {
   // the patch does. Code that cannot be decoded or proven safe to move is
   // kDecodeFailed. Either way the reason goes to last_failure_detail().
   detour_error refusal = detour_error::kInsufficientBytes;
+  const char *refusal_reason = nullptr;
 
   // Records a refusal at `at`, an instruction or the end of the function.
   void refuse(const char *reason, uintptr_t at,
               detour_error error = detour_error::kDecodeFailed) {
     refusal = error;
+    refusal_reason = reason;
     note_failure(reason, at);
   }
 
