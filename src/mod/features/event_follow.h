@@ -161,6 +161,22 @@ struct Preview {
   }
 };
 
+// A collapsed drawer can retry a failed list read on a new card bind, never on a frame timer.
+struct Restore {
+  enum class State { Waiting, Pending, Ready };
+  State state = State::Waiting;
+
+  void Bind(const Choices& saved)
+  {
+    if (state == State::Waiting && !saved.ids.empty())
+      state = State::Pending;
+  }
+  bool Pending() const
+  { return state == State::Pending; }
+  void Observe(const Preview* list)
+  { state = list && !list->unavailable && !list->items.empty() ? State::Ready : State::Waiting; }
+};
+
 // A click applies to the displayed rounds only. A changing list or a full store never causes a partial bulk edit.
 inline bool Apply(const Preview& shown, const Preview& live, Click click, size_t limit, Choices& choices)
 {

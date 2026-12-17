@@ -981,17 +981,26 @@ int main()
   const auto diagnostics =
       std::ranges::find(catalog.RegisteredPages(), "community_mod.diagnostics", &PageCatalog::Page::id);
   Check(diagnostics != catalog.RegisteredPages().end(), "Diagnostics has its own page");
+  auto* tracker = Find<BooleanSetting>(catalog, "ui.show_event_tracker");
+  Enable("EventTracker");
+  features.back().frame_ready = false;
+  Check(tracker && !tracker->Observe().state.known(), "map tracker requires its frame callback");
+  features.back().frame_ready = true;
+  Check(tracker->Observe().state.known() && tracker->default_value() == false, "ready map tracker defaults off");
+  features.pop_back();
   auto* hook_log = Find<BooleanSetting>(catalog, "diagnostics.hook_failures");
-  Check(hook_log && !hook_log->default_value() && hook_log->metadata().timing == ApplyTiming::Restart
-            && std::ranges::any_of(diagnostics->Controls<BooleanSetting>(), [&](auto* item) { return item == hook_log; })
-            && hook_log->SetFromUser(true, hook_log->Observe()).outcome == Outcome::AppliedVerified
+  Check(
+      hook_log && hook_log->default_value() == false && hook_log->metadata().timing == ApplyTiming::Restart
+          && std::ranges::any_of(diagnostics->Controls<BooleanSetting>(), [&](auto* item) { return item == hook_log; }),
+      "startup hook diagnostics default off on the Diagnostics page");
+  Check(hook_log->SetFromUser(true, hook_log->Observe()).outcome == Outcome::AppliedVerified
             && hook_log->restart_pending() && !Config::Get().diagnostics.hook_failures
             && std::get<bool>(saved.at("diagnostics.hook_failures")),
         "hook diagnostics are opt-in and saved under Diagnostics for the next startup");
   {
     toml::table effective;
-    const auto  parsed = Config::Parse(toml::table{{"diagnostics", toml::table{{"hook_failures", true}}}},
-                                       effective, false);
+    const auto  parsed =
+        Config::Parse(toml::table{{"diagnostics", toml::table{{"hook_failures", true}}}}, effective, false);
     Check(parsed->diagnostics.hook_failures && !parsed->diagnostics.event_milestones,
           "startup hook diagnostics do not enable event logs");
   }

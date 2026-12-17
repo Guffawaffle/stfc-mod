@@ -199,6 +199,8 @@ void AnimatedRewardsScreenViewController_SetNextRewardVisuals_Hook(auto         
                                                                    AnimatedRewardsScreenViewController* _this)
 {
   original(_this);
+  if (ModSessionSuspended())
+    return;
   // This runs for the first reward and each subsequent event, including the last Collect-only page.
   // Clear a reused page before any early return. The native Remaining value counts other events.
   ClearMilestoneRow(_this, false);
@@ -234,7 +236,8 @@ void AnimatedRewardsScreenViewController_SetNextRewardVisuals_Hook(auto         
 void AnimatedRewardsScreenViewController_OnAboutToReleaseCanvasContext_Hook(auto original,
                                                                             AnimatedRewardsScreenViewController* _this)
 {
-  ClearMilestoneRow(_this, true);
+  if (!ModSessionSuspended())
+    ClearMilestoneRow(_this, true);
   original(_this);
 }
 
@@ -434,7 +437,7 @@ struct EventTracker {
   void Save()
   {
     pending_save = mod_state::QueueEventFollows(choices.ids, choices.bulk);
-    if (!pending_save)
+    if (!pending_save && Config::Get().diagnostics.event_milestones)
       spdlog::warn("[EventTracker] Follow change is session-only because the state writer declined it");
   }
 
@@ -445,7 +448,8 @@ struct EventTracker {
     const auto status = mod_state::Status(mod_state::Group::EventFollows);
     if (status.revision == pending_save && status.outcome == mod_state::SaveOutcome::Pending)
       return;
-    if (status.revision != pending_save || status.outcome != mod_state::SaveOutcome::Saved)
+    if ((status.revision != pending_save || status.outcome != mod_state::SaveOutcome::Saved)
+        && Config::Get().diagnostics.event_milestones)
       spdlog::warn("[EventTracker] Follow changes are active this session but could not be saved");
     pending_save = 0;
   }
@@ -574,9 +578,15 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   return true;
 }
 
-// The native card's interaction trigger belongs to Info. Keep that path and its action button untouched.
-bool event_tracker_ready = false;
+bool EventTrackerAvailable()
+{
+  return FrameDeliveryAvailable()
+         && std::ranges::any_of(FeatureInstallations(), [](const FeatureInstallation& feature) {
+              return feature.frame_ready && feature.name && std::string_view(feature.name) == kEventTracker.name;
+            });
+}
 
+// The native card's interaction trigger belongs to Info. Keep that path and its action button untouched.
 bool FollowToggleMatches(unity::Toggle* toggle, bool expected)
 {
   const auto checked = toggle->TryCall<"get_isOn", bool()>();
@@ -825,6 +835,7 @@ struct EventsTab {
   event_follow::Menu            menu;
   event_follow::Preview         shown;
   int                           layout_attempts = 0;
+  event_follow::Restore         restore;
 
   void Release(MilestoneCard* card)
   {
@@ -835,6 +846,7 @@ struct EventsTab {
   {
     if (event_list::IsRoot(card->EventsHub())) {
       layout_attempts = 0;
+      restore.Bind(event_tracker_state.choices);
       sources.push_back(il2cpp::GcHandle::Weak(card));
     }
   }
@@ -842,11 +854,12 @@ struct EventsTab {
   void Clear()
   {
     menu.Clear();
-    shown = {};
+    shown   = {};
+    restore = {};
     canvas.Reset();
   }
 
-  // Models are read on initial display or deliberate input, never on a timer.
+  // Retry an unavailable initial list once per new batch of root cards, never on a timer.
   void Frame()
   {
     using event_follow::Action;
@@ -859,18 +872,21 @@ struct EventsTab {
         Clear();
       owner = nullptr;
     }
+    bool expanded = false;
     if (owner) {
       auto* context = owner->Get<"Context", ServerManagedReference*>();
       if (sources.empty() || !context || !event_list::IsRoot(context->As<TournamentShopContext>()))
         return Clear();
       if (!menu.Exists())
         return Clear();
-      if (!menu.Expanded()) {
+      expanded = menu.Expanded();
+      if (!expanded) {
         if (menu.Open()) {
           menu.Close();
           shown = {};
         }
-        return;
+        if (!restore.Pending())
+          return;
       }
     }
     const auto click = menu.Open() ? menu.Read() : Click{};
@@ -924,11 +940,12 @@ struct EventsTab {
     if (!source)
       return Clear();
 
-    auto&      tracker = event_tracker_state;
-    auto       current = ReadEventTab(source, cards, Config::Get().diagnostics.event_milestones);
+    auto& tracker = event_tracker_state;
+    auto  current = ReadEventTab(source, cards, Config::Get().diagnostics.event_milestones);
+    restore.Observe(current ? &*current : nullptr);
     std::string_view note;
     if (!current) {
-      if (owner) {
+      if (expanded) {
         shown = {};
         if (!menu.Show(shown, tracker.choices, "Reopen when events load"))
           menu.Close();
@@ -948,7 +965,7 @@ struct EventsTab {
       if (tracker.Wants(item.id))
         tracker.SetRound({item.id, item.start, item.expires, {item.title, item.progress}});
     tracker.Refresh();
-    if (owner) {
+    if (expanded) {
       shown = std::move(*current);
       if (!menu.Show(shown, tracker.choices, note))
         menu.Close();
@@ -999,7 +1016,6 @@ void ResetEventTracker()
 {
   events_tab = EventsTab{};
   follow_boxes.clear();
-  milestone_card_texts.clear();
   event_tracker_state.hud.Reset();
   event_tracker_state.events.clear();
   event_tracker_state.rows.clear();
@@ -1008,6 +1024,8 @@ void ResetEventTracker()
 
 void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, MilestoneCard* _this)
 {
+  if (ModSessionSuspended())
+    return original(_this);
   events_tab.Release(_this);
   ClearFollowBoxes(_this);
   const bool cleared = ClearCardMilestones(_this);
@@ -1015,7 +1033,7 @@ void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, Milesto
   const auto& config = Config::Get();
   if (!cleared || ModSessionSuspended())
     return;
-  if (config.ui.show_event_tracker && event_tracker_ready && FrameDeliveryAvailable()) {
+  if (config.ui.show_event_tracker && EventTrackerAvailable()) {
     events_tab.Bind(_this);
     if (auto* event = _this->ListedEvent()) {
       ShowFollowBox(_this, event);
@@ -1052,6 +1070,8 @@ void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, Milesto
 
 void TournamentSelectionCarouselWidget_OnAboutToReleaseContext_Hook(auto original, MilestoneCard* _this)
 {
+  if (ModSessionSuspended())
+    return original(_this);
   events_tab.Release(_this);
   ClearFollowBoxes(_this);
   ClearCardMilestones(_this);
@@ -1104,8 +1124,7 @@ bool InstallEventTracker()
   milestone_game_thread = std::this_thread::get_id();
   il2cpp::HookSet hooks("EventTracker");
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(method), TournamentsEventContainer_AddToScoreChanged_Hook);
-  event_tracker_ready = hooks.Commit();
-  return event_tracker_ready;
+  return hooks.Commit();
 }
 
 bool InstallEventBucketSummaries()
@@ -1138,8 +1157,11 @@ bool InstallEventMilestones()
 }
 } // namespace
 
-const Feature kEventMilestones{"EventMilestones", &Config::Patches::eventmilestonehooks, InstallEventMilestones};
-const Feature kEventBucketSummaries{"EventBucketSummaries", &Config::Patches::eventmilestonehooks,
-                                    InstallEventBucketSummaries};
+const Feature kEventMilestones{
+    "EventMilestones", &Config::Patches::eventmilestonehooks, InstallEventMilestones,
+    nullptr,           InstallRequirement::kOptional,         [] { milestone_rows.clear(); }};
+const Feature kEventBucketSummaries{"EventBucketSummaries",        &Config::Patches::eventmilestonehooks,
+                                    InstallEventBucketSummaries,   nullptr,
+                                    InstallRequirement::kOptional, [] { milestone_card_texts.clear(); }};
 const Feature kEventTracker{"EventTracker",    &Config::Patches::eventmilestonehooks, InstallEventTracker,
                             EventTrackerFrame, InstallRequirement::kOptional,         ResetEventTracker};

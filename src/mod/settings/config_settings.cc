@@ -878,7 +878,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
        ReopenView,
        "Show how many events have rewards ready to claim. Otherwise, show how many joined events "
        "still have milestones left.");
-  BOOL("claims", ui, show_event_tracker, "Follow events on the map", Owner("EventTracker"), ReopenView,
+  BOOL("claims", ui, show_event_tracker, "Follow events on the map", Owner("EventTracker", true), ReopenView,
        "Open Follow Events or use Follow on a card. Bulk actions add unfinished events. Clear Bulk keeps manual picks. "
        "Clear All forgets every saved follow. Open Events to restore saved choices. "
        "System and Galaxy show three events per page with the latest scores from the game.");

@@ -1,3 +1,4 @@
+// Local fixture: zig c++ -std=c++23 -Isrc/mod tests/event_follow_test.cc -o event_follow_test
 #include "features/event_follow.h"
 #include "features/event_milestones.h"
 
@@ -15,6 +16,19 @@ int main()
     root.Include(item);
   root.Finish();
   assert(root.items.size() == 4 && !root.unavailable);
+  Restore retry;
+  Choices followed;
+  retry.Bind(followed);
+  assert(!retry.Pending());
+  followed.SetManual(sms.id, true);
+  retry.Bind(followed);
+  retry.Observe(nullptr);
+  assert(!retry.Pending());
+  retry.Bind(followed);
+  assert(retry.Pending());
+  retry.Observe(&root);
+  retry.Bind(followed);
+  assert(!retry.Pending());
   assert(MenuTitle(root.items[0]) == "Voyage" && MenuTitle(root.items[1]) == "Voyage");
   assert(root.items[0].title == "Voyage - SMS" && root.items[1].title == "Voyage - AMS");
   assert(MenuTitle(direct) == "Calendar");
@@ -150,5 +164,9 @@ int main()
   assert(progress && progress->total == 3 && progress->reached == 1 && progress->points_to_next == 200);
   progress = event_milestones::Measure(tiers, 1000);
   assert(progress && progress->reached == 3 && progress->points_to_next == 0);
+  const auto single   = event_milestones::Resolve(*progress, 1);
+  const auto multiple = event_milestones::Resolve(*progress, 2);
+  assert(single && single->first == 3 && multiple && multiple->first == 2);
+  assert(!event_milestones::Resolve(*progress, 0) && !event_milestones::Resolve(*progress, 4));
   assert(!event_milestones::Measure(tiers, -1));
 }
