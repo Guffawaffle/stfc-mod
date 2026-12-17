@@ -527,6 +527,14 @@ int main()
   {
     toml::table mode_effective;
     const auto  normal = Config::Parse(toml::table{}, mode_effective, false);
+    Check(normal->patches.eventmilestonehooks && normal->ui.show_event_milestones
+              && normal->ui.show_event_bucket_summaries && !normal->ui.show_event_tracker
+              && !normal->diagnostics.event_milestones,
+          "event progress and group summaries default on while following and logging require opt-in");
+    const auto tracking = Config::Parse(toml::table{{"ui", toml::table{{"show_event_tracker", true}}}},
+                                        mode_effective, false);
+    Check(tracking->ui.show_event_tracker && mode_effective["ui"]["show_event_tracker"].value<bool>() == true,
+          "a saved tracker preference overrides the default");
     Check(normal->control.save_settings && mode_effective["control"]["save_settings"].value<bool>() == true,
           "compiled defaults and the effective configuration expose the enabled save preference");
     const auto temporary =

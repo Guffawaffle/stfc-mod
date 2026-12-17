@@ -79,6 +79,23 @@ int main()
   const auto officer = writer.Submit({Group::OfficerOrder, {9, 8}, {}});
   const auto opacity = writer.Submit({Group::ConsoleOpacity, {}, {}, 91});
   Check(opacity);
+  StateEdit follow{Group::EventFollows, {}, {}};
+  using event_follow::Source;
+  follow.event_follows        = {"first"};
+  follow.event_follow_sources = {Source::Sms};
+  const auto old_follow       = writer.Submit(follow);
+  follow.event_follows.reserve(16);
+  follow.event_follows.front().reserve(4096);
+  follow.event_follows.emplace_back("second");
+  Check(!StateWriter::Charge(follow));
+  follow.event_follow_sources = {Source::Manual, Source::All};
+  follow.event_follow_sources.reserve(64);
+  const auto follow_charge = sizeof(StateEdit) + follow.event_follows.capacity() * sizeof(std::string)
+                             + follow.event_follow_sources.capacity() * sizeof(Source)
+                             + follow.event_follows.front().capacity() + follow.event_follows.back().capacity() + 2;
+  Check(StateWriter::Charge(follow) == follow_charge);
+  const auto latest_follow = writer.Submit(std::move(follow));
+  Check(old_follow && latest_follow > old_follow && writer.Status(Group::EventFollows).revision == latest_follow);
   Check(officer && writer.Status(Group::ShipPins).revision == latest);
   Check(intent.Observe({first, SaveOutcome::Saved}) == decltype(intent)::Completion::Waiting);
   Check(intent.Observe(writer.Status(Group::ShipPins)) == decltype(intent)::Completion::Waiting);
@@ -96,6 +113,14 @@ int main()
   StateEdit large_string{Group::ShipPins, {}, {"x"}};
   large_string.legacy_names.front().reserve(StateWriter::MaximumEditBytes);
   Check(!StateWriter::Charge(large_string) && !writer.Submit(std::move(large_string)));
+  StateEdit large_follow{Group::EventFollows, {}, {}};
+  large_follow.event_follows.emplace_back("a");
+  large_follow.event_follow_sources.push_back(Source::Manual);
+  large_follow.event_follows.front().reserve(StateWriter::MaximumEditBytes);
+  Check(!StateWriter::Charge(large_follow) && !writer.Submit(std::move(large_follow)));
+  StateEdit large_sources{Group::EventFollows, {}, {}};
+  large_sources.event_follow_sources.reserve(StateWriter::MaximumEditBytes);
+  Check(!StateWriter::Charge(large_sources) && !writer.Submit(std::move(large_sources)));
   Check(writer.RetainedBytes() == retained_before_rejections);
   {
     std::lock_guard lock(mutex);
@@ -105,21 +130,26 @@ int main()
   const auto until = std::chrono::steady_clock::now() + 3s;
   while ((writer.Status(Group::ShipPins).outcome == SaveOutcome::Pending
           || writer.Status(Group::OfficerOrder).outcome == SaveOutcome::Pending
+          || writer.Status(Group::EventFollows).outcome == SaveOutcome::Pending
           || writer.Status(Group::ConsoleOpacity).outcome == SaveOutcome::Pending)
          && std::chrono::steady_clock::now() < until)
     std::this_thread::yield();
   Check(intent.Observe(writer.Status(Group::ShipPins)) == decltype(intent)::Completion::Saved);
+  Check(writer.Status(Group::EventFollows).outcome == SaveOutcome::Saved);
   auto applied = intent.Take();
   Check(applied.ids == std::vector<int64_t>({1, 2})
         && applied.legacy_names == std::vector<std::string>({"latest-999"}));
   Check(!intent.Desired());
   {
     std::lock_guard lock(mutex);
-    Check(committed.size() == 4);
+    Check(committed.size() == 5);
     Check(committed[0].ids == std::vector<int64_t>({1}));
     Check(committed[1].ids == applied.ids && committed[1].legacy_names == applied.legacy_names);
     Check(committed[2].group == Group::OfficerOrder);
     Check(committed[3].group == Group::ConsoleOpacity && committed[3].opacity_percent == 91);
+    Check(committed[4].group == Group::EventFollows
+          && committed[4].event_follows == std::vector<std::string>({"first", "second"})
+          && committed[4].event_follow_sources == std::vector<Source>({Source::Manual, Source::All}));
   }
   const auto failed = writer.Submit({Group::ShipPins, {-1}, {}});
   intent.Queue({{-1}, {}}, failed);

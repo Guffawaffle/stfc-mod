@@ -469,7 +469,7 @@ dailyfactionbulkclaimhooks = true
 diplomacymarkerhooks = true
 doubleclickassignshiphooks = true
 
-# Enable event group, score diagnostic and Milestone Achieved hooks. Each display has its own [ui] setting.
+# Enable event group, tracker and Milestone Achieved hooks. Each display has its own [ui] setting.
 eventmilestonehooks = true
 # Enable the Exocomps search box.
 exocompsearchhooks = true
@@ -1022,6 +1022,12 @@ show_event_milestones = true
 
 # Show events with rewards to claim or unfinished milestones beside the event count on group cards.
 show_event_bucket_summaries = true
+
+# Follow events from the Events tab or an individual card. Choices are saved alongside ship pins.
+# Add All SMS, Add All AMS and Add All add unfinished events without changing existing picks.
+# Clear Bulk keeps manual picks. Clear All also forgets saved events outside the current list.
+# Open Events to restore available rounds. System and Galaxy show three per page using game-supplied scores.
+show_event_tracker = false
 
 # Show the newest Haven help-history entries first.
 reverse_haven_history = true

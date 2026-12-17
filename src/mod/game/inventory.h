@@ -301,6 +301,16 @@ struct TournamentGroup : il2cpp::Object {
 struct TournamentSelectionCarouselWidgetContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentSelectionCarouselWidgetContext">;
 
+  EventModel* IndividualEvent()
+  {
+    enum class TournamentViewType : int32_t { Tournament = 1 };
+    const auto view = TryCall<"get_ViewType", TournamentViewType()>();
+    if (!view || view.value != TournamentViewType::Tournament || !Call<"IsValid", bool()>())
+      return nullptr;
+    // A group can have a preview event. Never follow it on behalf of the player.
+    auto* item = Get<"Tournament", ServerManagedReference*>();
+    return item ? item->As<EventModel>() : nullptr;
+  }
   TournamentGroup* Bucket()
   {
     enum class TournamentViewType : int32_t { TournamentGroup = 0 };
@@ -314,7 +324,7 @@ struct TournamentSelectionCarouselWidgetContext : il2cpp::Object {
 struct TournamentSelectionCarouselWidget : Widget<TournamentSelectionCarouselWidgetContext> {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentSelectionCarouselWidget">;
 
-  TournamentGroup* EventsBucket()
+  TournamentShopContext* EventsHub()
   {
     // Season Hub shares the base widget. Other specialized cards also inherit its rendering path.
     // The native group setup leaves the previous count in place when its locale is missing.
@@ -322,9 +332,52 @@ struct TournamentSelectionCarouselWidget : Widget<TournamentSelectionCarouselWid
       return nullptr;
     auto* canvas = CanvasController::Of(this);
     auto* data   = unity::Alive(canvas) ? canvas->Get<"Context", ServerManagedReference*>() : nullptr;
-    auto* hub    = data ? data->As<TournamentShopContext>() : nullptr;
-    auto* card   = hub && hub->IsEventsTab() ? Context() : nullptr;
+    return data ? data->As<TournamentShopContext>() : nullptr;
+  }
+  TournamentGroup* EventsBucket()
+  {
+    auto* hub  = EventsHub();
+    auto* card = hub && hub->IsEventsTab() ? Context() : nullptr;
     return card ? card->Bucket() : nullptr;
+  }
+  EventModel* ListedEvent()
+  {
+    auto* hub   = EventsHub();
+    auto* card  = hub ? Context() : nullptr;
+    auto* event = card ? card->IndividualEvent() : nullptr;
+    if (!event)
+      return nullptr;
+    // Inside a group, RefreshCarouselData binds (SelectedGroup, tournament) with no top-level tab bar.
+    // Verify the group and the exact live member before accepting either a render or a click.
+    enum class View : int32_t { Groups = 0, Events = 1 };
+    const auto view = hub->TryCall<"get_ViewType", View()>();
+    if (!view)
+      return nullptr;
+    if (view.value == View::Groups)
+      return hub->IsEventsTab() ? event : nullptr;
+    auto* group = hub->Get<"SelectedGroup", TournamentGroup*>();
+    if (view.value != View::Events || !group || group->klass != TournamentGroup::Class::Raw()
+        || group != card->Get<"TournamentGroup", TournamentGroup*>())
+      return nullptr;
+    auto* entries = group->DirectEvents();
+    if (entries)
+      for (int32_t i = 0; i < entries->Count(); ++i) {
+        auto* member = (*entries)[i];
+        if (member && member->As<EventModel>() == event)
+          return event;
+      }
+    return nullptr;
+  }
+  std::string EventTitle()
+  {
+    auto* title = Field<"_titleText", TextLocalizer*>();
+    return unity::Alive(title) ? il2cpp::ToUtf8(title->CurrentText()) : std::string{};
+  }
+  il2cpp::Object* PointsText()
+  {
+    auto* source = Field<"_progressBarText", TextLocalizer*>();
+    auto* target = unity::Alive(source) ? source->Get<"Target", unity::Component*>() : nullptr;
+    return unity::Alive(target) ? target : nullptr;
   }
   il2cpp::Object* EventCountText()
   {

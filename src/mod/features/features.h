@@ -175,7 +175,7 @@ bool SelectManagedDock(int64_t fleet_id);
 // event_milestones.cc
 extern const Feature kEventMilestones;
 extern const Feature kEventBucketSummaries;
-extern const Feature kEventScoreDiagnostics;
+extern const Feature kEventTracker;
 
 // fleet_actions.cc
 extern const Feature kQueueSwitch;

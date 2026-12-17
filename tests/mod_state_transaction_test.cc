@@ -72,8 +72,8 @@ void Write(std::string_view bytes)
 void ReadAndUpdatePolicy()
 {
   Check(!mod_state::Read());
-  Check(!mod_state::QueueShipPins({1}, {}) && !mod_state::QueueOfficerOrder({1})
-        && !mod_state::QueueConsoleOpacity(50));
+  Check(!mod_state::QueueShipPins({1}, {}) && !mod_state::QueueOfficerOrder({1}) && !mod_state::QueueConsoleOpacity(50)
+        && !mod_state::QueueEventFollows({"demo"}));
   Check(mod_state::Status(mod_state::Group::ShipPins).outcome == mod_state::SaveOutcome::None);
   for (const auto malformed : {"{invalid", "[1,2]", "null"}) {
     Write(malformed);
@@ -101,6 +101,46 @@ void ReadAndUpdatePolicy()
     throw std::runtime_error("synthetic update refusal");
   }));
   Check(Bytes(fixture_path) == original);
+}
+void EventFollowPolicy()
+{
+  using namespace mod_state;
+  using json = nlohmann::json;
+  Check(ReadEventFollows(json::object()).empty());
+  Check(ReadEventFollows({{"event_follows", "invalid"}}).empty());
+  Check(ReadEventFollows({{"version", 2}, {"event_follows", json::array({"future"})}}).empty());
+  const std::string longest(StateWriter::MaximumEventIdBytes, 'x');
+  const auto        too_long = longest + "x";
+  auto entries = json::array({"abc", "", nullptr, 37, "abc", too_long, "ABC", std::string("a\0b", 3), longest});
+  Check(ReadEventFollows({{"event_follows", entries}}) == std::vector<std::string>({"abc", "ABC", longest}));
+
+  using event_follow::Source;
+  const json legacy = {{"event_follows", json::array({"abc", "ABC", "third", "manual"})}};
+  const auto picks  = ReadEventFollows(legacy);
+  Check(ReadEventFollowSources(legacy, picks).empty());
+  Check(ReadEventFollowSources({{"event_follow_sources", json::array({"sms"})}}, picks).empty());
+  auto marked                    = legacy;
+  marked["event_follow_sources"] = {
+      {"abc", "sms"}, {"ABC", "ams"}, {"third", "all"}, {"orphan", "all"}, {"manual", "future"}};
+  Check(ReadEventFollowSources(marked, picks)
+        == event_follow::Sources{{"abc", Source::Sms}, {"ABC", Source::Ams}, {"third", Source::All}});
+  marked["event_follow_sources"] = {{"abc", true}, {"ABC", nullptr}, {"third", 1}, {"manual", "SMS"}};
+  Check(ReadEventFollowSources(marked, picks).empty());
+  marked["event_follow_sources"] = {{"abc", "all"}};
+  marked["version"]              = 2;
+  Check(ReadEventFollowSources(marked, picks).empty());
+
+  std::vector<std::string> ids{longest};
+  while (ids.size() < StateWriter::MaximumEventFollows)
+    ids.push_back(std::to_string(ids.size()));
+  const auto revision = QueueEventFollows(ids);
+  Check(revision != 0);
+  auto excess = ids;
+  excess.push_back("extra");
+  Check(ReadEventFollows({{"event_follows", excess}}) == ids);
+  Check(!QueueEventFollows(excess) && !QueueEventFollows({"valid", ""}) && !QueueEventFollows({too_long})
+        && !QueueEventFollows({std::string("a\0b", 3)}));
+  Check(Status(Group::EventFollows).revision == revision);
 }
 #if _WIN32
 struct ChildProcess {
@@ -152,55 +192,83 @@ void AwaitDrain()
 void QuitDrainTransactions()
 {
   using namespace mod_state;
-  uint64_t pins = 0, officers = 0, opacity = 0;
+  using event_follow::Source;
+  uint64_t pins = 0, officers = 0, opacity = 0, follows = 0;
   {
-    // An actual OS lock keeps all three admitted groups from committing before
+    // An actual OS lock keeps all four admitted groups from committing before
     // the shared quit API closes admission. No game process or native quit is involved.
     StateFileLock held(fixture_path, 1);
     Check(held.acquired());
+    EventFollowPolicy();
     pins     = QueueShipPins({8, 7}, {"unresolved-after-quit"});
     officers = QueueOfficerOrder({1, 2});
     opacity  = QueueConsoleOpacity(71);
-    Check(pins && officers && opacity);
+    follows  = QueueEventFollows({"alpha/2026", "gamma", "alpha/2026", "beta", "manual"}, {{"alpha/2026", Source::Sms},
+                                                                                           {"gamma", Source::All},
+                                                                                           {"beta", Source::Ams},
+                                                                                           {"manual", Source::Manual},
+                                                                                           {"orphan", Source::All}});
+    Check(pins && officers && opacity && follows);
     BeginQuitDrain();
     Check(!QuitDrained());
-    Check(!QueueShipPins({99}, {}) && !QueueOfficerOrder({99}) && !QueueConsoleOpacity(99));
+    Check(!QueueShipPins({99}, {}) && !QueueOfficerOrder({99}) && !QueueConsoleOpacity(99)
+          && !QueueEventFollows({"late"}));
   }
   AwaitDrain();
-  for (const auto [group, revision] :
-       {std::pair{Group::ShipPins, pins}, {Group::OfficerOrder, officers}, {Group::ConsoleOpacity, opacity}}) {
+  for (const auto [group, revision] : {std::pair{Group::ShipPins, pins},
+                                       {Group::OfficerOrder, officers},
+                                       {Group::ConsoleOpacity, opacity},
+                                       {Group::EventFollows, follows}}) {
     const auto status = Status(group);
     Check(status.revision == revision && status.outcome == SaveOutcome::Saved);
   }
   const auto saved = Read();
   Check(saved && saved->at("pinned_ship_ids") == nlohmann::json::array({"8", "7"})
+        && saved->at("event_follows") == nlohmann::json::array({"alpha/2026", "gamma", "beta", "manual"})
+        && saved->at("event_follow_sources") == nlohmann::json{{"alpha/2026", "sms"}, {"gamma", "all"}, {"beta", "ams"}}
         && saved->at("legacy_pinned_ship_names") == nlohmann::json::array({"unresolved-after-quit"})
         && saved->at("officer_preset_order") == nlohmann::json::array({"1", "2"})
         && saved->at("dev_console").at("background_opacity_percent") == 71);
   Check(saved->at("writerA") == 30 && saved->at("writerB") == 30 && saved->at("unrelated").at("external") == "preserve"
         && saved->at("dev_console").at("other") == "keep");
+  Check(ReadEventFollowSources(*saved, ReadEventFollows(*saved))
+        == event_follow::Sources{{"alpha/2026", Source::Sms}, {"gamma", Source::All}, {"beta", Source::Ams}});
+  // A direct re-selection of an old bulk ID clears its old origin, even when no IDs are left to add.
+  ResumeAfterQuitVeto();
+  Check(QueueEventFollows({"alpha/2026"}) > follows);
+  BeginQuitDrain();
+  AwaitDrain();
+  const auto manual = Read();
+  Check(manual && manual->at("event_follows") == nlohmann::json::array({"alpha/2026"})
+        && !manual->contains("event_follow_sources"));
 
   // A native veto reopens the existing owner. A refused future-version write
   // settles as Failed, remains byte-identical, and must not block the quit drain.
   ResumeAfterQuitVeto();
   const std::string future = R"({"version":2,"unrelated":"future"})";
   Write(future);
-  const auto failed = QueueShipPins({9}, {});
-  Check(failed > pins);
+  const auto failed  = QueueShipPins({9}, {});
+  const auto refused = QueueEventFollows({});
+  Check(failed > pins && refused > follows);
   BeginQuitDrain();
   AwaitDrain();
   Check(Status(Group::ShipPins).revision == failed && Status(Group::ShipPins).outcome == SaveOutcome::Failed);
+  Check(Status(Group::EventFollows).revision == refused && Status(Group::EventFollows).outcome == SaveOutcome::Failed);
   Check(Bytes(fixture_path) == future);
 
   ResumeAfterQuitVeto();
   Write(saved->dump());
   const auto retried = QueueShipPins({9}, {});
-  Check(retried > failed);
+  const auto cleared = QueueEventFollows({});
+  Check(retried > failed && cleared > refused);
   BeginQuitDrain();
   AwaitDrain();
   Check(Status(Group::ShipPins).revision == retried && Status(Group::ShipPins).outcome == SaveOutcome::Saved);
+  Check(Status(Group::EventFollows).revision == cleared && Status(Group::EventFollows).outcome == SaveOutcome::Saved);
   const auto retried_state = Read();
-  Check(retried_state && retried_state->at("pinned_ship_ids") == nlohmann::json::array({"9"}));
+  Check(retried_state && retried_state->at("pinned_ship_ids") == nlohmann::json::array({"9"})
+        && retried_state->at("event_follows") == nlohmann::json::array()
+        && !retried_state->contains("event_follow_sources"));
   ResumeAfterQuitVeto();
   std::cout << "State quit drain: real file groups, closed admission, failed receipt and veto recovery passed\n";
 }
@@ -280,9 +348,9 @@ void RunTransaction()
   Check(mod_state::QueueOfficerOrder({2, 1}));
   Check(mod_state::QueueConsoleOpacity(70));
   Check(mod_state::Update([](auto& data) {
-    data["mod_update_checks"]["pre"]["last_attempt"]    = 17;
+    data["mod_update_checks"]["pre"]["last_attempt"]       = 17;
     data["mod_update_checks"]["pre"]["last_available_tag"] = "v1.1.9.5-guffa.8";
-    data["mod_update_checks"]["release"]["ignored_tag"] = "v1.1.9.5-guffa.9";
+    data["mod_update_checks"]["release"]["ignored_tag"]    = "v1.1.9.5-guffa.9";
   }));
   const auto pre = mod_updates::Channel::Pre;
   Check(!mod_state::QueueUpdateIgnore("mod_update_checks", mod_updates::Channel::Release, "v2.6.0-rc.1"));

@@ -878,6 +878,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
        ReopenView,
        "Show how many events have rewards ready to claim. Otherwise, show how many joined events "
        "still have milestones left.");
+  BOOL("claims", ui, show_event_tracker, "Follow events on the map", Owner("EventTracker"), ReopenView,
+       "Open Follow Events or use Follow on a card. Bulk actions add unfinished events. Clear Bulk keeps manual picks. "
+       "Clear All forgets every saved follow. Open Events to restore saved choices. "
+       "System and Galaxy show three events per page with the latest scores from the game.");
   BOOL("claims", ui, daily_bulk_claim_toggle_default_on, "Daily bulk claims on by default", Owner("DailyClaimFilter"),
        Restart, "Initial state of the session's faction Claim All toggle.");
   BOOL("claims", ui, always_skip_reveal_sequence, "Skip reward reveal sequences", Owner("SkipRevealSequence"), Live,
@@ -1145,7 +1149,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
           });
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "event_milestones", "Log event milestones",
           ACCESS(diagnostics, event_milestones),
-          Either(Owner("EventMilestones"), Either(Owner("EventBucketSummaries"), Owner("EventScoreDiagnostics"))),
+          Either(Owner("EventMilestones"), Either(Owner("EventBucketSummaries"), Owner("EventTracker"))),
           Timing::Live, "Log event group summaries, milestone rewards and score updates received during play.",
           [] { spdlog::info("[Diagnostics] event_milestones={}", Config::Get().diagnostics.event_milestones); });
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "system_buffs", "Log System buff trackers",

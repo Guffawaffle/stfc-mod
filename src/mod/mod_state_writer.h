@@ -1,5 +1,7 @@
 #pragma once
 
+#include "event_follow_sources.h"
+
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -20,7 +22,7 @@ enum class Channel;
 
 namespace mod_state
 {
-enum class Group : size_t { OfficerOrder, ShipPins, ConsoleOpacity, UpdateIgnore, Count };
+enum class Group : size_t { OfficerOrder, ShipPins, ConsoleOpacity, UpdateIgnore, EventFollows, Count };
 enum class SaveOutcome { None, Pending, Saved, Failed };
 struct SaveStatus {
   uint64_t    revision = 0;
@@ -31,11 +33,14 @@ struct UpdateTag {
   mod_updates::Channel channel;
 };
 struct StateEdit {
-  Group                       group;
-  std::vector<int64_t>        ids;
-  std::vector<std::string>    legacy_names;
-  int                         opacity_percent = 0;
-  std::optional<UpdateTag>    update_tag{};
+  Group                    group;
+  std::vector<int64_t>     ids;
+  std::vector<std::string> legacy_names;
+  int                      opacity_percent = 0;
+  std::optional<UpdateTag> update_tag{};
+  std::vector<std::string> event_follows{};
+  // One source per deduplicated ID. A single queue entry replaces both fields.
+  std::vector<event_follow::Source> event_follow_sources{};
 };
 
 // Whole desired values may replace an older pending value in the SAME group.
@@ -117,15 +122,28 @@ public:
       draining_ = false;
   }
   static constexpr size_t MaximumEntries       = 4096;
+  static constexpr size_t MaximumEventFollows  = 256;
+  static constexpr size_t MaximumEventIdBytes  = 512;
   static constexpr size_t MaximumEditBytes     = 1024 * 1024;
   static constexpr size_t MaximumRetainedBytes = 4 * MaximumEditBytes;
-  static size_t           Charge(const StateEdit& edit)
+  static bool             ValidEventId(const std::string& id)
+  { return !id.empty() && id.size() <= MaximumEventIdBytes && id.find('\0') == std::string::npos; }
+  static size_t Charge(const StateEdit& edit)
   {
-    const auto base = Charge(edit.ids, edit.legacy_names);
+    auto base = Charge(edit.ids, edit.legacy_names);
+    if (!base || edit.event_follows.size() > MaximumEventFollows || !ChargeStrings(base, edit.event_follows))
+      return 0;
+    if (edit.event_follow_sources.size() != edit.event_follows.size()
+        || edit.event_follow_sources.capacity() > (MaximumEditBytes - base) / sizeof(event_follow::Source))
+      return 0;
+    base += edit.event_follow_sources.capacity() * sizeof(event_follow::Source);
+    for (const auto& id : edit.event_follows)
+      if (!ValidEventId(id))
+        return 0;
     if (!edit.update_tag)
       return base;
     const auto& update = *edit.update_tag;
-    if (!base || update.scope.capacity() > 128 || update.tag.capacity() > 128)
+    if (update.scope.capacity() > 128 || update.tag.capacity() > 128)
       return 0;
     const auto charge = base + update.scope.capacity() + update.tag.capacity() + 2;
     return charge <= MaximumEditBytes ? charge : 0;
@@ -141,20 +159,25 @@ public:
     if (ids.capacity() > (MaximumEditBytes - charge) / sizeof(int64_t))
       return 0;
     charge += ids.capacity() * sizeof(int64_t);
+    return ChargeStrings(charge, names) ? charge : 0;
+  }
+
+private:
+  static bool ChargeStrings(size_t& charge, const std::vector<std::string>& names)
+  {
     if (names.capacity() > (MaximumEditBytes - charge) / sizeof(std::string))
-      return 0;
+      return false;
     charge += names.capacity() * sizeof(std::string);
     for (const auto& name : names) {
       // SSO storage may be counted again conservatively; it must never be
       // omitted for strings whose heap capacity exceeds their current size.
       if (name.capacity() >= MaximumEditBytes || charge > MaximumEditBytes - name.capacity() - 1)
-        return 0;
+        return false;
       charge += name.capacity() + 1;
     }
-    return charge <= MaximumEditBytes ? charge : 0;
+    return true;
   }
 
-private:
   using Clock = std::chrono::steady_clock;
   struct Work {
     uint64_t          revision;

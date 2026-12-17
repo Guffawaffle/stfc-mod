@@ -660,11 +660,15 @@ struct EventSchedule : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventSchedule">;
 
   // System.DateTime's ticks and kind identify the round for diagnostic comparisons.
-  struct StartTime {
+  struct DateTime {
     uint64_t data;
+    int64_t Ticks() const
+    { return static_cast<int64_t>(data & 0x3fffffffffffffffULL); }
   };
-  il2cpp::CallResult<StartTime> TryStartTime()
-  { return TryCall<"get_StartTime", StartTime()>(); }
+  il2cpp::CallResult<DateTime> TryStartTime()
+  { return TryCall<"get_StartTime", DateTime()>(); }
+  il2cpp::CallResult<DateTime> TryEndTime()
+  { return TryCall<"get_EndTime", DateTime()>(); }
   il2cpp::CallResult<bool> TryJoined()
   { return TryCall<"IsJoined", bool()>(); }
 };
