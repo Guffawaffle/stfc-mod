@@ -950,8 +950,12 @@ void AllianceStoreNativeCases(std::string_view mode)
     RefreshShopResearch(section, visible);
     Require(store_test_widget.action, "an already-bound reward follows the supported shop section");
   }
+  warp_root_failure = true;
   RefreshShopResearch(SectionID::Shop_Showcase, visible);
-  Require(!store_test_widget.action && store_test_plain.enabled, "leaving a shop restores the reward");
+  Require(store_test_widget.action && owned->bound, "lost custody defers restoration on shop exit");
+  warp_root_failure = false;
+  RefreshShopResearch(SectionID::Shop_Showcase, visible);
+  Require(!store_test_widget.action && store_test_plain.enabled, "the next pass restores even outside the shop");
   store_test_on_eligibility = [&] { card.owner = nullptr; };
   RefreshShopResearch(SectionID::Shop_MainFactions, visible);
   Require(!store_test_widget.action, "a recycled owner cannot publish a stale research action");

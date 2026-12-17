@@ -408,6 +408,7 @@ struct ShopResearchCard {
   il2cpp::GcHandle                 card, owner, reward;
   std::weak_ptr<OwnedStoreTooltip> publication;
   int                              attempts = kResearchRefreshAttempts;
+  bool                             restore_pending = false;
 };
 auto&     shop_research_cards   = *new std::vector<std::shared_ptr<ShopResearchCard>>;
 SectionID shop_research_section = SectionID::AppInit;
@@ -444,7 +445,8 @@ void RefreshShopResearch(SectionID section, const auto& visible)
 {
   const bool changed   = std::exchange(shop_research_section, section) != section;
   const bool supported = ResearchShopSection(section);
-  if (!changed && !supported)
+  if (!changed && !supported
+      && std::ranges::none_of(shop_research_cards, [](const auto& entry) { return entry->restore_pending; }))
     return;
   auto&                                 fields = store_game::Members();
   store_game::Roots                     pass_roots;
@@ -459,9 +461,13 @@ void RefreshShopResearch(SectionID section, const auto& visible)
   const auto cards = shop_research_cards;
   for (const auto& entry : cards) {
     auto owned = entry->publication.lock();
-    if (changed) {
+    if (changed)
       entry->attempts = kResearchRefreshAttempts;
-      if (entry->card.Get() && owned && owned->store.Get() == entry->owner.Get() && !RestoreStoreTooltip(*owned))
+    if (changed || entry->restore_pending) {
+      // A transient failed read during the transition must not strand our action on another screen.
+      entry->restore_pending =
+          entry->card.Get() && owned && owned->store.Get() == entry->owner.Get() && !RestoreStoreTooltip(*owned);
+      if (entry->restore_pending)
         continue;
     }
     if (!supported || !Config::Get().ui.show_alliance_games_research)
