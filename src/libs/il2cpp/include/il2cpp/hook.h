@@ -31,6 +31,9 @@ void* CheckedEntry(const Method& method);
 // unsafe; the named caller owns its diagnostic. Does not resolve or initialize a managed class.
 void* CheckedNativeEntry(void* entry);
 
+// Enable extra detail on rejected transactions. Does not retry or inspect a target.
+void SetHookDiagnostics(bool enabled) noexcept;
+
 enum class HookInstallState { kNotAttempted, kInstalled, kMissingTarget, kEmpty, kRejected, kIndeterminate };
 
 struct HookInstallResult {
@@ -86,14 +89,15 @@ public:
   {
   }
 
-  template <typename Detour> void Stage(Detour&& detour)
-  { (void)StageRetained(std::forward<Detour>(detour)); }
+  // A diagnostic label, when supplied, must have static storage (normally #hook).
+  template <typename Detour> void Stage(Detour&& detour, const char* label = nullptr)
+  { (void)StageRetained(std::forward<Detour>(detour), label); }
 
   // For an external consumer that needs the real trampoline after Commit. The
   // set still owns installation/rollback/quarantine; retain only to query the
   // committed handle, never to install/remove it independently. Existing Stage
   // callers need no extra lifetime or return-value handling.
-  template <typename Detour> auto StageRetained(Detour&& detour)
+  template <typename Detour> auto StageRetained(Detour&& detour, const char* label = nullptr)
   {
     RequireOpen();
     using Handle = std::remove_cvref_t<Detour>;
@@ -117,7 +121,7 @@ public:
       // reference into the transaction, whose vector insertion can allocate.
       auto handle = std::make_shared<Handle>(std::forward<Detour>(detour));
       hooks.push_back({handle, [](void* value) { static_cast<Handle*>(value)->detach(); },
-                       [](void* value) { return static_cast<Handle*>(value)->is_installed(); }});
+                       [](void* value) { return static_cast<Handle*>(value)->is_installed(); }, label});
       published = true;
       transaction_.install(*handle);
       return handle;
@@ -159,6 +163,7 @@ private:
     std::shared_ptr<void> handle;
     void (*detach)(void*);
     bool (*installed)(void*);
+    const char* label;
     bool before = false;
   };
   struct Owners {
@@ -175,6 +180,7 @@ private:
   bool              committing_ = false;
   HookInstallResult result_;
   spud::transaction transaction_;
+  spud::transaction_failure failure_{};
   // Allocated before any patch can run. Releasing this pointer quarantines all
   // owners on an unsafe path without allocation, destruction or detach calls.
   std::unique_ptr<Owners> owners_;
@@ -192,7 +198,7 @@ private:
 #define IL2CPP_STAGE_AT(set, address, hook)                                                                            \
   ([&](void* target_) {                                                                                                \
     if (target_)                                                                                                       \
-      (set).Stage(SPUD_AUTO_HOOK(target_, hook));                                                                      \
+      (set).Stage(SPUD_AUTO_HOOK(target_, hook), #hook);                                                               \
     else                                                                                                               \
       (set).Missing();                                                                                                 \
   }(reinterpret_cast<void*>(address)))

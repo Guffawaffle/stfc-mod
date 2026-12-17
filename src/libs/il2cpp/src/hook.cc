@@ -21,6 +21,7 @@ namespace il2cpp
 namespace
 {
   std::atomic<bool> hook_state_indeterminate = false;
+  std::atomic<bool> hook_diagnostics         = false;
 
   constexpr const char* DetourErrorName(spud::detour_error error)
   {
@@ -197,6 +198,9 @@ namespace
 bool HookStateIndeterminate() noexcept
 { return hook_state_indeterminate.load(std::memory_order_acquire); }
 
+void SetHookDiagnostics(bool enabled) noexcept
+{ hook_diagnostics.store(enabled, std::memory_order_relaxed); }
+
 void HookSet::RequireOpen() const
 {
   if (committing_ || result_.state != HookInstallState::kNotAttempted)
@@ -225,7 +229,13 @@ void HookSet::ReportOutcome(std::string_view why) const noexcept
     std::string description(why);
     if (result_.error != spud::detour_error::kOk)
       description += std::format("; {}", DetourErrorName(result_.error));
-    if (result_.error != spud::detour_error::kOk && detail.reason)
+    if (failure_.step && owners_ && failure_.step <= owners_->hooks.size()) {
+      const auto* label = owners_->hooks[failure_.step - 1].label;
+      description += std::format("; step={}/{} callback={} reason={}", failure_.step, owners_->hooks.size(),
+                                 label ? label : "unnamed", failure_.reason ? failure_.reason : "unspecified");
+      if (failure_.patch_bytes)
+        description += std::format(" patch_bytes={}", failure_.patch_bytes);
+    } else if (result_.error != spud::detour_error::kOk && detail.reason)
       description += std::format("; post-transaction detail: {}", detail.reason);
     if (result_.Unsafe())
       Report(std::format("[IL2CPP] {} hook state indeterminate: {}", name_, description));
@@ -285,7 +295,7 @@ HookInstallResult HookSet::CommitDetailed()
 
   spud::detour_error error = spud::detour_error::kOk;
   try {
-    error = transaction_.commit();
+    error = transaction_.commit(hook_diagnostics.load(std::memory_order_relaxed) ? &failure_ : nullptr);
   } catch (...) {
     const auto outcome = Indeterminate(spud::detour_error::kOk);
     ReportOutcome("the transaction threw; no clean rollback is established");

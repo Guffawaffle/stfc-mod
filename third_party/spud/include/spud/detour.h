@@ -139,6 +139,15 @@ struct control_flow {
 
 [[nodiscard]] control_flow query_control_flow();
 
+// Optional receipt for the first failed apply, recorded before rollback.
+// Step numbers start at one. No strings are allocated in the suspend window.
+struct transaction_failure {
+  size_t step = 0;
+  detour_error error = detour_error::kOk;
+  const char *reason = nullptr;
+  size_t patch_bytes = 0;
+};
+
 namespace detail {
 SPUD_TRACING_ABI_BEGIN
 
@@ -259,7 +268,7 @@ struct prepared_install;
 struct hook_step;
 
 // Applies transaction steps; a friend of detour.
-detour_error commit(std::span<hook_step> steps);
+detour_error commit(std::span<hook_step> steps, transaction_failure *failure = nullptr);
 
 SPUD_TRACING_ABI_BEGIN
 
@@ -378,7 +387,7 @@ protected:
   detour &detach();
 
 private:
-  friend detour_error detail::commit(std::span<hook_step> steps);
+  friend detour_error detail::commit(std::span<hook_step>, transaction_failure *);
 
   detour(detour const &) = delete;
   detour &operator=(detour const &) = delete;
@@ -947,8 +956,8 @@ public:
   }
 
   // Clears the staged steps whatever the result.
-  [[nodiscard]] detour_error commit() {
-    const detour_error err = detail::commit(steps_);
+  [[nodiscard]] detour_error commit(transaction_failure *failure = nullptr) {
+    const detour_error err = detail::commit(steps_, failure);
     steps_.clear();
     return err;
   }

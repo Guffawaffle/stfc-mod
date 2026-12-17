@@ -724,6 +724,8 @@ uint32_t landing_for(Arch arch, uintptr_t address,
 // the relocated prologue, and the landing is ready to write.
 struct prepared_fresh {
   detour_error error = detour_error::kInsufficientBytes;
+  const char *reason = nullptr;
+  size_t patch_bytes = 0;
   anchor_ptr anchor;
   // The bytes the prologue was relocated from, checked again at the write.
   relocation_info source;
@@ -749,6 +751,7 @@ prepared_fresh prepare_fresh_hook(uintptr_t address, Arch arch,
       continue;
     const size_t patch = short_patch ? short_stub_size_for_arch(arch, pad)
                                      : far_stub_size_for_arch(arch, pad);
+    result.patch_bytes = patch;
     auto [source, required] = impl.collect_relocations(
         address, patch, original_prefix, function_size);
     // The far landing overwrites more than the short one and is refused for
@@ -757,6 +760,7 @@ prepared_fresh prepare_fresh_hook(uintptr_t address, Arch arch,
     // can, where the trampoline keeps its PC-relative forms short.
     if (required < patch) {
       result.error = source.refusal;
+      result.reason = source.refusal_reason;
       return result;
     }
     const std::span<const uint8_t> prologue{
@@ -765,6 +769,7 @@ prepared_fresh prepare_fresh_hook(uintptr_t address, Arch arch,
                                               source, true, unwind);
     if (bound.data.empty()) {
       result.error = detour_error::kDecodeFailed;
+      result.reason = "trampoline_sizing_failed";
       return result;
     }
     const size_t total = kAnchorPrefixSize + bound.data.size();
@@ -783,6 +788,7 @@ prepared_fresh prepare_fresh_hook(uintptr_t address, Arch arch,
     if (trampoline.data.empty() || trampoline.data.size() > bound.data.size()) {
       free_executable_memory(mem, total);
       result.error = detour_error::kDecodeFailed;
+      result.reason = "trampoline_emission_failed";
       return result;
     }
     auto landing = short_patch
@@ -1475,7 +1481,9 @@ struct step_state {
 };
 } // namespace
 
-detour_error commit(std::span<hook_step> steps) {
+detour_error commit(std::span<hook_step> steps, transaction_failure *failure) {
+  if (failure)
+    *failure = {};
   if (steps.empty()) {
     return detour_error::kOk;
   }
@@ -1576,6 +1584,7 @@ detour_error commit(std::span<hook_step> steps) {
       if (d.function_size_ != 0 && address != d.address_) {
         resources->fresh.emplace();
         resources->fresh->error = detour_error::kDecodeFailed;
+        resources->fresh->reason = "explicit_extent_redirected";
       } else {
         resources->fresh =
             prepare_fresh_hook(address, arch, *impl, prefix, d.function_size_);
@@ -1594,6 +1603,16 @@ detour_error commit(std::span<hook_step> steps) {
       const bool was_installed = s.is_installed(s.hook);
       err = apply(s, st);
       if (err != detour_error::kOk) {
+        if (failure) {
+          failure->step = applied + 1;
+          failure->error = err;
+          // Preparing other steps and undoing earlier ones can both clear
+          // thread-local diagnostics. Only use this step's own preparation.
+          if (st.prepared && st.prepared->fresh && st.prepared->fresh->error == err) {
+            failure->reason = st.prepared->fresh->reason;
+            failure->patch_bytes = st.prepared->fresh->patch_bytes;
+          }
+        }
         break;
       }
       st.changed = s.is_installed(s.hook) != was_installed;

@@ -45,11 +45,66 @@
 #include <dlfcn.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <sys/sysctl.h>
+#include <uuid/uuid.h>
 #endif
 
 namespace
 {
 // --- Logging ---
+
+#if __APPLE__
+// Compare the loaded GameAssembly slice across Macs without recording local paths or addresses.
+std::string GameAssemblyUuid()
+{
+  Dl_info info{};
+  auto*   entry = dlsym(RTLD_DEFAULT, "il2cpp_init");
+  if (!entry || !dladdr(entry, &info) || !info.dli_fbase)
+    return "unknown";
+  const auto* header = static_cast<const mach_header_64*>(info.dli_fbase);
+  if (header->magic != MH_MAGIC_64)
+    return "unknown";
+  auto*       cursor = reinterpret_cast<const uint8_t*>(header + 1);
+  const auto* end    = cursor + header->sizeofcmds;
+  for (uint32_t i = 0; i < header->ncmds && size_t(end - cursor) >= sizeof(load_command); ++i) {
+    const auto* command = reinterpret_cast<const load_command*>(cursor);
+    if (command->cmdsize < sizeof(load_command) || command->cmdsize > size_t(end - cursor))
+      break;
+    if (command->cmd == LC_UUID && command->cmdsize >= sizeof(uuid_command)) {
+      uuid_string_t uuid{};
+      uuid_unparse_lower(reinterpret_cast<const uuid_command*>(cursor)->uuid, uuid);
+      return uuid;
+    }
+    cursor += command->cmdsize;
+  }
+  return "unknown";
+}
+#endif
+
+void ConfigureHookDiagnostics(bool enabled) noexcept
+{
+  il2cpp::SetHookDiagnostics(enabled);
+  if (!enabled)
+    return;
+  try {
+#if __APPLE__
+#if __aarch64__
+    constexpr auto arch = "arm64";
+#else
+    int        translated = 0;
+    size_t     size       = sizeof(translated);
+    const bool rosetta    = sysctlbyname("sysctl.proc_translated", &translated, &size, nullptr, 0) == 0 && translated;
+    const auto arch       = rosetta ? "x86_64 (Rosetta)" : "x86_64";
+#endif
+    spdlog::info("[Diagnostics] hook_failures enabled macOS arch={} GameAssembly UUID={}", arch, GameAssemblyUuid());
+#elif _WIN32
+    spdlog::info("[Diagnostics] hook_failures enabled Windows arch=x86_64");
+#endif
+  } catch (...) {
+    // Optional diagnostics must not change startup.
+  }
+}
 
 // Opens the session log, keeping the previous five as <log>.1 (newest) to <log>.5.
 void StartLogging()
@@ -514,6 +569,7 @@ int il2cpp_init_Hook(auto original, const char* domain_name)
       spdlog::info("Loading Configuration...");
       spdlog::info("");
       config = &Config::Get();
+      ConfigureHookDiagnostics(config->diagnostics.hook_failures);
       LogSeparator();
       return true;
     });

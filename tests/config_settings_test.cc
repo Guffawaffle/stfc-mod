@@ -981,6 +981,20 @@ int main()
   const auto diagnostics =
       std::ranges::find(catalog.RegisteredPages(), "community_mod.diagnostics", &PageCatalog::Page::id);
   Check(diagnostics != catalog.RegisteredPages().end(), "Diagnostics has its own page");
+  auto* hook_log = Find<BooleanSetting>(catalog, "diagnostics.hook_failures");
+  Check(hook_log && !hook_log->default_value() && hook_log->metadata().timing == ApplyTiming::Restart
+            && std::ranges::any_of(diagnostics->Controls<BooleanSetting>(), [&](auto* item) { return item == hook_log; })
+            && hook_log->SetFromUser(true, hook_log->Observe()).outcome == Outcome::AppliedVerified
+            && hook_log->restart_pending() && !Config::Get().diagnostics.hook_failures
+            && std::get<bool>(saved.at("diagnostics.hook_failures")),
+        "hook diagnostics are opt-in and saved under Diagnostics for the next startup");
+  {
+    toml::table effective;
+    const auto  parsed = Config::Parse(toml::table{{"diagnostics", toml::table{{"hook_failures", true}}}},
+                                       effective, false);
+    Check(parsed->diagnostics.hook_failures && !parsed->diagnostics.event_milestones,
+          "startup hook diagnostics do not enable event logs");
+  }
   auto* preview_log = Find<BooleanSetting>(catalog, "graphics.officer_preview_logging");
   Check(preview_log && !preview_log->Observe().state.known(), "preview logging requires its own installed feature");
   Enable("OfficerPreviewControls");

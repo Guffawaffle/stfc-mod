@@ -183,7 +183,9 @@ guarantee. Unknown future vendor errors remain indeterminate until qualified.
 
 Ordinary refusal is reported as `[IL2CPP] <set> not installed: <why>`; unsafe state is reported as
 `[IL2CPP] <set> hook state indeterminate: <why>`. Thread-local detail is labeled post-transaction because rollback can
-overwrite the original failure detail. Features do not duplicate hook reports. Committed removable hooks are
+overwrite the original failure detail. Enable `diagnostics.hook_failures` and restart to capture the failed step,
+callback, and available preparation reason before rollback. On Mac, compare the process architecture and GameAssembly
+UUID in the startup log across affected and working clients. Features do not duplicate hook reports. Committed removable hooks are
 detached and remain for the process. A shared capability has one terminal installer owner, not a display-name map;
 intentional chains on one target remain supported.
 

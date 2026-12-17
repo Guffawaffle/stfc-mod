@@ -196,8 +196,9 @@ void SafeCases()
     std::vector<std::shared_ptr<HookState>> states{Make("A", trace), Make("B", trace), Make("C", trace)};
     states[failing]->install_error = Error::kDecodeFailed;
     il2cpp::HookSet set("Rejected");
+    il2cpp::SetHookDiagnostics(failing == 1);
     for (const auto& state : states)
-      set.Stage(FakeHook(state));
+      set.Stage(FakeHook(state), state == states[1] ? "Second_Hook" : "Other_Hook");
     const auto before = reports.size();
     const auto result = set.CommitDetailed();
     Require(result.state == State::kRejected && result.error == Error::kDecodeFailed && !result.Unsafe(),
@@ -209,6 +210,9 @@ void SafeCases()
       expected.push_back(states[index - 1]->name + ".uninstall");
     Require(*trace == expected, "Nth install failure did not roll back newest first");
     Require(reports.size() == before + 1, "clean refusal did not report once");
+    Require(failing == 1 ? reports.back().contains("step=2/3 callback=Second_Hook reason=unspecified")
+                         : !reports.back().contains("step="),
+            "the failing step must be named only with diagnostics enabled");
     for (const auto& state : states)
       Require(!state->installed && state->detaches == 0, "refused set left an installed or detached new hook");
     RequireCached(set, result, trace);

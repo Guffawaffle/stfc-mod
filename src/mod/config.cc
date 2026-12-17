@@ -964,6 +964,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
 
   r.Read("diagnostics", "cargo", diagnostics.cargo);
   r.Read("diagnostics", "event_milestones", diagnostics.event_milestones);
+  r.Read("diagnostics", "hook_failures", diagnostics.hook_failures);
   r.Read("diagnostics", "system_buffs", diagnostics.system_buffs);
 
   // [graphics]

@@ -237,6 +237,7 @@ public:
   struct Diagnostics {
     bool cargo            = false;
     bool event_milestones = false;
+    bool hook_failures    = false;
     bool system_buffs     = false;
   } diagnostics;
 
