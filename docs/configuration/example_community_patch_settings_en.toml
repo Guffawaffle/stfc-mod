@@ -434,7 +434,7 @@ streamermodehooks = true
 # Restart required after changing any [patches] switch.
 abilitybuttonrecoveryhooks = true
 
-# Native Research Lookup tooltips and data-ready currency refresh in Alliance Games Store.
+# Research tooltips in supported stores and currency refresh in Alliance Games.
 # Emergency hook switch; restart required. Use ui.show_alliance_games_research for the live button setting.
 alliancegamesstorehooks = true
 
@@ -1014,7 +1014,8 @@ disable_toast_banners = false
 # Show only the first popup advert and suppress subsequent popup adverts.
 only_show_first_popup = false
 
-# Show native View Research actions for eligible Alliance Games Store materials. Applies live.
+# Show View Research on eligible rewards in Alliance Games, Faction, Holodeck, Alliance Chests,
+# regular shop lists and shop search. Applies live. The original key also controls the additional stores.
 # Materials with no matching visible research show "No Available Research" in their tooltip.
 # Mod Settings -> Claims & Confirmations; store currency and refresh fixes remain active when off.
 show_alliance_games_research = true

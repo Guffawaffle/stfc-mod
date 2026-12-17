@@ -868,10 +868,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
 
   BOOL("claims", ui, auto_open_bulk_claim_flyout, "Automatically open bulk claims", Owner("GiftsAutoOpen"), Live,
        "Open the bulk-claim drawer on supported screens.");
-  BOOL("claims", ui, show_alliance_games_research, "Show View Research in Alliance Games Store",
-       Owner("AllianceGamesStore"), Live,
-       "Show View Research for eligible materials, or No Available Research when none is available. "
-       "Store currency and refresh fixes stay active.");
+  BOOL("claims", ui, show_alliance_games_research, "Show View Research in stores", Owner("AllianceGamesStore"), Live,
+       "Check research materials in Alliance Games, Faction, Holodeck, Alliance Chests, shop lists and shop search. "
+       "Materials with no visible projects show No Available Research. Alliance Games currency fixes stay active.");
   BOOL("claims", ui, show_event_milestones, "Show progress on Milestone Achieved", Owner("EventMilestones"), ReopenView,
        "Show which milestones you earned and how many points you need for the next one on multi-step event rewards.");
   BOOL("claims", ui, show_event_bucket_summaries, "Show summaries on event groups", Owner("EventBucketSummaries"),

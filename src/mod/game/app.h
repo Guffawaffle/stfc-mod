@@ -145,6 +145,7 @@ enum class SectionID : int32_t {
   RewardScreen                             = 1890775195,
   Shop_Reveal                              = 1934589238,
   PrepareForReentry                        = 1937864029,
+  Shop_Search                              = 1962605329,
   Missions_Dialogue                        = 2020901552,
   Loyalty                                  = 2023382054,
   FleetCommander_Management                = 2089832472,

@@ -658,7 +658,7 @@ int main()
     if (page.id == "community_mod.claims" && page.label == "Claims & Confirmations")
       for (auto* setting : page.Controls<BooleanSetting>())
         research_on_claims |= setting == research;
-  Check(research && research_on_claims && research->label() == "Show View Research in Alliance Games Store"
+  Check(research && research_on_claims && research->label() == "Show View Research in stores"
             && research->metadata().timing == ApplyTiming::Live && research->default_value() == true
             && registered.contains("ui.show_alliance_games_research") && !research->Observe().state.known()
             && path_reads == 0,

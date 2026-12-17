@@ -916,6 +916,57 @@ void AllianceStoreNativeCases(std::string_view mode)
   auto& research = Config::Get().ui.show_alliance_games_research;
   Require(research && Config::Get().patches.alliancegamesstorehooks,
           "research visibility and its independent compatibility hook both start enabled");
+  StoreFixtureSource ordinary{};
+  ordinary.header.klass = &shop.klass;
+  auto* ordinary_list   = reinterpret_cast<ShopListScrollerViewController*>(&ordinary);
+  auto* offer           = reinterpret_cast<BundleDataWidget*>(&card);
+  auto  visible         = [&](ShopListScrollerViewController* owner) { return owner == ordinary_list; };
+  auto  bind            = [&] {
+    BundleDataWidget_OnDidBindContext_Hook([&](BundleDataWidget*) { card.owner = ordinary_list; }, offer);
+  };
+  auto release = [&] { BundleDataWidget_OnAboutToReleaseContext_Hook([](BundleDataWidget*) {}, offer); };
+  bind();
+  RefreshShopResearch(SectionID::Shop_Refining_List, visible);
+  RefreshShopResearch(SectionID::Shop_MainFactions, [](auto*) { return false; });
+  Require(!store_test_widget.action, "refinery and hidden shop cards keep their native tooltip");
+  store_test_donor_available = false;
+  RefreshShopResearch(SectionID::Shop_MainFactions, visible);
+  Require(!store_test_widget.action, "a cold shop waits for a native research template");
+  store_test_donor_available = true;
+  RefreshShopResearch(SectionID::Shop_MainFactions, visible);
+  Require(store_test_widget.action && owned->store.Get() == ordinary_list && !alliance_store_work.source
+              && store_test_currency == 1,
+          "the Faction reward gains research without an Alliance Games source or currency change");
+  const auto settled_calls = store_test_eligibility_calls;
+  RefreshShopResearch(SectionID::Shop_MainFactions, visible);
+  Require(settled_calls == store_test_eligibility_calls, "settled shop cards do not poll research");
+  research = false;
+  AllianceStoreFrame();
+  Require(!store_test_widget.action && store_test_plain.enabled, "live off restores the ordinary shop reward");
+  research                             = true;
+  alliance_store_work.research_enabled = true;
+  for (auto section : {SectionID::Shop_Holodeck, SectionID::Shop_AllianceChests, SectionID::Shop_List,
+                       SectionID::Shop_Bundle_List, SectionID::Shop_Search}) {
+    RefreshShopResearch(section, visible);
+    Require(store_test_widget.action, "an already-bound reward follows the supported shop section");
+  }
+  RefreshShopResearch(SectionID::Shop_Showcase, visible);
+  Require(!store_test_widget.action && store_test_plain.enabled, "leaving a shop restores the reward");
+  store_test_on_eligibility = [&] { card.owner = nullptr; };
+  RefreshShopResearch(SectionID::Shop_MainFactions, visible);
+  Require(!store_test_widget.action, "a recycled owner cannot publish a stale research action");
+  bind();
+  store_test_on_setup = [&] {
+    release();
+    bind();
+  };
+  RefreshShopResearch(SectionID::Shop_MainFactions, visible);
+  Require(!store_test_widget.action, "same-item rebind during setup invalidates the first binding");
+  RefreshShopResearch(SectionID::Shop_MainFactions, visible);
+  Require(store_test_widget.action, "the new card binding can recover after cancellation");
+  release();
+  Require(!store_test_widget.action && store_test_plain.enabled && shop_research_cards.empty(),
+          "card release retires ordinary shop observations and restores the native tooltip");
   store_test_fetching = false;
   QueueStore(view, false);
   const auto research_native_search   = store_test_widget.search;
