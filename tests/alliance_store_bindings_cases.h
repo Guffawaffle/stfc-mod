@@ -954,8 +954,10 @@ void AllianceStoreNativeCases(std::string_view mode)
   RefreshShopResearch(SectionID::Shop_Showcase, visible);
   Require(store_test_widget.action && owned->bound, "lost custody defers restoration on shop exit");
   warp_root_failure = false;
+  BundleDataWidget_RefreshBundle_Hook([](BundleDataWidget*, Bundle*) {}, offer, nullptr);
   RefreshShopResearch(SectionID::Shop_Showcase, visible);
-  Require(!store_test_widget.action && store_test_plain.enabled, "the next pass restores even outside the shop");
+  Require(!store_test_widget.action && store_test_plain.enabled && !owned->restore_pending,
+          "a refresh between passes preserves the pending restore outside the shop");
   store_test_on_eligibility = [&] { card.owner = nullptr; };
   RefreshShopResearch(SectionID::Shop_MainFactions, visible);
   Require(!store_test_widget.action, "a recycled owner cannot publish a stale research action");

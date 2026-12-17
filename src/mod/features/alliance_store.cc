@@ -57,6 +57,7 @@ struct OwnedStoreTooltip {
   il2cpp::GcHandle                     widget, plain, action, store;
   il2cpp::GcHandle                     search, locale, settings;
   bool                                 bound = false, plain_enabled = true, retiring = false;
+  bool                                 restore_pending = false;
   uint64_t                             generation = 0;
   std::shared_ptr<StoreResearchNotice> notice;
 };
@@ -122,6 +123,7 @@ bool RestoreStoreNotice(OwnedStoreTooltip& entry)
 
 bool RestoreStoreTooltip(OwnedStoreTooltip& entry)
 {
+  entry.restore_pending = false;
   if (!entry.bound && !entry.notice)
     return true;
   if (entry.retiring)
@@ -408,7 +410,6 @@ struct ShopResearchCard {
   il2cpp::GcHandle                 card, owner, reward;
   std::weak_ptr<OwnedStoreTooltip> publication;
   int                              attempts = kResearchRefreshAttempts;
-  bool                             restore_pending = false;
 };
 auto&     shop_research_cards   = *new std::vector<std::shared_ptr<ShopResearchCard>>;
 SectionID shop_research_section = SectionID::AppInit;
@@ -446,7 +447,7 @@ void RefreshShopResearch(SectionID section, const auto& visible)
   const bool changed   = std::exchange(shop_research_section, section) != section;
   const bool supported = ResearchShopSection(section);
   if (!changed && !supported
-      && std::ranges::none_of(shop_research_cards, [](const auto& entry) { return entry->restore_pending; }))
+      && std::ranges::none_of(alliance_store_tooltips, [](const auto& owned) { return owned->restore_pending; }))
     return;
   auto&                                 fields = store_game::Members();
   store_game::Roots                     pass_roots;
@@ -463,11 +464,10 @@ void RefreshShopResearch(SectionID section, const auto& visible)
     auto owned = entry->publication.lock();
     if (changed)
       entry->attempts = kResearchRefreshAttempts;
-    if (changed || entry->restore_pending) {
-      // A transient failed read during the transition must not strand our action on another screen.
-      entry->restore_pending =
-          entry->card.Get() && owned && owned->store.Get() == entry->owner.Get() && !RestoreStoreTooltip(*owned);
-      if (entry->restore_pending)
+    if (owned && (changed || owned->restore_pending) && entry->card.Get() && owned->store.Get() == entry->owner.Get()) {
+      // RefreshBundle can replace the card observation while the same tooltip still needs restoring.
+      owned->restore_pending = !RestoreStoreTooltip(*owned);
+      if (owned->restore_pending)
         continue;
     }
     if (!supported || !Config::Get().ui.show_alliance_games_research)
