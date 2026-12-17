@@ -53,6 +53,7 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"dailyfactionbulkclaimhooks", &Config::Patches::dailyfactionbulkclaimhooks},
     {"diplomacymarkerhooks", &Config::Patches::diplomacymarkerhooks},
     {"doubleclickassignshiphooks", &Config::Patches::doubleclickassignshiphooks},
+    {"eventmilestonehooks", &Config::Patches::eventmilestonehooks},
     {"exocompsearchhooks", &Config::Patches::exocompsearchhooks},
     {"forbiddentechconfirmhooks", &Config::Patches::forbiddentechconfirmhooks},
     {"forbiddentechshipnamehooks", &Config::Patches::forbiddentechshipnamehooks},
@@ -962,6 +963,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("control", "enable_experimental", control.enable_experimental);
 
   r.Read("diagnostics", "cargo", diagnostics.cargo);
+  r.Read("diagnostics", "event_milestones", diagnostics.event_milestones);
   r.Read("diagnostics", "system_buffs", diagnostics.system_buffs);
 
   // [graphics]
@@ -1125,6 +1127,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "keep_player_ship_card_open", u.keep_player_ship_card_open);
   r.Read("ui", "only_show_first_popup", u.only_show_first_popup);
   r.Read("ui", "show_alliance_games_research", u.show_alliance_games_research);
+  r.Read("ui", "show_event_milestones", u.show_event_milestones);
   r.Read("ui", "reverse_haven_history", u.reverse_haven_history);
   r.Read("ui", "disable_move_keys", u.disable_move_keys);
   r.Read("ui", "disable_toast_banners", u.disable_toast_banners);

@@ -172,6 +172,8 @@ enable_experimental = false
 # Local support logs only. Turn these off after reproducing the issue.
 # Capture cargo amounts, capacity and full cargo indicators.
 cargo = false
+# Record milestone counts, points remaining and display status on event rewards.
+event_milestones = false
 # Capture changes to the enabled Beam Amplifier and Mantis trackers in System view.
 system_buffs = false
 
@@ -467,6 +469,8 @@ dailyfactionbulkclaimhooks = true
 diplomacymarkerhooks = true
 doubleclickassignshiphooks = true
 
+# Enable the milestone reward screen hook. Use [ui].show_event_milestones to change the display.
+eventmilestonehooks = true
 # Enable the Exocomps search box.
 exocompsearchhooks = true
 # Enable the store search box.
@@ -1012,6 +1016,9 @@ only_show_first_popup = false
 # Materials with no matching visible research show "No Available Research" in their tooltip.
 # Mod Settings -> Claims & Confirmations; store currency and refresh fixes remain active when off.
 show_alliance_games_research = true
+
+# Show earned milestones and points to the next target above the buttons on Milestone Achieved.
+show_event_milestones = true
 
 # Show the newest Haven help-history entries first.
 reverse_haven_history = true

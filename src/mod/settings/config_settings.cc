@@ -872,6 +872,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        Owner("AllianceGamesStore"), Live,
        "Show View Research for eligible materials, or No Available Research when none is available. "
        "Store currency and refresh fixes stay active.");
+  BOOL("claims", ui, show_event_milestones, "Show progress on Milestone Achieved", Owner("EventMilestones"), ReopenView,
+       "Show which milestones you earned and how many points you need for the next one on multi-step event rewards.");
   BOOL("claims", ui, daily_bulk_claim_toggle_default_on, "Daily bulk claims on by default", Owner("DailyClaimFilter"),
        Restart, "Initial state of the session's faction Claim All toggle.");
   BOOL("claims", ui, always_skip_reveal_sequence, "Skip reward reveal sequences", Owner("SkipRevealSequence"), Live,
@@ -1137,6 +1139,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
             ResetCargoDiagnostics();
             spdlog::info("[Diagnostics] cargo={}", Config::Get().diagnostics.cargo);
           });
+  Boolean(catalog, "community_mod.diagnostics", "diagnostics", "event_milestones", "Log event milestones",
+          ACCESS(diagnostics, event_milestones), Owner("EventMilestones"), Timing::Live,
+          "Log milestone counts, points remaining and display status when you open an event reward.",
+          [] { spdlog::info("[Diagnostics] event_milestones={}", Config::Get().diagnostics.event_milestones); });
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "system_buffs", "Log System buff trackers",
           ACCESS(diagnostics, system_buffs), system_trackers, Timing::Live,
           "Record changes to active Beam Amplifiers and Mantis buffs in the mod log while their trackers are enabled.",

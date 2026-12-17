@@ -636,12 +636,47 @@ struct EventCategories {
   int32_t value;
 };
 
-// What an event toast's Data is.
+struct EventRank : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventRank">;
+
+  il2cpp::CallResult<double> TryScore()
+  { return TryCall<"get_ScoreDouble", double()>(); }
+};
+
+struct EventReward : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventReward">;
+
+  il2cpp::CallResult<int64_t> TryHighScore()
+  { return TryCall<"get_HighScore", int64_t()>(); }
+  bool HasRewardList()
+  {
+    enum class RewardTypes : int32_t { All = 0 };
+    return Call<"GetRewards", ServerManagedReference*>(RewardTypes::All) != nullptr;
+  }
+};
+
+// The same event model is used by event toasts and the milestone reward screen.
 struct EventModel : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventModel">;
 
   int32_t category()
   { return Field<"category_", EventCategories>().value; }
+
+  bool HasVisibleMilestones()
+  {
+    const auto milestones = TryCall<"get_IsMilestoneProgression", bool()>();
+    if (!milestones || !milestones.value)
+      return false;
+    const auto hidden = TryCall<"get_HasHiddenMileStone", bool()>();
+    return hidden && !hidden.value;
+  }
+  EventRank* LocalRank()
+  {
+    auto* player = Get<"LocalPlayer", ServerManagedReference*>();
+    return player ? player->As<EventRank>() : nullptr;
+  }
+  il2cpp::List<ServerManagedReference*>* Tiers()
+  { return reinterpret_cast<il2cpp::List<ServerManagedReference*>*>(Get<"Tiers", ServerManagedReference*>()); }
 };
 
 struct ResourceSpec : il2cpp::Object {

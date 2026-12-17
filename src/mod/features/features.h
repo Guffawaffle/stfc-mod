@@ -172,6 +172,9 @@ extern const Feature kDockSelection;
 // Select a docked fleet in Manage. True when the shown screen consumes the shortcut.
 bool SelectManagedDock(int64_t fleet_id);
 
+// event_milestones.cc
+extern const Feature kEventMilestones;
+
 // fleet_actions.cc
 extern const Feature kQueueSwitch;
 extern const Feature kFleetActionMaintenance;

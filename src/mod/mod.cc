@@ -167,6 +167,8 @@ constexpr const Feature* kFeatures[] = {
     &kDoubleClickAssign,
     &kAssignOnEnter,
     &kDockSelection,
+    // event_milestones.cc
+    &kEventMilestones,
     // fleet_actions.cc
     &kQueueSwitch,
     &kFleetActionMaintenance,

@@ -4,6 +4,7 @@
 // shortcuts, message boxes and toasts.
 
 #include "app.h"
+#include "server.h"
 
 #include <il2cpp/il2cpp.h>
 #include <unity/input.h>
@@ -809,9 +810,44 @@ struct ToastObserver : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.HUD", "ToastObserver">;
 };
 
+struct TournamentManager : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentManager">;
+
+  // Reset for each event popup and incremented once for each tier included in this reward.
+  int32_t ClaimedMilestoneCount()
+  { return Field<"_totalClaimedMilestoneAmount", int32_t>(); }
+};
+
+struct GenericRewardContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.SharedFeatures", "GenericRewardContext">;
+
+  ServerManagedReference* ClaimData()
+  { return Get<"ClaimData", ServerManagedReference*>(); }
+  TournamentManager* TournamentOwner()
+  {
+    auto* owner = Get<"Owner", ServerManagedReference*>();
+    return owner ? owner->As<TournamentManager>() : nullptr;
+  }
+};
+
 struct AnimatedRewardsScreenViewController : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Missions.UI", "AnimatedRewardsScreenViewController">;
 
+  GenericRewardContext* CanvasContext()
+  { return Get<"CanvasContext", GenericRewardContext*>(); }
+  unity::RectTransform* RewardsViewport()
+  {
+    auto* list = Field<"_rewardsList", BaseListContainer*>();
+    if (!unity::Alive(list))
+      return nullptr;
+    if (auto* smart = list->As<SmartScrollerBase>())
+      return smart->Field<"_viewport", unity::RectTransform*>();
+    auto* component = list->As<unity::Component>();
+    auto* rect = component ? component->transform() : nullptr;
+    return rect ? rect->As<unity::RectTransform>() : nullptr;
+  }
+  TextLocalizer* Subtitle()
+  { return Field<"_subTitleTextLocalizer", TextLocalizer*>(); }
   bool IsActive()
   { return Call<"IsActive", bool>(); }
   void GoBackToLastSection()
