@@ -76,6 +76,10 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ## Rewards and interface
 
+- To track events on System and Galaxy maps, turn on **Mod Settings → Claims & Confirmations → Follow events on the map**.
+  Choose **Follow Events** on the Events tab or **Follow** on an event card.
+  **After each game restart, open the Events tab once** to load your saved follows. Active events reappear with
+  the latest scores from the game. You don't need to select them again.
 - Skip chest reveals, open bulk gift claims, and leave the section after the supported gift-collection flow.
 - Extend Alliance donations and, on Windows, supported tagged chest-purchase sliders.
 - Limit Daily Goals **Claim All** to selected Federation, Klingon, or Romulan goals. Its toggle can start enabled each session.

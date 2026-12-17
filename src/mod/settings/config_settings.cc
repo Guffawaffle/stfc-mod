@@ -879,9 +879,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Show how many events have rewards ready to claim. Otherwise, show how many joined events "
        "still have milestones left.");
   BOOL("claims", ui, show_event_tracker, "Follow events on the map", Owner("EventTracker", true), ReopenView,
-       "Open Follow Events or use Follow on a card. Bulk actions add unfinished events. Clear Bulk keeps manual picks. "
-       "Clear All forgets every saved follow. Open Events to restore saved choices. "
-       "System and Galaxy show the latest scores from the game.");
+       "After each game restart, open the Events tab once to load your saved follows on System and Galaxy. "
+       "Use Follow Events or Follow on a card. Bulk actions add unfinished events. Clear Bulk keeps manual picks. "
+       "Clear All forgets every saved follow.");
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_rows", "Events per map page",
               ACCESS(ui, event_tracker_rows), Owner("EventTracker", true), Timing::Live,
               "Choose how many followed events to show at once in System and Galaxy. Use Next for the rest.", "events",
