@@ -27,10 +27,9 @@ inline unity::Sprite* NativeBackgroundSprite(HudNavigationViewController* nav)
 inline unity::Image* AddPanelImage(unity::GameObject* object, unity::Color tint, unity::Sprite* sprite)
 {
   auto* image = object->AddComponent<unity::Image>();
-  if (!image)
+  if (!image || !image->TryCall<"set_raycastTarget", void(bool)>(false))
     return nullptr;
   image->SetColor(tint);
-  image->SetRaycastTarget(false);
   if (sprite && sprite->pixelsPerUnit() > 0) {
     image->SetSprite(sprite);
     image->SetType(unity::Image::Type::Sliced);

@@ -306,11 +306,43 @@ int main()
   timed.progress   = "Ready to Claim";
   timed.reward     = FinalReward::Ready;
   const auto ready = timed.Row();
-  assert(timed.deadlines.Expires() == row.scoring_deadline && RemainingSeconds(ready, now) == 0);
+  assert(timed.deadlines.VisibleUntil(ready.reward) == row.scoring_deadline && RemainingSeconds(ready, now) == 0);
   timed.deadlines.claim = now + 1h;
   const auto later      = timed.Row();
   assert(later != ready && later.end == ready.end && later.progress == ready.progress);
-  assert(timed.deadlines.Expires() == later.claim_deadline && RemainingSeconds(later, now + 2s) == 3598);
+  assert(timed.deadlines.VisibleUntil(later.reward) == later.claim_deadline
+         && RemainingSeconds(later, now + 2s) == 3598);
+  {
+    // The last score can arrive after the HUD has hidden the unfinished round.
+    const auto hidden_at = timed.deadlines.VisibleUntil(FinalReward::Pending);
+    assert(hidden_at == row.scoring_deadline);
+    Round pending{timed.id, timed.start, *hidden_at, row};
+    pending.row.claim_deadline = later.claim_deadline;
+    MapView view;
+    view.Update(std::span(&pending, 1), {true, 0, true}, now + 2s);
+    assert(view.rows.empty() && !pending.Expired(now + 2s) && pending.Expired(now + 1h));
+    Observation late{timed.standing, FinalReward::Ready, {}};
+    late.Reconcile(pending, timed.start, timed.end, now + 2s, true);
+    assert(late.deadlines.VisibleUntil(late.reward) == later.claim_deadline);
+
+    Round       live{timed.id, timed.start, *later.claim_deadline, later};
+    Observation uncertain{{}, FinalReward::Unknown, {}};
+    uncertain.Reconcile(live, timed.start, timed.end, now + 3s, true);
+    assert(uncertain.reward == FinalReward::Ready && uncertain.standing.reached == 3
+           && uncertain.deadlines.claim == later.claim_deadline);
+    Observation collected{timed.standing, FinalReward::Claimed, {}};
+    collected.Reconcile(live, timed.start, timed.end, now + 4s, true);
+    assert(collected.reward == FinalReward::Claimed && !collected.deadlines.VisibleUntil(collected.reward));
+    live.row.reward = FinalReward::Claimed;
+    for (auto stale : {FinalReward::Unknown, FinalReward::Ready, FinalReward::Pending}) {
+      Observation update{{}, stale, {}};
+      update.Reconcile(live, timed.start, timed.end, now + 5s, true);
+      assert(update.reward == FinalReward::Claimed);
+    }
+    Observation next_round{{}, FinalReward::Pending, {}};
+    next_round.Reconcile(live, timed.end, timed.end + 100, now + 5s, true);
+    assert(next_round.reward == FinalReward::Pending && !next_round.deadlines.claim);
+  }
   timed.deadlines.scoring.reset();
   assert(RemainingSeconds(timed.Row(), now + 2s) == 3598 && RemainingSeconds(timed.Row(), now + 1h) == 0);
 

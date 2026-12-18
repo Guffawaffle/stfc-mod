@@ -80,8 +80,8 @@ using Clock = std::chrono::steady_clock;
 struct Deadlines {
   std::optional<Clock::time_point> scoring, claim;
 
-  std::optional<Clock::time_point> Expires() const
-  { return claim ? claim : scoring; }
+  std::optional<Clock::time_point> VisibleUntil(FinalReward reward) const
+  { return reward == FinalReward::Ready && claim ? claim : scoring; }
 };
 
 struct MapRow {
@@ -137,6 +137,32 @@ struct Round {
   int64_t           start;
   Clock::time_point expires;
   MapRow            row;
+
+  // A batched final score can arrive after scoring ends. Keep the identity through the game's
+  // claim window without showing an unfinished row past its scoring deadline.
+  bool Expired(Clock::time_point now) const
+  { return expires <= now && (!row.claim_deadline || *row.claim_deadline <= now); }
+};
+
+struct Observation {
+  event_milestones::Standing standing;
+  FinalReward                reward;
+  Deadlines                  deadlines;
+
+  // Both card and drawer reads can be older than a score or claim notification for the same round.
+  void Reconcile(const Round& previous, int64_t start, int64_t end, Clock::time_point now, bool expiry_unavailable)
+  {
+    if (previous.start != start || previous.Expired(now))
+      return;
+    const auto& row = previous.row;
+    if (expiry_unavailable && row.end == end && row.claim_deadline && *row.claim_deadline > now)
+      deadlines.claim = row.claim_deadline;
+    if (row.reward == FinalReward::Claimed
+        || (row.reward == FinalReward::Ready && (reward == FinalReward::Unknown || reward == FinalReward::Pending))) {
+      reward   = row.reward;
+      standing = {row.reached, row.total, row.points_to_next};
+    }
+  }
 };
 
 struct MapFilter {

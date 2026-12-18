@@ -500,14 +500,22 @@ struct EventTracker {
   void Expire()
   {
     const auto now = EventClock::now();
-    if (std::erase_if(events, [now](const auto& e) { return e.expires <= now; }))
+    if (std::erase_if(events, [now](const auto& e) { return e.Expired(now); }))
       map.Invalidate();
   }
 
-  void Retire(const std::string& id, int64_t start)
+  void Retire(const std::string& id, int64_t start, FinalReward reward, std::optional<EventClock::time_point> claim)
   {
-    if (std::erase_if(events, [&](const auto& e) { return e.id == id && e.start == start; }))
+    for (auto& event : events) {
+      if (event.id != id || event.start != start)
+        continue;
+      // Hide immediately. Until the claim window closes, late notifications still need this exact occurrence.
+      event.expires            = EventClock::now();
+      event.row.reward         = reward;
+      event.row.claim_deadline = claim;
       map.Invalidate();
+      return;
+    }
   }
 
   void Hide()
@@ -557,18 +565,20 @@ std::optional<EventClock::time_point> EventExpiry(int64_t start, int64_t end, in
 }
 
 // A final reward may still be available after scoring closes. The scoring deadline always determines sort order.
-event_follow::Deadlines TrackerDeadlines(EventSchedule* schedule, int64_t start, int64_t end, int64_t now,
-                                         EventClock::time_point current, FinalReward reward)
+event_follow::Observation TrackerObservation(EventModel* event, EventSchedule* schedule, milestones::Standing standing,
+                                             int64_t start, int64_t end, int64_t now, EventClock::time_point current,
+                                             const event_follow::Round* previous)
 {
+  event_follow::Observation result{standing, TrackerReward(event, standing), {}};
   if (end <= start)
-    return {};
-  event_follow::Deadlines deadlines{EventExpiry(start, end, now, current), {}};
-  if (reward == FinalReward::Ready) {
-    const auto expiry = schedule->TryExpireTime();
-    if (expiry && expiry.value.Ticks() > end)
-      deadlines.claim = EventExpiry(start, expiry.value.Ticks(), now, current);
-  }
-  return deadlines;
+    return result;
+  result.deadlines.scoring = EventExpiry(start, end, now, current);
+  const auto expiry        = schedule->TryExpireTime();
+  if (expiry && expiry.value.Ticks() > end)
+    result.deadlines.claim = EventExpiry(start, expiry.value.Ticks(), now, current);
+  if (previous)
+    result.Reconcile(*previous, start, end, current, !expiry);
+  return result;
 }
 
 std::string_view CardTrackLabel(EventModel* event)
@@ -613,29 +623,27 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   if (!joined || !eligible)
     return false;
   // Season tasks can have just one target. A notification only reaches here for an existing round.
-  const auto progress = ReadStanding(event, std::nullopt, false, true);
-  if (!progress)
+  const auto standing = ReadStanding(event, std::nullopt, false, true);
+  if (!standing)
     return false;
-  const auto reward  = TrackerReward(event, *progress);
   const auto now     = hyperthermic_decay_binding::TryServerTicks();
   const auto current = EventClock::now();
   const auto end     = schedule->TryEndTime();
   if (!now || !end || now.value <= 0)
     return false;
-  const auto deadlines = TrackerDeadlines(schedule, start.value.Ticks(), end.value.Ticks(), now.value, current, reward);
-  const auto expires   = deadlines.Expires();
+  const auto [progress, reward, deadlines] =
+      TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(), now.value, current,
+                         found != tracker.events.end() ? &*found : nullptr);
+  const auto expires = deadlines.VisibleUntil(reward);
   if (!expires || !eligible.value || (!joined.value && reward != FinalReward::Ready)) {
-    if (found != tracker.events.end()) {
-      tracker.events.erase(found);
-      tracker.map.Invalidate();
-    }
+    tracker.Retire(id, start.value.Ticks(), reward, deadlines.claim);
     return false;
   }
   if (found != tracker.events.end()) {
     // The caption can stay unchanged when the final tier count or a claim deadline becomes available.
-    auto row = event_follow::MakeRow(found->row.title, found->row.type, TrackerProgress(*progress, reward),
-                                     end.value.Ticks(), reward, *progress, deadlines);
-    if (found->row != row) {
+    auto row = event_follow::MakeRow(found->row.title, found->row.type, TrackerProgress(progress, reward),
+                                     end.value.Ticks(), reward, progress, deadlines);
+    if (found->row != row || found->expires != *expires) {
       found->row     = std::move(row);
       found->expires = *expires;
       tracker.map.Invalidate();
@@ -643,14 +651,14 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
     return true;
   }
 
-  if (!tracker.Wants(id) && (progress->reached == progress->total || !tracker.CanAdd()))
+  if (!tracker.Wants(id) && (progress.reached == progress.total || !tracker.CanAdd()))
     return false;
   const auto title = card->EventTitle();
   if (title.empty())
     return false;
   const auto type = CardTrackLabel(event);
   auto row = event_follow::MakeRow(std::string(event_follow::DisplayTitle(title, type)), type,
-                                   TrackerProgress(*progress, reward), end.value.Ticks(), reward, *progress, deadlines);
+                                   TrackerProgress(progress, reward), end.value.Ticks(), reward, progress, deadlines);
   if (!tracker.SetRound({id, start.value.Ticks(), *expires, std::move(row)}))
     return false;
   tracker.map.Invalidate();
@@ -900,29 +908,30 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     const bool followed = event_tracker_state.Wants(id);
     if (start.value.Ticks() > now.value || (!followed && (!joined.value || end.value.Ticks() <= now.value)))
       return;
-    const auto progress = ReadStanding(event, std::nullopt, false, season);
+    const auto standing = ReadStanding(event, std::nullopt, false, season);
     const auto solo     = event_list::TrySolo(event);
     const auto alliance = event_list::TryAlliance(event);
-    if (!progress || !solo || !alliance || solo.value == alliance.value) {
+    if (!standing || !solo || !alliance || solo.value == alliance.value) {
       ++preview.unavailable;
       return;
     }
-    const bool complete = progress->reached == progress->total;
-    if (complete && !followed)
+    if (standing->reached == standing->total && !followed)
       return;
-    const auto reward = TrackerReward(event, *progress);
-    const auto deadlines =
-        TrackerDeadlines(schedule, start.value.Ticks(), end.value.Ticks(), now.value, current, reward);
-    const auto expires = deadlines.Expires();
+    const auto& events = event_tracker_state.events;
+    const auto  prior  = std::find_if(events.begin(), events.end(), [&](const auto& other) { return other.id == id; });
+    if (prior != events.end() && prior->start > start.value.Ticks())
+      return;
+    const auto [progress, reward, deadlines] =
+        TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(), now.value, current,
+                           prior != events.end() ? &*prior : nullptr);
+    const bool complete = progress.reached == progress.total;
+    const auto expires  = deadlines.VisibleUntil(reward);
     if (!expires || (!joined.value && reward != FinalReward::Ready)) {
       // This tab may be the first evidence of a claim after scoring closed. Never retire a newer occurrence.
       if (reward == FinalReward::Claimed)
-        event_tracker_state.Retire(id, start.value.Ticks());
+        event_tracker_state.Retire(id, start.value.Ticks(), reward, deadlines.claim);
       return;
     }
-    for (const auto& other : event_tracker_state.events)
-      if (other.id == id && other.start > start.value.Ticks())
-        return;
     auto title = EventTrackerTitle(source, event);
     if (title.empty()) {
       ++names_missing;
@@ -930,9 +939,8 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       return;
     }
     const auto before = preview.items.size();
-    preview.Include({id, start.value.Ticks(), solo.value, complete, std::move(title),
-                     TrackerProgress(*progress, reward), *expires, track, end.value.Ticks(), reward, *progress,
-                     deadlines});
+    preview.Include({id, start.value.Ticks(), solo.value, complete, std::move(title), TrackerProgress(progress, reward),
+                     *expires, track, end.value.Ticks(), reward, progress, deadlines});
     if (report && preview.items.size() > before)
       ++mix[{category, event_list::Term(schedule), grouped, solo.value}];
   };
