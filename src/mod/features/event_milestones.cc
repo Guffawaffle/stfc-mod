@@ -1589,12 +1589,12 @@ void ObserveDailyRequest(ServerManagedReference* data)
     const auto key    = event->TryEventId();
     const auto value  = event->TryCurrentValue();
     const auto target = event->TryMaxValue();
-    if (!start || !key || !value || !target || !(target.value > 0 && value.value == target.value))
+    if (!start || !key || !value || !target)
       return;
-    event_follow::BeginDaily(tracker.events, event_follow::DailyKey(event->ConfigId()), start.value.Ticks(), key.value,
-                             EventClock::now());
-    // A final score and its claim can precede the normal score notification.
-    UpdateDaily(event);
+    const auto standing = event_follow::DailyStanding(value.value, target.value);
+    if (standing)
+      event_follow::BeginDaily(tracker.events, event_follow::DailyKey(event->ConfigId()), start.value.Ticks(),
+                               key.value, *standing, EventClock::now());
   });
 }
 

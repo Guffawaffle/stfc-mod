@@ -78,7 +78,7 @@ static void CheckDailyGoals()
   auto       row = MakeRow("Q's Challenge", "DAILY", {}, 120, ready, {75, 75, 0}, {reset, reset});
   Round      goal{id, 100, reset, row, -42};
   std::array rounds{goal, goal};
-  BeginDaily(rounds, id, 100, -42, now);
+  BeginDaily(rounds, id, 100, -42, {75, 75, 0}, now);
   assert(!ConfirmDaily(rounds, -42, now)); // Ambiguous signed key.
   rounds[1].daily_event.reset();
   assert(!ConfirmDaily(rounds, 42, now) && !ConfirmDaily(rounds, -42, reset));
@@ -98,10 +98,18 @@ static void CheckDailyGoals()
   assert(!ConfirmDaily({&goal, 1}, -42, reset));
   // A prior-day success has the same signed key, even when the replacement is also ready.
   goal.row = MakeRow("Q's Challenge", "DAILY", {}, 140, ready, {75, 75, 0}, {goal.expires, goal.expires});
-  BeginDaily({&goal, 1}, id, 100, -42, reset);
+  BeginDaily({&goal, 1}, id, 100, -42, {75, 75, 0}, reset);
   assert(!ConfirmDaily({&goal, 1}, -42, reset));
-  BeginDaily({&goal, 1}, id, 120, -42, reset);
+  // A final request can beat the last score update. A clock outage can prevent a refresh.
+  goal.row =
+      MakeRow("Q's Challenge", "DAILY", {}, 140, FinalReward::Pending, {74, 75, 1}, {goal.expires, goal.expires});
+  BeginDaily({&goal, 1}, id, 120, -42, {74, 75, 1}, reset);
+  BeginDaily({&goal, 1}, id, 120, -42, {5, 5, 0}, reset);
+  assert(!ConfirmDaily({&goal, 1}, -42, reset));
+  BeginDaily({&goal, 1}, id, 120, -42, {75, 75, 0}, reset);
+  assert(goal.row.reached == 74 && goal.row.reward == FinalReward::Pending);
   assert(ConfirmDaily({&goal, 1}, -42, reset));
+  assert(goal.row.reached == 75 && goal.row.points_to_next == 0 && goal.row.reward == FinalReward::Claimed);
   choices.SetManual(id, false);
   assert(!choices.Selected(id));
 }

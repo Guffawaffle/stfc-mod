@@ -178,11 +178,13 @@ inline FinalReward DailyReward(bool reached, bool claimable, bool collected, Fin
 }
 
 inline void BeginDaily(std::span<Round> events, const std::string& id, int64_t start, int64_t event_id,
-                       Clock::time_point now)
+                       event_milestones::Standing requested, Clock::time_point now)
 {
+  if (requested.total <= 0 || requested.reached != requested.total)
+    return;
   for (auto& round : events) {
     if (round.daily_event == event_id && round.id == id && round.start == start && !round.Expired(now)
-        && round.row.reward != FinalReward::Claimed)
+        && round.row.total == requested.total && round.row.reward != FinalReward::Claimed)
       round.daily_requested = true;
   }
 }
@@ -197,10 +199,14 @@ inline bool ConfirmDaily(std::span<Round> events, int64_t event_id, Clock::time_
       return false;
     match = &round;
   }
-  if (!match || !match->daily_requested || match->row.reached != match->row.total)
+  if (!match || !match->daily_requested)
     return false;
-  match->daily_requested = false;
-  match->row.reward      = FinalReward::Claimed;
+  // The request verified the final fraction. A late score or missing clock can leave
+  // the cached row one update behind when the success notification arrives.
+  match->row.reached        = match->row.total;
+  match->row.points_to_next = 0;
+  match->daily_requested    = false;
+  match->row.reward         = FinalReward::Claimed;
   return true;
 }
 
