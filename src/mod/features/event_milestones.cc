@@ -715,6 +715,10 @@ void ObserveTrackerClaim(GenericRewardContext* context, GenericRewardContext::Da
     return;
 
   VisitTrackerRewards(context, [&](EventModel* event) {
+    // Next can submit a claim before drawing the new page or delivering its last score notification.
+    // Refresh only the matching follow, then check the request's own score even if a cached Ready survived.
+    if (loading && !UpdateFollow(event))
+      return;
     auto* schedule = event->Schedule();
     if (!schedule)
       return;
