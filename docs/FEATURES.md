@@ -90,6 +90,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Under **Tracker skin**, choose **Default** or **MJ_Hat**. Both skins work with all three styles.
   Turn off **Show skin artwork** to keep the **MJ_Hat** colors without the portrait. **Default** has no artwork.
   Adjust **Tracker background opacity** to see more of the view behind the panel. Text stays bright.
+  To see what earns points, hold **Ctrl** on Windows or **Command** on Mac until the event rows brighten.
+  Click a highlighted row to see the game's scoring tooltip without opening Events. The tooltip needs
+  scoring objectives for the current round. Daily Goals don't use this shortcut.
   Press **Shift+T** on the HUD to hide the tracker. Press it again to bring it back.
   Hidden events keep updating and the panel returns on restart. Change the key under
   **Mod Settings → Shortcuts → Interface Controls → Toggle event tracker**.

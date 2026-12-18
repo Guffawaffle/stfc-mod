@@ -7,6 +7,7 @@
 
 #include <il2cpp/il2cpp.h>
 #include <spdlog/fmt/fmt.h>
+#include <unity/input.h>
 #include <unity/ui.h>
 
 #include <algorithm>
@@ -19,7 +20,7 @@
 
 namespace event_tracker
 {
-using Row = event_follow::MapRow;
+using Row = event_follow::HudRow;
 
 // Skins supply paint and artwork. The layout, pagination and hit targets stay the same.
 struct Palette {
@@ -156,6 +157,8 @@ public:
     layout |= !visible_ || page != page_;
     for (size_t i = 0; i < lines_.size(); ++i) {
       auto& line = lines_[i];
+      if (i >= shown.size() || !line.shown.SameEvent(shown[i]))
+        line.details.Disarm();
       if (layout) {
         auto* object = line.object.Get<unity::GameObject>();
         if (!unity::Alive(object))
@@ -179,6 +182,42 @@ public:
   bool Visible() const
   { return visible_; }
 
+  // A normal pointer goes straight through the rows to the map. Let Unity arbitrate the
+  // modified click so a popup or a drag over the tracker cannot act on the row underneath.
+  const Row* TakeDetailsClick()
+  {
+    if (!visible_)
+      return nullptr;
+    unity::Key::Poll();
+    const bool held = DetailsModifier();
+    // The toggle may be delivered one frame after a qualified mouse-up, even if the
+    // player has already let go of Ctrl. Drain that click before disabling its target.
+    if ((!held && !released_) || unity::Key::IsInputFocused()) {
+      CancelDetails();
+      return nullptr;
+    }
+    const bool release = held && unity::Input::GetMouseButtonUp(0);
+    const bool arm     = held && (!unity::Input::GetMouseButton(0) || unity::Input::GetMouseButtonDown(0));
+    const Row* clicked = nullptr;
+    const auto count   = std::min(lines_.size(), count_ - page_ * lines_.size());
+    for (auto& line : std::span(lines_).first(count)) {
+      if (!line.shown.HasEvent())
+        continue;
+      if (!line.details.armed) {
+        if (arm && !release)
+          line.details.Arm(line.object.Get<unity::GameObject>());
+        continue;
+      }
+      // ScreenManager.Update may run on either side of the EventSystem's release frame.
+      if (line.details.Consume() && (release || released_))
+        clicked = &line.shown;
+    }
+    released_ = release;
+    if (!held)
+      CancelDetails();
+    return clicked;
+  }
+
   // A shortcut hides Next as well as the labels, but keeps the current page.
   void Conceal()
   {
@@ -187,6 +226,7 @@ public:
     auto* panel = root_.Get<unity::GameObject>();
     if (!unity::Alive(panel))
       return Reset();
+    CancelDetails();
     panel->SetActive(false);
     visible_ = false;
   }
@@ -239,14 +279,85 @@ private:
     }
   };
 
+  static bool DetailsModifier()
+  {
+    using K = unity::KeyCode;
+    using unity::Key::ModifierHeld;
+#if __APPLE__
+    const bool held = ModifierHeld(K::LeftCommand) || ModifierHeld(K::RightCommand);
+#else
+    const bool held = ModifierHeld(K::LeftControl) || ModifierHeld(K::RightControl);
+#endif
+    return held && !ModifierHeld(K::LeftShift) && !ModifierHeld(K::RightShift) && !ModifierHeld(K::LeftAlt)
+           && !ModifierHeld(K::RightAlt) && !ModifierHeld(K::AltGr);
+  }
+
+  struct DetailsTarget {
+    il2cpp::GcHandle object, toggle;
+    bool             armed = false;
+
+    void Arm(unity::GameObject* row)
+    {
+      // Build once on demand. A missing optional control must leave the tracker usable.
+      if (!object && unity::Alive(row)) {
+        auto* parent = row->transform();
+        auto* rect   = unity::Alive(parent) ? unity::CreateUiObject("EventDetails", parent, object) : nullptr;
+        auto* owner  = object.Get<unity::GameObject>();
+        if (!rect || !owner)
+          return;
+        rect->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {}, {});
+        auto* image = navigation_hud::AddPanelImage(owner, {1, 1, 1, 0.07f}, nullptr);
+        if (!image || !image->TryCall<"set_raycastTarget", void(bool)>(true))
+          return;
+        auto* control = owner->AddComponent<unity::Toggle>();
+        if (!control)
+          return;
+        control->SetTargetGraphic(image);
+        toggle = il2cpp::GcHandle::Strong(control);
+      }
+      auto* owner   = object.Get<unity::GameObject>();
+      auto* control = toggle.Get<unity::Toggle>();
+      if (unity::Alive(owner) && unity::Alive(control) && control->TryCall<"set_isOn", void(bool)>(false)) {
+        owner->SetActive(true);
+        armed = true;
+      }
+    }
+
+    bool Consume()
+    {
+      auto* control = toggle.Get<unity::Toggle>();
+      if (!unity::Alive(control))
+        return false;
+      const auto pressed = control->TryCall<"get_isOn", bool()>();
+      return pressed && pressed.value && control->TryCall<"set_isOn", void(bool)>(false);
+    }
+
+    void Disarm()
+    {
+      if (armed) {
+        if (auto* owner = object.Get<unity::GameObject>(); unity::Alive(owner))
+          owner->SetActive(false);
+        armed = false;
+      }
+    }
+  };
+
   struct Line {
     il2cpp::GcHandle object, badge;
+    DetailsTarget    details;
     Label            type, title, count, points, timer;
     Row              shown;
     std::string      time;
     int64_t          seconds = -1;
     bool             wrap    = false;
   };
+
+  void CancelDetails()
+  {
+    for (auto& line : lines_)
+      line.details.Disarm();
+    released_ = false;
+  }
 
   void Retry(Clock::time_point now)
   {
@@ -476,7 +587,7 @@ private:
 
   bool CreateFooter(unity::RectTransform* parent, il2cpp::Object* font, unity::Sprite* sprite)
   {
-    // Only Next accepts pointer input. Keep the rest of the HUD clickable.
+    // Next always accepts pointer input independently of the modified row clicks.
     if (!AddLabel(footer_, "Range", parent, font, 16, Align::Left))
       return false;
     auto* transform = footer_.handle.Get<unity::TextMeshProUGUI>()->transform();
@@ -613,7 +724,8 @@ private:
   Palette           colors_{};
   size_t            count_ = 0, page_ = 0, requested_ = 0;
   float             top_ = 0, available_ = 0;
-  bool              visible_ = false;
+  bool              visible_  = false;
+  bool              released_ = false;
   Clock::time_point next_layout_{}, next_owners_{};
 };
 } // namespace event_tracker

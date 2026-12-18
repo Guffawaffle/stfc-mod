@@ -15,6 +15,19 @@ struct TournamentLocaleSettings : il2cpp::Object {
   { return Get<"EventNameLocale", LocaleTextContext*>(); }
 };
 
+// The game's context copy shares its arrays. Replace the identifier array before localizing
+// so a tracker lookup cannot overwrite the settings used by a card or another objective.
+inline LocaleTextContext* EventLocaleCopy(LocaleTextContext* original, il2cpp::Array<Il2CppObject*>* args)
+{
+  if (!original || !args)
+    return nullptr;
+  auto* copy = il2cpp::Allocate<LocaleTextContext>();
+  if (!copy || !copy->TryCall<".ctor", void(LocaleTextContext*)>(original)
+      || !copy->TryCall<"set_IdentifierParameters", void(il2cpp::Array<Il2CppObject*>*)>(args))
+    return nullptr;
+  return copy;
+}
+
 inline std::string EventTrackerTitle(LocaleTextContext* original, EventModel* event)
 {
   if (!original || !event)
@@ -24,17 +37,14 @@ inline std::string EventTrackerTitle(LocaleTextContext* original, EventModel* ev
   if (!id || id->length <= 0 || !unity::Alive(language))
     return {};
 
-  // SetEventName uses ConfigId for an individual card. Its context copy shares the template's arrays.
-  // Replace the identifier array on the copy; ApplyIdentifierParameters can overwrite shared entries.
-  auto* copy = il2cpp::Allocate<LocaleTextContext>();
-  if (!copy || !copy->TryCall<".ctor", void(LocaleTextContext*)>(original))
-    return {};
+  // SetEventName uses ConfigId for an individual card.
   auto* object = il2cpp::ObjectClass();
   auto* args   = object ? il2cpp::Array<Il2CppObject*>::New(object, 1) : nullptr;
   if (!args)
     return {};
   args->Set(0, &id->object);
-  if (!copy->TryCall<"set_IdentifierParameters", void(il2cpp::Array<Il2CppObject*>*)>(args))
+  auto* copy = EventLocaleCopy(original, args);
+  if (!copy)
     return {};
 
   Il2CppString* translated = nullptr;

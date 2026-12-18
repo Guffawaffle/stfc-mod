@@ -556,6 +556,25 @@ int main()
   map.Update(rounds, filter, now);
   assert(map.rows.size() == 4 && map.rows[0].title == "Season" && map.rows[1].title == "First"
          && map.rows[2].title == "Second" && map.rows[3].title == "Reward");
+  // The clicked row follows the sort. Equal deadlines and recurring names do not identify an event.
+  assert(map.rows[1].HasEvent() && map.rows[1].id == "tie1" && map.rows[2].id == "tie2");
+  assert(!map.rows[1].SameEvent(map.rows[2]));
+  auto different = map.rows[1];
+  different.reached++;
+  assert(different.SameEvent(map.rows[1]));
+  different.start++;
+  assert(!different.SameEvent(map.rows[1]));
+  different = map.rows[1];
+  different.end++;
+  assert(!different.SameEvent(map.rows[1]));
+  different.id = DailyKey("tie1");
+  assert(!different.HasEvent());
+  different      = map.rows[1];
+  different.type = "DAILY";
+  assert(!different.HasEvent());
+  different       = map.rows[1];
+  different.start = 0;
+  assert(!different.HasEvent());
   assert(rounds.front().id == "later" && map.next_change == now + 1s);
   map.Update(rounds, filter, now + 999ms);
   assert(map.rows.size() == 4);

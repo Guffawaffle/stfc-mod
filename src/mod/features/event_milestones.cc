@@ -12,6 +12,7 @@
 #include "frame.h"
 #include "game/event_list.h"
 #include "game/event_names.h"
+#include "game/event_tooltip.h"
 #include "game/event_tracker_cache.h"
 #include "game/event_tracker_loading.h"
 #include "game/hyperthermic_decay.h"
@@ -1630,6 +1631,15 @@ void EventTrackerFrame()
   tracker.hud.Show(tracker.map.rows, ui.event_tracker_rows, ui.event_tracker_style, ui.event_tracker_skin,
                    ui.event_tracker_artwork, ui.event_tracker_background_opacity);
   tracker.showing = true;
+  if (const auto* row = tracker.hud.TakeDetailsClick(); row && event_tracker_loading::Clear()) {
+    const auto              result = event_tooltip::Show(row->id, row->start, row->end);
+    static std::string_view last;
+    if (last != result.reason) {
+      last = result.reason;
+      spdlog::info("[EventTracker] tooltip={} objectives={} tabs_seen={}/{}/{}", last, result.objectives,
+                   tracker_startup.events_seen, tracker_startup.season_seen, tracker_startup.daily_seen);
+    }
+  }
 }
 
 void ResetEventTracker()

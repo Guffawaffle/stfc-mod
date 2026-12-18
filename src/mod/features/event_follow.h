@@ -264,10 +264,24 @@ struct MapFilter {
   bool    operator==(const MapFilter&) const = default;
 };
 
+// Sorting, filtering and paging can all move a title. Carry the round with the displayed row.
+struct HudRow : MapRow {
+  std::string id;
+  int64_t     start = 0;
+
+  bool operator==(const HudRow&) const = default;
+
+  bool HasEvent() const
+  { return start > 0 && end > start && !id.empty() && !id.starts_with("daily:") && type != "DAILY"; }
+
+  bool SameEvent(const HudRow& other) const
+  { return start == other.start && end == other.end && id == other.id; }
+};
+
 // Build a display copy only when the inputs change or a round enters the time window.
 // The drawer and card checkboxes always operate on the full set of follows.
 struct MapView {
-  std::vector<MapRow> rows;
+  std::vector<HudRow> rows;
   MapFilter           filter{};
   Clock::time_point   next_change{};
 
@@ -292,7 +306,7 @@ struct MapView {
         }
       }
       next_change = std::min(next_change, event.expires);
-      rows.push_back(event.row);
+      rows.push_back({event.row, event.id, event.start});
     }
     if (filter.soonest_first)
       std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.end < b.end; });
