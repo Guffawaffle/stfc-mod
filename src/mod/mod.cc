@@ -226,6 +226,7 @@ constexpr const Feature* kFeatures[] = {
     &kEventMilestones,
     &kEventBucketSummaries,
     &kEventTracker,
+    &kEventTrackerClaims,
     // fleet_actions.cc
     &kQueueSwitch,
     &kFleetActionMaintenance,

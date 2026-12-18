@@ -144,6 +144,32 @@ struct Round {
   { return expires <= now && (!row.claim_deadline || *row.claim_deadline <= now); }
 };
 
+// A claim can finish after the next score or even the next round. Only a final reward in the
+// original request can complete a follow. The saved selection is independent of this occurrence.
+struct FinalClaim {
+  std::string id;
+  int64_t     start;
+  int32_t     total;
+
+  static std::optional<FinalClaim> Capture(const Round& round, event_milestones::Standing requested)
+  {
+    if (round.row.reward != FinalReward::Ready || requested.total <= 0 || requested.reached != requested.total
+        || requested.total != round.row.total)
+      return {};
+    return FinalClaim{round.id, round.start, requested.total};
+  }
+
+  bool Confirm(Round& round, Clock::time_point now) const
+  {
+    if (round.id != id || round.start != start || round.row.total != total || round.row.reward != FinalReward::Ready
+        || round.Expired(now))
+      return false;
+    round.row.reward = FinalReward::Claimed;
+    round.expires    = round.row.scoring_deadline.value_or(now);
+    return true;
+  }
+};
+
 struct Observation {
   event_milestones::Standing standing;
   FinalReward                reward;

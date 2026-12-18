@@ -295,6 +295,41 @@ int main()
 
   using namespace std::chrono_literals;
   const auto now = Clock::time_point{} + 500 * 24h;
+  {
+    // A successful popup claim can precede any change to the game's per-tier flags.
+    auto ready      = old;
+    ready.standing  = {4, 4, 0};
+    ready.deadlines = {now + 2h, now + 3h};
+    Round      round{ready.id, ready.start, now + 3h, ready.Row()};
+    const auto claim = FinalClaim::Capture(round, ready.standing);
+    assert(claim && !FinalClaim::Capture(round, {3, 4, 10}) && !FinalClaim::Capture(round, {3, 3, 0}));
+    auto other = round;
+    other.start++;
+    assert(!claim->Confirm(other, now));
+    other    = round;
+    other.id = "different";
+    assert(!claim->Confirm(other, now));
+    assert(!claim->Confirm(round, now + 3h));
+    assert(claim->Confirm(round, now) && !claim->Confirm(round, now));
+    assert(round.row.reward == FinalReward::Claimed && round.expires == now + 2h);
+    MapView view;
+    view.Update({&round, 1}, {true, 0, true}, now);
+    assert(view.rows.empty());
+    view.Update({&round, 1}, {true, 0, false}, now);
+    assert(view.rows.size() == 1 && view.rows[0].reward == FinalReward::Claimed);
+    Observation stale{ready.standing, FinalReward::Ready, ready.deadlines};
+    stale.Reconcile(round, round.start, round.row.end, now, false);
+    assert(stale.reward == FinalReward::Claimed);
+
+    round.row     = ready.Row();
+    round.expires = now + 3h;
+    round.row.scoring_deadline.reset();
+    assert(claim->Confirm(round, now) && round.expires == now && !round.Expired(now));
+    view.Invalidate();
+    view.Update({&round, 1}, {true, 0, false}, now);
+    assert(view.rows.empty());
+  }
+
   assert(FormatRemaining(-1).empty() && FormatRemaining(0).empty());
   assert(FormatRemaining(38) == "38s" && FormatRemaining(60) == "1m 00s");
   assert(FormatRemaining(42 * 60 + 8) == "42m 08s" && FormatRemaining(3600) == "1h 00m");

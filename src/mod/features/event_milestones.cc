@@ -416,11 +416,17 @@ bool ShowCardMilestones(MilestoneCard* card, const std::string& progress)
 using EventClock  = event_follow::Clock;
 using FinalReward = event_follow::FinalReward;
 
+struct TrackerClaim {
+  il2cpp::GcHandle                      context;
+  std::vector<event_follow::FinalClaim> finals;
+};
+
 struct EventTracker {
   // A choice belongs to a configuration. A score belongs only to a live round.
   event_follow::Choices            choices;
   uint64_t                         pending_save = 0;
   std::vector<event_follow::Round> events;
+  std::vector<TrackerClaim>        claims;
   event_follow::MapView            map;
   event_tracker::Hud               hud;
   UiScaleContext                   foreground{};
@@ -665,8 +671,7 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   return true;
 }
 
-// Never treat opening or dismissing a popup as proof of collection. Read the game's updated event(s).
-void ObserveTrackerRewards(GenericRewardContext* context)
+void VisitTrackerRewards(GenericRewardContext* context, auto visit)
 {
   if (!context || event_tracker_state.events.empty() || !unity::Alive(context->TournamentOwner()))
     return;
@@ -674,15 +679,86 @@ void ObserveTrackerRewards(GenericRewardContext* context)
   if (!data)
     return;
   if (auto* event = data->As<EventModel>()) {
-    UpdateFollow(event);
+    visit(event);
   } else if (auto* list = event_list::ClaimList(data)) {
     const auto count = list->Count();
     for (int32_t i = 0; i < count; ++i) {
       auto* item = (*list)[i];
-      if (item)
-        UpdateFollow(item->As<EventModel>());
+      if (auto* member = item ? item->As<EventModel>() : nullptr)
+        visit(member);
     }
   }
+}
+
+// Opening or dismissing a popup can refresh scores but does not confirm collection.
+void ObserveTrackerRewards(GenericRewardContext* context)
+{
+  VisitTrackerRewards(context, [](EventModel* event) { UpdateFollow(event); });
+}
+
+void ObserveTrackerClaim(GenericRewardContext* context, GenericRewardContext::DataStatus status)
+{
+  using Status         = GenericRewardContext::DataStatus;
+  auto&        tracker = event_tracker_state;
+  TrackerClaim pending;
+  std::erase_if(tracker.claims, [](const auto& entry) { return !entry.context.Get(); });
+  const auto prior =
+      std::ranges::find_if(tracker.claims, [&](const auto& entry) { return entry.context.Get() == context; });
+  // A reset, error or new request on the same popup invalidates the previous selection.
+  if (prior != tracker.claims.end()) {
+    if (status == Status::Done)
+      pending = std::move(*prior);
+    tracker.claims.erase(prior);
+  }
+  const bool loading = status == Status::Loading;
+  if (!loading && (pending.finals.empty() || !context->CompletingClaim()))
+    return;
+
+  VisitTrackerRewards(context, [&](EventModel* event) {
+    auto* schedule = event->Schedule();
+    if (!schedule)
+      return;
+    const auto start = schedule->TryStartTime();
+    const auto id    = event->ConfigId();
+    if (!start || start.value.Ticks() <= 0 || id.empty())
+      return;
+    auto round = std::ranges::find_if(tracker.events, [&](const auto& e) {
+      return e.id == id && e.start == start.value.Ticks() && e.row.reward == FinalReward::Ready;
+    });
+    if (round == tracker.events.end())
+      return;
+    if (loading) {
+      const auto standing = ReadStanding(event, std::nullopt, false, true);
+      if (!standing)
+        return;
+      if (auto claim = event_follow::FinalClaim::Capture(*round, *standing))
+        pending.finals.push_back(std::move(*claim));
+      return;
+    }
+    for (const auto& request : pending.finals) {
+      if (request.Confirm(*round, EventClock::now())) {
+        round->row.progress = TrackerProgress({request.total, request.total, 0}, FinalReward::Claimed);
+        tracker.map.Invalidate();
+        break;
+      }
+    }
+  });
+  if (loading && !pending.finals.empty()) {
+    pending.context = il2cpp::GcHandle::Weak(context);
+    if (pending.context)
+      tracker.claims.push_back(std::move(pending));
+  }
+}
+
+void GenericRewardContext_set_FetchStatus_Hook(auto original, GenericRewardContext* _this,
+                                               GenericRewardContext::DataStatus status)
+{
+  // The success callback sets IsClaimed before Done. The setter can notify observers that immediately
+  // reset ClaimData or reuse the popup for Next, so read the transition before forwarding it.
+  if (std::this_thread::get_id() == milestone_game_thread && !ModSessionSuspended()
+      && Config::Get().ui.show_event_tracker && !event_tracker_state.events.empty())
+    ObserveTrackerClaim(_this, status);
+  original(_this, status);
 }
 
 bool EventTrackerAvailable()
@@ -1149,6 +1225,8 @@ void EventTrackerFrame()
   auto& tracker = event_tracker_state;
   tracker.ObserveSave();
   const bool enabled = Config::Get().ui.show_event_tracker;
+  if (!enabled || tracker.events.empty())
+    tracker.claims.clear();
   if (!enabled)
     tracker.hidden_by_shortcut = false;
   if (tracker.events.empty() && follow_boxes.empty() && events_tab.sources.empty() && !events_tab.canvas)
@@ -1192,6 +1270,7 @@ void ResetEventTracker()
   events_tab = EventsTab{};
   follow_boxes.clear();
   event_tracker_state.hud.Reset();
+  event_tracker_state.claims.clear();
   event_tracker_state.events.clear();
   event_tracker_state.map                = {};
   event_tracker_state.foreground         = {};
@@ -1305,6 +1384,18 @@ bool InstallEventTracker()
   return hooks.Commit();
 }
 
+// Keep the existing score and popup observers available if this optional transition changes in a new client.
+bool InstallEventTrackerClaims()
+{
+  using Context     = GenericRewardContext;
+  const auto method = Context::Class::Method<void(Context::DataStatus)>("set_FetchStatus");
+  if (!method || method.Info()->klass != Context::Class::Raw())
+    return false;
+  il2cpp::HookSet hooks("EventTrackerClaims");
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(method), GenericRewardContext_set_FetchStatus_Hook);
+  return hooks.Commit();
+}
+
 bool InstallEventBucketSummaries()
 {
   const auto method  = MilestoneCard::Class::Method<void()>("SetWidgetData");
@@ -1359,3 +1450,5 @@ const Feature kEventBucketSummaries{"EventBucketSummaries",        &Config::Patc
                                     InstallRequirement::kOptional, [] { milestone_card_texts.clear(); }};
 const Feature kEventTracker{"EventTracker",    &Config::Patches::eventmilestonehooks, InstallEventTracker,
                             EventTrackerFrame, InstallRequirement::kOptional,         ResetEventTracker};
+const Feature kEventTrackerClaims{"EventTrackerClaims", &Config::Patches::eventmilestonehooks,
+                                  InstallEventTrackerClaims};

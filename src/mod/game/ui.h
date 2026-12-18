@@ -821,6 +821,15 @@ struct TournamentManager : il2cpp::Object {
 struct GenericRewardContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.SharedFeatures", "GenericRewardContext">;
 
+  enum class DataStatus : int32_t { Unknown = -1, Loading, Done, Error };
+
+  bool CompletingClaim()
+  {
+    const auto status  = TryCall<"get_FetchStatus", DataStatus()>();
+    const auto claimed = TryCall<"get_IsClaimed", bool()>();
+    return status && status.value == DataStatus::Loading && claimed && claimed.value;
+  }
+
   ServerManagedReference* ClaimData()
   { return Get<"ClaimData", ServerManagedReference*>(); }
   TournamentManager* TournamentOwner()
