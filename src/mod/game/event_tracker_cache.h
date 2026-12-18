@@ -24,6 +24,13 @@ struct AllianceGamesManager : MonoSingleton<AllianceGamesManager> {
   auto ActiveTaskId()
   { return TryCall<"get_ActiveTaskId", int64_t()>(); }
 
+  EventModel* Tournament()
+  {
+    ITournament* game  = nullptr;
+    const auto   found = TryCall<"TryGetAllianceGame", bool(ITournament*&)>(game);
+    return found && found.value && game ? game->As<EventModel>() : nullptr;
+  }
+
   // UpdateActiveTaskId uses the registered task's ILeaderboard.EventId. Selecting a tile only previews it.
   EventModel* RegisteredTask(int64_t active)
   {

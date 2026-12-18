@@ -400,7 +400,8 @@ private:
       return "Complete";
     if (row.type == "AT")
       return row.reached >= row.total ? "Target reached"
-                                      : fmt::format("{} pts left", fmt::group_digits(row.points_to_next));
+                                      : fmt::format("{} {} left", fmt::group_digits(row.points_to_next),
+                                                    row.points_to_next == 1 ? "pt" : "pts");
     if (row.type == "DAILY")
       return row.reached >= row.total ? "Goal reached"
                                       : fmt::format("{} remaining", fmt::group_digits(row.points_to_next));
@@ -442,7 +443,7 @@ private:
     if (changed || seconds != line.seconds) {
       auto time = event_follow::FormatRemaining(seconds);
       if (!time.empty() && style_ == Style::kDetailed)
-        time.insert(0, daily ? "Resets in " : ready ? "Claim ends in " : "Ends in ");
+        time.insert(0, task ? "Resets in " : ready ? "Claim ends in " : "Ends in ");
       if ((line.seconds < 0 || line.time != time) && !line.timer.Write(time, seconds < 3600 ? colors_.urgent : white))
         return false;
       line.seconds = seconds;

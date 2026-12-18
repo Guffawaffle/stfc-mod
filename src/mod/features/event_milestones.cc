@@ -151,6 +151,10 @@ std::optional<milestones::Standing> ReadStanding(EventModel* event, std::optiona
   return milestones::Measure(thresholds, score.value);
 }
 
+// Following needs only one visible target. Collect and the group summary still require multiple steps.
+std::optional<milestones::Standing> ReadTrackedStanding(EventModel* event)
+{ return ReadStanding(event, std::nullopt, false, true); }
+
 std::optional<milestones::Progress> ReadMilestones(GenericRewardContext* context, bool log)
 {
   // Claim All carries a list. Only a single event with its own TournamentManager claim is unambiguous.
@@ -637,8 +641,7 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   const auto eligible = event->TryScoringMilestones();
   if (!joined || !eligible)
     return false;
-  // Season tasks can have just one target. A notification only reaches here for an existing round.
-  const auto standing = ReadStanding(event, std::nullopt, false, true);
+  const auto standing = ReadTrackedStanding(event);
   if (!standing)
     return false;
   const auto now     = hyperthermic_decay_binding::TryServerTicks();
@@ -746,7 +749,7 @@ void ObserveTrackerClaim(GenericRewardContext* context, GenericRewardContext::Da
     if (round == tracker.events.end())
       return;
     if (loading) {
-      const auto standing = ReadStanding(event, std::nullopt, false, true);
+      const auto standing = ReadTrackedStanding(event);
       if (!standing)
         return;
       if (auto claim = event_follow::FinalClaim::Capture(*round, *standing))
@@ -873,8 +876,7 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs ta
       return;
     const auto end = schedule->TryEndTime();
     const auto now = hyperthermic_decay_binding::TryServerTicks();
-    if (!end || !now || !EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value)
-        || !ReadStanding(event, std::nullopt, false, tab == TournamentViewTabs::BattlePass))
+    if (!end || !now || !EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value) || !ReadTrackedStanding(event))
       return;
   }
   auto* label = card->PointsText();
@@ -1151,9 +1153,6 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     }
     if (!scoring.value)
       return;
-    auto* tiers = event->Tiers();
-    if (!season && tiers && tiers->Count() == 1)
-      return;
     const auto start = schedule->TryStartTime();
     const auto end   = schedule->TryEndTime();
     const auto id    = event->ConfigId();
@@ -1164,7 +1163,7 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     const bool active = joined.value && end.value.Ticks() > now.value;
     if (start.value.Ticks() > now.value || (!active && !event_tracker_state.Wants(id)))
       return;
-    const auto standing = ReadStanding(event, std::nullopt, false, season);
+    const auto standing = ReadTrackedStanding(event);
     const auto solo     = event_list::TrySolo(event);
     const auto alliance = event_list::TryAlliance(event);
     if (!standing || !solo || !alliance || solo.value == alliance.value) {
@@ -1467,7 +1466,7 @@ struct TrackerStartup {
       ++counts.invalid;
       return;
     }
-    const auto standing = ReadStanding(event, std::nullopt, false, true);
+    const auto standing = ReadTrackedStanding(event);
     if (!standing) {
       ++counts.unavailable;
       return;
@@ -1590,6 +1589,22 @@ struct TrackerAllianceTask {
   bool                     refresh = true;
   std::string_view         status;
 
+  static std::optional<int64_t> Deadline(event_tracker_cache::AllianceGamesManager* manager, int64_t ticks,
+                                         int64_t task_end)
+  {
+    auto* game     = manager->Tournament();
+    auto* schedule = game ? game->Schedule() : nullptr;
+    if (!schedule)
+      return {};
+    const auto start = schedule->TryStartTime();
+    const auto end   = schedule->TryEndTime();
+    const auto hours = game->TryHoursPerCycle();
+    if (!start || !end || !hours)
+      return {};
+    return event_follow::AllianceDeadline(start.value.Ticks(), hours.value, ticks,
+                                          std::min(task_end, end.value.Ticks()));
+  }
+
   void Report(std::string_view value)
   {
     if (Config::Get().diagnostics.event_milestones && status != value)
@@ -1651,7 +1666,7 @@ struct TrackerAllianceTask {
     }
     if (map.alliance && (map.alliance->event_id != id.value || map.alliance->round.expires <= now))
       map.ClearAllianceTask();
-    if (map.alliance && !refresh)
+    if (map.alliance && map.alliance->deadline && !refresh)
       return;
     refresh        = false;
     auto* task     = manager->RegisteredTask(id.value);
@@ -1675,9 +1690,21 @@ struct TrackerAllianceTask {
       next = now + std::chrono::seconds(5);
       return Report("waiting for progress");
     }
+    // If the board is still loading, keep the score without presenting the event end as a task reset.
+    const auto deadline = Deadline(manager, ticks.value, end.value.Ticks());
+    const auto reset    = deadline ? EventExpiry(start.value.Ticks(), *deadline, ticks.value, now) : std::nullopt;
+    if (!reset)
+      next = now + std::chrono::seconds(5);
     if (map.alliance && map.alliance->round.id == config && map.alliance->round.start == start.value.Ticks()
         && map.alliance->round.row.end == end.value.Ticks() && map.alliance->round.row.total == score->total) {
-      if (map.alliance->UpdateScore(id.value, config, start.value.Ticks(), end.value.Ticks(), *score))
+      auto& active = *map.alliance;
+      if (active.deadline != deadline) {
+        active.deadline                   = deadline;
+        active.round.expires              = reset.value_or(*expires);
+        active.round.row.scoring_deadline = reset;
+        map.Invalidate();
+      }
+      if (active.UpdateScore(id.value, config, start.value.Ticks(), end.value.Ticks(), *score))
         map.Invalidate();
       return;
     }
@@ -1688,10 +1715,10 @@ struct TrackerAllianceTask {
       next = now + std::chrono::seconds(5);
       return Report("waiting for title");
     }
-    auto row = event_follow::MakeRow(std::move(title), "AT", {}, end.value.Ticks(), FinalReward::Pending, *score,
-                                     {*expires, {}});
-    map.alliance =
-        event_follow::AllianceTask{id.value, {std::move(config), start.value.Ticks(), *expires, std::move(row)}};
+    auto row =
+        event_follow::MakeRow(std::move(title), "AT", {}, end.value.Ticks(), FinalReward::Pending, *score, {reset, {}});
+    map.alliance = event_follow::AllianceTask{
+        id.value, {std::move(config), start.value.Ticks(), reset.value_or(*expires), std::move(row)}, deadline};
     map.Invalidate();
     Report("following");
   }
