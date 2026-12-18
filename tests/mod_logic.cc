@@ -405,6 +405,41 @@ void DefaultBindings()
   }
 }
 
+void EventTrackerShortcutBindings()
+{
+  using unity::KeyCode;
+  const auto defaults = Load("", false);
+  Check(Value(defaults, "shortcuts", "toggle_event_tracker") == "SHIFT-T"
+            && Value(defaults, "shortcuts_source", "toggle_event_tracker") == "default",
+        "the event tracker shortcut is available without extended hotkeys");
+  Hold({KeyCode::T});
+  Check(!Shortcut::IsDown(Action::kToggleEventTracker) && Shortcut::IsDown(Action::kShowAwayTeam),
+        "bare T still opens Away Teams");
+  for (const auto shift : {KeyCode::LeftShift, KeyCode::RightShift}) {
+    Hold({shift, KeyCode::T});
+    Check(Shortcut::IsDown(Action::kToggleEventTracker) && !Shortcut::IsDown(Action::kShowAwayTeam),
+          "either Shift key toggles the tracker without opening Away Teams");
+  }
+  Hold({});
+  Load("");
+  Hold({KeyCode::LeftControl, KeyCode::T});
+  Check(!Shortcut::IsDown(Action::kToggleEventTracker) && Shortcut::IsDown(Action::kTogglePreviewRecall),
+        "Ctrl+T remains available to the extended recall shortcut");
+  Hold({});
+  Load("[shortcuts]\ntoggle_event_tracker='ALT-F8'\n", false);
+  Hold({KeyCode::LeftShift, KeyCode::T});
+  Check(!Shortcut::IsDown(Action::kToggleEventTracker), "rebinding the tracker releases Shift+T");
+  Hold({KeyCode::LeftAlt, KeyCode::F8});
+  Check(Shortcut::IsDown(Action::kToggleEventTracker), "the tracker uses its configured chord");
+  Hold({});
+  Load("[shortcuts]\ntoggle_event_tracker='NONE'\n", false);
+  Check(!Shortcut::HasBinding(Action::kToggleEventTracker), "the tracker shortcut can be unbound");
+  const auto fallback = Load("[shortcuts]\ntoggle_event_tracker='UNKNOWN_KEY'\n", false);
+  Check(Value(fallback, "shortcuts", "toggle_event_tracker") == "SHIFT-T"
+            && Value(fallback, "shortcuts_source", "toggle_event_tracker") == "default",
+        "an invalid tracker binding falls back to the standard chord");
+}
+
 void AbilityRecoveryPatch()
 {
   toml::table effective;
@@ -1996,6 +2031,7 @@ int main()
   Chords();
   KeyRanges();
   DefaultBindings();
+  EventTrackerShortcutBindings();
   Loading();
   AbilityRecoveryPatch();
   DoublePressTimingSettings();

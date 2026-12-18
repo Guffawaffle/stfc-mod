@@ -669,6 +669,8 @@ struct EventSchedule : il2cpp::Object {
   { return TryCall<"get_StartTime", DateTime()>(); }
   il2cpp::CallResult<DateTime> TryEndTime()
   { return TryCall<"get_EndTime", DateTime()>(); }
+  il2cpp::CallResult<DateTime> TryExpireTime()
+  { return TryCall<"get_ExpireTime", DateTime()>(); }
   il2cpp::CallResult<bool> TryJoined()
   { return TryCall<"IsJoined", bool()>(); }
 };
@@ -718,6 +720,8 @@ struct EventModel : il2cpp::Object {
     const auto visible = TryVisibleMilestones();
     return visible && visible.value;
   }
+  il2cpp::CallResult<bool> TryAllMilestonesClaimed()
+  { return TryCall<"AreAllMilestonesClaimed", bool()>(); }
   EventRank* LocalRank()
   {
     auto* player = Get<"LocalPlayer", ServerManagedReference*>();

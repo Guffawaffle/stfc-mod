@@ -8,6 +8,39 @@
 
 namespace navigation_hud
 {
+// The rounded key-hint background next to the native anomaly button, reused for the panel.
+inline unity::Sprite* NativeBackgroundSprite(HudNavigationViewController* nav)
+{
+  auto* button     = unity::Alive(nav) ? nav->galacticAnomaliesButtonWidget() : nullptr;
+  auto* transform  = button ? button->transform() : nullptr;
+  auto* parent     = transform ? transform->parent() : nullptr;
+  auto* background = parent ? parent->Find("ShortcutKeybindHint/Background") : nullptr;
+  auto* object     = background ? background->gameObject() : nullptr;
+  auto* image      = object ? object->GetComponent<unity::Image>() : nullptr;
+  if (!image)
+    return nullptr;
+  // ImageSelector applies localized artwork through overrideSprite.
+  auto* sprite = image->overrideSprite();
+  return sprite ? sprite : image->sprite();
+}
+
+inline unity::Image* AddPanelImage(unity::GameObject* object, unity::Color tint, unity::Sprite* sprite)
+{
+  auto* image = object->AddComponent<unity::Image>();
+  if (!image)
+    return nullptr;
+  image->SetColor(tint);
+  image->SetRaycastTarget(false);
+  if (sprite && sprite->pixelsPerUnit() > 0) {
+    image->SetSprite(sprite);
+    image->SetType(unity::Image::Type::Sliced);
+    // Sliced borders are drawn at the sprite's pixel density; normalizing it to 100 keeps the corners the same size
+    // whatever the localized artwork's density is.
+    image->SetPixelsPerUnitMultiplier(100 / sprite->pixelsPerUnit());
+  }
+  return image;
+}
+
 // Borrows the special-symbol style from an already tracked fleet label.
 il2cpp::GcHandle FindHostileSymbolLabel();
 

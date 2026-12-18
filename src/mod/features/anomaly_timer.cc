@@ -90,39 +90,6 @@ int64_t MirrorRemainingTicks(HudNavigationViewController* nav)
   return remaining;
 }
 
-// The rounded key-hint background next to the native anomaly button, reused for the panel.
-unity::Sprite* NativeBackgroundSprite(HudNavigationViewController* nav)
-{
-  auto* button     = nav->galacticAnomaliesButtonWidget();
-  auto* transform  = button ? button->transform() : nullptr;
-  auto* parent     = transform ? transform->parent() : nullptr;
-  auto* background = parent ? parent->Find("ShortcutKeybindHint/Background") : nullptr;
-  auto* object     = background ? background->gameObject() : nullptr;
-  auto* image      = object ? object->GetComponent<unity::Image>() : nullptr;
-  if (!image)
-    return nullptr;
-  // ImageSelector applies localized artwork through overrideSprite.
-  auto* sprite = image->overrideSprite();
-  return sprite ? sprite : image->sprite();
-}
-
-unity::Image* AddPanelImage(unity::GameObject* object, unity::Color tint, unity::Sprite* sprite)
-{
-  auto* image = object->AddComponent<unity::Image>();
-  if (!image)
-    return nullptr;
-  image->SetColor(tint);
-  image->SetRaycastTarget(false);
-  if (sprite && sprite->pixelsPerUnit() > 0) {
-    image->SetSprite(sprite);
-    image->SetType(unity::Image::Type::Sliced);
-    // Sliced borders are drawn at the sprite's pixel density; normalizing it to 100 keeps the corners the same size
-    // whatever the localized artwork's density is.
-    image->SetPixelsPerUnitMultiplier(100 / sprite->pixelsPerUnit());
-  }
-  return image;
-}
-
 // The countdown panel under the upper-right Help All / Engage / Claim drawer. Parenting to the drawer follows its
 // scale and visibility without moving any native button.
 class AnomalyTimer
@@ -273,14 +240,15 @@ private:
     if (!panel_rect)
       return nullptr;
     panel_rect->Place({0.5f, 0}, {0.5f, 0}, {0.5f, 1}, {198, 38}, {0, -40});
-    auto* rounded = NativeBackgroundSprite(nav);
-    if (!AddPanelImage(panel.Get<unity::GameObject>(), {0.64f, 0.34f, 0.46f, 0.85f}, rounded)) {
+    auto* rounded = navigation_hud::NativeBackgroundSprite(nav);
+    if (!navigation_hud::AddPanelImage(panel.Get<unity::GameObject>(), {0.64f, 0.34f, 0.46f, 0.85f}, rounded)) {
       Abandon(panel);
       return nullptr;
     }
 
     auto* fill_rect = unity::CreateUiObject("AnomalyFill", panel_rect, fill);
-    if (!fill_rect || !AddPanelImage(fill.Get<unity::GameObject>(), {0.06f, 0.10f, 0.14f, 0.96f}, rounded)) {
+    if (!fill_rect
+        || !navigation_hud::AddPanelImage(fill.Get<unity::GameObject>(), {0.06f, 0.10f, 0.14f, 0.96f}, rounded)) {
       Abandon(panel);
       return nullptr;
     }

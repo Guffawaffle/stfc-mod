@@ -8,10 +8,14 @@ struct TournamentSelectionSectionViewController : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentSelectionSectionViewController">;
 };
 
-struct CarouselData : il2cpp::Object {
+struct ManagedList : il2cpp::Object {
   using Class = il2cpp::Class<"mscorlib", "System.Collections", "IList">;
 };
 using Cards = il2cpp::List<TournamentSelectionCarouselWidgetContext*>;
+
+// Claim All provides a list of ITournament. Resolve accessors on the actual list and check each member at use.
+inline il2cpp::List<ServerManagedReference*>* ClaimList(ServerManagedReference* data)
+{ return data && data->Is<ManagedList>() ? reinterpret_cast<il2cpp::List<ServerManagedReference*>*>(data) : nullptr; }
 
 inline TournamentViewTabs RootTab(TournamentShopContext* context)
 {
@@ -41,9 +45,9 @@ inline Cards* RootCards(TournamentSelectionCarouselWidget* card, TournamentViewT
   if (!unity::Alive(view) || view->Field<"m_context", TournamentShopContext*>() != hub)
     return nullptr;
   auto* list  = view->Field<"_selectableList", SelectableList*>();
-  auto* data  = unity::Alive(list) ? list->Get<"Data", CarouselData*>() : nullptr;
+  auto* data  = unity::Alive(list) ? list->Get<"Data", ManagedList*>() : nullptr;
   auto* bound = card->Context();
-  if (!data || !data->Is<CarouselData>() || !bound)
+  if (!data || !data->Is<ManagedList>() || !bound)
     return nullptr;
 
   // Data is declared as IList. Verify every entry and require the initiating card to still belong to this list.

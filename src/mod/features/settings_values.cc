@@ -813,6 +813,8 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
         view->value_text = zero_label;
       else if (view->slider->label() == SliderLabel::Percentage)
         view->value_text = std::format("{}%", view->state->displayNumber() * 100.0f);
+      else if (view->slider->state().metadata().unit == "%")
+        view->value_text = std::format("{}%", view->state->displayNumber());
       else if (view->slider->state().metadata().unit == "ms")
         view->value_text = std::format("{} ms", view->state->displayNumber());
       else

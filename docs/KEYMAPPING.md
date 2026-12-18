@@ -132,6 +132,11 @@ windows can make ordinary repeat presses trigger locate or exit; neither setting
 | Battle Reports | `SHIFT-B` | `show_battlelogs` |
 | Focus search | `CTRL-F` | `focus_search` |
 | Toggle shortcut hints | `HOME` | `toggle_shortcut_hints` |
+| Hide or show the event tracker on the HUD | `SHIFT-T` | `toggle_event_tracker` |
+
+Turn on **Follow events on the HUD** in **Claims & Confirmations** to use **Shift+T** in System, Galaxy,
+the station interior and exterior, and Haven. Hiding the tracker keeps your follows and score updates active.
+The panel returns when you press the shortcut again or restart the game.
 
 The shield shortcut opens the selection popup. You still choose the shield.
 Ship Swap, Officer Swap, and Officer Presets wait for their destination button while a screen opens.

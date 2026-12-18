@@ -1,8 +1,11 @@
 #pragma once
 
+#include "features/event_follow.h"
+#include "features/event_tracker_style.h"
 #include "features/navigation_hud.h"
 
 #include <il2cpp/il2cpp.h>
+#include <spdlog/fmt/fmt.h>
 #include <unity/ui.h>
 
 #include <algorithm>
@@ -15,26 +18,58 @@
 
 namespace event_tracker
 {
-struct Row {
-  std::string title;
-  std::string progress;
-};
+using Row = event_follow::MapRow;
 
 // The frame owner supplies current rows. Only the drawer, font and our own UI live here.
 class Hud
 {
 public:
-  void Show(std::span<const Row> rows, size_t limit)
+  static constexpr auto kLayoutInterval = std::chrono::milliseconds(250);
+
+  void Show(std::span<const Row> rows, size_t limit, EventTrackerStyle style, int32_t opacity)
   {
     if (rows.empty() || !limit)
       return Clear();
-    const auto now       = Clock::now();
-    const auto per_page  = std::min(rows.size(), limit);
-    const bool resized   = per_page != lines_.size();
-    const bool rebuild   = resized || rows.size() != count_;
+    const auto now = Clock::now();
+    if (!root_ && now < next_layout_)
+      return;
+    bool layout = false;
+    if (now >= next_owners_ || style_ != style || count_ != rows.size() || requested_ != limit) {
+      auto  drawer = navigation_hud::FindAllianceDrawer();
+      auto  anchor = navigation_hud::FindDrawerAnchor(drawer.Get<HudAllianceAndNewsViewController>());
+      auto* parent = anchor.parent.Get<unity::Transform>();
+      if (!unity::Alive(parent))
+        return Retry(now);
+
+      // Keep tall layouts out of the lower HUD controls. Scale changes can alter how many rows fit.
+      auto*       canvas    = parent->FindInParents<unity::Canvas>();
+      const float scale     = unity::Alive(canvas) ? canvas->scaleFactor() : 0;
+      const float height    = scale > 0 ? unity::Screen::height() / scale : 0;
+      const float available = std::isfinite(height) && height > 0 ? height * 0.48f : 680;
+      const auto  per_page  = PageSize(style, limit, rows.size(), available);
+      if (style_ != style || rows.size() != count_ || per_page != lines_.size() || drawer.Get() != drawer_.Get()
+          || parent != parent_.Get()) {
+        const auto first = page_ * lines_.size();
+        Clear();
+        style_  = style;
+        drawer_ = std::move(drawer);
+        parent_ = std::move(anchor.parent);
+        if (!Create(rows.size(), per_page))
+          return Retry(now);
+        page_ = std::min(first, rows.size() - 1) / per_page;
+      }
+      requested_   = limit;
+      layout       = available_ != available;
+      available_   = available;
+      next_owners_ = now + std::chrono::seconds(2);
+    }
+
+    if (opacity != opacity_ && !SetBackgroundOpacity(opacity))
+      return Retry(now);
+    const auto per_page  = lines_.size();
     const auto last_page = (rows.size() - 1) / per_page;
-    auto       page      = resized ? size_t{0} : std::min(page_, last_page);
-    if (next_ && !rebuild) {
+    auto       page      = page_;
+    if (next_) {
       auto* toggle = next_.Get<unity::Toggle>();
       if (!unity::Alive(toggle))
         return Retry(now);
@@ -49,26 +84,14 @@ public:
     }
     const auto first = page * per_page;
     const auto shown = rows.subspan(first, std::min(rows.size() - first, per_page));
-    if (now < next_layout_ && (!root_ || (!rebuild && page == page_ && Matches(shown))))
+    if (!layout && visible_ && now < next_layout_ && page == page_ && Matches(shown))
       return;
-
-    if (rebuild || now >= next_owners_) {
-      auto navigation = navigation_hud::FindNavigation();
-      auto drawer     = navigation_hud::FindAllianceDrawer();
-      auto anchor     = navigation_hud::FindDrawerAnchor(drawer.Get<HudAllianceAndNewsViewController>());
-      if (!navigation || !unity::Alive(anchor.parent.Get()))
-        return Retry(now);
-      if (rebuild || navigation.Get() != navigation_.Get() || anchor.parent.Get() != parent_.Get()) {
-        Clear();
-        navigation_ = std::move(navigation);
-        parent_     = std::move(anchor.parent);
-        if (!Create(rows.size(), per_page))
-          return Retry(now);
-      }
-      next_owners_ = now + std::chrono::seconds(2);
-    }
-    next_layout_ = now + std::chrono::milliseconds(250);
-    if (!navigation_hud::Active(navigation_.Get<HudNavigationViewController>()))
+    next_layout_ = now + kLayoutInterval;
+    auto* drawer = drawer_.Get<HudAllianceAndNewsViewController>();
+    auto* parent = parent_.Get<unity::Transform>();
+    auto* owner  = unity::Alive(parent) ? parent->gameObject() : nullptr;
+    if (!unity::Alive(drawer) || !unity::ActiveAndEnabled(drawer) || !unity::Alive(owner)
+        || !owner->activeInHierarchy())
       return Retry(now);
 
     // TMP initializes its font metrics on activation. Finish layout in this frame before Unity draws the panel.
@@ -79,36 +102,42 @@ public:
       panel->SetActive(true);
     }
 
-    // Leave unused slots on the final page so Next stays below the list.
-    const Row empty;
-    bool      layout = !visible_;
+    layout |= !visible_ || page != page_;
     for (size_t i = 0; i < lines_.size(); ++i) {
-      auto&       line    = lines_[i];
-      const auto& row     = i < shown.size() ? shown[i] : empty;
-      const bool  changed = row.title != line.shown.title;
-      if (!Write(line.title, line.shown.title, row.title) || !Write(line.progress, line.shown.progress, row.progress))
-        return Retry(now);
-      if (changed && !row.title.empty()) {
-        // TMP measures the actual localized glyphs at the configured font size. Score changes never remeasure.
-        auto* title = line.title.Get<unity::TextMeshProUGUI>();
-        if (!unity::Alive(title))
+      auto& line = lines_[i];
+      if (layout) {
+        auto* object = line.object.Get<unity::GameObject>();
+        if (!unity::Alive(object))
           return Retry(now);
-        const auto width  = title->preferredWidth();
-        const auto height = width > 0 && width <= kWidth - kInset ? kTextHeight : 2 * kTextHeight;
-        layout |= line.title_height != height;
-        line.title_height = height;
+        object->SetActive(i < shown.size());
       }
+      if (i < shown.size() && !Update(line, shown[i], now, layout))
+        return Retry(now);
     }
-    if (!Place(layout))
+    if (!Place(layout, shown.size()))
       return Retry(now);
-    if (next_ && (range_.empty() || page_ != page)) {
-      const auto caption = std::to_string(first + 1) + "–" + std::to_string(first + shown.size()) + " of "
-                           + std::to_string(count_) + "    Next >";
-      if (!Write(footer_, range_, caption))
+    if (next_ && (!visible_ || page_ != page)) {
+      const auto caption = std::format("{}–{} of {}", first + 1, first + shown.size(), count_);
+      if (!footer_.Write(caption))
         return Retry(now);
     }
     page_    = page;
     visible_ = true;
+  }
+
+  bool Visible() const
+  { return visible_; }
+
+  // A shortcut hides Next as well as the labels, but keeps the current page.
+  void Conceal()
+  {
+    if (!visible_)
+      return;
+    auto* panel = root_.Get<unity::GameObject>();
+    if (!unity::Alive(panel))
+      return Reset();
+    panel->SetActive(false);
+    visible_ = false;
   }
 
   void Clear()
@@ -125,13 +154,48 @@ public:
   { *this = Hud{}; }
 
 private:
-  using Clock                   = std::chrono::steady_clock;
-  static constexpr float kWidth = 360, kInset = 20, kTextHeight = 22, kGap = 4, kFooterHeight = 36;
+  using Clock = std::chrono::steady_clock;
+
+  using Style  = EventTrackerStyle;
+  using Align  = unity::TMP_Text::Alignment;
+  using Reward = event_follow::FinalReward;
+  static constexpr unity::Color white{0.96f, 0.99f, 1, 1}, cool{0.76f, 0.87f, 0.93f, 1}, green{0.55f, 1, 0.72f, 1},
+      amber{1, 0.81f, 0.46f, 1}, cyan{0.49f, 0.87f, 1, 1}, purple{0.82f, 0.72f, 1, 1};
+
+  struct Label {
+    il2cpp::GcHandle handle;
+
+    bool Write(std::string_view text, unity::Color color = white) const
+    {
+      auto* target = handle.Get<unity::TextMeshProUGUI>();
+      if (!unity::Alive(target))
+        return false;
+      auto* value = il2cpp::NewString(text);
+      if (!value || !target->TryCall<"set_text", void(Il2CppString*)>(value))
+        return false;
+      target->SetColor(color);
+      return true;
+    }
+
+    bool Place(Cell cell) const
+    {
+      auto* text      = handle.Get<unity::TextMeshProUGUI>();
+      auto* transform = unity::Alive(text) ? text->transform() : nullptr;
+      auto* rect      = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
+      if (!rect)
+        return false;
+      rect->Place({0, 1}, {0, 1}, {0, 1}, {cell.width, cell.height}, {cell.x, -cell.y});
+      return true;
+    }
+  };
 
   struct Line {
-    il2cpp::GcHandle title, progress;
+    il2cpp::GcHandle object;
+    Label            type, title, count, points, timer;
     Row              shown;
-    float            title_height = kTextHeight;
+    std::string      time;
+    int64_t          seconds = -1;
+    bool             wrap    = false;
   };
 
   void Retry(Clock::time_point now)
@@ -142,39 +206,79 @@ private:
 
   bool Matches(std::span<const Row> rows) const
   {
-    return std::equal(rows.begin(), rows.end(), lines_.begin(), [](const Row& row, const Line& line) {
-      return row.title == line.shown.title && row.progress == line.shown.progress;
-    });
+    return std::equal(rows.begin(), rows.end(), lines_.begin(),
+                      [](const Row& row, const Line& line) { return row == line.shown; });
   }
 
-  static bool Write(const il2cpp::GcHandle& label, std::string& shown, const std::string& text)
+  static std::string_view Description(std::string_view type)
   {
-    auto* target = label.Get<unity::TextMeshProUGUI>();
-    if (!unity::Alive(target))
-      return false;
-    if (shown == text)
-      return true;
-    auto* value = il2cpp::NewString(text);
-    if (!value || !target->TryCall<"set_text", void(Il2CppString*)>(value))
-      return false;
-    shown = text;
-    return true;
+    if (type == "SMS")
+      return "Solo milestone";
+    if (type == "AMS")
+      return "Alliance milestone";
+    if (type == "PASS")
+      return "Battle Pass";
+    if (type == "BP")
+      return "Season Pass task";
+    if (type == "TRACK")
+      return "Progression";
+    return "Milestone";
   }
 
-  static bool PlaceLabel(const il2cpp::GcHandle& label, float y, float height)
+  std::string Progress(const Row& row) const
   {
-    auto* text      = label.Get<unity::TextMeshProUGUI>();
-    auto* transform = unity::Alive(text) ? text->transform() : nullptr;
-    auto* rect      = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
-    if (!rect)
-      return false;
-    rect->Place({0, 1}, {1, 1}, {0.5f, 1}, {-kInset, height}, {0, y});
+    if (row.reward == Reward::Ready)
+      return "Ready to Claim";
+    if (style_ == Style::kSlim)
+      return {};
+    if (row.reward == Reward::Claimed)
+      return "Complete";
+    if (row.reached == row.total)
+      return "All milestones reached";
+    return fmt::format("{} {} to next{}", fmt::group_digits(row.points_to_next), row.points_to_next == 1 ? "pt" : "pts",
+                       style_ == Style::kDetailed ? " milestone" : "");
+  }
+
+  bool Update(Line& line, const Row& row, Clock::time_point now, bool& layout)
+  {
+    const bool ready      = row.reward == Reward::Ready;
+    const bool changed    = line.seconds < 0 || line.shown.reward != row.reward;
+    const bool slim_ready = ready && style_ == Style::kSlim;
+    if (changed || row.title != line.shown.title || row.type != line.shown.type) {
+      const bool detailed = style_ == Style::kDetailed;
+      const auto color    = row.type == "SMS" ? cyan : row.type == "AMS" ? amber : row.type == "—" ? cool : purple;
+      if (!line.type.Write(detailed ? Description(row.type) : row.type, detailed ? cool : color)
+          || !line.title.Write(row.title))
+        return false;
+      // Measure localized titles once, after activation, never on a clock tick.
+      auto* title = line.title.handle.Get<unity::TextMeshProUGUI>();
+      line.wrap   = title->preferredWidth() > Arrange(style_, false, ready).title.width;
+      layout      = true;
+    }
+    if (changed || row.reached != line.shown.reached || row.total != line.shown.total
+        || row.points_to_next != line.shown.points_to_next) {
+      const auto count = slim_ready ? std::string{} : std::format("{}/{}", row.reached, row.total);
+      if (!line.count.Write(count, ready ? green : white) || !line.points.Write(Progress(row), ready ? green : cool))
+        return false;
+    }
+    const auto seconds = slim_ready ? 0 : event_follow::RemainingSeconds(row, now);
+    if (changed || seconds != line.seconds) {
+      auto time = event_follow::FormatRemaining(seconds);
+      if (!time.empty() && style_ == Style::kDetailed)
+        time.insert(0, ready ? "Claim ends in " : "Ends in ");
+      if ((line.seconds < 0 || line.time != time) && !line.timer.Write(time, seconds < 3600 ? amber : white))
+        return false;
+      line.seconds = seconds;
+      line.time    = std::move(time);
+    }
+    if (line.shown != row)
+      line.shown = row;
     return true;
   }
 
   // The drawer and its timer and buff panels share the same canvas scale. Both panels use
   // their top edge as pivot, anchored against the bottom of the drawer.
-  bool Place(bool layout)
+  bool Place(bool layout, size_t shown)
   {
     auto* parent = parent_.Get<unity::Transform>();
     auto* rect   = rect_.Get<unity::RectTransform>();
@@ -197,24 +301,38 @@ private:
         return false;
       y = std::min(y, top.value.y - height - 8);
     }
+
     if (layout || y != top_) {
-      float offset = 6;
-      for (const auto& line : lines_) {
-        if (layout
-            && (!PlaceLabel(line.title, -offset, line.title_height)
-                || !PlaceLabel(line.progress, -offset - line.title_height, kTextHeight)))
+      const float footer = next_ ? kFooterHeight : 0;
+      float       offset = kPadding;
+      const float normal = Arrange(style_, false, false).height;
+      for (size_t i = 0; i < shown; ++i) {
+        const auto& line  = lines_[i];
+        const bool  ready = line.shown.reward == Reward::Ready;
+        const auto  tall  = Arrange(style_, true, ready);
+        const bool  wrap =
+            line.wrap && offset + tall.height + normal * (shown - i - 1) + footer + kPadding <= available_;
+        const auto cells     = wrap ? tall : Arrange(style_, false, ready);
+        auto*      object    = line.object.Get<unity::GameObject>();
+        auto*      transform = unity::Alive(object) ? object->transform() : nullptr;
+        auto*      row       = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
+        if (!row || !line.type.Place(cells.type) || !line.title.Place(cells.title) || !line.count.Place(cells.count)
+            || !line.points.Place(cells.points) || !line.timer.Place(cells.timer))
           return false;
-        offset += line.title_height + kTextHeight + kGap;
+        row->Place({0, 1}, {0, 1}, {0, 1}, {kWidth, cells.height}, {0, -offset});
+        offset += cells.height;
       }
-      rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, offset + 2 + (next_ ? kFooterHeight : 0)}, {-4, y});
+      rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, offset + kPadding + footer}, {-4, y});
       top_ = y;
     }
     return true;
   }
 
-  il2cpp::GcHandle FindFont() const
+  static il2cpp::GcHandle NavigationFont(HudNavigationViewController* navigation)
   {
-    auto  names = navigation_hud::FindSystemNames(navigation_.Get<HudNavigationViewController>());
+    if (!navigation_hud::Active(navigation))
+      return {};
+    auto  names = navigation_hud::FindSystemNames(navigation);
     auto* list  = names.Get<il2cpp::List<unity::Component*>>();
     if (!list)
       return {};
@@ -231,58 +349,121 @@ private:
     return {};
   }
 
-  enum class Kind { Event, Progress, Footer };
-  static il2cpp::GcHandle Label(unity::RectTransform* parent, il2cpp::Object* font, Kind kind)
+  static bool AddLabel(Label& label, std::string_view name, unity::RectTransform* parent, il2cpp::Object* font,
+                       float size, Align align, bool title = false)
   {
-    const auto       name = kind == Kind::Footer ? "Range" : kind == Kind::Event ? "Event" : "Progress";
     il2cpp::GcHandle child;
     auto*            rect  = unity::CreateUiObject(name, parent, child);
     auto*            owner = child.Get<unity::GameObject>();
     auto*            text  = rect && owner ? owner->AddComponent<unity::TextMeshProUGUI>() : nullptr;
     if (!text || !text->TryCall<"set_raycastTarget", void(bool)>(false))
-      return {};
-    if (kind == Kind::Footer)
-      rect->Place({0, 1}, {1, 1}, {0.5f, 1}, {-kInset, kTextHeight}, {0, -4});
+      return false;
     text->SetFont(font);
-    text->SetFontSize(18);
-    text->SetAlignment(kind == Kind::Footer ? unity::TMP_Text::Alignment::Center : unity::TMP_Text::Alignment::Right);
-    text->SetColor(kind == Kind::Progress ? unity::Color{1, 0.88f, 0.60f, 1} : unity::Color{1, 1, 1, 1});
-    text->SetEnableWordWrapping(kind == Kind::Event);
-    const bool fit =
-        kind == Kind::Event && text->TryCall<"set_fontSizeMin">(14.0f) && text->TryCall<"set_fontSizeMax">(18.0f);
+    text->SetFontSize(size);
+    text->SetAlignment(align);
+    text->SetEnableWordWrapping(title);
+    const bool fit = text->TryCall<"set_fontSizeMin">(title ? 14.0f : 11.0f) && text->TryCall<"set_fontSizeMax">(size);
     text->SetEnableAutoSizing(fit);
     text->SetRichText(false);
     text->SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
     owner->SetActive(true);
-    return il2cpp::GcHandle::Strong(text);
+    label.handle = il2cpp::GcHandle::Strong(text);
+    return bool(label.handle);
   }
 
-  bool CreateFooter(unity::RectTransform* parent, il2cpp::Object* font)
+  static bool Decoration(unity::RectTransform* parent, std::string_view name, unity::Color color, unity::Sprite* sprite,
+                         Cell cell)
   {
-    // Only the small tinted button accepts pointer input. Its caption and the rest of the panel pass clicks through.
+    il2cpp::GcHandle child;
+    auto*            rect  = unity::CreateUiObject(name, parent, child);
+    auto*            owner = child.Get<unity::GameObject>();
+    if (!rect || !owner || !navigation_hud::AddPanelImage(owner, color, sprite))
+      return false;
+    rect->Place({0, 1}, {0, 1}, {0, 1}, {cell.width, cell.height}, {cell.x, -cell.y});
+    owner->SetActive(true);
+    return true;
+  }
+
+  bool CreateLine(Line& line, unity::RectTransform* parent, il2cpp::Object* font, unity::Sprite* sprite, bool divider)
+  {
+    auto* rect = unity::CreateUiObject("TrackedEvent", parent, line.object);
+    if (!rect || !line.object)
+      return false;
+    const bool detailed = style_ == Style::kDetailed;
+    const bool slim     = style_ == Style::kSlim;
+    if (divider && !Decoration(rect, "Divider", {0.48f, 0.72f, 0.83f, 0.36f}, nullptr, {10, 0, kWidth - 20, 1}))
+      return false;
+    if (detailed
+        && !Decoration(rect, "Badge", {0.02f, 0.07f, 0.11f, 0.80f}, sprite, Arrange(style_, false, false).count))
+      return false;
+    return AddLabel(line.type, "Type", rect, font, slim ? 14 : 16, detailed ? Align::Left : Align::Center)
+           && AddLabel(line.title, "Event", rect, font, slim ? 16 : 18, Align::Left, true)
+           && AddLabel(line.count, "Milestones", rect, font, slim ? 15 : 17, Align::Center)
+           && AddLabel(line.points, "Progress", rect, font, slim ? 15 : 16, slim ? Align::Right : Align::Left)
+           && AddLabel(line.timer, "Remaining", rect, font, slim ? 15 : 16, Align::Right);
+  }
+
+  bool CreateFooter(unity::RectTransform* parent, il2cpp::Object* font, unity::Sprite* sprite)
+  {
+    // Only Next accepts pointer input. Keep the rest of the HUD clickable.
+    if (!AddLabel(footer_, "Range", parent, font, 16, Align::Left))
+      return false;
+    auto* transform = footer_.handle.Get<unity::TextMeshProUGUI>()->transform();
+    auto* range     = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
+    if (!range)
+      return false;
+    range->Place({0, 0}, {0, 0}, {0, 0}, {205, 30}, {12, 6});
     il2cpp::GcHandle child;
     auto*            rect  = unity::CreateUiObject("Next", parent, child);
     auto*            owner = child.Get<unity::GameObject>();
-    auto*            image = rect && owner ? owner->AddComponent<unity::Image>() : nullptr;
+    auto* image = rect && owner ? navigation_hud::AddPanelImage(owner, {0.10f, 0.38f, 0.55f, 1}, sprite) : nullptr;
     if (!image || !image->TryCall<"set_raycastTarget", void(bool)>(true))
       return false;
-    rect->Place({1, 0}, {1, 0}, {1, 0}, {216, 30}, {-6, 5});
-    image->SetColor({0.10f, 0.31f, 0.43f, 0.96f});
+    rect->Place({1, 0}, {1, 0}, {1, 0}, {112, 30}, {-8, 6});
     auto* toggle = owner->AddComponent<unity::Toggle>();
     if (!toggle || !toggle->TryCall<"set_isOn", void(bool)>(false))
       return false;
     toggle->SetTargetGraphic(image);
-    next_   = il2cpp::GcHandle::Strong(toggle);
-    footer_ = Label(rect, font, Kind::Footer);
-    if (!next_ || !footer_)
+    next_ = il2cpp::GcHandle::Strong(toggle);
+    Label caption;
+    if (!next_ || !AddLabel(caption, "Caption", rect, font, 17, Align::Center) || !caption.Place({0, 0, 112, 30})
+        || !caption.Write("NEXT  >"))
       return false;
     owner->SetActive(true);
     return true;
   }
 
+  // Only the two background images fade. Keep text, separators, badges and Next at full contrast.
+  bool SetBackgroundOpacity(int32_t percent)
+  {
+    auto* border = border_.Get<unity::Image>();
+    auto* fill   = fill_.Get<unity::Image>();
+    if (!unity::Alive(border) || !unity::Alive(fill))
+      return false;
+    const float factor = std::clamp(percent, 0, 100) / 100.0f;
+    auto        tint   = style_ == Style::kDetailed ? unity::Color{0.07f, 0.21f, 0.27f, 0.96f}
+                         : style_ == Style::kSlim   ? unity::Color{0.03f, 0.09f, 0.14f, 0.85f}
+                                                    : unity::Color{0.03f, 0.09f, 0.14f, 0.92f};
+    tint.a *= factor;
+    border->SetColor({0.48f, 0.71f, 0.83f, 0.53f * factor});
+    fill->SetColor(tint);
+    opacity_ = percent;
+    return true;
+  }
+
   bool Create(size_t count, size_t per_page)
   {
-    auto font = FindFont();
+    // Station and Haven can have the upper-right drawer without a navigation canvas or a system name.
+    auto  navigation = navigation_hud::FindNavigation();
+    auto* nav        = navigation.Get<HudNavigationViewController>();
+    auto  font       = NavigationFont(nav);
+    if (!font) {
+      auto* object = parent_.Get<unity::Transform>()->gameObject();
+      auto* label  = unity::Alive(object) ? object->GetComponentInChildren<unity::TextMeshProUGUI>() : nullptr;
+      auto* asset  = unity::Alive(label) ? label->font() : nullptr;
+      if (unity::Alive(asset))
+        font = il2cpp::GcHandle::Strong(asset);
+    }
     if (!font)
       return false;
     auto* rect   = unity::CreateUiObject("CommunityMod_EventTracker", parent_.Get<unity::Transform>(), root_);
@@ -291,28 +472,37 @@ private:
     auto* layout = panel && rect_ ? panel->AddComponent<unity::LayoutElement>() : nullptr;
     if (!layout || !layout->ExcludeFromLayout())
       return false;
-    auto* background = panel->AddComponent<unity::Image>();
-    if (!background || !background->TryCall<"set_raycastTarget", void(bool)>(false))
+
+    auto* sprite = navigation_hud::NativeBackgroundSprite(nav);
+    border_      = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(panel, {}, sprite));
+    if (!border_)
       return false;
-    background->SetColor({0.03f, 0.08f, 0.12f, 0.82f});
+    il2cpp::GcHandle fill;
+    auto*            inner = unity::CreateUiObject("Fill", rect, fill);
+    if (!inner || !fill)
+      return false;
+    fill_ = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(fill.Get<unity::GameObject>(), {}, sprite));
+    if (!fill_)
+      return false;
+    inner->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {-2, -2}, {0, 0});
+    fill.Get<unity::GameObject>()->SetActive(true);
     lines_.resize(per_page);
-    for (auto& line : lines_) {
-      line.title    = Label(rect, font.Get<il2cpp::Object>(), Kind::Event);
-      line.progress = Label(rect, font.Get<il2cpp::Object>(), Kind::Progress);
-      if (!line.title || !line.progress)
+    for (size_t i = 0; i < per_page; ++i)
+      if (!CreateLine(lines_[i], rect, font.Get<il2cpp::Object>(), sprite, i > 0))
         return false;
-    }
-    if (count > lines_.size() && !CreateFooter(rect, font.Get<il2cpp::Object>()))
+    if (count > per_page && !CreateFooter(rect, font.Get<il2cpp::Object>(), sprite))
       return false;
     count_ = count;
     return true;
   }
 
-  il2cpp::GcHandle  navigation_, parent_, root_, rect_, next_, footer_;
+  il2cpp::GcHandle  drawer_, parent_, root_, rect_, next_, border_, fill_;
+  int32_t           opacity_ = -1;
+  Label             footer_;
   std::vector<Line> lines_;
-  std::string       range_;
-  size_t            count_ = 0, page_ = 0;
-  float             top_     = 0;
+  Style             style_ = Style::kCompact;
+  size_t            count_ = 0, page_ = 0, requested_ = 0;
+  float             top_ = 0, available_ = 0;
   bool              visible_ = false;
   Clock::time_point next_layout_{}, next_owners_{};
 };

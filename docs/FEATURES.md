@@ -76,9 +76,24 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ## Rewards and interface
 
-- To track events on System and Galaxy maps, turn on **Mod Settings → Claims & Confirmations → Follow events on the map**.
+- Turn on **Mod Settings → Claims & Confirmations → Follow events on the HUD**.
+  The tracker appears in System, Galaxy, the station interior and exterior, and Haven. It uses the same
+  HUD scale as the controls in those views.
   On **Events** or **Season Passes**, choose **Follow Events** or use **Follow** on an active event card.
   On Season Passes, **Add All** includes unfinished scoring tasks and skips the pass reward tracks.
+  Under **Tracker style**, **Compact** (the default) shows the event type and title above the milestone count,
+  points to the next milestone and countdown. **Detailed** uses a taller layout like the Faction Store's Favors
+  menu. **Slim** skips the points line to save space.
+  Adjust **Tracker background opacity** to see more of the view behind the panel. Text stays bright.
+  Press **Shift+T** on the HUD to hide the tracker. Press it again to bring it back.
+  Hidden events keep updating and the panel returns on restart. Change the key under
+  **Mod Settings → Shortcuts → Interface Controls → Toggle event tracker**.
+  The tracker shows soonest-ending events first. Ties keep follow order. Switch off **Show events ending soonest first**
+  to return to follow order. **Maximum days remaining** limits the tracker to events ending within that many days.
+  Zero shows all durations. An event enters the window automatically, even if the score hasn't changed.
+  **Ready to Claim** stays visible in green when a final reward is available, even outside the window.
+  **Auto-hide completed tracked events** hides a round once the game confirms collection. It stays checked
+  for the next round. These filters affect only the HUD, so you can always manage follows in the drawer.
   **After each restart, open each tab you use once.** If you follow events from both tabs, visit both to reload
   all your saved picks and scores.
 - Skip chest reveals, open bulk gift claims, and leave the section after the supported gift-collection flow.

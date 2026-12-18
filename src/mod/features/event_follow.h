@@ -1,10 +1,14 @@
 #pragma once
 
 #include "event_follow_sources.h"
+#include "event_milestones.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <format>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -36,6 +40,147 @@ inline Track EventTrack(int32_t category)
 inline bool SeasonTask(Track track)
 { return track == Track::Milestones || track == Track::PassEvent; }
 
+inline std::string_view TrackLabel(Track track, bool solo)
+{
+  switch (track) {
+    case Track::Pass:
+      return "PASS";
+    case Track::PassEvent:
+      return "BP";
+    case Track::Progression:
+      return "TRACK";
+    case Track::Milestones:
+      return solo ? "SMS" : "AMS";
+    default:
+      return "—";
+  }
+}
+
+inline std::string_view DisplayTitle(std::string_view title, std::string_view type)
+{
+  if (type != "SMS" && type != "AMS")
+    return title;
+  const std::string_view suffix = type == "SMS" ? " - SMS" : " - AMS";
+  if (title.size() > suffix.size() && title.ends_with(suffix))
+    title.remove_suffix(suffix.size());
+  return title;
+}
+
+// Reaching the score target and receiving the last reward are separate game observations.
+enum class FinalReward { Pending, Unknown, Ready, Claimed };
+
+inline FinalReward ResolveFinalReward(std::optional<bool> ready, std::optional<bool> claimed)
+{
+  if (ready == true)
+    return claimed == true ? FinalReward::Unknown : FinalReward::Ready;
+  return claimed == true ? FinalReward::Claimed : FinalReward::Unknown;
+}
+
+using Clock = std::chrono::steady_clock;
+struct Deadlines {
+  std::optional<Clock::time_point> scoring, claim;
+
+  std::optional<Clock::time_point> Expires() const
+  { return claim ? claim : scoring; }
+};
+
+struct MapRow {
+  std::string                      title, progress;
+  int64_t                          end     = 0; // Native deadline, so equal times stay tied across separate card reads.
+  FinalReward                      reward  = FinalReward::Pending;
+  std::string_view                 type    = "—"; // TrackLabel literals only.
+  int32_t                          reached = 0, total = 0;
+  int64_t                          points_to_next = 0;
+  std::optional<Clock::time_point> scoring_deadline{}, claim_deadline{};
+  bool                             operator==(const MapRow&) const = default;
+};
+
+inline MapRow MakeRow(std::string title, std::string_view type, std::string progress, int64_t end, FinalReward reward,
+                      event_milestones::Standing standing, Deadlines deadlines)
+{
+  return {std::move(title),
+          std::move(progress),
+          end,
+          reward,
+          type,
+          standing.reached,
+          standing.total,
+          standing.points_to_next,
+          deadlines.scoring,
+          deadlines.claim};
+}
+
+// Scoring end alone never implies a deadline for collecting the final reward.
+inline int64_t RemainingSeconds(const MapRow& row, Clock::time_point now)
+{
+  const auto& deadline = row.reward == FinalReward::Ready ? row.claim_deadline : row.scoring_deadline;
+  if (!deadline || *deadline <= now)
+    return 0;
+  return std::chrono::ceil<std::chrono::seconds>(*deadline - now).count();
+}
+
+inline std::string FormatRemaining(int64_t seconds)
+{
+  if (seconds <= 0)
+    return {};
+  if (seconds >= 86400)
+    return std::format("{}d {:02}h", seconds / 86400, seconds / 3600 % 24);
+  if (seconds >= 3600)
+    return std::format("{}h {:02}m", seconds / 3600, seconds / 60 % 60);
+  if (seconds >= 60)
+    return std::format("{}m {:02}s", seconds / 60, seconds % 60);
+  return std::format("{}s", seconds);
+}
+
+struct Round {
+  std::string       id;
+  int64_t           start;
+  Clock::time_point expires;
+  MapRow            row;
+};
+
+struct MapFilter {
+  bool    soonest_first;
+  int32_t days;
+  bool    hide_completed;
+  bool    operator==(const MapFilter&) const = default;
+};
+
+// Build a display copy only when the inputs change or a round enters the time window.
+// The drawer and card checkboxes always operate on the full set of follows.
+struct MapView {
+  std::vector<MapRow> rows;
+  MapFilter           filter{};
+  Clock::time_point   next_change{};
+
+  void Invalidate()
+  { next_change = Clock::time_point::min(); }
+
+  void Update(std::span<const Round> events, MapFilter options, Clock::time_point now)
+  {
+    if (options == filter && now < next_change)
+      return;
+    filter      = options;
+    next_change = Clock::time_point::max();
+    rows.clear();
+    for (const auto& event : events) {
+      if (event.expires <= now || (filter.hide_completed && event.row.reward == FinalReward::Claimed))
+        continue;
+      if (filter.days > 0 && event.row.reward != FinalReward::Ready) {
+        const auto show_at = event.expires - std::chrono::days(filter.days);
+        if (now < show_at) {
+          next_change = std::min(next_change, show_at);
+          continue;
+        }
+      }
+      next_change = std::min(next_change, event.expires);
+      rows.push_back(event.row);
+    }
+    if (filter.soonest_first)
+      std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.end < b.end; });
+  }
+};
+
 // A preview owns values only. Never keep a borrowed card, event, or carousel list between frames.
 struct Item {
   std::string                           id;
@@ -43,38 +188,27 @@ struct Item {
   bool                                  solo, complete;
   std::string                           title, progress;
   std::chrono::steady_clock::time_point expires;
-  Track                                 track = Track::Milestones;
+  Track                                 track  = Track::Milestones;
+  int64_t                               end    = 0;
+  FinalReward                           reward = FinalReward::Pending;
+  event_milestones::Standing            standing{};
+  Deadlines                             deadlines{};
 
   std::string_view Label() const
-  {
-    switch (track) {
-      case Track::Pass:
-        return "PASS";
-      case Track::PassEvent:
-        return "BP";
-      case Track::Progression:
-        return "TRACK";
-      case Track::Milestones:
-        return solo ? "SMS" : "AMS";
-      default:
-        return "—";
-    }
-  }
+  { return TrackLabel(track, solo); }
+
+  MapRow Row() const
+  { return MakeRow(std::string(DisplayTitle(title, Label())), Label(), progress, end, reward, standing, deadlines); }
 
   bool SameRound(const Item& other) const
   { return id == other.id && start == other.start && solo == other.solo && track == other.track; }
+
+  bool ReplacesReadyRound(const Item& older) const
+  { return older.reward == FinalReward::Ready && older.start > 0 && older.end > older.start && start >= older.end; }
 };
 
 inline std::string_view MenuTitle(const Item& item)
-{
-  if (item.track != Track::Milestones)
-    return item.title;
-  std::string_view       title  = item.title;
-  const std::string_view suffix = item.solo ? " - SMS" : " - AMS";
-  if (title.size() > suffix.size() && title.ends_with(suffix))
-    title.remove_suffix(suffix.size());
-  return title;
-}
+{ return DisplayTitle(item.title, item.Label()); }
 
 enum class Action { None, Close, Solo, Alliance, All, ClearBulk, AskClear, Cancel, Clear, Toggle };
 struct Click {
@@ -115,8 +249,13 @@ struct Preview {
     auto other = std::find_if(items.begin(), items.end(), [&](const auto& x) { return x.id == item.id; });
     if (other == items.end())
       items.push_back(std::move(item));
+    // A previous round can remain claimable after its replacement starts. Show the new round in either order.
+    else if (item.ReplacesReadyRound(*other))
+      *other = std::move(item);
+    else if (other->ReplacesReadyRound(item))
+      return;
     else if (!other->SameRound(item) || other->complete != item.complete || other->title != item.title
-             || other->progress != item.progress)
+             || other->progress != item.progress || other->end != item.end || other->reward != item.reward)
       other->start = 0; // Conflicting observations of the same persistent key. Suppress both.
   }
 

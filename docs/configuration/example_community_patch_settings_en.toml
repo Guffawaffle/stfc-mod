@@ -688,6 +688,9 @@ set_hotkeys_enabled = "CTRL-ALT-="
 # Show or hide shortcut hints
 toggle_shortcut_hints = "HOME"
 
+# Hide or show the HUD event tracker for this session. Followed events keep updating.
+toggle_event_tracker = "SHIFT-T"
+
 # Subgroup: Queue & Primary
 # -------------------------
 
@@ -1029,12 +1032,32 @@ show_event_bucket_summaries = true
 # Follow active events on Events or Season Passes. Choices are saved alongside ship pins.
 # Add All SMS, Add All AMS and Add All add unfinished events without changing existing picks.
 # Clear Bulk keeps manual picks. Clear All also forgets saved events outside the current list.
-# After each restart, open each tab you use once to load its saved follows on System and Galaxy.
-# The tracker shows active events using the latest scores supplied by the game.
+# After each restart, open each tab you use once to load its saved follows.
+# The tracker uses the HUD scale in System, Galaxy, the station interior and exterior, and Haven.
+# It shows active events using the latest scores supplied by the game.
 show_event_tracker = false
 
-# Followed events per page on the System and Galaxy maps (1–10). Use Next to see the rest.
+# "compact" shows the type, title, milestone count, points and countdown.
+# "detailed" uses a taller layout like the Favors menu. "slim" omits the points line.
+# All styles show Ready to Claim in green.
+event_tracker_style = "compact"
+
+# Set the tracker background opacity from 0 (transparent) to 100 (the style's normal background).
+# Text and controls stay at full brightness.
+event_tracker_background_opacity = 100
+
+# Followed events per HUD page (1–10). Use Next to see the rest.
 event_tracker_rows = 3
+
+# On the HUD, show events ending soonest first. Ties keep follow order. Turn off to use follow order throughout.
+event_tracker_soonest_first = true
+
+# Show events on the HUD when this many days or less remain (1–365). Zero removes the time limit.
+# Ready to Claim stays visible even outside this window.
+event_tracker_days = 0
+
+# Hide an event from the HUD after you claim its final reward. It stays checked for the next round.
+event_tracker_hide_completed = true
 
 # Show the newest Haven help-history entries first.
 reverse_haven_history = true

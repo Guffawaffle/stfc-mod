@@ -632,6 +632,8 @@ bool HandleShortcuts()
   } else if (!typing) {
     if (FleetShortcuts())
       return true;
+    if (EventTrackerShortcut())
+      return true;
     OpenChatShortcut();
     if (ScreenShortcuts())
       return true;

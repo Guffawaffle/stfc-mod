@@ -168,7 +168,7 @@ namespace
   template <class Access>
   void Boolean(PageCatalog& catalog, const char* page, const char* section, const char* key, const char* label,
                Access access, Available available, Timing timing, const char* help, std::function<void()> changed = {},
-               UnavailableReason unavailable = UnavailableReason::Retry)
+               UnavailableReason unavailable = UnavailableReason::Retry, ParentOffReason parent_off = nullptr)
   {
     auto definition = MakeConfigDefinition<bool>(
         section, key, label, access(Defaults()), [access](const Config& config) { return access(config); },
@@ -180,6 +180,7 @@ namespace
           return true;
         },
         available, timing, help);
+    definition.parent_off = parent_off;
     if (unavailable != UnavailableReason::Retry) {
       definition.read = [read = std::move(definition.read), unavailable] {
         auto result = read();
@@ -219,6 +220,8 @@ namespace
     if (value == 0 && !metadata.zero_label.empty())
       return metadata.zero_label;
     auto text = NumberDisplayText(value);
+    if (metadata.unit == "%")
+      return text + "%";
     if constexpr (std::is_floating_point_v<T>) {
       if (metadata.unit == "multiplier" && value != 0) {
         text += "×";
@@ -403,7 +406,8 @@ namespace
           const auto exact = whole(value);
           return exact ? write(*exact, generation) : ApplyResult::Rejected;
         }};
-    slider.metadata = source.metadata;
+    slider.metadata   = source.metadata;
+    slider.parent_off = source.parent_off;
     if (source.default_value)
       slider.default_value = static_cast<float>(*source.default_value);
     if (source.persist)
@@ -430,7 +434,7 @@ namespace
               Access access, Available available, Timing timing, const char* help, const char* unit, T minimum,
               T maximum, float slider_maximum = 0, float step = 1, std::function<bool(T)> apply = {},
               Available slider_enabled = {}, const char* zero_label = "",
-              std::optional<float> slider_floor = std::nullopt)
+              std::optional<float> slider_floor = std::nullopt, ParentOffReason parent_off = nullptr)
   {
     auto definition = MakeConfigDefinition<T>(
         section, key, label, access(Defaults()), [access](const Config& config) { return access(config); },
@@ -447,6 +451,7 @@ namespace
         },
         available, timing, help, unit);
     definition.metadata.zero_label = zero_label;
+    definition.parent_off          = parent_off;
     if constexpr (std::is_floating_point_v<T>) {
       const auto read = definition.read;
       definition.read = [read] {
@@ -475,6 +480,8 @@ namespace
       return;
     }
     auto range = "Slider: " + NumberDisplayText(slider_minimum) + "–" + NumberDisplayText(slider_maximum);
+    if (definition.metadata.unit == "%")
+      range += "%";
     if (static_cast<double>(minimum) != slider_minimum || static_cast<double>(maximum) != slider_maximum) {
       if (maximum == std::numeric_limits<T>::max())
         range += " · Edit supports a wider range";
@@ -500,12 +507,13 @@ namespace
   template <class Read, class Write>
   void Choice(PageCatalog& catalog, const char* page, const char* section, const char* key, const char* label,
               int default_value, Read read, Write write, Available available, Timing timing, const char* help,
-              std::vector<std::string> labels, std::vector<std::string> values)
+              std::vector<std::string> labels, std::vector<std::string> values, ParentOffReason parent_off = nullptr)
   {
     auto definition = MakeConfigDefinition<int>(
         section, key, label, default_value, read,
         [write, count = values.size()](int value) { return value >= 0 && size_t(value) < count && write(value); },
         available, timing, help, "", [values](int value) -> config_edit::Value { return values.at(value); });
+    definition.parent_off = parent_off;
     catalog.AddChoice(page, *Keep<ChoiceSetting>(std::move(definition), std::move(labels)));
   }
 } // namespace
@@ -877,14 +885,47 @@ void RegisterConfigSettings(PageCatalog& catalog)
        ReopenView,
        "Show how many events have rewards ready to claim. Otherwise, show how many joined events "
        "still have milestones left.");
-  BOOL("claims", ui, show_event_tracker, "Follow events on the map", Owner("EventTracker", true), ReopenView,
-       "After each restart, open Events or Season Passes to load that tab's saved follows on System and Galaxy. "
+  BOOL("claims", ui, show_event_tracker, "Follow events on the HUD", Owner("EventTracker", true), ReopenView,
+       "Track events in System, Galaxy, the station interior and exterior, and Haven. "
+       "After each restart, open Events or Season Passes to load that tab's saved follows. "
        "Use Follow Events or Follow on a card. Bulk actions add unfinished events. Clear Bulk keeps manual picks. "
        "Clear All forgets every saved follow.");
-  Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_rows", "Events per map page",
+  Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_rows", "Events per HUD page",
               ACCESS(ui, event_tracker_rows), Owner("EventTracker", true), Timing::Live,
-              "Choose how many followed events to show at once in System and Galaxy. Use Next for the rest.", "events",
-              1, Config::Ui::kMaxEventTrackerRows, Config::Ui::kMaxEventTrackerRows, 1, {}, {}, "", 1);
+              "Choose how many followed events to show at once on the HUD. Use Next for the rest.", "events", 1,
+              Config::Ui::kMaxEventTrackerRows, Config::Ui::kMaxEventTrackerRows, 1, {}, {}, "", 1);
+  const auto tracker_off = []() -> std::string_view {
+    return Config::Get().ui.show_event_tracker ? "" : "HUD tracker off";
+  };
+  Choice(
+      catalog, "community_mod.claims", "ui", "event_tracker_style", "Tracker style",
+      int(Defaults().ui.event_tracker_style), [] { return int(Config::Get().ui.event_tracker_style); },
+      [](int value) {
+        Config::Get().ui.event_tracker_style = static_cast<EventTrackerStyle>(value);
+        return true;
+      },
+      Owner("EventTracker", true), Timing::Live,
+      "Compact shows the event type, title, milestones, points and time left. Detailed uses a Favors-style layout. "
+      "Slim hides the points line. All styles show Ready to Claim in green.",
+      {"Compact", "Detailed", "Slim"}, {"compact", "detailed", "slim"}, tracker_off);
+  Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_background_opacity", "Tracker background opacity",
+              ACCESS(ui, event_tracker_background_opacity), Owner("EventTracker", true), Timing::Live,
+              "Set the tracker background to 0% for transparent or 100% for the original style. "
+              "Text stays at full brightness.",
+              "%", 0, 100, 100, 1, {}, {}, "", 0, tracker_off);
+  Boolean(catalog, "community_mod.claims", "ui", "event_tracker_soonest_first", "Show events ending soonest first",
+          ACCESS(ui, event_tracker_soonest_first), Owner("EventTracker", true), Timing::Live,
+          "Sort HUD events by time remaining. Ties keep follow order. Turn off to use follow order for all events.", {},
+          UnavailableReason::Retry, tracker_off);
+  Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_days", "Maximum days remaining",
+              ACCESS(ui, event_tracker_days), Owner("EventTracker", true), Timing::Live,
+              "Show events on the HUD once this many days or less remain. Ready to Claim stays visible. "
+              "Set to zero to show events of any duration.",
+              "days", 0, Config::Ui::kMaxEventTrackerDays, 30, 1, {}, {}, "No limit", 0, tracker_off);
+  Boolean(catalog, "community_mod.claims", "ui", "event_tracker_hide_completed", "Auto-hide completed tracked events",
+          ACCESS(ui, event_tracker_hide_completed), Owner("EventTracker", true), Timing::Live,
+          "Hide an event from the HUD after you claim its final reward. It stays checked for the next round.", {},
+          UnavailableReason::Retry, tracker_off);
   BOOL("claims", ui, daily_bulk_claim_toggle_default_on, "Daily bulk claims on by default", Owner("DailyClaimFilter"),
        Restart, "Initial state of the session's faction Claim All toggle.");
   BOOL("claims", ui, always_skip_reveal_sequence, "Skip reward reveal sequences", Owner("SkipRevealSequence"), Live,

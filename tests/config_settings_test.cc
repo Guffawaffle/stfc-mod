@@ -529,13 +529,36 @@ int main()
     const auto  normal = Config::Parse(toml::table{}, mode_effective, false);
     Check(normal->patches.eventmilestonehooks && normal->ui.show_event_milestones
               && normal->ui.show_event_bucket_summaries && !normal->ui.show_event_tracker
-              && normal->ui.event_tracker_rows == 3
+              && normal->ui.event_tracker_style == EventTrackerStyle::kCompact && normal->ui.event_tracker_rows == 3
+              && normal->ui.event_tracker_background_opacity == 100 && normal->ui.event_tracker_soonest_first
+              && normal->ui.event_tracker_days == 0 && normal->ui.event_tracker_hide_completed
               && !normal->diagnostics.event_milestones,
           "event progress and group summaries default on while following and logging require opt-in");
     const auto tracking = Config::Parse(toml::table{{"ui", toml::table{{"show_event_tracker", true}}}},
                                         mode_effective, false);
     Check(tracking->ui.show_event_tracker && mode_effective["ui"]["show_event_tracker"].value<bool>() == true,
           "a saved tracker preference overrides the default");
+    const auto check_style = [](const char* name, EventTrackerStyle expected, const char* canonical) {
+      toml::table effective;
+      const auto  parsed =
+          Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_style", name}}}}, effective, false);
+      Check(parsed->ui.event_tracker_style == expected
+                && effective["ui"]["event_tracker_style"].value<std::string>() == canonical,
+            "tracker style reads canonical names and falls back to compact for unknown values");
+    };
+    check_style("compact", EventTrackerStyle::kCompact, "compact");
+    check_style("Detailed", EventTrackerStyle::kDetailed, "detailed");
+    check_style("slim", EventTrackerStyle::kSlim, "slim");
+    check_style("other", EventTrackerStyle::kCompact, "compact");
+    for (const int opacity : {-1, 0, 37, 100, 101}) {
+      toml::table effective;
+      const auto parsed = Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_background_opacity", opacity}}}},
+                                        effective, false);
+      const int  expected = opacity >= 0 && opacity <= 100 ? opacity : 100;
+      Check(parsed->ui.event_tracker_background_opacity == expected
+                && effective["ui"]["event_tracker_background_opacity"].value<int>() == expected,
+            "tracker background opacity accepts whole percentages and falls back to the original style");
+    }
     for (const int rows : {0, 1, 10, 11}) {
       toml::table effective;
       const auto  parsed =
@@ -543,6 +566,14 @@ int main()
       const int expected = rows == 1 || rows == 10 ? rows : 3;
       Check(parsed->ui.event_tracker_rows == expected && effective["ui"]["event_tracker_rows"].value<int>() == expected,
             "tracker page size accepts both endpoints and falls back to three outside the range");
+    }
+    for (const int days : {-1, 0, 7, 365, 366}) {
+      toml::table effective;
+      const auto  parsed =
+          Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_days", days}}}}, effective, false);
+      const int expected = days >= 0 && days <= 365 ? days : 0;
+      Check(parsed->ui.event_tracker_days == expected && effective["ui"]["event_tracker_days"].value<int>() == expected,
+            "tracker accepts 0 through 365 days and falls back to no limit outside the range");
     }
     Check(normal->control.save_settings && mode_effective["control"]["save_settings"].value<bool>() == true,
           "compiled defaults and the effective configuration expose the enabled save preference");
@@ -995,16 +1026,112 @@ int main()
   Enable("EventTracker");
   features.back().frame_ready = false;
   Check(tracker && !tracker->Observe().state.known() && rows && !rows->state().Observe().state.known(),
-        "both map tracker controls require its frame callback");
+        "both HUD tracker controls require its frame callback");
   features.back().frame_ready = true;
-  Check(tracker->Observe().state.known() && tracker->default_value() == false, "ready map tracker defaults off");
+  Check(tracker->Observe().state.known() && tracker->default_value() == false, "ready HUD tracker defaults off");
   Check(rows->minimum() == 1 && rows->maximum() == 10 && rows->Snap(6.7f) == 7
             && rows->state().metadata().timing == ApplyTiming::Live
             && rows->state().SetFromUser(10, rows->state().Observe()).outcome == Outcome::AppliedVerified
             && Config::Get().ui.event_tracker_rows == 10 && !Config::Get().ui.show_event_tracker
             && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 10
             && rows->state().SetFromUser(3, rows->state().Observe()).outcome == Outcome::AppliedVerified,
-        "the live map page slider saves an integer without enabling tracking");
+        "the live HUD page slider saves an integer without enabling tracking");
+  {
+    auto* soonest = Find<BooleanSetting>(catalog, "ui.event_tracker_soonest_first");
+    auto* hide    = Find<BooleanSetting>(catalog, "ui.event_tracker_hide_completed");
+    auto* days    = Find<SliderSetting>(catalog, "ui.event_tracker_days");
+    auto* style   = Find<ChoiceSetting>(catalog, "ui.event_tracker_style");
+    auto* opacity = Find<SliderSetting>(catalog, "ui.event_tracker_background_opacity");
+    Check(soonest && hide && days && days->exact_editor, "all three HUD filters have settings controls");
+    Check(style && !style->multiple() && style->labels() == std::vector<std::string>{"Compact", "Detailed", "Slim"}
+              && style->state().metadata().timing == ApplyTiming::Live,
+          "tracker style offers three live single-choice options");
+    Check(opacity && opacity->exact_editor && opacity->minimum() == 0 && opacity->maximum() == 100
+              && opacity->Snap(36.7f) == 37 && opacity->label() == SliderLabel::Value
+              && opacity->state().metadata().unit == "%" && opacity->state().metadata().timing == ApplyTiming::Live
+              && opacity->exact_editor->default_label() == "100%",
+          "tracker background opacity uses a live whole-percent slider and exact editor");
+    NativeViewState sort_view(*soonest), hide_view(*hide), days_view(*days), style_view(*style, 1);
+    NativeViewState opacity_view(*opacity);
+    const auto      bind = [&] {
+      sort_view.Bind();
+      hide_view.Bind();
+      days_view.Bind();
+      style_view.Bind();
+      opacity_view.Bind();
+    };
+    bind();
+    const auto disabled_revision = style->state().Observe().revision;
+    Check(!style_view.enabled() && style_view.presentation_label().starts_with("<color=#9AAAB4>")
+              && style_view.presentation_label().find("HUD tracker off") != std::string::npos
+              && style_view.Request(true) == Outcome::Rejected,
+          "disabled tracker style choices show the same gray explanation as the HUD filters");
+    Check(!opacity_view.enabled() && !opacity->exact_editor->Read(0).actionable()
+              && opacity_view.presentation_label().find("HUD tracker off") != std::string::npos
+              && opacity_view.Request(0.0f) == Outcome::Rejected,
+          "turning off the tracker disables both ways to edit background opacity");
+    Check(!sort_view.enabled() && !hide_view.enabled() && !days_view.enabled()
+              && !days->exact_editor->Read(0).actionable() && !sort_view.parentChanged()
+              && hide_view.presentation_label().find("HUD tracker off") != std::string::npos,
+          "tracker controls remain visible but disabled while following is off");
+    Check(tracker->SetFromUser(true, tracker->Observe()).outcome == Outcome::AppliedVerified
+              && sort_view.parentChanged() && hide_view.parentChanged()
+              && style->state().Observe().revision != disabled_revision,
+          "enabling tracking requests an in-place refresh of dependent toggles and style choices");
+    bind();
+    Check(style_view.enabled() && style_view.selected() == 0 && style_view.Request(true) == Outcome::AppliedVerified
+              && Config::Get().ui.event_tracker_style == EventTrackerStyle::kDetailed
+              && std::get<std::string>(saved.at("ui.event_tracker_style")) == "detailed",
+          "the rebound tracker style defaults to Compact and saves Detailed immediately");
+    Check(opacity_view.enabled() && opacity_view.number() == 100 && opacity->exact_editor->Read(0).actionable()
+              && opacity_view.Request(-1.0f) == Outcome::Rejected && opacity_view.Request(101.0f) == Outcome::Rejected
+              && opacity_view.Request(0.0f) == Outcome::AppliedVerified
+              && Config::Get().ui.event_tracker_background_opacity == 0
+              && std::get<int64_t>(saved.at("ui.event_tracker_background_opacity")) == 0
+              && opacity->exact_editor->Read(0).value == "0%",
+          "transparent tracker backgrounds save as zero while invalid percentages are rejected");
+    Check(opacity->state().Reset(opacity->state().Observe()).outcome == Outcome::AppliedVerified
+              && Config::Get().ui.event_tracker_background_opacity == 100
+              && std::get<int64_t>(saved.at("ui.event_tracker_background_opacity")) == 100,
+          "resetting tracker opacity restores the original background");
+    opacity_view.Bind();
+    Check(opacity_view.Request(36.7f) == Outcome::AppliedVerified
+              && std::get<int64_t>(saved.at("ui.event_tracker_background_opacity")) == 37
+              && opacity->exact_editor->Read(0).value == "37%",
+          "dragging the opacity slider saves the nearest whole percentage");
+    Check(style->state().Reset(style->state().Observe()).outcome == Outcome::AppliedVerified
+              && Config::Get().ui.event_tracker_style == EventTrackerStyle::kCompact
+              && std::get<std::string>(saved.at("ui.event_tracker_style")) == "compact",
+          "Use Default restores and saves Compact");
+    NativeViewState slim_view(*style, 2);
+    slim_view.Bind();
+    Check(slim_view.Request(true) == Outcome::AppliedVerified
+              && Config::Get().ui.event_tracker_style == EventTrackerStyle::kSlim
+              && std::get<std::string>(saved.at("ui.event_tracker_style")) == "slim",
+          "Slim applies immediately and saves its canonical name");
+    style_view.Bind();
+    Check(sort_view.enabled() && hide_view.enabled() && days_view.enabled() && days->exact_editor->Read(0).actionable()
+              && sort_view.Request(false) == Outcome::AppliedVerified
+              && hide_view.Request(false) == Outcome::AppliedVerified
+              && days_view.Request(7.0f) == Outcome::AppliedVerified
+              && !std::get<bool>(saved.at("ui.event_tracker_soonest_first"))
+              && !std::get<bool>(saved.at("ui.event_tracker_hide_completed"))
+              && std::get<int64_t>(saved.at("ui.event_tracker_days")) == 7,
+          "tracker controls save booleans and an integer day count");
+    Check(tracker->SetFromUser(false, tracker->Observe()).outcome == Outcome::AppliedVerified
+              && sort_view.parentChanged() && hide_view.parentChanged() && hide_view.Request(true) == Outcome::Rejected
+              && days_view.Request(4.0f) == Outcome::Rejected && !Config::Get().ui.event_tracker_hide_completed
+              && style_view.Request(true) == Outcome::Rejected && opacity_view.Request(0.0f) == Outcome::Rejected
+              && Config::Get().ui.event_tracker_background_opacity == 37
+              && Config::Get().ui.event_tracker_style == EventTrackerStyle::kSlim
+              && Config::Get().ui.event_tracker_days == 7,
+          "disabling tracking rejects stale edits and leaves the player's HUD style and filters intact");
+    Config::Get().ui.event_tracker_days = 31;
+    days_view.Bind();
+    Check(!days_view.enabled() && days_view.presentation_label().find("HUD tracker off") != std::string::npos,
+          "a saved exact value above the slider maximum does not suggest editing a disabled control");
+    Config::Get().ui.event_tracker_days = 7;
+  }
   features.pop_back();
   auto* hook_log = Find<BooleanSetting>(catalog, "diagnostics.hook_failures");
   Check(

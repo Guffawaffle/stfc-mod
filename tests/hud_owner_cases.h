@@ -120,6 +120,10 @@ void HudOwnerCases()
   navigation_canvas.visible = false;
   Require(!ScreenManager::RegisteredController<HudNavigationViewController, NavigationViewData>(),
           "hidden native owner never becomes a visible timer owner");
+  Require(
+      ScreenManager::RegisteredController<HudAllianceAndNewsViewController, HudAllianceAndNewsViewControllerContext>()
+          == reinterpret_cast<HudAllianceAndNewsViewController*>(&alliance),
+      "the event tracker can still resolve the upper-right drawer without a visible navigation canvas");
   navigation_canvas.visible = true;
   hud_owner_count_throws    = true;
   Require(!ScreenManager::RegisteredController<HudNavigationViewController, NavigationViewData>(),
