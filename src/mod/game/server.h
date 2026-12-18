@@ -669,6 +669,8 @@ struct EventSchedule : il2cpp::Object {
   { return TryCall<"get_StartTime", DateTime()>(); }
   il2cpp::CallResult<DateTime> TryEndTime()
   { return TryCall<"get_EndTime", DateTime()>(); }
+  il2cpp::CallResult<DateTime> TryExpireTime()
+  { return TryCall<"get_ExpireTime", DateTime()>(); }
   il2cpp::CallResult<bool> TryJoined()
   { return TryCall<"IsJoined", bool()>(); }
 };
@@ -682,6 +684,25 @@ struct EventModel : il2cpp::Object {
 
   std::string ConfigId()
   { return il2cpp::ToUtf8(Get<"ConfigId", Il2CppString*>()); }
+  bool DailyGoal()
+  {
+    const auto daily = TryCall<"get_IsDailyGoalsEvent", bool()>();
+    return daily && daily.value;
+  }
+  il2cpp::CallResult<int64_t> TryEventId()
+  { return TryCall<"get_EventId", int64_t()>(); }
+  il2cpp::CallResult<double> TryCurrentValue()
+  { return TryCall<"get_CurrentValue", double()>(); }
+  il2cpp::CallResult<double> TryMaxValue()
+  { return TryCall<"get_MaxValue", double()>(); }
+  il2cpp::CallResult<bool> TryDailyClaimable()
+  { return TryCall<"get_IsClaimable", bool()>(); }
+  il2cpp::CallResult<int32_t> TryDailyClaimedIndex()
+  {
+    if (!Get<"EntryData", ServerManagedReference*>())
+      return {};
+    return TryCall<"get_LastClaimedRewardIndex", int32_t()>();
+  }
   EventSchedule* Schedule()
   {
     auto* schedule = Get<"RoundSchedule", ServerManagedReference*>();
@@ -718,6 +739,8 @@ struct EventModel : il2cpp::Object {
     const auto visible = TryVisibleMilestones();
     return visible && visible.value;
   }
+  il2cpp::CallResult<bool> TryAllMilestonesClaimed()
+  { return TryCall<"AreAllMilestonesClaimed", bool()>(); }
   EventRank* LocalRank()
   {
     auto* player = Get<"LocalPlayer", ServerManagedReference*>();

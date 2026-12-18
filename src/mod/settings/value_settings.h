@@ -9,12 +9,15 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 
 namespace mod_settings
 {
 enum class Availability { Known, Unavailable, Unsupported };
-enum class UnavailableReason { Retry, OutsideRange, InvalidValue, ProtectionUnavailable, SavingDisabled };
+enum class UnavailableReason { Retry, OutsideRange, InvalidValue, ProtectionUnavailable, SavingDisabled, ParentOff };
+// A dependent control can explain which parent needs enabling, without changing its saved value.
+using ParentOffReason = std::string_view (*)();
 template <typename T> struct ValueReadResult {
   Availability           availability = Availability::Unavailable;
   std::optional<T>       value;
@@ -41,6 +44,7 @@ template <typename T> struct ValueDefinition {
   // Restart-only adapters expose their still-active value independently from
   // the requested value returned by read.
   std::function<std::optional<T>()> active_value;
+  ParentOffReason                   parent_off = nullptr;
 };
 template <typename T> struct ValueSnapshot {
   ValueReadResult<T> state;
@@ -74,6 +78,8 @@ public:
   { return definition_.label; }
   const SettingMetadata& metadata() const
   { return definition_.metadata; }
+  std::string_view parent_off_reason() const
+  { return definition_.parent_off ? definition_.parent_off() : std::string_view{}; }
   const std::optional<T>& default_value() const
   { return definition_.default_value; }
   SaveStatus save_status()
@@ -193,6 +199,8 @@ public:
     ReadResult next;
     try {
       next = definition_.read();
+      if ((next.known() || next.reason == UnavailableReason::OutsideRange) && !parent_off_reason().empty())
+        next = {Availability::Unavailable, {}, 0, UnavailableReason::ParentOff};
     } catch (...) {
       next = {};
     }

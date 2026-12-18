@@ -1,11 +1,124 @@
 // Local fixture: zig c++ -std=c++23 -Isrc/mod tests/event_follow_test.cc -o event_follow_test
 #include "features/event_follow.h"
 #include "features/event_milestones.h"
+#include "features/event_tracker_style.h"
 
+#include <array>
 #include <cassert>
+
+static void CheckTrackerLayouts(int32_t daily_target)
+{
+  using namespace event_tracker;
+  using Style = EventTrackerStyle;
+  assert(PageSize(Style::kDetailed, 10, 10, 720) == 9);
+  assert(PageSize(Style::kCompact, 10, 10, 528) == 10);
+  assert(PageSize(Style::kCompact, 10, 11, 528) == 9);
+  assert(PageSize(Style::kSlim, 3, 8, 500) == 3);
+  assert(PageSize(Style::kSlim, 3, 0, 500) == 0);
+  assert(PageSize(Style::kDetailed, 3, 8, 10) == 1);
+  for (auto style : {Style::kCompact, Style::kDetailed, Style::kSlim}) {
+    for (bool ready : {false, true}) {
+      const auto single = Arrange(style, false, ready, daily_target);
+      for (bool wrap : {false, true}) {
+        const auto layout = Arrange(style, wrap, ready, daily_target);
+        assert(layout.height > 0 && layout.title.width == single.title.width);
+        if (wrap)
+          assert(layout.height > single.height && layout.title.height > single.title.height);
+
+        // Slim trades the count and timer for a single Ready to Claim label.
+        const bool slim = style == Style::kSlim;
+        if (daily_target >= 12000 && !(slim && ready))
+          assert(layout.count.width >= (daily_target >= 1000000 ? 150 : 100));
+        const std::array visible{true, true, !slim || !ready, !slim || ready, !slim || !ready};
+        const std::array cells{layout.type, layout.title, layout.count, layout.points, layout.timer};
+        for (size_t i = 0; i < cells.size(); ++i) {
+          const auto& a = cells[i];
+          if (!visible[i]) {
+            assert(a.width == 0 && a.height == 0);
+            continue;
+          }
+          assert(a.width > 0 && a.height > 0 && a.x >= 0 && a.y >= 0);
+          assert(a.x + a.width <= kWidth && a.y + a.height <= layout.height);
+          for (size_t j = 0; j < i; ++j) {
+            if (!visible[j])
+              continue;
+            const auto& b = cells[j];
+            assert(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
+          }
+        }
+      }
+    }
+  }
+}
+
+static void CheckDailyGoals()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  const auto task   = DailyStanding(2, 5);
+  const auto trials = DailyStanding(0, 75);
+  assert(task && task->reached == 2 && task->total == 5 && task->points_to_next == 3);
+  assert(trials && trials->reached == 0 && trials->total == 75 && trials->points_to_next == 75);
+  assert(!DailyStanding(0, 0) && !DailyStanding(-1, 5) && !DailyStanding(6, 5) && !DailyStanding(0, 0x1p31));
+  assert(!DailyStanding(2.5, 5) && !DailyStanding(0, 75.1) && !DailyStanding(NAN, 2));
+  const auto id = DailyKey("trials");
+  assert(DailyKey("").empty() && id != "trials");
+  Choices choices;
+  choices.SetManual(id, true);
+  Preview drawer;
+  assert(drawer.Plan(Action::ClearBulk, choices).Empty());
+  assert(drawer.Plan(Action::Clear, choices).remove == choices.ids);
+  const auto now   = Clock::now();
+  const auto reset = now + 20h;
+  const auto ready = DailyReward(true, true, false, FinalReward::Pending);
+  assert(ready == FinalReward::Ready);
+  assert(DailyReward(false, true, false, FinalReward::Pending) == FinalReward::Pending);
+  assert(DailyReward(true, false, false, FinalReward::Pending) == FinalReward::Unknown);
+  assert(DailyReward(true, false, true, ready) == ready); // Optimistic bulk update.
+  auto       row = MakeRow("Q's Challenge", "DAILY", {}, 120, ready, {75, 75, 0}, {reset, reset});
+  Round      goal{id, 100, reset, row, -42};
+  std::array rounds{goal, goal};
+  BeginDaily(rounds, id, 100, -42, {75, 75, 0}, now);
+  assert(!ConfirmDaily(rounds, -42, now)); // Ambiguous signed key.
+  rounds[1].daily_event.reset();
+  assert(!ConfirmDaily(rounds, 42, now) && !ConfirmDaily(rounds, -42, reset));
+  assert(ConfirmDaily(rounds, -42, now) && !ConfirmDaily(rounds, -42, now));
+  assert(rounds[1].row.reward == ready && choices.Selected(id));
+  assert(DailyReward(true, true, false, rounds[0].row.reward) == FinalReward::Claimed);
+  MapView view;
+  view.Update(rounds, {true, 1, true}, now);
+  assert(view.rows.size() == 1 && view.rows.front().reward == ready);
+  view.Update(rounds, {true, 1, false}, now);
+  assert(view.rows.size() == 2);
+  view.Update(rounds, {true, 1, false}, reset);
+  assert(view.rows.empty() && choices.Selected(id));
+  goal.start   = 120;
+  goal.expires = reset + 24h;
+  goal.row = MakeRow("Q's Challenge", "DAILY", {}, 140, FinalReward::Pending, *trials, {goal.expires, goal.expires});
+  assert(!ConfirmDaily({&goal, 1}, -42, reset));
+  // A prior-day success has the same signed key, even when the replacement is also ready.
+  goal.row = MakeRow("Q's Challenge", "DAILY", {}, 140, ready, {75, 75, 0}, {goal.expires, goal.expires});
+  BeginDaily({&goal, 1}, id, 100, -42, {75, 75, 0}, reset);
+  assert(!ConfirmDaily({&goal, 1}, -42, reset));
+  // A final request can beat the last score update. A clock outage can prevent a refresh.
+  goal.row =
+      MakeRow("Q's Challenge", "DAILY", {}, 140, FinalReward::Pending, {74, 75, 1}, {goal.expires, goal.expires});
+  BeginDaily({&goal, 1}, id, 120, -42, {74, 75, 1}, reset);
+  BeginDaily({&goal, 1}, id, 120, -42, {5, 5, 0}, reset);
+  assert(!ConfirmDaily({&goal, 1}, -42, reset));
+  BeginDaily({&goal, 1}, id, 120, -42, {75, 75, 0}, reset);
+  assert(goal.row.reached == 74 && goal.row.reward == FinalReward::Pending);
+  assert(ConfirmDaily({&goal, 1}, -42, reset));
+  assert(goal.row.reached == 75 && goal.row.points_to_next == 0 && goal.row.reward == FinalReward::Claimed);
+  choices.SetManual(id, false);
+  assert(!choices.Selected(id));
+}
 
 int main()
 {
+  CheckDailyGoals();
+  for (int32_t target : {0, 5, 75, 12000, 2000000000})
+    CheckTrackerLayouts(target);
   using namespace event_follow;
   const Item sms{"voyage.sms", 100, true, false, "Voyage - SMS", "200 left", {}};
   const Item ams{"voyage.ams", 100, false, false, "Voyage - AMS", "10.4K left", {}};
@@ -132,6 +245,29 @@ int main()
   assert(EventTrack(25) == Track::Pass && EventTrack(26) == Track::PassEvent);
   assert(EventTrack(0) == Track::Milestones && EventTrack(20) == Track::Milestones);
   assert(sms.Label() == "SMS" && ams.Label() == "AMS");
+  assert(sms.Row().type == "SMS" && sms.Row().title == "Voyage" && sms.title == "Voyage - SMS");
+  assert(ams.Row().type == "AMS" && ams.Row().title == "Voyage");
+  assert(pass.Row().type == "PASS" && task.Row().type == "BP" && track.Row().type == "TRACK");
+  assert(unknown.Row().type == "—" && DisplayTitle("Voyage - AMS", unknown.Label()) == "Voyage - AMS");
+  assert(DisplayTitle("Voyage - SMS", pass.Label()) == "Voyage - SMS");
+  // Season Passes shares the saved list with Events, but each drawer sees its own eligible tasks.
+  assert(SeasonTask(EventTrack(26)) && !SeasonTask(EventTrack(25)));
+  Preview season;
+  for (const auto& item : {pass, task, track, unknown, sms, complete})
+    if (SeasonTask(item.track))
+      season.Include(item);
+  season.Finish();
+  assert(season.items.size() == 3 && season.items.front().id == task.id);
+  Choices mixed;
+  mixed.SetManual(ams.id, true);
+  mixed.SetManual(sms.id, true);
+  assert(!Apply(root, season, {Action::All}, 4, mixed));
+  assert(!Apply(season, root, {Action::Toggle, 0}, 4, mixed));
+  assert(Apply(season, season, {Action::All}, 4, mixed));
+  assert((mixed.ids == std::vector<std::string>{ams.id, sms.id, task.id}));
+  assert(mixed.Origin(sms.id) == Source::Manual && mixed.Origin(task.id) == Source::All);
+  assert(Apply(season, season, {Action::Toggle, 0}, 4, mixed));
+  assert((mixed.ids == std::vector<std::string>{ams.id, sms.id}));
   for (const auto& item : {pass, task, track, unknown})
     root.Include(item);
   root.Finish();
@@ -176,4 +312,194 @@ int main()
   assert(single && single->first == 3 && multiple && multiple->first == 2);
   assert(!event_milestones::Resolve(*progress, 0) && !event_milestones::Resolve(*progress, 4));
   assert(!event_milestones::Measure(tiers, -1));
+  constexpr int64_t target[]      = {6};
+  auto              task_progress = event_milestones::Measure(target, 0);
+  assert(task_progress && task_progress->total == 1 && !task_progress->reached && task_progress->points_to_next == 6);
+  task_progress = event_milestones::Measure(target, 6);
+  assert(task_progress && task_progress->reached == 1 && !task_progress->points_to_next);
+  assert(!event_milestones::Measure({}, 0));
+
+  // Neither the score nor a missing Claim button proves a reward was collected.
+  assert(ResolveFinalReward(true, false) == FinalReward::Ready);
+  assert(ResolveFinalReward(false, true) == FinalReward::Claimed);
+  assert(ResolveFinalReward(false, false) == FinalReward::Unknown);
+  assert(ResolveFinalReward(true, true) == FinalReward::Unknown);
+  assert(ResolveFinalReward(false, {}) == FinalReward::Unknown);
+  assert(ResolveFinalReward({}, {}) == FinalReward::Unknown);
+  assert(ResolveFinalReward(true, {}) == FinalReward::Ready);
+
+  // The same active round can appear in two groups with different reward snapshots.
+  auto old         = complete;
+  old.end          = 200;
+  old.reward       = FinalReward::Ready;
+  old.progress     = "Ready to Claim";
+  auto claimed     = old;
+  claimed.reward   = FinalReward::Claimed;
+  claimed.progress = "Complete";
+  for (const bool claimed_first : {true, false}) {
+    Preview grouped;
+    grouped.Include(claimed_first ? claimed : old);
+    grouped.Include(claimed_first ? old : claimed);
+    grouped.Finish();
+    assert(grouped.items.size() == 1 && !grouped.unavailable);
+    assert(grouped.items.front().reward == FinalReward::Claimed && grouped.items.front().progress == "Complete");
+  }
+
+  // A claim period and the next scoring round can both be in a grouped tab on login.
+  auto next     = old;
+  next.start    = old.end;
+  next.end      = 300;
+  next.complete = false;
+  next.reward   = FinalReward::Pending;
+  next.progress = "5 left";
+  for (const bool newest_first : {true, false}) {
+    Preview recurring;
+    recurring.Include(newest_first ? next : old);
+    recurring.Include(newest_first ? old : next);
+    recurring.Finish();
+    assert(recurring.items.size() == 1 && recurring.items.front().start == next.start && !recurring.unavailable);
+  }
+
+  using namespace std::chrono_literals;
+  const auto now = Clock::time_point{} + 500 * 24h;
+  {
+    // A successful popup claim can precede any change to the game's per-tier flags.
+    auto ready      = old;
+    ready.standing  = {4, 4, 0};
+    ready.deadlines = {now + 2h, now + 3h};
+    Round      round{ready.id, ready.start, now + 3h, ready.Row()};
+    const auto claim = FinalClaim::Capture(round, ready.standing);
+    assert(claim && !FinalClaim::Capture(round, {3, 4, 10}) && !FinalClaim::Capture(round, {3, 3, 0}));
+    auto other = round;
+    other.start++;
+    assert(!claim->Confirm(other, now));
+    other    = round;
+    other.id = "different";
+    assert(!claim->Confirm(other, now));
+    assert(!claim->Confirm(round, now + 3h));
+    assert(claim->Confirm(round, now) && !claim->Confirm(round, now));
+    assert(round.row.reward == FinalReward::Claimed && round.expires == now + 2h);
+    MapView view;
+    view.Update({&round, 1}, {true, 0, true}, now);
+    assert(view.rows.empty());
+    view.Update({&round, 1}, {true, 0, false}, now);
+    assert(view.rows.size() == 1 && view.rows[0].reward == FinalReward::Claimed);
+    Observation stale{ready.standing, FinalReward::Ready, ready.deadlines};
+    stale.Reconcile(round, round.start, round.row.end, now, false);
+    assert(stale.reward == FinalReward::Claimed);
+
+    round.row     = ready.Row();
+    round.expires = now + 3h;
+    round.row.scoring_deadline.reset();
+    assert(claim->Confirm(round, now) && round.expires == now && !round.Expired(now));
+    view.Invalidate();
+    view.Update({&round, 1}, {true, 0, false}, now);
+    assert(view.rows.empty());
+  }
+
+  assert(FormatRemaining(-1).empty() && FormatRemaining(0).empty());
+  assert(FormatRemaining(38) == "38s" && FormatRemaining(60) == "1m 00s");
+  assert(FormatRemaining(42 * 60 + 8) == "42m 08s" && FormatRemaining(3600) == "1h 00m");
+  assert(FormatRemaining(9 * 3600 + 15 * 60) == "9h 15m" && FormatRemaining(86400) == "1d 00h");
+  assert(FormatRemaining((2 * 24 + 4) * 3600) == "2d 04h");
+
+  auto timed              = sms;
+  timed.end               = 300;
+  timed.standing          = {1, 3, 200};
+  timed.deadlines.scoring = now + 1s + 1ms;
+  const auto row          = timed.Row();
+  assert(row.end == timed.end && row.progress == timed.progress && row.reached == 1 && row.total == 3
+         && row.points_to_next == 200);
+  assert(RemainingSeconds(row, now) == 2 && RemainingSeconds(row, now + 1s) == 1);
+  assert(RemainingSeconds(row, now + 1s + 1ms) == 0 && RemainingSeconds(row, now + 2s) == 0);
+  assert(RemainingSeconds(sms.Row(), now) == 0);
+  timed.standing.points_to_next = 199;
+  assert(timed.Row() != row && timed.Row().progress == row.progress);
+
+  // A Ready row can be shown until scoring ends without displaying that time as a claim countdown.
+  timed.complete   = true;
+  timed.standing   = {3, 3, 0};
+  timed.progress   = "Ready to Claim";
+  timed.reward     = FinalReward::Ready;
+  const auto ready = timed.Row();
+  assert(timed.deadlines.VisibleUntil(ready.reward) == row.scoring_deadline && RemainingSeconds(ready, now) == 0);
+  timed.deadlines.claim = now + 1h;
+  const auto later      = timed.Row();
+  assert(later != ready && later.end == ready.end && later.progress == ready.progress);
+  assert(timed.deadlines.VisibleUntil(later.reward) == later.claim_deadline
+         && RemainingSeconds(later, now + 2s) == 3598);
+  {
+    // The last score can arrive after the HUD has hidden the unfinished round.
+    const auto hidden_at = timed.deadlines.VisibleUntil(FinalReward::Pending);
+    assert(hidden_at == row.scoring_deadline);
+    Round pending{timed.id, timed.start, *hidden_at, row};
+    pending.row.claim_deadline = later.claim_deadline;
+    MapView view;
+    view.Update(std::span(&pending, 1), {true, 0, true}, now + 2s);
+    assert(view.rows.empty() && !pending.Expired(now + 2s) && pending.Expired(now + 1h));
+    Observation late{timed.standing, FinalReward::Ready, {}};
+    late.Reconcile(pending, timed.start, timed.end, now + 2s, true);
+    assert(late.deadlines.VisibleUntil(late.reward) == later.claim_deadline);
+
+    Round       live{timed.id, timed.start, *later.claim_deadline, later};
+    Observation uncertain{{}, FinalReward::Unknown, {}};
+    uncertain.Reconcile(live, timed.start, timed.end, now + 3s, true);
+    assert(uncertain.reward == FinalReward::Ready && uncertain.standing.reached == 3
+           && uncertain.deadlines.claim == later.claim_deadline);
+    Observation collected{timed.standing, FinalReward::Claimed, {}};
+    collected.Reconcile(live, timed.start, timed.end, now + 4s, true);
+    assert(collected.reward == FinalReward::Claimed && !collected.deadlines.VisibleUntil(collected.reward));
+    live.row.reward = FinalReward::Claimed;
+    for (auto stale : {FinalReward::Unknown, FinalReward::Ready, FinalReward::Pending}) {
+      Observation update{{}, stale, {}};
+      update.Reconcile(live, timed.start, timed.end, now + 5s, true);
+      assert(update.reward == FinalReward::Claimed);
+    }
+    Observation next_round{{}, FinalReward::Pending, {}};
+    next_round.Reconcile(live, timed.end, timed.end + 100, now + 5s, true);
+    assert(next_round.reward == FinalReward::Pending && !next_round.deadlines.claim);
+  }
+  timed.deadlines.scoring.reset();
+  assert(RemainingSeconds(timed.Row(), now + 2s) == 3598 && RemainingSeconds(timed.Row(), now + 1h) == 0);
+
+  std::vector<Round> rounds{{"later", 1, now + 48h + 1s, {"Later", "50 left", 300}},
+                            {"tie1", 1, now + 48h, {"First", "100 left", 200}},
+                            {"tie2", 1, now + 48h - 1ms, {"Second", "1 left", 200}},
+                            {"season", 1, now + 10h, {"Season", "1/1", 100, FinalReward::Unknown}},
+                            {"ready", 1, now + 15 * 24h, {"Reward", "Ready to Claim", 400, FinalReward::Ready}},
+                            {"claimed", 1, now + 2h, {"Done", "Complete", 90, FinalReward::Claimed}},
+                            {"expired", 1, now, {"Expired", "Ready to Claim", 50, FinalReward::Ready}}};
+  MapView            map;
+  MapFilter          filter{true, 2, true};
+  map.Update(rounds, filter, now);
+  assert(map.rows.size() == 4 && map.rows[0].title == "Season" && map.rows[1].title == "First"
+         && map.rows[2].title == "Second" && map.rows[3].title == "Reward");
+  assert(rounds.front().id == "later" && map.next_change == now + 1s);
+  map.Update(rounds, filter, now + 999ms);
+  assert(map.rows.size() == 4);
+  map.Update(rounds, filter, now + 1s);
+  assert(map.rows.size() == 5 && map.rows[3].title == "Later");
+  map.Update(rounds, {false, 0, false}, now + 1s);
+  assert(map.rows.size() == 6 && map.rows.front().title == "Later" && map.rows.back().title == "Done");
+  map.Update(rounds, {true, 0, false}, now + 2h);
+  assert(map.rows.size() == 5 && map.rows.front().title == "Season");
+
+  // A final claim can empty the HUD. It never edits a checkmark or changes how a choice was made.
+  Choices kept{{"season"}, {{"season", Source::All}}};
+  rounds = {{"season", 1, now + 10h, {"Season", "Ready to Claim", 100, FinalReward::Ready}}};
+  map.Invalidate();
+  map.Update(rounds, filter, now);
+  assert(map.rows.size() == 1 && map.rows[0].reward == FinalReward::Ready);
+  rounds[0].row.reward = FinalReward::Claimed;
+  map.Invalidate();
+  map.Update(rounds, filter, now);
+  assert(map.rows.empty() && kept.Selected("season") && kept.Origin("season") == Source::All);
+  rounds = {{"season", 2, now + 72h, {"Season", "6 left", 500}}};
+  map.Invalidate();
+  map.Update(rounds, filter, now);
+  assert(map.rows.empty());
+  map.Update(rounds, filter, now + 24h);
+  assert(map.rows.size() == 1 && map.rows[0].progress == "6 left");
+  map.Update(rounds, filter, now + 72h);
+  assert(map.rows.empty());
 }

@@ -805,6 +805,9 @@ void NativeSettingsFrame()
     const bool cleanup = view->cleanup_pending;
     if (cleanup && !ReleaseBoolean(key))
       continue;
+    // A parent toggle can change a sibling's availability without changing the page's list of rows.
+    if (!cleanup && view->state && view->state->parentChanged())
+      view->rebind_pending = true;
     if (!cleanup && !status_changed && !config_changed && !view->rebind_pending)
       continue;
     if (!widget->Context())

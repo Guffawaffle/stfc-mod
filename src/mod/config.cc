@@ -166,6 +166,12 @@ constexpr Choice<DiplomacyIcons> kDiplomacyIcons[] = {
     {"abaldron", DiplomacyIcons::kAbaldron},
 };
 
+constexpr Choice<EventTrackerStyle> kEventTrackerStyle[] = {
+    {"compact", EventTrackerStyle::kCompact},
+    {"detailed", EventTrackerStyle::kDetailed},
+    {"slim", EventTrackerStyle::kSlim},
+};
+
 constexpr Choice<InstantWarpConfirmation> kInstantWarpConfirmation[] = {
     {"none", InstantWarpConfirmation::kNone},  {"warp", InstantWarpConfirmation::kWarp},
     {"jump", InstantWarpConfirmation::kJump},  {"left", InstantWarpConfirmation::kWarp},
@@ -1131,8 +1137,15 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "show_event_milestones", u.show_event_milestones);
   r.Read("ui", "show_event_bucket_summaries", u.show_event_bucket_summaries);
   r.Read("ui", "show_event_tracker", u.show_event_tracker);
+  r.Choose("ui", "event_tracker_style", u.event_tracker_style, kEventTrackerStyle);
+  r.ReadValid("ui", "event_tracker_background_opacity", u.event_tracker_background_opacity,
+              [](int32_t opacity) { return opacity >= 0 && opacity <= 100; });
   r.ReadValid("ui", "event_tracker_rows", u.event_tracker_rows,
               [](int32_t rows) { return rows >= 1 && rows <= Ui::kMaxEventTrackerRows; });
+  r.Read("ui", "event_tracker_soonest_first", u.event_tracker_soonest_first);
+  r.ReadValid("ui", "event_tracker_days", u.event_tracker_days,
+              [](int32_t days) { return days >= 0 && days <= Ui::kMaxEventTrackerDays; });
+  r.Read("ui", "event_tracker_hide_completed", u.event_tracker_hide_completed);
   r.Read("ui", "reverse_haven_history", u.reverse_haven_history);
   r.Read("ui", "disable_move_keys", u.disable_move_keys);
   r.Read("ui", "disable_toast_banners", u.disable_toast_banners);

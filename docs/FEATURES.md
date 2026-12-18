@@ -76,10 +76,29 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ## Rewards and interface
 
-- To track events on System and Galaxy maps, turn on **Mod Settings → Claims & Confirmations → Follow events on the map**.
-  Choose **Follow Events** on the Events tab or **Follow** on an event card.
-  **After each game restart, open the Events tab once** to load your saved follows. Active events reappear with
-  the latest scores from the game. You don't need to select them again.
+- Turn on **Mod Settings → Claims & Confirmations → Follow events on the HUD**.
+  The tracker appears in System, Galaxy, the station interior and exterior, and Haven. It uses the same
+  HUD scale as the controls in those views.
+  On **Events** or **Season Passes**, choose **Follow Events** or use **Follow** on an active event card.
+  On Season Passes, **Add All** includes unfinished scoring tasks and skips the pass reward tracks.
+  On **Missions → Daily Goals**, check **Follow** below a goal's points award. The HUD shows that goal's
+  progress and time until reset. **Detailed** also shows how much remains. The chest track stays separate.
+  Daily Goals are manual picks. **Clear Bulk** keeps them and **Clear All** forgets them.
+  Under **Tracker style**, **Compact** (the default) shows the event type and title above the milestone count,
+  points to the next milestone and countdown. **Detailed** uses a taller layout like the Faction Store's Favors
+  menu. **Slim** skips the points line to save space.
+  Adjust **Tracker background opacity** to see more of the view behind the panel. Text stays bright.
+  Press **Shift+T** on the HUD to hide the tracker. Press it again to bring it back.
+  Hidden events keep updating and the panel returns on restart. Change the key under
+  **Mod Settings → Shortcuts → Interface Controls → Toggle event tracker**.
+  The tracker shows soonest-ending events first. Ties keep follow order. Switch off **Show events ending soonest first**
+  to return to follow order. **Maximum days remaining** limits the tracker to events ending within that many days.
+  Zero shows all durations. An event enters the window automatically, even if the score hasn't changed.
+  **Ready to Claim** stays visible in green when a final reward is available, even outside the window.
+  **Auto-hide completed tracked events** hides a round once the game confirms collection. It stays checked
+  for the next round. Manage event follows in the drawer and daily follows on their individual rows.
+  **After each restart, visit each tab you use once** to reload your saved picks and scores.
+  After a daily reset, open Daily Goals to pick up returning goals with the same game ID.
 - Skip chest reveals, open bulk gift claims, and leave the section after the supported gift-collection flow.
 - Extend Alliance donations and, on Windows, supported tagged chest-purchase sliders.
 - Limit Daily Goals **Claim All** to selected Federation, Klingon, or Romulan goals. Its toggle can start enabled each session.

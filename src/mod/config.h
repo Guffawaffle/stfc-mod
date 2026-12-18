@@ -6,6 +6,7 @@
 // startup and again whenever the file changes; a few are also toggled at runtime by hotkeys. Everything runs on
 // the game thread except sync, whose workers retain immutable snapshots.
 
+#include "features/event_tracker_style.h"
 #include "features/fleet_notification_types.h"
 #include "features/notification_audio_types.h"
 #include "shortcuts.h"
@@ -339,6 +340,7 @@ public:
 
   struct Ui {
     static constexpr int32_t kMaxEventTrackerRows = 10;
+    static constexpr int32_t kMaxEventTrackerDays = 365;
 
     bool streamer_mode                       = false;
     bool streamer_hide_player_id             = true;
@@ -360,7 +362,14 @@ public:
     bool show_event_milestones           = true;
     bool show_event_bucket_summaries     = true;
     bool show_event_tracker              = false;
-    int32_t event_tracker_rows           = 3;
+
+    EventTrackerStyle event_tracker_style              = EventTrackerStyle::kCompact;
+    int32_t           event_tracker_background_opacity = 100;
+    int32_t           event_tracker_rows               = 3;
+    bool              event_tracker_soonest_first      = true;
+    int32_t           event_tracker_days               = 0;
+    bool              event_tracker_hide_completed     = true;
+
     bool reverse_haven_history           = true;
     bool disable_toast_banners           = false;
     bool disable_move_keys               = false;

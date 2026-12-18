@@ -125,6 +125,9 @@ inline constexpr auto ShortcutCatalog = std::to_array<ShortcutInfo>({
     {Action::kShowSettings, ShortcutGroup::Screens, "Open settings", "Open the game's Settings menu."},
     {Action::kToggleShortcutHints, ShortcutGroup::Interface, "Toggle shortcut hints",
      "Show or hide shortcut keys next to the game's buttons."},
+    {Action::kToggleEventTracker, ShortcutGroup::Interface, "Toggle event tracker",
+     "Hide or show the HUD tracker in System, Galaxy, the station interior and exterior, and Haven. "
+     "Hidden events keep updating. The tracker returns on restart."},
     {Action::kZoomPreset1, ShortcutGroup::Camera, "Use zoom preset 1", kUseZoomShortcutHelp},
     {Action::kZoomPreset2, ShortcutGroup::Camera, "Use zoom preset 2", kUseZoomShortcutHelp},
     {Action::kZoomPreset3, ShortcutGroup::Camera, "Use zoom preset 3", kUseZoomShortcutHelp},

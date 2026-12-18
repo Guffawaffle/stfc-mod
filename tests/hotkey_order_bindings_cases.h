@@ -666,10 +666,57 @@ void SettingsTutorialNativeCases()
   std::cout << "Settings tutorial input: actual dispatcher, binding ownership, normal restore and teardown passed\n";
 }
 
+bool hotkey_tracker_accept   = false;
+int  hotkey_tracker_requests = 0;
+
+void EventTrackerDispatchCases()
+{
+  const auto navigations = screen_actions_navigations;
+  const auto sample      = [] {
+    ++input_frame;
+    unity::Key::Poll();
+    return HandleShortcuts();
+  };
+  hotkey_tracker_accept = true;
+  fleet_native_keys     = {Action::kToggleEventTracker};
+  fleet_native_capture  = true;
+  Require(!sample() && hotkey_tracker_requests == 0, "shortcut capture owns the tracker key");
+  fleet_native_capture                      = false;
+  Config::Get().control.use_scopely_hotkeys = true;
+  Require(!sample() && hotkey_tracker_requests == 0, "native hotkey mode leaves the tracker alone");
+  Config::Get().control.use_scopely_hotkeys = false;
+  Config::Get().control.hotkeys_enabled     = false;
+  Require(!sample() && hotkey_tracker_requests == 0, "disabled mod shortcuts leave the tracker alone");
+  Config::Get().control.hotkeys_enabled = true;
+  has_event_system = has_input_field = input_field_focused = true;
+  selected                                                 = &selected_object;
+  Require(!sample() && hotkey_tracker_requests == 0, "a focused text field owns the tracker key");
+  input_focus_throws = true;
+  Require(!sample() && hotkey_tracker_requests == 0, "unknown focus blocks the tracker shortcut");
+  input_focus_throws     = false;
+  selected               = nullptr;
+  screen_actions_section = SectionID::Chat_Main;
+  Require(!sample() && hotkey_tracker_requests == 0, "full chat does not toggle the tracker");
+  screen_actions_section = SectionID::Navigation_System;
+  fleet_native_keys      = {Action::kToggleEventTracker, Action::kShowAwayTeam};
+  fleet_native_down_keys = fleet_native_keys;
+  Require(sample() && hotkey_tracker_requests == 1 && screen_actions_navigations == navigations,
+          "an accepted tracker shortcut takes precedence over screen navigation");
+  fleet_native_down_keys->clear();
+  Require(!sample() && hotkey_tracker_requests == 1, "holding the tracker key does not toggle twice");
+  fleet_native_down_keys.reset();
+  hotkey_tracker_accept = false;
+  Require(sample() && hotkey_tracker_requests == 2 && screen_actions_navigations == navigations + 1
+              && screen_actions_destination == SectionID::Missions_AwayTeamsList,
+          "a rejected tracker shortcut leaves the next eligible screen shortcut available");
+  fleet_native_keys.clear();
+}
+
 void HotkeyOrderNativeCases()
 {
   ScreenActionsNativeCases("screen-actions-dispatch", [] {
-    hotkeys_installed   = true;
+    hotkeys_installed = true;
+    EventTrackerDispatchCases();
     const auto requests = screen_actions_requests;
     fleet_native_keys   = {Action::kShowShips, Action::kUiScaleUp};
     Require(!HandleShortcuts() && hotkey_order_scale == 1 && screen_actions_requests == requests,
@@ -875,6 +922,13 @@ void InstallKeybindBadges() {}
 bool ToggleKeybindBadges()
 { return false; }
 void HideKeybindBadges() {}
+bool EventTrackerShortcut()
+{
+  if (!Shortcut::IsDown(Action::kToggleEventTracker))
+    return false;
+  ++hotkey_tracker_requests;
+  return hotkey_tracker_accept;
+}
 void OpenChatShortcut() {}
 bool ChatChannelShortcuts()
 { return false; }

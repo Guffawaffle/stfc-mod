@@ -8,31 +8,36 @@ struct TournamentSelectionSectionViewController : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentSelectionSectionViewController">;
 };
 
-struct CarouselData : il2cpp::Object {
+struct ManagedList : il2cpp::Object {
   using Class = il2cpp::Class<"mscorlib", "System.Collections", "IList">;
 };
 using Cards = il2cpp::List<TournamentSelectionCarouselWidgetContext*>;
 
-inline bool IsRoot(TournamentShopContext* context)
+// Claim All provides a list of ITournament. Resolve accessors on the actual list and check each member at use.
+inline il2cpp::List<ServerManagedReference*>* ClaimList(ServerManagedReference* data)
+{ return data && data->Is<ManagedList>() ? reinterpret_cast<il2cpp::List<ServerManagedReference*>*>(data) : nullptr; }
+
+inline TournamentViewTabs RootTab(TournamentShopContext* context)
 {
   // The nested group screen shares the controller. A failed read must never select the zero-valued root view.
   enum class TournamentViewType : int32_t { TournamentGroup = 0 };
   if (!context)
-    return false;
+    return TournamentViewTabs::Unavailable;
   const auto view = context->TryCall<"get_ViewType", TournamentViewType()>();
-  return view && view.value == TournamentViewType::TournamentGroup && context->IsEventsTab();
+  return view && view.value == TournamentViewType::TournamentGroup ? context->FollowTab()
+                                                                   : TournamentViewTabs::Unavailable;
 }
 
 // RefreshCarouselData filters TournamentGroups before handing its full list of contexts to the selectable list.
 // Borrow that list for this call only. Instances would miss the cards outside the scroller's viewport.
-inline Cards* RootCards(TournamentSelectionCarouselWidget* card)
+inline Cards* RootCards(TournamentSelectionCarouselWidget* card, TournamentViewTabs expected)
 {
   if (!unity::Alive(card) || card->klass != TournamentSelectionCarouselWidget::Class::Raw())
     return nullptr;
   auto* canvas  = CanvasController::Of(card);
   auto* context = unity::Alive(canvas) ? canvas->Get<"Context", ServerManagedReference*>() : nullptr;
   auto* hub     = context ? context->As<TournamentShopContext>() : nullptr;
-  if (!IsRoot(hub))
+  if (expected == TournamentViewTabs::Unavailable || RootTab(hub) != expected)
     return nullptr;
   auto* object = canvas->gameObject();
   auto* view =
@@ -40,9 +45,9 @@ inline Cards* RootCards(TournamentSelectionCarouselWidget* card)
   if (!unity::Alive(view) || view->Field<"m_context", TournamentShopContext*>() != hub)
     return nullptr;
   auto* list  = view->Field<"_selectableList", SelectableList*>();
-  auto* data  = unity::Alive(list) ? list->Get<"Data", CarouselData*>() : nullptr;
+  auto* data  = unity::Alive(list) ? list->Get<"Data", ManagedList*>() : nullptr;
   auto* bound = card->Context();
-  if (!data || !data->Is<CarouselData>() || !bound)
+  if (!data || !data->Is<ManagedList>() || !bound)
     return nullptr;
 
   // Data is declared as IList. Verify every entry and require the initiating card to still belong to this list.

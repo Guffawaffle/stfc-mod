@@ -1,10 +1,15 @@
 #pragma once
 
 #include "event_follow_sources.h"
+#include "event_milestones.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <format>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -32,6 +37,268 @@ inline Track EventTrack(int32_t category)
   }
 }
 
+// Season Passes mixes ordinary milestones and pass tasks with the reward tracks themselves.
+inline bool SeasonTask(Track track)
+{ return track == Track::Milestones || track == Track::PassEvent; }
+
+inline std::string_view TrackLabel(Track track, bool solo)
+{
+  switch (track) {
+    case Track::Pass:
+      return "PASS";
+    case Track::PassEvent:
+      return "BP";
+    case Track::Progression:
+      return "TRACK";
+    case Track::Milestones:
+      return solo ? "SMS" : "AMS";
+    default:
+      return "—";
+  }
+}
+
+inline std::string_view DisplayTitle(std::string_view title, std::string_view type)
+{
+  if (type != "SMS" && type != "AMS")
+    return title;
+  const std::string_view suffix = type == "SMS" ? " - SMS" : " - AMS";
+  if (title.size() > suffix.size() && title.ends_with(suffix))
+    title.remove_suffix(suffix.size());
+  return title;
+}
+
+// Reaching the score target and receiving the last reward are separate game observations.
+enum class FinalReward { Pending, Unknown, Ready, Claimed };
+
+inline FinalReward ResolveFinalReward(std::optional<bool> ready, std::optional<bool> claimed)
+{
+  if (ready == true)
+    return claimed == true ? FinalReward::Unknown : FinalReward::Ready;
+  return claimed == true ? FinalReward::Claimed : FinalReward::Unknown;
+}
+
+using Clock = std::chrono::steady_clock;
+struct Deadlines {
+  std::optional<Clock::time_point> scoring, claim;
+
+  std::optional<Clock::time_point> VisibleUntil(FinalReward reward) const
+  { return reward == FinalReward::Ready && claim ? claim : scoring; }
+};
+
+struct MapRow {
+  std::string                      title, progress;
+  int64_t                          end     = 0; // Native deadline, so equal times stay tied across separate card reads.
+  FinalReward                      reward  = FinalReward::Pending;
+  std::string_view                 type    = "—"; // TrackLabel literals only.
+  int32_t                          reached = 0, total = 0;
+  int64_t                          points_to_next = 0;
+  std::optional<Clock::time_point> scoring_deadline{}, claim_deadline{};
+  bool                             operator==(const MapRow&) const = default;
+};
+
+inline MapRow MakeRow(std::string title, std::string_view type, std::string progress, int64_t end, FinalReward reward,
+                      event_milestones::Standing standing, Deadlines deadlines)
+{
+  return {std::move(title),
+          std::move(progress),
+          end,
+          reward,
+          type,
+          standing.reached,
+          standing.total,
+          standing.points_to_next,
+          deadlines.scoring,
+          deadlines.claim};
+}
+
+// Scoring end alone never implies a deadline for collecting the final reward.
+inline int64_t RemainingSeconds(const MapRow& row, Clock::time_point now)
+{
+  const auto& deadline = row.reward == FinalReward::Ready ? row.claim_deadline : row.scoring_deadline;
+  if (!deadline || *deadline <= now)
+    return 0;
+  return std::chrono::ceil<std::chrono::seconds>(*deadline - now).count();
+}
+
+inline std::string FormatRemaining(int64_t seconds)
+{
+  if (seconds <= 0)
+    return {};
+  if (seconds >= 86400)
+    return std::format("{}d {:02}h", seconds / 86400, seconds / 3600 % 24);
+  if (seconds >= 3600)
+    return std::format("{}h {:02}m", seconds / 3600, seconds / 60 % 60);
+  if (seconds >= 60)
+    return std::format("{}m {:02}s", seconds / 60, seconds % 60);
+  return std::format("{}s", seconds);
+}
+
+struct Round {
+  std::string            id;
+  int64_t                start;
+  Clock::time_point      expires;
+  MapRow                 row;
+  std::optional<int64_t> daily_event{}; // Signed notification key, never the saved choice or the round identity.
+  bool                   daily_requested = false;
+
+  // A batched final score can arrive after scoring ends. Keep the identity through the game's
+  // claim window without showing an unfinished row past its scoring deadline.
+  bool Expired(Clock::time_point now) const
+  { return expires <= now && (!row.claim_deadline || *row.claim_deadline <= now); }
+};
+
+// Daily objectives report units directly. Neither the task description nor the points award
+// determines the fraction (e.g. three trials can be worth 75 units).
+inline std::optional<event_milestones::Standing> DailyStanding(double value, double target)
+{
+  if (!(value >= 0 && value <= target && target > 0 && target < 0x1p31) || std::floor(value) != value
+      || std::floor(target) != target)
+    return {};
+  const auto current = static_cast<int32_t>(value);
+  const auto maximum = static_cast<int32_t>(target);
+  return event_milestones::Standing{current, maximum, maximum - current};
+}
+
+inline std::string DailyKey(std::string_view config)
+{ return config.empty() ? std::string{} : std::string("daily:").append(config); }
+
+// The game can mark bulk selections locally before success. Don't hide a known Ready
+// objective on that speculative update. Only a successful claim notification confirms it.
+inline FinalReward DailyReward(bool reached, bool claimable, bool collected, FinalReward prior)
+{
+  if (prior == FinalReward::Claimed)
+    return prior;
+  if (reached && claimable)
+    return FinalReward::Ready;
+  if (prior == FinalReward::Ready)
+    return prior;
+  if (reached && collected)
+    return FinalReward::Claimed;
+  return reached ? FinalReward::Unknown : FinalReward::Pending;
+}
+
+inline void BeginDaily(std::span<Round> events, const std::string& id, int64_t start, int64_t event_id,
+                       event_milestones::Standing requested, Clock::time_point now)
+{
+  if (requested.total <= 0 || requested.reached != requested.total)
+    return;
+  for (auto& round : events) {
+    if (round.daily_event == event_id && round.id == id && round.start == start && !round.Expired(now)
+        && round.row.total == requested.total && round.row.reward != FinalReward::Claimed)
+      round.daily_requested = true;
+  }
+}
+
+inline bool ConfirmDaily(std::span<Round> events, int64_t event_id, Clock::time_point now)
+{
+  Round* match = nullptr;
+  for (auto& round : events) {
+    if (round.daily_event != event_id || round.Expired(now))
+      continue;
+    if (match)
+      return false;
+    match = &round;
+  }
+  if (!match || !match->daily_requested)
+    return false;
+  // The request verified the final fraction. A late score or missing clock can leave
+  // the cached row one update behind when the success notification arrives.
+  match->row.reached        = match->row.total;
+  match->row.points_to_next = 0;
+  match->daily_requested    = false;
+  match->row.reward         = FinalReward::Claimed;
+  return true;
+}
+
+// A claim can finish after the next score or even the next round. Only a final reward in the
+// original request can complete a follow. The saved selection is independent of this occurrence.
+struct FinalClaim {
+  std::string id;
+  int64_t     start;
+  int32_t     total;
+
+  static std::optional<FinalClaim> Capture(const Round& round, event_milestones::Standing requested)
+  {
+    if (round.row.reward != FinalReward::Ready || requested.total <= 0 || requested.reached != requested.total
+        || requested.total != round.row.total)
+      return {};
+    return FinalClaim{round.id, round.start, requested.total};
+  }
+
+  bool Confirm(Round& round, Clock::time_point now) const
+  {
+    if (round.id != id || round.start != start || round.row.total != total || round.row.reward != FinalReward::Ready
+        || round.Expired(now))
+      return false;
+    round.row.reward = FinalReward::Claimed;
+    round.expires    = round.row.scoring_deadline.value_or(now);
+    return true;
+  }
+};
+
+struct Observation {
+  event_milestones::Standing standing;
+  FinalReward                reward;
+  Deadlines                  deadlines;
+
+  // Both card and drawer reads can be older than a score or claim notification for the same round.
+  void Reconcile(const Round& previous, int64_t start, int64_t end, Clock::time_point now, bool expiry_unavailable)
+  {
+    if (previous.start != start || previous.Expired(now))
+      return;
+    const auto& row = previous.row;
+    if (expiry_unavailable && row.end == end && row.claim_deadline && *row.claim_deadline > now)
+      deadlines.claim = row.claim_deadline;
+    if (row.reward == FinalReward::Claimed
+        || (row.reward == FinalReward::Ready && (reward == FinalReward::Unknown || reward == FinalReward::Pending))) {
+      reward   = row.reward;
+      standing = {row.reached, row.total, row.points_to_next};
+    }
+  }
+};
+
+struct MapFilter {
+  bool    soonest_first;
+  int32_t days;
+  bool    hide_completed;
+  bool    operator==(const MapFilter&) const = default;
+};
+
+// Build a display copy only when the inputs change or a round enters the time window.
+// The drawer and card checkboxes always operate on the full set of follows.
+struct MapView {
+  std::vector<MapRow> rows;
+  MapFilter           filter{};
+  Clock::time_point   next_change{};
+
+  void Invalidate()
+  { next_change = Clock::time_point::min(); }
+
+  void Update(std::span<const Round> events, MapFilter options, Clock::time_point now)
+  {
+    if (options == filter && now < next_change)
+      return;
+    filter      = options;
+    next_change = Clock::time_point::max();
+    rows.clear();
+    for (const auto& event : events) {
+      if (event.expires <= now || (filter.hide_completed && event.row.reward == FinalReward::Claimed))
+        continue;
+      if (filter.days > 0 && event.row.reward != FinalReward::Ready) {
+        const auto show_at = event.expires - std::chrono::days(filter.days);
+        if (now < show_at) {
+          next_change = std::min(next_change, show_at);
+          continue;
+        }
+      }
+      next_change = std::min(next_change, event.expires);
+      rows.push_back(event.row);
+    }
+    if (filter.soonest_first)
+      std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.end < b.end; });
+  }
+};
+
 // A preview owns values only. Never keep a borrowed card, event, or carousel list between frames.
 struct Item {
   std::string                           id;
@@ -39,38 +306,27 @@ struct Item {
   bool                                  solo, complete;
   std::string                           title, progress;
   std::chrono::steady_clock::time_point expires;
-  Track                                 track = Track::Milestones;
+  Track                                 track  = Track::Milestones;
+  int64_t                               end    = 0;
+  FinalReward                           reward = FinalReward::Pending;
+  event_milestones::Standing            standing{};
+  Deadlines                             deadlines{};
 
   std::string_view Label() const
-  {
-    switch (track) {
-      case Track::Pass:
-        return "PASS";
-      case Track::PassEvent:
-        return "BP";
-      case Track::Progression:
-        return "TRACK";
-      case Track::Milestones:
-        return solo ? "SMS" : "AMS";
-      default:
-        return "—";
-    }
-  }
+  { return TrackLabel(track, solo); }
+
+  MapRow Row() const
+  { return MakeRow(std::string(DisplayTitle(title, Label())), Label(), progress, end, reward, standing, deadlines); }
 
   bool SameRound(const Item& other) const
   { return id == other.id && start == other.start && solo == other.solo && track == other.track; }
+
+  bool ReplacesReadyRound(const Item& older) const
+  { return older.reward == FinalReward::Ready && older.start > 0 && older.end > older.start && start >= older.end; }
 };
 
 inline std::string_view MenuTitle(const Item& item)
-{
-  if (item.track != Track::Milestones)
-    return item.title;
-  std::string_view       title  = item.title;
-  const std::string_view suffix = item.solo ? " - SMS" : " - AMS";
-  if (title.size() > suffix.size() && title.ends_with(suffix))
-    title.remove_suffix(suffix.size());
-  return title;
-}
+{ return DisplayTitle(item.title, item.Label()); }
 
 enum class Action { None, Close, Solo, Alliance, All, ClearBulk, AskClear, Cancel, Clear, Toggle };
 struct Click {
@@ -111,8 +367,18 @@ struct Preview {
     auto other = std::find_if(items.begin(), items.end(), [&](const auto& x) { return x.id == item.id; });
     if (other == items.end())
       items.push_back(std::move(item));
-    else if (!other->SameRound(item) || other->complete != item.complete || other->title != item.title
-             || other->progress != item.progress)
+    // A previous round can remain claimable after its replacement starts. Show the new round in either order.
+    else if (item.ReplacesReadyRound(*other))
+      *other = std::move(item);
+    else if (other->ReplacesReadyRound(item))
+      return;
+    // During scoring, a collected round stays in the drawer. A stale copy must not discard that confirmation.
+    else if (other->SameRound(item) && other->end == item.end && other->reward != item.reward
+             && (other->reward == FinalReward::Claimed || item.reward == FinalReward::Claimed)) {
+      if (item.reward == FinalReward::Claimed)
+        *other = std::move(item);
+    } else if (!other->SameRound(item) || other->complete != item.complete || other->title != item.title
+               || other->progress != item.progress || other->end != item.end || other->reward != item.reward)
       other->start = 0; // Conflicting observations of the same persistent key. Suppress both.
   }
 

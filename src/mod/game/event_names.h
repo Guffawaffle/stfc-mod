@@ -15,15 +15,13 @@ struct TournamentLocaleSettings : il2cpp::Object {
   { return Get<"EventNameLocale", LocaleTextContext*>(); }
 };
 
-inline std::string EventTrackerTitle(TournamentSelectionCarouselWidget* source, EventModel* event)
+inline std::string EventTrackerTitle(LocaleTextContext* original, EventModel* event)
 {
-  if (!unity::Alive(source) || !event)
+  if (!original || !event)
     return {};
-  auto* locale   = source->Field<"_tournamentLocale", TournamentLocaleSettings*>();
-  auto* original = unity::Alive(locale) ? locale->EventNameLocale() : nullptr;
   auto* id       = event->Get<"ConfigId", Il2CppString*>();
   auto* language = LanguageManager::Existing();
-  if (!original || !id || id->length <= 0 || !unity::Alive(language))
+  if (!id || id->length <= 0 || !unity::Alive(language))
     return {};
 
   // SetEventName uses ConfigId for an individual card. Its context copy shares the template's arrays.
@@ -47,4 +45,10 @@ inline std::string EventTrackerTitle(TournamentSelectionCarouselWidget* source, 
       || title == copy->Identifier() || title == il2cpp::ToUtf8(id))
     return {};
   return title;
+}
+
+inline std::string EventTrackerTitle(TournamentSelectionCarouselWidget* source, EventModel* event)
+{
+  auto* locale = unity::Alive(source) ? source->Field<"_tournamentLocale", TournamentLocaleSettings*>() : nullptr;
+  return unity::Alive(locale) ? EventTrackerTitle(locale->EventNameLocale(), event) : std::string{};
 }

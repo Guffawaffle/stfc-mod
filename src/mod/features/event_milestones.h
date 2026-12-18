@@ -21,7 +21,7 @@ struct Progress : Standing {
 // Cards also show progress toward the first milestone, before there is anything to collect.
 inline std::optional<Standing> Measure(std::span<const int64_t> thresholds, double score)
 {
-  if (thresholds.size() < 2 || !std::in_range<int32_t>(thresholds.size()) || !(score >= 0 && score < 0x1p63))
+  if (thresholds.empty() || !std::in_range<int32_t>(thresholds.size()) || !(score >= 0 && score < 0x1p63))
     return {};
 
   const auto points    = static_cast<int64_t>(score);

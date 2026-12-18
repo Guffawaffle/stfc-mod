@@ -61,6 +61,13 @@ public:
   { return slider_ ? slider_->value().has_value() : value().has_value(); }
   bool enabled() const
   { return known() && (!sliderSetting_ || sliderSetting_->enabled()); }
+  bool parentChanged() const
+  {
+    if (!boolean_ || (!known() && boolean_->unavailableReason() != UnavailableReason::ParentOff))
+      return false;
+    const bool parent_on = boolean_->setting().parent_off_reason().empty();
+    return known() != parent_on;
+  }
   std::string_view disabledReason() const
   { return sliderSetting_ ? std::string_view(sliderSetting_->disabledReason()) : std::string_view{}; }
   std::string_view unavailableReason() const
@@ -78,6 +85,10 @@ public:
         return "Protection unavailable";
       case UnavailableReason::SavingDisabled:
         return "Enable saving for restart-only settings";
+      case UnavailableReason::ParentOff:
+        return boolean_  ? boolean_->setting().parent_off_reason()
+               : choice_ ? choice_->setting().parent_off_reason()
+                         : slider_->setting().parent_off_reason();
       default:
         return "Reopen to retry";
     }
@@ -148,6 +159,10 @@ public:
   std::string presentation_label() const
   {
     auto text = label();
+    if ((boolean_ && boolean_->unavailableReason() == UnavailableReason::ParentOff)
+        || (choice_ && choice_->unavailableReason() == UnavailableReason::ParentOff)
+        || (slider_ && slider_->unavailableReason() == UnavailableReason::ParentOff))
+      return "<color=#9AAAB4>" + text + " — " + std::string(unavailableReason()) + "</color>";
     if (!known())
       text += " — " + std::string(unavailableReason());
     else if (failed())
