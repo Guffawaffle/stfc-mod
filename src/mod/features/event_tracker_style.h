@@ -4,6 +4,7 @@
 #include <cstdint>
 
 enum class EventTrackerStyle { kCompact, kDetailed, kSlim };
+enum class EventTrackerSkin { kDefault, kMjHat };
 
 namespace event_tracker
 {

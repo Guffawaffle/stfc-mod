@@ -1,5 +1,6 @@
 #pragma once
 
+#include "embedded_mj_hat.h"
 #include "features/event_follow.h"
 #include "features/event_tracker_style.h"
 #include "features/navigation_hud.h"
@@ -20,21 +21,68 @@ namespace event_tracker
 {
 using Row = event_follow::MapRow;
 
+// Skins supply paint and artwork. The layout, pagination and hit targets stay the same.
+struct Palette {
+  unity::Color background, border, divider, badge, next, footer;
+  unity::Color description, solo, alliance, other, count, progress, ready, urgent;
+};
+
+constexpr Palette Colors(EventTrackerSkin skin, EventTrackerStyle style)
+{
+  const bool detailed = style == EventTrackerStyle::kDetailed;
+  if (skin == EventTrackerSkin::kMjHat) {
+    constexpr unity::Color copper{1, 0.59f, 0.24f, 1}, violet{0.78f, 0.63f, 1, 1}, bone{0.98f, 0.93f, 0.88f, 1};
+    return {.background  = {0.10f, 0.05f, 0.15f, 0.96f},
+            .border      = {0.47f, 0.24f, 0.62f, 0.69f},
+            .divider     = {0.72f, 0.45f, 0.88f, 0.53f},
+            .badge       = {0.03f, 0.02f, 0.08f, 0.80f},
+            .next        = {0.36f, 0.19f, 0.50f, 1},
+            .footer      = violet,
+            .description = violet,
+            .solo        = copper,
+            .alliance    = {0.88f, 0.73f, 1, 1},
+            .other       = violet,
+            .count       = detailed ? copper : bone,
+            .progress    = bone,
+            .ready       = {0.71f, 1, 0.38f, 1},
+            .urgent      = copper};
+  }
+  constexpr unity::Color cool{0.76f, 0.87f, 0.93f, 1}, amber{1, 0.81f, 0.46f, 1};
+  return {.background = detailed ? unity::Color{0.07f, 0.21f, 0.27f, 0.96f}
+                                 : unity::Color{0.03f, 0.09f, 0.14f, style == EventTrackerStyle::kSlim ? 0.85f : 0.92f},
+          .border     = {0.48f, 0.71f, 0.83f, 0.53f},
+          .divider    = {0.48f, 0.72f, 0.83f, 0.36f},
+          .badge      = {0.02f, 0.07f, 0.11f, 0.80f},
+          .next       = {0.10f, 0.38f, 0.55f, 1},
+          .footer     = {0.96f, 0.99f, 1, 1},
+          .description = cool,
+          .solo        = {0.49f, 0.87f, 1, 1},
+          .alliance    = amber,
+          .other       = {0.82f, 0.72f, 1, 1},
+          .count       = {0.96f, 0.99f, 1, 1},
+          .progress    = cool,
+          .ready       = {0.55f, 1, 0.72f, 1},
+          .urgent      = amber};
+}
+
 // The frame owner supplies current rows. Only the drawer, font and our own UI live here.
 class Hud
 {
 public:
   static constexpr auto kLayoutInterval = std::chrono::milliseconds(250);
 
-  void Show(std::span<const Row> rows, size_t limit, EventTrackerStyle style, int32_t opacity)
+  void Show(std::span<const Row> rows, size_t limit, EventTrackerStyle style, EventTrackerSkin skin, bool artwork,
+            int32_t opacity)
   {
     if (rows.empty() || !limit)
       return Clear();
     const auto now = Clock::now();
     if (!root_ && now < next_layout_)
       return;
-    bool layout = false;
-    if (now >= next_owners_ || style_ != style || count_ != rows.size() || requested_ != limit) {
+    bool       layout  = false;
+    const bool crest   = skin == EventTrackerSkin::kMjHat && artwork;
+    const bool restyle = style_ != style || skin_ != skin || crest_ != crest;
+    if (now >= next_owners_ || restyle || count_ != rows.size() || requested_ != limit) {
       auto  drawer = navigation_hud::FindAllianceDrawer();
       auto  anchor = navigation_hud::FindDrawerAnchor(drawer.Get<HudAllianceAndNewsViewController>());
       auto* parent = anchor.parent.Get<unity::Transform>();
@@ -47,11 +95,14 @@ public:
       const float height    = scale > 0 ? unity::Screen::height() / scale : 0;
       const float available = std::isfinite(height) && height > 0 ? height * 0.48f : 680;
       const auto  per_page  = PageSize(style, limit, rows.size(), available);
-      if (style_ != style || rows.size() != count_ || per_page != lines_.size() || drawer.Get() != drawer_.Get()
+      if (restyle || rows.size() != count_ || per_page != lines_.size() || drawer.Get() != drawer_.Get()
           || parent != parent_.Get()) {
         const auto first = page_ * lines_.size();
         Clear();
         style_  = style;
+        skin_   = skin;
+        crest_  = crest;
+        colors_ = Colors(skin, style);
         drawer_ = std::move(drawer);
         parent_ = std::move(anchor.parent);
         if (!Create(rows.size(), per_page))
@@ -118,7 +169,7 @@ public:
       return Retry(now);
     if (next_ && (!visible_ || page_ != page)) {
       const auto caption = std::format("{}–{} of {}", first + 1, first + shown.size(), count_);
-      if (!footer_.Write(caption))
+      if (!footer_.Write(caption, colors_.footer))
         return Retry(now);
     }
     page_    = page;
@@ -159,8 +210,7 @@ private:
   using Style  = EventTrackerStyle;
   using Align  = unity::TMP_Text::Alignment;
   using Reward = event_follow::FinalReward;
-  static constexpr unity::Color white{0.96f, 0.99f, 1, 1}, cool{0.76f, 0.87f, 0.93f, 1}, green{0.55f, 1, 0.72f, 1},
-      amber{1, 0.81f, 0.46f, 1}, cyan{0.49f, 0.87f, 1, 1}, purple{0.82f, 0.72f, 1, 1};
+  static constexpr unity::Color white{0.96f, 0.99f, 1, 1};
 
   struct Label {
     il2cpp::GcHandle handle;
@@ -253,9 +303,11 @@ private:
     const bool slim_ready = ready && style_ == Style::kSlim;
     if (changed || row.title != line.shown.title) {
       const bool detailed = style_ == Style::kDetailed;
-      const auto color    = row.type == "SMS" ? cyan : row.type == "AMS" ? amber : row.type == "—" ? cool : purple;
-      if (!line.type.Write(detailed ? Description(row.type) : row.type, detailed ? cool : color)
-          || !line.title.Write(row.title))
+      const auto color    = detailed || row.type == "—" ? colors_.description
+                            : row.type == "SMS"         ? colors_.solo
+                            : row.type == "AMS"         ? colors_.alliance
+                                                        : colors_.other;
+      if (!line.type.Write(detailed ? Description(row.type) : row.type, color) || !line.title.Write(row.title))
         return false;
       // Measure localized titles once, after activation, never on a clock tick.
       auto* title = line.title.handle.Get<unity::TextMeshProUGUI>();
@@ -265,7 +317,8 @@ private:
     if (changed || row.reached != line.shown.reached || row.total != line.shown.total
         || row.points_to_next != line.shown.points_to_next) {
       const auto count = slim_ready ? std::string{} : std::format("{}/{}", row.reached, row.total);
-      if (!line.count.Write(count, ready ? green : white) || !line.points.Write(Progress(row), ready ? green : cool))
+      if (!line.count.Write(count, ready ? colors_.ready : colors_.count)
+          || !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
         return false;
     }
     const auto seconds = slim_ready ? 0 : event_follow::RemainingSeconds(row, now);
@@ -273,7 +326,7 @@ private:
       auto time = event_follow::FormatRemaining(seconds);
       if (!time.empty() && style_ == Style::kDetailed)
         time.insert(0, daily ? "Resets in " : ready ? "Claim ends in " : "Ends in ");
-      if ((line.seconds < 0 || line.time != time) && !line.timer.Write(time, seconds < 3600 ? amber : white))
+      if ((line.seconds < 0 || line.time != time) && !line.timer.Write(time, seconds < 3600 ? colors_.urgent : white))
         return false;
       line.seconds = seconds;
       line.time    = std::move(time);
@@ -410,11 +463,9 @@ private:
       return false;
     const bool detailed = style_ == Style::kDetailed;
     const bool slim     = style_ == Style::kSlim;
-    if (divider && !Decoration(rect, "Divider", {0.48f, 0.72f, 0.83f, 0.36f}, nullptr, {10, 0, kWidth - 20, 1}))
+    if (divider && !Decoration(rect, "Divider", colors_.divider, nullptr, {10, 0, kWidth - 20, 1}))
       return false;
-    if (detailed
-        && !Decoration(rect, "Badge", {0.02f, 0.07f, 0.11f, 0.80f}, sprite, Arrange(style_, false, false).count,
-                       &line.badge))
+    if (detailed && !Decoration(rect, "Badge", colors_.badge, sprite, Arrange(style_, false, false).count, &line.badge))
       return false;
     return AddLabel(line.type, "Type", rect, font, slim ? 14 : 16, detailed ? Align::Left : Align::Center)
            && AddLabel(line.title, "Event", rect, font, slim ? 16 : 18, Align::Left, true)
@@ -436,7 +487,7 @@ private:
     il2cpp::GcHandle child;
     auto*            rect  = unity::CreateUiObject("Next", parent, child);
     auto*            owner = child.Get<unity::GameObject>();
-    auto* image = rect && owner ? navigation_hud::AddPanelImage(owner, {0.10f, 0.38f, 0.55f, 1}, sprite) : nullptr;
+    auto*            image = rect && owner ? navigation_hud::AddPanelImage(owner, colors_.next, sprite) : nullptr;
     if (!image || !image->TryCall<"set_raycastTarget", void(bool)>(true))
       return false;
     rect->Place({1, 0}, {1, 0}, {1, 0}, {112, 30}, {-8, 6});
@@ -453,7 +504,7 @@ private:
     return true;
   }
 
-  // Only the two background images fade. Keep text, separators, badges and Next at full contrast.
+  // Keep text, separators, badges and Next at full contrast.
   bool SetBackgroundOpacity(int32_t percent)
   {
     auto* border = border_.Get<unity::Image>();
@@ -461,14 +512,48 @@ private:
     if (!unity::Alive(border) || !unity::Alive(fill))
       return false;
     const float factor = std::clamp(percent, 0, 100) / 100.0f;
-    auto        tint   = style_ == Style::kDetailed ? unity::Color{0.07f, 0.21f, 0.27f, 0.96f}
-                         : style_ == Style::kSlim   ? unity::Color{0.03f, 0.09f, 0.14f, 0.85f}
-                                                    : unity::Color{0.03f, 0.09f, 0.14f, 0.92f};
-    tint.a *= factor;
-    border->SetColor({0.48f, 0.71f, 0.83f, 0.53f * factor});
-    fill->SetColor(tint);
+    auto        fade   = [factor](unity::Color tint) {
+      tint.a *= factor;
+      return tint;
+    };
+    border->SetColor(fade(colors_.border));
+    fill->SetColor(fade(colors_.background));
+    if (auto* trim = trim_.Get<unity::Image>(); unity::Alive(trim))
+      trim->SetColor(fade(colors_.urgent));
     opacity_ = percent;
     return true;
+  }
+
+  // The skin is optional. A missing sprite must never take the tracker down with it.
+  void CreateMjHat(unity::RectTransform* panel, size_t count)
+  {
+    il2cpp::GcHandle child;
+    auto*            rect  = unity::CreateUiObject("CopperTrim", panel, child);
+    auto*            owner = child.Get<unity::GameObject>();
+    if (rect && owner) {
+      trim_ = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(owner, colors_.urgent, nullptr));
+      if (trim_) {
+        rect->Place({0, 1}, {0, 1}, {0, 1}, {120, 2}, {0, 0});
+        owner->SetActive(true);
+      }
+    }
+    if (!crest_)
+      return;
+    // Like the loading screen, reuse the decoded image across panel rebuilds. Unity can unload it on reload.
+    static auto& crest  = *new unity::ImageAsset;
+    auto*        sprite = crest.Load(g_embeddedMjHat, g_embeddedMjHat_SIZE) ? crest.Sprite() : nullptr;
+    if (!unity::Alive(sprite))
+      return;
+    rect        = unity::CreateUiObject("MJ_Hat", panel, child);
+    owner       = child.Get<unity::GameObject>();
+    auto* image = rect && owner ? owner->AddComponent<unity::Image>() : nullptr;
+    if (!image || !image->TryCall<"set_raycastTarget", void(bool)>(false)
+        || !image->TryCall<"set_sprite", void(unity::Sprite*)>(sprite))
+      return;
+    const float size = style_ == Style::kDetailed ? 100.f : style_ == Style::kCompact ? 80.f : 62.f;
+    const float side = count == 1 ? Arrange(style_, false, false).height + 2 * kPadding : size;
+    rect->Place({0, 1}, {0, 1}, {1, 1}, {side, side}, {4, 0});
+    owner->SetActive(true);
   }
 
   bool Create(size_t count, size_t per_page)
@@ -506,6 +591,8 @@ private:
       return false;
     inner->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {-2, -2}, {0, 0});
     fill.Get<unity::GameObject>()->SetActive(true);
+    if (skin_ == EventTrackerSkin::kMjHat)
+      CreateMjHat(rect, count);
     lines_.resize(per_page);
     for (size_t i = 0; i < per_page; ++i)
       if (!CreateLine(lines_[i], rect, font.Get<il2cpp::Object>(), sprite, i > 0))
@@ -516,11 +603,14 @@ private:
     return true;
   }
 
-  il2cpp::GcHandle  drawer_, parent_, root_, rect_, next_, border_, fill_;
+  il2cpp::GcHandle  drawer_, parent_, root_, rect_, next_, border_, fill_, trim_;
   int32_t           opacity_ = -1;
   Label             footer_;
   std::vector<Line> lines_;
   Style             style_ = Style::kCompact;
+  EventTrackerSkin  skin_  = EventTrackerSkin::kDefault;
+  bool              crest_ = false;
+  Palette           colors_{};
   size_t            count_ = 0, page_ = 0, requested_ = 0;
   float             top_ = 0, available_ = 0;
   bool              visible_ = false;

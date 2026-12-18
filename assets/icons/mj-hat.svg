@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 208 208" width="208" height="208">
+  <title>MJ_Hat tracker crest</title>
+  <defs>
+    <radialGradient id="ring">
+      <stop stop-color="#42215e"/>
+      <stop offset="0.79" stop-color="#271538"/>
+      <stop offset="0.93" stop-color="#110c1b"/>
+      <stop offset="0.96" stop-color="#7444a9"/>
+      <stop offset="1" stop-color="#170d24"/>
+    </radialGradient>
+  </defs>
+  <circle cx="104" cy="106" r="80" fill="url(#ring)" stroke="#ff963c" stroke-width="2"/>
+  <g transform="translate(4 12)">
+    <defs>
+      <linearGradient id="mhCopper" x1="0" x2="1" y1="0" y2=".28">
+        <stop stop-color="#ffcd75"/><stop offset=".19" stop-color="#ea7324"/><stop offset=".44" stop-color="#8a300d"/><stop offset=".68" stop-color="#c14811"/><stop offset="1" stop-color="#ffae41"/>
+      </linearGradient>
+      <linearGradient id="mhBone" x1=".05" x2=".65" y1=".35" y2="1">
+        <stop stop-color="#fff4c8"/><stop offset=".27" stop-color="#e4cda9"/><stop offset=".68" stop-color="#cda78c"/><stop offset="1" stop-color="#9c6e81"/>
+      </linearGradient>
+      <linearGradient id="mhLeather" x1=".22" x2=".9" y1=".15" y2=".9">
+        <stop stop-color="#d6681e"/><stop offset=".42" stop-color="#9b3118"/><stop offset="1" stop-color="#4d1b33"/>
+      </linearGradient>
+      <radialGradient id="mhEye">
+        <stop stop-color="#ffffec"/><stop offset=".28" stop-color="#edffc2"/><stop offset=".39" stop-color="#b4ff60"/><stop offset=".62" stop-color="#70ee04" stop-opacity=".47"/><stop offset="1" stop-color="#85ff00" stop-opacity="0"/>
+      </radialGradient>
+      <g id="mhHalf">
+        <path fill="url(#mhLeather)" stroke="#190e1b" stroke-width="3" d="M100 127 70 110 39 135 55 135 33 146 69 161 60 161 100 177Z"/>
+        <path fill="#291736" stroke="#ff9334" stroke-width="1.4" d="M100 158 62 117 47 130 75 153 59 149 97 175"/>
+        <path fill="#482740" stroke="#160f1e" stroke-width="4" d="M103 54 58 59 52 77 59 100 55 106 64 117 71 119 73 139 88 150 100 150"/>
+        <path fill="url(#mhBone)" d="M100 66 59 66 58 83 65 102 60 105 64 112 77 115 79 134 87 141 100 141Z"/>
+        <path fill="#856071" d="m58 77 14 3 5 21 -11 1 14 6 10-3 3 10 -13 4 -3-6 -13-3 -2-4 5-4Z"/>
+        <path fill="#211423" d="M62 84Q63 74 76 79L96 89Q94 109 77 104L69 100Z"/>
+        <path fill="#0c1010" d="M66 84Q73 80 92 91L89 98 76 100 70 96Z"/>
+        <path fill="#fff3c6" d="M63 78 95 85 93 90 77 82 64 83ZM62 106 78 111 74 113 64 110Z"/>
+        <path fill="#291524" d="M99 100 90 114 97 113 100 110Z"/>
+        <path fill="#1d0d1b" d="M77 115 86 120 100 119 100 135 84 132 79 124Z"/>
+        <path fill="#ebd4b3" d="m82 118 4 2 1 5 -4-2Zm6 2 4 1 1 6 -4-1Zm6 1 5-1v7l-4 0Zm-10 5 3 1 1 3 -3-2Zm5 2 4 1v3l-3-1Zm6 1 4-1v5h-4Z"/>
+        <path fill="#784963" d="m79 114 11-6 -6 7 4 2Zm-1 17 9 7 10 3 -7 2 -10-6Z"/>
+        <path fill="#fed686" d="m56 77 3 17 -8-10Zm4 22 -4 7 5 8 -9-7Z"/>
+        <circle cx="80" cy="93" r="15" fill="url(#mhEye)"/>
+        <circle cx="80" cy="93" r="4.5" fill="#f4ffcf"/>
+      </g>
+    </defs>
+    <use href="#mhHalf"/><use href="#mhHalf" transform="translate(200 0) scale(-1 1)"/>
+    <path d="m93 73 7 3 -4 3 7 4 -2 8 6-10 -7-3 7-6" fill="#825258"/>
+    <path d="M100 94 94 106 100 102 106 106Z" fill="#fff1cb"/>
+    <path fill="#f3d4a8" d="M89 138 100 136 110 138 104 143 95 143Z"/>
+    <g transform="rotate(-5 100 61)" stroke-linejoin="round">
+      <path fill="#632312" stroke="#ffae4b" stroke-width="2" d="M4 61Q8 51 61 57L139 56Q196 51 196 59C172 86 126 72 97 72S28 87 4 61Z"/>
+      <path fill="#301124" d="M13 63Q77 52 187 61L163 70Q123 60 98 70L46 70Z"/>
+      <path d="M45 61Q51 24 68 11 77 4 93 11 100 14 109 10 135-2 143 19L156 62Z" fill="url(#mhCopper)" stroke="#ffb043" stroke-width="2"/>
+      <path fill="#692010" d="M63 36Q73 10 89 15L100 20 113 14Q131 6 135 30L114 23 98 30 83 23Z"/>
+      <path d="M54 46Q65 9 80 12L97 19 83 18Q68 22 54 46ZM103 19Q133-1 139 24L129 16 117 16Z" fill="#ffb146"/>
+      <path fill="#c24616" d="m61 43 28-17 -8 16ZM114 23 143 35 128 39Z"/>
+      <path d="M50 45Q102 35 151 46L156 60Q98 50 45 61Z" fill="#221227" stroke="#381423" stroke-width="2"/>
+      <path d="M53 47Q108 39 147 48L150 52Q94 44 51 53Z" fill="#71446f"/>
+      <path d="M6 59Q26 67 59 59T138 59Q170 66 194 57 179 74 141 67 105 60 63 66 22 73 6 59Z" fill="url(#mhCopper)" stroke="#ffae40" stroke-width="1.3"/>
+      <path d="m133 40 8 9 -7 10 -8-10Z" stroke="#ffb948" stroke-width="1.5" fill="#573573"/>
+      <path d="m133 44 4 5 -4 6 -3-6Z" fill="#b4ff60"/>
+    </g>
+  </g>
+</svg>

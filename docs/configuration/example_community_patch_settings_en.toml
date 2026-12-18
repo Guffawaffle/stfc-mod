@@ -1033,8 +1033,9 @@ show_event_bucket_summaries = true
 # Add All SMS, Add All AMS and Add All add unfinished events without changing existing picks.
 # Clear Bulk keeps manual picks. Clear All also forgets saved events outside the current list.
 # On Daily Goals, check Follow below the points award to track individual objectives.
-# Open Daily Goals after reset to reload returning goals. Clear All also forgets daily picks.
-# After each restart, open each tab you use once to load its saved follows.
+# Clear All also forgets daily picks. The tracker checks for returning tasks when a tracked round expires.
+# You can also follow a completed task to track it when it returns.
+# Saved picks load from game data after the HUD settles. Open the relevant tab if a pick is missing.
 # The tracker uses the HUD scale in System, Galaxy, the station interior and exterior, and Haven.
 # It shows active events using the latest scores supplied by the game.
 show_event_tracker = false
@@ -1043,6 +1044,12 @@ show_event_tracker = false
 # "detailed" uses a taller layout like the Favors menu. "slim" omits the points line.
 # All styles show Ready to Claim in green.
 event_tracker_style = "compact"
+
+# Use "default" for the original look or "mj_hat" for MJ_Hat. Both skins work with all three styles.
+event_tracker_skin = "default"
+
+# Set to false to keep the MJ_Hat colors without the portrait. The default skin has no artwork.
+event_tracker_artwork = true
 
 # Set the tracker background opacity from 0 (transparent) to 100 (the style's normal background).
 # Text and controls stay at full brightness.

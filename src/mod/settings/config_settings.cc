@@ -886,8 +886,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Show how many events have rewards ready to claim. Otherwise, show how many joined events "
        "still have milestones left.");
   BOOL("claims", ui, show_event_tracker, "Follow events on the HUD", Owner("EventTracker", true), ReopenView,
-       "Use Follow on event cards or individual Daily Goals. After a restart, open Events, Season Passes or "
-       "Daily Goals to load each tab's saved picks. Reopen Daily Goals after reset. "
+       "Follow events, Season Pass tasks and Daily Goals, even after completion, to track them when they return. "
+       "Saved picks load from game data when the HUD appears. Open the relevant tab if a pick is missing. "
        "Clear Bulk keeps manual picks. Clear All forgets every saved follow.");
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_rows", "Events per HUD page",
               ACCESS(ui, event_tracker_rows), Owner("EventTracker", true), Timing::Live,
@@ -907,6 +907,20 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Compact shows the event type, title, milestones, points and time left. Detailed uses a Favors-style layout. "
       "Slim hides the points line. All styles show Ready to Claim in green.",
       {"Compact", "Detailed", "Slim"}, {"compact", "detailed", "slim"}, tracker_off);
+  Choice(
+      catalog, "community_mod.claims", "ui", "event_tracker_skin", "Tracker skin",
+      int(Defaults().ui.event_tracker_skin), [] { return int(Config::Get().ui.event_tracker_skin); },
+      [](int value) {
+        Config::Get().ui.event_tracker_skin = static_cast<EventTrackerSkin>(value);
+        return true;
+      },
+      Owner("EventTracker", true), Timing::Live,
+      "Change the tracker's appearance while keeping your Compact, Detailed or Slim layout.",
+      {"Default", "MJ_Hat"}, {"default", "mj_hat"}, tracker_off);
+  Boolean(catalog, "community_mod.claims", "ui", "event_tracker_artwork", "Show skin artwork",
+          ACCESS(ui, event_tracker_artwork), Owner("EventTracker", true), Timing::Live,
+          "Turn off to keep the MJ_Hat colors without the portrait. The Default skin has no artwork.", {},
+          UnavailableReason::Retry, tracker_off);
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_background_opacity", "Tracker background opacity",
               ACCESS(ui, event_tracker_background_opacity), Owner("EventTracker", true), Timing::Live,
               "Set the tracker background to 0% for transparent or 100% for the original style. "

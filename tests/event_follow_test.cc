@@ -1,6 +1,7 @@
 // Local fixture: zig c++ -std=c++23 -Isrc/mod tests/event_follow_test.cc -o event_follow_test
 #include "features/event_follow.h"
 #include "features/event_milestones.h"
+#include "features/event_tracker_startup.h"
 #include "features/event_tracker_style.h"
 
 #include <array>
@@ -114,9 +115,78 @@ static void CheckDailyGoals()
   assert(!choices.Selected(id));
 }
 
+static void CheckStartup()
+{
+  using namespace std::chrono_literals;
+  using event_tracker_startup::Gate;
+  Gate gate;
+  auto now = Gate::Clock::time_point{} + 10s;
+  assert(!gate.Ready(now, false, 1));
+  assert(!gate.Ready(now + 1s, true, 1));
+  assert(!gate.Ready(now + 3s, false, 1));
+  assert(!gate.Ready(now + 4s, true, 1));
+  assert(!gate.Ready(now + 7s, true, 2));
+  assert(!gate.Ready(now + 9500ms, true, 2));
+  now += 10s;
+  assert(gate.Ready(now, true, 2));
+  for (int attempt = 1; attempt <= 3; ++attempt) {
+    gate.Finish(now, true);
+    now += 5s * attempt;
+    assert(!gate.Ready(now - 500ms, true, 2));
+    assert(gate.Ready(now, true, 2));
+  }
+  gate.Finish(now, true);
+  assert(!gate.Due(now + 1h));
+  gate = {};
+  assert(!gate.Ready(now, true, 2));
+  assert(gate.Ready(now + 3s, true, 2));
+  gate.Finish(now + 3s, false);
+  assert(!gate.Due(now + 1h));
+}
+
+static void CheckCompletedTasks()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  const auto now = Clock::now();
+  for (const auto track : {Track::Milestones, Track::PassEvent}) {
+    Item done{"returning",          100,       true,          true, "Recurring task", "Complete", now + 2h, track, 200,
+              FinalReward::Claimed, {1, 1, 0}, {now + 2h, {}}};
+    Preview drawer;
+    drawer.Include(done);
+    drawer.Finish();
+    Choices picked;
+    for (const auto action : {Action::Solo, Action::Alliance, Action::All})
+      assert(!Apply(drawer, drawer, {action}, 1, picked));
+    assert(Apply(drawer, drawer, {Action::Toggle, 0}, 1, picked));
+    assert(picked.Selected(done.id) && picked.Origin(done.id) == Source::Manual);
+    assert(!Apply(drawer, drawer, {Action::ClearBulk}, 1, picked));
+
+    // Auto-hide applies to this occurrence. The same saved key can supply a fresh HUD row next time.
+    Round   round{done.id, done.start, done.expires, done.Row()};
+    MapView view;
+    view.Update({&round, 1}, {true, 0, true}, now);
+    assert(view.rows.empty());
+    Item next{done.id,   200,           true, false, done.title, "1 left", now + 5h, track, 300, FinalReward::Pending,
+              {0, 1, 1}, {now + 5h, {}}};
+    Preview live;
+    live.Include(next);
+    live.Finish();
+    assert(!Apply(drawer, live, {Action::Toggle, 0}, 1, picked));
+    assert(picked.Selected(live.items.front().id));
+    round = {next.id, next.start, next.expires, next.Row()};
+    view.Invalidate();
+    view.Update({&round, 1}, {true, 0, true}, now + 2h);
+    assert(view.rows.size() == 1 && view.rows.front().progress == "1 left");
+    assert(Apply(live, live, {Action::Toggle, 0}, 1, picked) && picked.ids.empty());
+  }
+}
+
 int main()
 {
   CheckDailyGoals();
+  CheckStartup();
+  CheckCompletedTasks();
   for (int32_t target : {0, 5, 75, 12000, 2000000000})
     CheckTrackerLayouts(target);
   using namespace event_follow;
@@ -174,7 +244,7 @@ int main()
   assert(!Apply(root, root, {Action::All}, 4, saved));
   assert(Apply(root, root, {Action::Toggle, 0}, 4, saved));
   assert((saved.ids == std::vector<std::string>{"prior", "calendar", "voyage.ams"}));
-  assert(!Apply(root, root, {Action::Toggle, 2}, 4, saved));
+  assert(!Apply(root, root, {Action::Toggle, 2}, 3, saved));
   assert(!Apply(root, root, {Action::Toggle, 4}, 4, saved));
 
   auto changed = root;
@@ -196,19 +266,13 @@ int main()
   std::swap(changed.items[0], changed.items[1]);
   assert(Apply(root, changed, {Action::Toggle, 0}, 4, saved));
   assert(saved.ids.back() == sms.id);
-  saved.ids.push_back(complete.id);
+  assert(Apply(root, root, {Action::Toggle, 2}, 5, saved));
   assert(Apply(root, root, {Action::Toggle, 2}, 5, saved));
   assert(!saved.Selected(complete.id));
-  auto after_uncheck = root;
-  after_uncheck.PruneCompleted(saved);
-  assert(after_uncheck.items.size() == 3 && after_uncheck.items[2].id == direct.id);
-  Choices again{{complete.id}, {}};
-  auto    completed_visible = root;
-  completed_visible.PruneCompleted(again);
-  assert(completed_visible.items.size() == 4);
-  assert(Apply(completed_visible, completed_visible, {Action::Clear}, 5, again));
-  completed_visible.PruneCompleted(again);
-  assert(Apply(completed_visible, after_uncheck, {Action::Alliance}, 5, again));
+  Choices again;
+  assert(Apply(root, root, {Action::Toggle, 2}, 5, again));
+  assert(Apply(root, root, {Action::Clear}, 5, again));
+  assert(Apply(root, root, {Action::Alliance}, 5, again));
   assert(again.ids == std::vector<std::string>{ams.id});
 
   // Older saves and card clicks have no bulk source. Additive shortcuts must not take ownership.

@@ -387,12 +387,6 @@ struct Preview {
     unavailable += std::erase_if(items, [](const auto& x) { return !x.start; });
   }
 
-  // Completed rounds stay in the drawer only while the player can still uncheck them.
-  void PruneCompleted(const Choices& saved)
-  {
-    std::erase_if(items, [&](const auto& item) { return item.complete && !saved.Selected(item.id); });
-  }
-
   struct Changes {
     std::vector<std::string> add, remove;
     Source                   source = Source::Manual;
@@ -420,6 +414,7 @@ struct Preview {
     for (const auto& item : items) {
       const bool matches =
           action == Action::All || (item.track == Track::Milestones && item.solo == (action == Action::Solo));
+      // Completed tasks can be picked by hand for next time. Bulk buttons only add unfinished tasks.
       if (matches && !item.complete && !saved.Selected(item.id))
         result.add.push_back(item.id);
     }
@@ -454,7 +449,7 @@ inline bool Apply(const Preview& shown, const Preview& live, Click click, size_t
     if (match == live.items.end())
       return false;
     const bool on = !choices.Selected(item.id);
-    if (on && (match->complete || choices.ids.size() >= limit))
+    if (on && (match->complete != item.complete || choices.ids.size() >= limit))
       return false;
     choices.SetManual(item.id, on);
     return true;
