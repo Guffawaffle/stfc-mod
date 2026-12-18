@@ -264,10 +264,24 @@ struct MapFilter {
   bool    operator==(const MapFilter&) const = default;
 };
 
+// Sorting, filtering and paging can all move a title. Carry the round with the displayed row.
+struct HudRow : MapRow {
+  std::string id;
+  int64_t     start = 0;
+
+  bool operator==(const HudRow&) const = default;
+
+  bool HasEvent() const
+  { return start > 0 && end > start && !id.empty() && !id.starts_with("daily:") && type != "DAILY"; }
+
+  bool SameEvent(const HudRow& other) const
+  { return start == other.start && end == other.end && id == other.id; }
+};
+
 // Build a display copy only when the inputs change or a round enters the time window.
 // The drawer and card checkboxes always operate on the full set of follows.
 struct MapView {
-  std::vector<MapRow> rows;
+  std::vector<HudRow> rows;
   MapFilter           filter{};
   Clock::time_point   next_change{};
 
@@ -292,7 +306,7 @@ struct MapView {
         }
       }
       next_change = std::min(next_change, event.expires);
-      rows.push_back(event.row);
+      rows.push_back({event.row, event.id, event.start});
     }
     if (filter.soonest_first)
       std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.end < b.end; });
@@ -311,6 +325,7 @@ struct Item {
   FinalReward                           reward = FinalReward::Pending;
   event_milestones::Standing            standing{};
   Deadlines                             deadlines{};
+  bool                                  remove_only = false;
 
   std::string_view Label() const
   { return TrackLabel(track, solo); }
@@ -387,10 +402,10 @@ struct Preview {
     unavailable += std::erase_if(items, [](const auto& x) { return !x.start; });
   }
 
-  // Completed rounds stay in the drawer only while the player can still uncheck them.
-  void PruneCompleted(const Choices& saved)
+  // A claim window can outlive scoring. Keep active completed tasks available for the next round.
+  void PruneUnselected(const Choices& saved)
   {
-    std::erase_if(items, [&](const auto& item) { return item.complete && !saved.Selected(item.id); });
+    std::erase_if(items, [&](const auto& item) { return item.remove_only && !saved.Selected(item.id); });
   }
 
   struct Changes {
@@ -420,6 +435,7 @@ struct Preview {
     for (const auto& item : items) {
       const bool matches =
           action == Action::All || (item.track == Track::Milestones && item.solo == (action == Action::Solo));
+      // Completed tasks can be picked by hand for next time. Bulk buttons only add unfinished tasks.
       if (matches && !item.complete && !saved.Selected(item.id))
         result.add.push_back(item.id);
     }
@@ -454,7 +470,7 @@ inline bool Apply(const Preview& shown, const Preview& live, Click click, size_t
     if (match == live.items.end())
       return false;
     const bool on = !choices.Selected(item.id);
-    if (on && (match->complete || choices.ids.size() >= limit))
+    if (on && (match->remove_only || match->complete != item.complete || choices.ids.size() >= limit))
       return false;
     choices.SetManual(item.id, on);
     return true;

@@ -87,7 +87,12 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Under **Tracker style**, **Compact** (the default) shows the event type and title above the milestone count,
   points to the next milestone and countdown. **Detailed** uses a taller layout like the Faction Store's Favors
   menu. **Slim** skips the points line to save space.
+  Under **Tracker skin**, choose **Default** or **MJ_Hat**. Both skins work with all three styles.
+  Turn off **Show skin artwork** to keep the **MJ_Hat** colors without the portrait. **Default** has no artwork.
   Adjust **Tracker background opacity** to see more of the view behind the panel. Text stays bright.
+  To see what earns points, hold **Ctrl** on Windows or **Command** on Mac until the event rows brighten.
+  Click a highlighted row to see the game's scoring tooltip without opening Events. The tooltip needs
+  scoring objectives for the current round. Daily Goals don't use this shortcut.
   Press **Shift+T** on the HUD to hide the tracker. Press it again to bring it back.
   Hidden events keep updating and the panel returns on restart. Change the key under
   **Mod Settings → Shortcuts → Interface Controls → Toggle event tracker**.
@@ -97,8 +102,11 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Ready to Claim** stays visible in green when a final reward is available, even outside the window.
   **Auto-hide completed tracked events** hides a round once the game confirms collection. It stays checked
   for the next round. Manage event follows in the drawer and daily follows on their individual rows.
-  **After each restart, visit each tab you use once** to reload your saved picks and scores.
-  After a daily reset, open Daily Goals to pick up returning goals with the same game ID.
+  You can also check **Follow** on a completed task while its event is active. **Add All SMS**, **Add All AMS**
+  and **Add All** still skip completed tasks.
+  After startup, the tracker waits for the HUD to settle, then looks for your saved picks in the game's data.
+  It checks again when a tracked round expires. If a pick is missing, open **Events**, **Season Passes** or
+  **Daily Goals**. A returning task needs the same game ID to match your saved choice.
 - Skip chest reveals, open bulk gift claims, and leave the section after the supported gift-collection flow.
 - Extend Alliance donations and, on Windows, supported tagged chest-purchase sliders.
 - Limit Daily Goals **Claim All** to selected Federation, Klingon, or Romulan goals. Its toggle can start enabled each session.

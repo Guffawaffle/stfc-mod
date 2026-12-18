@@ -172,6 +172,11 @@ constexpr Choice<EventTrackerStyle> kEventTrackerStyle[] = {
     {"slim", EventTrackerStyle::kSlim},
 };
 
+constexpr Choice<EventTrackerSkin> kEventTrackerSkin[] = {
+    {"default", EventTrackerSkin::kDefault},
+    {"mj_hat", EventTrackerSkin::kMjHat},
+};
+
 constexpr Choice<InstantWarpConfirmation> kInstantWarpConfirmation[] = {
     {"none", InstantWarpConfirmation::kNone},  {"warp", InstantWarpConfirmation::kWarp},
     {"jump", InstantWarpConfirmation::kJump},  {"left", InstantWarpConfirmation::kWarp},
@@ -1138,6 +1143,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "show_event_bucket_summaries", u.show_event_bucket_summaries);
   r.Read("ui", "show_event_tracker", u.show_event_tracker);
   r.Choose("ui", "event_tracker_style", u.event_tracker_style, kEventTrackerStyle);
+  r.Choose("ui", "event_tracker_skin", u.event_tracker_skin, kEventTrackerSkin);
+  r.Read("ui", "event_tracker_artwork", u.event_tracker_artwork);
   r.ReadValid("ui", "event_tracker_background_opacity", u.event_tracker_background_opacity,
               [](int32_t opacity) { return opacity >= 0 && opacity <= 100; });
   r.ReadValid("ui", "event_tracker_rows", u.event_tracker_rows,
