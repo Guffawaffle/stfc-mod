@@ -134,7 +134,7 @@ jobs:
             }
             "path=$root" >> $env:GITHUB_OUTPUT
           }
-      - name: Build and test
+      - name: Build
         if: needs.scope.outputs.mode == 'native'
         id: build_identity
         shell: pwsh
@@ -144,12 +144,24 @@ jobs:
           "run_attempt=${{ github.run_attempt }}" >> $env:GITHUB_OUTPUT
           $sysrootArgs = @()
           if ($env:STFC_WINDOWS_MSVC_SYSROOT) { $sysrootArgs += "-Dmsvc-sysroot=$env:STFC_WINDOWS_MSVC_SYSROOT" }
-          python scripts/ci-build-retry.py --prefetch -- zig build install test-toolchains test-codegen test-deps test-il2cpp test-mod test-sync test-spud `
-            -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast -Dtest-optimize=Debug `
+          python scripts/ci-build-retry.py --prefetch -- zig build install `
+            -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast `
             "-Dstfc_source_state_id=git:${{ github.sha }}" `
             "-Dstfc_base_commit=${{ github.sha }}" `
             "-Dstfc_build_invocation_id=github:${{ github.run_id }}:${{ github.run_attempt }}:windows" `
             -Dstfc_build_channel=ci -Dprofiles=${{ github.repository == 'Guffawaffle/stfc-mod' }} @sysrootArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test
+        if: needs.scope.outputs.mode == 'native'
+        shell: pwsh
+        env:
+          STFC_WINDOWS_MSVC_SYSROOT: ${{ steps.windows_sysroot.outputs.path }}
+        run: |
+          $sysrootArgs = @()
+          if ($env:STFC_WINDOWS_MSVC_SYSROOT) { $sysrootArgs += "-Dmsvc-sysroot=$env:STFC_WINDOWS_MSVC_SYSROOT" }
+          python scripts/ci-build-retry.py --prefetch -- zig build test-toolchains test-codegen test-deps test-il2cpp test-mod test-sync test-spud `
+            -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast -Dtest-optimize=Debug `
+            -Dprofiles=${{ github.repository == 'Guffawaffle/stfc-mod' }} @sysrootArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify proxy binary contract
         if: needs.scope.outputs.mode == 'native'
@@ -311,17 +323,23 @@ jobs:
       - name: Stamp commit hash
         if: needs.scope.outputs.mode == 'native'
         run: python3 scripts/stamp-version-hash.py "${{ github.sha }}"
-      - name: Build and test
+      - name: Build
         if: needs.scope.outputs.mode == 'native'
         run: |
-          python3 scripts/ci-build-retry.py --prefetch -- zig build install launcher test-toolchains test-codegen test-deps test-il2cpp test-mod ${{ matrix.tests }} \
-            -Dtarget=${{ matrix.target }} -Doptimize=ReleaseFast -Dtest-optimize=Debug --summary all \
+          python3 scripts/ci-build-retry.py --prefetch -- zig build install launcher \
+            -Dtarget=${{ matrix.target }} -Doptimize=ReleaseFast --summary all \
             -Dprofiles=${{ github.repository == 'Guffawaffle/stfc-mod' }} \
             -Dlauncher_channel=ci \
             -Dlauncher_source=${{ github.sha }} \
             -Dlauncher_run_id=${{ github.run_id }} \
             -Dlauncher_run_number=${{ github.run_number }} \
             -Dlauncher_run_attempt=${{ github.run_attempt }}
+      - name: Test
+        if: needs.scope.outputs.mode == 'native'
+        run: |
+          python3 scripts/ci-build-retry.py --prefetch -- zig build test-toolchains test-codegen test-deps test-il2cpp test-mod ${{ matrix.tests }} \
+            -Dtarget=${{ matrix.target }} -Doptimize=ReleaseFast -Dtest-optimize=Debug --summary all \
+            -Dprofiles=${{ github.repository == 'Guffawaffle/stfc-mod' }}
       - name: Verify launcher version identity
         if: needs.scope.outputs.mode == 'native'
         run: python3 scripts/verify-version-substitution.py --channel ci --source "${{ github.sha }}"
