@@ -14,6 +14,10 @@ struct DailyGoal : il2cpp::Object {
   { return Field<"_factionPointRewards", il2cpp::List<InventoryItem*>*>(); }
 };
 
+struct TournamentService : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Content", "TournamentService">;
+};
+
 struct MissionsLocaleSettings : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Missions", "MissionsLocaleSettings">;
 };

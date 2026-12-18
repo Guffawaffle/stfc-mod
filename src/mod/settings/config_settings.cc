@@ -886,10 +886,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Show how many events have rewards ready to claim. Otherwise, show how many joined events "
        "still have milestones left.");
   BOOL("claims", ui, show_event_tracker, "Follow events on the HUD", Owner("EventTracker", true), ReopenView,
-       "Track events in System, Galaxy, the station interior and exterior, and Haven. "
-       "After each restart, open Events or Season Passes to load that tab's saved follows. "
-       "Use Follow Events or Follow on a card. Bulk actions add unfinished events. Clear Bulk keeps manual picks. "
-       "Clear All forgets every saved follow.");
+       "Use Follow on event cards or individual Daily Goals. After a restart, open Events, Season Passes or "
+       "Daily Goals to load each tab's saved picks. Reopen Daily Goals after reset. "
+       "Clear Bulk keeps manual picks. Clear All forgets every saved follow.");
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_rows", "Events per HUD page",
               ACCESS(ui, event_tracker_rows), Owner("EventTracker", true), Timing::Live,
               "Choose how many followed events to show at once on the HUD. Use Next for the rest.", "events", 1,

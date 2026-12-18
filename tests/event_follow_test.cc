@@ -78,6 +78,7 @@ static void CheckDailyGoals()
   auto       row = MakeRow("Q's Challenge", "DAILY", {}, 120, ready, {75, 75, 0}, {reset, reset});
   Round      goal{id, 100, reset, row, -42};
   std::array rounds{goal, goal};
+  BeginDaily(rounds, id, 100, -42, now);
   assert(!ConfirmDaily(rounds, -42, now)); // Ambiguous signed key.
   rounds[1].daily_event.reset();
   assert(!ConfirmDaily(rounds, 42, now) && !ConfirmDaily(rounds, -42, reset));
@@ -95,6 +96,12 @@ static void CheckDailyGoals()
   goal.expires = reset + 24h;
   goal.row = MakeRow("Q's Challenge", "DAILY", {}, 140, FinalReward::Pending, *trials, {goal.expires, goal.expires});
   assert(!ConfirmDaily({&goal, 1}, -42, reset));
+  // A prior-day success has the same signed key, even when the replacement is also ready.
+  goal.row = MakeRow("Q's Challenge", "DAILY", {}, 140, ready, {75, 75, 0}, {goal.expires, goal.expires});
+  BeginDaily({&goal, 1}, id, 100, -42, reset);
+  assert(!ConfirmDaily({&goal, 1}, -42, reset));
+  BeginDaily({&goal, 1}, id, 120, -42, reset);
+  assert(ConfirmDaily({&goal, 1}, -42, reset));
   choices.SetManual(id, false);
   assert(!choices.Selected(id));
 }

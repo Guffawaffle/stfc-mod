@@ -139,6 +139,7 @@ struct Round {
   Clock::time_point      expires;
   MapRow                 row;
   std::optional<int64_t> daily_event{}; // Signed notification key, never the saved choice or the round identity.
+  bool                   daily_requested = false;
 
   // A batched final score can arrive after scoring ends. Keep the identity through the game's
   // claim window without showing an unfinished row past its scoring deadline.
@@ -176,6 +177,16 @@ inline FinalReward DailyReward(bool reached, bool claimable, bool collected, Fin
   return reached ? FinalReward::Unknown : FinalReward::Pending;
 }
 
+inline void BeginDaily(std::span<Round> events, const std::string& id, int64_t start, int64_t event_id,
+                       Clock::time_point now)
+{
+  for (auto& round : events) {
+    if (round.daily_event == event_id && round.id == id && round.start == start && !round.Expired(now)
+        && round.row.reward != FinalReward::Claimed)
+      round.daily_requested = true;
+  }
+}
+
 inline bool ConfirmDaily(std::span<Round> events, int64_t event_id, Clock::time_point now)
 {
   Round* match = nullptr;
@@ -186,9 +197,10 @@ inline bool ConfirmDaily(std::span<Round> events, int64_t event_id, Clock::time_
       return false;
     match = &round;
   }
-  if (!match || match->row.reward != FinalReward::Ready || match->row.reached != match->row.total)
+  if (!match || !match->daily_requested || match->row.reached != match->row.total)
     return false;
-  match->row.reward = FinalReward::Claimed;
+  match->daily_requested = false;
+  match->row.reward      = FinalReward::Claimed;
   return true;
 }
 

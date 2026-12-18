@@ -672,11 +672,8 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   return true;
 }
 
-void VisitTrackerRewards(GenericRewardContext* context, auto visit)
+void VisitRewardModels(ServerManagedReference* data, auto visit)
 {
-  if (!context || event_tracker_state.events.empty() || !unity::Alive(context->TournamentOwner()))
-    return;
-  auto* data = context->ClaimData();
   if (!data)
     return;
   if (auto* event = data->As<EventModel>()) {
@@ -689,6 +686,12 @@ void VisitTrackerRewards(GenericRewardContext* context, auto visit)
         visit(member);
     }
   }
+}
+
+void VisitTrackerRewards(GenericRewardContext* context, auto visit)
+{
+  if (context && !event_tracker_state.events.empty() && unity::Alive(context->TournamentOwner()))
+    VisitRewardModels(context->ClaimData(), visit);
 }
 
 // Opening or dismissing a popup can refresh scores but does not confirm collection.
@@ -945,12 +948,13 @@ bool UpdateDaily(EventModel* event, LocaleTextContext* title_template = nullptr,
   auto title = known ? found->row.title : EventTrackerTitle(title_template, event);
   if (title.empty())
     return false;
-  const auto prior = known ? found->row.reward : FinalReward::Pending;
-  const auto reward =
-      event_follow::DailyReward(standing->reached == standing->total, ready.value, claimed.value == 0, prior);
-  auto row =
+  const bool pending = known && found->daily_requested;
+  const auto prior   = known ? found->row.reward : FinalReward::Pending;
+  const auto reward  = event_follow::DailyReward(standing->reached == standing->total, ready.value,
+                                                 claimed.value == 0 && !pending, prior);
+  auto       row =
       event_follow::MakeRow(std::move(title), "DAILY", {}, end.value.Ticks(), reward, *standing, {expiry, expiry});
-  if (!tracker.SetRound({id, start.value.Ticks(), *expiry, std::move(row), key.value}))
+  if (!tracker.SetRound({id, start.value.Ticks(), *expiry, std::move(row), key.value, pending}))
     return false;
   tracker.map.Invalidate();
   return true;
@@ -1567,6 +1571,47 @@ void TournamentsEventContainer_AddToClaimableTournamentReward_Hook(auto original
     UpdateDaily(event);
 }
 
+// The success notification carries only a hash of the configuration. A recurring goal
+// reuses it, so associate the outgoing request with the specific tracked round first.
+void ObserveDailyRequest(ServerManagedReference* data)
+{
+  auto& tracker = event_tracker_state;
+  if (!data || std::this_thread::get_id() != milestone_game_thread || ModSessionSuspended()
+      || !Config::Get().ui.show_event_tracker || tracker.events.empty())
+    return;
+  VisitRewardModels(data, [&](EventModel* event) {
+    if (!event || !event->DailyGoal())
+      return;
+    auto* schedule = event->Schedule();
+    if (!schedule)
+      return;
+    const auto start  = schedule->TryStartTime();
+    const auto key    = event->TryEventId();
+    const auto value  = event->TryCurrentValue();
+    const auto target = event->TryMaxValue();
+    if (!start || !key || !value || !target || !(target.value > 0 && value.value == target.value))
+      return;
+    event_follow::BeginDaily(tracker.events, event_follow::DailyKey(event->ConfigId()), start.value.Ticks(), key.value,
+                             EventClock::now());
+    // A final score and its claim can precede the normal score notification.
+    UpdateDaily(event);
+  });
+}
+
+void TournamentService_ClaimTournamentReward_Hook(auto original, TournamentService* _this,
+                                                  ServerManagedReference* event, ServerManagedReference* callbacks)
+{
+  ObserveDailyRequest(event);
+  original(_this, event, callbacks);
+}
+
+void TournamentService_ClaimTournamentsReward_Hook(auto original, TournamentService* _this,
+                                                   ServerManagedReference* events, ServerManagedReference* callbacks)
+{
+  ObserveDailyRequest(events);
+  original(_this, events, callbacks);
+}
+
 // Both single and bulk reward success callbacks post this notification. The Claim All
 // button itself calls MarkClaimed optimistically, before the request has succeeded.
 void TournamentsEventContainer_AddToClaimedRewardEvent_Hook(auto original, TournamentsEventContainer* _this,
@@ -1592,7 +1637,15 @@ bool InstallDailyGoalTracker()
       || release.Info()->klass != Row::Raw() || !ready || ready.Info()->klass != Container::Raw() || !claimed
       || claimed.Info()->klass != Container::Raw())
     return false;
+  using Service     = TournamentService::Class;
+  using Claim       = void(ServerManagedReference*, ServerManagedReference*);
+  const auto single = Service::Method<Claim>("ClaimTournamentReward");
+  const auto bulk   = Service::Method<Claim>("ClaimTournamentsReward");
+  if (!single || single.Info()->klass != Service::Raw() || !bulk || bulk.Info()->klass != Service::Raw())
+    return false;
   il2cpp::HookSet hooks("DailyGoalTracker");
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(single), TournamentService_ClaimTournamentReward_Hook);
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(bulk), TournamentService_ClaimTournamentsReward_Hook);
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(bind), MissionDailyWidget_SetWidgetData_Hook);
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(clear), MissionDailyWidget_ClearWidgetData_Hook);
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(release), MissionDailyWidget_OnAboutToReleaseContext_Hook);
