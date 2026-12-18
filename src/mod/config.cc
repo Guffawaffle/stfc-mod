@@ -1153,6 +1153,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.ReadValid("ui", "event_tracker_days", u.event_tracker_days,
               [](int32_t days) { return days >= 0 && days <= Ui::kMaxEventTrackerDays; });
   r.Read("ui", "event_tracker_hide_completed", u.event_tracker_hide_completed);
+  r.Read("ui", "event_tracker_alliance_task", u.event_tracker_alliance_task);
   r.Read("ui", "reverse_haven_history", u.reverse_haven_history);
   r.Read("ui", "disable_move_keys", u.disable_move_keys);
   r.Read("ui", "disable_toast_banners", u.disable_toast_banners);

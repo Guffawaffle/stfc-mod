@@ -385,6 +385,8 @@ private:
       return "Progression";
     if (type == "DAILY")
       return "Daily goal";
+    if (type == "AT")
+      return "Alliance Tournament";
     return "Milestone";
   }
 
@@ -396,6 +398,9 @@ private:
       return {};
     if (row.reward == Reward::Claimed)
       return "Complete";
+    if (row.type == "AT")
+      return row.reached >= row.total ? "Target reached"
+                                      : fmt::format("{} pts left", fmt::group_digits(row.points_to_next));
     if (row.type == "DAILY")
       return row.reached >= row.total ? "Goal reached"
                                       : fmt::format("{} remaining", fmt::group_digits(row.points_to_next));
@@ -409,8 +414,9 @@ private:
   {
     const bool ready      = row.reward == Reward::Ready;
     const bool daily      = row.type == "DAILY";
+    const bool task       = daily || row.type == "AT";
     const bool changed    = line.seconds < 0 || line.shown.reward != row.reward || row.type != line.shown.type
-                            || (daily && row.total != line.shown.total);
+                            || (task && row.total != line.shown.total);
     const bool slim_ready = ready && style_ == Style::kSlim;
     if (changed || row.title != line.shown.title) {
       const bool detailed = style_ == Style::kDetailed;
@@ -422,7 +428,7 @@ private:
         return false;
       // Measure localized titles once, after activation, never on a clock tick.
       auto* title = line.title.handle.Get<unity::TextMeshProUGUI>();
-      line.wrap   = title->preferredWidth() > Arrange(style_, false, ready, daily ? row.total : 0).title.width;
+      line.wrap   = title->preferredWidth() > Arrange(style_, false, ready, task ? row.total : 0).title.width;
       layout      = true;
     }
     if (changed || row.reached != line.shown.reached || row.total != line.shown.total
@@ -480,7 +486,7 @@ private:
       for (size_t i = 0; i < shown; ++i) {
         const auto& line   = lines_[i];
         const bool  ready  = line.shown.reward == Reward::Ready;
-        const auto  target = line.shown.type == "DAILY" ? line.shown.total : 0;
+        const auto  target = line.shown.type == "DAILY" || line.shown.type == "AT" ? line.shown.total : 0;
         const auto  tall   = Arrange(style_, true, ready, target);
         const bool  wrap =
             line.wrap && offset + tall.height + normal * (shown - i - 1) + footer + kPadding <= available_;

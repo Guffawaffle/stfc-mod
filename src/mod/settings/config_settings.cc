@@ -896,6 +896,11 @@ void RegisterConfigSettings(PageCatalog& catalog)
   const auto tracker_off = []() -> std::string_view {
     return Config::Get().ui.show_event_tracker ? "" : "HUD tracker off";
   };
+  Boolean(catalog, "community_mod.claims", "ui", "event_tracker_alliance_task", "Auto-follow Alliance Tournament task",
+          ACCESS(ui, event_tracker_alliance_task), Owner("EventTracker", true), Timing::Live,
+          "Show your active task and its score on the HUD. Starting another task replaces it. "
+          "Browsing tasks and clearing saved follows leave this automatic row alone.",
+          {}, UnavailableReason::Retry, tracker_off);
   Choice(
       catalog, "community_mod.claims", "ui", "event_tracker_style", "Tracker style",
       int(Defaults().ui.event_tracker_style), [] { return int(Config::Get().ui.event_tracker_style); },

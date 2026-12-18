@@ -84,6 +84,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   On **Missions → Daily Goals**, check **Follow** below a goal's points award. The HUD shows that goal's
   progress and time until reset. **Detailed** also shows how much remains. The chest track stays separate.
   Daily Goals are manual picks. **Clear Bulk** keeps them and **Clear All** forgets them.
+  Turn on **Auto-follow Alliance Tournament task** to see your active task's score and target on the HUD.
+  Starting a different task replaces the row. Browsing tasks leaves it alone. If the task is missing after
+  login, open **Alliance Tournaments → Alliance Tasks** once. **Clear All** only affects saved picks.
   Under **Tracker style**, **Compact** (the default) shows the event type and title above the milestone count,
   points to the next milestone and countdown. **Detailed** uses a taller layout like the Faction Store's Favors
   menu. **Slim** skips the points line to save space.

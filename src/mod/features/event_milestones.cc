@@ -1,7 +1,7 @@
 // Event progress on Milestone Achieved, groups and the map (ui.show_event_milestones, show_event_bucket_summaries,
 // show_event_tracker, event_tracker_style, event_tracker_skin, event_tracker_artwork, event_tracker_background_opacity,
-// event_tracker_rows, event_tracker_soonest_first, event_tracker_days, event_tracker_hide_completed and
-// shortcuts.toggle_event_tracker).
+// event_tracker_rows, event_tracker_soonest_first, event_tracker_days, event_tracker_hide_completed,
+// event_tracker_alliance_task and shortcuts.toggle_event_tracker).
 #include "features/event_milestones.h"
 #include "config.h"
 #include "features/checkbox.h"
@@ -950,7 +950,7 @@ bool UpdateDaily(EventModel* event, LocaleTextContext* title_template = nullptr,
   const auto ready   = event->TryDailyClaimable();
   if (!current || !maximum || !key || !claimed || !ready)
     return false;
-  const auto standing = event_follow::DailyStanding(current.value, maximum.value);
+  const auto standing = event_follow::TaskStanding(current.value, maximum.value);
   if (!standing || (known && (found->daily_event != key.value || found->row.total != standing->total)))
     return false;
   // A recycled widget can carry an older score after a final notification.
@@ -1582,11 +1582,130 @@ struct TrackerStartup {
 };
 TrackerStartup tracker_startup;
 
+// --- Alliance Tournament task ---
+
+struct TrackerAllianceTask {
+  static constexpr int32_t kTaskCategory = 19; // EventCategories.AllianceGameTask
+  EventClock::time_point   next{};
+  bool                     refresh = true;
+  std::string_view         status;
+
+  void Report(std::string_view value)
+  {
+    if (Config::Get().diagnostics.event_milestones && status != value)
+      spdlog::info("[EventTracker] Alliance Tournament task={}", value);
+    status = value;
+  }
+
+  // Each score notification carries a borrowed model. A late score cannot select a different task.
+  void ObserveScore(EventModel* event)
+  {
+    auto& map = event_tracker_state.map;
+    if (!map.alliance || event_list::Category(event) != kTaskCategory)
+      return;
+    const auto id = event->TryEventId();
+    if (!id || id.value != map.alliance->event_id)
+      return;
+    auto* schedule = event->Schedule();
+    if (!schedule)
+      return;
+    const auto start   = schedule->TryStartTime();
+    const auto end     = schedule->TryEndTime();
+    const auto current = event->TryCurrentValue();
+    const auto maximum = event->TryMaxValue();
+    if (!start || !end || !current || !maximum)
+      return;
+    const auto score = event_follow::TaskStanding(current.value, maximum.value);
+    if (score && map.alliance->UpdateScore(id.value, event->ConfigId(), start.value.Ticks(), end.value.Ticks(), *score))
+      map.Invalidate();
+  }
+
+  void Frame(bool enabled, bool on_hud)
+  {
+    auto& map = event_tracker_state.map;
+    if (!enabled) {
+      if (map.alliance || !status.empty() || next != EventClock::time_point{}) {
+        map.ClearAllianceTask();
+        *this = {};
+      }
+      return;
+    }
+    const auto now = EventClock::now();
+    if (!on_hud) {
+      refresh = true;
+      next    = {};
+      return;
+    }
+    if (now < next)
+      return;
+    next = now + std::chrono::seconds(1);
+    if (!event_tracker_loading::Clear())
+      return;
+
+    // Only check the cached active ID on a steady HUD. Resolve the list on a change or HUD return.
+    auto*      manager = event_tracker_cache::AllianceGamesManager::Existing();
+    const auto id      = unity::Alive(manager) ? manager->ActiveTaskId() : il2cpp::CallResult<int64_t>{};
+    if (!id || id.value == -1) {
+      map.ClearAllianceTask();
+      return Report(id ? "none" : "waiting for manager");
+    }
+    if (map.alliance && (map.alliance->event_id != id.value || map.alliance->round.expires <= now))
+      map.ClearAllianceTask();
+    if (map.alliance && !refresh)
+      return;
+    refresh        = false;
+    auto* task     = manager->RegisteredTask(id.value);
+    auto* schedule = task && event_list::Category(task) == kTaskCategory ? task->Schedule() : nullptr;
+    if (!schedule) {
+      map.ClearAllianceTask();
+      next = now + std::chrono::seconds(5);
+      return Report("waiting for active task");
+    }
+    const auto start   = schedule->TryStartTime();
+    const auto end     = schedule->TryEndTime();
+    const auto ticks   = hyperthermic_decay_binding::TryServerTicks();
+    const auto current = task->TryCurrentValue();
+    const auto maximum = task->TryMaxValue();
+    const auto expires =
+        start && end && ticks ? EventExpiry(start.value.Ticks(), end.value.Ticks(), ticks.value, now) : std::nullopt;
+    const auto score  = current && maximum ? event_follow::TaskStanding(current.value, maximum.value) : std::nullopt;
+    auto       config = task->ConfigId();
+    if (!expires || !score || config.empty()) {
+      map.ClearAllianceTask();
+      next = now + std::chrono::seconds(5);
+      return Report("waiting for progress");
+    }
+    if (map.alliance && map.alliance->round.id == config && map.alliance->round.start == start.value.Ticks()
+        && map.alliance->round.row.end == end.value.Ticks() && map.alliance->round.row.total == score->total) {
+      if (map.alliance->UpdateScore(id.value, config, start.value.Ticks(), end.value.Ticks(), *score))
+        map.Invalidate();
+      return;
+    }
+    map.ClearAllianceTask();
+    auto cache = event_tracker_cache::Existing();
+    auto title = EventTrackerTitle(cache.TitleTemplate(false), task);
+    if (title.empty()) {
+      next = now + std::chrono::seconds(5);
+      return Report("waiting for title");
+    }
+    auto row = event_follow::MakeRow(std::move(title), "AT", {}, end.value.Ticks(), FinalReward::Pending, *score,
+                                     {*expires, {}});
+    map.alliance =
+        event_follow::AllianceTask{id.value, {std::move(config), start.value.Ticks(), *expires, std::move(row)}};
+    map.Invalidate();
+    Report("following");
+  }
+};
+TrackerAllianceTask tracker_alliance;
+
 void EventTrackerFrame()
 {
   auto& tracker = event_tracker_state;
   tracker.ObserveSave();
-  const bool enabled = Config::Get().ui.show_event_tracker;
+  const bool enabled   = Config::Get().ui.show_event_tracker;
+  const bool auto_task = enabled && Config::Get().ui.event_tracker_alliance_task;
+  const bool task_hud  = auto_task && tracker.OnHud();
+  tracker_alliance.Frame(auto_task, task_hud);
   if (!enabled || tracker.events.empty())
     tracker.claims.clear();
   if (!enabled) {
@@ -1597,7 +1716,8 @@ void EventTrackerFrame()
     tracker_startup.Frame();
   else if (tracker_startup.began != EventClock::time_point{})
     tracker_startup = {};
-  if (tracker.events.empty() && follow_boxes.empty() && events_tab.sources.empty() && !events_tab.canvas)
+  if (tracker.events.empty() && !tracker.map.alliance && follow_boxes.empty() && events_tab.sources.empty()
+      && !events_tab.canvas)
     return tracker.Hide();
   if (!enabled) {
     events_tab.Clear();
@@ -1617,13 +1737,13 @@ void EventTrackerFrame()
     if (!events_tab.menu.Show(events_tab.shown, tracker.choices, {}))
       events_tab.menu.Close();
   }
-  if (tracker.events.empty())
+  if (tracker.events.empty() && !tracker.map.alliance)
     return tracker.Hide();
   const auto& ui = Config::Get().ui;
   tracker.map.Update(tracker.events,
                      {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed},
                      EventClock::now());
-  if (tracker.map.rows.empty() || !tracker.OnHud())
+  if (tracker.map.rows.empty() || !(auto_task ? task_hud : tracker.OnHud()))
     return tracker.Hide();
   // Hide only the panel. Keep the same page and continue receiving score and claim updates.
   if (tracker.hidden_by_shortcut)
@@ -1644,6 +1764,7 @@ void EventTrackerFrame()
 
 void ResetEventTracker()
 {
+  tracker_alliance = {};
   tracker_startup = {};
   daily_list_seen.Reset();
   events_tab = EventsTab{};
@@ -1726,9 +1847,13 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
     return;
   const auto& config   = Config::Get();
   const bool  tracking = config.ui.show_event_tracker && !event_tracker_state.events.empty();
-  if (!tracking && !config.diagnostics.event_milestones)
+  const bool  alliance = config.ui.show_event_tracker && config.ui.event_tracker_alliance_task
+                         && event_tracker_state.map.alliance.has_value();
+  if (!tracking && !alliance && !config.diagnostics.event_milestones)
     return;
   auto* event = tournament ? tournament->As<EventModel>() : nullptr;
+  if (alliance && event)
+    tracker_alliance.ObserveScore(event);
   if (tracking && event) {
     if (event->DailyGoal())
       UpdateDaily(event);
@@ -1807,7 +1932,7 @@ void ObserveDailyRequest(ServerManagedReference* data)
     const auto target = event->TryMaxValue();
     if (!start || !key || !value || !target)
       return;
-    const auto standing = event_follow::DailyStanding(value.value, target.value);
+    const auto standing = event_follow::TaskStanding(value.value, target.value);
     if (standing)
       event_follow::BeginDaily(tracker.events, event_follow::DailyKey(event->ConfigId()), start.value.Ticks(),
                                key.value, *standing, EventClock::now());

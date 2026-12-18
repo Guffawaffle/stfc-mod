@@ -1040,6 +1040,10 @@ show_event_bucket_summaries = true
 # It shows active events using the latest scores supplied by the game.
 show_event_tracker = false
 
+# Automatically show the one active Alliance Tournament task and its score on the HUD.
+# Requires show_event_tracker. The task changes when you start another and uses no saved follow slot.
+event_tracker_alliance_task = false
+
 # "compact" shows the type, title, milestone count, points and countdown.
 # "detailed" uses a taller layout like the Favors menu. "slim" omits the points line.
 # All styles show Ready to Claim in green.
