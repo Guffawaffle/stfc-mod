@@ -32,7 +32,7 @@ input. No global wheel suppression or new EventSystem is added.
 | W2 | Inspect parent handlers, allowing active Behaviour handlers or native non-Behaviour handlers; a disabled inner component must not hide an active ancestor. | Existing all-parent query and checked reference-vector storage retained. No source truncation or new hierarchy algorithm. |
 | W3 | Block camera wheel only during that camera's native Update and only with known no-pinch plus owned UI wheel. | Existing scope/pinch distinction retained; actual production callback fixture substitutes only query results and verifies scope, unknown pinch and true pinch. |
 | W4 | The station/Haven wheel recognizer returns zero only for owned nonzero wheel results, preserving original read once. | Existing recognizer callback retained and covered by controlled original/query fixture. No station/Haven layout/camera redesign. |
-| W5 | Native query failure degrades to native wheel; unknown is not an observed false/true ownership decision. | Existing availability gate and failed-query latch preserved. Callback fixture covers failure/native fallback; native API admission is inspected, not represented as full UI runtime proof. |
+| W5 | Native query failure degrades to native wheel; unknown is not an observed false/true ownership decision. | The availability gate remains. A failed query leaves that event to the game. The next event retries, as covered by the callback fixture. |
 | W6 | Mod keyboard zoom bypasses native wheel scope; scope restores through nested calls and unwinding. | Existing RAII scope retained and exercised. No second frame hook or altered keyboard callback ownership. |
 
 ## Ownership and limitations
@@ -41,7 +41,8 @@ input. No global wheel suppression or new EventSystem is added.
 boxed result, target, managed type and handler array/items. The feature retains
 no borrowed pointer outside the synchronous native Update scope. Unknown or
 malformed scalar/array/object observations never become wheel ownership. The
-cached metadata and failed-query behavior are unchanged by this scan.
+original scan preserved a session-long failure latch. The [tracker tooltip follow-up](#tracker-tooltip-follow-up)
+replaces that latch with recovery on the next input.
 
 `tests/camera_bindings_cases.h` includes actual camera callbacks but replaces
 the native UI ownership/pinch query with a named fixture facade. It proves the
@@ -55,3 +56,15 @@ overlapping/occluded windows, keyboard zoom while hovering UI, and genuine touch
 pinch if available. Keyboard and wheel need separate observations. Test actual
 Windows client first, then macOS builds and Mcohall's trial. Earlier player reports
 that chat wheel/keyboard worked remain historical artifact-specific evidence.
+
+## Tracker tooltip follow-up
+
+The first UI hit still takes precedence. If the sorted raycast succeeds with no hit, check Unity's
+recorded mouse target for a vertical scroll at the current pointer position. The target must still
+be alive and pass the same active scroll-handler checks. A failed lookup leaves native input alone
+for that event. The next input can recover without restarting the client.
+
+Open a long **How to earn points** tooltip with Ctrl-click on Windows or Command-click on Mac.
+Scroll the text in both directions and keep scrolling at each end. The system should stay still.
+Move outside the tooltip or dismiss it and check that map zoom resumes. Repeat with another
+window covering the tooltip and verify that only the foreground window receives the scroll.

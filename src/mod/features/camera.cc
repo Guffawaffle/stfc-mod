@@ -172,9 +172,13 @@ bool ScrollPointerOwned()
       return observed.value;
   } catch (...) {
   }
-  scroll_queries_available = false;
+  // A failed observation during a UI transition only affects this input. The next wheel event may
+  // already have a valid hit, including on a newly opened scoring tooltip.
+  static bool reported = false;
+  if (std::exchange(reported, true))
+    return false;
   try {
-    spdlog::warn("[ScrollZoomGuard] UI scroll ownership unavailable; native wheel input retained");
+    spdlog::warn("[ScrollZoomGuard] UI scroll ownership unavailable; retained native input for this event");
   } catch (...) {
   }
   return false;

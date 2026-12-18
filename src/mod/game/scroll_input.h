@@ -66,12 +66,25 @@ inline il2cpp::CallResult<bool> PinchStarted(NavigationZoom* zoom)
                            : il2cpp::CallResult<bool>{};
 }
 
+// A tooltip can be scrolling under Unity's mouse pointer even when the game's cached raycast is empty.
+// Never look through a foreground hit or substitute a stale hover for a wheel event.
+inline il2cpp::CallResult<il2cpp::GcHandle> ScrollTarget()
+{
+  auto hit = ui_pointer::TopObject();
+  if (!hit || hit.value)
+    return hit;
+  auto recorded = ui_pointer::RecordedMouseObject(true);
+  if (!recorded || !recorded.value || !unity::Alive(recorded.value.Get<unity::GameObject>()))
+    return {true, {}};
+  return recorded;
+}
+
 inline il2cpp::CallResult<bool> PointerOwnsScroll()
 {
   const auto& api = detail::Native();
   if (!api.ready)
     return {};
-  auto hit = ui_pointer::TopObject();
+  auto hit = ScrollTarget();
   if (!hit)
     return {};
   if (!hit.value)

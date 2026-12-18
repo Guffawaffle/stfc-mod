@@ -687,9 +687,20 @@ void CameraNativeCases(std::string_view mode)
               && recognizer_originals == 1,
           "station/Haven recognizer consumes only its camera wheel result, calling native input once");
   camera_fixture_scroll::owned = {};
-  Require(MouseScrollAsPinchRecognizer_ReadInput_Hook([](auto*) { return 2.0f; }, nullptr) == 2.0f
-              && !scroll_queries_available,
+  Require(MouseScrollAsPinchRecognizer_ReadInput_Hook([](auto*) { return 2.0f; }, nullptr) == 2.0f,
           "failed UI ownership query retains native input instead of blocking unknown state");
+  camera_fixture_scroll::owned = {true, true};
+  camera_fixture_scroll::pinch = {true, false};
+  {
+    NativeZoomUpdateScope update(zoom);
+    object.delta = object.last = 4.0f;
+    NavigationZoom_ZoomCameraAtWorldPoint_Hook(wheel, zoom);
+    Require(wheel_originals == 3 && object.delta == 0.0f && object.last == 0.0f,
+            "a failed lookup cannot disable the next tooltip scroll for the rest of the session");
+    camera_fixture_scroll::owned = {true, false};
+    NavigationZoom_ZoomCameraAtWorldPoint_Hook(wheel, zoom);
+    Require(wheel_originals == 4, "moving off the tooltip restores map zoom immediately");
+  }
   ResetZoom();
   object.distance                      = 30.0f;
   object.minimum                       = 10.0f;
