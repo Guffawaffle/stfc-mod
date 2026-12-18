@@ -18,6 +18,32 @@ struct ITournament : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "ITournament">;
 };
 
+struct AllianceGamesManager : MonoSingleton<AllianceGamesManager> {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Alliances.Games", "AllianceGamesManager">;
+
+  auto ActiveTaskId()
+  { return TryCall<"get_ActiveTaskId", int64_t()>(); }
+
+  // UpdateActiveTaskId uses the registered task's ILeaderboard.EventId. Selecting a tile only previews it.
+  EventModel* RegisteredTask(int64_t active)
+  {
+    auto* list = Get<"TaskList", il2cpp::List<ITournament*>*>();
+    if (!list)
+      return nullptr;
+    const auto count = list->Count();
+    for (int32_t i = 0; i < count; ++i) {
+      auto* item = (*list)[i];
+      auto* task = item ? item->As<EventModel>() : nullptr;
+      if (!task)
+        continue;
+      const auto id = task->TryEventId();
+      if (id && id.value == active && task->IsRegistered())
+        return task;
+    }
+    return nullptr;
+  }
+};
+
 // Borrow the managers and their models only for this restore pass on the game thread.
 struct Cache {
   TournamentManager* manager = nullptr;

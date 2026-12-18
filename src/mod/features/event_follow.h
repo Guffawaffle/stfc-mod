@@ -147,9 +147,9 @@ struct Round {
   { return expires <= now && (!row.claim_deadline || *row.claim_deadline <= now); }
 };
 
-// Daily objectives report units directly. Neither the task description nor the points award
-// determines the fraction (e.g. three trials can be worth 75 units).
-inline std::optional<event_milestones::Standing> DailyStanding(double value, double target)
+// Daily objectives and Alliance Tournament tasks report units directly. Neither the task description nor the points
+// award determines the fraction (e.g. three trials can be worth 75 units).
+inline std::optional<event_milestones::Standing> TaskStanding(double value, double target)
 {
   if (!(value >= 0 && value <= target && target > 0 && target < 0x1p31) || std::floor(value) != value
       || std::floor(target) != target)
@@ -278,15 +278,41 @@ struct HudRow : MapRow {
   { return start == other.start && end == other.end && id == other.id; }
 };
 
+// The game owns this single slot. Never add the task ID to Choices, even for the first HUD row.
+struct AllianceTask {
+  int64_t event_id;
+  Round   round;
+
+  bool UpdateScore(int64_t key, std::string_view config, int64_t start, int64_t end, event_milestones::Standing score)
+  {
+    auto& row = round.row;
+    if (key != event_id || config != round.id || start != round.start || end != row.end || score.total != row.total
+        || score.reached <= row.reached)
+      return false;
+    row.reached        = score.reached;
+    row.points_to_next = score.points_to_next;
+    return true;
+  }
+};
+
 // Build a display copy only when the inputs change or a round enters the time window.
 // The drawer and card checkboxes always operate on the full set of follows.
 struct MapView {
-  std::vector<HudRow> rows;
-  MapFilter           filter{};
-  Clock::time_point   next_change{};
+  std::vector<HudRow>         rows;
+  std::optional<AllianceTask> alliance;
+  MapFilter                   filter{};
+  Clock::time_point           next_change{};
 
   void Invalidate()
   { next_change = Clock::time_point::min(); }
+
+  void ClearAllianceTask()
+  {
+    if (alliance) {
+      alliance.reset();
+      Invalidate();
+    }
+  }
 
   void Update(std::span<const Round> events, MapFilter options, Clock::time_point now)
   {
@@ -295,19 +321,27 @@ struct MapView {
     filter      = options;
     next_change = Clock::time_point::max();
     rows.clear();
-    for (const auto& event : events) {
+    const auto append = [&](const Round& event) {
       if (event.expires <= now || (filter.hide_completed && event.row.reward == FinalReward::Claimed))
-        continue;
+        return;
       if (filter.days > 0 && event.row.reward != FinalReward::Ready) {
         const auto show_at = event.expires - std::chrono::days(filter.days);
         if (now < show_at) {
           next_change = std::min(next_change, show_at);
-          continue;
+          return;
         }
       }
       next_change = std::min(next_change, event.expires);
       rows.push_back({event.row, event.id, event.start});
+    };
+    for (const auto& event : events) {
+      if (alliance && alliance->round.expires > now && event.id == alliance->round.id
+          && event.start == alliance->round.start)
+        continue;
+      append(event);
     }
+    if (alliance)
+      append(alliance->round);
     if (filter.soonest_first)
       std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.end < b.end; });
   }

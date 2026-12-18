@@ -56,12 +56,12 @@ static void CheckDailyGoals()
 {
   using namespace event_follow;
   using namespace std::chrono_literals;
-  const auto task   = DailyStanding(2, 5);
-  const auto trials = DailyStanding(0, 75);
+  const auto task   = TaskStanding(2, 5);
+  const auto trials = TaskStanding(0, 75);
   assert(task && task->reached == 2 && task->total == 5 && task->points_to_next == 3);
   assert(trials && trials->reached == 0 && trials->total == 75 && trials->points_to_next == 75);
-  assert(!DailyStanding(0, 0) && !DailyStanding(-1, 5) && !DailyStanding(6, 5) && !DailyStanding(0, 0x1p31));
-  assert(!DailyStanding(2.5, 5) && !DailyStanding(0, 75.1) && !DailyStanding(NAN, 2));
+  assert(!TaskStanding(0, 0) && !TaskStanding(-1, 5) && !TaskStanding(6, 5) && !TaskStanding(0, 0x1p31));
+  assert(!TaskStanding(2.5, 5) && !TaskStanding(0, 75.1) && !TaskStanding(NAN, 2));
   const auto id = DailyKey("trials");
   assert(DailyKey("").empty() && id != "trials");
   Choices choices;
@@ -182,8 +182,52 @@ static void CheckCompletedTasks()
   }
 }
 
+static void CheckAllianceTask()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  const auto now      = Clock::now();
+  const auto deadline = now + 2h;
+  const auto score    = TaskStanding(1480, 4400);
+  assert(score && score->points_to_next == 2920);
+  const auto      row = MakeRow("Use Epic Officer", "AT", {}, 200, FinalReward::Pending, *score, {deadline, {}});
+  MapView         map;
+  const MapFilter filter{true, 0, true};
+  map.alliance = AllianceTask{-42, {"officer", 100, deadline, row}};
+  map.Update({}, filter, now);
+  assert(map.rows.size() == 1 && map.rows.front().HasEvent());
+  assert(map.rows.front().reached == 1480 && map.rows.front().total == 4400);
+  const auto next = *TaskStanding(1520, 4400);
+  assert(!map.alliance->UpdateScore(42, "officer", 100, 200, next));
+  assert(!map.alliance->UpdateScore(-42, "other", 100, 200, next));
+  assert(!map.alliance->UpdateScore(-42, "officer", 99, 200, next));
+  assert(!map.alliance->UpdateScore(-42, "officer", 100, 201, next));
+  assert(!map.alliance->UpdateScore(-42, "officer", 100, 200, *TaskStanding(1520, 4500)));
+  assert(map.alliance->UpdateScore(-42, "officer", 100, 200, next));
+  assert(!map.alliance->UpdateScore(-42, "officer", 100, 200, *score));
+  map.Invalidate();
+  Round saved{"officer", 100, deadline, row};
+  saved.row.type = "SMS";
+  map.Update({&saved, 1}, filter, now);
+  assert(map.rows.size() == 1 && map.rows.front().reached == 1520 && map.rows.front().type == "AT");
+  map.ClearAllianceTask();
+  map.Update({&saved, 1}, filter, now);
+  assert(map.rows.size() == 1 && map.rows.front().type == "SMS");
+  map.alliance = AllianceTask{
+      17, {"ore", 101, now + 48h, MakeRow("Ore", "AT", {}, 300, FinalReward::Pending, *score, {now + 48h, {}})}};
+  map.Invalidate();
+  assert(!map.alliance->UpdateScore(-42, "officer", 100, 200, next));
+  map.Update({&saved, 1}, {true, 1, true}, now);
+  assert(map.rows.size() == 1 && map.rows.front().id == "officer");
+  map.Update({&saved, 1}, filter, now);
+  assert(map.rows.size() == 2 && map.rows.back().id == "ore");
+  map.Update({}, filter, now + 48h);
+  assert(map.rows.empty());
+}
+
 int main()
 {
+  CheckAllianceTask();
   CheckDailyGoals();
   CheckStartup();
   CheckCompletedTasks();

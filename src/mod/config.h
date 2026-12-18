@@ -371,6 +371,7 @@ public:
     bool              event_tracker_soonest_first      = true;
     int32_t           event_tracker_days               = 0;
     bool              event_tracker_hide_completed     = true;
+    bool              event_tracker_alliance_task      = false;
 
     bool reverse_haven_history           = true;
     bool disable_toast_banners           = false;
