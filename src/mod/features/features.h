@@ -177,6 +177,7 @@ extern const Feature kEventMilestones;
 extern const Feature kEventBucketSummaries;
 extern const Feature kEventTracker;
 extern const Feature kEventTrackerClaims;
+extern const Feature kDailyGoalTracker;
 bool                 EventTrackerShortcut();
 
 // fleet_actions.cc

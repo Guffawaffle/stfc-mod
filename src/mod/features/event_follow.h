@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <format>
 #include <optional>
@@ -133,16 +134,63 @@ inline std::string FormatRemaining(int64_t seconds)
 }
 
 struct Round {
-  std::string       id;
-  int64_t           start;
-  Clock::time_point expires;
-  MapRow            row;
+  std::string            id;
+  int64_t                start;
+  Clock::time_point      expires;
+  MapRow                 row;
+  std::optional<int64_t> daily_event{}; // Signed notification key, never the saved choice or the round identity.
 
   // A batched final score can arrive after scoring ends. Keep the identity through the game's
   // claim window without showing an unfinished row past its scoring deadline.
   bool Expired(Clock::time_point now) const
   { return expires <= now && (!row.claim_deadline || *row.claim_deadline <= now); }
 };
+
+// Daily objectives report units directly. Neither the task description nor the points award
+// determines the fraction (e.g. three trials can be worth 75 units).
+inline std::optional<event_milestones::Standing> DailyStanding(double value, double target)
+{
+  if (!(value >= 0 && value <= target && target > 0 && target < 0x1p31) || std::floor(value) != value
+      || std::floor(target) != target)
+    return {};
+  const auto current = static_cast<int32_t>(value);
+  const auto maximum = static_cast<int32_t>(target);
+  return event_milestones::Standing{current, maximum, maximum - current};
+}
+
+inline std::string DailyKey(std::string_view config)
+{ return config.empty() ? std::string{} : std::string("daily:").append(config); }
+
+// The game can mark bulk selections locally before success. Don't hide a known Ready
+// objective on that speculative update. Only a successful claim notification confirms it.
+inline FinalReward DailyReward(bool reached, bool claimable, bool collected, FinalReward prior)
+{
+  if (prior == FinalReward::Claimed)
+    return prior;
+  if (reached && claimable)
+    return FinalReward::Ready;
+  if (prior == FinalReward::Ready)
+    return prior;
+  if (reached && collected)
+    return FinalReward::Claimed;
+  return reached ? FinalReward::Unknown : FinalReward::Pending;
+}
+
+inline bool ConfirmDaily(std::span<Round> events, int64_t event_id, Clock::time_point now)
+{
+  Round* match = nullptr;
+  for (auto& round : events) {
+    if (round.daily_event != event_id || round.Expired(now))
+      continue;
+    if (match)
+      return false;
+    match = &round;
+  }
+  if (!match || match->row.reward != FinalReward::Ready || match->row.reached != match->row.total)
+    return false;
+  match->row.reward = FinalReward::Claimed;
+  return true;
+}
 
 // A claim can finish after the next score or even the next round. Only a final reward in the
 // original request can complete a follow. The saved selection is independent of this occurrence.

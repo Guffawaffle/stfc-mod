@@ -6,7 +6,7 @@
 #include <array>
 #include <cassert>
 
-static void CheckTrackerLayouts()
+static void CheckTrackerLayouts(int32_t daily_target)
 {
   using namespace event_tracker;
   using Style = EventTrackerStyle;
@@ -18,15 +18,17 @@ static void CheckTrackerLayouts()
   assert(PageSize(Style::kDetailed, 3, 8, 10) == 1);
   for (auto style : {Style::kCompact, Style::kDetailed, Style::kSlim}) {
     for (bool ready : {false, true}) {
-      const auto single = Arrange(style, false, ready);
+      const auto single = Arrange(style, false, ready, daily_target);
       for (bool wrap : {false, true}) {
-        const auto layout = Arrange(style, wrap, ready);
+        const auto layout = Arrange(style, wrap, ready, daily_target);
         assert(layout.height > 0 && layout.title.width == single.title.width);
         if (wrap)
           assert(layout.height > single.height && layout.title.height > single.title.height);
 
         // Slim trades the count and timer for a single Ready to Claim label.
-        const bool       slim = style == Style::kSlim;
+        const bool slim = style == Style::kSlim;
+        if (daily_target >= 12000 && !(slim && ready))
+          assert(layout.count.width >= (daily_target >= 1000000 ? 150 : 100));
         const std::array visible{true, true, !slim || !ready, !slim || ready, !slim || !ready};
         const std::array cells{layout.type, layout.title, layout.count, layout.points, layout.timer};
         for (size_t i = 0; i < cells.size(); ++i) {
@@ -49,9 +51,59 @@ static void CheckTrackerLayouts()
   }
 }
 
+static void CheckDailyGoals()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  const auto task   = DailyStanding(2, 5);
+  const auto trials = DailyStanding(0, 75);
+  assert(task && task->reached == 2 && task->total == 5 && task->points_to_next == 3);
+  assert(trials && trials->reached == 0 && trials->total == 75 && trials->points_to_next == 75);
+  assert(!DailyStanding(0, 0) && !DailyStanding(-1, 5) && !DailyStanding(6, 5) && !DailyStanding(0, 0x1p31));
+  assert(!DailyStanding(2.5, 5) && !DailyStanding(0, 75.1) && !DailyStanding(NAN, 2));
+  const auto id = DailyKey("trials");
+  assert(DailyKey("").empty() && id != "trials");
+  Choices choices;
+  choices.SetManual(id, true);
+  Preview drawer;
+  assert(drawer.Plan(Action::ClearBulk, choices).Empty());
+  assert(drawer.Plan(Action::Clear, choices).remove == choices.ids);
+  const auto now   = Clock::now();
+  const auto reset = now + 20h;
+  const auto ready = DailyReward(true, true, false, FinalReward::Pending);
+  assert(ready == FinalReward::Ready);
+  assert(DailyReward(false, true, false, FinalReward::Pending) == FinalReward::Pending);
+  assert(DailyReward(true, false, false, FinalReward::Pending) == FinalReward::Unknown);
+  assert(DailyReward(true, false, true, ready) == ready); // Optimistic bulk update.
+  auto       row = MakeRow("Q's Challenge", "DAILY", {}, 120, ready, {75, 75, 0}, {reset, reset});
+  Round      goal{id, 100, reset, row, -42};
+  std::array rounds{goal, goal};
+  assert(!ConfirmDaily(rounds, -42, now)); // Ambiguous signed key.
+  rounds[1].daily_event.reset();
+  assert(!ConfirmDaily(rounds, 42, now) && !ConfirmDaily(rounds, -42, reset));
+  assert(ConfirmDaily(rounds, -42, now) && !ConfirmDaily(rounds, -42, now));
+  assert(rounds[1].row.reward == ready && choices.Selected(id));
+  assert(DailyReward(true, true, false, rounds[0].row.reward) == FinalReward::Claimed);
+  MapView view;
+  view.Update(rounds, {true, 1, true}, now);
+  assert(view.rows.size() == 1 && view.rows.front().reward == ready);
+  view.Update(rounds, {true, 1, false}, now);
+  assert(view.rows.size() == 2);
+  view.Update(rounds, {true, 1, false}, reset);
+  assert(view.rows.empty() && choices.Selected(id));
+  goal.start   = 120;
+  goal.expires = reset + 24h;
+  goal.row = MakeRow("Q's Challenge", "DAILY", {}, 140, FinalReward::Pending, *trials, {goal.expires, goal.expires});
+  assert(!ConfirmDaily({&goal, 1}, -42, reset));
+  choices.SetManual(id, false);
+  assert(!choices.Selected(id));
+}
+
 int main()
 {
-  CheckTrackerLayouts();
+  CheckDailyGoals();
+  for (int32_t target : {0, 5, 75, 12000, 2000000000})
+    CheckTrackerLayouts(target);
   using namespace event_follow;
   const Item sms{"voyage.sms", 100, true, false, "Voyage - SMS", "200 left", {}};
   const Item ams{"voyage.ams", 100, false, false, "Voyage - AMS", "10.4K left", {}};

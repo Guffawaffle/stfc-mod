@@ -81,6 +81,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   HUD scale as the controls in those views.
   On **Events** or **Season Passes**, choose **Follow Events** or use **Follow** on an active event card.
   On Season Passes, **Add All** includes unfinished scoring tasks and skips the pass reward tracks.
+  On **Missions → Daily Goals**, check **Follow** below a goal's points award. The HUD shows that goal's
+  progress and time until reset. **Detailed** also shows how much remains. The chest track stays separate.
+  Daily Goals are manual picks. **Clear Bulk** keeps them and **Clear All** forgets them.
   Under **Tracker style**, **Compact** (the default) shows the event type and title above the milestone count,
   points to the next milestone and countdown. **Detailed** uses a taller layout like the Faction Store's Favors
   menu. **Slim** skips the points line to save space.
@@ -93,9 +96,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Zero shows all durations. An event enters the window automatically, even if the score hasn't changed.
   **Ready to Claim** stays visible in green when a final reward is available, even outside the window.
   **Auto-hide completed tracked events** hides a round once the game confirms collection. It stays checked
-  for the next round. These filters affect only the HUD, so you can always manage follows in the drawer.
-  **After each restart, open each tab you use once.** If you follow events from both tabs, visit both to reload
-  all your saved picks and scores.
+  for the next round. Manage event follows in the drawer and daily follows on their individual rows.
+  **After each restart, visit each tab you use once** to reload your saved picks and scores.
+  After a daily reset, open Daily Goals to pick up returning goals with the same game ID.
 - Skip chest reveals, open bulk gift claims, and leave the section after the supported gift-collection flow.
 - Extend Alliance donations and, on Windows, supported tagged chest-purchase sliders.
 - Limit Daily Goals **Claim All** to selected Federation, Klingon, or Romulan goals. Its toggle can start enabled each session.

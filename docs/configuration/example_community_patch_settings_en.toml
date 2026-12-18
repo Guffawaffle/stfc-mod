@@ -1032,6 +1032,8 @@ show_event_bucket_summaries = true
 # Follow active events on Events or Season Passes. Choices are saved alongside ship pins.
 # Add All SMS, Add All AMS and Add All add unfinished events without changing existing picks.
 # Clear Bulk keeps manual picks. Clear All also forgets saved events outside the current list.
+# On Daily Goals, check Follow below the points award to track individual objectives.
+# Open Daily Goals after reset to reload returning goals. Clear All also forgets daily picks.
 # After each restart, open each tab you use once to load its saved follows.
 # The tracker uses the HUD scale in System, Galaxy, the station interior and exterior, and Haven.
 # It shows active events using the latest scores supplied by the game.

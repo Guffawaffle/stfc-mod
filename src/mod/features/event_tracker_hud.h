@@ -190,7 +190,7 @@ private:
   };
 
   struct Line {
-    il2cpp::GcHandle object;
+    il2cpp::GcHandle object, badge;
     Label            type, title, count, points, timer;
     Row              shown;
     std::string      time;
@@ -222,6 +222,8 @@ private:
       return "Season Pass task";
     if (type == "TRACK")
       return "Progression";
+    if (type == "DAILY")
+      return "Daily goal";
     return "Milestone";
   }
 
@@ -233,6 +235,9 @@ private:
       return {};
     if (row.reward == Reward::Claimed)
       return "Complete";
+    if (row.type == "DAILY")
+      return row.reached >= row.total ? "Goal reached"
+                                      : fmt::format("{} remaining", fmt::group_digits(row.points_to_next));
     if (row.reached == row.total)
       return "All milestones reached";
     return fmt::format("{} {} to next{}", fmt::group_digits(row.points_to_next), row.points_to_next == 1 ? "pt" : "pts",
@@ -242,9 +247,11 @@ private:
   bool Update(Line& line, const Row& row, Clock::time_point now, bool& layout)
   {
     const bool ready      = row.reward == Reward::Ready;
-    const bool changed    = line.seconds < 0 || line.shown.reward != row.reward;
+    const bool daily      = row.type == "DAILY";
+    const bool changed    = line.seconds < 0 || line.shown.reward != row.reward || row.type != line.shown.type
+                            || (daily && row.total != line.shown.total);
     const bool slim_ready = ready && style_ == Style::kSlim;
-    if (changed || row.title != line.shown.title || row.type != line.shown.type) {
+    if (changed || row.title != line.shown.title) {
       const bool detailed = style_ == Style::kDetailed;
       const auto color    = row.type == "SMS" ? cyan : row.type == "AMS" ? amber : row.type == "—" ? cool : purple;
       if (!line.type.Write(detailed ? Description(row.type) : row.type, detailed ? cool : color)
@@ -252,7 +259,7 @@ private:
         return false;
       // Measure localized titles once, after activation, never on a clock tick.
       auto* title = line.title.handle.Get<unity::TextMeshProUGUI>();
-      line.wrap   = title->preferredWidth() > Arrange(style_, false, ready).title.width;
+      line.wrap   = title->preferredWidth() > Arrange(style_, false, ready, daily ? row.total : 0).title.width;
       layout      = true;
     }
     if (changed || row.reached != line.shown.reached || row.total != line.shown.total
@@ -265,7 +272,7 @@ private:
     if (changed || seconds != line.seconds) {
       auto time = event_follow::FormatRemaining(seconds);
       if (!time.empty() && style_ == Style::kDetailed)
-        time.insert(0, ready ? "Claim ends in " : "Ends in ");
+        time.insert(0, daily ? "Resets in " : ready ? "Claim ends in " : "Ends in ");
       if ((line.seconds < 0 || line.time != time) && !line.timer.Write(time, seconds < 3600 ? amber : white))
         return false;
       line.seconds = seconds;
@@ -307,18 +314,26 @@ private:
       float       offset = kPadding;
       const float normal = Arrange(style_, false, false).height;
       for (size_t i = 0; i < shown; ++i) {
-        const auto& line  = lines_[i];
-        const bool  ready = line.shown.reward == Reward::Ready;
-        const auto  tall  = Arrange(style_, true, ready);
+        const auto& line   = lines_[i];
+        const bool  ready  = line.shown.reward == Reward::Ready;
+        const auto  target = line.shown.type == "DAILY" ? line.shown.total : 0;
+        const auto  tall   = Arrange(style_, true, ready, target);
         const bool  wrap =
             line.wrap && offset + tall.height + normal * (shown - i - 1) + footer + kPadding <= available_;
-        const auto cells     = wrap ? tall : Arrange(style_, false, ready);
+        const auto cells     = wrap ? tall : Arrange(style_, false, ready, target);
         auto*      object    = line.object.Get<unity::GameObject>();
         auto*      transform = unity::Alive(object) ? object->transform() : nullptr;
         auto*      row       = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
         if (!row || !line.type.Place(cells.type) || !line.title.Place(cells.title) || !line.count.Place(cells.count)
             || !line.points.Place(cells.points) || !line.timer.Place(cells.timer))
           return false;
+        if (style_ == Style::kDetailed) {
+          auto* badge = line.badge.Get<unity::RectTransform>();
+          if (!unity::Alive(badge))
+            return false;
+          const auto& c = cells.count;
+          badge->Place({0, 1}, {0, 1}, {0, 1}, {c.width, c.height}, {c.x, -c.y});
+        }
         row->Place({0, 1}, {0, 1}, {0, 1}, {kWidth, cells.height}, {0, -offset});
         offset += cells.height;
       }
@@ -372,7 +387,7 @@ private:
   }
 
   static bool Decoration(unity::RectTransform* parent, std::string_view name, unity::Color color, unity::Sprite* sprite,
-                         Cell cell)
+                         Cell cell, il2cpp::GcHandle* saved = nullptr)
   {
     il2cpp::GcHandle child;
     auto*            rect  = unity::CreateUiObject(name, parent, child);
@@ -381,6 +396,10 @@ private:
       return false;
     rect->Place({0, 1}, {0, 1}, {0, 1}, {cell.width, cell.height}, {cell.x, -cell.y});
     owner->SetActive(true);
+    if (saved) {
+      *saved = il2cpp::GcHandle::Strong(rect);
+      return bool(*saved);
+    }
     return true;
   }
 
@@ -394,7 +413,8 @@ private:
     if (divider && !Decoration(rect, "Divider", {0.48f, 0.72f, 0.83f, 0.36f}, nullptr, {10, 0, kWidth - 20, 1}))
       return false;
     if (detailed
-        && !Decoration(rect, "Badge", {0.02f, 0.07f, 0.11f, 0.80f}, sprite, Arrange(style_, false, false).count))
+        && !Decoration(rect, "Badge", {0.02f, 0.07f, 0.11f, 0.80f}, sprite, Arrange(style_, false, false).count,
+                       &line.badge))
       return false;
     return AddLabel(line.type, "Type", rect, font, slim ? 14 : 16, detailed ? Align::Left : Align::Center)
            && AddLabel(line.title, "Event", rect, font, slim ? 16 : 18, Align::Left, true)
