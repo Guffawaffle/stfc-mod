@@ -182,6 +182,80 @@ static void CheckCompletedTasks()
   }
 }
 
+static void CheckSingleTierEvent()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  constexpr int64_t target[] = {5'000'000};
+  const auto        expires  = Clock::now() + 9h;
+  for (const auto points : {0, 1'250'000, 5'000'000}) {
+    const auto score = event_milestones::Measure(target, points);
+    const bool done  = points == target[0];
+    assert(score && score->total == 1 && score->reached == (done ? 1 : 0));
+    assert(score->points_to_next == target[0] - points);
+    Item    event{"war",
+                  100,
+                  true,
+                  done,
+                  "Inevitable War - SMS",
+                  {},
+                  expires,
+                  Track::Milestones,
+                  200,
+                  done ? FinalReward::Ready : FinalReward::Pending,
+                  *score,
+                  {expires, {}}};
+    Preview drawer;
+    drawer.Include(event);
+    drawer.Finish();
+    Choices saved;
+    assert(drawer.items.size() == 1 && drawer.Plan(Action::Solo, saved).add.size() == (done ? 0u : 1u));
+    assert(Apply(drawer, drawer, {Action::Toggle, 0}, 1, saved) && saved.Selected(event.id));
+    const auto row = drawer.items.front().Row();
+    assert(row.type == "SMS" && row.total == 1 && row.reached == score->reached);
+  }
+}
+
+static void CheckAllianceRefresh()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  constexpr int64_t hour  = 36'000'000'000;
+  constexpr int64_t start = 638'700'012'000'000'000;
+  constexpr int64_t ticks = start + 29 * hour;
+  constexpr int64_t end   = start + 144 * hour;
+  // The tournament has 4d 19h left. The next board refresh is in 19h.
+  const auto reset = AllianceDeadline(start, 24, ticks, end);
+  assert(reset && *reset == ticks + 19 * hour);
+  assert(AllianceDeadline(start, 24, *reset - 1, end) == reset);
+  assert(AllianceDeadline(start, 24, *reset, end) == *reset + 24 * hour);
+  assert(AllianceDeadline(start, 8, ticks, end) == ticks + 3 * hour);
+  assert(AllianceDeadline(start, 24, ticks, ticks + hour) == ticks + hour);
+  assert(!AllianceDeadline(start, 0, ticks, end) && !AllianceDeadline(start, -1, ticks, end));
+  assert(!AllianceDeadline(start, INT64_MAX, ticks, end) && !AllianceDeadline(start, 24, start - 1, end));
+  assert(!AllianceDeadline(start, 24, end, end));
+
+  const auto now = Clock::now();
+  auto    row = MakeRow("G7 UC Crystal", "AT", {}, end, FinalReward::Pending, *TaskStanding(0, 3570), {now + 19h, {}});
+  Round   other{"other", start, now + 21h, {"Other", {}, ticks + 21 * hour}};
+  MapView view;
+  view.alliance = AllianceTask{42, {"crystal", start, now + 19h, row}, reset};
+  const MapFilter filter{true, 1, true};
+  view.Update({&other, 1}, filter, now);
+  assert(view.rows.size() == 2 && view.rows[0].type == "AT" && view.rows[0].end == end);
+  assert(FormatRemaining(RemainingSeconds(view.rows[0], now)) == "19h 00m");
+  assert(view.alliance->UpdateScore(42, "crystal", start, end, *TaskStanding(1, 3570)));
+  view.Update({&other, 1}, filter, now + 19h);
+  assert(view.rows.size() == 1 && view.rows[0].id == "other");
+
+  // Until cycle data arrives the score remains visible without a misleading event countdown.
+  row.scoring_deadline.reset();
+  view.alliance = AllianceTask{42, {"crystal", start, now + 115h, row}};
+  view.Invalidate();
+  view.Update({&other, 1}, filter, now);
+  assert(view.rows.size() == 2 && view.rows.back().type == "AT" && !RemainingSeconds(view.rows.back(), now));
+}
+
 static void CheckAllianceTask()
 {
   using namespace event_follow;
@@ -227,6 +301,8 @@ static void CheckAllianceTask()
 
 int main()
 {
+  CheckSingleTierEvent();
+  CheckAllianceRefresh();
   CheckAllianceTask();
   CheckDailyGoals();
   CheckStartup();

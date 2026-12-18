@@ -691,6 +691,8 @@ struct EventModel : il2cpp::Object {
   }
   il2cpp::CallResult<int64_t> TryEventId()
   { return TryCall<"get_EventId", int64_t()>(); }
+  il2cpp::CallResult<int64_t> TryHoursPerCycle()
+  { return TryCall<"get_HoursPerCycle", int64_t()>(); }
   bool IsRegistered()
   { return Get<"IsRegistered", bool>(); }
   il2cpp::CallResult<double> TryCurrentValue()

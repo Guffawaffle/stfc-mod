@@ -80,11 +80,14 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   The tracker appears in System, Galaxy, the station interior and exterior, and Haven. It uses the same
   HUD scale as the controls in those views.
   On **Events** or **Season Passes**, choose **Follow Events** or use **Follow** on an active event card.
+  You can follow events with a single milestone, too.
   On Season Passes, **Add All** includes unfinished scoring tasks and skips the pass reward tracks.
   On **Missions → Daily Goals**, check **Follow** below a goal's points award. The HUD shows that goal's
   progress and time until reset. **Detailed** also shows how much remains. The chest track stays separate.
   Daily Goals are manual picks. **Clear Bulk** keeps them and **Clear All** forgets them.
   Turn on **Auto-follow Alliance Tournament task** to see your active task's score and target on the HUD.
+  The countdown, time filter and sort order use the next task board refresh. If the board's timer is
+  unavailable, the score stays visible without a countdown.
   Starting a different task replaces the row. Browsing tasks leaves it alone. If the task is missing after
   login, open **Alliance Tournaments → Alliance Tasks** once. **Clear All** only affects saved picks.
   Under **Tracker style**, **Compact** (the default) shows the event type and title above the milestone count,

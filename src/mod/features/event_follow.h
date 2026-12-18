@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -278,10 +279,23 @@ struct HudRow : MapRow {
   { return start == other.start && end == other.end && id == other.id; }
 };
 
+// AllianceGamesSectionContext.CreateTaskRefreshTimer counts whole cycles from the parent tournament start.
+// Work in server DateTime ticks. Stop at the actual scoring end if the last cycle is shorter.
+inline std::optional<int64_t> AllianceDeadline(int64_t start, int64_t hours, int64_t now, int64_t end)
+{
+  constexpr int64_t ticks_per_hour = 36'000'000'000;
+  if (start <= 0 || now < start || now >= end || hours <= 0
+      || hours > std::numeric_limits<int64_t>::max() / ticks_per_hour)
+    return {};
+  const auto period = hours * ticks_per_hour;
+  return now + std::min(period - (now - start) % period, end - now);
+}
+
 // The game owns this single slot. Never add the task ID to Choices, even for the first HUD row.
 struct AllianceTask {
   int64_t event_id;
   Round   round;
+  std::optional<int64_t> deadline{}; // Keep row.end intact for score notifications and scoring tooltips.
 
   bool UpdateScore(int64_t key, std::string_view config, int64_t start, int64_t end, event_milestones::Standing score)
   {
@@ -324,7 +338,8 @@ struct MapView {
     const auto append = [&](const Round& event) {
       if (event.expires <= now || (filter.hide_completed && event.row.reward == FinalReward::Claimed))
         return;
-      if (filter.days > 0 && event.row.reward != FinalReward::Ready) {
+      if (filter.days > 0 && event.row.reward != FinalReward::Ready
+          && !(event.row.type == "AT" && !event.row.scoring_deadline)) {
         const auto show_at = event.expires - std::chrono::days(filter.days);
         if (now < show_at) {
           next_change = std::min(next_change, show_at);
@@ -342,8 +357,14 @@ struct MapView {
     }
     if (alliance)
       append(alliance->round);
-    if (filter.soonest_first)
-      std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.end < b.end; });
+    if (filter.soonest_first) {
+      const auto deadline = [&](const HudRow& row) {
+        return row.type == "AT" && alliance ? alliance->deadline.value_or(std::numeric_limits<int64_t>::max())
+                                            : row.end;
+      };
+      std::stable_sort(rows.begin(), rows.end(),
+                       [&](const auto& a, const auto& b) { return deadline(a) < deadline(b); });
+    }
   }
 };
 
