@@ -868,6 +868,8 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
   event_follow::Preview preview;
   int                   groups = 0, members = 0, standalone = 0, names_missing = 0;
   const bool            season = tab == TournamentViewTabs::BattlePass;
+  std::vector<std::pair<std::string, int64_t>> retired;
+
   // Count the types supplied on this tab without logging event names, identifiers or scores.
   std::map<std::tuple<int32_t, int32_t, bool, bool>, int> mix;
   auto                                                    inspect = [&](EventModel* event, bool grouped) {
@@ -928,8 +930,10 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     const auto expires  = deadlines.VisibleUntil(reward);
     if (!expires || (!joined.value && reward != FinalReward::Ready)) {
       // This tab may be the first evidence of a claim after scoring closed. Never retire a newer occurrence.
-      if (reward == FinalReward::Claimed)
+      if (reward == FinalReward::Claimed) {
         event_tracker_state.Retire(id, start.value.Ticks(), reward, deadlines.claim);
+        retired.emplace_back(id, start.value.Ticks());
+      }
       return;
     }
     auto title = EventTrackerTitle(source, event);
@@ -968,6 +972,9 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       inspect(event, false);
     }
   }
+  // A stale copy from another group must not restore a collected round, regardless of scan order.
+  for (const auto& [id, start] : retired)
+    std::erase_if(preview.items, [&](const auto& item) { return item.id == id && item.start == start; });
   preview.Finish();
   if (report)
     spdlog::info("[EventTracker] {} cards={} groups={} members={} standalone={} listed={} solo={} unavailable={} "
