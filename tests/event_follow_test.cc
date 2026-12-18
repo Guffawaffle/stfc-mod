@@ -261,10 +261,24 @@ int main()
   assert(ResolveFinalReward({}, {}) == FinalReward::Unknown);
   assert(ResolveFinalReward(true, {}) == FinalReward::Ready);
 
+  // The same active round can appear in two groups with different reward snapshots.
+  auto old         = complete;
+  old.end          = 200;
+  old.reward       = FinalReward::Ready;
+  old.progress     = "Ready to Claim";
+  auto claimed     = old;
+  claimed.reward   = FinalReward::Claimed;
+  claimed.progress = "Complete";
+  for (const bool claimed_first : {true, false}) {
+    Preview grouped;
+    grouped.Include(claimed_first ? claimed : old);
+    grouped.Include(claimed_first ? old : claimed);
+    grouped.Finish();
+    assert(grouped.items.size() == 1 && !grouped.unavailable);
+    assert(grouped.items.front().reward == FinalReward::Claimed && grouped.items.front().progress == "Complete");
+  }
+
   // A claim period and the next scoring round can both be in a grouped tab on login.
-  auto old      = complete;
-  old.end       = 200;
-  old.reward    = FinalReward::Ready;
   auto next     = old;
   next.start    = old.end;
   next.end      = 300;

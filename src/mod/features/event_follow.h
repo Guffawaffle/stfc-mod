@@ -280,8 +280,13 @@ struct Preview {
       *other = std::move(item);
     else if (other->ReplacesReadyRound(item))
       return;
-    else if (!other->SameRound(item) || other->complete != item.complete || other->title != item.title
-             || other->progress != item.progress || other->end != item.end || other->reward != item.reward)
+    // During scoring, a collected round stays in the drawer. A stale copy must not discard that confirmation.
+    else if (other->SameRound(item) && other->end == item.end && other->reward != item.reward
+             && (other->reward == FinalReward::Claimed || item.reward == FinalReward::Claimed)) {
+      if (item.reward == FinalReward::Claimed)
+        *other = std::move(item);
+    } else if (!other->SameRound(item) || other->complete != item.complete || other->title != item.title
+               || other->progress != item.progress || other->end != item.end || other->reward != item.reward)
       other->start = 0; // Conflicting observations of the same persistent key. Suppress both.
   }
 
