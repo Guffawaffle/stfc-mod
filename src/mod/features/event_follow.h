@@ -311,6 +311,7 @@ struct Item {
   FinalReward                           reward = FinalReward::Pending;
   event_milestones::Standing            standing{};
   Deadlines                             deadlines{};
+  bool                                  remove_only = false;
 
   std::string_view Label() const
   { return TrackLabel(track, solo); }
@@ -387,6 +388,12 @@ struct Preview {
     unavailable += std::erase_if(items, [](const auto& x) { return !x.start; });
   }
 
+  // A claim window can outlive scoring. Keep active completed tasks available for the next round.
+  void PruneUnselected(const Choices& saved)
+  {
+    std::erase_if(items, [&](const auto& item) { return item.remove_only && !saved.Selected(item.id); });
+  }
+
   struct Changes {
     std::vector<std::string> add, remove;
     Source                   source = Source::Manual;
@@ -449,7 +456,7 @@ inline bool Apply(const Preview& shown, const Preview& live, Click click, size_t
     if (match == live.items.end())
       return false;
     const bool on = !choices.Selected(item.id);
-    if (on && (match->complete != item.complete || choices.ids.size() >= limit))
+    if (on && (match->remove_only || match->complete != item.complete || choices.ids.size() >= limit))
       return false;
     choices.SetManual(item.id, on);
     return true;

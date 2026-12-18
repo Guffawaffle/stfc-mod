@@ -199,6 +199,24 @@ int main()
     root.Include(item);
   root.Finish();
   assert(root.items.size() == 4 && !root.unavailable);
+  {
+    // Remove an old claim-only round, then immediately add all unfinished tasks from the same drawer.
+    auto old        = complete;
+    old.id          = "ended";
+    old.reward      = FinalReward::Ready;
+    old.remove_only = true;
+    Preview drawer  = root;
+    drawer.Include(old);
+    Choices picks{{old.id}, {}};
+    drawer.PruneUnselected(picks);
+    assert(Apply(drawer, drawer, {Action::Toggle, 4}, 5, picks));
+    assert(!Apply(drawer, drawer, {Action::Toggle, 4}, 5, picks));
+    drawer.PruneUnselected(picks);
+    assert(drawer.items.size() == root.items.size());
+    assert(Apply(drawer, root, {Action::All}, 5, picks));
+    assert(picks.ids.size() == 3 && !picks.Selected(complete.id) && !picks.Selected(old.id));
+    assert(Apply(drawer, root, {Action::Toggle, 2}, 5, picks) && picks.Selected(complete.id));
+  }
   Restore retry;
   Choices followed;
   retry.Bind(followed);

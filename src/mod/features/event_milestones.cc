@@ -1160,8 +1160,8 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       ++preview.unavailable;
       return;
     }
-    const bool followed = event_tracker_state.Wants(id);
-    if (start.value.Ticks() > now.value || (!followed && (!joined.value || end.value.Ticks() <= now.value)))
+    const bool active = joined.value && end.value.Ticks() > now.value;
+    if (start.value.Ticks() > now.value || (!active && !event_tracker_state.Wants(id)))
       return;
     const auto standing = ReadStanding(event, std::nullopt, false, season);
     const auto solo     = event_list::TrySolo(event);
@@ -1195,7 +1195,7 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     }
     const auto before = preview.items.size();
     preview.Include({id, start.value.Ticks(), solo.value, complete, std::move(title), TrackerProgress(progress, reward),
-                     *expires, track, end.value.Ticks(), reward, progress, deadlines});
+                     *expires, track, end.value.Ticks(), reward, progress, deadlines, !active});
     if (report && preview.items.size() > before)
       ++mix[{category, event_list::Term(schedule), grouped, solo.value}];
   };
@@ -1376,6 +1376,7 @@ struct EventsTab {
     const bool edit = click.action != Action::None && click.action != Action::Close;
     if (edit) {
       if (Apply(shown, *current, click, mod_state::StateWriter::MaximumEventFollows, tracker.choices)) {
+        current->PruneUnselected(tracker.choices);
         std::erase_if(tracker.events, [&](const auto& e) { return !tracker.Wants(e.id); });
         tracker.Save();
       } else
@@ -1403,18 +1404,21 @@ struct TrackerStartup {
   bool                        waiting_logged = false;
   size_t                      cursor         = 0;
   struct Counts {
-    int existing = 0, absent = 0, invalid = 0, names = 0, unavailable = 0;
-    int events = 0, passes = 0, daily = 0;
+    int  existing = 0, absent = 0, invalid = 0, names = 0, unavailable = 0;
+    int  events = 0, passes = 0, daily = 0;
+    bool retry_reward = false;
   } counts;
 
   void Inspect(event_tracker_cache::Cache& cache, const std::string& saved)
   {
-    auto& tracker = event_tracker_state;
-    if (std::ranges::any_of(tracker.events, [&](const auto& round) { return round.id == saved; })) {
+    auto&      tracker  = event_tracker_state;
+    const bool daily    = saved.starts_with("daily:");
+    const auto previous = std::ranges::find(tracker.events, saved, &event_follow::Round::id);
+    const bool retry    = previous != tracker.events.end();
+    if (retry && (daily || previous->row.reward != FinalReward::Unknown)) {
       ++counts.existing;
       return;
     }
-    const bool daily = saved.starts_with("daily:");
     // A client can install the event tracker even when its optional daily observers failed.
     if (daily && !std::ranges::any_of(FeatureInstallations(), [](const FeatureInstallation& feature) {
           return feature.state == InstallState::kInstalled && feature.name
@@ -1435,8 +1439,8 @@ struct TrackerStartup {
       ++counts.invalid;
       return;
     }
-    auto* locale = cache.TitleTemplate(daily);
-    if (!locale) {
+    auto* locale = retry ? nullptr : cache.TitleTemplate(daily);
+    if (!retry && !locale) {
       ++counts.names;
       return;
     }
@@ -1467,11 +1471,31 @@ struct TrackerStartup {
       ++counts.unavailable;
       return;
     }
-    const auto [progress, reward, deadlines] = TrackerObservation(
-        event, schedule, *standing, start.value.Ticks(), end.value.Ticks(), now.value, EventClock::now(), nullptr);
+    // A score can arrive before the claim flags. Only resolve the same completed round on a retry.
+    if (retry
+        && (previous->start != start.value.Ticks() || previous->row.end != end.value.Ticks()
+            || previous->row.total != standing->total || standing->reached != standing->total)) {
+      ++counts.invalid;
+      return;
+    }
+    const auto [progress, reward, deadlines] =
+        TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(), now.value,
+                           EventClock::now(), retry ? &*previous : nullptr);
     const auto expires = deadlines.VisibleUntil(reward);
     if (!expires || (!joined.value && reward != FinalReward::Ready)) {
       ++counts.invalid;
+      return;
+    }
+    counts.retry_reward |= reward == FinalReward::Unknown;
+    if (retry) {
+      ++counts.existing;
+      if (reward == FinalReward::Ready || reward == FinalReward::Claimed) {
+        previous->row.reward         = reward;
+        previous->row.progress       = TrackerProgress(progress, reward);
+        previous->row.claim_deadline = deadlines.claim;
+        previous->expires            = *expires;
+        tracker.map.Invalidate();
+      }
       return;
     }
     auto title = EventTrackerTitle(locale, event);
@@ -1498,7 +1522,7 @@ struct TrackerStartup {
     auto&       tracker = event_tracker_state;
     const auto& picks   = tracker.choices.ids;
     // A known round ended during this session. Give the game's replacement data the same
-    // bounded opportunity to arrive as at login. Never re-read scores of existing rounds.
+    // bounded opportunity to arrive as at login. Only revisit unresolved final rewards.
     if (tracker.round_expired) {
       tracker.round_expired = false;
       gate                  = {};
@@ -1540,7 +1564,7 @@ struct TrackerStartup {
     if (cursor < picks.size())
       return;
     cursor = 0;
-    gate.Finish(now, counts.absent || counts.unavailable || counts.names || counts.invalid);
+    gate.Finish(now, counts.absent || counts.unavailable || counts.names || counts.invalid || counts.retry_reward);
     const auto& ui = Config::Get().ui;
     tracker.map.Update(tracker.events,
                        {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed}, now);
@@ -1587,8 +1611,11 @@ void EventTrackerFrame()
   tracker.Expire();
   events_tab.Frame();
   // The drawer leaves other cards accessible. Mirror a card edit before the next drawer click.
-  if (ReadFollowBoxes() && events_tab.menu.Open() && !events_tab.menu.Show(events_tab.shown, tracker.choices, {}))
-    events_tab.menu.Close();
+  if (ReadFollowBoxes() && events_tab.menu.Open()) {
+    events_tab.shown.PruneUnselected(tracker.choices);
+    if (!events_tab.menu.Show(events_tab.shown, tracker.choices, {}))
+      events_tab.menu.Close();
+  }
   if (tracker.events.empty())
     return tracker.Hide();
   const auto& ui = Config::Get().ui;
