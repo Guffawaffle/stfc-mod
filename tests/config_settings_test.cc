@@ -531,9 +531,10 @@ int main()
               && normal->ui.show_event_bucket_summaries && !normal->ui.show_event_tracker
               && normal->ui.event_tracker_style == EventTrackerStyle::kCompact && normal->ui.event_tracker_rows == 3
               && normal->ui.event_tracker_skin == EventTrackerSkin::kDefault && normal->ui.event_tracker_artwork
-              && normal->ui.event_tracker_background_opacity == 100 && normal->ui.event_tracker_soonest_first
-              && normal->ui.event_tracker_days == 0 && normal->ui.event_tracker_hide_completed
-              && !normal->ui.event_tracker_alliance_task && !normal->diagnostics.event_milestones,
+              && normal->ui.event_tracker_border && normal->ui.event_tracker_background_opacity == 100
+              && normal->ui.event_tracker_soonest_first && normal->ui.event_tracker_days == 0
+              && normal->ui.event_tracker_hide_completed && !normal->ui.event_tracker_alliance_task
+              && !normal->diagnostics.event_milestones,
           "event progress and group summaries default on while following and logging require opt-in");
     const auto tracking = Config::Parse(
         toml::table{{"ui", toml::table{{"show_event_tracker", true}, {"event_tracker_alliance_task", true}}}},
@@ -572,6 +573,11 @@ int main()
     Check(colors->ui.event_tracker_skin == EventTrackerSkin::kMjHat && !colors->ui.event_tracker_artwork
               && mode_effective["ui"]["event_tracker_artwork"].value<bool>() == false,
           "MJ_Hat can load with the portrait off");
+    const auto borderless =
+        Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_border", false}}}}, mode_effective, false);
+    Check(!borderless->ui.event_tracker_border && mode_effective["ui"]["event_tracker_border"].value<bool>() == false
+              && borderless->ui.event_tracker_artwork && borderless->ui.event_tracker_background_opacity == 100,
+          "the tracker border can be disabled in TOML independently of artwork and opacity");
     for (const int opacity : {-1, 0, 37, 100, 101}) {
       toml::table effective;
       const auto parsed = Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_background_opacity", opacity}}}},
@@ -1068,6 +1074,7 @@ int main()
     auto* style   = Find<ChoiceSetting>(catalog, "ui.event_tracker_style");
     auto* skin    = Find<ChoiceSetting>(catalog, "ui.event_tracker_skin");
     auto* artwork = Find<BooleanSetting>(catalog, "ui.event_tracker_artwork");
+    auto* border  = Find<BooleanSetting>(catalog, "ui.event_tracker_border");
     auto* opacity = Find<SliderSetting>(catalog, "ui.event_tracker_background_opacity");
     Check(soonest && hide && days && days->exact_editor, "all three HUD filters have settings controls");
     Check(style && !style->multiple() && style->labels() == std::vector<std::string>{"Compact", "Detailed", "Slim"}
@@ -1078,6 +1085,8 @@ int main()
           "tracker skin offers two live single-choice options");
     Check(artwork && artwork->default_value() && artwork->metadata().timing == ApplyTiming::Live,
           "tracker artwork is a live toggle that defaults on");
+    Check(border && border->default_value() == true && border->metadata().timing == ApplyTiming::Live,
+          "the tracker border is a live toggle that defaults on");
     Check(opacity && opacity->exact_editor && opacity->minimum() == 0 && opacity->maximum() == 100
               && opacity->Snap(36.7f) == 37 && opacity->label() == SliderLabel::Value
               && opacity->state().metadata().unit == "%" && opacity->state().metadata().timing == ApplyTiming::Live
@@ -1085,7 +1094,7 @@ int main()
           "tracker background opacity uses a live whole-percent slider and exact editor");
     NativeViewState sort_view(*soonest), hide_view(*hide), days_view(*days), style_view(*style, 1);
     NativeViewState skin_view(*skin, 1), artwork_view(*artwork), opacity_view(*opacity);
-    NativeViewState task_view(*task);
+    NativeViewState task_view(*task), border_view(*border);
     const auto      bind = [&] {
       task_view.Bind();
       sort_view.Bind();
@@ -1094,6 +1103,7 @@ int main()
       style_view.Bind();
       skin_view.Bind();
       artwork_view.Bind();
+      border_view.Bind();
       opacity_view.Bind();
     };
     bind();
@@ -1105,6 +1115,9 @@ int main()
     Check(!skin_view.enabled() && skin_view.Request(true) == Outcome::Rejected && !artwork_view.enabled()
               && artwork_view.Request(false) == Outcome::Rejected,
           "tracker skin and artwork are disabled while following is off");
+    Check(!border_view.enabled() && border_view.presentation_label().find("HUD tracker off") != std::string::npos
+              && border_view.Request(false) == Outcome::Rejected && Config::Get().ui.event_tracker_border,
+          "the border toggle explains why it is disabled when the tracker is off");
     Check(!opacity_view.enabled() && !opacity->exact_editor->Read(0).actionable()
               && opacity_view.presentation_label().find("HUD tracker off") != std::string::npos
               && opacity_view.Request(0.0f) == Outcome::Rejected,
@@ -1155,6 +1168,12 @@ int main()
               && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kMjHat
               && Config::Get().ui.event_tracker_background_opacity == 37,
           "hiding the portrait saves the preference and keeps MJ_Hat and opacity");
+    Check(border_view.enabled() && border_view.value() == true && border_view.Request(false) == Outcome::AppliedVerified
+              && !Config::Get().ui.event_tracker_border && !std::get<bool>(saved.at("ui.event_tracker_border"))
+              && !Config::Get().ui.event_tracker_artwork
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kMjHat
+              && Config::Get().ui.event_tracker_background_opacity == 37,
+          "hiding the tracker border saves immediately and preserves the skin, artwork and opacity");
     Check(style->state().Reset(style->state().Observe()).outcome == Outcome::AppliedVerified
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kCompact
               && std::get<std::string>(saved.at("ui.event_tracker_style")) == "compact",
@@ -1179,6 +1198,7 @@ int main()
           "Default retains the artwork preference and the toggle can restore its default");
     style_view.Bind();
     skin_view.Bind();
+    border_view.Bind();
     Check(sort_view.enabled() && hide_view.enabled() && days_view.enabled() && days->exact_editor->Read(0).actionable()
               && sort_view.Request(false) == Outcome::AppliedVerified
               && hide_view.Request(false) == Outcome::AppliedVerified
@@ -1191,6 +1211,7 @@ int main()
               && sort_view.parentChanged() && hide_view.parentChanged() && hide_view.Request(true) == Outcome::Rejected
               && days_view.Request(4.0f) == Outcome::Rejected && !Config::Get().ui.event_tracker_hide_completed
               && task_view.Request(false) == Outcome::Rejected && Config::Get().ui.event_tracker_alliance_task
+              && border_view.Request(true) == Outcome::Rejected && !Config::Get().ui.event_tracker_border
               && style_view.Request(true) == Outcome::Rejected && opacity_view.Request(0.0f) == Outcome::Rejected
               && skin_view.Request(true) == Outcome::Rejected && Config::Get().ui.event_tracker_background_opacity == 37
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kSlim

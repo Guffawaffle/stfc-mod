@@ -8,9 +8,10 @@ enum class EventTrackerSkin { kDefault, kMjHat };
 
 namespace event_tracker
 {
-inline constexpr float kWidth = 360, kFooterHeight = 38, kPadding = 4;
+// The drawer's right edge includes the arrow. Stay under the tiles in the same canvas units.
+inline constexpr float kWidth = 342, kDrawerInset = 46, kFooterHeight = 38, kPadding = 4;
 
-// All coordinates are local to one 360-unit row. Keep the timer independent of title measurement.
+// All coordinates are local to one row. Keep the timer independent of title measurement.
 struct Cell {
   float x, y, width, height;
 };
@@ -26,32 +27,38 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
   // Size for the full fraction at completion, so scoring never moves the title or timer.
   const float wider = daily_target >= 1000000 ? 108 : daily_target >= 100 ? 56 : 0;
   const float tag   = daily_target > 0 ? 12 : 0;
+  const float right = kWidth - (style == EventTrackerStyle::kDetailed ? 12 : 10);
   switch (style) {
-    case EventTrackerStyle::kDetailed:
-      return {{12, 47 + extra, 148, 20}, {12, 5, 276 - wider, 22 + extra}, {294 - wider, 5, 54 + wider, 22},
-              {12, 27 + extra, 336, 20}, {164, 47 + extra, 184, 20},       73 + extra};
-    case EventTrackerStyle::kSlim:
+    case EventTrackerStyle::kDetailed: {
+      const float count = right - 54 - wider;
+      return {{12, 47 + extra, 148, 20},        {12, 5, count - 18, 22 + extra},    {count, 5, 54 + wider, 22},
+              {12, 27 + extra, right - 12, 20}, {164, 47 + extra, right - 164, 20}, 73 + extra};
+    }
+    case EventTrackerStyle::kSlim: {
+      const float title = 48 + tag;
       // In Slim the claim status takes the place of both the count and the clock.
       if (ready)
         return {{8, 0, 34 + tag, 32 + extra},
-                {48 + tag, 0, 186 - tag, 32 + extra},
+                {title, 0, right - 112 - 4 - title, 32 + extra},
                 {},
-                {238, 0, 112, 32 + extra},
+                {right - 112, 0, 112, 32 + extra},
                 {},
                 32 + extra};
-      return {{8, 0, 34 + tag, 32 + extra},
-              {48 + tag, 0, 171 - wider - tag, 32 + extra},
-              {222 - wider, 0, 48 + wider, 32 + extra},
-              {},
-              {273, 0, 77, 32 + extra},
-              32 + extra};
-    default:
+      const float timer = right - 77;
+      const float count = timer - 3 - 48 - wider;
+      return {{8, 0, 34 + tag, 32 + extra},       {title, 0, count - 3 - title, 32 + extra},
+              {count, 0, 48 + wider, 32 + extra}, {},
+              {timer, 0, 77, 32 + extra},         32 + extra};
+    }
+    default: {
+      const float timer = right - 90;
       return {{6, 5, 48, 22},
-              {60, 5, 290, 22 + extra},
+              {60, 5, right - 60, 22 + extra},
               {6, 27 + extra, 48 + wider, 20},
-              {60 + wider, 27 + extra, 196 - wider, 20},
-              {260, 27 + extra, 90, 20},
+              {60 + wider, 27 + extra, timer - 4 - 60 - wider, 20},
+              {timer, 27 + extra, 90, 20},
               52 + extra};
+    }
   }
 }
 

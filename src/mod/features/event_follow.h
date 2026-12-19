@@ -38,6 +38,10 @@ inline Track EventTrack(int32_t category)
   }
 }
 
+// Only these categories route to the individual tournament details screen.
+inline bool DetailsCategory(int32_t category)
+{ return category == 0 || EventTrack(category) == Track::PassEvent; }
+
 // Season Passes mixes ordinary milestones and pass tasks with the reward tracks themselves.
 inline bool SeasonTask(Track track)
 { return track == Track::Milestones || track == Track::PassEvent; }
@@ -94,11 +98,12 @@ struct MapRow {
   int32_t                          reached = 0, total = 0;
   int64_t                          points_to_next = 0;
   std::optional<Clock::time_point> scoring_deadline{}, claim_deadline{};
+  int64_t                          details_id = 0; // Signed native EventId for this row's shortcuts. Never persisted.
   bool                             operator==(const MapRow&) const = default;
 };
 
 inline MapRow MakeRow(std::string title, std::string_view type, std::string progress, int64_t end, FinalReward reward,
-                      event_milestones::Standing standing, Deadlines deadlines)
+                      event_milestones::Standing standing, Deadlines deadlines, int64_t details_id = 0)
 {
   return {std::move(title),
           std::move(progress),
@@ -109,7 +114,8 @@ inline MapRow MakeRow(std::string title, std::string_view type, std::string prog
           standing.total,
           standing.points_to_next,
           deadlines.scoring,
-          deadlines.claim};
+          deadlines.claim,
+          details_id};
 }
 
 // Scoring end alone never implies a deadline for collecting the final reward.
@@ -141,6 +147,10 @@ struct Round {
   MapRow                 row;
   std::optional<int64_t> daily_event{}; // Signed notification key, never the saved choice or the round identity.
   bool                   daily_requested = false;
+
+  // Once known, a round's signed ID must survive refreshes through the claim window.
+  bool ConflictsWith(int64_t observed_start, int64_t observed_id) const
+  { return start == observed_start && row.details_id && row.details_id != observed_id; }
 
   // A batched final score can arrive after scoring ends. Keep the identity through the game's
   // claim window without showing an unfinished row past its scoring deadline.
@@ -217,19 +227,20 @@ struct FinalClaim {
   std::string id;
   int64_t     start;
   int32_t     total;
+  int64_t     details_id;
 
   static std::optional<FinalClaim> Capture(const Round& round, event_milestones::Standing requested)
   {
     if (round.row.reward != FinalReward::Ready || requested.total <= 0 || requested.reached != requested.total
         || requested.total != round.row.total)
       return {};
-    return FinalClaim{round.id, round.start, requested.total};
+    return FinalClaim{round.id, round.start, requested.total, round.row.details_id};
   }
 
   bool Confirm(Round& round, Clock::time_point now) const
   {
     if (round.id != id || round.start != start || round.row.total != total || round.row.reward != FinalReward::Ready
-        || round.Expired(now))
+        || round.row.details_id != details_id || round.Expired(now))
       return false;
     round.row.reward = FinalReward::Claimed;
     round.expires    = round.row.scoring_deadline.value_or(now);
@@ -265,6 +276,31 @@ struct MapFilter {
   bool    operator==(const MapFilter&) const = default;
 };
 
+enum class RowAction { None, Scoring, Open };
+
+inline RowAction RowShortcut(bool primary, bool alt, bool other)
+{
+  if (other || primary == alt)
+    return RowAction::None;
+  return alt ? RowAction::Open : RowAction::Scoring;
+}
+
+// Unity can deliver the Toggle on the release frame or one frame later. Keep the
+// original gesture for that second read, even if the player released the modifier.
+struct RowGesture {
+  RowAction active  = RowAction::None;
+  bool      pending = false;
+
+  RowAction Read(RowAction held, bool up)
+  {
+    const auto previous = active;
+    const bool delayed  = pending;
+    pending             = up && held != RowAction::None && held == previous;
+    active              = held;
+    return delayed || pending ? previous : RowAction::None;
+  }
+};
+
 // Sorting, filtering and paging can all move a title. Carry the round with the displayed row.
 struct HudRow : MapRow {
   std::string id;
@@ -275,8 +311,26 @@ struct HudRow : MapRow {
   bool HasEvent() const
   { return start > 0 && end > start && !id.empty() && !id.starts_with("daily:") && type != "DAILY"; }
 
+  bool IsDaily() const
+  { return start > 0 && end > start && type == "DAILY" && id.starts_with("daily:") && id.size() > 6; }
+
   bool SameEvent(const HudRow& other) const
-  { return start == other.start && end == other.end && id == other.id; }
+  {
+    return start == other.start && end == other.end && id == other.id && type == other.type
+           && details_id == other.details_id;
+  }
+
+  bool Supports(RowAction action, Clock::time_point now) const
+  {
+    if (IsDaily())
+      return action != RowAction::None && details_id != 0 && scoring_deadline && *scoring_deadline > now;
+    if (!HasEvent())
+      return false;
+    if (action == RowAction::Open)
+      return details_id != 0 && (type == "SMS" || type == "AMS" || type == "BP") && scoring_deadline
+             && *scoring_deadline > now;
+    return action == RowAction::Scoring;
+  }
 };
 
 // AllianceGamesSectionContext.CreateTaskRefreshTimer counts whole cycles from the parent tournament start.
@@ -348,6 +402,8 @@ struct MapView {
       }
       next_change = std::min(next_change, event.expires);
       rows.push_back({event.row, event.id, event.start});
+      if (event.daily_event)
+        rows.back().details_id = *event.daily_event;
     };
     for (const auto& event : events) {
       if (alliance && alliance->round.expires > now && event.id == alliance->round.id
@@ -381,15 +437,22 @@ struct Item {
   event_milestones::Standing            standing{};
   Deadlines                             deadlines{};
   bool                                  remove_only = false;
+  int64_t                               details_id  = 0;
 
   std::string_view Label() const
   { return TrackLabel(track, solo); }
 
   MapRow Row() const
-  { return MakeRow(std::string(DisplayTitle(title, Label())), Label(), progress, end, reward, standing, deadlines); }
+  {
+    return MakeRow(std::string(DisplayTitle(title, Label())), Label(), progress, end, reward, standing, deadlines,
+                   details_id);
+  }
 
   bool SameRound(const Item& other) const
-  { return id == other.id && start == other.start && solo == other.solo && track == other.track; }
+  {
+    return id == other.id && start == other.start && solo == other.solo && track == other.track
+           && details_id == other.details_id;
+  }
 
   bool ReplacesReadyRound(const Item& older) const
   { return older.reward == FinalReward::Ready && older.start > 0 && older.end > older.start && start >= older.end; }

@@ -4,13 +4,99 @@
 #include "features/event_tracker_startup.h"
 #include "features/event_tracker_style.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
+
+static void CheckRowShortcuts()
+{
+  using namespace event_follow;
+  using enum RowAction;
+  assert(RowShortcut(false, false, false) == None);
+  assert(RowShortcut(true, false, false) == Scoring);
+  assert(RowShortcut(false, true, false) == Open);
+  assert(RowShortcut(true, true, false) == None);
+  assert(RowShortcut(false, true, true) == None);
+  assert(RowShortcut(true, false, true) == None);
+
+  // A Toggle may arrive after the player releases Alt or starts another click.
+  // Only the modifier held through mouse-up can own that delayed event.
+  RowGesture gesture;
+  assert(gesture.Read(Open, false) == None);
+  assert(gesture.Read(Open, true) == Open);
+  assert(gesture.Read(None, false) == Open);
+  assert(gesture.Read(None, false) == None);
+  assert(gesture.Read(Scoring, false) == None);
+  assert(gesture.Read(Scoring, true) == Scoring);
+  assert(gesture.Read(Open, false) == Scoring);
+  assert(gesture.Read(Scoring, true) == None);
+  assert(gesture.Read(Scoring, false) == None);
+
+  const auto now = Clock::time_point{};
+  const auto end = now + std::chrono::seconds(5);
+  Item       item{"event", 10, true, false, "Same title", {}, end};
+  item.end               = 20;
+  item.deadlines.scoring = end;
+  HudRow row{item.Row(), item.id, item.start};
+  assert(row.Supports(Scoring, now) && !row.Supports(Open, now));
+  item.details_id = -42;
+  row             = {item.Row(), item.id, item.start};
+  assert(row.Supports(Open, now) && !row.Supports(None, now));
+  auto changed       = row;
+  changed.details_id = 123;
+  assert(!changed.SameEvent(row));
+  auto conflict       = item;
+  conflict.details_id = 123;
+  Preview ambiguous;
+  ambiguous.Include(item);
+  ambiguous.Include(conflict);
+  ambiguous.Finish();
+  assert(ambiguous.items.empty() && ambiguous.unavailable == 1);
+  // A missing ID must not join two contradictory copies, regardless of bucket order.
+  std::array<int64_t, 3> ids{-42, 0, 123};
+  do {
+    Preview mixed;
+    for (auto id : ids) {
+      auto copy       = item;
+      copy.details_id = id;
+      mixed.Include(copy);
+    }
+    mixed.Finish();
+    assert(mixed.items.empty() && mixed.unavailable == 1);
+  } while (std::next_permutation(ids.begin(), ids.end()));
+  Choices saved;
+  assert(!Apply(Preview{{item}}, Preview{{conflict}}, {Action::Toggle, 0}, 10, saved));
+  conflict.details_id = 0;
+  assert(!Apply(Preview{{item}}, Preview{{conflict}}, {Action::Toggle, 0}, 10, saved));
+  assert(saved.ids.empty());
+  changed      = row;
+  changed.type = "AMS";
+  assert(!changed.SameEvent(row) && changed.Supports(Open, now));
+  changed.type = "BP";
+  assert(changed.Supports(Open, now) && changed.Supports(Scoring, now) && !changed.Supports(Open, end));
+  assert(DetailsCategory(0) && DetailsCategory(6) && DetailsCategory(26));
+  for (auto category : {-1, 1, 2, 5, 25, 27, 100})
+    assert(!DetailsCategory(category));
+  for (auto label : {"DAILY", "PASS", "TRACK", "AT", "—"}) {
+    changed.type = label;
+    assert(!changed.Supports(Open, now));
+  }
+  row.reward         = FinalReward::Ready;
+  row.claim_deadline = end + std::chrono::hours(1);
+  assert(!row.Supports(Open, end) && row.Supports(Scoring, end));
+  row.scoring_deadline.reset();
+  assert(!row.Supports(Open, now));
+  row.id = "daily:event";
+  assert(!row.Supports(Scoring, now));
+}
 
 static void CheckTrackerLayouts(int32_t daily_target)
 {
   using namespace event_tracker;
   using Style = EventTrackerStyle;
+  static_assert(kWidth == 342 && kDrawerInset == 46);
+  constexpr auto timer = Arrange(Style::kCompact, false, false).timer;
+  static_assert(timer.x + timer.width == kWidth - 10);
   assert(PageSize(Style::kDetailed, 10, 10, 720) == 9);
   assert(PageSize(Style::kCompact, 10, 10, 528) == 10);
   assert(PageSize(Style::kCompact, 10, 11, 528) == 9);
@@ -78,6 +164,21 @@ static void CheckDailyGoals()
   assert(DailyReward(true, false, true, ready) == ready); // Optimistic bulk update.
   auto       row = MakeRow("Q's Challenge", "DAILY", {}, 120, ready, {75, 75, 0}, {reset, reset});
   Round      goal{id, 100, reset, row, -42};
+  MapView    daily;
+  daily.Update({&goal, 1}, {true, 1, false}, now);
+  assert(daily.rows.size() == 1);
+  auto clicked = daily.rows.front();
+  assert(clicked.IsDaily() && !clicked.HasEvent() && clicked.details_id == -42);
+  assert(clicked.Supports(RowAction::Open, now) && clicked.Supports(RowAction::Scoring, now));
+  assert(!clicked.Supports(RowAction::None, now) && !clicked.Supports(RowAction::Open, reset)
+         && !clicked.Supports(RowAction::Scoring, reset));
+  auto stale = clicked;
+  stale.start++;
+  assert(!stale.SameEvent(clicked));
+  stale.id = "daily:";
+  assert(!stale.Supports(RowAction::Open, now) && !stale.Supports(RowAction::Scoring, now));
+  clicked.details_id = 0;
+  assert(!clicked.Supports(RowAction::Open, now) && !clicked.Supports(RowAction::Scoring, now));
   std::array rounds{goal, goal};
   BeginDaily(rounds, id, 100, -42, {75, 75, 0}, now);
   assert(!ConfirmDaily(rounds, -42, now)); // Ambiguous signed key.
@@ -301,6 +402,7 @@ static void CheckAllianceTask()
 
 int main()
 {
+  CheckRowShortcuts();
   CheckSingleTierEvent();
   CheckAllianceRefresh();
   CheckAllianceTask();
@@ -569,10 +671,20 @@ int main()
     auto ready      = old;
     ready.standing  = {4, 4, 0};
     ready.deadlines = {now + 2h, now + 3h};
+    ready.details_id = -42;
     Round      round{ready.id, ready.start, now + 3h, ready.Row()};
+    assert(!round.ConflictsWith(ready.start, -42));
+    assert(round.ConflictsWith(ready.start, 42));
+    assert(round.ConflictsWith(ready.start, 0));
+    assert(!round.ConflictsWith(next.start, 42));
     const auto claim = FinalClaim::Capture(round, ready.standing);
     assert(claim && !FinalClaim::Capture(round, {3, 4, 10}) && !FinalClaim::Capture(round, {3, 3, 0}));
     auto other = round;
+    other.row.details_id = 42;
+    assert(!claim->Confirm(other, now));
+    other.row.details_id = 0;
+    assert(!claim->Confirm(other, now) && !other.ConflictsWith(ready.start, -42));
+    other = round;
     other.start++;
     assert(!claim->Confirm(other, now));
     other    = round;
