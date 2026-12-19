@@ -16,6 +16,12 @@ Fault fault;
 int   queries;
 DWORD worker_id;
 
+bool Fail(const char* stage, DWORD error = 0)
+{
+  std::fprintf(stderr, "Windows thread snapshot failure at %s (error %lu)\n", stage, error);
+  return false;
+}
+
 NTSTATUS NTAPI Query(SYSTEM_INFORMATION_CLASS kind, PVOID buffer, ULONG capacity, PULONG used)
 {
   struct Record {
@@ -60,7 +66,7 @@ bool CheckInventory()
   };
   const snapshot_api missing{}, simulated{Query};
   if (!current_threads(&missing, ids) || !valid())
-    return false;
+    return Fail("Toolhelp inventory");
   for (auto mode : {Fault::Truncated, Fault::BadOffset, Fault::MissingCaller, Fault::Duplicate, Fault::Foreign,
                     Fault::Oversized, Fault::Resize}) {
     fault   = mode;
@@ -69,12 +75,13 @@ bool CheckInventory()
     const bool success = snapshot_threads(simulated, ids);
     if (mode == Fault::Resize) {
       if (!success || !valid() || queries != 2)
-        return false;
+        return Fail("resize and requery");
     } else if (success || !ids.empty() || queries != 1 || !current_threads(&simulated, ids) || !valid()) {
+      std::fprintf(stderr, "Invalid snapshot fallback failed for case %d\n", static_cast<int>(mode));
       return false;
     }
   }
-  return !thread_departed(worker_id);
+  return !thread_departed(worker_id) || Fail("live worker marked departed");
 }
 
 bool CanSuspend()
@@ -83,30 +90,57 @@ bool CanSuspend()
   return session.suspend(); // The destructor resumes the other threads.
 }
 
+// An elevated runner can inherit SeDebugPrivilege. While enabled it lets
+// OpenThread ignore the worker's empty DACL. Drop it in this test process.
+bool DisableDebugPrivilege()
+{
+  TOKEN_PRIVILEGES change{}, previous{};
+  change.PrivilegeCount = 1;
+  if (!LookupPrivilegeValueW(nullptr, L"SeDebugPrivilege", &change.Privileges[0].Luid))
+    return Fail("LookupPrivilegeValue", GetLastError());
+  HANDLE token{};
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+    return Fail("OpenProcessToken", GetLastError());
+  DWORD       size{};
+  const BOOL  ok    = AdjustTokenPrivileges(token, FALSE, &change, sizeof(previous), &previous, &size);
+  const DWORD error = GetLastError();
+  CloseHandle(token);
+  if (!ok || (error != ERROR_SUCCESS && error != ERROR_NOT_ALL_ASSIGNED))
+    return Fail("disable debug privilege", error);
+  if (previous.PrivilegeCount)
+    std::puts("Disabled inherited SeDebugPrivilege for the denied-worker test");
+  return true;
+}
+
 bool CheckDeniedWorker(HANDLE worker)
 {
+  if (!DisableDebugPrivilege())
+    return false;
   ACL                 acl{};
   SECURITY_DESCRIPTOR descriptor{};
   if (!InitializeAcl(&acl, sizeof(acl), ACL_REVISION)
       || !InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION)
       || !SetSecurityDescriptorDacl(&descriptor, TRUE, &acl, FALSE)
       || !SetKernelObjectSecurity(worker, DACL_SECURITY_INFORMATION, &descriptor))
-    return false;
+    return Fail("set worker DACL", GetLastError());
 
   // The original handle still lets the test join the worker. New control
   // handles must fail, and the native inventory must still see the worker.
   if (HANDLE handle = OpenThread(THREAD_SUSPEND_RESUME, FALSE, worker_id)) {
     CloseHandle(handle);
-    return false;
+    return Fail("worker unexpectedly allowed control");
   }
-  if (GetLastError() != ERROR_ACCESS_DENIED || CanSuspend())
-    return false;
+  const DWORD error = GetLastError();
+  if (error != ERROR_ACCESS_DENIED)
+    return Fail("expected access denied", error);
+  if (CanSuspend())
+    return Fail("Toolhelp session missed denied worker");
   const auto         api = snapshot_api::resolve();
   std::vector<DWORD> ids;
   if (api.query && (!snapshot_threads(api, ids) || std::count(ids.begin(), ids.end(), worker_id) != 1))
-    return false;
+    return Fail("native inventory missed denied worker");
   spud::process_snapshot_scope scope;
-  return !CanSuspend();
+  return !CanSuspend() || Fail("scoped session missed denied worker");
 }
 } // namespace
 
@@ -123,10 +157,14 @@ int main()
   bool       passed = CheckInventory() && (wine || CheckDeniedWorker(worker.native_handle()));
   release.count_down();
   worker.join();
-  passed = passed && thread_departed(worker_id) && CanSuspend();
+  if (passed && !thread_departed(worker_id))
+    passed = Fail("worker still listed after join");
+  if (passed && !CanSuspend())
+    passed = Fail("Toolhelp session after join");
   {
     spud::process_snapshot_scope scope;
-    passed = passed && CanSuspend();
+    if (passed && !CanSuspend())
+      passed = Fail("scoped session after join");
   }
   std::puts(passed ? "Windows thread snapshot tests passed" : "Windows thread snapshot tests failed");
   return passed ? 0 : 1;
