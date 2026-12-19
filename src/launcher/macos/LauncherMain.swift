@@ -72,9 +72,10 @@ import SwiftUI
             commandOutput(["ok": true, "changed": false, "status": update.status]); Darwin.exit(0)
           }
         }
+        // The CLI must honor the same quit guard while mounting and verifying as the GUI.
+        maintenanceController = update
         await update.download(gameApp: game)
         guard update.inspected, update.canApply else { throw ModUpdateFailure(update.details) }
-        maintenanceController = update
         #if PROFILES_PREVIEW
         let panel = ProfilesPreviewView(launchProfileID: .constant(nil), startInMod: true, initialGameApp: game,
           closeWindow: { NSApplication.shared.terminate(nil) }).environmentObject(update)
@@ -113,6 +114,8 @@ import SwiftUI
     maintenanceBusy ? .terminateCancel : .terminateNow
   }
   func applicationWillTerminate(_ notification: Notification) {
+    guiUpdateController?.discardPreparedOnQuit()
+    maintenanceController?.discardPreparedOnQuit()
     if let update = maintenanceController {
       commandOutput(["ok": true, "installed": update.installed, "cancelled": !update.installed,
                      "status": update.status, "details": update.details])

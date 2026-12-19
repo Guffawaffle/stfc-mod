@@ -137,6 +137,21 @@ You can browse and download while playing. Installing or restoring replaces
 the launcher shared by all profiles, so quit every running copy of STFC first.
 The launcher leaves Mac game sessions open for you to close.
 
+If the launcher can’t check a download, open **Installation details** and
+choose **Copy support details**. The report names the failed step, the launcher
+and target versions, and any available error code. It omits local paths,
+download links and the full technical message. The launcher keeps the most
+recent failed check on this Mac, so you can still copy it after reopening the
+launcher or installing a newer copy manually. Look for **Last failed download
+check** and check its date before reporting it.
+
+To repeat just the check, select the published version you already have and
+click **Download version**. Stop at **Ready to install** or **Quit all copies
+of STFC**. You can close the launcher without choosing **Reinstall**.
+If the launcher can’t confirm the disk image was
+ejected, it keeps the working files and shows their location in the current
+technical details.
+
 An explicit reinstall or local restore can repair damaged launcher resources
 when the running host can still authenticate its pinned publisher. The
 replacement retains full signature, notarization and content validation; the

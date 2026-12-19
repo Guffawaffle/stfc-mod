@@ -26,8 +26,119 @@ enum ModUpdatePreferences {
 
 struct ModUpdateFailure: LocalizedError {
   let message: String
+  let reason: ModUpdateCheckReport.Reason?
+  let code: Int?
   var errorDescription: String? { message }
-  init(_ message: String) { self.message = message }
+  init(_ message: String, reason: ModUpdateCheckReport.Reason? = nil, code: Int? = nil) {
+    self.message = message; self.reason = reason; self.code = code
+  }
+}
+
+// Only the current error may contain paths. Never persist or copy the raw message.
+struct ModUpdateCheckFailure: LocalizedError {
+  enum Step: String, Codable {
+    case digest = "Disk image checksum"
+    case workspace = "Temporary folder"
+    case attach = "Mount disk image"
+    case root = "Application path"
+    case tree = "Application files"
+    case mounted = "Mounted application"
+    case copy = "Copy application"
+    case copied = "Copied application"
+    case detach = "Eject disk image"
+  }
+  let step: Step
+  let cause: Error
+  var retainedAt: URL? = nil
+
+  var errorDescription: String? {
+    let detail = "\(step.rawValue) · \(cause.localizedDescription)"
+    guard let retainedAt else { return detail }
+    return detail + " The disk image or tool state is uncertain. Working files were kept at \(retainedAt.path)."
+  }
+
+  // A failed attach may have partially mounted the image. Never retry a detach or
+  // issue one while another utility may still be using the mount point.
+  static func withMountedImage(workspace: URL, attach: () throws -> Void,
+    inspect: (inout Step) throws -> Void, detach: () throws -> Void) throws {
+    var step = Step.attach
+    do {
+      try attach()
+      step = .root
+      try inspect(&step)
+      step = .detach
+      try detach()
+    } catch {
+      let uncertain = (error as? ModUpdateFailure)?.reason == .stillRunning
+      var retain = uncertain || step == .attach || step == .detach
+      if !uncertain && step != .detach {
+        do { try detach() } catch { retain = true }
+      }
+      throw Self(step: step, cause: error, retainedAt: retain ? workspace : nil)
+    }
+  }
+}
+
+// Last failure only. Codes, known version tags and fixed labels survive a manual launcher replacement.
+struct ModUpdateCheckReport: Codable, Equatable {
+  enum Reason: String, Codable {
+    case mismatch = "Checksum mismatch"
+    case identity = "Release identity"
+    case component = "Required component"
+    case permission = "Executable permission"
+    case profiles = "Profiles identity"
+    case signature = "Signature or notarization (OSStatus)"
+    case toolExit = "Tool exit status"
+    case toolSignal = "Tool signal"
+    case timeout = "Tool timeout"
+    case stillRunning = "Tool still running"
+    case mountIdentity = "Mount point changed"
+    case cocoa = "NSCocoaErrorDomain"
+    case posix = "NSPOSIXErrorDomain"
+  }
+  private static let key = "launcher.lastModVerificationFailure"
+  let date: Date
+  let runningTag: String?
+  let target: String?
+  let step: ModUpdateCheckFailure.Step
+  let reason: Reason?
+  let code: Int?
+  let retained: Bool
+
+  init(_ failure: ModUpdateCheckFailure, runningTag: String, target: String?) {
+    date = Date()
+    self.runningTag = ModUpdateFeedback.safeTag(runningTag)
+    self.target = target.flatMap(ModUpdateFeedback.safeTag)
+    step = failure.step
+    retained = failure.retainedAt != nil
+    if let problem = failure.cause as? ModUpdateFailure {
+      reason = problem.reason; code = problem.code
+    } else {
+      let native = failure.cause as NSError
+      reason = native.domain == NSCocoaErrorDomain ? .cocoa : native.domain == NSPOSIXErrorDomain ? .posix : nil
+      code = reason == nil ? nil : native.code
+    }
+  }
+
+  func save(in defaults: UserDefaults = .standard) {
+    if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
+  }
+
+  static func load(in defaults: UserDefaults = .standard) -> Self? {
+    guard let data = defaults.data(forKey: key), data.count <= 1024,
+      let report = try? JSONDecoder().decode(Self.self, from: data),
+      report.runningTag == report.runningTag.flatMap(ModUpdateFeedback.safeTag),
+      report.target == report.target.flatMap(ModUpdateFeedback.safeTag) else { return nil }
+    return report
+  }
+
+  var supportText: String {
+    var lines = ["STFC Community Mod · Update", "Phase · Check download", "Step · \(step.rawValue)",
+      "Running launcher · \(runningTag ?? "Unknown")", "Target · \(target ?? "Unknown")"]
+    if let reason { lines.append("Reason · \(reason.rawValue)" + (code.map { " \($0)" } ?? "")) }
+    if retained { lines.append("Working files retained") }
+    return lines.joined(separator: "\n")
+  }
 }
 
 // An installation reservation covers one game. Every game uses the same
@@ -63,6 +174,7 @@ struct ModUpdateFeedback: Equatable {
   var errorCode: Int? = nil
   var errorDomain: String? = nil
   var choiceID: String? = nil
+  var verification: ModUpdateCheckReport? = nil
 
   static func completed(release: String, restored: Bool, recoveryWarning: String) -> Self {
     let heading = restored ? "\(release) is restored" : "\(release) is installed"
@@ -71,8 +183,10 @@ struct ModUpdateFeedback: Equatable {
     return Self(heading: heading, message: message, technical: recoveryWarning.isEmpty ? nil : recoveryWarning)
   }
 
-  static func failure(_ stage: Stage, target: String? = nil, choiceID: String? = nil, error: Error) -> Self {
+  static func failure(_ stage: Stage, target: String? = nil, choiceID: String? = nil, error: Error,
+    runningTag: String = "") -> Self {
     let knownTarget = target.flatMap { safeTag($0) }
+    let check = (error as? ModUpdateCheckFailure).map { ModUpdateCheckReport($0, runningTag: runningTag, target: knownTarget) }
     let version = knownTarget.map { String($0.dropFirst()) }
     let subject = version ?? "the update"
     let heading: String
@@ -86,7 +200,8 @@ struct ModUpdateFeedback: Equatable {
       message = "Try downloading again. If it keeps stopping, use Official downloads."
     case .verify:
       heading = "Couldn’t check the download for \(subject)"
-      message = "Download a fresh copy to try again."
+      message = check.map { "Stopped at “\($0.step.rawValue)”. See Installation details." }
+        ?? "See Installation details before retrying."
     case .install:
       heading = "Couldn’t finish installing \(subject)"
       message = "Quit all copies of STFC. Check the installation details before trying again."
@@ -101,7 +216,7 @@ struct ModUpdateFeedback: Equatable {
     let domain = [NSURLErrorDomain, NSCocoaErrorDomain, NSPOSIXErrorDomain].contains(native.domain) ? native.domain : nil
     return Self(heading: heading, message: message, stage: stage, target: knownTarget,
       technical: error.localizedDescription, errorCode: domain == nil ? nil : native.code, errorDomain: domain,
-      choiceID: choiceID)
+      choiceID: choiceID, verification: check)
   }
 
   func forSelection(_ choice: ModUpdateMaintenanceChoice?) -> Self {
@@ -114,7 +229,7 @@ struct ModUpdateFeedback: Equatable {
     }
   }
 
-  private static func safeTag(_ tag: String) -> String? {
+  fileprivate static func safeTag(_ tag: String) -> String? {
     for channel in [ModUpdateChannel.release, .pre] {
       if (try? ModUpdateVersion(tag: tag, channel: channel)) != nil { return tag }
     }
@@ -122,6 +237,7 @@ struct ModUpdateFeedback: Equatable {
   }
 
   func supportText(runningTag: String) -> String? {
+    if let verification { return verification.supportText }
     guard let stage else { return nil }
     var lines = ["STFC Community Mod · Update", "Phase · \(stage.rawValue)"]
     lines.append("Running launcher · \(Self.safeTag(runningTag) ?? "Unknown")")
@@ -798,6 +914,7 @@ import CryptoKit
 import Darwin
 import Security
 import SwiftUI
+#endif
 
 extension ModUpdateFileIdentity {
   init(_ url: URL) throws {
@@ -819,7 +936,7 @@ extension ModUpdateFileIdentity {
 // An exclusive private parent owns partial copies too. A replaced path is never cleaned up as ours.
 struct ModUpdateOwnedDirectory: Sendable {
   let url: URL
-  private let identity: ModUpdateFileIdentity
+  fileprivate let identity: ModUpdateFileIdentity
 
   init(parent: URL, prefix: String) throws {
     let directory = parent.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
@@ -836,6 +953,7 @@ struct ModUpdateOwnedDirectory: Sendable {
   }
 }
 
+#if os(macOS)
 // Swap the two names in one filesystem operation; unsupported volumes fail closed.
 // Foundation uses this same Darwin primitive for replacement where swap is supported.
 func ModUpdateExchange(_ first: URL, _ second: URL) throws {
@@ -848,15 +966,6 @@ func ModUpdateExchange(_ first: URL, _ second: URL) throws {
   }
   guard failure == 0 else {
     throw ModUpdateFailure("Atomic app replacement is unavailable (macOS error \(failure)). The current launcher was not moved aside.")
-  }
-}
-
-private struct ModUpdateToolFailure: LocalizedError {
-  let processStillRunning: Bool
-  var errorDescription: String? {
-    processStillRunning
-      ? "A macOS verification tool did not stop after termination. Its working files must be retained."
-      : "A macOS verification tool timed out and was stopped. Try again."
   }
 }
 
@@ -954,6 +1063,7 @@ final class ModUpdateTransfer: NSObject, URLSessionDownloadDelegate, @unchecked 
     session = nil
   }
 }
+#endif
 
 struct ModUpdatePrepared: Sendable {
   let workspace: ModUpdateOwnedDirectory
@@ -982,6 +1092,23 @@ enum ModUpdateSystem {
   static let bundleID = "com.stfcmod.startrekpatch"
   static let officialTeam = ModUpdateCandidate.publisherTeam
 
+  // A system temp directory may have an aliased ancestor. Only resolve that
+  // parent, never the bundle supplied by the disk image.
+  static func inspectionWorkspace(in parent: URL = FileManager.default.temporaryDirectory) throws -> ModUpdateOwnedDirectory {
+    try ModUpdateOwnedDirectory(parent: parent.resolvingSymlinksInPath(), prefix: "stfc-mod-inspect-")
+  }
+
+  static func mountedApplication(in mount: URL) throws -> URL {
+    let app = mount.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
+    var attributes = stat()
+    guard lstat(app.path, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFDIR,
+      app.resolvingSymlinksInPath().path == app.path else {
+      throw ModUpdateFailure("The disk image does not contain the expected application.")
+    }
+    return app
+  }
+
+  #if os(macOS)
   static func tool(_ executable: String, _ arguments: [String]) throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
@@ -1001,11 +1128,14 @@ enum ModUpdateSystem {
       // The termination handler is delivered after Foundation observes/reaps exit.
       // Never block indefinitely when even SIGKILL has not produced an exit observation.
       if stopped { process.waitUntilExit() }
-      throw ModUpdateToolFailure(processStillRunning: !stopped)
+      throw stopped
+        ? ModUpdateFailure("A macOS verification tool timed out and was stopped. Try again.", reason: .timeout)
+        : ModUpdateFailure("A macOS verification tool did not stop after termination.", reason: .stillRunning)
     }
     process.waitUntilExit()
     guard process.terminationReason == .exit, process.terminationStatus == 0 else {
-      throw ModUpdateFailure("macOS rejected the package during \(URL(fileURLWithPath: executable).lastPathComponent) verification.")
+      throw ModUpdateFailure("macOS rejected the package during \(URL(fileURLWithPath: executable).lastPathComponent) verification.",
+        reason: process.terminationReason == .exit ? .toolExit : .toolSignal, code: Int(process.terminationStatus))
     }
   }
 
@@ -1071,12 +1201,19 @@ enum ModUpdateSystem {
   static func verify(_ app: URL, team: String) throws {
     var code: SecStaticCode?; var requirement: SecRequirement?
     let expression = "anchor apple generic and identifier \"\(bundleID)\" and certificate leaf[subject.OU] = \"\(team)\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and notarized"
-    guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess,
-      SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess,
-      let code, let requirement,
-      SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode), requirement) == errSecSuccess else {
-      throw ModUpdateFailure("The complete launcher is not notarized with the expected developer and bundle identity.")
+    func check(_ status: OSStatus) throws {
+      guard status == errSecSuccess else {
+        throw ModUpdateFailure("The launcher signature or notarization check failed (OSStatus \(status)).",
+          reason: .signature, code: Int(status))
+      }
     }
+    try check(SecStaticCodeCreateWithPath(app as CFURL, [], &code))
+    try check(SecRequirementCreateWithString(expression as CFString, [], &requirement))
+    guard let code, let requirement else {
+      throw ModUpdateFailure("The launcher signature could not be inspected.", reason: .signature)
+    }
+    let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode)
+    try check(SecStaticCodeCheckValidity(code, flags, requirement))
     // Security.framework above explicitly checks every architecture; use the standard codesign strict pass too.
     try tool("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
   }
@@ -1093,21 +1230,21 @@ enum ModUpdateSystem {
       metadata["STFCBuildChannel"] as? String == release.channel.rawValue,
       metadata["STFCSourceCommit"] as? String == release.source,
       metadata["STFCBuildRunID"] as? String == release.buildRun else {
-      throw ModUpdateFailure("The downloaded app identity does not match the release manifest.")
+      throw ModUpdateFailure("The downloaded app identity does not match the release manifest.", reason: .identity)
     }
     for path in ["Contents/MacOS/macOSLauncher", "Contents/stfc-community-mod-loader",
       "Contents/libstfc-community-mod.dylib", "Contents/stfc-profiles"] {
       guard try app.appendingPathComponent(path).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-        throw ModUpdateFailure("The downloaded app is missing a required launcher component.")
+        throw ModUpdateFailure("The downloaded app is missing a required launcher component.", reason: .component)
       }
     }
     for path in ["Contents/MacOS/macOSLauncher", "Contents/stfc-community-mod-loader", "Contents/stfc-profiles"] {
       guard FileManager.default.isExecutableFile(atPath: app.appendingPathComponent(path).path) else {
-        throw ModUpdateFailure("A required launcher component is not executable.")
+        throw ModUpdateFailure("A required launcher component is not executable.", reason: .permission)
       }
     }
     guard try profilesRevision(app) == release.profilesRevision else {
-      throw ModUpdateFailure("The bundled Profiles component does not match the release manifest.")
+      throw ModUpdateFailure("The bundled Profiles component does not match the release manifest.", reason: .profiles)
     }
     try verify(app, team: team)
   }
@@ -1128,11 +1265,11 @@ enum ModUpdateSystem {
     defer { try? receipt.close() }
     let data = try receipt.read(upToCount: 1025) ?? Data()
     guard data.count <= 1024, let text = String(data: data, encoding: .utf8) else {
-      throw ModUpdateFailure("The bundled Profiles identity is unavailable or too large.")
+      throw ModUpdateFailure("The bundled Profiles identity is unavailable or too large.", reason: .profiles)
     }
     let lines = text.split(whereSeparator: \.isNewline).map(String.init)
     guard lines.count == 2, lines[0] == "Guffawaffle/stfc-profiles" else {
-      throw ModUpdateFailure("The bundled Profiles identity is invalid.")
+      throw ModUpdateFailure("The bundled Profiles identity is invalid.", reason: .profiles)
     }
     return lines[1]
   }
@@ -1319,11 +1456,23 @@ enum ModUpdateSystem {
     // is flushed before its atomic rename; power-loss durability is a separate check.
     _ = fsync(parent)
   }
+  #endif
 
-  static func retainedAppPaths(_ app: URL) throws -> [URL] {
+  static func retainedAppPaths(_ app: URL, excluding staging: ModUpdateOwnedDirectory? = nil) throws -> [URL] {
     let parent = app.deletingLastPathComponent()
-    let entries = try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
-    guard entries.count <= 4096 else { throw ModUpdateFailure("The launcher folder has too many entries to inspect safely.") }
+    var entries = try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
+    guard entries.count <= (staging == nil ? 4096 : 4097) else {
+      throw ModUpdateFailure("The launcher folder has too many entries to inspect safely.")
+    }
+    // Before the swap our own staging copy has the selected backup's digest.
+    // Exclude only that owned directory before counting and deduplicating backups.
+    if let staging {
+      guard let index = entries.firstIndex(where: { $0.path == staging.url.path }),
+        try staging.identity.matches(entries[index]) else {
+        throw ModUpdateFailure("The restore staging folder changed. Choose the saved version again.")
+      }
+      entries.remove(at: index)
+    }
     var result: [URL] = []
     for entry in entries where ModUpdateRecoveryRecord.recoveryName(entry.lastPathComponent) {
       var attributes = stat()
@@ -1341,9 +1490,10 @@ enum ModUpdateSystem {
     return result.sorted { $0.path < $1.path }
   }
 
+  #if os(macOS)
   // Recovery history is advisory. Discover the actual retained apps so lost,
   // stale or malformed records cannot make verified local bytes unreachable.
-  static func recoveryChoices(_ app: URL, game: URL) throws -> [ModUpdateRecoveryChoice] {
+  static func recoveryChoices(_ app: URL, game: URL, excluding staging: ModUpdateOwnedDirectory? = nil) throws -> [ModUpdateRecoveryChoice] {
     try writableSelf(app)
     let team = try runningPublisher(app)
     let current = try ModUpdateFileIdentity(app)
@@ -1351,7 +1501,7 @@ enum ModUpdateSystem {
     let target = try ModUpdateFileIdentity(game)
     var choices: [ModUpdateRecoveryChoice] = []
     var digests = Set<String>()
-    for retained in try retainedAppPaths(app) {
+    for retained in try retainedAppPaths(app, excluding: staging) {
       do {
         let identity = try ModUpdateFileIdentity(retained)
         guard identity.device == current.device else { continue }
@@ -1369,8 +1519,9 @@ enum ModUpdateSystem {
     return ModUpdateRecoveryChoice.ordered(choices, currentSha256: currentDigest)
   }
 
-  static func recovery(_ app: URL, game: URL, expected: ModUpdateRecoveryChoice? = nil) throws -> ModUpdateRecoveryChoice {
-    let choices = try recoveryChoices(app, game: game)
+  static func recovery(_ app: URL, game: URL, expected: ModUpdateRecoveryChoice? = nil,
+    excluding staging: ModUpdateOwnedDirectory? = nil) throws -> ModUpdateRecoveryChoice {
+    let choices = try recoveryChoices(app, game: game, excluding: staging)
     if let expected {
       guard choices.contains(expected) else {
         throw ModUpdateFailure("The launcher, selected game or saved version changed. Choose the saved version again before restoring.")
@@ -1417,57 +1568,46 @@ enum ModUpdateSystem {
   static func prepare(_ dmg: URL, candidate: ModUpdateCandidate, team: String) throws -> ModUpdatePrepared {
     var outsideWorkspace = true
     defer { if outsideWorkspace { try? FileManager.default.removeItem(at: dmg) } }
-    guard try hash(dmg) == candidate.sha256 else { throw ModUpdateFailure("The downloaded disk image failed its SHA-256 check.") }
-    let workspace = try ModUpdateOwnedDirectory(parent: FileManager.default.temporaryDirectory, prefix: "stfc-mod-inspect-")
-    let root = workspace.url
-    let mount = root.appendingPathComponent("mounted", isDirectory: true)
-    var mountIdentity: ModUpdateFileIdentity?
-    var detachRequired = false
-    var attachSucceeded = false
-    var processUncertain = false
-    var cleanupFinished = false
-    func detachAndConfirm() -> Bool {
-      if detachRequired {
-        do { try tool("/usr/bin/hdiutil", ["detach", mount.path]) }
-        catch { if error is ModUpdateToolFailure { processUncertain = true } }
-      }
-      guard !processUncertain else { return false }
-      if let mountIdentity { return (try? mountIdentity.matches(mount)) == true }
-      return !detachRequired
-    }
-    // This cleanup exists before any attach attempt, including a failed or partially completed attach.
-    defer { if !cleanupFinished && detachAndConfirm() { try? workspace.removeIfOwned() } }
+    var step = ModUpdateCheckFailure.Step.digest
+    var workspace: ModUpdateOwnedDirectory?
     do {
+      guard try hash(dmg) == candidate.sha256 else {
+        throw ModUpdateFailure("The downloaded disk image failed its SHA-256 check.", reason: .mismatch)
+      }
+      step = .workspace
+      let owned = try inspectionWorkspace()
+      workspace = owned
+      let root = owned.url
+      let mount = root.appendingPathComponent("mounted", isDirectory: true)
       try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: false)
-      mountIdentity = try ModUpdateFileIdentity(mount)
+      let mountIdentity = try ModUpdateFileIdentity(mount)
       let image = root.appendingPathComponent("installer.dmg")
       try FileManager.default.moveItem(at: dmg, to: image)
       outsideWorkspace = false
-      detachRequired = true
-      try tool("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount.path, image.path])
-      attachSucceeded = true
-      let mountedApp = mount.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
-      guard mountedApp.resolvingSymlinksInPath().path == mountedApp.path else {
-        throw ModUpdateFailure("The disk image does not contain the expected application.")
-      }
-      try safeTree(mountedApp)
-      try validateContents(mountedApp, candidate: candidate, team: team)
       let copied = root.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
-      try FileManager.default.copyItem(at: mountedApp, to: copied)
-      try validateContents(copied, candidate: candidate, team: team)
-      guard detachAndConfirm() else { throw ModUpdateFailure("The disk image could not be confirmed detached.") }
-      detachRequired = false
-      cleanupFinished = true
-      return ModUpdatePrepared(workspace: workspace, app: copied, release: candidate.release, team: team, recoveryChoice: nil)
+      try ModUpdateCheckFailure.withMountedImage(workspace: root) {
+        try tool("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount.path, image.path])
+      } inspect: { step in
+        let mountedApp = try mountedApplication(in: mount)
+        step = .tree
+        try safeTree(mountedApp)
+        step = .mounted
+        try validateContents(mountedApp, candidate: candidate, team: team)
+        step = .copy
+        try FileManager.default.copyItem(at: mountedApp, to: copied)
+        step = .copied
+        try validateContents(copied, candidate: candidate, team: team)
+      } detach: {
+        try tool("/usr/bin/hdiutil", ["detach", mount.path])
+        guard try mountIdentity.matches(mount) else {
+          throw ModUpdateFailure("The disk image could not be confirmed detached.", reason: .mountIdentity)
+        }
+      }
+      return ModUpdatePrepared(workspace: owned, app: copied, release: candidate.release, team: team, recoveryChoice: nil)
     } catch {
-      if (error as? ModUpdateToolFailure)?.processStillRunning == true { processUncertain = true }
-      // A failed attach can leave DiskImages service work outstanding after hdiutil exits.
-      // Attempt detach, but retain the owned mountpoint/image whenever attach did not complete successfully.
-      if detachRequired && !attachSucceeded { processUncertain = true }
-      let safeToRemove = detachAndConfirm()
-      cleanupFinished = true
-      if safeToRemove { try? workspace.removeIfOwned(); throw error }
-      throw ModUpdateFailure("\(error.localizedDescription) The disk image or tool state is uncertain; working files were kept at \(root.path).")
+      let failure = error as? ModUpdateCheckFailure ?? ModUpdateCheckFailure(step: step, cause: error)
+      if failure.retainedAt == nil { try? workspace?.removeIfOwned() }
+      throw failure
     }
   }
 
@@ -1529,7 +1669,9 @@ enum ModUpdateSystem {
       try baselinePublisher(app, explicitRepair: explicitRepair) == prepared.team else {
       throw ModUpdateFailure("The update target changed while staging.")
     }
-    if let choice = prepared.recoveryChoice { _ = try recovery(app, game: game, expected: choice) }
+    if let choice = prepared.recoveryChoice {
+      _ = try recovery(app, game: game, expected: choice, excluding: staging)
+    }
     try await checkGameClosed()
     try ModUpdateExchange(staged, app)
     // The original now occupies the staged name. Keep this owned directory across success,
@@ -1579,6 +1721,13 @@ enum ModUpdateSystem {
         if !recoveryWarning.isEmpty { recoveryWarning += "\n" }
         recoveryWarning += "The signed launcher is installed, but recovery history could not be refreshed: \(error.localizedDescription)"
       }
+      // The staging directory is a real backup now. Warn if keeping it has
+      // taken the next backup scan past its bound. Never prune a player's backups.
+      do { _ = try retainedAppPaths(app) }
+      catch {
+        if !recoveryWarning.isEmpty { recoveryWarning += "\n" }
+        recoveryWarning += "Saved versions could not be listed. \(error.localizedDescription)"
+      }
       return ModUpdateInstallResult(backup: staged, recoveryWarning: recoveryWarning)
     } catch {
       guard try original.sameObject(staged), try stagedIdentity.sameObject(app) else {
@@ -1595,6 +1744,7 @@ enum ModUpdateSystem {
     throw ModUpdateFailure("This launcher has no installation reservation support. Install a signed Profiles-enabled release to apply updates.")
     #endif
   }
+  #endif
 }
 
 struct ModUpdateInstallChoice: Equatable, Sendable {
@@ -1602,12 +1752,34 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   let tag: String
 }
 
+// Only completed preparations enter this queue. Failed mounts and retained
+// installation backups never transfer ownership to the controller.
+struct ModUpdatePreparationCleanup {
+  private let pending = DispatchGroup()
+
+  @discardableResult func discard(_ preparation: ModUpdatePrepared) -> Task<Void, Never> {
+    pending.enter()
+    return Task.detached { [pending] in
+      defer { pending.leave() }
+      try? preparation.workspace.removeIfOwned()
+    }
+  }
+
+  func finishOnQuit(_ unused: ModUpdatePrepared?) {
+    if let unused { discard(unused) }
+    // Give filesystem-only workers time to finish without hanging Quit on a stalled volume.
+    _ = pending.wait(timeout: .now() + .seconds(2))
+  }
+}
+
+#if os(macOS)
 @MainActor final class ModUpdateController: ObservableObject {
   @Published private(set) var subscription = ModUpdatePreferences.channel()
   @Published private(set) var busy = false
   @Published private(set) var canCancel = false
   @Published private(set) var feedback = ModUpdateFeedback(heading: "Check for updates",
     message: "Check for a newer mod launcher or choose a version yourself.")
+  @Published private(set) var lastFailedCheck = ModUpdateCheckReport.load()
   var status: String { feedback.heading }
   var details: String {
     [feedback.message, feedback.technical ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -1630,6 +1802,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
   private var activeTransfer: ModUpdateTransfer?
   private var transferIdentity: UUID?
   private var cancelRequested = false
+  private let cleanup = ModUpdatePreparationCleanup()
   private var prepared: ModUpdatePrepared? {
     didSet { preparationIdentity = UUID() }
   }
@@ -1728,7 +1901,13 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
     prepared = nil; candidate = nil; inspected = false; applyProblem = ""; explicitRepair = false
     original = nil; originalBundleHash = nil; target = nil; checkSucceeded = false
     guard let oldPreparation else { return nil }
-    return Task.detached { _ = try? oldPreparation.workspace.removeIfOwned() }
+    return cleanup.discard(oldPreparation)
+  }
+
+  func discardPreparedOnQuit() {
+    guard !busy else { return }
+    cleanup.finishOnQuit(prepared)
+    prepared = nil
   }
 
   func selectedGameChanged() {
@@ -1930,7 +2109,13 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
         choiceID: choiceID)
     } catch is CancellationError {
       report("Download cancelled", "Choose the update again when you’re ready.", choiceID: choiceID)
-    } catch { feedback = .failure(stage, target: candidate.tag, choiceID: choiceID, error: error) }
+    } catch {
+      feedback = .failure(stage, target: candidate.tag, choiceID: choiceID, error: error, runningTag: installedTag)
+      if let check = feedback.verification {
+        check.save()
+        lastFailedCheck = check
+      }
+    }
   }
 
   static func gameCloseProblem(_ game: URL) -> String? {
@@ -1995,7 +2180,7 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       let game = try resolveGame().resolvingSymlinksInPath().standardizedFileURL
       let currentApp = app
       let copy = try await Task.detached { try ModUpdateSystem.prepareRecovery(currentApp, game: game, choice: selection) }.value
-      defer { _ = Task.detached { try? copy.workspace.removeIfOwned() } }
+      defer { cleanup.discard(copy) }
       let original = selection.current
       let originalBundleHash = selection.currentSha256
       let target = selection.game
@@ -2003,6 +2188,8 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
       let result = try await performInstall(copy, original: original, originalBundleHash: originalBundleHash,
         target: target, explicitRepair: true, resolveGame: resolveGame)
       finishInstall(copy, result: result, restored: true)
+      // A different published download may still be waiting for installation.
+      await clearOffer()?.value
     } catch {
       feedback = .failure(.restore, target: selection.tag, choiceID: ModUpdateMaintenanceChoice.saved(selection).id,
         error: error)
@@ -2022,9 +2209,11 @@ struct ModUpdateInstallChoice: Equatable, Sendable {
 
   func reopen() {
     guard installed, !busy else { return }
+    busy = true
     let configuration = NSWorkspace.OpenConfiguration(); configuration.createsNewApplicationInstance = true
     NSWorkspace.shared.openApplication(at: app, configuration: configuration) { _, error in
       Task { @MainActor in
+        self.busy = false
         if let error { self.feedback = .failure(.reopen, error: error) }
         else { NSApplication.shared.terminate(nil) }
       }
@@ -2413,14 +2602,18 @@ struct ModUpdatePanel: View {
 
   @ViewBuilder private var installationDetails: some View {
     Text(update.installedRelease ?? update.installedDisplay).font(.headline)
+    let previous = feedback.technical == nil ? update.lastFailedCheck : nil
     if let technical = feedback.technical {
       Text("Technical details").font(.headline)
       Text(verbatim: technical).textSelection(.enabled)
-      if let support = feedback.supportText(runningTag: update.installedTag) {
-        Button(copiedDetails ? "Details copied" : "Copy support details") {
-          NSPasteboard.general.clearContents()
-          copiedDetails = NSPasteboard.general.setString(support, forType: .string)
-        }
+    } else if let previous {
+      Text("Last failed download check · \(previous.date.formatted())").font(.headline)
+      Text(verbatim: previous.supportText).textSelection(.enabled)
+    }
+    if let support = feedback.supportText(runningTag: update.installedTag) ?? previous?.supportText {
+      Button(copiedDetails ? "Details copied" : "Copy support details") {
+        NSPasteboard.general.clearContents()
+        copiedDetails = NSPasteboard.general.setString(support, forType: .string)
       }
     }
     if !installationStatus.isEmpty { Text(verbatim: installationStatus).textSelection(.enabled) }
