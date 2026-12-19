@@ -1468,9 +1468,14 @@ enum ModUpdateSystem {
 
   static func retainedAppPaths(_ app: URL, excluding staging: ModUpdateOwnedDirectory? = nil) throws -> [URL] {
     let parent = app.deletingLastPathComponent()
-    var entries = try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
-    guard entries.count <= (staging == nil ? 4096 : 4097) else {
+    // URL enumeration can rewrite /var to /private/var on macOS. Keep the installed
+    // app's parent spelling for the staging identity and symlink checks below.
+    let names = try FileManager.default.contentsOfDirectory(atPath: parent.path)
+    guard names.count <= (staging == nil ? 4096 : 4097) else {
       throw ModUpdateFailure("The launcher folder has too many entries to inspect safely.")
+    }
+    var entries = names.filter(ModUpdateRecoveryRecord.recoveryName).map {
+      parent.appendingPathComponent($0, isDirectory: true)
     }
     // Before the swap our own staging copy has the selected backup's digest.
     // Exclude only that owned directory before counting and deduplicating backups.
@@ -1482,7 +1487,7 @@ enum ModUpdateSystem {
       entries.remove(at: index)
     }
     var result: [URL] = []
-    for entry in entries where ModUpdateRecoveryRecord.recoveryName(entry.lastPathComponent) {
+    for entry in entries {
       var attributes = stat()
       guard lstat(entry.path, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFDIR,
         attributes.st_uid == geteuid(), attributes.st_mode & (S_IRWXG | S_IRWXO) == 0,

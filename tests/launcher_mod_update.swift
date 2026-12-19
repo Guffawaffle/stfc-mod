@@ -868,7 +868,8 @@ import Darwin
     let testRecovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
     let previousApp = testRecovery.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
     for directory in [testApp, testGame, previousApp] { try files.createDirectory(at: directory, withIntermediateDirectories: false) }
-    // The real discovery path must not require a successfully published receipt.
+    // Keep the temp root here. On macOS a /var parent can enumerate as /private/var.
+    // Discovery must keep the original path even without a published receipt.
     try require(try ModUpdateSystem.retainedAppPaths(testApp) == [previousApp],
       "Retained app discovery survives missing initial recovery history")
     do {
@@ -989,8 +990,8 @@ import Darwin
     try require(try String(contentsOf: foreignRecord, encoding: .utf8) == "foreign sentinel", "Foreign receipt content is preserved")
     for point in ["before", "after"] {
       let recovery = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
-      let staged = recovery.url.appendingPathComponent("STFC Community Mod.app")
-      let installed = parent.appendingPathComponent("Installed-\(point).app")
+      let staged = recovery.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
+      let installed = parent.appendingPathComponent("Installed-\(point).app", isDirectory: true)
       try files.createDirectory(at: staged, withIntermediateDirectories: false)
       try files.createDirectory(at: installed, withIntermediateDirectories: false)
       try Data("new".utf8).write(to: staged.appendingPathComponent("payload"))
