@@ -37,6 +37,7 @@ jobs:
           data = path.read_text()
           marker = '    // The real discovery path must not require a successfully published receipt.'
           assert data.count(marker) == 1
+          data = data.replace('let parent = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("mod-update-failure-test-"', 'let parent = (ProcessInfo.processInfo.environment["TEST_ROOT"] == "workspace" ? URL(fileURLWithPath: files.currentDirectoryPath) : files.temporaryDirectory).resolvingSymlinksInPath().appendingPathComponent("mod-update-failure-test-"')
           data = data.replace(marker, '''    let observed = try ModUpdateSystem.retainedAppPaths(testApp)
               let compareIdentity = try ModUpdateFileIdentity(previousApp)
               print("PROBE baseline count", observed.count, "URL equal", observed == [previousApp])
@@ -50,7 +51,21 @@ jobs:
                 let found = lstat(folder.path, &a) == 0
                 print("PROBE dir", found, a.st_mode & S_IFMT == S_IFDIR, "owner", a.st_uid == geteuid(), "mode", a.st_mode & 0o777, "canon", folder.resolvingSymlinksInPath().path == folder.path)
               }
-              fflush(stdout)''')
+              let scan = testApp.deletingLastPathComponent()
+              print("PROBE scan root", scan.path, "canonical", scan.resolvingSymlinksInPath().path)
+              let entries = try files.contentsOfDirectory(at: scan, includingPropertiesForKeys: nil)
+              print("PROBE count", entries.count)
+              for item in entries where item.lastPathComponent.contains("recovery") {
+                print("PROBE named", ModUpdateRecoveryRecord.recoveryName(item.lastPathComponent), "same path", item.path == testRecovery.url.path)
+                for dir in [item, item.appendingPathComponent("STFC Community Mod.app", isDirectory: true)] {
+                  var st = stat()
+                  let found = lstat(dir.path, &st) == 0
+                  print("PROBE enumerated", dir.path, "canonical", dir.resolvingSymlinksInPath().path)
+                  print("PROBE guards", found, st.st_mode & S_IFMT == S_IFDIR, st.st_uid == geteuid(), st.st_mode & (S_IRWXG | S_IRWXO) == 0, dir.resolvingSymlinksInPath().path == dir.path)
+                }
+              }
+              fflush(stdout)
+              if ProcessInfo.processInfo.environment["TEST_ROOT"] == "temp" { return }''')
           for name in ['previousApp', 'original']:
               data = data.replace(') == [' + name + '],', r').map(\.path) == [' + name + '.path],')
           data = data.replace('.contains(staged),', r'.map(\.path).contains(staged.path),')
@@ -59,4 +74,5 @@ jobs:
           xcrun swiftc -parse-as-library -D STFC_UPDATE_CHANNEL_SELECTION \
             src/launcher/macos/LauncherBuildIdentity.swift "$RUNNER_TEMP/ModUpdate.swift" "$RUNNER_TEMP/fixture.swift" \
             -o "$RUNNER_TEMP/fixture-tests"
-          "$RUNNER_TEMP/fixture-tests"
+          TEST_ROOT=temp "$RUNNER_TEMP/fixture-tests"
+          TEST_ROOT=workspace "$RUNNER_TEMP/fixture-tests"
