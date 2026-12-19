@@ -368,6 +368,7 @@ public:
     EventTrackerStyle event_tracker_style              = EventTrackerStyle::kCompact;
     EventTrackerSkin  event_tracker_skin               = EventTrackerSkin::kDefault;
     bool              event_tracker_artwork            = true;
+    bool              event_tracker_border             = true;
     int32_t           event_tracker_background_opacity = 100;
     int32_t           event_tracker_rows               = 3;
     bool              event_tracker_soonest_first      = true;

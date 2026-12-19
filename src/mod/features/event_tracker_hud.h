@@ -21,6 +21,12 @@
 namespace event_tracker
 {
 using Row = event_follow::HudRow;
+using event_follow::RowAction;
+
+struct RowClick {
+  const Row* row    = nullptr;
+  RowAction  action = RowAction::None;
+};
 
 // Skins supply paint and artwork. The layout, pagination and hit targets stay the same.
 struct Palette {
@@ -73,7 +79,7 @@ public:
   static constexpr auto kLayoutInterval = std::chrono::milliseconds(250);
 
   void Show(std::span<const Row> rows, size_t limit, EventTrackerStyle style, EventTrackerSkin skin, bool artwork,
-            int32_t opacity)
+            int32_t opacity, bool border)
   {
     if (rows.empty() || !limit)
       return Clear();
@@ -116,7 +122,7 @@ public:
       next_owners_ = now + std::chrono::seconds(2);
     }
 
-    if (opacity != opacity_ && !SetBackgroundOpacity(opacity))
+    if ((opacity != opacity_ || border != show_border_) && !SetBackground(opacity, border))
       return Retry(now);
     const auto per_page  = lines_.size();
     const auto last_page = (rows.size() - 1) / per_page;
@@ -184,37 +190,34 @@ public:
 
   // A normal pointer goes straight through the rows to the map. Let Unity arbitrate the
   // modified click so a popup or a drag over the tracker cannot act on the row underneath.
-  const Row* TakeDetailsClick()
+  RowClick TakeRowClick()
   {
     if (!visible_)
-      return nullptr;
+      return {};
     unity::Key::Poll();
-    const bool held = DetailsModifier();
-    // The toggle may be delivered one frame after a qualified mouse-up, even if the
-    // player has already let go of Ctrl. Drain that click before disabling its target.
-    if ((!held && !released_) || unity::Key::IsInputFocused()) {
+    const auto held = RowModifier();
+    if ((held == RowAction::None && !gesture_.pending) || unity::Key::IsInputFocused()) {
       CancelDetails();
-      return nullptr;
+      return {};
     }
-    const bool release = held && unity::Input::GetMouseButtonUp(0);
-    const bool arm     = held && (!unity::Input::GetMouseButton(0) || unity::Input::GetMouseButtonDown(0));
-    const Row* clicked = nullptr;
+    const bool down    = unity::Input::GetMouseButtonDown(0);
+    const bool up      = unity::Input::GetMouseButtonUp(0);
+    const bool arm     = !up && (down || !unity::Input::GetMouseButton(0));
+    const bool changed = gesture_.active != held;
+    const auto action  = gesture_.Read(held, up);
+    const auto now     = Clock::now();
+    RowClick   clicked;
     const auto count   = std::min(lines_.size(), count_ - page_ * lines_.size());
     for (auto& line : std::span(lines_).first(count)) {
-      if (!line.shown.HasEvent())
-        continue;
-      if (!line.details.armed) {
-        if (arm && !release)
-          line.details.Arm(line.object.Get<unity::GameObject>());
-        continue;
-      }
-      // ScreenManager.Update may run on either side of the EventSystem's release frame.
-      if (line.details.Consume() && (release || released_))
-        clicked = &line.shown;
+      if (line.details.armed && line.details.Consume() && line.shown.Supports(action, now))
+        clicked = {&line.shown, action};
+      // Never repurpose a target while the button is down, including a modifier change mid-drag.
+      const bool eligible = line.shown.Supports(held, now);
+      if (changed || !eligible)
+        line.details.Disarm();
+      if (eligible && arm && !line.details.armed)
+        line.details.Arm(line.object.Get<unity::GameObject>());
     }
-    released_ = release;
-    if (!held)
-      CancelDetails();
     return clicked;
   }
 
@@ -279,17 +282,23 @@ private:
     }
   };
 
-  static bool DetailsModifier()
+  static RowAction RowModifier()
   {
     using K = unity::KeyCode;
     using unity::Key::ModifierHeld;
+    const bool alt = ModifierHeld(K::LeftAlt) || ModifierHeld(K::RightAlt);
 #if __APPLE__
-    const bool held = ModifierHeld(K::LeftCommand) || ModifierHeld(K::RightCommand);
+    const bool     primary = ModifierHeld(K::LeftCommand) || ModifierHeld(K::RightCommand);
+    constexpr auto left = K::LeftControl, right = K::RightControl;
 #else
-    const bool held = ModifierHeld(K::LeftControl) || ModifierHeld(K::RightControl);
+    const bool     primary = ModifierHeld(K::LeftControl) || ModifierHeld(K::RightControl);
+    constexpr auto left = K::LeftWindows, right = K::RightWindows;
 #endif
-    return held && !ModifierHeld(K::LeftShift) && !ModifierHeld(K::RightShift) && !ModifierHeld(K::LeftAlt)
-           && !ModifierHeld(K::RightAlt) && !ModifierHeld(K::AltGr);
+    if (!primary && !alt)
+      return RowAction::None;
+    const bool extra = ModifierHeld(left) || ModifierHeld(right) || ModifierHeld(K::LeftShift)
+                       || ModifierHeld(K::RightShift) || ModifierHeld(K::AltGr);
+    return event_follow::RowShortcut(primary, alt, extra);
   }
 
   struct DetailsTarget {
@@ -306,7 +315,8 @@ private:
         if (!rect || !owner)
           return;
         rect->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {}, {});
-        auto* image = navigation_hud::AddPanelImage(owner, {1, 1, 1, 0.07f}, nullptr);
+        // Only the hit target changes while a shortcut is held. Keep the skin and opacity intact.
+        auto* image = navigation_hud::AddPanelImage(owner, unity::Color{}, nullptr);
         if (!image || !image->TryCall<"set_raycastTarget", void(bool)>(true))
           return;
         auto* control = owner->AddComponent<unity::Toggle>();
@@ -356,7 +366,7 @@ private:
   {
     for (auto& line : lines_)
       line.details.Disarm();
-    released_ = false;
+    gesture_ = {};
   }
 
   void Retry(Clock::time_point now)
@@ -508,7 +518,7 @@ private:
         row->Place({0, 1}, {0, 1}, {0, 1}, {kWidth, cells.height}, {0, -offset});
         offset += cells.height;
       }
-      rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, offset + kPadding + footer}, {-4, y});
+      rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, offset + kPadding + footer}, {-kDrawerInset, y});
       top_ = y;
     }
     return true;
@@ -623,7 +633,7 @@ private:
   }
 
   // Keep text, separators, badges and Next at full contrast.
-  bool SetBackgroundOpacity(int32_t percent)
+  bool SetBackground(int32_t percent, bool show_border)
   {
     auto* border = border_.Get<unity::Image>();
     auto* fill   = fill_.Get<unity::Image>();
@@ -634,11 +644,19 @@ private:
       tint.a *= factor;
       return tint;
     };
+    // Keep the same composited background when the frame is off. Cover the outer pixel too.
+    auto* transform = fill->transform();
+    auto* inner     = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
+    if (!inner)
+      return false;
+    const float inset = show_border ? -2.f : 0.f;
+    inner->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {inset, inset}, {0, 0});
     border->SetColor(fade(colors_.border));
     fill->SetColor(fade(colors_.background));
     if (auto* trim = trim_.Get<unity::Image>(); unity::Alive(trim))
-      trim->SetColor(fade(colors_.urgent));
-    opacity_ = percent;
+      trim->SetColor(show_border ? fade(colors_.urgent) : unity::Color{});
+    opacity_     = percent;
+    show_border_ = show_border;
     return true;
   }
 
@@ -707,7 +725,6 @@ private:
     fill_ = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(fill.Get<unity::GameObject>(), {}, sprite));
     if (!fill_)
       return false;
-    inner->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {-2, -2}, {0, 0});
     fill.Get<unity::GameObject>()->SetActive(true);
     if (skin_ == EventTrackerSkin::kMjHat)
       CreateMjHat(rect, count);
@@ -723,6 +740,7 @@ private:
 
   il2cpp::GcHandle  drawer_, parent_, root_, rect_, next_, border_, fill_, trim_;
   int32_t           opacity_ = -1;
+  bool                     show_border_ = false;
   Label             footer_;
   std::vector<Line> lines_;
   Style             style_ = Style::kCompact;
@@ -732,7 +750,7 @@ private:
   size_t            count_ = 0, page_ = 0, requested_ = 0;
   float             top_ = 0, available_ = 0;
   bool              visible_  = false;
-  bool              released_ = false;
+  event_follow::RowGesture gesture_;
   Clock::time_point next_layout_{}, next_owners_{};
 };
 } // namespace event_tracker

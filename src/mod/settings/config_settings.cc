@@ -886,8 +886,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Show how many events have rewards ready to claim. Otherwise, show how many joined events "
        "still have milestones left.");
   BOOL("claims", ui, show_event_tracker, "Follow events on the HUD", Owner("EventTracker", true), ReopenView,
-       "Follow events, Season Pass tasks and Daily Goals, even after completion, to track them when they return. "
-       "Saved picks load from game data when the HUD appears. Open the relevant tab if a pick is missing. "
+       "Follow tasks for future runs. Open the tab if a pick is missing. "
+       "Alt-click a row (Option-click on Mac) to open an active milestone event, Season Pass task or Daily Goal. "
+       "Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description. "
        "Clear Bulk keeps manual picks. Clear All forgets every saved follow.");
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_rows", "Events per HUD page",
               ACCESS(ui, event_tracker_rows), Owner("EventTracker", true), Timing::Live,
@@ -925,6 +926,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
   Boolean(catalog, "community_mod.claims", "ui", "event_tracker_artwork", "Show skin artwork",
           ACCESS(ui, event_tracker_artwork), Owner("EventTracker", true), Timing::Live,
           "Turn off to keep the MJ_Hat colors without the portrait. The Default skin has no artwork.", {},
+          UnavailableReason::Retry, tracker_off);
+  Boolean(catalog, "community_mod.claims", "ui", "event_tracker_border", "Show tracker border",
+          ACCESS(ui, event_tracker_border), Owner("EventTracker", true), Timing::Live,
+          "Show the outer border around the tracker. Turn it off to keep only the lines between rows.", {},
           UnavailableReason::Retry, tracker_off);
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_background_opacity", "Tracker background opacity",
               ACCESS(ui, event_tracker_background_opacity), Owner("EventTracker", true), Timing::Live,

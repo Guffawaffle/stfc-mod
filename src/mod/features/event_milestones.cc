@@ -1,7 +1,7 @@
 // Event progress on Milestone Achieved, groups and the map (ui.show_event_milestones, show_event_bucket_summaries,
 // show_event_tracker, event_tracker_style, event_tracker_skin, event_tracker_artwork, event_tracker_background_opacity,
-// event_tracker_rows, event_tracker_soonest_first, event_tracker_days, event_tracker_hide_completed,
-// event_tracker_alliance_task and shortcuts.toggle_event_tracker).
+// event_tracker_border, event_tracker_rows, event_tracker_soonest_first, event_tracker_days,
+// event_tracker_hide_completed, event_tracker_alliance_task and shortcuts.toggle_event_tracker).
 #include "features/event_milestones.h"
 #include "config.h"
 #include "features/checkbox.h"
@@ -10,6 +10,7 @@
 #include "features/event_tracker_startup.h"
 #include "features/features.h"
 #include "frame.h"
+#include "game/daily_goal_scroll.h"
 #include "game/event_list.h"
 #include "game/event_names.h"
 #include "game/event_tooltip.h"
@@ -431,6 +432,15 @@ struct TrackerClaim {
   std::vector<event_follow::FinalClaim> finals;
 };
 
+// A section change can recycle every widget. Carry only the clicked row's values across frames.
+struct DailyNavigation {
+  event_follow::HudRow     row;
+  std::optional<SectionID> origin;
+  EventClock::time_point   expires;
+  EventClock::time_point   next_check{};
+  bool                     entered = false;
+};
+
 struct EventTracker {
   // A choice belongs to a configuration. A score belongs only to a live round.
   event_follow::Choices            choices;
@@ -439,6 +449,7 @@ struct EventTracker {
   std::vector<TrackerClaim>        claims;
   event_follow::MapView            map;
   event_tracker::Hud               hud;
+  std::optional<DailyNavigation>   daily_navigation;
   UiScaleContext                   foreground{};
   EventClock::time_point           next_foreground{};
   bool                             showing            = false;
@@ -600,9 +611,17 @@ event_follow::Observation TrackerObservation(EventModel* event, EventSchedule* s
   return result;
 }
 
-std::string_view CardTrackLabel(EventModel* event)
+int64_t DetailsId(EventModel* event, int32_t category)
 {
-  const auto track = event_follow::EventTrack(event_list::Category(event));
+  if (!event_follow::DetailsCategory(category))
+    return 0;
+  const auto id = event->TryEventId();
+  return id ? id.value : 0;
+}
+
+std::string_view CardTrackLabel(EventModel* event, int32_t category)
+{
+  const auto track = event_follow::EventTrack(category);
   if (track != event_follow::Track::Milestones)
     return event_follow::TrackLabel(track, false);
   const auto solo     = event_list::TrySolo(event);
@@ -649,6 +668,10 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   const auto end     = schedule->TryEndTime();
   if (!now || !end || now.value <= 0)
     return false;
+  const auto category   = event_list::Category(event);
+  const auto details_id = DetailsId(event, category);
+  if (found != tracker.events.end() && found->ConflictsWith(start.value.Ticks(), details_id))
+    return false;
   const auto [progress, reward, deadlines] =
       TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(), now.value, current,
                          found != tracker.events.end() ? &*found : nullptr);
@@ -660,7 +683,7 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   if (found != tracker.events.end()) {
     // The caption can stay unchanged when the final tier count or a claim deadline becomes available.
     auto row = event_follow::MakeRow(found->row.title, found->row.type, TrackerProgress(progress, reward),
-                                     end.value.Ticks(), reward, progress, deadlines);
+                                     end.value.Ticks(), reward, progress, deadlines, details_id);
     if (found->row != row || found->expires != *expires) {
       found->row     = std::move(row);
       found->expires = *expires;
@@ -675,9 +698,10 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   const auto title = card->EventTitle();
   if (title.empty())
     return false;
-  const auto type = CardTrackLabel(event);
+  const auto type = CardTrackLabel(event, category);
   auto row = event_follow::MakeRow(std::string(event_follow::DisplayTitle(title, type)), type,
-                                   TrackerProgress(progress, reward), end.value.Ticks(), reward, progress, deadlines);
+                                   TrackerProgress(progress, reward), end.value.Ticks(), reward, progress, deadlines,
+                                   details_id);
   if (!tracker.SetRound({id, start.value.Ticks(), *expires, std::move(row)}))
     return false;
   tracker.map.Invalidate();
@@ -748,6 +772,11 @@ void ObserveTrackerClaim(GenericRewardContext* context, GenericRewardContext::Da
     });
     if (round == tracker.events.end())
       return;
+    if (round->row.details_id) {
+      const auto native_id = event->TryEventId();
+      if (!native_id || native_id.value != round->row.details_id)
+        return;
+    }
     if (loading) {
       const auto standing = ReadTrackedStanding(event);
       if (!standing)
@@ -1174,6 +1203,11 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     const auto  prior  = std::find_if(events.begin(), events.end(), [&](const auto& other) { return other.id == id; });
     if (prior != events.end() && prior->start > start.value.Ticks())
       return;
+    const auto details_id = DetailsId(event, category);
+    if (prior != events.end() && prior->ConflictsWith(start.value.Ticks(), details_id)) {
+      ++preview.unavailable;
+      return;
+    }
     const auto [progress, reward, deadlines] =
         TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(), now.value, current,
                            prior != events.end() ? &*prior : nullptr);
@@ -1195,7 +1229,7 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     }
     const auto before = preview.items.size();
     preview.Include({id, start.value.Ticks(), solo.value, complete, std::move(title), TrackerProgress(progress, reward),
-                     *expires, track, end.value.Ticks(), reward, progress, deadlines, !active});
+                     *expires, track, end.value.Ticks(), reward, progress, deadlines, !active, details_id});
     if (report && preview.items.size() > before)
       ++mix[{category, event_list::Term(schedule), grouped, solo.value}];
   };
@@ -1472,9 +1506,11 @@ struct TrackerStartup {
       return;
     }
     // A score can arrive before the claim flags. Only resolve the same completed round on a retry.
+    const auto details_id = DetailsId(event, category);
     if (retry
         && (previous->start != start.value.Ticks() || previous->row.end != end.value.Ticks()
-            || previous->row.total != standing->total || standing->reached != standing->total)) {
+            || previous->ConflictsWith(start.value.Ticks(), details_id) || previous->row.total != standing->total
+            || standing->reached != standing->total)) {
       ++counts.invalid;
       return;
     }
@@ -1503,9 +1539,10 @@ struct TrackerStartup {
       ++counts.names;
       return;
     }
-    const auto type = CardTrackLabel(event);
+    const auto type = CardTrackLabel(event, category);
     auto row = event_follow::MakeRow(std::string(event_follow::DisplayTitle(title, type)), type,
-                                     TrackerProgress(progress, reward), end.value.Ticks(), reward, progress, deadlines);
+                                     TrackerProgress(progress, reward), end.value.Ticks(), reward, progress, deadlines,
+                                     details_id);
     if (!tracker.SetRound({saved, start.value.Ticks(), *expires, std::move(row)})) {
       ++counts.invalid;
       return;
@@ -1725,11 +1762,121 @@ struct TrackerAllianceTask {
 };
 TrackerAllianceTask tracker_alliance;
 
+std::string_view OpenTrackedEvent(const event_follow::HudRow& row)
+{
+  auto  cache = event_tracker_cache::Existing();
+  auto* event = cache.FindRound(row.id, row.start, row.end, row.details_id, event_tracker_cache::Lookup::Details);
+  if (!event)
+    return "round";
+  // Pass tasks have individual details. The parent pass and reward tracks use other screens.
+  const auto category = event_list::Category(event);
+  if (!event_follow::DetailsCategory(category) || CardTrackLabel(event, category) != row.type)
+    return "category";
+  auto*      schedule = event->Schedule();
+  const auto joined   = schedule ? schedule->TryJoined() : il2cpp::CallResult<bool>{};
+  const auto scoring  = event->TryScoringMilestones();
+  const auto now      = hyperthermic_decay_binding::TryServerTicks();
+  if (!joined || !joined.value || !scoring || !scoring.value || !now || now.value < row.start || now.value >= row.end)
+    return "inactive";
+  return cache.OpenDetails(row.details_id) ? "requested" : "unavailable";
+}
+
+// A recurring goal can keep its ConfigId across resets. Revalidate the exact occurrence
+// against the live model both at click time and once the destination list is ready.
+EventModel* CurrentDaily(const event_follow::HudRow& row)
+{
+  if (!row.IsDaily() || !row.details_id)
+    return nullptr;
+  const auto now = hyperthermic_decay_binding::TryServerTicks();
+  if (!now || now.value < row.start || now.value >= row.end)
+    return nullptr;
+  auto* goal = event_tracker_cache::Existing().FindRound(row.id.substr(6), row.start, row.end, row.details_id,
+                                                         event_tracker_cache::Lookup::Daily);
+  return goal && event_list::Category(goal) == 1 ? goal : nullptr;
+}
+
+std::string_view DailyShortcut(const event_follow::HudRow& row, event_follow::RowAction action)
+{
+  auto* goal = CurrentDaily(row);
+  if (!goal)
+    return "round";
+  if (action == event_follow::RowAction::Scoring) {
+    const auto value   = goal->TryCurrentValue();
+    const auto maximum = goal->TryMaxValue();
+    if (!value || !maximum)
+      return "progress";
+    const auto standing = event_follow::TaskStanding(value.value, maximum.value);
+    if (!standing || standing->total != row.total)
+      return "progress";
+    return event_tooltip::ShowDaily(goal, standing->reached, standing->total).reason;
+  }
+  auto* sections = Hub::Sections();
+  if (!sections || action != event_follow::RowAction::Open)
+    return "section";
+  auto& pending = event_tracker_state.daily_navigation;
+  pending       = DailyNavigation{row, sections->CurrentSection(), EventClock::now() + std::chrono::seconds(5)};
+  if (!sections->TriggerSectionChange(SectionID::Missions_DailyGoals, nullptr, false, false, true)) {
+    pending.reset();
+    return "unavailable";
+  }
+  return "requested";
+}
+
+std::string_view ScrollToDaily(DailyNavigation& request)
+{
+  const auto now = EventClock::now();
+  if (now >= request.expires)
+    return "timeout";
+  if (!event_tracker_state.Wants(request.row.id) || !request.row.Supports(event_follow::RowAction::Open, now))
+    return "expired";
+  auto*      sections = Hub::Sections();
+  const auto changing = sections ? sections->TryIsSectionChangeInProgress() : il2cpp::CallResult<bool>{};
+  if (!changing)
+    return "section";
+  if (changing.value) {
+    // Once navigation starts, returning to the origin means it was cancelled.
+    request.origin.reset();
+    return request.entered ? "left" : "pending";
+  }
+  const auto section = sections->CurrentSection();
+  if (section != SectionID::Missions_DailyGoals)
+    return !request.entered && section == request.origin ? "pending" : "left";
+  request.entered = true;
+  if (now < request.next_check)
+    return "pending";
+  request.next_check = now + std::chrono::milliseconds(100);
+  if (!event_tracker_loading::Clear())
+    return "pending";
+
+  MissionDailyWidget* witness = nullptr;
+  for (auto& box : follow_boxes) {
+    if (!box.daily)
+      continue;
+    auto* widget = box.card.Get<MissionDailyWidget>();
+    if (unity::Alive(widget) && widget->isActiveAndEnabled() && CanvasController::Shows(widget) && widget->Goal()
+        && MissionViewController::DailyListFor(widget)) {
+      witness = widget;
+      break;
+    }
+  }
+  if (!witness)
+    return "pending";
+  auto* goal = CurrentDaily(request.row);
+  return goal ? daily_goal_scroll::Try(witness, goal) : "round";
+}
+
 void EventTrackerFrame()
 {
   auto& tracker = event_tracker_state;
   tracker.ObserveSave();
   const bool enabled   = Config::Get().ui.show_event_tracker;
+  if (tracker.daily_navigation) {
+    const auto result = enabled ? ScrollToDaily(*tracker.daily_navigation) : "disabled";
+    if (result != "pending") {
+      tracker.daily_navigation.reset();
+      spdlog::info("[EventTracker] daily scroll={}", result);
+    }
+  }
   const bool auto_task = enabled && Config::Get().ui.event_tracker_alliance_task;
   const bool task_hud  = auto_task && tracker.OnHud();
   tracker_alliance.Frame(auto_task, task_hud);
@@ -1776,10 +1923,21 @@ void EventTrackerFrame()
   if (tracker.hidden_by_shortcut)
     return tracker.hud.Conceal();
   tracker.hud.Show(tracker.map.rows, ui.event_tracker_rows, ui.event_tracker_style, ui.event_tracker_skin,
-                   ui.event_tracker_artwork, ui.event_tracker_background_opacity);
+                   ui.event_tracker_artwork, ui.event_tracker_background_opacity, ui.event_tracker_border);
   tracker.showing = true;
-  if (const auto* row = tracker.hud.TakeDetailsClick(); row && event_tracker_loading::Clear()) {
-    const auto              result = event_tooltip::Show(row->id, row->start, row->end);
+  const auto [row, action] = tracker.hud.TakeRowClick();
+  // A dialog may have appeared since the HUD's last layout pass.
+  if (!row || !event_tracker_loading::Clear() || CurrentUiScaleContext().group != UiScaleGroup::Hud)
+    return;
+  if (row->IsDaily()) {
+    const auto result = DailyShortcut(*row, action);
+    spdlog::info("[EventTracker] daily {}={}", action == event_follow::RowAction::Open ? "open" : "tooltip", result);
+  } else if (action == event_follow::RowAction::Open) {
+    const auto type   = row->type;
+    const auto result = OpenTrackedEvent(*row);
+    spdlog::info("[EventTracker] open={} type={}", result, type);
+  } else if (action == event_follow::RowAction::Scoring) {
+    const auto              result = event_tooltip::Show(row->id, row->start, row->end, row->details_id);
     static std::string_view last;
     if (last != result.reason) {
       last = result.reason;
@@ -1797,6 +1955,7 @@ void ResetEventTracker()
   events_tab = EventsTab{};
   follow_boxes.clear();
   event_tracker_state.hud.Reset();
+  event_tracker_state.daily_navigation.reset();
   event_tracker_state.claims.clear();
   event_tracker_state.events.clear();
   event_tracker_state.map                = {};

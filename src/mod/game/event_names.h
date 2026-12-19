@@ -28,23 +28,23 @@ inline LocaleTextContext* EventLocaleCopy(LocaleTextContext* original, il2cpp::A
   return copy;
 }
 
-inline std::string EventTrackerTitle(LocaleTextContext* original, EventModel* event)
+// Both event names and Daily Goal text use one ConfigId identifier.
+inline LocaleTextContext* EventLocaleForConfig(LocaleTextContext* original, Il2CppString* id)
 {
-  if (!original || !event)
-    return {};
-  auto* id       = event->Get<"ConfigId", Il2CppString*>();
-  auto* language = LanguageManager::Existing();
-  if (!id || id->length <= 0 || !unity::Alive(language))
-    return {};
-
-  // SetEventName uses ConfigId for an individual card.
+  if (!original || !id || id->length <= 0)
+    return nullptr;
   auto* object = il2cpp::ObjectClass();
   auto* args   = object ? il2cpp::Array<Il2CppObject*>::New(object, 1) : nullptr;
   if (!args)
-    return {};
+    return nullptr;
   args->Set(0, &id->object);
-  auto* copy = EventLocaleCopy(original, args);
-  if (!copy)
+  return EventLocaleCopy(original, args);
+}
+
+inline std::string EventTrackerText(LocaleTextContext* copy, Il2CppString* id)
+{
+  auto* language = LanguageManager::Existing();
+  if (!copy || !id || !unity::Alive(language))
     return {};
 
   Il2CppString* translated = nullptr;
@@ -55,6 +55,12 @@ inline std::string EventTrackerTitle(LocaleTextContext* original, EventModel* ev
       || title == copy->Identifier() || title == il2cpp::ToUtf8(id))
     return {};
   return title;
+}
+
+inline std::string EventTrackerTitle(LocaleTextContext* original, EventModel* event)
+{
+  auto* id = event ? event->Get<"ConfigId", Il2CppString*>() : nullptr;
+  return EventTrackerText(EventLocaleForConfig(original, id), id);
 }
 
 inline std::string EventTrackerTitle(TournamentSelectionCarouselWidget* source, EventModel* event)

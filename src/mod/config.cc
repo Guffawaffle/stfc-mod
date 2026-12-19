@@ -1158,6 +1158,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Choose("ui", "event_tracker_style", u.event_tracker_style, kEventTrackerStyle);
   r.Choose("ui", "event_tracker_skin", u.event_tracker_skin, kEventTrackerSkin);
   r.Read("ui", "event_tracker_artwork", u.event_tracker_artwork);
+  r.Read("ui", "event_tracker_border", u.event_tracker_border);
   r.ReadValid("ui", "event_tracker_background_opacity", u.event_tracker_background_opacity,
               [](int32_t opacity) { return opacity >= 0 && opacity <= 100; });
   r.ReadValid("ui", "event_tracker_rows", u.event_tracker_rows,

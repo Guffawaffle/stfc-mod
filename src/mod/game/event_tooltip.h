@@ -6,6 +6,7 @@
 #include <unity/input.h>
 
 #include <cmath>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -47,7 +48,7 @@ inline std::string Translate(LocaleTextContext* context)
   return text == context->Identifier() ? std::string{} : text;
 }
 
-inline Result Show(const std::string& config, int64_t start, int64_t end)
+inline Result Display(LocaleTextContext* header, LocaleTextContext* first, const std::string& body, int32_t objectives)
 {
   const auto mouse = unity::Input::TryMousePosition();
   if (!mouse || !std::isfinite(mouse.value.x) || !std::isfinite(mouse.value.y))
@@ -61,16 +62,52 @@ inline Result Show(const std::string& config, int64_t start, int64_t end)
   if (!busy || !shown || busy.value || shown.value)
     return {"busy"};
 
+  // The widget still requires a description context to enable the body when overriding its
+  // text. Keep the entire override on a fresh context. The native loader owns dismissal.
+  auto*                context  = il2cpp::Allocate<Context>();
+  auto*                contents = il2cpp::NewString(body);
+  const unity::Vector2 position{mouse.value.x, mouse.value.y};
+  if (!context || !contents
+      || !context->TryCall<".ctor", void(unity::Vector2, LocaleTextContext*, LocaleTextContext*)>(position, header,
+                                                                                                  first))
+    return {"context", objectives};
+  context->SetField<"_descriptionOverrideText">(contents);
+  context->SetField<"_shouldOverrideDescriptionLocale">(true);
+  if (!context->Get<"ShouldOverrideDescriptionLocale", bool>()
+      || context->Get<"DescriptionOverrideText", Il2CppString*>() != contents)
+    return {"body", objectives};
+  if (!loader->TryCall<"Show", void(IContext*)>(context))
+    return {"show", objectives};
+  return {"requested", objectives};
+}
+
+// MissionInfoWidget uses the same single ConfigId for all three daily locales.
+inline Result ShowDaily(EventModel* event, int32_t current, int32_t maximum)
+{
+  auto* locale = event_tracker_cache::DailyLocale();
+  auto* id     = event ? event->Get<"ConfigId", Il2CppString*>() : nullptr;
+  if (!locale || !id)
+    return {"settings"};
+  auto* title = EventLocaleForConfig(locale->Field<"_dailyTitleIdFormat", LocaleTextContext*>(), id);
+  if (EventTrackerText(title, id).empty())
+    return {"title"};
+  auto* detail = EventLocaleForConfig(locale->Field<"_dailyLongDescriptionIdFormat", LocaleTextContext*>(), id);
+  auto  body   = EventTrackerText(detail, id);
+  if (body.empty()) {
+    detail = EventLocaleForConfig(locale->Field<"_dailyDescriptionIdFormat", LocaleTextContext*>(), id);
+    body   = EventTrackerText(detail, id);
+  }
+  if (body.empty())
+    return {"description"};
+  body += std::format("\n\n{}/{}", current, maximum);
+  return Display(title, detail, body, 1);
+}
+
+inline Result Show(const std::string& config, int64_t start, int64_t end, int64_t details_id)
+{
   auto  cache = event_tracker_cache::Existing();
-  auto* event = cache.Find(config);
-  if (!event || event->ConfigId() != config || event->DailyGoal())
-    return {"event"};
-  auto* schedule = event->Schedule();
-  if (!schedule)
-    return {"schedule"};
-  const auto from = schedule->TryStartTime();
-  const auto to   = schedule->TryEndTime();
-  if (!from || !to || from.value.Ticks() != start || to.value.Ticks() != end)
+  auto* event = cache.FindRound(config, start, end, details_id, event_tracker_cache::Lookup::Scoring);
+  if (!event)
     return {"round"};
 
   // Resolve Count and Item on the live generic list, rather than on System.Object.
@@ -121,22 +158,6 @@ inline Result Show(const std::string& config, int64_t start, int64_t end)
     body += text;
   }
 
-  // The widget still requires a description context to enable the body when overriding its
-  // text. Keep the entire override on a fresh context. The native loader owns dismissal.
-  auto*                context  = il2cpp::Allocate<Context>();
-  auto*                contents = il2cpp::NewString(body);
-  const unity::Vector2 position{mouse.value.x, mouse.value.y};
-  if (!context || !contents
-      || !context->TryCall<".ctor", void(unity::Vector2, LocaleTextContext*, LocaleTextContext*)>(position, header,
-                                                                                                  first))
-    return {"context", count.value};
-  context->SetField<"_descriptionOverrideText">(contents);
-  context->SetField<"_shouldOverrideDescriptionLocale">(true);
-  if (!context->Get<"ShouldOverrideDescriptionLocale", bool>()
-      || context->Get<"DescriptionOverrideText", Il2CppString*>() != contents)
-    return {"body", count.value};
-  if (!loader->TryCall<"Show", void(IContext*)>(context))
-    return {"show", count.value};
-  return {"requested", count.value};
+  return Display(header, first, body, count.value);
 }
 } // namespace event_tooltip

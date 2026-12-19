@@ -14,6 +14,14 @@ struct MissionManager : MonoSingleton<MissionManager> {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Missions", "MissionManager">;
 };
 
+inline MissionsLocaleSettings* DailyLocale()
+{
+  auto* missions = MissionManager::Existing();
+  auto* locale =
+      unity::Alive(missions) ? missions->Field<"_missionsLocaleSettings", MissionsLocaleSettings*>() : nullptr;
+  return unity::Alive(locale) ? locale : nullptr;
+}
+
 struct ITournament : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "ITournament">;
 };
@@ -51,7 +59,9 @@ struct AllianceGamesManager : MonoSingleton<AllianceGamesManager> {
   }
 };
 
-// Borrow the managers and their models only for this restore pass on the game thread.
+enum class Lookup { Details, Scoring, Daily };
+
+// Borrow the managers and their models only for this restore pass or click on the game thread.
 struct Cache {
   TournamentManager* manager = nullptr;
 
@@ -69,15 +79,48 @@ struct Cache {
     return found && found.value && result ? result->As<EventModel>() : nullptr;
   }
 
+  EventModel* FindById(int64_t id)
+  {
+    if (!manager || !id)
+      return nullptr;
+    ITournament* result = nullptr;
+    const auto   found  = manager->TryCall<"TryGetTournament", bool(int64_t, ITournament*&)>(id, result);
+    return found && found.value && result ? result->As<EventModel>() : nullptr;
+  }
+
+  // Prefer the displayed native ID. ConfigId may be shared with an older round.
+  EventModel* FindRound(const std::string& config, int64_t start, int64_t end, int64_t details_id, Lookup lookup)
+  {
+    auto* event = FindById(details_id);
+    // Only page navigation needs the manager's ID lookup. Reads can also verify the same model by config.
+    if (!event && lookup != Lookup::Details)
+      event = Find(config);
+    if (!event || event->ConfigId() != config || event->DailyGoal() != (lookup == Lookup::Daily))
+      return nullptr;
+    if (details_id) {
+      const auto id = event->TryEventId();
+      if (!id || id.value != details_id)
+        return nullptr;
+    }
+    auto* schedule = event->Schedule();
+    if (!schedule)
+      return nullptr;
+    const auto from = schedule->TryStartTime();
+    const auto to   = schedule->TryEndTime();
+    return from && to && from.value.Ticks() == start && to.value.Ticks() == end ? event : nullptr;
+  }
+
+  // Only request the native details page. Never press a card's action button.
+  bool OpenDetails(int64_t id)
+  { return manager && id && manager->TryCall<"GoToTournamentDetails", void(int64_t)>(id); }
+
   LocaleTextContext* TitleTemplate(bool daily)
   {
     if (!manager)
       return nullptr;
     if (daily) {
-      auto* missions = MissionManager::Existing();
-      auto* locale =
-          unity::Alive(missions) ? missions->Field<"_missionsLocaleSettings", MissionsLocaleSettings*>() : nullptr;
-      return unity::Alive(locale) ? locale->Field<"_dailyTitleIdFormat", LocaleTextContext*>() : nullptr;
+      auto* locale = DailyLocale();
+      return locale ? locale->Field<"_dailyTitleIdFormat", LocaleTextContext*>() : nullptr;
     }
     auto* locale = manager->Field<"_tournamentLocaleSettings", TournamentLocaleSettings*>();
     return unity::Alive(locale) ? locale->EventNameLocale() : nullptr;
