@@ -154,11 +154,23 @@ namespace
             "Update files must be ordinary files without links or pending deletion.");
   }
 
-  Handle OpenRegular(const std::filesystem::path& path)
+  // Session Control displays these errors directly. Identify the operation without exposing paths or user IDs.
+  struct UpdateOpenError : std::runtime_error {
+    UpdateOpenError(std::string_view role, DWORD code)
+        : std::runtime_error("Could not open the " + std::string(role) + " (Windows error " + std::to_string(code)
+                             + ").")
+    {
+    }
+  };
+
+  Handle OpenRegular(const std::filesystem::path& path, std::string_view role = "update file")
   {
     Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-    Require(bool(file), "Could not retain the exact update input without write/delete sharing.");
+    if (!file) {
+      const auto code = GetLastError();
+      throw UpdateOpenError(role, code);
+    }
     RegularFile(file.Get());
     return file;
   }
@@ -172,29 +184,34 @@ namespace
     return file;
   }
 
-  Handle OpenDirectory(const std::filesystem::path& path)
+  Handle OpenDirectory(const std::filesystem::path& path, std::string_view role = "update directory")
   {
     Handle                  directory(CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
                                                   FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                                                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!directory) {
+      const auto code = GetLastError();
+      throw UpdateOpenError(role, code);
+    }
     FILE_ATTRIBUTE_TAG_INFO info{};
-    Require(bool(directory) && GetFileInformationByHandleEx(directory.Get(), FileAttributeTagInfo, &info, sizeof(info))
+    Require(GetFileInformationByHandleEx(directory.Get(), FileAttributeTagInfo, &info, sizeof(info))
                 && (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
                 && !(info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT),
             "The update directory or its ancestry is unavailable, redirected, or not a directory.");
     return directory;
   }
 
-  std::vector<Handle> RetainDirectoryChain(const std::filesystem::path& path)
+  std::vector<Handle> RetainDirectoryChain(const std::filesystem::path& path,
+                                           std::string_view             role = "update directory")
   {
     Require(path.is_absolute(), "The physical installation path must be absolute.");
     std::vector<Handle> result;
     auto                current = path.root_path();
-    result.push_back(OpenDirectory(current));
+    result.push_back(OpenDirectory(current, role));
     for (const auto& component : path.relative_path()) {
       Require(component != L"." && component != L"..", "Installation path contains traversal components.");
       current /= component;
-      result.push_back(OpenDirectory(current));
+      result.push_back(OpenDirectory(current, role));
     }
     return result;
   }
@@ -734,7 +751,9 @@ namespace
   }
 
   Handle RetainReadOnly(Handle& writer, const std::filesystem::path& path)
-  { return RetainWrittenFile(writer, path, OpenRegular); }
+  {
+    return RetainWrittenFile(writer, path, [](const auto& file) { return OpenRegular(file); });
+  }
 
   std::string ReadBytes(HANDLE file, uint64_t maximum)
   {
@@ -1019,7 +1038,7 @@ namespace
   RecoverySnapshot ReadRecovery(const Installation& installation)
   {
     auto result    = ReadRecoveryHistory(installation);
-    result.current = OpenRegular(installation.dll);
+    result.current = OpenRegular(installation.dll, "installed mod");
     Require(IdentityJson(result.current.Get()) == result.record.at("current").at("identity"),
             "The installed DLL changed after the recovery record was written. Check for updates again.");
     VerifyCandidate(installation.dll, result.current.Get(), result.current_package);
@@ -1342,21 +1361,26 @@ namespace
   Handle RetainForMutation(Handle& writer, const std::filesystem::path& path)
   { return RetainWrittenFile(writer, path, MutationFile); }
 
+  // The per-user record can exceed MAX_PATH even when recovery.dll fits. Resolve the extended path
+  // from the retained physical directory for both publication and strict readback.
+  std::filesystem::path RetainedDirectoryPath(HANDLE handle)
+  {
+    std::wstring directory(32768, L'\0');
+    const auto   length = GetFinalPathNameByHandleW(handle, directory.data(), static_cast<DWORD>(directory.size()),
+                                                    FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    Require(length && length < directory.size(), "Could not resolve the retained update directory.");
+    directory.resize(length);
+    return std::filesystem::path(std::move(directory));
+  }
+
   void AtomicReplaceFile(HANDLE file, HANDLE destination_directory, std::wstring_view filename, bool replace = true)
   {
     // Direct replacement keeps the proxy name occupied across helper termination. No two-move fallback.
-    // The absolute target comes from a retained physical directory, never from an input path.
-    std::wstring directory(32768, L'\0');
-    const auto   length =
-        GetFinalPathNameByHandleW(destination_directory, directory.data(), static_cast<DWORD>(directory.size()),
-                                  FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    Require(length && length < directory.size(), "Could not resolve the retained rename destination.");
-    directory.resize(length);
     Require(filename == L"version.dll" || filename == RecoveryFilename() || filename == RecoveryEntryFilename()
                 || filename == recovery_shortcut || filename == profiles_shortcut || filename == maintenance_shortcut
                 || filename == L"recovery.dll",
             "The atomic update filename is not allowed.");
-    const auto destination = (std::filesystem::path(directory) / filename).native();
+    const auto destination = (RetainedDirectoryPath(destination_directory) / filename).native();
     const auto size =
         static_cast<DWORD>(offsetof(FILE_RENAME_INFO, FileName) + (destination.size() + 1) * sizeof(wchar_t));
     std::vector<unsigned char> bytes(size);
@@ -1813,14 +1837,15 @@ namespace
                 && directory.parent_path().parent_path().filename() == update_folder,
             "The recovery host is outside its fixed installation cache layout.");
     RecoveryEntry result;
-    result.ancestry                = RetainDirectoryChain(directory);
+    result.ancestry                = RetainDirectoryChain(directory, "restart cache directory");
     result.installation.directory  = directory.parent_path().parent_path().parent_path();
     result.installation.dll        = result.installation.directory / L"version.dll";
     result.installation.executable = result.installation.directory / L"prime.exe";
     result.installation.ancestry   = RetainDirectoryChain(result.installation.directory);
     result.installation.identity   = Identity(result.installation.ancestry.back().Get());
-    result.host                    = OpenRegular(host_path);
-    result.record                  = OpenRegular(directory / RecoveryEntryFilename());
+    result.host                    = OpenRegular(host_path, "cached restart helper");
+    result.record =
+        OpenRegular(RetainedDirectoryPath(result.ancestry.back().Get()) / RecoveryEntryFilename(), "restart record");
     const auto record = UnprotectLocalRecord(ReadBytes(result.record.Get(), 128 * 1024), result.installation.identity,
                                              recovery_entry_schema);
     Require(record.at("schema").get<std::string>() == recovery_entry_schema
@@ -1877,7 +1902,7 @@ namespace
       result.installation.ancestry   = RetainDirectoryChain(result.installation.directory);
       result.installation.identity   = Identity(result.installation.ancestry.back().Get());
       auto executable                = OpenRegular(result.installation.executable);
-      result.host                    = OpenRegular(host_path);
+      result.host                    = OpenRegular(host_path, "cached restart helper");
       Require(HashFile(result.host.Get()) == digest, "The retained maintenance worker's hash changed.");
       VerifyPe(result.host.Get());
       VerifyProfilesMarker(result.host.Get());
@@ -2040,7 +2065,7 @@ namespace
 
   RecoveryEntry RetainSignedMaintenanceEntry(const Installation& installation)
   {
-    auto source = OpenRegular(installation.dll);
+    auto source = OpenRegular(installation.dll, "installed mod");
     VerifySignature(installation.dll, source.Get());
     VerifyPe(source.Get());
     VerifyProfilesMarker(source.Get());
@@ -2058,6 +2083,7 @@ namespace
     Require(CreateDirectoryW(directory.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS,
             "Could not create the current signed worker directory.");
     auto                  directory_pin = OpenDirectory(directory);
+    const auto            cache_files   = RetainedDirectoryPath(directory_pin.Get());
     const auto            path          = directory / L"recovery.dll";
     std::optional<Handle> old;
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
@@ -2065,12 +2091,12 @@ namespace
       if (HashFile(old->Get()) == hash)
         return ReadMaintenanceEntry(path, MaintenanceEntryUse::ShortcutOwnership);
       Require(FileSize(old->Get()) <= max_windows_update_bytes, "The old worker exceeds the evidence retention bound.");
-      auto evidence = CreateRegular(directory / (L"superseded-worker-" + Wide(NewTransactionId()) + L".dll"));
+      auto evidence = CreateRegular(cache_files / (L"superseded-worker-" + Wide(NewTransactionId()) + L".dll"));
       CopyFileBytes(old->Get(), evidence.Get());
       Require(HashFile(evidence.Get()) == HashFile(old->Get()), "The old worker could not be preserved exactly.");
     } else
       Require(GetLastError() == ERROR_FILE_NOT_FOUND, "Could not inspect the current worker cache safely.");
-    const auto incoming = directory / (Wide(NewTransactionId()) + L".writing");
+    const auto incoming = cache_files / (Wide(NewTransactionId()) + L".writing");
     auto       writer   = CreateRegular(incoming);
     CopyFileBytes(source.Get(), writer.Get());
     auto file = RetainForMutation(writer, incoming);
@@ -2140,7 +2166,7 @@ namespace
                                             outside_game ? stfc::profiles::MaintenanceAuthorizationFromEnvironment()
                                                          : std::string{});
     stfc::profiles::CheckInstallationReady(lease.Root(), lease.Directory());
-    auto source = OpenRegular(installation.dll);
+    auto source = OpenRegular(installation.dll, "installed mod");
     VerifyPe(source.Get());
     VerifyProfilesMarker(source.Get());
     VerifyRecoveryExports(source.Get());
@@ -2167,17 +2193,18 @@ namespace
             "Could not retain this version of the recovery host.");
     auto       directory_pin      = OpenDirectory(directory);
     auto       mutation_directory = MutationDirectory(directory, Identity(directory_pin.Get()));
+    const auto cache_files        = RetainedDirectoryPath(directory_pin.Get());
     const auto host_path          = directory / L"recovery.dll";
     if (GetFileAttributesW(host_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
       Require(GetLastError() == ERROR_FILE_NOT_FOUND, "Could not inspect the recovery cache safely.");
-      const auto incoming = directory / (Wide(NewTransactionId()) + L".writing");
+      const auto incoming = cache_files / (Wide(NewTransactionId()) + L".writing");
       auto       writer   = CreateRegular(incoming);
       CopyFileBytes(source.Get(), writer.Get());
       auto file = RetainForMutation(writer, incoming);
       Require(HashFile(file.Get()) == hash, "The retained recovery host copy changed before publication.");
       AtomicReplaceFile(file.Get(), mutation_directory.Get(), L"recovery.dll", false);
     }
-    auto cached = OpenRegular(host_path);
+    auto cached = OpenRegular(host_path, "cached restart helper");
     Require(HashFile(cached.Get()) == hash, "The existing recovery cache is damaged; it was preserved for inspection.");
     const auto record      = nlohmann::json{{"schema", recovery_entry_schema},
                                             {"installationIdentity", IdentityJson(installation.identity)},
@@ -2186,10 +2213,10 @@ namespace
                                             {"profilesRevision", update_profiles_revision},
                                             {"sourceIdentity", build_identity::CompiledProvenance()},
                                             {"signedPublisher", signed_host}};
-    const auto record_path = directory / RecoveryEntryFilename();
+    const auto record_path = cache_files / RecoveryEntryFilename();
     if (GetFileAttributesW(record_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
       Require(GetLastError() == ERROR_FILE_NOT_FOUND, "Could not inspect the recovery entry record safely.");
-      const auto incoming = directory / (Wide(NewTransactionId()) + L".writing");
+      const auto incoming = cache_files / (Wide(NewTransactionId()) + L".writing");
       auto       writer   = CreateRegular(incoming);
       WriteBytes(writer.Get(), ProtectLocalRecord(record, installation.identity, recovery_entry_schema));
       const auto digest = HashFile(writer.Get());
@@ -2210,10 +2237,10 @@ namespace
       const auto old_identity = Identity(old.Get());
       const auto old_hash     = HashFile(old.Get());
       const auto nonce        = Wide(NewTransactionId());
-      auto       evidence     = CreateRegular(directory / (L"superseded-entry-" + nonce + L".dat"));
+      auto       evidence     = CreateRegular(cache_files / (L"superseded-entry-" + nonce + L".dat"));
       CopyFileBytes(old.Get(), evidence.Get());
       Require(HashFile(evidence.Get()) == old_hash, "The old worker entry could not be retained exactly.");
-      const auto incoming = directory / (nonce + L".writing");
+      const auto incoming = cache_files / (nonce + L".writing");
       auto       writer   = CreateRegular(incoming);
       WriteBytes(writer.Get(), ProtectLocalRecord(record, installation.identity, recovery_entry_schema));
       auto file     = RetainForMutation(writer, incoming);
@@ -2494,7 +2521,7 @@ namespace
         stfc::profiles::CheckInstallationReady(lease.Root(), lease.Directory());
         auto directory = OpenDirectory(lease.Directory());
         Require(Identity(directory.Get()) == entry.installation.identity, "The physical game installation changed.");
-        runtime = OpenRegular(entry.installation.dll);
+        runtime = OpenRegular(entry.installation.dll, "installed mod");
         VerifyProfilesMarker(runtime.Get());
         Require(HashFile(runtime.Get()) == HashFile(entry.host.Get()),
                 "The installed mod has changed. Close this window and open STFC Profiles again. "
@@ -2527,7 +2554,7 @@ namespace
     // A prior release being restored may not offer this optional setup entry.
     // Only the newly installed DLL can author a cache record for its own compiled identity.
     const auto path      = installation / L"version.dll";
-    auto       installed = OpenRegular(path);
+    auto       installed = OpenRegular(path, "installed mod");
     try {
       (void)PeExportOffset(ReadBytes(installed.Get(), max_windows_update_bytes), "STFCModShortcutsV1W", false);
     } catch (const std::exception&) {
@@ -2669,6 +2696,20 @@ namespace
   }
 #endif
 
+  // Session Control can repeat after_apply before it retries restart. Only decorate local open
+  // failures. In particular, preserve Profiles' continuation-lost signal after a worker starts.
+  template <typename Action> void WithReopenStatus(bool committed, Action action)
+  {
+    try {
+      action();
+    } catch (const UpdateOpenError& error) {
+      const auto status = committed ? "Update installed. " : "Update not confirmed. ";
+      const auto next   = committed ? " Close this window. Start any stopped sessions normally."
+                                    : " Close this window and check the installed mod before retrying.";
+      throw std::runtime_error(std::string(status) + error.what() + next);
+    }
+  }
+
   // A result can contain an 8 MiB bounded Profiles snapshot encoded as a JSON
   // string. Account for worst-case JSON escaping and the authenticated envelope.
   constexpr DWORD restart_message_limit = 48 * 1024 * 1024 + 64 * 1024;
@@ -2731,7 +2772,7 @@ namespace
     Require(SamePath(ProcessPath(GetCurrentProcess()), SystemHost()),
             "Session maintenance requires the fixed Windows system host.");
     auto entry     = ReadRecoveryEntry(ModulePath(MaintenanceAppearance().icon_module), true);
-    auto installed = OpenRegular(entry.installation.dll);
+    auto installed = OpenRegular(entry.installation.dll, "installed mod");
     Require(HashFile(installed.Get()) == HashFile(entry.host.Get()),
             "This session window belongs to another mod version. Reopen it from the current game.");
     return entry;
@@ -2743,8 +2784,11 @@ namespace
     std::string warning;
     try {
       RefreshInstalledShortcuts(coordinator.Plan().game_directory, coordinator.Authorization());
+    } catch (const UpdateOpenError&) {
+      // Opening version.dll failed before setup could run. Report that failure even if the cache is missing too.
+      throw;
     } catch (const std::exception&) {
-      warning = "The mod is installed, but some shortcuts could not be refreshed. Startup will retry.";
+      warning = "Some shortcuts could not be refreshed. Startup will retry.";
     }
     const auto cache =
         coordinator.Plan().game_directory / update_folder / recovery_hosts / Wide(expected_hash) / L"recovery.dll";
@@ -2767,10 +2811,10 @@ namespace
                                    std::string_view expected_hash)
   {
     const auto installation = coordinator.Plan().game_directory;
-    auto       installed    = OpenRegular(installation / L"version.dll");
+    auto       installed    = OpenRegular(installation / L"version.dll", "installed mod");
     Require(HashFile(installed.Get()) == expected_hash, "The installed runtime changed before session restart.");
     const auto cache_path = installation / update_folder / recovery_hosts / Wide(expected_hash) / L"recovery.dll";
-    auto       cached     = OpenRegular(cache_path);
+    auto       cached     = OpenRegular(cache_path, "cached restart helper");
     Require(HashFile(cached.Get()) == expected_hash, "The new session host does not match the installed runtime.");
     (void)PeExportOffset(ReadBytes(cached.Get(), max_windows_update_bytes), "STFCModRestartHostV1W", false);
     const auto      nonce = NewTransactionId();
@@ -3003,6 +3047,14 @@ namespace
     bool                   applied = false;
     std::string            warning;
 
+    void RestorePreviousDll(HANDLE destination)
+    {
+      Require(HashFile(rollback.Get()) == baseline.hash, "The exact prior rollback bytes changed.");
+      AtomicReplaceDll(rollback.Get(), destination);
+      // This operation outlives the apply callback. A DELETE handle would block strict reopen of version.dll.
+      rollback = Handle{};
+    }
+
     void Phase(const char* phase)
     {
       Require(FileSize(ledger.Get()) < 62 * 1024, "The maintenance phase journal reached its preservation bound.");
@@ -3107,9 +3159,7 @@ namespace
                       && HashFile(installed.Get()) == operation.package.sha256,
                   "The repair target changed; automatic rollback refused to overwrite another file.");
           if (operation.baseline.file) {
-            Require(HashFile(operation.rollback.Get()) == operation.baseline.hash,
-                    "The exact prior rollback bytes changed.");
-            AtomicReplaceDll(operation.rollback.Get(), destination.Get());
+            operation.RestorePreviousDll(destination.Get());
           } else {
             RemoveExactRepair(installation, operation.candidate.Get());
           }
@@ -3329,7 +3379,7 @@ namespace
     };
     options.after_apply = [&](auto& coordinator, const auto& progress) {
       if (can_reopen) {
-        PrepareInstalledSessionHost(coordinator, progress, package.sha256);
+        WithReopenStatus(committed, [&] { PrepareInstalledSessionHost(coordinator, progress, package.sha256); });
       } else {
         try {
           RefreshInstalledShortcuts(coordinator.Plan().game_directory, coordinator.Authorization());
@@ -3348,11 +3398,13 @@ namespace
       // Each attempt rebinds to whichever exact verified runtime is now installed.
       const auto expected = committed ? package.sha256 : host_hash;
       Require(!committed || can_reopen, "The update is installed. Start the game normally to reopen sessions.");
-      auto installed = OpenRegular(installation / L"version.dll");
-      Require(HashFile(installed.Get()) == expected,
-              "The installed runtime cannot safely reopen the captured sessions.");
-      PrepareInstalledSessionHost(coordinator, progress, expected);
-      RestartThroughInstalledHost(coordinator, progress, retry_failed_only, expected);
+      WithReopenStatus(committed, [&] {
+        auto installed = OpenRegular(installation / L"version.dll", "installed mod");
+        Require(HashFile(installed.Get()) == expected,
+                "The installed runtime cannot safely reopen the captured sessions.");
+        PrepareInstalledSessionHost(coordinator, progress, expected);
+        RestartThroughInstalledHost(coordinator, progress, retry_failed_only, expected);
+      });
     };
     stfc::profiles::WindowsMaintenanceResult result;
     try {
@@ -3586,21 +3638,22 @@ static MaintenanceResult RunMaintenanceReinstall(const std::filesystem::path& ga
     if (operation.baseline.file && !operation.previous_package)
       options.target_label += " · Your current mod file will be saved first";
     options.after_apply = [&](auto& coordinator, const auto& progress) {
-      if (operation.applied && can_reopen)
-        PrepareInstalledSessionHost(coordinator, progress, package.sha256);
-      else if (operation.applied)
-        RefreshInstalledShortcuts(game_directory, coordinator.Authorization());
+      WithReopenStatus(operation.applied, [&] {
+        if (operation.applied && can_reopen)
+          PrepareInstalledSessionHost(coordinator, progress, package.sha256);
+        else if (operation.applied)
+          RefreshInstalledShortcuts(game_directory, coordinator.Authorization());
+      });
     };
     options.restart = [&](auto& coordinator, const auto& progress, bool retry_failed_only) {
-      if (operation.applied) {
-        Require(can_reopen, "This release must be started normally after installation.");
-        RestartThroughInstalledHost(coordinator, progress, retry_failed_only, package.sha256);
-      } else {
-        Require(
-            bool(operation.previous_package),
-            "The prior DLL is not a verified official runtime. Start the game manually only after a signed reinstall.");
-        RestartThroughInstalledHost(coordinator, progress, retry_failed_only, operation.previous_package->sha256);
-      }
+      Require(!operation.applied || can_reopen, "This release must be started normally after installation.");
+      Require(
+          operation.applied || operation.previous_package,
+          "The prior DLL is not a verified official runtime. Start the game manually only after a signed reinstall.");
+      WithReopenStatus(operation.applied, [&] {
+        const auto& expected = operation.applied ? package.sha256 : operation.previous_package->sha256;
+        RestartThroughInstalledHost(coordinator, progress, retry_failed_only, expected);
+      });
     };
     const auto result =
         stfc::profiles::ShowWindowsMaintenance(stfc::profiles::DefaultCatalogRoot(), game_directory, options);
@@ -3754,7 +3807,7 @@ std::string OpenMaintenance(std::wstring_view arguments)
         // A legacy cache-entry receipt is not authority over an independently
         // signed worker. The strict signed fallback below must still succeed.
       }
-      auto installed = OpenRegular(installation / L"version.dll");
+      auto installed = OpenRegular(installation / L"version.dll", "installed mod");
       cache_path = installation / update_folder / recovery_hosts / Wide(HashFile(installed.Get())) / L"recovery.dll";
     }
     auto entry = ReadMaintenanceEntry(cache_path);
@@ -3888,7 +3941,7 @@ std::string VerifyAndStage(std::string_view downloaded_bytes, const Package& pac
     VerifyCandidate(candidate_path, update->candidate.Get(), package);
 
     // Backup current disk bytes only. This does not qualify the already mapped in-memory module.
-    auto        installed            = OpenRegular(update->installation.dll);
+    auto        installed            = OpenRegular(update->installation.dll, "installed mod");
     const auto  previous_hash        = HashFile(installed.Get());
     std::string previous_unavailable = "The previous installation has no verified signed release metadata.";
     if (previous_package && previous_package->sha256 == package.sha256) {
@@ -4063,7 +4116,7 @@ std::string OpenSessionRestart()
   try {
     (void)CreateRecoveryEntry();
     auto       installation = ResolveInstallation();
-    auto       installed    = OpenRegular(installation.dll);
+    auto       installed    = OpenRegular(installation.dll, "installed mod");
     const auto cache_path =
         installation.directory / update_folder / recovery_hosts / Wide(HashFile(installed.Get())) / L"recovery.dll";
     auto entry = ReadRecoveryEntry(cache_path, true);
