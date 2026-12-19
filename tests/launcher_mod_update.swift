@@ -816,7 +816,16 @@ import Darwin
         "An aliased system temporary parent does not invalidate a real mounted app")
       let other = mount.appendingPathComponent("other.app", isDirectory: true)
       try files.moveItem(at: app, to: other)
-      try rejects("missing mounted bundle") { _ = try ModUpdateSystem.mountedApplication(in: mount) }
+      do {
+        _ = try ModUpdateSystem.mountedApplication(in: mount)
+        throw ModUpdateFailure("Accepted a missing mounted bundle")
+      } catch let error as ModUpdateFailure where error.reason == .posix && error.code == Int(ENOENT) {}
+      let file = actual.appendingPathComponent("regular-file")
+      try Data().write(to: file)
+      do {
+        _ = try ModUpdateSystem.inspectionWorkspace(in: file)
+        throw ModUpdateFailure("Created a workspace under a regular file")
+      } catch let error as ModUpdateFailure where error.reason == .posix && error.code == Int(ENOTDIR) {}
       try files.createSymbolicLink(at: app, withDestinationURL: other)
       try rejects("redirected mounted bundle") { _ = try ModUpdateSystem.mountedApplication(in: mount) }
       try workspace.removeIfOwned()

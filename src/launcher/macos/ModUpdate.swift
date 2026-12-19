@@ -941,7 +941,8 @@ struct ModUpdateOwnedDirectory: Sendable {
   init(parent: URL, prefix: String) throws {
     let directory = parent.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
     guard mkdir(directory.path, S_IRWXU) == 0 else {
-      throw ModUpdateFailure("Could not create a private update working folder.")
+      let code = Int(errno)
+      throw ModUpdateFailure("Could not create a private update working folder.", reason: .posix, code: code)
     }
     url = directory
     identity = try ModUpdateFileIdentity(directory)
@@ -1101,7 +1102,11 @@ enum ModUpdateSystem {
   static func mountedApplication(in mount: URL) throws -> URL {
     let app = mount.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
     var attributes = stat()
-    guard lstat(app.path, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFDIR,
+    guard lstat(app.path, &attributes) == 0 else {
+      let code = Int(errno)
+      throw ModUpdateFailure("Could not inspect the application on the disk image.", reason: .posix, code: code)
+    }
+    guard attributes.st_mode & S_IFMT == S_IFDIR,
       app.resolvingSymlinksInPath().path == app.path else {
       throw ModUpdateFailure("The disk image does not contain the expected application.")
     }
