@@ -59,7 +59,17 @@ void DeferredQuitDuringReload()
   {
     FrameCallbacks callbacks;
     prepare(callbacks);
+    available = false;
+    assert(!runtime_config::ActiveQuitVote());
+    available = true;
+    assert(runtime_config::ActiveQuitVote() == 0);
+    assert(!WantsQuit([] {
+      assert(!runtime_config::ActiveQuitVote());
+      return false;
+    }));
+    assert(runtime_config::ActiveQuitVote() == 1);
     assert(!WantsQuit([] { return true; }));
+    assert(!runtime_config::ActiveQuitVote());
     DispatchFixtureFrame();
     assert(resumes == 0);
     fixture.work = false;

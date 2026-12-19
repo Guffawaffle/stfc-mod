@@ -269,6 +269,17 @@ public:
   template <typename T> void Read(std::string_view section, std::string_view key, T& value)
   { value = Get(section, key, value); }
 
+  // An opt-in must be a TOML boolean. The normal toml++ conversion also accepts nonzero integers as true.
+  void ReadOptIn(std::string_view section, std::string_view key, bool& value)
+  {
+    const auto node = Node(section, key);
+    if (const auto enabled = node.value_exact<bool>())
+      value = *enabled;
+    else if (node)
+      Invalid(section, key, Raw(node), value);
+    Record(section, key, value);
+  }
+
   // Read, keeping the default when `valid` rejects the configured value.
   template <typename T, typename Valid>
   void ReadValid(std::string_view section, std::string_view key, T& value, Valid valid)
@@ -973,6 +984,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   }
   r.Read("control", "enable_experimental", control.enable_experimental);
 
+  r.ReadOptIn("diagnostics", "arena_login", diagnostics.arena_login);
+  r.ReadOptIn("diagnostics", "arena_retry_once", diagnostics.arena_retry_once);
   r.Read("diagnostics", "cargo", diagnostics.cargo);
   r.Read("diagnostics", "event_milestones", diagnostics.event_milestones);
   r.Read("diagnostics", "hook_failures", diagnostics.hook_failures);

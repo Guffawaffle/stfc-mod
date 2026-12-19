@@ -3,7 +3,9 @@
 #include "settings/setting_metadata.h"
 #include "toml_editor.h"
 #include <chrono>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <toml++/toml.h>
 
 namespace runtime_config
@@ -26,6 +28,9 @@ bool PrepareFrame();
 // The shared frame owner also calls this during reload suspension, outside
 // active teardown. Advances persistence shutdown only; no UI observer runs.
 void PollShutdown();
+// A deferred UI action must observe the same quit vote when scheduled and when run.
+// Empty off the frame thread, without the quit hooks, or during shutdown.
+std::optional<std::uint64_t> ActiveQuitVote() noexcept;
 // Game/bootstrap thread after runtime initialization. Required frame delivery
 // and quit hooks are distinct from the worker's lazy thread lifetime.
 bool Install();

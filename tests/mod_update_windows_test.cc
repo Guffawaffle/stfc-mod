@@ -395,16 +395,22 @@ int Cases(int argc, char** argv)
   auto       restore_writer = CreateRegular(restore_path);
   CopyFileBytes(prior.Get(), restore_writer.Get());
   restore_writer = Handle{};
-  auto restore   = MutationFile(restore_path);
+  MaintenanceReinstall reinstall;
+  reinstall.rollback = MutationFile(restore_path);
   AtomicReplaceDll(file.Get(), destination.Get());
   assert(std::filesystem::exists(target_path) && !std::filesystem::exists(path));
   assert(Identity(file.Get()) == file_identity && HashFile(file.Get()) == fixture_hash);
   assert(HashFile(prior.Get()) == prior_hash);
   auto observed = ReplacementBaseline(target_path);
   assert(Identity(observed.Get()) == file_identity && HashFile(observed.Get()) == fixture_hash);
-  AtomicReplaceDll(restore.Get(), destination.Get());
+  reinstall.baseline.hash = fixture_hash;
+  rejects([&] { reinstall.RestorePreviousDll(destination.Get()); });
+  assert(reinstall.rollback && Identity(ReplacementBaseline(target_path).Get()) == file_identity);
+  reinstall.baseline.hash = prior_hash;
+  reinstall.RestorePreviousDll(destination.Get());
   assert(std::filesystem::exists(target_path) && HashFile(file.Get()) == fixture_hash);
-  auto restored = ReplacementBaseline(target_path);
+  // Session Control can reopen the restored DLL while the failed reinstall operation is still alive.
+  auto restored = OpenRegular(target_path, "installed mod");
   assert(HashFile(restored.Get()) == prior_hash && HashFile(prior.Get()) == prior_hash);
   const auto linked_path   = folder / L"ordinary.dll";
   auto       linked_writer = CreateRegular(linked_path);
@@ -793,6 +799,52 @@ int Cases(int argc, char** argv)
   return 0;
 }
 
+void RestartOpenCases()
+{
+  using namespace mod_updates::windows;
+  // A normal-length DLL path with a per-user restart record beyond legacy MAX_PATH.
+  auto folder = std::filesystem::temp_directory_path() / Wide(NewTransactionId());
+  while (folder.native().size() < 80)
+    folder += L"x";
+  const auto directory = folder / update_folder / recovery_hosts / std::wstring(64, L'a');
+  const auto host      = directory / L"recovery.dll";
+  assert(host.native().size() < MAX_PATH && (directory / RecoveryEntryFilename()).native().size() >= MAX_PATH);
+  const auto expect_failure = [&](bool committed, auto action, std::string_view role, DWORD code) {
+    try {
+      WithReopenStatus(committed, action);
+      assert(false);
+    } catch (const std::runtime_error& error) {
+      const std::string_view message(error.what());
+      assert(message.starts_with(committed ? "Update installed." : "Update not confirmed."));
+      assert(message.find("Could not open the " + std::string(role) + " (Windows error " + std::to_string(code) + ")")
+             != std::string_view::npos);
+      assert(message.find(committed ? "stopped sessions" : "check the installed mod") != std::string_view::npos);
+      assert(message.find(Utf8Path(folder.filename())) == std::string_view::npos);
+    }
+  };
+  const auto read_entry = [&] { ReadRecoveryEntry(host, false); };
+  expect_failure(true, read_entry, "restart cache directory", ERROR_FILE_NOT_FOUND);
+  assert(std::filesystem::create_directories(directory));
+  expect_failure(
+      false, [&] { OpenRegular(folder / L"version.dll", "installed mod"); }, "installed mod", ERROR_FILE_NOT_FOUND);
+  expect_failure(true, read_entry, "cached restart helper", ERROR_FILE_NOT_FOUND);
+  WriteBytes(CreateRegular(host).Get(), "inert helper fixture");
+  expect_failure(true, read_entry, "restart record", ERROR_FILE_NOT_FOUND);
+
+  auto       anchor      = OpenDirectory(directory);
+  auto       destination = MutationDirectory(directory, Identity(anchor.Get()));
+  const auto files       = RetainedDirectoryPath(anchor.Get());
+  const auto incoming    = files / L"entry.writing";
+  auto       writer      = CreateRegular(incoming);
+  WriteBytes(writer.Get(), "synthetic record");
+  auto mutation = RetainForMutation(writer, incoming);
+  AtomicReplaceFile(mutation.Get(), destination.Get(), RecoveryEntryFilename(), false);
+  expect_failure(true, read_entry, "restart record", ERROR_SHARING_VIOLATION);
+  mutation    = Handle{};
+  auto record = OpenRegular(files / RecoveryEntryFilename());
+  assert(ReadBytes(record.Get(), 1024) == "synthetic record");
+}
+
 void RestartFramingCapacity()
 {
   using namespace mod_updates::windows;
@@ -923,7 +975,7 @@ void SignedShortcutCases(const std::filesystem::path& current_input, const std::
 {
   using namespace mod_updates::windows;
   ComApartment apartment;
-  // Leave room for the hash directory and per-user record name under legacy MAX_PATH.
+  // Leave room for the cached helper path passed to Windows Shell.
   const auto folder = std::filesystem::temp_directory_path() / (L"stfc-ln-" + Wide(NewTransactionId().substr(0, 16)));
   assert(std::filesystem::create_directory(folder));
   {
@@ -955,7 +1007,8 @@ void SignedShortcutCases(const std::filesystem::path& current_input, const std::
   rejects([&] { (void)ReadMaintenanceEntry(old_path); });
   for (const bool corrupt_record : {false, true}) {
     if (corrupt_record) {
-      auto record = CreateRegular(old_path.parent_path() / RecoveryEntryFilename());
+      auto directory = OpenDirectory(old_path.parent_path());
+      auto record    = CreateRegular(RetainedDirectoryPath(directory.Get()) / RecoveryEntryFilename());
       WriteBytes(record.Get(), "corrupt shortcut-owner record fixture");
     }
     auto prior = ReadMaintenanceEntry(old_path, MaintenanceEntryUse::ShortcutOwnership);
@@ -1031,7 +1084,9 @@ void SignedShortcutCases(const std::filesystem::path& current_input, const std::
   }
   rejects([&] { PublishHostedShortcut(next, profiles_shortcut, L"STFCModProfilesV1", L"Must not replace"); });
   rejects([&] { PublishHostedShortcut(next, profiles_shortcut, L"STFCModProfilesV1", L"Must not repair", true); });
-  assert(RepairHostedShortcuts(next).find("Other links were kept:") != std::string::npos);
+  const auto repair = RepairHostedShortcuts(next);
+  assert(repair.find("Some shortcuts were kept:") != std::string::npos);
+  assert(repair.find(Utf8Path(profiles_shortcut)) != std::string::npos);
   auto preserved = OpenRegular(shortcut);
   assert(HashFile(preserved.Get()) == unrelated_hash);
   const auto wrong_directory = folder / L"another-installation";
@@ -1249,6 +1304,7 @@ int main(int argc, char** argv)
                                mod_updates::windows::FromUtf8Path(argv[3]));
     if (argc == 1) {
       PreviewVisibility();
+      RestartOpenCases();
       RestartFramingCapacity();
       ExitedMaintenanceParent();
     }

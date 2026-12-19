@@ -1203,6 +1203,42 @@ int main()
     Config::Get().ui.event_tracker_days = 7;
   }
   features.pop_back();
+  auto* arena_retry = Find<BooleanSetting>(catalog, "diagnostics.arena_retry_once");
+  Check(arena_retry && !arena_retry->Observe().state.known(), "Arena Retry needs working quit protection");
+  Enable("RuntimeConfig");
+  for (const char* key : {"diagnostics.arena_login", "diagnostics.arena_retry_once"}) {
+    auto* row = Find<BooleanSetting>(catalog, key);
+    Check(row && registered.contains(key) && row->default_value() == false
+              && row->metadata().timing == ApplyTiming::Restart
+              && std::ranges::any_of(diagnostics->Controls<BooleanSetting>(), [&](auto* item) { return item == row; }),
+          "Arena login controls are opt-in restart settings on the Diagnostics page");
+    Check(row->SetFromUser(true, row->Observe()).outcome == Outcome::AppliedVerified && row->restart_pending()
+              && std::get<bool>(saved.at(key)) && !Config::Get().diagnostics.arena_login
+              && !Config::Get().diagnostics.arena_retry_once,
+          "saving an Arena option leaves both startup values unchanged");
+    Check(row->SetFromUser(false, row->Observe()).outcome == Outcome::AppliedVerified && !row->restart_pending()
+              && !std::get<bool>(saved.at(key)),
+          "an Arena opt-in can be cancelled before restarting");
+  }
+  for (const bool log : {false, true}) {
+    for (const bool retry : {false, true}) {
+      toml::table effective;
+      const auto  parsed =
+          Config::Parse(toml::table{{"diagnostics", toml::table{{"arena_login", log}, {"arena_retry_once", retry}}}},
+                        effective, false);
+      Check(parsed->diagnostics.arena_login == log && parsed->diagnostics.arena_retry_once == retry,
+            "Arena login logging and automatic Retry are independent");
+    }
+  }
+  for (const auto* value : {"1", "-1", "'true'"}) {
+    toml::table effective;
+    const auto  file =
+        toml::parse(std::string("[diagnostics]\narena_login = ") + value + "\narena_retry_once = " + value);
+    const auto parsed = Config::Parse(file, effective, false);
+    Check(!parsed->diagnostics.arena_login && !parsed->diagnostics.arena_retry_once
+              && !effective["diagnostics"]["arena_retry_once"].value_or(true),
+          "non-boolean values cannot opt in to an Arena login action or log");
+  }
   auto* hook_log = Find<BooleanSetting>(catalog, "diagnostics.hook_failures");
   Check(
       hook_log && hook_log->default_value() == false && hook_log->metadata().timing == ApplyTiming::Restart

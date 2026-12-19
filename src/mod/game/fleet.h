@@ -780,9 +780,7 @@ struct AllianceStarbase : il2cpp::Object {
 struct Outpost : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "Outpost">;
 };
-struct Error : il2cpp::Object {
-  using Class = il2cpp::Class<"Digit.Engine.Utilities.Runtime", "Digit.Networking.Core", "GSError">;
-};
+using Error = GSError;
 struct ErrorDelegate : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Engine.Utilities.Runtime", "Digit.Networking.Core", "OnError">;
 };
