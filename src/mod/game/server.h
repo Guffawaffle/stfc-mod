@@ -20,6 +20,10 @@ struct ServerManagedReference : il2cpp::Object {
   };
 };
 
+struct GSError : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Engine.Utilities.Runtime", "Digit.Networking.Core", "GSError">;
+};
+
 struct ByteString : il2cpp::Object {
   using Class = il2cpp::Class<"Google.Protobuf", "Google.Protobuf", "ByteString">;
 

@@ -1203,6 +1203,13 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("diagnostics", audio, trace_events, "Log audio events", Owner("Audio"), Live,
        "Write each game sound event name to the mod log. This can fill the log quickly. Turn it off after testing.");
 
+  BOOL(
+      "diagnostics", diagnostics, arena_login, "Log Arena login errors", [] { return true; }, Restart,
+      "Log Arena returns and login errors. Leave Retry off to see when it would run. Save and restart to apply.");
+  BOOL(
+      "diagnostics", diagnostics, arena_retry_once, "Retry Arena login once", [] { return true; }, Restart,
+      "After Arena, press Retry once for a duplicate sync request. Press a key or click within 5 seconds to cancel. "
+      "Works with logging off. Save and restart to apply.");
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "cargo", "Log ship cargo", ACCESS(diagnostics, cargo),
           Either(Owner("InstantCargo"), Owner("CargoIndicators")), Timing::Live,
           "Log cargo amounts, capacities and full cargo indicators on the ship panel and fleet bar.", [] {

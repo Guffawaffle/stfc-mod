@@ -3,6 +3,7 @@
 
 #include "mod.h"
 
+#include "arena_login.h"
 #include "config.h"
 #include "features/features.h"
 #include "file.h"
@@ -414,7 +415,7 @@ template <typename Work> void RunGuarded(const char* name, Work&& work) noexcept
   }
 }
 
-void BeginReload(const char* source) noexcept
+void BeginReload(const char* source, const AppReloadArgs* args = nullptr) noexcept
 {
   const bool first = !reload_gate.suspended;
   reload_gate.Begin();
@@ -427,6 +428,7 @@ void BeginReload(const char* source) noexcept
       spdlog::info("[Reload] session {} starting at {}; suspending mod frame work", reload_generation, source);
     });
   }
+  arena_login::BeginReload(reload_generation, args);
   // Both teardown stages can run; discard anything a native callback observed between them too. The callbacks
   // only forget native custody and pending work, never invoke the managers the game is about to tear down.
   for (size_t i = 0; i < std::size(kFeatures); ++i)
@@ -445,7 +447,7 @@ struct ReloadCallScope {
 
 void PrimeApp_DoReload_Hook(auto original, PrimeApp* _this, AppReloadArgs args)
 {
-  BeginReload("PrimeApp.DoReload");
+  BeginReload("PrimeApp.DoReload", &args);
   ReloadCallScope scope;
   original(_this, args);
 }
@@ -468,6 +470,7 @@ void ResumeAfterReload(ScreenManager* screen)
                      && section != SectionID::Reentry && section != SectionID::IntroVideo;
   const auto now = std::chrono::steady_clock::now();
   if (reload_gate.Tick(ready, std::chrono::duration<double>(now.time_since_epoch()).count())) {
+    arena_login::Ready();
     spdlog::info("[Reload] session {} ready after {} ms in section {}; resuming mod frame work", reload_generation,
                  std::chrono::duration_cast<std::chrono::milliseconds>(now - reload_started).count(),
                  static_cast<int32_t>(section));
@@ -476,6 +479,8 @@ void ResumeAfterReload(ScreenManager* screen)
     spdlog::warn("[Reload] session {} still waiting for readiness in section {}; game updates remain active",
                  reload_generation, static_cast<int32_t>(section));
   }
+  if (reload_gate.suspended && reload_call_depth == 0 && ScreenManager::Existing() == screen)
+    arena_login::Poll(reload_generation, ready);
 }
 
 bool ContinueFrameDispatch() noexcept
@@ -532,6 +537,17 @@ bool InstallFeatures(const Config& config)
     // Last, so a feature never sees a frame before it is installed. Without the tick nothing polls, and the settings
     // file is only read at startup.
     const auto frame = EnsureFrameTick();
+    if (config.diagnostics.arena_login || config.diagnostics.arena_retry_once) {
+      if (frame.Installed() && EnsureReloadGuards()) {
+        RunGuarded("ArenaLogin", [&] {
+          arena_login::Install(config.diagnostics.arena_login, config.diagnostics.arena_retry_once);
+        });
+        if (il2cpp::HookStateIndeterminate())
+          AbortInstallation("ArenaLogin");
+      } else {
+        spdlog::warn("[ArenaLogin] disabled because reload observation is unavailable");
+      }
+    }
     if (!frame.Installed())
       spdlog::error("the frame tick is not installed: shortcuts, settings reload and frame updates will not run");
     for (size_t i = 0; i < total; ++i) {

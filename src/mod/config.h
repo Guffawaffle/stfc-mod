@@ -236,6 +236,8 @@ public:
   } control;
 
   struct Diagnostics {
+    bool arena_login      = false;
+    bool arena_retry_once = false;
     bool cargo            = false;
     bool event_milestones = false;
     bool hook_failures    = false;

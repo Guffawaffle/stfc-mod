@@ -169,7 +169,14 @@ keyboard_layout_mode = "physical" # "layout" follows supported printable charact
 enable_experimental = false
 
 [diagnostics]
-# Local support logs only. Turn these off after reproducing the issue.
+# Save and restart after changing either Arena option. Use true or false for each.
+# Log Arena returns and login errors. With Retry off, the log shows when the mod would press Retry.
+arena_login = false
+# Press Retry once per Arena return only for a duplicate sync request. Input during the five-second wait cancels it.
+# This works even when arena_login is off.
+arena_retry_once = false
+
+# Turn support logs off after reproducing the issue.
 # Capture cargo amounts, capacity and full cargo indicators.
 cargo = false
 # Record event group summaries, milestone rewards and incoming event score updates.

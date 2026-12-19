@@ -220,6 +220,18 @@ DWORD WINAPI FinishForceClose(void* handle)
 
 namespace runtime_config
 {
+std::optional<std::uint64_t> ActiveQuitVote() noexcept
+{
+#if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
+  if (owner == CurrentThreadToken() && !quit_depth && !forcing) {
+    std::unique_lock lock(lifecycle, std::try_to_lock);
+    if (lock && available && !draining && !stopped)
+      return vote;
+  }
+#endif
+  return std::nullopt;
+}
+
 void PollShutdown()
 {
 #if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
