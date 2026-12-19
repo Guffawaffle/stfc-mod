@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 8
       - name: Inspect the original updater and recovery fixture from play
         run: |
           set -euo pipefail
