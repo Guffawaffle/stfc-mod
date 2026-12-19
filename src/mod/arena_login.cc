@@ -144,6 +144,7 @@ namespace
     const auto serial = ++modal;
     if (guard.pending)
       Stop("popup-replaced");
+    guard.EnterPopup();
     const auto generation = guard.generation;
     const bool returning  = guard.returning;
     original(popup, mode, primary, secondary, holder, report);
@@ -155,12 +156,12 @@ namespace
       const auto  vote    = runtime_config::ActiveQuitVote();
       const bool  binding = d.action && d.action == primary && f.mode == mode;
       const bool  active  = binding && Active(popup, d.button);
-      const bool  busy    = !vote || Busy();
-      const bool  armed   = guard.Open(generation, Clock::now(), f, returning && d.owned && active && !busy);
+      const bool  busy    = Busy();
+      const bool  armed   = guard.Open(generation, Clock::now(), f, returning && d.owned && active && vote && !busy);
       Log("[ArenaLogin] reload={} home={} mode={} state={} type={} http={} code={} sync={} message_present={} "
-          "duplicate={} owner={} retry={} active={} busy={} armed={}",
+          "duplicate={} owner={} retry={} active={} quit_guard={} busy={} armed={}",
           generation, returning, mode, f.state, f.type, f.http, f.code, f.sync, d.message_present, f.duplicate, d.owned,
-          binding, active, busy, armed);
+          binding, active, vote.has_value(), busy, armed);
       if (!armed || !vote)
         return;
       watch = {Weak::Weak(d.sequence),
@@ -278,12 +279,14 @@ void Poll(std::uint64_t id, bool ready) noexcept
   }
 }
 
-void Install(bool log_enabled, bool retry)
+void Install(bool log_enabled, bool retry, bool quit_guard)
 {
-  if (!log_enabled && !retry)
+  if (retry && !quit_guard)
+    spdlog::warn("[ArenaLogin] Retry disabled because RuntimeConfig quit protection is unavailable");
+  if (!log_enabled && !(retry && quit_guard))
     return;
   logging                = log_enabled;
-  guard.enabled          = retry;
+  guard.enabled          = retry && quit_guard;
   const auto      change = Manager::Class::Method<void(Instance*, Instance*)>("ServerInstanceChangedEventHandler");
   const auto      open   = Popup::Class::Method<void(int32_t, Action*, Action*, Holder*, bool)>("Open");
   il2cpp::HookSet hooks("ArenaLogin");
@@ -293,6 +296,6 @@ void Install(bool log_enabled, bool retry)
   if (!installed)
     spdlog::warn("[ArenaLogin] observation unavailable, Retry disabled");
   else
-    Log("[ArenaLogin] hooks active, mode={}", retry ? "retry-once" : "dry-run");
+    Log("[ArenaLogin] hooks active, mode={}", !quit_guard ? "observe-only" : retry ? "retry-once" : "dry-run");
 }
 } // namespace arena_login

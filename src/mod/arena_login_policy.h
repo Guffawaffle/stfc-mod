@@ -55,7 +55,7 @@ enum class Decision { Idle, Waiting, Cancel, WouldRetry, Retry };
 
 // One opportunity per verified Arena-to-home reload, on the game thread.
 struct Guard {
-  bool          enabled = false, returning = false, pending = false;
+  bool          enabled = false, returning = false, pending = false, popup_seen = false;
   std::uint64_t generation = 0;
   Time          started{}, opened{}, last_tick{};
 
@@ -70,6 +70,7 @@ struct Guard {
     Cancel();
     if (id <= generation)
       return;
+    popup_seen = false;
     generation = id;
     started    = now;
     returning  = returning_from_arena;
@@ -77,6 +78,15 @@ struct Guard {
 
   void Ready() noexcept
   { Cancel(); }
+
+  // Reserve the first dialog before calling the game. Native Open can
+  // synchronously display another dialog before the first call returns.
+  void EnterPopup() noexcept
+  {
+    if (popup_seen)
+      Cancel();
+    popup_seen = true;
+  }
 
   // The caller verifies the current login owner, active popup and primary OnRetry binding.
   // The first popup consumes eligibility, including a mismatch or replacement.

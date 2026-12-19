@@ -1203,6 +1203,9 @@ int main()
     Config::Get().ui.event_tracker_days = 7;
   }
   features.pop_back();
+  auto* arena_retry = Find<BooleanSetting>(catalog, "diagnostics.arena_retry_once");
+  Check(arena_retry && !arena_retry->Observe().state.known(), "Arena Retry needs working quit protection");
+  Enable("RuntimeConfig");
   for (const char* key : {"diagnostics.arena_login", "diagnostics.arena_retry_once"}) {
     auto* row = Find<BooleanSetting>(catalog, key);
     Check(row && registered.contains(key) && row->default_value() == false

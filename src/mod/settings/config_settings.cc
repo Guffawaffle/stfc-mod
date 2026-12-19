@@ -1205,11 +1205,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
 
   BOOL(
       "diagnostics", diagnostics, arena_login, "Log Arena login errors", [] { return true; }, Restart,
-      "Log Arena returns and login errors. Leave Retry off to see when it would run. Save and restart to apply.");
-  BOOL(
-      "diagnostics", diagnostics, arena_retry_once, "Retry Arena login once", [] { return true; }, Restart,
-      "After Arena, press Retry once for a duplicate sync request. Press a key or click within 5 seconds to cancel. "
-      "Works with logging off. Save and restart to apply.");
+      "Log server changes and login errors during reload. With Retry off, show when it would run. Save and restart.");
+  BOOL("diagnostics", diagnostics, arena_retry_once, "Retry Arena login once", Owner("RuntimeConfig"), Restart,
+       "After Arena, press Retry once for a duplicate sync request. Press a key or click within 5 seconds to cancel. "
+       "Works with logging off. Save and restart to apply.");
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "cargo", "Log ship cargo", ACCESS(diagnostics, cargo),
           Either(Owner("InstantCargo"), Owner("CargoIndicators")), Timing::Live,
           "Log cargo amounts, capacities and full cargo indicators on the ship panel and fleet bar.", [] {

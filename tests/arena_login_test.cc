@@ -133,6 +133,20 @@ void Reloads()
   Check(g.Tick(id, start + 1ms, true, false) == Decision::Idle, "login success cancels countdown");
 }
 
+void NestedPopup()
+{
+  auto g = Returning();
+  g.EnterPopup();
+  g.EnterPopup();
+  Check(!g.Open(id, start, duplicate, true), "nested popup cannot take the outer opportunity");
+  Check(!g.Open(id, start, duplicate, true), "replaced outer popup cannot arm afterwards");
+  g.Begin(id + 1, start, true);
+  g.EnterPopup();
+  Check(g.Open(id + 1, start, duplicate, true), "a later return gets its own opportunity");
+  g.EnterPopup();
+  Check(!g.pending, "replacement disarms before the native call");
+}
+
 void Countdown()
 {
   for (bool enabled : {false, true}) {
@@ -180,6 +194,7 @@ int main()
   Routes();
   Signatures();
   Reloads();
+  NestedPopup();
   Countdown();
   Cancellation();
   std::cout << "Arena login policy passed " << checks << " checks\n";

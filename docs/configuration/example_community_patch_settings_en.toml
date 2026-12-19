@@ -170,10 +170,10 @@ enable_experimental = false
 
 [diagnostics]
 # Save and restart after changing either Arena option. Use true or false for each.
-# Log Arena returns and login errors. With Retry off, the log shows when the mod would press Retry.
+# Log server changes and login errors during reload. With Retry off, log when the mod would press Retry.
 arena_login = false
 # Press Retry once per Arena return only for a duplicate sync request. Input during the five-second wait cancels it.
-# This works even when arena_login is off.
+# Retry and the simulated press require runtimeconfighooks. Retry works even when arena_login is off.
 arena_retry_once = false
 
 # Turn support logs off after reproducing the issue.
