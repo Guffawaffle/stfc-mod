@@ -39,6 +39,7 @@ struct ModUpdateCheckFailure: LocalizedError {
   enum Step: String, Codable {
     case digest = "Disk image checksum"
     case workspace = "Temporary folder"
+    case assess = "Disk image assessment"
     case attach = "Mount disk image"
     case root = "Application path"
     case tree = "Application files"
@@ -59,10 +60,12 @@ struct ModUpdateCheckFailure: LocalizedError {
 
   // A failed attach may have partially mounted the image. Never retry a detach or
   // issue one while another utility may still be using the mount point.
-  static func withMountedImage(workspace: URL, attach: () throws -> Void,
+  static func withMountedImage(workspace: URL, assess: () throws -> Void, attach: () throws -> Void,
     inspect: (inout Step) throws -> Void, detach: () throws -> Void) throws {
-    var step = Step.attach
+    var step = Step.assess
     do {
+      try assess()
+      step = .attach
       try attach()
       step = .root
       try inspect(&step)
@@ -71,7 +74,7 @@ struct ModUpdateCheckFailure: LocalizedError {
     } catch {
       let uncertain = (error as? ModUpdateFailure)?.reason == .stillRunning
       var retain = uncertain || step == .attach || step == .detach
-      if !uncertain && step != .detach {
+      if !uncertain && step != .assess && step != .detach {
         do { try detach() } catch { retain = true }
       }
       throw Self(step: step, cause: error, retainedAt: retain ? workspace : nil)
@@ -1591,6 +1594,9 @@ enum ModUpdateSystem {
       outsideWorkspace = false
       let copied = root.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
       try ModUpdateCheckFailure.withMountedImage(workspace: root) {
+        // Let macOS assess the stapled DMG before checking notarization of the app inside it.
+        try tool("/usr/sbin/spctl", ["--assess", "--type", "open", "--context", "context:primary-signature", image.path])
+      } attach: {
         try tool("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount.path, image.path])
       } inspect: { step in
         let mountedApp = try mountedApplication(in: mount)

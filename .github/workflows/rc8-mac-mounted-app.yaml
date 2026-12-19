@@ -1,4 +1,4 @@
-name: RC.7 verification of the published RC.8 disk image
+name: Patched updater verification of the published RC.8 disk image
 on:
   push:
     branches: [diagnostics/rc8-mac-mounted-app]
@@ -13,26 +13,32 @@ jobs:
       fail-fast: false
       matrix:
         runner: [macos-26, macos-26-intel]
-        mode: [direct, assess]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Compile the RC.7 updater with the diagnostic entry point
+      - name: Compile the candidate updater and its tests
+        id: compile
         run: |
           set -euo pipefail
           sw_vers
           uname -m
           xcrun swiftc --version
           cd src/launcher/macos
-          test "$(git hash-object ModUpdate.swift)" = faadf0456305ea66b514313a4bc3068640e94742
+          echo "Testing 3bdec9b32c4b5500c8808ef146abc0997b92f7ef"
+          test "$(git hash-object ../../../tests/launcher_mod_update.swift)" = e287a8fc86b198772f81bdc12118da9bd8e3f653
+          test "$(git hash-object ModUpdate.swift)" = 3f72d58b6953c7cf9cbae037592accd7a9c3b122
           test "$(git hash-object LauncherBuildIdentity.swift)" = ae686ffd234f919f62cd9be7a28985ceae1eb99b
           xcrun swiftc -parse-as-library -D STFC_UPDATE_CHANNEL_SELECTION \
             LauncherBuildIdentity.swift ModUpdate.swift ../../../tests/rc8_mac_mounted_app.swift \
             -o "$RUNNER_TEMP/rc8-probe"
-      - name: Check the mounted and copied app without installing
-        env:
-          MODE: ${{ matrix.mode }}
-        run: '"$RUNNER_TEMP/rc8-probe" "$MODE"'
+          xcrun swiftc -parse-as-library -D STFC_UPDATE_CHANNEL_SELECTION \
+            LauncherBuildIdentity.swift ModUpdate.swift ../../../tests/launcher_mod_update.swift \
+            -o "$RUNNER_TEMP/update-tests"
+      - name: Verify the real RC.8 disk image from a cold start and test invalid inputs
+        run: '"$RUNNER_TEMP/rc8-probe"'
+      - name: Run the native updater regression suite
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: '"$RUNNER_TEMP/update-tests"'

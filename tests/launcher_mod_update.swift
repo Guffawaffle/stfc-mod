@@ -46,15 +46,26 @@ import Darwin
     other.save(in: defaults)
     try require(ModUpdateCheckReport.load(in: defaults) == other, "Only the latest failure is kept")
 
-    var detaches = 0
-    try Check.withMountedImage(workspace: root, attach: {}, inspect: { _ in }, detach: { detaches += 1 })
-    try require(detaches == 1, "Success ejects once")
+    var steps: [Check.Step] = []
+    try Check.withMountedImage(workspace: root) {
+      steps.append(.assess)
+    } attach: {
+      steps.append(.attach)
+    } inspect: { current in
+      steps.append(current)
+    } detach: {
+      steps.append(.detach)
+    }
+    try require(steps == [.assess, .attach, .root, .detach], "Assess before mounting, inspect and eject once")
     func fail(_ step: Check.Step, _ reason: ModUpdateCheckReport.Reason,
       expectedDetaches: Int, retain: Bool, cleanupFails: Bool = false) throws {
-      detaches = 0
+      var attaches = 0, detaches = 0
       let problem = ModUpdateFailure("Injected failure", reason: reason)
       do {
         try Check.withMountedImage(workspace: root) {
+          if step == .assess { throw problem }
+        } attach: {
+          attaches += 1
           if step == .attach { throw problem }
         } inspect: { current in
           if step != .detach { current = step; throw problem }
@@ -66,10 +77,13 @@ import Darwin
         throw ModUpdateFailure("Missing verification failure")
       } catch let failure as Check {
         try require(failure.step == step && (failure.cause as? ModUpdateFailure)?.reason == reason
-          && detaches == expectedDetaches && (failure.retainedAt != nil) == retain,
+          && attaches == (step == .assess ? 0 : 1) && detaches == expectedDetaches && (failure.retainedAt != nil) == retain,
           "Preserve primary failure, ownership and detach count at \(step.rawValue)")
       }
     }
+    try fail(.assess, .toolExit, expectedDetaches: 0, retain: false)
+    try fail(.assess, .timeout, expectedDetaches: 0, retain: false)
+    try fail(.assess, .stillRunning, expectedDetaches: 0, retain: true)
     try fail(.attach, .toolExit, expectedDetaches: 1, retain: true)
     try fail(.attach, .stillRunning, expectedDetaches: 0, retain: true)
     try fail(.mounted, .signature, expectedDetaches: 1, retain: false)

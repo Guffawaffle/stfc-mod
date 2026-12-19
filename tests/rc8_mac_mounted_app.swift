@@ -1,17 +1,17 @@
-// One experiment per fresh runner so the assessment cannot warm the direct path.
+// No external assessment. The code under test must verify the downloaded DMG unaided.
 import Darwin
 import Foundation
 
 @main
 struct RC8Probe {
   static let tag = "v2.12.0-rc.8"
-  enum Problem: Error { case mode, manifest, identity, checksum, assessment }
+  enum Problem: Error { case manifest, identity, checksum, negativeControl }
 
   static func main() async {
     do {
       try await run()
     } catch let failure as ModUpdateCheckFailure {
-      print(ModUpdateCheckReport(failure, runningTag: "v2.12.0-rc.7", target: tag).supportText)
+      print(ModUpdateCheckReport(failure, runningTag: "diagnostic", target: tag).supportText)
       exit(1)
     } catch let problem as Problem {
       print("PROBE failed: \(problem)")
@@ -23,9 +23,7 @@ struct RC8Probe {
   }
 
   static func run() async throws {
-    guard let mode = CommandLine.arguments.dropFirst().first, ["direct", "assess"].contains(mode)
-    else { throw Problem.mode }
-    print("PROBE mode=\(mode) fetching published \(tag) manifest")
+    print("PROBE patched updater fetching published \(tag) manifest")
     let files = FileManager.default
     let url = URL(string: "https://github.com/Guffawaffle/stfc-mod/releases/download/\(tag)/release-manifest.json")!
     let manifest = try await ModUpdateTransfer(limit: 131_072).fetch(url)
@@ -43,26 +41,34 @@ struct RC8Probe {
     defer { try? files.removeItem(at: download) }
     guard try ModUpdateSystem.hash(download) == candidate.sha256 else { throw Problem.checksum }
     print("PROBE verified DMG SHA-256 \(candidate.sha256)")
-    // Use the same extension in both groups. prepare moves this to its own installer.dmg.
-    let image = download.appendingPathExtension("dmg")
-    try files.moveItem(at: download, to: image)
-    defer { try? files.removeItem(at: image) }
-    if mode == "assess" {
-      let check = Process()
-      check.executableURL = URL(fileURLWithPath: "/usr/sbin/spctl")
-      check.arguments = ["--assess", "--type", "open", "--context", "context:primary-signature",
-        "--verbose=2", image.path]
-      check.standardInput = FileHandle.nullDevice
-      try check.run()
-      check.waitUntilExit()
-      print("PROBE outer DMG assessment status \(check.terminationStatus)")
-      guard check.terminationReason == .exit, check.terminationStatus == 0 else { throw Problem.assessment }
-    }
-    print("PROBE entering RC.7 prepare")
+    print("PROBE entering production prepare with the unmodified download")
     let prepared = try await Task.detached {
-      try ModUpdateSystem.prepare(image, candidate: candidate, team: ModUpdateCandidate.publisherTeam)
+      try ModUpdateSystem.prepare(download, candidate: candidate, team: ModUpdateCandidate.publisherTeam)
     }.value
     try prepared.workspace.removeIfOwned()
     print("PROBE PASS: mounted and copied app validated, disk image detached, workspace removed")
+
+    // An invalid file with the wrong digest must stop before assessment. With
+    // its own digest it must stop at assessment, before hdiutil can run.
+    let bytes = Data("Not a disk image".utf8)
+    let fixture = ModUpdateCandidate(tag: tag, channel: .pre, source: candidate.source,
+      profilesRevision: candidate.profilesRevision, buildRun: candidate.buildRun,
+      sha256: ModUpdateSystem.digest(bytes), version: candidate.version)
+    for check in [candidate, fixture] {
+      let bad = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try bytes.write(to: bad, options: .withoutOverwriting)
+      defer { try? files.removeItem(at: bad) }
+      let expected: ModUpdateCheckFailure.Step = check.sha256 == candidate.sha256 ? .digest : .assess
+      do {
+        let unexpected = try ModUpdateSystem.prepare(bad, candidate: check, team: ModUpdateCandidate.publisherTeam)
+        try unexpected.workspace.removeIfOwned()
+        throw Problem.negativeControl
+      } catch let failure as ModUpdateCheckFailure {
+        guard failure.step == expected, failure.retainedAt == nil,
+          (failure.cause as? ModUpdateFailure)?.reason == (expected == .digest ? .mismatch : .toolExit)
+        else { throw failure }
+        print("PROBE PASS: rejected invalid input at \(expected.rawValue)")
+      }
+    }
   }
 }
