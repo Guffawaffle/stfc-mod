@@ -12,7 +12,7 @@
 #ifdef SPUD_OS_WIN
 #include <windows.h>
 
-#include <tlhelp32.h>
+#include "windows_threads.h"
 #elif defined(SPUD_OS_APPLE)
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -1547,6 +1547,8 @@ int stop_signal_for_tests() {
 
 #ifdef SPUD_OS_WIN
 namespace {
+thread_local const snapshot_api *active_snapshot_api = nullptr;
+
 #if defined(SPUD_ARCH_X86_64)
 stopped_regs regs_of(const CONTEXT &ctx) {
   return {ctx.Rip, ctx.Rsp};
@@ -1589,50 +1591,41 @@ struct safe_patch_session::PlatformState {
 
   bool prepare() {
     const DWORD self_tid = GetCurrentThreadId();
-    const DWORD self_pid = GetCurrentProcessId();
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) {
+    std::vector<DWORD> ids;
+    if (!current_threads(active_snapshot_api, ids)) {
       note_current_os_error();
       return false;
     }
-    THREADENTRY32 entry;
-    entry.dwSize = sizeof(entry);
-    bool control_failed = false;
-    DWORD control_error = 0;
-    if (Thread32First(snapshot, &entry)) {
-      do {
-        if (entry.th32OwnerProcessID != self_pid ||
-            entry.th32ThreadID == self_tid) {
-          continue;
+    threads.reserve(ids.size());
+    for (DWORD tid : ids) {
+      if (tid == self_tid)
+        continue;
+      HANDLE handle =
+          OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
+                         THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION,
+                     FALSE, tid);
+      if (handle != nullptr) {
+        // An exited thread's ID may have been recycled since the snapshot.
+        if (GetProcessIdOfThread(handle) != GetCurrentProcessId()) {
+          CloseHandle(handle);
+          note_os_error(ERROR_INVALID_DATA);
+          return false;
         }
-        HANDLE handle =
-            OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
-                           THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION,
-                       FALSE, entry.th32ThreadID);
-        if (handle != nullptr) {
-          threads.push_back(
-              target{.handle = handle, .tid = entry.th32ThreadID});
-          continue;
-        }
-        const DWORD open_error = GetLastError();
-        HANDLE query = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE,
-                                  entry.th32ThreadID);
-        if (query != nullptr) {
-          CloseHandle(query);
-          control_failed = true;
-          control_error = open_error;
-        }
-      } while (Thread32Next(snapshot, &entry));
+        threads.push_back(target{.handle = handle, .tid = tid});
+        continue;
+      }
+      const DWORD open_error = GetLastError();
+      if (!thread_departed(tid)) {
+        note_os_error(static_cast<int>(open_error));
+        return false;
+      }
     }
-    CloseHandle(snapshot);
-    if (control_failed)
-      note_os_error(static_cast<int>(control_error));
-    return !control_failed;
+    return true;
   }
 
-  // TODO(alex): a thread created between the Toolhelp snapshot in prepare()
+  // TODO(alex): a thread created between the snapshot in prepare()
   // and its creator's SuspendThread keeps running through the patch. Linux
-  // and macOS enumerate again after the stop; CreateToolhelp32Snapshot and
+  // and macOS enumerate again after the stop; Windows snapshot APIs and
   // OpenThread are not known to be safe while other threads are frozen
   // (heap or loader locks), so Windows does not yet.
   bool suspend_all() {
@@ -2153,6 +2146,19 @@ bool safe_patch_session::any_own_return_in_ranges(const ip_range *ranges,
 } // namespace spud::detail
 
 namespace spud {
+
+#ifdef SPUD_OS_WIN
+process_snapshot_scope::process_snapshot_scope() noexcept
+    : previous_(detail::active_snapshot_api != nullptr) {
+  static const auto api = detail::snapshot_api::resolve();
+  detail::active_snapshot_api = &api;
+}
+
+process_snapshot_scope::~process_snapshot_scope() {
+  if (!previous_)
+    detail::active_snapshot_api = nullptr;
+}
+#endif
 
 void allow_unguarded_patches(bool allowed) {
   detail::g_allow_unguarded_patch.store(allowed, std::memory_order_relaxed);

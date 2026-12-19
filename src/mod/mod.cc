@@ -42,6 +42,7 @@
 
 #if _WIN32
 #include <Windows.h>
+#include <spud/memory.h>
 #else
 #include <dlfcn.h>
 #include <limits.h>
@@ -500,6 +501,10 @@ bool InstallFeatures(const Config& config)
     constexpr auto total = std::size(kFeatures);
     bool quit_guard = false;
     spdlog::info("Initializing code hooks:");
+#if _WIN32
+    // The bootstrap and profile isolation hooks run before this scope.
+    spud::process_snapshot_scope process_snapshots;
+#endif
     for (size_t i = 0; i < total; ++i) {
       const auto& feature = *kFeatures[i];
       auto&       report  = feature_reports[i];

@@ -39,7 +39,7 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
     if (!ctx.isWindows() and !ctx.isMacos())
         test_sync_upload.dependOn(&b.addFail("The production CPR uploader fixture requires the Windows/macOS product dependency closure; pure sync fixtures remain portable").step);
     const test_launcher = b.step("test-launcher", "Run launcher delta and archive tests (Linux/macOS targets)");
-    const test_spud = b.step("test-spud", "Run the native SPUD trampoline relocation test");
+    const test_spud = b.step("test-spud", "Run native SPUD regression tests");
     const flags = ctx.cxxFlags("c++23", &.{});
     const mod_flags = ctx.cxxFlags("c++23", &.{ "-Wno-deprecated-literal-operator", "-Wno-invalid-offsetof", "-Wno-deprecated-declarations" });
 
@@ -890,6 +890,13 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
         libs.spud.linkInto(module);
         module.addCSourceFile(.{ .file = b.path("tests/spud_relocation.cc"), .flags = flags });
         addFixture(ctx, build_tests, test_spud, "spud-relocation-tests", module);
+        if (ctx.isWindows()) {
+            const snapshot = ctx.createModule(true);
+            libs.spud.linkInto(snapshot);
+            snapshot.linkSystemLibrary("advapi32", .{});
+            snapshot.addCSourceFile(.{ .file = b.path("tests/windows_thread_snapshot.cc"), .flags = flags });
+            addFixture(ctx, build_tests, test_spud, "windows-thread-snapshot-tests", snapshot);
+        }
     } else if (ctx.isAarch64()) {
         const module = ctx.createModule(true);
         libs.spud.linkInto(module);

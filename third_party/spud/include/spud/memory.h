@@ -11,6 +11,21 @@
 
 namespace spud {
 
+#if defined(_WIN32)
+// Prefer a fresh native thread inventory for each transaction on this
+// thread. Enter after DLL initialization. Unsupported hosts retain Toolhelp.
+class process_snapshot_scope {
+public:
+  process_snapshot_scope() noexcept;
+  ~process_snapshot_scope();
+  process_snapshot_scope(const process_snapshot_scope &) = delete;
+  process_snapshot_scope &operator=(const process_snapshot_scope &) = delete;
+
+private:
+  bool previous_;
+};
+#endif
+
 struct memory_region {
   uintptr_t start = 0;
   size_t size = 0;
