@@ -138,7 +138,7 @@ inline il2cpp::CallResult<il2cpp::GcHandle> TopObject()
 
 // A successful empty raycast can disagree with the input module's pointer-over-UI state. Read the mouse
 // target from that same module without sending events or overriding a nonempty current raycast.
-inline il2cpp::CallResult<il2cpp::GcHandle> RecordedMouseObject()
+inline il2cpp::CallResult<il2cpp::GcHandle> RecordedMouseObject(bool require_scroll = false)
 {
   const auto current = unity::EventSystem::Class::TryCall<"get_current", unity::EventSystem*>();
   auto       system  = il2cpp::GcHandle::Strong(current ? current.value : nullptr);
@@ -155,6 +155,17 @@ inline il2cpp::CallResult<il2cpp::GcHandle> RecordedMouseObject()
   auto event = il2cpp::GcHandle::Strong(last ? last.value : nullptr);
   if (!event)
     return {};
+  if (require_scroll) {
+    // pointerEnter can outlive the wheel event or still refer to the previous mouse position.
+    auto*      data     = event.Get<unity::PointerEventData>();
+    const auto delta    = data->TryCall<"get_scrollDelta", unity::Vector2()>();
+    if (!delta || !std::isfinite(delta.value.y) || delta.value.y == 0.0f)
+      return {true, {}};
+    const auto position = data->Position();
+    const auto mouse    = unity::Input::TryMousePosition();
+    if (!position || !mouse || position.value.x != mouse.value.x || position.value.y != mouse.value.y)
+      return {true, {}};
+  }
   const auto target = event.Get<unity::PointerEventData>()->TryCall<"get_pointerEnter", unity::GameObject*>();
   if (!target)
     return {};

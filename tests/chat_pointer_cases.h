@@ -80,7 +80,7 @@ bool ChatPointerRewardActive(Il2CppObject*, const MethodInfo*)
 void ChatPointerRewardPrimary(Il2CppObject*, const MethodInfo*)
 { ++chat_pointer_primary_calls; }
 
-void OrbitOverlayPointerCases(FakeClass& hub)
+void OrbitOverlayPointerCases(FakeClass& hub, FakeClass& vector2)
 {
   auto& badge = Define("Prime.Starbase.Scripts.UI", "StationFloatyDetailsWidget", IL2CPP_TYPE_CLASS, &component_class);
   auto& icon  = Define("Digit.Prime.Starbase", "ModuleIconWidget", IL2CPP_TYPE_CLASS, &component_class);
@@ -108,6 +108,11 @@ void OrbitOverlayPointerCases(FakeClass& hub)
     return recorded_hit;
   };
   AddMethod(event_data, "get_pointerEnter", reinterpret_cast<void*>(entered), T(game_object_class), {});
+  static unity::Vector2 wheel{}, position{};
+  auto* read_wheel = +[](Il2CppObject*, const MethodInfo*) { return wheel; };
+  auto* read_point = +[](Il2CppObject*, const MethodInfo*) { return position; };
+  AddMethod(event_data, "get_scrollDelta", reinterpret_cast<void*>(read_wheel), T(vector2), {});
+  AddMethod(event_data, "get_position", reinterpret_cast<void*>(read_point), T(vector2), {});
   using haven_orbit_binding::OrbitPressAllowed;
   using enum unity::KeyCode;
   const auto reset_view = [] {
@@ -130,6 +135,22 @@ void OrbitOverlayPointerCases(FakeClass& hub)
   chat_pointer_owner = 4;
   chat_pointer_hits.clear();
   recorded_hit = &chat_pointer_object;
+  const auto scroll_target = [] {
+    auto hit = scroll_input::ScrollTarget();
+    Require(hit.succeeded, "scroll target lookup succeeded");
+    return hit.value.Get<unity::GameObject>();
+  };
+  position = {camera_mouse.x, camera_mouse.y};
+  Require(!scroll_target(), "hover alone is not a wheel event");
+  wheel.y = -0.25f;
+  Require(scroll_target() == recorded_hit, "an empty raycast can recover the current fractional wheel target");
+  position.x += 1;
+  Require(!scroll_target(), "a stale mouse position cannot steal a map scroll");
+  position.x -= 1;
+  chat_pointer_hits = {&selected_object};
+  Require(scroll_target() == &selected_object, "a foreground hit wins over the recorded scroll target");
+  chat_pointer_hits.clear();
+  wheel = {};
   Require(OrbitPressAllowed(Mouse2) && reset_view() && !OrbitPressAllowed(Mouse0),
           "the recorded level badge admits the middle-button actions when the current raycast is empty");
   StationCameraState station_view{};
@@ -343,7 +364,7 @@ void ChatPointerCases()
   fleet_native_primary_mouse = false;
   Require(!FleetActionShortcuts() && fleet_mission_presses == 1,
           "keyboard primary still joins the wave through its native button");
-  OrbitOverlayPointerCases(hub);
+  OrbitOverlayPointerCases(hub, vector2);
   fleet_native_keys.clear();
   fleet_native_primary_mouse = false;
   fleet_native_widgets.clear();
