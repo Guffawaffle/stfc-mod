@@ -136,10 +136,11 @@ expired trust evidence is a refusal, not a reason to skip verification.
 
 ## Mac: use the existing launcher
 
-`Mod update` is separate from `Game update`. The new panel checks Release or Pre,
-downloads the complete installer DMG, verifies its digest and the signed,
-notarized app, and compares its source, build and Profiles metadata. Applying
-requires a trusted installed launcher on a writable local volume, the selected
+`Mod update` is separate from `Game update`. The launcher downloads the installer
+DMG for the selected Release or Pre, verifies its checksum and asks macOS to assess
+the image before mounting it. It checks the app's signature, notarization,
+source, build and Profiles metadata on the mounted image and again on the copy.
+Applying requires a trusted installed launcher on a writable local volume, the selected
 game to be closed, and exclusive installation admission. The whole app is
 exchanged atomically with a verified staged app. The previous app stays in a
 visible `STFC-Mod-recovery-*` folder, with atomic rollback if validation fails;
