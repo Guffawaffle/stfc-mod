@@ -17,7 +17,99 @@ import Darwin
     throw ModUpdateFailure("Accepted invalid input: " + message)
   }
 
+  static func testVerification() throws {
+    typealias Check = ModUpdateCheckFailure
+    let root = URL(fileURLWithPath: "/Users/Example/private")
+    let secret = "https://example.invalid/file?token=secret"
+    let suite = "mod-check-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let source = "v2.12.0-rc.3", target = "v2.12.0-rc.6"
+    let cause = ModUpdateFailure(secret, reason: .signature, code: -67050)
+    let error = Check(step: .mounted, cause: cause, retainedAt: root)
+    let feedback = ModUpdateFeedback.failure(.verify, target: target, error: error, runningTag: source)
+    guard let report = feedback.verification else { throw ModUpdateFailure("Missing diagnostic") }
+    report.save(in: defaults)
+    let previous = ModUpdateCheckReport.load(in: UserDefaults(suiteName: suite)!)
+    let support = feedback.supportText(runningTag: target) ?? ""
+    try require(previous == report && previous?.supportText == support && support.contains(source)
+      && support.contains(target) && support.contains("Mounted application") && support.contains("-67050"),
+      "Verification report retains the original launcher and failing check across relaunch")
+    let stored = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
+    try require(feedback.technical?.contains(secret) == true && feedback.technical?.contains(root.path) == true
+      && ![support, stored].contains { $0.contains("secret") || $0.contains("/Users") || $0.contains("Example") },
+      "Local error text and temporary paths are absent from stored and copied reports")
+    let native = NSError(domain: NSPOSIXErrorDomain, code: 13, userInfo: [NSLocalizedDescriptionKey: secret])
+    let other = ModUpdateCheckReport(Check(step: .copy, cause: native), runningTag: secret, target: root.path)
+    try require(other.runningTag == nil && other.target == nil && other.code == 13 && other.reason == .posix,
+      "Unsafe version strings are discarded and system codes retained")
+    other.save(in: defaults)
+    try require(ModUpdateCheckReport.load(in: defaults) == other, "Only the latest failure is kept")
+
+    var detaches = 0
+    try Check.withMountedImage(workspace: root, attach: {}, inspect: { _ in }, detach: { detaches += 1 })
+    try require(detaches == 1, "Success ejects once")
+    func fail(_ step: Check.Step, _ reason: ModUpdateCheckReport.Reason,
+      expectedDetaches: Int, retain: Bool, cleanupFails: Bool = false) throws {
+      detaches = 0
+      let problem = ModUpdateFailure("Injected failure", reason: reason)
+      do {
+        try Check.withMountedImage(workspace: root) {
+          if step == .attach { throw problem }
+        } inspect: { current in
+          if step != .detach { current = step; throw problem }
+        } detach: {
+          detaches += 1
+          if step == .detach { throw problem }
+          if cleanupFails { throw ModUpdateFailure("Eject failed") }
+        }
+        throw ModUpdateFailure("Missing verification failure")
+      } catch let failure as Check {
+        try require(failure.step == step && (failure.cause as? ModUpdateFailure)?.reason == reason
+          && detaches == expectedDetaches && (failure.retainedAt != nil) == retain,
+          "Preserve primary failure, ownership and detach count at \(step.rawValue)")
+      }
+    }
+    try fail(.attach, .toolExit, expectedDetaches: 1, retain: true)
+    try fail(.attach, .stillRunning, expectedDetaches: 0, retain: true)
+    try fail(.mounted, .signature, expectedDetaches: 1, retain: false)
+    try fail(.copied, .timeout, expectedDetaches: 1, retain: false)
+    try fail(.copied, .stillRunning, expectedDetaches: 0, retain: true)
+    try fail(.copy, .permission, expectedDetaches: 1, retain: true, cleanupFails: true)
+    for reason: ModUpdateCheckReport.Reason in [.timeout, .stillRunning, .toolExit, .mountIdentity] {
+      try fail(.detach, reason, expectedDetaches: 1, retain: true)
+    }
+  }
+
   static func main() async throws {
+    try testVerification()
+    do {
+      let files = FileManager.default
+      let root = try ModUpdateOwnedDirectory(parent: files.temporaryDirectory, prefix: "cleanup-test-")
+      defer { try? root.removeIfOwned() }
+      func preparation() throws -> ModUpdatePrepared {
+        let workspace = try ModUpdateOwnedDirectory(parent: root.url, prefix: "prepared-")
+        let app = workspace.url.appendingPathComponent("STFC Community Mod.app")
+        try files.createDirectory(at: app, withIntermediateDirectories: false)
+        try Data().write(to: workspace.url.appendingPathComponent("installer.dmg"))
+        let release = ModUpdateReleaseIdentity(tag: "v2.12.0", channel: .release,
+          source: String(repeating: "a", count: 40), profilesRevision: String(repeating: "b", count: 40), buildRun: "1")
+        return ModUpdatePrepared(workspace: workspace, app: app, release: release,
+          team: ModUpdateSystem.officialTeam, recoveryChoice: nil)
+      }
+      let cleanup = ModUpdatePreparationCleanup()
+      let earlier = try preparation(), unused = try preparation(), replaced = try preparation()
+      let retained = root.url.appendingPathComponent("retained")
+      try files.moveItem(at: replaced.workspace.url, to: retained)
+      try files.createDirectory(at: replaced.workspace.url, withIntermediateDirectories: false)
+      cleanup.discard(earlier)
+      cleanup.discard(replaced)
+      cleanup.finishOnQuit(unused)
+      try require(!files.fileExists(atPath: earlier.workspace.url.path) && !files.fileExists(atPath: unused.workspace.url.path),
+        "Quit finishes queued cleanup and discards an unused verified download")
+      try require(files.fileExists(atPath: replaced.workspace.url.path) && files.fileExists(atPath: retained.path),
+        "Cleanup leaves redirected workspace names and retained files alone")
+    }
     do {
       let first = try reserveModLauncher(forUpdate: false)
       let other = try reserveModLauncher(forUpdate: false)
@@ -707,11 +799,37 @@ import Darwin
     try rejects("oversized recovery record") {
       _ = try ModUpdateRecoveryRecord.read(Data(repeating: 32, count: ModUpdateRecoveryRecord.maximumBytes + 1), appPath: appPath, gamePath: gamePath)
     }
-    #if os(macOS)
     let files = FileManager.default
     let parent = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("mod-update-failure-test-" + UUID().uuidString)
     try files.createDirectory(at: parent, withIntermediateDirectories: false)
     defer { try? files.removeItem(at: parent) }
+    do {
+      let actual = parent.appendingPathComponent("real-temp", isDirectory: true)
+      let alias = parent.appendingPathComponent("aliased-temp", isDirectory: true)
+      try files.createDirectory(at: actual, withIntermediateDirectories: false)
+      try files.createSymbolicLink(at: alias, withDestinationURL: actual)
+      let workspace = try ModUpdateSystem.inspectionWorkspace(in: alias)
+      let mount = workspace.url.appendingPathComponent("mounted", isDirectory: true)
+      let app = mount.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
+      try files.createDirectory(at: app, withIntermediateDirectories: true)
+      try require(try ModUpdateSystem.mountedApplication(in: mount) == app,
+        "An aliased system temporary parent does not invalidate a real mounted app")
+      let other = mount.appendingPathComponent("other.app", isDirectory: true)
+      try files.moveItem(at: app, to: other)
+      do {
+        _ = try ModUpdateSystem.mountedApplication(in: mount)
+        throw ModUpdateFailure("Accepted a missing mounted bundle")
+      } catch let error as ModUpdateFailure where error.reason == .posix && error.code == Int(ENOENT) {}
+      let file = actual.appendingPathComponent("regular-file")
+      try Data().write(to: file)
+      do {
+        _ = try ModUpdateSystem.inspectionWorkspace(in: file)
+        throw ModUpdateFailure("Created a workspace under a regular file")
+      } catch let error as ModUpdateFailure where error.reason == .posix && error.code == Int(ENOTDIR) {}
+      try files.createSymbolicLink(at: app, withDestinationURL: other)
+      try rejects("redirected mounted bundle") { _ = try ModUpdateSystem.mountedApplication(in: mount) }
+      try workspace.removeIfOwned()
+    }
     var partialRoot: URL?
     do {
       let staging = try ModUpdateOwnedDirectory(parent: parent, prefix: "staged-")
@@ -739,6 +857,41 @@ import Darwin
     // The real discovery path must not require a successfully published receipt.
     try require(try ModUpdateSystem.retainedAppPaths(testApp) == [previousApp],
       "Retained app discovery survives missing initial recovery history")
+    do {
+      let root = try ModUpdateOwnedDirectory(parent: parent, prefix: "restore-test-")
+      let installed = root.url.appendingPathComponent("Installed.app", isDirectory: true)
+      try files.createDirectory(at: installed, withIntermediateDirectories: false)
+      func savedCopy() throws -> ModUpdateOwnedDirectory {
+        let directory = try ModUpdateOwnedDirectory(parent: root.url, prefix: "STFC-Mod-recovery-")
+        try files.createDirectory(at: directory.url.appendingPathComponent("STFC Community Mod.app"),
+          withIntermediateDirectories: false)
+        return directory
+      }
+      let first = try savedCopy(), second = try savedCopy()
+      // Reverse the roles to cover both UUID sort orders with identical contents.
+      for (selected, staged) in [(first, second), (second, first)] {
+        let original = selected.url.appendingPathComponent("STFC Community Mod.app", isDirectory: true)
+        try require(try ModUpdateSystem.retainedAppPaths(installed, excluding: staged) == [original],
+          "Staging cannot hide a selected backup with the same digest")
+      }
+      let missing = root.url.appendingPathComponent("away")
+      try files.moveItem(at: first.url, to: missing)
+      try require(try ModUpdateSystem.retainedAppPaths(installed, excluding: second).isEmpty,
+        "The staged copy cannot substitute for a missing selected backup")
+      try files.moveItem(at: missing, to: first.url)
+      for _ in 0..<127 { _ = try savedCopy() }
+      try require(try ModUpdateSystem.retainedAppPaths(installed, excluding: second).count == 128,
+        "Restoring with 128 retained apps leaves room for the staging copy")
+      try rejects("129 retained apps without an active restore") {
+        _ = try ModUpdateSystem.retainedAppPaths(installed)
+      }
+      try files.moveItem(at: second.url, to: root.url.appendingPathComponent("original-staging"))
+      try files.createDirectory(at: second.url, withIntermediateDirectories: false)
+      try rejects("a replacement at the staging path cannot be excluded") {
+        _ = try ModUpdateSystem.retainedAppPaths(installed, excluding: second)
+      }
+    }
+    #if os(macOS)
     try Data("interrupted record publication".utf8).write(to: ModUpdateSystem.recoveryURL(testApp))
     try require(try ModUpdateSystem.retainedAppPaths(testApp) == [previousApp],
       "Malformed active history cannot hide intact retained app paths")
@@ -845,6 +998,6 @@ import Darwin
       }
     }
     #endif
-    print("PASS: mod update feed, manifest, channel/version and self-path policy")
+    print("PASS: mod update feed, manifest, version policy, verification diagnostics, cleanup and restore discovery")
   }
 }
