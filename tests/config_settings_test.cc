@@ -560,6 +560,7 @@ int main()
     check_style("compact", EventTrackerStyle::kCompact, "compact");
     check_style("Detailed", EventTrackerStyle::kDetailed, "detailed");
     check_style("slim", EventTrackerStyle::kSlim, "slim");
+    check_style("Grouped", EventTrackerStyle::kGrouped, "grouped");
     check_style("other", EventTrackerStyle::kCompact, "compact");
     const auto check_skin = [](const char* name, EventTrackerSkin expected, const char* canonical) {
       toml::table effective, reread;
@@ -572,6 +573,7 @@ int main()
     };
     check_skin("default", EventTrackerSkin::kDefault, "default");
     check_skin("MJ_Hat", EventTrackerSkin::kMjHat, "mj_hat");
+    check_skin("Quasel", EventTrackerSkin::kQuasel, "quasel");
     check_skin("slim", EventTrackerSkin::kDefault, "default");
     const auto colors = Config::Parse(
         toml::table{{"ui", toml::table{{"event_tracker_skin", "mj_hat"}, {"event_tracker_artwork", false}}}},
@@ -1094,12 +1096,13 @@ int main()
     auto* border  = Find<BooleanSetting>(catalog, "ui.event_tracker_border");
     auto* opacity = Find<SliderSetting>(catalog, "ui.event_tracker_background_opacity");
     Check(soonest && hide && days && days->exact_editor, "all three HUD filters have settings controls");
-    Check(style && !style->multiple() && style->labels() == std::vector<std::string>{"Compact", "Detailed", "Slim"}
+    Check(style && !style->multiple()
+              && style->labels() == std::vector<std::string>{"Compact", "Detailed", "Slim", "Grouped"}
               && style->state().metadata().timing == ApplyTiming::Live,
-          "tracker style offers three live single-choice options");
-    Check(skin && !skin->multiple() && skin->labels() == std::vector<std::string>{"Default", "MJ_Hat"}
+          "tracker styles are live single-choice options");
+    Check(skin && !skin->multiple() && skin->labels() == std::vector<std::string>{"Default", "MJ_Hat", "Quasel"}
               && skin->state().metadata().timing == ApplyTiming::Live,
-          "tracker skin offers two live single-choice options");
+          "tracker skins are live single-choice options");
     Check(artwork && artwork->default_value() && artwork->metadata().timing == ApplyTiming::Live,
           "tracker artwork is a live toggle that defaults on");
     Check(border && border->default_value() == true && border->metadata().timing == ApplyTiming::Live,
@@ -1213,9 +1216,6 @@ int main()
               && artwork->Reset(artwork->Observe()).outcome == Outcome::AppliedVerified
               && Config::Get().ui.event_tracker_artwork && std::get<bool>(saved.at("ui.event_tracker_artwork")),
           "Default retains the artwork preference and the toggle can restore its default");
-    style_view.Bind();
-    skin_view.Bind();
-    border_view.Bind();
     Check(sort_view.enabled() && hide_view.enabled() && days_view.enabled() && days->exact_editor->Read(0).actionable()
               && sort_view.Request(false) == Outcome::AppliedVerified
               && hide_view.Request(false) == Outcome::AppliedVerified
@@ -1224,6 +1224,32 @@ int main()
               && !std::get<bool>(saved.at("ui.event_tracker_hide_completed"))
               && std::get<int64_t>(saved.at("ui.event_tracker_days")) == 7,
           "tracker controls save booleans and an integer day count");
+    NativeViewState grouped_view(*style, 3), quasel_view(*skin, 2);
+    grouped_view.Bind();
+    quasel_view.Bind();
+    Check(grouped_view.Request(true) == Outcome::AppliedVerified
+              && Config::Get().ui.event_tracker_style == EventTrackerStyle::kGrouped
+              && std::get<std::string>(saved.at("ui.event_tracker_style")) == "grouped"
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kDefault && sort_view.parentChanged(),
+          "Grouped uses the current skin and requests a refresh of the sort control");
+    sort_view.Bind();
+    Check(!sort_view.enabled() && sort_view.unavailableReason() == "Grouped sorts by time"
+              && sort_view.Request(true) == Outcome::Rejected && !Config::Get().ui.event_tracker_soonest_first,
+          "Grouped disables manual sort changes without editing the saved preference");
+    Check(quasel_view.Request(true) == Outcome::AppliedVerified
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kQuasel
+              && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "quasel"
+              && Config::Get().ui.event_tracker_style == EventTrackerStyle::kGrouped
+              && Config::Get().ui.event_tracker_background_opacity == 37 && Config::Get().ui.event_tracker_artwork,
+          "Quasel saves immediately and keeps the layout, opacity and portrait preference");
+    slim_view.Bind();
+    Check(slim_view.Request(true) == Outcome::AppliedVerified && sort_view.parentChanged(),
+          "switching back to Slim requests a refresh of the sort control");
+    bind();
+    Check(sort_view.enabled() && sort_view.value() == false
+              && !std::get<bool>(saved.at("ui.event_tracker_soonest_first"))
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kQuasel,
+          "Slim restores follow order and keeps Quasel");
     Check(tracker->SetFromUser(false, tracker->Observe()).outcome == Outcome::AppliedVerified
               && sort_view.parentChanged() && hide_view.parentChanged() && hide_view.Request(true) == Outcome::Rejected
               && days_view.Request(4.0f) == Outcome::Rejected && !Config::Get().ui.event_tracker_hide_completed

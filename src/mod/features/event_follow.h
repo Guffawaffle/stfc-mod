@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -393,6 +394,7 @@ struct MapFilter {
   bool    soonest_first;
   int32_t days;
   bool    hide_completed;
+  bool    grouped                            = false;
   bool    operator==(const MapFilter&) const = default;
 };
 
@@ -425,8 +427,35 @@ struct RowGesture {
 struct HudRow : MapRow {
   std::string id;
   int64_t     start = 0;
+  int64_t          group_end = 0;
+  std::string_view group_type{};
 
   bool operator==(const HudRow&) const = default;
+
+  // The HUD owns this copy. Keep the native type and event identity for click routing and bulk selection.
+  void Group(int64_t deadline, Clock::time_point now)
+  {
+    group_end                         = scoring_deadline && *scoring_deadline > now ? deadline : 0;
+    group_type                        = type;
+    constexpr std::string_view prefix = "Ticketed Event: ";
+    if (type == "SMS" && title.starts_with(prefix)
+        && title.find_first_not_of(" \t", prefix.size()) != std::string::npos) {
+      group_type = "TICKET";
+      title.erase(0, prefix.size());
+    }
+  }
+
+  auto GroupOrder() const
+  {
+    // A native deadline is shared across observations. Two rounded countdowns can look identical for an hour.
+    const auto rank = group_type == "BP"       ? 0
+                      : group_type == "PASS"   ? 1
+                      : group_type == "SMS"    ? 2
+                      : group_type == "AMS"    ? 3
+                      : group_type == "TICKET" ? 4
+                                               : 5;
+    return std::tuple{group_end == 0, group_end, rank, group_type};
+  }
 
   bool HasEvent() const
   { return start > 0 && end > start && !id.empty() && !id.starts_with("daily:") && type != "DAILY"; }
@@ -452,6 +481,22 @@ struct HudRow : MapRow {
     return action == RowAction::Scoring;
   }
 };
+
+// Compute boundaries on the displayed page, after filtering. Each page repeats its opening label
+// and closes its last timed group even when the next page continues the same group.
+struct GroupLine {
+  bool first, last, divider, timer;
+  bool operator==(const GroupLine&) const = default;
+};
+
+inline GroupLine GroupAt(std::span<const HudRow> page, size_t index)
+{
+  const auto& row   = page[index];
+  const bool  above = index && page[index - 1].group_end == row.group_end;
+  const bool  below = index + 1 < page.size() && page[index + 1].group_end == row.group_end;
+  return {!above || page[index - 1].group_type != row.group_type,
+          !below || page[index + 1].group_type != row.group_type, above, !below && row.group_end > 0};
+}
 
 // AllianceGamesSectionContext.CreateTaskRefreshTimer counts whole cycles from the parent tournament start.
 // Work in server DateTime ticks. Stop at the actual scoring end if the last cycle is shorter.
@@ -487,6 +532,7 @@ struct AllianceTask {
 // The drawer and card checkboxes always operate on the full set of follows.
 struct MapView {
   std::vector<HudRow>         rows;
+  size_t                      timed_groups = 0;
   std::optional<AllianceTask> alliance;
   MapFilter                   filter{};
   Clock::time_point           next_change{};
@@ -509,6 +555,7 @@ struct MapView {
     filter      = options;
     next_change = Clock::time_point::max();
     rows.clear();
+    timed_groups      = 0;
     const auto append = [&](const Round& event) {
       if (event.expires <= now || (filter.hide_completed && event.row.reward == FinalReward::Claimed))
         return;
@@ -524,6 +571,13 @@ struct MapView {
       rows.push_back({event.row, event.id, event.start});
       if (event.daily_event)
         rows.back().details_id = *event.daily_event;
+      if (filter.grouped) {
+        const auto deadline = event.row.type == "AT" && alliance ? alliance->deadline.value_or(0) : event.row.end;
+        rows.back().Group(deadline, now);
+        // An unclaimed row can outlive scoring. Move it out of its countdown group without waiting for a score.
+        if (rows.back().group_end)
+          next_change = std::min(next_change, *event.row.scoring_deadline);
+      }
     };
     for (const auto& event : events) {
       if (alliance && alliance->round.expires > now && event.id == alliance->round.id
@@ -533,7 +587,16 @@ struct MapView {
     }
     if (alliance)
       append(alliance->round);
-    if (filter.soonest_first) {
+    if (filter.grouped) {
+      std::stable_sort(rows.begin(), rows.end(),
+                       [](const auto& a, const auto& b) { return a.GroupOrder() < b.GroupOrder(); });
+      int64_t previous = 0;
+      for (const auto& row : rows) {
+        if (row.group_end && row.group_end != previous)
+          ++timed_groups;
+        previous = row.group_end;
+      }
+    } else if (filter.soonest_first) {
       const auto deadline = [&](const HudRow& row) {
         return row.type == "AT" && alliance ? alliance->deadline.value_or(std::numeric_limits<int64_t>::max())
                                             : row.end;

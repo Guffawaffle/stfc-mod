@@ -143,12 +143,25 @@ static void CheckTrackerLayouts(int32_t daily_target)
   assert(PageSize(Style::kSlim, 3, 8, 500) == 3);
   assert(PageSize(Style::kSlim, 3, 0, 500) == 0);
   assert(PageSize(Style::kDetailed, 3, 8, 10) == 1);
-  for (auto style : {Style::kCompact, Style::kDetailed, Style::kSlim}) {
+  constexpr auto grouped = Style::kGrouped;
+  constexpr auto three   = 3 * Arrange(grouped, false, false, 0, false).height + 2 * kPadding;
+  static_assert(PageSize(grouped, 3, 3, three, 0) == 3);
+  static_assert(PageSize(grouped, 3, 3, three + kGroupClock, 1) == 3);
+  static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 1) == 3);
+  static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 2) == 2);
+  static_assert(PageSize(grouped, 3, 7, three + 3 * kGroupClock + kFooterHeight, 7) == 3);
+  for (auto style : {Style::kCompact, Style::kDetailed, Style::kSlim, grouped}) {
     for (bool ready : {false, true}) {
       const auto single = Arrange(style, false, ready, daily_target);
       for (bool wrap : {false, true}) {
         const auto layout = Arrange(style, wrap, ready, daily_target);
         assert(layout.height > 0 && layout.title.width == single.title.width);
+        if (style == grouped) {
+          const auto plain = Arrange(style, wrap, ready, daily_target, false);
+          assert(plain.timer.width == 0 && plain.timer.height == 0 && plain.height == layout.timer.y);
+          assert(layout.height == plain.height + kGroupClock && layout.timer.x * 2 + layout.timer.width == kWidth);
+          assert(plain.points.y + plain.points.height <= plain.height && plain.title.x == plain.count.x);
+        }
         if (wrap)
           assert(layout.height > single.height && layout.title.height > single.title.height);
 
@@ -176,6 +189,66 @@ static void CheckTrackerLayouts(int32_t daily_target)
       }
     }
   }
+}
+
+static void CheckGroupedTracker()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  const auto now  = Clock::time_point{} + 1h;
+  const auto make = [&](const char* id, std::string_view type, int64_t end, Clock::duration remaining) {
+    const auto time = now + remaining;
+    return Round{id, 1, time, MakeRow(id, type, {}, end, FinalReward::Pending, {1, 4, 2}, {time, time}, 42)};
+  };
+  // Two different native deadlines round to the same countdown. Preserve follow order inside a type.
+  std::array picks{make("later", "SMS", 101, 5h + 1s), make("ore", "SMS", 100, 5h),
+                   make("z", "SMS", 100, 5h),          make("pass", "BP", 100, 5h),
+                   make("a", "SMS", 100, 5h),          make("daily:goal", "DAILY", 200, 10h),
+                   make("claimed", "SMS", 201, 11h),   make("distant", "BP", 300, 26h)};
+  picks[1].row.title  = "Ticketed Event: Ore Miner";
+  picks[2].row.title  = "Another Ticketed Event: Gorn";
+  picks[3].row.title  = "Ticketed Event: Weekly";
+  picks[4].row.title  = "Ticketed Event:   ";
+  picks[6].row.reward = FinalReward::Claimed;
+  MapView view;
+  view.alliance = AllianceTask{99, make("task", "AT", 900, 10h), 200};
+  const MapFilter grouped{false, 1, true, true};
+  view.Update(picks, grouped, now);
+  const auto& rows = view.rows;
+  assert(rows.size() == 7 && view.timed_groups == 3);
+  assert(rows[0].id == "pass" && rows[1].id == "z" && rows[2].id == "a" && rows[4].id == "later");
+  assert(rows[0].group_type == "BP" && rows[1].group_type == "SMS" && rows[2].group_type == "SMS");
+  const auto ticket = rows[3];
+  assert(ticket.group_type == "TICKET" && ticket.title == "Ore Miner" && ticket.type == "SMS");
+  assert(ticket.Supports(RowAction::Open, now) && ticket.Supports(RowAction::Scoring, now));
+  assert(CountdownText(CountdownFor(ticket, now), false) == CountdownText(CountdownFor(rows[4], now), false));
+  assert((GroupAt(rows, 0) == GroupLine{true, true, false, false}));
+  assert((GroupAt(rows, 1) == GroupLine{true, false, true, false}));
+  assert((GroupAt(rows, 2) == GroupLine{false, true, true, false}));
+  assert(GroupAt(rows, 3).timer && GroupAt(rows, 4).timer);
+  // Both halves of a split type run need their own label and the shared deadline on each page.
+  const std::span<const HudRow> page(rows);
+  assert(GroupAt(page.first(2), 1).timer && GroupAt(page.first(2), 1).last);
+  assert(GroupAt(page.subspan(2), 0).first && !GroupAt(page.subspan(2), 0).divider);
+  // The board refresh coincides with the Daily Goal reset, well before the tournament ends.
+  assert(rows[5].group_end == 200 && rows[6].group_end == 200 && rows[5].type != rows[6].type);
+  assert(!GroupAt(rows, 5).timer && GroupAt(rows, 6).first && GroupAt(rows, 6).timer);
+  view.Update(picks, {false, 1, true}, now);
+  assert(rows.front().id == "later" && view.timed_groups == 0);
+  assert(rows[1].SameEvent(ticket) && rows[1].title == "Ticketed Event: Ore Miner");
+
+  // Ready outlives scoring. Regroup at scoring end without a score update or any other row expiring.
+  auto ready    = picks[1];
+  ready.expires = now + 25 * 24h;
+  ready.row     = MakeRow(ready.row.title, "SMS", "Ready to Claim", 100, FinalReward::Ready, {4, 4, 0},
+                          {now + 5h, ready.expires}, 42);
+  std::array remaining{ready, picks[0]};
+  view.ClearAllianceTask();
+  view.Update(remaining, grouped, now);
+  assert(view.timed_groups == 2 && rows.front().id == "ore");
+  view.Update(remaining, grouped, now + 5h);
+  assert(rows.size() == 2 && rows.back().id == "ore" && rows.back().group_end == 0);
+  assert(view.timed_groups == 1 && GroupAt(rows, 0).timer && !GroupAt(rows, 1).timer);
 }
 
 static void CheckDailyGoals()
@@ -528,6 +601,7 @@ static void CheckEventTimers()
 
 int main()
 {
+  CheckGroupedTracker();
   CheckEventTimers();
   CheckLastSeen();
   CheckRowShortcuts();

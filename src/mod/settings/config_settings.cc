@@ -895,7 +895,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
               ACCESS(ui, event_tracker_rows), Owner("EventTracker", true), Timing::Live,
               "Choose how many followed events to show at once on the HUD. Use Next for the rest.", "events", 1,
               Config::Ui::kMaxEventTrackerRows, Config::Ui::kMaxEventTrackerRows, 1, {}, {}, "", 1);
-  const auto tracker_off = []() -> std::string_view {
+  static constexpr auto tracker_off = []() -> std::string_view {
     return Config::Get().ui.show_event_tracker ? "" : "HUD tracker off";
   };
   Boolean(catalog, "community_mod.claims", "ui", "event_tracker_alliance_task", "Auto-follow Alliance Tournament task",
@@ -911,9 +911,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
         return true;
       },
       Owner("EventTracker", true), Timing::Live,
-      "Compact shows the event type, title, milestones, points and time left. Detailed uses a Favors-style layout. "
-      "Slim hides the points line. All styles show Ready to Claim in green.",
-      {"Compact", "Detailed", "Slim"}, {"compact", "detailed", "slim"}, tracker_off);
+      "Compact shows progress and time on a second line. Detailed uses the Favors layout. Slim hides points. "
+      "Grouped sorts by deadline. Each group starts with Season Pass tasks and shares one countdown below.",
+      {"Compact", "Detailed", "Slim", "Grouped"}, {"compact", "detailed", "slim", "grouped"}, tracker_off);
   Choice(
       catalog, "community_mod.claims", "ui", "event_tracker_skin", "Tracker skin",
       int(Defaults().ui.event_tracker_skin), [] { return int(Config::Get().ui.event_tracker_skin); },
@@ -922,11 +922,11 @@ void RegisterConfigSettings(PageCatalog& catalog)
         return true;
       },
       Owner("EventTracker", true), Timing::Live,
-      "Change the tracker's appearance while keeping your Compact, Detailed or Slim layout.",
-      {"Default", "MJ_Hat"}, {"default", "mj_hat"}, tracker_off);
+      "Keep your tracker layout and choose the original colors, MJ_Hat purple or Quasel green.",
+      {"Default", "MJ_Hat", "Quasel"}, {"default", "mj_hat", "quasel"}, tracker_off);
   Boolean(catalog, "community_mod.claims", "ui", "event_tracker_artwork", "Show skin artwork",
           ACCESS(ui, event_tracker_artwork), Owner("EventTracker", true), Timing::Live,
-          "Turn off to keep the MJ_Hat colors without the portrait. The Default skin has no artwork.", {},
+          "Turn off to keep the MJ_Hat colors without the portrait. Only MJ_Hat has artwork.", {},
           UnavailableReason::Retry, tracker_off);
   Boolean(catalog, "community_mod.claims", "ui", "event_tracker_border", "Show tracker border",
           ACCESS(ui, event_tracker_border), Owner("EventTracker", true), Timing::Live,
@@ -937,10 +937,15 @@ void RegisterConfigSettings(PageCatalog& catalog)
               "Set the tracker background to 0% for transparent or 100% for the original style. "
               "Text stays at full brightness.",
               "%", 0, 100, 100, 1, {}, {}, "", 0, tracker_off);
+  const auto tracker_sort_off = []() -> std::string_view {
+    if (auto reason = tracker_off(); !reason.empty())
+      return reason;
+    return Config::Get().ui.event_tracker_style == EventTrackerStyle::kGrouped ? "Grouped sorts by time" : "";
+  };
   Boolean(catalog, "community_mod.claims", "ui", "event_tracker_soonest_first", "Show events ending soonest first",
           ACCESS(ui, event_tracker_soonest_first), Owner("EventTracker", true), Timing::Live,
-          "Sort HUD events by time remaining. Ties keep follow order. Turn off to use follow order for all events.", {},
-          UnavailableReason::Retry, tracker_off);
+          "Sort by time remaining. Ties keep follow order. Turn off to use follow order. Grouped always sorts by time.",
+          {}, UnavailableReason::Retry, tracker_sort_off);
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_days", "Maximum days remaining",
               ACCESS(ui, event_tracker_days), Owner("EventTracker", true), Timing::Live,
               "Show events on the HUD once this many days or less remain. Ready to Claim stays visible. "

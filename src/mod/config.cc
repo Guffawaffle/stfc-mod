@@ -170,11 +170,13 @@ constexpr Choice<EventTrackerStyle> kEventTrackerStyle[] = {
     {"compact", EventTrackerStyle::kCompact},
     {"detailed", EventTrackerStyle::kDetailed},
     {"slim", EventTrackerStyle::kSlim},
+    {"grouped", EventTrackerStyle::kGrouped},
 };
 
 constexpr Choice<EventTrackerSkin> kEventTrackerSkin[] = {
     {"default", EventTrackerSkin::kDefault},
     {"mj_hat", EventTrackerSkin::kMjHat},
+    {"quasel", EventTrackerSkin::kQuasel},
 };
 
 constexpr Choice<InstantWarpConfirmation> kInstantWarpConfirmation[] = {

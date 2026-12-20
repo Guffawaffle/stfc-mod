@@ -1047,7 +1047,7 @@ show_event_bucket_summaries = true
 # Saved picks load from game data after the HUD settles. Open the relevant tab if a pick is missing.
 # The tracker uses the HUD scale in System, Galaxy, the station interior and exterior, and Haven.
 # It shows active events using the latest scores supplied by the game.
-# Compact and Detailed keep the scoring countdown until scoring ends, then show Ready to Claim without a timer.
+# Compact, Detailed and Grouped keep the scoring countdown until scoring ends, then show Ready to Claim without a timer.
 # Slim always hides the countdown on ready rows.
 # Alt-click a HUD row (Option-click on Mac) to open an active milestone event, Season Pass task or Daily Goal.
 # Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description.
@@ -1059,13 +1059,16 @@ event_tracker_alliance_task = false
 
 # "compact" shows the type, title, milestone count, points and countdown.
 # "detailed" uses a taller layout like the Favors menu. "slim" omits the points line.
+# "grouped" shows the earliest deadline first and one countdown below each group.
+# Each group lists Season Pass tasks (BP) first and labels each event type once per page.
+# Grouped replaces the English "Ticketed Event: " prefix on solo milestones with a shared TICKET label.
 # All styles show Ready to Claim in green.
 event_tracker_style = "compact"
 
-# Use "default" for the original look or "mj_hat" for MJ_Hat. Both skins work with all three styles.
+# Use "default" for the original look, "mj_hat" for purple or "quasel" for green. All skins work with any style.
 event_tracker_skin = "default"
 
-# Set to false to keep the MJ_Hat colors without the portrait. The default skin has no artwork.
+# Set to false to keep the MJ_Hat colors without the portrait. Only MJ_Hat has artwork.
 event_tracker_artwork = true
 
 # Show the outer border around the HUD tracker. Lines between rows stay visible when the border is off.
@@ -1078,7 +1081,8 @@ event_tracker_background_opacity = 100
 # Followed events per HUD page (1–10). Use Next to see the rest.
 event_tracker_rows = 3
 
-# On the HUD, show events ending soonest first. Ties keep follow order. Turn off to use follow order throughout.
+# Show events ending soonest first. Ties keep follow order. Turn off to use follow order.
+# Grouped always sorts by deadline and keeps this preference for other styles.
 event_tracker_soonest_first = true
 
 # Show events on the HUD when this many days or less remain (1–365). Zero removes the time limit.

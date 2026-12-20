@@ -37,6 +37,25 @@ struct Palette {
 constexpr Palette Colors(EventTrackerSkin skin, EventTrackerStyle style)
 {
   const bool detailed = style == EventTrackerStyle::kDetailed;
+  if (skin == EventTrackerSkin::kQuasel) {
+    // STFC PhD greens. Keep bright green for deadlines and ready rewards, amber for passes and urgency.
+    constexpr unity::Color green{0.094f, 0.961f, 0.384f, 1}, text{0.933f, 0.953f, 0.937f, 1};
+    constexpr unity::Color sage{0.576f, 0.737f, 0.627f, 1}, amber{1, 0.761f, 0.4f, 1};
+    return {.background  = {0.055f, 0.094f, 0.071f, 0.96f},
+            .border      = {0.275f, 0.459f, 0.337f, 1},
+            .divider     = {0.275f, 0.459f, 0.337f, 0.49f},
+            .badge       = {0.020f, 0.043f, 0.024f, 0.9f},
+            .next        = {0.094f, 0.302f, 0.169f, 1},
+            .footer      = green,
+            .description = sage,
+            .solo        = sage,
+            .alliance    = {0.616f, 0.898f, 0.706f, 1},
+            .other       = sage,
+            .count       = text,
+            .progress    = {0.773f, 0.82f, 0.784f, 1},
+            .ready       = {0.447f, 1, 0.624f, 1},
+            .urgent      = amber};
+  }
   if (skin == EventTrackerSkin::kMjHat) {
     constexpr unity::Color copper{1, 0.59f, 0.24f, 1}, violet{0.78f, 0.63f, 1, 1}, bone{0.98f, 0.93f, 0.88f, 1};
     return {.background  = {0.10f, 0.05f, 0.15f, 0.96f},
@@ -78,9 +97,10 @@ class Hud
 public:
   static constexpr auto kLayoutInterval = std::chrono::milliseconds(250);
 
-  void Show(std::span<const Row> rows, size_t limit, EventTrackerStyle style, EventTrackerSkin skin, bool artwork,
-            int32_t opacity, bool border)
+  void Show(const event_follow::MapView& view, size_t limit, EventTrackerStyle style, EventTrackerSkin skin,
+            bool artwork, int32_t opacity, bool border)
   {
+    const std::span<const Row> rows = view.rows;
     if (rows.empty() || !limit)
       return Clear();
     const auto now = Clock::now();
@@ -89,7 +109,8 @@ public:
     bool       layout  = false;
     const bool crest   = skin == EventTrackerSkin::kMjHat && artwork;
     const bool restyle = style_ != style || skin_ != skin || crest_ != crest;
-    if (now >= next_owners_ || restyle || count_ != rows.size() || requested_ != limit) {
+    if (now >= next_owners_ || restyle || count_ != rows.size() || requested_ != limit
+        || timed_groups_ != view.timed_groups) {
       auto  drawer = navigation_hud::FindAllianceDrawer();
       auto  anchor = navigation_hud::FindDrawerAnchor(drawer.Get<HudAllianceAndNewsViewController>());
       auto* parent = anchor.parent.Get<unity::Transform>();
@@ -101,7 +122,7 @@ public:
       const float scale     = unity::Alive(canvas) ? canvas->scaleFactor() : 0;
       const float height    = scale > 0 ? unity::Screen::height() / scale : 0;
       const float available = std::isfinite(height) && height > 0 ? height * 0.48f : 680;
-      const auto  per_page  = PageSize(style, limit, rows.size(), available);
+      const auto  per_page  = PageSize(style, limit, rows.size(), available, view.timed_groups);
       if (restyle || rows.size() != count_ || per_page != lines_.size() || drawer.Get() != drawer_.Get()
           || parent != parent_.Get()) {
         const auto first = page_ * lines_.size();
@@ -117,6 +138,7 @@ public:
         page_ = std::min(first, rows.size() - 1) / per_page;
       }
       requested_   = limit;
+      timed_groups_ = view.timed_groups;
       layout       = available_ != available;
       available_   = available;
       next_owners_ = now + std::chrono::seconds(2);
@@ -171,8 +193,16 @@ public:
           return Retry(now);
         object->SetActive(i < shown.size());
       }
-      if (i < shown.size() && !Update(line, shown[i], now, layout))
-        return Retry(now);
+      if (i < shown.size()) {
+        const auto group = style == Style::kGrouped ? event_follow::GroupAt(shown, i) : event_follow::GroupLine{};
+        if (line.group != group) {
+          line.group             = group;
+          layout                 = true;
+          line.countdown.seconds = -1;
+        }
+        if (!Update(line, shown[i], now, layout))
+          return Retry(now);
+      }
     }
     if (!Place(layout, shown.size()))
       return Retry(now);
@@ -354,6 +384,8 @@ private:
 
   struct Line {
     il2cpp::GcHandle object, badge;
+    il2cpp::GcHandle        divider, rail, clock_left, clock_right;
+    event_follow::GroupLine group{};
     DetailsTarget    details;
     Label            type, title, count, points, timer;
     Row              shown;
@@ -426,16 +458,21 @@ private:
     const bool ready      = row.reward == Reward::Ready;
     const bool daily      = row.type == "DAILY";
     const bool task       = daily || row.type == "AT";
+    const bool grouped    = style_ == Style::kGrouped;
     const bool changed    = line.countdown.seconds < 0 || line.shown.reward != row.reward || row.type != line.shown.type
-                            || (task && row.total != line.shown.total);
+                            || row.group_type != line.shown.group_type || (task && row.total != line.shown.total);
     const bool slim_ready = ready && style_ == Style::kSlim;
     if (changed || row.title != line.shown.title) {
       const bool detailed = style_ == Style::kDetailed;
-      const auto color    = detailed || row.type == "—" ? colors_.description
-                            : row.type == "SMS"         ? colors_.solo
-                            : row.type == "AMS"         ? colors_.alliance
-                                                        : colors_.other;
-      if (!line.type.Write(detailed ? Description(row.type) : row.type, color) || !line.title.Write(row.title))
+      const auto type     = grouped ? row.group_type : row.type;
+      const bool quasel   = skin_ == EventTrackerSkin::kQuasel;
+      const auto color    = quasel && (type == "BP" || type == "PASS") ? colors_.urgent
+                            : detailed || type == "—"                  ? colors_.description
+                            : type == "SMS"                            ? colors_.solo
+                            : type == "AMS" || type == "TICKET"        ? colors_.alliance
+                                                                       : colors_.other;
+      const auto label    = detailed ? Description(type) : grouped && !line.group.first ? std::string_view{} : type;
+      if (!line.type.Write(label, color) || !line.title.Write(row.title, quasel ? colors_.count : white))
         return false;
       // Measure localized titles once, after activation, never on a clock tick.
       auto* title = line.title.handle.Get<unity::TextMeshProUGUI>();
@@ -449,11 +486,13 @@ private:
           || !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
         return false;
     }
-    const auto timer = slim_ready ? event_follow::Countdown{} : event_follow::CountdownFor(row, now);
+    const auto timer =
+        slim_ready || (grouped && !line.group.timer) ? event_follow::Countdown{} : event_follow::CountdownFor(row, now);
     if (timer != line.countdown) {
       auto time = event_follow::CountdownText(timer, style_ == Style::kDetailed);
-      if ((line.countdown.seconds < 0 || line.time != time)
-          && !line.timer.Write(time, timer.seconds < 3600 ? colors_.urgent : white))
+      const auto normal = skin_ == EventTrackerSkin::kQuasel ? colors_.footer : white;
+      if ((line.countdown.seconds < 0 || line.time != time || (line.countdown.seconds < 3600) != (timer.seconds < 3600))
+          && !line.timer.Write(time, timer.seconds < 3600 ? colors_.urgent : normal))
         return false;
       line.countdown = timer;
       line.time      = std::move(time);
@@ -461,6 +500,27 @@ private:
     if (line.shown != row)
       line.shown = row;
     return true;
+  }
+
+  static bool PlaceGroup(const Line& line, Cell clock, float row_height)
+  {
+    const auto place = [](const il2cpp::GcHandle& handle, Cell cell) {
+      auto* rect = handle.Get<unity::RectTransform>();
+      if (!unity::Alive(rect))
+        return false;
+      rect->Place({0, 1}, {0, 1}, {0, 1}, {cell.width, cell.height}, {cell.x, -cell.y});
+      return true;
+    };
+    const auto& group = line.group;
+    const float left  = group.first ? 10 : kGroupTitleX;
+    const float start = group.first ? 27 : 0;
+    const float end   = group.last ? row_height - 6 : row_height;
+    const float y     = clock.y + clock.height / 2;
+    const float width = clock.x - 10;
+    return place(line.divider, group.divider ? Cell{left, 0, kWidth - 10 - left, 1} : Cell{})
+           && place(line.rail, group.first && group.last ? Cell{} : Cell{26, start, 1, end - start})
+           && place(line.clock_left, group.timer ? Cell{10, y, width, 1} : Cell{})
+           && place(line.clock_right, group.timer ? Cell{kWidth - 10 - width, y, width, 1} : Cell{});
   }
 
   // The drawer and its timer and buff panels share the same canvas scale. Both panels use
@@ -492,15 +552,21 @@ private:
     if (layout || y != top_) {
       const float footer = next_ ? kFooterHeight : 0;
       float       offset = kPadding;
-      const float normal = Arrange(style_, false, false).height;
+      const float normal    = Arrange(style_, false, false, 0, false).height;
+      float       remaining = normal * shown;
+      if (style_ == Style::kGrouped)
+        for (const auto& line : std::span(lines_).first(shown))
+          if (line.group.timer)
+            remaining += kGroupClock;
       for (size_t i = 0; i < shown; ++i) {
         const auto& line   = lines_[i];
         const bool  ready  = line.shown.reward == Reward::Ready;
         const auto  target = line.shown.type == "DAILY" || line.shown.type == "AT" ? line.shown.total : 0;
-        const auto  tall   = Arrange(style_, true, ready, target);
-        const bool  wrap =
-            line.wrap && offset + tall.height + normal * (shown - i - 1) + footer + kPadding <= available_;
-        const auto cells     = wrap ? tall : Arrange(style_, false, ready, target);
+        const auto  single = Arrange(style_, false, ready, target, line.group.timer);
+        const auto  tall   = Arrange(style_, true, ready, target, line.group.timer);
+        remaining -= single.height;
+        const bool wrap      = line.wrap && offset + tall.height + remaining + footer + kPadding <= available_;
+        const auto cells     = wrap ? tall : single;
         auto*      object    = line.object.Get<unity::GameObject>();
         auto*      transform = unity::Alive(object) ? object->transform() : nullptr;
         auto*      row       = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
@@ -514,7 +580,11 @@ private:
           const auto& c = cells.count;
           badge->Place({0, 1}, {0, 1}, {0, 1}, {c.width, c.height}, {c.x, -c.y});
         }
-        row->Place({0, 1}, {0, 1}, {0, 1}, {kWidth, cells.height}, {0, -offset});
+        // A shared countdown belongs to the whole group. Leave it outside the row's modified-click hit area.
+        const float row_height = cells.height - (style_ == Style::kGrouped ? cells.timer.height : 0);
+        if (style_ == Style::kGrouped && !PlaceGroup(line, cells.timer, row_height))
+          return false;
+        row->Place({0, 1}, {0, 1}, {0, 1}, {kWidth, row_height}, {0, -offset});
         offset += cells.height;
       }
       rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, offset + kPadding + footer}, {-kDrawerInset, y});
@@ -590,15 +660,27 @@ private:
       return false;
     const bool detailed = style_ == Style::kDetailed;
     const bool slim     = style_ == Style::kSlim;
-    if (divider && !Decoration(rect, "Divider", colors_.divider, nullptr, {10, 0, kWidth - 20, 1}))
+    const bool grouped  = style_ == Style::kGrouped;
+    if (grouped) {
+      if (!Decoration(rect, "Divider", colors_.divider, nullptr, {}, &line.divider)
+          || !Decoration(rect, "TypeLine", colors_.border, nullptr, {}, &line.rail)
+          || !Decoration(rect, "ClockLeft", colors_.border, nullptr, {}, &line.clock_left)
+          || !Decoration(rect, "ClockRight", colors_.border, nullptr, {}, &line.clock_right))
+        return false;
+    } else if (divider && !Decoration(rect, "Divider", colors_.divider, nullptr, {10, 0, kWidth - 20, 1}))
       return false;
     if (detailed && !Decoration(rect, "Badge", colors_.badge, sprite, Arrange(style_, false, false).count, &line.badge))
       return false;
-    return AddLabel(line.type, "Type", rect, font, slim ? 14 : 16, detailed ? Align::Left : Align::Center)
-           && AddLabel(line.title, "Event", rect, font, slim ? 16 : 18, Align::Left, true)
-           && AddLabel(line.count, "Milestones", rect, font, slim ? 15 : 17, Align::Center)
+    return AddLabel(line.type, "Type", rect, font, slim || grouped ? 14 : 16,
+                    detailed || grouped ? Align::Left : Align::Center)
+           && AddLabel(line.title, "Event", rect, font,
+                       slim      ? 16
+                       : grouped ? 17
+                                 : 18,
+                       Align::Left, true)
+           && AddLabel(line.count, "Milestones", rect, font, slim ? 15 : 17, grouped ? Align::Left : Align::Center)
            && AddLabel(line.points, "Progress", rect, font, slim ? 15 : 16, slim ? Align::Right : Align::Left)
-           && AddLabel(line.timer, "Remaining", rect, font, slim ? 15 : 16, Align::Right);
+           && AddLabel(line.timer, "Remaining", rect, font, slim ? 15 : 16, grouped ? Align::Center : Align::Right);
   }
 
   bool CreateFooter(unity::RectTransform* parent, il2cpp::Object* font, unity::Sprite* sprite)
@@ -685,7 +767,7 @@ private:
     if (!image || !image->TryCall<"set_raycastTarget", void(bool)>(false)
         || !image->TryCall<"set_sprite", void(unity::Sprite*)>(sprite))
       return;
-    const float size = style_ == Style::kDetailed ? 100.f : style_ == Style::kCompact ? 80.f : 62.f;
+    const float size = style_ == Style::kDetailed ? 100.f : style_ == Style::kSlim ? 62.f : 80.f;
     const float side = count == 1 ? Arrange(style_, false, false).height + 2 * kPadding : size;
     rect->Place({0, 1}, {0, 1}, {1, 1}, {side, side}, {4, 0});
     owner->SetActive(true);
@@ -746,7 +828,7 @@ private:
   EventTrackerSkin  skin_  = EventTrackerSkin::kDefault;
   bool              crest_ = false;
   Palette           colors_{};
-  size_t            count_ = 0, page_ = 0, requested_ = 0;
+  size_t                   count_ = 0, page_ = 0, requested_ = 0, timed_groups_ = 0;
   float             top_ = 0, available_ = 0;
   bool              visible_  = false;
   event_follow::RowGesture gesture_;

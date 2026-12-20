@@ -3,13 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 
-enum class EventTrackerStyle { kCompact, kDetailed, kSlim };
-enum class EventTrackerSkin { kDefault, kMjHat };
+enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped };
+enum class EventTrackerSkin { kDefault, kMjHat, kQuasel };
 
 namespace event_tracker
 {
 // The drawer's right edge includes the arrow. Stay under the tiles in the same canvas units.
 inline constexpr float kWidth = 342, kDrawerInset = 46, kFooterHeight = 38, kPadding = 4;
+inline constexpr float kGroupClock = 24, kGroupTitleX = 64;
 
 // All coordinates are local to one row. Keep the timer independent of title measurement.
 struct Cell {
@@ -21,7 +22,8 @@ struct Layout {
   float height;
 };
 
-constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t daily_target = 0)
+constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t daily_target = 0,
+                         bool group_timer = true)
 {
   const float extra = wrap ? 20 : 0;
   // Size for the full fraction at completion, so scoring never moves the title or timer.
@@ -29,6 +31,17 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
   const float tag   = daily_target > 0 ? 12 : 0;
   const float right = kWidth - (style == EventTrackerStyle::kDetailed ? 12 : 10);
   switch (style) {
+    case EventTrackerStyle::kGrouped: {
+      const float points = kGroupTitleX + 48 + wider;
+      const float height = 46 + extra;
+      const Cell  clock  = group_timer ? Cell{(kWidth - 90) / 2, height, 90, kGroupClock} : Cell{};
+      return {{9, 3, kGroupTitleX - 13, 22},
+              {kGroupTitleX, 2, right - kGroupTitleX, 22 + extra},
+              {kGroupTitleX, 24 + extra, 44 + wider, 20},
+              {points, 24 + extra, right - points, 20},
+              clock,
+              height + clock.height};
+    }
     case EventTrackerStyle::kDetailed: {
       const float count = right - 54 - wider;
       return {{12, 47 + extra, 148, 20},        {12, 5, count - 18, 22 + extra},    {count, 5, 54 + wider, 22},
@@ -63,12 +76,18 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
 }
 
 // Reserve space for paging only if the requested rows would leave another page.
-constexpr size_t PageSize(EventTrackerStyle style, size_t requested, size_t total, float available)
+constexpr size_t PageSize(EventTrackerStyle style, size_t requested, size_t total, float available,
+                          size_t timed_groups = 0)
 {
   size_t rows = requested < total ? requested : total;
-  while (rows > 1
-         && rows * Arrange(style, false, false).height + 2 * kPadding + (rows < total ? kFooterHeight : 0) > available)
+  // One page can have at most one countdown per distinct deadline and one per visible item.
+  const float normal = Arrange(style, false, false, 0, false).height;
+  while (rows > 1) {
+    const size_t clocks = style == EventTrackerStyle::kGrouped ? (rows < timed_groups ? rows : timed_groups) : 0;
+    if (rows * normal + clocks * kGroupClock + 2 * kPadding + (rows < total ? kFooterHeight : 0) <= available)
+      break;
     --rows;
+  }
   return rows;
 }
 } // namespace event_tracker

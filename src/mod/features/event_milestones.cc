@@ -441,6 +441,12 @@ struct DailyNavigation {
   bool                     entered = false;
 };
 
+event_follow::MapFilter TrackerFilter(const Config::Ui& ui)
+{
+  return {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed,
+          ui.event_tracker_style == EventTrackerStyle::kGrouped};
+}
+
 struct EventTracker {
   // A choice belongs to a configuration. A score belongs only to a live round.
   event_follow::Choices            choices;
@@ -1677,8 +1683,7 @@ struct TrackerStartup {
     cursor = 0;
     gate.Finish(now, counts.absent || counts.unavailable || counts.names || counts.invalid || counts.retry_reward);
     const auto& ui = Config::Get().ui;
-    tracker.map.Update(tracker.events,
-                       {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed}, now);
+    tracker.map.Update(tracker.events, TrackerFilter(ui), now);
     const auto claimed =
         std::ranges::count_if(tracker.events, [](const auto& r) { return r.row.reward == FinalReward::Claimed; });
     spdlog::info(
@@ -2017,14 +2022,13 @@ void EventTrackerFrame()
   if (tracker.events.empty() && !tracker.map.alliance)
     return tracker.Hide();
   const auto& ui = Config::Get().ui;
-  tracker.map.Update(tracker.events,
-                     {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed}, now);
+  tracker.map.Update(tracker.events, TrackerFilter(ui), now);
   if (tracker.map.rows.empty() || !(auto_task ? task_hud : tracker.OnHud()))
     return tracker.Hide();
   // Hide only the panel. Keep the same page and continue receiving score and claim updates.
   if (tracker.hidden_by_shortcut)
     return tracker.hud.Conceal();
-  tracker.hud.Show(tracker.map.rows, ui.event_tracker_rows, ui.event_tracker_style, ui.event_tracker_skin,
+  tracker.hud.Show(tracker.map, ui.event_tracker_rows, ui.event_tracker_style, ui.event_tracker_skin,
                    ui.event_tracker_artwork, ui.event_tracker_background_opacity, ui.event_tracker_border);
   tracker.showing = true;
   const auto [row, action] = tracker.hud.TakeRowClick();
