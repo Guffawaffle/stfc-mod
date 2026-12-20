@@ -26,10 +26,6 @@ struct Vector3 {
   float x, y, z;
 };
 
-struct Vector4 {
-  float x, y, z, w;
-};
-
 inline Il2CppClass* Vector3Class()
 { return il2cpp::Class<"UnityEngine.CoreModule", "UnityEngine", "Vector3">::Raw(); }
 
@@ -537,7 +533,8 @@ struct Texture2D : il2cpp::Object {
     auto* texture = il2cpp::New<Texture2D>(width, height, int32_t{4}, false);
     if (!texture)
       return nullptr;
-    if (texture->TryCall<"LoadRawTextureData">(bytes) && texture->TryCall<"Apply">(false, true))
+    // Keep the data readable for Sprite.Create when it builds the mesh.
+    if (texture->TryCall<"LoadRawTextureData">(bytes) && texture->TryCall<"Apply">(false, false))
       return texture;
     Destroy(texture);
     return nullptr;
@@ -565,12 +562,5 @@ struct Sprite : il2cpp::Object {
 
   static Sprite* Create(Texture2D* texture, Rect rect, Vector2 pivot)
   { return Class::Call<"Create", Sprite*>(texture, rect, pivot); }
-
-  // Image.Type.Sliced uses the sprite's left, bottom, right and top borders in pixels.
-  static Sprite* CreateSliced(Texture2D* texture, Rect rect, Vector4 border)
-  {
-    constexpr int32_t full_rect = 0; // SpriteMeshType.FullRect
-    return Class::Call<"Create", Sprite*>(texture, rect, Vector2{0.5f, 0.5f}, 100.f, uint32_t{0}, full_rect, border);
-  }
 };
 } // namespace unity

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "features/event_follow.h"
+#include "features/event_tracker_background.h"
 #include "features/event_tracker_style.h"
 #include "features/navigation_hud.h"
 
@@ -829,9 +830,12 @@ private:
       if (!Decoration(rect, "TypeLine", colors_.border, nullptr, {}, &line.rail, &line.rail_image))
         return false;
       if (style_ == Style::kCards) {
-        if (!Decoration(rect, "CountdownTab", colors_.description, tab, {}, &line.card.clock, &line.card.clock_image)
+        if (!Decoration(rect, "CountdownTab", colors_.description, nullptr, {}, &line.card.clock,
+                        &line.card.clock_image)
             || !Decoration(rect, "CountdownStrip", colors_.border, nullptr, {}, &line.card.rule))
           return false;
+        if (tab)
+          line.card.clock_image.Get<unity::Image>()->SetSprite(tab);
         for (auto& pip : line.card.pips)
           if (!Decoration(rect, "MilestonePip", colors_.divider, nullptr, {}, nullptr, &pip))
             return false;
@@ -893,8 +897,33 @@ private:
     return true;
   }
 
+  using PanelSprites = std::array<unity::Sprite*, 3>;
+  PanelSprites          PanelArtwork(bool border) const;
+  static unity::Sprite* TabSprite();
+
   struct Panel {
-    il2cpp::GcHandle rect, border, fill;
+    il2cpp::GcHandle                rect;
+    std::array<il2cpp::GcHandle, 3> images;
+
+    // Fixed top and bottom keep the curves at the same canvas size on every page.
+    // Only the middle stretches. None of the three images overlap.
+    bool Build(unity::RectTransform* surface)
+    {
+      constexpr std::string_view names[]{"Bottom", "Middle", "Top"};
+      for (size_t i = 0; i < images.size(); ++i) {
+        il2cpp::GcHandle handle;
+        if (!Decoration(surface, names[i], {}, nullptr, {}, &handle, &images[i]))
+          return false;
+        auto* part = handle.Get<unity::RectTransform>();
+        if (i == 1)
+          part->Place({0, 0}, {1, 1}, {.5f, .5f}, {0, -2 * kCardCap}, {});
+        else {
+          const float y = i == 0 ? 0.f : 1.f;
+          part->Place({0, y}, {1, y}, {.5f, y}, {0, kCardCap}, {});
+        }
+      }
+      return true;
+    }
 
     bool PlaceCard(Cell cell) const
     {
@@ -911,37 +940,32 @@ private:
   bool SetBackground(int32_t percent, bool show_border)
   {
     const float factor = std::clamp(percent, 0, 100) / 100.0f;
-    auto        fade   = [factor](unity::Color tint) {
-      tint.a *= factor;
-      return tint;
-    };
-    // Keep the same composited background when the frame is off. Cover the outer pixel too.
-    const float inset = show_border ? -2.f : 0.f;
+    const bool  change = opacity_ < 0 || show_border_ != show_border;
+    const auto  art    = change ? PanelArtwork(show_border) : PanelSprites{};
+    if (change)
+      has_art_ = art.front() != nullptr;
+    auto tint = has_art_ ? unity::Color{1, 1, 1, 1} : colors_.background;
+    tint.a *= factor;
     for (const auto& panel : panels_) {
-      auto* border = panel.border.Get<unity::Image>();
-      auto* fill   = panel.fill.Get<unity::Image>();
-      if (!unity::Alive(border) || !unity::Alive(fill))
-        return false;
-      auto* transform = fill->transform();
-      auto* inner     = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
-      if (!inner)
-        return false;
-      inner->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {inset, inset}, {0, 0});
-      border->SetColor(fade(colors_.border));
-      fill->SetColor(fade(colors_.background));
+      for (size_t i = 0; i < panel.images.size(); ++i) {
+        auto* image = panel.images[i].Get<unity::Image>();
+        if (!unity::Alive(image))
+          return false;
+        if (change)
+          image->SetSprite(art[i]);
+        image->SetColor(tint);
+      }
     }
-    if (auto* trim = trim_.Get<unity::Image>(); unity::Alive(trim))
-      trim->SetColor(show_border ? fade(colors_.urgent) : unity::Color{});
+    if (auto* trim = trim_.Get<unity::Image>(); unity::Alive(trim)) {
+      auto copper = colors_.urgent;
+      copper.a *= show_border ? factor : 0.f;
+      trim->SetColor(copper);
+    }
     opacity_     = percent;
     show_border_ = show_border;
     return true;
   }
 
-  struct CardSprites {
-    unity::Sprite* panel;
-    unity::Sprite* tab;
-  };
-  static CardSprites    RoundedCards();
   static unity::Sprite* MjHatSprite();
 
   float CrestSize() const
@@ -1008,31 +1032,27 @@ private:
       return false;
 
     // Lay out card backgrounds behind every row, never over the clickable text.
-    const bool cards   = style_ == Style::kCards;
-    const auto corners = cards ? RoundedCards() : CardSprites{};
-    if (corners.panel)
-      sprite = corners.panel;
+    const bool cards = style_ == Style::kCards;
+    auto*      tab   = cards ? TabSprite() : nullptr;
     panels_.resize(cards ? per_page + (count > per_page) : 1);
     for (auto& backdrop : panels_) {
       il2cpp::GcHandle card;
       auto*            surface = cards ? unity::CreateUiObject("DeadlineCard", rect, card) : rect;
-      auto*            owner   = cards ? card.Get<unity::GameObject>() : panel;
-      if (!surface || !owner)
+      if (!surface)
         return false;
       if (cards) {
         backdrop.rect = il2cpp::GcHandle::Strong(surface);
         if (!backdrop.rect)
           return false;
       }
-      backdrop.border = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(owner, {}, sprite));
-      if (!backdrop.border || !Decoration(surface, "Fill", {}, sprite, {}, nullptr, &backdrop.fill))
+      if (!backdrop.Build(surface))
         return false;
     }
     if (skin_ == EventTrackerSkin::kMjHat)
       CreateMjHat(rect, count);
     lines_.resize(per_page);
     for (size_t i = 0; i < per_page; ++i)
-      if (!CreateLine(lines_[i], rect, font, sprite, corners.tab, i > 0))
+      if (!CreateLine(lines_[i], rect, font, sprite, tab, i > 0))
         return false;
     if (count > per_page && !CreateFooter(rect, font, sprite))
       return false;
@@ -1042,6 +1062,7 @@ private:
 
   il2cpp::GcHandle         drawer_, parent_, root_, rect_, next_, trim_;
   std::vector<Panel>       panels_;
+  bool                     has_art_     = false;
   int32_t                  opacity_     = -1;
   bool                     show_border_ = false;
   Label                    footer_;

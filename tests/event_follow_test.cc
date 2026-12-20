@@ -1,6 +1,7 @@
 // Local fixture: zig c++ -std=c++23 -Isrc/mod tests/event_follow_test.cc -o event_follow_test
 #include "features/event_follow.h"
 #include "features/event_milestones.h"
+#include "features/event_tracker_background.h"
 #include "features/event_tracker_startup.h"
 #include "features/event_tracker_style.h"
 
@@ -130,6 +131,51 @@ static void CheckRowShortcuts()
   assert(!row.Supports(Scoring, now));
 }
 
+static void CheckTrackerBackground()
+{
+  using namespace event_tracker;
+  struct Color {
+    float r, g, b, a;
+  };
+  constexpr Color fill{0.055f, 0.094f, 0.071f, 0.96f}, frame{0.275f, 0.459f, 0.337f, 1};
+  const auto      tab = TabPixels();
+  assert(tab.size() == kCardTabWidth * int(kCardClock) * 4);
+  static_assert(Arrange(EventTrackerStyle::kCards, false, false).timer.width == kCardTabWidth);
+  const auto tab_alpha = [&](int x, int y) { return tab[(y * kCardTabWidth + x) * 4 + 3]; };
+  assert(tab_alpha(0, 0) == 0 && tab_alpha(0, int(kCardClock) - 1) == 255);
+  assert(tab_alpha(kCardTabWidth - 1, 0) == 255);
+  assert(tab_alpha(5, 0) > 0 && tab_alpha(5, 0) < 255);
+  for (bool cards : {false, true}) {
+    for (bool border : {false, true}) {
+      const auto pixels = BackgroundPixels(fill, frame, cards, border);
+      assert(pixels.size() == kPanelPixels * kPanelSampleHeight * 4);
+      const auto pixel = [&](int x, int y) {
+        const int i = (y * kPanelPixels + x) * 4;
+        return std::array{pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]};
+      };
+      const auto inside = pixel(kPanelPixels / 2, kCardCap);
+      assert(inside[0] == 16 && inside[1] == 28 && inside[2] == 21 && inside[3] == 255);
+      // The preview's green channel must stay between the backdrop and the full-strength fill.
+      const auto green = [&](float slider) { return std::lerp(41.f, float(inside[1]), slider * inside[3] / 255); };
+      assert(green(0) == 41 && green(0.5f) == 34.5f && green(1) == 28);
+      assert(pixel(0, kCardCap)[1] == (border ? 117 : 28));
+      assert(pixel(1, kCardCap) == inside && pixel(kPanelPixels / 2, 1) == inside);
+      for (int x = 0; x < kPanelPixels; ++x)
+        assert(pixel(x, kCardCap - 1) == pixel(x, kCardCap) && pixel(x, kCardCap) == pixel(x, kCardCap + 1));
+      for (int y = 0; y < kCardCap; ++y) {
+        for (int x = 0; x < kCardCap; ++x) {
+          const auto corner = pixel(x, y);
+          assert(corner[3] == (cards ? tab_alpha(x, y) : 255));
+          assert(corner == pixel(kPanelPixels - 1 - x, y) && corner == pixel(x, kPanelSampleHeight - 1 - y));
+        }
+      }
+    }
+  }
+  // A translucent skin retains its intrinsic alpha at full slider strength.
+  const auto translucent = BackgroundPixels(Color{1, 0, 0, 0.5f}, Color{0, 0, 1, 0.5f}, false, false);
+  assert(translucent[0] == 170 && translucent[2] == 85 && translucent[3] == 191);
+}
+
 static void CheckTrackerLayouts(int32_t daily_target)
 {
   using namespace event_tracker;
@@ -150,21 +196,7 @@ static void CheckTrackerLayouts(int32_t daily_target)
   static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 1) == 3);
   static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 2) == 2);
   static_assert(PageSize(grouped, 3, 7, three + 3 * kGroupClock + kFooterHeight, 7) == 3);
-  constexpr auto cards = Style::kCards;
-  // Nine-slice corners keep their radius on short and tall cards. The timer reuses
-  // one quadrant, whose top and right edges must remain completely opaque.
-  static_assert(kCardClock >= kCardRadius && kCardSide > 2 * kCardRadius);
-  const auto mask  = CardMask();
-  const auto alpha = [&](int x, int y) { return mask[(y * kCardSide + x) * 4 + 3]; };
-  assert(alpha(0, 0) == 0 && alpha(kCardRadius, 0) == 255);
-  assert(alpha(kCardRadius / 2, 0) > 0 && alpha(kCardRadius / 2, 0) < 255);
-  for (int i = 0; i < kCardSide; ++i) {
-    assert(alpha(i, kCardSide / 2 - 1) == 255 && alpha(kCardSide / 2 - 1, i) == 255);
-    for (int j = 0; j < kCardSide; ++j) {
-      assert(alpha(i, j) == alpha(kCardSide - 1 - i, j));
-      assert(alpha(i, j) == alpha(i, kCardSide - 1 - j));
-    }
-  }
+  constexpr auto cards     = Style::kCards;
   constexpr auto card_page = three + kCardClock + kCardGap + kFooterHeight;
   static_assert(PageSize(cards, 3, 4, card_page, 1) == 3);
   static_assert(PageSize(cards, 3, 4, card_page - 1, 1) == 2);
@@ -726,6 +758,7 @@ static void CheckEventTimers()
 int main()
 {
   CheckGroupedTracker();
+  CheckTrackerBackground();
   CheckEventTimers();
   CheckLastSeen();
   CheckRowShortcuts();

@@ -1,8 +1,5 @@
 #pragma once
 
-#include <algorithm>
-#include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -16,25 +13,9 @@ namespace event_tracker
 inline constexpr float   kWidth = 342, kDrawerInset = 46, kFooterHeight = 38, kPadding = 4;
 inline constexpr float   kGroupClock = 24, kGroupTitleX = 64, kGroupGap = 10;
 inline constexpr float   kCardGap = 6, kCardClock = 20, kPipWidth = 60;
-inline constexpr int32_t kCardRadius = 7, kCardSide = 2 * (kCardRadius + 1);
+inline constexpr int32_t kCardRadius = 9, kCardCap = kCardRadius + 1, kCardTabWidth = 78;
+inline constexpr int32_t kPanelPixels = static_cast<int32_t>(kWidth), kPanelSampleHeight = 2 * kCardCap + 2;
 inline constexpr int32_t kMaxPips = 6;
-
-// The center stretches in both directions. Its two solid pixels also let the timer
-// use just the lower-left quarter of this mask without rounding the other corners.
-inline auto CardMask()
-{
-  std::array<uint8_t, kCardSide * kCardSide * 4> pixels;
-  pixels.fill(255);
-  const auto distance = [](int i) { return std::max(0.f, kCardRadius - std::min(i, kCardSide - i - 1) - 0.5f); };
-  for (int y = 0; y < kCardSide; ++y) {
-    for (int x = 0; x < kCardSide; ++x) {
-      const float dx = distance(x), dy = distance(y);
-      const float alpha                   = std::clamp(kCardRadius + 0.5f - std::sqrt(dx * dx + dy * dy), 0.f, 1.f);
-      pixels[(y * kCardSide + x) * 4 + 3] = static_cast<uint8_t>(alpha * 255 + 0.5f);
-    }
-  }
-  return pixels;
-}
 
 constexpr bool IsGrouped(EventTrackerStyle style)
 { return style == EventTrackerStyle::kGrouped || style == EventTrackerStyle::kCards; }
@@ -141,7 +122,7 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
       const float points = kGroupTitleX + count + kGroupGap;
       const float height = 46 + extra;
       const Cell  clock  = !group_timer                         ? Cell{}
-                           : style == EventTrackerStyle::kCards ? Cell{0, height, 78, kCardClock}
+                           : style == EventTrackerStyle::kCards ? Cell{0, height, kCardTabWidth, kCardClock}
                                                                 : Cell{(kWidth - 90) / 2, height, 90, kGroupClock};
       return {ArrangeGroupTag(EventTrackerLabels::kText).text,
               {kGroupTitleX, 2, right - kGroupTitleX, 22 + extra},

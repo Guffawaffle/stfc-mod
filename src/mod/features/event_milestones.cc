@@ -40,34 +40,58 @@
 #include <unordered_set>
 #include <vector>
 
-event_tracker::Hud::CardSprites event_tracker::Hud::RoundedCards()
+namespace
 {
-  // Settings, Station and Haven don't always have the navigation bar's key-hint sprite.
-  // Both panels share one small texture. Only rebuild native objects if Unity unloaded them.
-  struct Cache {
-    il2cpp::GcHandle texture, panel, tab;
-  };
-  static auto& cache   = *new Cache;
-  auto*        texture = cache.texture.Get<unity::Texture2D>();
-  if (!unity::Alive(texture)) {
-    cache         = {};
-    cache.texture = il2cpp::GcHandle::Strong(unity::Texture2D::FromRgba32(kCardSide, kCardSide, CardMask()));
-    texture       = cache.texture.Get<unity::Texture2D>();
-    if (!unity::Alive(texture))
-      return {};
-  }
-  auto sprite = [texture](il2cpp::GcHandle& handle, float side, unity::Vector4 border) {
-    auto* image = handle.Get<unity::Sprite>();
-    if (!unity::Alive(image)) {
-      handle = il2cpp::GcHandle::Strong(unity::Sprite::CreateSliced(texture, {0, 0, side, side}, border));
-      image  = handle.Get<unity::Sprite>();
+// Plain sprites keep the same geometry in the Settings and HUD canvases. Reuse
+// the small source textures across all rows, pages and opacity changes.
+template <size_t N> struct TrackerArt {
+  il2cpp::GcHandle                texture;
+  std::array<il2cpp::GcHandle, N> pieces;
+
+  std::array<unity::Sprite*, N> Load(int width, int height, const std::array<unity::Rect, N>& areas, auto pixels)
+  {
+    auto* source = texture.Get<unity::Texture2D>();
+    if (!unity::Alive(source)) {
+      pieces  = {};
+      texture = il2cpp::GcHandle::Strong(unity::Texture2D::FromRgba32(width, height, pixels()));
+      source  = texture.Get<unity::Texture2D>();
+      if (!unity::Alive(source)) {
+        spdlog::warn("[EventTracker] Could not create the {}x{} background texture", width, height);
+        return {};
+      }
     }
-    return unity::Alive(image) ? image : nullptr;
-  };
-  constexpr float r     = kCardRadius;
-  auto*           panel = sprite(cache.panel, kCardSide, {r, r, r, r});
-  auto*           tab   = sprite(cache.tab, kCardSide / 2, {r, r, 0, 0});
-  return panel && tab ? CardSprites{panel, tab} : CardSprites{};
+    std::array<unity::Sprite*, N> sprites{};
+    for (size_t i = 0; i < N; ++i) {
+      if (!unity::Alive(pieces[i].Get()))
+        pieces[i] = il2cpp::GcHandle::Strong(unity::Sprite::Create(source, areas[i], {0.5f, 0.5f}));
+      sprites[i] = pieces[i].template Get<unity::Sprite>();
+      if (!unity::Alive(sprites[i])) {
+        spdlog::warn("[EventTracker] Could not create background sprite {} of {}", i + 1, N);
+        return {};
+      }
+    }
+    return sprites;
+  }
+};
+} // namespace
+
+event_tracker::Hud::PanelSprites event_tracker::Hud::PanelArtwork(bool border) const
+{
+  static auto&                         cache = *new std::map<std::tuple<EventTrackerSkin, Style, bool>, TrackerArt<3>>;
+  constexpr std::array<unity::Rect, 3> areas{{
+      {0, 0, kPanelPixels, kCardCap},
+      {0, kCardCap, kPanelPixels, kPanelSampleHeight - 2 * kCardCap},
+      {0, kPanelSampleHeight - kCardCap, kPanelPixels, kCardCap},
+  }};
+  return cache[{skin_, style_, border}].Load(kPanelPixels, kPanelSampleHeight, areas, [&] {
+    return BackgroundPixels(colors_.background, colors_.border, style_ == Style::kCards, border);
+  });
+}
+
+unity::Sprite* event_tracker::Hud::TabSprite()
+{
+  static auto& cache = *new TrackerArt<1>;
+  return cache.Load(kCardTabWidth, int(kCardClock), {{{0, 0, kCardTabWidth, kCardClock}}}, TabPixels)[0];
 }
 
 unity::Sprite* event_tracker::Hud::MjHatSprite()
