@@ -57,6 +57,7 @@ int main()
   last.klass   = &base_class;
 
   Require(unity::Instances<Base>().empty() && !unity::Newest<Base>(), "empty registry");
+  Require(!unity::Only<Base>(), "no sole instance in an empty registry");
   Constructed(nullptr);
   Constructed(&first);
   Constructed(&middle);
@@ -67,6 +68,7 @@ int main()
   Require(std::ranges::equal(snapshot, expected), "inherited instances keep construction order without duplicates");
   Require(Instances(&derived_class) == std::vector<Il2CppObject*>{&middle}, "all ancestor classes are indexed");
   Require(unity::Newest<Base>() == &last, "newest instance");
+  Require(!unity::Only<Base>() && Only(&derived_class) == &middle, "only unambiguous classes have a sole instance");
 
   Destroyed(&middle);
   Destroyed(&middle);
@@ -86,6 +88,7 @@ int main()
   Require(Instances(&base_class) == std::vector<Il2CppObject*>{&last}, "liveness removes marked objects");
   Require(Instances(&leaf_class).empty() && Instances(&derived_class).empty(), "liveness removes ancestor entries");
   Require(unity::Newest<Base>() == &last, "newest survivor");
+  Require(unity::Only<Base>() == &last, "the sole survivor is available after cleanup");
   LivenessFinalize_Hook([](void*) {}, nullptr);
   Destroyed(&middle); // OnDestroy/finalization may follow the liveness sweep, with the mark bit still set.
 

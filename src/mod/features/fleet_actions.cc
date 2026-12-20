@@ -311,24 +311,54 @@ bool ArmadaViewerShown(ArmadaObjectViewerWidget* armada)
 }
 
 // Probe without clicking on replay. Fresh Primary uses the same precedence and native callbacks.
-bool HandleWaveDefense(bool press)
+bool HandleWaveDefense(NavigationInteractionUIViewController* navigation, bool press)
 {
-  auto* navigation = unity::Newest<NavigationInteractionUIViewController>();
-  if (auto* join = navigation ? navigation->WaveDefenseJoin() : nullptr) {
+  if (auto* join = navigation->WaveDefenseJoin()) {
     if (press)
       join->Press();
     return true;
   }
-  // A scene query rather than a tracked type, which would add constructor detours for this popup and its subclasses.
-  for (auto* viewer : il2cpp::Items(unity::FindObjectsOfType<WaveDefenseObjectViewerWidget>())) {
-    auto* parent = viewer && ControllerShown(viewer->visibilityController()) ? viewer->Parent() : nullptr;
-    if (parent && parent->IsShowing()) {
-      if (press)
-        viewer->PressPrimaryButton();
-      return true;
-    }
+  // Both Wave cards use the navigation loader. A pooled card can remain visible after selection changes.
+  namespace binding = mining_preview_binding;
+  auto* loader      = binding::Loader::Of(navigation);
+  auto* active      = loader ? loader->activeViewer() : nullptr;
+  auto* viewer      = active ? active->As<WaveDefenseObjectViewerWidget>() : nullptr;
+  if (!viewer)
+    return false;
+
+  // A replay never presses Join. During a transition also consume fresh input without redirecting it.
+  if (!press || !unity::Alive(viewer) || !viewer->isActiveAndEnabled())
+    return true;
+  auto* poi    = loader->activePOI();
+  auto* parent = poi && ControllerShown(viewer->visibilityController()) ? viewer->Parent() : nullptr;
+  if (!parent || !parent->IsShowing())
+    return true;
+  const auto  current = navigation->TryContext();
+  const auto& api     = binding::Native();
+  if (current && current.value && api.context && api.poi
+      && binding::Read<NavigationInteractionUIContext*>(viewer, api.context) == current.value
+      && binding::Read<binding::Poi*>(current.value, api.poi) == poi && binding::Loader::Of(navigation) == loader
+      && loader->activeViewer() == viewer && loader->activePOI() == poi)
+    viewer->PressPrimaryButton();
+  return true;
+}
+
+bool HandleWaveDefense(bool press)
+{
+  if (auto* controller = unity::Only<NavigationInteractionUIViewController>())
+    return HandleWaveDefense(controller, press);
+
+  // The manager also resolves the owner during map changes or if the controller hook was unavailable.
+  auto* section = NavigationSectionManager::Instance();
+  auto* manager = section ? section->NavigationManager() : nullptr;
+  if (manager) {
+    const auto current = manager->TryInteractionController();
+    if (current && unity::Alive(current.value))
+      return HandleWaveDefense(current.value, press);
   }
-  return false;
+  // Never click a guessed controller. A possible Wave selection still blocks a press on an old target.
+  return std::ranges::any_of(unity::Instances<NavigationInteractionUIViewController>(),
+                             [](auto* nav) { return HandleWaveDefense(nav, false); });
 }
 
 bool OnlyFleetTarget(PreScanTargetWidget* viewer)

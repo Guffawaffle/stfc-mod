@@ -15,6 +15,8 @@
 
 namespace
 {
+bool inventory_popup_tracking = false;
+
 bool InstallObjectTracker()
 {
   unity::Track<AllianceStarbaseObjectViewerWidget>();
@@ -31,6 +33,8 @@ bool InstallObjectTracker()
   unity::Track<FullScreenChatViewController>();
   unity::Track<HousingObjectViewerWidget>();
   unity::Track<InventoryListViewController>();
+  // A visible use popup can rebind in place. Track its lifetime and check visibility at press time.
+  inventory_popup_tracking = unity::Track<InventoryUsePopupViewController>();
   unity::Track<MiningObjectViewerWidget>();
   unity::Track<MissionsObjectViewerWidget>();
   unity::Track<NavigationInteractionUIViewController>();
@@ -43,5 +47,8 @@ bool InstallObjectTracker()
   return true;
 }
 } // namespace
+
+bool InventoryPopupTrackingAvailable()
+{ return inventory_popup_tracking; }
 
 const Feature kObjectTracker{"ObjectTracker", &Config::Patches::objecttracker, InstallObjectTracker};

@@ -175,6 +175,13 @@ Il2CppObject* Newest(Il2CppClass* klass)
   return objects && !objects->empty() ? objects->back() : nullptr;
 }
 
+Il2CppObject* Only(Il2CppClass* klass)
+{
+  std::scoped_lock lock(registry.mutex);
+  auto*            objects = registry.Find(klass);
+  return objects && objects->size() == 1 ? objects->front() : nullptr;
+}
+
 std::vector<Il2CppObject*> Instances(Il2CppClass* klass)
 {
   std::scoped_lock lock(registry.mutex);

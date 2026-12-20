@@ -48,6 +48,7 @@ bool FleetNativeRequest(FleetLocalViewController*, il2cpp::Object*, ActionType, 
 struct FleetMissionButton {
   Il2CppObject header;
   bool         interactable = true;
+  int*         presses      = nullptr;
 };
 struct FleetMissionListener {
   Il2CppObject        header;
@@ -65,6 +66,7 @@ struct FleetMissionNavigation {
   FleetNativeViewer*  course  = nullptr;
   FleetGuardLoader*   loader  = nullptr;
 };
+bool fleet_popup_tracking  = true;
 bool fleet_mission_active  = true;
 int  fleet_mission_presses = 0, fleet_normal_presses = 0;
 bool FleetMissionActive(Il2CppObject*, const MethodInfo*)
@@ -86,11 +88,15 @@ struct FleetGuardWaves {
   il2cpp_array_size_t length = 0;
   FleetNativeViewer*  item   = nullptr;
 } fleet_guard_waves;
+int           fleet_guard_scene_queries = 0;
 Il2CppObject  fleet_guard_parent{};
 Il2CppObject* FleetGuardParent(FleetNativeViewer*, const MethodInfo*)
 { return &fleet_guard_parent; }
 il2cpp::Array<WaveDefenseObjectViewerWidget*>* FleetGuardWavesInScene(Il2CppReflectionType*, const MethodInfo*)
-{ return reinterpret_cast<il2cpp::Array<WaveDefenseObjectViewerWidget*>*>(&fleet_guard_waves); }
+{
+  ++fleet_guard_scene_queries;
+  return reinterpret_cast<il2cpp::Array<WaveDefenseObjectViewerWidget*>*>(&fleet_guard_waves);
+}
 
 struct FleetGuardList {
   Il2CppObject header{};
@@ -149,7 +155,10 @@ NavigationInteractionUIContext* FleetGuardCanvas(FleetMissionNavigation* nav, co
 struct FleetGuardQueueButton {
   Il2CppObject          header{};
   FleetMissionListener* listener = nullptr;
+  Il2CppObject*         context  = nullptr;
 };
+Il2CppObject* FleetGuardButtonContext(FleetGuardQueueButton* button, const MethodInfo*)
+{ return button->context; }
 struct FleetGuardCourse {
   Il2CppObject           header{};
   FleetNativeVisibility* visibility = nullptr;
@@ -212,6 +221,10 @@ void FleetGuardClear(ActionQueueManager*, FleetPlayerData*, const MethodInfo*)
 void FleetGuardEnqueue(FleetMissionButton* button, const MethodInfo*)
 {
   if (button->interactable) {
+    if (button->presses) {
+      ++*button->presses;
+      return;
+    }
     ++fleet_guard_enqueues;
     ++fleet_guard_actions->count;
   }
@@ -285,6 +298,84 @@ void FleetMissionCases()
   std::cout << "Mission marker primary action and ordinary navigation passed\n";
 }
 
+void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& button, FakeClass& listener)
+{
+  struct Popup {
+    Il2CppObject           header;
+    FleetGuardQueueButton* speedup;
+    Il2CppObject*          context;
+  };
+  auto& canvas  = Define("Digit.Client.UI", "CanvasController", IL2CPP_TYPE_CLASS, &component_class);
+  auto& manager = Define("Digit.Client.UI", "ScreenManager", IL2CPP_TYPE_CLASS, &component_class);
+  auto& context = Define("Digit.Prime.Inventories", "InventoryUsePopupContext", IL2CPP_TYPE_CLASS, &object_class);
+  static Il2CppObject  owner{&canvas.klass}, overlay{&canvas.klass};
+  static Il2CppObject* visible_context = nullptr;
+  auto                 canvas_context  = +[](Il2CppObject*, const MethodInfo*) { return visible_context; };
+  AddMethod(canvas, "get_Context", reinterpret_cast<void*>(canvas_context), T(object_class), {});
+  AddProperty(canvas, "Context", canvas.methods.back());
+  static bool   covered               = false;
+  static Popup* release_during_lookup = nullptr;
+  auto          parent                = +[](Il2CppObject*, Il2CppReflectionType*, const MethodInfo*) { return &owner; };
+  auto          top                   = +[](int32_t priority, bool, const MethodInfo*) -> Il2CppObject* {
+    if (release_during_lookup)
+      release_during_lookup->context = nullptr;
+    if (covered && priority == 3)
+      return &overlay;
+    return priority == 2 ? &owner : nullptr;
+  };
+  auto transition = +[](Il2CppObject*, const MethodInfo*) { return false; };
+  auto current    = +[](Popup* view, const MethodInfo*) { return view->context; };
+  AddMethod(manager, "GetTopCanvas", reinterpret_cast<void*>(top), T(canvas), {T(int_class), T(bool_class)},
+            METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddMethod(canvas, "get_InTransition", reinterpret_cast<void*>(transition), T(bool_class), {});
+  AddMethod(canvas, "get_Visible", reinterpret_cast<void*>(&FleetMissionActive), T(bool_class), {});
+  AddProperty(canvas, "Visible", canvas.methods.back());
+  AddMethod(popup, "GetComponentInParent", reinterpret_cast<void*>(parent), T(canvas), {T(type_class)});
+  AddMethod(popup, "get_CanvasContext", reinterpret_cast<void*>(current), T(context), {});
+  AddProperty(popup, "CanvasContext", popup.methods.back());
+  AddField(popup, "_oneClickSpeedupButton", generic_button, offsetof(Popup, speedup));
+  AddMethod(generic_button, "get_Interactable", reinterpret_cast<void*>(&FleetMissionActive), T(bool_class), {});
+  AddProperty(generic_button, "Interactable", generic_button.methods.back());
+  AddMethod(button, "IsInteractable", reinterpret_cast<void*>(&FleetMissionActive), T(bool_class), {});
+
+  int                   presses = 0;
+  FleetMissionButton    target{{&button.klass}, true, &presses};
+  FleetMissionListener  action{{&listener.klass}, &target};
+  FleetGuardQueueButton speedup{{&generic_button.klass}, &action};
+  Il2CppObject          data{&context.klass}, rebound{&context.klass};
+  Popup                 first{{&popup.klass}, &speedup, &data}, second = first;
+  auto&                 views = fleet_native_widgets[&popup.klass];
+  views                       = {&first.header, &second.header};
+  Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked, "two visible speedups are ambiguous");
+  views.pop_back();
+  covered = true;
+  Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked, "a covered speedup cannot spend tokens");
+  covered       = false;
+  first.speedup = nullptr;
+  Require(PressSpeedupPopup(false) == SpeedupPress::kAbsent, "a pooled non-speedup popup is ignored");
+  first.speedup         = &speedup;
+  release_during_lookup = &first;
+  Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked && !first.context,
+          "a popup released during foreground checks cannot spend tokens");
+  release_during_lookup = nullptr;
+  Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked, "an unbound speedup cannot spend tokens");
+  first.context = &rebound;
+  Require(presses == 0 && PressSpeedupPopup(false) == SpeedupPress::kPressed && presses == 1,
+          "a rebound foreground speedup still presses once");
+  views.clear();
+  Require(PressSpeedupPopup(false) == SpeedupPress::kAbsent, "a released popup is no longer a target");
+  fleet_popup_tracking = false;
+  Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked, "unknown canvas ownership blocks Primary");
+  visible_context = &data;
+  Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked, "an untracked use popup still owns Primary");
+  visible_context = &overlay;
+  Require(PressSpeedupPopup(false) == SpeedupPress::kAbsent, "known unrelated canvases leave Primary available");
+  visible_context = nullptr;
+  Require(PressRepairSpeedup(reinterpret_cast<FleetPlayerData*>(&identity_fleet), true) == SpeedupPress::kBlocked,
+          "missing popup tracking stops a requested repair chain");
+  fleet_popup_tracking = true;
+}
+
 void FleetNativeCases()
 {
   // Install the system section before the first navigation call caches the Hub binding.
@@ -296,6 +387,19 @@ void FleetNativeCases()
   AddMethod(sections, "get_CurrentSection", reinterpret_cast<void*>(&FleetGuardSection), T(int_class), {});
   AddProperty(sections, "CurrentSection", sections.methods.back());
   fleet_guard_sections.klass = &sections.klass;
+
+  // Repair can resolve the navigation singleton before the first target press.
+  auto& nav_section = Define("Digit.Prime.Navigation", "NavigationSectionManager", IL2CPP_TYPE_CLASS, &object_class);
+  static Il2CppObject            section_instance{&nav_section.klass};
+  static FleetMissionNavigation* current_nav = nullptr;
+  auto section_get    = +[](const MethodInfo*) { return current_nav ? &section_instance : nullptr; };
+  auto manager_get    = +[](Il2CppObject*, const MethodInfo*) { return &warp_navigation; };
+  auto controller_get = +[](Il2CppObject*, const MethodInfo*) { return current_nav; };
+  AddMethod(nav_section, "get_Instance", reinterpret_cast<void*>(section_get), T(nav_section), {},
+            METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddProperty(nav_section, "Instance", nav_section.methods.back());
+  AddMethod(nav_section, "get_NavigationManager", reinterpret_cast<void*>(manager_get), T(warp_navigation_class), {});
+  AddProperty(nav_section, "NavigationManager", nav_section.methods.back());
 
   auto& panel  = Define("Digit.Prime.Ships", "FleetLocalViewController", IL2CPP_TYPE_CLASS, &object_class);
   auto& state  = Define("Digit.PrimeServer.Models", "FleetState", IL2CPP_TYPE_VALUETYPE, nullptr, 4);
@@ -356,6 +460,8 @@ void FleetNativeCases()
   auto& viewer      = Define("Digit.Prime.Combat", "PreScanTargetWidget", IL2CPP_TYPE_CLASS, &viewer_base);
   auto& mine        = Define("Digit.Prime.ObjectViewer", "MiningObjectViewerWidget", IL2CPP_TYPE_CLASS, &viewer_base);
   auto& wave   = Define("Digit.Prime.ObjectViewer", "WaveDefenseObjectViewerWidget", IL2CPP_TYPE_CLASS, &viewer_base);
+  auto& central =
+      Define("Prime.Navigation.ObjectViewer", "WaveDefenseCentralEntityObjectViewerWidget", IL2CPP_TYPE_CLASS, &wave);
   auto& armada = Define("Digit.Prime.ObjectViewer", "ArmadaObjectViewerWidget", IL2CPP_TYPE_CLASS, &viewer_base);
   auto& parent =
       Define("Digit.Prime.ObjectViewer", "ParentObjectViewerViewController", IL2CPP_TYPE_CLASS, &object_class);
@@ -374,6 +480,14 @@ void FleetNativeCases()
             {});
   AddProperty(native_behaviour, "isActiveAndEnabled", native_behaviour.methods.back());
   auto& generic_button = Define("Digit.Client.UI", "GenericButtonWidget", IL2CPP_TYPE_CLASS, &native_behaviour);
+  auto& popup =
+      Define("Digit.Prime.Inventories", "InventoryUsePopupViewController", IL2CPP_TYPE_CLASS, &native_behaviour);
+  auto& button_context = Define("Digit.Client.UI", "GenericButtonContext", IL2CPP_TYPE_CLASS, &object_class);
+  AddMethod(button_context, "get_Interactable", reinterpret_cast<void*>(&FleetMissionActive), T(bool_class), {});
+  AddProperty(button_context, "Interactable", button_context.methods.back());
+  AddMethod(generic_button, "get_Context", reinterpret_cast<void*>(&FleetGuardButtonContext), T(button_context), {});
+  AddProperty(generic_button, "Context", generic_button.methods.back());
+  AddField(wave, "_primaryButton", generic_button, offsetof(FleetGuardPreScan, buttons));
   auto& scan_buttons   = Define("Digit.Prime.Combat", "ScanEngageButtonsWidget", IL2CPP_TYPE_CLASS, &native_behaviour);
   AddField(viewer, "_scanEngageButtonsWidget", scan_buttons, offsetof(FleetGuardPreScan, buttons));
   AddField(viewer, "_addToQueueButtonWidget", generic_button, offsetof(FleetGuardPreScan, queue_button));
@@ -583,6 +697,49 @@ void FleetNativeCases()
             why);
   };
   constexpr FleetPress shared{.primary = true, .queue = true};
+  int                   wave_presses = 0;
+  FleetMissionButton    wave_button{{&button.klass}, true, &wave_presses};
+  FleetMissionListener  wave_listener{{&listener.klass}, &wave_button};
+  Il2CppObject          wave_context{&button_context.klass};
+  FleetGuardQueueButton wave_widget{{&generic_button.klass}, &wave_listener, &wave_context};
+  FleetNativeVisibility wave_visibility{{&visibility.klass}, VisibilityState::Visible};
+  FleetGuardPreScan     wave_card{{&wave.klass}, &wave_visibility, &wave_widget.header, nullptr, &native_context};
+  const auto            before_wave = fleet_guard_enqueues;
+  for (auto* type : {&wave.klass, &central.klass}) {
+    wave_card.header.klass = type;
+    native_loader.viewer   = &wave_card;
+    const auto prior       = wave_presses;
+    ActOnSelectedFleet(shared);
+    Require(wave_presses == prior + 1, "fresh Primary uses the selected Wave viewer, including its subclass");
+    native_loader.poi = &other_poi;
+    ActOnSelectedFleet(shared);
+    native_loader.poi = nullptr;
+    ActOnSelectedFleet(shared);
+    native_loader.poi     = &native_poi;
+    wave_visibility.state = VisibilityState::Hidden;
+    ActOnSelectedFleet(shared);
+    wave_visibility.state = VisibilityState::Visible;
+    Require(wave_presses == prior + 1 && fleet_guard_enqueues == before_wave && !pending_replay,
+            "an unbound, hidden or changing Wave selection cannot redirect the press");
+  }
+  native_loader.viewer = &native_scan;
+  // A freshly created controller may not own the selection yet.
+  AddMethod(warp_navigation_class, "get_NavigationInteractionUIViewController", reinterpret_cast<void*>(controller_get),
+            T(navigation), {});
+  FleetMissionNavigation dormant{{&navigation.klass}};
+  fleet_native_widgets[&navigation.klass].push_back(&dormant.header);
+  native_loader.viewer = &wave_card;
+  ActOnSelectedFleet(shared);
+  Require(wave_presses == 2 && fleet_guard_enqueues == before_wave, "ambiguous navigation cannot pick a target");
+  current_nav = &native_navigation;
+  ActOnSelectedFleet(shared);
+  Require(wave_presses == 3 && fleet_guard_enqueues == before_wave, "the active controller wins over a newer one");
+  fleet_native_widgets[&navigation.klass].clear();
+  ActOnSelectedFleet(shared);
+  Require(wave_presses == 4 && fleet_guard_enqueues == before_wave, "the manager can supply an untracked Wave card");
+  fleet_native_widgets[&navigation.klass].push_back(&native_navigation.header);
+  current_nav              = nullptr;
+  native_loader.viewer     = &native_scan;
   fleet_guard_target       = nullptr;
   native_scan.queue_button = nullptr;
   defer({.queue = true});
@@ -676,12 +833,10 @@ void FleetNativeCases()
     Require(!fleet_native_mines, "a saved pre-scan press cannot start mining");
     fleet_native_widgets.erase(&mine.klass);
     defer(press);
-    FleetNativeViewer wave_card{{&wave.klass}, &mine_visibility};
-    fleet_guard_waves.item   = &wave_card;
-    fleet_guard_waves.length = 1;
-    next_frame(0, 0, "a new Wave Defense popup takes precedence without joining");
-    fleet_guard_waves.length = 0;
-    fleet_guard_waves.item   = nullptr;
+    native_loader.viewer = &wave_card;
+    next_frame(0, 0, "switching the active viewer to Wave Defense consumes a replay");
+    Require(wave_presses == 4, "a deferred action never presses the Wave button");
+    native_loader.viewer = &native_scan;
     defer(press);
     native_course.join = &native_listener;
     next_frame(0, 0, "a new Wave join control also consumes the retry without joining");
@@ -739,12 +894,10 @@ void FleetNativeCases()
     ActOnSelectedFleet({.queue = true});
     Require(!pending_replay && fleet_guard_engages == engages, "a covered pre-scan cannot arm Add");
   };
-  FleetNativeViewer covered_wave{{&wave.klass}, &mine_visibility}, covered_armada{{&armada.klass}};
-  fleet_guard_waves.item   = &covered_wave;
-  fleet_guard_waves.length = 1;
+  FleetNativeViewer covered_armada{{&armada.klass}};
+  native_loader.viewer = &wave_card;
   expect_no_add();
-  fleet_guard_waves.length = 0;
-  fleet_guard_waves.item   = nullptr;
+  native_loader.viewer     = &native_scan;
   native_course.join       = &native_listener;
   expect_no_add();
   native_course.join                  = nullptr;
@@ -774,6 +927,8 @@ void FleetNativeCases()
   warp_root_failure = false;
   Require(!pending_replay && warp_roots.size() == before_replay, "failed custody cannot leave a deferred action");
   Require(fleet_normal_presses == moves_before + 8, "a deferred action never falls through to travel");
+  FleetSpeedupCases(popup, generic_button, button, listener);
+  Require(fleet_guard_scene_queries == 0, "Primary and Queue never search the Unity scene");
   fleet_guard_manager = nullptr;
   fleet_guard_actions = nullptr;
   fleet_guard_target  = nullptr;
@@ -782,6 +937,9 @@ void FleetNativeCases()
   std::cout << "Fleet native actions, queue protection and deferred target checks passed\n";
 }
 } // namespace
+
+bool InventoryPopupTrackingAvailable()
+{ return fleet_popup_tracking; }
 
 namespace base_card
 {
@@ -821,6 +979,11 @@ Il2CppObject* Newest(Il2CppClass* type)
 {
   const auto& values = fleet_native_widgets[type];
   return values.empty() ? nullptr : values.back();
+}
+Il2CppObject* Only(Il2CppClass* type)
+{
+  const auto& values = fleet_native_widgets[type];
+  return values.size() == 1 ? values.front() : nullptr;
 }
 } // namespace unity::detail
 

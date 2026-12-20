@@ -349,6 +349,7 @@ extern const Feature kToasts;
 
 // tracked_objects.cc
 extern const Feature kObjectTracker;
+bool                 InventoryPopupTrackingAvailable();
 
 // ui_scale.cc
 extern const Feature kUiScale;
