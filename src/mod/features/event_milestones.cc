@@ -584,7 +584,8 @@ struct EventTracker {
       if (event.id != id || event.start != start)
         continue;
       // Hide immediately. Late notifications still need this exact occurrence until schedule expiry.
-      observation.Retire(event, end, EventClock::now());
+      if (observation.Retire(event, end, EventClock::now()))
+        Seen(id);
       InvalidateRounds();
       return;
     }
@@ -783,7 +784,8 @@ void VisitRewardModels(ServerManagedReference* data, auto visit)
 
 void VisitTrackerRewards(GenericRewardContext* context, auto visit)
 {
-  if (context && !event_tracker_state.events.empty() && unity::Alive(context->TournamentOwner()))
+  // A reward popup can supply a saved event before the tracker has built its first row.
+  if (context && !event_tracker_state.choices.ids.empty() && unity::Alive(context->TournamentOwner()))
     VisitRewardModels(context->ClaimData(), visit);
 }
 

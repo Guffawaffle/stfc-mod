@@ -538,7 +538,8 @@ static void CheckEventTimers()
   row.reward           = FinalReward::Pending;
   row.scoring_deadline = end + 1h;
   const Observation final{{4, 4, 0}, FinalReward::Claimed, {{}, expiry, {5, 6}}};
-  final.Retire(event, 4, end);
+  const bool        renewed = final.Retire(event, 4, end);
+  assert(!renewed); // No live Ready row preceded this late notification.
   log.Invalidate();
   log.Update(rounds, end, record);
   assert(reports.size() == 5 && reports.back().selected == TimerKind::None);
@@ -916,7 +917,12 @@ int main()
     Observation collected{timed.standing, FinalReward::Claimed, {}};
     collected.Reconcile(live, timed.start, timed.end, now + 4s, true);
     assert(collected.reward == FinalReward::Claimed && !collected.deadlines.VisibleUntil(collected.reward));
-    live.row.reward = FinalReward::Claimed;
+    // The tab can confirm a claim on the next UTC day without a separate claim notification.
+    auto expired = live;
+    assert(!collected.Retire(expired, timed.end, *later.schedule_expiry));
+    const bool first = collected.Retire(live, timed.end, now + 4s);
+    assert(first && live.row.reward == FinalReward::Claimed);
+    assert(!collected.Retire(live, timed.end, now + 5s));
     for (auto stale : {FinalReward::Unknown, FinalReward::Ready, FinalReward::Pending}) {
       Observation update{{}, stale, {}};
       update.Reconcile(live, timed.start, timed.end, now + 5s, true);

@@ -359,9 +359,12 @@ struct Observation {
   FinalReward                reward;
   Deadlines                  deadlines;
 
-  // A late score or claim can retire a round between refreshes. Keep a complete sample for diagnostics.
-  void Retire(Round& round, int64_t end, Clock::time_point now) const
+  // A card can report collection after scoring ends. Only the first confirmation of a live
+  // Ready round counts as a sighting. Replaying an old Claimed card must not renew the pick.
+  bool Retire(Round& round, int64_t end, Clock::time_point now) const
   {
+    const bool collected       = round.row.reward == FinalReward::Ready && reward == FinalReward::Claimed
+                                 && round.row.end == end && round.expires > now && deadlines.expiry > now;
     round.expires              = now;
     round.reading              = deadlines.reading;
     round.row.end              = end;
@@ -371,6 +374,7 @@ struct Observation {
     round.row.reached          = standing.reached;
     round.row.total            = standing.total;
     round.row.points_to_next   = standing.points_to_next;
+    return collected;
   }
 
   // Both card and drawer reads can be older than a score or claim notification for the same round.
