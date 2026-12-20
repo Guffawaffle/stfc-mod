@@ -560,15 +560,16 @@ private:
     const bool fraction_changed = row.reached != line.shown.reached || row.total != line.shown.total;
     if (changed || fraction_changed) {
       std::string count;
-      line.card.count = cards ? CardPips(task, row.reached, row.total) : 0;
+      const auto  pips = cards ? CardPips(task, row.reached, row.total) : 0;
+      // Refresh changed pips and clear old ones even when the new fraction is equally wide.
+      layout |= line.card.count != 0 || pips != 0;
+      line.card.count = pips;
       if (!slim_ready && !line.card.count)
         count = grouped ? fmt::format("{}/{}", fmt::group_digits(row.reached), fmt::group_digits(row.total))
                         : std::format("{}/{}", row.reached, row.total);
       if (!line.count.Write(count, ready ? colors_.ready : colors_.count))
         return false;
       if (line.card.count) {
-        // A score can change a pip without changing the width of the shared column.
-        layout           = true;
         line.count_width = kPipWidth;
       } else if (grouped && (fraction_changed || changed || !line.count_width)) {
         // Cache the width at the font's preferred size. Points and clock ticks don't remeasure it.
@@ -944,13 +945,14 @@ private:
   // The skin is optional. A missing sprite must never take the tracker down with it.
   void CreateMjHat(unity::RectTransform* panel, size_t count)
   {
+    const float      top = style_ == Style::kCards ? -kPadding : 0.f;
     il2cpp::GcHandle child;
     auto*            rect  = unity::CreateUiObject("CopperTrim", panel, child);
     auto*            owner = child.Get<unity::GameObject>();
     if (rect && owner) {
       trim_ = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(owner, colors_.urgent, nullptr));
       if (trim_) {
-        rect->Place({0, 1}, {0, 1}, {0, 1}, {120, 2}, {0, 0});
+        rect->Place({0, 1}, {0, 1}, {0, 1}, {120, 2}, {0, top});
         owner->SetActive(true);
       }
     }
@@ -967,7 +969,7 @@ private:
       return;
     // A single Grouped row can lose its clock while its reward is still visible.
     const float side = count == 1 ? Arrange(style_, false, false, 0, false).height + 2 * kPadding : CrestSize();
-    rect->Place({0, 1}, {0, 1}, {1, 1}, {side, side}, {4, 0});
+    rect->Place({0, 1}, {0, 1}, {1, 1}, {side, side}, {4, top});
     owner->SetActive(true);
   }
 
