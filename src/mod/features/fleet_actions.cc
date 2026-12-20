@@ -310,25 +310,65 @@ bool ArmadaViewerShown(ArmadaObjectViewerWidget* armada)
   return true;
 }
 
-// Probe without clicking on replay. Fresh Primary uses the same precedence and native callbacks.
-bool HandleWaveDefense(bool press)
+// A hidden Wave card must not redirect a target press, but it no longer owns Cancel Warp.
+enum class WaveInput { None, Hidden, Consumed };
+
+WaveInput HandleWaveDefense(NavigationInteractionUIViewController* navigation, bool press)
 {
-  auto* navigation = unity::Newest<NavigationInteractionUIViewController>();
-  if (auto* join = navigation ? navigation->WaveDefenseJoin() : nullptr) {
+  if (auto* join = navigation->WaveDefenseJoin()) {
     if (press)
       join->Press();
-    return true;
+    return WaveInput::Consumed;
   }
-  // A scene query rather than a tracked type, which would add constructor detours for this popup and its subclasses.
-  for (auto* viewer : il2cpp::Items(unity::FindObjectsOfType<WaveDefenseObjectViewerWidget>())) {
-    auto* parent = viewer && ControllerShown(viewer->visibilityController()) ? viewer->Parent() : nullptr;
-    if (parent && parent->IsShowing()) {
-      if (press)
-        viewer->PressPrimaryButton();
-      return true;
-    }
+  // Both Wave cards use the navigation loader. A pooled card can remain visible after selection changes.
+  namespace binding = mining_preview_binding;
+  auto* loader      = binding::Loader::Of(navigation);
+  auto* active      = loader ? loader->activeViewer() : nullptr;
+  auto* viewer      = active ? active->As<WaveDefenseObjectViewerWidget>() : nullptr;
+  if (!viewer)
+    return WaveInput::None;
+
+  if (!unity::Alive(viewer) || !viewer->isActiveAndEnabled())
+    return WaveInput::Hidden;
+  auto* parent = ControllerShown(viewer->visibilityController()) ? viewer->Parent() : nullptr;
+  if (!parent || !parent->IsShowing())
+    return WaveInput::Hidden;
+  if (!press)
+    return WaveInput::Consumed;
+  auto*       poi     = loader->activePOI();
+  const auto  current = navigation->TryContext();
+  const auto& api     = binding::Native();
+  if (current && current.value && api.context && api.poi && unity::Alive(poi)
+      && binding::Read<NavigationInteractionUIContext*>(viewer, api.context) == current.value
+      && binding::Read<binding::Poi*>(current.value, api.poi) == poi && binding::Loader::Of(navigation) == loader
+      && loader->activeViewer() == viewer && loader->activePOI() == poi)
+    viewer->PressPrimaryButton();
+  return WaveInput::Consumed;
+}
+
+WaveInput HandleWaveDefense(bool press)
+{
+  if (auto* controller = unity::Only<NavigationInteractionUIViewController>())
+    return HandleWaveDefense(controller, press);
+
+  // The manager also resolves the owner during map changes or if the controller hook was unavailable.
+  auto* section = NavigationSectionManager::Instance();
+  auto* manager = section ? section->NavigationManager() : nullptr;
+  if (manager) {
+    const auto current = manager->TryInteractionController();
+    if (current && unity::Alive(current.value))
+      return HandleWaveDefense(current.value, press);
   }
-  return false;
+  // Never click a guessed controller. Any visible card or Join takes precedence over hidden cards.
+  auto result = WaveInput::None;
+  for (auto* nav : unity::Instances<NavigationInteractionUIViewController>()) {
+    const auto wave = HandleWaveDefense(nav, false);
+    if (wave == WaveInput::Consumed)
+      return wave;
+    if (wave == WaveInput::Hidden)
+      result = wave;
+  }
+  return result;
 }
 
 bool OnlyFleetTarget(PreScanTargetWidget* viewer)
@@ -494,7 +534,7 @@ bool TryQueueTarget(PreScanTargetWidget* viewer, FleetPlayerData* fleet, ActionQ
   const auto type    = TargetHullType(buttons ? buttons->Context() : nullptr);
   if (!replay && type == HullType::Any) {
     // Fresh Primary already checked Wave Defense. Add alone must not arm behind a popup either.
-    if (wave_checked || !HandleWaveDefense(false))
+    if (wave_checked || HandleWaveDefense(false) == WaveInput::None)
       DeferFleetPress(DeferredAction::Add, fleet, viewer, QueueTarget(viewer, false));
     return true;
   }
@@ -1179,9 +1219,8 @@ void ActOnSelectedFleet(FleetPress pressed, const DeferredFleetPress* replay = n
   if (pressed.primary && Config::Get().control.primary_protects_queue && FleetHasQueuedActions(queue, fleet))
     pressed.primary = false;
   // A deferred target action must retain its exact source; only a fresh primary press may join a wave.
-  if (!replay && pressed.primary && HandleWaveDefense(true))
-    return;
-  if (!fleet || !queue || !pressed.Any())
+  const auto wave = !replay && pressed.primary ? HandleWaveDefense(true) : WaveInput::None;
+  if (wave == WaveInput::Consumed || !fleet || !queue || !pressed.Any())
     return;
 
   if (replay) {
@@ -1189,13 +1228,14 @@ void ActOnSelectedFleet(FleetPress pressed, const DeferredFleetPress* replay = n
       return;
     auto*      viewer = replay->viewer.Get<PreScanTargetWidget>();
     const auto alive  = unity::TryAlive(viewer);
-    if (alive && alive.value && TargetShown(viewer, pressed) && !HandleWaveDefense(false))
+    if (alive && alive.value && TargetShown(viewer, pressed) && HandleWaveDefense(false) == WaveInput::None)
       (void)ActOnPreScan(viewer, pressed, fleet, queue, replay);
     return; // An expired/replaced target must never fall through to a different visible card or travel action.
   }
 
   if (pressed.queue_clear) {
-    queue->ClearQueue(fleet);
+    if (wave == WaveInput::None)
+      queue->ClearQueue(fleet);
     return;
   }
   const auto state = fleet->CurrentState();
@@ -1203,6 +1243,8 @@ void ActOnSelectedFleet(FleetPress pressed, const DeferredFleetPress* replay = n
     panel->CancelButtonClicked();
     return;
   }
+  if (wave == WaveInput::Hidden)
+    return;
 
   for (auto* pre_scan : unity::Instances<PreScanTargetWidget>())
     if (TargetShown(pre_scan, pressed) && ActOnPreScan(pre_scan, pressed, fleet, queue))

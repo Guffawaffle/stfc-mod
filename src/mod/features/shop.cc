@@ -11,6 +11,7 @@
 
 #include <il2cpp/hook.h>
 #include <il2cpp/il2cpp.h>
+#include <unity/tracker.h>
 
 #include <algorithm>
 #include <atomic>
@@ -259,15 +260,28 @@ bool InstallArtifactExchange()
 
 SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool mouse)
 {
-  // Query only after an explicit shortcut or while advancing a requested repair. Reuse the artifact popup hook
-  // for its own owner, and leave list discovery independent of that patch.
-  const auto views = il2cpp::GcHandle::Strong(unity::FindObjectsOfType<InventoryUsePopupViewController>());
-  auto*      items = views.Get<il2cpp::Array<InventoryUsePopupViewController*>>();
-  if (!items)
-    return repair_fleet ? SpeedupPress::kBlocked : SpeedupPress::kAbsent;
-
+  // Without the popup hooks we cannot establish uniqueness. Never spend or advance a repair in that state.
+  if (!InventoryPopupTrackingAvailable()) {
+    if (repair_fleet || !InventoryUsePopupContext::Class::Raw())
+      return SpeedupPress::kBlocked;
+    // Check the visible layers only on hook failure. Unknown ownership must not send Primary behind a popup.
+    for (int32_t priority = 6; priority >= -1; --priority) {
+      const auto top = ScreenManager::TryGetTopCanvas(priority, true);
+      if (!top)
+        return SpeedupPress::kBlocked;
+      if (!top.value)
+        continue;
+      // A notification can sit above a speedup on the same Dialog layer.
+      if (priority == 2)
+        return SpeedupPress::kBlocked;
+      auto* context = top.value->Context();
+      if (!context || context->Is<InventoryUsePopupContext>())
+        return SpeedupPress::kBlocked;
+    }
+    return SpeedupPress::kAbsent;
+  }
   il2cpp::GcHandle shown;
-  for (auto* view : *items) {
+  for (auto* view : unity::Instances<InventoryUsePopupViewController>()) {
     if (!unity::Alive(view) || !CanvasController::OnScreen(view))
       continue;
     auto* button = view->oneClickSpeedupButton();
@@ -286,6 +300,8 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool m
 
   auto*            view    = shown.Get<InventoryUsePopupViewController>();
   auto             context = il2cpp::GcHandle::Strong(view->Context());
+  if (!context)
+    return SpeedupPress::kBlocked;
   il2cpp::GcHandle repair_job;
   if (repair_fleet) {
     auto*      data   = context.Get<InventoryUsePopupContext>();
@@ -302,8 +318,7 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool m
   auto*      native_button = listener ? listener->button() : nullptr;
   const auto enabled = native_button ? native_button->TryCall<"IsInteractable", bool()>() : il2cpp::CallResult<bool>{};
   if (!enabled || !enabled.value || !unity::ActiveAndEnabled(native_button) || !unity::ActiveAndEnabled(button)
-      || !button->Interactable() || !unity::ActiveAndEnabled(listener) || !CanvasController::OnScreen(view)
-      || view->Context() != context.Get<InventoryUsePopupContext>() || view->oneClickSpeedupButton() != button)
+      || !button->Interactable() || !unity::ActiveAndEnabled(listener) || !CanvasController::OnScreen(view))
     return SpeedupPress::kBlocked;
   if (mouse) {
     const auto top    = ui_pointer::TopObject();
@@ -326,6 +341,10 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool m
         || data->ActionableJob() != repair_job.Get())
       return SpeedupPress::kBlocked;
   }
+  if (shown.Get() != view || view->Context() != context.Get<InventoryUsePopupContext>()
+      || view->oneClickSpeedupButton() != button || button->semaphoreButtonListener() != listener
+      || listener->button() != native_button)
+    return SpeedupPress::kBlocked;
   return native_button->TryCall<"Press", void()>() ? SpeedupPress::kPressed : SpeedupPress::kBlocked;
 }
 } // namespace

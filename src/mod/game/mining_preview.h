@@ -20,6 +20,13 @@ struct Slot : il2cpp::Object {
 };
 struct Loader : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.ObjectViewer", "ParentObjectViewerLoadAndShow">;
+
+  static Loader* Of(NavigationInteractionUIViewController* nav)
+  { return nav->Field<"_objectViewerLoadAndShow", Loader*>(); }
+  ObjectViewerBaseWidget* activeViewer()
+  { return Field<"_activeViewer", ObjectViewerBaseWidget*>(); }
+  Poi* activePOI()
+  { return Field<"_activePOI", Poi*>(); }
 };
 struct ThreatLevel : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Combat", "ThreatLevelWidget">;

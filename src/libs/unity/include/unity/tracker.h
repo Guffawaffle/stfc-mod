@@ -19,6 +19,7 @@ namespace detail
   void                       Destroyed(Il2CppObject* object);
   void                       StartTracking();
   Il2CppObject*              Newest(Il2CppClass* klass);
+  Il2CppObject*              Only(Il2CppClass* klass);
   std::vector<Il2CppObject*> Instances(Il2CppClass* klass);
 
   inline void Ctor_Hook(auto original, Il2CppObject* _this, const MethodInfo* method)
@@ -37,9 +38,9 @@ namespace detail
 // Starts tracking T and its subclasses. Call while installing hooks, before T's instances are created: instances
 // that already exist are not found. Pooled components pass the parameterless methods their pool uses instead of
 // the constructor and OnDestroy. Tracking a class again does nothing; the first call's lifecycle methods stay.
-template <typename T> void Track(std::string_view created = ".ctor", std::string_view released = "OnDestroy")
+template <typename T> bool Track(std::string_view created = ".ctor", std::string_view released = "OnDestroy")
 {
-  [[maybe_unused]] static const bool tracked = [&] {
+  static const bool tracked = [&] {
     detail::StartTracking();
     // One set: without its release hook, a pooled component would stay tracked after the pool took it back.
     // Classes often share one constructor or OnDestroy body, which then carries a chained hook per tracked class;
@@ -49,11 +50,16 @@ template <typename T> void Track(std::string_view created = ".ctor", std::string
     IL2CPP_STAGE(hooks, T::Class::Method(released, 0), detail::OnDestroy_Hook);
     return hooks.Commit();
   }();
+  return tracked;
 }
 
 // The newest live instance of T, or null. Only finds classes passed to Track.
 template <typename T> T* Newest()
 { return static_cast<T*>(detail::Newest(T::Class::Raw())); }
+
+// Return the sole instance without allocating a snapshot. Missing and ambiguous selections both return null.
+template <typename T> T* Only()
+{ return static_cast<T*>(detail::Only(T::Class::Raw())); }
 
 // Every live instance of T, oldest first. The range owns a snapshot of borrowed pointers, so the caller may call
 // into the game while the GC's finalizer thread keeps updating the tracker.
