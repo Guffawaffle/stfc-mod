@@ -200,25 +200,25 @@ inline void BeginDaily(std::span<Round> events, const std::string& id, int64_t s
   }
 }
 
-inline bool ConfirmDaily(std::span<Round> events, int64_t event_id, Clock::time_point now)
+inline Round* ConfirmDaily(std::span<Round> events, int64_t event_id, Clock::time_point now)
 {
   Round* match = nullptr;
   for (auto& round : events) {
     if (round.daily_event != event_id || round.Expired(now))
       continue;
     if (match)
-      return false;
+      return nullptr;
     match = &round;
   }
   if (!match || !match->daily_requested)
-    return false;
+    return nullptr;
   // The request verified the final fraction. A late score or missing clock can leave
   // the cached row one update behind when the success notification arrives.
   match->row.reached        = match->row.total;
   match->row.points_to_next = 0;
   match->daily_requested    = false;
   match->row.reward         = FinalReward::Claimed;
-  return true;
+  return match;
 }
 
 // A claim can finish after the next score or even the next round. Only a final reward in the

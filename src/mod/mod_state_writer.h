@@ -22,7 +22,7 @@ enum class Channel;
 
 namespace mod_state
 {
-enum class Group : size_t { OfficerOrder, ShipPins, ConsoleOpacity, UpdateIgnore, EventFollows, Count };
+enum class Group : size_t { OfficerOrder, ShipPins, ConsoleOpacity, UpdateIgnore, EventFollows, EventLastSeen, Count };
 enum class SaveOutcome { None, Pending, Saved, Failed };
 struct SaveStatus {
   uint64_t    revision = 0;
@@ -39,8 +39,9 @@ struct StateEdit {
   int                      opacity_percent = 0;
   std::optional<UpdateTag> update_tag{};
   std::vector<std::string> event_follows{};
-  // One source per deduplicated ID. A single queue entry replaces both fields.
+  // Explicit edits carry one source per ID. Passive date updates never replace choices.
   std::vector<event_follow::Source> event_follow_sources{};
+  std::vector<event_follow::SeenDate> event_follow_days{};
 };
 
 // Whole desired values may replace an older pending value in the SAME group.
@@ -133,10 +134,14 @@ public:
     auto base = Charge(edit.ids, edit.legacy_names);
     if (!base || edit.event_follows.size() > MaximumEventFollows || !ChargeStrings(base, edit.event_follows))
       return 0;
-    if (edit.event_follow_sources.size() != edit.event_follows.size()
+    if (edit.event_follow_sources.size() != (edit.group == Group::EventLastSeen ? 0 : edit.event_follows.size())
         || edit.event_follow_sources.capacity() > (MaximumEditBytes - base) / sizeof(event_follow::Source))
       return 0;
     base += edit.event_follow_sources.capacity() * sizeof(event_follow::Source);
+    if (edit.event_follow_days.size() != edit.event_follows.size()
+        || edit.event_follow_days.capacity() > (MaximumEditBytes - base) / sizeof(event_follow::SeenDate))
+      return 0;
+    base += edit.event_follow_days.capacity() * sizeof(event_follow::SeenDate);
     for (const auto& id : edit.event_follows)
       if (!ValidEventId(id))
         return 0;

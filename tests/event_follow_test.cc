@@ -8,6 +8,28 @@
 #include <array>
 #include <cassert>
 
+static void CheckLastSeen()
+{
+  using namespace event_follow;
+  const auto                     launch = Day{std::chrono::year{2026} / 12 / 31};
+  const auto                     later  = launch + std::chrono::days{1};
+  LastSeen                       seen;
+  const std::vector<std::string> picks{"archived", "active", "daily:goal"};
+  assert(seen.Sync(picks, launch, true));
+  assert(!seen.Sync(picks, later, true));
+  assert(seen.dates.at("archived").day == launch);
+  assert(!seen.Observe("unfollowed", later));
+  assert(seen.Observe("active", launch)); // Confirm the estimate even if a different launch won the initial write.
+  assert(!seen.Observe("active", launch));
+  assert(seen.Observe("daily:goal", later));
+  assert(!seen.Observe("daily:goal", launch));
+  assert(seen.Sync({"archived", "daily:goal", "pass"}, later, false));
+  assert(!seen.dates.contains("active") && seen.dates.at("archived").day == launch);
+  assert(seen.dates.at("daily:goal").day == later && !seen.Observe("pass", later));
+  seen.Sync({}, later, false);
+  assert(seen.dates.empty());
+}
+
 static void CheckRowShortcuts()
 {
   using namespace event_follow;
@@ -402,6 +424,7 @@ static void CheckAllianceTask()
 
 int main()
 {
+  CheckLastSeen();
   CheckRowShortcuts();
   CheckSingleTierEvent();
   CheckAllianceRefresh();

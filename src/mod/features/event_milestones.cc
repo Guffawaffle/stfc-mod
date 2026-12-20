@@ -444,6 +444,9 @@ struct DailyNavigation {
 struct EventTracker {
   // A choice belongs to a configuration. A score belongs only to a live round.
   event_follow::Choices            choices;
+  event_follow::LastSeen           last_seen;
+  uint64_t                         pending_dates = 0;
+  int                              date_attempts = 0;
   uint64_t                         pending_save = 0;
   std::vector<event_follow::Round> events;
   std::vector<TrackerClaim>        claims;
@@ -490,9 +493,39 @@ struct EventTracker {
 
   void Save()
   {
-    pending_save = mod_state::QueueEventFollows(choices.ids, choices.bulk);
+    last_seen.Sync(choices.ids, event_follow::Today(), false);
+    pending_save = mod_state::QueueEventFollows(choices.ids, choices.bulk, last_seen);
+    if (pending_save)
+      date_attempts = 0;
     if (!pending_save && Config::Get().diagnostics.event_milestones)
       spdlog::warn("[EventTracker] Follow change is session-only because the state writer declined it");
+  }
+
+  // Only validated game observations count. Cached rows, HUD filters and redraws never extend a pick's lifetime.
+  void Seen(const std::string& id)
+  {
+    if (last_seen.Observe(id, event_follow::Today()))
+      date_attempts = 2;
+  }
+
+  // Submit one cumulative snapshot per changed frame. Retry a declined or failed write only once.
+  void FlushDates()
+  {
+    if (!date_attempts)
+      return;
+    if (date_attempts == 1 && pending_dates) {
+      const auto status = mod_state::Status(mod_state::Group::EventLastSeen);
+      if (status.revision == pending_dates && status.outcome == mod_state::SaveOutcome::Pending)
+        return;
+      if (status.outcome != mod_state::SaveOutcome::Failed) {
+        date_attempts = 0;
+        return;
+      }
+    }
+    --date_attempts;
+    pending_dates = mod_state::QueueEventLastSeen(choices.ids, last_seen);
+    if (!pending_dates && !date_attempts && Config::Get().diagnostics.event_milestones)
+      spdlog::warn("[EventTracker] Could not queue last seen dates");
   }
 
   void ObserveSave()
@@ -515,12 +548,14 @@ struct EventTracker {
         continue;
       if (other.start > item.start)
         return false;
+      Seen(item.id);
       other = std::move(item);
       return true;
     }
     const auto order = [&](const auto& id) { return std::find(choices.ids.begin(), choices.ids.end(), id); };
     const auto index = order(item.id);
     auto       pos   = std::find_if(events.begin(), events.end(), [&](const auto& e) { return order(e.id) > index; });
+    Seen(item.id);
     events.insert(pos, std::move(item));
     return true;
   }
@@ -681,6 +716,7 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
     return false;
   }
   if (found != tracker.events.end()) {
+    tracker.Seen(id);
     // The caption can stay unchanged when the final tier count or a claim deadline becomes available.
     auto row = event_follow::MakeRow(found->row.title, found->row.type, TrackerProgress(progress, reward),
                                      end.value.Ticks(), reward, progress, deadlines, details_id);
@@ -787,6 +823,7 @@ void ObserveTrackerClaim(GenericRewardContext* context, GenericRewardContext::Da
     }
     for (const auto& request : pending.finals) {
       if (request.Confirm(*round, EventClock::now())) {
+        tracker.Seen(round->id);
         round->row.progress = TrackerProgress({request.total, request.total, 0}, FinalReward::Claimed);
         tracker.map.Invalidate();
         break;
@@ -1408,17 +1445,20 @@ struct EventsTab {
       return;
     }
     const bool edit = click.action != Action::None && click.action != Action::Close;
+    bool       changed = false;
     if (edit) {
       if (Apply(shown, *current, click, mod_state::StateWriter::MaximumEventFollows, tracker.choices)) {
         current->PruneUnselected(tracker.choices);
         std::erase_if(tracker.events, [&](const auto& e) { return !tracker.Wants(e.id); });
-        tracker.Save();
+        changed = true;
       } else
         note = "List changed or full";
     }
     for (const auto& item : current->items)
       if (tracker.Wants(item.id))
         tracker.SetRound({item.id, item.start, item.expires, item.Row()});
+    if (changed)
+      tracker.Save();
     tracker.map.Invalidate();
     if (expanded) {
       shown = std::move(*current);
@@ -1526,6 +1566,7 @@ struct TrackerStartup {
     if (retry) {
       ++counts.existing;
       if (reward == FinalReward::Ready || reward == FinalReward::Claimed) {
+        tracker.Seen(saved);
         previous->row.reward         = reward;
         previous->row.progress       = TrackerProgress(progress, reward);
         previous->row.claim_deadline = deadlines.claim;
@@ -1890,6 +1931,7 @@ void EventTrackerFrame()
     tracker_startup.Frame();
   else if (tracker_startup.began != EventClock::time_point{})
     tracker_startup = {};
+  tracker.FlushDates();
   if (tracker.events.empty() && !tracker.map.alliance && follow_boxes.empty() && events_tab.sources.empty()
       && !events_tab.canvas)
     return tracker.Hide();
@@ -2146,9 +2188,13 @@ void TournamentsEventContainer_AddToClaimedRewardEvent_Hook(auto original, Tourn
 {
   original(_this, event_id);
   auto& tracker = event_tracker_state;
-  if (std::this_thread::get_id() == milestone_game_thread && !ModSessionSuspended()
-      && Config::Get().ui.show_event_tracker && event_follow::ConfirmDaily(tracker.events, event_id, EventClock::now()))
+  if (std::this_thread::get_id() != milestone_game_thread || ModSessionSuspended()
+      || !Config::Get().ui.show_event_tracker)
+    return;
+  if (const auto* daily = event_follow::ConfirmDaily(tracker.events, event_id, EventClock::now())) {
+    tracker.Seen(daily->id);
     tracker.map.Invalidate();
+  }
 }
 
 bool InstallDailyGoalTracker()
@@ -2193,9 +2239,15 @@ bool InstallEventTracker()
     return false;
   mod_state::PrepareAsync();
   if (const auto state = mod_state::Read()) {
-    auto& choices = event_tracker_state.choices;
+    auto& tracker     = event_tracker_state;
+    auto& choices     = tracker.choices;
     choices.ids   = mod_state::ReadEventFollows(*state);
     choices.bulk  = mod_state::ReadEventFollowSources(*state, choices.ids);
+    tracker.last_seen = mod_state::ReadEventLastSeen(*state, choices.ids);
+    if (tracker.last_seen.Sync(choices.ids, event_follow::Today(), true)) {
+      tracker.date_attempts = 2;
+      tracker.FlushDates();
+    }
   }
   milestone_game_thread = std::this_thread::get_id();
   il2cpp::HookSet hooks("EventTracker");
