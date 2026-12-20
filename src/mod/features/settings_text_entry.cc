@@ -744,7 +744,10 @@ bool InstallNativeTextEntry()
 bool mod_settings::TextEntryActive()
 { return TextEntryThread() && (NativeTextEntry().session.Active() || NativeTextEntry().pending); }
 bool mod_settings::NativePreviewAvailable()
-{ return TextEntryThread() && NativeTextEntry().dialogs_available && TextEntryDelivery(); }
+{
+  const auto& state = NativeTextEntry();
+  return TextEntryThread() && state.dialogs_available && !state.retired.context && TextEntryDelivery();
+}
 void mod_settings::CloseTextEntry()
 {
   if (!TextEntryThread())
