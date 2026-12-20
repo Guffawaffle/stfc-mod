@@ -148,10 +148,8 @@ void ScreenActionsNativeCases(std::string_view mode, void (*extra_case)() = null
   const auto& visible =
       AddMethod(canvas, "get_Visible", reinterpret_cast<void*>(&ScreenActionsVisible), T(bool_class), {});
   AddProperty(canvas, "Visible", &visible);
-  AddMethod(canvas, "get_InTransition", reinterpret_cast<void*>(&ScreenActionsTransition), T(bool_class), {});
   auto& button = Define("UnityEngine.UI", "Button", IL2CPP_TYPE_CLASS, &behaviour);
   AddMethod(button, "Press", reinterpret_cast<void*>(&ScreenActionsPress), T(void_class), {});
-  AddMethod(button, "IsInteractable", reinterpret_cast<void*>(&ScreenActionsInteractable), T(bool_class), {});
   auto& management =
       Define("Digit.Prime.Ships", "ShipManagementScreenStateViewController", IL2CPP_TYPE_CLASS, &behaviour);
   AddField(management, "_swapShipButton", button, offsetof(ScreenActionsController, ship));
@@ -189,7 +187,6 @@ void ScreenActionsNativeCases(std::string_view mode, void (*extra_case)() = null
   auto& ship_view = Define("Digit.Prime.Ships", "ShipManagementViewController", IL2CPP_TYPE_CLASS, &behaviour);
   auto& context   = Define("Digit.Prime.Ships", "ShipManagementViewContext", IL2CPP_TYPE_CLASS, &object_class);
   AddField(ship_view, "m_context", context, offsetof(ScreenActionsController, context));
-  AddField(management, "m_context", context, offsetof(ScreenActionsController, context));
   AddMethod(context, "get_ListCount", reinterpret_cast<void*>(&ScreenActionsCount), T(int_class), {});
   AddMethod(context, "get_CurrentIndex", reinterpret_cast<void*>(&ScreenActionsIndex), T(int_class), {});
   AddMethod(context, "set_LastMovementWasToIncrement", reinterpret_cast<void*>(&ScreenActionsDirection), T(void_class),
@@ -224,6 +221,9 @@ void ScreenActionsNativeCases(std::string_view mode, void (*extra_case)() = null
   const auto expose_assignment = [&] { fleet_native_widgets[&assignment.klass] = {&officer.header}; };
 
   if (mode == "screen-actions-buttons") {
+    AddMethod(canvas, "get_InTransition", reinterpret_cast<void*>(&ScreenActionsTransition), T(bool_class), {});
+    AddMethod(button, "IsInteractable", reinterpret_cast<void*>(&ScreenActionsInteractable), T(bool_class), {});
+    AddField(management, "m_context", context, offsetof(ScreenActionsController, context));
     expose_management();
     Require(PressShipSwapButton() && PressOfficerSwapButton() && screen_actions_presses == 2,
             "actual screen helpers invoke the existing visible ship/officer buttons once each");
