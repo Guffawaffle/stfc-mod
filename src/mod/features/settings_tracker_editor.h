@@ -27,13 +27,16 @@ public:
 
 private:
   bool Build(unity::Transform* body, il2cpp::Object* font);
+  bool Enabled(size_t index) const;
   bool Refresh();
   bool Paint();
 
-  // Style, skin and label buttons follow their persisted enum order, then the two switches.
+  // Each group follows its enum order, then the Square/Rounded pair and two switches.
   static constexpr size_t kSkin    = size_t(EventTrackerStyle::kCards) + 1;
-  static constexpr size_t kLabels  = kSkin + size_t(EventTrackerSkin::kQuasel) + 1;
-  static constexpr size_t kBorder  = kLabels + size_t(EventTrackerLabels::kStripe) + 1;
+  static constexpr size_t kLabels  = kSkin + size_t(EventTrackerSkin::kPhD) + 1;
+  static constexpr size_t kStrip   = kLabels + size_t(EventTrackerLabels::kStripe) + 1;
+  static constexpr size_t kCorners = kStrip + size_t(EventTrackerStrip::kBand) + 1;
+  static constexpr size_t kBorder  = kCorners + 2;
   static constexpr size_t kArtwork = kBorder + 1;
 
   std::shared_ptr<mod_settings::TrackerAppearance> draft_;

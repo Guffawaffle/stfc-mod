@@ -1069,12 +1069,18 @@ event_tracker_alliance_task = false
 # All styles show Ready to Claim in green.
 event_tracker_style = "compact"
 
-# Use "default" for the original look, "mj_hat" for purple or "quasel" for green. All skins work with any style.
+# Use "default" for the original look, "mj_hat" for purple or "phd" for PhD green. All skins work with any style.
 event_tracker_skin = "default"
 
 # In Grouped and Cards, show event types as "text", a filled "badge" or a side "stripe" with any skin.
 # Try these choices in Mod Settings > Claims & Confirmations > Tracker appearance.
 event_tracker_labels = "text"
+
+# In Cards, choose a thin countdown "line" or a full-height "band" along the bottom of each timed card.
+event_tracker_strip = "line"
+
+# In Cards, use rounded corners (true) or square corners (false), with either countdown strip.
+event_tracker_rounded = true
 
 # Set to false to keep the MJ_Hat colors without the portrait. Only MJ_Hat has artwork.
 event_tracker_artwork = true

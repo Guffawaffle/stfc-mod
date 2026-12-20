@@ -4,8 +4,9 @@
 #include <cstdint>
 
 enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards };
-enum class EventTrackerSkin { kDefault, kMjHat, kQuasel };
+enum class EventTrackerSkin { kDefault, kMjHat, kPhD };
 enum class EventTrackerLabels { kText, kBadge, kStripe };
+enum class EventTrackerStrip { kLine, kBand };
 
 namespace event_tracker
 {
@@ -14,6 +15,7 @@ inline constexpr float   kWidth = 342, kDrawerInset = 46, kFooterHeight = 38, kP
 inline constexpr float   kGroupClock = 24, kGroupTitleX = 64, kGroupGap = 10;
 inline constexpr float   kCardGap = 6, kCardClock = 20, kPipWidth = 60;
 inline constexpr int32_t kCardRadius = 9, kCardCap = kCardRadius + 1, kCardTabWidth = 78;
+inline constexpr int32_t kBandGap = 3, kBandInset = kCardCap + kBandGap;
 inline constexpr int32_t kPanelPixels = static_cast<int32_t>(kWidth), kPanelSampleHeight = 2 * kCardCap + 2;
 inline constexpr int32_t kMaxPips = 6;
 
@@ -46,10 +48,22 @@ constexpr Cell ArrangePip(Cell count, int32_t index, int32_t total)
   return {count.x + count.width - (total - index) * pitch + gap, count.y + (count.height - 9) / 2, pitch - gap, 9};
 }
 
-constexpr Cell CardRule(Cell clock)
+constexpr int32_t TabWidth(EventTrackerStrip strip)
+{ return strip == EventTrackerStrip::kBand ? kPanelPixels : kCardTabWidth; }
+
+constexpr Cell CardTab(Cell clock, EventTrackerStrip strip)
+{ return clock.height ? Cell{0, clock.y, static_cast<float>(TabWidth(strip)), clock.height} : Cell{}; }
+
+constexpr Cell CardRule(Cell clock, EventTrackerStrip strip = EventTrackerStrip::kLine)
 {
+  if (!clock.height)
+    return {};
+  if (strip == EventTrackerStrip::kBand) {
+    const float start = clock.x + clock.width + kBandGap;
+    return {start, clock.y, kWidth - kBandInset - start, clock.height};
+  }
   const float x = clock.x + clock.width + 5;
-  return clock.height ? Cell{x, clock.y + (clock.height - 3) / 2, kWidth - x - 9, 3} : Cell{};
+  return {x, clock.y + (clock.height - 3) / 2, kWidth - x - 9, 3};
 }
 
 struct GroupTag {
@@ -76,23 +90,26 @@ struct GroupLines {
 
 constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false)
 {
-  if (first && last)
+  if (first && last && !stripe)
     return {};
-  const float start  = first ? cells.type.y + cells.type.height + 2 : 0;
+  const float start  = first ? cells.type.y + cells.type.height + (stripe ? 0 : 2) : 0;
   const float bottom = cells.timer.height ? cells.timer.y : cells.height;
   const float end    = last ? bottom - 6 : cells.height;
-  const float x      = stripe ? cells.type.x : cells.type.x + (cells.type.width - 1) / 2;
-  return {x, start, stripe ? 2.f : 1.f, end - start};
+  if (stripe) {
+    constexpr auto edge = ArrangeGroupTag(EventTrackerLabels::kStripe).edge;
+    return {edge.x, start, edge.width, end - start};
+  }
+  return {cells.type.x + (cells.type.width - 1) / 2, start, 1, end - start};
 }
 
-constexpr GroupLines ArrangeGroupLines(const Layout& cells, bool first, bool last, bool divider)
+constexpr GroupLines ArrangeGroupLines(const Layout& cells, bool first, bool last, bool divider, bool stripe = false)
 {
   const auto& clock = cells.timer;
   const float left  = first ? 10 : kGroupTitleX;
   GroupLines  lines{};
   if (divider)
     lines.divider = {left, 0, kWidth - 10 - left, 1};
-  lines.rail = TypeRail(cells, first, last);
+  lines.rail = TypeRail(cells, first, last, stripe);
   if (clock.height > 0) {
     // Leave the rail uninterrupted when one type spans more than one countdown.
     const float x     = last ? 10 : kGroupTitleX;
@@ -107,7 +124,8 @@ constexpr GroupLines ArrangeGroupLines(const Layout& cells, bool first, bool las
 }
 
 constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t daily_target = 0,
-                         bool group_timer = true, float group_count = 44)
+                         bool group_timer = true, float group_count = 44,
+                         EventTrackerStrip strip = EventTrackerStrip::kLine)
 {
   const float extra = wrap ? 20 : 0;
   // Size for the full fraction at completion, so scoring never moves the title or timer.
@@ -121,8 +139,9 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
       const float count  = group_count > 0 ? (group_count < 164 ? group_count : 164) : 44;
       const float points = kGroupTitleX + count + kGroupGap;
       const float height = 46 + extra;
+      const float tab    = strip == EventTrackerStrip::kBand ? kBandInset : 0;
       const Cell  clock  = !group_timer                         ? Cell{}
-                           : style == EventTrackerStyle::kCards ? Cell{0, height, kCardTabWidth, kCardClock}
+                           : style == EventTrackerStyle::kCards ? Cell{tab, height, kCardTabWidth, kCardClock}
                                                                 : Cell{(kWidth - 90) / 2, height, 90, kGroupClock};
       return {ArrangeGroupTag(EventTrackerLabels::kText).text,
               {kGroupTitleX, 2, right - kGroupTitleX, 22 + extra},

@@ -1,5 +1,6 @@
 // Event progress on Milestone Achieved, groups and the map (ui.show_event_milestones, show_event_bucket_summaries,
 // show_event_tracker, event_tracker_style, event_tracker_skin, event_tracker_labels, event_tracker_artwork,
+// event_tracker_strip, event_tracker_rounded,
 // event_tracker_background_opacity, event_tracker_border, event_tracker_rows, event_tracker_soonest_first,
 // event_tracker_days, event_tracker_hide_completed, event_tracker_alliance_task and shortcuts.toggle_event_tracker).
 #include "features/event_milestones.h"
@@ -77,21 +78,24 @@ template <size_t N> struct TrackerArt {
 
 event_tracker::Hud::PanelSprites event_tracker::Hud::PanelArtwork(bool border) const
 {
-  static auto&                         cache = *new std::map<std::tuple<EventTrackerSkin, Style, bool>, TrackerArt<3>>;
+  const bool   rounded = style_ == Style::kCards && rounded_;
+  static auto& cache   = *new std::map<std::tuple<EventTrackerSkin, Style, bool, bool>, TrackerArt<3>>;
   constexpr std::array<unity::Rect, 3> areas{{
       {0, 0, kPanelPixels, kCardCap},
       {0, kCardCap, kPanelPixels, kPanelSampleHeight - 2 * kCardCap},
       {0, kPanelSampleHeight - kCardCap, kPanelPixels, kCardCap},
   }};
-  return cache[{skin_, style_, border}].Load(kPanelPixels, kPanelSampleHeight, areas, [&] {
-    return BackgroundPixels(colors_.background, colors_.border, style_ == Style::kCards, border);
+  return cache[{skin_, style_, border, rounded}].Load(kPanelPixels, kPanelSampleHeight, areas, [&] {
+    return BackgroundPixels(colors_.background, colors_.border, rounded, border);
   });
 }
 
-unity::Sprite* event_tracker::Hud::TabSprite()
+unity::Sprite* event_tracker::Hud::TabSprite() const
 {
-  static auto& cache = *new TrackerArt<1>;
-  return cache.Load(kCardTabWidth, int(kCardClock), {{{0, 0, kCardTabWidth, kCardClock}}}, TabPixels)[0];
+  static auto& cache = *new std::map<std::pair<EventTrackerStrip, bool>, TrackerArt<1>>;
+  const auto   width = TabWidth(strip_);
+  return cache[{strip_, rounded_}].Load(width, int(kCardClock), {{{0, 0, float(width), kCardClock}}},
+                                        [&] { return TabPixels(strip_, rounded_); })[0];
 }
 
 unity::Sprite* event_tracker::Hud::MjHatSprite()
@@ -2134,7 +2138,7 @@ void EventTrackerFrame()
     return tracker.hud.Conceal();
   tracker.hud.Show(tracker.map, ui.event_tracker_rows, ui.event_tracker_style, ui.event_tracker_skin,
                    ui.event_tracker_artwork, ui.event_tracker_background_opacity, ui.event_tracker_border,
-                   ui.event_tracker_labels);
+                   ui.event_tracker_labels, ui.event_tracker_strip, ui.event_tracker_rounded);
   tracker.showing = true;
   const auto [row, action] = tracker.hud.TakeRowClick();
   // A dialog may have appeared since the HUD's last layout pass.

@@ -17,14 +17,15 @@
 
 namespace
 {
-constexpr float kControlX = -213, kSampleX = 163, kSampleWidth = 410, kSampleHeight = 448;
-constexpr auto  kTrackerButtons =
-    std::to_array<std::string_view>({"Compact", "Detailed", "Slim", "Grouped", "Cards", "Default", "MJ_Hat", "Quasel",
-                                     "Text", "Badge", "Stripe", "Border", "Artwork"});
+constexpr float kControlX = -213, kControlWidth = 310, kButtonGap = 8;
+constexpr float kSampleX = 163, kSampleWidth = 410, kSampleHeight = 448;
+constexpr auto  kTrackerButtons = std::to_array<std::string_view>(
+    {"Compact", "Detailed", "Slim", "Grouped", "Cards", "Default", "MJ_Hat", "PhD", "Text", "Badge", "Stripe", "Line",
+     "Band", "Square", "Rounded", "Border", "Artwork"});
 
 SettingsValueSlider* AddTrackerOpacity(unity::Transform* body, int32_t percent)
 {
-  auto* root = AddDialogPart(body, "OpacitySlider", {288, 32}, {kControlX, -332});
+  auto* root = AddDialogPart(body, "OpacitySlider", {288, 32}, {kControlX, -380});
   if (!root || !AddDialogImage(root, {0, 0, 0, 0}))
     return nullptr;
   root->SetActive(false);
@@ -56,13 +57,16 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   if (!unity::Alive(parent) || !unity::Alive(font))
     return false;
   const bool crest = draft.skin == EventTrackerSkin::kMjHat && draft.artwork;
-  if (root_ && style_ == draft.style && skin_ == draft.skin && labels_ == draft.labels && crest_ == crest)
+  if (root_ && style_ == draft.style && skin_ == draft.skin && labels_ == draft.labels && strip_ == draft.strip
+      && rounded_ == draft.rounded && crest_ == crest)
     return SetBackground(draft.opacity, draft.border);
 
   Clear();
   style_     = draft.style;
   skin_      = draft.skin;
   labels_    = draft.labels;
+  strip_     = draft.strip;
+  rounded_   = draft.rounded;
   crest_     = crest;
   colors_    = Colors(skin_, style_);
   available_ = kSampleHeight - 12;
@@ -123,18 +127,19 @@ void SettingsTrackerEditor::Configure(ModDialog& dialog, std::shared_ptr<mod_set
 bool SettingsTrackerEditor::Build(unity::Transform* body, il2cpp::Object* font)
 {
   using Align        = unity::TMP_Text::Alignment;
-  const auto heading = [&](std::string_view name, float y) {
-    auto* text = AddDialogText(body, name, font, 20, {310, 26}, {kControlX, -y}, Align::Left);
+  const auto heading = [&](std::string_view name, float y, float width = kControlWidth) {
+    auto* text =
+        AddDialogText(body, name, font, 20, {width, 26}, {kControlX + (width - kControlWidth) / 2, -y}, Align::Left);
     if (text)
       text->SetText(name);
     return text;
   };
-  if (!heading("Style", 18) || !heading("Skin", 142) || !heading("Labels · Grouped & Cards", 220))
+  if (!heading("Style", 16) || !heading("Skin", 125) || !heading("Labels · Grouped & Cards", 193))
     return false;
-  opacity_ = il2cpp::GcHandle::Strong(heading("Background opacity", 298));
+  opacity_ = il2cpp::GcHandle::Strong(heading("Background opacity", 347));
   slider_  = il2cpp::GcHandle::Strong(AddTrackerOpacity(body, draft_->opacity));
   status_  = il2cpp::GcHandle::Strong(
-      AddDialogText(body, "PreviewStatus", font, 18, {310, 65}, {kControlX, -451}, Align::Left));
+      AddDialogText(body, "PreviewStatus", font, 18, {kControlWidth, 44}, {kControlX, -464}, Align::Left));
   auto* caption = AddDialogText(body, "SampleTitle", font, 20, {kSampleWidth, 28}, {kSampleX, -18}, Align::Center);
   auto* sample  = AddDialogPart(body, "TrackerPreview", {kSampleWidth, kSampleHeight}, {kSampleX, -262});
   if (!sample || !caption || !opacity_ || !slider_ || !status_ || !AddDialogImage(sample, {0.08f, 0.16f, 0.22f, 1}))
@@ -143,12 +148,16 @@ bool SettingsTrackerEditor::Build(unity::Transform* body, il2cpp::Object* font)
   sample_        = il2cpp::GcHandle::Strong(sample->transform());
   font_          = il2cpp::GcHandle::Strong(font);
   preview_       = std::make_shared<event_tracker::Hud>();
-  const auto row = [&](size_t first, size_t count, float y) {
-    const float pitch = 318.f / count;
+  const auto row = [&](size_t first, size_t count, float y, std::string_view title = {}) {
+    const size_t skip  = title.empty() ? 0 : 1;
+    const float  pitch = (kControlWidth + kButtonGap) / (count + skip);
+    const float  width = pitch - kButtonGap;
+    if (skip && !heading(title, y, width))
+      return false;
     for (size_t i = 0; i < count; ++i) {
       const std::string id(kTrackerButtons[first + i]);
-      const float       x      = kControlX + (i + .5f) * pitch - 159.f;
-      auto*             button = AddDialogButton(body, {id, id}, {pitch - 8, count == 3 ? 36.f : 40.f}, {x, -y});
+      const float       x      = kControlX - (kControlWidth - width) / 2 + (skip + i) * pitch;
+      auto*             button = AddDialogButton(body, {id, id}, {width, 36.f}, {x, -y});
       buttons_[first + i]      = il2cpp::GcHandle::Strong(button);
       if (!buttons_[first + i])
         return false;
@@ -156,8 +165,18 @@ bool SettingsTrackerEditor::Build(unity::Transform* body, il2cpp::Object* font)
     return true;
   };
   static_assert(kTrackerButtons.size() == kArtwork + 1);
-  return row(0, 2, 56) && row(2, kSkin - 2, 103) && row(kSkin, kLabels - kSkin, 178)
-         && row(kLabels, kBorder - kLabels, 256) && row(kBorder, 2, 386) && Refresh();
+  return row(0, 2, 49) && row(2, kSkin - 2, 90) && row(kSkin, kLabels - kSkin, 158)
+         && row(kLabels, kStrip - kLabels, 226) && row(kStrip, kCorners - kStrip, 270, "Time strip")
+         && row(kCorners, kBorder - kCorners, 311, "Corners") && row(kBorder, 2, 419) && Refresh();
+}
+
+bool SettingsTrackerEditor::Enabled(size_t index) const
+{
+  if (index >= kLabels && index < kStrip)
+    return event_tracker::IsGrouped(draft_->style);
+  if (index >= kStrip && index < kBorder)
+    return draft_->style == EventTrackerStyle::kCards;
+  return index != kArtwork || draft_->skin == EventTrackerSkin::kMjHat;
 }
 
 bool SettingsTrackerEditor::Click(std::string_view id)
@@ -166,15 +185,21 @@ bool SettingsTrackerEditor::Click(std::string_view id)
   if (it == kTrackerButtons.end())
     return false;
   const size_t i = it - kTrackerButtons.begin();
+  if (!Enabled(i))
+    return true;
   if (i < kSkin)
     draft_->style = static_cast<EventTrackerStyle>(i);
   else if (i < kLabels)
     draft_->skin = static_cast<EventTrackerSkin>(i - kSkin);
-  else if (i < kBorder && event_tracker::IsGrouped(draft_->style))
+  else if (i < kStrip)
     draft_->labels = static_cast<EventTrackerLabels>(i - kLabels);
+  else if (i < kCorners)
+    draft_->strip = static_cast<EventTrackerStrip>(i - kStrip);
+  else if (i < kBorder)
+    draft_->rounded = i == kCorners + 1;
   else if (i == kBorder)
     draft_->border = !draft_->border;
-  else if (i == kArtwork && draft_->skin == EventTrackerSkin::kMjHat)
+  else if (i == kArtwork)
     draft_->artwork = !draft_->artwork;
   return Refresh();
 }
@@ -185,10 +210,10 @@ bool SettingsTrackerEditor::Refresh()
     auto* button = buttons_[i].Get<GenericButtonWidget>();
     if (!unity::Alive(button))
       return false;
-    const bool enabled  = (i < kLabels || i >= kBorder || event_tracker::IsGrouped(draft_->style))
-                          && (i != kArtwork || draft_->skin == EventTrackerSkin::kMjHat);
+    const bool enabled  = Enabled(i);
     const bool selected = i == size_t(draft_->style) || i == kSkin + size_t(draft_->skin)
-                          || i == kLabels + size_t(draft_->labels) || (i == kBorder && draft_->border)
+                          || i == kLabels + size_t(draft_->labels) || i == kStrip + size_t(draft_->strip)
+                          || i == kCorners + size_t(draft_->rounded) || (i == kBorder && draft_->border)
                           || (i == kArtwork && draft_->artwork);
     using Appearance    = GenericButtonContext::Appearance;
     button->OverrideAppearance(enabled && selected ? Appearance::Primary : Appearance::Secondary);

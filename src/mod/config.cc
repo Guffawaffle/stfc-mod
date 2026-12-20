@@ -177,7 +177,13 @@ constexpr Choice<EventTrackerStyle> kEventTrackerStyle[] = {
 constexpr Choice<EventTrackerSkin> kEventTrackerSkin[] = {
     {"default", EventTrackerSkin::kDefault},
     {"mj_hat", EventTrackerSkin::kMjHat},
-    {"quasel", EventTrackerSkin::kQuasel},
+    {"phd", EventTrackerSkin::kPhD},
+    {"quasel", EventTrackerSkin::kPhD}, // Read the original preview name. The first match is canonical.
+};
+
+constexpr Choice<EventTrackerStrip> kEventTrackerStrip[] = {
+    {"line", EventTrackerStrip::kLine},
+    {"band", EventTrackerStrip::kBand},
 };
 
 constexpr Choice<EventTrackerLabels> kEventTrackerLabels[] = {
@@ -1168,6 +1174,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Choose("ui", "event_tracker_style", u.event_tracker_style, kEventTrackerStyle);
   r.Choose("ui", "event_tracker_skin", u.event_tracker_skin, kEventTrackerSkin);
   r.Choose("ui", "event_tracker_labels", u.event_tracker_labels, kEventTrackerLabels);
+  r.Choose("ui", "event_tracker_strip", u.event_tracker_strip, kEventTrackerStrip);
+  r.Read("ui", "event_tracker_rounded", u.event_tracker_rounded);
   r.Read("ui", "event_tracker_artwork", u.event_tracker_artwork);
   r.Read("ui", "event_tracker_border", u.event_tracker_border);
   r.ReadValid("ui", "event_tracker_background_opacity", u.event_tracker_background_opacity,

@@ -31,6 +31,7 @@ struct ModDialog {
   float                                                             height = 0.0f;
   std::vector<ModDialogButton>                                      buttons;
   std::function<void(std::string_view id)>                          click;
+  bool                                                              block_backdrop = false;
 };
 
 inline constexpr float kModDialogWidth = 740.0f;

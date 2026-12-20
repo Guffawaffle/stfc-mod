@@ -369,6 +369,8 @@ public:
     EventTrackerStyle  event_tracker_style              = EventTrackerStyle::kCompact;
     EventTrackerSkin   event_tracker_skin               = EventTrackerSkin::kDefault;
     EventTrackerLabels event_tracker_labels             = EventTrackerLabels::kText;
+    EventTrackerStrip  event_tracker_strip              = EventTrackerStrip::kLine;
+    bool               event_tracker_rounded            = true;
     bool               event_tracker_artwork            = true;
     bool               event_tracker_border             = true;
     int32_t            event_tracker_background_opacity = 100;

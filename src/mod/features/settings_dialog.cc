@@ -41,7 +41,7 @@ struct ShownModDialog {
   ModDialogPart                                         panel, viewport, title;
   float                                                 extra = 0.f, scale = 1.f;
   std::vector<ModDialogLabel>                           texts;
-  il2cpp::GcHandle                                      body, grid;
+  il2cpp::GcHandle                                      body, grid, backdrop;
   unity::Vector2                                        cell{};
   int32_t                                               columns = 0;
   std::vector<il2cpp::GcHandle>                         hidden;
@@ -191,6 +191,27 @@ bool BuildModDialog(ShownModDialog& dialog, View* view)
          && Mounted(dialog);
 }
 
+// Put an inert raycast target between the stock backdrop and the panel.
+// Stretch with the canvas so clicks outside the panel never reach Settings.
+bool BlockModDialogBackdrop(ShownModDialog& dialog, unity::Transform* root, unity::Transform* panel)
+{
+  auto* rect   = unity::CreateUiObject("CommunityMod_DialogBackdrop", root, dialog.backdrop);
+  auto* object = dialog.backdrop.Get<unity::GameObject>();
+  if (!rect || !object || !Mounted(dialog))
+    return false;
+  auto* image = AddDialogImage(object, {0.f, 0.f, 0.f, 0.f});
+  if (!image || !Mounted(dialog))
+    return false;
+  image->SetRaycastTarget(true);
+  rect->Place({0.f, 0.f}, {1.f, 1.f}, {.5f, .5f}, {}, {});
+  rect->SetSiblingIndex(panel->GetSiblingIndex());
+  // Never activate a screen-sized target in front of the controls.
+  if (!Mounted(dialog) || rect->GetSiblingIndex() >= panel->GetSiblingIndex())
+    return false;
+  object->SetActive(true);
+  return Mounted(dialog);
+}
+
 bool FillModDialog(ShownModDialog& dialog, View* view)
 {
   auto* viewport = view->Viewport();
@@ -199,6 +220,8 @@ bool FillModDialog(ShownModDialog& dialog, View* view)
   while (panel && panel->parent() != root)
     panel = panel->parent();
   if (!panel || !root || !Mounted(dialog))
+    return false;
+  if (dialog.content.block_backdrop && !BlockModDialogBackdrop(dialog, root, panel))
     return false;
   dialog.panel    = ModDialogPartOf(panel->As<unity::RectTransform>());
   dialog.viewport = ModDialogPartOf(viewport);
@@ -279,6 +302,8 @@ void DestroyDialogObject(unity::GameObject* object)
 void RestoreModDialog(const ShownModDialog& dialog)
 {
   // Even if the view was rebound, remove the objects created by this opening.
+  if (dialog.backdrop)
+    DestroyDialogObject(dialog.backdrop.Get<unity::GameObject>());
   DestroyDialogObject(dialog.body.Get<unity::GameObject>());
   for (const auto& [id, button] : dialog.buttons)
     if (auto* widget = button.Get<unity::Component>(); unity::Alive(widget))

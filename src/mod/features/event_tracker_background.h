@@ -23,14 +23,14 @@ inline uint8_t PixelByte(float value)
 
 // Bake the skin's full-strength color once. Unity applies the slider to this single
 // image, so a partly transparent fill can never reveal an extra layer of frame color.
-template <typename Color> std::vector<uint8_t> BackgroundPixels(Color fill, Color frame, bool cards, bool border)
+template <typename Color> std::vector<uint8_t> BackgroundPixels(Color fill, Color frame, bool rounded, bool border)
 {
   std::vector<uint8_t> pixels(kPanelPixels * kPanelSampleHeight * 4);
   for (int32_t y = 0; y < kPanelSampleHeight; ++y) {
     const auto bottom = std::min(y, kPanelSampleHeight - 1 - y);
     for (int32_t x = 0; x < kPanelPixels; ++x) {
       const auto  left  = std::min(x, kPanelPixels - 1 - x);
-      const float depth = cards ? CardDepth(left, bottom) : 1.f + std::min(left, bottom);
+      const float depth = rounded ? CardDepth(left, bottom) : 1.f + std::min(left, bottom);
       const float front = fill.a * (border ? std::clamp(depth - 1, 0.f, 1.f) : 1.f);
       const float back  = frame.a * (1 - front);
       const float alpha = front + back;
@@ -47,13 +47,24 @@ template <typename Color> std::vector<uint8_t> BackgroundPixels(Color fill, Colo
   return pixels;
 }
 
-// Unity texture rows start at the bottom. Only the bottom-left corner touches the panel's curve.
-inline std::vector<uint8_t> TabPixels()
+// Both caps and the timer share one tint, including the change to the urgent color.
+// Leave a clear span for the darker band. Unity texture rows start at the bottom.
+inline std::vector<uint8_t> TabPixels(EventTrackerStrip strip, bool rounded)
 {
-  std::vector<uint8_t> pixels(kCardTabWidth * static_cast<int32_t>(kCardClock) * 4, 255);
-  for (int32_t y = 0; y < kCardRadius; ++y)
-    for (int32_t x = 0; x < kCardRadius; ++x)
-      pixels[(y * kCardTabWidth + x) * 4 + 3] = PixelByte(CardDepth(x, y));
+  const bool           band   = strip == EventTrackerStrip::kBand;
+  const int32_t        width  = TabWidth(strip);
+  constexpr int32_t    height = static_cast<int32_t>(kCardClock);
+  std::vector<uint8_t> pixels(width * height * 4, 255);
+  for (int32_t y = 0; y < height; ++y) {
+    for (int32_t x = 0; x < width; ++x) {
+      auto&         alpha = pixels[(y * width + x) * 4 + 3];
+      const int32_t edge  = band ? std::min(x, width - 1 - x) : x;
+      if (band && edge >= kCardCap && (x < kBandInset || x >= kBandInset + kCardTabWidth))
+        alpha = 0;
+      else if (rounded && edge < kCardRadius)
+        alpha = PixelByte(CardDepth(edge, band ? std::min(y, height - 1 - y) : y));
+    }
+  }
   return pixels;
 }
 } // namespace event_tracker

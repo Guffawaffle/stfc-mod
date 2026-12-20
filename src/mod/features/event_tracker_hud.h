@@ -43,7 +43,7 @@ struct Palette {
 constexpr Palette Colors(EventTrackerSkin skin, EventTrackerStyle style)
 {
   const bool detailed = style == EventTrackerStyle::kDetailed;
-  if (skin == EventTrackerSkin::kQuasel) {
+  if (skin == EventTrackerSkin::kPhD) {
     // STFC PhD greens. Keep bright green for deadlines and ready rewards, amber for passes and urgency.
     constexpr unity::Color green{0.094f, 0.961f, 0.384f, 1}, text{0.933f, 0.953f, 0.937f, 1};
     constexpr unity::Color sage{0.576f, 0.737f, 0.627f, 1}, amber{1, 0.761f, 0.4f, 1};
@@ -104,7 +104,7 @@ struct GroupColors {
 constexpr GroupColors GroupLabelColors(EventTrackerSkin skin, const Palette& palette, std::string_view type)
 {
   const bool solo = type == "SMS" || type == "TICKET";
-  if (skin == EventTrackerSkin::kQuasel) {
+  if (skin == EventTrackerSkin::kPhD) {
     // STFC PhD event colors. Use lighter ink than the swatch outline for plain text and stripes.
     constexpr auto rgb = [](uint32_t value) {
       return unity::Color{(value >> 16) / 255.f, ((value >> 8) & 255) / 255.f, (value & 255) / 255.f, 1};
@@ -135,7 +135,8 @@ public:
   bool Preview(unity::Transform* parent, il2cpp::Object* font, const mod_settings::TrackerAppearance& draft);
 
   void Show(const event_follow::MapView& view, size_t limit, EventTrackerStyle style, EventTrackerSkin skin,
-            bool artwork, int32_t opacity, bool border, EventTrackerLabels labels)
+            bool artwork, int32_t opacity, bool border, EventTrackerLabels labels, EventTrackerStrip strip,
+            bool rounded)
   {
     const std::span<const Row> rows = view.rows;
     if (rows.empty() || !limit)
@@ -145,7 +146,8 @@ public:
       return;
     bool       layout  = false;
     const bool crest   = skin == EventTrackerSkin::kMjHat && artwork;
-    const bool restyle = style_ != style || skin_ != skin || crest_ != crest || (IsGrouped(style) && labels_ != labels);
+    const bool restyle = style_ != style || skin_ != skin || crest_ != crest || (IsGrouped(style) && labels_ != labels)
+                         || (style == Style::kCards && (strip_ != strip || rounded_ != rounded));
     if (now >= next_owners_ || restyle || count_ != rows.size() || requested_ != limit
         || timed_groups_ != view.timed_groups) {
       auto  drawer = navigation_hud::FindAllianceDrawer();
@@ -164,13 +166,15 @@ public:
           || parent != parent_.Get()) {
         const auto first = page_ * lines_.size();
         Clear();
-        style_  = style;
-        skin_   = skin;
-        labels_ = labels;
-        crest_  = crest;
-        colors_ = Colors(skin, style);
-        drawer_ = std::move(drawer);
-        parent_ = std::move(anchor.parent);
+        style_   = style;
+        skin_    = skin;
+        labels_  = labels;
+        strip_   = strip;
+        rounded_ = rounded;
+        crest_   = crest;
+        colors_  = Colors(skin, style);
+        drawer_  = std::move(drawer);
+        parent_  = std::move(anchor.parent);
         if (!Create(rows.size(), per_page))
           return Retry(now);
         page_ = std::min(first, rows.size() - 1) / per_page;
@@ -531,11 +535,11 @@ private:
       return line.type.Write(line.group.first ? type : std::string_view{""}, text ? colors.ink : white);
     }
     const bool detailed = style_ == Style::kDetailed;
-    const auto color    = skin_ == EventTrackerSkin::kQuasel && (type == "BP" || type == "PASS") ? colors_.urgent
-                          : detailed || type == "—"                                              ? colors_.description
-                          : type == "SMS"                                                        ? colors_.solo
-                          : type == "AMS"                                                        ? colors_.alliance
-                                                                                                 : colors_.other;
+    const auto color    = skin_ == EventTrackerSkin::kPhD && (type == "BP" || type == "PASS") ? colors_.urgent
+                          : detailed || type == "—"                                           ? colors_.description
+                          : type == "SMS"                                                     ? colors_.solo
+                          : type == "AMS"                                                     ? colors_.alliance
+                                                                                              : colors_.other;
     return line.type.Write(detailed ? Description(type) : type, color);
   }
 
@@ -551,7 +555,7 @@ private:
     const bool slim_ready = ready && style_ == Style::kSlim;
     if (changed || row.title != line.shown.title) {
       if (!WriteType(line, grouped ? row.group_type : row.type)
-          || !line.title.Write(row.title, skin_ == EventTrackerSkin::kQuasel ? colors_.count : white))
+          || !line.title.Write(row.title, skin_ == EventTrackerSkin::kPhD ? colors_.count : white))
         return false;
       // Measure localized titles once, after activation, never on a clock tick.
       auto* title = line.title.handle.Get<unity::TextMeshProUGUI>();
@@ -587,7 +591,7 @@ private:
         slim_ready || (grouped && !line.group.timer) ? event_follow::Countdown{} : event_follow::CountdownFor(row, now);
     if (timer != line.countdown) {
       auto       time   = event_follow::CountdownText(timer, style_ == Style::kDetailed);
-      const auto normal = skin_ == EventTrackerSkin::kQuasel ? colors_.footer : white;
+      const auto normal = skin_ == EventTrackerSkin::kPhD ? colors_.footer : white;
       const bool urgent = timer.seconds < 3600;
       if (line.countdown.seconds < 0 || line.time != time || (line.countdown.seconds < 3600) != urgent) {
         auto ink = urgent ? colors_.urgent : normal;
@@ -625,8 +629,8 @@ private:
     if (style_ == Style::kCards) {
       const auto rail  = TypeRail(cells, group.first, group.last, labels_ == EventTrackerLabels::kStripe);
       const Cell clock = line.time.empty() ? Cell{} : cells.timer;
-      if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, clock)
-          || !PlaceMark(line.card.rule, CardRule(clock)))
+      if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, CardTab(clock, strip_))
+          || !PlaceMark(line.card.rule, CardRule(clock, strip_)))
         return false;
       for (int32_t i = 0; i < kMaxPips; ++i) {
         auto* pip       = line.card.pips[i].Get<unity::Image>();
@@ -643,7 +647,8 @@ private:
       }
       return true;
     }
-    const auto marks = ArrangeGroupLines(cells, group.first, group.last, group.divider);
+    const auto marks =
+        ArrangeGroupLines(cells, group.first, group.last, group.divider, labels_ == EventTrackerLabels::kStripe);
     return PlaceMark(line.divider, marks.divider) && PlaceMark(line.rail, marks.rail)
            && PlaceMark(line.upper_left, marks.upper_left) && PlaceMark(line.upper_right, marks.upper_right)
            && PlaceMark(line.lower_left, marks.lower_left) && PlaceMark(line.lower_right, marks.lower_right);
@@ -705,8 +710,8 @@ private:
       const auto& line   = lines_[i];
       const bool  ready  = line.shown.reward == Reward::Ready;
       const auto  target = line.shown.type == "DAILY" || line.shown.type == "AT" ? line.shown.total : 0;
-      const auto  single = Arrange(style_, false, ready, target, line.group.timer, group_count);
-      const auto  tall   = Arrange(style_, true, ready, target, line.group.timer, group_count);
+      const auto  single = Arrange(style_, false, ready, target, line.group.timer, group_count, strip_);
+      const auto  tall   = Arrange(style_, true, ready, target, line.group.timer, group_count, strip_);
       remaining -= single.height;
       const bool wrap      = line.wrap && offset + tall.height + remaining + footer + kPadding <= available_;
       const auto cells     = wrap ? tall : single;
@@ -898,8 +903,8 @@ private:
   }
 
   using PanelSprites = std::array<unity::Sprite*, 3>;
-  PanelSprites          PanelArtwork(bool border) const;
-  static unity::Sprite* TabSprite();
+  PanelSprites   PanelArtwork(bool border) const;
+  unity::Sprite* TabSprite() const;
 
   struct Panel {
     il2cpp::GcHandle                rect;
@@ -981,7 +986,7 @@ private:
     if (rect && owner) {
       trim_ = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(owner, colors_.urgent, nullptr));
       if (trim_) {
-        const float left = style_ == Style::kCards ? kCardRadius : 0.f;
+        const float left = style_ == Style::kCards && rounded_ ? kCardRadius : 0.f;
         rect->Place({0, 1}, {0, 1}, {0, 1}, {120 - left, 2}, {left, top});
         owner->SetActive(true);
       }
@@ -1067,10 +1072,12 @@ private:
   bool                     show_border_ = false;
   Label                    footer_;
   std::vector<Line>        lines_;
-  Style                    style_  = Style::kCompact;
-  EventTrackerSkin         skin_   = EventTrackerSkin::kDefault;
-  EventTrackerLabels       labels_ = EventTrackerLabels::kText;
-  bool                     crest_  = false;
+  Style                    style_   = Style::kCompact;
+  EventTrackerSkin         skin_    = EventTrackerSkin::kDefault;
+  EventTrackerLabels       labels_  = EventTrackerLabels::kText;
+  EventTrackerStrip        strip_   = EventTrackerStrip::kLine;
+  bool                     rounded_ = true;
+  bool                     crest_   = false;
   Palette                  colors_{};
   size_t                   count_ = 0, page_ = 0, requested_ = 0, timed_groups_ = 0;
   float                    top_ = 0, available_ = 0;

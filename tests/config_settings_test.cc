@@ -534,6 +534,7 @@ int main()
               && normal->ui.event_tracker_style == EventTrackerStyle::kCompact && normal->ui.event_tracker_rows == 3
               && normal->ui.event_tracker_skin == EventTrackerSkin::kDefault && normal->ui.event_tracker_artwork
               && normal->ui.event_tracker_labels == EventTrackerLabels::kText && normal->ui.event_tracker_border
+              && normal->ui.event_tracker_strip == EventTrackerStrip::kLine && normal->ui.event_tracker_rounded
               && normal->ui.event_tracker_background_opacity == 100 && normal->ui.event_tracker_soonest_first
               && normal->ui.event_tracker_days == 0 && normal->ui.event_tracker_hide_completed
               && !normal->ui.event_tracker_alliance_task && !normal->diagnostics.event_milestones
@@ -576,7 +577,8 @@ int main()
     };
     check_skin("default", EventTrackerSkin::kDefault, "default");
     check_skin("MJ_Hat", EventTrackerSkin::kMjHat, "mj_hat");
-    check_skin("Quasel", EventTrackerSkin::kQuasel, "quasel");
+    check_skin("PhD", EventTrackerSkin::kPhD, "phd");
+    check_skin("quasel", EventTrackerSkin::kPhD, "phd");
     check_skin("slim", EventTrackerSkin::kDefault, "default");
     const auto check_labels = [](const char* name, EventTrackerLabels expected, const char* canonical) {
       toml::table effective;
@@ -589,6 +591,18 @@ int main()
     check_labels("badge", EventTrackerLabels::kBadge, "badge");
     check_labels("Stripe", EventTrackerLabels::kStripe, "stripe");
     check_labels("unknown", EventTrackerLabels::kText, "text");
+    const auto square = Config::Parse(
+        toml::table{{"ui", toml::table{{"event_tracker_strip", "Band"}, {"event_tracker_rounded", false}}}},
+        mode_effective, false);
+    Check(square->ui.event_tracker_strip == EventTrackerStrip::kBand && !square->ui.event_tracker_rounded
+              && mode_effective["ui"]["event_tracker_strip"].value<std::string>() == "band"
+              && mode_effective["ui"]["event_tracker_rounded"].value<bool>() == false,
+          "Cards parses and records independent strip and corner preferences");
+    const auto invalid_strip =
+        Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_strip", "unknown"}}}}, mode_effective, false);
+    Check(invalid_strip->ui.event_tracker_strip == EventTrackerStrip::kLine
+              && mode_effective["ui"]["event_tracker_strip"].value<std::string>() == "line",
+          "an unknown card strip falls back to a thin line");
     const auto colors = Config::Parse(
         toml::table{{"ui", toml::table{{"event_tracker_skin", "mj_hat"}, {"event_tracker_artwork", false}}}},
         mode_effective, false);
@@ -1110,15 +1124,16 @@ int main()
     auto* border     = Find<BooleanSetting>(catalog, "ui.event_tracker_border");
     auto* opacity    = Find<SliderSetting>(catalog, "ui.event_tracker_background_opacity");
     auto* appearance = ExactRow("ui.event_tracker_labels");
-    Check(appearance && registered.contains("ui.event_tracker_labels") && appearance->label == "Tracker appearance"
+    Check(appearance && registered.contains("ui.event_tracker_labels") && registered.contains("ui.event_tracker_strip")
+              && registered.contains("ui.event_tracker_rounded") && appearance->label == "Tracker appearance"
               && !appearance->Read(0).actionable() && !appearance->make_text_entry(),
-          "the tracker preview owns the label setting and requires an enabled tracker");
+          "the tracker preview owns the label and card settings and requires an enabled tracker");
     Check(soonest && hide && days && days->exact_editor, "all three HUD filters have settings controls");
     Check(style && !style->multiple()
               && style->labels() == std::vector<std::string>{"Compact", "Detailed", "Slim", "Grouped", "Cards"}
               && style->state().metadata().timing == ApplyTiming::Live,
           "tracker styles are live single-choice options");
-    Check(skin && !skin->multiple() && skin->labels() == std::vector<std::string>{"Default", "MJ_Hat", "Quasel"}
+    Check(skin && !skin->multiple() && skin->labels() == std::vector<std::string>{"Default", "MJ_Hat", "PhD"}
               && skin->state().metadata().timing == ApplyTiming::Live,
           "tracker skins are live single-choice options");
     Check(artwork && artwork->default_value() && artwork->metadata().timing == ApplyTiming::Live,
@@ -1242,9 +1257,9 @@ int main()
               && !std::get<bool>(saved.at("ui.event_tracker_hide_completed"))
               && std::get<int64_t>(saved.at("ui.event_tracker_days")) == 7,
           "tracker controls save booleans and an integer day count");
-    NativeViewState grouped_view(*style, 3), quasel_view(*skin, 2);
+    NativeViewState grouped_view(*style, 3), phd_view(*skin, 2);
     grouped_view.Bind();
-    quasel_view.Bind();
+    phd_view.Bind();
     Check(grouped_view.Request(true) == Outcome::AppliedVerified
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kGrouped
               && std::get<std::string>(saved.at("ui.event_tracker_style")) == "grouped"
@@ -1254,32 +1269,40 @@ int main()
     Check(!sort_view.enabled() && sort_view.unavailableReason() == "Style sorts by time"
               && sort_view.Request(true) == Outcome::Rejected && !Config::Get().ui.event_tracker_soonest_first,
           "Grouped disables manual sort changes without editing the saved preference");
-    Check(quasel_view.Request(true) == Outcome::AppliedVerified
-              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kQuasel
-              && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "quasel"
+    Check(phd_view.Request(true) == Outcome::AppliedVerified
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kPhD
+              && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "phd"
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kGrouped
               && Config::Get().ui.event_tracker_background_opacity == 37 && Config::Get().ui.event_tracker_artwork,
-          "Quasel saves immediately and keeps the layout, opacity and portrait preference");
+          "PhD saves immediately and keeps the layout, opacity and portrait preference");
     {
       const auto preview_saves = save_calls;
       auto       draft         = appearance->make_text_entry();
       Check(appearance->Read(0).actionable() && draft && draft->tracker && draft->native_dialog
                 && !draft->apply_on_enter && draft->title == "Tracker appearance"
                 && draft->tracker->style == EventTrackerStyle::kGrouped
-                && draft->tracker->skin == EventTrackerSkin::kQuasel
-                && draft->tracker->labels == EventTrackerLabels::kText && draft->tracker->opacity == 37
-                && !draft->tracker->border && draft->tracker->artwork,
-            "the native appearance preview starts from all six current preferences");
+                && draft->tracker->skin == EventTrackerSkin::kPhD && draft->tracker->labels == EventTrackerLabels::kText
+                && draft->tracker->opacity == 37 && !draft->tracker->border && draft->tracker->artwork
+                && draft->tracker->strip == EventTrackerStrip::kLine && draft->tracker->rounded,
+            "the native appearance preview starts from all eight current preferences");
       const auto original  = *draft->tracker;
       draft->tracker->skin = EventTrackerSkin::kDefault;
+      draft->tracker->strip   = EventTrackerStrip::kBand;
+      draft->tracker->rounded = false;
       draft->cancel();
-      Check(!draft->commit("") && Config::Get().ui.event_tracker_skin == original.skin && save_calls == preview_saves,
+      Check(!draft->commit("") && Config::Get().ui.event_tracker_skin == original.skin && save_calls == preview_saves
+                && Config::Get().ui.event_tracker_strip == original.strip && Config::Get().ui.event_tracker_rounded,
             "cancelling a preview never mutates live appearance and revokes a late Apply");
       draft                   = appearance->make_text_entry();
       draft->tracker->style   = EventTrackerStyle::kCompact;
       draft->tracker->opacity = 101;
       Check(!draft->commit("") && Config::Get().ui.event_tracker_style == original.style && save_calls == preview_saves,
             "invalid opacity blocks the entire preview before any field is applied");
+      draft                   = appearance->make_text_entry();
+      draft->tracker->strip   = static_cast<EventTrackerStrip>(2);
+      draft->tracker->rounded = false;
+      Check(!draft->commit("") && Config::Get().ui.event_tracker_rounded && save_calls == preview_saves,
+            "invalid strip selection blocks the entire preview");
       auto stale             = appearance->make_text_entry();
       draft                  = appearance->make_text_entry();
       draft->tracker->labels = EventTrackerLabels::kStripe;
@@ -1292,24 +1315,53 @@ int main()
                 && Config::Get().ui.event_tracker_skin == original.skin,
             "a stale appearance draft cannot overwrite newer settings");
       draft           = appearance->make_text_entry();
-      *draft->tracker = {
-          EventTrackerStyle::kCards, EventTrackerSkin::kMjHat, EventTrackerLabels::kBadge, 0, true, false};
-      Check(draft->commit("") && save_calls == preview_saves + 7
+      *draft->tracker = {EventTrackerStyle::kCards,
+                         EventTrackerSkin::kMjHat,
+                         EventTrackerLabels::kBadge,
+                         0,
+                         true,
+                         false,
+                         EventTrackerStrip::kBand,
+                         false};
+      Check(draft->commit("") && save_calls == preview_saves + 9
                 && std::get<std::string>(saved.at("ui.event_tracker_style")) == "cards"
                 && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "mj_hat"
                 && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "badge"
                 && std::get<int64_t>(saved.at("ui.event_tracker_background_opacity")) == 0
                 && std::get<bool>(saved.at("ui.event_tracker_border"))
-                && !std::get<bool>(saved.at("ui.event_tracker_artwork")),
+                && !std::get<bool>(saved.at("ui.event_tracker_artwork"))
+                && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "band"
+                && !std::get<bool>(saved.at("ui.event_tracker_rounded")),
             "the preview uses each existing setting's canonical save path");
       draft           = appearance->make_text_entry();
+      Check(draft->tracker->strip == EventTrackerStrip::kBand && !draft->tracker->rounded,
+            "the preview reopens with the selected card options");
       *draft->tracker = original;
-      Check(draft->commit("") && save_calls == preview_saves + 13, "appearance edits round-trip all six settings");
+      Check(draft->commit("") && save_calls == preview_saves + 17, "appearance edits round-trip all eight settings");
       draft                   = appearance->make_text_entry();
       draft->tracker->opacity = 85;
       ++visit;
-      Check(!draft->commit("") && save_calls == preview_saves + 13, "leaving the page revokes an appearance draft");
+      Check(!draft->commit("") && save_calls == preview_saves + 17, "leaving the page revokes an appearance draft");
+      stale                 = appearance->make_text_entry();
+      auto reset            = appearance->prepare_reset();
+      draft                 = appearance->make_text_entry();
+      draft->tracker->strip = EventTrackerStrip::kBand;
+      Check(draft->commit("") && !stale->commit("") && !reset.current() && Config::Get().ui.event_tracker_rounded
+                && save_calls == preview_saves + 18,
+            "changing only the strip invalidates earlier previews and resets without changing corners");
+      save_status_override["ui.event_tracker_strip"] = SaveState::Failed;
+      Check(appearance->save_status().state == SaveState::Failed && !appearance->status().empty(),
+            "the preview exposes failed saves for card preferences");
+      appearance->retry();
+      Check(appearance->save_status().state == SaveState::Saved && save_calls == preview_saves + 19,
+            "retry only saves the failed card preference");
       Config::Get().control.save_settings = false;
+      stale                               = appearance->make_text_entry();
+      draft                               = appearance->make_text_entry();
+      draft->tracker->rounded             = false;
+      Check(draft->commit("") && !stale->commit("") && !Config::Get().ui.event_tracker_rounded
+                && Config::Get().ui.event_tracker_strip == EventTrackerStrip::kBand,
+            "changing only corners invalidates earlier previews and keeps the strip");
       draft                               = appearance->make_text_entry();
       draft->tracker->labels              = EventTrackerLabels::kBadge;
       Check(draft->commit("") && !runtime_config::CanSaveSetting("ui", "event_tracker_labels")
@@ -1319,15 +1371,16 @@ int main()
       Config::Get().control.save_settings = true;
       Check(Config::Get().ui.event_tracker_labels == EventTrackerLabels::kText
                 && Config::Get().ui.event_tracker_skin == original.skin
-                && Config::Get().ui.event_tracker_style == original.style,
-            "the preview row's default affects only the tracker labels");
+                && Config::Get().ui.event_tracker_style == original.style
+                && Config::Get().ui.event_tracker_strip == original.strip && Config::Get().ui.event_tracker_rounded,
+            "the preview row resets only labels, strip and corners");
     }
     NativeViewState cards_view(*style, 4);
     cards_view.Bind();
     Check(cards_view.Request(true) == Outcome::AppliedVerified
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kCards
               && std::get<std::string>(saved.at("ui.event_tracker_style")) == "cards"
-              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kQuasel,
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kPhD,
           "Cards is the fifth tracker style and preserves the skin");
     sort_view.Bind();
     Check(!sort_view.enabled() && sort_view.unavailableReason() == "Style sorts by time"
@@ -1339,8 +1392,8 @@ int main()
     bind();
     Check(sort_view.enabled() && sort_view.value() == false
               && !std::get<bool>(saved.at("ui.event_tracker_soonest_first"))
-              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kQuasel,
-          "Slim restores follow order and keeps Quasel");
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kPhD,
+          "Slim restores follow order and keeps PhD");
     Check(tracker->SetFromUser(false, tracker->Observe()).outcome == Outcome::AppliedVerified
               && sort_view.parentChanged() && hide_view.parentChanged() && hide_view.Request(true) == Outcome::Rejected
               && days_view.Request(4.0f) == Outcome::Rejected && !Config::Get().ui.event_tracker_hide_completed

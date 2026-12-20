@@ -138,13 +138,28 @@ static void CheckTrackerBackground()
     float r, g, b, a;
   };
   constexpr Color fill{0.055f, 0.094f, 0.071f, 0.96f}, frame{0.275f, 0.459f, 0.337f, 1};
-  const auto      tab = TabPixels();
+  const auto      tab = TabPixels(EventTrackerStrip::kLine, true);
   assert(tab.size() == kCardTabWidth * int(kCardClock) * 4);
   static_assert(Arrange(EventTrackerStyle::kCards, false, false).timer.width == kCardTabWidth);
   const auto tab_alpha = [&](int x, int y) { return tab[(y * kCardTabWidth + x) * 4 + 3]; };
   assert(tab_alpha(0, 0) == 0 && tab_alpha(0, int(kCardClock) - 1) == 255);
   assert(tab_alpha(kCardTabWidth - 1, 0) == 255);
   assert(tab_alpha(5, 0) > 0 && tab_alpha(5, 0) < 255);
+  assert(TabPixels(EventTrackerStrip::kLine, false)[3] == 255);
+  for (bool rounded : {false, true}) {
+    const auto band = TabPixels(EventTrackerStrip::kBand, rounded);
+    assert(band.size() == kPanelPixels * int(kCardClock) * 4);
+    const auto alpha = [&](int x, int y) { return band[(y * kPanelPixels + x) * 4 + 3]; };
+    for (int y = 0; y < int(kCardClock); ++y) {
+      for (int x = 0; x < kCardCap; ++x)
+        assert(alpha(x, y) == alpha(kPanelPixels - 1 - x, y));
+      assert(alpha(kCardCap, y) == 0 && alpha(kPanelPixels - kCardCap - 1, y) == 0);
+      assert(alpha(kBandInset, y) == 255 && alpha(kBandInset + kCardTabWidth - 1, y) == 255);
+      assert(alpha(kBandInset + kCardTabWidth, y) == 0 && alpha(kPanelPixels / 2, y) == 0);
+    }
+    assert(alpha(0, int(kCardClock) / 2) == 255);
+    assert(alpha(0, 0) == (rounded ? 0 : 255) && alpha(0, int(kCardClock) - 1) == alpha(0, 0));
+  }
   for (bool cards : {false, true}) {
     for (bool border : {false, true}) {
       const auto pixels = BackgroundPixels(fill, frame, cards, border);
@@ -243,6 +258,16 @@ static void CheckTrackerLayouts(int32_t daily_target)
       for (bool wrap : {false, true}) {
         const auto layout = Arrange(style, wrap, ready, daily_target);
         assert(layout.height > 0 && layout.title.width == single.title.width);
+        if (IsGrouped(style)) {
+          constexpr auto edge   = ArrangeGroupTag(EventTrackerLabels::kStripe).edge;
+          const auto     stripe = TypeRail(layout, true, true, true);
+          assert(stripe.x == edge.x && stripe.width == edge.width && stripe.y == edge.y + edge.height);
+          assert(stripe.height > 0 && stripe.y + stripe.height == layout.timer.y - 6);
+          const auto start = ArrangeGroupLines(layout, true, false, false, true).rail;
+          const auto end   = TypeRail(layout, false, true, true);
+          assert(start.x == end.x && start.width == end.width && start.y + start.height == layout.height);
+          assert(end.y == 0 && end.height == layout.timer.y - 6);
+        }
         if (style == cards) {
           const auto plain = Arrange(cards, wrap, ready, daily_target, false);
           const auto rule  = CardRule(layout.timer);
@@ -250,6 +275,16 @@ static void CheckTrackerLayouts(int32_t daily_target)
           assert(layout.height == plain.height + kCardClock + kCardGap);
           assert(rule.x > layout.timer.x + layout.timer.width && rule.x + rule.width < kWidth);
           assert(rule.y >= layout.timer.y && rule.y + rule.height <= layout.height - kCardGap);
+          constexpr auto band = EventTrackerStrip::kBand;
+          const auto     wide = Arrange(cards, wrap, ready, daily_target, true, 44, band);
+          const auto     body = CardRule(wide.timer, band);
+          const auto     tab  = CardTab(wide.timer, band);
+          assert(tab.x == 0 && tab.width == kWidth && tab.y == layout.timer.y);
+          assert(wide.height == layout.height && wide.timer.x == kBandInset && wide.timer.width == kCardTabWidth);
+          assert(body.x == wide.timer.x + wide.timer.width + kBandGap && body.x + body.width == kWidth - kBandInset);
+          assert(body.y == tab.y && body.height == tab.height);
+          assert(!CardRule(plain.timer, band).width && !CardTab(plain.timer, band).width);
+          assert(CardTab(layout.timer, EventTrackerStrip::kLine).width == layout.timer.width);
           const auto rail = TypeRail(layout, false, true, true);
           assert(rail.x == layout.type.x && rail.y + rail.height < layout.timer.y);
           assert(!TypeRail(layout, true, true).width);

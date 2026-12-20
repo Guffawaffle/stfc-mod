@@ -13,5 +13,7 @@ struct TrackerAppearance {
   EventTrackerLabels labels;
   int32_t            opacity;
   bool               border, artwork;
+  EventTrackerStrip  strip   = EventTrackerStrip::kLine;
+  bool               rounded = true;
 };
 } // namespace mod_settings

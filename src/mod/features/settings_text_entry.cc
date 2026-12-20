@@ -364,7 +364,8 @@ bool MountGameEditor(NativeTextEntryState& state, const TextEntryRequest& reques
       DispatchEditorClick(id);
   };
   if (request.tracker) {
-    state.tracker = std::make_shared<SettingsTrackerEditor>();
+    box.block_backdrop = true;
+    state.tracker      = std::make_shared<SettingsTrackerEditor>();
     state.tracker->Configure(box, request.tracker);
   } else if (request.shortcut) {
     state.shortcuts.Configure(box);
@@ -589,11 +590,18 @@ void NativeTextEntryFrame()
       CleanupTextEntry();
       return;
     }
-    if (state.pending) {
-      if (EditorPageInteractive(state))
-        AdvancePendingEditor(state);
-      else
+    if (const auto pending = state.pending) {
+      if (!EditorPageCurrent(state) || state.pending != pending) {
         CloseTextEntry();
+      } else if (unity::Application::isFocused()) {
+        AdvancePendingEditor(state);
+      } else if (KeepTextEntryOnBlur(pending->request, TextEntryStage::Opening) && state.surface.OwnerActive()) {
+        // A screenshot can take focus while the game is still loading the box.
+        Shortcut::PauseCapture(state.capture);
+        state.dialog_deadline = Clock::now() + kDialogWait;
+      } else {
+        CloseTextEntry();
+      }
       return;
     }
     if (!state.session.Active()) {
@@ -604,15 +612,16 @@ void NativeTextEntryFrame()
       CloseTextEntry();
       return;
     }
-    const auto session  = state.session_token;
-    const auto shortcut = state.session.Request()->shortcut;
+    const auto session      = state.session_token;
+    const auto shortcut     = state.session.Request()->shortcut;
+    const bool keep_on_blur = KeepTextEntryOnBlur(*state.session.Request(), TextEntryStage::Active);
     if (!unity::Application::isFocused()) {
-      if (!shortcut) {
+      if (!keep_on_blur) {
         CloseTextEntry();
       } else {
         // The application can lose focus after the shared input poll ran for this frame.
         Shortcut::PauseCapture(state.capture);
-        if (shortcut->recording()) {
+        if (shortcut && shortcut->recording()) {
           shortcut->Click(ShortcutCommand::Stop);
           state.shortcut_refresh_pending = true;
         }
