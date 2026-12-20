@@ -115,9 +115,9 @@ static void CheckRowShortcuts()
   changed.type = "BP";
   assert(changed.Supports(Open, now) && changed.Supports(Scoring, now) && !changed.Supports(Open, end));
   assert(DetailsCategory(0) && DetailsCategory(6) && DetailsCategory(26));
-  for (auto category : {-1, 1, 2, 5, 25, 27, 100})
+  for (auto category : {-1, 1, 2, 5, 19, 25, 27, 100})
     assert(!DetailsCategory(category));
-  for (auto label : {"DAILY", "PASS", "TRACK", "AT", "—"}) {
+  for (auto label : {"DAILY", "PASS", "TRACK", "—"}) {
     changed.type = label;
     assert(!changed.Supports(Open, now));
   }
@@ -243,6 +243,9 @@ static void CheckGroupedTracker()
   assert(GroupAt(std::span(consecutive).subspan(1), 0).first);
   // The board refresh coincides with the Daily Goal reset, well before the tournament ends.
   assert(rows[5].group_end == 200 && rows[6].group_end == 200 && rows[5].type != rows[6].type);
+  const auto& task = rows[5].type == "AT" ? rows[5] : rows[6];
+  assert(task.type == "AT" && task.details_id == 99 && task.Supports(RowAction::Open, now)
+         && task.Supports(RowAction::Scoring, now));
   assert(!GroupAt(rows, 5).timer && GroupAt(rows, 6).first && GroupAt(rows, 6).timer);
   view.Update(picks, {false, 1, true}, now);
   assert(rows.front().id == "later" && view.timed_groups == 0);
@@ -468,6 +471,15 @@ static void CheckAllianceRefresh()
   const MapFilter filter{true, 1, true};
   view.Update({&other, 1}, filter, now);
   assert(view.rows.size() == 2 && view.rows[0].type == "AT" && view.rows[0].end == end);
+  const auto clicked = view.rows[0];
+  assert(clicked.details_id == 42 && clicked.Supports(RowAction::Open, now)
+         && clicked.Supports(RowAction::Scoring, now));
+  assert(!clicked.Supports(RowAction::None, now) && !clicked.Supports(RowAction::Open, now + 19h)
+         && !clicked.Supports(RowAction::Scoring, now + 19h));
+  assert(view.alliance->Matches(clicked, ticks) && !view.alliance->Matches(clicked, *reset));
+  auto refreshed             = clicked;
+  refreshed.scoring_deadline = now + 43h;
+  assert(!clicked.SameEvent(refreshed));
   assert(FormatRemaining(CountdownFor(view.rows[0], now).seconds) == "19h 00m");
   assert(view.alliance->UpdateScore(42, "crystal", start, end, *TaskStanding(1, 3570)));
   view.Update({&other, 1}, filter, now + 19h);
@@ -479,6 +491,8 @@ static void CheckAllianceRefresh()
   view.Invalidate();
   view.Update({&other, 1}, filter, now);
   assert(view.rows.size() == 2 && view.rows.back().type == "AT" && !CountdownFor(view.rows.back(), now).seconds);
+  assert(view.rows.back().Supports(RowAction::Open, now) && view.rows.back().Supports(RowAction::Scoring, now));
+  assert(view.alliance->Matches(view.rows.back(), ticks) && !view.alliance->Matches(view.rows.back(), end));
 }
 
 static void CheckAllianceTask()
@@ -495,6 +509,17 @@ static void CheckAllianceTask()
   map.alliance = AllianceTask{-42, {"officer", 100, deadline, row}};
   map.Update({}, filter, now);
   assert(map.rows.size() == 1 && map.rows.front().HasEvent());
+  const auto clicked = map.rows.front();
+  assert(clicked.details_id == -42 && clicked.Supports(RowAction::Open, now)
+         && clicked.Supports(RowAction::Scoring, now));
+  assert(map.alliance->Matches(clicked, 100) && !map.alliance->Matches(clicked, 99));
+  for (const auto id : {0, -1, 42}) {
+    auto other       = clicked;
+    other.details_id = id;
+    assert(!other.SameEvent(clicked) && !map.alliance->Matches(other, 100));
+    if (id != 42)
+      assert(!other.Supports(RowAction::Open, now) && !other.Supports(RowAction::Scoring, now));
+  }
   assert(map.rows.front().reached == 1480 && map.rows.front().total == 4400);
   const auto next = *TaskStanding(1520, 4400);
   assert(!map.alliance->UpdateScore(42, "officer", 100, 200, next));
@@ -509,6 +534,7 @@ static void CheckAllianceTask()
   saved.row.type = "SMS";
   map.Update({&saved, 1}, filter, now);
   assert(map.rows.size() == 1 && map.rows.front().reached == 1520 && map.rows.front().type == "AT");
+  assert(map.rows.front().SameEvent(clicked) && map.alliance->Matches(clicked, 150));
   map.ClearAllianceTask();
   map.Update({&saved, 1}, filter, now);
   assert(map.rows.size() == 1 && map.rows.front().type == "SMS");
@@ -599,7 +625,8 @@ static void CheckEventTimers()
   row.reward           = FinalReward::Pending;
   row.scoring_deadline = end + 1h;
   const Observation final{{4, 4, 0}, FinalReward::Claimed, {{}, expiry, {5, 6}}};
-  final.Retire(event, 4, end);
+  const bool        renewed = final.Retire(event, 4, end);
+  assert(!renewed); // No live Ready row preceded this late notification.
   log.Invalidate();
   log.Update(rounds, end, record);
   assert(reports.size() == 5 && reports.back().selected == TimerKind::None);
@@ -978,7 +1005,12 @@ int main()
     Observation collected{timed.standing, FinalReward::Claimed, {}};
     collected.Reconcile(live, timed.start, timed.end, now + 4s, true);
     assert(collected.reward == FinalReward::Claimed && !collected.deadlines.VisibleUntil(collected.reward));
-    live.row.reward = FinalReward::Claimed;
+    // The tab can confirm a claim on the next UTC day without a separate claim notification.
+    auto expired = live;
+    assert(!collected.Retire(expired, timed.end, *later.schedule_expiry));
+    const bool first = collected.Retire(live, timed.end, now + 4s);
+    assert(first && live.row.reward == FinalReward::Claimed);
+    assert(!collected.Retire(live, timed.end, now + 5s));
     for (auto stale : {FinalReward::Unknown, FinalReward::Ready, FinalReward::Pending}) {
       Observation update{{}, stale, {}};
       update.Reconcile(live, timed.start, timed.end, now + 5s, true);
