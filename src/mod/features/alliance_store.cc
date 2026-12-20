@@ -23,11 +23,11 @@ constexpr int kResearchRefreshAttempts     = 4;
 bool          alliance_store_catalog_ready = false;
 
 struct AllianceStoreWork {
-  il2cpp::GcHandle  source;
+  il2cpp::GcHandle  source, native_template;
   uint64_t          epoch   = 0;
   bool              pending = false, currency = false, refreshing_currency = false, layout = false;
   Clock::time_point due{};
-  bool              research_enabled = true, research_pending = false;
+  bool              research_enabled = true, research_pending = false, template_only = false;
   int               research_attempts = 0;
   Clock::time_point research_due{}, notice_due{};
 };
@@ -387,7 +387,34 @@ ResearchUpdate ReconcileRewardTooltip(StoreInventoryTooltip* tooltip, il2cpp::Ob
   return previously_bound ? ResearchUpdate::Unchanged : ResearchUpdate::Upgraded;
 }
 
-ResearchUpdate ReconcileStoreTooltip(StoreInventoryTooltip* tooltip, StoreInventoryTooltip*& donor,
+// Our own upgraded rewards have the same fields, but lose them on reuse.
+bool NativeStoreTemplate(StoreInventoryTooltip* widget)
+{
+  auto& f = store_game::Members();
+  return f.action.Read(widget) && f.search.Read(widget) && !OwnedTooltip(widget) && unity::Alive(widget);
+}
+
+// Cache misses only for this pass. A later bind or retry can supply the native
+// template. Keep successful matches weak and scoped to the current store.
+using StoreDonor = std::optional<StoreInventoryTooltip*>;
+
+StoreInventoryTooltip* StoreTemplate(store_game::Roots& roots)
+{
+  auto&      work   = alliance_store_work;
+  const auto epoch  = work.epoch;
+  auto*      cached = roots.Keep(work.native_template.Get<StoreInventoryTooltip>());
+  if (cached && NativeStoreTemplate(cached))
+    return cached;
+  if (!roots.healthy || epoch != work.epoch)
+    return nullptr;
+  work.native_template.Reset();
+  auto* donor = store_game::Template(roots, NativeStoreTemplate);
+  if (donor && epoch == work.epoch)
+    work.native_template = il2cpp::GcHandle::Weak(donor);
+  return donor;
+}
+
+ResearchUpdate ReconcileStoreTooltip(StoreInventoryTooltip* tooltip, StoreDonor& donor,
                                      store_game::Roots& pass_roots, store_game::ResearchChecks& checks)
 {
   store_game::Roots roots;
@@ -396,8 +423,8 @@ ResearchUpdate ReconcileStoreTooltip(StoreInventoryTooltip* tooltip, StoreInvent
   auto current    = [&] { return alliance_store_work.epoch == epoch && alliance_store_work.source.Get() == store; };
   auto find_donor = [&] {
     if (!donor)
-      donor = store_game::Template(pass_roots);
-    return donor;
+      donor = StoreTemplate(pass_roots);
+    return *donor;
   };
   return ReconcileRewardTooltip(tooltip, store, current, find_donor, checks);
 }
@@ -455,7 +482,7 @@ void RefreshShopResearch(SectionID section, const auto& visible)
   std::optional<StoreInventoryTooltip*> donor;
   auto                                  find_donor = [&] {
     if (!donor)
-      donor = store_game::Template(pass_roots);
+      donor = store_game::Template(pass_roots, NativeStoreTemplate);
     return *donor;
   };
   // Native setup can release or rebind a card while a pass is running.
@@ -501,12 +528,15 @@ void QueueStore(AllianceStoreScroller* source, bool currency)
     return;
   auto& work = alliance_store_work;
   if (work.source.Get() != source) {
+    work.native_template.Reset();
     work.source = il2cpp::GcHandle::Weak(source);
     ++work.epoch;
   }
   if (!work.source)
     return;
   // Debounce through separate-frame native card spawning.
+  if (work.template_only)
+    work.research_pending = work.template_only = false;
   work.due     = Clock::now() + std::chrono::milliseconds(250);
   work.pending = true;
   work.currency |= currency && !work.refreshing_currency;
@@ -524,6 +554,7 @@ void AllianceStoreScroller_OnAboutToReleaseCanvasContext_Hook(auto original, All
 {
   auto& work = alliance_store_work;
   if (work.source.Get() == self) {
+    work.native_template.Reset();
     work.source.Reset();
     work.pending = work.currency = work.layout = false;
     ++work.epoch;
@@ -604,9 +635,11 @@ void AllianceStoreFrame()
   const auto now              = Clock::now();
   const bool research_enabled = Config::Get().ui.show_alliance_games_research;
   if (research_enabled != work.research_enabled) {
+    work.native_template.Reset();
     shop_research_section  = SectionID::AppInit;
     work.notice_due        = {};
     work.research_enabled  = research_enabled;
+    work.template_only     = false;
     work.research_pending  = true;
     work.research_attempts = 0;
     work.research_due      = {};
@@ -683,11 +716,34 @@ void AllianceStoreFrame()
     return;
   }
   store_game::ResearchChecks checks{alliance_research_index};
+  StoreDonor                 donor;
+  // While waiting solely for the template, avoid walking the pool and
+  // recalculating eligibility until the template actually arrives.
+  if (research_pending && work.template_only) {
+    donor = StoreTemplate(roots);
+    if (work.epoch != epoch || work.source.Get() != source || !work.template_only)
+      return;
+    if (!*donor) {
+      work.research_pending = work.template_only = ++work.research_attempts < kResearchRefreshAttempts;
+      return;
+    }
+    work.template_only = false;
+  }
+  // A native bind or changed notice can precede the template. Give discovery
+  // the same bounded retry window as a settings change, without replaying
+  // currency or layout updates. Never restart an existing retry budget.
+  auto retry_missing_template = [&] {
+    if (donor && !*donor && !work.pending && !work.research_pending && work.epoch == epoch && work.source.Get() == source
+        && Config::Get().ui.show_alliance_games_research) {
+      work.research_pending = work.template_only = true;
+      work.research_attempts = 1;
+      work.research_due      = Clock::now() + std::chrono::milliseconds(250);
+    }
+  };
   if (notice_pass) {
     // Native calls can reenter store release/bind. Retain stable owner entries
     // and recheck source authority before touching the next changed card.
-    const auto             entries = alliance_store_tooltips;
-    StoreInventoryTooltip* donor   = nullptr;
+    const auto entries = alliance_store_tooltips;
     for (const auto& entry : entries) {
       if (work.epoch != epoch || work.source.Get() != source || !Config::Get().ui.show_alliance_games_research)
         return;
@@ -704,6 +760,7 @@ void AllianceStoreFrame()
       else if (card_roots.healthy)
         (void)RestoreStoreTooltip(*entry);
     }
+    retry_missing_template();
     return;
   }
   bool position_notified = false;
@@ -722,7 +779,6 @@ void AllianceStoreFrame()
   if (!count || count.value < 0)
     return;
   int                    upgraded = 0, restored = 0, unavailable = 0, failed = 0;
-  StoreInventoryTooltip* donor        = nullptr;
   auto*                  tooltip_type = StoreInventoryTooltip::Class::TypeObject();
   if (!tooltip_type)
     return;
@@ -760,6 +816,8 @@ void AllianceStoreFrame()
     // native bind event. Retry settled failures briefly, never poll permanently
     // for a missing/drifted capability. Native store events can still retry later.
     work.research_pending = (unavailable || failed) && ++work.research_attempts < kResearchRefreshAttempts;
+  } else {
+    retry_missing_template();
   }
   bool                        refreshed = false;
   il2cpp::CallResult<int32_t> currency_before, currency_after;

@@ -2,6 +2,7 @@
 
 // Actual screens.cc helpers and dispatcher in the existing controlled IL2CPP host.
 // Native section changes, Canvas visibility and Button.Press are counted substitutes, not Unity UI qualification.
+#include "../src/mod/features/lower_decks_assignment.h"
 #include "../src/mod/features/screens.cc"
 
 int  screen_settings_focus_calls = 0;
@@ -20,7 +21,8 @@ struct ScreenActionsController {
   unity::Button*             officer = nullptr;
   GenericButtonWidget*       presets = nullptr;
   ShipManagementViewContext* context = nullptr;
-  bool                       active  = true;
+  bool                       active       = true;
+  bool                       interactable = true;
 };
 struct ScreenActionsPanel {
   Il2CppObject     header;
@@ -60,6 +62,9 @@ Il2CppObject* screen_covered_owner = nullptr;
 Il2CppObject  screen_other_canvas{};
 Il2CppObject* ScreenActionsCanvas(Il2CppObject* owner, Il2CppReflectionType*, const MethodInfo*)
 { return owner == screen_covered_owner ? &screen_other_canvas : &screen_actions_canvas; }
+bool screen_actions_transition = false;
+bool ScreenActionsTransition(Il2CppObject*, const MethodInfo*)
+{ return screen_actions_transition; }
 bool ScreenActionsVisible(Il2CppObject*, const MethodInfo*)
 {
   if (screen_actions_visibility_callback)
@@ -72,6 +77,8 @@ bool ScreenActionsActive(ScreenActionsController* self, const MethodInfo*)
     screen_actions_active_callback(self);
   return self->active;
 }
+bool ScreenActionsInteractable(ScreenActionsController* self, const MethodInfo*)
+{ return self->interactable; }
 void ScreenActionsPress(Il2CppObject* self, const MethodInfo*)
 {
   Require(std::ranges::any_of(warp_roots, [self](const auto& root) { return root.second == self; }),
@@ -188,7 +195,8 @@ void ScreenActionsNativeCases(std::string_view mode, void (*extra_case)() = null
             {T(int_class)});
   screen_actions_sections.klass = screen_actions_other_sections.klass = &sections.klass;
   screen_actions_canvas.klass                                         = &canvas.klass;
-  Il2CppObject            ship_button{&button.klass}, officer_button{&button.klass}, presets_button{&button.klass};
+  ScreenActionsController ship_button{{&button.klass}}, officer_button{{&button.klass}};
+  Il2CppObject            presets_button{&button.klass};
   ReferenceObject         native_listener{{&listener.klass}, &presets_button};
   ReferenceObject         native_widget{{&generic.klass}, &native_listener.header};
   ScreenActionsController controller{{&management.klass},
@@ -213,6 +221,9 @@ void ScreenActionsNativeCases(std::string_view mode, void (*extra_case)() = null
   const auto expose_assignment = [&] { fleet_native_widgets[&assignment.klass] = {&officer.header}; };
 
   if (mode == "screen-actions-buttons") {
+    AddMethod(canvas, "get_InTransition", reinterpret_cast<void*>(&ScreenActionsTransition), T(bool_class), {});
+    AddMethod(button, "IsInteractable", reinterpret_cast<void*>(&ScreenActionsInteractable), T(bool_class), {});
+    AddField(management, "m_context", context, offsetof(ScreenActionsController, context));
     expose_management();
     Require(PressShipSwapButton() && PressOfficerSwapButton() && screen_actions_presses == 2,
             "actual screen helpers invoke the existing visible ship/officer buttons once each");
@@ -276,6 +287,48 @@ void ScreenActionsNativeCases(std::string_view mode, void (*extra_case)() = null
     screen_actions_visible             = true;
     CancelAwaitedButton();
     replacement.reset();
+
+    // A Lower Decks click belongs to one visible Manage Ships context, independently of the shortcut settings.
+    Config::Get().control.hotkeys_enabled = false;
+    bool       row_current                = true;
+    const auto click                      = [&] {
+      return lower_decks::PressOfficerButton(native_view.context, [&] { return row_current; });
+    };
+    expose_management();
+    controller.context = native_view.context;
+    Require(!click(), "Lower Decks ignores a retained controller outside Manage Ships");
+    screen_actions_section = SectionID::ShipManagement_Details;
+    controller.context     = reinterpret_cast<ShipManagementViewContext*>(&replacement_context);
+    Require(!click(), "Lower Decks cannot open another ship screen's officer assignment");
+    controller.context     = native_view.context;
+    screen_actions_visible = false;
+    Require(!click(), "Lower Decks ignores a hidden canvas");
+    screen_actions_visible    = true;
+    screen_actions_transition = true;
+    Require(!click(), "Lower Decks ignores a visible canvas during a transition");
+    screen_actions_transition = false;
+    officer_button.active     = false;
+    Require(!click(), "Lower Decks respects an inactive officer button");
+    officer_button.active       = true;
+    officer_button.interactable = false;
+    Require(!click(), "Lower Decks respects a blocked officer button");
+    officer_button.interactable    = true;
+    screen_actions_active_callback = [&](ScreenActionsController* observed) {
+      if (observed == &officer_button)
+        row_current = false;
+    };
+    Require(!click() && !row_current, "a row retired during native button checks cannot dispatch");
+    screen_actions_active_callback          = {};
+    row_current                             = true;
+    alternate.context                       = native_view.context;
+    alternate.officer                       = controller.ship;
+    fleet_native_widgets[&management.klass] = {&alternate.header, &controller.header};
+    Require(!click() && screen_actions_presses == before_presses, "ambiguous Lower Decks ownership cannot press");
+    alternate.context        = reinterpret_cast<ShipManagementViewContext*>(&replacement_context);
+    ship_button.interactable = false;
+    Require(click() && screen_actions_presses == before_presses + 1 && !pending_button
+                && screen_actions_requests == before_requests,
+            "Lower Decks uses only its own native officer button once with shortcuts off");
   } else if (mode == "screen-actions-pending") {
     auto request = AwaitButton(ButtonStage::kShipSwap);
     Require(request && !PressAwaitedButton() && request->frames == 299,

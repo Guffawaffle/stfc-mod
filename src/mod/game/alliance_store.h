@@ -343,7 +343,7 @@ inline StoreTooltipTrigger* PlainComponent(StoreInventoryTooltip* widget, Roots&
   return value && value->klass == StoreTooltipTrigger::Class::Raw() ? value : nullptr;
 }
 
-inline StoreInventoryTooltip* Template(Roots& roots)
+inline StoreInventoryTooltip* Template(Roots& roots, const auto& usable)
 {
   using Resources  = il2cpp::Class<"UnityEngine.CoreModule", "UnityEngine", "Resources">;
   auto*      type  = StoreInventoryTooltip::Class::TypeObject();
@@ -353,11 +353,9 @@ inline StoreInventoryTooltip* Template(Roots& roots)
   const auto array = il2cpp::TryReferenceArray<il2cpp::Object*>(owned);
   if (!array || !array.value)
     return nullptr;
-  auto& fields = Members();
   for (auto* object : *array.value) {
     auto* widget = static_cast<StoreInventoryTooltip*>(object);
-    if (widget && il2cpp_class_is_assignable_from(StoreInventoryTooltip::Class::Raw(), widget->klass)
-        && fields.action.Read(widget) && fields.search.Read(widget))
+    if (widget && il2cpp_class_is_assignable_from(StoreInventoryTooltip::Class::Raw(), widget->klass) && usable(widget))
       return roots.Keep(widget);
   }
   return nullptr;

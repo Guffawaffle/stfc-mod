@@ -1044,6 +1044,8 @@ struct ShipManagementViewController : unity::Behaviour {
 struct ShipManagementScreenStateViewController : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Ships", "ShipManagementScreenStateViewController">;
 
+  ShipManagementViewContext* Context()
+  { return Field<"m_context", ShipManagementViewContext*>(); }
   unity::Button* officerIconButton()
   { return Field<"_officerIconButton", unity::Button*>(); }
   unity::Button* swapShipButton()
