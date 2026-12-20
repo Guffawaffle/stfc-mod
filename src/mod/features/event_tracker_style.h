@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -35,9 +36,21 @@ struct Layout {
   float height;
 };
 
-// For large targets and tasks keep the exact fraction. Never truncate a milestone series.
-constexpr int32_t CardPips(bool task, int32_t reached, int32_t total)
-{ return !task && total > 0 && total <= kMaxPips && reached >= 0 && reached <= total ? total : 0; }
+struct PipProgress {
+  int32_t count, earned;
+  int64_t span;
+};
+
+// A task has one continuous target, even when it takes only a few actions.
+// A longer milestone series keeps its exact fraction instead of truncating it.
+constexpr PipProgress CardPips(bool task, int32_t reached, int32_t total, int64_t milestone_span = 0)
+{
+  if (total <= 0 || reached < 0 || reached > total)
+    return {};
+  if (task)
+    return {1, reached == total ? 1 : 0, total};
+  return total <= kMaxPips ? PipProgress{total, reached, milestone_span} : PipProgress{};
+}
 
 constexpr Cell ArrangePip(Cell count, int32_t index, int32_t total)
 {
@@ -51,11 +64,12 @@ constexpr Cell ArrangePip(Cell count, int32_t index, int32_t total)
 // Completed segments are colored separately. Leave a visible gap until the next threshold is earned.
 constexpr Cell PipFill(Cell pip, int64_t milestone_span, int64_t points_to_next)
 {
-  if (pip.width <= 1 || points_to_next <= 0 || points_to_next >= milestone_span)
+  if (pip.width < 2 || points_to_next <= 0 || points_to_next >= milestone_span)
     return {};
   const double fraction = static_cast<double>(milestone_span - points_to_next) / milestone_span;
   const float  width    = static_cast<float>(pip.width * fraction);
-  pip.width             = width < pip.width - 1 ? width : pip.width - 1;
+  // Keep a first action visible even for large mining targets.
+  pip.width = std::clamp(width, 1.f, pip.width - 1);
   return pip;
 }
 

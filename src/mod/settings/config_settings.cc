@@ -1079,7 +1079,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Grouped and Cards show the earliest deadline first, with Season Pass tasks first in each group. "
       "In Cards, each group has its own panel with a countdown strip below. Up to six milestones use a bar that fills "
       "one segment at a time. "
-      "Daily Goals and Alliance Tournament tasks keep exact counts.",
+      "Daily Goals and Alliance Tournament tasks show one bar and the amount left.",
       {"Compact", "Detailed", "Slim", "Grouped", "Cards"}, {"compact", "detailed", "slim", "grouped", "cards"},
       tracker_off);
   auto& tracker_skin = Choice(

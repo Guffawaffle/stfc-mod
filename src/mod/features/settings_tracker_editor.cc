@@ -93,7 +93,7 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
                         sample("SMS", "Winter Trivia", 0, 1, 100, 342, 200),
                         sample("AMS", "Mission Key Hunter", 2, 4, 121, 342, 200),
                         sample("DAILY", "Q's Gauntlet", 75, 125, 50, 680),
-                        sample("AT", "G6 UC Ore", 0, 5216, 5216, 740),
+                        sample("AT", "G6 UC Ore", 1304, 5216, 3912, 740),
                         sample("SMS", "Ticketed Event: Ore Miner", 4, 4, 0, 1440)};
   if (!CreatePanel(parent, font, nullptr, rows.size(), rows.size()) || !SetBackground(draft.opacity, draft.border))
     return false;

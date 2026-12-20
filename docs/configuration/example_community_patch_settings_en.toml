@@ -1062,8 +1062,8 @@ event_tracker_alliance_task = false
 # "compact" shows the type, title, milestone count, points and countdown.
 # "detailed" uses a taller layout like the Favors menu. "slim" omits the points line.
 # "grouped" shares a countdown below each group. Adjacent rows of the same type share a label across countdowns.
-# "cards" shows one panel per shared deadline with a countdown strip below. Small milestone counts use pips.
-# Daily Goals and Alliance Tournament tasks keep their exact counts.
+# "cards" shows one panel per shared deadline with a countdown strip below. Up to six milestones fill one segment at a time.
+# Daily Goals and Alliance Tournament tasks show one bar and the amount left.
 # Both styles show the earliest deadline first and list Season Pass tasks (BP) first within each group.
 # Both replace the English "Ticketed Event: " prefix on solo milestones with a TICKET label.
 # All styles show Ready to Claim in green.

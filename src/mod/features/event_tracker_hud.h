@@ -429,7 +429,7 @@ private:
     il2cpp::GcHandle                       clock, rule, clock_image, fill;
     Cell                                   active{};
     std::array<il2cpp::GcHandle, kMaxPips> pips;
-    int32_t                                count = 0;
+    PipProgress                            progress{};
   };
 
   struct Line {
@@ -564,18 +564,18 @@ private:
       layout      = true;
     }
     const bool fraction_changed = row.reached != line.shown.reached || row.total != line.shown.total;
+    const auto pips             = cards ? CardPips(task, row.reached, row.total, row.milestone_span) : PipProgress{};
+    // A task score moves the fill without relaying out other rows. Completing a segment changes its color.
+    layout |= pips.count != line.card.progress.count || pips.earned != line.card.progress.earned;
+    line.card.progress = pips;
     if (changed || fraction_changed) {
       std::string count;
-      const auto  pips = cards ? CardPips(task, row.reached, row.total) : 0;
-      // Refresh changed pips and clear old ones even when the new fraction is equally wide.
-      layout |= line.card.count != 0 || pips != 0;
-      line.card.count = pips;
-      if (!slim_ready && !line.card.count)
+      if (!slim_ready && !line.card.progress.count)
         count = grouped ? fmt::format("{}/{}", fmt::group_digits(row.reached), fmt::group_digits(row.total))
                         : std::format("{}/{}", row.reached, row.total);
       if (!line.count.Write(count, ready ? colors_.ready : colors_.count))
         return false;
-      if (line.card.count) {
+      if (line.card.progress.count) {
         line.count_width = kPipWidth;
       } else if (grouped && (fraction_changed || changed || !line.count_width)) {
         // Cache the width at the font's preferred size. Points and clock ticks don't remeasure it.
@@ -586,9 +586,9 @@ private:
       }
     }
     // Scoring inside a tier moves only the active fill. A full layout updates it with the pips below.
-    if (!layout && line.card.count
+    if (!layout && line.card.progress.count
         && (row.points_to_next != line.shown.points_to_next || row.milestone_span != line.shown.milestone_span)
-        && !PlaceMark(line.card.fill, PipFill(line.card.active, row.milestone_span, row.points_to_next)))
+        && !PlaceMark(line.card.fill, PipFill(line.card.active, pips.span, row.points_to_next)))
       return false;
     if ((changed || fraction_changed || row.points_to_next != line.shown.points_to_next)
         && !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
@@ -644,15 +644,15 @@ private:
         auto* rect      = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
         if (!rect)
           return false;
-        const auto cell = ArrangePip(cells.count, i, line.card.count);
+        const auto cell = ArrangePip(cells.count, i, line.card.progress.count);
         rect->Place({0, 1}, {0, 1}, {0, 1}, {cell.width, cell.height}, {cell.x, -cell.y});
         if (cell.width) {
           const auto lit = line.shown.reward == Reward::Ready ? colors_.ready : colors_.description;
-          pip->SetColor(i < line.shown.reached ? lit : colors_.divider);
+          pip->SetColor(i < line.card.progress.earned ? lit : colors_.divider);
         }
       }
-      line.card.active = ArrangePip(cells.count, line.shown.reached, line.card.count);
-      return PlaceMark(line.card.fill, PipFill(line.card.active, line.shown.milestone_span, line.shown.points_to_next));
+      line.card.active = ArrangePip(cells.count, line.card.progress.earned, line.card.progress.count);
+      return PlaceMark(line.card.fill, PipFill(line.card.active, line.card.progress.span, line.shown.points_to_next));
     }
     const auto marks =
         ArrangeGroupLines(cells, group.first, group.last, group.divider, labels_ == EventTrackerLabels::kStripe);

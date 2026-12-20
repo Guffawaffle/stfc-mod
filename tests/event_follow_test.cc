@@ -198,6 +198,19 @@ static void CheckPipProgress()
   const Cell count{64, 26, kPipWidth, 20};
   const auto bar = ArrangePip(count, 0, 1);
   assert(bar.x == count.x && bar.width == kPipWidth);
+  for (const auto target : {1, 3, 125, 5216}) {
+    const auto start = CardPips(true, 0, target);
+    const auto done  = CardPips(true, target, target);
+    assert(start.count == 1 && !start.earned && start.span == target);
+    assert(!PipFill(bar, start.span, target).width);
+    assert(done.count == 1 && done.earned == 1 && !ArrangePip(count, done.earned, done.count).width);
+  }
+  static_assert(!CardPips(true, 1, 0).count && !CardPips(true, 4, 3).count && !CardPips(true, -1, 3).count);
+  const auto daily    = CardPips(true, 75, 125);
+  const auto alliance = CardPips(true, 1304, 5216);
+  assert(PipFill(bar, daily.span, 50).width == 36 && PipFill(bar, alliance.span, 3912).width == 15);
+  assert(PipFill(bar, alliance.span, 5215).width == 1 && PipFill(bar, alliance.span, 1).width == kPipWidth - 1);
+  assert(CardPips(true, 1, 3).count == 1 && CardPips(false, 1, 3).count == 3);
   constexpr int64_t trivia[] = {200};
   const auto        half     = event_milestones::Measure(trivia, 100.9);
   assert(half && half->milestone_span == 200 && half->points_to_next == 100);
@@ -250,9 +263,8 @@ static void CheckTrackerLayouts(int32_t daily_target)
   static_assert(PageSize(cards, 3, 4, card_page - 1, 1) == 2);
   static_assert(PageSize(cards, 3, 4, card_page, 2) == 2);
   static_assert(PageSize(cards, 3, 3, three, 0) == 3);
-  static_assert(CardPips(true, 1, 3) == 0 && CardPips(true, 75, 125) == 0);
-  static_assert(CardPips(false, 1, kMaxPips + 1) == 0 && CardPips(false, 0, 0) == 0);
-  static_assert(CardPips(false, 0, 3) == 3 && CardPips(false, 4, 4) == 4);
+  static_assert(CardPips(false, 1, kMaxPips + 1).count == 0 && CardPips(false, 0, 0).count == 0);
+  static_assert(CardPips(false, 0, 3).count == 3 && CardPips(false, 4, 4).earned == 4);
   for (int32_t total = 1; total <= kMaxPips; ++total) {
     for (const float width : {kPipWidth, 74.f, 164.f}) {
       const auto cells = Arrange(cards, true, false, 0, false, width);
