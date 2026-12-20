@@ -22,6 +22,34 @@ struct Layout {
   float height;
 };
 
+struct GroupLines {
+  Cell divider, rail, upper_left, upper_right, lower_left, lower_right;
+};
+
+constexpr GroupLines ArrangeGroupLines(const Layout& cells, bool first, bool last, bool divider)
+{
+  const auto& clock = cells.timer;
+  const float left  = first ? 10 : kGroupTitleX;
+  const float start = first ? cells.type.y + cells.type.height + 2 : 0;
+  const float end   = last ? cells.height - clock.height - 6 : cells.height;
+  GroupLines  lines{};
+  if (divider)
+    lines.divider = {left, 0, kWidth - 10 - left, 1};
+  if (!first || !last)
+    lines.rail = {cells.type.x + (cells.type.width - 1) / 2, start, 1, end - start};
+  if (clock.height > 0) {
+    // Leave the rail uninterrupted when one type spans more than one countdown.
+    const float x     = last ? 10 : kGroupTitleX;
+    const float y     = clock.y + clock.height / 2;
+    const float right = clock.x + clock.width;
+    lines.upper_left  = {x, y - 3, clock.x - x, 2};
+    lines.upper_right = {right, y - 3, kWidth - 10 - right, 2};
+    lines.lower_left  = {x, y + 2, clock.x - x, 1};
+    lines.lower_right = {right, y + 2, kWidth - 10 - right, 1};
+  }
+  return lines;
+}
+
 constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t daily_target = 0,
                          bool group_timer = true)
 {

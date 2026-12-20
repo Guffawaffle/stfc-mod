@@ -164,6 +164,22 @@ static void CheckTrackerLayouts(int32_t daily_target)
           assert(plain.count.x + plain.count.width + 4 == plain.points.x && plain.points.width >= 100);
           if (daily_target >= 1'000'000'000)
             assert(plain.count.width >= 164);
+          const auto run = ArrangeGroupLines(layout, true, false, false);
+          assert(run.rail.x * 2 + run.rail.width == layout.type.x * 2 + layout.type.width);
+          assert(run.rail.y + run.rail.height == layout.height);
+          assert(run.upper_left.x == kGroupTitleX && run.lower_left.x == kGroupTitleX);
+          const auto solo = ArrangeGroupLines(layout, true, true, false);
+          assert(solo.rail.width == 0 && solo.upper_left.x == 10 && solo.lower_left.x == 10);
+          for (const auto& bars : {run, solo}) {
+            assert(bars.upper_left.y >= layout.timer.y && bars.lower_left.y + bars.lower_left.height <= layout.height);
+            assert(bars.upper_left.y + bars.upper_left.height < bars.lower_left.y);
+            assert(bars.upper_left.x + bars.upper_left.width == layout.timer.x);
+            assert(bars.upper_right.x == layout.timer.x + layout.timer.width);
+            assert(bars.upper_right.y == bars.upper_left.y && bars.lower_right.y == bars.lower_left.y);
+          }
+          const auto untimed = ArrangeGroupLines(plain, false, true, true);
+          assert(untimed.upper_left.width == 0 && untimed.lower_left.width == 0 && untimed.upper_right.width == 0
+                 && untimed.lower_right.width == 0);
         }
         if (wrap)
           assert(layout.height > single.height && layout.title.height > single.title.height);

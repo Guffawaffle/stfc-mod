@@ -384,7 +384,7 @@ private:
 
   struct Line {
     il2cpp::GcHandle object, badge;
-    il2cpp::GcHandle        divider, rail, clock_left, clock_right;
+    il2cpp::GcHandle        divider, rail, upper_left, upper_right, lower_left, lower_right;
     event_follow::GroupLine group{};
     DetailsTarget    details;
     Label            type, title, count, points, timer;
@@ -507,7 +507,7 @@ private:
     return true;
   }
 
-  static bool PlaceGroup(const Line& line, Cell clock, float row_height)
+  static bool PlaceGroup(const Line& line, const Layout& cells)
   {
     const auto place = [](const il2cpp::GcHandle& handle, Cell cell) {
       auto* rect = handle.Get<unity::RectTransform>();
@@ -517,17 +517,10 @@ private:
       return true;
     };
     const auto& group = line.group;
-    const float left  = group.first ? 10 : kGroupTitleX;
-    const float start = group.first ? 27 : 0;
-    // Leave the type column connected when a countdown falls inside a run of the same type.
-    const float end        = group.last ? row_height - 6 : row_height + clock.height;
-    const float clock_left = group.last ? 10 : kGroupTitleX;
-    const float y          = clock.y + clock.height / 2;
-    const float width      = clock.x - 10;
-    return place(line.divider, group.divider ? Cell{left, 0, kWidth - 10 - left, 1} : Cell{})
-           && place(line.rail, group.first && group.last ? Cell{} : Cell{26, start, 1, end - start})
-           && place(line.clock_left, group.timer ? Cell{clock_left, y, clock.x - clock_left, 1} : Cell{})
-           && place(line.clock_right, group.timer ? Cell{kWidth - 10 - width, y, width, 1} : Cell{});
+    const auto  marks = ArrangeGroupLines(cells, group.first, group.last, group.divider);
+    return place(line.divider, marks.divider) && place(line.rail, marks.rail)
+           && place(line.upper_left, marks.upper_left) && place(line.upper_right, marks.upper_right)
+           && place(line.lower_left, marks.lower_left) && place(line.lower_right, marks.lower_right);
   }
 
   // The drawer and its timer and buff panels share the same canvas scale. Both panels use
@@ -589,7 +582,7 @@ private:
         }
         // A shared countdown belongs to the whole group. Leave it outside the row's modified-click hit area.
         const float row_height = cells.height - (style_ == Style::kGrouped ? cells.timer.height : 0);
-        if (style_ == Style::kGrouped && !PlaceGroup(line, cells.timer, row_height))
+        if (style_ == Style::kGrouped && !PlaceGroup(line, cells))
           return false;
         row->Place({0, 1}, {0, 1}, {0, 1}, {kWidth, row_height}, {0, -offset});
         offset += cells.height;
@@ -669,17 +662,20 @@ private:
     const bool slim     = style_ == Style::kSlim;
     const bool grouped  = style_ == Style::kGrouped;
     if (grouped) {
+      auto accent = colors_.footer;
+      accent.a *= 0.72f;
       if (!Decoration(rect, "Divider", colors_.divider, nullptr, {}, &line.divider)
           || !Decoration(rect, "TypeLine", colors_.border, nullptr, {}, &line.rail)
-          || !Decoration(rect, "ClockLeft", colors_.border, nullptr, {}, &line.clock_left)
-          || !Decoration(rect, "ClockRight", colors_.border, nullptr, {}, &line.clock_right))
+          || !Decoration(rect, "ClockUpperLeft", accent, nullptr, {}, &line.upper_left)
+          || !Decoration(rect, "ClockUpperRight", accent, nullptr, {}, &line.upper_right)
+          || !Decoration(rect, "ClockLowerLeft", colors_.border, nullptr, {}, &line.lower_left)
+          || !Decoration(rect, "ClockLowerRight", colors_.border, nullptr, {}, &line.lower_right))
         return false;
     } else if (divider && !Decoration(rect, "Divider", colors_.divider, nullptr, {10, 0, kWidth - 20, 1}))
       return false;
     if (detailed && !Decoration(rect, "Badge", colors_.badge, sprite, Arrange(style_, false, false).count, &line.badge))
       return false;
-    return AddLabel(line.type, "Type", rect, font, slim || grouped ? 14 : 16,
-                    detailed || grouped ? Align::Left : Align::Center)
+    return AddLabel(line.type, "Type", rect, font, slim || grouped ? 14 : 16, detailed ? Align::Left : Align::Center)
            && AddLabel(line.title, "Event", rect, font,
                        slim      ? 16
                        : grouped ? 17
