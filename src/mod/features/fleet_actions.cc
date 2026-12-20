@@ -328,14 +328,13 @@ WaveInput HandleWaveDefense(NavigationInteractionUIViewController* navigation, b
   if (!viewer)
     return WaveInput::None;
 
-  // The probe only needs to know whether a saved target press must stop.
-  if (!press)
-    return WaveInput::Consumed;
   if (!unity::Alive(viewer) || !viewer->isActiveAndEnabled())
     return WaveInput::Hidden;
   auto* parent = ControllerShown(viewer->visibilityController()) ? viewer->Parent() : nullptr;
   if (!parent || !parent->IsShowing())
     return WaveInput::Hidden;
+  if (!press)
+    return WaveInput::Consumed;
   auto*       poi     = loader->activePOI();
   const auto  current = navigation->TryContext();
   const auto& api     = binding::Native();
@@ -360,11 +359,16 @@ WaveInput HandleWaveDefense(bool press)
     if (current && unity::Alive(current.value))
       return HandleWaveDefense(current.value, press);
   }
-  // Never click a guessed controller. A possible Wave selection still blocks a press on an old target.
-  for (auto* nav : unity::Instances<NavigationInteractionUIViewController>())
-    if (HandleWaveDefense(nav, false) != WaveInput::None)
-      return WaveInput::Consumed;
-  return WaveInput::None;
+  // Never click a guessed controller. Any visible card or Join takes precedence over hidden cards.
+  auto result = WaveInput::None;
+  for (auto* nav : unity::Instances<NavigationInteractionUIViewController>()) {
+    const auto wave = HandleWaveDefense(nav, false);
+    if (wave == WaveInput::Consumed)
+      return wave;
+    if (wave == WaveInput::Hidden)
+      result = wave;
+  }
+  return result;
 }
 
 bool OnlyFleetTarget(PreScanTargetWidget* viewer)

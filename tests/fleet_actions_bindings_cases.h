@@ -904,9 +904,18 @@ void FleetNativeCases()
   ActOnSelectedFleet({.primary = true, .queue = true, .recall_cancel = true});
   Require(fleet_guard_cancels == 2 && wave_presses == 4 && !pending_replay,
           "a hidden Wave selection cannot swallow an explicit Cancel Warp");
-  native_loader.viewer  = &native_scan;
+  fleet_native_widgets[&navigation.klass].push_back(&dormant.header);
+  const auto before_cancel = fleet_guard_enqueues;
+  ActOnSelectedFleet({.primary = true, .queue = true, .recall_cancel = true});
+  Require(fleet_guard_cancels == 3 && wave_presses == 4 && fleet_guard_enqueues == before_cancel && !pending_replay,
+          "Cancel Warp still works with a hidden Wave card and an extra dormant controller");
   wave_visibility.state = VisibilityState::Visible;
-  fleet_native_state    = FleetState::IdleInSpace;
+  ActOnSelectedFleet({.primary = true, .queue = true, .recall_cancel = true});
+  Require(fleet_guard_cancels == 3 && wave_presses == 4 && fleet_guard_enqueues == before_cancel && !pending_replay,
+          "a visible Wave selection with no resolved owner blocks both Cancel Warp and target actions");
+  fleet_native_widgets[&navigation.klass].pop_back();
+  native_loader.viewer = &native_scan;
+  fleet_native_state   = FleetState::IdleInSpace;
   defer(shared);
   ++input_frame;
   next_frame(0, 0, "a late retry expires even when dispatch was skipped");
