@@ -27,6 +27,7 @@
 #include "settings/text_entry.h"
 #include "text.h"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
@@ -614,6 +615,17 @@ int main()
   auto* auto_update = Find<BooleanSetting>(catalog, "ui.check_for_mod_updates");
   Check(auto_update && auto_update->default_value() == false && !auto_update->Observe().state.known(),
         "automatic update checks default off and require an eligible package");
+  {
+    std::vector<std::string_view> categories;
+    for (const auto& page : catalog.RegisteredPages())
+      if (page.parent == "community_mod.settings")
+        categories.push_back(page.label);
+    Check(categories.size() >= 5 && categories.front() == "Updates"
+              && std::is_sorted(categories.begin() + 1, categories.end() - 3)
+              && categories[categories.size() - 3] == "Advanced & Configuration"
+              && categories[categories.size() - 2] == "Diagnostics" && categories.back() == "Defaults & Help",
+          "Mod Settings puts Updates first, then alphabetical categories, then configuration, diagnostics and help");
+  }
   const auto& update_pages = catalog.RegisteredPages();
   const auto  update_page  = std::ranges::find(update_pages, "community_mod.updates", &PageCatalog::Page::id);
   const auto  update_more  = std::ranges::find(update_pages, "community_mod.updates.more", &PageCatalog::Page::id);

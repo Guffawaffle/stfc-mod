@@ -523,26 +523,27 @@ void RegisterConfigSettings(PageCatalog& catalog)
   if (!models.empty())
     return;
   constexpr auto root = "community_mod.settings";
+  // Root categories follow registration order. Pin Updates first and keep support pages after the A-Z list.
   for (const auto& [id, label] :
-       std::initializer_list<std::pair<const char*, const char*>>{{"controls", "Controls"},
-                                                                  {"shortcuts", "Shortcuts"},
+       std::initializer_list<std::pair<const char*, const char*>>{{"updates", "Updates"},
                                                                   {"camera", "Camera"},
-                                                                  {"interface", "Interface & Scale"},
-                                                                  {"streamer", "Streamer Mode"},
-                                                                  {"travel", "Map & Travel"},
-                                                                  {"previews", "Previews & Cargo"},
-                                                                  {"claims", "Claims & Confirmations"},
-                                                                  {"officers", "Officers & Ships"},
-                                                                  {"search", "Search & Filters"},
                                                                   {"chat", "Chat"},
-                                                                  {"notifications", "Notifications"},
-                                                                  {"hud", "HUD Buttons"},
+                                                                  {"claims", "Claims & Confirmations"},
+                                                                  {"controls", "Controls"},
                                                                   {"labels", "Fleet Labels"},
+                                                                  {"galaxy", "Galaxy Labels"},
+                                                                  {"hud", "HUD Buttons"},
+                                                                  {"interface", "Interface & Scale"},
                                                                   {"loading", "Loading Screens"},
+                                                                  {"travel", "Map & Travel"},
+                                                                  {"notifications", "Notifications"},
+                                                                  {"officers", "Officers & Ships"},
+                                                                  {"previews", "Previews & Cargo"},
+                                                                  {"search", "Search & Filters"},
+                                                                  {"shortcuts", "Shortcuts"},
+                                                                  {"streamer", "Streamer Mode"},
                                                                   {"advanced", "Advanced & Configuration"},
-                                                                  {"diagnostics", "Diagnostics"},
-                                                                  {"updates", "Updates"},
-                                                                  {"galaxy", "Galaxy Labels"}})
+                                                                  {"diagnostics", "Diagnostics"}})
     catalog.AddPage(std::string("community_mod.") + id, label, root);
   catalog.AddPage("community_mod.notifications.hidden", "Hidden Banners", "community_mod.notifications");
 #if _WIN32
