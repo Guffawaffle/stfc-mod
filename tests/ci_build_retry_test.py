@@ -7,6 +7,7 @@ import runpy
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -197,6 +198,49 @@ class BuildRetryTests(unittest.TestCase):
 
 
 class ProgressTests(unittest.TestCase):
+    def test_summary_reaches_actions_without_copying_arbitrary_output(self):
+        tree = (b"Build Summary: 2/2 steps succeeded\n+- compile test Debug native cached 33ms\n"
+                b"+- compile exe private-name Debug native success 2s\n")
+        attempts = iter([(b"", 0), (tree, 0)])
+        output, notes = io.BytesIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "summary"
+            with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(path)):
+                status = API["run_with_prefetch"](
+                    ["zig", "build", "test-mod", "--summary", "all"],
+                    popen=lambda command, **kw: FixtureProcess(*next(attempts), stdout=kw["stdout"]),
+                    output=output, notes=notes,
+                )
+            self.assertEqual((status, output.getvalue()), (0, tree))
+            self.assertEqual(path.read_text(encoding="utf-8"), "**Zig tests** — 1/2 host compile steps cached.\n")
+            self.assertIn("1/2 host compile steps cached", notes.getvalue())
+
+    def test_compile_summary_handles_default_test_names_and_terminal_tree(self):
+        summary = API["CompileSummary"]()
+        summary.feed(b"Build Summary: 4/4 steps succeeded\n"
+                     b"\x1b(0x\x1b(B  \x1b(0tq\x1b(B compile test Debug native success 2s\n"
+                     b"\x1b(0mq\x1b(B compile test debug native cached 33ms\n"
+                     b"+- compile test named Debug x86_64-macos.14.6 success 2s\n"
+                     b"+- compile exe tool Debug native cached 3ms\n")
+        self.assertEqual(summary.describe(), "0/1 target compile steps cached, 2/3 host compile steps cached")
+
+    def test_compile_summary_counts_steps_not_graph_edges(self):
+        summary = API["CompileSummary"]()
+        data = (b"compile lib early fast native cached\nBuild Summary: 21/21 steps succeeded\r\n"
+                b"|  +- compile lib mods ReleaseFast x86_64-macos.14.6 success 15m MaxRSS:1G\r\n"
+                b"|  +- compile lib mods ReleaseFast x86_64-macos.14.6 (+19 more reused dependencies)\n"
+                b"|     +- compile exe tools Debug native cached 4ms\n"
+                b"+- compile lib spud fast x86_64-macos.14.6 (reused)\n"
+                b"+- compile lib spud fast x86_64-macos.14.6 \x1b[32mcached\x1b[0m 20ms\n")
+        for offset in range(0, len(data), 7):
+            summary.feed(data[offset:offset + 7])
+        self.assertEqual(summary.describe(), "1/2 target compile steps cached, 1/1 host compile steps cached, "
+                                             "mods compiled in 15m")
+        summary.feed(b"x" * (600 * 1024))
+        self.assertEqual(summary.describe(), "")
+        summary.feed(b"Build Summary: 1/1 steps succeeded\n+- compile lib mods fast aarch64-macos cached 15ms\n")
+        self.assertEqual(summary.describe(), "1/1 target compile steps cached, mods cached in 15ms")
+
     def test_summary_only_counts_this_build_tree_and_omits_private_names(self):
         snapshot = """8 7 85.5 /toolchain/clang
                       6 1 1.5 zig

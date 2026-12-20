@@ -67,6 +67,43 @@ def relay(stream, output, diagnostics=None):
             diagnostics.feed(chunk)
 
 
+class CompileSummary:
+    """Read only explicit compile results from the final Zig --summary all tree."""
+    def __init__(self):
+        self.tail = bytearray()
+
+    def feed(self, chunk):
+        self.tail.extend(chunk)
+        # The summary comes last. Ignore an unrecognized or truncated summary.
+        del self.tail[:-512 * 1024]
+
+    def describe(self):
+        clean = re.sub(rb"\x1b\[[0-9;]*m", b"", self.tail)
+        _, marker, tree = clean.rpartition(b"Build Summary: ")
+        if not marker or not re.match(rb"\d+/\d+ steps succeeded", tree):
+            return ""
+        counts = {"target": [], "host": []}
+        mods = ""
+        # Zig can draw the tree with terminal line graphics. Default test steps omit the name.
+        tree = re.sub(rb"\x1b\(0(?:[mt]q|x)\x1b\(B", b"|", tree)
+        # Repeated graph references such as "(reused)" do not represent extra cache hits.
+        for name, target, result, elapsed in re.findall(
+            rb"^[ |+\-\t]*compile[ \t]+(?:lib|exe|obj|test)(?:[ \t]+(\S+))?[ \t]+\S+[ \t]+(\S+)"
+            rb"[ \t]+(cached|success)\b(?:[ \t]+(\d+(?:[num]s|s|m))\b)?",
+            tree, flags=re.MULTILINE,
+        ):
+            group = "host" if target == b"native" else "target"
+            counts[group].append(result == b"cached")
+            if name == b"mods":
+                mods = "mods " + ("cached" if result == b"cached" else "compiled")
+                if elapsed:
+                    mods += f" in {elapsed.decode('ascii')}"
+        parts = [f"{sum(hits)}/{len(hits)} {group} compile steps cached" for group, hits in counts.items() if hits]
+        if mods:
+            parts.append(mods)
+        return ", ".join(parts)
+
+
 def summarize_tools(snapshot, root):
     """Summarize only the running build tree. Never print paths, arguments or unknown names."""
     children, processes = {}, {}
@@ -255,8 +292,17 @@ def run_with_prefetch(command, *, timeout=FETCH_TIMEOUT, popen=subprocess.Popen,
         return status
     phase = "Zig tests" if len(command) > 2 and command[2].startswith("test-") else "Zig build"
     note(notes, f"dependencies ready in {ready - start:.1f}s. Starting {phase}.")
-    status = stream_attempt(command, popen, output, progress=(notes, phase, ready))
+    summary = CompileSummary() if ("--summary", "all") in zip(command, command[1:]) else None
+    status = stream_attempt(command, popen, output, diagnostics=summary, progress=(notes, phase, ready))
     note(notes, f"{phase} finished in {time.monotonic() - ready:.1f}s (exit {status}).")
+    if status == 0 and summary and (report := summary.describe()):
+        note(notes, report)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            try:
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output_file:
+                    print(f"**{phase}** — {report}.", file=output_file)
+            except OSError:
+                pass
     return status
 
 
