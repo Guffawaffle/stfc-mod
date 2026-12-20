@@ -91,11 +91,12 @@ struct ScheduleReading {
 };
 
 struct Deadlines {
-  std::optional<Clock::time_point> scoring, claim;
+  std::optional<Clock::time_point> scoring, expiry;
   ScheduleReading                  reading{};
 
+  // Schedule expiry bounds the lifetime of a Ready row. The game can stop accepting claims earlier.
   std::optional<Clock::time_point> VisibleUntil(FinalReward reward) const
-  { return reward == FinalReward::Ready && claim ? claim : scoring; }
+  { return reward == FinalReward::Ready && expiry ? expiry : scoring; }
 };
 
 struct MapRow {
@@ -105,7 +106,7 @@ struct MapRow {
   std::string_view                 type    = "—"; // TrackLabel literals only.
   int32_t                          reached = 0, total = 0;
   int64_t                          points_to_next = 0;
-  std::optional<Clock::time_point> scoring_deadline{}, claim_deadline{};
+  std::optional<Clock::time_point> scoring_deadline{}, schedule_expiry{};
   int64_t                          details_id = 0; // Signed native EventId for this row's shortcuts. Never persisted.
   bool                             operator==(const MapRow&) const = default;
 };
@@ -122,11 +123,11 @@ inline MapRow MakeRow(std::string title, std::string_view type, std::string prog
           standing.total,
           standing.points_to_next,
           deadlines.scoring,
-          deadlines.claim,
+          deadlines.expiry,
           details_id};
 }
 
-enum class TimerKind { None, Scoring, Claim, Reset };
+enum class TimerKind { None, Scoring, Reset };
 
 struct Countdown {
   TimerKind kind                               = TimerKind::None;
@@ -141,16 +142,12 @@ inline int64_t SecondsUntil(std::optional<Clock::time_point> deadline, Clock::ti
   return std::chrono::ceil<std::chrono::seconds>(*deadline - now).count();
 }
 
-// Ready extends visibility through the claim window, but scoring keeps its countdown until it ends.
+// Keep Ready visible after scoring without presenting the schedule expiry as a claim deadline.
 inline Countdown CountdownFor(const MapRow& row, Clock::time_point now)
 {
   const bool reset = row.type == "DAILY" || row.type == "AT";
   if (const auto scoring = SecondsUntil(row.scoring_deadline, now))
     return {reset ? TimerKind::Reset : TimerKind::Scoring, scoring};
-  if (!reset && row.reward == FinalReward::Ready) {
-    if (const auto claim = SecondsUntil(row.claim_deadline, now))
-      return {TimerKind::Claim, claim};
-  }
   return {};
 }
 
@@ -171,9 +168,7 @@ inline std::string CountdownText(Countdown timer, bool detailed)
 {
   auto text = FormatRemaining(timer.seconds);
   if (detailed && !text.empty())
-    text.insert(0, timer.kind == TimerKind::Claim   ? "Claim ends in "
-                   : timer.kind == TimerKind::Reset ? "Resets in "
-                                                    : "Ends in ");
+    text.insert(0, timer.kind == TimerKind::Reset ? "Resets in " : "Ends in ");
   return text;
 }
 
@@ -186,14 +181,13 @@ struct Round {
   bool                   daily_requested = false;
   ScheduleReading        reading{};
 
-  // Once known, a round's signed ID must survive refreshes through the claim window.
+  // Once known, a round's signed ID must survive refreshes after scoring ends.
   bool ConflictsWith(int64_t observed_start, int64_t observed_id) const
   { return start == observed_start && row.details_id && row.details_id != observed_id; }
 
-  // A batched final score can arrive after scoring ends. Keep the identity through the game's
-  // claim window without showing an unfinished row past its scoring deadline.
+  // Keep the round until schedule expiry for late scores without displaying unfinished rows past scoring.
   bool Expired(Clock::time_point now) const
-  { return expires <= now && (!row.claim_deadline || *row.claim_deadline <= now); }
+  { return expires <= now && (!row.schedule_expiry || *row.schedule_expiry <= now); }
 };
 
 // Diagnostics only. Compare native deadlines, never the continuously changing seconds left.
@@ -235,15 +229,13 @@ struct TimerLog {
       const auto selected = CountdownFor(row, now).kind;
       if (selected == TimerKind::Scoring)
         next = std::min(next, *row.scoring_deadline);
-      if (selected == TimerKind::Claim)
-        next = std::min(next, *row.claim_deadline);
       const Sample sample{row.end,
                           round.reading.expire_ticks,
                           row.reached,
                           row.total,
                           row.reward,
                           selected,
-                          round.reading.expire_ticks < 0 && row.claim_deadline.has_value()};
+                          round.reading.expire_ticks < 0 && row.schedule_expiry.has_value()};
       current.emplace(token, sample);
       const auto old = last.find(token);
       if (old == last.end() || old->second != sample)
@@ -354,8 +346,8 @@ struct Observation {
     if (previous.start != start || previous.Expired(now))
       return;
     const auto& row = previous.row;
-    if (expiry_unavailable && row.end == end && row.claim_deadline && *row.claim_deadline > now)
-      deadlines.claim = row.claim_deadline;
+    if (expiry_unavailable && row.end == end && row.schedule_expiry && *row.schedule_expiry > now)
+      deadlines.expiry = row.schedule_expiry;
     if (row.reward == FinalReward::Claimed
         || (row.reward == FinalReward::Ready && (reward == FinalReward::Unknown || reward == FinalReward::Pending))) {
       reward   = row.reward;

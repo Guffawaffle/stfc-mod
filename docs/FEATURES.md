@@ -109,10 +109,10 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   to return to follow order. **Maximum days remaining** limits the tracker to events ending within that many days.
   Zero shows all durations. An event enters the window automatically, even if the score hasn't changed.
   **Ready to Claim** stays visible in green when a final reward is available, even outside the window.
-  The countdown still shows how long you have to score. Once scoring ends, it switches to the time left
-  to claim an outstanding reward if the game supplies a later expiry. **Slim** hides the timer on ready rows.
-  To compare both deadlines, turn on **Mod Settings → Diagnostics → Log event timers**.
-  This writes the current timers for followed milestone events and subsequent changes to `community_patch.log`.
+  **Compact** and **Detailed** keep the countdown until scoring ends. If the reward is still available, you see
+  **Ready to Claim** without a timer. **Slim** always hides the timer on ready rows.
+  **Mod Settings → Diagnostics → Log event timers** records scoring and schedule expiry for followed
+  milestone events in `community_patch.log`. Rewards can stop being claimable before the schedule expires.
   **Auto-hide completed tracked events** hides a round once the game confirms collection. It stays checked
   for the next round. Manage event follows in the drawer and daily follows on their individual rows.
   You can also check **Follow** on a completed task while its event is active. **Add All SMS**, **Add All AMS**

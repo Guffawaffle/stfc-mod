@@ -583,11 +583,11 @@ struct EventTracker {
     for (auto& event : events) {
       if (event.id != id || event.start != start)
         continue;
-      // Hide immediately. Until the claim window closes, late notifications still need this exact occurrence.
-      event.expires            = EventClock::now();
-      event.row.reward         = reward;
-      event.row.claim_deadline = deadlines.claim;
-      event.reading            = deadlines.reading;
+      // Hide immediately. Late notifications still need this exact occurrence until schedule expiry.
+      event.expires             = EventClock::now();
+      event.row.reward          = reward;
+      event.row.schedule_expiry = deadlines.expiry;
+      event.reading             = deadlines.reading;
       InvalidateRounds();
       return;
     }
@@ -651,7 +651,7 @@ event_follow::Observation TrackerObservation(EventModel* event, EventSchedule* s
   const auto expiry        = schedule->TryExpireTime();
   result.deadlines.reading = {now, expiry ? expiry.value.Ticks() : -1};
   if (expiry && expiry.value.Ticks() > end)
-    result.deadlines.claim = EventExpiry(start, expiry.value.Ticks(), now, current);
+    result.deadlines.expiry = EventExpiry(start, expiry.value.Ticks(), now, current);
   if (previous)
     result.Reconcile(*previous, start, end, current, !expiry);
   return result;
@@ -731,7 +731,7 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
     if (found->reading.expire_ticks != deadlines.reading.expire_ticks)
       tracker.timers.Invalidate();
     found->reading = deadlines.reading;
-    // The caption can stay unchanged when the final tier count or a claim deadline becomes available.
+    // The caption can stay unchanged when the final tier count or schedule expiry becomes available.
     auto row = event_follow::MakeRow(found->row.title, found->row.type, TrackerProgress(progress, reward),
                                      end.value.Ticks(), reward, progress, deadlines, details_id);
     if (found->row != row || found->expires != *expires) {
@@ -1581,12 +1581,12 @@ struct TrackerStartup {
       ++counts.existing;
       if (reward == FinalReward::Ready || reward == FinalReward::Claimed) {
         tracker.Seen(saved);
-        previous->row.reward         = reward;
-        previous->row.progress       = TrackerProgress(progress, reward);
+        previous->row.reward           = reward;
+        previous->row.progress         = TrackerProgress(progress, reward);
         previous->row.scoring_deadline = deadlines.scoring;
-        previous->row.claim_deadline = deadlines.claim;
+        previous->row.schedule_expiry  = deadlines.expiry;
         previous->reading              = deadlines.reading;
-        previous->expires            = *expires;
+        previous->expires              = *expires;
         tracker.InvalidateRounds();
       }
       return;
@@ -1932,16 +1932,14 @@ void LogEventTimers(EventTracker& tracker, EventClock::time_point now)
                                : sample.reward == FinalReward::Claimed ? "claimed"
                                : sample.reward == FinalReward::Pending ? "pending"
                                                                        : "unknown";
-        const char* selected = sample.selected == TimerKind::Scoring ? "scoring"
-                               : sample.selected == TimerKind::Claim ? "expiry"
-                                                                     : "none";
+        const char* selected = sample.selected == TimerKind::Scoring ? "scoring" : "none";
         const auto  seconds  = [now](const auto& deadline) {
           return deadline ? event_follow::SecondsUntil(deadline, now) : -1;
         };
         spdlog::info("[EventTracker] clock event={:016x} type={} tiers={}/{} reward={} sample_server_ticks={} "
-                     "end_ticks={} expire_ticks={} scoring_s={} claim_s={} retained={} selected={}",
+                     "end_ticks={} expire_ticks={} scoring_s={} expiry_s={} retained={} selected={}",
                      token, round.row.type, sample.reached, sample.total, state, round.reading.server_ticks, sample.end,
-                     sample.expiry, seconds(round.row.scoring_deadline), seconds(round.row.claim_deadline),
+                     sample.expiry, seconds(round.row.scoring_deadline), seconds(round.row.schedule_expiry),
                      sample.retained, selected);
       });
 }
