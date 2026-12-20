@@ -100,11 +100,21 @@ jobs:
           }
       - name: Restore Windows Profiles packages
         id: xmake_cache
-        if: steps.xmake_cache_path.outputs.toolchain != ''
+        if: needs.scope.outputs.mode == 'native' && steps.xmake_cache_path.outputs.toolchain != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.xmake_cache_path.outputs.path }}
           key: stfc-profiles-xmake-v1-${{ runner.arch }}-${{ env.XMAKE_VERSION }}-${{ steps.xmake_cache_path.outputs.toolchain }}-${{ hashFiles('build.zig.zon', 'zig/profiles.zig') }}
+      - name: Report restored Windows Profiles packages
+        id: xmake_size
+        if: needs.scope.outputs.mode == 'native' && steps.xmake_cache.outputs.cache-primary-key != ''
+        shell: pwsh
+        env:
+          CACHE_PATH: ${{ steps.xmake_cache_path.outputs.path }}
+          CACHE_EXACT: ${{ steps.xmake_cache.outputs.cache-hit }}
+          CACHE_MATCHED: ${{ steps.xmake_cache.outputs.cache-matched-key != '' }}
+          CACHE_PROFILES: "true"
+        run: python scripts/ci-build-cache.py
       - name: Stamp commit hash
         if: needs.scope.outputs.mode == 'native'
         run: python scripts/stamp-version-hash.py "${{ github.sha }}"
@@ -215,20 +225,25 @@ jobs:
           name: stfc-community-mod-profiles-windows
           path: profiles-windows
           if-no-files-found: error
-      - name: Save Windows Profiles packages
-        if: steps.xmake_cache.outputs.cache-primary-key != '' && steps.xmake_cache.outputs.cache-hit != 'true'
+      - name: Report and save Windows Profiles packages
+        if: needs.scope.outputs.mode == 'native' && steps.xmake_cache.outputs.cache-primary-key != ''
         uses: ./.github/actions/save-bounded-build-cache
         with:
           path: ${{ steps.xmake_cache_path.outputs.path }}
           key: ${{ steps.xmake_cache.outputs.cache-primary-key }}
+          cache-hit: ${{ steps.xmake_cache.outputs.cache-hit }}
+          start-bytes: ${{ steps.xmake_size.outputs.bytes }}
+          profiles: "true"
           limit-mib: "256"
-      - name: Save Zig build cache
-        if: needs.scope.outputs.mode == 'native' && steps.zig_cache.outputs.cache-hit != 'true'
+      - name: Report and save Zig build cache
+        if: needs.scope.outputs.mode == 'native' && steps.zig_cache.outputs.cache-key != ''
         uses: ./.github/actions/save-bounded-build-cache
         with:
           path: .zig-cache
           key: ${{ steps.zig_cache.outputs.cache-key }}
-          limit-mib: "8192"
+          cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
+          start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
+          limit-mib: "16384"
 
   cross-win:
     needs: scope
@@ -249,13 +264,15 @@ jobs:
           # The bundled Profiles archive producer needs native Windows XMake/MSVC.
           python3 scripts/ci-build-retry.py --prefetch -- zig build install build-tests -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast -Dtest-optimize=Debug -Dprofiles=false
           python3 scripts/verify-windows-binary.py
-      - name: Save Zig build cache
-        if: steps.zig_cache.outputs.cache-hit != 'true'
+      - name: Report and save Zig build cache
+        if: steps.zig_cache.outputs.cache-key != ''
         uses: ./.github/actions/save-bounded-build-cache
         with:
           path: .zig-cache
           key: ${{ steps.zig_cache.outputs.cache-key }}
-          limit-mib: "4096"
+          cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
+          start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
+          limit-mib: "8192"
 
   # The native fixtures need no SDK, so they run on Linux too, where they are cheapest.
   test-linux:
@@ -275,13 +292,15 @@ jobs:
           python3 -m unittest discover -s tests -p mac_build_identity_test.py
           python3 -m unittest discover -s tests -p mac_release_context_test.py
           python3 -m unittest discover -s tests -p update_release_index_test.py
-      - name: Save Zig build cache
-        if: steps.zig_cache.outputs.cache-hit != 'true'
+      - name: Report and save Zig build cache
+        if: steps.zig_cache.outputs.cache-key != ''
         uses: ./.github/actions/save-bounded-build-cache
         with:
           path: .zig-cache
           key: ${{ steps.zig_cache.outputs.cache-key }}
-          limit-mib: "4096"
+          cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
+          start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
+          limit-mib: "8192"
 
   build-mac:
     needs: scope
@@ -379,13 +398,15 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
-      - name: Save Zig build cache
-        if: needs.scope.outputs.mode == 'native' && steps.zig_cache.outputs.cache-hit != 'true'
+      - name: Report and save Zig build cache
+        if: needs.scope.outputs.mode == 'native' && steps.zig_cache.outputs.cache-key != ''
         uses: ./.github/actions/save-bounded-build-cache
         with:
           path: .zig-cache
           key: ${{ steps.zig_cache.outputs.cache-key }}
-          limit-mib: "4096"
+          cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
+          start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
+          limit-mib: "8192"
 
   attest-win:
     name: attest-win

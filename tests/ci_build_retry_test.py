@@ -7,7 +7,9 @@ import runpy
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ci-build-retry.py"
@@ -193,6 +195,157 @@ class BuildRetryTests(unittest.TestCase):
             capture_output=True,
         )
         self.assertEqual(result.returncode, 0xC000013A)
+
+
+class ProgressTests(unittest.TestCase):
+    def test_summary_reaches_actions_without_copying_arbitrary_output(self):
+        tree = (b"Build Summary: 2/2 steps succeeded\n+- compile test Debug native cached 33ms\n"
+                b"+- compile exe private-name Debug native success 2s\n")
+        attempts = iter([(b"", 0), (tree, 0)])
+        output, notes = io.BytesIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "summary"
+            with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(path)):
+                status = API["run_with_prefetch"](
+                    ["zig", "build", "test-mod", "--summary", "all"],
+                    popen=lambda command, **kw: FixtureProcess(*next(attempts), stdout=kw["stdout"]),
+                    output=output, notes=notes,
+                )
+            self.assertEqual((status, output.getvalue()), (0, tree))
+            self.assertEqual(path.read_text(encoding="utf-8"), "**Zig tests** — 1/2 host compile steps cached.\n")
+            self.assertIn("1/2 host compile steps cached", notes.getvalue())
+
+    def test_compile_summary_handles_default_test_names_and_terminal_tree(self):
+        summary = API["CompileSummary"]()
+        summary.feed(b"Build Summary: 4/4 steps succeeded\n"
+                     b"\x1b(0x\x1b(B  \x1b(0tq\x1b(B compile test Debug native success 2s\n"
+                     b"\x1b(0mq\x1b(B compile test debug native cached 33ms\n"
+                     b"+- compile test named Debug x86_64-macos.14.6 success 2s\n"
+                     b"+- compile exe tool Debug native cached 3ms\n")
+        self.assertEqual(summary.describe(), "0/1 target compile steps cached, 2/3 host compile steps cached")
+
+    def test_compile_summary_counts_steps_not_graph_edges(self):
+        summary = API["CompileSummary"]()
+        data = (b"compile lib early fast native cached\nBuild Summary: 21/21 steps succeeded\r\n"
+                b"|  +- compile lib mods ReleaseFast x86_64-macos.14.6 success 15m MaxRSS:1G\r\n"
+                b"|  +- compile lib mods ReleaseFast x86_64-macos.14.6 (+19 more reused dependencies)\n"
+                b"|     +- compile exe tools Debug native cached 4ms\n"
+                b"+- compile lib spud fast x86_64-macos.14.6 (reused)\n"
+                b"+- compile lib spud fast x86_64-macos.14.6 \x1b[32mcached\x1b[0m 20ms\n")
+        for offset in range(0, len(data), 7):
+            summary.feed(data[offset:offset + 7])
+        self.assertEqual(summary.describe(), "1/2 target compile steps cached, 1/1 host compile steps cached, "
+                                             "mods compiled in 15m")
+        summary.feed(b"x" * (600 * 1024))
+        self.assertEqual(summary.describe(), "")
+        summary.feed(b"Build Summary: 1/1 steps succeeded\n+- compile lib mods fast aarch64-macos cached 15ms\n")
+        self.assertEqual(summary.describe(), "1/1 target compile steps cached, mods cached in 15ms")
+
+    def test_summary_only_counts_this_build_tree_and_omits_private_names(self):
+        snapshot = """8 7 85.5 0:53.20 /toolchain/clang
+                      6 1 1.5 00:00:01 zig
+                      9 1 45.0 00:10:00 swiftc
+                      7 6 20.0 00:00:20 build
+                      10 7 6.0 0:04.80 /Users/runner/private name
+                      11 6 12.0 00:00:08 clang
+                      malformed line"""
+        summarize = API["summarize_tools"]
+        clocks = {}
+        self.assertEqual(summarize(snapshot, 6, clocks),
+                         " | build x1, clang x2, other x1, zig x1 | combined CPU 125.0% | live processes +87.0 CPU seconds")
+        self.assertIn("+0.0 CPU seconds", summarize(snapshot, 6, clocks))
+        self.assertIn("+65.0 CPU seconds", summarize(snapshot.replace("0:53.20", "1:58.20"), 6, clocks))
+        self.assertEqual(summarize(snapshot, 70, clocks), "")
+        self.assertEqual(API["cpu_seconds"]("1-01:02:03"), 90123)
+        self.assertIsNone(API["cpu_seconds"]("?"))
+
+    def test_darwin_padded_process_names(self):
+        snapshot = "1 0 0.0 0:00.00 zig     \n2 1 0.0 0:00.00 build   \n3 2 92.1 0:03.00 zig     \n"
+        self.assertIn("build x1, zig x2", API["summarize_tools"](snapshot, 1, {}))
+
+    def test_cache_heartbeat_counts_top_level_entries_only(self):
+        count = API["output_entries"]
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ZIG_LOCAL_CACHE_DIR=directory):
+            self.assertEqual(count(), 0)
+            target = Path(directory) / "o" / "first"
+            target.mkdir(parents=True)
+            (target / "private-file").touch()
+            (target.parent / "second").mkdir()
+            self.assertEqual(count(), 2)
+            with patch.object(os, "scandir", side_effect=PermissionError):
+                self.assertIsNone(count())
+        with patch.dict(os.environ, ZIG_LOCAL_CACHE_DIR=""):
+            self.assertIsNone(count())
+
+    def test_slow_fetch_announces_wait_without_extending_deadline(self):
+        class Fetch(FixtureProcess):
+            def wait(self, timeout):
+                if not hasattr(self, "waited"):
+                    self.waited = True
+                    raise subprocess.TimeoutExpired("zig", timeout)
+                return self.status
+
+        notes = io.StringIO()
+        with patch.object(API["time"], "monotonic", side_effect=[100, 100, 160]):
+            self.assertEqual(API["wait_for_fetch"](Fetch(b"", 0), 120, notes), 0)
+        self.assertIn("still fetching Zig dependencies (60s of 120s", notes.getvalue())
+
+    def test_prefetch_failure_reports_exit_without_starting_build(self):
+        notes = io.StringIO()
+        status = API["run_with_prefetch"](
+            ["zig", "build", "install"],
+            popen=lambda command, **kw: FixtureProcess(b"error: invalid target", 2, stdout=kw["stdout"]),
+            output=io.BytesIO(), notes=notes,
+        )
+        self.assertEqual(status, 2)
+        self.assertIn("fetch failed after", notes.getvalue())
+        self.assertNotIn("Starting", notes.getvalue())
+
+    def test_quiet_build_reports_live_progress_without_changing_its_result(self):
+        child = None
+
+        def popen(command, **kwargs):
+            nonlocal child
+            if "--fetch=needed" in command:
+                return FixtureProcess(b"ready\n", 0, stdout=kwargs["stdout"])
+            script = ("import os, sys, threading; "
+                      "threading.Timer(5, lambda: os._exit(99)).start(); "
+                      "sys.stdin.buffer.readline(); os.write(1, b'output\\xff'); os._exit(7)")
+            child = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE, **kwargs)
+            return child
+
+        class Notes(io.StringIO):
+            def flush(self):
+                if child and "running for" in self.getvalue() and not child.stdin.closed:
+                    child.stdin.close()
+
+        output, notes = io.BytesIO(), Notes()
+        run = API["run_with_prefetch"]
+        with patch.dict(run.__globals__, PROGRESS_INTERVAL=0.05), \
+                patch.object(subprocess, "check_output", side_effect=subprocess.TimeoutExpired("ps", 3)):
+            status = run(["zig", "build", "install", "--", "private-argument"],
+                         popen=popen, output=output, notes=notes)
+        self.assertEqual((status, output.getvalue()), (7, b"ready\noutput\xff"))
+        messages = notes.getvalue()
+        self.assertIn("dependencies ready in", messages)
+        self.assertIn("Starting Zig build.", messages)
+        self.assertIn("Zig build running for", messages)
+        self.assertIn("Zig build finished in", messages)
+        self.assertTrue(messages.rstrip().endswith("(exit 7)."))
+        self.assertNotIn("private-argument", messages)
+
+    def test_missing_reporter_and_closed_notes_do_not_mask_exit_or_signal(self):
+        for code in (7, -signal.SIGTERM):
+            output, notes = io.BytesIO(), io.StringIO()
+            notes.close()
+            attempts = iter([(b"ready\n", 0), (b"compiler output", code)])
+            with self.subTest(code=code), patch("threading.Thread.start", side_effect=RuntimeError("no threads")):
+                status = API["run_with_prefetch"](
+                    ["zig", "build", "test-mod"],
+                    popen=lambda command, **kw: FixtureProcess(*next(attempts), stdout=kw["stdout"]),
+                    output=output, notes=notes,
+                )
+                self.assertEqual((status, output.getvalue()), (code, b"ready\ncompiler output"))
 
 
 class PrefetchTests(unittest.TestCase):
