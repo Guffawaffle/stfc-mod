@@ -18,6 +18,7 @@ enum class SectionID : int32_t {
   SlideShowDialog                          = -1974142186,
   Tournament_Leaderboard                   = -1944855001,
   Research_LandingPage                     = -1936877406,
+  Alliance_Games_TaskList                  = -1935609687,
   Bookmarks_Main                           = -1863601413,
   Leaderboard_Alliances                    = -1853908838,
   Missions_AcceptedList                    = -1833888323,
