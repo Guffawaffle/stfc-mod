@@ -98,6 +98,9 @@ class CompileSummary:
                 mods = "mods " + ("cached" if result == b"cached" else "compiled")
                 if elapsed:
                     mods += f" in {elapsed.decode('ascii')}"
+        # Linux builds native fixtures as well as host tools without a separate target.
+        if not counts["target"]:
+            counts["native"] = counts.pop("host")
         parts = [f"{sum(hits)}/{len(hits)} {group} compile steps cached" for group, hits in counts.items() if hits]
         if mods:
             parts.append(mods)

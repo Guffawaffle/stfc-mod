@@ -2,13 +2,37 @@
 
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 API = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/ci-build-cache.py"))
 report = API["report"]
 MIB = API["MIB"]
+
+
+class NativeCpuTest(unittest.TestCase):
+    @patch("subprocess.check_output")
+    def test_only_native_cpu_and_stable_feature_digest(self, command):
+        sample = (b'.name = "catalog", .native = .{ .triple = "x86_64-linux-gnu", '
+                  b'.cpu = .{ .name = "znver3", .features = .{ "aes", "avx" } } }')
+        command.return_value = sample
+        result = API["native_cpu"]()
+        self.assertRegex(result, r"^Zig native CPU: znver3 \(x86_64-linux-gnu, features [0-9a-f]{12}\)\.$")
+        command.return_value = sample.replace(b'"aes", "avx"', b'"avx",\r\n "aes"')
+        self.assertEqual(result, API["native_cpu"]())
+        command.return_value = sample.replace(b'"avx"', b'"avx2"')
+        self.assertNotEqual(result, API["native_cpu"]())
+
+    @patch("subprocess.check_output")
+    def test_unavailable_cpu_is_optional(self, command):
+        command.return_value = b'.name = "catalog"'
+        self.assertIsNone(API["native_cpu"]())
+        for exc in (FileNotFoundError(), subprocess.TimeoutExpired("zig", 5), subprocess.CalledProcessError(1, "zig")):
+            command.side_effect = exc
+            self.assertIsNone(API["native_cpu"]())
 
 
 class CacheTest(unittest.TestCase):
