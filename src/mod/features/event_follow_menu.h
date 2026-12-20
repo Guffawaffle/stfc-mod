@@ -150,7 +150,7 @@ class Menu
     return true;
   }
 
-  // Match the mod's scrollable settings help. Clamping prevents overscroll past the last event.
+  // The game's input module already scales wheel deltas by platform. Match native vertical lists.
   bool List(unity::RectTransform* panel, const Preview& preview, const Choices& choices, float height, float offset)
   {
     il2cpp::GcHandle viewport, body;
@@ -169,7 +169,7 @@ class Menu
         || !scroll->TryCall<"set_content", void(unity::RectTransform*)>(content)
         || !scroll->TryCall<"set_horizontal", void(bool)>(false) || !scroll->TryCall<"set_vertical", void(bool)>(true)
         || !scroll->TryCall<"set_movementType", void(int32_t)>(2)
-        || !scroll->TryCall<"set_scrollSensitivity", void(float)>(row_height / 2))
+        || !scroll->TryCall<"set_scrollSensitivity", void(float)>(1.f))
       return false;
     for (size_t i = 0; i < preview.items.size(); ++i) {
       const auto& item = preview.items[i];
