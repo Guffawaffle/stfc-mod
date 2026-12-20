@@ -102,9 +102,9 @@ struct ActionView: View {
     .onDisappear(perform: stopMonitoringFocusInput)
     .focusedSceneValue(\.modFolderAction, openConfigFolder)
     #if !PROFILES_PREVIEW
-    .sheet(isPresented: $showingModUpdate) {
-      ModUpdatePanel(update: modUpdate, gameApp: modUpdateGameApp)
-    }
+    .modifier(LauncherUpdateSheet(isPresented: $showingModUpdate) { reopen in
+      ModUpdatePanel(update: modUpdate, gameApp: modUpdateGameApp, reopenLauncher: reopen)
+    })
     #endif
     .task {
       // Check installed data and available updates once a minute, never on redraw.

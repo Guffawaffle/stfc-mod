@@ -278,6 +278,7 @@ struct ProfilesPreviewView: View {
   var startInMod = false
   var initialGameApp: URL? = nil
   var closeWindow: (() -> Void)? = nil
+  var reopenLauncher: (() -> Void)? = nil
   private enum Pane: Hashable { case profiles, mod }
   @State private var pane: Pane = .profiles
   @State private var modPageLoaded = false
@@ -334,7 +335,7 @@ struct ProfilesPreviewView: View {
         .accessibilityHidden(pane != .profiles)
         if modPageLoaded {
           ModUpdatePanel(update: modUpdate, gameApp: modUpdateGameApp, presentation: .embedded, active: pane == .mod,
-            readingChanged: { readingMod = $0 })
+            readingChanged: { readingMod = $0 }, reopenLauncher: reopenLauncher)
             .disabled(pane != .mod || busy)
             .opacity(pane == .mod ? 1 : 0)
             .allowsHitTesting(pane == .mod)
