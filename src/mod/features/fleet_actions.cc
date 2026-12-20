@@ -333,18 +333,21 @@ bool ArmadaViewerShown(ArmadaObjectViewerWidget* armada)
   return true;
 }
 
-// The primary action joins a wave defense first: through the set-course widget's join button when it listens, else
-// through the primary button of a shown wave defense viewer. Both press the game's own button, so its checks run.
-bool JoinWaveDefense()
+// Probe without clicking on replay. Fresh Primary uses the same precedence and native callbacks.
+bool HandleWaveDefense(bool press)
 {
-  if (auto* navigation = unity::Newest<NavigationInteractionUIViewController>();
-      navigation && navigation->TryPressJoinWaveDefense())
+  auto* navigation = unity::Newest<NavigationInteractionUIViewController>();
+  if (auto* join = navigation ? navigation->WaveDefenseJoin() : nullptr) {
+    if (press)
+      join->Press();
     return true;
+  }
   // A scene query rather than a tracked type, which would add constructor detours for this popup and its subclasses.
   for (auto* viewer : il2cpp::Items(unity::FindObjectsOfType<WaveDefenseObjectViewerWidget>())) {
     auto* parent = viewer && ControllerShown(viewer->visibilityController()) ? viewer->Parent() : nullptr;
     if (parent && parent->IsShowing()) {
-      viewer->PressPrimaryButton();
+      if (press)
+        viewer->PressPrimaryButton();
       return true;
     }
   }
@@ -1171,7 +1174,7 @@ void ActOnSelectedFleet(FleetPress pressed, const DeferredFleetPress* replay = n
   if (pressed.primary && Config::Get().control.primary_protects_queue && FleetHasQueuedActions(queue, fleet))
     pressed.primary = false;
   // A deferred target action must retain its exact source; only a fresh primary press may join a wave.
-  if (!replay && pressed.primary && JoinWaveDefense())
+  if (!replay && pressed.primary && HandleWaveDefense(true))
     return;
   if (!fleet || !queue || !pressed.Any())
     return;
@@ -1181,7 +1184,8 @@ void ActOnSelectedFleet(FleetPress pressed, const DeferredFleetPress* replay = n
       return;
     auto*      viewer = replay->viewer.Get<PreScanTargetWidget>();
     const auto alive  = unity::TryAlive(viewer);
-    if (alive && alive.value && TargetShown(viewer, pressed))
+    if (alive && alive.value && TargetShown(viewer, pressed) && !HandleWaveDefense(false)
+        && !ArmadaViewerShown(unity::Newest<ArmadaObjectViewerWidget>()))
       (void)ActOnPreScan(viewer, pressed, fleet, queue, replay);
     return; // An expired/replaced target must never fall through to a different visible card or travel action.
   }
@@ -1812,15 +1816,18 @@ bool FleetActionShortcuts()
   if (unity::Key::IsInputFocused())
     return false;
 
-  // Side chat leaves the map section active. Its native row/menu click must not also dispatch a mouse-bound
-  // primary action. Keyboard alternatives stay independent; unknown pointer ownership reserves this mouse press.
-  const bool keyboard_primary = Shortcut::IsDown(Action::kActionPrimary, false);
-  bool       primary          = keyboard_primary;
-  if (!primary && Shortcut::IsDown(Action::kActionPrimary)) {
+  // Side chat leaves the map active. Resolve pointer ownership once for a shared Primary/Add click.
+  bool       primary          = Shortcut::IsDown(Action::kActionPrimary);
+  bool       queue            = Shortcut::IsDown(Action::kActionQueue);
+  const bool keyboard_primary = primary && Shortcut::IsDown(Action::kActionPrimary, false);
+  const bool keyboard_queue   = queue && Shortcut::IsDown(Action::kActionQueue, false);
+  if ((primary && !keyboard_primary) || (queue && !keyboard_queue)) {
     const auto chat = chat_pointer::OwnsPointer();
-    primary         = chat && !chat.value;
-    if (!primary)
-      replayed.reset(); // A newly blocked click cannot revive last frame's deferred fleet action.
+    if (!chat || chat.value) {
+      primary = keyboard_primary;
+      queue   = keyboard_queue;
+      replayed.reset();
+    }
   }
 
   if (primary && !Hub::IsInChat()) {
@@ -1844,20 +1851,20 @@ bool FleetActionShortcuts()
     }
   }
 
+  const bool recall = Shortcut::IsDown(Action::kActionRecall);
   FleetPress pressed{
       .primary     = primary,
       .secondary   = Shortcut::IsDown(Action::kActionSecondary),
-      .queue       = Shortcut::IsDown(Action::kActionQueue),
+      .queue       = queue,
       .queue_clear = Shortcut::IsDown(Action::kActionQueueClear),
       // With disable_preview_recall, recall only works while no target card is open.
-      .recall =
-          Shortcut::IsDown(Action::kActionRecall) && (!Config::Get().ui.disable_preview_recall || !TargetViewerShown()),
+      .recall        = recall && (!Config::Get().ui.disable_preview_recall || !TargetViewerShown()),
       .recall_cancel = Shortcut::IsDown(Action::kActionRecallCancel),
       .repair        = Shortcut::IsDown(Action::kActionRepair),
   };
   const bool cycle = Shortcut::IsDown(Action::kCycleMiningPreview);
   const bool view  = Shortcut::IsDown(Action::kActionView);
-  if (replayed && !pressed.Any() && !cycle && !view) {
+  if (replayed && !pressed.Any() && !recall && !cycle && !view) {
     pressed.primary = replayed->action == DeferredAction::Engage;
     pressed.queue   = replayed->action == DeferredAction::Add;
   } else {

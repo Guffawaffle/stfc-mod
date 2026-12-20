@@ -80,6 +80,18 @@ void FleetMissionPress(FleetMissionButton* button, const MethodInfo*)
 void FleetNormalPress(Il2CppObject*, const MethodInfo*)
 { ++fleet_normal_presses; }
 
+struct FleetGuardWaves {
+  Il2CppObject        header{};
+  Il2CppArrayBounds*  bounds = nullptr;
+  il2cpp_array_size_t length = 0;
+  FleetNativeViewer*  item   = nullptr;
+} fleet_guard_waves;
+Il2CppObject  fleet_guard_parent{};
+Il2CppObject* FleetGuardParent(FleetNativeViewer*, const MethodInfo*)
+{ return &fleet_guard_parent; }
+il2cpp::Array<WaveDefenseObjectViewerWidget*>* FleetGuardWavesInScene(Il2CppReflectionType*, const MethodInfo*)
+{ return reinterpret_cast<il2cpp::Array<WaveDefenseObjectViewerWidget*>*>(&fleet_guard_waves); }
+
 struct FleetGuardList {
   Il2CppObject header{};
   int32_t      count = 0, reads = 0;
@@ -343,6 +355,20 @@ void FleetNativeCases()
   auto& visibility  = Define("Digit.Client.UI", "VisibilityController", IL2CPP_TYPE_CLASS, &object_class);
   auto& viewer      = Define("Digit.Prime.Combat", "PreScanTargetWidget", IL2CPP_TYPE_CLASS, &viewer_base);
   auto& mine        = Define("Digit.Prime.ObjectViewer", "MiningObjectViewerWidget", IL2CPP_TYPE_CLASS, &viewer_base);
+  auto& wave   = Define("Digit.Prime.ObjectViewer", "WaveDefenseObjectViewerWidget", IL2CPP_TYPE_CLASS, &viewer_base);
+  auto& armada = Define("Digit.Prime.ObjectViewer", "ArmadaObjectViewerWidget", IL2CPP_TYPE_CLASS, &viewer_base);
+  auto& parent =
+      Define("Digit.Prime.ObjectViewer", "ParentObjectViewerViewController", IL2CPP_TYPE_CLASS, &object_class);
+  AddMethod(viewer_base, "get_Parent", reinterpret_cast<void*>(&FleetGuardParent), T(parent), {});
+  AddProperty(viewer_base, "Parent", viewer_base.methods.back());
+  AddMethod(parent, "get_IsShowing", reinterpret_cast<void*>(&FleetMissionActive), T(bool_class), {});
+  AddProperty(parent, "IsShowing", parent.methods.back());
+  fleet_guard_parent.klass        = &parent.klass;
+  auto& scene                     = Define("UnityEngine", "Object[]", IL2CPP_TYPE_SZARRAY, &array_class);
+  scene.klass.byval_arg.data.type = T(unity_object_class);
+  AddMethod(unity_object_class, "FindObjectsOfType", reinterpret_cast<void*>(&FleetGuardWavesInScene), T(scene),
+            {T(type_class)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  fleet_guard_waves.header.klass = &scene.klass;
   auto& native_behaviour = Define("UnityEngine", "Behaviour", IL2CPP_TYPE_CLASS, &component_class);
   AddMethod(native_behaviour, "get_isActiveAndEnabled", reinterpret_cast<void*>(&FleetMissionActive), T(bool_class),
             {});
@@ -532,7 +558,10 @@ void FleetNativeCases()
   Require(QueueTarget(reinterpret_cast<PreScanTargetWidget*>(&native_scan), true).object == &native_poi.header,
           "the active navigation loader owns the pre-scan POI");
   Require(Hub::IsInSystemOrGalaxyOrStarbase() && !Hub::IsInChat(), "the shortcut fixture is in system view");
-  input_frame              = 100;
+  selected    = nullptr;
+  input_frame = 100;
+  unity::Key::Poll();
+  Require(!unity::Key::IsInputFocused(), "the map receives shortcuts outside text entry");
   const auto before_replay = warp_roots.size();
   const auto defer         = [&](FleetPress press) {
     target_visibility.state = VisibilityState::Visible;
@@ -546,6 +575,7 @@ void FleetNativeCases()
   const auto next_frame = [&](int adds, int engages, const char* why) {
     const auto queued = fleet_guard_enqueues, engaged = fleet_guard_engages;
     ++input_frame;
+    unity::Key::Poll();
     FleetActionShortcuts();
     fleet_native_keys.clear();
     Require(fleet_guard_enqueues == queued + adds && fleet_guard_engages == engaged + engages && !pending_replay
@@ -646,6 +676,27 @@ void FleetNativeCases()
     Require(!fleet_native_mines, "a saved pre-scan press cannot start mining");
     fleet_native_widgets.erase(&mine.klass);
     defer(press);
+    FleetNativeViewer wave_card{{&wave.klass}, &mine_visibility};
+    fleet_guard_waves.item   = &wave_card;
+    fleet_guard_waves.length = 1;
+    next_frame(0, 0, "a new Wave Defense popup takes precedence without joining");
+    fleet_guard_waves.length = 0;
+    fleet_guard_waves.item   = nullptr;
+    defer(press);
+    native_course.join = &native_listener;
+    next_frame(0, 0, "a new Wave join control also consumes the retry without joining");
+    native_course.join = nullptr;
+    defer(press);
+    FleetNativeViewer armada_card{{&armada.klass}};
+    fleet_native_widgets[&armada.klass] = {&armada_card.header};
+    next_frame(0, 0, "an armada card with unknown visibility blocks the retry");
+    fleet_native_widgets.erase(&armada.klass);
+    defer(press);
+    Config::Get().ui.disable_preview_recall = true;
+    fleet_native_keys                       = {Action::kActionRecall};
+    next_frame(0, 0, "a blocked Recall still supersedes the previous press");
+    Config::Get().ui.disable_preview_recall = false;
+    defer(press);
     fleet_native_keys = {Action::kActionQueueClear};
     const auto clears = fleet_guard_clears;
     next_frame(0, 0, "a fresh press replaces pending input");
@@ -684,6 +735,14 @@ void FleetNativeCases()
   Require(!pending_replay && warp_roots.size() == before_replay, "retiring a skipped retry releases the roots");
   fleet_guard_hull   = nullptr;
   const auto engages = fleet_guard_engages;
+  fleet_native_primary_mouse = true;
+  fleet_native_keys          = {Action::kActionPrimary, Action::kActionQueue};
+  native_scan.queue_button   = nullptr;
+  FleetActionShortcuts();
+  Require(!pending_replay && fleet_guard_engages == engages, "unknown pointer ownership cannot arm a shared mouse Add");
+  fleet_native_keys.clear();
+  fleet_native_primary_mouse = false;
+  native_scan.queue_button   = &native_queue_button.header;
   fleet_native_widgets[&viewer.klass].push_back(&scan_card.header);
   ActOnSelectedFleet(shared);
   Require(!pending_replay && fleet_guard_engages == engages, "an ambiguous initial card cannot arm Add");
@@ -726,7 +785,10 @@ bool IsDown(Action action, TextInputPolicy)
 bool IsDownWhen(Action action, bool (*eligible)(unity::KeyCode))
 { return IsDown(action) && eligible(unity::KeyCode::None); }
 bool IsDown(Action action, bool allow_mouse)
-{ return IsDown(action) && (allow_mouse || action != Action::kActionPrimary || !fleet_native_primary_mouse); }
+{
+  const bool mouse = action == Action::kActionPrimary || action == Action::kActionQueue;
+  return IsDown(action) && (allow_mouse || !mouse || !fleet_native_primary_mouse);
+}
 bool IsPressed(Action action)
 { return !fleet_native_capture && std::ranges::contains(fleet_native_keys, action); }
 bool IsDownWithShift(Action action)
