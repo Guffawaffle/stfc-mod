@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ci-build-retry.py"
@@ -193,6 +194,78 @@ class BuildRetryTests(unittest.TestCase):
             capture_output=True,
         )
         self.assertEqual(result.returncode, 0xC000013A)
+
+
+class ProgressTests(unittest.TestCase):
+    def test_summary_only_counts_this_build_tree_and_omits_private_names(self):
+        snapshot = """8 7 85.5 /toolchain/clang
+                      6 1 1.5 zig
+                      9 1 45.0 swiftc
+                      7 6 20.0 build
+                      10 7 6.0 /Users/runner/private name
+                      11 6 12.0 clang
+                      malformed line"""
+        summarize = API["summarize_tools"]
+        self.assertEqual(summarize(snapshot, 6),
+                         " | build x1, clang x2, other x1, zig x1 | combined CPU 125.0%")
+        self.assertEqual(summarize(snapshot, 70), "")
+
+    def test_prefetch_failure_reports_exit_without_starting_build(self):
+        notes = io.StringIO()
+        status = API["run_with_prefetch"](
+            ["zig", "build", "install"],
+            popen=lambda command, **kw: FixtureProcess(b"error: invalid target", 2, stdout=kw["stdout"]),
+            output=io.BytesIO(), notes=notes,
+        )
+        self.assertEqual(status, 2)
+        self.assertIn("fetch failed after", notes.getvalue())
+        self.assertNotIn("Starting", notes.getvalue())
+
+    def test_quiet_build_reports_live_progress_without_changing_its_result(self):
+        child = None
+
+        def popen(command, **kwargs):
+            nonlocal child
+            if "--fetch=needed" in command:
+                return FixtureProcess(b"ready\n", 0, stdout=kwargs["stdout"])
+            script = ("import os, sys, threading; "
+                      "threading.Timer(5, lambda: os._exit(99)).start(); "
+                      "sys.stdin.buffer.readline(); os.write(1, b'output\\xff'); os._exit(7)")
+            child = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE, **kwargs)
+            return child
+
+        class Notes(io.StringIO):
+            def flush(self):
+                if child and "running for" in self.getvalue() and not child.stdin.closed:
+                    child.stdin.close()
+
+        output, notes = io.BytesIO(), Notes()
+        run = API["run_with_prefetch"]
+        with patch.dict(run.__globals__, PROGRESS_INTERVAL=0.05), \
+                patch.object(subprocess, "check_output", side_effect=subprocess.TimeoutExpired("ps", 3)):
+            status = run(["zig", "build", "install", "--", "private-argument"],
+                         popen=popen, output=output, notes=notes)
+        self.assertEqual((status, output.getvalue()), (7, b"ready\noutput\xff"))
+        messages = notes.getvalue()
+        self.assertIn("dependencies ready in", messages)
+        self.assertIn("Starting Zig build.", messages)
+        self.assertIn("Zig build running for", messages)
+        self.assertIn("Zig build finished in", messages)
+        self.assertTrue(messages.rstrip().endswith("(exit 7)."))
+        self.assertNotIn("private-argument", messages)
+
+    def test_missing_reporter_and_closed_notes_do_not_mask_exit_or_signal(self):
+        for code in (7, -signal.SIGTERM):
+            output, notes = io.BytesIO(), io.StringIO()
+            notes.close()
+            attempts = iter([(b"ready\n", 0), (b"compiler output", code)])
+            with self.subTest(code=code), patch("threading.Thread.start", side_effect=RuntimeError("no threads")):
+                status = API["run_with_prefetch"](
+                    ["zig", "build", "test-mod"],
+                    popen=lambda command, **kw: FixtureProcess(*next(attempts), stdout=kw["stdout"]),
+                    output=output, notes=notes,
+                )
+                self.assertEqual((status, output.getvalue()), (code, b"ready\ncompiler output"))
 
 
 class PrefetchTests(unittest.TestCase):
