@@ -94,7 +94,8 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   points to the next milestone and countdown. **Detailed** uses a taller layout like the Faction Store's Favors
   menu. **Slim** skips the points line to save space.
   **Grouped** shows the earliest deadline first, with one countdown below the events that share it.
-  Each group lists Season Pass tasks (BP) first and labels each event type once per page.
+  Season Pass tasks (BP) come first within each deadline. Consecutive rows of the same type share a label
+  even across countdowns. A new page always starts with a label.
   Solo milestones with the English title prefix `Ticketed Event: ` share a **TICKET** label in place of
   that prefix. They still count as SMS in **Follow Events**.
   Under **Tracker skin**, choose **Default**, **MJ_Hat** (purple) or **Quasel** (green) with any tracker style.

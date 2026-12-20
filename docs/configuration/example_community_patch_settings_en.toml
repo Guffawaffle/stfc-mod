@@ -1060,7 +1060,7 @@ event_tracker_alliance_task = false
 # "compact" shows the type, title, milestone count, points and countdown.
 # "detailed" uses a taller layout like the Favors menu. "slim" omits the points line.
 # "grouped" shows the earliest deadline first and one countdown below each group.
-# Each group lists Season Pass tasks (BP) first and labels each event type once per page.
+# Each group lists Season Pass tasks (BP) first. Adjacent rows of the same type share a label across countdowns.
 # Grouped replaces the English "Ticketed Event: " prefix on solo milestones with a shared TICKET label.
 # All styles show Ready to Claim in green.
 event_tracker_style = "compact"

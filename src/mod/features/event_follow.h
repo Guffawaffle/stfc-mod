@@ -482,8 +482,8 @@ struct HudRow : MapRow {
   }
 };
 
-// Compute boundaries on the displayed page, after filtering. Each page repeats its opening label
-// and closes its last timed group even when the next page continues the same group.
+// A label spans consecutive rows of one type, even across a clock. Timers follow deadlines
+// independently. Every page repeats its opening label and closes its last timed group.
 struct GroupLine {
   bool first, last, divider, timer;
   bool operator==(const GroupLine&) const = default;
@@ -494,8 +494,9 @@ inline GroupLine GroupAt(std::span<const HudRow> page, size_t index)
   const auto& row   = page[index];
   const bool  above = index && page[index - 1].group_end == row.group_end;
   const bool  below = index + 1 < page.size() && page[index + 1].group_end == row.group_end;
-  return {!above || page[index - 1].group_type != row.group_type,
-          !below || page[index + 1].group_type != row.group_type, above, !below && row.group_end > 0};
+  const bool  first = !index || page[index - 1].group_type != row.group_type;
+  const bool  last  = index + 1 == page.size() || page[index + 1].group_type != row.group_type;
+  return {first, last, above, !below && row.group_end > 0};
 }
 
 // AllianceGamesSectionContext.CreateTaskRefreshTimer counts whole cycles from the parent tournament start.

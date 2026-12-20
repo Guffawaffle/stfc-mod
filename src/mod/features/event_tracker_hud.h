@@ -514,12 +514,14 @@ private:
     const auto& group = line.group;
     const float left  = group.first ? 10 : kGroupTitleX;
     const float start = group.first ? 27 : 0;
-    const float end   = group.last ? row_height - 6 : row_height;
-    const float y     = clock.y + clock.height / 2;
-    const float width = clock.x - 10;
+    // Leave the type column connected when a countdown falls inside a run of the same type.
+    const float end        = group.last ? row_height - 6 : row_height + clock.height;
+    const float clock_left = group.last ? 10 : kGroupTitleX;
+    const float y          = clock.y + clock.height / 2;
+    const float width      = clock.x - 10;
     return place(line.divider, group.divider ? Cell{left, 0, kWidth - 10 - left, 1} : Cell{})
            && place(line.rail, group.first && group.last ? Cell{} : Cell{26, start, 1, end - start})
-           && place(line.clock_left, group.timer ? Cell{10, y, width, 1} : Cell{})
+           && place(line.clock_left, group.timer ? Cell{clock_left, y, clock.x - clock_left, 1} : Cell{})
            && place(line.clock_right, group.timer ? Cell{kWidth - 10 - width, y, width, 1} : Cell{});
   }
 

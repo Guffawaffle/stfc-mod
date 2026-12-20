@@ -230,6 +230,14 @@ static void CheckGroupedTracker()
   const std::span<const HudRow> page(rows);
   assert(GroupAt(page.first(2), 1).timer && GroupAt(page.first(2), 1).last);
   assert(GroupAt(page.subspan(2), 0).first && !GroupAt(page.subspan(2), 0).divider);
+  // A new deadline needs its own clock. A new type or a page break needs a fresh label.
+  std::array consecutive{rows[1], rows[4], rows[0], rows[2]};
+  consecutive[2].group_end = consecutive[3].group_end = 200;
+  assert(consecutive[0].group_type == "SMS" && consecutive[1].group_type == "SMS");
+  assert((GroupAt(consecutive, 0) == GroupLine{true, false, false, true}));
+  assert((GroupAt(consecutive, 1) == GroupLine{false, true, false, true}));
+  assert(GroupAt(consecutive, 2).first && GroupAt(consecutive, 3).first);
+  assert(GroupAt(std::span(consecutive).subspan(1), 0).first);
   // The board refresh coincides with the Daily Goal reset, well before the tournament ends.
   assert(rows[5].group_end == 200 && rows[6].group_end == 200 && rows[5].type != rows[6].type);
   assert(!GroupAt(rows, 5).timer && GroupAt(rows, 6).first && GroupAt(rows, 6).timer);
