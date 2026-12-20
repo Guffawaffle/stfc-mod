@@ -243,7 +243,7 @@ jobs:
           key: ${{ steps.zig_cache.outputs.cache-key }}
           cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
           start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
-          limit-mib: "8192"
+          limit-mib: "16384"
 
   cross-win:
     needs: scope
@@ -272,7 +272,7 @@ jobs:
           key: ${{ steps.zig_cache.outputs.cache-key }}
           cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
           start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
-          limit-mib: "4096"
+          limit-mib: "8192"
 
   # The native fixtures need no SDK, so they run on Linux too, where they are cheapest.
   test-linux:
@@ -300,7 +300,7 @@ jobs:
           key: ${{ steps.zig_cache.outputs.cache-key }}
           cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
           start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
-          limit-mib: "4096"
+          limit-mib: "8192"
 
   build-mac:
     needs: scope
@@ -406,7 +406,7 @@ jobs:
           key: ${{ steps.zig_cache.outputs.cache-key }}
           cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
           start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
-          limit-mib: "4096"
+          limit-mib: "8192"
 
   attest-win:
     name: attest-win

@@ -44,6 +44,7 @@ class CacheTest(unittest.TestCase):
         self.assertIn("2 files (+0.5 MiB)", message)
         self.assertEqual(outputs, {"within_limit": "true"})
         self.assertIn("no save needed", report(dict(self.env, CACHE_EXACT="true"))[0])
+        self.assertIn("Pull request, restore only", report(dict(self.env, GITHUB_EVENT_NAME="pull_request"))[0])
         (self.path / "one-more").write_bytes(b"x")
         message, outputs = report(self.env)
         self.assertIn("Over limit", message)

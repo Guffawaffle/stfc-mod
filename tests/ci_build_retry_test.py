@@ -259,6 +259,10 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(API["cpu_seconds"]("1-01:02:03"), 90123)
         self.assertIsNone(API["cpu_seconds"]("?"))
 
+    def test_darwin_padded_process_names(self):
+        snapshot = "1 0 0.0 0:00.00 zig     \n2 1 0.0 0:00.00 build   \n3 2 92.1 0:03.00 zig     \n"
+        self.assertIn("build x1, zig x2", API["summarize_tools"](snapshot, 1, {}))
+
     def test_cache_heartbeat_counts_top_level_entries_only(self):
         count = API["output_entries"]
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ZIG_LOCAL_CACHE_DIR=directory):

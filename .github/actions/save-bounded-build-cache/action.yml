@@ -35,8 +35,9 @@ runs:
       run: |
         import runpy
         runpy.run_path("scripts/ci-build-cache.py", run_name="__main__")
+    # An archive saved on a pull request merge ref would only help reruns of that PR.
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.cache-hit != 'true' && steps.measure.outputs.within_limit == 'true'
+      if: github.event_name != 'pull_request' && inputs.cache-hit != 'true' && steps.measure.outputs.within_limit == 'true'
       with:
         path: ${{ inputs.path }}
         key: ${{ inputs.key }}

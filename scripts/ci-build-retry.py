@@ -124,7 +124,8 @@ def summarize_tools(snapshot, root, previous):
         if not (pid.isdecimal() and parent.isdecimal() and re.fullmatch(r"\d+(?:\.\d+)?", cpu)):
             continue
         children.setdefault(int(parent), []).append(int(pid))
-        processes[int(pid)] = (os.path.basename(name), float(cpu), cpu_seconds(clock))
+        # Darwin's ucomm is space-padded, even in the last column.
+        processes[int(pid)] = (os.path.basename(name.rstrip()), float(cpu), cpu_seconds(clock))
     if root not in processes:
         return ""
     pending, counts, total = [root], {}, 0.0

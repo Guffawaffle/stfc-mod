@@ -56,7 +56,9 @@ def report(env):
     before = env.get("CACHE_START_BYTES", "")
     change = f" ({(size - int(before)) / MIB:+,.1f} MiB)" if before.isdecimal() else ""
     eligible = 0 < size <= int(limit) * MIB
-    if env.get("CACHE_EXACT") == "true":
+    if env.get("GITHUB_EVENT_NAME") == "pull_request":
+        decision = "Pull request, restore only"
+    elif env.get("CACHE_EXACT") == "true":
         decision = "Exact hit, no save needed"
     elif eligible:
         decision = "Eligible for save"
