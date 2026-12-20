@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -218,9 +219,18 @@ struct BaseShip : il2cpp::Object {
 struct EntitySlot : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "EntitySlot">;
 
-  // The slot specs of a ship's forbidden tech and chaos tech slots, as the game's ship tech indicators read them.
-  static constexpr int64_t kForbiddenTechSlot = 3502081615;
-  static constexpr int64_t kChaosTechSlot     = 953301906;
+  // Display order on Swap Ship and the battle report.
+  static constexpr int64_t    kForbiddenTechSlot = 3502081615;
+  static constexpr int64_t    kChaosTechSlot     = 953301906;
+  static constexpr std::array kShipTechSlots{kForbiddenTechSlot, kChaosTechSlot};
+
+  static constexpr std::optional<size_t> ShipTechIndex(int64_t spec)
+  {
+    for (size_t i = 0; i < kShipTechSlots.size(); ++i)
+      if (kShipTechSlots[i] == spec)
+        return i;
+    return std::nullopt;
+  }
 
   int64_t SlotSpecId()
   { return Get<"SlotSpecId", int64_t>(); }
@@ -402,9 +412,8 @@ struct FleetPlayerData : il2cpp::Object {
     il2cpp::List<EntitySlot*>* slots   = nullptr;
     if (!ship || !manager || !manager->TryGetActiveForbiddenTechSlot(ship->Id(), slots))
       return false;
-    static constexpr std::array kTechSlots{EntitySlot::kForbiddenTechSlot, EntitySlot::kChaosTechSlot};
     return std::ranges::any_of(il2cpp::Items(slots), [](EntitySlot* slot) {
-      return slot && std::ranges::contains(kTechSlots, slot->SlotSpecId()) && slot->SlotItemId().has_value;
+      return slot && EntitySlot::ShipTechIndex(slot->SlotSpecId()) && slot->SlotItemId().has_value;
     });
   }
 

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -22,6 +23,7 @@ namespace
 using Selector = ImageSelector;
 constexpr const char* kIcons[]{"CommunityMod_SwapShipFT", "CommunityMod_SwapShipCT"};
 constexpr const char* kBackings[]{"CommunityMod_SwapShipFTBacking", "CommunityMod_SwapShipCTBacking"};
+static_assert(std::size(kIcons) == EntitySlot::kShipTechSlots.size() && std::size(kBackings) == std::size(kIcons));
 constexpr uint8_t     kRoundedBackground[]{
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
     0x00, 0x20, 0x00, 0x00, 0x00, 0x20, 0x08, 0x06, 0x00, 0x00, 0x00, 0x73, 0x7a, 0x7a, 0xf4, 0x00, 0x00, 0x00,
@@ -320,7 +322,7 @@ void Bind(ShipTileWidget* tile)
   const auto art = ship_tech_binding::EquippedArt(*ship);
   if (!art)
     return;
-  for (size_t index = 0; index < 2; ++index) {
+  for (size_t index = 0; index < art.value.size(); ++index) {
     const auto current = tile->TryCall<"get_Context", FleetPlayerData*>();
     if (!current || current.value != fleet || tile->PinContext() != selection.Get())
       return;

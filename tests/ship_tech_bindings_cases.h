@@ -47,6 +47,10 @@ il2cpp::ArrayObject* TechNativeFind(Il2CppReflectionType*, const MethodInfo*)
 
 void ShipTechNativeCases()
 {
+  static_assert(EntitySlot::ShipTechIndex(EntitySlot::kForbiddenTechSlot) == 0);
+  static_assert(EntitySlot::ShipTechIndex(EntitySlot::kChaosTechSlot) == 1);
+  static_assert(!EntitySlot::ShipTechIndex(0));
+
   auto& owner    = Define("Digit.Prime.Ships", "ShipManagementViewController", IL2CPP_TYPE_CLASS, &component_class);
   auto& context  = Define("Digit.Prime.Ships", "ShipManagementViewContext", IL2CPP_TYPE_CLASS, &object_class);
   auto& tile     = Define("Digit.Prime.Ships", "ShipTileWidget", IL2CPP_TYPE_CLASS, &component_class);
