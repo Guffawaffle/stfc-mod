@@ -100,8 +100,10 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Hold **Alt** on Windows or **Option** on Mac and click a tracker row to open an active solo or
   alliance milestone event or a Season Pass task. For a Daily Goal, this opens **Missions → Daily Goals**
   and scrolls to the goal when the game can locate it in the current list. It leaves **Go** and **Claim** alone.
+  On an **AT** row, this opens **Alliance Tournaments → Alliance Tasks** without selecting or starting a task.
   Hold **Ctrl** on Windows or **Command** on Mac and click a tracker row to see the game's scoring
-  objectives or a Daily Goal's description and progress. The tooltip uses text available for the current round.
+  objectives. A Daily Goal or AT task shows its description and current progress. The tooltip uses text
+  available for the current round.
   Press **Shift+T** on the HUD to hide the tracker. Press it again to bring it back.
   Hidden events keep updating and the panel returns on restart. Change the key under
   **Mod Settings → Shortcuts → Interface Controls → Toggle event tracker**.

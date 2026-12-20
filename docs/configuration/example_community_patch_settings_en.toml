@@ -1055,6 +1055,8 @@ show_event_tracker = false
 
 # Automatically show the one active Alliance Tournament task and its score on the HUD.
 # Requires show_event_tracker. The task changes when you start another and uses no saved follow slot.
+# Alt-click the AT row (Option-click on Mac) to open Alliance Tasks.
+# Ctrl-click (Command-click on Mac) to see the task description and progress.
 event_tracker_alliance_task = false
 
 # "compact" shows the type, title, milestone count, points and countdown.

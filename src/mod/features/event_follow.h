@@ -437,7 +437,7 @@ struct HudRow : MapRow {
   bool SameEvent(const HudRow& other) const
   {
     return start == other.start && end == other.end && id == other.id && type == other.type
-           && details_id == other.details_id;
+           && details_id == other.details_id && (type != "AT" || scoring_deadline == other.scoring_deadline);
   }
 
   bool Supports(RowAction action, Clock::time_point now) const
@@ -446,6 +446,10 @@ struct HudRow : MapRow {
       return action != RowAction::None && details_id != 0 && scoring_deadline && *scoring_deadline > now;
     if (!HasEvent())
       return false;
+    // The task can be active before the board supplies its refresh timer.
+    if (type == "AT")
+      return action != RowAction::None && details_id != 0 && details_id != -1
+             && (!scoring_deadline || *scoring_deadline > now);
     if (action == RowAction::Open)
       return details_id != 0 && (type == "SMS" || type == "AMS" || type == "BP") && scoring_deadline
              && *scoring_deadline > now;
@@ -470,6 +474,13 @@ struct AllianceTask {
   int64_t event_id;
   Round   round;
   std::optional<int64_t> deadline{}; // Keep row.end intact for score notifications and scoring tooltips.
+
+  bool Matches(const HudRow& row, int64_t ticks) const
+  {
+    return row.type == "AT" && event_id == row.details_id && round.id == row.id && round.start == row.start
+           && round.row.end == row.end && round.row.total == row.total && ticks >= row.start && ticks < row.end
+           && (!deadline || ticks < *deadline);
+  }
 
   bool UpdateScore(int64_t key, std::string_view config, int64_t start, int64_t end, event_milestones::Standing score)
   {
@@ -509,7 +520,7 @@ struct MapView {
     filter      = options;
     next_change = Clock::time_point::max();
     rows.clear();
-    const auto append = [&](const Round& event) {
+    const auto append = [&](const Round& event, int64_t details_id) {
       if (event.expires <= now || (filter.hide_completed && event.row.reward == FinalReward::Claimed))
         return;
       if (filter.days > 0 && event.row.reward != FinalReward::Ready
@@ -522,17 +533,16 @@ struct MapView {
       }
       next_change = std::min(next_change, event.expires);
       rows.push_back({event.row, event.id, event.start});
-      if (event.daily_event)
-        rows.back().details_id = *event.daily_event;
+      rows.back().details_id = details_id;
     };
     for (const auto& event : events) {
       if (alliance && alliance->round.expires > now && event.id == alliance->round.id
           && event.start == alliance->round.start)
         continue;
-      append(event);
+      append(event, event.daily_event.value_or(event.row.details_id));
     }
     if (alliance)
-      append(alliance->round);
+      append(alliance->round, alliance->event_id);
     if (filter.soonest_first) {
       const auto deadline = [&](const HudRow& row) {
         return row.type == "AT" && alliance ? alliance->deadline.value_or(std::numeric_limits<int64_t>::max())
