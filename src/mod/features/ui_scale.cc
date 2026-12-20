@@ -979,6 +979,27 @@ void ScaleSelectedShipIcon(FleetMeshSelector* selector, float multiplier)
     ship_icon_scales.erase(object);
 }
 
+bool ScaleTrackedShipIcons(float multiplier)
+{
+  if (!FleetMeshSelectorTrackingAvailable())
+    return false;
+  for (auto* selector : unity::Instances<FleetMeshSelector>()) {
+    const auto alive = unity::TryAlive(selector);
+    if (!alive)
+      return false;
+    if (!alive.value)
+      continue;
+    // Match FindObjectsOfType's active hierarchy filter, including disabled components on active objects.
+    auto*      owner  = selector->Call<"get_gameObject", unity::GameObject*>();
+    const auto active = owner ? owner->TryActiveInHierarchy() : il2cpp::CallResult<bool>{};
+    if (!active)
+      return false;
+    if (active.value)
+      ScaleSelectedShipIcon(selector, multiplier);
+  }
+  return true;
+}
+
 void ShipIconScaleFrame()
 {
   const float multiplier = UiScaleShipMultiplier(Config::Get().graphics.ui_scale_ship_icon);
@@ -998,7 +1019,7 @@ void ShipIconScaleFrame()
       ++it;
   }
   // Existing pips need discovery only when first enabling scaling. Subsequent selections arrive through the hook.
-  if (previous == 1.0f && multiplier != 1.0f)
+  if (previous == 1.0f && multiplier != 1.0f && !ScaleTrackedShipIcons(multiplier))
     for (auto* selector : il2cpp::Items(unity::FindObjectsOfType<FleetMeshSelector>()))
       if (selector)
         ScaleSelectedShipIcon(selector, multiplier);

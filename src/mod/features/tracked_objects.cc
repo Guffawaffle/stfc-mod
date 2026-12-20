@@ -15,7 +15,8 @@
 
 namespace
 {
-bool inventory_popup_tracking = false;
+bool fleet_mesh_selector_tracking = false;
+bool inventory_popup_tracking     = false;
 
 bool InstallObjectTracker()
 {
@@ -29,7 +30,7 @@ bool InstallObjectTracker()
   unity::Track<ElementSelectorViewController>();
   unity::Track<EmbassyObjectViewer>();
   unity::Track<FleetBarViewController>();
-  unity::Track<FleetMeshSelector>();
+  fleet_mesh_selector_tracking = unity::Track<FleetMeshSelector>();
   unity::Track<FullScreenChatViewController>();
   unity::Track<HousingObjectViewerWidget>();
   unity::Track<InventoryListViewController>();
@@ -47,6 +48,9 @@ bool InstallObjectTracker()
   return true;
 }
 } // namespace
+
+bool FleetMeshSelectorTrackingAvailable()
+{ return fleet_mesh_selector_tracking; }
 
 bool InventoryPopupTrackingAvailable()
 { return inventory_popup_tracking; }
