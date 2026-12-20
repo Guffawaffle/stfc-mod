@@ -279,6 +279,31 @@ std::vector<BelowDeckSeat> BelowDeckSeats(il2cpp::List<Officer*>* crew, HullSpec
   return seats;
 }
 
+// A hostile can share a crewed hull. A station can share a player's side with defending ships.
+// Decide for the displayed target before adding either seats or report tech.
+bool BelowDeckPlayerShip(TargetData* target, BattleTargetData* parent, BattleResultData* report)
+{
+  if (target->IsStarbase() || target->IsAllianceStarbase() || target->IsOutpost())
+    return false;
+  if (target->isPlayer())
+    return true;
+  // The opposite side can be another player. A report can omit the fleet or its type.
+  if (auto* fleet = target->FleetDeployedData()) {
+    const auto type = fleet->TryFleetType();
+    if (type && type.value != DeployedFleetType::Nonexistent)
+      return type.value == DeployedFleetType::Player;
+  }
+  if (auto* user = target->user())
+    if (const auto player = user->TryIsPlayer())
+      return player.value;
+
+  // With no identity on this side, ask the report or scan. Keep existing rows if the client cannot tell.
+  if (!parent)
+    return true;
+  const auto player = report ? report->TryIsPlayerVersusPlayer() : parent->TryIsPlayer();
+  return !player || player.value;
+}
+
 // The below decks seats of a scan or report side.
 std::vector<BelowDeckSeat> BelowDeckOfficers(TargetInfoWidget* side)
 {
@@ -406,11 +431,8 @@ auto BelowDeckReportTech(TargetData* target, BattleResultData* battle)
 
 // On a battle report, adds a copy of each of the side's tech slot widgets beside the one the report leaves off, so
 // the copies sit where the scan screen shows its slots. True when the report supplies equipment evidence.
-bool AddBelowDeckTech(BelowDeckRow& row, TargetInfoWidget* side)
+bool AddBelowDeckTech(BelowDeckRow& row, TargetInfoWidget* side, TargetData* target, BattleResultData* battle)
 {
-  auto* context = side->Context();
-  auto* target  = context ? context->targetData() : nullptr;
-  auto* battle  = target ? target->battleResult() : nullptr;
   // The scan screen, and any report whose slots the game shows itself, need nothing.
   if (!battle)
     return false;
@@ -422,6 +444,7 @@ bool AddBelowDeckTech(BelowDeckRow& row, TargetInfoWidget* side)
   if (std::ranges::any_of(widgets, shown))
     return false;
   const auto slots = BelowDeckReportTech(target, battle);
+  static_assert(slots.size() == widgets.size());
   if (std::ranges::none_of(slots, [](const auto& slot) { return static_cast<bool>(slot); }))
     return false;
   for (size_t i = 0; i < slots.size(); ++i) {
@@ -1182,7 +1205,13 @@ void LowerDecksFrame()
     }
     // Tech slots first: they can widen the officer row that the below decks row is placed under.
     if (row.settle_frames > 0 && --row.settle_frames == 0) {
-      if (AddBelowDeckTech(row, side))
+      auto* context = side->Context();
+      auto* target  = context ? context->targetData() : nullptr;
+      auto* parent  = target ? target->parentData() : nullptr;
+      auto* report  = parent ? parent->battleResultData() : nullptr;
+      if (!target || !BelowDeckPlayerShip(target, parent, report))
+        continue;
+      if (AddBelowDeckTech(row, side, target, report))
         row.place_frames = kBelowDeckStartFrames;
       else
         PlaceBelowDeckRow(row, side);

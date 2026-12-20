@@ -154,6 +154,8 @@ struct BattleTargetData : il2cpp::Object {
   { return Field<"TargetFleetDeployedData", FleetDeployedData*>(); }
   BattleResultData* battleResultData()
   { return Field<"BattleResultData", BattleResultData*>(); }
+  il2cpp::CallResult<bool> TryIsPlayer()
+  { return TryCall<"get_IsPlayer", bool>(); }
   il2cpp::CallResult<FleetDeployedData*> TryTargetFleetData()
   {
     static const bool available = Class::HasField<"TargetFleetDeployedData", FleetDeployedData*>();
