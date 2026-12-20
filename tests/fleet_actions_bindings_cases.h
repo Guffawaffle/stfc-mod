@@ -377,6 +377,18 @@ void FleetNativeCases()
   auto& scan_buttons   = Define("Digit.Prime.Combat", "ScanEngageButtonsWidget", IL2CPP_TYPE_CLASS, &native_behaviour);
   AddField(viewer, "_scanEngageButtonsWidget", scan_buttons, offsetof(FleetGuardPreScan, buttons));
   AddField(viewer, "_addToQueueButtonWidget", generic_button, offsetof(FleetGuardPreScan, queue_button));
+  // The pre-scan can have a selected POI before the battle data or Add button loads.
+  auto& poi    = Define("Digit.Prime.Navigation", "POI", IL2CPP_TYPE_CLASS, &component_class);
+  auto& loader = Define("Digit.Prime.ObjectViewer", "ParentObjectViewerLoadAndShow", IL2CPP_TYPE_CLASS, &object_class);
+  AddField(viewer_base, "<CanvasContext>k__BackingField", warp_context_class, offsetof(FleetGuardPreScan, context));
+  AddField(warp_context_class, "Poi", poi, offsetof(FleetGuardContextData, poi));
+  AddField(poi, "<ID>k__BackingField", long_class, offsetof(FleetGuardPoi, id));
+  AddField(loader, "_activeViewer", viewer_base, offsetof(FleetGuardLoader, viewer));
+  AddField(loader, "_activePOI", poi, offsetof(FleetGuardLoader, poi));
+  viewer_base.klass.instance_size = viewer.klass.instance_size = sizeof(FleetGuardPreScan);
+  warp_context_class.klass.instance_size                       = sizeof(FleetGuardContextData);
+  poi.klass.instance_size                                      = sizeof(FleetGuardPoi);
+  loader.klass.instance_size                                   = sizeof(FleetGuardLoader);
   AddField(viewer_base, "_visibilityController", visibility, offsetof(FleetNativeViewer, visibility));
   AddField(visibility, "_state", int_class, offsetof(FleetNativeVisibility, state));
   AddMethod(mine, "MineClicked", reinterpret_cast<void*>(&FleetNativeMine), T(void_class), {});
@@ -432,6 +444,9 @@ void FleetNativeCases()
       Define("Digit.Prime.Navigation", "NavigationInteractionUIViewController", IL2CPP_TYPE_CLASS, &component_class);
   AddField(navigation, "_setCourseWidget", course, offsetof(FleetMissionNavigation, course));
   AddField(navigation, "_missionLocationWidget", mission, offsetof(FleetMissionNavigation, mission));
+  AddField(navigation, "_objectViewerLoadAndShow", loader, offsetof(FleetMissionNavigation, loader));
+  navigation.klass.instance_size = sizeof(FleetMissionNavigation);
+  AddMethod(navigation, "get_CanvasContext", reinterpret_cast<void*>(&FleetGuardCanvas), T(warp_context_class), {});
   AddMethod(navigation, "OnSetCourseButtonClick", reinterpret_cast<void*>(&FleetNormalPress), T(void_class), {});
 
   FleetGuardList  own_actions{{&queue_list.klass}, 16}, other_actions{{&queue_list.klass}, 16};
@@ -535,21 +550,6 @@ void FleetNativeCases()
   Require(fleet_guard_scans == 1 && own_actions.reads == scan_reads,
           "secondary target scanning remains independent of queue protection");
   protect_queue       = false;
-  // The pre-scan can have a selected POI before the battle data or Add button loads.
-  auto& poi    = Define("Digit.Prime.Navigation", "POI", IL2CPP_TYPE_CLASS, &component_class);
-  auto& loader = Define("Digit.Prime.ObjectViewer", "ParentObjectViewerLoadAndShow", IL2CPP_TYPE_CLASS, &object_class);
-  AddField(viewer_base, "<CanvasContext>k__BackingField", warp_context_class, offsetof(FleetGuardPreScan, context));
-  AddField(warp_context_class, "Poi", poi, offsetof(FleetGuardContextData, poi));
-  AddField(poi, "<ID>k__BackingField", long_class, offsetof(FleetGuardPoi, id));
-  AddField(loader, "_activeViewer", viewer_base, offsetof(FleetGuardLoader, viewer));
-  AddField(loader, "_activePOI", poi, offsetof(FleetGuardLoader, poi));
-  AddField(navigation, "_objectViewerLoadAndShow", loader, offsetof(FleetMissionNavigation, loader));
-  viewer_base.klass.instance_size = viewer.klass.instance_size = sizeof(FleetGuardPreScan);
-  warp_context_class.klass.instance_size                       = sizeof(FleetGuardContextData);
-  poi.klass.instance_size                                      = sizeof(FleetGuardPoi);
-  loader.klass.instance_size                                   = sizeof(FleetGuardLoader);
-  navigation.klass.instance_size                               = sizeof(FleetMissionNavigation);
-  AddMethod(navigation, "get_CanvasContext", reinterpret_cast<void*>(&FleetGuardCanvas), T(warp_context_class), {});
   FleetGuardPoi         native_poi{{&poi.klass}}, other_poi{{&poi.klass}};
   FleetGuardContextData native_context{{&warp_context_class.klass}, &native_poi};
   FleetGuardLoader      native_loader{{&loader.klass}, &native_scan, &native_poi};
@@ -735,6 +735,22 @@ void FleetNativeCases()
   Require(!pending_replay && warp_roots.size() == before_replay, "retiring a skipped retry releases the roots");
   fleet_guard_hull   = nullptr;
   const auto engages = fleet_guard_engages;
+  const auto expect_no_add = [&] {
+    ActOnSelectedFleet({.queue = true});
+    Require(!pending_replay && fleet_guard_engages == engages, "a covered pre-scan cannot arm Add");
+  };
+  FleetNativeViewer covered_wave{{&wave.klass}, &mine_visibility}, covered_armada{{&armada.klass}};
+  fleet_guard_waves.item   = &covered_wave;
+  fleet_guard_waves.length = 1;
+  expect_no_add();
+  fleet_guard_waves.length = 0;
+  fleet_guard_waves.item   = nullptr;
+  native_course.join       = &native_listener;
+  expect_no_add();
+  native_course.join                  = nullptr;
+  fleet_native_widgets[&armada.klass] = {&covered_armada.header};
+  expect_no_add();
+  fleet_native_widgets.erase(&armada.klass);
   fleet_native_primary_mouse = true;
   fleet_native_keys          = {Action::kActionPrimary, Action::kActionQueue};
   native_scan.queue_button   = nullptr;

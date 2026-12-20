@@ -288,29 +288,6 @@ using TargetViewers = ViewerList<AllianceStarbaseObjectViewerWidget, ArmadaObjec
                                  CelestialObjectViewerWidget, EmbassyObjectViewer, HousingObjectViewerWidget,
                                  MiningObjectViewerWidget, MissionsObjectViewerWidget, PreScanTargetWidget>;
 
-bool OnlyFleetTarget(PreScanTargetWidget* viewer)
-{ return TargetViewers::OnlyShown(viewer) && !ViewerList<StarNodeObjectViewerWidget>::AnyShown(); }
-
-void DeferFleetPress(DeferredAction action, FleetPlayerData* fleet, PreScanTargetWidget* viewer, FleetTarget target)
-{
-  pending_replay.reset();
-  const auto frame = unity::Time::frameCount();
-  if (frame < 0 || !fleet || !viewer || !target.object || !OnlyFleetTarget(viewer))
-    return;
-  const auto fleet_id = fleet->TryCall<"get_Id", int64_t>();
-  if (!fleet_id || fleet_id.value <= 0)
-    return;
-  DeferredFleetPress request{action,
-                             frame,
-                             fleet_id.value,
-                             target.id,
-                             il2cpp::GcHandle::Strong(fleet),
-                             il2cpp::GcHandle::Strong(viewer),
-                             il2cpp::GcHandle::Strong(target.object)};
-  if (request.fleet && request.viewer && request.target)
-    pending_replay = std::move(request);
-}
-
 HullType TargetHullType(BattleTargetData* context)
 {
   auto* deployed = context ? context->TargetFleetDeployedData() : nullptr;
@@ -352,6 +329,32 @@ bool HandleWaveDefense(bool press)
     }
   }
   return false;
+}
+
+bool OnlyFleetTarget(PreScanTargetWidget* viewer)
+{
+  return TargetViewers::OnlyShown(viewer) && !ViewerList<StarNodeObjectViewerWidget>::AnyShown()
+         && !ArmadaViewerShown(unity::Newest<ArmadaObjectViewerWidget>());
+}
+
+void DeferFleetPress(DeferredAction action, FleetPlayerData* fleet, PreScanTargetWidget* viewer, FleetTarget target)
+{
+  pending_replay.reset();
+  const auto frame = unity::Time::frameCount();
+  if (frame < 0 || !fleet || !viewer || !target.object || !OnlyFleetTarget(viewer))
+    return;
+  const auto fleet_id = fleet->TryCall<"get_Id", int64_t>();
+  if (!fleet_id || fleet_id.value <= 0)
+    return;
+  DeferredFleetPress request{action,
+                             frame,
+                             fleet_id.value,
+                             target.id,
+                             il2cpp::GcHandle::Strong(fleet),
+                             il2cpp::GcHandle::Strong(viewer),
+                             il2cpp::GcHandle::Strong(target.object)};
+  if (request.fleet && request.viewer && request.target)
+    pending_replay = std::move(request);
 }
 
 // Requests `type` in one of `states`. If that did not succeed, a fleet already in `help_state` asks for alliance
@@ -479,7 +482,7 @@ bool FleetReplaySourceMatches(const DeferredFleetPress& request, FleetPlayerData
 }
 
 // Only a fresh, resolved press may use the usual Primary fallback when Add is unavailable.
-bool TryQueueTarget(PreScanTargetWidget* viewer, FleetPlayerData* fleet, ActionQueueManager* queue,
+bool TryQueueTarget(PreScanTargetWidget* viewer, FleetPlayerData* fleet, ActionQueueManager* queue, bool wave_checked,
                     const DeferredFleetPress* replay)
 {
   const auto unlocked = queue->TryIsQueueUnlocked();
@@ -490,7 +493,9 @@ bool TryQueueTarget(PreScanTargetWidget* viewer, FleetPlayerData* fleet, ActionQ
   auto*      buttons = viewer->scanEngageButtonsWidget();
   const auto type    = TargetHullType(buttons ? buttons->Context() : nullptr);
   if (!replay && type == HullType::Any) {
-    DeferFleetPress(DeferredAction::Add, fleet, viewer, QueueTarget(viewer, false));
+    // Fresh Primary already checked Wave Defense. Add alone must not arm behind a popup either.
+    if (wave_checked || !HandleWaveDefense(false))
+      DeferFleetPress(DeferredAction::Add, fleet, viewer, QueueTarget(viewer, false));
     return true;
   }
   auto* add = viewer->addToQueueButtonWidget();
@@ -532,7 +537,7 @@ bool ActOnPreScan(PreScanTargetWidget* pre_scan, const FleetPress& pressed, Flee
     }
   }
 
-  if (pressed.queue && (TryQueueTarget(pre_scan, fleet, queue, replay) || replay))
+  if (pressed.queue && (TryQueueTarget(pre_scan, fleet, queue, pressed.primary, replay) || replay))
     return true;
 
   if (pressed.secondary && buttons) {
@@ -1184,8 +1189,7 @@ void ActOnSelectedFleet(FleetPress pressed, const DeferredFleetPress* replay = n
       return;
     auto*      viewer = replay->viewer.Get<PreScanTargetWidget>();
     const auto alive  = unity::TryAlive(viewer);
-    if (alive && alive.value && TargetShown(viewer, pressed) && !HandleWaveDefense(false)
-        && !ArmadaViewerShown(unity::Newest<ArmadaObjectViewerWidget>()))
+    if (alive && alive.value && TargetShown(viewer, pressed) && !HandleWaveDefense(false))
       (void)ActOnPreScan(viewer, pressed, fleet, queue, replay);
     return; // An expired/replaced target must never fall through to a different visible card or travel action.
   }
