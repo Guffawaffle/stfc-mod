@@ -32,12 +32,14 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
   const float right = kWidth - (style == EventTrackerStyle::kDetailed ? 12 : 10);
   switch (style) {
     case EventTrackerStyle::kGrouped: {
-      const float points = kGroupTitleX + 48 + wider;
+      // Ten-digit targets can have three commas on each side of the slash.
+      const float count  = daily_target >= 1'000'000'000 ? 164 : 44 + wider;
+      const float points = kGroupTitleX + count + 4;
       const float height = 46 + extra;
       const Cell  clock  = group_timer ? Cell{(kWidth - 90) / 2, height, 90, kGroupClock} : Cell{};
       return {{9, 3, kGroupTitleX - 13, 22},
               {kGroupTitleX, 2, right - kGroupTitleX, 22 + extra},
-              {kGroupTitleX, 24 + extra, 44 + wider, 20},
+              {kGroupTitleX, 24 + extra, count, 20},
               {points, 24 + extra, right - points, 20},
               clock,
               height + clock.height};

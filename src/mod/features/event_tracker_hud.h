@@ -440,13 +440,15 @@ private:
       return {};
     if (row.reward == Reward::Claimed)
       return "Complete";
-    if (row.type == "AT")
-      return row.reached >= row.total ? "Target reached"
-                                      : fmt::format("{} {} left", fmt::group_digits(row.points_to_next),
-                                                    row.points_to_next == 1 ? "pt" : "pts");
-    if (row.type == "DAILY")
-      return row.reached >= row.total ? "Goal reached"
-                                      : fmt::format("{} remaining", fmt::group_digits(row.points_to_next));
+    if (row.type == "DAILY" || row.type == "AT") {
+      if (row.reached >= row.total)
+        return row.type == "DAILY" ? "Goal reached" : "Target reached";
+      if (style_ == Style::kGrouped)
+        return fmt::format("{} left", fmt::group_digits(row.points_to_next));
+      if (row.type == "DAILY")
+        return fmt::format("{} remaining", fmt::group_digits(row.points_to_next));
+      return fmt::format("{} {} left", fmt::group_digits(row.points_to_next), row.points_to_next == 1 ? "pt" : "pts");
+    }
     if (row.reached == row.total)
       return "All milestones reached";
     return fmt::format("{} {} to next{}", fmt::group_digits(row.points_to_next), row.points_to_next == 1 ? "pt" : "pts",
@@ -481,7 +483,10 @@ private:
     }
     if (changed || row.reached != line.shown.reached || row.total != line.shown.total
         || row.points_to_next != line.shown.points_to_next) {
-      const auto count = slim_ready ? std::string{} : std::format("{}/{}", row.reached, row.total);
+      std::string count;
+      if (!slim_ready)
+        count = grouped ? fmt::format("{}/{}", fmt::group_digits(row.reached), fmt::group_digits(row.total))
+                        : std::format("{}/{}", row.reached, row.total);
       if (!line.count.Write(count, ready ? colors_.ready : colors_.count)
           || !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
         return false;

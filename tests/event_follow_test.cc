@@ -161,6 +161,9 @@ static void CheckTrackerLayouts(int32_t daily_target)
           assert(plain.timer.width == 0 && plain.timer.height == 0 && plain.height == layout.timer.y);
           assert(layout.height == plain.height + kGroupClock && layout.timer.x * 2 + layout.timer.width == kWidth);
           assert(plain.points.y + plain.points.height <= plain.height && plain.title.x == plain.count.x);
+          assert(plain.count.x + plain.count.width + 4 == plain.points.x && plain.points.width >= 100);
+          if (daily_target >= 1'000'000'000)
+            assert(plain.count.width >= 164);
         }
         if (wrap)
           assert(layout.height > single.height && layout.title.height > single.title.height);
@@ -619,7 +622,7 @@ int main()
   CheckDailyGoals();
   CheckStartup();
   CheckCompletedTasks();
-  for (int32_t target : {0, 5, 75, 12000, 2000000000})
+  for (int32_t target : {0, 5, 75, 125, 1'000, 5'216, 12'000, 999'999, 1'000'000, 1'000'000'000, INT32_MAX})
     CheckTrackerLayouts(target);
   using namespace event_follow;
   const Item sms{"voyage.sms", 100, true, false, "Voyage - SMS", "200 left", {}};
