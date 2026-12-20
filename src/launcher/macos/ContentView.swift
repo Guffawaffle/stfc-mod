@@ -18,9 +18,9 @@ struct ContentView: View {
     })
       // Commands follow the active window even before a control has keyboard focus.
       .focusedSceneValue(\.profilesPresentation, $showingProfiles)
-      .sheet(isPresented: $showingProfiles) {
-        ProfilesPreviewView(launchProfileID: $selectedProfileID, startInMod: profilesStartInMod)
-      }
+      .modifier(LauncherUpdateSheet(isPresented: $showingProfiles) { reopen in
+        ProfilesPreviewView(launchProfileID: $selectedProfileID, startInMod: profilesStartInMod, reopenLauncher: reopen)
+      })
       .onChange(of: showingProfiles) { _, presented in
         if !presented { profilesStartInMod = false }
       }

@@ -120,6 +120,7 @@ import SwiftUI
       commandOutput(["ok": true, "installed": update.installed, "cancelled": !update.installed,
                      "status": update.status, "details": update.details])
     }
+    (maintenanceController ?? guiUpdateController)?.reopenOnQuit()
   }
 }
 

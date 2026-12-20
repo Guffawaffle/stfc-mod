@@ -137,13 +137,19 @@ You can browse and download while playing. Installing or restoring replaces
 the launcher shared by all profiles, so quit every running copy of STFC first.
 The launcher leaves Mac game sessions open for you to close.
 
+After installation or restore, choose **Reopen launcher** once. The current
+launcher starts the installed copy as it quits. If the launcher reports
+another copy is open, quit the other copy first. If the launcher closes and no new
+window appears, open **STFC Community Mod** from Finder.
+
 If the launcher can’t check a download, open **Installation details** and
 choose **Copy support details**. The report names the failed step, the launcher
 and target versions, and any available error code. It omits local paths,
 download links and the full technical message. The launcher keeps the most
-recent failed check on this Mac, so you can still copy it after reopening the
-launcher or installing a newer copy manually. Look for **Last failed download
-check** and check its date before reporting it.
+recent failed check on this Mac across restarts and manual installations.
+**Saved history** includes the date of the failure and the versions involved,
+even when you copy the report. A successful in-app installation or restore
+clears that saved failure. Checking or downloading a version keeps it available.
 
 To repeat just the check, select the published version you already have and
 click **Download version**. Stop at **Ready to install** or **Quit all copies

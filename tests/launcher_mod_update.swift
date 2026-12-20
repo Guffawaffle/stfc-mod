@@ -30,21 +30,30 @@ import Darwin
     let feedback = ModUpdateFeedback.failure(.verify, target: target, error: error, runningTag: source)
     guard let report = feedback.verification else { throw ModUpdateFailure("Missing diagnostic") }
     report.save(in: defaults)
-    let previous = ModUpdateCheckReport.load(in: UserDefaults(suiteName: suite)!)
+    let secondSession = UserDefaults(suiteName: suite)!
+    let previous = ModUpdateCheckReport.load(in: secondSession)
     let support = feedback.supportText(runningTag: target) ?? ""
-    try require(previous == report && previous?.supportText == support && support.contains(source)
+    let history = previous?.savedSupportText ?? ""
+    try require(previous == report && previous?.supportText == support && !support.contains("Saved history") && support.contains(source)
       && support.contains(target) && support.contains("Mounted application") && support.contains("-67050"),
-      "Verification report retains the original launcher and failing check across relaunch")
+      "Current verification details identify the failing check without a history label")
+    try require(history.hasPrefix("Saved history") && history.contains(report.date.ISO8601Format())
+      && history.contains("Running launcher at failure · \(source)") && history.contains("Target at failure · \(target)")
+      && history.contains("Mounted application") && history.contains("-67050"),
+      "Copied history dates the previous failure and names both versions at that time")
     let stored = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
     try require(feedback.technical?.contains(secret) == true && feedback.technical?.contains(root.path) == true
-      && ![support, stored].contains { $0.contains("secret") || $0.contains("/Users") || $0.contains("Example") },
+      && ![support, history, stored].contains { $0.contains("secret") || $0.contains("/Users") || $0.contains("Example") },
       "Local error text and temporary paths are absent from stored and copied reports")
     let native = NSError(domain: NSPOSIXErrorDomain, code: 13, userInfo: [NSLocalizedDescriptionKey: secret])
     let other = ModUpdateCheckReport(Check(step: .copy, cause: native), runningTag: secret, target: root.path)
     try require(other.runningTag == nil && other.target == nil && other.code == 13 && other.reason == .posix,
       "Unsafe version strings are discarded and system codes retained")
-    other.save(in: defaults)
-    try require(ModUpdateCheckReport.load(in: defaults) == other, "Only the latest failure is kept")
+    other.save(in: secondSession)
+    try require(ModUpdateCheckReport.clearAfterInstall(report, in: defaults) == other
+      && ModUpdateCheckReport.clearAfterInstall(nil, in: defaults) == other
+      && ModUpdateCheckReport.load(in: defaults) == other,
+      "A successful installation preserves a newer failure saved by a different launcher")
 
     var steps: [Check.Step] = []
     try Check.withMountedImage(workspace: root) {
@@ -57,6 +66,12 @@ import Darwin
       steps.append(.detach)
     }
     try require(steps == [.assess, .attach, .root, .detach], "Assess before mounting, inspect and eject once")
+    try require(ModUpdateCheckReport.load(in: defaults) == other,
+      "Checking a download successfully leaves the previous failure available")
+    try require(ModUpdateCheckReport.clearAfterInstall(other, in: defaults) == nil
+      && ModUpdateCheckReport.load(in: secondSession) == nil
+      && ModUpdateCheckReport.clearAfterInstall(other, in: defaults) == nil,
+      "An install or restore clears the observed failure across relaunch and repeated cleanup")
     func fail(_ step: Check.Step, _ reason: ModUpdateCheckReport.Reason,
       expectedDetaches: Int, retain: Bool, cleanupFails: Bool = false) throws {
       var attaches = 0, detaches = 0
@@ -95,8 +110,58 @@ import Darwin
     }
   }
 
+  static func testReopen() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let app = root.appendingPathComponent("Test Launcher.app", isDirectory: true)
+    try files.createDirectory(at: app, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: root) }
+    let installed = try ModUpdateFileIdentity(app)
+    let backup = root.appendingPathComponent("Retained.app", isDirectory: true)
+    let result = ModUpdateInstallResult(backup: backup, installedIdentity: installed, recoveryWarning: "")
+    try require(result.containsLauncher(at: app) && result.containsLauncher(at: backup)
+      && !result.containsLauncher(at: nil) && !result.containsLauncher(at: root.appendingPathComponent("Other.app")),
+      "Another launcher can refer to this installation at either path after the exchange")
+    let handoff = ModUpdateReopen()
+    var opens: [String] = []
+    var quits = 0
+    func stopping() throws { try handoff.willTerminate { opens.append($0.path) } }
+
+    try rejects("quit cancelled") {
+      try handoff.request(app: app, installed: installed) { quits += 1 }
+    }
+    try stopping()
+    try require(quits == 1 && opens.isEmpty, "A cancelled restart cannot leak into ordinary Quit")
+
+    try handoff.request(app: app, installed: installed) {
+      quits += 1
+      try? handoff.request(app: app, installed: installed) { quits += 1 }
+      try? stopping()
+    }
+    try stopping()
+    try handoff.request(app: app, installed: installed) { quits += 1 }
+    try require(quits == 2 && opens == [installed.path],
+      "Only committed termination opens the installed app, once, even on reentry")
+
+    let changed = ModUpdateReopen()
+    var rejected = false
+    try changed.request(app: app, installed: installed) {
+      do {
+        try files.moveItem(at: app, to: backup)
+        try files.createDirectory(at: app, withIntermediateDirectories: false)
+        try changed.willTerminate { opens.append($0.path) }
+      } catch { rejected = true }
+    }
+    try require(rejected && opens.count == 1, "A different bundle cannot take the installed app's place during quit")
+    try rejects("stale installation before quitting") {
+      try ModUpdateReopen().request(app: app, installed: installed) { quits += 1 }
+    }
+    try require(quits == 2, "A changed installation is rejected before asking the launcher to quit")
+  }
+
   static func main() async throws {
     try testVerification()
+    try testReopen()
     do {
       let files = FileManager.default
       let root = try ModUpdateOwnedDirectory(parent: files.temporaryDirectory, prefix: "cleanup-test-")

@@ -135,11 +135,23 @@ struct ModUpdateCheckReport: Codable, Equatable {
     return report
   }
 
+  static func clearAfterInstall(_ observed: Self?, in defaults: UserDefaults = .standard) -> Self? {
+    // Another launcher may have recorded a later failure while this one was open.
+    let current = load(in: defaults)
+    guard let observed, current == observed else { return current }
+    defaults.removeObject(forKey: key)
+    return nil
+  }
+
+  var savedSupportText: String {
+    "Saved history · Last failed download check · \(date.ISO8601Format())\n" + supportText
+  }
+
   var supportText: String {
     var lines = ["STFC Community Mod · Update", "Phase · Check download", "Step · \(step.rawValue)",
-      "Running launcher · \(runningTag ?? "Unknown")", "Target · \(target ?? "Unknown")"]
+      "Running launcher at failure · \(runningTag ?? "Unknown")", "Target at failure · \(target ?? "Unknown")"]
     if let reason { lines.append("Reason · \(reason.rawValue)" + (code.map { " \($0)" } ?? "")) }
-    if retained { lines.append("Working files retained") }
+    if retained { lines.append("Working files retained at failure") }
     return lines.joined(separator: "\n")
   }
 }
@@ -1079,7 +1091,45 @@ struct ModUpdatePrepared: Sendable {
 
 struct ModUpdateInstallResult: Sendable {
   let backup: URL
+  let installedIdentity: ModUpdateFileIdentity
   let recoveryWarning: String
+
+  // Launch Services can report either path for a launcher open during the swap.
+  func containsLauncher(at bundle: URL?) -> Bool {
+    guard let path = bundle?.resolvingSymlinksInPath().standardizedFileURL.path else { return false }
+    return path == installedIdentity.path || path == backup.resolvingSymlinksInPath().standardizedFileURL.path
+  }
+}
+
+// AppKit can cancel a quit. Only the will-terminate callback can consume this request,
+// while terminate(_:) is on the stack. A later ordinary Quit must never reopen the app.
+final class ModUpdateReopen {
+  private var pending: ModUpdateFileIdentity?
+  private var handedOff = false
+
+  func request(app: URL, installed: ModUpdateFileIdentity, quit: () -> Void) throws {
+    guard pending == nil, !handedOff else { return }
+    guard try installed.matches(app) else {
+      throw ModUpdateFailure("The launcher changed after installation.")
+    }
+    pending = installed
+    quit()
+    if pending != nil {
+      pending = nil
+      throw ModUpdateFailure("The launcher did not quit. No other copy was started.")
+    }
+  }
+
+  func willTerminate(open: (URL) throws -> Void) throws {
+    guard let installed = pending else { return }
+    pending = nil
+    handedOff = true
+    let app = URL(fileURLWithPath: installed.path, isDirectory: true)
+    guard try installed.matches(app) else {
+      throw ModUpdateFailure("The launcher changed before it could reopen.")
+    }
+    try open(app)
+  }
 }
 
 struct ModUpdateDiskObservation: Codable, Sendable {
@@ -1744,7 +1794,7 @@ enum ModUpdateSystem {
         if !recoveryWarning.isEmpty { recoveryWarning += "\n" }
         recoveryWarning += "Saved versions could not be listed. \(error.localizedDescription)"
       }
-      return ModUpdateInstallResult(backup: staged, recoveryWarning: recoveryWarning)
+      return ModUpdateInstallResult(backup: staged, installedIdentity: current.identity, recoveryWarning: recoveryWarning)
     } catch {
       guard try original.sameObject(staged), try stagedIdentity.sameObject(app) else {
         throw ModUpdateFailure("A concurrent app change prevented rollback. Recovery files were retained at \(staging.url.path).")
@@ -1824,6 +1874,8 @@ struct ModUpdatePreparationCleanup {
   }
   private var target: ModUpdateFileIdentity?
   private let app = Bundle.main.bundleURL.standardizedFileURL
+  private var completedInstall: ModUpdateInstallResult?
+  private let relaunch = ModUpdateReopen()
   private var original: ModUpdateFileIdentity?
   private var originalBundleHash: String?
   let channel = (Bundle.main.object(forInfoDictionaryKey: "STFCBuildChannel") as? String).flatMap(ModUpdateChannel.init(rawValue:))
@@ -2214,6 +2266,8 @@ struct ModUpdatePreparationCleanup {
 
   private func finishInstall(_ copy: ModUpdatePrepared, result: ModUpdateInstallResult, restored: Bool) {
     let release = ModUpdateCandidate.displayTag(copy.release.tag, channel: copy.release.channel)
+    lastFailedCheck = ModUpdateCheckReport.clearAfterInstall(lastFailedCheck)
+    completedInstall = result
     installed = true
     installedRelease = release
     // Recovery choices were verified against the launcher we just replaced.
@@ -2224,20 +2278,67 @@ struct ModUpdatePreparationCleanup {
   }
 
   func reopen() {
-    guard installed, !busy else { return }
-    busy = true
-    let configuration = NSWorkspace.OpenConfiguration(); configuration.createsNewApplicationInstance = true
-    NSWorkspace.shared.openApplication(at: app, configuration: configuration) { _, error in
-      Task { @MainActor in
-        self.busy = false
-        if let error { self.feedback = .failure(.reopen, error: error) }
-        else { NSApplication.shared.terminate(nil) }
+    guard installed, !busy, let completedInstall else { return }
+    if let id = Bundle.main.bundleIdentifier,
+      NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: {
+        $0.processIdentifier != getpid() && !$0.isTerminated && completedInstall.containsLauncher(at: $0.bundleURL)
+      }) {
+      report("Another launcher is open", "Quit the other copy of this launcher before choosing Reopen launcher.")
+      return
+    }
+    do {
+      try relaunch.request(app: app, installed: completedInstall.installedIdentity) { NSApplication.shared.terminate(nil) }
+    } catch {
+      feedback = .failure(.reopen, error: error)
+    }
+  }
+
+  func reopenOnQuit() {
+    do {
+      try relaunch.willTerminate { installedApp in
+        // The current process is exiting. Let Launch Services start the replacement
+        // independently, without waiting for a callback into this launcher's run loop.
+        let opener = Process()
+        opener.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        opener.arguments = ["-n", installedApp.path]
+        opener.standardInput = FileHandle.nullDevice
+        opener.standardOutput = FileHandle.nullDevice
+        opener.standardError = FileHandle.nullDevice
+        try opener.run()
       }
+    } catch {
+      NSLog("Could not reopen the updated launcher. Open STFC Community Mod from Finder. Error %ld", (error as NSError).code)
     }
   }
 }
 
 enum ModUpdatePanelPresentation: Equatable { case sheet, embedded }
+
+// AppKit can decline termination while a sheet is attached. Scope the request to
+// its presenting window so dismissing another window's sheet cannot trigger it.
+struct LauncherUpdateSheet<Panel: View>: ViewModifier {
+  @Binding var isPresented: Bool
+  let panel: (@escaping () -> Void) -> Panel
+  @EnvironmentObject private var update: ModUpdateController
+  @State private var reopenAfterDismiss = false
+
+  func body(content: Content) -> some View {
+    content.sheet(isPresented: $isPresented, onDismiss: {
+      guard reopenAfterDismiss else { return }
+      reopenAfterDismiss = false
+      DispatchQueue.main.async {
+        update.reopen()
+        // A cancelled quit or another running copy leaves feedback in the panel.
+        isPresented = true
+      }
+    }) {
+      panel {
+        reopenAfterDismiss = true
+        isPresented = false
+      }
+    }
+  }
+}
 
 @MainActor
 struct ModUpdatePanel: View {
@@ -2248,6 +2349,7 @@ struct ModUpdatePanel: View {
   var presentation: ModUpdatePanelPresentation = .sheet
   var active = true
   var readingChanged: ((Bool) -> Void)? = nil
+  var reopenLauncher: (() -> Void)? = nil
   private enum Page { case versions, notes, installation }
   private enum Control: Hashable { case notes, installation, back }
   @State private var page = Page.versions
@@ -2426,7 +2528,10 @@ struct ModUpdatePanel: View {
 
   private func performSelectedAction() {
     guard active, page == .versions, !update.busy else { return }
-    if update.installed { update.reopen(); return }
+    if update.installed {
+      if let reopenLauncher { reopenLauncher() } else { update.reopen() }
+      return
+    }
     guard let choice = selectedChoice else { checkForUpdates(); return }
     guard observeGame() != nil else { return }
     installSelection = nil; restoreSelection = nil
@@ -2623,10 +2728,10 @@ struct ModUpdatePanel: View {
       Text("Technical details").font(.headline)
       Text(verbatim: technical).textSelection(.enabled)
     } else if let previous {
-      Text("Last failed download check · \(previous.date.formatted())").font(.headline)
-      Text(verbatim: previous.supportText).textSelection(.enabled)
+      let heading = Text("Saved history · Last failed download check · \(previous.date.formatted())").font(.headline)
+      Text("\(heading)\n\(previous.supportText)").textSelection(.enabled)
     }
-    if let support = feedback.supportText(runningTag: update.installedTag) ?? previous?.supportText {
+    if let support = feedback.supportText(runningTag: update.installedTag) ?? previous?.savedSupportText {
       Button(copiedDetails ? "Details copied" : "Copy support details") {
         NSPasteboard.general.clearContents()
         copiedDetails = NSPasteboard.general.setString(support, forType: .string)
