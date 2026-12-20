@@ -25,6 +25,7 @@
 #include "settings/shortcut_dialog.h"
 #include "settings/shortcut_settings.h"
 #include "settings/text_entry.h"
+#include "settings/tracker_appearance.h"
 #include "text.h"
 
 #include <algorithm>
@@ -532,10 +533,11 @@ int main()
               && normal->ui.show_event_bucket_summaries && !normal->ui.show_event_tracker
               && normal->ui.event_tracker_style == EventTrackerStyle::kCompact && normal->ui.event_tracker_rows == 3
               && normal->ui.event_tracker_skin == EventTrackerSkin::kDefault && normal->ui.event_tracker_artwork
-              && normal->ui.event_tracker_border && normal->ui.event_tracker_background_opacity == 100
-              && normal->ui.event_tracker_soonest_first && normal->ui.event_tracker_days == 0
-              && normal->ui.event_tracker_hide_completed && !normal->ui.event_tracker_alliance_task
-              && !normal->diagnostics.event_milestones && !normal->diagnostics.event_timers,
+              && normal->ui.event_tracker_labels == EventTrackerLabels::kText && normal->ui.event_tracker_border
+              && normal->ui.event_tracker_background_opacity == 100 && normal->ui.event_tracker_soonest_first
+              && normal->ui.event_tracker_days == 0 && normal->ui.event_tracker_hide_completed
+              && !normal->ui.event_tracker_alliance_task && !normal->diagnostics.event_milestones
+              && !normal->diagnostics.event_timers,
           "event progress and group summaries default on while following and logging require opt-in");
     const auto timers =
         Config::Parse(toml::table{{"diagnostics", toml::table{{"event_timers", true}}}}, mode_effective, false);
@@ -575,6 +577,17 @@ int main()
     check_skin("MJ_Hat", EventTrackerSkin::kMjHat, "mj_hat");
     check_skin("Quasel", EventTrackerSkin::kQuasel, "quasel");
     check_skin("slim", EventTrackerSkin::kDefault, "default");
+    const auto check_labels = [](const char* name, EventTrackerLabels expected, const char* canonical) {
+      toml::table effective;
+      const auto  parsed =
+          Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_labels", name}}}}, effective, false);
+      Check(parsed->ui.event_tracker_labels == expected
+                && effective["ui"]["event_tracker_labels"].value<std::string>() == canonical,
+            "Grouped label styles save canonical names and fall back to text");
+    };
+    check_labels("badge", EventTrackerLabels::kBadge, "badge");
+    check_labels("Stripe", EventTrackerLabels::kStripe, "stripe");
+    check_labels("unknown", EventTrackerLabels::kText, "text");
     const auto colors = Config::Parse(
         toml::table{{"ui", toml::table{{"event_tracker_skin", "mj_hat"}, {"event_tracker_artwork", false}}}},
         mode_effective, false);
@@ -1089,12 +1102,16 @@ int main()
     auto* task    = Find<BooleanSetting>(catalog, "ui.event_tracker_alliance_task");
     Check(task && task->default_value() == false && task->metadata().timing == ApplyTiming::Live,
           "Alliance Tournament auto-follow is a live opt-in");
-    auto* days    = Find<SliderSetting>(catalog, "ui.event_tracker_days");
-    auto* style   = Find<ChoiceSetting>(catalog, "ui.event_tracker_style");
-    auto* skin    = Find<ChoiceSetting>(catalog, "ui.event_tracker_skin");
-    auto* artwork = Find<BooleanSetting>(catalog, "ui.event_tracker_artwork");
-    auto* border  = Find<BooleanSetting>(catalog, "ui.event_tracker_border");
-    auto* opacity = Find<SliderSetting>(catalog, "ui.event_tracker_background_opacity");
+    auto* days       = Find<SliderSetting>(catalog, "ui.event_tracker_days");
+    auto* style      = Find<ChoiceSetting>(catalog, "ui.event_tracker_style");
+    auto* skin       = Find<ChoiceSetting>(catalog, "ui.event_tracker_skin");
+    auto* artwork    = Find<BooleanSetting>(catalog, "ui.event_tracker_artwork");
+    auto* border     = Find<BooleanSetting>(catalog, "ui.event_tracker_border");
+    auto* opacity    = Find<SliderSetting>(catalog, "ui.event_tracker_background_opacity");
+    auto* appearance = ExactRow("ui.event_tracker_labels");
+    Check(appearance && registered.contains("ui.event_tracker_labels") && appearance->label == "Tracker appearance"
+              && !appearance->Read(0).actionable() && !appearance->make_text_entry(),
+          "the tracker preview owns the label setting and requires an enabled tracker");
     Check(soonest && hide && days && days->exact_editor, "all three HUD filters have settings controls");
     Check(style && !style->multiple()
               && style->labels() == std::vector<std::string>{"Compact", "Detailed", "Slim", "Grouped"}
@@ -1242,6 +1259,68 @@ int main()
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kGrouped
               && Config::Get().ui.event_tracker_background_opacity == 37 && Config::Get().ui.event_tracker_artwork,
           "Quasel saves immediately and keeps the layout, opacity and portrait preference");
+    {
+      const auto preview_saves = save_calls;
+      auto       draft         = appearance->make_text_entry();
+      Check(appearance->Read(0).actionable() && draft && draft->tracker && draft->native_dialog
+                && !draft->apply_on_enter && draft->title == "Tracker appearance"
+                && draft->tracker->style == EventTrackerStyle::kGrouped
+                && draft->tracker->skin == EventTrackerSkin::kQuasel
+                && draft->tracker->labels == EventTrackerLabels::kText && draft->tracker->opacity == 37
+                && !draft->tracker->border && draft->tracker->artwork,
+            "the native appearance preview starts from all six current preferences");
+      const auto original  = *draft->tracker;
+      draft->tracker->skin = EventTrackerSkin::kDefault;
+      draft->cancel();
+      Check(!draft->commit("") && Config::Get().ui.event_tracker_skin == original.skin && save_calls == preview_saves,
+            "cancelling a preview never mutates live appearance and revokes a late Apply");
+      draft                   = appearance->make_text_entry();
+      draft->tracker->style   = EventTrackerStyle::kCompact;
+      draft->tracker->opacity = 101;
+      Check(!draft->commit("") && Config::Get().ui.event_tracker_style == original.style && save_calls == preview_saves,
+            "invalid opacity blocks the entire preview before any field is applied");
+      auto stale             = appearance->make_text_entry();
+      draft                  = appearance->make_text_entry();
+      draft->tracker->labels = EventTrackerLabels::kStripe;
+      Check(draft->commit("") && !draft->commit("") && save_calls == preview_saves + 1
+                && Config::Get().ui.event_tracker_labels == EventTrackerLabels::kStripe
+                && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "stripe",
+            "Apply writes just the changed appearance preference once");
+      stale->tracker->skin = EventTrackerSkin::kDefault;
+      Check(!stale->commit("") && save_calls == preview_saves + 1
+                && Config::Get().ui.event_tracker_skin == original.skin,
+            "a stale appearance draft cannot overwrite newer settings");
+      draft           = appearance->make_text_entry();
+      *draft->tracker = {
+          EventTrackerStyle::kDetailed, EventTrackerSkin::kMjHat, EventTrackerLabels::kBadge, 0, true, false};
+      Check(draft->commit("") && save_calls == preview_saves + 7
+                && std::get<std::string>(saved.at("ui.event_tracker_style")) == "detailed"
+                && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "mj_hat"
+                && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "badge"
+                && std::get<int64_t>(saved.at("ui.event_tracker_background_opacity")) == 0
+                && std::get<bool>(saved.at("ui.event_tracker_border"))
+                && !std::get<bool>(saved.at("ui.event_tracker_artwork")),
+            "the preview uses each existing setting's canonical save path");
+      draft           = appearance->make_text_entry();
+      *draft->tracker = original;
+      Check(draft->commit("") && save_calls == preview_saves + 13, "appearance edits round-trip all six settings");
+      draft                   = appearance->make_text_entry();
+      draft->tracker->opacity = 85;
+      ++visit;
+      Check(!draft->commit("") && save_calls == preview_saves + 13, "leaving the page revokes an appearance draft");
+      Config::Get().control.save_settings = false;
+      draft                               = appearance->make_text_entry();
+      draft->tracker->labels              = EventTrackerLabels::kBadge;
+      Check(draft->commit("") && !runtime_config::CanSaveSetting("ui", "event_tracker_labels")
+                && Config::Get().ui.event_tracker_labels == EventTrackerLabels::kBadge,
+            "Grouped labels can change for this session while saving is disabled");
+      appearance->reset();
+      Config::Get().control.save_settings = true;
+      Check(Config::Get().ui.event_tracker_labels == EventTrackerLabels::kText
+                && Config::Get().ui.event_tracker_skin == original.skin
+                && Config::Get().ui.event_tracker_style == original.style,
+            "the preview row's default affects only the Grouped labels");
+    }
     slim_view.Bind();
     Check(slim_view.Request(true) == Outcome::AppliedVerified && sort_view.parentChanged(),
           "switching back to Slim requests a refresh of the sort control");
@@ -1631,6 +1710,12 @@ int main()
         "the slider owns the canonical integer editor without publishing a duplicate action row");
   SettingsSearch search;
   search.Build(catalog.RegisteredPages());
+  const auto appearance_hits = search.Find("ui.event_tracker_labels");
+  Check(std::ranges::count_if(appearance_hits, [](const auto* hit) { return hit->key == "ui.event_tracker_labels"; })
+                == 1
+            && appearance_hits.front()->label == "Tracker appearance"
+            && appearance_hits.front()->page == "community_mod.claims",
+        "Grouped label preferences lead directly to the single appearance preview");
   const auto audio_hits = search.Find("audio.alert_victory");
   // Broader matches (including Armada victory) may follow the exact cue.
   Check(std::ranges::count_if(audio_hits, [](const auto* hit) { return hit->key == "audio.alert_victory"; }) == 1

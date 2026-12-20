@@ -19,6 +19,7 @@
 #include "native_controls.h"
 #include "runtime_config.h"
 #include "text_entry.h"
+#include "tracker_appearance.h"
 
 #include <spdlog/spdlog.h>
 
@@ -166,9 +167,10 @@ namespace
   }
 
   template <class Access>
-  void Boolean(PageCatalog& catalog, const char* page, const char* section, const char* key, const char* label,
-               Access access, Available available, Timing timing, const char* help, std::function<void()> changed = {},
-               UnavailableReason unavailable = UnavailableReason::Retry, ParentOffReason parent_off = nullptr)
+  BooleanSetting& Boolean(PageCatalog& catalog, const char* page, const char* section, const char* key,
+                          const char* label, Access access, Available available, Timing timing, const char* help,
+                          std::function<void()> changed = {}, UnavailableReason unavailable = UnavailableReason::Retry,
+                          ParentOffReason parent_off = nullptr)
   {
     auto definition = MakeConfigDefinition<bool>(
         section, key, label, access(Defaults()), [access](const Config& config) { return access(config); },
@@ -189,7 +191,9 @@ namespace
         return result;
       };
     }
-    catalog.AddBoolean(page, *Keep<BooleanSetting>(std::move(definition)));
+    auto& setting = *Keep<BooleanSetting>(std::move(definition));
+    catalog.AddBoolean(page, setting);
+    return setting;
   }
 
   template <class T> std::string ExactNumberText(T value)
@@ -430,11 +434,11 @@ namespace
   }
 
   template <class T, class Access>
-  void Number(PageCatalog& catalog, const char* page, const char* section, const char* key, const char* label,
-              Access access, Available available, Timing timing, const char* help, const char* unit, T minimum,
-              T maximum, float slider_maximum = 0, float step = 1, std::function<bool(T)> apply = {},
-              Available slider_enabled = {}, const char* zero_label = "",
-              std::optional<float> slider_floor = std::nullopt, ParentOffReason parent_off = nullptr)
+  ValueSetting<T>& Number(PageCatalog& catalog, const char* page, const char* section, const char* key,
+                          const char* label, Access access, Available available, Timing timing, const char* help,
+                          const char* unit, T minimum, T maximum, float slider_maximum = 0, float step = 1,
+                          std::function<bool(T)> apply = {}, Available slider_enabled = {}, const char* zero_label = "",
+                          std::optional<float> slider_floor = std::nullopt, ParentOffReason parent_off = nullptr)
   {
     auto definition = MakeConfigDefinition<T>(
         section, key, label, access(Defaults()), [access](const Config& config) { return access(config); },
@@ -477,7 +481,7 @@ namespace
     const float slider_minimum = slider_floor.value_or(minimum > 0 && minimum < step ? step : minimum);
     if ((std::is_same_v<T, int> && !slider_floor) || slider_maximum <= slider_minimum) {
       catalog.AddAction(page, *editor);
-      return;
+      return *canonical;
     }
     auto range = "Slider: " + NumberDisplayText(slider_minimum) + "–" + NumberDisplayText(slider_maximum);
     if (definition.metadata.unit == "%")
@@ -502,19 +506,80 @@ namespace
                                       std::is_integral_v<T> ? 0 : 2);
     slider->exact_editor = editor.get();
     catalog.AddSlider(page, *slider);
+    return *canonical;
   }
 
   template <class Read, class Write>
-  void Choice(PageCatalog& catalog, const char* page, const char* section, const char* key, const char* label,
-              int default_value, Read read, Write write, Available available, Timing timing, const char* help,
-              std::vector<std::string> labels, std::vector<std::string> values, ParentOffReason parent_off = nullptr)
+  ChoiceSetting& Choice(PageCatalog& catalog, const char* page, const char* section, const char* key, const char* label,
+                        int default_value, Read read, Write write, Available available, Timing timing, const char* help,
+                        std::vector<std::string> labels, std::vector<std::string> values,
+                        ParentOffReason parent_off = nullptr)
   {
     auto definition = MakeConfigDefinition<int>(
         section, key, label, default_value, read,
         [write, count = values.size()](int value) { return value >= 0 && size_t(value) < count && write(value); },
         available, timing, help, "", [values](int value) -> config_edit::Value { return values.at(value); });
     definition.parent_off = parent_off;
-    catalog.AddChoice(page, *Keep<ChoiceSetting>(std::move(definition), std::move(labels)));
+    auto& setting         = *Keep<ChoiceSetting>(std::move(definition), std::move(labels));
+    if (page)
+      catalog.AddChoice(page, setting);
+    return setting;
+  }
+
+  // The preview reuses the live controls and their save adapters. SetFromUser also persists unchanged
+  // values for explicit retries, so skip every field the player left alone.
+  template <class T> struct AppearanceField {
+    ValueSetting<T>& setting;
+    ValueSnapshot<T> before = setting.Observe();
+
+    bool Current() const
+    { return setting.IsCurrent(before); }
+    T Value() const
+    { return *before.state.value; }
+    bool Apply(T value) const
+    { return Value() == value || setting.SetFromUser(value, before).outcome == Outcome::AppliedVerified; }
+  };
+
+  void BindTrackerAppearance(ActionSetting& action, ChoiceSetting& style, ChoiceSetting& skin, ChoiceSetting& labels,
+                             ValueSetting<int>& opacity, BooleanSetting& border, BooleanSetting& artwork)
+  {
+    action.make_text_entry = [&]() -> std::optional<TextEntryRequest> {
+      const auto                  visit      = native::CurrentPageVisit();
+      const auto                  generation = Config::ActivationGeneration();
+      const AppearanceField<int>  layout{style.state()}, palette{skin.state()}, tags{labels.state()}, alpha{opacity};
+      const AppearanceField<bool> frame{border}, art{artwork};
+      const auto                  current = [=] {
+        return native::IsPageVisitCurrent(visit) && generation == Config::ActivationGeneration() && layout.Current()
+               && palette.Current() && tags.Current() && alpha.Current() && frame.Current() && art.Current();
+      };
+      if (!current())
+        return {};
+      auto draft = std::make_shared<TrackerAppearance>(
+          static_cast<EventTrackerStyle>(layout.Value()), static_cast<EventTrackerSkin>(palette.Value()),
+          static_cast<EventTrackerLabels>(tags.Value()), alpha.Value(), frame.Value(), art.Value());
+      auto open = std::make_shared<bool>(true);
+      return TextEntryRequest{.title = action.label,
+                              .commit =
+                                  [=, &style, &skin, &labels](std::string_view) {
+                                    if (!*open || !current() || size_t(draft->style) >= style.labels().size()
+                                        || size_t(draft->skin) >= skin.labels().size()
+                                        || size_t(draft->labels) >= labels.labels().size() || draft->opacity < 0
+                                        || draft->opacity > 100)
+                                      return false;
+                                    *open = false;
+                                    return layout.Apply(int(draft->style)) && palette.Apply(int(draft->skin))
+                                           && tags.Apply(int(draft->labels)) && alpha.Apply(draft->opacity)
+                                           && frame.Apply(draft->border) && art.Apply(draft->artwork);
+                                  },
+                              .cancel         = [open] { *open = false; },
+                              .native_dialog  = true,
+                              .apply_on_enter = false,
+                              .tracker        = draft};
+    };
+    action.invoke = [make = action.make_text_entry](size_t) {
+      if (auto request = make())
+        OpenTextEntry(std::move(*request));
+    };
   }
 } // namespace
 
@@ -904,7 +969,43 @@ void RegisterConfigSettings(PageCatalog& catalog)
           "Ctrl-click (Command-click on Mac) to see the description and progress. Starting another task replaces it. "
           "Browsing tasks and clearing saved follows leave this automatic row alone.",
           {}, UnavailableReason::Retry, tracker_off);
-  Choice(
+  // The appearance action owns the label preference. Keep direct access to the other controls.
+  auto& tracker_labels = Choice(
+      catalog, nullptr, "ui", "event_tracker_labels", "Tracker appearance", int(Defaults().ui.event_tracker_labels),
+      [] { return int(Config::Get().ui.event_tracker_labels); },
+      [](int value) {
+        Config::Get().ui.event_tracker_labels = static_cast<EventTrackerLabels>(value);
+        return true;
+      },
+      Owner("EventTracker", true), Timing::Live,
+      "Preview the tracker with sample events. Grouped supports text, badge and stripe labels with any skin. "
+      "Use Default on this row resets the labels only.",
+      {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
+  auto& appearance         = *Keep<ActionSetting>();
+  auto& labels             = tracker_labels.state();
+  appearance.identity      = labels.id();
+  appearance.label         = labels.label();
+  appearance.metadata      = &labels.metadata();
+  appearance.prepare_reset = [&labels] { return PrepareReset(labels); };
+  appearance.reset         = [&labels] { labels.Reset(labels.Observe()); };
+  appearance.retry         = [&labels] { labels.RetrySave(labels.Observe()); };
+  appearance.status        = [&labels] { return labels.status_text(); };
+  appearance.save_status   = [&labels] { return labels.save_status(); };
+  appearance.default_label = [&tracker_labels] {
+    return tracker_labels.SelectionLabel(*tracker_labels.state().default_value());
+  };
+  appearance.read = [&tracker_labels](size_t) {
+    auto&      setting  = tracker_labels.state();
+    const auto observed = setting.Observe();
+    if (observed.state.reason == UnavailableReason::ParentOff)
+      return ActionSetting::Presentation{setting.label(), "Preview", std::string(setting.parent_off_reason()), false};
+    return ActionSetting::Presentation{setting.label(), "Preview",
+                                       observed.state.known() ? tracker_labels.SelectionLabel(*observed.state.value)
+                                                              : UnavailableSettingText(observed.state.reason),
+                                       observed.state.known()};
+  };
+  catalog.AddAction("community_mod.claims", appearance);
+  auto& tracker_style = Choice(
       catalog, "community_mod.claims", "ui", "event_tracker_style", "Tracker style",
       int(Defaults().ui.event_tracker_style), [] { return int(Config::Get().ui.event_tracker_style); },
       [](int value) {
@@ -915,7 +1016,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Compact shows progress and time on a second line. Detailed uses the Favors layout. Slim hides points. "
       "Grouped sorts by deadline. Each group starts with Season Pass tasks and shares one countdown below.",
       {"Compact", "Detailed", "Slim", "Grouped"}, {"compact", "detailed", "slim", "grouped"}, tracker_off);
-  Choice(
+  auto& tracker_skin = Choice(
       catalog, "community_mod.claims", "ui", "event_tracker_skin", "Tracker skin",
       int(Defaults().ui.event_tracker_skin), [] { return int(Config::Get().ui.event_tracker_skin); },
       [](int value) {
@@ -925,19 +1026,23 @@ void RegisterConfigSettings(PageCatalog& catalog)
       Owner("EventTracker", true), Timing::Live,
       "Keep your tracker layout and choose the original colors, MJ_Hat purple or Quasel green.",
       {"Default", "MJ_Hat", "Quasel"}, {"default", "mj_hat", "quasel"}, tracker_off);
-  Boolean(catalog, "community_mod.claims", "ui", "event_tracker_artwork", "Show skin artwork",
-          ACCESS(ui, event_tracker_artwork), Owner("EventTracker", true), Timing::Live,
-          "Turn off to keep the MJ_Hat colors without the portrait. Only MJ_Hat has artwork.", {},
-          UnavailableReason::Retry, tracker_off);
-  Boolean(catalog, "community_mod.claims", "ui", "event_tracker_border", "Show tracker border",
-          ACCESS(ui, event_tracker_border), Owner("EventTracker", true), Timing::Live,
-          "Show the outer border around the tracker. Turn it off to keep only the lines between rows.", {},
-          UnavailableReason::Retry, tracker_off);
-  Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_background_opacity", "Tracker background opacity",
-              ACCESS(ui, event_tracker_background_opacity), Owner("EventTracker", true), Timing::Live,
-              "Set the tracker background to 0% for transparent or 100% for the original style. "
-              "Text stays at full brightness.",
-              "%", 0, 100, 100, 1, {}, {}, "", 0, tracker_off);
+  auto& tracker_artwork = Boolean(catalog, "community_mod.claims", "ui", "event_tracker_artwork", "Show skin artwork",
+                                  ACCESS(ui, event_tracker_artwork), Owner("EventTracker", true), Timing::Live,
+                                  "Turn off to keep the MJ_Hat colors without the portrait. Only MJ_Hat has artwork.",
+                                  {}, UnavailableReason::Retry, tracker_off);
+  auto& tracker_border =
+      Boolean(catalog, "community_mod.claims", "ui", "event_tracker_border", "Show tracker border",
+              ACCESS(ui, event_tracker_border), Owner("EventTracker", true), Timing::Live,
+              "Show the outer border around the tracker. Turn it off to keep only the lines between rows.", {},
+              UnavailableReason::Retry, tracker_off);
+  auto& tracker_opacity = Number<int>(
+      catalog, "community_mod.claims", "ui", "event_tracker_background_opacity", "Tracker background opacity",
+      ACCESS(ui, event_tracker_background_opacity), Owner("EventTracker", true), Timing::Live,
+      "Set the tracker background to 0% for transparent or 100% for the original style. "
+      "Text stays at full brightness.",
+      "%", 0, 100, 100, 1, {}, {}, "", 0, tracker_off);
+  BindTrackerAppearance(appearance, tracker_style, tracker_skin, tracker_labels, tracker_opacity, tracker_border,
+                        tracker_artwork);
   const auto tracker_sort_off = []() -> std::string_view {
     if (auto reason = tracker_off(); !reason.empty())
       return reason;

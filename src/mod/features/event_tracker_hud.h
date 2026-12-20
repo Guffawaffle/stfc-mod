@@ -1,6 +1,5 @@
 #pragma once
 
-#include "embedded_mj_hat.h"
 #include "features/event_follow.h"
 #include "features/event_tracker_style.h"
 #include "features/navigation_hud.h"
@@ -17,6 +16,11 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace mod_settings
+{
+struct TrackerAppearance;
+}
 
 namespace event_tracker
 {
@@ -124,6 +128,9 @@ class Hud
 {
 public:
   static constexpr auto kLayoutInterval = std::chrono::milliseconds(250);
+
+  // Use a separate Hud under the Settings popup. It never looks up the drawer or consumes input.
+  bool Preview(unity::Transform* parent, il2cpp::Object* font, const mod_settings::TrackerAppearance& draft);
 
   void Show(const event_follow::MapView& view, size_t limit, EventTrackerStyle style, EventTrackerSkin skin,
             bool artwork, int32_t opacity, bool border, EventTrackerLabels labels)
@@ -840,6 +847,11 @@ private:
     return true;
   }
 
+  static unity::Sprite* MjHatSprite();
+
+  float CrestSize() const
+  { return style_ == Style::kDetailed ? 100.f : style_ == Style::kSlim ? 62.f : 80.f; }
+
   // The skin is optional. A missing sprite must never take the tracker down with it.
   void CreateMjHat(unity::RectTransform* panel, size_t count)
   {
@@ -855,9 +867,7 @@ private:
     }
     if (!crest_)
       return;
-    // Like the loading screen, reuse the decoded image across panel rebuilds. Unity can unload it on reload.
-    static auto& crest  = *new unity::ImageAsset;
-    auto*        sprite = crest.Load(g_embeddedMjHat, g_embeddedMjHat_SIZE) ? crest.Sprite() : nullptr;
+    auto* sprite = MjHatSprite();
     if (!unity::Alive(sprite))
       return;
     rect        = unity::CreateUiObject("MJ_Hat", panel, child);
@@ -866,9 +876,8 @@ private:
     if (!image || !image->TryCall<"set_raycastTarget", void(bool)>(false)
         || !image->TryCall<"set_sprite", void(unity::Sprite*)>(sprite))
       return;
-    const float size = style_ == Style::kDetailed ? 100.f : style_ == Style::kSlim ? 62.f : 80.f;
     // A single Grouped row can lose its clock while its reward is still visible.
-    const float side = count == 1 ? Arrange(style_, false, false, 0, false).height + 2 * kPadding : size;
+    const float side = count == 1 ? Arrange(style_, false, false, 0, false).height + 2 * kPadding : CrestSize();
     rect->Place({0, 1}, {0, 1}, {1, 1}, {side, side}, {4, 0});
     owner->SetActive(true);
   }
@@ -888,14 +897,19 @@ private:
     }
     if (!font)
       return false;
-    auto* rect   = unity::CreateUiObject("CommunityMod_EventTracker", parent_.Get<unity::Transform>(), root_);
+    return CreatePanel(parent_.Get<unity::Transform>(), font.Get<il2cpp::Object>(),
+                       navigation_hud::NativeBackgroundSprite(nav), count, per_page);
+  }
+
+  bool CreatePanel(unity::Transform* parent, il2cpp::Object* font, unity::Sprite* sprite, size_t count, size_t per_page)
+  {
+    auto* rect   = unity::CreateUiObject("CommunityMod_EventTracker", parent, root_);
     rect_        = il2cpp::GcHandle::Strong(rect);
     auto* panel  = root_.Get<unity::GameObject>();
     auto* layout = panel && rect_ ? panel->AddComponent<unity::LayoutElement>() : nullptr;
     if (!layout || !layout->ExcludeFromLayout())
       return false;
 
-    auto* sprite = navigation_hud::NativeBackgroundSprite(nav);
     border_      = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(panel, {}, sprite));
     if (!border_)
       return false;
@@ -911,9 +925,9 @@ private:
       CreateMjHat(rect, count);
     lines_.resize(per_page);
     for (size_t i = 0; i < per_page; ++i)
-      if (!CreateLine(lines_[i], rect, font.Get<il2cpp::Object>(), sprite, i > 0))
+      if (!CreateLine(lines_[i], rect, font, sprite, i > 0))
         return false;
-    if (count > per_page && !CreateFooter(rect, font.Get<il2cpp::Object>(), sprite))
+    if (count > per_page && !CreateFooter(rect, font, sprite))
       return false;
     count_ = count;
     return true;

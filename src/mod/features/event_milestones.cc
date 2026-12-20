@@ -4,6 +4,7 @@
 // event_tracker_days, event_tracker_hide_completed, event_tracker_alliance_task and shortcuts.toggle_event_tracker).
 #include "features/event_milestones.h"
 #include "config.h"
+#include "embedded_mj_hat.h"
 #include "features/checkbox.h"
 #include "features/event_follow_menu.h"
 #include "features/event_tracker_hud.h"
@@ -38,6 +39,13 @@
 #include <tuple>
 #include <unordered_set>
 #include <vector>
+
+unity::Sprite* event_tracker::Hud::MjHatSprite()
+{
+  // Share one embedded image and decoded sprite between Settings and the HUD, even across panel rebuilds.
+  static auto& crest = *new unity::ImageAsset;
+  return crest.Load(g_embeddedMjHat, g_embeddedMjHat_SIZE) ? crest.Sprite() : nullptr;
+}
 
 namespace
 {

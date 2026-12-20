@@ -1,0 +1,228 @@
+// A local Settings draft and a sample of the actual tracker. Only the dialog owner's Apply changes settings.
+#include "features/settings_tracker_editor.h"
+
+#include "features/event_tracker_hud.h"
+#include "features/settings_dialog.h"
+#include "game/settings_values.h"
+#include "game/ui.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <format>
+#include <string>
+
+#if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
+
+namespace
+{
+constexpr float                            kControlX = -213, kSampleX = 163, kSampleWidth = 410, kSampleHeight = 448;
+constexpr std::array<std::string_view, 12> kTrackerButtons{"Compact", "Detailed", "Slim",   "Grouped",
+                                                           "Default", "MJ_Hat",   "Quasel", "Text",
+                                                           "Badge",   "Stripe",   "Border", "Artwork"};
+
+SettingsValueSlider* AddTrackerOpacity(unity::Transform* body, int32_t percent)
+{
+  auto* root = AddDialogPart(body, "OpacitySlider", {288, 32}, {kControlX, -332});
+  if (!root || !AddDialogImage(root, {0, 0, 0, 0}))
+    return nullptr;
+  root->SetActive(false);
+  auto* track = AddDialogPart(root->transform(), "Track", {288, 6}, {});
+  if (!track || !AddDialogImage(track, {0.07f, 0.13f, 0.17f, 1}))
+    return nullptr;
+  // Slider drives the anchors of the fill and handle relative to their parents.
+  auto* fill = AddDialogPart(track->transform(), "Fill", {}, {});
+  auto* knob = AddDialogPart(root->transform(), "Handle", {14, 0}, {});
+  if (!fill || !knob || !AddDialogImage(fill, {0.23f, 0.73f, 0.93f, 1})
+      || !AddDialogImage(knob, {0.80f, 0.95f, 1.f, 1}))
+    return nullptr;
+  auto* slider = root->AddComponent<SettingsValueSlider>();
+  auto* bar    = fill->GetComponent<unity::RectTransform>();
+  auto* handle = knob->GetComponent<unity::RectTransform>();
+  if (!slider || !bar || !handle || !slider->TryCall<"set_fillRect", void(unity::RectTransform*)>(bar)
+      || !slider->TryCall<"set_handleRect", void(unity::RectTransform*)>(handle)
+      || !slider->TryCall<"set_maxValue", void(float)>(100.f) || !slider->TryCall<"set_wholeNumbers", void(bool)>(true)
+      || !slider->TryCall<"SetValueWithoutNotify", void(float)>(float(percent)))
+    return nullptr;
+  root->SetActive(true);
+  return slider;
+}
+} // namespace
+
+bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
+                                 const mod_settings::TrackerAppearance& draft)
+{
+  if (!unity::Alive(parent) || !unity::Alive(font))
+    return false;
+  const bool crest = draft.skin == EventTrackerSkin::kMjHat && draft.artwork;
+  if (root_ && style_ == draft.style && skin_ == draft.skin && labels_ == draft.labels && crest_ == crest)
+    return SetBackground(draft.opacity, draft.border);
+
+  Clear();
+  style_     = draft.style;
+  skin_      = draft.skin;
+  labels_    = draft.labels;
+  crest_     = crest;
+  colors_    = Colors(skin_, style_);
+  available_ = kSampleHeight - 12;
+
+  // Freeze the clocks so switching options compares identical rows, even with an empty live tracker.
+  const auto now    = Clock::now();
+  const auto sample = [&](std::string_view type, const char* title, int reached, int total, int left, int minutes) {
+    Row row;
+    row.type             = type;
+    row.title            = title;
+    row.reached          = reached;
+    row.total            = total;
+    row.points_to_next   = left;
+    row.reward           = reached == total ? Reward::Ready : Reward::Pending;
+    row.scoring_deadline = now + std::chrono::minutes(minutes);
+    row.Group(minutes, now);
+    return row;
+  };
+  const std::array rows{
+      sample("BP", "TC Trailblazer", 3, 4, 3000, 342),   sample("SMS", "Command Mobilization", 3, 4, 520600, 342),
+      sample("SMS", "Winter Trivia", 0, 1, 100, 342),    sample("AMS", "Mission Key Hunter", 4, 4, 0, 342),
+      sample("DAILY", "Q's Gauntlet", 75, 125, 50, 680), sample("AT", "G6 UC Ore", 0, 5216, 5216, 740)};
+  if (!CreatePanel(parent, font, nullptr, rows.size(), rows.size()) || !SetBackground(draft.opacity, draft.border))
+    return false;
+  root_.Get<unity::GameObject>()->SetActive(true);
+  bool layout = true;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    auto& line = lines_[i];
+    line.object.Get<unity::GameObject>()->SetActive(true);
+    if (style_ == Style::kGrouped)
+      line.group = event_follow::GroupAt(rows, i);
+    if (!Update(line, rows[i], now, layout))
+      return false;
+  }
+  float height = 0;
+  if (!PlaceRows(rows.size(), height))
+    return false;
+  const float extra = crest ? CrestSize() - 4 : 0;
+  const float scale = std::min({1.f, (kSampleWidth - 12) / (kWidth + extra), available_ / height});
+  auto*       rect  = rect_.Get<unity::RectTransform>();
+  rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, {kWidth, height}, {extra * scale / 2, 0});
+  rect->SetLocalScale({scale, scale, 1.f});
+  return true;
+}
+
+void SettingsTrackerEditor::Configure(ModDialog& dialog, std::shared_ptr<mod_settings::TrackerAppearance> draft)
+{
+  draft_         = std::move(draft);
+  dialog.height  = 490;
+  dialog.buttons = {{"Cancel", "CANCEL"}, {"Save", "APPLY", true}};
+  dialog.build   = [this](unity::Transform* body, il2cpp::Object* font) { return Build(body, font); };
+}
+
+bool SettingsTrackerEditor::Build(unity::Transform* body, il2cpp::Object* font)
+{
+  using Align        = unity::TMP_Text::Alignment;
+  const auto heading = [&](std::string_view name, float y) {
+    auto* text = AddDialogText(body, name, font, 20, {310, 26}, {kControlX, -y}, Align::Left);
+    if (text)
+      text->SetText(name);
+    return text;
+  };
+  if (!heading("Style", 18) || !heading("Skin", 142) || !heading("Grouped labels", 220))
+    return false;
+  opacity_ = il2cpp::GcHandle::Strong(heading("Background opacity", 298));
+  slider_  = il2cpp::GcHandle::Strong(AddTrackerOpacity(body, draft_->opacity));
+  status_  = il2cpp::GcHandle::Strong(
+      AddDialogText(body, "PreviewStatus", font, 18, {310, 65}, {kControlX, -451}, Align::Left));
+  auto* caption = AddDialogText(body, "SampleTitle", font, 20, {kSampleWidth, 28}, {kSampleX, -18}, Align::Center);
+  auto* sample  = AddDialogPart(body, "TrackerPreview", {kSampleWidth, kSampleHeight}, {kSampleX, -262});
+  if (!sample || !caption || !opacity_ || !slider_ || !status_ || !AddDialogImage(sample, {0.08f, 0.16f, 0.22f, 1}))
+    return false;
+  caption->SetText("HUD preview  ·  Sample events");
+  sample_        = il2cpp::GcHandle::Strong(sample->transform());
+  font_          = il2cpp::GcHandle::Strong(font);
+  preview_       = std::make_shared<event_tracker::Hud>();
+  const auto row = [&](size_t first, size_t count, float y) {
+    const float pitch = 318.f / count;
+    for (size_t i = 0; i < count; ++i) {
+      const std::string id(kTrackerButtons[first + i]);
+      const float       x      = kControlX + (i + .5f) * pitch - 159.f;
+      auto*             button = AddDialogButton(body, {id, id}, {pitch - 8, count == 3 ? 36.f : 40.f}, {x, -y});
+      buttons_[first + i]      = il2cpp::GcHandle::Strong(button);
+      if (!buttons_[first + i])
+        return false;
+    }
+    return true;
+  };
+  return row(0, 2, 56) && row(2, 2, 103) && row(4, 3, 178) && row(7, 3, 256) && row(10, 2, 386) && Refresh();
+}
+
+bool SettingsTrackerEditor::Click(std::string_view id)
+{
+  const auto it = std::ranges::find(kTrackerButtons, id);
+  if (it == kTrackerButtons.end())
+    return false;
+  const size_t i = it - kTrackerButtons.begin();
+  if (i < 4)
+    draft_->style = static_cast<EventTrackerStyle>(i);
+  else if (i < 7)
+    draft_->skin = static_cast<EventTrackerSkin>(i - 4);
+  else if (i < 10 && draft_->style == EventTrackerStyle::kGrouped)
+    draft_->labels = static_cast<EventTrackerLabels>(i - 7);
+  else if (i == 10)
+    draft_->border = !draft_->border;
+  else if (i == 11 && draft_->skin == EventTrackerSkin::kMjHat)
+    draft_->artwork = !draft_->artwork;
+  return Refresh();
+}
+
+bool SettingsTrackerEditor::Refresh()
+{
+  for (size_t i = 0; i < buttons_.size(); ++i) {
+    auto* button = buttons_[i].Get<GenericButtonWidget>();
+    if (!unity::Alive(button))
+      return false;
+    const bool enabled  = ((i < 7 || i >= 10) || draft_->style == EventTrackerStyle::kGrouped)
+                          && (i != 11 || draft_->skin == EventTrackerSkin::kMjHat);
+    const bool selected = i == size_t(draft_->style) || i == 4 + size_t(draft_->skin) || i == 7 + size_t(draft_->labels)
+                          || (i == 10 && draft_->border) || (i == 11 && draft_->artwork);
+    using Appearance    = GenericButtonContext::Appearance;
+    button->OverrideAppearance(enabled && selected ? Appearance::Primary : Appearance::Secondary);
+    button->OverrideInteractable(enabled);
+    if (i >= 10)
+      SetDialogButtonText(button, std::format("{} {}", kTrackerButtons[i], enabled && selected ? "ON" : "OFF"));
+  }
+  return Paint();
+}
+
+bool SettingsTrackerEditor::ReadOpacity()
+{
+  auto* slider = slider_.Get<SettingsValueSlider>();
+  if (!unity::Alive(slider))
+    return false;
+  const auto value = slider->TryCall<"get_value", float()>();
+  if (!value || !std::isfinite(value.value) || value.value < 0 || value.value > 100)
+    return false;
+  const int percent = int(std::round(value.value));
+  if (percent == draft_->opacity)
+    return true;
+  draft_->opacity = percent;
+  return Paint();
+}
+
+bool SettingsTrackerEditor::Paint()
+{
+  auto* caption = opacity_.Get<unity::TMP_Text>();
+  if (!unity::Alive(caption))
+    return false;
+  caption->SetText(std::format("Background opacity  {}%", draft_->opacity));
+  return preview_->Preview(sample_.Get<unity::Transform>(), font_.Get<il2cpp::Object>(), *draft_);
+}
+
+void SettingsTrackerEditor::Status(std::string_view error)
+{
+  if (auto* status = status_.Get<unity::TMP_Text>(); unity::Alive(status)) {
+    status->SetText(error.empty() ? "Apply to use this look on the HUD." : error);
+    status->SetColor(error.empty() ? kDialogTextColor : kDialogWarningColor);
+  }
+  if (auto* apply = ModDialogButtonOf("Save"); unity::Alive(apply))
+    apply->OverrideInteractable(error.empty());
+}
+#endif
