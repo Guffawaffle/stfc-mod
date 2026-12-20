@@ -21,6 +21,19 @@ extension ModUpdateController {
   func setProbeBusy(_ value: Bool) { busy = value }
 }
 
+private struct ProbeWindow: View {
+  @State private var showing = false
+  let appeared: (@escaping () -> Void) -> Void
+  var body: some View {
+    Text("Launcher").frame(width: 480, height: 320)
+      .modifier(LauncherUpdateSheet(isPresented: $showing) { reopen in
+        Text("Installed").frame(width: 300, height: 180)
+          .onAppear { appeared(reopen) }
+      })
+      .onAppear { DispatchQueue.main.async { showing = true } }
+  }
+}
+
 @main @MainActor final class ReopenProbe: NSObject {
   private let delegate = AppDelegate()
   private let update = ModUpdateController()
@@ -30,8 +43,7 @@ extension ModUpdateController {
   private var identifier: String { "org.stfcmod.reopen." + root.lastPathComponent }
   private let window = NSWindow(contentRect: NSRect(x: 60, y: 60, width: 480, height: 320),
                                 styleMask: [.titled, .closable], backing: .buffered, defer: false)
-  private let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 180),
-                               styleMask: [.titled], backing: .buffered, defer: false)
+  private var requested = false
 
   static func main() {
     // Bound even a blocked AppKit event loop in either disposable process.
@@ -67,16 +79,18 @@ extension ModUpdateController {
   @objc private func didLaunch(_ notification: Notification) {
     window.makeKeyAndOrderFront(nil)
     if CommandLine.arguments.contains("--probe-original") {
-      window.beginSheet(sheet)
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.exchangeAndReopen() }
+      window.contentView = NSHostingView(rootView: ProbeWindow { reopen in
+        if self.requested { self.fail("Unexpected second sheet presentation: \(self.update.details)") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { self.exchangeAndReopen(reopen) }
+      }.environmentObject(update))
     } else {
       guard update.lastFailedCheck == nil else { fail("Saved failure survived the successful install") }
       inspect(samples: 0)
     }
   }
 
-  private func exchangeAndReopen() {
-    guard window.attachedSheet === sheet, sheet.isVisible else { fail("AppKit sheet is not attached") }
+  private func exchangeAndReopen(_ reopen: @escaping () -> Void) {
+    guard let sheet = window.attachedSheet, sheet.isVisible else { fail("AppKit sheet is not attached") }
     do {
       let staged = root.appendingPathComponent("Staged.app", isDirectory: true)
       let original = try ModUpdateFileIdentity(app)
@@ -92,24 +106,14 @@ extension ModUpdateController {
     update.reopen()
     update.setProbeBusy(false)
     DispatchQueue.main.async {
-      guard self.window.attachedSheet === self.sheet,
+      guard self.window.attachedSheet === sheet,
             self.delegate.applicationShouldTerminate(NSApplication.shared) == .terminateNow
       else { self.fail("Expected to be able to quit with the sheet attached") }
+      self.requested = true
       self.record("requested")
-      self.update.reopen()
-      self.record("returned")
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-        self.record("closing-sheet")
-        self.window.endSheet(self.sheet)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-          guard self.window.attachedSheet == nil else { self.fail("Sheet remained visible") }
-          self.record("retry-without-sheet")
-          self.update.reopen()
-          self.record("retry-returned")
-          DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            self.fail("Launcher did not quit even after sheet closed: \(self.update.details)")
-          }
-        }
+      reopen()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+        self.fail("Single request did not complete. Sheet attached: \(self.window.attachedSheet != nil). \(self.update.details)")
       }
     }
   }

@@ -95,7 +95,7 @@ def run(root):
         try:
             os.kill(new, 0)
         except ProcessLookupError:
-            print(f"PASS {os.uname().machine}: observed attached-sheet and recovery behavior, "
+            print(f"PASS {os.uname().machine}: failure history cleared and one Reopen from SwiftUI sheet, "
                   f"old PID {old.pid} exited cleanly, only PID {new} remained before cleanup", flush=True)
             return
         time.sleep(0.1)

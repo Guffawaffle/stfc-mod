@@ -2314,6 +2314,32 @@ struct ModUpdatePreparationCleanup {
 
 enum ModUpdatePanelPresentation: Equatable { case sheet, embedded }
 
+// AppKit can decline termination while a sheet is attached. Scope the request to
+// its presenting window so dismissing another window's sheet cannot trigger it.
+struct LauncherUpdateSheet<Panel: View>: ViewModifier {
+  @Binding var isPresented: Bool
+  let panel: (@escaping () -> Void) -> Panel
+  @EnvironmentObject private var update: ModUpdateController
+  @State private var reopenAfterDismiss = false
+
+  func body(content: Content) -> some View {
+    content.sheet(isPresented: $isPresented, onDismiss: {
+      guard reopenAfterDismiss else { return }
+      reopenAfterDismiss = false
+      DispatchQueue.main.async {
+        update.reopen()
+        // A cancelled quit or another running copy leaves feedback in the panel.
+        isPresented = true
+      }
+    }) {
+      panel {
+        reopenAfterDismiss = true
+        isPresented = false
+      }
+    }
+  }
+}
+
 @MainActor
 struct ModUpdatePanel: View {
   @Environment(\.dismiss) private var dismiss
@@ -2323,6 +2349,7 @@ struct ModUpdatePanel: View {
   var presentation: ModUpdatePanelPresentation = .sheet
   var active = true
   var readingChanged: ((Bool) -> Void)? = nil
+  var reopenLauncher: (() -> Void)? = nil
   private enum Page { case versions, notes, installation }
   private enum Control: Hashable { case notes, installation, back }
   @State private var page = Page.versions
@@ -2501,7 +2528,10 @@ struct ModUpdatePanel: View {
 
   private func performSelectedAction() {
     guard active, page == .versions, !update.busy else { return }
-    if update.installed { update.reopen(); return }
+    if update.installed {
+      if let reopenLauncher { reopenLauncher() } else { update.reopen() }
+      return
+    }
     guard let choice = selectedChoice else { checkForUpdates(); return }
     guard observeGame() != nil else { return }
     installSelection = nil; restoreSelection = nil

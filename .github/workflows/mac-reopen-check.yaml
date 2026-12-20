@@ -29,11 +29,14 @@ jobs:
           set -euo pipefail
           sw_vers
           xcrun swiftc --version
-          echo "Testing 5c050a53b52b132f78b664104d5485ffa77d8f88 on $(uname -m)"
+          echo "Testing 8aee633f614c8177fbac4f61f3d38be5e5903e5f on $(uname -m)"
           test "$(uname -m)" = "${{ matrix.arch }}"
           test "$(git hash-object src/launcher/macos/LauncherBuildIdentity.swift)" = ae686ffd234f919f62cd9be7a28985ceae1eb99b
           test "$(git hash-object src/launcher/macos/LauncherMain.swift)" = 5fa4625b571ec63efccabe8972c8011c18a5531d
-          test "$(git hash-object src/launcher/macos/ModUpdate.swift)" = e31b822c3510fcaaafaad380e3ea0346dd3aeb96
+          test "$(git hash-object src/launcher/macos/ModUpdate.swift)" = 916ac1b2a2a617e242e98709671bced8cf29ef05
+          test "$(git hash-object src/launcher/macos/ActionView.swift)" = 497ebca02a557b038ab9b849b0428acd6ecaba18
+          test "$(git hash-object src/launcher/macos/ContentView.swift)" = 18d6c1d90f7ecc77abaaeb65877760b64c64370d
+          test "$(git hash-object src/launcher/macos/ProfilesPreviewView.swift)" = f23b63b48aa264b564ecda3f5cb68c9b767bde0c
           test "$(git hash-object tests/launcher_mod_update.swift)" = 6c7159432bca0a16db636cf3e38dacf888b55b00
       - name: Run native updater regressions
         run: |
