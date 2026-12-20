@@ -150,6 +150,27 @@ static void CheckTrackerLayouts(int32_t daily_target)
   static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 1) == 3);
   static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 2) == 2);
   static_assert(PageSize(grouped, 3, 7, three + 3 * kGroupClock + kFooterHeight, 7) == 3);
+  constexpr auto cards     = Style::kCards;
+  constexpr auto card_page = three + kCardClock + kCardGap + kFooterHeight;
+  static_assert(PageSize(cards, 3, 4, card_page, 1) == 3);
+  static_assert(PageSize(cards, 3, 4, card_page - 1, 1) == 2);
+  static_assert(PageSize(cards, 3, 4, card_page, 2) == 2);
+  static_assert(PageSize(cards, 3, 3, three, 0) == 3);
+  static_assert(CardPips(true, 1, 3) == 0 && CardPips(true, 75, 125) == 0);
+  static_assert(CardPips(false, 1, kMaxPips + 1) == 0 && CardPips(false, 0, 0) == 0);
+  static_assert(CardPips(false, 0, 3) == 3 && CardPips(false, 4, 4) == 4);
+  for (int32_t total = 1; total <= kMaxPips; ++total) {
+    for (const float width : {kPipWidth, 74.f, 164.f}) {
+      const auto cells = Arrange(cards, true, false, 0, false, width);
+      float      end   = cells.count.x;
+      for (int32_t i = 0; i < total; ++i) {
+        const auto pip = ArrangePip(cells.count, i, total);
+        assert(pip.x >= end && pip.width > 0 && pip.y >= cells.count.y);
+        end = pip.x + pip.width;
+      }
+      assert(end + kGroupGap == cells.points.x && ArrangePip(cells.count, total, total).width == 0);
+    }
+  }
   // A shared page width keeps progress together even when the widest row is the only daily or AT.
   constexpr auto event = Arrange(grouped, false, false, 0, false, 62);
   constexpr auto task  = Arrange(grouped, true, false, 5216, true, 62);
@@ -170,12 +191,23 @@ static void CheckTrackerLayouts(int32_t daily_target)
       assert(cell.y + cell.height <= event.type.y + event.type.height);
     }
   }
-  for (auto style : {Style::kCompact, Style::kDetailed, Style::kSlim, grouped}) {
+  for (auto style : {Style::kCompact, Style::kDetailed, Style::kSlim, grouped, cards}) {
     for (bool ready : {false, true}) {
       const auto single = Arrange(style, false, ready, daily_target);
       for (bool wrap : {false, true}) {
         const auto layout = Arrange(style, wrap, ready, daily_target);
         assert(layout.height > 0 && layout.title.width == single.title.width);
+        if (style == cards) {
+          const auto plain = Arrange(cards, wrap, ready, daily_target, false);
+          const auto rule  = CardRule(layout.timer);
+          assert(!plain.timer.width && !CardRule(plain.timer).width && plain.height == layout.timer.y);
+          assert(layout.height == plain.height + kCardClock + kCardGap);
+          assert(rule.x > layout.timer.x + layout.timer.width && rule.x + rule.width < kWidth);
+          assert(rule.y >= layout.timer.y && rule.y + rule.height <= layout.height - kCardGap);
+          const auto rail = TypeRail(layout, false, true, true);
+          assert(rail.x == layout.type.x && rail.y + rail.height < layout.timer.y);
+          assert(!TypeRail(layout, true, true).width);
+        }
         if (style == grouped) {
           const auto plain = Arrange(style, wrap, ready, daily_target, false);
           assert(plain.timer.width == 0 && plain.timer.height == 0 && plain.height == layout.timer.y);
@@ -204,7 +236,7 @@ static void CheckTrackerLayouts(int32_t daily_target)
 
         // Slim trades the count and timer for a single Ready to Claim label.
         const bool slim = style == Style::kSlim;
-        if (style != grouped && daily_target >= 12000 && !(slim && ready))
+        if (!IsGrouped(style) && daily_target >= 12000 && !(slim && ready))
           assert(layout.count.width >= (daily_target >= 1000000 ? 150 : 100));
         const std::array visible{true, true, !slim || !ready, !slim || ready, !slim || !ready};
         const std::array cells{layout.type, layout.title, layout.count, layout.points, layout.timer};
@@ -273,6 +305,11 @@ static void CheckGroupedTracker()
   assert(consecutive[0].group_type == "SMS" && consecutive[1].group_type == "SMS");
   assert((GroupAt(consecutive, 0) == GroupLine{true, false, false, true}));
   assert((GroupAt(consecutive, 1) == GroupLine{false, true, false, true}));
+  // A separate card needs its own label. Inside it consecutive types still share one label.
+  assert((GroupAt(consecutive, 0, true) == GroupLine{true, true, false, true}));
+  assert((GroupAt(consecutive, 1, true) == GroupLine{true, true, false, true}));
+  assert(!GroupAt(rows, 2, true).first && GroupAt(page.subspan(2), 0, true).first);
+  assert(GroupAt(page.first(2), 1, true).timer);
   assert(GroupAt(consecutive, 2).first && GroupAt(consecutive, 3).first);
   assert(GroupAt(std::span(consecutive).subspan(1), 0).first);
   // The board refresh coincides with the Daily Goal reset, well before the tournament ends.
@@ -297,6 +334,7 @@ static void CheckGroupedTracker()
   view.Update(remaining, grouped, now + 5h);
   assert(rows.size() == 2 && rows.back().id == "ore" && rows.back().group_end == 0);
   assert(view.timed_groups == 1 && GroupAt(rows, 0).timer && !GroupAt(rows, 1).timer);
+  assert(!GroupAt(rows, 1, true).timer && GroupAt(rows, 1, true).first);
 }
 
 static void CheckDailyGoals()
@@ -323,9 +361,9 @@ static void CheckDailyGoals()
   assert(DailyReward(false, true, false, FinalReward::Pending) == FinalReward::Pending);
   assert(DailyReward(true, false, false, FinalReward::Pending) == FinalReward::Unknown);
   assert(DailyReward(true, false, true, ready) == ready); // Optimistic bulk update.
-  auto       row = MakeRow("Q's Challenge", "DAILY", {}, 120, ready, {75, 75, 0}, {reset, reset});
-  Round      goal{id, 100, reset, row, -42};
-  MapView    daily;
+  auto    row = MakeRow("Q's Challenge", "DAILY", {}, 120, ready, {75, 75, 0}, {reset, reset});
+  Round   goal{id, 100, reset, row, -42};
+  MapView daily;
   daily.Update({&goal, 1}, {true, 1, false}, now);
   assert(daily.rows.size() == 1);
   auto clicked = daily.rows.front();
@@ -588,7 +626,7 @@ static void CheckEventTimers()
 {
   using namespace event_follow;
   using namespace std::chrono_literals;
-  const auto now   = Clock::time_point{} + 1h;
+  const auto      now    = Clock::time_point{} + 1h;
   const auto      end    = now + 25h;
   const auto      expiry = end + 26 * 24h - 5min;
   const Deadlines schedule{end, expiry};
@@ -942,18 +980,18 @@ int main()
   const auto now = Clock::time_point{} + 500 * 24h;
   {
     // A successful popup claim can precede any change to the game's per-tier flags.
-    auto ready      = old;
-    ready.standing  = {4, 4, 0};
-    ready.deadlines = {now + 2h, now + 3h};
+    auto ready       = old;
+    ready.standing   = {4, 4, 0};
+    ready.deadlines  = {now + 2h, now + 3h};
     ready.details_id = -42;
-    Round      round{ready.id, ready.start, now + 3h, ready.Row()};
+    Round round{ready.id, ready.start, now + 3h, ready.Row()};
     assert(!round.ConflictsWith(ready.start, -42));
     assert(round.ConflictsWith(ready.start, 42));
     assert(round.ConflictsWith(ready.start, 0));
     assert(!round.ConflictsWith(next.start, 42));
     const auto claim = FinalClaim::Capture(round, ready.standing);
     assert(claim && !FinalClaim::Capture(round, {3, 4, 10}) && !FinalClaim::Capture(round, {3, 3, 0}));
-    auto other = round;
+    auto other           = round;
     other.row.details_id = 42;
     assert(!claim->Confirm(other, now));
     other.row.details_id = 0;

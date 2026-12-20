@@ -978,7 +978,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
         return true;
       },
       Owner("EventTracker", true), Timing::Live,
-      "Preview the tracker with sample events. Grouped supports text, badge and stripe labels with any skin. "
+      "Preview the tracker with sample events. Grouped and Cards support text, badge and stripe labels with any skin. "
       "Use Default on this row resets the labels only.",
       {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
   auto& appearance         = *Keep<ActionSetting>();
@@ -1014,8 +1014,11 @@ void RegisterConfigSettings(PageCatalog& catalog)
       },
       Owner("EventTracker", true), Timing::Live,
       "Compact shows progress and time on a second line. Detailed uses the Favors layout. Slim hides points. "
-      "Grouped sorts by deadline. Each group starts with Season Pass tasks and shares one countdown below.",
-      {"Compact", "Detailed", "Slim", "Grouped"}, {"compact", "detailed", "slim", "grouped"}, tracker_off);
+      "Grouped and Cards show the earliest deadline first, with Season Pass tasks first in each group. "
+      "In Cards, each group has its own panel with a countdown strip below. Small milestone counts use pips. "
+      "Daily Goals and Alliance Tournament tasks keep exact counts.",
+      {"Compact", "Detailed", "Slim", "Grouped", "Cards"}, {"compact", "detailed", "slim", "grouped", "cards"},
+      tracker_off);
   auto& tracker_skin = Choice(
       catalog, "community_mod.claims", "ui", "event_tracker_skin", "Tracker skin",
       int(Defaults().ui.event_tracker_skin), [] { return int(Config::Get().ui.event_tracker_skin); },
@@ -1046,11 +1049,12 @@ void RegisterConfigSettings(PageCatalog& catalog)
   const auto tracker_sort_off = []() -> std::string_view {
     if (auto reason = tracker_off(); !reason.empty())
       return reason;
-    return Config::Get().ui.event_tracker_style == EventTrackerStyle::kGrouped ? "Grouped sorts by time" : "";
+    return event_tracker::IsGrouped(Config::Get().ui.event_tracker_style) ? "Style sorts by time" : "";
   };
   Boolean(catalog, "community_mod.claims", "ui", "event_tracker_soonest_first", "Show events ending soonest first",
           ACCESS(ui, event_tracker_soonest_first), Owner("EventTracker", true), Timing::Live,
-          "Sort by time remaining. Ties keep follow order. Turn off to use follow order. Grouped always sorts by time.",
+          "Turn off to use follow order. Grouped and Cards always sort by time remaining. "
+          "Other styles keep follow order for ties.",
           {}, UnavailableReason::Retry, tracker_sort_off);
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_days", "Maximum days remaining",
               ACCESS(ui, event_tracker_days), Owner("EventTracker", true), Timing::Live,

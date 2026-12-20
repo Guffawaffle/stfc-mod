@@ -497,14 +497,15 @@ struct GroupLine {
   bool operator==(const GroupLine&) const = default;
 };
 
-inline GroupLine GroupAt(std::span<const HudRow> page, size_t index)
+inline GroupLine GroupAt(std::span<const HudRow> page, size_t index, bool cards = false)
 {
   const auto& row   = page[index];
   const bool  above = index && page[index - 1].group_end == row.group_end;
   const bool  below = index + 1 < page.size() && page[index + 1].group_end == row.group_end;
   const bool  first = !index || page[index - 1].group_type != row.group_type;
   const bool  last  = index + 1 == page.size() || page[index + 1].group_type != row.group_type;
-  return {first, last, above, !below && row.group_end > 0};
+  // A card has its own heading, even when the preceding deadline ends with the same type.
+  return {first || (cards && !above), last || (cards && !below), above, !below && row.group_end > 0};
 }
 
 // AllianceGamesSectionContext.CreateTaskRefreshTimer counts whole cycles from the parent tournament start.

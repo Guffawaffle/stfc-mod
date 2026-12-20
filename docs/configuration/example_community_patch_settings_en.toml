@@ -1047,7 +1047,7 @@ show_event_bucket_summaries = true
 # Saved picks load from game data after the HUD settles. Open the relevant tab if a pick is missing.
 # The tracker uses the HUD scale in System, Galaxy, the station interior and exterior, and Haven.
 # It shows active events using the latest scores supplied by the game.
-# Compact, Detailed and Grouped keep the scoring countdown until scoring ends, then show Ready to Claim without a timer.
+# Compact, Detailed, Grouped and Cards show the scoring countdown until scoring ends, then Ready to Claim without a timer.
 # Slim always hides the countdown on ready rows.
 # Alt-click a HUD row (Option-click on Mac) to open an active milestone event, Season Pass task or Daily Goal.
 # Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description.
@@ -1061,16 +1061,18 @@ event_tracker_alliance_task = false
 
 # "compact" shows the type, title, milestone count, points and countdown.
 # "detailed" uses a taller layout like the Favors menu. "slim" omits the points line.
-# "grouped" shows the earliest deadline first and one countdown below each group.
-# Each group lists Season Pass tasks (BP) first. Adjacent rows of the same type share a label across countdowns.
-# Grouped replaces the English "Ticketed Event: " prefix on solo milestones with a shared TICKET label.
+# "grouped" shares a countdown below each group. Adjacent rows of the same type share a label across countdowns.
+# "cards" shows one panel per shared deadline with a countdown strip below. Small milestone counts use pips.
+# Daily Goals and Alliance Tournament tasks keep their exact counts.
+# Both styles show the earliest deadline first and list Season Pass tasks (BP) first within each group.
+# Both replace the English "Ticketed Event: " prefix on solo milestones with a TICKET label.
 # All styles show Ready to Claim in green.
 event_tracker_style = "compact"
 
 # Use "default" for the original look, "mj_hat" for purple or "quasel" for green. All skins work with any style.
 event_tracker_skin = "default"
 
-# In Grouped, show event types as "text", a filled "badge" or a side "stripe" with any skin.
+# In Grouped and Cards, show event types as "text", a filled "badge" or a side "stripe" with any skin.
 # Try these choices in Mod Settings > Claims & Confirmations > Tracker appearance.
 event_tracker_labels = "text"
 
@@ -1088,7 +1090,7 @@ event_tracker_background_opacity = 100
 event_tracker_rows = 3
 
 # Show events ending soonest first. Ties keep follow order. Turn off to use follow order.
-# Grouped always sorts by deadline and keeps this preference for other styles.
+# Grouped and Cards always sort by deadline and keep this preference for other styles.
 event_tracker_soonest_first = true
 
 # Show events on the HUD when this many days or less remain (1–365). Zero removes the time limit.

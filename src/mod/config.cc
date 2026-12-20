@@ -171,6 +171,7 @@ constexpr Choice<EventTrackerStyle> kEventTrackerStyle[] = {
     {"detailed", EventTrackerStyle::kDetailed},
     {"slim", EventTrackerStyle::kSlim},
     {"grouped", EventTrackerStyle::kGrouped},
+    {"cards", EventTrackerStyle::kCards},
 };
 
 constexpr Choice<EventTrackerSkin> kEventTrackerSkin[] = {

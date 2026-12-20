@@ -3,15 +3,23 @@
 #include <cstddef>
 #include <cstdint>
 
-enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped };
+enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards };
 enum class EventTrackerSkin { kDefault, kMjHat, kQuasel };
 enum class EventTrackerLabels { kText, kBadge, kStripe };
 
 namespace event_tracker
 {
 // The drawer's right edge includes the arrow. Stay under the tiles in the same canvas units.
-inline constexpr float kWidth = 342, kDrawerInset = 46, kFooterHeight = 38, kPadding = 4;
-inline constexpr float kGroupClock = 24, kGroupTitleX = 64, kGroupGap = 10;
+inline constexpr float   kWidth = 342, kDrawerInset = 46, kFooterHeight = 38, kPadding = 4;
+inline constexpr float   kGroupClock = 24, kGroupTitleX = 64, kGroupGap = 10;
+inline constexpr float   kCardGap = 6, kCardClock = 20, kPipWidth = 60;
+inline constexpr int32_t kMaxPips = 6;
+
+constexpr bool IsGrouped(EventTrackerStyle style)
+{ return style == EventTrackerStyle::kGrouped || style == EventTrackerStyle::kCards; }
+
+constexpr float ClockSpace(EventTrackerStyle style)
+{ return style == EventTrackerStyle::kCards ? kCardClock + kCardGap : kGroupClock; }
 
 // All coordinates are local to one row. Keep the timer independent of title measurement.
 struct Cell {
@@ -22,6 +30,25 @@ struct Layout {
   Cell  type, title, count, points, timer;
   float height;
 };
+
+// For large targets and tasks keep the exact fraction. Never truncate a milestone series.
+constexpr int32_t CardPips(bool task, int32_t reached, int32_t total)
+{ return !task && total > 0 && total <= kMaxPips && reached >= 0 && reached <= total ? total : 0; }
+
+constexpr Cell ArrangePip(Cell count, int32_t index, int32_t total)
+{
+  if (index < 0 || index >= total || total > kMaxPips)
+    return {};
+  constexpr float gap   = 3;
+  const float     pitch = (kPipWidth + gap) / (total < 4 ? 4 : total);
+  return {count.x + count.width - (total - index) * pitch + gap, count.y + (count.height - 9) / 2, pitch - gap, 9};
+}
+
+constexpr Cell CardRule(Cell clock)
+{
+  const float x = clock.x + clock.width + 5;
+  return clock.height ? Cell{x, clock.y + (clock.height - 3) / 2, kWidth - x - 9, 3} : Cell{};
+}
 
 struct GroupTag {
   Cell edge, fill, text;
@@ -45,17 +72,25 @@ struct GroupLines {
   Cell divider, rail, upper_left, upper_right, lower_left, lower_right;
 };
 
+constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false)
+{
+  if (first && last)
+    return {};
+  const float start  = first ? cells.type.y + cells.type.height + 2 : 0;
+  const float bottom = cells.timer.height ? cells.timer.y : cells.height;
+  const float end    = last ? bottom - 6 : cells.height;
+  const float x      = stripe ? cells.type.x : cells.type.x + (cells.type.width - 1) / 2;
+  return {x, start, stripe ? 2.f : 1.f, end - start};
+}
+
 constexpr GroupLines ArrangeGroupLines(const Layout& cells, bool first, bool last, bool divider)
 {
   const auto& clock = cells.timer;
   const float left  = first ? 10 : kGroupTitleX;
-  const float start = first ? cells.type.y + cells.type.height + 2 : 0;
-  const float end   = last ? cells.height - clock.height - 6 : cells.height;
   GroupLines  lines{};
   if (divider)
     lines.divider = {left, 0, kWidth - 10 - left, 1};
-  if (!first || !last)
-    lines.rail = {cells.type.x + (cells.type.width - 1) / 2, start, 1, end - start};
+  lines.rail = TypeRail(cells, first, last);
   if (clock.height > 0) {
     // Leave the rail uninterrupted when one type spans more than one countdown.
     const float x     = last ? 10 : kGroupTitleX;
@@ -78,18 +113,21 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
   const float tag   = daily_target > 0 ? 12 : 0;
   const float right = kWidth - (style == EventTrackerStyle::kDetailed ? 12 : 10);
   switch (style) {
-    case EventTrackerStyle::kGrouped: {
+    case EventTrackerStyle::kGrouped:
+    case EventTrackerStyle::kCards: {
       // Use one column for the page. Even a pair of ten-digit counts must leave room for progress.
       const float count  = group_count > 0 ? (group_count < 164 ? group_count : 164) : 44;
       const float points = kGroupTitleX + count + kGroupGap;
       const float height = 46 + extra;
-      const Cell  clock  = group_timer ? Cell{(kWidth - 90) / 2, height, 90, kGroupClock} : Cell{};
+      const Cell  clock  = !group_timer                         ? Cell{}
+                           : style == EventTrackerStyle::kCards ? Cell{0, height, 78, kCardClock}
+                                                                : Cell{(kWidth - 90) / 2, height, 90, kGroupClock};
       return {ArrangeGroupTag(EventTrackerLabels::kText).text,
               {kGroupTitleX, 2, right - kGroupTitleX, 22 + extra},
               {kGroupTitleX, 24 + extra, count, 20},
               {points, 24 + extra, right - points, 20},
               clock,
-              height + clock.height};
+              height + (group_timer ? ClockSpace(style) : 0)};
     }
     case EventTrackerStyle::kDetailed: {
       const float count = right - 54 - wider;
@@ -132,8 +170,8 @@ constexpr size_t PageSize(EventTrackerStyle style, size_t requested, size_t tota
   // One page can have at most one countdown per distinct deadline and one per visible item.
   const float normal = Arrange(style, false, false, 0, false).height;
   while (rows > 1) {
-    const size_t clocks = style == EventTrackerStyle::kGrouped ? (rows < timed_groups ? rows : timed_groups) : 0;
-    if (rows * normal + clocks * kGroupClock + 2 * kPadding + (rows < total ? kFooterHeight : 0) <= available)
+    const size_t clocks = IsGrouped(style) ? (rows < timed_groups ? rows : timed_groups) : 0;
+    if (rows * normal + clocks * ClockSpace(style) + 2 * kPadding + (rows < total ? kFooterHeight : 0) <= available)
       break;
     --rows;
   }

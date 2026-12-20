@@ -17,10 +17,10 @@
 
 namespace
 {
-constexpr float                            kControlX = -213, kSampleX = 163, kSampleWidth = 410, kSampleHeight = 448;
-constexpr std::array<std::string_view, 12> kTrackerButtons{"Compact", "Detailed", "Slim",   "Grouped",
-                                                           "Default", "MJ_Hat",   "Quasel", "Text",
-                                                           "Badge",   "Stripe",   "Border", "Artwork"};
+constexpr float kControlX = -213, kSampleX = 163, kSampleWidth = 410, kSampleHeight = 448;
+constexpr auto  kTrackerButtons =
+    std::to_array<std::string_view>({"Compact", "Detailed", "Slim", "Grouped", "Cards", "Default", "MJ_Hat", "Quasel",
+                                     "Text", "Badge", "Stripe", "Border", "Artwork"});
 
 SettingsValueSlider* AddTrackerOpacity(unity::Transform* body, int32_t percent)
 {
@@ -78,13 +78,17 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
     row.points_to_next   = left;
     row.reward           = reached == total ? Reward::Ready : Reward::Pending;
     row.scoring_deadline = now + std::chrono::minutes(minutes);
-    row.Group(minutes, now);
+    if (IsGrouped(style_))
+      row.Group(minutes, now);
     return row;
   };
-  const std::array rows{
-      sample("BP", "TC Trailblazer", 3, 4, 3000, 342),   sample("SMS", "Command Mobilization", 3, 4, 520600, 342),
-      sample("SMS", "Winter Trivia", 0, 1, 100, 342),    sample("AMS", "Mission Key Hunter", 4, 4, 0, 342),
-      sample("DAILY", "Q's Gauntlet", 75, 125, 50, 680), sample("AT", "G6 UC Ore", 0, 5216, 5216, 740)};
+  const std::array rows{sample("BP", "TC Trailblazer", 3, 4, 3000, 342),
+                        sample("SMS", "Command Mobilization", 3, 4, 520600, 342),
+                        sample("SMS", "Winter Trivia", 0, 1, 100, 342),
+                        sample("AMS", "Mission Key Hunter", 2, 4, 121, 342),
+                        sample("DAILY", "Q's Gauntlet", 75, 125, 50, 680),
+                        sample("AT", "G6 UC Ore", 0, 5216, 5216, 740),
+                        sample("SMS", "Ticketed Event: Ore Miner", 4, 4, 0, 1440)};
   if (!CreatePanel(parent, font, nullptr, rows.size(), rows.size()) || !SetBackground(draft.opacity, draft.border))
     return false;
   root_.Get<unity::GameObject>()->SetActive(true);
@@ -92,8 +96,8 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   for (size_t i = 0; i < rows.size(); ++i) {
     auto& line = lines_[i];
     line.object.Get<unity::GameObject>()->SetActive(true);
-    if (style_ == Style::kGrouped)
-      line.group = event_follow::GroupAt(rows, i);
+    if (IsGrouped(style_))
+      line.group = event_follow::GroupAt(rows, i, style_ == Style::kCards);
     if (!Update(line, rows[i], now, layout))
       return false;
   }
@@ -125,7 +129,7 @@ bool SettingsTrackerEditor::Build(unity::Transform* body, il2cpp::Object* font)
       text->SetText(name);
     return text;
   };
-  if (!heading("Style", 18) || !heading("Skin", 142) || !heading("Grouped labels", 220))
+  if (!heading("Style", 18) || !heading("Skin", 142) || !heading("Labels · Grouped & Cards", 220))
     return false;
   opacity_ = il2cpp::GcHandle::Strong(heading("Background opacity", 298));
   slider_  = il2cpp::GcHandle::Strong(AddTrackerOpacity(body, draft_->opacity));
@@ -151,7 +155,9 @@ bool SettingsTrackerEditor::Build(unity::Transform* body, il2cpp::Object* font)
     }
     return true;
   };
-  return row(0, 2, 56) && row(2, 2, 103) && row(4, 3, 178) && row(7, 3, 256) && row(10, 2, 386) && Refresh();
+  static_assert(kTrackerButtons.size() == kArtwork + 1);
+  return row(0, 2, 56) && row(2, kSkin - 2, 103) && row(kSkin, kLabels - kSkin, 178)
+         && row(kLabels, kBorder - kLabels, 256) && row(kBorder, 2, 386) && Refresh();
 }
 
 bool SettingsTrackerEditor::Click(std::string_view id)
@@ -160,15 +166,15 @@ bool SettingsTrackerEditor::Click(std::string_view id)
   if (it == kTrackerButtons.end())
     return false;
   const size_t i = it - kTrackerButtons.begin();
-  if (i < 4)
+  if (i < kSkin)
     draft_->style = static_cast<EventTrackerStyle>(i);
-  else if (i < 7)
-    draft_->skin = static_cast<EventTrackerSkin>(i - 4);
-  else if (i < 10 && draft_->style == EventTrackerStyle::kGrouped)
-    draft_->labels = static_cast<EventTrackerLabels>(i - 7);
-  else if (i == 10)
+  else if (i < kLabels)
+    draft_->skin = static_cast<EventTrackerSkin>(i - kSkin);
+  else if (i < kBorder && event_tracker::IsGrouped(draft_->style))
+    draft_->labels = static_cast<EventTrackerLabels>(i - kLabels);
+  else if (i == kBorder)
     draft_->border = !draft_->border;
-  else if (i == 11 && draft_->skin == EventTrackerSkin::kMjHat)
+  else if (i == kArtwork && draft_->skin == EventTrackerSkin::kMjHat)
     draft_->artwork = !draft_->artwork;
   return Refresh();
 }
@@ -179,14 +185,15 @@ bool SettingsTrackerEditor::Refresh()
     auto* button = buttons_[i].Get<GenericButtonWidget>();
     if (!unity::Alive(button))
       return false;
-    const bool enabled  = ((i < 7 || i >= 10) || draft_->style == EventTrackerStyle::kGrouped)
-                          && (i != 11 || draft_->skin == EventTrackerSkin::kMjHat);
-    const bool selected = i == size_t(draft_->style) || i == 4 + size_t(draft_->skin) || i == 7 + size_t(draft_->labels)
-                          || (i == 10 && draft_->border) || (i == 11 && draft_->artwork);
+    const bool enabled  = (i < kLabels || i >= kBorder || event_tracker::IsGrouped(draft_->style))
+                          && (i != kArtwork || draft_->skin == EventTrackerSkin::kMjHat);
+    const bool selected = i == size_t(draft_->style) || i == kSkin + size_t(draft_->skin)
+                          || i == kLabels + size_t(draft_->labels) || (i == kBorder && draft_->border)
+                          || (i == kArtwork && draft_->artwork);
     using Appearance    = GenericButtonContext::Appearance;
     button->OverrideAppearance(enabled && selected ? Appearance::Primary : Appearance::Secondary);
     button->OverrideInteractable(enabled);
-    if (i >= 10)
+    if (i >= kBorder)
       SetDialogButtonText(button, std::format("{} {}", kTrackerButtons[i], enabled && selected ? "ON" : "OFF"));
   }
   return Paint();

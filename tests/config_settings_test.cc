@@ -563,6 +563,7 @@ int main()
     check_style("Detailed", EventTrackerStyle::kDetailed, "detailed");
     check_style("slim", EventTrackerStyle::kSlim, "slim");
     check_style("Grouped", EventTrackerStyle::kGrouped, "grouped");
+    check_style("Cards", EventTrackerStyle::kCards, "cards");
     check_style("other", EventTrackerStyle::kCompact, "compact");
     const auto check_skin = [](const char* name, EventTrackerSkin expected, const char* canonical) {
       toml::table effective, reread;
@@ -583,7 +584,7 @@ int main()
           Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_labels", name}}}}, effective, false);
       Check(parsed->ui.event_tracker_labels == expected
                 && effective["ui"]["event_tracker_labels"].value<std::string>() == canonical,
-            "Grouped label styles save canonical names and fall back to text");
+            "tracker label styles save canonical names and fall back to text");
     };
     check_labels("badge", EventTrackerLabels::kBadge, "badge");
     check_labels("Stripe", EventTrackerLabels::kStripe, "stripe");
@@ -1114,7 +1115,7 @@ int main()
           "the tracker preview owns the label setting and requires an enabled tracker");
     Check(soonest && hide && days && days->exact_editor, "all three HUD filters have settings controls");
     Check(style && !style->multiple()
-              && style->labels() == std::vector<std::string>{"Compact", "Detailed", "Slim", "Grouped"}
+              && style->labels() == std::vector<std::string>{"Compact", "Detailed", "Slim", "Grouped", "Cards"}
               && style->state().metadata().timing == ApplyTiming::Live,
           "tracker styles are live single-choice options");
     Check(skin && !skin->multiple() && skin->labels() == std::vector<std::string>{"Default", "MJ_Hat", "Quasel"}
@@ -1250,7 +1251,7 @@ int main()
               && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kDefault && sort_view.parentChanged(),
           "Grouped uses the current skin and requests a refresh of the sort control");
     sort_view.Bind();
-    Check(!sort_view.enabled() && sort_view.unavailableReason() == "Grouped sorts by time"
+    Check(!sort_view.enabled() && sort_view.unavailableReason() == "Style sorts by time"
               && sort_view.Request(true) == Outcome::Rejected && !Config::Get().ui.event_tracker_soonest_first,
           "Grouped disables manual sort changes without editing the saved preference");
     Check(quasel_view.Request(true) == Outcome::AppliedVerified
@@ -1292,9 +1293,9 @@ int main()
             "a stale appearance draft cannot overwrite newer settings");
       draft           = appearance->make_text_entry();
       *draft->tracker = {
-          EventTrackerStyle::kDetailed, EventTrackerSkin::kMjHat, EventTrackerLabels::kBadge, 0, true, false};
+          EventTrackerStyle::kCards, EventTrackerSkin::kMjHat, EventTrackerLabels::kBadge, 0, true, false};
       Check(draft->commit("") && save_calls == preview_saves + 7
-                && std::get<std::string>(saved.at("ui.event_tracker_style")) == "detailed"
+                && std::get<std::string>(saved.at("ui.event_tracker_style")) == "cards"
                 && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "mj_hat"
                 && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "badge"
                 && std::get<int64_t>(saved.at("ui.event_tracker_background_opacity")) == 0
@@ -1313,14 +1314,25 @@ int main()
       draft->tracker->labels              = EventTrackerLabels::kBadge;
       Check(draft->commit("") && !runtime_config::CanSaveSetting("ui", "event_tracker_labels")
                 && Config::Get().ui.event_tracker_labels == EventTrackerLabels::kBadge,
-            "Grouped labels can change for this session while saving is disabled");
+            "tracker labels can change for this session while saving is disabled");
       appearance->reset();
       Config::Get().control.save_settings = true;
       Check(Config::Get().ui.event_tracker_labels == EventTrackerLabels::kText
                 && Config::Get().ui.event_tracker_skin == original.skin
                 && Config::Get().ui.event_tracker_style == original.style,
-            "the preview row's default affects only the Grouped labels");
+            "the preview row's default affects only the tracker labels");
     }
+    NativeViewState cards_view(*style, 4);
+    cards_view.Bind();
+    Check(cards_view.Request(true) == Outcome::AppliedVerified
+              && Config::Get().ui.event_tracker_style == EventTrackerStyle::kCards
+              && std::get<std::string>(saved.at("ui.event_tracker_style")) == "cards"
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kQuasel,
+          "Cards is the fifth tracker style and preserves the skin");
+    sort_view.Bind();
+    Check(!sort_view.enabled() && sort_view.unavailableReason() == "Style sorts by time"
+              && sort_view.Request(true) == Outcome::Rejected && !Config::Get().ui.event_tracker_soonest_first,
+          "Cards also sorts by deadline and keeps the player's saved sort preference");
     slim_view.Bind();
     Check(slim_view.Request(true) == Outcome::AppliedVerified && sort_view.parentChanged(),
           "switching back to Slim requests a refresh of the sort control");
@@ -1715,7 +1727,10 @@ int main()
                 == 1
             && appearance_hits.front()->label == "Tracker appearance"
             && appearance_hits.front()->page == "community_mod.claims",
-        "Grouped label preferences lead directly to the single appearance preview");
+        "tracker label preferences lead directly to the single appearance preview");
+  const auto cards_hits = search.Find("cards");
+  Check(std::ranges::any_of(cards_hits, [](const auto* hit) { return hit->key == "ui.event_tracker_style"; }),
+        "searching for Cards finds the tracker style control");
   const auto audio_hits = search.Find("audio.alert_victory");
   // Broader matches (including Armada victory) may follow the exact cue.
   Check(std::ranges::count_if(audio_hits, [](const auto* hit) { return hit->key == "audio.alert_victory"; }) == 1

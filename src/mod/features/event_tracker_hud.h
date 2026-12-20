@@ -10,6 +10,7 @@
 #include <unity/ui.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <span>
@@ -143,8 +144,7 @@ public:
       return;
     bool       layout  = false;
     const bool crest   = skin == EventTrackerSkin::kMjHat && artwork;
-    const bool restyle = style_ != style || skin_ != skin || crest_ != crest
-                         || (style == Style::kGrouped && labels_ != labels);
+    const bool restyle = style_ != style || skin_ != skin || crest_ != crest || (IsGrouped(style) && labels_ != labels);
     if (now >= next_owners_ || restyle || count_ != rows.size() || requested_ != limit
         || timed_groups_ != view.timed_groups) {
       auto  drawer = navigation_hud::FindAllianceDrawer();
@@ -174,11 +174,11 @@ public:
           return Retry(now);
         page_ = std::min(first, rows.size() - 1) / per_page;
       }
-      requested_   = limit;
+      requested_    = limit;
       timed_groups_ = view.timed_groups;
-      layout       = available_ != available;
-      available_   = available;
-      next_owners_ = now + std::chrono::seconds(2);
+      layout        = available_ != available;
+      available_    = available;
+      next_owners_  = now + std::chrono::seconds(2);
     }
 
     if ((opacity != opacity_ || border != show_border_) && !SetBackground(opacity, border))
@@ -231,7 +231,8 @@ public:
         object->SetActive(i < shown.size());
       }
       if (i < shown.size()) {
-        const auto group = style == Style::kGrouped ? event_follow::GroupAt(shown, i) : event_follow::GroupLine{};
+        const auto group =
+            IsGrouped(style) ? event_follow::GroupAt(shown, i, style == Style::kCards) : event_follow::GroupLine{};
         if (line.group != group) {
           line.group             = group;
           layout                 = true;
@@ -274,7 +275,7 @@ public:
     const auto action  = gesture_.Read(held, up);
     const auto now     = Clock::now();
     RowClick   clicked;
-    const auto count   = std::min(lines_.size(), count_ - page_ * lines_.size());
+    const auto count = std::min(lines_.size(), count_ - page_ * lines_.size());
     for (auto& line : std::span(lines_).first(count)) {
       if (line.details.armed && line.details.Consume() && line.shown.Supports(action, now))
         clicked = {&line.shown, action};
@@ -419,18 +420,25 @@ private:
     }
   };
 
+  struct CardMarks {
+    il2cpp::GcHandle                       clock, rule, clock_image;
+    std::array<il2cpp::GcHandle, kMaxPips> pips;
+    int32_t                                count = 0;
+  };
+
   struct Line {
-    il2cpp::GcHandle object, badge;
+    il2cpp::GcHandle        object, badge;
     il2cpp::GcHandle        divider, rail, upper_left, upper_right, lower_left, lower_right;
     il2cpp::GcHandle        rail_image, tag_edge, tag_fill;
     event_follow::GroupLine group{};
+    CardMarks               card;
     float                   count_width = 0;
-    DetailsTarget    details;
-    Label            type, title, count, points, timer;
-    Row              shown;
-    std::string      time;
+    DetailsTarget           details;
+    Label                   type, title, count, points, timer;
+    Row                     shown;
+    std::string             time;
     event_follow::Countdown countdown{event_follow::TimerKind::None, -1};
-    bool             wrap    = false;
+    bool                    wrap = false;
   };
 
   void CancelDetails()
@@ -482,7 +490,7 @@ private:
     if (row.type == "DAILY" || row.type == "AT") {
       if (row.reached >= row.total)
         return row.type == "DAILY" ? "Goal reached" : "Target reached";
-      if (style_ == Style::kGrouped)
+      if (IsGrouped(style_))
         return fmt::format("{} left", fmt::group_digits(row.points_to_next));
       if (row.type == "DAILY")
         return fmt::format("{} remaining", fmt::group_digits(row.points_to_next));
@@ -496,7 +504,7 @@ private:
 
   bool WriteType(Line& line, std::string_view type) const
   {
-    if (style_ == Style::kGrouped) {
+    if (IsGrouped(style_)) {
       const auto colors = GroupLabelColors(skin_, colors_, type);
       auto*      rail   = line.rail_image.Get<unity::Image>();
       if (!unity::Alive(rail))
@@ -535,7 +543,8 @@ private:
     const bool ready      = row.reward == Reward::Ready;
     const bool daily      = row.type == "DAILY";
     const bool task       = daily || row.type == "AT";
-    const bool grouped    = style_ == Style::kGrouped;
+    const bool grouped    = IsGrouped(style_);
+    const bool cards      = style_ == Style::kCards;
     const bool changed    = line.countdown.seconds < 0 || line.shown.reward != row.reward || row.type != line.shown.type
                             || row.group_type != line.shown.group_type || (task && row.total != line.shown.total);
     const bool slim_ready = ready && style_ == Style::kSlim;
@@ -551,12 +560,17 @@ private:
     const bool fraction_changed = row.reached != line.shown.reached || row.total != line.shown.total;
     if (changed || fraction_changed) {
       std::string count;
-      if (!slim_ready)
+      line.card.count = cards ? CardPips(task, row.reached, row.total) : 0;
+      if (!slim_ready && !line.card.count)
         count = grouped ? fmt::format("{}/{}", fmt::group_digits(row.reached), fmt::group_digits(row.total))
                         : std::format("{}/{}", row.reached, row.total);
       if (!line.count.Write(count, ready ? colors_.ready : colors_.count))
         return false;
-      if (grouped && (fraction_changed || !line.count_width)) {
+      if (line.card.count) {
+        // A score can change a pip without changing the width of the shared column.
+        layout           = true;
+        line.count_width = kPipWidth;
+      } else if (grouped && (fraction_changed || changed || !line.count_width)) {
         // Cache the width at the font's preferred size. Points and clock ticks don't remeasure it.
         const float measured = line.count.handle.Get<unity::TextMeshProUGUI>()->preferredWidth();
         const float width    = std::isfinite(measured) && measured > 0 ? std::ceil(measured) : 44;
@@ -570,11 +584,22 @@ private:
     const auto timer =
         slim_ready || (grouped && !line.group.timer) ? event_follow::Countdown{} : event_follow::CountdownFor(row, now);
     if (timer != line.countdown) {
-      auto time = event_follow::CountdownText(timer, style_ == Style::kDetailed);
+      auto       time   = event_follow::CountdownText(timer, style_ == Style::kDetailed);
       const auto normal = skin_ == EventTrackerSkin::kQuasel ? colors_.footer : white;
-      if ((line.countdown.seconds < 0 || line.time != time || (line.countdown.seconds < 3600) != (timer.seconds < 3600))
-          && !line.timer.Write(time, timer.seconds < 3600 ? colors_.urgent : normal))
-        return false;
+      const bool urgent = timer.seconds < 3600;
+      if (line.countdown.seconds < 0 || line.time != time || (line.countdown.seconds < 3600) != urgent) {
+        auto ink = urgent ? colors_.urgent : normal;
+        if (cards) {
+          auto* background = line.card.clock_image.Get<unity::Image>();
+          if (!unity::Alive(background))
+            return false;
+          background->SetColor(urgent ? colors_.urgent : colors_.description);
+          ink = {0.02f, 0.07f, 0.05f, 1};
+          layout |= time.empty() != line.time.empty();
+        }
+        if (!line.timer.Write(time, ink))
+          return false;
+      }
       line.countdown = timer;
       line.time      = std::move(time);
     }
@@ -583,20 +608,43 @@ private:
     return true;
   }
 
-  static bool PlaceGroup(const Line& line, const Layout& cells)
+  static bool PlaceMark(const il2cpp::GcHandle& handle, Cell cell)
   {
-    const auto place = [](const il2cpp::GcHandle& handle, Cell cell) {
-      auto* rect = handle.Get<unity::RectTransform>();
-      if (!unity::Alive(rect))
-        return false;
-      rect->Place({0, 1}, {0, 1}, {0, 1}, {cell.width, cell.height}, {cell.x, -cell.y});
-      return true;
-    };
+    auto* rect = handle.Get<unity::RectTransform>();
+    if (!unity::Alive(rect))
+      return false;
+    rect->Place({0, 1}, {0, 1}, {0, 1}, {cell.width, cell.height}, {cell.x, -cell.y});
+    return true;
+  }
+
+  bool PlaceGroup(const Line& line, const Layout& cells)
+  {
     const auto& group = line.group;
-    const auto  marks = ArrangeGroupLines(cells, group.first, group.last, group.divider);
-    return place(line.divider, marks.divider) && place(line.rail, marks.rail)
-           && place(line.upper_left, marks.upper_left) && place(line.upper_right, marks.upper_right)
-           && place(line.lower_left, marks.lower_left) && place(line.lower_right, marks.lower_right);
+    if (style_ == Style::kCards) {
+      const auto rail  = TypeRail(cells, group.first, group.last, labels_ == EventTrackerLabels::kStripe);
+      const Cell clock = line.time.empty() ? Cell{} : cells.timer;
+      if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, clock)
+          || !PlaceMark(line.card.rule, CardRule(clock)))
+        return false;
+      for (int32_t i = 0; i < kMaxPips; ++i) {
+        auto* pip       = line.card.pips[i].Get<unity::Image>();
+        auto* transform = unity::Alive(pip) ? pip->transform() : nullptr;
+        auto* rect      = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
+        if (!rect)
+          return false;
+        const auto cell = ArrangePip(cells.count, i, line.card.count);
+        rect->Place({0, 1}, {0, 1}, {0, 1}, {cell.width, cell.height}, {cell.x, -cell.y});
+        if (cell.width) {
+          const auto lit = line.shown.reward == Reward::Ready ? colors_.ready : colors_.description;
+          pip->SetColor(i < line.shown.reached ? lit : colors_.divider);
+        }
+      }
+      return true;
+    }
+    const auto marks = ArrangeGroupLines(cells, group.first, group.last, group.divider);
+    return PlaceMark(line.divider, marks.divider) && PlaceMark(line.rail, marks.rail)
+           && PlaceMark(line.upper_left, marks.upper_left) && PlaceMark(line.upper_right, marks.upper_right)
+           && PlaceMark(line.lower_left, marks.lower_left) && PlaceMark(line.lower_right, marks.lower_right);
   }
 
   // The drawer and its timer and buff panels share the same canvas scale. Both panels use
@@ -642,13 +690,15 @@ private:
     const float normal      = Arrange(style_, false, false, 0, false).height;
     float       remaining   = normal * shown;
     float       group_count = 0;
-    if (style_ == Style::kGrouped) {
+    if (IsGrouped(style_)) {
       for (const auto& line : std::span(lines_).first(shown)) {
         group_count = std::max(group_count, line.count_width);
         if (line.group.timer)
-          remaining += kGroupClock;
+          remaining += ClockSpace(style_);
       }
     }
+    size_t card     = 0;
+    float  card_top = offset;
     for (size_t i = 0; i < shown; ++i) {
       const auto& line   = lines_[i];
       const bool  ready  = line.shown.reward == Reward::Ready;
@@ -658,7 +708,7 @@ private:
       remaining -= single.height;
       const bool wrap      = line.wrap && offset + tall.height + remaining + footer + kPadding <= available_;
       const auto cells     = wrap ? tall : single;
-      const auto type      = style_ == Style::kGrouped ? ArrangeGroupTag(labels_).text : cells.type;
+      const auto type      = IsGrouped(style_) ? ArrangeGroupTag(labels_).text : cells.type;
       auto*      object    = line.object.Get<unity::GameObject>();
       auto*      transform = unity::Alive(object) ? object->transform() : nullptr;
       auto*      row       = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
@@ -673,13 +723,27 @@ private:
         badge->Place({0, 1}, {0, 1}, {0, 1}, {c.width, c.height}, {c.x, -c.y});
       }
       // A shared countdown belongs to the whole group. Leave it outside the row's modified-click hit area.
-      const float row_height = cells.height - (style_ == Style::kGrouped ? cells.timer.height : 0);
-      if (style_ == Style::kGrouped && !PlaceGroup(line, cells))
+      const float row_height = IsGrouped(style_) && line.group.timer ? cells.timer.y : cells.height;
+      if (IsGrouped(style_) && !PlaceGroup(line, cells))
         return false;
       row->Place({0, 1}, {0, 1}, {0, 1}, {kWidth, row_height}, {0, -offset});
       offset += cells.height;
+      if (style_ == Style::kCards && (line.group.timer || i + 1 == shown)) {
+        const float bottom = offset - (line.group.timer ? kCardGap : 0);
+        if (!panels_[card++].PlaceCard({0, card_top, kWidth, bottom - card_top}))
+          return false;
+        card_top = offset;
+      }
     }
     height = offset + kPadding + footer;
+    if (style_ == Style::kCards) {
+      if (next_ && !panels_[card++].PlaceCard({0, height - footer, kWidth, footer}))
+        return false;
+      // Reused page slots must not paint behind a shorter page or across its new gaps.
+      while (card < panels_.size())
+        if (!panels_[card++].PlaceCard({}))
+          return false;
+    }
     return true;
   }
 
@@ -756,16 +820,25 @@ private:
       return false;
     const bool detailed = style_ == Style::kDetailed;
     const bool slim     = style_ == Style::kSlim;
-    const bool grouped  = style_ == Style::kGrouped;
+    const bool grouped  = IsGrouped(style_);
     if (grouped) {
       auto accent = colors_.footer;
       accent.a *= 0.72f;
-      if (!Decoration(rect, "Divider", colors_.divider, nullptr, {}, &line.divider)
-          || !Decoration(rect, "TypeLine", colors_.border, nullptr, {}, &line.rail, &line.rail_image)
-          || !Decoration(rect, "ClockUpperLeft", accent, nullptr, {}, &line.upper_left)
-          || !Decoration(rect, "ClockUpperRight", accent, nullptr, {}, &line.upper_right)
-          || !Decoration(rect, "ClockLowerLeft", colors_.border, nullptr, {}, &line.lower_left)
-          || !Decoration(rect, "ClockLowerRight", colors_.border, nullptr, {}, &line.lower_right))
+      if (!Decoration(rect, "TypeLine", colors_.border, nullptr, {}, &line.rail, &line.rail_image))
+        return false;
+      if (style_ == Style::kCards) {
+        if (!Decoration(rect, "CountdownTab", colors_.description, nullptr, {}, &line.card.clock,
+                        &line.card.clock_image)
+            || !Decoration(rect, "CountdownStrip", colors_.border, nullptr, {}, &line.card.rule))
+          return false;
+        for (auto& pip : line.card.pips)
+          if (!Decoration(rect, "MilestonePip", colors_.divider, nullptr, {}, nullptr, &pip))
+            return false;
+      } else if (!Decoration(rect, "Divider", colors_.divider, nullptr, {}, &line.divider)
+                 || !Decoration(rect, "ClockUpperLeft", accent, nullptr, {}, &line.upper_left)
+                 || !Decoration(rect, "ClockUpperRight", accent, nullptr, {}, &line.upper_right)
+                 || !Decoration(rect, "ClockLowerLeft", colors_.border, nullptr, {}, &line.lower_left)
+                 || !Decoration(rect, "ClockLowerRight", colors_.border, nullptr, {}, &line.lower_right))
         return false;
       if (labels_ != EventTrackerLabels::kText) {
         const auto tag   = ArrangeGroupTag(labels_);
@@ -819,27 +892,43 @@ private:
     return true;
   }
 
+  struct Panel {
+    il2cpp::GcHandle rect, border, fill;
+
+    bool PlaceCard(Cell cell) const
+    {
+      auto* surface = rect.Get<unity::RectTransform>();
+      auto* owner   = unity::Alive(surface) ? surface->gameObject() : nullptr;
+      if (!unity::Alive(owner))
+        return false;
+      owner->SetActive(cell.height > 0);
+      return !cell.height || PlaceMark(rect, cell);
+    }
+  };
+
   // Keep text, separators, badges and Next at full contrast.
   bool SetBackground(int32_t percent, bool show_border)
   {
-    auto* border = border_.Get<unity::Image>();
-    auto* fill   = fill_.Get<unity::Image>();
-    if (!unity::Alive(border) || !unity::Alive(fill))
-      return false;
     const float factor = std::clamp(percent, 0, 100) / 100.0f;
     auto        fade   = [factor](unity::Color tint) {
       tint.a *= factor;
       return tint;
     };
     // Keep the same composited background when the frame is off. Cover the outer pixel too.
-    auto* transform = fill->transform();
-    auto* inner     = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
-    if (!inner)
-      return false;
     const float inset = show_border ? -2.f : 0.f;
-    inner->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {inset, inset}, {0, 0});
-    border->SetColor(fade(colors_.border));
-    fill->SetColor(fade(colors_.background));
+    for (const auto& panel : panels_) {
+      auto* border = panel.border.Get<unity::Image>();
+      auto* fill   = panel.fill.Get<unity::Image>();
+      if (!unity::Alive(border) || !unity::Alive(fill))
+        return false;
+      auto* transform = fill->transform();
+      auto* inner     = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
+      if (!inner)
+        return false;
+      inner->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {inset, inset}, {0, 0});
+      border->SetColor(fade(colors_.border));
+      fill->SetColor(fade(colors_.background));
+    }
     if (auto* trim = trim_.Get<unity::Image>(); unity::Alive(trim))
       trim->SetColor(show_border ? fade(colors_.urgent) : unity::Color{});
     opacity_     = percent;
@@ -910,17 +999,24 @@ private:
     if (!layout || !layout->ExcludeFromLayout())
       return false;
 
-    border_      = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(panel, {}, sprite));
-    if (!border_)
-      return false;
-    il2cpp::GcHandle fill;
-    auto*            inner = unity::CreateUiObject("Fill", rect, fill);
-    if (!inner || !fill)
-      return false;
-    fill_ = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(fill.Get<unity::GameObject>(), {}, sprite));
-    if (!fill_)
-      return false;
-    fill.Get<unity::GameObject>()->SetActive(true);
+    // Lay out card backgrounds behind every row, never over the clickable text.
+    const bool cards = style_ == Style::kCards;
+    panels_.resize(cards ? per_page + (count > per_page) : 1);
+    for (auto& backdrop : panels_) {
+      il2cpp::GcHandle card;
+      auto*            surface = cards ? unity::CreateUiObject("DeadlineCard", rect, card) : rect;
+      auto*            owner   = cards ? card.Get<unity::GameObject>() : panel;
+      if (!surface || !owner)
+        return false;
+      if (cards) {
+        backdrop.rect = il2cpp::GcHandle::Strong(surface);
+        if (!backdrop.rect)
+          return false;
+      }
+      backdrop.border = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(owner, {}, sprite));
+      if (!backdrop.border || !Decoration(surface, "Fill", {}, sprite, {}, nullptr, &backdrop.fill))
+        return false;
+    }
     if (skin_ == EventTrackerSkin::kMjHat)
       CreateMjHat(rect, count);
     lines_.resize(per_page);
@@ -933,20 +1029,21 @@ private:
     return true;
   }
 
-  il2cpp::GcHandle  drawer_, parent_, root_, rect_, next_, border_, fill_, trim_;
-  int32_t           opacity_ = -1;
+  il2cpp::GcHandle         drawer_, parent_, root_, rect_, next_, trim_;
+  std::vector<Panel>       panels_;
+  int32_t                  opacity_     = -1;
   bool                     show_border_ = false;
-  Label             footer_;
-  std::vector<Line> lines_;
-  Style             style_ = Style::kCompact;
-  EventTrackerSkin  skin_  = EventTrackerSkin::kDefault;
-  EventTrackerLabels labels_ = EventTrackerLabels::kText;
-  bool              crest_ = false;
-  Palette           colors_{};
+  Label                    footer_;
+  std::vector<Line>        lines_;
+  Style                    style_  = Style::kCompact;
+  EventTrackerSkin         skin_   = EventTrackerSkin::kDefault;
+  EventTrackerLabels       labels_ = EventTrackerLabels::kText;
+  bool                     crest_  = false;
+  Palette                  colors_{};
   size_t                   count_ = 0, page_ = 0, requested_ = 0, timed_groups_ = 0;
-  float             top_ = 0, available_ = 0;
-  bool              visible_  = false;
+  float                    top_ = 0, available_ = 0;
+  bool                     visible_ = false;
   event_follow::RowGesture gesture_;
-  Clock::time_point next_layout_{}, next_owners_{};
+  Clock::time_point        next_layout_{}, next_owners_{};
 };
 } // namespace event_tracker
