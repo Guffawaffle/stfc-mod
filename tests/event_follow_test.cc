@@ -150,6 +150,26 @@ static void CheckTrackerLayouts(int32_t daily_target)
   static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 1) == 3);
   static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 2) == 2);
   static_assert(PageSize(grouped, 3, 7, three + 3 * kGroupClock + kFooterHeight, 7) == 3);
+  // A shared page width keeps progress together even when the widest row is the only daily or AT.
+  constexpr auto event = Arrange(grouped, false, false, 0, false, 62);
+  constexpr auto task  = Arrange(grouped, true, false, 5216, true, 62);
+  static_assert(event.count.width == 62 && task.count.width == 62 && event.points.x == task.points.x);
+  static_assert(Arrange(grouped, false, true, 0, true, 27).points.x == event.points.x - 35);
+  constexpr auto large = Arrange(grouped, false, false, 2'147'483'647, true, 300);
+  static_assert(large.count.width == 164 && large.points.width >= 94);
+  static_assert(Arrange(grouped, false, false, 0, false, 0).count.width == 44);
+  constexpr auto plain_tag = ArrangeGroupTag(EventTrackerLabels::kText);
+  constexpr auto badge     = ArrangeGroupTag(EventTrackerLabels::kBadge);
+  constexpr auto stripe    = ArrangeGroupTag(EventTrackerLabels::kStripe);
+  static_assert(plain_tag.fill.width == 0 && plain_tag.edge.width == 0);
+  static_assert(badge.edge.x + 1 == badge.fill.x && badge.fill.width + 2 == badge.edge.width);
+  static_assert(stripe.edge.x + stripe.edge.width == stripe.fill.x && stripe.fill.x == stripe.text.x);
+  for (const auto& tag : {plain_tag, badge, stripe}) {
+    for (const auto& cell : {tag.edge, tag.fill, tag.text}) {
+      assert(cell.x + cell.width < kGroupTitleX);
+      assert(cell.y + cell.height <= event.type.y + event.type.height);
+    }
+  }
   for (auto style : {Style::kCompact, Style::kDetailed, Style::kSlim, grouped}) {
     for (bool ready : {false, true}) {
       const auto single = Arrange(style, false, ready, daily_target);
@@ -161,9 +181,7 @@ static void CheckTrackerLayouts(int32_t daily_target)
           assert(plain.timer.width == 0 && plain.timer.height == 0 && plain.height == layout.timer.y);
           assert(layout.height == plain.height + kGroupClock && layout.timer.x * 2 + layout.timer.width == kWidth);
           assert(plain.points.y + plain.points.height <= plain.height && plain.title.x == plain.count.x);
-          assert(plain.count.x + plain.count.width + 4 == plain.points.x && plain.points.width >= 100);
-          if (daily_target >= 1'000'000'000)
-            assert(plain.count.width >= 164);
+          assert(plain.count.x + plain.count.width + kGroupGap == plain.points.x && plain.points.width >= 100);
           const auto run = ArrangeGroupLines(layout, true, false, false);
           assert(run.rail.x * 2 + run.rail.width == layout.type.x * 2 + layout.type.width);
           assert(run.rail.y + run.rail.height == layout.height);
@@ -186,7 +204,7 @@ static void CheckTrackerLayouts(int32_t daily_target)
 
         // Slim trades the count and timer for a single Ready to Claim label.
         const bool slim = style == Style::kSlim;
-        if (daily_target >= 12000 && !(slim && ready))
+        if (style != grouped && daily_target >= 12000 && !(slim && ready))
           assert(layout.count.width >= (daily_target >= 1000000 ? 150 : 100));
         const std::array visible{true, true, !slim || !ready, !slim || ready, !slim || !ready};
         const std::array cells{layout.type, layout.title, layout.count, layout.points, layout.timer};

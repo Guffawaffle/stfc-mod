@@ -5,12 +5,13 @@
 
 enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped };
 enum class EventTrackerSkin { kDefault, kMjHat, kQuasel };
+enum class EventTrackerLabels { kText, kBadge, kStripe };
 
 namespace event_tracker
 {
 // The drawer's right edge includes the arrow. Stay under the tiles in the same canvas units.
 inline constexpr float kWidth = 342, kDrawerInset = 46, kFooterHeight = 38, kPadding = 4;
-inline constexpr float kGroupClock = 24, kGroupTitleX = 64;
+inline constexpr float kGroupClock = 24, kGroupTitleX = 64, kGroupGap = 10;
 
 // All coordinates are local to one row. Keep the timer independent of title measurement.
 struct Cell {
@@ -21,6 +22,24 @@ struct Layout {
   Cell  type, title, count, points, timer;
   float height;
 };
+
+struct GroupTag {
+  Cell edge, fill, text;
+};
+
+constexpr GroupTag ArrangeGroupTag(EventTrackerLabels labels)
+{
+  constexpr Cell slot{9, 3, kGroupTitleX - 13, 22};
+  if (labels == EventTrackerLabels::kBadge)
+    return {slot,
+            {slot.x + 1, slot.y + 1, slot.width - 2, slot.height - 2},
+            {slot.x + 2, slot.y, slot.width - 4, slot.height}};
+  if (labels == EventTrackerLabels::kStripe) {
+    const Cell fill{slot.x + 3, slot.y, slot.width - 3, slot.height};
+    return {{slot.x, slot.y, 3, slot.height}, fill, fill};
+  }
+  return {{}, {}, slot};
+}
 
 struct GroupLines {
   Cell divider, rail, upper_left, upper_right, lower_left, lower_right;
@@ -51,7 +70,7 @@ constexpr GroupLines ArrangeGroupLines(const Layout& cells, bool first, bool las
 }
 
 constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t daily_target = 0,
-                         bool group_timer = true)
+                         bool group_timer = true, float group_count = 44)
 {
   const float extra = wrap ? 20 : 0;
   // Size for the full fraction at completion, so scoring never moves the title or timer.
@@ -60,12 +79,12 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
   const float right = kWidth - (style == EventTrackerStyle::kDetailed ? 12 : 10);
   switch (style) {
     case EventTrackerStyle::kGrouped: {
-      // Ten-digit targets can have three commas on each side of the slash.
-      const float count  = daily_target >= 1'000'000'000 ? 164 : 44 + wider;
-      const float points = kGroupTitleX + count + 4;
+      // Use one column for the page. Even a pair of ten-digit counts must leave room for progress.
+      const float count  = group_count > 0 ? (group_count < 164 ? group_count : 164) : 44;
+      const float points = kGroupTitleX + count + kGroupGap;
       const float height = 46 + extra;
       const Cell  clock  = group_timer ? Cell{(kWidth - 90) / 2, height, 90, kGroupClock} : Cell{};
-      return {{9, 3, kGroupTitleX - 13, 22},
+      return {ArrangeGroupTag(EventTrackerLabels::kText).text,
               {kGroupTitleX, 2, right - kGroupTitleX, 22 + extra},
               {kGroupTitleX, 24 + extra, count, 20},
               {points, 24 + extra, right - points, 20},

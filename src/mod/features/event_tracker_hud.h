@@ -91,6 +91,34 @@ constexpr Palette Colors(EventTrackerSkin skin, EventTrackerStyle style)
           .urgent      = amber};
 }
 
+struct GroupColors {
+  unity::Color ink, rim, fill;
+};
+
+constexpr GroupColors GroupLabelColors(EventTrackerSkin skin, const Palette& palette, std::string_view type)
+{
+  const bool solo = type == "SMS" || type == "TICKET";
+  if (skin == EventTrackerSkin::kQuasel) {
+    // STFC PhD event colors. Use lighter ink than the swatch outline for plain text and stripes.
+    constexpr auto rgb = [](uint32_t value) {
+      return unity::Color{(value >> 16) / 255.f, ((value >> 8) & 255) / 255.f, (value & 255) / 255.f, 1};
+    };
+    if (solo)
+      return {rgb(0x71D6FF), rgb(0x319FCF), rgb(0x1E5A6E)};
+    if (type == "AMS")
+      return {rgb(0xC4ACFF), rgb(0x886AD9), rgb(0x412E74)};
+    if (type == "BP" || type == "PASS")
+      return {rgb(0xD3DFD7), rgb(0x6B7A71), rgb(0x303C35)};
+    return {rgb(0x9AE1AF), rgb(0x579869), rgb(0x234532)};
+  }
+  const auto ink = solo ? palette.solo : type == "AMS" ? palette.alliance : palette.other;
+  const auto mix = [ink, bg = palette.background](float weight) {
+    return unity::Color{std::lerp(bg.r, ink.r, weight), std::lerp(bg.g, ink.g, weight), std::lerp(bg.b, ink.b, weight),
+                        1};
+  };
+  return {ink, mix(0.67f), mix(0.30f)};
+}
+
 // The frame owner supplies current rows. Only the drawer, font and our own UI live here.
 class Hud
 {
@@ -98,7 +126,7 @@ public:
   static constexpr auto kLayoutInterval = std::chrono::milliseconds(250);
 
   void Show(const event_follow::MapView& view, size_t limit, EventTrackerStyle style, EventTrackerSkin skin,
-            bool artwork, int32_t opacity, bool border)
+            bool artwork, int32_t opacity, bool border, EventTrackerLabels labels)
   {
     const std::span<const Row> rows = view.rows;
     if (rows.empty() || !limit)
@@ -108,7 +136,8 @@ public:
       return;
     bool       layout  = false;
     const bool crest   = skin == EventTrackerSkin::kMjHat && artwork;
-    const bool restyle = style_ != style || skin_ != skin || crest_ != crest;
+    const bool restyle = style_ != style || skin_ != skin || crest_ != crest
+                         || (style == Style::kGrouped && labels_ != labels);
     if (now >= next_owners_ || restyle || count_ != rows.size() || requested_ != limit
         || timed_groups_ != view.timed_groups) {
       auto  drawer = navigation_hud::FindAllianceDrawer();
@@ -129,6 +158,7 @@ public:
         Clear();
         style_  = style;
         skin_   = skin;
+        labels_ = labels;
         crest_  = crest;
         colors_ = Colors(skin, style);
         drawer_ = std::move(drawer);
@@ -385,7 +415,9 @@ private:
   struct Line {
     il2cpp::GcHandle object, badge;
     il2cpp::GcHandle        divider, rail, upper_left, upper_right, lower_left, lower_right;
+    il2cpp::GcHandle        rail_image, tag_edge, tag_fill;
     event_follow::GroupLine group{};
+    float                   count_width = 0;
     DetailsTarget    details;
     Label            type, title, count, points, timer;
     Row              shown;
@@ -455,6 +487,42 @@ private:
                        style_ == Style::kDetailed ? " milestone" : "");
   }
 
+  bool WriteType(Line& line, std::string_view type) const
+  {
+    if (style_ == Style::kGrouped) {
+      const auto colors = GroupLabelColors(skin_, colors_, type);
+      auto*      rail   = line.rail_image.Get<unity::Image>();
+      if (!unity::Alive(rail))
+        return false;
+      rail->SetColor(colors.rim);
+      const bool text = labels_ == EventTrackerLabels::kText;
+      if (!text) {
+        auto* edge = line.tag_edge.Get<unity::Image>();
+        auto* fill = line.tag_fill.Get<unity::Image>();
+        if (!unity::Alive(edge) || !unity::Alive(fill))
+          return false;
+        const bool stripe = labels_ == EventTrackerLabels::kStripe;
+        auto       tint   = stripe ? colors.ink : colors.rim;
+        auto       base   = colors.fill;
+        if (stripe)
+          base.a = 0.65f;
+        // Pooled rows can switch from a group heading to a continuation on the next page.
+        if (!line.group.first)
+          tint.a = base.a = 0;
+        edge->SetColor(tint);
+        fill->SetColor(base);
+      }
+      return line.type.Write(line.group.first ? type : std::string_view{""}, text ? colors.ink : white);
+    }
+    const bool detailed = style_ == Style::kDetailed;
+    const auto color    = skin_ == EventTrackerSkin::kQuasel && (type == "BP" || type == "PASS") ? colors_.urgent
+                          : detailed || type == "—"                                              ? colors_.description
+                          : type == "SMS"                                                        ? colors_.solo
+                          : type == "AMS"                                                        ? colors_.alliance
+                                                                                                 : colors_.other;
+    return line.type.Write(detailed ? Description(type) : type, color);
+  }
+
   bool Update(Line& line, const Row& row, Clock::time_point now, bool& layout)
   {
     const bool ready      = row.reward == Reward::Ready;
@@ -465,32 +533,33 @@ private:
                             || row.group_type != line.shown.group_type || (task && row.total != line.shown.total);
     const bool slim_ready = ready && style_ == Style::kSlim;
     if (changed || row.title != line.shown.title) {
-      const bool detailed = style_ == Style::kDetailed;
-      const auto type     = grouped ? row.group_type : row.type;
-      const bool quasel   = skin_ == EventTrackerSkin::kQuasel;
-      const auto color    = quasel && (type == "BP" || type == "PASS") ? colors_.urgent
-                            : detailed || type == "—"                  ? colors_.description
-                            : type == "SMS"                            ? colors_.solo
-                            : type == "AMS" || type == "TICKET"        ? colors_.alliance
-                                                                       : colors_.other;
-      const auto label    = detailed ? Description(type) : grouped && !line.group.first ? std::string_view{""} : type;
-      if (!line.type.Write(label, color) || !line.title.Write(row.title, quasel ? colors_.count : white))
+      if (!WriteType(line, grouped ? row.group_type : row.type)
+          || !line.title.Write(row.title, skin_ == EventTrackerSkin::kQuasel ? colors_.count : white))
         return false;
       // Measure localized titles once, after activation, never on a clock tick.
       auto* title = line.title.handle.Get<unity::TextMeshProUGUI>();
       line.wrap   = title->preferredWidth() > Arrange(style_, false, ready, task ? row.total : 0).title.width;
       layout      = true;
     }
-    if (changed || row.reached != line.shown.reached || row.total != line.shown.total
-        || row.points_to_next != line.shown.points_to_next) {
+    const bool fraction_changed = row.reached != line.shown.reached || row.total != line.shown.total;
+    if (changed || fraction_changed) {
       std::string count;
       if (!slim_ready)
         count = grouped ? fmt::format("{}/{}", fmt::group_digits(row.reached), fmt::group_digits(row.total))
                         : std::format("{}/{}", row.reached, row.total);
-      if (!line.count.Write(count, ready ? colors_.ready : colors_.count)
-          || !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
+      if (!line.count.Write(count, ready ? colors_.ready : colors_.count))
         return false;
+      if (grouped && (fraction_changed || !line.count_width)) {
+        // Cache the width at the font's preferred size. Points and clock ticks don't remeasure it.
+        const float measured = line.count.handle.Get<unity::TextMeshProUGUI>()->preferredWidth();
+        const float width    = std::isfinite(measured) && measured > 0 ? std::ceil(measured) : 44;
+        layout |= line.count_width != width;
+        line.count_width = width;
+      }
     }
+    if ((changed || fraction_changed || row.points_to_next != line.shown.points_to_next)
+        && !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
+      return false;
     const auto timer =
         slim_ready || (grouped && !line.group.timer) ? event_follow::Countdown{} : event_follow::CountdownFor(row, now);
     if (timer != line.countdown) {
@@ -550,46 +619,60 @@ private:
     }
 
     if (layout || y != top_) {
-      const float footer = next_ ? kFooterHeight : 0;
-      float       offset = kPadding;
-      const float normal    = Arrange(style_, false, false, 0, false).height;
-      float       remaining = normal * shown;
-      if (style_ == Style::kGrouped)
-        for (const auto& line : std::span(lines_).first(shown))
-          if (line.group.timer)
-            remaining += kGroupClock;
-      for (size_t i = 0; i < shown; ++i) {
-        const auto& line   = lines_[i];
-        const bool  ready  = line.shown.reward == Reward::Ready;
-        const auto  target = line.shown.type == "DAILY" || line.shown.type == "AT" ? line.shown.total : 0;
-        const auto  single = Arrange(style_, false, ready, target, line.group.timer);
-        const auto  tall   = Arrange(style_, true, ready, target, line.group.timer);
-        remaining -= single.height;
-        const bool wrap      = line.wrap && offset + tall.height + remaining + footer + kPadding <= available_;
-        const auto cells     = wrap ? tall : single;
-        auto*      object    = line.object.Get<unity::GameObject>();
-        auto*      transform = unity::Alive(object) ? object->transform() : nullptr;
-        auto*      row       = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
-        if (!row || !line.type.Place(cells.type) || !line.title.Place(cells.title) || !line.count.Place(cells.count)
-            || !line.points.Place(cells.points) || !line.timer.Place(cells.timer))
-          return false;
-        if (style_ == Style::kDetailed) {
-          auto* badge = line.badge.Get<unity::RectTransform>();
-          if (!unity::Alive(badge))
-            return false;
-          const auto& c = cells.count;
-          badge->Place({0, 1}, {0, 1}, {0, 1}, {c.width, c.height}, {c.x, -c.y});
-        }
-        // A shared countdown belongs to the whole group. Leave it outside the row's modified-click hit area.
-        const float row_height = cells.height - (style_ == Style::kGrouped ? cells.timer.height : 0);
-        if (style_ == Style::kGrouped && !PlaceGroup(line, cells))
-          return false;
-        row->Place({0, 1}, {0, 1}, {0, 1}, {kWidth, row_height}, {0, -offset});
-        offset += cells.height;
-      }
-      rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, offset + kPadding + footer}, {-kDrawerInset, y});
+      float height;
+      if (!PlaceRows(shown, height))
+        return false;
+      rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, height}, {-kDrawerInset, y});
       top_ = y;
     }
+    return true;
+  }
+
+  bool PlaceRows(size_t shown, float& height)
+  {
+    const float footer      = next_ ? kFooterHeight : 0;
+    float       offset      = kPadding;
+    const float normal      = Arrange(style_, false, false, 0, false).height;
+    float       remaining   = normal * shown;
+    float       group_count = 0;
+    if (style_ == Style::kGrouped) {
+      for (const auto& line : std::span(lines_).first(shown)) {
+        group_count = std::max(group_count, line.count_width);
+        if (line.group.timer)
+          remaining += kGroupClock;
+      }
+    }
+    for (size_t i = 0; i < shown; ++i) {
+      const auto& line   = lines_[i];
+      const bool  ready  = line.shown.reward == Reward::Ready;
+      const auto  target = line.shown.type == "DAILY" || line.shown.type == "AT" ? line.shown.total : 0;
+      const auto  single = Arrange(style_, false, ready, target, line.group.timer, group_count);
+      const auto  tall   = Arrange(style_, true, ready, target, line.group.timer, group_count);
+      remaining -= single.height;
+      const bool wrap      = line.wrap && offset + tall.height + remaining + footer + kPadding <= available_;
+      const auto cells     = wrap ? tall : single;
+      const auto type      = style_ == Style::kGrouped ? ArrangeGroupTag(labels_).text : cells.type;
+      auto*      object    = line.object.Get<unity::GameObject>();
+      auto*      transform = unity::Alive(object) ? object->transform() : nullptr;
+      auto*      row       = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
+      if (!row || !line.type.Place(type) || !line.title.Place(cells.title) || !line.count.Place(cells.count)
+          || !line.points.Place(cells.points) || !line.timer.Place(cells.timer))
+        return false;
+      if (style_ == Style::kDetailed) {
+        auto* badge = line.badge.Get<unity::RectTransform>();
+        if (!unity::Alive(badge))
+          return false;
+        const auto& c = cells.count;
+        badge->Place({0, 1}, {0, 1}, {0, 1}, {c.width, c.height}, {c.x, -c.y});
+      }
+      // A shared countdown belongs to the whole group. Leave it outside the row's modified-click hit area.
+      const float row_height = cells.height - (style_ == Style::kGrouped ? cells.timer.height : 0);
+      if (style_ == Style::kGrouped && !PlaceGroup(line, cells))
+        return false;
+      row->Place({0, 1}, {0, 1}, {0, 1}, {kWidth, row_height}, {0, -offset});
+      offset += cells.height;
+    }
+    height = offset + kPadding + footer;
     return true;
   }
 
@@ -637,15 +720,21 @@ private:
   }
 
   static bool Decoration(unity::RectTransform* parent, std::string_view name, unity::Color color, unity::Sprite* sprite,
-                         Cell cell, il2cpp::GcHandle* saved = nullptr)
+                         Cell cell, il2cpp::GcHandle* saved = nullptr, il2cpp::GcHandle* tint = nullptr)
   {
     il2cpp::GcHandle child;
     auto*            rect  = unity::CreateUiObject(name, parent, child);
     auto*            owner = child.Get<unity::GameObject>();
-    if (!rect || !owner || !navigation_hud::AddPanelImage(owner, color, sprite))
+    auto*            image = rect && owner ? navigation_hud::AddPanelImage(owner, color, sprite) : nullptr;
+    if (!image)
       return false;
     rect->Place({0, 1}, {0, 1}, {0, 1}, {cell.width, cell.height}, {cell.x, -cell.y});
     owner->SetActive(true);
+    if (tint) {
+      *tint = il2cpp::GcHandle::Strong(image);
+      if (!*tint)
+        return false;
+    }
     if (saved) {
       *saved = il2cpp::GcHandle::Strong(rect);
       return bool(*saved);
@@ -665,12 +754,19 @@ private:
       auto accent = colors_.footer;
       accent.a *= 0.72f;
       if (!Decoration(rect, "Divider", colors_.divider, nullptr, {}, &line.divider)
-          || !Decoration(rect, "TypeLine", colors_.border, nullptr, {}, &line.rail)
+          || !Decoration(rect, "TypeLine", colors_.border, nullptr, {}, &line.rail, &line.rail_image)
           || !Decoration(rect, "ClockUpperLeft", accent, nullptr, {}, &line.upper_left)
           || !Decoration(rect, "ClockUpperRight", accent, nullptr, {}, &line.upper_right)
           || !Decoration(rect, "ClockLowerLeft", colors_.border, nullptr, {}, &line.lower_left)
           || !Decoration(rect, "ClockLowerRight", colors_.border, nullptr, {}, &line.lower_right))
         return false;
+      if (labels_ != EventTrackerLabels::kText) {
+        const auto tag   = ArrangeGroupTag(labels_);
+        auto*      shape = labels_ == EventTrackerLabels::kBadge ? sprite : nullptr;
+        if (!Decoration(rect, "TypeEdge", {}, shape, tag.edge, nullptr, &line.tag_edge)
+            || !Decoration(rect, "TypeFill", {}, shape, tag.fill, nullptr, &line.tag_fill))
+          return false;
+      }
     } else if (divider && !Decoration(rect, "Divider", colors_.divider, nullptr, {10, 0, kWidth - 20, 1}))
       return false;
     if (detailed && !Decoration(rect, "Badge", colors_.badge, sprite, Arrange(style_, false, false).count, &line.badge))
@@ -681,7 +777,7 @@ private:
                        : grouped ? 17
                                  : 18,
                        Align::Left, true)
-           && AddLabel(line.count, "Milestones", rect, font, slim ? 15 : 17, grouped ? Align::Left : Align::Center)
+           && AddLabel(line.count, "Milestones", rect, font, slim ? 15 : 17, grouped ? Align::Right : Align::Center)
            && AddLabel(line.points, "Progress", rect, font, slim ? 15 : 16, slim ? Align::Right : Align::Left)
            && AddLabel(line.timer, "Remaining", rect, font, slim ? 15 : 16, grouped ? Align::Center : Align::Right);
   }
@@ -830,6 +926,7 @@ private:
   std::vector<Line> lines_;
   Style             style_ = Style::kCompact;
   EventTrackerSkin  skin_  = EventTrackerSkin::kDefault;
+  EventTrackerLabels labels_ = EventTrackerLabels::kText;
   bool              crest_ = false;
   Palette           colors_{};
   size_t                   count_ = 0, page_ = 0, requested_ = 0, timed_groups_ = 0;

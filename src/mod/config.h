@@ -366,16 +366,17 @@ public:
     bool show_event_bucket_summaries     = true;
     bool show_event_tracker              = false;
 
-    EventTrackerStyle event_tracker_style              = EventTrackerStyle::kCompact;
-    EventTrackerSkin  event_tracker_skin               = EventTrackerSkin::kDefault;
-    bool              event_tracker_artwork            = true;
-    bool              event_tracker_border             = true;
-    int32_t           event_tracker_background_opacity = 100;
-    int32_t           event_tracker_rows               = 3;
-    bool              event_tracker_soonest_first      = true;
-    int32_t           event_tracker_days               = 0;
-    bool              event_tracker_hide_completed     = true;
-    bool              event_tracker_alliance_task      = false;
+    EventTrackerStyle  event_tracker_style              = EventTrackerStyle::kCompact;
+    EventTrackerSkin   event_tracker_skin               = EventTrackerSkin::kDefault;
+    EventTrackerLabels event_tracker_labels             = EventTrackerLabels::kText;
+    bool               event_tracker_artwork            = true;
+    bool               event_tracker_border             = true;
+    int32_t            event_tracker_background_opacity = 100;
+    int32_t            event_tracker_rows               = 3;
+    bool               event_tracker_soonest_first      = true;
+    int32_t            event_tracker_days               = 0;
+    bool               event_tracker_hide_completed     = true;
+    bool               event_tracker_alliance_task      = false;
 
     bool reverse_haven_history           = true;
     bool disable_toast_banners           = false;
