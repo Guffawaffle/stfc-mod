@@ -1226,6 +1226,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
           Either(Owner("EventMilestones"), Either(Owner("EventBucketSummaries"), Owner("EventTracker"))),
           Timing::Live, "Log event group summaries, milestone rewards and score updates received during play.",
           [] { spdlog::info("[Diagnostics] event_milestones={}", Config::Get().diagnostics.event_milestones); });
+  BOOL("diagnostics", diagnostics, event_timers, "Log event timers", Owner("EventTracker"), Live,
+       "Log when scoring ends, when the event expires and which countdown the tracker shows for followed "
+       "milestone events, including ticketed events.");
   BOOL("diagnostics", diagnostics, hook_failures, "Log hook failures at startup", [] { return true; }, Restart,
        "Include the game process architecture, failed hook and available reason in community_patch.log. "
        "Save and restart the game before sending the log to support.");

@@ -451,6 +451,7 @@ struct EventTracker {
   std::vector<event_follow::Round> events;
   std::vector<TrackerClaim>        claims;
   event_follow::MapView            map;
+  event_follow::TimerLog           timers;
   event_tracker::Hud               hud;
   std::optional<DailyNavigation>   daily_navigation;
   UiScaleContext                   foreground{};
@@ -541,8 +542,16 @@ struct EventTracker {
     pending_save = 0;
   }
 
-  bool SetRound(event_follow::Round item)
+  // Startup can rebuild the display before the diagnostics run. Give each its own invalidation.
+  void InvalidateRounds()
   {
+    map.Invalidate();
+    timers.Invalidate();
+  }
+
+  bool SetRound(event_follow::Round item, event_follow::ScheduleReading reading = {})
+  {
+    item.reading = reading;
     for (auto& other : events) {
       if (other.id != item.id)
         continue;
@@ -565,11 +574,11 @@ struct EventTracker {
     const auto now = EventClock::now();
     if (std::erase_if(events, [now](const auto& e) { return e.Expired(now); })) {
       round_expired = true;
-      map.Invalidate();
+      InvalidateRounds();
     }
   }
 
-  void Retire(const std::string& id, int64_t start, FinalReward reward, std::optional<EventClock::time_point> claim)
+  void Retire(const std::string& id, int64_t start, FinalReward reward, const event_follow::Deadlines& deadlines)
   {
     for (auto& event : events) {
       if (event.id != id || event.start != start)
@@ -577,8 +586,9 @@ struct EventTracker {
       // Hide immediately. Until the claim window closes, late notifications still need this exact occurrence.
       event.expires            = EventClock::now();
       event.row.reward         = reward;
-      event.row.claim_deadline = claim;
-      map.Invalidate();
+      event.row.claim_deadline = deadlines.claim;
+      event.reading            = deadlines.reading;
+      InvalidateRounds();
       return;
     }
   }
@@ -639,6 +649,7 @@ event_follow::Observation TrackerObservation(EventModel* event, EventSchedule* s
     return result;
   result.deadlines.scoring = EventExpiry(start, end, now, current);
   const auto expiry        = schedule->TryExpireTime();
+  result.deadlines.reading = {now, expiry ? expiry.value.Ticks() : -1};
   if (expiry && expiry.value.Ticks() > end)
     result.deadlines.claim = EventExpiry(start, expiry.value.Ticks(), now, current);
   if (previous)
@@ -685,7 +696,7 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
     if (found == tracker.events.end())
       return true;
     tracker.events.erase(found);
-    tracker.map.Invalidate();
+    tracker.InvalidateRounds();
     return true;
   }
   if (!card && found == tracker.events.end())
@@ -712,18 +723,21 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
                          found != tracker.events.end() ? &*found : nullptr);
   const auto expires = deadlines.VisibleUntil(reward);
   if (!expires || !eligible.value || (!joined.value && reward != FinalReward::Ready)) {
-    tracker.Retire(id, start.value.Ticks(), reward, deadlines.claim);
+    tracker.Retire(id, start.value.Ticks(), reward, deadlines);
     return false;
   }
   if (found != tracker.events.end()) {
     tracker.Seen(id);
+    if (found->reading.expire_ticks != deadlines.reading.expire_ticks)
+      tracker.timers.Invalidate();
+    found->reading = deadlines.reading;
     // The caption can stay unchanged when the final tier count or a claim deadline becomes available.
     auto row = event_follow::MakeRow(found->row.title, found->row.type, TrackerProgress(progress, reward),
                                      end.value.Ticks(), reward, progress, deadlines, details_id);
     if (found->row != row || found->expires != *expires) {
       found->row     = std::move(row);
       found->expires = *expires;
-      tracker.map.Invalidate();
+      tracker.InvalidateRounds();
     }
     return true;
   }
@@ -738,9 +752,9 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   auto row = event_follow::MakeRow(std::string(event_follow::DisplayTitle(title, type)), type,
                                    TrackerProgress(progress, reward), end.value.Ticks(), reward, progress, deadlines,
                                    details_id);
-  if (!tracker.SetRound({id, start.value.Ticks(), *expires, std::move(row)}))
+  if (!tracker.SetRound({id, start.value.Ticks(), *expires, std::move(row)}, deadlines.reading))
     return false;
-  tracker.map.Invalidate();
+  tracker.InvalidateRounds();
   return true;
 }
 
@@ -825,7 +839,7 @@ void ObserveTrackerClaim(GenericRewardContext* context, GenericRewardContext::Da
       if (request.Confirm(*round, EventClock::now())) {
         tracker.Seen(round->id);
         round->row.progress = TrackerProgress({request.total, request.total, 0}, FinalReward::Claimed);
-        tracker.map.Invalidate();
+        tracker.InvalidateRounds();
         break;
       }
     }
@@ -1253,7 +1267,7 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     if (!expires || (!joined.value && reward != FinalReward::Ready)) {
       // This tab may be the first evidence of a claim after scoring closed. Never retire a newer occurrence.
       if (reward == FinalReward::Claimed) {
-        event_tracker_state.Retire(id, start.value.Ticks(), reward, deadlines.claim);
+        event_tracker_state.Retire(id, start.value.Ticks(), reward, deadlines);
         retired.emplace_back(id, start.value.Ticks());
       }
       return;
@@ -1456,10 +1470,10 @@ struct EventsTab {
     }
     for (const auto& item : current->items)
       if (tracker.Wants(item.id))
-        tracker.SetRound({item.id, item.start, item.expires, item.Row()});
+        tracker.SetRound({item.id, item.start, item.expires, item.Row()}, item.deadlines.reading);
     if (changed)
       tracker.Save();
-    tracker.map.Invalidate();
+    tracker.InvalidateRounds();
     if (expanded) {
       shown = std::move(*current);
       if (!menu.Show(shown, tracker.choices, note))
@@ -1569,9 +1583,11 @@ struct TrackerStartup {
         tracker.Seen(saved);
         previous->row.reward         = reward;
         previous->row.progress       = TrackerProgress(progress, reward);
+        previous->row.scoring_deadline = deadlines.scoring;
         previous->row.claim_deadline = deadlines.claim;
+        previous->reading              = deadlines.reading;
         previous->expires            = *expires;
-        tracker.map.Invalidate();
+        tracker.InvalidateRounds();
       }
       return;
     }
@@ -1584,11 +1600,11 @@ struct TrackerStartup {
     auto row = event_follow::MakeRow(std::string(event_follow::DisplayTitle(title, type)), type,
                                      TrackerProgress(progress, reward), end.value.Ticks(), reward, progress, deadlines,
                                      details_id);
-    if (!tracker.SetRound({saved, start.value.Ticks(), *expires, std::move(row)})) {
+    if (!tracker.SetRound({saved, start.value.Ticks(), *expires, std::move(row)}, deadlines.reading)) {
       ++counts.invalid;
       return;
     }
-    tracker.map.Invalidate();
+    tracker.InvalidateRounds();
     if (type == "BP" || type == "PASS")
       ++counts.passes;
     else
@@ -1906,6 +1922,30 @@ std::string_view ScrollToDaily(DailyNavigation& request)
   return goal ? daily_goal_scroll::Try(witness, goal) : "round";
 }
 
+void LogEventTimers(EventTracker& tracker, EventClock::time_point now)
+{
+  using event_follow::TimerKind;
+  tracker.timers.Update(
+      tracker.events, now,
+      [now](uint64_t token, const event_follow::TimerLog::Sample& sample, const event_follow::Round& round) {
+        const char* state    = sample.reward == FinalReward::Ready     ? "ready"
+                               : sample.reward == FinalReward::Claimed ? "claimed"
+                               : sample.reward == FinalReward::Pending ? "pending"
+                                                                       : "unknown";
+        const char* selected = sample.selected == TimerKind::Scoring ? "scoring"
+                               : sample.selected == TimerKind::Claim ? "expiry"
+                                                                     : "none";
+        const auto  seconds  = [now](const auto& deadline) {
+          return deadline ? event_follow::SecondsUntil(deadline, now) : -1;
+        };
+        spdlog::info("[EventTracker] clock event={:016x} type={} tiers={}/{} reward={} sample_server_ticks={} "
+                     "end_ticks={} expire_ticks={} scoring_s={} claim_s={} retained={} selected={}",
+                     token, round.row.type, sample.reached, sample.total, state, round.reading.server_ticks, sample.end,
+                     sample.expiry, seconds(round.row.scoring_deadline), seconds(round.row.claim_deadline),
+                     sample.retained, selected);
+      });
+}
+
 void EventTrackerFrame()
 {
   auto& tracker = event_tracker_state;
@@ -1932,6 +1972,9 @@ void EventTrackerFrame()
   else if (tracker_startup.began != EventClock::time_point{})
     tracker_startup = {};
   tracker.FlushDates();
+  const bool log_timers = enabled && Config::Get().diagnostics.event_timers;
+  if (!log_timers || tracker.events.empty())
+    tracker.timers.Reset();
   if (tracker.events.empty() && !tracker.map.alliance && follow_boxes.empty() && events_tab.sources.empty()
       && !events_tab.canvas)
     return tracker.Hide();
@@ -1953,12 +1996,14 @@ void EventTrackerFrame()
     if (!events_tab.menu.Show(events_tab.shown, tracker.choices, {}))
       events_tab.menu.Close();
   }
+  const auto now = EventClock::now();
+  if (log_timers && !tracker.events.empty())
+    LogEventTimers(tracker, now);
   if (tracker.events.empty() && !tracker.map.alliance)
     return tracker.Hide();
   const auto& ui = Config::Get().ui;
   tracker.map.Update(tracker.events,
-                     {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed},
-                     EventClock::now());
+                     {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed}, now);
   if (tracker.map.rows.empty() || !(auto_task ? task_hud : tracker.OnHud()))
     return tracker.Hide();
   // Hide only the panel. Keep the same page and continue receiving score and claim updates.
@@ -2000,6 +2045,7 @@ void ResetEventTracker()
   event_tracker_state.daily_navigation.reset();
   event_tracker_state.claims.clear();
   event_tracker_state.events.clear();
+  event_tracker_state.timers.Reset();
   event_tracker_state.map                = {};
   event_tracker_state.foreground         = {};
   event_tracker_state.next_foreground    = {};

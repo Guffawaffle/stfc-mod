@@ -988,6 +988,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.ReadOptIn("diagnostics", "arena_retry_once", diagnostics.arena_retry_once);
   r.Read("diagnostics", "cargo", diagnostics.cargo);
   r.Read("diagnostics", "event_milestones", diagnostics.event_milestones);
+  r.Read("diagnostics", "event_timers", diagnostics.event_timers);
   r.Read("diagnostics", "hook_failures", diagnostics.hook_failures);
   r.Read("diagnostics", "system_buffs", diagnostics.system_buffs);
 

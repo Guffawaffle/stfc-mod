@@ -8,11 +8,13 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -83,8 +85,14 @@ inline FinalReward ResolveFinalReward(std::optional<bool> ready, std::optional<b
 }
 
 using Clock = std::chrono::steady_clock;
+// Keep the native sample with the live round for diagnostics. The HUD uses steady deadlines.
+struct ScheduleReading {
+  int64_t server_ticks = 0, expire_ticks = -1;
+};
+
 struct Deadlines {
   std::optional<Clock::time_point> scoring, claim;
+  ScheduleReading                  reading{};
 
   std::optional<Clock::time_point> VisibleUntil(FinalReward reward) const
   { return reward == FinalReward::Ready && claim ? claim : scoring; }
@@ -118,13 +126,32 @@ inline MapRow MakeRow(std::string title, std::string_view type, std::string prog
           details_id};
 }
 
-// Scoring end alone never implies a deadline for collecting the final reward.
-inline int64_t RemainingSeconds(const MapRow& row, Clock::time_point now)
+enum class TimerKind { None, Scoring, Claim, Reset };
+
+struct Countdown {
+  TimerKind kind                               = TimerKind::None;
+  int64_t   seconds                            = 0;
+  bool      operator==(const Countdown&) const = default;
+};
+
+inline int64_t SecondsUntil(std::optional<Clock::time_point> deadline, Clock::time_point now)
 {
-  const auto& deadline = row.reward == FinalReward::Ready ? row.claim_deadline : row.scoring_deadline;
   if (!deadline || *deadline <= now)
     return 0;
   return std::chrono::ceil<std::chrono::seconds>(*deadline - now).count();
+}
+
+// Ready extends visibility through the claim window, but scoring keeps its countdown until it ends.
+inline Countdown CountdownFor(const MapRow& row, Clock::time_point now)
+{
+  const bool reset = row.type == "DAILY" || row.type == "AT";
+  if (const auto scoring = SecondsUntil(row.scoring_deadline, now))
+    return {reset ? TimerKind::Reset : TimerKind::Scoring, scoring};
+  if (!reset && row.reward == FinalReward::Ready) {
+    if (const auto claim = SecondsUntil(row.claim_deadline, now))
+      return {TimerKind::Claim, claim};
+  }
+  return {};
 }
 
 inline std::string FormatRemaining(int64_t seconds)
@@ -140,6 +167,16 @@ inline std::string FormatRemaining(int64_t seconds)
   return std::format("{}s", seconds);
 }
 
+inline std::string CountdownText(Countdown timer, bool detailed)
+{
+  auto text = FormatRemaining(timer.seconds);
+  if (detailed && !text.empty())
+    text.insert(0, timer.kind == TimerKind::Claim   ? "Claim ends in "
+                   : timer.kind == TimerKind::Reset ? "Resets in "
+                                                    : "Ends in ");
+  return text;
+}
+
 struct Round {
   std::string            id;
   int64_t                start;
@@ -147,6 +184,7 @@ struct Round {
   MapRow                 row;
   std::optional<int64_t> daily_event{}; // Signed notification key, never the saved choice or the round identity.
   bool                   daily_requested = false;
+  ScheduleReading        reading{};
 
   // Once known, a round's signed ID must survive refreshes through the claim window.
   bool ConflictsWith(int64_t observed_start, int64_t observed_id) const
@@ -156,6 +194,63 @@ struct Round {
   // claim window without showing an unfinished row past its scoring deadline.
   bool Expired(Clock::time_point now) const
   { return expires <= now && (!row.claim_deadline || *row.claim_deadline <= now); }
+};
+
+// Diagnostics only. Compare native deadlines, never the continuously changing seconds left.
+// Wake at scoring end even when there is no new score or schedule notification.
+struct TimerLog {
+  struct Sample {
+    int64_t     end, expiry;
+    int32_t     reached, total;
+    FinalReward reward;
+    TimerKind   selected;
+    bool        retained;
+    bool        operator==(const Sample&) const = default;
+  };
+
+  std::unordered_map<uint64_t, Sample> last;
+  Clock::time_point                    next{};
+
+  void Invalidate()
+  { next = Clock::time_point::min(); }
+
+  void Reset()
+  {
+    if (!last.empty())
+      last.clear();
+    Invalidate();
+  }
+
+  void Update(std::span<const Round> rounds, Clock::time_point now, auto report)
+  {
+    if (now < next)
+      return;
+    next = Clock::time_point::max();
+    std::unordered_map<uint64_t, Sample> current;
+    for (const auto& round : rounds) {
+      const auto& row = round.row;
+      if (!round.reading.server_ticks)
+        continue; // Only milestone schedules have a native reading. Daily and AT use task resets.
+      const auto token    = std::hash<std::string>{}(round.id) ^ static_cast<uint64_t>(round.start);
+      const auto selected = CountdownFor(row, now).kind;
+      if (selected == TimerKind::Scoring)
+        next = std::min(next, *row.scoring_deadline);
+      if (selected == TimerKind::Claim)
+        next = std::min(next, *row.claim_deadline);
+      const Sample sample{row.end,
+                          round.reading.expire_ticks,
+                          row.reached,
+                          row.total,
+                          row.reward,
+                          selected,
+                          round.reading.expire_ticks < 0 && row.claim_deadline.has_value()};
+      current.emplace(token, sample);
+      const auto old = last.find(token);
+      if (old == last.end() || old->second != sample)
+        report(token, sample, round);
+    }
+    last.swap(current);
+  }
 };
 
 // Daily objectives and Alliance Tournament tasks report units directly. Neither the task description nor the points

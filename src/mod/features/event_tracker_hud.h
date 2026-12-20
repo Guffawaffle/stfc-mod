@@ -358,7 +358,7 @@ private:
     Label            type, title, count, points, timer;
     Row              shown;
     std::string      time;
-    int64_t          seconds = -1;
+    event_follow::Countdown countdown{event_follow::TimerKind::None, -1};
     bool             wrap    = false;
   };
 
@@ -426,7 +426,7 @@ private:
     const bool ready      = row.reward == Reward::Ready;
     const bool daily      = row.type == "DAILY";
     const bool task       = daily || row.type == "AT";
-    const bool changed    = line.seconds < 0 || line.shown.reward != row.reward || row.type != line.shown.type
+    const bool changed    = line.countdown.seconds < 0 || line.shown.reward != row.reward || row.type != line.shown.type
                             || (task && row.total != line.shown.total);
     const bool slim_ready = ready && style_ == Style::kSlim;
     if (changed || row.title != line.shown.title) {
@@ -449,15 +449,14 @@ private:
           || !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
         return false;
     }
-    const auto seconds = slim_ready ? 0 : event_follow::RemainingSeconds(row, now);
-    if (changed || seconds != line.seconds) {
-      auto time = event_follow::FormatRemaining(seconds);
-      if (!time.empty() && style_ == Style::kDetailed)
-        time.insert(0, task ? "Resets in " : ready ? "Claim ends in " : "Ends in ");
-      if ((line.seconds < 0 || line.time != time) && !line.timer.Write(time, seconds < 3600 ? colors_.urgent : white))
+    const auto timer = slim_ready ? event_follow::Countdown{} : event_follow::CountdownFor(row, now);
+    if (timer != line.countdown) {
+      auto time = event_follow::CountdownText(timer, style_ == Style::kDetailed);
+      if ((line.countdown.seconds < 0 || line.time != time)
+          && !line.timer.Write(time, timer.seconds < 3600 ? colors_.urgent : white))
         return false;
-      line.seconds = seconds;
-      line.time    = std::move(time);
+      line.countdown = timer;
+      line.time      = std::move(time);
     }
     if (line.shown != row)
       line.shown = row;
