@@ -40,6 +40,7 @@ struct ShipTechState {
   il2cpp::GcHandle                      donor;
   il2cpp::GcHandle                      donor_context;
   std::chrono::steady_clock::time_point donor_retry{};
+  std::chrono::steady_clock::time_point fallback_retry{};
   bool                                  donor_fallback_attempted = false;
   std::vector<il2cpp::GcHandle>         tiles;
   unity::ImageAsset                     rounded;
@@ -94,20 +95,8 @@ bool TechSelected(unity::Transform* parent)
   return object && object->activeInHierarchy();
 }
 
-Selector* TechDonor(ShipTileWidget* tile, ShipManagementViewContext* context,
-                    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now())
+Selector* TrackedTechDonor()
 {
-  auto& state = ShipTech();
-  if (auto* donor = state.donor.Get<Selector>(); unity::Alive(donor))
-    return donor;
-  state.donor.Reset();
-  auto fallback = [&] { return ship_tech_binding::ShipImage(tile); };
-  if (now < state.donor_retry)
-    return fallback();
-  state.donor_retry = now + std::chrono::seconds(5);
-  auto context_root = il2cpp::GcHandle::Strong(context);
-  if (!context_root)
-    return fallback();
   // Snapshot custody before invoking any owner/slot getters. The existing
   // tracker owns discovery; this adds no hook or recurring Unity resource scan.
   std::vector<il2cpp::GcHandle> owners;
@@ -117,11 +106,40 @@ Selector* TechDonor(ShipTileWidget* tile, ShipManagementViewContext* context,
       owners.push_back(std::move(root));
   }
   for (auto it = owners.rbegin(); it != owners.rend(); ++it) {
-    if (auto* donor = ship_tech_binding::OwnedTokenSource(it->Get<ShipManagementViewController>())) {
+    if (auto* donor = ship_tech_binding::OwnedTokenSource(it->Get<ShipManagementViewController>()))
+      return donor;
+  }
+  return nullptr;
+}
+
+Selector* TechDonor(ShipTileWidget* tile, ShipManagementViewContext* context,
+                    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now())
+{
+  auto& state = ShipTech();
+  if (auto* donor = state.donor.Get<Selector>(); unity::Alive(donor))
+    return donor;
+  state.donor.Reset();
+  if (now >= state.donor_retry) {
+    state.donor_retry = now + std::chrono::seconds(5);
+    if (auto* donor = TrackedTechDonor()) {
       state.donor = il2cpp::GcHandle::Weak(donor);
       return donor;
     }
   }
+  // Bind roots the current tile and selection. Borrow its selector for this
+  // clone only, so a recycled tile never becomes the shared token template.
+  auto* image = ship_tech_binding::ShipImage(tile);
+  if (image && image->Is<Selector>() && unity::Alive(image) && unity::Alive(image->gameObject())
+      && unity::Alive(image->Target()))
+    return image;
+
+  // A later tile can need the first resource lookup while owner polling is cooling down.
+  if (now < state.fallback_retry)
+    return nullptr;
+  state.fallback_retry = now + std::chrono::seconds(5);
+  auto context_root    = il2cpp::GcHandle::Strong(context);
+  if (!context_root)
+    return nullptr;
   // Preserve the frozen once-per-selection-context global fallback. Failed
   // weak custody cannot authorize an unbounded stream of fallback scans.
   if (state.donor_context.Get() != context) {
@@ -134,8 +152,7 @@ Selector* TechDonor(ShipTileWidget* tile, ShipManagementViewContext* context,
       return donor;
     }
   }
-  // Preserve play's native ship-image fallback when no tech token prefab is loaded.
-  return ship_tech_binding::ShipImage(tile);
+  return nullptr;
 }
 
 bool ExcludeTechLayout(unity::GameObject* object)
