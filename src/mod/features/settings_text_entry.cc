@@ -5,6 +5,7 @@
 #include "features/features.h"
 #include "features/settings_dialog.h"
 #include "features/settings_shortcut_editor.h"
+#include "features/settings_tracker_editor.h"
 #include "frame.h"
 #include "game/settings_native_dialog.h"
 #include "settings/maintenance.h"
@@ -51,6 +52,7 @@ struct InlineSettingHelp {
 struct NativeTextEntryState {
   SettingsTextEntrySurface                     surface;
   SettingsShortcutEditor                       shortcuts;
+  std::shared_ptr<SettingsTrackerEditor>        tracker;
   bool                                         dialogs_available = false, focus_pending = false;
   float                                        status_end = 0.f;
   TextEntrySession                             session;
@@ -60,7 +62,7 @@ struct NativeTextEntryState {
   Shortcut::CaptureToken                       capture       = 0;
   PageVisitToken                               visit         = 0;
   TextEntrySession::Token                      session_token = 0;
-  std::optional<std::uint64_t>                 shortcut_generation;
+  std::optional<std::uint64_t>                 editor_generation;
   std::shared_ptr<PendingEditor>               pending;
   NativeEditorDialog                           popup, retired;
   Clock::time_point                            dialog_deadline, close_deadline;
@@ -214,7 +216,7 @@ bool EditorOwnsInput(const NativeTextEntryState& state)
 {
   return !state.closing && !state.reload_invalidated && !ModSessionSuspended()
          && Shortcut::CaptureOwnedBy(state.capture)
-         && (!state.shortcut_generation || *state.shortcut_generation == Config::ActivationGeneration());
+         && (!state.editor_generation || *state.editor_generation == Config::ActivationGeneration());
 }
 bool EditorPageCurrent(const NativeTextEntryState& state)
 {
@@ -285,6 +287,7 @@ void CleanupTextEntry()
     return;
   UnmountModDialog();
   state.shortcuts                = {};
+  state.tracker.reset();
   state.focus_pending            = false;
   state.shortcut_refresh_pending = false;
   state.status_end               = 0.f;
@@ -303,11 +306,15 @@ void CleanupTextEntry()
     state.closing            = false;
     state.visit              = 0;
     state.reload_invalidated = false;
-    state.shortcut_generation.reset();
+    state.editor_generation.reset();
   }
 }
 void ShowEditorStatus(NativeTextEntryState& state, std::string_view message, bool valid)
 {
+  if (auto editor = state.tracker) {
+    editor->Status(valid ? std::string_view{} : message);
+    return;
+  }
   if (!state.popup.context) {
     state.surface.Status(message, valid);
     return;
@@ -356,7 +363,11 @@ bool MountGameEditor(NativeTextEntryState& state, const TextEntryRequest& reques
     if (NativeTextEntry().capture == capture)
       DispatchEditorClick(id);
   };
-  if (request.shortcut) {
+  if (request.tracker) {
+    box.block_backdrop = true;
+    state.tracker      = std::make_shared<SettingsTrackerEditor>();
+    state.tracker->Configure(box, request.tracker);
+  } else if (request.shortcut) {
     state.shortcuts.Configure(box);
     box.build = [&state](unity::Transform* body, il2cpp::Object* font) { return state.shortcuts.Build(body, font); };
   } else {
@@ -394,7 +405,7 @@ bool MountEditor(NativeTextEntryState& state, il2cpp::Object* host, TextLocalize
       state.opening = false;
       return false;
     }
-    state.focus_pending = !request.read_only && !request.shortcut;
+    state.focus_pending = !request.read_only && !request.shortcut && !request.tracker;
   } else {
     state.surface.BuildOverlay(host, label, request, state.click.method());
   }
@@ -416,6 +427,12 @@ void UseOverlay(NativeTextEntryState& state, const std::shared_ptr<PendingEditor
     CloseTextEntry();
     return;
   }
+  // The plain text overlay cannot edit a tracker. Leave the direct settings available.
+  if (pending->request.tracker) {
+    spdlog::warn("[NativeSettingsTextEntry] Tracker appearance preview unavailable");
+    CloseTextEntry();
+    return;
+  }
   UnmountModDialog();
   state.shortcuts     = {};
   state.focus_pending = false;
@@ -427,6 +444,23 @@ void UseOverlay(NativeTextEntryState& state, const std::shared_ptr<PendingEditor
   spdlog::warn("[NativeSettingsTextEntry] game controls unavailable, using the fallback editor");
   pending->use_overlay = true;
 }
+// Remember the exact stock view even when a screenshot interrupts opening.
+// If the game recycles it before focus returns, teardown can still identify it.
+void RememberPendingView(NativeTextEntryState& state, const std::shared_ptr<PendingEditor>& pending)
+{
+  if (state.pending != pending)
+    return;
+  auto* context = state.popup.context.Get<MessageBoxContext>();
+  if (!state.popup.view) {
+    auto view = dialog::FindShowing(context);
+    if (state.pending == pending && !state.popup.view)
+      state.popup.view = std::move(view);
+  }
+  if (state.pending == pending && pending->request.tracker && state.popup.view
+      && !ShieldPendingModDialog(state.popup.view.Get<dialog::View>(), context))
+    CloseTextEntry();
+}
+
 void AdvancePendingEditor(NativeTextEntryState& state)
 {
   auto  pending = state.pending;
@@ -446,8 +480,7 @@ void AdvancePendingEditor(NativeTextEntryState& state)
                         pending->request))
       CloseTextEntry();
   } else {
-    if (!state.popup.view)
-      state.popup.view = dialog::FindShowing(context);
+    RememberPendingView(state, pending);
     if (state.pending != pending)
       return;
     auto* view = state.popup.view.Get<dialog::View>();
@@ -537,6 +570,14 @@ void DispatchEditorClick(std::string_view id, size_t overlay_button)
     }
     if (!unity::Application::isFocused())
       return;
+    if (auto editor = state.tracker; editor && id != "Cancel") {
+      if (!editor->ReadOpacity() || (id != "Save" && !editor->Click(id))) {
+        CloseTextEntry();
+        return;
+      }
+      if (id != "Save" || !state.session.Current(session))
+        return;
+    }
     if (id == "Save")
       ApplyTextEntry();
     else if (id == "Cancel")
@@ -565,11 +606,19 @@ void NativeTextEntryFrame()
       CleanupTextEntry();
       return;
     }
-    if (state.pending) {
-      if (EditorPageInteractive(state))
-        AdvancePendingEditor(state);
-      else
+    if (const auto pending = state.pending) {
+      if (!EditorPageCurrent(state) || state.pending != pending) {
         CloseTextEntry();
+      } else if (unity::Application::isFocused()) {
+        AdvancePendingEditor(state);
+      } else if (KeepTextEntryOnBlur(pending->request, TextEntryStage::Opening) && state.surface.OwnerActive()) {
+        // A screenshot can take focus while the game is still loading the box.
+        Shortcut::PauseCapture(state.capture);
+        state.dialog_deadline = Clock::now() + kDialogWait;
+        RememberPendingView(state, pending);
+      } else {
+        CloseTextEntry();
+      }
       return;
     }
     if (!state.session.Active()) {
@@ -580,15 +629,28 @@ void NativeTextEntryFrame()
       CloseTextEntry();
       return;
     }
-    const auto session  = state.session_token;
-    const auto shortcut = state.session.Request()->shortcut;
-    if (!unity::Application::isFocused()) {
-      if (!shortcut) {
+    const auto session      = state.session_token;
+    const auto shortcut     = state.session.Request()->shortcut;
+    const bool keep_on_blur = KeepTextEntryOnBlur(*state.session.Request(), TextEntryStage::Active);
+    const bool tracker      = state.session.Request()->tracker != nullptr;
+    const bool focused      = unity::Application::isFocused();
+    if (tracker) {
+      const bool blocked = !focused || !Shortcut::CaptureReady(state.capture);
+      const bool ok      = PauseModDialogPointer(blocked);
+      if (!state.session.Current(session))
+        return;
+      if (!ok) {
+        CloseTextEntry();
+        return;
+      }
+    }
+    if (!focused) {
+      if (!keep_on_blur) {
         CloseTextEntry();
       } else {
         // The application can lose focus after the shared input poll ran for this frame.
         Shortcut::PauseCapture(state.capture);
-        if (shortcut->recording()) {
+        if (shortcut && shortcut->recording()) {
           shortcut->Click(ShortcutCommand::Stop);
           state.shortcut_refresh_pending = true;
         }
@@ -627,6 +689,11 @@ void NativeTextEntryFrame()
     }
     if (escape) {
       CloseTextEntry();
+      return;
+    }
+    if (auto editor = state.tracker) {
+      if (!editor->ReadOpacity())
+        CloseTextEntry();
       return;
     }
     const auto  token              = state.session_token;
@@ -676,6 +743,11 @@ bool InstallNativeTextEntry()
 
 bool mod_settings::TextEntryActive()
 { return TextEntryThread() && (NativeTextEntry().session.Active() || NativeTextEntry().pending); }
+bool mod_settings::NativePreviewAvailable()
+{
+  const auto& state = NativeTextEntry();
+  return TextEntryThread() && state.dialogs_available && !state.retired.context && TextEntryDelivery();
+}
 void mod_settings::CloseTextEntry()
 {
   if (!TextEntryThread())
@@ -708,7 +780,8 @@ bool OpenSettingsEditor(TextEntryRequest request, il2cpp::Object* widget, TextLo
   state.visit               = visit;
   state.reload_invalidated  = false;
   state.native_requested    = request.native_dialog;
-  state.shortcut_generation = request.shortcut ? std::optional{Config::ActivationGeneration()} : std::nullopt;
+  state.editor_generation = request.shortcut || request.tracker ? std::optional{Config::ActivationGeneration()}
+                                                               : std::nullopt;
   try {
     if (!EditorPageInteractive(state)) {
       CloseTextEntry();
@@ -742,7 +815,7 @@ bool OpenSettingsEditor(TextEntryRequest request, il2cpp::Object* widget, TextLo
         unity::Destroy(context.Get<MessageBoxContext>());
       }
     }
-    if (EditorPageInteractive(state) && EditorOverlayAllowed(state)
+    if (!request.tracker && EditorPageInteractive(state) && EditorOverlayAllowed(state)
         && MountEditor(state, host.Get<il2cpp::Object>(), label.Get<TextLocalizer>(), request))
       return true;
   } catch (...) {

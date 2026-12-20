@@ -1,4 +1,6 @@
 #include "settings/native_text_entry.h"
+#include "settings/shortcut_capture_guard.h"
+#include "settings/tracker_appearance.h"
 #include "settings/value_settings.h"
 #include <charconv>
 #include <cstdlib>
@@ -158,5 +160,29 @@ int main()
   Check(session.Apply() == TextEntrySession::Result::Applied && !session.Active()
             && session.Apply() == TextEntrySession::Result::Stale && confirmations == 1,
         "only explicit confirmation commits the read-only request, exactly once");
+
+  auto appearance = request();
+  Check(!KeepTextEntryOnBlur(appearance, TextEntryStage::Opening)
+            && !KeepTextEntryOnBlur(appearance, TextEntryStage::Active),
+        "ordinary text editors still cancel on focus loss");
+  appearance.tracker = std::make_shared<TrackerAppearance>();
+  Check(KeepTextEntryOnBlur(appearance, TextEntryStage::Opening),
+        "a screenshot during native dialog loading does not abandon the tracker preview");
+  ShortcutCaptureGuard capture;
+  const auto           owner   = capture.Claim();
+  const auto           preview = session.Open(appearance, [&] { return page_current; });
+  appearance.tracker->opacity  = 42;
+  Check(preview && KeepTextEntryOnBlur(*session.Request(), TextEntryStage::Active) && capture.Pause(owner),
+        "the tracker can pause after losing focus without releasing input ownership");
+  Check(capture.BeforeDispatch(true, true) && !capture.Ready(owner) && capture.BeforeDispatch(true, false)
+            && !capture.Ready(owner),
+        "a held click and its release on refocus cannot activate a dialog control or underlying shortcut");
+  Check(capture.BeforeDispatch(true, false) && capture.Ready(owner) && session.Current(preview)
+            && session.Request()->tracker->opacity == 42,
+        "the original tracker preview resumes after a focused input-free frame");
+  page_current = false;
+  Check(session.Apply() == TextEntrySession::Result::Invalid && commits == previous_commits,
+        "retaining the tracker draft does not bypass page ownership");
+  session.Cancel();
   std::cout << "PASS native text-entry request ownership, exact validation, canonical commit and cancellation\n";
 }

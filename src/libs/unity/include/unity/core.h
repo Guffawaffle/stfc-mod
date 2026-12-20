@@ -12,6 +12,7 @@
 #include <format>
 #include <ranges>
 #include <source_location>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -519,6 +520,25 @@ struct Texture2D : il2cpp::Object {
   { return Get<"width", int32_t>(); }
   int32_t height()
   { return Get<"height", int32_t>(); }
+
+  // Four tightly packed bytes per pixel, starting at the lower left.
+  static Texture2D* FromRgba32(int32_t width, int32_t height, std::span<const uint8_t> pixels)
+  {
+    if (width <= 0 || height <= 0 || pixels.size() != uint64_t(width) * height * 4)
+      return nullptr;
+    auto* bytes = il2cpp::Array<uint8_t>::New(il2cpp::PrimitiveClass<uint8_t>(), pixels.size());
+    if (!bytes)
+      return nullptr;
+    std::memcpy(bytes->data(), pixels.data(), pixels.size());
+    auto* texture = il2cpp::New<Texture2D>(width, height, int32_t{4}, false);
+    if (!texture)
+      return nullptr;
+    // Keep the data readable for Sprite.Create when it builds the mesh.
+    if (texture->TryCall<"LoadRawTextureData">(bytes) && texture->TryCall<"Apply">(false, false))
+      return texture;
+    Destroy(texture);
+    return nullptr;
+  }
 
   // A texture decoded from PNG or JPG bytes, or null.
   static Texture2D* Decode(const uint8_t* data, size_t size)

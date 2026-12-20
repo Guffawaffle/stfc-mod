@@ -31,14 +31,17 @@ struct ModDialog {
   float                                                             height = 0.0f;
   std::vector<ModDialogButton>                                      buttons;
   std::function<void(std::string_view id)>                          click;
+  bool                                                              block_backdrop = false;
 };
 
 inline constexpr float kModDialogWidth = 740.0f;
 
 bool PrepareModDialogs();
+bool ShieldPendingModDialog(settings_native_dialog::View* view, MessageBoxContext* context);
 bool ModDialogCanMount(settings_native_dialog::View* view, MessageBoxContext* context);
 bool MountModDialog(settings_native_dialog::View* view, MessageBoxContext* context, ModDialog dialog);
 bool ModDialogMounted();
+bool PauseModDialogPointer(bool paused);
 void UnmountModDialog();
 void ModDialogFrame();
 void SetModDialogHeight(float height);

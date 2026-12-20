@@ -93,8 +93,22 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Under **Tracker style**, **Compact** (the default) shows the event type and title above the milestone count,
   points to the next milestone and countdown. **Detailed** uses a taller layout like the Faction Store's Favors
   menu. **Slim** skips the points line to save space.
-  Under **Tracker skin**, choose **Default** or **MJ_Hat**. Both skins work with all three styles.
-  Turn off **Show skin artwork** to keep the **MJ_Hat** colors without the portrait. **Default** has no artwork.
+  **Grouped** and **Cards** show the earliest deadline first, with one countdown below the events that share it.
+  Season Pass tasks (BP) come first within each deadline. In **Grouped**, consecutive rows of the same type
+  share a label even across countdowns. **Cards** starts a new panel and label for each deadline.
+  In **Cards**, a single milestone has one progress bar. Events with two to six milestones have one segment
+  per milestone. The current segment fills as you score toward the next milestone. Longer events keep their
+  exact counts. Daily Goals and Alliance Tournament tasks show one bar and the amount left.
+  A new page always starts with a label.
+  Solo milestones with the English title prefix `Ticketed Event: ` share a **TICKET** label in place of
+  that prefix. They still count as SMS in **Follow Events**.
+  Under **Tracker skin**, choose **Default**, **MJ_Hat** (purple) or **PhD** (green) with any tracker style.
+  Open **Tracker appearance → Preview** to try these combinations on sample events. For **Grouped** and
+  **Cards**, choose **Text**, **Badge** or **Stripe**. The colored stripe runs beside every row of its type.
+  In **Cards**, choose a thin **Line** or a full **Band** for the countdown and **Rounded** or **Square** corners.
+  Switching apps or clicking outside the preview keeps your draft open. **Apply** updates the HUD.
+  **Cancel** or **X** discards the draft.
+  Turn off **Show skin artwork** to keep the **MJ_Hat** colors without the portrait. Only **MJ_Hat** has artwork.
   Adjust **Tracker background opacity** to see more of the view behind the panel. Text stays bright.
   Turn off **Show tracker border** to hide the outer edge and keep the lines between rows.
   Hold **Alt** on Windows or **Option** on Mac and click a tracker row to open an active solo or
@@ -107,12 +121,13 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Press **Shift+T** on the HUD to hide the tracker. Press it again to bring it back.
   Hidden events keep updating and the panel returns on restart. Change the key under
   **Mod Settings → Shortcuts → Interface Controls → Toggle event tracker**.
-  The tracker shows soonest-ending events first. Ties keep follow order. Switch off **Show events ending soonest first**
-  to return to follow order. **Maximum days remaining** limits the tracker to events ending within that many days.
+  **Compact**, **Detailed** and **Slim** show soonest-ending events first, with ties in follow order.
+  Turn off **Show events ending soonest first** to use follow order. **Grouped** and **Cards** remember
+  this preference for when you switch back. **Maximum days remaining** limits the tracker to events ending within that many days.
   Zero shows all durations. An event enters the window automatically, even if the score hasn't changed.
   **Ready to Claim** stays visible in green when a final reward is available, even outside the window.
-  **Compact** and **Detailed** keep the countdown until scoring ends. If the reward is still available, you see
-  **Ready to Claim** without a timer. **Slim** always hides the timer on ready rows.
+  **Compact**, **Detailed**, **Grouped** and **Cards** keep the countdown until scoring ends. If a reward is still
+  available, you see **Ready to Claim** without a timer. **Slim** always hides the timer on ready rows.
   **Mod Settings → Diagnostics → Log event timers** records scoring and schedule expiry for followed
   milestone events in `community_patch.log`. Rewards can stop being claimable before the schedule expires.
   **Auto-hide completed tracked events** hides a round once the game confirms collection. It stays checked

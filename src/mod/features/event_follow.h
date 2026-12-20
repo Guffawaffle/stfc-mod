@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -108,6 +109,7 @@ struct MapRow {
   int64_t                          points_to_next = 0;
   std::optional<Clock::time_point> scoring_deadline{}, schedule_expiry{};
   int64_t                          details_id = 0; // Signed native EventId for this row's shortcuts. Never persisted.
+  int64_t                          milestone_span = 0;
   bool                             operator==(const MapRow&) const = default;
 };
 
@@ -124,7 +126,8 @@ inline MapRow MakeRow(std::string title, std::string_view type, std::string prog
           standing.points_to_next,
           deadlines.scoring,
           deadlines.expiry,
-          details_id};
+          details_id,
+          standing.milestone_span};
 }
 
 enum class TimerKind { None, Scoring, Reset };
@@ -322,6 +325,7 @@ inline Round* ConfirmDaily(std::span<Round> events, int64_t event_id, Clock::tim
   // the cached row one update behind when the success notification arrives.
   match->row.reached        = match->row.total;
   match->row.points_to_next = 0;
+  match->row.milestone_span = 0;
   match->daily_requested    = false;
   match->row.reward         = FinalReward::Claimed;
   return match;
@@ -374,6 +378,7 @@ struct Observation {
     round.row.reached          = standing.reached;
     round.row.total            = standing.total;
     round.row.points_to_next   = standing.points_to_next;
+    round.row.milestone_span   = standing.milestone_span;
     return collected;
   }
 
@@ -388,7 +393,7 @@ struct Observation {
     if (row.reward == FinalReward::Claimed
         || (row.reward == FinalReward::Ready && (reward == FinalReward::Unknown || reward == FinalReward::Pending))) {
       reward   = row.reward;
-      standing = {row.reached, row.total, row.points_to_next};
+      standing = {row.reached, row.total, row.points_to_next, row.milestone_span};
     }
   }
 };
@@ -397,6 +402,7 @@ struct MapFilter {
   bool    soonest_first;
   int32_t days;
   bool    hide_completed;
+  bool    grouped                            = false;
   bool    operator==(const MapFilter&) const = default;
 };
 
@@ -429,8 +435,35 @@ struct RowGesture {
 struct HudRow : MapRow {
   std::string id;
   int64_t     start = 0;
+  int64_t          group_end = 0;
+  std::string_view group_type{};
 
   bool operator==(const HudRow&) const = default;
+
+  // The HUD owns this copy. Keep the native type and event identity for click routing and bulk selection.
+  void Group(int64_t deadline, Clock::time_point now)
+  {
+    group_end                         = scoring_deadline && *scoring_deadline > now ? deadline : 0;
+    group_type                        = type;
+    constexpr std::string_view prefix = "Ticketed Event: ";
+    if (type == "SMS" && title.starts_with(prefix)
+        && title.find_first_not_of(" \t", prefix.size()) != std::string::npos) {
+      group_type = "TICKET";
+      title.erase(0, prefix.size());
+    }
+  }
+
+  auto GroupOrder() const
+  {
+    // A native deadline is shared across observations. Two rounded countdowns can look identical for an hour.
+    const auto rank = group_type == "BP"       ? 0
+                      : group_type == "PASS"   ? 1
+                      : group_type == "SMS"    ? 2
+                      : group_type == "AMS"    ? 3
+                      : group_type == "TICKET" ? 4
+                                               : 5;
+    return std::tuple{group_end == 0, group_end, rank, group_type};
+  }
 
   bool HasEvent() const
   { return start > 0 && end > start && !id.empty() && !id.starts_with("daily:") && type != "DAILY"; }
@@ -460,6 +493,24 @@ struct HudRow : MapRow {
     return action == RowAction::Scoring;
   }
 };
+
+// A label spans consecutive rows of one type, even across a clock. Timers follow deadlines
+// independently. Every page repeats its opening label and closes its last timed group.
+struct GroupLine {
+  bool first, last, divider, timer;
+  bool operator==(const GroupLine&) const = default;
+};
+
+inline GroupLine GroupAt(std::span<const HudRow> page, size_t index, bool cards = false)
+{
+  const auto& row   = page[index];
+  const bool  above = index && page[index - 1].group_end == row.group_end;
+  const bool  below = index + 1 < page.size() && page[index + 1].group_end == row.group_end;
+  const bool  first = !index || page[index - 1].group_type != row.group_type;
+  const bool  last  = index + 1 == page.size() || page[index + 1].group_type != row.group_type;
+  // A card has its own heading, even when the preceding deadline ends with the same type.
+  return {first || (cards && !above), last || (cards && !below), above, !below && row.group_end > 0};
+}
 
 // AllianceGamesSectionContext.CreateTaskRefreshTimer counts whole cycles from the parent tournament start.
 // Work in server DateTime ticks. Stop at the actual scoring end if the last cycle is shorter.
@@ -502,6 +553,7 @@ struct AllianceTask {
 // The drawer and card checkboxes always operate on the full set of follows.
 struct MapView {
   std::vector<HudRow>         rows;
+  size_t                      timed_groups = 0;
   std::optional<AllianceTask> alliance;
   MapFilter                   filter{};
   Clock::time_point           next_change{};
@@ -524,6 +576,7 @@ struct MapView {
     filter      = options;
     next_change = Clock::time_point::max();
     rows.clear();
+    timed_groups      = 0;
     const auto append = [&](const Round& event, int64_t details_id) {
       if (event.expires <= now || (filter.hide_completed && event.row.reward == FinalReward::Claimed))
         return;
@@ -538,6 +591,13 @@ struct MapView {
       next_change = std::min(next_change, event.expires);
       rows.push_back({event.row, event.id, event.start});
       rows.back().details_id = details_id;
+      if (filter.grouped) {
+        const auto deadline = event.row.type == "AT" && alliance ? alliance->deadline.value_or(0) : event.row.end;
+        rows.back().Group(deadline, now);
+        // An unclaimed row can outlive scoring. Move it out of its countdown group without waiting for a score.
+        if (rows.back().group_end)
+          next_change = std::min(next_change, *event.row.scoring_deadline);
+      }
     };
     for (const auto& event : events) {
       if (alliance && alliance->round.expires > now && event.id == alliance->round.id
@@ -547,7 +607,16 @@ struct MapView {
     }
     if (alliance)
       append(alliance->round, alliance->event_id);
-    if (filter.soonest_first) {
+    if (filter.grouped) {
+      std::stable_sort(rows.begin(), rows.end(),
+                       [](const auto& a, const auto& b) { return a.GroupOrder() < b.GroupOrder(); });
+      int64_t previous = 0;
+      for (const auto& row : rows) {
+        if (row.group_end && row.group_end != previous)
+          ++timed_groups;
+        previous = row.group_end;
+      }
+    } else if (filter.soonest_first) {
       const auto deadline = [&](const HudRow& row) {
         return row.type == "AT" && alliance ? alliance->deadline.value_or(std::numeric_limits<int64_t>::max())
                                             : row.end;
@@ -647,6 +716,8 @@ struct Preview {
     } else if (!other->SameRound(item) || other->complete != item.complete || other->title != item.title
                || other->progress != item.progress || other->end != item.end || other->reward != item.reward)
       other->start = 0; // Conflicting observations of the same persistent key. Suppress both.
+    else if (other->standing.milestone_span != item.standing.milestone_span)
+      other->standing.milestone_span = 0; // Identical text but ambiguous progress within the current tier.
   }
 
   void Finish()

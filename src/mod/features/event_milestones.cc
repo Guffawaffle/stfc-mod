@@ -1,9 +1,11 @@
 // Event progress on Milestone Achieved, groups and the map (ui.show_event_milestones, show_event_bucket_summaries,
-// show_event_tracker, event_tracker_style, event_tracker_skin, event_tracker_artwork, event_tracker_background_opacity,
-// event_tracker_border, event_tracker_rows, event_tracker_soonest_first, event_tracker_days,
-// event_tracker_hide_completed, event_tracker_alliance_task and shortcuts.toggle_event_tracker).
+// show_event_tracker, event_tracker_style, event_tracker_skin, event_tracker_labels, event_tracker_artwork,
+// event_tracker_strip, event_tracker_rounded,
+// event_tracker_background_opacity, event_tracker_border, event_tracker_rows, event_tracker_soonest_first,
+// event_tracker_days, event_tracker_hide_completed, event_tracker_alliance_task and shortcuts.toggle_event_tracker).
 #include "features/event_milestones.h"
 #include "config.h"
+#include "embedded_mj_hat.h"
 #include "features/checkbox.h"
 #include "features/event_follow_menu.h"
 #include "features/event_tracker_hud.h"
@@ -38,6 +40,70 @@
 #include <tuple>
 #include <unordered_set>
 #include <vector>
+
+namespace
+{
+// Plain sprites keep the same geometry in the Settings and HUD canvases. Reuse
+// the small source textures across all rows, pages and opacity changes.
+template <size_t N> struct TrackerArt {
+  il2cpp::GcHandle                texture;
+  std::array<il2cpp::GcHandle, N> pieces;
+
+  std::array<unity::Sprite*, N> Load(int width, int height, const std::array<unity::Rect, N>& areas, auto pixels)
+  {
+    auto* source = texture.Get<unity::Texture2D>();
+    if (!unity::Alive(source)) {
+      pieces  = {};
+      texture = il2cpp::GcHandle::Strong(unity::Texture2D::FromRgba32(width, height, pixels()));
+      source  = texture.Get<unity::Texture2D>();
+      if (!unity::Alive(source)) {
+        spdlog::warn("[EventTracker] Could not create the {}x{} background texture", width, height);
+        return {};
+      }
+    }
+    std::array<unity::Sprite*, N> sprites{};
+    for (size_t i = 0; i < N; ++i) {
+      if (!unity::Alive(pieces[i].Get()))
+        pieces[i] = il2cpp::GcHandle::Strong(unity::Sprite::Create(source, areas[i], {0.5f, 0.5f}));
+      sprites[i] = pieces[i].template Get<unity::Sprite>();
+      if (!unity::Alive(sprites[i])) {
+        spdlog::warn("[EventTracker] Could not create background sprite {} of {}", i + 1, N);
+        return {};
+      }
+    }
+    return sprites;
+  }
+};
+} // namespace
+
+event_tracker::Hud::PanelSprites event_tracker::Hud::PanelArtwork(bool border) const
+{
+  const bool   rounded = style_ == Style::kCards && rounded_;
+  static auto& cache   = *new std::map<std::tuple<EventTrackerSkin, Style, bool, bool>, TrackerArt<3>>;
+  constexpr std::array<unity::Rect, 3> areas{{
+      {0, 0, kPanelPixels, kCardCap},
+      {0, kCardCap, kPanelPixels, kPanelSampleHeight - 2 * kCardCap},
+      {0, kPanelSampleHeight - kCardCap, kPanelPixels, kCardCap},
+  }};
+  return cache[{skin_, style_, border, rounded}].Load(kPanelPixels, kPanelSampleHeight, areas, [&] {
+    return BackgroundPixels(colors_.background, colors_.border, rounded, border);
+  });
+}
+
+unity::Sprite* event_tracker::Hud::TabSprite() const
+{
+  static auto& cache = *new std::map<std::pair<EventTrackerStrip, bool>, TrackerArt<1>>;
+  const auto   width = TabWidth(strip_);
+  return cache[{strip_, rounded_}].Load(width, int(kCardClock), {{{0, 0, float(width), kCardClock}}},
+                                        [&] { return TabPixels(strip_, rounded_); })[0];
+}
+
+unity::Sprite* event_tracker::Hud::MjHatSprite()
+{
+  // Share one embedded image and decoded sprite between Settings and the HUD, even across panel rebuilds.
+  static auto& crest = *new unity::ImageAsset;
+  return crest.Load(g_embeddedMjHat, g_embeddedMjHat_SIZE) ? crest.Sprite() : nullptr;
+}
 
 namespace
 {
@@ -440,6 +506,12 @@ struct DailyNavigation {
   EventClock::time_point   next_check{};
   bool                     entered = false;
 };
+
+event_follow::MapFilter TrackerFilter(const Config::Ui& ui)
+{
+  return {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed,
+          event_tracker::IsGrouped(ui.event_tracker_style)};
+}
 
 struct EventTracker {
   // A choice belongs to a configuration. A score belongs only to a live round.
@@ -1679,8 +1751,7 @@ struct TrackerStartup {
     cursor = 0;
     gate.Finish(now, counts.absent || counts.unavailable || counts.names || counts.invalid || counts.retry_reward);
     const auto& ui = Config::Get().ui;
-    tracker.map.Update(tracker.events,
-                       {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed}, now);
+    tracker.map.Update(tracker.events, TrackerFilter(ui), now);
     const auto claimed =
         std::ranges::count_if(tracker.events, [](const auto& r) { return r.row.reward == FinalReward::Claimed; });
     spdlog::info(
@@ -2059,15 +2130,15 @@ void EventTrackerFrame()
   if (tracker.events.empty() && !tracker.map.alliance)
     return tracker.Hide();
   const auto& ui = Config::Get().ui;
-  tracker.map.Update(tracker.events,
-                     {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed}, now);
+  tracker.map.Update(tracker.events, TrackerFilter(ui), now);
   if (tracker.map.rows.empty() || !(auto_task ? task_hud : tracker.OnHud()))
     return tracker.Hide();
   // Hide only the panel. Keep the same page and continue receiving score and claim updates.
   if (tracker.hidden_by_shortcut)
     return tracker.hud.Conceal();
-  tracker.hud.Show(tracker.map.rows, ui.event_tracker_rows, ui.event_tracker_style, ui.event_tracker_skin,
-                   ui.event_tracker_artwork, ui.event_tracker_background_opacity, ui.event_tracker_border);
+  tracker.hud.Show(tracker.map, ui.event_tracker_rows, ui.event_tracker_style, ui.event_tracker_skin,
+                   ui.event_tracker_artwork, ui.event_tracker_background_opacity, ui.event_tracker_border,
+                   ui.event_tracker_labels, ui.event_tracker_strip, ui.event_tracker_rounded);
   tracker.showing = true;
   const auto [row, action] = tracker.hud.TakeRowClick();
   // A dialog may have appeared since the HUD's last layout pass.
