@@ -83,15 +83,19 @@ int main()
   using event_follow::Source;
   follow.event_follows        = {"first"};
   follow.event_follow_sources = {Source::Sms};
+  follow.event_follow_days    = {{event_follow::Today()}};
   const auto old_follow       = writer.Submit(follow);
   follow.event_follows.reserve(16);
   follow.event_follows.front().reserve(4096);
   follow.event_follows.emplace_back("second");
   Check(!StateWriter::Charge(follow));
   follow.event_follow_sources = {Source::Manual, Source::All};
+  Check(!StateWriter::Charge(follow));
+  follow.event_follow_days.push_back({event_follow::Today()});
   follow.event_follow_sources.reserve(64);
   const auto follow_charge = sizeof(StateEdit) + follow.event_follows.capacity() * sizeof(std::string)
                              + follow.event_follow_sources.capacity() * sizeof(Source)
+                             + follow.event_follow_days.capacity() * sizeof(event_follow::SeenDate)
                              + follow.event_follows.front().capacity() + follow.event_follows.back().capacity() + 2;
   Check(StateWriter::Charge(follow) == follow_charge);
   const auto latest_follow = writer.Submit(std::move(follow));
@@ -116,6 +120,7 @@ int main()
   StateEdit large_follow{Group::EventFollows, {}, {}};
   large_follow.event_follows.emplace_back("a");
   large_follow.event_follow_sources.push_back(Source::Manual);
+  large_follow.event_follow_days.push_back({event_follow::Today()});
   large_follow.event_follows.front().reserve(StateWriter::MaximumEditBytes);
   Check(!StateWriter::Charge(large_follow) && !writer.Submit(std::move(large_follow)));
   StateEdit large_sources{Group::EventFollows, {}, {}};

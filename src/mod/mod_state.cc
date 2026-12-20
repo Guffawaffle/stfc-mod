@@ -1,6 +1,7 @@
 // State owner ported from downstream 45d1deaffddc3706e5c8232cf746ca46ef67be91.
 #include "mod_state.h"
 #include "release_index.h"
+#include "text.h"
 
 #ifndef MOD_STATE_FIXTURE_PATH
 #include "features/features.h"
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -157,6 +159,7 @@ bool replace_state_file(const std::filesystem::path& temporary_path, const std::
 constexpr int                                          state_version            = 1;
 constexpr auto                                         event_follows_key        = "event_follows";
 constexpr auto                                         event_follow_sources_key = "event_follow_sources";
+constexpr auto                                         event_last_seen_key      = "event_follow_last_seen";
 constexpr std::pair<event_follow::Source, const char*> bulk_sources[]           = {{event_follow::Source::Sms, "sms"},
                                                                                    {event_follow::Source::Ams, "ams"},
                                                                                    {event_follow::Source::All, "all"}};
@@ -235,8 +238,62 @@ event_follow::Sources ReadEventFollowSources(const nlohmann::json& state, const 
   return sources;
 }
 
+event_follow::LastSeen ReadEventLastSeen(const nlohmann::json& state, const std::vector<std::string>& ids)
+{
+  event_follow::LastSeen seen;
+  if (!has_supported_state_version(state, true) || ids.empty() || ids.size() > StateWriter::MaximumEventFollows)
+    return seen;
+  const auto buckets = state.find(event_last_seen_key);
+  if (buckets == state.end() || !buckets->is_object())
+    return seen;
+  const std::unordered_set<std::string_view> selected(ids.begin(), ids.end());
+  for (const auto& [date, entries] : buckets->items()) {
+    if (date.size() != 10 || !entries.is_array())
+      continue;
+    const auto seconds = ParseUtcTimestamp(date + "T00:00:00");
+    if (!seconds || *seconds < 0)
+      continue;
+    const auto day = std::chrono::floor<std::chrono::days>(std::chrono::sys_seconds{std::chrono::seconds{*seconds}});
+    for (const auto& entry : entries) {
+      const auto* id = entry.get_ptr<const std::string*>();
+      if (id && StateWriter::ValidEventId(*id) && selected.contains(*id)) {
+        auto& saved = seen.dates[*id];
+        saved.day   = std::max(saved.day, day);
+      }
+    }
+  }
+  return seen;
+}
+
+// The lock covers both the current selections and the dates. A delayed sighting cannot re-add a cleared ID,
+// roll back another launcher's newer date or replace a real observation with a migration estimate.
+static void write_event_days(nlohmann::json& state, const StateEdit& edit)
+{
+  const auto ids  = ReadEventFollows(state);
+  auto       seen = ReadEventLastSeen(state, ids);
+  for (size_t i = 0; i < edit.event_follows.size(); ++i) {
+    const auto date  = edit.event_follow_days[i];
+    auto [it, added] = seen.dates.try_emplace(edit.event_follows[i], date);
+    if (!added && !date.baseline && it->second.day < date.day)
+      it->second = date;
+  }
+  auto buckets = nlohmann::json::object();
+  for (const auto& id : ids) {
+    const auto it = seen.dates.find(id);
+    if (it == seen.dates.end())
+      continue;
+    const std::chrono::year_month_day date{it->second.day};
+    auto key = std::format("{:04}-{:02}-{:02}", int(date.year()), unsigned(date.month()), unsigned(date.day()));
+    buckets[key].push_back(id);
+  }
+  if (buckets.empty())
+    state.erase(event_last_seen_key);
+  else
+    state[event_last_seen_key] = std::move(buckets);
+}
+
 static bool update_state(const std::filesystem::path& path, const std::function<void(nlohmann::json&)>& update,
-                         int lock_attempts)
+                         int lock_attempts, bool dates_only = false)
 {
   StateFileLock lock(path, lock_attempts);
   if (!lock.acquired()) {
@@ -252,8 +309,14 @@ static bool update_state(const std::filesystem::path& path, const std::function<
       if (!state.is_object()) {
         state = nlohmann::json::object();
       }
+    } else if (dates_only) {
+      // A missing file means the picks were removed. A sharing violation must allow the retry.
+      std::error_code error;
+      return !std::filesystem::exists(path, error) && !error;
     }
   } catch (const std::exception& error) {
+    if (dates_only)
+      return false;
     spdlog::warn("[ModState] replacing invalid state file '{}': {}", path.string(), error.what());
     state = nlohmann::json::object();
   }
@@ -264,10 +327,20 @@ static bool update_state(const std::filesystem::path& path, const std::function<
   }
 
   try {
+    // A delayed observation cannot recreate deleted state. A real sighting that confirms a first-launch
+    // estimate (or another session's update) needs no disk write when the bucket is already correct.
+    if (dates_only) {
+      const auto ids = state.find(event_follows_key);
+      if (ids == state.end() || !ids->is_array() || ids->empty())
+        return true;
+    }
+    const auto old_dates = dates_only ? state.value(event_last_seen_key, nlohmann::json{}) : nlohmann::json{};
     if (!state.contains("version")) {
       state["version"] = state_version;
     }
     update(state);
+    if (dates_only && state.contains(event_last_seen_key) && state.at(event_last_seen_key) == old_dates)
+      return true;
     if (!has_supported_state_version(state, false)) {
       spdlog::warn("[ModState] state update changed the reserved version field");
       return false;
@@ -359,6 +432,9 @@ bool PrepareAsync()
                 state.erase(event_follow_sources_key);
               else
                 state[event_follow_sources_key] = std::move(sources);
+              write_event_days(state, edit);
+            } else if (edit.group == Group::EventLastSeen) {
+              write_event_days(state, edit);
             } else if (edit.update_tag) {
               const auto& update = *edit.update_tag;
               auto&       scopes = state[update.scope];
@@ -379,14 +455,15 @@ bool PrepareAsync()
               console["background_opacity_percent"] = edit.opacity_percent;
             }
           },
-          50);
+          50, edit.group == Group::EventLastSeen);
       if (!saved)
         spdlog::warn("[ModState] {} could not be saved; the failed receipt remains visible",
-                     edit.group == Group::OfficerOrder   ? "Officer preset order"
-                     : edit.group == Group::ShipPins     ? "Ship pin order"
-                     : edit.group == Group::EventFollows ? "Followed events"
-                     : edit.group == Group::UpdateIgnore ? "Ignored mod update"
-                                                         : "Debug console opacity");
+                     edit.group == Group::OfficerOrder    ? "Officer preset order"
+                     : edit.group == Group::ShipPins      ? "Ship pin order"
+                     : edit.group == Group::EventFollows  ? "Followed events"
+                     : edit.group == Group::EventLastSeen ? "Tracker dates"
+                     : edit.group == Group::UpdateIgnore  ? "Ignored mod update"
+                                                          : "Debug console opacity");
       return saved;
     });
     async_writer.store(writer, std::memory_order_release);
@@ -421,30 +498,46 @@ uint64_t QueueShipPins(const std::vector<int64_t>& ids, const std::vector<std::s
   }
 }
 
-uint64_t QueueEventFollows(const std::vector<std::string>& ids, const event_follow::Sources& sources)
+static uint64_t queue_event_edit(const std::vector<std::string>& ids, const event_follow::Sources* sources,
+                                 const event_follow::LastSeen& history)
 {
   auto* writer = async_writer.load(std::memory_order_acquire);
   if (!writer || ids.size() > StateWriter::MaximumEventFollows)
     return 0;
   try {
-    StateEdit                            edit{Group::EventFollows, {}, {}};
+    StateEdit                            edit{sources ? Group::EventFollows : Group::EventLastSeen, {}, {}};
     std::unordered_set<std::string_view> seen;
     edit.event_follows.reserve(ids.size());
-    edit.event_follow_sources.reserve(ids.size());
+    edit.event_follow_days.reserve(ids.size());
+    if (sources)
+      edit.event_follow_sources.reserve(ids.size());
+    const auto today = event_follow::Today();
     for (const auto& id : ids) {
       if (!StateWriter::ValidEventId(id))
         return 0;
       if (!seen.insert(id).second)
         continue;
       edit.event_follows.push_back(id);
-      const auto source = sources.find(id);
-      edit.event_follow_sources.push_back(source == sources.end() ? event_follow::Source::Manual : source->second);
+      const auto date = history.dates.find(id);
+      edit.event_follow_days.push_back(date == history.dates.end() ? event_follow::SeenDate{today, true}
+                                                                   : date->second);
+      if (sources) {
+        const auto source = sources->find(id);
+        edit.event_follow_sources.push_back(source == sources->end() ? event_follow::Source::Manual : source->second);
+      }
     }
     return writer->Submit(std::move(edit));
   } catch (...) {
     return 0;
   }
 }
+
+uint64_t QueueEventFollows(const std::vector<std::string>& ids, const event_follow::Sources& sources,
+                           const event_follow::LastSeen& seen)
+{ return queue_event_edit(ids, &sources, seen); }
+
+uint64_t QueueEventLastSeen(const std::vector<std::string>& ids, const event_follow::LastSeen& seen)
+{ return queue_event_edit(ids, nullptr, seen); }
 
 SaveStatus Status(Group group)
 {

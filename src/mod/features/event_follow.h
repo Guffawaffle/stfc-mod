@@ -8,11 +8,13 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -83,11 +85,18 @@ inline FinalReward ResolveFinalReward(std::optional<bool> ready, std::optional<b
 }
 
 using Clock = std::chrono::steady_clock;
-struct Deadlines {
-  std::optional<Clock::time_point> scoring, claim;
+// Keep the native sample with the live round for diagnostics. The HUD uses steady deadlines.
+struct ScheduleReading {
+  int64_t server_ticks = 0, expire_ticks = -1;
+};
 
+struct Deadlines {
+  std::optional<Clock::time_point> scoring, expiry;
+  ScheduleReading                  reading{};
+
+  // Schedule expiry bounds the lifetime of a Ready row. The game can stop accepting claims earlier.
   std::optional<Clock::time_point> VisibleUntil(FinalReward reward) const
-  { return reward == FinalReward::Ready && claim ? claim : scoring; }
+  { return reward == FinalReward::Ready && expiry ? expiry : scoring; }
 };
 
 struct MapRow {
@@ -97,7 +106,7 @@ struct MapRow {
   std::string_view                 type    = "—"; // TrackLabel literals only.
   int32_t                          reached = 0, total = 0;
   int64_t                          points_to_next = 0;
-  std::optional<Clock::time_point> scoring_deadline{}, claim_deadline{};
+  std::optional<Clock::time_point> scoring_deadline{}, schedule_expiry{};
   int64_t                          details_id = 0; // Signed native EventId for this row's shortcuts. Never persisted.
   bool                             operator==(const MapRow&) const = default;
 };
@@ -114,17 +123,32 @@ inline MapRow MakeRow(std::string title, std::string_view type, std::string prog
           standing.total,
           standing.points_to_next,
           deadlines.scoring,
-          deadlines.claim,
+          deadlines.expiry,
           details_id};
 }
 
-// Scoring end alone never implies a deadline for collecting the final reward.
-inline int64_t RemainingSeconds(const MapRow& row, Clock::time_point now)
+enum class TimerKind { None, Scoring, Reset };
+
+struct Countdown {
+  TimerKind kind                               = TimerKind::None;
+  int64_t   seconds                            = 0;
+  bool      operator==(const Countdown&) const = default;
+};
+
+inline int64_t SecondsUntil(std::optional<Clock::time_point> deadline, Clock::time_point now)
 {
-  const auto& deadline = row.reward == FinalReward::Ready ? row.claim_deadline : row.scoring_deadline;
   if (!deadline || *deadline <= now)
     return 0;
   return std::chrono::ceil<std::chrono::seconds>(*deadline - now).count();
+}
+
+// Keep Ready visible after scoring without presenting the schedule expiry as a claim deadline.
+inline Countdown CountdownFor(const MapRow& row, Clock::time_point now)
+{
+  const bool reset = row.type == "DAILY" || row.type == "AT";
+  if (const auto scoring = SecondsUntil(row.scoring_deadline, now))
+    return {reset ? TimerKind::Reset : TimerKind::Scoring, scoring};
+  return {};
 }
 
 inline std::string FormatRemaining(int64_t seconds)
@@ -140,6 +164,14 @@ inline std::string FormatRemaining(int64_t seconds)
   return std::format("{}s", seconds);
 }
 
+inline std::string CountdownText(Countdown timer, bool detailed)
+{
+  auto text = FormatRemaining(timer.seconds);
+  if (detailed && !text.empty())
+    text.insert(0, timer.kind == TimerKind::Reset ? "Resets in " : "Ends in ");
+  return text;
+}
+
 struct Round {
   std::string            id;
   int64_t                start;
@@ -147,15 +179,89 @@ struct Round {
   MapRow                 row;
   std::optional<int64_t> daily_event{}; // Signed notification key, never the saved choice or the round identity.
   bool                   daily_requested = false;
+  ScheduleReading        reading{};
 
-  // Once known, a round's signed ID must survive refreshes through the claim window.
+  // Once known, a round's signed ID must survive refreshes after scoring ends.
   bool ConflictsWith(int64_t observed_start, int64_t observed_id) const
   { return start == observed_start && row.details_id && row.details_id != observed_id; }
 
-  // A batched final score can arrive after scoring ends. Keep the identity through the game's
-  // claim window without showing an unfinished row past its scoring deadline.
+  // Keep the round until schedule expiry for late scores without displaying unfinished rows past scoring.
   bool Expired(Clock::time_point now) const
-  { return expires <= now && (!row.claim_deadline || *row.claim_deadline <= now); }
+  { return expires <= now && (!row.schedule_expiry || *row.schedule_expiry <= now); }
+};
+
+inline constexpr int32_t kAllianceTaskCategory = 19; // EventCategories.AllianceGameTask
+
+// Daily goals use a separate key. Chest tracks and automatic Alliance Tasks do not have saved picks.
+inline bool ActiveMilestoneSighting(int32_t category, int64_t start, int64_t end, int64_t now)
+{
+  return category >= 0 && category != 1 && category != 2 && category != kAllianceTaskCategory && start > 0
+         && start <= now && now < end;
+}
+
+// A score can arrive after startup stopped looking. Only validate an unbound model if it can
+// advance a saved pick. A delayed notification from an older round must never do that.
+inline bool NeedsUnboundSighting(const LastSeen& seen, std::span<const Round> rounds, const std::string& id,
+                                 int64_t start, Day today)
+{
+  const auto date = seen.dates.find(id);
+  return date != seen.dates.end() && date->second.Due(today)
+         && std::ranges::none_of(rounds, [&](const Round& r) { return r.id == id && r.start > start; });
+}
+
+// Diagnostics only. Compare native deadlines, never the continuously changing seconds left.
+// Wake at scoring end even when there is no new score or schedule notification.
+struct TimerLog {
+  struct Sample {
+    int64_t     end, expiry;
+    int32_t     reached, total;
+    FinalReward reward;
+    TimerKind   selected;
+    bool        retained;
+    bool        operator==(const Sample&) const = default;
+  };
+
+  std::unordered_map<uint64_t, Sample> last;
+  Clock::time_point                    next{};
+
+  void Invalidate()
+  { next = Clock::time_point::min(); }
+
+  void Reset()
+  {
+    if (!last.empty())
+      last.clear();
+    Invalidate();
+  }
+
+  void Update(std::span<const Round> rounds, Clock::time_point now, auto report)
+  {
+    if (now < next)
+      return;
+    next = Clock::time_point::max();
+    std::unordered_map<uint64_t, Sample> current;
+    for (const auto& round : rounds) {
+      const auto& row = round.row;
+      if (!round.reading.server_ticks)
+        continue; // Only milestone schedules have a native reading. Daily and AT use task resets.
+      const auto token    = std::hash<std::string>{}(round.id) ^ static_cast<uint64_t>(round.start);
+      const auto selected = CountdownFor(row, now).kind;
+      if (selected == TimerKind::Scoring)
+        next = std::min(next, *row.scoring_deadline);
+      const Sample sample{row.end,
+                          round.reading.expire_ticks,
+                          row.reached,
+                          row.total,
+                          row.reward,
+                          selected,
+                          round.reading.expire_ticks < 0 && row.schedule_expiry.has_value()};
+      current.emplace(token, sample);
+      const auto old = last.find(token);
+      if (old == last.end() || old->second != sample)
+        report(token, sample, round);
+    }
+    last.swap(current);
+  }
 };
 
 // Daily objectives and Alliance Tournament tasks report units directly. Neither the task description nor the points
@@ -200,25 +306,25 @@ inline void BeginDaily(std::span<Round> events, const std::string& id, int64_t s
   }
 }
 
-inline bool ConfirmDaily(std::span<Round> events, int64_t event_id, Clock::time_point now)
+inline Round* ConfirmDaily(std::span<Round> events, int64_t event_id, Clock::time_point now)
 {
   Round* match = nullptr;
   for (auto& round : events) {
     if (round.daily_event != event_id || round.Expired(now))
       continue;
     if (match)
-      return false;
+      return nullptr;
     match = &round;
   }
   if (!match || !match->daily_requested)
-    return false;
+    return nullptr;
   // The request verified the final fraction. A late score or missing clock can leave
   // the cached row one update behind when the success notification arrives.
   match->row.reached        = match->row.total;
   match->row.points_to_next = 0;
   match->daily_requested    = false;
   match->row.reward         = FinalReward::Claimed;
-  return true;
+  return match;
 }
 
 // A claim can finish after the next score or even the next round. Only a final reward in the
@@ -253,14 +359,32 @@ struct Observation {
   FinalReward                reward;
   Deadlines                  deadlines;
 
+  // A card can report collection after scoring ends. Only the first confirmation of a live
+  // Ready round counts as a sighting. Replaying an old Claimed card must not renew the pick.
+  bool Retire(Round& round, int64_t end, Clock::time_point now) const
+  {
+    const bool collected       = round.row.reward == FinalReward::Ready && reward == FinalReward::Claimed
+                                 && round.row.end == end && round.expires > now && deadlines.expiry > now;
+    round.expires              = now;
+    round.reading              = deadlines.reading;
+    round.row.end              = end;
+    round.row.scoring_deadline = deadlines.scoring;
+    round.row.schedule_expiry  = deadlines.expiry;
+    round.row.reward           = reward;
+    round.row.reached          = standing.reached;
+    round.row.total            = standing.total;
+    round.row.points_to_next   = standing.points_to_next;
+    return collected;
+  }
+
   // Both card and drawer reads can be older than a score or claim notification for the same round.
   void Reconcile(const Round& previous, int64_t start, int64_t end, Clock::time_point now, bool expiry_unavailable)
   {
     if (previous.start != start || previous.Expired(now))
       return;
     const auto& row = previous.row;
-    if (expiry_unavailable && row.end == end && row.claim_deadline && *row.claim_deadline > now)
-      deadlines.claim = row.claim_deadline;
+    if (expiry_unavailable && row.end == end && row.schedule_expiry && *row.schedule_expiry > now)
+      deadlines.expiry = row.schedule_expiry;
     if (row.reward == FinalReward::Claimed
         || (row.reward == FinalReward::Ready && (reward == FinalReward::Unknown || reward == FinalReward::Pending))) {
       reward   = row.reward;

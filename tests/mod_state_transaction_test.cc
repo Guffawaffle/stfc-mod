@@ -242,6 +242,29 @@ void QuitDrainTransactions()
   Check(manual && manual->at("event_follows") == nlohmann::json::array({"alpha/2026"})
         && !manual->contains("event_follow_sources"));
 
+  // Passive updates must distinguish a transient sharing violation from a deleted selection file.
+  const std::vector<std::string> picks{"alpha/2026"};
+  auto                           seen = ReadEventLastSeen(*manual, picks);
+  Check(seen.dates.size() == 1);
+  const auto next_day = seen.dates.at(picks.front()).day + std::chrono::days{1};
+  Check(seen.Observe(picks.front(), next_day));
+#if _WIN32
+  ResumeAfterQuitVeto();
+  const auto locked = CreateFileW(fixture_path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+  Check(locked != INVALID_HANDLE_VALUE);
+  Check(QueueEventLastSeen(picks, seen));
+  BeginQuitDrain();
+  AwaitDrain();
+  CloseHandle(locked);
+  Check(Status(Group::EventLastSeen).outcome == SaveOutcome::Failed && Read() == manual);
+#endif
+  ResumeAfterQuitVeto();
+  Check(QueueEventLastSeen(picks, seen));
+  BeginQuitDrain();
+  AwaitDrain();
+  Check(Status(Group::EventLastSeen).outcome == SaveOutcome::Saved);
+  Check(ReadEventLastSeen(*Read(), picks).dates.at(picks.front()).day == next_day);
+
   // A native veto reopens the existing owner. A refused future-version write
   // settles as Failed, remains byte-identical, and must not block the quit drain.
   ResumeAfterQuitVeto();

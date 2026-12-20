@@ -240,6 +240,7 @@ public:
     bool arena_retry_once = false;
     bool cargo            = false;
     bool event_milestones = false;
+    bool event_timers     = false;
     bool hook_failures    = false;
     bool system_buffs     = false;
   } diagnostics;

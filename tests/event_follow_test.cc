@@ -8,6 +8,46 @@
 #include <array>
 #include <cassert>
 
+static void CheckLastSeen()
+{
+  using namespace event_follow;
+  const auto                     launch = Day{std::chrono::year{2026} / 12 / 31};
+  const auto                     later  = launch + std::chrono::days{1};
+  LastSeen                       seen;
+  const std::vector<std::string> picks{"archived", "active", "daily:goal"};
+  assert(seen.Sync(picks, launch, true));
+  assert(!seen.Sync(picks, later, true));
+  assert(seen.dates.at("archived").day == launch);
+  assert(!seen.Observe("unfollowed", later));
+  assert(seen.Observe("active", launch)); // Confirm the estimate even if a different launch won the initial write.
+  assert(!seen.Observe("active", launch));
+  // A delayed score can still date a saved pick after the startup cache checks have stopped.
+  assert(NeedsUnboundSighting(seen, {}, "daily:goal", 2, later));
+  Round prior{"daily:goal", 1, {}};
+  assert(NeedsUnboundSighting(seen, {&prior, 1}, "daily:goal", 2, later));
+  assert(NeedsUnboundSighting(seen, {&prior, 1}, "active", 2, later));
+  assert(!NeedsUnboundSighting(seen, {}, "unfollowed", 2, later));
+  prior.start = 3;
+  assert(!NeedsUnboundSighting(seen, {&prior, 1}, "daily:goal", 2, later));
+  assert(seen.Observe("daily:goal", later));
+  assert(!NeedsUnboundSighting(seen, {}, "daily:goal", 2, later));
+  for (const auto category : {-1, 1, 2, 19})
+    assert(!ActiveMilestoneSighting(category, 10, 20, 15));
+  assert(ActiveMilestoneSighting(0, 10, 20, 10) && ActiveMilestoneSighting(6, 10, 20, 19));
+  assert(!ActiveMilestoneSighting(0, 10, 20, 9) && !ActiveMilestoneSighting(0, 10, 20, 20));
+  // A nested card without a title can date a pick, unless a newer occurrence already owns the row.
+  prior.id = "active";
+  assert(!NeedsUnboundSighting(seen, {&prior, 1}, "active", 2, later));
+  assert(NeedsUnboundSighting(seen, {}, "active", 2, later) && ActiveMilestoneSighting(0, 2, 20, 15));
+  assert(seen.Observe("active", later));
+  assert(!seen.Observe("daily:goal", launch));
+  assert(seen.Sync({"archived", "daily:goal", "pass"}, later, false));
+  assert(!seen.dates.contains("active") && seen.dates.at("archived").day == launch);
+  assert(seen.dates.at("daily:goal").day == later && !seen.Observe("pass", later));
+  seen.Sync({}, later, false);
+  assert(seen.dates.empty());
+}
+
 static void CheckRowShortcuts()
 {
   using namespace event_follow;
@@ -81,8 +121,8 @@ static void CheckRowShortcuts()
     changed.type = label;
     assert(!changed.Supports(Open, now));
   }
-  row.reward         = FinalReward::Ready;
-  row.claim_deadline = end + std::chrono::hours(1);
+  row.reward          = FinalReward::Ready;
+  row.schedule_expiry = end + std::chrono::hours(1);
   assert(!row.Supports(Open, end) && row.Supports(Scoring, end));
   row.scoring_deadline.reset();
   assert(!row.Supports(Open, now));
@@ -353,7 +393,7 @@ static void CheckAllianceRefresh()
   auto refreshed             = clicked;
   refreshed.scoring_deadline = now + 43h;
   assert(!clicked.SameEvent(refreshed));
-  assert(FormatRemaining(RemainingSeconds(view.rows[0], now)) == "19h 00m");
+  assert(FormatRemaining(CountdownFor(view.rows[0], now).seconds) == "19h 00m");
   assert(view.alliance->UpdateScore(42, "crystal", start, end, *TaskStanding(1, 3570)));
   view.Update({&other, 1}, filter, now + 19h);
   assert(view.rows.size() == 1 && view.rows[0].id == "other");
@@ -363,7 +403,7 @@ static void CheckAllianceRefresh()
   view.alliance = AllianceTask{42, {"crystal", start, now + 115h, row}};
   view.Invalidate();
   view.Update({&other, 1}, filter, now);
-  assert(view.rows.size() == 2 && view.rows.back().type == "AT" && !RemainingSeconds(view.rows.back(), now));
+  assert(view.rows.size() == 2 && view.rows.back().type == "AT" && !CountdownFor(view.rows.back(), now).seconds);
   assert(view.rows.back().Supports(RowAction::Open, now) && view.rows.back().Supports(RowAction::Scoring, now));
   assert(view.alliance->Matches(view.rows.back(), ticks) && !view.alliance->Matches(view.rows.back(), end));
 }
@@ -423,8 +463,97 @@ static void CheckAllianceTask()
   assert(map.rows.empty());
 }
 
+static void CheckEventTimers()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  const auto now   = Clock::time_point{} + 1h;
+  const auto      end    = now + 25h;
+  const auto      expiry = end + 26 * 24h - 5min;
+  const Deadlines schedule{end, expiry};
+  Round           event{"id", 1, *schedule.VisibleUntil(FinalReward::Ready),
+                        MakeRow("Event", "SMS", "Ready to Claim", 2, FinalReward::Ready, {4, 4, 0}, schedule)};
+  auto&           row = event.row;
+  assert(CountdownText(CountdownFor(row, now), false) == "1d 01h");
+  assert(CountdownText(CountdownFor(row, end - 1ms), true) == "Ends in 1s");
+  // Scoring ends without a new event notification. Keep the Ready row, even with a one-day filter.
+  MapView                      view;
+  const std::span<const Round> rounds(&event, 1);
+  for (const auto when : {end - 1ms, end, end + 1h}) {
+    view.Update(rounds, {true, 1, true}, when);
+    assert(view.rows.size() == 1 && view.rows.front().reward == FinalReward::Ready);
+    if (when >= end) {
+      const auto timer = CountdownFor(view.rows.front(), when);
+      assert(timer.kind == TimerKind::None && CountdownText(timer, true).empty()
+             && CountdownText(timer, false).empty());
+    }
+  }
+  view.Update(rounds, {true, 1, true}, expiry);
+  assert(view.rows.empty());
+  auto       collected = event;
+  const auto request   = FinalClaim::Capture(collected, {4, 4, 0});
+  assert(request && request->Confirm(collected, end + 1s));
+  MapView after_claim;
+  after_claim.Update({&collected, 1}, {true, 0, false}, end + 1s);
+  assert(after_claim.rows.empty());
+
+  for (const auto reward : {FinalReward::Pending, FinalReward::Unknown, FinalReward::Claimed}) {
+    row.reward = reward;
+    assert(CountdownFor(row, end).kind == TimerKind::None);
+  }
+  row.reward = FinalReward::Ready;
+  for (const auto reset : {"DAILY", "AT"}) {
+    row.type = reset;
+    assert(CountdownText(CountdownFor(row, now), true) == "Resets in 1d 01h");
+    assert(CountdownFor(row, end).kind == TimerKind::None);
+  }
+  row.type = "SMS";
+
+  TimerLog                      log;
+  std::vector<TimerLog::Sample> reports;
+  const auto                    record = [&](uint64_t, const auto& sample, const auto&) { reports.push_back(sample); };
+  log.Invalidate();
+  log.Update(rounds, now, record);
+  assert(reports.empty()); // No milestone schedule sample.
+  event.reading = {1, 3};
+  log.Invalidate();
+  log.Update(rounds, now, record);
+  assert(reports.size() == 1 && reports.back().selected == TimerKind::Scoring);
+  ++event.reading.server_ticks;
+  log.Invalidate();
+  log.Update(rounds, now + 1s, record);
+  log.Update(rounds, end - 1ms, record);
+  assert(reports.size() == 1);
+  log.Update(rounds, end, record);
+  assert(reports.size() == 2 && reports.back().selected == TimerKind::None && reports.back().expiry == 3);
+  event.reading.expire_ticks = -1;
+  log.Invalidate();
+  log.Update(rounds, end, record);
+  assert(reports.size() == 3 && reports.back().retained);
+  log.Reset(); // Turning diagnostics back on must report even an unchanged round.
+  log.Update(rounds, end, record);
+  assert(reports.size() == 4);
+  // The first post-scoring notification can carry the final tier, a revised end and the claim together.
+  row.reached          = 3;
+  row.reward           = FinalReward::Pending;
+  row.scoring_deadline = end + 1h;
+  const Observation final{{4, 4, 0}, FinalReward::Claimed, {{}, expiry, {5, 6}}};
+  const bool        renewed = final.Retire(event, 4, end);
+  assert(!renewed); // No live Ready row preceded this late notification.
+  log.Invalidate();
+  log.Update(rounds, end, record);
+  assert(reports.size() == 5 && reports.back().selected == TimerKind::None);
+  assert(reports.back().reward == FinalReward::Claimed && reports.back().reached == 4 && reports.back().total == 4);
+  assert(reports.back().end == 4 && reports.back().expiry == 6 && event.reading.server_ticks == 5);
+  log.Invalidate();
+  log.Update({}, end, record);
+  assert(log.last.empty());
+}
+
 int main()
 {
+  CheckEventTimers();
+  CheckLastSeen();
   CheckRowShortcuts();
   CheckSingleTierEvent();
   CheckAllianceRefresh();
@@ -747,46 +876,53 @@ int main()
   const auto row          = timed.Row();
   assert(row.end == timed.end && row.progress == timed.progress && row.reached == 1 && row.total == 3
          && row.points_to_next == 200);
-  assert(RemainingSeconds(row, now) == 2 && RemainingSeconds(row, now + 1s) == 1);
-  assert(RemainingSeconds(row, now + 1s + 1ms) == 0 && RemainingSeconds(row, now + 2s) == 0);
-  assert(RemainingSeconds(sms.Row(), now) == 0);
+  assert(CountdownFor(row, now).seconds == 2 && CountdownFor(row, now + 1s).seconds == 1);
+  assert(CountdownFor(row, now + 1s + 1ms).seconds == 0 && CountdownFor(row, now + 2s).seconds == 0);
+  assert(CountdownFor(sms.Row(), now).seconds == 0);
   timed.standing.points_to_next = 199;
   assert(timed.Row() != row && timed.Row().progress == row.progress);
 
-  // A Ready row can be shown until scoring ends without displaying that time as a claim countdown.
+  // Even without a separate expiry, Ready keeps the scoring timer until scoring ends.
   timed.complete   = true;
   timed.standing   = {3, 3, 0};
   timed.progress   = "Ready to Claim";
   timed.reward     = FinalReward::Ready;
   const auto ready = timed.Row();
-  assert(timed.deadlines.VisibleUntil(ready.reward) == row.scoring_deadline && RemainingSeconds(ready, now) == 0);
-  timed.deadlines.claim = now + 1h;
-  const auto later      = timed.Row();
+  assert(timed.deadlines.VisibleUntil(ready.reward) == row.scoring_deadline && CountdownFor(ready, now).seconds == 2);
+  assert(CountdownText(CountdownFor(ready, now), true) == "Ends in 2s");
+  assert(CountdownFor(ready, now + 2s).kind == TimerKind::None);
+  timed.deadlines.expiry = now + 1h;
+  const auto later       = timed.Row();
   assert(later != ready && later.end == ready.end && later.progress == ready.progress);
-  assert(timed.deadlines.VisibleUntil(later.reward) == later.claim_deadline
-         && RemainingSeconds(later, now + 2s) == 3598);
+  assert(timed.deadlines.VisibleUntil(later.reward) == later.schedule_expiry
+         && CountdownFor(later, now + 2s).kind == TimerKind::None);
   {
     // The last score can arrive after the HUD has hidden the unfinished round.
     const auto hidden_at = timed.deadlines.VisibleUntil(FinalReward::Pending);
     assert(hidden_at == row.scoring_deadline);
     Round pending{timed.id, timed.start, *hidden_at, row};
-    pending.row.claim_deadline = later.claim_deadline;
+    pending.row.schedule_expiry = later.schedule_expiry;
     MapView view;
     view.Update(std::span(&pending, 1), {true, 0, true}, now + 2s);
     assert(view.rows.empty() && !pending.Expired(now + 2s) && pending.Expired(now + 1h));
     Observation late{timed.standing, FinalReward::Ready, {}};
     late.Reconcile(pending, timed.start, timed.end, now + 2s, true);
-    assert(late.deadlines.VisibleUntil(late.reward) == later.claim_deadline);
+    assert(late.deadlines.VisibleUntil(late.reward) == later.schedule_expiry);
 
-    Round       live{timed.id, timed.start, *later.claim_deadline, later};
+    Round       live{timed.id, timed.start, *later.schedule_expiry, later};
     Observation uncertain{{}, FinalReward::Unknown, {}};
     uncertain.Reconcile(live, timed.start, timed.end, now + 3s, true);
     assert(uncertain.reward == FinalReward::Ready && uncertain.standing.reached == 3
-           && uncertain.deadlines.claim == later.claim_deadline);
+           && uncertain.deadlines.expiry == later.schedule_expiry);
     Observation collected{timed.standing, FinalReward::Claimed, {}};
     collected.Reconcile(live, timed.start, timed.end, now + 4s, true);
     assert(collected.reward == FinalReward::Claimed && !collected.deadlines.VisibleUntil(collected.reward));
-    live.row.reward = FinalReward::Claimed;
+    // The tab can confirm a claim on the next UTC day without a separate claim notification.
+    auto expired = live;
+    assert(!collected.Retire(expired, timed.end, *later.schedule_expiry));
+    const bool first = collected.Retire(live, timed.end, now + 4s);
+    assert(first && live.row.reward == FinalReward::Claimed);
+    assert(!collected.Retire(live, timed.end, now + 5s));
     for (auto stale : {FinalReward::Unknown, FinalReward::Ready, FinalReward::Pending}) {
       Observation update{{}, stale, {}};
       update.Reconcile(live, timed.start, timed.end, now + 5s, true);
@@ -794,10 +930,10 @@ int main()
     }
     Observation next_round{{}, FinalReward::Pending, {}};
     next_round.Reconcile(live, timed.end, timed.end + 100, now + 5s, true);
-    assert(next_round.reward == FinalReward::Pending && !next_round.deadlines.claim);
+    assert(next_round.reward == FinalReward::Pending && !next_round.deadlines.expiry);
   }
   timed.deadlines.scoring.reset();
-  assert(RemainingSeconds(timed.Row(), now + 2s) == 3598 && RemainingSeconds(timed.Row(), now + 1h) == 0);
+  assert(CountdownFor(timed.Row(), now + 2s).kind == TimerKind::None);
 
   std::vector<Round> rounds{{"later", 1, now + 48h + 1s, {"Later", "50 left", 300}},
                             {"tie1", 1, now + 48h, {"First", "100 left", 200}},

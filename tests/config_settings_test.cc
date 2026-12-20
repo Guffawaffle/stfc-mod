@@ -535,8 +535,13 @@ int main()
               && normal->ui.event_tracker_border && normal->ui.event_tracker_background_opacity == 100
               && normal->ui.event_tracker_soonest_first && normal->ui.event_tracker_days == 0
               && normal->ui.event_tracker_hide_completed && !normal->ui.event_tracker_alliance_task
-              && !normal->diagnostics.event_milestones,
+              && !normal->diagnostics.event_milestones && !normal->diagnostics.event_timers,
           "event progress and group summaries default on while following and logging require opt-in");
+    const auto timers =
+        Config::Parse(toml::table{{"diagnostics", toml::table{{"event_timers", true}}}}, mode_effective, false);
+    Check(timers->diagnostics.event_timers && mode_effective["diagnostics"]["event_timers"].value<bool>() == true
+              && !timers->diagnostics.event_milestones && !timers->ui.show_event_tracker,
+          "timer diagnostics can be enabled independently of event milestones and the tracker display");
     const auto tracking = Config::Parse(
         toml::table{{"ui", toml::table{{"show_event_tracker", true}, {"event_tracker_alliance_task", true}}}},
         mode_effective, false);
@@ -1306,9 +1311,18 @@ int main()
   features.back().frame_ready = false;
   Check(cargo_log->Observe().state.known(), "counter redraws can log without the selected-ship frame sampler");
   features.back().frame_ready = true;
+  auto* timer_log             = Find<BooleanSetting>(catalog, "diagnostics.event_timers");
+  Check(timer_log && !timer_log->Observe().state.known(), "timer logging requires an installed event tracker");
+  Enable("EventTracker");
+  Check(timer_log->Observe().state.reason == UnavailableReason::ParentOff
+            && tracker->SetFromUser(true, tracker->Observe()).outcome == Outcome::AppliedVerified,
+        "enable the HUD tracker before testing its timer logger");
+  features.back().frame_ready = false;
+  Check(!timer_log->Observe().state.known(), "timer logging requires event tracker frame delivery");
+  features.back().frame_ready = true;
   const auto resets = cargo_log_resets;
   for (const char* key : {"graphics.ui_scale_logging", "graphics.officer_preview_logging", "audio.trace_events",
-                          "diagnostics.cargo", "diagnostics.system_buffs"}) {
+                          "diagnostics.cargo", "diagnostics.event_timers", "diagnostics.system_buffs"}) {
     auto* row = Find<BooleanSetting>(catalog, key);
     Check(row && registered.contains(key) && row->default_value() == false
               && row->metadata().timing == ApplyTiming::Live
@@ -1320,6 +1334,10 @@ int main()
               && !std::get<bool>(saved.at(key)),
           "diagnostic changes persist to the existing key and can be turned off");
   }
+  Check(tracker->SetFromUser(false, tracker->Observe()).outcome == Outcome::AppliedVerified
+            && timer_log->Observe().state.reason == UnavailableReason::ParentOff,
+        "timer logging follows the HUD tracker setting");
+  features.pop_back();
   Check(cargo_log_resets == resets + 2, "both cargo logging changes reset the baseline even without a render");
   Check(officer_preview->Observe().state.known() && officer_preview->Observe().state.value == false,
         "qualified officer preview owner exposes an opt-in default");
