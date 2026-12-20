@@ -126,7 +126,7 @@ jobs:
           STFC_WINDOWS_TOOLCHAIN_URL: ${{ vars.STFC_WINDOWS_TOOLCHAIN_URL }}
         run: |
           if ($env:STFC_WINDOWS_TOOLCHAIN_URL) {
-            python scripts/ci-build-retry.py --prefetch -- zig build fetch-toolchains
+            python scripts/ci-build-retry.py --prefetch -- zig build fetch-toolchains --summary all
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             # Zig's native discovery reads the default toolset even inside a pinned developer shell.
@@ -260,7 +260,7 @@ jobs:
         env:
           STFC_WINDOWS_TOOLCHAIN_URL: ${{ vars.STFC_WINDOWS_TOOLCHAIN_URL }}
         run: |
-          python3 scripts/ci-build-retry.py --prefetch -- zig build fetch-toolchains
+          python3 scripts/ci-build-retry.py --prefetch -- zig build fetch-toolchains --summary all
           # The bundled Profiles archive producer needs native Windows XMake/MSVC.
           python3 scripts/ci-build-retry.py --prefetch -- zig build install build-tests \
             -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast -Dtest-optimize=Debug -Dprofiles=false --summary all
