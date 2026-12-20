@@ -81,26 +81,46 @@ inline Result Display(LocaleTextContext* header, LocaleTextContext* first, const
   return {"requested", objectives};
 }
 
-// MissionInfoWidget uses the same single ConfigId for all three daily locales.
-inline Result ShowDaily(EventModel* event, int32_t current, int32_t maximum)
+// MissionInfoWidget and TaskDetailsWidget both format their text with a single ConfigId.
+inline Result ShowTask(EventModel* event, int32_t current, int32_t maximum, LocaleTextContext* name,
+                       LocaleTextContext* description, LocaleTextContext* fallback)
 {
-  auto* locale = event_tracker_cache::DailyLocale();
-  auto* id     = event ? event->Get<"ConfigId", Il2CppString*>() : nullptr;
-  if (!locale || !id)
+  auto* id = event ? event->Get<"ConfigId", Il2CppString*>() : nullptr;
+  if (!id)
     return {"settings"};
-  auto* title = EventLocaleForConfig(locale->Field<"_dailyTitleIdFormat", LocaleTextContext*>(), id);
+  auto* title = EventLocaleForConfig(name, id);
   if (EventTrackerText(title, id).empty())
     return {"title"};
-  auto* detail = EventLocaleForConfig(locale->Field<"_dailyLongDescriptionIdFormat", LocaleTextContext*>(), id);
+  auto* detail = EventLocaleForConfig(description, id);
   auto  body   = EventTrackerText(detail, id);
   if (body.empty()) {
-    detail = EventLocaleForConfig(locale->Field<"_dailyDescriptionIdFormat", LocaleTextContext*>(), id);
+    detail = EventLocaleForConfig(fallback, id);
     body   = EventTrackerText(detail, id);
   }
   if (body.empty())
     return {"description"};
   body += std::format("\n\n{}/{}", current, maximum);
   return Display(title, detail, body, 1);
+}
+
+inline Result ShowDaily(EventModel* event, int32_t current, int32_t maximum)
+{
+  auto* locale = event_tracker_cache::DailyLocale();
+  if (!locale)
+    return {"settings"};
+  return ShowTask(event, current, maximum, locale->Field<"_dailyTitleIdFormat", LocaleTextContext*>(),
+                  locale->Field<"_dailyLongDescriptionIdFormat", LocaleTextContext*>(),
+                  locale->Field<"_dailyDescriptionIdFormat", LocaleTextContext*>());
+}
+
+inline Result ShowAllianceTask(EventModel* task, int32_t current, int32_t maximum)
+{
+  auto* locale = event_tracker_cache::Existing().TournamentLocale();
+  if (!locale)
+    return {"settings"};
+  return ShowTask(task, current, maximum, locale->EventNameLocale(),
+                  locale->Get<"LongDescriptionLocale", LocaleTextContext*>(),
+                  locale->Get<"ShortDescriptionLocale", LocaleTextContext*>());
 }
 
 inline Result Show(const std::string& config, int64_t start, int64_t end, int64_t details_id)
@@ -117,8 +137,8 @@ inline Result Show(const std::string& config, int64_t start, int64_t end, int64_
   const auto count = list->TryCall<"get_Count", int32_t()>();
   if (!count || count.value <= 0)
     return {"no objectives"};
-  auto* locale = cache.manager->Field<"_tournamentLocaleSettings", TournamentLocaleSettings*>();
-  if (!unity::Alive(locale))
+  auto* locale = cache.TournamentLocale();
+  if (!locale)
     return {"settings"};
   auto* header      = locale->Get<"EventObjectivesTooltipTitleContext", LocaleTextContext*>();
   auto* title       = locale->Get<"EventObjectiveTitleContext", LocaleTextContext*>();

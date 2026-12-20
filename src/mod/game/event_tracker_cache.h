@@ -32,6 +32,9 @@ struct AllianceGamesManager : MonoSingleton<AllianceGamesManager> {
   auto ActiveTaskId()
   { return TryCall<"get_ActiveTaskId", int64_t()>(); }
 
+  auto FeatureDisabled()
+  { return TryCall<"IsAllianceGamesFeatureDisabled", bool()>(); }
+
   EventModel* Tournament()
   {
     ITournament* game  = nullptr;
@@ -114,6 +117,12 @@ struct Cache {
   bool OpenDetails(int64_t id)
   { return manager && id && manager->TryCall<"GoToTournamentDetails", void(int64_t)>(id); }
 
+  TournamentLocaleSettings* TournamentLocale()
+  {
+    auto* locale = manager ? manager->Field<"_tournamentLocaleSettings", TournamentLocaleSettings*>() : nullptr;
+    return unity::Alive(locale) ? locale : nullptr;
+  }
+
   LocaleTextContext* TitleTemplate(bool daily)
   {
     if (!manager)
@@ -122,8 +131,8 @@ struct Cache {
       auto* locale = DailyLocale();
       return locale ? locale->Field<"_dailyTitleIdFormat", LocaleTextContext*>() : nullptr;
     }
-    auto* locale = manager->Field<"_tournamentLocaleSettings", TournamentLocaleSettings*>();
-    return unity::Alive(locale) ? locale->EventNameLocale() : nullptr;
+    auto* locale = TournamentLocale();
+    return locale ? locale->EventNameLocale() : nullptr;
   }
 };
 

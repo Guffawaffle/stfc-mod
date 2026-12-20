@@ -1618,6 +1618,19 @@ struct TrackerStartup {
 };
 TrackerStartup tracker_startup;
 
+std::string_view ShowTaskTooltip(EventModel* task, const event_follow::HudRow& row)
+{
+  const auto value   = task->TryCurrentValue();
+  const auto maximum = task->TryMaxValue();
+  if (!value || !maximum)
+    return "progress";
+  const auto standing = event_follow::TaskStanding(value.value, maximum.value);
+  if (!standing || standing->total != row.total)
+    return "progress";
+  const auto show = row.IsDaily() ? event_tooltip::ShowDaily : event_tooltip::ShowAllianceTask;
+  return show(task, standing->reached, standing->total).reason;
+}
+
 // --- Alliance Tournament task ---
 
 struct TrackerAllianceTask {
@@ -1647,6 +1660,40 @@ struct TrackerAllianceTask {
     if (Config::Get().diagnostics.event_milestones && status != value)
       spdlog::info("[EventTracker] Alliance Tournament task={}", value);
     status = value;
+  }
+
+  // The HUD polls the active ID once a second. A replacement task can reuse the old card's
+  // ConfigId, so resolve the registered task again on the click, never the selected tile.
+  static std::string_view Shortcut(const event_follow::HudRow& row, event_follow::RowAction action)
+  {
+    const auto& active = event_tracker_state.map.alliance;
+    const auto  ticks  = hyperthermic_decay_binding::TryServerTicks();
+    if (!active || !ticks || !active->Matches(row, ticks.value))
+      return "round";
+    auto*      manager = event_tracker_cache::AllianceGamesManager::Existing();
+    const auto id      = unity::Alive(manager) ? manager->ActiveTaskId() : il2cpp::CallResult<int64_t>{};
+    if (!id || id.value != row.details_id)
+      return "inactive";
+    auto* task     = manager->RegisteredTask(id.value);
+    auto* schedule = task && event_list::Category(task) == kTaskCategory ? task->Schedule() : nullptr;
+    if (!schedule || task->ConfigId() != row.id)
+      return "task";
+    const auto start = schedule->TryStartTime();
+    const auto end   = schedule->TryEndTime();
+    if (!start || !end || start.value.Ticks() != row.start || end.value.Ticks() != row.end)
+      return "round";
+    if (action == event_follow::RowAction::Scoring)
+      return ShowTaskTooltip(task, row);
+
+    // Open the task board with the same flags as the native tab. Never press a task button.
+    const auto disabled = manager->FeatureDisabled();
+    auto*      sections = Hub::Sections();
+    if (action != event_follow::RowAction::Open || !disabled || disabled.value || !sections)
+      return "unavailable";
+    const auto changing = sections->TryIsSectionChangeInProgress();
+    if (!changing || changing.value)
+      return "busy";
+    return sections->TriggerSectionChange(SectionID::Alliance_Games_TaskList, nullptr) ? "requested" : "unavailable";
   }
 
   // Each score notification carries a borrowed model. A late score cannot select a different task.
@@ -1800,16 +1847,8 @@ std::string_view DailyShortcut(const event_follow::HudRow& row, event_follow::Ro
   auto* goal = CurrentDaily(row);
   if (!goal)
     return "round";
-  if (action == event_follow::RowAction::Scoring) {
-    const auto value   = goal->TryCurrentValue();
-    const auto maximum = goal->TryMaxValue();
-    if (!value || !maximum)
-      return "progress";
-    const auto standing = event_follow::TaskStanding(value.value, maximum.value);
-    if (!standing || standing->total != row.total)
-      return "progress";
-    return event_tooltip::ShowDaily(goal, standing->reached, standing->total).reason;
-  }
+  if (action == event_follow::RowAction::Scoring)
+    return ShowTaskTooltip(goal, row);
   auto* sections = Hub::Sections();
   if (!sections || action != event_follow::RowAction::Open)
     return "section";
@@ -1929,7 +1968,10 @@ void EventTrackerFrame()
   // A dialog may have appeared since the HUD's last layout pass.
   if (!row || !event_tracker_loading::Clear() || CurrentUiScaleContext().group != UiScaleGroup::Hud)
     return;
-  if (row->IsDaily()) {
+  if (row->type == "AT") {
+    const auto result = TrackerAllianceTask::Shortcut(*row, action);
+    spdlog::info("[EventTracker] AT {}={}", action == event_follow::RowAction::Open ? "open" : "tooltip", result);
+  } else if (row->IsDaily()) {
     const auto result = DailyShortcut(*row, action);
     spdlog::info("[EventTracker] daily {}={}", action == event_follow::RowAction::Open ? "open" : "tooltip", result);
   } else if (action == event_follow::RowAction::Open) {

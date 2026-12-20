@@ -899,7 +899,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
   };
   Boolean(catalog, "community_mod.claims", "ui", "event_tracker_alliance_task", "Auto-follow Alliance Tournament task",
           ACCESS(ui, event_tracker_alliance_task), Owner("EventTracker", true), Timing::Live,
-          "Show your active task and its score on the HUD. Starting another task replaces it. "
+          "Show your active task and its score on the HUD. Alt-click (Option-click on Mac) to open Alliance Tasks. "
+          "Ctrl-click (Command-click on Mac) to see the description and progress. Starting another task replaces it. "
           "Browsing tasks and clearing saved follows leave this automatic row alone.",
           {}, UnavailableReason::Retry, tracker_off);
   Choice(
