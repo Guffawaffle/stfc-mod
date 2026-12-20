@@ -582,7 +582,7 @@ void AddConfirmationRow(SettingsSectionDirector* director, SettingsContext* cont
   RetrySettingsCleanup();
 }
 
-constexpr std::string_view kModVersionLabel  = "Mod Version";
+constexpr std::string_view kModVersionLabel  = "Mod Version\n<size=65%>Guffawaffle's Unofficial Fork</size>";
 constexpr std::string_view kGameVersionLabel = "game_settings_option_18";
 
 Il2CppString* ModVersionText(Il2CppObject*, const MethodInfo*)
