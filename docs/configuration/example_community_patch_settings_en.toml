@@ -1252,6 +1252,7 @@ mining_target_opc = false
 officer_sort = true
 
 # Show below-deck officers on scans, battle reports and the ship screen, plus equipped tech on battle reports.
+# Click the Lower Decks row in Manage Ships to open officer assignment.
 lower_decks = true
 
 # List new avatars, frames and player titles first on the avatar selection screen.

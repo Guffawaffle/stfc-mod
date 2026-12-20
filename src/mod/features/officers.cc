@@ -5,8 +5,10 @@
 
 #include "config.h"
 #include "features/features.h"
+#include "features/lower_decks_assignment.h"
 #include "features/ship_officer_layout.h"
 #include "officer_sort_compare.h"
+#include "settings/native_boolean_callback.h"
 
 #include "game/officers.h"
 #include "game/scan.h"
@@ -207,11 +209,12 @@ void DestroyBelowDeckObject(Il2CppObject* object)
     unity::Destroy(object);
 }
 
-il2cpp::GcHandle BelowDeckComponents(unity::GameObject* object, Il2CppReflectionType* component_type)
+il2cpp::GcHandle BelowDeckComponents(unity::GameObject* object, Il2CppReflectionType* component_type,
+                                     bool include_inactive = false)
 {
   if (!unity::Alive(object))
     return {};
-  const auto found = object->TryComponentsInChildren(component_type, false);
+  const auto found = object->TryComponentsInChildren(component_type, include_inactive);
   auto       root  = il2cpp::GcHandle::Strong(found ? found.value : nullptr);
   if (!root || !il2cpp::TryReferenceArray<il2cpp::Object*>(root.Get()))
     return {};
@@ -570,26 +573,29 @@ void MarkBelowDeckTechUnknown(ForbiddenTechSlotWidget* copy, TargetInfoWidget* s
   AddBelowDeckLabel(copy_rect, side, "ModUnknownTech", "?", {0.85f, 0.85f, 0.85f, 1});
 }
 
-// The game's grey padlock, which a locked tech slot shows, looked up among every loaded sprite since no screen need
-// show it. Kept once found; until then, null, and locked seats show their level alone.
+// Look under this screen's two tech slots, including their inactive lock images. A missing sprite leaves the
+// unlock level visible and a later row can supply the icon.
 constexpr std::string_view kBelowDeckLockName = "FT_PadlockGray_Locked";
 il2cpp::GcHandle           below_deck_lock_sprite;
 
-unity::Sprite* BelowDeckLockSprite()
+unity::Sprite* BelowDeckLockSprite(const auto& slots)
 {
   if (auto* kept = below_deck_lock_sprite.Get<unity::Sprite>(); unity::Alive(kept))
     return kept;
-  auto sprites = il2cpp::GcHandle::Strong(unity::FindObjectsOfTypeAll<unity::Sprite>());
-  for (auto* object : il2cpp::Items(sprites.Get<il2cpp::Array<il2cpp::Object*>>()))
-    if (auto* sprite = object ? object->As<unity::Sprite>() : nullptr;
-        unity::Alive(sprite) && il2cpp::ToUtf8(sprite->Get<"name", Il2CppString*>()) == kBelowDeckLockName) {
-      spdlog::info("[LowerDecks] locked seats show the game's '{}'", kBelowDeckLockName);
+  for (il2cpp::Object* slot : slots()) {
+    auto* component = unity::Alive(slot) ? slot->As<unity::Component>() : nullptr;
+    if (!component)
+      continue;
+    auto images = BelowDeckComponents(component->gameObject(), unity::Image::Class::TypeObject(), true);
+    for (auto* object : il2cpp::Items(images.Get<il2cpp::Array<il2cpp::Object*>>())) {
+      auto* image  = object ? object->As<unity::Image>() : nullptr;
+      auto* sprite = unity::Alive(image) ? image->sprite() : nullptr;
+      if (!unity::Alive(sprite) || !il2cpp::Equals(sprite->Get<"name", Il2CppString*>(), kBelowDeckLockName))
+        continue;
       below_deck_lock_sprite = il2cpp::GcHandle::Strong(sprite);
       return sprite;
     }
-  static bool reported = false;
-  if (!std::exchange(reported, true))
-    spdlog::info("[LowerDecks] '{}' has not loaded yet; locked seats show their level", kBelowDeckLockName);
+  }
   return nullptr;
 }
 
@@ -650,7 +656,9 @@ void BindBelowDeckRow(BelowDeckRow& row, TargetInfoWidget* side)
   const auto officers = BelowDeckOfficers(side);
   auto*      bridge   = il2cpp::At(side->bridgeOfficersWidgets(), 0);
   auto*      provider = unity::Alive(bridge) ? bridge->DataProvider() : nullptr;
-  auto*      lock     = std::ranges::any_of(officers, &BelowDeckSeat::locked) ? BelowDeckLockSprite() : nullptr;
+  auto*      lock     = std::ranges::any_of(officers, &BelowDeckSeat::locked)
+                            ? BelowDeckLockSprite([&] { return BelowDeckSlotWidgets(side); })
+                            : nullptr;
   size_t     bound    = 0;
   for (size_t i = 0; i < row.tiles.size() && i < officers.size(); ++i) {
     auto* tile = row.tiles[i].Get<OfficerWidget>();
@@ -709,6 +717,7 @@ struct FleetBelowDeckRow {
 
   il2cpp::GcHandle              widget;
   il2cpp::GcHandle              holder;
+  il2cpp::GcHandle              cover_button;
   std::vector<il2cpp::GcHandle> tiles;
   std::vector<Moved>            moved;
   // A dock can keep the same fleet object and crew when the ship changes.
@@ -731,6 +740,7 @@ struct FleetBelowDeckRow {
   // The row only; what was moved stays, so a new crew does not make the screen jump.
   void ClearOfficers()
   {
+    cover_button.Reset();
     DestroyBelowDeckObject(holder.Get<unity::GameObject>());
     holder.Reset();
     tiles.clear();
@@ -775,6 +785,53 @@ ShipManagementViewController* FleetBelowDeckScreen(FleetOfficersWidget* widget)
     if (controller->fleetOfficersWidget() == widget)
       return controller;
   return nullptr;
+}
+
+void OpenBelowDeckOfficers(Il2CppObject* receiver, const MethodInfo*)
+{
+  if (!receiver || !Config::Get().ui.lower_decks)
+    return;
+  auto bound = [receiver](const FleetBelowDeckRow& row) { return row.placed && row.cover_button.Get() == receiver; };
+  auto row   = std::ranges::find_if(fleet_below_deck_rows, bound);
+  if (row == fleet_below_deck_rows.end() || !row->ship_id)
+    return;
+  // Native getters can rebind the screen. Snapshot the identities before calling
+  // the game and look up the cover again immediately before pressing the button.
+  const auto ship   = row->ship_id;
+  auto       widget = il2cpp::GcHandle::Strong(row->Widget());
+  auto       fleet  = il2cpp::GcHandle::Strong(row->fleet.Get());
+  auto*      view   = widget.Get<FleetOfficersWidget>();
+  if (!fleet || !view || !unity::ActiveAndEnabled(view))
+    return;
+  auto  screen = il2cpp::GcHandle::Strong(FleetBelowDeckScreen(view));
+  auto* owner  = screen.Get<ShipManagementViewController>();
+  if (!owner || !lower_decks::Ready(owner))
+    return;
+  auto* context = owner->Context();
+  lower_decks::PressOfficerButton(context, [&] {
+    return unity::ActiveAndEnabled(static_cast<unity::Button*>(receiver)) && lower_decks::Ready(owner)
+           && owner->Context() == context && owner->fleetOfficersWidget() == view
+           && context->CurrentFleet() == fleet.Get() && view->Context() == fleet.Get()
+           && fleet.Get<FleetPlayerData>()->ShipInstanceId() == ship
+           && Config::Get().ui.lower_decks && std::ranges::any_of(fleet_below_deck_rows, bound);
+  });
+}
+
+void BindBelowDeckButton(FleetBelowDeckRow& row, unity::GameObject* cover, unity::Image* image)
+{
+  static mod_settings::NativeCallback<void> callback;
+  if (!callback.method()
+      && !callback.Initialize(unity::Button::Class::Method<void()>("Press").Info(), OpenBelowDeckOfficers))
+    return;
+  auto  root   = il2cpp::GcHandle::Strong(cover->AddComponent<unity::Button>());
+  auto* button = root.Get<unity::Button>();
+  if (!button || !button->TryCall<"set_targetGraphic">(image)
+      || !button->TryCall<"set_transition", void(int32_t)>(int32_t{0}))
+    return;
+  auto listener = il2cpp::GcHandle::Strong(unity::UnityAction::New(button, il2cpp::Method(callback.method())));
+  auto event    = il2cpp::GcHandle::Strong(button->onClick());
+  if (listener && event && event.Get<unity::ButtonClickedEvent>()->AddListener(listener.Get<unity::UnityAction>()))
+    row.cover_button = il2cpp::GcHandle::Weak(button);
 }
 
 // A rect's corners in `space`: lower left and upper right.
@@ -1031,6 +1088,7 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
   cover_rect->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {0, 0}, {0, 0});
   image->SetColor({0, 0, 0, 0});
   image->SetRaycastTarget(true);
+  BindBelowDeckButton(row, cover.Get<unity::GameObject>(), image);
   cover.Get<unity::GameObject>()->SetActive(true);
   return nullptr;
 }
@@ -1044,7 +1102,8 @@ void BindFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
   auto*      provider = unity::Alive(source) ? source->DataProvider() : nullptr;
   auto*      screen   = FleetBelowDeckScreen(widget);
   const bool locked   = screen && std::ranges::any_of(seats, &BelowDeckSeat::locked);
-  auto*      lock     = locked ? BelowDeckLockSprite() : nullptr;
+  auto       slots    = [screen] { return std::array{screen->forbiddenTechSlot(), screen->chaosTechSlot()}; };
+  auto*      lock     = locked ? BelowDeckLockSprite(slots) : nullptr;
   size_t     bound    = 0;
   for (size_t i = 0; i < row.tiles.size() && i < seats.size(); ++i) {
     auto* tile = row.tiles[i].Get<OfficerWidget>();

@@ -972,7 +972,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Assign the selected ship by double-click or Enter.");
   BOOL("officers", ui, lower_decks, "Below-deck officers and tech", Owner("LowerDecks"), Live,
        "Show below-deck officers on ship screens, scans and battle reports. Reports can show tech recorded in the "
-       "battle. "
+       "battle. Click the Lower Decks row in Manage Ships to open officer assignment. "
        "Reopen the screen to refresh its rows.");
   BOOL("officers", ui, officer_sort, "Below Deck Ability sorting", Owner("OfficerSort"), Restart,
        "Add Below Deck Ability sorting to supported screens.");
