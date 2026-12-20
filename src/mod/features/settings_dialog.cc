@@ -191,10 +191,21 @@ bool BuildModDialog(ShownModDialog& dialog, View* view)
          && Mounted(dialog);
 }
 
-// Put an inert raycast target between the stock backdrop and the panel.
-// Stretch with the canvas so clicks outside the panel never reach Settings.
-bool BlockModDialogBackdrop(ShownModDialog& dialog, unity::Transform* root, unity::Transform* panel)
+// Cover even the stock X before the editor mounts. The first input-ready
+// frame lowers the same shield behind the controls, above the stock backdrop.
+bool BlockModDialogBackdrop(ShownModDialog& dialog, unity::Transform* root)
 {
+  if (!unity::Alive(root))
+    return false;
+  if (dialog.backdrop) {
+    auto* object = dialog.backdrop.Get<unity::GameObject>();
+    auto* shield = unity::Alive(object) ? object->transform() : nullptr;
+    if (!unity::Alive(shield) || shield->parent() != root || !Mounted(dialog))
+      return false;
+    if (shield->GetSiblingIndex() != root->childCount() - 1)
+      shield->SetSiblingIndex(root->childCount() - 1);
+    return Mounted(dialog) && shield->GetSiblingIndex() == root->childCount() - 1;
+  }
   auto* rect   = unity::CreateUiObject("CommunityMod_DialogBackdrop", root, dialog.backdrop);
   auto* object = dialog.backdrop.Get<unity::GameObject>();
   if (!rect || !object || !Mounted(dialog))
@@ -204,12 +215,11 @@ bool BlockModDialogBackdrop(ShownModDialog& dialog, unity::Transform* root, unit
     return false;
   image->SetRaycastTarget(true);
   rect->Place({0.f, 0.f}, {1.f, 1.f}, {.5f, .5f}, {}, {});
-  rect->SetSiblingIndex(panel->GetSiblingIndex());
-  // Start behind the controls. Cover the panel only while input is paused.
-  if (!Mounted(dialog) || rect->GetSiblingIndex() >= panel->GetSiblingIndex())
+  if (!Mounted(dialog))
     return false;
+  dialog.pointer_paused = true;
   object->SetActive(true);
-  return Mounted(dialog);
+  return Mounted(dialog) && rect->GetSiblingIndex() == root->childCount() - 1;
 }
 
 bool FillModDialog(ShownModDialog& dialog, View* view)
@@ -221,7 +231,7 @@ bool FillModDialog(ShownModDialog& dialog, View* view)
     panel = panel->parent();
   if (!panel || !root || !Mounted(dialog))
     return false;
-  if (dialog.content.block_backdrop && !BlockModDialogBackdrop(dialog, root, panel))
+  if (dialog.content.block_backdrop && !BlockModDialogBackdrop(dialog, root))
     return false;
   dialog.panel    = ModDialogPartOf(panel->As<unity::RectTransform>());
   dialog.viewport = ModDialogPartOf(viewport);
@@ -384,9 +394,39 @@ bool PrepareModDialogs()
   return true;
 }
 
+static bool CanOwnDialog(View* view, MessageBoxContext* context)
+{
+  const auto pending = shown_mod_dialog;
+  return !pending || (!pending->content.click && pending->view.Get() == view && pending->context.Get() == context);
+}
+
+static std::shared_ptr<ShownModDialog> AcquireDialog(View* view, MessageBoxContext* context)
+{
+  if (!CanOwnDialog(view, context))
+    return {};
+  if (shown_mod_dialog)
+    return shown_mod_dialog;
+  auto rendered     = std::make_shared<ShownModDialog>();
+  rendered->view    = il2cpp::GcHandle::Strong(view);
+  rendered->context = il2cpp::GcHandle::Strong(context);
+  if (!rendered->view || !rendered->context)
+    return {};
+  shown_mod_dialog = rendered;
+  return rendered;
+}
+
+bool ShieldPendingModDialog(View* view, MessageBoxContext* context)
+{
+  if (std::this_thread::get_id() != dialog_thread || ModSessionSuspended()
+      || !settings_native_dialog::Foreground(view, context))
+    return false;
+  const auto pending = AcquireDialog(view, context);
+  return pending && BlockModDialogBackdrop(*pending, view->transform());
+}
+
 bool ModDialogCanMount(View* view, MessageBoxContext* context)
 {
-  return std::this_thread::get_id() == dialog_thread && !ModSessionSuspended() && !shown_mod_dialog
+  return std::this_thread::get_id() == dialog_thread && !ModSessionSuspended() && CanOwnDialog(view, context)
          && settings_native_dialog::Foreground(view, context) && unity::Alive(view->leftButton())
          && unity::Alive(view->buttonContainer()) && unity::Alive(view->title()) && unity::Alive(view->text())
          && unity::Alive(view->Viewport());
@@ -396,13 +436,10 @@ bool MountModDialog(View* view, MessageBoxContext* context, ModDialog dialog)
 {
   if (dialog.buttons.empty() || !dialog.click || !ModDialogCanMount(view, context))
     return false;
-  auto rendered     = std::make_shared<ShownModDialog>();
-  rendered->view    = il2cpp::GcHandle::Strong(view);
-  rendered->context = il2cpp::GcHandle::Strong(context);
-  if (!rendered->view || !rendered->context)
+  const auto rendered = AcquireDialog(view, context);
+  if (!rendered)
     return false;
   rendered->content = std::move(dialog);
-  shown_mod_dialog  = rendered;
   try {
     if (FillModDialog(*rendered, view) && Mounted(*rendered)) {
       SizeModDialog(*rendered, view);

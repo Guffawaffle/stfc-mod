@@ -448,11 +448,17 @@ void UseOverlay(NativeTextEntryState& state, const std::shared_ptr<PendingEditor
 // If the game recycles it before focus returns, teardown can still identify it.
 void RememberPendingView(NativeTextEntryState& state, const std::shared_ptr<PendingEditor>& pending)
 {
-  if (state.popup.view || state.pending != pending)
+  if (state.pending != pending)
     return;
-  auto view = dialog::FindShowing(state.popup.context.Get<MessageBoxContext>());
-  if (state.pending == pending && !state.popup.view)
-    state.popup.view = std::move(view);
+  auto* context = state.popup.context.Get<MessageBoxContext>();
+  if (!state.popup.view) {
+    auto view = dialog::FindShowing(context);
+    if (state.pending == pending && !state.popup.view)
+      state.popup.view = std::move(view);
+  }
+  if (state.pending == pending && pending->request.tracker && state.popup.view
+      && !ShieldPendingModDialog(state.popup.view.Get<dialog::View>(), context))
+    CloseTextEntry();
 }
 
 void AdvancePendingEditor(NativeTextEntryState& state)
@@ -737,6 +743,8 @@ bool InstallNativeTextEntry()
 
 bool mod_settings::TextEntryActive()
 { return TextEntryThread() && (NativeTextEntry().session.Active() || NativeTextEntry().pending); }
+bool mod_settings::NativePreviewAvailable()
+{ return TextEntryThread() && NativeTextEntry().dialogs_available && TextEntryDelivery(); }
 void mod_settings::CloseTextEntry()
 {
   if (!TextEntryThread())

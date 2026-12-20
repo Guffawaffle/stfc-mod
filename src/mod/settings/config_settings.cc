@@ -539,8 +539,6 @@ namespace
     { return *before.state.value; }
     bool Apply(T value) const
     { return Value() == value || setting.SetFromUser(value, before).outcome == Outcome::AppliedVerified; }
-    bool Reset() const
-    { return Apply(*setting.default_value()); }
   };
 
   // The three editor-only preferences share one Defaults & Help row. Surface failed saves on any of them
@@ -557,10 +555,10 @@ namespace
     auto& tags           = labels.state();
     auto& line           = strip.state();
     action.prepare_reset = [&] {
-      const AppearanceField<int>  types{tags}, timer{line};
-      const AppearanceField<bool> corners{rounded};
-      return PreparedSettingAction{[=] { return types.Current() && timer.Current() && corners.Current(); },
-                                   [=] { return types.Reset() && timer.Reset() && corners.Reset(); }};
+      // Explicit resets must also persist defaults previously applied only for this session.
+      const auto types = PrepareReset(tags), timer = PrepareReset(line), corners = PrepareReset(rounded);
+      return PreparedSettingAction{[=] { return types.current() && timer.current() && corners.current(); },
+                                   [=] { return types.apply() && timer.apply() && corners.apply(); }};
     };
     action.reset = [prepare = action.prepare_reset] {
       auto plan = prepare();
@@ -599,6 +597,8 @@ namespace
   {
     BindAppearanceDefaults(action, labels, strip, rounded);
     action.make_text_entry = [&]() -> std::optional<TextEntryRequest> {
+      if (!NativePreviewAvailable())
+        return {};
       const auto                  visit      = native::CurrentPageVisit();
       const auto                  generation = Config::ActivationGeneration();
       const AppearanceField<int>  layout{style.state()}, palette{skin.state()}, tags{labels.state()}, alpha{opacity};
@@ -1037,7 +1037,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
       },
       Owner("EventTracker", true), Timing::Live,
       "Preview the tracker with sample events. Grouped and Cards support text, badge and stripe labels with any skin. "
-      "Choose Use default here to reset labels, the Cards countdown strip and card corners.",
+      "Cards can show a Line or Band (ui.event_tracker_strip) with Rounded or Square corners "
+      "(ui.event_tracker_rounded). "
+      "Use default resets labels, strip and corners.",
       {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
   auto& tracker_strip = Choice(
       catalog, nullptr, "ui", "event_tracker_strip", "Countdown strip", int(Defaults().ui.event_tracker_strip),
@@ -1061,6 +1063,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
     const auto observed = setting.Observe();
     if (observed.state.reason == UnavailableReason::ParentOff)
       return ActionSetting::Presentation{setting.label(), "Preview", std::string(setting.parent_off_reason()), false};
+    if (observed.state.known() && !NativePreviewAvailable())
+      return ActionSetting::Presentation{setting.label(), "Preview", "Game dialog unavailable", false};
     return ActionSetting::Presentation{setting.label(), "Preview",
                                        observed.state.known() ? tracker_labels.SelectionLabel(*observed.state.value)
                                                               : UnavailableSettingText(observed.state.reason),

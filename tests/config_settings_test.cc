@@ -421,6 +421,9 @@ void CloseTextEntry()
 }
 bool TextEntryActive()
 { return editor.has_value(); }
+static bool preview_available = true;
+bool        NativePreviewAvailable()
+{ return preview_available; }
 #endif
 // The native confirmation backend is independently qualified; this fixture never asks it to access the game.
 BooleanSetting& ForbiddenTechConfirmationSetting()
@@ -1277,6 +1280,11 @@ int main()
           "PhD saves immediately and keeps the layout, opacity and portrait preference");
     {
       const auto preview_saves = save_calls;
+      preview_available        = false;
+      Check(!appearance->Read(0).actionable() && appearance->Read(0).value == "Game dialog unavailable"
+                && !appearance->make_text_entry() && style->state().Observe().state.known(),
+            "missing native dialogs disable only the preview and explain why");
+      preview_available        = true;
       auto       draft         = appearance->make_text_entry();
       Check(appearance->Read(0).actionable() && draft && draft->tracker && draft->native_dialog
                 && !draft->apply_on_enter && draft->title == "Tracker appearance"
@@ -1374,6 +1382,12 @@ int main()
                 && Config::Get().ui.event_tracker_style == original.style
                 && Config::Get().ui.event_tracker_strip == original.strip && Config::Get().ui.event_tracker_rounded,
             "the preview row resets only labels, strip and corners");
+      const auto session_saves = save_calls;
+      appearance->reset();
+      Check(save_calls == session_saves + 3 && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "line"
+                && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "text"
+                && std::get<bool>(saved.at("ui.event_tracker_rounded")),
+            "an explicit reset with saving on writes even defaults already active for this session");
     }
     NativeViewState cards_view(*style, 4);
     cards_view.Bind();
@@ -1781,6 +1795,11 @@ int main()
             && appearance_hits.front()->label == "Tracker appearance"
             && appearance_hits.front()->page == "community_mod.claims",
         "tracker label preferences lead directly to the single appearance preview");
+  for (const auto* term : {"ui.event_tracker_strip", "ui.event_tracker_rounded", "Square", "Band"}) {
+    const auto matches = search.Find(term);
+    Check(std::ranges::count_if(matches, [](const auto* hit) { return hit->key == "ui.event_tracker_labels"; }) == 1,
+          "searching for a card option finds the single appearance row");
+  }
   const auto cards_hits = search.Find("cards");
   Check(std::ranges::any_of(cards_hits, [](const auto* hit) { return hit->key == "ui.event_tracker_style"; }),
         "searching for Cards finds the tracker style control");

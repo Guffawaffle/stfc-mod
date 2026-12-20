@@ -29,11 +29,14 @@ struct TextEntryRequest {
 bool OpenTextEntry(TextEntryRequest request);
 void CloseTextEntry();
 bool TextEntryActive();
+bool NativePreviewAvailable();
 #else
 inline bool OpenTextEntry(TextEntryRequest)
 { return false; }
 inline void CloseTextEntry() {}
 inline bool TextEntryActive()
+{ return false; }
+inline bool NativePreviewAvailable()
 { return false; }
 #endif
 } // namespace mod_settings

@@ -37,6 +37,7 @@ struct ModDialog {
 inline constexpr float kModDialogWidth = 740.0f;
 
 bool PrepareModDialogs();
+bool ShieldPendingModDialog(settings_native_dialog::View* view, MessageBoxContext* context);
 bool ModDialogCanMount(settings_native_dialog::View* view, MessageBoxContext* context);
 bool MountModDialog(settings_native_dialog::View* view, MessageBoxContext* context, ModDialog dialog);
 bool ModDialogMounted();
