@@ -1,0 +1,47 @@
+name: Verify Mac launcher restart and saved diagnostics
+on:
+  push:
+    branches: [diagnostics/rc11-mac-reopen]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'Guffawaffle/stfc-mod'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-26-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify production sources and runner
+        id: inputs
+        run: |
+          set -euo pipefail
+          sw_vers
+          xcrun swiftc --version
+          echo "Testing 5c050a53b52b132f78b664104d5485ffa77d8f88 on $(uname -m)"
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(git hash-object src/launcher/macos/LauncherBuildIdentity.swift)" = ae686ffd234f919f62cd9be7a28985ceae1eb99b
+          test "$(git hash-object src/launcher/macos/LauncherMain.swift)" = 5fa4625b571ec63efccabe8972c8011c18a5531d
+          test "$(git hash-object src/launcher/macos/ModUpdate.swift)" = e31b822c3510fcaaafaad380e3ea0346dd3aeb96
+          test "$(git hash-object tests/launcher_mod_update.swift)" = 6c7159432bca0a16db636cf3e38dacf888b55b00
+      - name: Run native updater regressions
+        run: |
+          set -euo pipefail
+          xcrun swiftc -parse-as-library -D STFC_UPDATE_CHANNEL_SELECTION \
+            src/launcher/macos/LauncherBuildIdentity.swift src/launcher/macos/ModUpdate.swift \
+            tests/launcher_mod_update.swift -o "$RUNNER_TEMP/update-tests"
+          "$RUNNER_TEMP/update-tests"
+      - name: Verify a single replacement after quitting with an attached sheet
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        run: python3 tests/native-reopen.py
