@@ -26,7 +26,7 @@ constexpr float kOfficerCameraMinRadiusScale = .55f;
 constexpr float kOfficerCameraMaxRadiusScale = 1.60f;
 
 struct OfficerPreviewState {
-  il2cpp::GcHandle                  board, model, transform, ui_owner, wheel_provider;
+  il2cpp::GcHandle                  board, model, transform, wheel_provider;
   officer_preview::View             view;
   officer_preview::Gesture          gesture;
   officer_preview::OfficerPreviewUi ui;
@@ -230,7 +230,7 @@ void ApplyOfficerModel()
 void ResetOfficerView(OfficerShowcaseViewController* owner)
 {
   auto& state = OfficerPreview();
-  if (state.ui_owner.Get() != owner || !OfficerStageActive())
+  if (!state.ui_retry.ready() || state.ui.owner() != owner || !OfficerStageActive())
     return;
   state.view          = {};
   state.apply_pending = true;
@@ -268,18 +268,22 @@ void OfficerPreviewFrame()
   }
   const auto ui_now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   state.ui_retry.Tick(ui_now, [&] {
-    auto owner = il2cpp::GcHandle::Strong(unity::FindObject<OfficerShowcaseViewController>());
+    auto* board = state.board.Get<OfficerShowcaseStoryboard>();
+    if (!board)
+      return officer_preview::UiAcquireResult::kNotReady;
+    // The section director binds the same inventory context to the storyboard and its canvas.
+    auto owner = il2cpp::GcHandle::Strong(
+        ScreenManager::RegisteredController<OfficerShowcaseViewController, OfficerInventorySectionContext>(
+            board->inventorySectionContext()));
     if (!owner)
       return officer_preview::UiAcquireResult::kNotReady;
-    const auto result = state.ui.Ensure(owner.Get<OfficerShowcaseViewController>(), ResetOfficerView);
-    if (result == officer_preview::UiAcquireResult::kReady)
-      state.ui_owner = il2cpp::GcHandle::Weak(owner.Get());
-    return result;
+    return state.ui.Ensure(owner.Get<OfficerShowcaseViewController>(), ResetOfficerView);
   });
   const auto focused = unity::Application::Class::TryCall<"get_isFocused", bool()>();
   const auto dialog  = ScreenManager::TryGetTopCanvas(2, true);
   const bool allowed = focused && focused.value && dialog && !dialog.value && !unity::Key::IsInputFocused();
-  state.ui.SetVisible(allowed);
+  // A previous canvas can survive a spawn while the new showcase is still registering.
+  state.ui.SetVisible(allowed && state.ui_retry.ready());
   if (!allowed) {
     state.gesture.Cancel();
     return;
@@ -523,7 +527,6 @@ void ResetOfficerPreview()
   state.board.Reset();
   state.model.Reset();
   state.transform.Reset();
-  state.ui_owner.Reset();
   state.ui.Forget();
   state.rotation_edited = false;
   state.resolve_pending = true;

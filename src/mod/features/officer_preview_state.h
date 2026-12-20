@@ -19,7 +19,10 @@ public:
     ++generation_;
     remaining_ = 8;
     next_      = 0;
+    ready_     = false;
   }
+  bool ready() const
+  { return ready_; }
   template <class Acquire> void Tick(double now, Acquire&& acquire)
   {
     if (!remaining_ || !std::isfinite(now) || now < next_)
@@ -29,13 +32,16 @@ public:
     const auto generation = generation_;
     const auto result     = acquire();
     // Acquisition can synchronously re-arm the state through a reload.
-    if (generation == generation_ && result != UiAcquireResult::kNotReady)
+    if (generation == generation_ && result != UiAcquireResult::kNotReady) {
+      ready_     = result == UiAcquireResult::kReady;
       remaining_ = 0;
+    }
   }
 
 private:
-  double   next_ = 0;
+  double   next_      = 0;
   uint32_t remaining_ = 8, generation_ = 0;
+  bool     ready_ = false;
 };
 
 struct View {

@@ -635,9 +635,11 @@ struct ScreenManager : MonoSingleton<ScreenManager> {
     return false;
   }
 
-  // HUD owners can live on separate registered canvases, outside the top interaction hierarchy.
+  // Owners can live on separate registered canvases, outside the top interaction hierarchy.
+  // Use the expected instance to distinguish visible canvases with the same context type.
   // Read the existing singleton only: Instance may create one during a scene transition.
-  template <typename Controller, typename Context> static Controller* RegisteredController()
+  template <typename Controller, typename Context>
+  static Controller* RegisteredController(const il2cpp::Object* expected_context = nullptr)
   {
     auto* manager = Class::Field<"s_instance", ScreenManager*>();
     if (!unity::Alive(manager))
@@ -663,7 +665,8 @@ struct ScreenManager : MonoSingleton<ScreenManager> {
       if (!canvas_root)
         continue;
       auto* context = canvas->Context();
-      if (!context || !context->Is<Context>() || !canvas->Visible())
+      if (!context || (expected_context && context != expected_context) || !context->Is<Context>()
+          || !canvas->Visible())
         continue;
       auto* object     = canvas->gameObject();
       auto* controller = object ? object->GetComponentInChildren<Controller>() : nullptr;

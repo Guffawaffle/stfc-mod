@@ -1929,8 +1929,10 @@ void OfficerPreviewUiReadiness()
   retry.Tick(11, acquire);
   retry.Tick(20, acquire);
   Check(attempts == 2 && constructions == 1, "preview UI recovers when ready without another spawn, then stops retrying");
+  Check(retry.ready(), "the current showcase can display its controls after acquisition");
 
   retry.Reset();
+  Check(!retry.ready(), "a new spawn invalidates the previous showcase controls before the next lookup");
   attempts = 0;
   ready = false;
   for (int i = 0; i < 20; ++i)
@@ -1950,9 +1952,11 @@ void OfficerPreviewUiReadiness()
   retry.Tick(200, failed);
   retry.Tick(201, failed);
   Check(attempts == 1, "UI construction failure cannot repeatedly allocate retained callback metadata");
+  Check(!retry.ready(), "failed setup leaves preview controls hidden");
 
   retry.Reset();
   retry.Tick(300, [&] { retry.Reset(); return UiAcquireResult::kReady; });
+  Check(!retry.ready(), "a stale acquisition cannot publish controls after a synchronous reload");
   retry.Tick(300, acquire);
   Check(constructions == 3, "reset during acquisition preserves the newly armed preview UI retry");
 }
