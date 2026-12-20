@@ -37,7 +37,7 @@ struct DialogClick {
 struct ShownModDialog {
   ModDialog                                             content;
   il2cpp::GcHandle                                      context, view;
-  bool                                                  filled = false;
+  bool                                                  filled = false, pointer_paused = false;
   ModDialogPart                                         panel, viewport, title;
   float                                                 extra = 0.f, scale = 1.f;
   std::vector<ModDialogLabel>                           texts;
@@ -205,7 +205,7 @@ bool BlockModDialogBackdrop(ShownModDialog& dialog, unity::Transform* root, unit
   image->SetRaycastTarget(true);
   rect->Place({0.f, 0.f}, {1.f, 1.f}, {.5f, .5f}, {}, {});
   rect->SetSiblingIndex(panel->GetSiblingIndex());
-  // Never activate a screen-sized target in front of the controls.
+  // Start behind the controls. Cover the panel only while input is paused.
   if (!Mounted(dialog) || rect->GetSiblingIndex() >= panel->GetSiblingIndex())
     return false;
   object->SetActive(true);
@@ -431,6 +431,31 @@ bool ModDialogMounted()
 {
   const auto rendered = shown_mod_dialog;
   return rendered && rendered->filled && !ModSessionSuspended() && Mounted(*rendered);
+}
+
+// Unity handles the stock X and slider outside our button callbacks. Let the
+// backdrop swallow the click that restores focus, including its release.
+bool PauseModDialogPointer(bool paused)
+{
+  const auto dialog = shown_mod_dialog;
+  if (!dialog || !dialog->filled || !dialog->backdrop)
+    return false;
+  if (dialog->pointer_paused == paused)
+    return true;
+  auto* object = dialog->backdrop.Get<unity::GameObject>();
+  auto* panel  = dialog->panel.rect.Get<unity::RectTransform>();
+  if (!Mounted(*dialog) || !unity::Alive(object) || !unity::Alive(panel))
+    return false;
+  auto* shield = object->transform();
+  auto* root   = panel->parent();
+  if (!unity::Alive(shield) || !unity::Alive(root) || shield->parent() != root)
+    return false;
+  // Moving the last child back to the panel's current index inserts it just before the panel.
+  shield->SetSiblingIndex(paused ? root->childCount() - 1 : panel->GetSiblingIndex());
+  if (!Mounted(*dialog) || (shield->GetSiblingIndex() > panel->GetSiblingIndex()) != paused)
+    return false;
+  dialog->pointer_paused = paused;
+  return true;
 }
 
 void ModDialogFrame()

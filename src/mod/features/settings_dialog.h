@@ -40,6 +40,7 @@ bool PrepareModDialogs();
 bool ModDialogCanMount(settings_native_dialog::View* view, MessageBoxContext* context);
 bool MountModDialog(settings_native_dialog::View* view, MessageBoxContext* context, ModDialog dialog);
 bool ModDialogMounted();
+bool PauseModDialogPointer(bool paused);
 void UnmountModDialog();
 void ModDialogFrame();
 void SetModDialogHeight(float height);

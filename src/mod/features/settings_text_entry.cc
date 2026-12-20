@@ -444,6 +444,17 @@ void UseOverlay(NativeTextEntryState& state, const std::shared_ptr<PendingEditor
   spdlog::warn("[NativeSettingsTextEntry] game controls unavailable, using the fallback editor");
   pending->use_overlay = true;
 }
+// Remember the exact stock view even when a screenshot interrupts opening.
+// If the game recycles it before focus returns, teardown can still identify it.
+void RememberPendingView(NativeTextEntryState& state, const std::shared_ptr<PendingEditor>& pending)
+{
+  if (state.popup.view || state.pending != pending)
+    return;
+  auto view = dialog::FindShowing(state.popup.context.Get<MessageBoxContext>());
+  if (state.pending == pending && !state.popup.view)
+    state.popup.view = std::move(view);
+}
+
 void AdvancePendingEditor(NativeTextEntryState& state)
 {
   auto  pending = state.pending;
@@ -463,8 +474,7 @@ void AdvancePendingEditor(NativeTextEntryState& state)
                         pending->request))
       CloseTextEntry();
   } else {
-    if (!state.popup.view)
-      state.popup.view = dialog::FindShowing(context);
+    RememberPendingView(state, pending);
     if (state.pending != pending)
       return;
     auto* view = state.popup.view.Get<dialog::View>();
@@ -599,6 +609,7 @@ void NativeTextEntryFrame()
         // A screenshot can take focus while the game is still loading the box.
         Shortcut::PauseCapture(state.capture);
         state.dialog_deadline = Clock::now() + kDialogWait;
+        RememberPendingView(state, pending);
       } else {
         CloseTextEntry();
       }
@@ -615,7 +626,19 @@ void NativeTextEntryFrame()
     const auto session      = state.session_token;
     const auto shortcut     = state.session.Request()->shortcut;
     const bool keep_on_blur = KeepTextEntryOnBlur(*state.session.Request(), TextEntryStage::Active);
-    if (!unity::Application::isFocused()) {
+    const bool tracker      = state.session.Request()->tracker != nullptr;
+    const bool focused      = unity::Application::isFocused();
+    if (tracker) {
+      const bool blocked = !focused || !Shortcut::CaptureReady(state.capture);
+      const bool ok      = PauseModDialogPointer(blocked);
+      if (!state.session.Current(session))
+        return;
+      if (!ok) {
+        CloseTextEntry();
+        return;
+      }
+    }
+    if (!focused) {
       if (!keep_on_blur) {
         CloseTextEntry();
       } else {
