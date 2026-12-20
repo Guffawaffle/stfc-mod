@@ -471,7 +471,7 @@ private:
                             : type == "SMS"                            ? colors_.solo
                             : type == "AMS" || type == "TICKET"        ? colors_.alliance
                                                                        : colors_.other;
-      const auto label    = detailed ? Description(type) : grouped && !line.group.first ? std::string_view{} : type;
+      const auto label    = detailed ? Description(type) : grouped && !line.group.first ? std::string_view{""} : type;
       if (!line.type.Write(label, color) || !line.title.Write(row.title, quasel ? colors_.count : white))
         return false;
       // Measure localized titles once, after activation, never on a clock tick.
@@ -768,7 +768,8 @@ private:
         || !image->TryCall<"set_sprite", void(unity::Sprite*)>(sprite))
       return;
     const float size = style_ == Style::kDetailed ? 100.f : style_ == Style::kSlim ? 62.f : 80.f;
-    const float side = count == 1 ? Arrange(style_, false, false).height + 2 * kPadding : size;
+    // A single Grouped row can lose its clock while its reward is still visible.
+    const float side = count == 1 ? Arrange(style_, false, false, 0, false).height + 2 * kPadding : size;
     rect->Place({0, 1}, {0, 1}, {1, 1}, {side, side}, {4, 0});
     owner->SetActive(true);
   }
