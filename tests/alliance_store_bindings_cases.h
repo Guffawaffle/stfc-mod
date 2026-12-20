@@ -55,7 +55,7 @@ struct StoreFixtureArray {
   Il2CppObject        header;
   Il2CppArrayBounds*  bounds = nullptr;
   il2cpp_array_size_t size   = 1;
-  Il2CppObject*       items[1]{};
+  Il2CppObject*       items[2]{};
 };
 
 StoreFixtureTrigger store_test_plain{}, store_test_action{};
@@ -398,7 +398,7 @@ void InstallStoreResearchCatalogFixture()
   StoreTestBuildingMaterials(cost);
 }
 
-ResearchUpdate ReconcileStoreTooltip(StoreInventoryTooltip* tooltip, StoreInventoryTooltip*& donor,
+ResearchUpdate ReconcileStoreTooltip(StoreInventoryTooltip* tooltip, StoreDonor& donor,
                                      store_game::Roots& roots)
 {
   store_game::ResearchChecks checks{alliance_research_index};
@@ -495,9 +495,11 @@ StoreInventoryTooltip* StoreTestPoolTooltip(unity::Transform* self, Il2CppReflec
           "pooled card lookup retains the native include-inactive contract");
   return reinterpret_cast<StoreInventoryTooltip*>(&store_test_widget);
 }
+int store_test_template_reads = 0;
 il2cpp::ArrayObject* StoreTestTemplates(Il2CppReflectionType*, const MethodInfo*)
 {
-  store_test_templates.size = store_test_donor_available ? 1 : 0;
+  ++store_test_template_reads;
+  store_test_templates.size = store_test_donor_available ? 2 : 0;
   return reinterpret_cast<il2cpp::ArrayObject*>(&store_test_templates);
 }
 AllianceStoreCurrencies* StoreTestCurrencies(AllianceStoreContext*, const MethodInfo*)
@@ -640,7 +642,8 @@ void AllianceStoreNativeCases(std::string_view mode)
   store_test_donor.locale                       = reinterpret_cast<StoreActionLocale*>(&store_test_locale);
   store_test_donor.settings                     = reinterpret_cast<StoreActionLocales*>(&store_test_settings);
   store_test_templates.header.klass             = &templates.klass;
-  store_test_templates.items[0]                 = &store_test_donor.header;
+  store_test_templates.items[0]                 = &store_test_widget.header;
+  store_test_templates.items[1]                 = &store_test_donor.header;
 
   AddMethod(widget, "get_Context", reinterpret_cast<void*>(&StoreTestContext), T(item), {});
   AddMethod(widget, "GetComponent", reinterpret_cast<void*>(&StoreTestPlain), T(plain), {T(type_class)});
@@ -701,7 +704,7 @@ void AllianceStoreNativeCases(std::string_view mode)
   const auto        before  = warp_roots.size();
   auto*             view    = reinterpret_cast<AllianceStoreScroller*>(&store_test_source);
   auto*             tooltip = reinterpret_cast<StoreInventoryTooltip*>(&store_test_widget);
-  auto*             donor   = reinterpret_cast<StoreInventoryTooltip*>(&store_test_donor);
+  StoreDonor        donor   = reinterpret_cast<StoreInventoryTooltip*>(&store_test_donor);
   store_game::Roots roots;
   QueueStore(view, true);
   if (mode == "store-research-bad-id") {
@@ -764,6 +767,25 @@ void AllianceStoreNativeCases(std::string_view mode)
           "a notice-only tooltip restores without needing an action owner");
   Config::Get().ui.show_alliance_games_research = true;
   store_test_eligible                           = true;
+  {
+    const auto before_reads = store_test_template_reads;
+    StoreDonor missing;
+    store_test_donor_available = false;
+    Require(ReconcileStoreTooltip(tooltip, missing, roots) == ResearchUpdate::Unavailable
+                && ReconcileStoreTooltip(tooltip, missing, roots) == ResearchUpdate::Unavailable
+                && store_test_template_reads == before_reads + 1 && !store_test_adds,
+            "an unavailable native template costs one lookup across a store pass");
+    store_test_donor_available = true;
+    store_game::Roots retry, warm, stale;
+    Require(StoreTemplate(retry) == *donor && StoreTemplate(warm) == *donor
+                && store_test_template_reads == before_reads + 2,
+            "a new pass can recover and later passes reuse the live native template");
+    auto* search = std::exchange(store_test_donor.search, nullptr);
+    Require(!StoreTemplate(stale) && store_test_template_reads == before_reads + 3
+                && !alliance_store_work.native_template,
+            "a pooled template that lost its search action is forgotten");
+    store_test_donor.search = search;
+  }
   warp_root_failure                             = true;
   Require(ReconcileStoreTooltip(tooltip, donor, roots) == ResearchUpdate::Unavailable && !store_test_adds,
           "failed strong custody prevents all component changes");
@@ -786,6 +808,13 @@ void AllianceStoreNativeCases(std::string_view mode)
   Require(first == ResearchUpdate::Upgraded && store_test_adds == 1 && store_test_seen_resource == 9007199254740993LL
               && !store_test_plain.enabled && store_test_action.enabled,
           "actual typed consumer upgrades once with exact Int64 resource identity and native eligibility");
+  {
+    const auto before_reads = store_test_template_reads;
+    store_game::Roots cold, warm;
+    Require(StoreTemplate(cold) == *donor && StoreTemplate(warm) == *donor
+                && store_test_template_reads == before_reads + 1,
+            "discovery skips our upgraded card and reuses the following native template");
+  }
   store_test_eligibility_throws = true;
   Require(
       ReconcileStoreTooltip(tooltip, donor, roots) == ResearchUpdate::Unavailable && !store_test_widget.action
@@ -1006,7 +1035,7 @@ void AllianceStoreNativeCases(std::string_view mode)
               && store_test_plain.enabled == research_native_enabled && !store_test_action.enabled
               && store_test_eligibility_calls == eligibility_before_off,
           "idle live-off restores complete native tooltip state while inactive and prunes safely through reentry");
-  StoreInventoryTooltip* missing_donor   = nullptr;
+  StoreDonor missing_donor;
   const auto             adds_before_off = store_test_adds, setups_before_off = store_test_setups;
   Require(ReconcileStoreTooltip(tooltip, missing_donor, roots) == ResearchUpdate::Unchanged
               && store_test_eligibility_calls == eligibility_before_off && store_test_adds == adds_before_off
@@ -1073,8 +1102,23 @@ void AllianceStoreNativeCases(std::string_view mode)
   AllianceStoreFrame();
   Require(store_test_pool_reads == pool_before_missing_donor + 4 && !store_test_widget.action,
           "a permanently missing donor cannot trigger repeated idle pool scans");
-  store_test_donor_available = true;
-  research                   = false;
+  QueueStore(view, false);
+  alliance_store_work.due = {};
+  AllianceStoreFrame();
+  Require(alliance_store_work.research_pending && !store_test_widget.action,
+          "an ordinary bind with no donor schedules a research-only retry");
+  const auto waiting_reads = store_test_pool_reads;
+  alliance_store_work.research_due = {};
+  AllianceStoreFrame();
+  Require(alliance_store_work.research_pending && store_test_pool_reads == waiting_reads,
+          "a template-only retry does not walk the pool again while the donor is still absent");
+  store_test_donor_available       = true;
+  alliance_store_work.research_due = {};
+  AllianceStoreFrame();
+  Require(!alliance_store_work.research_pending && owned->bound && store_test_widget.action
+              && store_test_currency == currency_before_on && store_test_notifications == notifications_before_on,
+          "a late donor upgrades the current pool without rebinding or refreshing currency and layout");
+  research = false;
   AllianceStoreFrame();
   research = true;
   AllianceStoreFrame();
