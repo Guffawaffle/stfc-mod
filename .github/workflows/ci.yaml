@@ -100,14 +100,14 @@ jobs:
           }
       - name: Restore Windows Profiles packages
         id: xmake_cache
-        if: steps.xmake_cache_path.outputs.toolchain != ''
+        if: needs.scope.outputs.mode == 'native' && steps.xmake_cache_path.outputs.toolchain != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.xmake_cache_path.outputs.path }}
           key: stfc-profiles-xmake-v1-${{ runner.arch }}-${{ env.XMAKE_VERSION }}-${{ steps.xmake_cache_path.outputs.toolchain }}-${{ hashFiles('build.zig.zon', 'zig/profiles.zig') }}
       - name: Report restored Windows Profiles packages
         id: xmake_size
-        if: steps.xmake_cache.outputs.cache-primary-key != ''
+        if: needs.scope.outputs.mode == 'native' && steps.xmake_cache.outputs.cache-primary-key != ''
         shell: pwsh
         env:
           CACHE_PATH: ${{ steps.xmake_cache_path.outputs.path }}
@@ -226,7 +226,7 @@ jobs:
           path: profiles-windows
           if-no-files-found: error
       - name: Report and save Windows Profiles packages
-        if: steps.xmake_cache.outputs.cache-primary-key != ''
+        if: needs.scope.outputs.mode == 'native' && steps.xmake_cache.outputs.cache-primary-key != ''
         uses: ./.github/actions/save-bounded-build-cache
         with:
           path: ${{ steps.xmake_cache_path.outputs.path }}
