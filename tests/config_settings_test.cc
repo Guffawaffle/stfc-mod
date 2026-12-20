@@ -1314,6 +1314,9 @@ int main()
   auto* timer_log             = Find<BooleanSetting>(catalog, "diagnostics.event_timers");
   Check(timer_log && !timer_log->Observe().state.known(), "timer logging requires an installed event tracker");
   Enable("EventTracker");
+  Check(timer_log->Observe().state.reason == UnavailableReason::ParentOff
+            && tracker->SetFromUser(true, tracker->Observe()).outcome == Outcome::AppliedVerified,
+        "enable the HUD tracker before testing its timer logger");
   features.back().frame_ready = false;
   Check(!timer_log->Observe().state.known(), "timer logging requires event tracker frame delivery");
   features.back().frame_ready = true;
@@ -1331,6 +1334,9 @@ int main()
               && !std::get<bool>(saved.at(key)),
           "diagnostic changes persist to the existing key and can be turned off");
   }
+  Check(tracker->SetFromUser(false, tracker->Observe()).outcome == Outcome::AppliedVerified
+            && timer_log->Observe().state.reason == UnavailableReason::ParentOff,
+        "timer logging follows the HUD tracker setting");
   features.pop_back();
   Check(cargo_log_resets == resets + 2, "both cargo logging changes reset the baseline even without a render");
   Check(officer_preview->Observe().state.known() && officer_preview->Observe().state.value == false,

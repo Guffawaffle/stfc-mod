@@ -35,6 +35,11 @@ static void CheckLastSeen()
     assert(!ActiveMilestoneSighting(category, 10, 20, 15));
   assert(ActiveMilestoneSighting(0, 10, 20, 10) && ActiveMilestoneSighting(6, 10, 20, 19));
   assert(!ActiveMilestoneSighting(0, 10, 20, 9) && !ActiveMilestoneSighting(0, 10, 20, 20));
+  // A nested card without a title can date a pick, unless a newer occurrence already owns the row.
+  prior.id = "active";
+  assert(!NeedsUnboundSighting(seen, {&prior, 1}, "active", 2, later));
+  assert(NeedsUnboundSighting(seen, {}, "active", 2, later) && ActiveMilestoneSighting(0, 2, 20, 15));
+  assert(seen.Observe("active", later));
   assert(!seen.Observe("daily:goal", launch));
   assert(seen.Sync({"archived", "daily:goal", "pass"}, later, false));
   assert(!seen.dates.contains("active") && seen.dates.at("archived").day == launch);

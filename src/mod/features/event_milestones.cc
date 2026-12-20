@@ -698,15 +698,18 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
     tracker.InvalidateRounds();
     return true;
   }
-  const bool unbound = !card && found == tracker.events.end();
-  if (unbound
+  // A score or a nested card whose title is still loading can date a pick without creating a blank HUD row.
+  const bool unbound       = found == tracker.events.end();
+  const auto title         = unbound && card ? card->EventTitle() : std::string{};
+  const bool sighting_only = unbound && title.empty();
+  if (sighting_only
       && !event_follow::NeedsUnboundSighting(tracker.last_seen, tracker.events, id, start.value.Ticks(),
                                              event_follow::Today()))
     return false;
 
   const auto joined   = schedule->TryJoined();
   const auto eligible = event->TryScoringMilestones();
-  if (!joined || !eligible)
+  if (!joined || !eligible || (sighting_only && (!joined.value || !eligible.value)))
     return false;
   const auto standing = ReadTrackedStanding(event);
   if (!standing)
@@ -717,10 +720,8 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   if (!now || !end || now.value <= 0)
     return false;
   const auto category = event_list::Category(event);
-  if (unbound) {
-    // A score without a title can date a saved pick without creating a HUD row.
-    if (joined.value && eligible.value
-        && event_follow::ActiveMilestoneSighting(category, start.value.Ticks(), end.value.Ticks(), now.value))
+  if (sighting_only) {
+    if (event_follow::ActiveMilestoneSighting(category, start.value.Ticks(), end.value.Ticks(), now.value))
       tracker.Seen(id);
     return false;
   }
@@ -753,9 +754,6 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
 
   // A completed task is a valid manual pick while its round is active. Ignore Results and stale cards.
   if (!tracker.Wants(id) && (!joined.value || !deadlines.scoring || !tracker.CanAdd()))
-    return false;
-  const auto title = card->EventTitle();
-  if (title.empty())
     return false;
   const auto type = CardTrackLabel(event, category);
   auto row = event_follow::MakeRow(std::string(event_follow::DisplayTitle(title, type)), type,
