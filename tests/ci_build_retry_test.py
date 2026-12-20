@@ -242,17 +242,49 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(summary.describe(), "1/1 target compile steps cached, mods cached in 15ms")
 
     def test_summary_only_counts_this_build_tree_and_omits_private_names(self):
-        snapshot = """8 7 85.5 /toolchain/clang
-                      6 1 1.5 zig
-                      9 1 45.0 swiftc
-                      7 6 20.0 build
-                      10 7 6.0 /Users/runner/private name
-                      11 6 12.0 clang
+        snapshot = """8 7 85.5 0:53.20 /toolchain/clang
+                      6 1 1.5 00:00:01 zig
+                      9 1 45.0 00:10:00 swiftc
+                      7 6 20.0 00:00:20 build
+                      10 7 6.0 0:04.80 /Users/runner/private name
+                      11 6 12.0 00:00:08 clang
                       malformed line"""
         summarize = API["summarize_tools"]
-        self.assertEqual(summarize(snapshot, 6),
-                         " | build x1, clang x2, other x1, zig x1 | combined CPU 125.0%")
-        self.assertEqual(summarize(snapshot, 70), "")
+        clocks = {}
+        self.assertEqual(summarize(snapshot, 6, clocks),
+                         " | build x1, clang x2, other x1, zig x1 | combined CPU 125.0% | live processes +87.0 CPU seconds")
+        self.assertIn("+0.0 CPU seconds", summarize(snapshot, 6, clocks))
+        self.assertIn("+65.0 CPU seconds", summarize(snapshot.replace("0:53.20", "1:58.20"), 6, clocks))
+        self.assertEqual(summarize(snapshot, 70, clocks), "")
+        self.assertEqual(API["cpu_seconds"]("1-01:02:03"), 90123)
+        self.assertIsNone(API["cpu_seconds"]("?"))
+
+    def test_cache_heartbeat_counts_top_level_entries_only(self):
+        count = API["output_entries"]
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ZIG_LOCAL_CACHE_DIR=directory):
+            self.assertEqual(count(), 0)
+            target = Path(directory) / "o" / "first"
+            target.mkdir(parents=True)
+            (target / "private-file").touch()
+            (target.parent / "second").mkdir()
+            self.assertEqual(count(), 2)
+            with patch.object(os, "scandir", side_effect=PermissionError):
+                self.assertIsNone(count())
+        with patch.dict(os.environ, ZIG_LOCAL_CACHE_DIR=""):
+            self.assertIsNone(count())
+
+    def test_slow_fetch_announces_wait_without_extending_deadline(self):
+        class Fetch(FixtureProcess):
+            def wait(self, timeout):
+                if not hasattr(self, "waited"):
+                    self.waited = True
+                    raise subprocess.TimeoutExpired("zig", timeout)
+                return self.status
+
+        notes = io.StringIO()
+        with patch.object(API["time"], "monotonic", side_effect=[100, 100, 160]):
+            self.assertEqual(API["wait_for_fetch"](Fetch(b"", 0), 120, notes), 0)
+        self.assertIn("still fetching Zig dependencies (60s of 120s", notes.getvalue())
 
     def test_prefetch_failure_reports_exit_without_starting_build(self):
         notes = io.StringIO()

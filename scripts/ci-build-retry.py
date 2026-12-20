@@ -104,57 +104,94 @@ class CompileSummary:
         return ", ".join(parts)
 
 
-def summarize_tools(snapshot, root):
+def cpu_seconds(clock):
+    # BSD ps shows fractional seconds, Linux ps can prefix a day count.
+    match = re.fullmatch(r"(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)", clock)
+    if not match:
+        return None
+    days, hours, minutes, seconds = match.groups("0")
+    return ((int(days) * 24 + int(hours)) * 60 + int(minutes)) * 60 + float(seconds)
+
+
+def summarize_tools(snapshot, root, previous):
     """Summarize only the running build tree. Never print paths, arguments or unknown names."""
     children, processes = {}, {}
     for row in snapshot.splitlines():
-        fields = row.split(None, 3)
-        if len(fields) != 4:
+        fields = row.split(None, 4)
+        if len(fields) != 5:
             continue
-        pid, parent, cpu, name = fields
+        pid, parent, cpu, clock, name = fields
         if not (pid.isdecimal() and parent.isdecimal() and re.fullmatch(r"\d+(?:\.\d+)?", cpu)):
             continue
         children.setdefault(int(parent), []).append(int(pid))
-        processes[int(pid)] = (os.path.basename(name), float(cpu))
+        processes[int(pid)] = (os.path.basename(name), float(cpu), cpu_seconds(clock))
     if root not in processes:
         return ""
     pending, counts, total = [root], {}, 0.0
+    current, advanced = {}, 0.0
     while pending:
         pid = pending.pop()
         if pid not in processes:
             continue
-        name, cpu = processes.pop(pid)
+        name, cpu, seconds = processes.pop(pid)
+        # All sampled descendants were started by this invocation. Short-lived
+        # children that exit between snapshots are not included in this delta.
+        if seconds is not None:
+            current[pid] = seconds
+            advanced += max(0.0, seconds - previous.get(pid, 0.0))
         if name not in BUILD_TOOLS:
             name = "other"
         counts[name] = counts.get(name, 0) + 1
         total += cpu
         pending.extend(children.get(pid, ()))
     tools = ", ".join(f"{name} x{count}" for name, count in sorted(counts.items()))
-    return f" | {tools} | combined CPU {total:.1f}%"
+    previous.clear()
+    previous.update(current)
+    delta = f" | live processes +{advanced:.1f} CPU seconds" if current else ""
+    return f" | {tools} | combined CPU {total:.1f}%{delta}"
 
 
-def tool_activity(pid):
+def tool_activity(pid, previous):
     if os.name != "posix":
         return ""
     try:
         # Request executable names only. One bounded sample per minute.
         name = "ucomm" if sys.platform == "darwin" else "comm"
         snapshot = subprocess.check_output(
-            ["/bin/ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pcpu=", "-o", name + "="],
+            ["/bin/ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pcpu=", "-o", "time=", "-o", name + "="],
             stderr=subprocess.DEVNULL,
             env={**os.environ, "LC_ALL": "C"}, timeout=3, text=True, errors="replace",
         )
-        return summarize_tools(snapshot, pid)
+        return summarize_tools(snapshot, pid, previous)
     except (OSError, subprocess.SubprocessError, ValueError):
         return ""
 
 
+def output_entries():
+    # Count only the top level of Zig's output cache, never walk the cache tree here.
+    cache = os.environ.get("ZIG_LOCAL_CACHE_DIR")
+    if not cache:
+        return None
+    try:
+        with os.scandir(os.path.join(cache, "o")) as entries:
+            return sum(1 for _ in entries)
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+
+
 def report_progress(child, done, notes, phase, start):
     # The main thread still owns the child's output, exit status and cancellation.
+    clocks, entries = {}, output_entries()
     while not done.wait(PROGRESS_INTERVAL):
         if child.poll() is not None:
             return
-        activity = tool_activity(child.pid)
+        activity = tool_activity(child.pid, clocks)
+        now = output_entries()
+        if now is not None and entries is not None:
+            activity += f" | output cache entries {now:,} ({now - entries:+,})"
+        entries = now
         if done.is_set() or child.poll() is not None:
             return
         if not note(notes, f"{phase} running for {time.monotonic() - start:.0f}s{activity}"):
@@ -215,10 +252,15 @@ def stop_fetch(child):
     return None
 
 
-def wait_for_fetch(child, timeout):
+def wait_for_fetch(child, timeout, notes):
     deadline = time.monotonic() + timeout
+    next_report = PROGRESS_INTERVAL
     # Short waits let Python handle cancellation promptly on Windows.
     while (remaining := deadline - time.monotonic()) > 0:
+        if timeout - remaining >= next_report:
+            note(notes, f"still fetching Zig dependencies "
+                        f"({timeout - remaining:.0f}s of {timeout:g}s allowed this attempt).")
+            next_report += PROGRESS_INTERVAL
         try:
             return child.wait(timeout=min(remaining, 0.25))
         except subprocess.TimeoutExpired:
@@ -229,7 +271,7 @@ def wait_for_fetch(child, timeout):
     raise subprocess.TimeoutExpired(child.args, timeout)
 
 
-def fetch_attempt(command, popen, output, diagnostics, timeout):
+def fetch_attempt(command, popen, output, diagnostics, timeout, notes=None):
     # A descendant holding an output pipe open cannot extend the attempt deadline.
     # Keep the fetch diagnostics on disk and replay them as soon as the attempt finishes.
     with tempfile.TemporaryFile() as capture:
@@ -240,7 +282,7 @@ def fetch_attempt(command, popen, output, diagnostics, timeout):
         child = popen(command, stdout=capture, stderr=subprocess.STDOUT, **group)
         timed_out = False
         try:
-            status = wait_for_fetch(child, timeout)
+            status = wait_for_fetch(child, timeout, notes)
         except subprocess.TimeoutExpired:
             status = stop_fetch(child)
             if status is None:
@@ -263,7 +305,7 @@ def run(command, *, timeout=None, popen=subprocess.Popen, sleep=time.sleep, outp
         if timeout is None:
             status, timed_out = stream_attempt(command, popen, output, diagnostics), False
         else:
-            status, timed_out = fetch_attempt(command, popen, output, diagnostics, timeout)
+            status, timed_out = fetch_attempt(command, popen, output, diagnostics, timeout, notes)
         if timed_out:
             note(notes, f"Zig dependency fetch timed out after {timeout:g}s.")
         # Negative statuses are POSIX signals; 128+ includes shell cancellation
