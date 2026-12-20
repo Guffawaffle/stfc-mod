@@ -13,6 +13,8 @@ namespace
 {
 float ui_scale_fixture_dpi           = 1.0f;
 int   ui_scale_fixture_dpi_refreshes = 0, ui_scale_fixture_cursor_sets = 0;
+bool  ui_scale_selector_tracking = true;
+int   ui_scale_selector_scans    = 0;
 float UiScaleFixtureDpi(bool refresh = false)
 {
   ui_scale_fixture_dpi_refreshes += refresh;
@@ -28,6 +30,9 @@ HCURSOR UiScaleFixtureSetCursor(HCURSOR)
 }
 #endif
 } // namespace
+
+bool FleetMeshSelectorTrackingAvailable()
+{ return ui_scale_selector_tracking; }
 
 // The top-level shortcut fixture already defines these exports as sinks.
 // Compile this feature's actual definitions under private fixture names.
@@ -79,6 +84,7 @@ struct UiScaleSelectorObject {
   Il2CppObject       header;
   unity::GameObject* object = nullptr;
   FleetPipMesh*      pip    = nullptr;
+  unity::GameObject* owner  = nullptr;
 };
 struct UiScaleScreenObject {
   Il2CppObject         header;
@@ -170,7 +176,10 @@ struct UiScaleScrollerArray {
 };
 UiScaleScrollerArray               ui_scale_selectors;
 il2cpp::Array<FleetMeshSelector*>* UiScaleFindSelectors(Il2CppReflectionType*, const MethodInfo*)
-{ return reinterpret_cast<il2cpp::Array<FleetMeshSelector*>*>(&ui_scale_selectors); }
+{
+  ++ui_scale_selector_scans;
+  return reinterpret_cast<il2cpp::Array<FleetMeshSelector*>*>(&ui_scale_selectors);
+}
 struct UiScaleVector2Box {
   Il2CppObject   header;
   unity::Vector2 value{};
@@ -255,6 +264,8 @@ il2cpp::ArrayObject* UiScaleScrollerChildren(unity::GameObject* object, Il2CppRe
 }
 unity::GameObject* UiScaleCanvasGameObject(unity::Component* canvas, const MethodInfo*)
 {
+  if (canvas->Is<FleetMeshSelector>())
+    return reinterpret_cast<UiScaleSelectorObject*>(canvas)->owner;
   if (canvas->Is<unity::CanvasScaler>())
     return reinterpret_cast<UiScaleScalerObject*>(canvas)->object;
   return reinterpret_cast<UiScaleCanvasObject*>(canvas)->object;
@@ -393,7 +404,7 @@ void UiScaleNativeCases(std::string_view mode)
   auto&       rect_transform_class = Define("UnityEngine", "RectTransform", IL2CPP_TYPE_CLASS, &transform_class);
   auto&       vector2_class  = Define("UnityEngine", "Vector2", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(unity::Vector2));
   auto&       rect_class     = Define("UnityEngine", "Rect", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(unity::Rect));
-  auto&       selector_class = Define("Digit.Prime.Navigation", "FleetMeshSelector", IL2CPP_TYPE_CLASS, &object_class);
+  auto& selector_class = Define("Digit.Prime.Navigation", "FleetMeshSelector", IL2CPP_TYPE_CLASS, &component_class);
   auto&       pip_owner      = Define("Digit.Prime.Navigation", "FleetPipSelector", IL2CPP_TYPE_CLASS, &object_class);
   auto&       pip_base       = Define("Digit.Prime.Navigation", "AbstractEntityMesh", IL2CPP_TYPE_CLASS, &object_class);
   auto&       pip_class      = Define("", "FleetMesh", IL2CPP_TYPE_CLASS, &pip_base);
@@ -648,7 +659,12 @@ void UiScaleNativeCases(std::string_view mode)
   UiScaleGameObject      triangle_object{{&game_object_class.klass}, reinterpret_cast<unity::Transform*>(&triangle)};
   UiScaleGameObject replacement_object{{&game_object_class.klass}, reinterpret_cast<unity::Transform*>(&replacement)};
   UiScalePipObject  pip{{&pip_class.klass}, reinterpret_cast<unity::GameObject*>(&triangle_object)};
+  UiScalePipObject  stale_pip{{&pip_class.klass}, reinterpret_cast<unity::GameObject*>(&replacement_object)};
+  no_object_selector.pip          = reinterpret_cast<FleetPipMesh*>(&stale_pip);
   selector.pip                    = reinterpret_cast<FleetPipMesh*>(&pip);
+  selector.owner                  = reinterpret_cast<unity::GameObject*>(&no_transform);
+  auto& tracked_selectors         = fleet_native_widgets[&selector_class.klass];
+  tracked_selectors               = {&selector.header, &no_object_selector.header};
   ui_scale_selectors.header.klass = &scene_objects.klass;
   ui_scale_selectors.values[0]    = &selector.header;
   const auto select_pip           = [&] {
@@ -675,10 +691,13 @@ void UiScaleNativeCases(std::string_view mode)
   visual_dead_object                        = &triangle_object.header;
   select_pip();
   Require(triangle.writes == 0 && ship_icon_scales.empty(), "destroyed pip wrappers are ignored");
-  visual_dead_object = nullptr;
+  visual_dead_object = &no_object_selector.header;
   ShipIconScaleFrame();
-  Require(UiScaleNear(triangle.scale, {4, 6, 8}) && model.writes == writes,
-          "live icon edits resize existing pips only");
+  visual_dead_object = nullptr;
+  Require(UiScaleNear(triangle.scale, {4, 6, 8}) && model.writes == writes && replacement.writes == 0
+              && ui_scale_selector_scans == 0,
+          "first enable resizes only live tracked pips without searching the scene");
+  tracked_selectors = {&selector.header};
   select_pip();
   Require(triangle.writes == 1, "reselecting a pooled pip does not compound its size");
   pip.object = reinterpret_cast<unity::GameObject*>(&replacement_object);
@@ -694,17 +713,41 @@ void UiScaleNativeCases(std::string_view mode)
           "reselection also restores a modified pip at native icon size");
   ShipIconScaleFrame();
   Require(UiScaleNear(triangle.scale, {2, 3, 4}) && UiScaleNear(replacement.scale, triangle.scale)
-              && model.writes == writes && ship_icon_scales.empty(),
+              && model.writes == writes && ship_icon_scales.empty() && ui_scale_selector_scans == 0,
           "reset restores both authored pip sizes and releases the weak handles independently of the hull");
+  visual_active                             = false;
+  Config::Get().graphics.ui_scale_ship_icon = 2.0f;
+  ShipIconScaleFrame();
+  visual_active = true;
+  Require(ship_icon_scales.empty() && ui_scale_selector_scans == 0,
+          "inactive tracked selectors are skipped without a scene search");
+  Config::Get().graphics.ui_scale_ship_icon = 1.0f;
+  ShipIconScaleFrame();
+  tracked_selectors.clear();
+  Config::Get().graphics.ui_scale_ship_icon = 2.0f;
+  ShipIconScaleFrame();
+  Require(ship_icon_scales.empty() && ui_scale_selector_scans == 0,
+          "a healthy empty selector registry needs no scene search");
+  Config::Get().graphics.ui_scale_ship_icon = 1.0f;
+  ShipIconScaleFrame();
+  ui_scale_selector_tracking           = false;
   const auto original_step             = Config::Get().graphics.ui_scale_step;
   Config::Get().graphics.ui_scale_step = .25f;
   UiScaleConsumerAdjustShipIcon(true);
   Require(Config::Get().graphics.ui_scale_ship_icon == 1.25f && UiScaleNear(replacement.scale, {2.5f, 3.75f, 5})
-              && model.writes == writes,
-          "the icon shortcut applies the configured step to loaded icons only");
+              && model.writes == writes && ui_scale_selector_scans == 1,
+          "the icon shortcut falls back to one scene search when tracking is unavailable");
   UiScaleConsumerAdjustShipIcon(false);
-  Require(Config::Get().graphics.ui_scale_ship_icon == 1.0f && UiScaleNear(replacement.scale, {2, 3, 4}),
+  Require(Config::Get().graphics.ui_scale_ship_icon == 1.0f && UiScaleNear(replacement.scale, {2, 3, 4})
+              && ui_scale_selector_scans == 1,
           "one reverse icon shortcut step restores native size");
+  ui_scale_selector_tracking = true;
+  tracked_selectors          = {&selector.header};
+  selector.owner             = nullptr;
+  UiScaleConsumerAdjustShipIcon(true);
+  Require(UiScaleNear(replacement.scale, {2.5f, 3.75f, 5}) && ui_scale_selector_scans == 2,
+          "an unknown selector hierarchy falls back to the active scene set");
+  UiScaleConsumerAdjustShipIcon(false);
   Config::Get().graphics.ui_scale_step = original_step;
 
   {

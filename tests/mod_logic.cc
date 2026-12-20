@@ -1328,6 +1328,20 @@ void StreamerPrivacySettings()
 
 void AllianceDiplomacyIcons()
 {
+  using diplomacy::BadgeText;
+  auto kind = [](std::u16string_view text) { return diplomacy::ClassifyBadgeText(text.data(), text.size()); };
+  Check(kind(u"Fleet \u21e0") == BadgeText::None && kind(u"<color=#b580ff>") == BadgeText::None
+            && kind(u"<color=#ff8080>Enemy</color>") == BadgeText::None
+            && kind(u"<sprite=\"STFC_DIPLOMACY") == BadgeText::None,
+        "Ordinary text and truncated tags stay outside diplomacy refreshes");
+  for (char16_t glyph : std::u16string_view(u"\u21e0\u21de\u21b7\u21b6\u21b8\u21df"))
+    Check(kind(std::u16string(u"<b>Tag</b> <color=#b580ff>") + glyph) == BadgeText::Native,
+          "All six native glyphs are observed before enabling custom icons");
+  Check(kind(u"<color=#ff8080>\u21df Ennemi</color>") == BadgeText::Native
+            && kind(u"<color=#b580ff>\u21e0</color> <sprite=\"STFC_DIPLOMACY_GALAXY\" index=5 tint=0>")
+                   == BadgeText::Sprite,
+        "Observe translated legends and clear old sprites even in mixed labels");
+
   // Picker order in the prefab follows the enum, while the texture follows the legend.
   constexpr std::array<size_t, 6> tiles{5, 1, 0, 4, 3, 2};
   for (size_t i = 0; i < tiles.size(); ++i)

@@ -30,12 +30,15 @@ struct TechNativeVector {
 };
 TechNativeVector tech_native_vector;
 Il2CppObject     tech_native_object;
+Il2CppObject     tech_native_target;
 Il2CppObject*    tech_native_dead  = nullptr;
 int              tech_native_scans = 0;
 bool             TechNativeAlive(Il2CppObject* object, const MethodInfo*)
 { return object && object != tech_native_dead; }
 unity::GameObject* TechNativeObject(il2cpp::Object*, const MethodInfo*)
 { return reinterpret_cast<unity::GameObject*>(&tech_native_object); }
+il2cpp::Object* TechNativeTarget(Selector*, const MethodInfo*)
+{ return reinterpret_cast<il2cpp::Object*>(&tech_native_target); }
 il2cpp::ArrayObject* TechNativeFind(Il2CppReflectionType*, const MethodInfo*)
 {
   ++tech_native_scans;
@@ -49,6 +52,7 @@ void ShipTechNativeCases()
   auto& tile     = Define("Digit.Prime.Ships", "ShipTileWidget", IL2CPP_TYPE_CLASS, &component_class);
   auto& slot     = Define("Digit.Prime.ForbiddenTechs", "ForbiddenTechSlotWidget", IL2CPP_TYPE_CLASS, &component_class);
   auto& selector = Define("Digit.Client.UI", "ImageSelector", IL2CPP_TYPE_CLASS, &component_class);
+  auto& image    = Define("UnityEngine.UI", "Image", IL2CPP_TYPE_CLASS, &component_class);
   auto& resources                  = Define("UnityEngine", "Resources", IL2CPP_TYPE_CLASS, &object_class);
   auto& vector                     = Define("UnityEngine", "Object[]", IL2CPP_TYPE_SZARRAY, &array_class);
   vector.klass.byval_arg.data.type = T(unity_object_class);
@@ -62,6 +66,7 @@ void ShipTechNativeCases()
              static_cast<int32_t>(offsetof(TechNativeOwner, slots) + sizeof(void*) * index));
   AddField(slot, "_tokenImage", selector, offsetof(TechNativeSlot, image));
   AddField(tile, "_shipImage", selector, offsetof(TechNativeTile, image));
+  AddMethod(selector, "get_Target", reinterpret_cast<void*>(&TechNativeTarget), T(image), {});
   auto& game_object = AddMethod(component_class, "get_gameObject", reinterpret_cast<void*>(&TechNativeObject),
                                 T(game_object_class), {});
   AddProperty(component_class, "gameObject", &game_object);
@@ -78,13 +83,27 @@ void ShipTechNativeCases()
   TechNativeOwner native_owner{{&owner.klass}};
   TechNativeTile  native_tile{{&tile.klass}, reinterpret_cast<Selector*>(&fallback)};
   tech_native_object.klass        = &game_object_class.klass;
+  tech_native_target.klass        = &image.klass;
   tech_native_vector.header.klass = &vector.klass;
   tech_native_vector.items[0]     = &native_slot.header;
   auto*      view                 = reinterpret_cast<ShipTileWidget*>(&native_tile);
   auto*      selection            = reinterpret_cast<ShipManagementViewContext*>(&first_context);
   const auto now                  = std::chrono::steady_clock::time_point{};
   auto&      state                = ShipTech();
-  state.donor_retry               = {};
+  Require(TechDonor(view, selection, now) == native_tile.image && tech_native_scans == 0 && warp_roots.empty(),
+          "first open without a tracked slot uses the tile image even when a global token is available");
+  native_tile.image = reinterpret_cast<Selector*>(&late);
+  Require(TechDonor(view, selection, now) == native_tile.image && tech_native_scans == 0 && warp_roots.empty(),
+          "a recycled tile uses its replacement selector and never caches the prior ship image");
+  tech_native_dead = &tech_native_target;
+  Require(TechDonor(view, selection, now) == native_slot.image && tech_native_scans == 1,
+          "a destroyed image target still admits the first resource fallback during the owner retry window");
+  state.donor.Reset();
+  state.donor_context.Reset();
+  state.donor_retry = state.fallback_retry = {};
+  tech_native_scans                        = 0;
+  tech_native_dead                         = nullptr;
+  native_tile.image                        = reinterpret_cast<Selector*>(&fallback);
   for (size_t index = 0; index < std::size(fields); ++index) {
     for (auto& value : native_owner.slots)
       value = nullptr;
@@ -103,14 +122,16 @@ void ShipTechNativeCases()
   Require(TechDonor(view, selection, now + std::chrono::seconds(1)) == reinterpret_cast<Selector*>(&fallback),
           "dead donor falls back to native ship art during the retry window");
   Require(tech_native_scans == 0, "unavailable donor does not scan repeatedly during binding");
+  native_tile.image           = nullptr;
   tech_native_vector.items[0] = nullptr;
   (void)TechDonor(view, selection, now + std::chrono::seconds(5));
   for (int i = 6; i < 30; ++i)
     (void)TechDonor(view, selection, now + std::chrono::seconds(i));
   Require(tech_native_scans == 1, "global fallback is attempted at most once in the same selection context");
-  auto* other = reinterpret_cast<ShipManagementViewContext*>(&second_context);
-  (void)TechDonor(view, other, now + std::chrono::seconds(30));
-  Require(tech_native_scans == 2, "a new selection context admits one fresh fallback");
+  auto* other       = reinterpret_cast<ShipManagementViewContext*>(&second_context);
+  native_tile.image = reinterpret_cast<Selector*>(&primary);
+  Require(!TechDonor(view, other, now + std::chrono::seconds(30)) && tech_native_scans == 2,
+          "a destroyed selector stays unavailable and a new selection context admits one fresh fallback");
   native_slot.image                  = reinterpret_cast<Selector*>(&late);
   fleet_native_widgets[&owner.klass] = {&native_owner.header};
   Require(TechDonor(view, other, now + std::chrono::seconds(35)) == reinterpret_cast<Selector*>(&late)
@@ -120,10 +141,18 @@ void ShipTechNativeCases()
   state.donor_context.Reset();
   fleet_native_widgets.clear();
   warp_root_failure = true;
+  native_tile.image = reinterpret_cast<Selector*>(&fallback);
   Require(TechDonor(view, selection, now + std::chrono::seconds(40)) == reinterpret_cast<Selector*>(&fallback)
               && tech_native_scans == 2,
           "failed context custody never starts an unowned global lookup");
+  native_tile.image = nullptr;
+  Require(!TechDonor(view, selection, now + std::chrono::seconds(40)) && tech_native_scans == 2,
+          "a missing ship image cannot trigger a resource lookup without context custody");
   warp_root_failure = false;
+  weak_root_refusal = [](Il2CppObject*) { return true; };
+  Require(!TechDonor(view, selection, now + std::chrono::seconds(45)) && tech_native_scans == 2,
+          "failed weak selection identity prevents a resource lookup");
+  weak_root_refusal = nullptr;
   tech_native_dead  = nullptr;
   Require(warp_roots.empty(), "donor operations release temporary and retained handles on retirement");
   std::cout << "Ship-tech production donor policy and owned serialized sources passed\n";

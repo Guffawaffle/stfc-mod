@@ -30,6 +30,31 @@ inline constexpr auto MarkerFor(AllianceDiplomacyStatus status)
 
 using Tags = std::array<std::string, kMarkers.size()>;
 
+inline constexpr std::string_view kBadgeTagStart = "<sprite=\"STFC_DIPLOMACY_";
+enum class BadgeText { None, Native, Sprite };
+
+// Both native labels and translated legends put the glyph immediately after its color tag.
+// Look only at rich-text starts. Plain TMP updates should never touch the widget registry.
+template <typename Char> BadgeText ClassifyBadgeText(const Char* text, size_t length)
+{
+  constexpr size_t              glyph   = kMarkers.front().native_token.find('>') + 1;
+  constexpr std::u16string_view symbols = u"\u21e0\u21de\u21b7\u21b6\u21b8\u21df";
+  if (length <= glyph)
+    return BadgeText::None;
+  const auto* end    = text + length;
+  auto        result = BadgeText::None;
+  while ((text = std::find(text, end - glyph, u'<')) != end - glyph) {
+    if (text[1] == u'c' && text[glyph - 1] == u'>' && symbols.contains(static_cast<char16_t>(text[glyph])))
+      result = BadgeText::Native;
+    // A mixed label still needs stale sprites removed when returning to native icons.
+    if (text[1] == u's' && static_cast<size_t>(end - text) >= kBadgeTagStart.size()
+        && std::equal(kBadgeTagStart.begin(), kBadgeTagStart.end(), text))
+      return BadgeText::Sprite;
+    ++text;
+  }
+  return result;
+}
+
 // In alliances.diplomacy_subtitle each color span covers both a symbol and its translated name.
 // Keep the opening color tag with the symbol so a swap never consumes the name or the closing tag.
 inline Tags LegendTokens(const Tags* sprites = nullptr)
