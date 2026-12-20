@@ -20,6 +20,9 @@ inline Day Today()
 struct SeenDate {
   Day  day;
   bool baseline = false; // A first-launch estimate must never replace an actual date in another session.
+
+  bool Due(Day today) const
+  { return day < today || (day == today && baseline); }
 };
 
 struct LastSeen {
@@ -41,7 +44,7 @@ struct LastSeen {
   {
     const auto it = dates.find(id);
     // Another session may have seeded yesterday's date while our launch-day estimate was queued.
-    if (it == dates.end() || it->second.day > today || (it->second.day == today && !it->second.baseline))
+    if (it == dates.end() || !it->second.Due(today))
       return false;
     it->second = {today};
     return true;

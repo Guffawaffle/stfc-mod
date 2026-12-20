@@ -190,6 +190,25 @@ struct Round {
   { return expires <= now && (!row.schedule_expiry || *row.schedule_expiry <= now); }
 };
 
+inline constexpr int32_t kAllianceTaskCategory = 19; // EventCategories.AllianceGameTask
+
+// Daily goals use a separate key. Chest tracks and automatic Alliance Tasks do not have saved picks.
+inline bool ActiveMilestoneSighting(int32_t category, int64_t start, int64_t end, int64_t now)
+{
+  return category >= 0 && category != 1 && category != 2 && category != kAllianceTaskCategory && start > 0
+         && start <= now && now < end;
+}
+
+// A score can arrive after startup stopped looking. Only validate an unbound model if it can
+// advance a saved pick. A delayed notification from an older round must never do that.
+inline bool NeedsUnboundSighting(const LastSeen& seen, std::span<const Round> rounds, const std::string& id,
+                                 int64_t start, Day today)
+{
+  const auto date = seen.dates.find(id);
+  return date != seen.dates.end() && date->second.Due(today)
+         && std::ranges::none_of(rounds, [&](const Round& r) { return r.id == id && r.start > start; });
+}
+
 // Diagnostics only. Compare native deadlines, never the continuously changing seconds left.
 // Wake at scoring end even when there is no new score or schedule notification.
 struct TimerLog {
@@ -339,6 +358,20 @@ struct Observation {
   event_milestones::Standing standing;
   FinalReward                reward;
   Deadlines                  deadlines;
+
+  // A late score or claim can retire a round between refreshes. Keep a complete sample for diagnostics.
+  void Retire(Round& round, int64_t end, Clock::time_point now) const
+  {
+    round.expires              = now;
+    round.reading              = deadlines.reading;
+    round.row.end              = end;
+    round.row.scoring_deadline = deadlines.scoring;
+    round.row.schedule_expiry  = deadlines.expiry;
+    round.row.reward           = reward;
+    round.row.reached          = standing.reached;
+    round.row.total            = standing.total;
+    round.row.points_to_next   = standing.points_to_next;
+  }
 
   // Both card and drawer reads can be older than a score or claim notification for the same round.
   void Reconcile(const Round& previous, int64_t start, int64_t end, Clock::time_point now, bool expiry_unavailable)

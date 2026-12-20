@@ -578,16 +578,13 @@ struct EventTracker {
     }
   }
 
-  void Retire(const std::string& id, int64_t start, FinalReward reward, const event_follow::Deadlines& deadlines)
+  void Retire(const std::string& id, int64_t start, int64_t end, const event_follow::Observation& observation)
   {
     for (auto& event : events) {
       if (event.id != id || event.start != start)
         continue;
       // Hide immediately. Late notifications still need this exact occurrence until schedule expiry.
-      event.expires             = EventClock::now();
-      event.row.reward          = reward;
-      event.row.schedule_expiry = deadlines.expiry;
-      event.reading             = deadlines.reading;
+      observation.Retire(event, end, EventClock::now());
       InvalidateRounds();
       return;
     }
@@ -679,14 +676,16 @@ std::string_view CardTrackLabel(EventModel* event, int32_t category)
 bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool requested = false)
 {
   auto& tracker = event_tracker_state;
-  if (!event || (!card && tracker.events.empty()))
+  if (!event)
+    return false;
+  const auto id = event->ConfigId();
+  if (id.empty() || (!card && !tracker.Wants(id)))
     return false;
   auto* schedule = event->Schedule();
   if (!schedule)
     return false;
-  const auto id    = event->ConfigId();
   const auto start = schedule->TryStartTime();
-  if (id.empty() || !start || start.value.Ticks() <= 0)
+  if (!start || start.value.Ticks() <= 0)
     return false;
 
   tracker.Expire();
@@ -699,7 +698,10 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
     tracker.InvalidateRounds();
     return true;
   }
-  if (!card && found == tracker.events.end())
+  const bool unbound = !card && found == tracker.events.end();
+  if (unbound
+      && !event_follow::NeedsUnboundSighting(tracker.last_seen, tracker.events, id, start.value.Ticks(),
+                                             event_follow::Today()))
     return false;
 
   const auto joined   = schedule->TryJoined();
@@ -714,16 +716,23 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   const auto end     = schedule->TryEndTime();
   if (!now || !end || now.value <= 0)
     return false;
-  const auto category   = event_list::Category(event);
+  const auto category = event_list::Category(event);
+  if (unbound) {
+    // A score without a title can date a saved pick without creating a HUD row.
+    if (joined.value && eligible.value
+        && event_follow::ActiveMilestoneSighting(category, start.value.Ticks(), end.value.Ticks(), now.value))
+      tracker.Seen(id);
+    return false;
+  }
   const auto details_id = DetailsId(event, category);
   if (found != tracker.events.end() && found->ConflictsWith(start.value.Ticks(), details_id))
     return false;
-  const auto [progress, reward, deadlines] =
-      TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(), now.value, current,
-                         found != tracker.events.end() ? &*found : nullptr);
+  const auto observation = TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(),
+                                              now.value, current, found != tracker.events.end() ? &*found : nullptr);
+  const auto& [progress, reward, deadlines] = observation;
   const auto expires = deadlines.VisibleUntil(reward);
   if (!expires || !eligible.value || (!joined.value && reward != FinalReward::Ready)) {
-    tracker.Retire(id, start.value.Ticks(), reward, deadlines);
+    tracker.Retire(id, start.value.Ticks(), end.value.Ticks(), observation);
     return false;
   }
   if (found != tracker.events.end()) {
@@ -1023,7 +1032,10 @@ bool UpdateDaily(EventModel* event, LocaleTextContext* title_template = nullptr,
     return round.id == id && round.start == start.value.Ticks() && round.daily_event.has_value();
   });
   const bool known = found != tracker.events.end();
-  if (!known && !title_template)
+  const bool unbound = !known && !title_template;
+  if (unbound
+      && !event_follow::NeedsUnboundSighting(tracker.last_seen, tracker.events, id, start.value.Ticks(),
+                                             event_follow::Today()))
     return false;
   const auto current = event->TryCurrentValue();
   const auto maximum = event->TryMaxValue();
@@ -1035,14 +1047,23 @@ bool UpdateDaily(EventModel* event, LocaleTextContext* title_template = nullptr,
   const auto standing = event_follow::TaskStanding(current.value, maximum.value);
   if (!standing || (known && (found->daily_event != key.value || found->row.total != standing->total)))
     return false;
+  if (unbound) {
+    if (event_list::Category(event) == 1)
+      tracker.Seen(id);
+    return false;
+  }
   // A recycled widget can carry an older score after a final notification.
   if (known
       && (found->row.reward == FinalReward::Claimed
-          || (found->row.reward == FinalReward::Ready && standing->reached < found->row.reached)))
+          || (found->row.reward == FinalReward::Ready && standing->reached < found->row.reached))) {
+    tracker.Seen(id);
     return true;
+  }
   auto title = known ? found->row.title : EventTrackerTitle(title_template, event);
-  if (title.empty())
+  if (title.empty()) {
+    tracker.Seen(id);
     return false;
+  }
   const bool pending = known && found->daily_requested;
   const auto prior   = known ? found->row.reward : FinalReward::Pending;
   const auto reward  = event_follow::DailyReward(standing->reached == standing->total, ready.value,
@@ -1259,21 +1280,22 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       ++preview.unavailable;
       return;
     }
-    const auto [progress, reward, deadlines] =
-        TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(), now.value, current,
-                           prior != events.end() ? &*prior : nullptr);
+    const auto observation = TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(),
+                                                now.value, current, prior != events.end() ? &*prior : nullptr);
+    const auto& [progress, reward, deadlines] = observation;
     const bool complete = progress.reached == progress.total;
     const auto expires  = deadlines.VisibleUntil(reward);
     if (!expires || (!joined.value && reward != FinalReward::Ready)) {
       // This tab may be the first evidence of a claim after scoring closed. Never retire a newer occurrence.
       if (reward == FinalReward::Claimed) {
-        event_tracker_state.Retire(id, start.value.Ticks(), reward, deadlines);
+        event_tracker_state.Retire(id, start.value.Ticks(), end.value.Ticks(), observation);
         retired.emplace_back(id, start.value.Ticks());
       }
       return;
     }
     auto title = EventTrackerTitle(source, event);
     if (title.empty()) {
+      event_tracker_state.Seen(id);
       ++names_missing;
       ++preview.unavailable;
       return;
@@ -1484,7 +1506,7 @@ struct EventsTab {
 auto& events_tab = *new EventsTab;
 
 // A saved ID is a preference. Only the game's current model can supply a tracked round.
-// Do not refresh, join, claim, or persist anything while restoring.
+// Only last-seen dates may change during restore. Never refresh, join or claim.
 struct TrackerStartup {
   event_tracker_startup::Gate gate;
   EventClock::time_point      began{};
@@ -1522,16 +1544,12 @@ struct TrackerStartup {
       return;
     }
     const auto category = event_list::Category(event);
-    if (event->ConfigId() != config || category < 0 || category == 2 || daily != event->DailyGoal()
-        || daily != (category == 1)) {
+    if (event->ConfigId() != config || category < 0 || category == 2 || category == event_follow::kAllianceTaskCategory
+        || daily != event->DailyGoal() || daily != (category == 1)) {
       ++counts.invalid;
       return;
     }
     auto* locale = retry ? nullptr : cache.TitleTemplate(daily);
-    if (!retry && !locale) {
-      ++counts.names;
-      return;
-    }
     if (daily) {
       if (UpdateDaily(event, locale))
         ++counts.daily;
@@ -1591,8 +1609,9 @@ struct TrackerStartup {
       }
       return;
     }
-    auto title = EventTrackerTitle(locale, event);
+    auto title = locale ? EventTrackerTitle(locale, event) : std::string{};
     if (title.empty()) {
+      tracker.Seen(saved);
       ++counts.names;
       return;
     }
@@ -1678,7 +1697,6 @@ TrackerStartup tracker_startup;
 // --- Alliance Tournament task ---
 
 struct TrackerAllianceTask {
-  static constexpr int32_t kTaskCategory = 19; // EventCategories.AllianceGameTask
   EventClock::time_point   next{};
   bool                     refresh = true;
   std::string_view         status;
@@ -1710,7 +1728,7 @@ struct TrackerAllianceTask {
   void ObserveScore(EventModel* event)
   {
     auto& map = event_tracker_state.map;
-    if (!map.alliance || event_list::Category(event) != kTaskCategory)
+    if (!map.alliance || event_list::Category(event) != event_follow::kAllianceTaskCategory)
       return;
     const auto id = event->TryEventId();
     if (!id || id.value != map.alliance->event_id)
@@ -1764,7 +1782,8 @@ struct TrackerAllianceTask {
       return;
     refresh        = false;
     auto* task     = manager->RegisteredTask(id.value);
-    auto* schedule = task && event_list::Category(task) == kTaskCategory ? task->Schedule() : nullptr;
+    auto* schedule =
+        task && event_list::Category(task) == event_follow::kAllianceTaskCategory ? task->Schedule() : nullptr;
     if (!schedule) {
       map.ClearAllianceTask();
       next = now + std::chrono::seconds(5);
@@ -2072,7 +2091,7 @@ void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, Milesto
       return;
     }
   }
-  const bool tracking = config.ui.show_event_tracker && !event_tracker_state.events.empty();
+  const bool tracking = config.ui.show_event_tracker && !event_tracker_state.choices.ids.empty();
   if (!config.ui.show_event_bucket_summaries && !tracking)
     return;
   auto* bucket = _this->EventsBucket();
@@ -2118,7 +2137,7 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
   if (std::this_thread::get_id() != milestone_game_thread || ModSessionSuspended())
     return;
   const auto& config   = Config::Get();
-  const bool  tracking = config.ui.show_event_tracker && !event_tracker_state.events.empty();
+  const bool  tracking = config.ui.show_event_tracker && !event_tracker_state.choices.ids.empty();
   const bool  alliance = config.ui.show_event_tracker && config.ui.event_tracker_alliance_task
                          && event_tracker_state.map.alliance.has_value();
   if (!tracking && !alliance && !config.diagnostics.event_milestones)
@@ -2177,7 +2196,7 @@ void TournamentsEventContainer_AddToClaimableTournamentReward_Hook(auto original
 {
   original(_this, tournament);
   if (std::this_thread::get_id() != milestone_game_thread || ModSessionSuspended()
-      || !Config::Get().ui.show_event_tracker || event_tracker_state.events.empty())
+      || !Config::Get().ui.show_event_tracker || event_tracker_state.choices.ids.empty())
     return;
   auto* event = tournament ? tournament->As<EventModel>() : nullptr;
   if (event && event->DailyGoal())

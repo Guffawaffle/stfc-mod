@@ -21,7 +21,20 @@ static void CheckLastSeen()
   assert(!seen.Observe("unfollowed", later));
   assert(seen.Observe("active", launch)); // Confirm the estimate even if a different launch won the initial write.
   assert(!seen.Observe("active", launch));
+  // A delayed score can still date a saved pick after the startup cache checks have stopped.
+  assert(NeedsUnboundSighting(seen, {}, "daily:goal", 2, later));
+  Round prior{"daily:goal", 1, {}};
+  assert(NeedsUnboundSighting(seen, {&prior, 1}, "daily:goal", 2, later));
+  assert(NeedsUnboundSighting(seen, {&prior, 1}, "active", 2, later));
+  assert(!NeedsUnboundSighting(seen, {}, "unfollowed", 2, later));
+  prior.start = 3;
+  assert(!NeedsUnboundSighting(seen, {&prior, 1}, "daily:goal", 2, later));
   assert(seen.Observe("daily:goal", later));
+  assert(!NeedsUnboundSighting(seen, {}, "daily:goal", 2, later));
+  for (const auto category : {-1, 1, 2, 19})
+    assert(!ActiveMilestoneSighting(category, 10, 20, 15));
+  assert(ActiveMilestoneSighting(0, 10, 20, 10) && ActiveMilestoneSighting(6, 10, 20, 19));
+  assert(!ActiveMilestoneSighting(0, 10, 20, 9) && !ActiveMilestoneSighting(0, 10, 20, 20));
   assert(!seen.Observe("daily:goal", launch));
   assert(seen.Sync({"archived", "daily:goal", "pass"}, later, false));
   assert(!seen.dates.contains("active") && seen.dates.at("archived").day == launch);
@@ -492,10 +505,17 @@ static void CheckEventTimers()
   log.Reset(); // Turning diagnostics back on must report even an unchanged round.
   log.Update(rounds, end, record);
   assert(reports.size() == 4);
-  row.reward = FinalReward::Claimed;
+  // The first post-scoring notification can carry the final tier, a revised end and the claim together.
+  row.reached          = 3;
+  row.reward           = FinalReward::Pending;
+  row.scoring_deadline = end + 1h;
+  const Observation final{{4, 4, 0}, FinalReward::Claimed, {{}, expiry, {5, 6}}};
+  final.Retire(event, 4, end);
   log.Invalidate();
   log.Update(rounds, end, record);
   assert(reports.size() == 5 && reports.back().selected == TimerKind::None);
+  assert(reports.back().reward == FinalReward::Claimed && reports.back().reached == 4 && reports.back().total == 4);
+  assert(reports.back().end == 4 && reports.back().expiry == 6 && event.reading.server_ticks == 5);
   log.Invalidate();
   log.Update({}, end, record);
   assert(log.last.empty());

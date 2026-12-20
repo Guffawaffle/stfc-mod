@@ -309,6 +309,10 @@ static bool update_state(const std::filesystem::path& path, const std::function<
       if (!state.is_object()) {
         state = nlohmann::json::object();
       }
+    } else if (dates_only) {
+      // A missing file means the picks were removed. A sharing violation must allow the retry.
+      std::error_code error;
+      return !std::filesystem::exists(path, error) && !error;
     }
   } catch (const std::exception& error) {
     if (dates_only)

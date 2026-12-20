@@ -1314,6 +1314,9 @@ int main()
   auto* timer_log             = Find<BooleanSetting>(catalog, "diagnostics.event_timers");
   Check(timer_log && !timer_log->Observe().state.known(), "timer logging requires an installed event tracker");
   Enable("EventTracker");
+  features.back().frame_ready = false;
+  Check(!timer_log->Observe().state.known(), "timer logging requires event tracker frame delivery");
+  features.back().frame_ready = true;
   const auto resets = cargo_log_resets;
   for (const char* key : {"graphics.ui_scale_logging", "graphics.officer_preview_logging", "audio.trace_events",
                           "diagnostics.cargo", "diagnostics.event_timers", "diagnostics.system_buffs"}) {
