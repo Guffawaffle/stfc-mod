@@ -40,6 +40,36 @@
 #include <unordered_set>
 #include <vector>
 
+event_tracker::Hud::CardSprites event_tracker::Hud::RoundedCards()
+{
+  // Settings, Station and Haven don't always have the navigation bar's key-hint sprite.
+  // Both panels share one small texture. Only rebuild native objects if Unity unloaded them.
+  struct Cache {
+    il2cpp::GcHandle texture, panel, tab;
+  };
+  static auto& cache   = *new Cache;
+  auto*        texture = cache.texture.Get<unity::Texture2D>();
+  if (!unity::Alive(texture)) {
+    cache         = {};
+    cache.texture = il2cpp::GcHandle::Strong(unity::Texture2D::FromRgba32(kCardSide, kCardSide, CardMask()));
+    texture       = cache.texture.Get<unity::Texture2D>();
+    if (!unity::Alive(texture))
+      return {};
+  }
+  auto sprite = [texture](il2cpp::GcHandle& handle, float side, unity::Vector4 border) {
+    auto* image = handle.Get<unity::Sprite>();
+    if (!unity::Alive(image)) {
+      handle = il2cpp::GcHandle::Strong(unity::Sprite::CreateSliced(texture, {0, 0, side, side}, border));
+      image  = handle.Get<unity::Sprite>();
+    }
+    return unity::Alive(image) ? image : nullptr;
+  };
+  constexpr float r     = kCardRadius;
+  auto*           panel = sprite(cache.panel, kCardSide, {r, r, r, r});
+  auto*           tab   = sprite(cache.tab, kCardSide / 2, {r, r, 0, 0});
+  return panel && tab ? CardSprites{panel, tab} : CardSprites{};
+}
+
 unity::Sprite* event_tracker::Hud::MjHatSprite()
 {
   // Share one embedded image and decoded sprite between Settings and the HUD, even across panel rebuilds.

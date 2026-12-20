@@ -150,7 +150,21 @@ static void CheckTrackerLayouts(int32_t daily_target)
   static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 1) == 3);
   static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 2) == 2);
   static_assert(PageSize(grouped, 3, 7, three + 3 * kGroupClock + kFooterHeight, 7) == 3);
-  constexpr auto cards     = Style::kCards;
+  constexpr auto cards = Style::kCards;
+  // Nine-slice corners keep their radius on short and tall cards. The timer reuses
+  // one quadrant, whose top and right edges must remain completely opaque.
+  static_assert(kCardClock >= kCardRadius && kCardSide > 2 * kCardRadius);
+  const auto mask  = CardMask();
+  const auto alpha = [&](int x, int y) { return mask[(y * kCardSide + x) * 4 + 3]; };
+  assert(alpha(0, 0) == 0 && alpha(kCardRadius, 0) == 255);
+  assert(alpha(kCardRadius / 2, 0) > 0 && alpha(kCardRadius / 2, 0) < 255);
+  for (int i = 0; i < kCardSide; ++i) {
+    assert(alpha(i, kCardSide / 2 - 1) == 255 && alpha(kCardSide / 2 - 1, i) == 255);
+    for (int j = 0; j < kCardSide; ++j) {
+      assert(alpha(i, j) == alpha(kCardSide - 1 - i, j));
+      assert(alpha(i, j) == alpha(i, kCardSide - 1 - j));
+    }
+  }
   constexpr auto card_page = three + kCardClock + kCardGap + kFooterHeight;
   static_assert(PageSize(cards, 3, 4, card_page, 1) == 3);
   static_assert(PageSize(cards, 3, 4, card_page - 1, 1) == 2);

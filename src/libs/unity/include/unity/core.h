@@ -12,6 +12,7 @@
 #include <format>
 #include <ranges>
 #include <source_location>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -23,6 +24,10 @@ struct Vector2 {
 
 struct Vector3 {
   float x, y, z;
+};
+
+struct Vector4 {
+  float x, y, z, w;
 };
 
 inline Il2CppClass* Vector3Class()
@@ -520,6 +525,24 @@ struct Texture2D : il2cpp::Object {
   int32_t height()
   { return Get<"height", int32_t>(); }
 
+  // Four tightly packed bytes per pixel, starting at the lower left.
+  static Texture2D* FromRgba32(int32_t width, int32_t height, std::span<const uint8_t> pixels)
+  {
+    if (width <= 0 || height <= 0 || pixels.size() != uint64_t(width) * height * 4)
+      return nullptr;
+    auto* bytes = il2cpp::Array<uint8_t>::New(il2cpp::PrimitiveClass<uint8_t>(), pixels.size());
+    if (!bytes)
+      return nullptr;
+    std::memcpy(bytes->data(), pixels.data(), pixels.size());
+    auto* texture = il2cpp::New<Texture2D>(width, height, int32_t{4}, false);
+    if (!texture)
+      return nullptr;
+    if (texture->TryCall<"LoadRawTextureData">(bytes) && texture->TryCall<"Apply">(false, true))
+      return texture;
+    Destroy(texture);
+    return nullptr;
+  }
+
   // A texture decoded from PNG or JPG bytes, or null.
   static Texture2D* Decode(const uint8_t* data, size_t size)
   {
@@ -542,5 +565,12 @@ struct Sprite : il2cpp::Object {
 
   static Sprite* Create(Texture2D* texture, Rect rect, Vector2 pivot)
   { return Class::Call<"Create", Sprite*>(texture, rect, pivot); }
+
+  // Image.Type.Sliced uses the sprite's left, bottom, right and top borders in pixels.
+  static Sprite* CreateSliced(Texture2D* texture, Rect rect, Vector4 border)
+  {
+    constexpr int32_t full_rect = 0; // SpriteMeshType.FullRect
+    return Class::Call<"Create", Sprite*>(texture, rect, Vector2{0.5f, 0.5f}, 100.f, uint32_t{0}, full_rect, border);
+  }
 };
 } // namespace unity

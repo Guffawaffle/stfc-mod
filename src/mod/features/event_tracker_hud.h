@@ -814,7 +814,8 @@ private:
     return true;
   }
 
-  bool CreateLine(Line& line, unity::RectTransform* parent, il2cpp::Object* font, unity::Sprite* sprite, bool divider)
+  bool CreateLine(Line& line, unity::RectTransform* parent, il2cpp::Object* font, unity::Sprite* sprite,
+                  unity::Sprite* tab, bool divider)
   {
     auto* rect = unity::CreateUiObject("TrackedEvent", parent, line.object);
     if (!rect || !line.object)
@@ -828,8 +829,7 @@ private:
       if (!Decoration(rect, "TypeLine", colors_.border, nullptr, {}, &line.rail, &line.rail_image))
         return false;
       if (style_ == Style::kCards) {
-        if (!Decoration(rect, "CountdownTab", colors_.description, nullptr, {}, &line.card.clock,
-                        &line.card.clock_image)
+        if (!Decoration(rect, "CountdownTab", colors_.description, tab, {}, &line.card.clock, &line.card.clock_image)
             || !Decoration(rect, "CountdownStrip", colors_.border, nullptr, {}, &line.card.rule))
           return false;
         for (auto& pip : line.card.pips)
@@ -937,6 +937,11 @@ private:
     return true;
   }
 
+  struct CardSprites {
+    unity::Sprite* panel;
+    unity::Sprite* tab;
+  };
+  static CardSprites    RoundedCards();
   static unity::Sprite* MjHatSprite();
 
   float CrestSize() const
@@ -952,7 +957,8 @@ private:
     if (rect && owner) {
       trim_ = il2cpp::GcHandle::Strong(navigation_hud::AddPanelImage(owner, colors_.urgent, nullptr));
       if (trim_) {
-        rect->Place({0, 1}, {0, 1}, {0, 1}, {120, 2}, {0, top});
+        const float left = style_ == Style::kCards ? kCardRadius : 0.f;
+        rect->Place({0, 1}, {0, 1}, {0, 1}, {120 - left, 2}, {left, top});
         owner->SetActive(true);
       }
     }
@@ -1002,7 +1008,10 @@ private:
       return false;
 
     // Lay out card backgrounds behind every row, never over the clickable text.
-    const bool cards = style_ == Style::kCards;
+    const bool cards   = style_ == Style::kCards;
+    const auto corners = cards ? RoundedCards() : CardSprites{};
+    if (corners.panel)
+      sprite = corners.panel;
     panels_.resize(cards ? per_page + (count > per_page) : 1);
     for (auto& backdrop : panels_) {
       il2cpp::GcHandle card;
@@ -1023,7 +1032,7 @@ private:
       CreateMjHat(rect, count);
     lines_.resize(per_page);
     for (size_t i = 0; i < per_page; ++i)
-      if (!CreateLine(lines_[i], rect, font, sprite, i > 0))
+      if (!CreateLine(lines_[i], rect, font, sprite, corners.tab, i > 0))
         return false;
     if (count > per_page && !CreateFooter(rect, font, sprite))
       return false;
