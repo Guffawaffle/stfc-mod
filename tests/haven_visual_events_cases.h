@@ -17,11 +17,15 @@ struct HavenEventsNode {
   bool              alive = true, active = true, enabled = true;
   std::string       name;
   HavenEventsNode *transform = nullptr, *parent = nullptr, *shader = nullptr;
+  HavenEventsNode *    section_changer = nullptr, *planetary_visuals = nullptr;
   HavenEventsArray *components = nullptr, *materials = nullptr;
   std::array<float, 2> depth{0.25f, 0.5f};
 };
 std::deque<HavenEventsNode> haven_events_nodes;
 HavenEventsNode *haven_events_found = nullptr, *haven_events_manager = nullptr;
+HavenEventsNode*            haven_events_starbase      = nullptr;
+int                         haven_events_owner_reads   = 0;
+bool                        haven_events_owner_failure = false;
 bool haven_events_ready = false, haven_events_ready_failure = false;
 bool haven_events_components_failure = false;
 bool haven_events_check_post_original = false, haven_events_native_finished = false;
@@ -142,6 +146,13 @@ Il2CppObject* HavenEventsParent(Il2CppObject* object, const MethodInfo*)
     callback();
   return parent ? &parent->header : nullptr;
 }
+Il2CppObject* HavenEventsStarbase(const MethodInfo*)
+{
+  ++haven_events_owner_reads;
+  if (haven_events_owner_failure)
+    throw Il2CppExceptionWrapper(&thrown);
+  return haven_events_starbase ? &haven_events_starbase->header : nullptr;
+}
 Il2CppObject* HavenEventsManager(const MethodInfo*)
 { return &haven_events_manager->header; }
 bool HavenEventsReady(Il2CppObject*, const MethodInfo*)
@@ -221,6 +232,14 @@ void HavenVisualEventsCases(std::string_view mode)
   HavenEventsMethod(material_class, "SetFloat", &HavenEventsSetDepth, T(void_class), {T(string_class), T(float_class)});
   HavenEventsMethod(manager, "get_Instance", &HavenEventsManager, T(manager), {}, true);
   HavenEventsMethod(manager, "get_AreInitialVisualsReady", &HavenEventsReady, T(bool_class), {});
+  auto& starbase = Define("Digit.Prime.Starbase", "StarbaseManager", IL2CPP_TYPE_CLASS, &component_class);
+  auto& changer  = Define("Digit.Prime.Starbase", "StarbaseSectionChanger", IL2CPP_TYPE_CLASS, &component_class);
+  HavenEventsMethod(starbase, "get_Instance", &HavenEventsStarbase, T(starbase), {}, true);
+  AddField(starbase, "_starbaseSectionChanger", changer, offsetof(HavenEventsNode, section_changer));
+  AddField(changer, "_planetaryVisualsHolder", game_object_class, offsetof(HavenEventsNode, planetary_visuals));
+  haven_events_starbase                  = HavenEventsNew(starbase);
+  auto* section                          = HavenEventsNew(changer);
+  haven_events_starbase->section_changer = section;
   haven_events_manager = HavenEventsNew(manager);
   auto* road_shader    = HavenEventsNew(shader_class, "Custom/LitMSAE");
   auto* water_shader   = HavenEventsNew(shader_class, "Custom/WaterLite");
@@ -276,7 +295,7 @@ void HavenVisualEventsCases(std::string_view mode)
             "actual discovery classifies and applies both road properties and independent water");
   };
   auto verify_idle = [&] {
-    const auto finds = haven_events_finds, scans = haven_events_scans, readiness = haven_events_readiness;
+    const auto owner_reads = haven_events_owner_reads, scans = haven_events_scans, readiness = haven_events_readiness;
     const auto reads = haven_events_depth_reads, writes = haven_events_depth_writes, water = haven_events_water_writes;
     const auto alive = haven_events_alive_reads, active = haven_events_active_reads;
     const auto visual_reads = haven_events_visual_reads;
@@ -285,29 +304,31 @@ void HavenVisualEventsCases(std::string_view mode)
       ++input_frame;
       tick();
     }
-    Require(haven_events_finds == finds && haven_events_scans == scans && haven_events_readiness == readiness
-                && haven_events_depth_reads == reads && haven_events_depth_writes == writes
-                && haven_events_water_writes == water && haven_events_alive_reads == alive
-                && haven_events_active_reads == active && haven_events_visual_reads == visual_reads
-                && settings_values_strings.size() == strings,
-            "verified idle frames do no Find, scans, readiness/material reads, writes or managed string allocation");
+    Require(haven_events_owner_reads == owner_reads && haven_events_scans == scans
+                && haven_events_readiness == readiness && haven_events_depth_reads == reads
+                && haven_events_depth_writes == writes && haven_events_water_writes == water
+                && haven_events_alive_reads == alive && haven_events_active_reads == active
+                && haven_events_visual_reads == visual_reads && settings_values_strings.size() == strings,
+            "idle frames skip discovery, material access and string allocation");
   };
 
-  haven_events_found = a.owner;
-  input_frame       = 100;
+  // Keep the global path pointing at A even when the manager switches to B.
+  haven_events_found         = a.owner;
+  section->planetary_visuals = a.owner;
+  input_frame                = 100;
   reset();
   tick();
   haven_events_ready_failure = true;
   tick();
   haven_events_ready_failure = false;
-  Require(haven_events_readiness == 2 && haven_events_finds == 0 && haven_events_scans == 0,
+  Require(haven_events_readiness == 2 && haven_events_owner_reads == 0 && haven_events_scans == 0,
           "native false and unavailable readiness cannot authorize discovery");
   haven_events_ready = true;
   tick();
-  Require(haven_events_finds == 0, "a ready generation waits until its native reset frame has finished");
+  Require(haven_events_owner_reads == 0, "a ready generation waits until its native reset frame has finished");
   ++input_frame;
   tick();
-  Require(reset_originals == 1 && haven_events_finds == 1 && haven_events_scans == 1,
+  Require(reset_originals == 1 && haven_events_owner_reads == 1 && haven_events_scans == 1,
           "initial ready generation performs one production discovery pass");
   verify_active(a, a.road);
   verify_idle();
@@ -315,21 +336,21 @@ void HavenVisualEventsCases(std::string_view mode)
   // Multiple native reset notifications coalesce, then visit B and return to A.
   reset();
   clear();
-  haven_events_found = b.owner;
-  a.owner->active    = false;
+  section                                = HavenEventsNew(changer);
+  section->planetary_visuals             = b.owner;
+  haven_events_starbase->section_changer = section;
   tick();
   haven_events_ready = true;
   tick();
-  Require(haven_events_finds == 1, "coalesced resets cannot scan during the native transition frame");
+  Require(haven_events_owner_reads == 1, "coalesced resets cannot scan during the native transition frame");
   ++input_frame;
   tick();
-  Require(haven_events_finds == 2 && haven_events_scans == 2
-              && a.road->depth == std::array<float, 2>{0.25f, 0.5f} && a.water_renderer->enabled,
+  Require(haven_events_owner_reads == 2 && haven_events_scans == 2 && a.road->depth == std::array<float, 2>{0.25f, 0.5f}
+              && a.water_renderer->enabled,
           "A to B publishes once and restores A's checked original visual state");
   verify_active(b, b.road);
   clear();
-  haven_events_found = a.owner;
-  a.owner->active    = true;
+  section->planetary_visuals = a.owner;
   b.owner->active    = false;
   haven_events_ready = true;
   tick();
@@ -386,7 +407,7 @@ void HavenVisualEventsCases(std::string_view mode)
       return;
     haven_events_on_write = {};
     reset();
-    haven_events_found = b.owner;
+    section->planetary_visuals = b.owner;
     a.owner->active    = false;
     b.owner->active    = true;
     HavenVisuals()->Apply(true, true); // Actual whole-episode reentry guard.
@@ -484,10 +505,10 @@ void HavenVisualEventsCases(std::string_view mode)
   verify_idle();
 
   // Discovery failure must release old live interventions even while the new camera remains qualified.
-  const auto failure_scans = haven_events_scans, failure_finds = haven_events_finds;
+  const auto failure_scans = haven_events_scans, failure_reads = haven_events_owner_reads;
   const auto failure_originals = reset_originals;
   reset();
-  haven_events_found = a.owner;
+  section->planetary_visuals      = a.owner;
   a.owner->active = true;
   b.owner->active = false;
   haven_events_ready = true;
@@ -495,7 +516,7 @@ void HavenVisualEventsCases(std::string_view mode)
   ++input_frame;
   tick();
   Require(reset_originals == failure_originals + 1 && haven_events_scans == failure_scans + 1
-              && haven_events_finds == failure_finds + 1 && camera.result.position.z == -2970
+              && haven_events_owner_reads == failure_reads + 1 && camera.result.position.z == -2970
               && without_parent->depth == std::array<float, 2>{0.25f, 0.5f} && b.water_renderer->enabled
               && during_write->depth == std::array<float, 2>{0.25f, 0.5f} && a.water_renderer->enabled,
           "failed discovery of a new ready owner restores old live road and water ownership in the qualified camera");
@@ -504,7 +525,7 @@ void HavenVisualEventsCases(std::string_view mode)
     ++input_frame;
     tick();
   }
-  Require(haven_events_scans == failure_scans + 1 && haven_events_finds == failure_finds + 1
+  Require(haven_events_scans == failure_scans + 1 && haven_events_owner_reads == failure_reads + 1
               && haven_events_depth_writes == failure_writes && haven_events_water_writes == failure_water,
           "failed-only recovery bounds repeated full discovery and does not repeat verified restoration writes");
   haven_events_components_failure = false;
@@ -512,7 +533,7 @@ void HavenVisualEventsCases(std::string_view mode)
   haven_events_ready = true;
   ++input_frame;
   tick();
-  Require(haven_events_scans == failure_scans + 2 && haven_events_finds == failure_finds + 2,
+  Require(haven_events_scans == failure_scans + 2 && haven_events_owner_reads == failure_reads + 2,
           "a new ready native generation immediately bypasses only the superseded failure retry delay");
   verify_active(a, during_write);
   verify_idle();
@@ -535,6 +556,21 @@ void HavenVisualEventsCases(std::string_view mode)
   Require(disabled_originals == 1 && HavenVisuals()->Generation() == disabled_epoch
               && warp_next_root == disabled_roots && haven_events_scans == final_scans,
           "irrelevant streaming delivers native once without payload roots or generation recovery");
+  section->planetary_visuals = nullptr;
+  Require(!HavenVisualBackend{}.FindOwner(), "an empty section cannot revive a previous active holder");
+  section->planetary_visuals = a.owner;
+  section->alive             = false;
+  Require(!HavenVisualBackend{}.FindOwner(), "a destroyed section cannot supply a live holder");
+  section->alive  = true;
+  a.owner->active = false;
+  Require(!HavenVisualBackend{}.FindOwner(), "inactive holders remain ineligible");
+  a.owner->active            = true;
+  haven_events_owner_failure = true;
+  Require(!HavenVisualBackend{}.FindOwner(), "manager invocation failure cannot select an old scene");
+  haven_events_owner_failure = false;
+  haven_events_starbase      = nullptr;
+  Require(!HavenVisualBackend{}.FindOwner(), "a missing live manager waits for the next refresh");
+  Require(haven_events_finds == 0, "resolved owner bindings never search the scene");
   std::cout << "Haven production visual events: readiness, next-frame coalescing, A-B-A, native material replacement, "
                "scan/write reentry and idle discovery suppression passed\n";
 }

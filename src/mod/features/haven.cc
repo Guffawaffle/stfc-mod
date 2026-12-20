@@ -88,10 +88,13 @@ public:
   }
   Object FindOwner()
   {
-    auto path = HoldString(il2cpp::NewString("StarbaseRoot/StarbaseManager/StarbasePlanetaryVisualsHolder"));
-    if (!path)
-      return nullptr;
-    const auto found = unity::GameObject::TryFind(reinterpret_cast<Il2CppString*>(path.Get()));
+    auto found = haven_binding::PlanetaryVisualsHolder();
+    if (!found) {
+      auto path = HoldString(il2cpp::NewString("StarbaseRoot/StarbaseManager/StarbasePlanetaryVisualsHolder"));
+      if (!path)
+        return nullptr;
+      found = unity::GameObject::TryFind(reinterpret_cast<Il2CppString*>(path.Get()));
+    }
     if (!found || !found.value)
       return nullptr;
     found_owner_ = Weak::Strong(found.value);

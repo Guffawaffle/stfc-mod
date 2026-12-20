@@ -42,6 +42,36 @@ template <il2cpp::Name N, class T, class B> il2cpp::CallResult<T> Field(B* objec
   return object && field ? il2cpp::CallResult<T>{true, il2cpp::detail::ReadField<T>(field, object)}
                          : il2cpp::CallResult<T>{};
 }
+
+struct StarbaseManager : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Starbase", "StarbaseManager">;
+};
+struct StarbaseSectionChanger : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Starbase", "StarbaseSectionChanger">;
+};
+
+// A missing binding permits the legacy path lookup. A known but unavailable owner during
+// streaming must wait for the next refresh, even if the old scene is still active.
+inline il2cpp::CallResult<unity::GameObject*> PlanetaryVisualsHolder()
+{
+  using Getter              = il2cpp::detail::MethodCall<StarbaseManager*()>;
+  static const auto* getter = Getter::Resolve(StarbaseManager::Class::Raw(), "get_Instance", true);
+  if (!getter)
+    return {};
+  const auto instance = Getter::TryRun(getter, nullptr);
+  auto       manager  = il2cpp::GcHandle::Strong(instance ? instance.value : nullptr);
+  auto*      base     = manager.Get<StarbaseManager>();
+  if (!base || !base->Is<StarbaseManager>() || !unity::Alive(base))
+    return {true, nullptr};
+  const auto section = Field<"_starbaseSectionChanger", StarbaseSectionChanger*>(base);
+  if (!section)
+    return {};
+  auto  root    = il2cpp::GcHandle::Strong(section.value);
+  auto* changer = root.Get<StarbaseSectionChanger>();
+  if (!changer || !changer->Is<StarbaseSectionChanger>() || !unity::Alive(changer))
+    return {true, nullptr};
+  return Field<"_planetaryVisualsHolder", unity::GameObject*>(changer);
+}
 } // namespace haven_binding
 
 struct PlanetaryHelpHistoryContext : il2cpp::Object {
