@@ -127,10 +127,10 @@ struct ActionQueueManager : MonoSingleton<ActionQueueManager> {
 
   void ClearQueue(FleetPlayerData* playerData)
   { Call<"ClearQueue">(playerData); }
-  bool IsQueueFull(FleetPlayerData* playerData)
-  { return Call<"IsQueueFull", bool>(playerData); }
-  bool IsQueueUnlocked()
-  { return Call<"IsQueueUnlocked", bool>(); }
+  il2cpp::CallResult<bool> TryIsQueueFull(FleetPlayerData* playerData)
+  { return TryCall<"IsQueueFull", bool(FleetPlayerData*)>(playerData); }
+  il2cpp::CallResult<bool> TryIsQueueUnlocked()
+  { return TryCall<"IsQueueUnlocked", bool()>(); }
   EngageResult TryPlanPathAndEngageTarget(FleetPlayerData* fleet, ActionQueueInstance* queue)
   { return Call<"TryPlanPathAndEngageTarget", EngageResult(FleetPlayerData*, ActionQueueInstance*)>(fleet, queue); }
   // Removes the target fleet from every queue that holds it, as the game does when a target goes away.

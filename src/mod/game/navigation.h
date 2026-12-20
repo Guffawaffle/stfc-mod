@@ -499,16 +499,12 @@ struct NavigationInteractionUIViewController : il2cpp::Object {
                ? il2cpp::CallResult<FleetNavigationHelper*>{true, Field<"_fleetNavHelper", FleetNavigationHelper*>()}
                : il2cpp::CallResult<FleetNavigationHelper*>{};
   }
-  // Presses the set-course widget's wave defense join button when it is listening. Button.Press keeps Unity's
-  // active and interactable checks and the game's own join callback.
-  bool TryPressJoinWaveDefense()
+  // A saved pre-scan press must yield to a newly shown Wave join control without pressing it.
+  SemaphoreButtonListener* WaveDefenseJoin()
   {
     auto* widget   = IsSetCourseVisible() ? Field<"_setCourseWidget", SetCourseWidget*>() : nullptr;
     auto* listener = widget ? widget->joinWaveDefenseButton() : nullptr;
-    if (!listener || !unity::ActiveAndEnabled(listener))
-      return false;
-    listener->Press();
-    return true;
+    return listener && unity::ActiveAndEnabled(listener) ? listener : nullptr;
   }
 };
 inline il2cpp::CallResult<NavigationInteractionUIViewController*> NavigationManager::TryInteractionController()

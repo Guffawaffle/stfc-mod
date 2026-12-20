@@ -58,10 +58,12 @@ struct FleetMissionWidget {
   bool                  visible  = true;
   FleetMissionListener* listener = nullptr;
 };
+struct FleetGuardLoader;
 struct FleetMissionNavigation {
   Il2CppObject        header;
   FleetMissionWidget* mission = nullptr;
   FleetNativeViewer*  course  = nullptr;
+  FleetGuardLoader*   loader  = nullptr;
 };
 bool fleet_mission_active  = true;
 int  fleet_mission_presses = 0, fleet_normal_presses = 0;
@@ -77,6 +79,18 @@ void FleetMissionPress(FleetMissionButton* button, const MethodInfo*)
 }
 void FleetNormalPress(Il2CppObject*, const MethodInfo*)
 { ++fleet_normal_presses; }
+
+struct FleetGuardWaves {
+  Il2CppObject        header{};
+  Il2CppArrayBounds*  bounds = nullptr;
+  il2cpp_array_size_t length = 0;
+  FleetNativeViewer*  item   = nullptr;
+} fleet_guard_waves;
+Il2CppObject  fleet_guard_parent{};
+Il2CppObject* FleetGuardParent(FleetNativeViewer*, const MethodInfo*)
+{ return &fleet_guard_parent; }
+il2cpp::Array<WaveDefenseObjectViewerWidget*>* FleetGuardWavesInScene(Il2CppReflectionType*, const MethodInfo*)
+{ return reinterpret_cast<il2cpp::Array<WaveDefenseObjectViewerWidget*>*>(&fleet_guard_waves); }
 
 struct FleetGuardList {
   Il2CppObject header{};
@@ -110,12 +124,28 @@ struct FleetGuardTarget {
   Il2CppObject  header{};
   Il2CppObject* deployed = nullptr;
 };
+struct FleetGuardPoi {
+  Il2CppObject header{};
+  int64_t      id = 42;
+};
+struct FleetGuardContextData {
+  Il2CppObject   header{};
+  FleetGuardPoi* poi = nullptr;
+};
 struct FleetGuardPreScan {
   Il2CppObject           header{};
   FleetNativeVisibility* visibility   = nullptr;
   Il2CppObject*          buttons      = nullptr;
   Il2CppObject*          queue_button = nullptr;
+  FleetGuardContextData* context      = nullptr;
 };
+struct FleetGuardLoader {
+  Il2CppObject       header{};
+  FleetGuardPreScan* viewer = nullptr;
+  FleetGuardPoi*     poi    = nullptr;
+};
+NavigationInteractionUIContext* FleetGuardCanvas(FleetMissionNavigation* nav, const MethodInfo*)
+{ return reinterpret_cast<NavigationInteractionUIContext*>(nav->loader->viewer->context); }
 struct FleetGuardQueueButton {
   Il2CppObject          header{};
   FleetMissionListener* listener = nullptr;
@@ -150,10 +180,30 @@ FleetPlayerData* FleetGuardSelected(FleetGuardPanel* panel, const MethodInfo*)
 { return panel->fleet; }
 ActionQueueManager* FleetGuardInstance(const MethodInfo*)
 { return reinterpret_cast<ActionQueueManager*>(fleet_guard_manager); }
+bool                fleet_guard_unlocked = true;
+std::optional<bool> fleet_guard_full     = false;
+FleetGuardPoi*      fleet_guard_rebind   = nullptr;
+int                 fleet_guard_engages = 0, fleet_guard_cancels = 0;
+void                FleetGuardCancel(FleetLocalViewController*, const MethodInfo*)
+{ ++fleet_guard_cancels; }
+HullType      fleet_guard_type = HullType::Destroyer;
+Il2CppObject  fleet_guard_sections{};
+Il2CppObject* FleetGuardSections(const MethodInfo*)
+{ return &fleet_guard_sections; }
+SectionID FleetGuardSection(Il2CppObject*, const MethodInfo*)
+{ return SectionID::Navigation_System; }
+void FleetGuardEngage(ScanEngageButtonsWidget*, const MethodInfo*)
+{ ++fleet_guard_engages; }
 bool FleetGuardUnlocked(ActionQueueManager*, const MethodInfo*)
-{ return true; }
+{ return fleet_guard_unlocked; }
 bool FleetGuardFull(ActionQueueManager*, FleetPlayerData*, const MethodInfo*)
-{ return false; }
+{
+  if (fleet_guard_rebind)
+    ++fleet_guard_rebind->id;
+  if (!fleet_guard_full)
+    throw Il2CppExceptionWrapper(&thrown);
+  return *fleet_guard_full;
+}
 void FleetGuardClear(ActionQueueManager*, FleetPlayerData*, const MethodInfo*)
 {
   ++fleet_guard_clears;
@@ -171,7 +221,7 @@ BattleTargetData* FleetGuardContext(Il2CppObject*, const MethodInfo*)
 HullSpec* FleetGuardHull(FleetDeployedData*, const MethodInfo*)
 { return reinterpret_cast<HullSpec*>(fleet_guard_hull); }
 HullType FleetGuardHullType(HullSpec*, const MethodInfo*)
-{ return HullType::Destroyer; }
+{ return fleet_guard_type; }
 void FleetGuardScan(ScanEngageButtonsWidget*, const MethodInfo*)
 { ++fleet_guard_scans; }
 
@@ -237,6 +287,16 @@ void FleetMissionCases()
 
 void FleetNativeCases()
 {
+  // Install the system section before the first navigation call caches the Hub binding.
+  auto& hub      = Define("Digit.Client.Core", "Hub", IL2CPP_TYPE_CLASS, &object_class);
+  auto& sections = Define("Digit.Client.Sections", "SectionManager", IL2CPP_TYPE_CLASS, &object_class);
+  AddMethod(hub, "get_SectionManager", reinterpret_cast<void*>(&FleetGuardSections), T(sections), {},
+            METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddProperty(hub, "SectionManager", hub.methods.back());
+  AddMethod(sections, "get_CurrentSection", reinterpret_cast<void*>(&FleetGuardSection), T(int_class), {});
+  AddProperty(sections, "CurrentSection", sections.methods.back());
+  fleet_guard_sections.klass = &sections.klass;
+
   auto& panel  = Define("Digit.Prime.Ships", "FleetLocalViewController", IL2CPP_TYPE_CLASS, &object_class);
   auto& state  = Define("Digit.PrimeServer.Models", "FleetState", IL2CPP_TYPE_VALUETYPE, nullptr, 4);
   auto& action = Define("Digit.PrimeServer.Models", "ActionType", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(ActionType));
@@ -295,6 +355,20 @@ void FleetNativeCases()
   auto& visibility  = Define("Digit.Client.UI", "VisibilityController", IL2CPP_TYPE_CLASS, &object_class);
   auto& viewer      = Define("Digit.Prime.Combat", "PreScanTargetWidget", IL2CPP_TYPE_CLASS, &viewer_base);
   auto& mine        = Define("Digit.Prime.ObjectViewer", "MiningObjectViewerWidget", IL2CPP_TYPE_CLASS, &viewer_base);
+  auto& wave   = Define("Digit.Prime.ObjectViewer", "WaveDefenseObjectViewerWidget", IL2CPP_TYPE_CLASS, &viewer_base);
+  auto& armada = Define("Digit.Prime.ObjectViewer", "ArmadaObjectViewerWidget", IL2CPP_TYPE_CLASS, &viewer_base);
+  auto& parent =
+      Define("Digit.Prime.ObjectViewer", "ParentObjectViewerViewController", IL2CPP_TYPE_CLASS, &object_class);
+  AddMethod(viewer_base, "get_Parent", reinterpret_cast<void*>(&FleetGuardParent), T(parent), {});
+  AddProperty(viewer_base, "Parent", viewer_base.methods.back());
+  AddMethod(parent, "get_IsShowing", reinterpret_cast<void*>(&FleetMissionActive), T(bool_class), {});
+  AddProperty(parent, "IsShowing", parent.methods.back());
+  fleet_guard_parent.klass        = &parent.klass;
+  auto& scene                     = Define("UnityEngine", "Object[]", IL2CPP_TYPE_SZARRAY, &array_class);
+  scene.klass.byval_arg.data.type = T(unity_object_class);
+  AddMethod(unity_object_class, "FindObjectsOfType", reinterpret_cast<void*>(&FleetGuardWavesInScene), T(scene),
+            {T(type_class)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  fleet_guard_waves.header.klass = &scene.klass;
   auto& native_behaviour = Define("UnityEngine", "Behaviour", IL2CPP_TYPE_CLASS, &component_class);
   AddMethod(native_behaviour, "get_isActiveAndEnabled", reinterpret_cast<void*>(&FleetMissionActive), T(bool_class),
             {});
@@ -303,45 +377,28 @@ void FleetNativeCases()
   auto& scan_buttons   = Define("Digit.Prime.Combat", "ScanEngageButtonsWidget", IL2CPP_TYPE_CLASS, &native_behaviour);
   AddField(viewer, "_scanEngageButtonsWidget", scan_buttons, offsetof(FleetGuardPreScan, buttons));
   AddField(viewer, "_addToQueueButtonWidget", generic_button, offsetof(FleetGuardPreScan, queue_button));
+  // The pre-scan can have a selected POI before the battle data or Add button loads.
+  auto& poi    = Define("Digit.Prime.Navigation", "POI", IL2CPP_TYPE_CLASS, &component_class);
+  auto& loader = Define("Digit.Prime.ObjectViewer", "ParentObjectViewerLoadAndShow", IL2CPP_TYPE_CLASS, &object_class);
+  AddField(viewer_base, "<CanvasContext>k__BackingField", warp_context_class, offsetof(FleetGuardPreScan, context));
+  AddField(warp_context_class, "Poi", poi, offsetof(FleetGuardContextData, poi));
+  AddField(poi, "<ID>k__BackingField", long_class, offsetof(FleetGuardPoi, id));
+  AddField(loader, "_activeViewer", viewer_base, offsetof(FleetGuardLoader, viewer));
+  AddField(loader, "_activePOI", poi, offsetof(FleetGuardLoader, poi));
+  viewer_base.klass.instance_size = viewer.klass.instance_size = sizeof(FleetGuardPreScan);
+  warp_context_class.klass.instance_size                       = sizeof(FleetGuardContextData);
+  poi.klass.instance_size                                      = sizeof(FleetGuardPoi);
+  loader.klass.instance_size                                   = sizeof(FleetGuardLoader);
   AddField(viewer_base, "_visibilityController", visibility, offsetof(FleetNativeViewer, visibility));
   AddField(visibility, "_state", int_class, offsetof(FleetNativeVisibility, state));
   AddMethod(mine, "MineClicked", reinterpret_cast<void*>(&FleetNativeMine), T(void_class), {});
   AddMethod(viewer_base, "HideAllViewers", reinterpret_cast<void*>(&FleetNativeHide), T(void_class), {});
   AddMethod(target, "get_TargetID", reinterpret_cast<void*>(&FleetNativeTarget), T(long_class), {});
-  Il2CppObject      target_object{&target.klass};
-  FleetGuardPreScan viewer_object{{&viewer.klass}};
-  auto*             context = reinterpret_cast<BattleTargetData*>(&target_object);
-  auto*             card    = reinterpret_cast<PreScanTargetWidget*>(&viewer_object);
-  input_frame               = 100;
-  const auto before_replay  = warp_roots.size();
-  DeferFleetPress({.queue = true}, fleet, card, context);
-  Require(pending_replay && pending_replay->press.queue && !pending_replay->press.primary
-              && warp_roots.size() == before_replay + 3,
-          "deferred queue input keeps its action and owns the exact fleet/card/target");
-  Require(FleetReplayMatches(*pending_replay, 101, fleet, card, context, 999, 100),
-          "matching original source is eligible only on the next frame");
-  Require(!FleetReplayMatches(*pending_replay, 102, fleet, card, context, 999, 100)
-              && !FleetReplayMatches(*pending_replay, 101, fleet, card, context, 999, 101)
-              && !FleetReplayMatches(*pending_replay, 101, fleet, card, context, 1000, 100)
-              && !FleetReplayMatches(*pending_replay, 101, nullptr, card, context, 999, 100),
-          "late input, same-object rebind, changed fleet and unavailable source cannot replay");
-  input_frame = 102;
-  RetireFleetReplay();
-  Require(!pending_replay && warp_roots.size() == before_replay,
-          "frame retirement releases requests even when shortcut dispatch was skipped");
-  warp_root_failure = true;
-  DeferFleetPress({.primary = true}, fleet, card, context);
-  warp_root_failure = false;
-  Require(!pending_replay && warp_roots.size() == before_replay, "failed custody cannot leave a deferred action");
-  DeferFleetPress({.primary = true, .retry = true}, fleet, card, context);
-  Require(!pending_replay, "a replay cannot schedule another replay");
   FleetNativeVisibility mine_visibility{{&visibility.klass}}, scan_visibility{{&visibility.klass}};
   FleetNativeViewer     mining_card{{&mine.klass}, &mine_visibility};
   FleetNativeViewer     scan_card{{&viewer.klass}, &scan_visibility};
   fleet_native_widgets[&mine.klass]                     = {&mining_card.header};
   Config::Get().control.primary_requires_visible_target = false;
-  Require(ActOnPreScan(card, {.primary = true, .retry = true}, fleet, nullptr) && fleet_native_mines == 0,
-          "saved pre-scan action cannot redirect into a newly shown mining overlay");
   fleet_native_widgets[&viewer.klass] = {&scan_card.header};
   Require(TargetViewers::HideFirst() && mine_visibility.state == VisibilityState::Hidden
               && scan_visibility.state == VisibilityState::Visible,
@@ -358,6 +415,7 @@ void FleetNativeCases()
   auto& queue_vector = Define("Fixture", "PrimaryQueueVector", IL2CPP_TYPE_SZARRAY, &array_class);
   queue_vector.klass.byval_arg.data.type = T(queue_type);
   AddField(bar, "_fleetPanelController", panel, offsetof(FleetGuardBar, panel));
+  AddMethod(panel, "CancelButtonClicked", reinterpret_cast<void*>(&FleetGuardCancel), T(void_class), {});
   AddMethod(panel, "get_fleet", reinterpret_cast<void*>(&FleetGuardSelected), T(fleet_data_class), {});
   AddProperty(panel, "fleet", panel.methods.back());
   AddMethod(fleet_data_class, "get_Index", reinterpret_cast<void*>(&FleetGuardIndex), T(int_class), {});
@@ -386,6 +444,9 @@ void FleetNativeCases()
       Define("Digit.Prime.Navigation", "NavigationInteractionUIViewController", IL2CPP_TYPE_CLASS, &component_class);
   AddField(navigation, "_setCourseWidget", course, offsetof(FleetMissionNavigation, course));
   AddField(navigation, "_missionLocationWidget", mission, offsetof(FleetMissionNavigation, mission));
+  AddField(navigation, "_objectViewerLoadAndShow", loader, offsetof(FleetMissionNavigation, loader));
+  navigation.klass.instance_size = sizeof(FleetMissionNavigation);
+  AddMethod(navigation, "get_CanvasContext", reinterpret_cast<void*>(&FleetGuardCanvas), T(warp_context_class), {});
   AddMethod(navigation, "OnSetCourseButtonClick", reinterpret_cast<void*>(&FleetNormalPress), T(void_class), {});
 
   FleetGuardList  own_actions{{&queue_list.klass}, 16}, other_actions{{&queue_list.klass}, 16};
@@ -456,6 +517,9 @@ void FleetNativeCases()
   AddField(generic_button, "_semaphoreButtonListener", listener, offsetof(FleetGuardQueueButton, listener));
   AddMethod(scan_buttons, "get_Context", reinterpret_cast<void*>(&FleetGuardContext), T(target), {});
   AddProperty(scan_buttons, "Context", scan_buttons.methods.back());
+  AddMethod(scan_buttons, "get_enabled", reinterpret_cast<void*>(&VisualEnabled), T(bool_class), {});
+  AddProperty(scan_buttons, "enabled", scan_buttons.methods.back());
+  AddMethod(scan_buttons, "OnEngageButtonClicked", reinterpret_cast<void*>(&FleetGuardEngage), T(void_class), {});
   AddMethod(scan_buttons, "OnScanButtonClicked", reinterpret_cast<void*>(&FleetGuardScan), T(void_class), {});
   auto& deployed    = Define("Digit.PrimeServer.Models", "FleetDeployedData", IL2CPP_TYPE_CLASS, &object_class);
   auto& hull        = Define("Digit.PrimeServer.Models", "HullSpec", IL2CPP_TYPE_CLASS, &object_class);
@@ -486,12 +550,236 @@ void FleetNativeCases()
   Require(fleet_guard_scans == 1 && own_actions.reads == scan_reads,
           "secondary target scanning remains independent of queue protection");
   protect_queue       = false;
+  FleetGuardPoi         native_poi{{&poi.klass}}, other_poi{{&poi.klass}};
+  FleetGuardContextData native_context{{&warp_context_class.klass}, &native_poi};
+  FleetGuardLoader      native_loader{{&loader.klass}, &native_scan, &native_poi};
+  native_scan.context      = &native_context;
+  native_navigation.loader = &native_loader;
+  Require(QueueTarget(reinterpret_cast<PreScanTargetWidget*>(&native_scan), true).object == &native_poi.header,
+          "the active navigation loader owns the pre-scan POI");
+  Require(Hub::IsInSystemOrGalaxyOrStarbase() && !Hub::IsInChat(), "the shortcut fixture is in system view");
+  selected    = nullptr;
+  input_frame = 100;
+  unity::Key::Poll();
+  Require(!unity::Key::IsInputFocused(), "the map receives shortcuts outside text entry");
+  const auto before_replay = warp_roots.size();
+  const auto defer         = [&](FleetPress press) {
+    target_visibility.state = VisibilityState::Visible;
+    fleet_guard_hull        = nullptr;
+    ActOnSelectedFleet(press);
+    Require(pending_replay && pending_replay->action == (press.queue ? DeferredAction::Add : DeferredAction::Engage)
+                && warp_roots.size() == before_replay + 3,
+            "one retry owns the fleet, card and target");
+    fleet_guard_hull = &native_hull;
+  };
+  const auto next_frame = [&](int adds, int engages, const char* why) {
+    const auto queued = fleet_guard_enqueues, engaged = fleet_guard_engages;
+    ++input_frame;
+    unity::Key::Poll();
+    FleetActionShortcuts();
+    fleet_native_keys.clear();
+    Require(fleet_guard_enqueues == queued + adds && fleet_guard_engages == engaged + engages && !pending_replay
+                && warp_roots.size() == before_replay,
+            why);
+  };
+  constexpr FleetPress shared{.primary = true, .queue = true};
+  fleet_guard_target       = nullptr;
+  native_scan.queue_button = nullptr;
+  defer({.queue = true});
+  native_scan.queue_button = &native_queue_button.header;
+  next_frame(1, 0, "Add can wait for its button without a battle context");
+  fleet_guard_target = &native_target;
+  defer(shared);
+  fleet_native_target = -1;
+  next_frame(1, 0, "shared Add does not need the battle ID");
+  fleet_native_target = 100;
+  defer({.primary = true});
+  next_frame(0, 1, "Primary retries Engage on its original battle target");
+  defer(shared);
+  native_poi.id++;
+  next_frame(0, 0, "a reused POI with a new ID invalidates Add even if the battle target stays the same");
+  --native_poi.id;
+  defer(shared);
+  native_loader.poi = native_context.poi = &other_poi;
+  next_frame(0, 0, "a different POI with the same ID invalidates Add");
+  native_loader.poi = native_context.poi = &native_poi;
+  defer(shared);
+  native_loader.poi = &other_poi;
+  next_frame(0, 0, "a new selection invalidates the old card before it finishes hiding");
+  native_loader.poi = &native_poi;
+  defer(shared);
+  fleet_guard_rebind = &native_poi;
+  next_frame(0, 0, "a POI rebound during the queue capacity check cannot receive Add");
+  fleet_guard_rebind = nullptr;
+  --native_poi.id;
+  defer(shared);
+  native_scan.queue_button = nullptr;
+  next_frame(0, 0, "a missing Add button cannot redirect a shared press to Engage");
+  native_scan.queue_button = &native_queue_button.header;
+  defer(shared);
+  fleet_mission_active = false;
+  next_frame(0, 0, "an inactive Add button with a resolved hull cannot redirect to Engage");
+  fleet_mission_active = true;
+  defer(shared);
+  fleet_guard_unlocked = false;
+  next_frame(0, 0, "a newly locked queue cannot redirect to Engage");
+  fleet_guard_unlocked = true;
+  for (auto full : {std::optional{true}, std::optional<bool>{}}) {
+    defer(shared);
+    fleet_guard_full = full;
+    next_frame(0, 0, "a full or unreadable queue consumes Add without an action");
+    fleet_guard_full = false;
+  }
+  defer(shared);
+  fleet_guard_type = HullType::ArmadaTarget;
+  next_frame(0, 0, "a late armada target cannot turn Add into an attack");
+  fleet_guard_type = HullType::Destroyer;
+  defer(shared);
+  fleet_native_keys         = {Action::kActionView};
+  fleet_native_mining_cargo = false;
+  next_frame(0, 0, "a fresh cargo shortcut replaces deferred Add");
+  fleet_native_mining_cargo.reset();
+  defer(shared);
+  target_visibility.state = VisibilityState::Hidden;
+  next_frame(0, 0, "a hidden pre-scan cannot receive Add");
+  defer(shared);
+  visual_dead_object = &native_poi.header;
+  next_frame(0, 0, "a destroyed POI cannot receive Add");
+  visual_dead_object = nullptr;
+  defer(shared);
+  visual_dead_object = &native_scan.header;
+  next_frame(0, 0, "a destroyed pre-scan cannot receive Add");
+  visual_dead_object = nullptr;
+  defer(shared);
+  fleet_native_widgets[&viewer.klass].clear();
+  next_frame(0, 0, "a retired pre-scan is not eligible even if it still appears visible");
+  fleet_native_widgets[&viewer.klass] = {&native_scan.header};
+  defer(shared);
+  ++fleet_identity_value;
+  next_frame(0, 0, "a rebound fleet cannot receive Add");
+  --fleet_identity_value;
+  defer(shared);
+  auto other_fleet   = identity_fleet;
+  native_panel.fleet = reinterpret_cast<FleetPlayerData*>(&other_fleet);
+  next_frame(0, 0, "a replacement fleet with the same ID cannot receive Add");
+  native_panel.fleet = fleet;
+  for (auto press : {shared, FleetPress{.primary = true}}) {
+    defer(press);
+    scan_visibility.state = VisibilityState::Show;
+    fleet_native_widgets[&viewer.klass].push_back(&scan_card.header);
+    next_frame(0, 0, "an overlapping pre-scan invalidates the retry");
+    fleet_native_widgets[&viewer.klass].pop_back();
+    defer(press);
+    mine_visibility.state             = VisibilityState::Visible;
+    fleet_native_widgets[&mine.klass] = {&mining_card.header};
+    next_frame(0, 0, "an overlapping mining card invalidates the retry");
+    Require(!fleet_native_mines, "a saved pre-scan press cannot start mining");
+    fleet_native_widgets.erase(&mine.klass);
+    defer(press);
+    FleetNativeViewer wave_card{{&wave.klass}, &mine_visibility};
+    fleet_guard_waves.item   = &wave_card;
+    fleet_guard_waves.length = 1;
+    next_frame(0, 0, "a new Wave Defense popup takes precedence without joining");
+    fleet_guard_waves.length = 0;
+    fleet_guard_waves.item   = nullptr;
+    defer(press);
+    native_course.join = &native_listener;
+    next_frame(0, 0, "a new Wave join control also consumes the retry without joining");
+    native_course.join = nullptr;
+    defer(press);
+    FleetNativeViewer armada_card{{&armada.klass}};
+    fleet_native_widgets[&armada.klass] = {&armada_card.header};
+    next_frame(0, 0, "an armada card with unknown visibility blocks the retry");
+    fleet_native_widgets.erase(&armada.klass);
+    defer(press);
+    Config::Get().ui.disable_preview_recall = true;
+    fleet_native_keys                       = {Action::kActionRecall};
+    next_frame(0, 0, "a blocked Recall still supersedes the previous press");
+    Config::Get().ui.disable_preview_recall = false;
+    defer(press);
+    fleet_native_keys = {Action::kActionQueueClear};
+    const auto clears = fleet_guard_clears;
+    next_frame(0, 0, "a fresh press replaces pending input");
+    Require(fleet_guard_clears == clears + 1, "fresh Clear reaches the game exactly once");
+  }
+  defer({.primary = true});
+  ++fleet_native_target;
+  next_frame(0, 0, "a battle ID change invalidates Engage even if the POI matches");
+  --fleet_native_target;
+  defer({.primary = true});
+  auto other_target  = native_target;
+  fleet_guard_target = &other_target;
+  next_frame(0, 0, "a new battle target with the same ID invalidates Engage");
+  fleet_guard_target = &native_target;
+  defer({.primary = true});
+  protect_queue     = true;
+  own_actions.count = 1;
+  next_frame(0, 0, "primary protection still applies when the queue fills before a deferred Engage");
+  defer(shared);
+  next_frame(1, 0, "protecting Primary leaves a deferred Add available");
+  protect_queue = false;
+  defer(shared);
+  fleet_native_state = FleetState::WarpCharging;
+  fleet_native_keys  = {Action::kActionPrimary, Action::kActionRecallCancel};
+  protect_queue      = true;
+  next_frame(0, 0, "a fresh shared Cancel Warp press wins over the deferred Add");
+  Require(fleet_guard_cancels == 1, "primary protection still allows explicit Cancel Warp");
+  fleet_native_state = FleetState::IdleInSpace;
+  protect_queue      = false;
+  defer(shared);
+  ++input_frame;
+  next_frame(0, 0, "a late retry expires even when dispatch was skipped");
+  defer(shared);
+  input_frame += 2;
+  RetireFleetReplay();
+  Require(!pending_replay && warp_roots.size() == before_replay, "retiring a skipped retry releases the roots");
+  fleet_guard_hull   = nullptr;
+  const auto engages = fleet_guard_engages;
+  const auto expect_no_add = [&] {
+    ActOnSelectedFleet({.queue = true});
+    Require(!pending_replay && fleet_guard_engages == engages, "a covered pre-scan cannot arm Add");
+  };
+  FleetNativeViewer covered_wave{{&wave.klass}, &mine_visibility}, covered_armada{{&armada.klass}};
+  fleet_guard_waves.item   = &covered_wave;
+  fleet_guard_waves.length = 1;
+  expect_no_add();
+  fleet_guard_waves.length = 0;
+  fleet_guard_waves.item   = nullptr;
+  native_course.join       = &native_listener;
+  expect_no_add();
+  native_course.join                  = nullptr;
+  fleet_native_widgets[&armada.klass] = {&covered_armada.header};
+  expect_no_add();
+  fleet_native_widgets.erase(&armada.klass);
+  fleet_native_primary_mouse = true;
+  fleet_native_keys          = {Action::kActionPrimary, Action::kActionQueue};
+  native_scan.queue_button   = nullptr;
+  FleetActionShortcuts();
+  Require(!pending_replay && fleet_guard_engages == engages, "unknown pointer ownership cannot arm a shared mouse Add");
+  fleet_native_keys.clear();
+  fleet_native_primary_mouse = false;
+  native_scan.queue_button   = &native_queue_button.header;
+  fleet_native_widgets[&viewer.klass].push_back(&scan_card.header);
+  ActOnSelectedFleet(shared);
+  Require(!pending_replay && fleet_guard_engages == engages, "an ambiguous initial card cannot arm Add");
+  fleet_native_widgets[&viewer.klass].pop_back();
+  for (auto id : {0, -1}) {
+    native_poi.id = id;
+    ActOnSelectedFleet(shared);
+    Require(!pending_replay && fleet_guard_engages == engages, "an unbound POI cannot defer or fall back to Engage");
+  }
+  native_poi.id     = 42;
+  warp_root_failure = true;
+  ActOnSelectedFleet(shared);
+  warp_root_failure = false;
+  Require(!pending_replay && warp_roots.size() == before_replay, "failed custody cannot leave a deferred action");
+  Require(fleet_normal_presses == moves_before + 8, "a deferred action never falls through to travel");
   fleet_guard_manager = nullptr;
   fleet_guard_actions = nullptr;
   fleet_guard_target  = nullptr;
   fleet_guard_hull    = nullptr;
   fleet_native_widgets.clear();
-  std::cout << "Fleet production repair/helper request order and native rejection passed\n";
+  std::cout << "Fleet native actions, queue protection and deferred target checks passed\n";
 }
 } // namespace
 
@@ -513,7 +801,10 @@ bool IsDown(Action action, TextInputPolicy)
 bool IsDownWhen(Action action, bool (*eligible)(unity::KeyCode))
 { return IsDown(action) && eligible(unity::KeyCode::None); }
 bool IsDown(Action action, bool allow_mouse)
-{ return IsDown(action) && (allow_mouse || action != Action::kActionPrimary || !fleet_native_primary_mouse); }
+{
+  const bool mouse = action == Action::kActionPrimary || action == Action::kActionQueue;
+  return IsDown(action) && (allow_mouse || !mouse || !fleet_native_primary_mouse);
+}
 bool IsPressed(Action action)
 { return !fleet_native_capture && std::ranges::contains(fleet_native_keys, action); }
 bool IsDownWithShift(Action action)
