@@ -17,6 +17,7 @@
 #include "game/app.h"
 #include "game/chat.h"
 #include "game/fleet.h"
+#include "game/mining_preview.h"
 #include "game/navigation.h"
 #include "game/queues.h"
 #include "game/ui.h"
@@ -185,52 +186,41 @@ struct FleetPress {
   bool recall        = false;
   bool recall_cancel = false;
   bool repair        = false;
-  // A replay of last frame's press, see pending_replay.
-  bool retry = false;
 
   bool Any() const
   { return primary || secondary || queue || queue_clear || recall || recall_cancel || repair; }
 };
 
-// Target data may arrive one frame after its card. Keep a bounded owned request, never a borrowed widget/fleet
-// across frames, and never replay a press into a different participant, card or rebound target context.
+// A shared chord resolves to one action. Add belongs to the card's POI even before a battle target exists.
+enum class DeferredAction { Add, Engage };
+struct FleetTarget {
+  Il2CppObject* object = nullptr;
+  int64_t       id     = 0;
+};
 struct DeferredFleetPress {
-  FleetPress       press;
-  int32_t          frame    = -1;
-  int64_t          fleet_id = 0, target_id = 0;
-  il2cpp::GcHandle fleet, viewer, context;
+  DeferredAction   action;
+  int32_t          frame;
+  int64_t          fleet_id, target_id;
+  il2cpp::GcHandle fleet, viewer, target;
+
+  bool Matches(FleetTarget current) const
+  { return current.object && target.Get() == current.object && target_id == current.id; }
 };
 // Retired on the game thread. Static destruction must not free managed roots after runtime shutdown.
 auto& pending_replay = *new std::optional<DeferredFleetPress>;
 
-void DeferFleetPress(const FleetPress& press, FleetPlayerData* fleet, PreScanTargetWidget* viewer,
-                     BattleTargetData* context)
+FleetTarget BattleTarget(BattleTargetData* context)
 {
-  pending_replay.reset();
-  const auto frame = unity::Time::frameCount();
-  if (press.retry || frame < 0 || !fleet || !viewer || !context)
-    return;
-  const auto fleet_id  = fleet->TryCall<"get_Id", int64_t>();
-  const auto target_id = context->TryCall<"get_TargetID", int64_t>();
-  if (!fleet_id || fleet_id.value <= 0 || !target_id || target_id.value <= 0)
-    return;
-  DeferredFleetPress request{press,
-                             frame,
-                             fleet_id.value,
-                             target_id.value,
-                             il2cpp::GcHandle::Strong(fleet),
-                             il2cpp::GcHandle::Strong(viewer),
-                             il2cpp::GcHandle::Strong(context)};
-  if (request.fleet && request.viewer && request.context)
-    pending_replay = std::move(request);
+  const auto id = context ? context->TryCall<"get_TargetID", int64_t>() : il2cpp::CallResult<int64_t>{};
+  return id && id.value > 0 ? FleetTarget{context, id.value} : FleetTarget{};
 }
 
-bool FleetReplayMatches(const DeferredFleetPress& request, int32_t frame, FleetPlayerData* fleet,
-                        PreScanTargetWidget* viewer, BattleTargetData* context, int64_t fleet_id, int64_t target_id)
+FleetTarget QueueTarget(PreScanTargetWidget* viewer, bool require_active)
 {
-  return request.frame >= 0 && static_cast<int64_t>(frame) == static_cast<int64_t>(request.frame) + 1 && fleet && viewer
-         && context && request.fleet.Get() == fleet && request.viewer.Get() == viewer
-         && request.context.Get() == context && fleet_id == request.fleet_id && target_id == request.target_id;
+  namespace binding = mining_preview_binding;
+  auto*      poi    = binding::QueuePoi(viewer, require_active);
+  const auto id     = poi ? binding::Read<int64_t>(poi, binding::Native().id) : 0;
+  return id != 0 && id != -1 ? FleetTarget{poi, id} : FleetTarget{};
 }
 
 void RetireFleetReplay()
@@ -260,6 +250,20 @@ template <typename... Viewers> struct ViewerList {
   static bool AnyShown()
   { return (std::ranges::any_of(unity::Instances<Viewers>(), Shown<Viewers>) || ...); }
 
+  static bool OnlyShown(ObjectViewerBaseWidget* original)
+  {
+    bool found = false;
+    auto other = [&](ObjectViewerBaseWidget* widget) {
+      if (!Shown(widget))
+        return false;
+      if (widget != original || found)
+        return true;
+      found = true;
+      return false;
+    };
+    return !(std::ranges::any_of(unity::Instances<Viewers>(), other) || ...) && found;
+  }
+
   // Hides the shown viewers of the first type that has any.
   static bool HideFirst()
   { return (Hide<Viewers>() || ...); }
@@ -283,6 +287,29 @@ private:
 using TargetViewers = ViewerList<AllianceStarbaseObjectViewerWidget, ArmadaObjectViewerWidget,
                                  CelestialObjectViewerWidget, EmbassyObjectViewer, HousingObjectViewerWidget,
                                  MiningObjectViewerWidget, MissionsObjectViewerWidget, PreScanTargetWidget>;
+
+bool OnlyFleetTarget(PreScanTargetWidget* viewer)
+{ return TargetViewers::OnlyShown(viewer) && !ViewerList<StarNodeObjectViewerWidget>::AnyShown(); }
+
+void DeferFleetPress(DeferredAction action, FleetPlayerData* fleet, PreScanTargetWidget* viewer, FleetTarget target)
+{
+  pending_replay.reset();
+  const auto frame = unity::Time::frameCount();
+  if (frame < 0 || !fleet || !viewer || !target.object || !OnlyFleetTarget(viewer))
+    return;
+  const auto fleet_id = fleet->TryCall<"get_Id", int64_t>();
+  if (!fleet_id || fleet_id.value <= 0)
+    return;
+  DeferredFleetPress request{action,
+                             frame,
+                             fleet_id.value,
+                             target.id,
+                             il2cpp::GcHandle::Strong(fleet),
+                             il2cpp::GcHandle::Strong(viewer),
+                             il2cpp::GcHandle::Strong(target.object)};
+  if (request.fleet && request.viewer && request.target)
+    pending_replay = std::move(request);
+}
 
 HullType TargetHullType(BattleTargetData* context)
 {
@@ -437,16 +464,60 @@ void AdvanceRepairShortcut()
     pending_repair_shortcut.emplace(std::move(chain));
 }
 
+bool FleetReplaySourceMatches(const DeferredFleetPress& request, FleetPlayerData* fleet, PreScanTargetWidget* viewer)
+{
+  auto* panel = FleetBarViewController::NewestPanel();
+  if (!panel || panel->fleet() != fleet || request.fleet.Get() != fleet)
+    return false;
+  const auto fleet_id = fleet->TryCall<"get_Id", int64_t>();
+  const auto alive    = unity::TryAlive(viewer);
+  return fleet_id && fleet_id.value == request.fleet_id && alive && alive.value && request.viewer.Get() == viewer
+         && OnlyFleetTarget(viewer);
+}
+
+// Only a fresh, resolved press may use the usual Primary fallback when Add is unavailable.
+bool TryQueueTarget(PreScanTargetWidget* viewer, FleetPlayerData* fleet, ActionQueueManager* queue,
+                    const DeferredFleetPress* replay)
+{
+  const auto unlocked = queue->TryIsQueueUnlocked();
+  if (!unlocked)
+    return true;
+  if (!unlocked.value)
+    return false;
+  auto*      buttons = viewer->scanEngageButtonsWidget();
+  const auto type    = TargetHullType(buttons ? buttons->Context() : nullptr);
+  if (!replay && type == HullType::Any) {
+    DeferFleetPress(DeferredAction::Add, fleet, viewer, QueueTarget(viewer, false));
+    return true;
+  }
+  auto* add = viewer->addToQueueButtonWidget();
+  if (type == HullType::ArmadaTarget || !add || !add->isActiveAndEnabled())
+    return false;
+  auto*      listener = add->semaphoreButtonListener();
+  const auto full     = listener ? queue->TryIsQueueFull(fleet) : il2cpp::CallResult<bool>{};
+  if (!full || full.value)
+    return true;
+  if (replay
+      && (!FleetReplaySourceMatches(*replay, fleet, viewer) || !replay->Matches(QueueTarget(viewer, true))
+          || viewer->addToQueueButtonWidget() != add || add->semaphoreButtonListener() != listener))
+    return true;
+  if (auto* button = listener->button()) {
+    button->Press();
+    TargetViewers::HideFirst();
+  }
+  return true;
+}
+
 // Acts on a shown pre-scan card. Returns true when the press was used, including when it was deferred to the next
 // frame.
 bool ActOnPreScan(PreScanTargetWidget* pre_scan, const FleetPress& pressed, FleetPlayerData* fleet,
-                  ActionQueueManager* queue)
+                  ActionQueueManager* queue, const DeferredFleetPress* replay = nullptr)
 {
   auto* buttons = pre_scan->scanEngageButtonsWidget();
 
   // A mining node's card sits on top of the pre-scan: scan it or start mining.
   if (auto* mine = unity::Newest<MiningObjectViewerWidget>(); TargetShown(mine, pressed)) {
-    if (pressed.retry)
+    if (replay)
       return true; // A saved pre-scan action cannot transfer to an overlapping mining card.
     if (pressed.secondary && buttons) {
       buttons->OnScanButtonClicked();
@@ -458,29 +529,8 @@ bool ActOnPreScan(PreScanTargetWidget* pre_scan, const FleetPress& pressed, Flee
     }
   }
 
-  if (auto* add_to_queue = pre_scan->addToQueueButtonWidget();
-      pressed.queue && queue->IsQueueUnlocked() && add_to_queue && buttons) {
-    const auto type = TargetHullType(buttons->Context());
-    if (type == HullType::Any && !pressed.retry) {
-      DeferFleetPress(pressed, fleet, pre_scan, buttons->Context());
-      return true;
-    }
-    if (type != HullType::ArmadaTarget && (type != HullType::Any || pressed.retry)) {
-      if (add_to_queue->isActiveAndEnabled()) {
-        if (auto* listener = add_to_queue->semaphoreButtonListener(); listener && !queue->IsQueueFull(fleet)) {
-          if (auto* button = listener->button()) {
-            button->Press();
-            TargetViewers::HideFirst();
-          }
-        }
-        return true;
-      }
-      if (type == HullType::Any) {
-        DeferFleetPress(pressed, fleet, pre_scan, buttons->Context());
-        return true;
-      }
-    }
-  }
+  if (pressed.queue && (TryQueueTarget(pre_scan, fleet, queue, replay) || replay))
+    return true;
 
   if (pressed.secondary && buttons) {
     buttons->OnScanButtonClicked();
@@ -488,11 +538,16 @@ bool ActOnPreScan(PreScanTargetWidget* pre_scan, const FleetPress& pressed, Flee
   }
 
   if (pressed.primary && buttons && buttons->enabled()) {
-    const auto type = TargetHullType(buttons->Context());
+    auto*      context = buttons->Context();
+    const auto type    = TargetHullType(context);
+    if (replay
+        && (!FleetReplaySourceMatches(*replay, fleet, pre_scan) || pre_scan->scanEngageButtonsWidget() != buttons
+            || buttons->Context() != context || !replay->Matches(BattleTarget(context))))
+      return true;
     // An armada target whose armada card is already open is joined from that card instead.
     const bool joins_from_card =
         type == HullType::ArmadaTarget && ArmadaViewerShown(unity::Newest<ArmadaObjectViewerWidget>());
-    if (!joins_from_card && (type != HullType::Any || pressed.retry)) {
+    if (!joins_from_card && (type != HullType::Any || replay)) {
       if (type != HullType::ArmadaTarget) {
         buttons->OnEngageButtonClicked();
       } else if (auto* attack = pre_scan->armadaAttackButton(); attack && attack->isActiveAndEnabled()) {
@@ -504,7 +559,7 @@ bool ActOnPreScan(PreScanTargetWidget* pre_scan, const FleetPress& pressed, Flee
       return true;
     }
     if (type == HullType::Any) {
-      DeferFleetPress(pressed, fleet, pre_scan, buttons->Context());
+      DeferFleetPress(DeferredAction::Engage, fleet, pre_scan, BattleTarget(context));
       return true;
     }
   }
@@ -1122,19 +1177,12 @@ void ActOnSelectedFleet(FleetPress pressed, const DeferredFleetPress* replay = n
     return;
 
   if (replay) {
-    auto*      viewer = replay->viewer.Get<PreScanTargetWidget>();
-    const auto alive  = viewer ? unity::TryAlive(viewer) : il2cpp::CallResult<bool>{};
-    if (!alive || !alive.value)
+    if (unity::Time::frameCount() != static_cast<int64_t>(replay->frame) + 1 || replay->fleet.Get() != fleet)
       return;
-    auto*      buttons   = viewer->scanEngageButtonsWidget();
-    auto*      context   = buttons ? buttons->Context() : nullptr;
-    const auto fleet_id  = fleet->TryCall<"get_Id", int64_t>();
-    const auto target_id = context ? context->TryCall<"get_TargetID", int64_t>() : il2cpp::CallResult<int64_t>{};
-    if (fleet_id && target_id
-        && FleetReplayMatches(*replay, unity::Time::frameCount(), fleet, viewer, context, fleet_id.value,
-                              target_id.value)
-        && TargetShown(viewer, pressed))
-      (void)ActOnPreScan(viewer, pressed, fleet, queue);
+    auto*      viewer = replay->viewer.Get<PreScanTargetWidget>();
+    const auto alive  = unity::TryAlive(viewer);
+    if (alive && alive.value && TargetShown(viewer, pressed))
+      (void)ActOnPreScan(viewer, pressed, fleet, queue, replay);
     return; // An expired/replaced target must never fall through to a different visible card or travel action.
   }
 
@@ -1807,9 +1855,11 @@ bool FleetActionShortcuts()
       .recall_cancel = Shortcut::IsDown(Action::kActionRecallCancel),
       .repair        = Shortcut::IsDown(Action::kActionRepair),
   };
-  if (replayed && !pressed.Any()) {
-    pressed       = replayed->press;
-    pressed.retry = true;
+  const bool cycle = Shortcut::IsDown(Action::kCycleMiningPreview);
+  const bool view  = Shortcut::IsDown(Action::kActionView);
+  if (replayed && !pressed.Any() && !cycle && !view) {
+    pressed.primary = replayed->action == DeferredAction::Engage;
+    pressed.queue   = replayed->action == DeferredAction::Add;
   } else {
     replayed.reset();
   }
@@ -1817,10 +1867,10 @@ bool FleetActionShortcuts()
     ActOnSelectedFleet(pressed, replayed ? &*replayed : nullptr);
 
   // Shared defaults preserve V/middle-click, but one press advances only one card.
-  const bool mining_cycled = Shortcut::IsDown(Action::kCycleMiningPreview) && mining_preview::Cycle();
+  const bool mining_cycled = cycle && mining_preview::Cycle();
   if (mining_cycled)
     CancelTargetCargo();
-  else if (Shortcut::IsDown(Action::kActionView))
+  else if (view)
     ToggleTargetCargo();
   if (!pending_target_cargo.empty())
     ShowPendingTargetCargo();

@@ -106,6 +106,42 @@ inline bool ViewerVisible(ObjectViewerBaseWidget* widget)
          && Read<int32_t>(visibility.Get(), a.visibility_state) == std::to_underlying(VisibilityState::Visible);
 }
 
+inline il2cpp::GcHandle ActiveLoader(ObjectViewerBaseWidget* widget, NavigationInteractionUIContext* context, Poi* poi)
+{
+  const auto& a = Native();
+  if (!a.loader || !a.active_viewer || !a.active_poi)
+    return {};
+  for (auto* nav : unity::Instances<NavigationInteractionUIViewController>()) {
+    auto       controller = il2cpp::GcHandle::Strong(nav);
+    const auto current    = controller ? nav->TryContext() : il2cpp::CallResult<NavigationInteractionUIContext*>{};
+    if (!current || current.value != context)
+      continue;
+    auto loader = il2cpp::GcHandle::Strong(Read<Loader*>(controller.Get(), a.loader));
+    if (!loader || Read<ObjectViewerBaseWidget*>(loader.Get(), a.active_viewer) != widget
+        || Read<Poi*>(loader.Get(), a.active_poi) != poi)
+      return {};
+    return loader;
+  }
+  return {};
+}
+
+// Add to Queue can be requested while the card is still loading its battle data.
+inline Poi* QueuePoi(PreScanTargetWidget* widget, bool require_active)
+{
+  const auto& a = Native();
+  if (!widget || !a.context || !a.poi || !a.id)
+    return nullptr;
+  auto*      context = Read<NavigationInteractionUIContext*>(widget, a.context);
+  auto*      poi     = context ? Read<Poi*>(context, a.poi) : nullptr;
+  const auto alive   = unity::TryAlive(poi);
+  if (!alive || !alive.value || (require_active && !ActiveLoader(widget, context, poi)))
+    return nullptr;
+  // Reading the current navigation controller can run game code. Reject pooled cards rebound during that call.
+  return Read<NavigationInteractionUIContext*>(widget, a.context) == context && Read<Poi*>(context, a.poi) == poi
+             ? poi
+             : nullptr;
+}
+
 inline Viewer Observe(ObjectViewerBaseWidget* widget)
 {
   const auto& a = Native();
@@ -126,21 +162,12 @@ inline Viewer Observe(ObjectViewerBaseWidget* widget)
   if (!parent_visibility
       || Read<int32_t>(parent_visibility.Get(), a.visibility_state) != std::to_underlying(VisibilityState::Visible))
     return {};
-  for (auto* nav : unity::Instances<NavigationInteractionUIViewController>()) {
-    auto       controller = il2cpp::GcHandle::Strong(nav);
-    const auto current    = controller ? nav->TryContext() : il2cpp::CallResult<NavigationInteractionUIContext*>{};
-    if (!current || current.value != result.context.Get())
-      continue;
-    auto loader = il2cpp::GcHandle::Strong(Read<Loader*>(controller.Get(), a.loader));
-    if (!loader || Read<ObjectViewerBaseWidget*>(loader.Get(), a.active_viewer) != result.source.Get()
-        || Read<Poi*>(loader.Get(), a.active_poi) != result.poi.Get())
-      return {};
-    result.loader = std::move(loader);
-    result.id     = Read<int64_t>(result.poi.Get(), a.id);
-    result.type   = Read<int32_t>(result.poi.Get(), a.type);
-    return result.id != 0 && result.id != -1 ? std::move(result) : Viewer{};
-  }
-  return {};
+  result.loader = ActiveLoader(widget, result.context.Get<NavigationInteractionUIContext>(), result.poi.Get<Poi>());
+  if (!result.loader)
+    return {};
+  result.id   = Read<int64_t>(result.poi.Get(), a.id);
+  result.type = Read<int32_t>(result.poi.Get(), a.type);
+  return result.id != 0 && result.id != -1 ? std::move(result) : Viewer{};
 }
 
 // The active POI changes before an old viewer has necessarily completed its hide transition.
