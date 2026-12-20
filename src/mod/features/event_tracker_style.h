@@ -44,8 +44,19 @@ constexpr Cell ArrangePip(Cell count, int32_t index, int32_t total)
   if (index < 0 || index >= total || total > kMaxPips)
     return {};
   constexpr float gap   = 3;
-  const float     pitch = (kPipWidth + gap) / (total < 4 ? 4 : total);
+  const float     pitch = (kPipWidth + gap) / total;
   return {count.x + count.width - (total - index) * pitch + gap, count.y + (count.height - 9) / 2, pitch - gap, 9};
+}
+
+// Completed segments are colored separately. Leave a visible gap until the next threshold is earned.
+constexpr Cell PipFill(Cell pip, int64_t milestone_span, int64_t points_to_next)
+{
+  if (pip.width <= 1 || points_to_next <= 0 || points_to_next >= milestone_span)
+    return {};
+  const double fraction = static_cast<double>(milestone_span - points_to_next) / milestone_span;
+  const float  width    = static_cast<float>(pip.width * fraction);
+  pip.width             = width < pip.width - 1 ? width : pip.width - 1;
+  return pip;
 }
 
 constexpr int32_t TabWidth(EventTrackerStrip strip)

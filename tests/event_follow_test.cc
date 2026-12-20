@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 
 static void CheckLastSeen()
 {
@@ -191,6 +192,38 @@ static void CheckTrackerBackground()
   assert(translucent[0] == 170 && translucent[2] == 85 && translucent[3] == 191);
 }
 
+static void CheckPipProgress()
+{
+  using namespace event_tracker;
+  const Cell count{64, 26, kPipWidth, 20};
+  const auto bar = ArrangePip(count, 0, 1);
+  assert(bar.x == count.x && bar.width == kPipWidth);
+  constexpr int64_t trivia[] = {200};
+  const auto        half     = event_milestones::Measure(trivia, 100.9);
+  assert(half && half->milestone_span == 200 && half->points_to_next == 100);
+  const auto fill = PipFill(bar, half->milestone_span, half->points_to_next);
+  assert(fill.x == bar.x && fill.y == bar.y && fill.height == bar.height && fill.width == bar.width / 2);
+  // A last point still outstanding must leave a visible gap, even at very large scores.
+  assert(PipFill(bar, INT64_MAX, 1).width == bar.width - 1);
+  assert(!PipFill(bar, 200, 200).width && !PipFill(bar, 200, 0).width);
+  assert(!PipFill(bar, 0, 1).width && !PipFill(bar, -1, 1).width);
+  assert(!PipFill(bar, 200, -1).width && !PipFill(bar, 200, 201).width);
+  assert(!PipFill({}, 200, 100).width);
+
+  // The second tier spans 100 to 500, independent of the first and last tiers.
+  constexpr int64_t tiers[] = {1000, 500, 100};
+  const auto        second  = ArrangePip(count, 1, 3);
+  for (const auto points : {100, 200, 300, 400}) {
+    const auto score = event_milestones::Measure(tiers, points);
+    assert(score && score->reached == 1 && score->milestone_span == 400);
+    const auto active = PipFill(second, score->milestone_span, score->points_to_next);
+    assert(active.width == second.width * (points - 100) / 400);
+  }
+  const auto next = event_milestones::Measure(tiers, 500);
+  assert(next && next->reached == 2 && next->milestone_span == 500);
+  assert(!PipFill(ArrangePip(count, 2, 3), next->milestone_span, next->points_to_next).width);
+}
+
 static void CheckTrackerLayouts(int32_t daily_target)
 {
   using namespace event_tracker;
@@ -227,6 +260,10 @@ static void CheckTrackerLayouts(int32_t daily_target)
       for (int32_t i = 0; i < total; ++i) {
         const auto pip = ArrangePip(cells.count, i, total);
         assert(pip.x >= end && pip.width > 0 && pip.y >= cells.count.y);
+        if (!i)
+          assert(std::abs(pip.x - (cells.count.x + cells.count.width - kPipWidth)) < 0.001f);
+        else
+          assert(std::abs(pip.width - ArrangePip(cells.count, 0, total).width) < 0.001f);
         end = pip.x + pip.width;
       }
       assert(end + kGroupGap == cells.points.x && ArrangePip(cells.count, total, total).width == 0);
@@ -794,6 +831,7 @@ int main()
 {
   CheckGroupedTracker();
   CheckTrackerBackground();
+  CheckPipProgress();
   CheckEventTimers();
   CheckLastSeen();
   CheckRowShortcuts();
@@ -1004,7 +1042,7 @@ int main()
   auto              progress = event_milestones::Measure(tiers, 300);
   assert(progress && progress->total == 3 && progress->reached == 1 && progress->points_to_next == 200);
   progress = event_milestones::Measure(tiers, 1000);
-  assert(progress && progress->reached == 3 && progress->points_to_next == 0);
+  assert(progress && progress->reached == 3 && progress->points_to_next == 0 && !progress->milestone_span);
   const auto single   = event_milestones::Resolve(*progress, 1);
   const auto multiple = event_milestones::Resolve(*progress, 2);
   assert(single && single->first == 3 && multiple && multiple->first == 2);
@@ -1113,11 +1151,25 @@ int main()
 
   auto timed              = sms;
   timed.end               = 300;
-  timed.standing          = {1, 3, 200};
+  timed.standing          = {1, 3, 200, 400};
   timed.deadlines.scoring = now + 1s + 1ms;
   const auto row          = timed.Row();
   assert(row.end == timed.end && row.progress == timed.progress && row.reached == 1 && row.total == 3
-         && row.points_to_next == 200);
+         && row.points_to_next == 200 && row.milestone_span == 400);
+  {
+    auto copy                    = timed;
+    copy.standing.milestone_span = 500;
+    const HudRow original{row, timed.id, timed.start}, revised{copy.Row(), copy.id, copy.start};
+    assert(revised.milestone_span == 500 && revised != original && revised.SameEvent(original));
+    // Duplicate cards agree on the points left but disagree on the segment size.
+    Preview drawer;
+    drawer.Include(timed);
+    drawer.Include(copy);
+    drawer.Include(timed);
+    drawer.Finish();
+    assert(drawer.items.size() == 1 && !drawer.items[0].Row().milestone_span);
+    assert(drawer.items[0].Row().points_to_next == row.points_to_next);
+  }
   assert(CountdownFor(row, now).seconds == 2 && CountdownFor(row, now + 1s).seconds == 1);
   assert(CountdownFor(row, now + 1s + 1ms).seconds == 0 && CountdownFor(row, now + 2s).seconds == 0);
   assert(CountdownFor(sms.Row(), now).seconds == 0);
@@ -1152,10 +1204,10 @@ int main()
     assert(late.deadlines.VisibleUntil(late.reward) == later.schedule_expiry);
 
     Round       live{timed.id, timed.start, *later.schedule_expiry, later};
-    Observation uncertain{{}, FinalReward::Unknown, {}};
+    Observation uncertain{{1, 3, 200, 400}, FinalReward::Unknown, {}};
     uncertain.Reconcile(live, timed.start, timed.end, now + 3s, true);
     assert(uncertain.reward == FinalReward::Ready && uncertain.standing.reached == 3
-           && uncertain.deadlines.expiry == later.schedule_expiry);
+           && !uncertain.standing.milestone_span && uncertain.deadlines.expiry == later.schedule_expiry);
     Observation collected{timed.standing, FinalReward::Claimed, {}};
     collected.Reconcile(live, timed.start, timed.end, now + 4s, true);
     assert(collected.reward == FinalReward::Claimed && !collected.deadlines.VisibleUntil(collected.reward));

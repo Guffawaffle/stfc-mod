@@ -109,6 +109,7 @@ struct MapRow {
   int64_t                          points_to_next = 0;
   std::optional<Clock::time_point> scoring_deadline{}, schedule_expiry{};
   int64_t                          details_id = 0; // Signed native EventId for this row's shortcuts. Never persisted.
+  int64_t                          milestone_span = 0;
   bool                             operator==(const MapRow&) const = default;
 };
 
@@ -125,7 +126,8 @@ inline MapRow MakeRow(std::string title, std::string_view type, std::string prog
           standing.points_to_next,
           deadlines.scoring,
           deadlines.expiry,
-          details_id};
+          details_id,
+          standing.milestone_span};
 }
 
 enum class TimerKind { None, Scoring, Reset };
@@ -323,6 +325,7 @@ inline Round* ConfirmDaily(std::span<Round> events, int64_t event_id, Clock::tim
   // the cached row one update behind when the success notification arrives.
   match->row.reached        = match->row.total;
   match->row.points_to_next = 0;
+  match->row.milestone_span = 0;
   match->daily_requested    = false;
   match->row.reward         = FinalReward::Claimed;
   return match;
@@ -375,6 +378,7 @@ struct Observation {
     round.row.reached          = standing.reached;
     round.row.total            = standing.total;
     round.row.points_to_next   = standing.points_to_next;
+    round.row.milestone_span   = standing.milestone_span;
     return collected;
   }
 
@@ -389,7 +393,7 @@ struct Observation {
     if (row.reward == FinalReward::Claimed
         || (row.reward == FinalReward::Ready && (reward == FinalReward::Unknown || reward == FinalReward::Pending))) {
       reward   = row.reward;
-      standing = {row.reached, row.total, row.points_to_next};
+      standing = {row.reached, row.total, row.points_to_next, row.milestone_span};
     }
   }
 };
@@ -712,6 +716,8 @@ struct Preview {
     } else if (!other->SameRound(item) || other->complete != item.complete || other->title != item.title
                || other->progress != item.progress || other->end != item.end || other->reward != item.reward)
       other->start = 0; // Conflicting observations of the same persistent key. Suppress both.
+    else if (other->standing.milestone_span != item.standing.milestone_span)
+      other->standing.milestone_span = 0; // Identical text but ambiguous progress within the current tier.
   }
 
   void Finish()

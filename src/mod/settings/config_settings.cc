@@ -1077,7 +1077,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       Owner("EventTracker", true), Timing::Live,
       "Compact shows progress and time on a second line. Detailed uses the Favors layout. Slim hides points. "
       "Grouped and Cards show the earliest deadline first, with Season Pass tasks first in each group. "
-      "In Cards, each group has its own panel with a countdown strip below. Small milestone counts use pips. "
+      "In Cards, each group has its own panel with a countdown strip below. Up to six milestones use a bar that fills "
+      "one segment at a time. "
       "Daily Goals and Alliance Tournament tasks keep exact counts.",
       {"Compact", "Detailed", "Slim", "Grouped", "Cards"}, {"compact", "detailed", "slim", "grouped", "cards"},
       tracker_off);

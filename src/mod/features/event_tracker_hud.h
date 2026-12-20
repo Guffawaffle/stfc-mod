@@ -426,7 +426,8 @@ private:
   };
 
   struct CardMarks {
-    il2cpp::GcHandle                       clock, rule, clock_image;
+    il2cpp::GcHandle                       clock, rule, clock_image, fill;
+    Cell                                   active{};
     std::array<il2cpp::GcHandle, kMaxPips> pips;
     int32_t                                count = 0;
   };
@@ -584,6 +585,11 @@ private:
         line.count_width = width;
       }
     }
+    // Scoring inside a tier moves only the active fill. A full layout updates it with the pips below.
+    if (!layout && line.card.count
+        && (row.points_to_next != line.shown.points_to_next || row.milestone_span != line.shown.milestone_span)
+        && !PlaceMark(line.card.fill, PipFill(line.card.active, row.milestone_span, row.points_to_next)))
+      return false;
     if ((changed || fraction_changed || row.points_to_next != line.shown.points_to_next)
         && !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
       return false;
@@ -623,7 +629,7 @@ private:
     return true;
   }
 
-  bool PlaceGroup(const Line& line, const Layout& cells)
+  bool PlaceGroup(Line& line, const Layout& cells)
   {
     const auto& group = line.group;
     if (style_ == Style::kCards) {
@@ -645,7 +651,8 @@ private:
           pip->SetColor(i < line.shown.reached ? lit : colors_.divider);
         }
       }
-      return true;
+      line.card.active = ArrangePip(cells.count, line.shown.reached, line.card.count);
+      return PlaceMark(line.card.fill, PipFill(line.card.active, line.shown.milestone_span, line.shown.points_to_next));
     }
     const auto marks =
         ArrangeGroupLines(cells, group.first, group.last, group.divider, labels_ == EventTrackerLabels::kStripe);
@@ -707,7 +714,7 @@ private:
     size_t card     = 0;
     float  card_top = offset;
     for (size_t i = 0; i < shown; ++i) {
-      const auto& line   = lines_[i];
+      auto&       line   = lines_[i];
       const bool  ready  = line.shown.reward == Reward::Ready;
       const auto  target = line.shown.type == "DAILY" || line.shown.type == "AT" ? line.shown.total : 0;
       const auto  single = Arrange(style_, false, ready, target, line.group.timer, group_count, strip_);
@@ -844,6 +851,8 @@ private:
         for (auto& pip : line.card.pips)
           if (!Decoration(rect, "MilestonePip", colors_.divider, nullptr, {}, nullptr, &pip))
             return false;
+        if (!Decoration(rect, "MilestoneFill", colors_.description, nullptr, {}, &line.card.fill))
+          return false;
       } else if (!Decoration(rect, "Divider", colors_.divider, nullptr, {}, &line.divider)
                  || !Decoration(rect, "ClockUpperLeft", accent, nullptr, {}, &line.upper_left)
                  || !Decoration(rect, "ClockUpperRight", accent, nullptr, {}, &line.upper_right)

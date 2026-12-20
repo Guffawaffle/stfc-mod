@@ -96,8 +96,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Grouped** and **Cards** show the earliest deadline first, with one countdown below the events that share it.
   Season Pass tasks (BP) come first within each deadline. In **Grouped**, consecutive rows of the same type
   share a label even across countdowns. **Cards** starts a new panel and label for each deadline.
-  Events with up to six milestones use pips in **Cards**. Daily Goals and Alliance Tournament tasks keep their
-  exact counts. A new page always starts with a label.
+  In **Cards**, a single milestone has one progress bar. Events with two to six milestones have one segment
+  per milestone. The current segment fills as you score toward the next milestone. Longer events, Daily Goals
+  and Alliance Tournament tasks keep their exact counts. A new page always starts with a label.
   Solo milestones with the English title prefix `Ticketed Event: ` share a **TICKET** label in place of
   that prefix. They still count as SMS in **Follow Events**.
   Under **Tracker skin**, choose **Default**, **MJ_Hat** (purple) or **PhD** (green) with any tracker style.

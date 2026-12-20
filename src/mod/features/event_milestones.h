@@ -11,6 +11,7 @@ struct Standing {
   int32_t reached;
   int32_t total;
   int64_t points_to_next;
+  int64_t milestone_span = 0; // Distance between the last earned tier (or zero) and the next one.
 };
 
 struct Progress : Standing {
@@ -26,7 +27,7 @@ inline std::optional<Standing> Measure(std::span<const int64_t> thresholds, doub
 
   const auto points    = static_cast<int64_t>(score);
   int32_t    reached   = 0;
-  int64_t    remaining = 0;
+  int64_t    next      = 0;
   int64_t    previous  = 0;
   for (const auto target : thresholds) {
     if (target <= 0 || (previous && target >= previous))
@@ -35,9 +36,14 @@ inline std::optional<Standing> Measure(std::span<const int64_t> thresholds, doub
     if (points >= target)
       ++reached;
     else
-      remaining = target - points;
+      next = target;
   }
-  return Standing{reached, static_cast<int32_t>(thresholds.size()), remaining};
+  const auto total = static_cast<int32_t>(thresholds.size());
+  if (!next)
+    return Standing{reached, total, 0};
+  // The first earned threshold in descending order is the start of the active segment.
+  const auto baseline = reached ? thresholds[total - reached] : 0;
+  return Standing{reached, total, next - points, next - baseline};
 }
 
 // One popup contains the unclaimed suffix of the earned milestones for this event.

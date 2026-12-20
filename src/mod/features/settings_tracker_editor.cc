@@ -73,23 +73,25 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
 
   // Freeze the clocks so switching options compares identical rows, even with an empty live tracker.
   const auto now    = Clock::now();
-  const auto sample = [&](std::string_view type, const char* title, int reached, int total, int left, int minutes) {
+  const auto sample = [&](std::string_view type, const char* title, int reached, int total, int left, int minutes,
+                          int span = 0) {
     Row row;
     row.type             = type;
     row.title            = title;
     row.reached          = reached;
     row.total            = total;
     row.points_to_next   = left;
+    row.milestone_span   = span;
     row.reward           = reached == total ? Reward::Ready : Reward::Pending;
     row.scoring_deadline = now + std::chrono::minutes(minutes);
     if (IsGrouped(style_))
       row.Group(minutes, now);
     return row;
   };
-  const std::array rows{sample("BP", "TC Trailblazer", 3, 4, 3000, 342),
-                        sample("SMS", "Command Mobilization", 3, 4, 520600, 342),
-                        sample("SMS", "Winter Trivia", 0, 1, 100, 342),
-                        sample("AMS", "Mission Key Hunter", 2, 4, 121, 342),
+  const std::array rows{sample("BP", "TC Trailblazer", 3, 4, 3000, 342, 12'000),
+                        sample("SMS", "Command Mobilization", 3, 4, 520600, 342, 520600),
+                        sample("SMS", "Winter Trivia", 0, 1, 100, 342, 200),
+                        sample("AMS", "Mission Key Hunter", 2, 4, 121, 342, 200),
                         sample("DAILY", "Q's Gauntlet", 75, 125, 50, 680),
                         sample("AT", "G6 UC Ore", 0, 5216, 5216, 740),
                         sample("SMS", "Ticketed Event: Ore Miner", 4, 4, 0, 1440)};
