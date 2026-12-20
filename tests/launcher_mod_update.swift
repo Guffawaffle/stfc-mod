@@ -117,6 +117,11 @@ import Darwin
     try files.createDirectory(at: app, withIntermediateDirectories: true)
     defer { try? files.removeItem(at: root) }
     let installed = try ModUpdateFileIdentity(app)
+    let backup = root.appendingPathComponent("Retained.app", isDirectory: true)
+    let result = ModUpdateInstallResult(backup: backup, installedIdentity: installed, recoveryWarning: "")
+    try require(result.containsLauncher(at: app) && result.containsLauncher(at: backup)
+      && !result.containsLauncher(at: nil) && !result.containsLauncher(at: root.appendingPathComponent("Other.app")),
+      "Another launcher can refer to this installation at either path after the exchange")
     let handoff = ModUpdateReopen()
     var opens: [String] = []
     var quits = 0
@@ -142,7 +147,7 @@ import Darwin
     var rejected = false
     try changed.request(app: app, installed: installed) {
       do {
-        try files.moveItem(at: app, to: root.appendingPathComponent("Retained.app"))
+        try files.moveItem(at: app, to: backup)
         try files.createDirectory(at: app, withIntermediateDirectories: false)
         try changed.willTerminate { opens.append($0.path) }
       } catch { rejected = true }

@@ -138,8 +138,8 @@ the launcher shared by all profiles, so quit every running copy of STFC first.
 The launcher leaves Mac game sessions open for you to close.
 
 After installation or restore, choose **Reopen launcher** once. The current
-launcher starts the installed copy as it quits. If the window stays open,
-check the message before trying again. If the launcher closes and no new
+launcher starts the installed copy as it quits. If the launcher reports
+another copy is open, quit the other copy first. If the launcher closes and no new
 window appears, open **STFC Community Mod** from Finder.
 
 If the launcher can’t check a download, open **Installation details** and

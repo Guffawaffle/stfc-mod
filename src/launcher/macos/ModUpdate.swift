@@ -1093,6 +1093,12 @@ struct ModUpdateInstallResult: Sendable {
   let backup: URL
   let installedIdentity: ModUpdateFileIdentity
   let recoveryWarning: String
+
+  // Launch Services can report either path for a launcher open during the swap.
+  func containsLauncher(at bundle: URL?) -> Bool {
+    guard let path = bundle?.resolvingSymlinksInPath().standardizedFileURL.path else { return false }
+    return path == installedIdentity.path || path == backup.resolvingSymlinksInPath().standardizedFileURL.path
+  }
 }
 
 // AppKit can cancel a quit. Only the will-terminate callback can consume this request,
@@ -1868,7 +1874,7 @@ struct ModUpdatePreparationCleanup {
   }
   private var target: ModUpdateFileIdentity?
   private let app = Bundle.main.bundleURL.standardizedFileURL
-  private var installedIdentity: ModUpdateFileIdentity?
+  private var completedInstall: ModUpdateInstallResult?
   private let relaunch = ModUpdateReopen()
   private var original: ModUpdateFileIdentity?
   private var originalBundleHash: String?
@@ -2261,7 +2267,7 @@ struct ModUpdatePreparationCleanup {
   private func finishInstall(_ copy: ModUpdatePrepared, result: ModUpdateInstallResult, restored: Bool) {
     let release = ModUpdateCandidate.displayTag(copy.release.tag, channel: copy.release.channel)
     lastFailedCheck = ModUpdateCheckReport.clearAfterInstall(lastFailedCheck)
-    installedIdentity = result.installedIdentity
+    completedInstall = result
     installed = true
     installedRelease = release
     // Recovery choices were verified against the launcher we just replaced.
@@ -2272,9 +2278,16 @@ struct ModUpdatePreparationCleanup {
   }
 
   func reopen() {
-    guard installed, !busy, let installedIdentity else { return }
+    guard installed, !busy, let completedInstall else { return }
+    if let id = Bundle.main.bundleIdentifier,
+      NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: {
+        $0.processIdentifier != getpid() && !$0.isTerminated && completedInstall.containsLauncher(at: $0.bundleURL)
+      }) {
+      report("Another launcher is open", "Quit the other copy of this launcher before choosing Reopen launcher.")
+      return
+    }
     do {
-      try relaunch.request(app: app, installed: installedIdentity) { NSApplication.shared.terminate(nil) }
+      try relaunch.request(app: app, installed: completedInstall.installedIdentity) { NSApplication.shared.terminate(nil) }
     } catch {
       feedback = .failure(.reopen, error: error)
     }
@@ -2685,8 +2698,8 @@ struct ModUpdatePanel: View {
       Text("Technical details").font(.headline)
       Text(verbatim: technical).textSelection(.enabled)
     } else if let previous {
-      Text("Saved history · Last failed download check · \(previous.date.formatted())").font(.headline)
-      Text(verbatim: previous.supportText).textSelection(.enabled)
+      let heading = Text("Saved history · Last failed download check · \(previous.date.formatted())").font(.headline)
+      Text("\(heading)\n\(previous.supportText)").textSelection(.enabled)
     }
     if let support = feedback.supportText(runningTag: update.installedTag) ?? previous?.savedSupportText {
       Button(copiedDetails ? "Details copied" : "Copy support details") {
