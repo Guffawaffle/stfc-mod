@@ -315,13 +315,17 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   AddProperty(canvas, "Context", canvas.methods.back());
   static bool   covered               = false;
   static Popup* release_during_lookup = nullptr;
+  static FleetGuardQueueButton* detach_listener       = nullptr;
+  static int32_t                owner_priority        = 2;
   auto          parent                = +[](Il2CppObject*, Il2CppReflectionType*, const MethodInfo*) { return &owner; };
   auto          top                   = +[](int32_t priority, bool, const MethodInfo*) -> Il2CppObject* {
     if (release_during_lookup)
       release_during_lookup->context = nullptr;
+    if (detach_listener)
+      detach_listener->listener = nullptr;
     if (covered && priority == 3)
       return &overlay;
-    return priority == 2 ? &owner : nullptr;
+    return priority == owner_priority ? &owner : nullptr;
   };
   auto transition = +[](Il2CppObject*, const MethodInfo*) { return false; };
   auto current    = +[](Popup* view, const MethodInfo*) { return view->context; };
@@ -360,16 +364,27 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   release_during_lookup = nullptr;
   Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked, "an unbound speedup cannot spend tokens");
   first.context = &rebound;
+  detach_listener = &speedup;
+  Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked && !speedup.listener,
+          "a popup cannot spend through a listener detached during foreground checks");
+  detach_listener  = nullptr;
+  speedup.listener = &action;
   Require(presses == 0 && PressSpeedupPopup(false) == SpeedupPress::kPressed && presses == 1,
           "a rebound foreground speedup still presses once");
   views.clear();
   Require(PressSpeedupPopup(false) == SpeedupPress::kAbsent, "a released popup is no longer a target");
   fleet_popup_tracking = false;
+  visible_context      = &overlay;
+  Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked,
+          "an unrelated top dialog cannot rule out a covered speedup when tracking failed");
+  owner_priority  = 1;
+  visible_context = nullptr;
   Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked, "unknown canvas ownership blocks Primary");
   visible_context = &data;
   Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked, "an untracked use popup still owns Primary");
   visible_context = &overlay;
   Require(PressSpeedupPopup(false) == SpeedupPress::kAbsent, "known unrelated canvases leave Primary available");
+  owner_priority  = 2;
   visible_context = nullptr;
   Require(PressRepairSpeedup(reinterpret_cast<FleetPlayerData*>(&identity_fleet), true) == SpeedupPress::kBlocked,
           "missing popup tracking stops a requested repair chain");
@@ -716,6 +731,10 @@ void FleetNativeCases()
     native_loader.poi = nullptr;
     ActOnSelectedFleet(shared);
     native_loader.poi     = &native_poi;
+    visual_dead_object    = &native_poi.header;
+    ActOnSelectedFleet(shared);
+    visual_dead_object = nullptr;
+    Require(wave_presses == prior + 1, "a destroyed Wave target cannot be pressed through a retained reference");
     wave_visibility.state = VisibilityState::Hidden;
     ActOnSelectedFleet(shared);
     wave_visibility.state = VisibilityState::Visible;
@@ -879,8 +898,15 @@ void FleetNativeCases()
   protect_queue      = true;
   next_frame(0, 0, "a fresh shared Cancel Warp press wins over the deferred Add");
   Require(fleet_guard_cancels == 1, "primary protection still allows explicit Cancel Warp");
-  fleet_native_state = FleetState::IdleInSpace;
   protect_queue      = false;
+  native_loader.viewer  = &wave_card;
+  wave_visibility.state = VisibilityState::Hidden;
+  ActOnSelectedFleet({.primary = true, .queue = true, .recall_cancel = true});
+  Require(fleet_guard_cancels == 2 && wave_presses == 4 && !pending_replay,
+          "a hidden Wave selection cannot swallow an explicit Cancel Warp");
+  native_loader.viewer  = &native_scan;
+  wave_visibility.state = VisibilityState::Visible;
+  fleet_native_state    = FleetState::IdleInSpace;
   defer(shared);
   ++input_frame;
   next_frame(0, 0, "a late retry expires even when dispatch was skipped");

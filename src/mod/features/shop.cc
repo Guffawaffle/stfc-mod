@@ -271,6 +271,9 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool m
         return SpeedupPress::kBlocked;
       if (!top.value)
         continue;
+      // A notification can sit above a speedup on the same Dialog layer.
+      if (priority == 2)
+        return SpeedupPress::kBlocked;
       auto* context = top.value->Context();
       if (!context || context->Is<InventoryUsePopupContext>())
         return SpeedupPress::kBlocked;
