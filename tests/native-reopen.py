@@ -81,6 +81,7 @@ def run(root):
     print(f"Started original PID {old.pid}", flush=True)
     try:
         new = observe(root, old)
+        print("Handoff events:", sorted(p.name for p in root.iterdir()), flush=True)
     except BaseException:
         print("Fixture files:", sorted(p.name for p in root.iterdir()), flush=True)
         raise
@@ -94,7 +95,7 @@ def run(root):
         try:
             os.kill(new, 0)
         except ProcessLookupError:
-            print(f"PASS {os.uname().machine}: busy quit vetoed with sheet attached, "
+            print(f"PASS {os.uname().machine}: observed attached-sheet and recovery behavior, "
                   f"old PID {old.pid} exited cleanly, only PID {new} remained before cleanup", flush=True)
             return
         time.sleep(0.1)

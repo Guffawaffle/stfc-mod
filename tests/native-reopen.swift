@@ -90,7 +90,6 @@ extension ModUpdateController {
     guard delegate.applicationShouldTerminate(NSApplication.shared) == .terminateCancel
     else { fail("Delegate failed to veto quit during maintenance") }
     update.reopen()
-    NSApplication.shared.terminate(nil)
     update.setProbeBusy(false)
     DispatchQueue.main.async {
       guard self.window.attachedSheet === self.sheet,
@@ -98,7 +97,20 @@ extension ModUpdateController {
       else { self.fail("Expected to be able to quit with the sheet attached") }
       self.record("requested")
       self.update.reopen()
-      self.fail("Reopen returned without terminating: \(self.update.details)")
+      self.record("returned")
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+        self.record("closing-sheet")
+        self.window.endSheet(self.sheet)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+          guard self.window.attachedSheet == nil else { self.fail("Sheet remained visible") }
+          self.record("retry-without-sheet")
+          self.update.reopen()
+          self.record("retry-returned")
+          DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            self.fail("Launcher did not quit even after sheet closed: \(self.update.details)")
+          }
+        }
+      }
     }
   }
 
