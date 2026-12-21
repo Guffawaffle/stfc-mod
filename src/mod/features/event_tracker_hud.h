@@ -157,7 +157,7 @@ public:
         return Retry(now);
 
       // Keep tall layouts out of the lower HUD controls. Scale changes can alter how many rows fit.
-      auto*       canvas    = parent->FindInParents<unity::Canvas>();
+      auto*       canvas    = DrawerCanvas(parent);
       const float scale     = unity::Alive(canvas) ? canvas->scaleFactor() : 0;
       const float height    = scale > 0 ? unity::Screen::height() / scale : 0;
       const float available = std::isfinite(height) && height > 0 ? height * 0.48f : 680;
@@ -327,6 +327,16 @@ private:
   using Align  = unity::TMP_Text::Alignment;
   using Reward = event_follow::FinalReward;
   static constexpr unity::Color white{0.96f, 0.99f, 1, 1};
+
+  static unity::Canvas* DrawerCanvas(unity::Transform* parent)
+  {
+    // Ask Unity for the nearest canvas, including inactive parents as the original walk does.
+    auto* type = unity::Canvas::Class::TypeObject();
+    if (!type)
+      return nullptr;
+    const auto canvas = parent->TryCall<"GetComponentInParent", unity::Canvas*>(type, true);
+    return canvas && canvas.value ? canvas.value : parent->FindInParents<unity::Canvas>();
+  }
 
   struct Label {
     il2cpp::GcHandle handle;
@@ -670,16 +680,10 @@ private:
     if (!unity::Alive(parent) || !unity::Alive(root_.Get()) || !unity::Alive(rect) || rect->parent() != parent)
       return false;
     float y = -40;
-    for (auto name : {"CommunityMod_AnomalyTimer", "CommunityMod_HyperthermicDecay"}) {
-      auto* other = parent->Find(name);
-      if (!unity::Alive(other))
-        continue;
-      auto* object = other->gameObject();
-      if (!unity::Alive(object) || !object->activeSelf())
-        continue;
-      auto* panel = other->As<unity::RectTransform>();
+    for (auto lookup : {navigation_hud::AnomalyPanel, navigation_hud::SystemBuffPanel}) {
+      auto* panel = lookup(parent);
       if (!panel)
-        return false;
+        continue;
       const auto top    = panel->TryCall<"get_anchoredPosition", unity::Vector2>();
       const auto height = panel->rect().height;
       if (!top || !std::isfinite(top.value.y) || !std::isfinite(height) || height <= 0)
@@ -687,13 +691,16 @@ private:
       y = std::min(y, top.value.y - height - 8);
     }
 
-    if (layout || y != top_) {
+    if (layout) {
       float height;
       if (!PlaceRows(shown, height))
         return false;
       rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, height}, {-kDrawerInset, y});
-      top_ = y;
+    } else if (y != top_) {
+      // The sibling panels move the whole tracker. Row geometry is local to it.
+      rect->SetAnchoredPosition({-kDrawerInset, y});
     }
+    top_ = y;
     return true;
   }
 

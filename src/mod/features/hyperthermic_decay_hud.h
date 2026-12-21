@@ -26,6 +26,9 @@ using BuffRoots = std::array<il2cpp::GcHandle, system_buffs::kSlots>;
 class Hud
 {
 public:
+  unity::RectTransform* ActivePanel(unity::Transform* parent) const
+  { return navigation_hud::ActivePanel(root_, rect_, parent); }
+
   bool Prepare()
   {
     const auto now   = Clock::now();

@@ -60,6 +60,21 @@ inline il2cpp::GcHandle FindAllianceDrawer()
       ScreenManager::RegisteredController<HudAllianceAndNewsViewController, HudAllianceAndNewsViewControllerContext>());
 }
 
+// Borrow a sibling only for the current layout pass. Its owner keeps both handles
+// rooted. A hidden or reparented panel must not reserve space in this drawer.
+inline unity::RectTransform* ActivePanel(const il2cpp::GcHandle& root, const il2cpp::GcHandle& rect,
+                                         unity::Transform* parent)
+{
+  auto* object = root.Get<unity::GameObject>();
+  if (!unity::Alive(object) || !object->activeSelf())
+    return nullptr;
+  auto* panel = rect.Get<unity::RectTransform>();
+  return unity::Alive(panel) && panel->parent() == parent ? panel : nullptr;
+}
+
+unity::RectTransform* AnomalyPanel(unity::Transform* parent);
+unity::RectTransform* SystemBuffPanel(unity::Transform* parent);
+
 struct DrawerAnchor {
   il2cpp::GcHandle promotion;
   il2cpp::GcHandle chest;

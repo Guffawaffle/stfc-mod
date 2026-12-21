@@ -276,18 +276,22 @@ struct BuffTracker {
   }
 };
 
+// Runtime-owned UI roots must not be released by a static destructor after
+// IL2CPP shutdown. Disabled sessions never allocate this owner or touch game data.
+BuffTracker* buff_tracker = nullptr;
+
 void HyperthermicDecayFrame()
 {
-  // Runtime-owned UI roots must not be released by a static destructor after
-  // IL2CPP shutdown. Disabled sessions never allocate this owner or touch game data.
-  static BuffTracker* tracker = nullptr;
-  const auto&         ui      = Config::Get().ui;
-  if (!tracker && !ui.hyperthermic_decay_tracker && !ui.mantis_buff_tracker)
+  const auto& ui = Config::Get().ui;
+  if (!buff_tracker && !ui.hyperthermic_decay_tracker && !ui.mantis_buff_tracker)
     return;
-  if (!tracker)
-    tracker = new BuffTracker;
-  tracker->Update();
+  if (!buff_tracker)
+    buff_tracker = new BuffTracker;
+  buff_tracker->Update();
 }
 } // namespace
+
+unity::RectTransform* navigation_hud::SystemBuffPanel(unity::Transform* parent)
+{ return buff_tracker ? buff_tracker->hud.ActivePanel(parent) : nullptr; }
 
 const Feature kHyperthermicDecay{"HyperthermicDecay", nullptr, nullptr, HyperthermicDecayFrame};
