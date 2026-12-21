@@ -15,6 +15,7 @@
 #include <il2cpp/hook.h>
 #include <map>
 #include <memory>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -41,6 +42,65 @@ struct SettingsSliderEdit {
 struct SettingsSliderBadge {
   il2cpp::GcHandle image, original, applied;
 };
+struct ChoiceImageTint {
+  il2cpp::GcHandle image;
+  unity::Color     original{}, applied{};
+
+  bool Capture(unity::Transform* row, std::string_view name, unity::Color tint)
+  {
+    auto* child  = row->Find(name);
+    auto* object = child ? child->gameObject() : nullptr;
+    image        = il2cpp::GcHandle::Strong(object ? object->GetComponent<unity::Image>() : nullptr);
+    auto* target = image.Get<unity::Image>();
+    if (!unity::Alive(target))
+      return false;
+    const auto color = target->TryCall<"get_color", unity::Color>();
+    if (!color)
+      return false;
+    original = color.value;
+    applied  = {tint.r, tint.g, tint.b, original.a};
+    return true;
+  }
+
+  bool Apply()
+  {
+    auto* target = image.Get<unity::Image>();
+    return unity::Alive(target) && target->TryCall<"set_color", void(unity::Color)>(applied);
+  }
+
+  bool Restore()
+  {
+    if (!image)
+      return true;
+    auto*      target = image.Get<unity::Image>();
+    const auto alive  = unity::TryAlive(target);
+    if (!alive)
+      return false;
+    if (alive.value) {
+      const auto color = target->TryCall<"get_color", unity::Color>();
+      if (!color)
+        return false;
+      // A recycled widget may already have another owner's styling.
+      const auto& c = color.value;
+      if (c.r == applied.r && c.g == applied.g && c.b == applied.b && c.a == applied.a
+          && !target->TryCall<"set_color", void(unity::Color)>(original))
+        return false;
+    }
+    image.Reset();
+    return true;
+  }
+};
+struct SettingsChoiceTint {
+  ChoiceImageTint background, check;
+  bool            active = false;
+
+  bool Restore()
+  {
+    active              = false;
+    const bool restored = background.Restore();
+    return check.Restore() && restored;
+  }
+};
 struct SettingsValueView {
   il2cpp::GcHandle               widget, context, label, value_label;
   il2cpp::GcHandle               control, selection_group;
@@ -50,6 +110,7 @@ struct SettingsValueView {
   SettingsSliderLayout           slider_layout;
   SettingsSliderEdit             slider_edit;
   SettingsSliderBadge            slider_badge;
+  SettingsChoiceTint             choice_tint;
   ChoiceSetting*                 choice = nullptr;
   SliderSetting*                 slider = nullptr;
   PageVisitToken                 visit  = 0;
@@ -146,6 +207,34 @@ bool SameValue(il2cpp::Object* widget, const std::shared_ptr<SettingsValueView>&
   const auto checked = widget->TryCall<"get_Context", SettingsOptionContext*>();
   return checked && checked.value == current.value && !view->revoked && IsPageVisitCurrent(view->visit)
          && view->context.Get() == current.value && view->widget.Get() == widget && ValueView(widget) == view;
+}
+// The selection animator switches BG's sprite, the label's font color and Arrow's visibility.
+// Tint the images and use rich text for the label so the native animation still owns all three.
+bool ShowChoiceTint(SettingsSelectionWidget* widget, const std::shared_ptr<SettingsValueView>& view)
+{
+  auto& tint = view->choice_tint;
+  if (!view->state->value().value_or(false)) {
+    tint.Restore();
+    return false;
+  }
+  if (tint.active && unity::Alive(tint.background.image.Get()) && unity::Alive(tint.check.image.Get()))
+    return true;
+  if (!tint.Restore())
+    return false;
+  const auto         transform = widget->TryCall<"get_transform", unity::Transform*>();
+  auto               root      = il2cpp::GcHandle::Strong(transform ? transform.value : nullptr);
+  auto*              row       = root.Get<unity::Transform>();
+  SettingsChoiceTint next;
+  if (!unity::Alive(row) || !next.background.Capture(row, "BG", {.21f, .45f, .54f, 1})
+      || !next.check.Capture(row, "Arrow", {.88f, .98f, 1, 1}) || !SameValue(widget, view))
+    return false;
+  tint = std::move(next);
+  if (tint.background.Apply() && SameValue(widget, view) && tint.check.Apply() && SameValue(widget, view)) {
+    tint.active = true;
+    return true;
+  }
+  tint.Restore();
+  return false;
 }
 TextLocalizer* CurrentValueLabel(il2cpp::Object* widget, bool slider, bool number)
 {
@@ -546,6 +635,7 @@ bool ReleaseValue(il2cpp::Object* widget)
   } clearing{view->clearing};
   ReleaseSliderEdit(view->slider_edit);
   bool complete = RestoreSliderBadge(view->slider_badge);
+  complete = view->choice_tint.Restore() && complete;
   if (auto* slider = widget->As<SettingsSliderWidget>(); view->slider && slider)
     RestoreSliderLayout(slider, view->slider_layout);
   const auto current = widget->TryCall<"get_Context", SettingsOptionContext*>();
@@ -699,8 +789,10 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
   }
   auto view = BindValue(widget);
   if (!view) {
-    if (previous)
+    if (previous) {
       RestoreSliderBadge(previous->slider_badge);
+      previous->choice_tint.Restore();
+    }
     ValueOriginal([&] { original(widget); });
     return;
   }
@@ -774,11 +866,18 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
   auto* label      = label_root.template Get<TextLocalizer>();
   view->label_text = view->state->presentation_label();
   PrefixSettingsSearchLocation(view->label_text, context_root.template Get<SettingsOptionContext>(), view->visit);
+  if constexpr (std::is_same_v<Widget, SettingsSelectionWidget>) {
+    if (label && widget->Label() == label && ShowChoiceTint(widget, view))
+      view->label_text = "<color=#F1FBFF>" + view->label_text + "</color>";
+  }
   auto label_text = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(view->label_text)));
   if (label && label_text && SameValue(widget, view) && widget->Label() == label) {
     view->label_applied = true; // A contained exception can still follow a native mutation.
-    (void)label->template TryCall<"OverrideLocalizedText", void(Il2CppString*)>(
-        reinterpret_cast<Il2CppString*>(label_text.Get()));
+    if (!label->template TryCall<"OverrideLocalizedText", void(Il2CppString*)>(
+            reinterpret_cast<Il2CppString*>(label_text.Get())))
+      view->choice_tint.Restore();
+  } else {
+    view->choice_tint.Restore();
   }
   if (!SameValue(widget, view))
     return;
@@ -1062,7 +1161,7 @@ void SettingsValuesFrame()
       continue;
     if (!alive.value) {
       ReleaseSliderEdit(view->slider_edit);
-      if (!RestoreSliderBadge(view->slider_badge))
+      if (!RestoreSliderBadge(view->slider_badge) || !view->choice_tint.Restore())
         continue;
       if (view->state)
         view->state->Unbind();
