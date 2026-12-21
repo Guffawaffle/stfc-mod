@@ -48,7 +48,7 @@ struct PrimaryUpdateState {
   bool        frame_available = false, closing = false, working = false, checking = false, review_pending = false;
   bool        windows = false, staged = false, has_release = false, published = true;
   bool        can_download = false, can_check = false, existing_review = false, reveal_failed = false;
-  bool        download_failed = false;
+  bool        download_failed = false, manual_only = false;
   Channel     channel = Channel::Release;
   std::string installed, available_version, staged_version, operation_status, check_status;
 };
@@ -79,7 +79,7 @@ inline PrimaryUpdateDecision DecidePrimaryUpdate(const PrimaryUpdateState& state
     return {Command::None, {"Mod update", "", value(state.operation_status), false}};
   if (state.checking)
     return {Command::None, {"Mod update", "Check", value("Checking…"), false}};
-  if (state.windows && state.staged)
+  if (state.windows && !state.manual_only && state.staged)
     return {Command::Restart,
             {"Mod update", "Install update",
              value(state.operation_status.empty() ? "Ready to install" : state.operation_status, state.staged_version),
@@ -87,7 +87,7 @@ inline PrimaryUpdateDecision DecidePrimaryUpdate(const PrimaryUpdateState& state
   if (!state.download_failed && state.check_status.starts_with("Couldn’t check"))
     return {Command::Check, {"Mod update", "Check again", value("Couldn’t check for updates"), state.can_check}};
   if (state.has_release) {
-    if (state.windows && state.channel != Channel::Dev)
+    if (state.windows && !state.manual_only && state.channel != Channel::Dev)
       return {Command::Download,
               {"Mod update", state.download_failed ? "Try again" : "Download",
                value(state.download_failed ? state.operation_status : "Update available", state.available_version),
@@ -96,7 +96,7 @@ inline PrimaryUpdateDecision DecidePrimaryUpdate(const PrimaryUpdateState& state
             {state.windows ? "Mod update · manual install" : "Mod update · use Mac launcher", "View release",
              state.available_version, state.can_check}};
   }
-  if (state.windows && !state.published)
+  if (state.windows && !state.manual_only && !state.published)
     return {Command::CurrentRelease,
             {"Mod update", "Download",
              value(state.operation_status.empty() ? "Current Release" : state.operation_status), state.can_download}};

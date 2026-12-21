@@ -38,6 +38,14 @@ auto Parse(std::initializer_list<std::string_view> arguments)
 
 void Arguments()
 {
+  using profile_bootstrap::AdmitInstallation;
+  Require(!AdmitInstallation(true, false, false), "ordinary Wine startup skips all installation work");
+  Require(AdmitInstallation(false, false, false) && AdmitInstallation(false, true, true),
+          "native Windows retains ordinary and named installation admission");
+  Throws<std::runtime_error>([] { AdmitInstallation(true, true, false); },
+                             "a named Wine request cannot fall back to the ordinary account");
+  Throws<std::runtime_error>([] { AdmitInstallation(true, false, true); },
+                             "a managed Wine restart cannot bypass admission");
   Require(!Parse({}) && !Parse({"prime.exe", "-debug", "-ccm", "captain.toml"}),
           "ordinary and filename-selected launches do not become named profiles");
   Require(Parse({"prime.exe", "-stfc-profile", kId}) == kId, "one exact selector resolves its owned ID");

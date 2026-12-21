@@ -6,6 +6,8 @@ activate isolation or start another game.
 
 ## Choose a profile on Windows
 
+On [Wine](INSTALL.md#install-under-wine), launch the game normally. Profiles, the bundled CLI and managed restarts are disabled.
+
 Start the game normally once, then open `STFC Profiles.lnk` beside `prime.exe`.
 The updater refreshes this link after installing a verified package; startup
 retries setup if needed. Existing unrelated links are preserved.

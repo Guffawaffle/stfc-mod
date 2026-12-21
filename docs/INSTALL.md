@@ -65,7 +65,14 @@ A game update can remove the required entitlements, so the Community Mod launche
 
 ## Install under Wine
 
-Use the Windows mod and follow the [Windows steps](#install-on-windows).
+Use the Windows ZIP and place `version.dll` beside `prime.exe`. Launch the game normally.
+The mod automatically disables STFC Profiles when it detects Wine, including Wine-based Proton runners.
+No settings change is needed. Existing profiles stay on disk. A named profile shortcut cannot switch you
+to the ordinary account, so launch without `-stfc-profile` and avoid shortcuts left by older versions.
+
+**Mod Settings > Updates** still checks for releases. Choose **View release**, close the game and
+replace `version.dll` manually. Update & repair, restore and managed restart depend on Profiles.
+
 The game folder is inside your Wine prefix, usually at:
 
 ```text

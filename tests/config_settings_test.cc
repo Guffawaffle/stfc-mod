@@ -471,6 +471,22 @@ int main()
     state.windows = true;
     Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::Download,
           "eligible Windows releases offer the download execution path");
+    {
+      auto wine = state;
+      wine.manual_only = true;
+      wine.can_download = false;
+      for (auto channel : {Channel::Release, Channel::Pre}) {
+        wine.channel      = channel;
+        const auto manual = DecidePrimaryUpdate(wine);
+        Check(manual.command == PrimaryUpdateCommand::ViewRelease && manual.presentation.actionable()
+                  && manual.presentation.label.find("manual install") != std::string::npos,
+              "Wine shows the release page for both Windows channels");
+      }
+      wine.has_release = wine.published = wine.can_check = false;
+      const auto local                                   = DecidePrimaryUpdate(wine);
+      Check(local.command == PrimaryUpdateCommand::Check && !local.presentation.actionable(),
+            "an unpublished Wine build offers neither an enabled check nor the Windows installer");
+    }
     state.operation_status = "Ready";
     Check(DecidePrimaryUpdate(state).presentation.button == "Download",
           "an earlier maintenance action does not turn a fresh download into a retry");

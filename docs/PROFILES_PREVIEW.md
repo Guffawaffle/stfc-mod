@@ -1,5 +1,7 @@
 # Profiles
 
+STFC Profiles is disabled on Wine. Follow the [ordinary Wine installation steps](INSTALL.md#install-under-wine).
+
 Normal downstream Pre and Release installers include Profiles and its matching
 helper. On Mac, install the DMG app in Applications and use **Profiles** or the
 arrow beside the launch button. Ordinary launch keeps your existing login and

@@ -17,6 +17,7 @@
 #include "runtime_config.h"
 #include "shortcuts.h"
 #include "version.h"
+#include "wine_compat.h"
 
 #include "game/app.h"
 #include "game/ui.h"
@@ -152,6 +153,8 @@ void LogBanner()
     spdlog::info("Initializing STFC Community Mod ({})", VER_PRODUCT_VERSION_STR);
   spdlog::info("");
   spdlog::info("{}", File::Profile().empty() ? "Using standard names" : "Using custom names");
+  if (wine_compat::Detected())
+    spdlog::info("[Profiles] Wine detected. Profiles disabled. Install mod updates manually.");
   if (profile_launch::Requested())
     spdlog::info("  Profile: {} [{}]", profile_label::SingleLine(File::ProfileDisplayName()), File::Profile());
   spdlog::info("  Log: {}", File::Log());

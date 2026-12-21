@@ -55,7 +55,9 @@ pub fn add(ctx: *const Ctx, json: Lib, spud: Lib, spdlog: Lib, il2cpp: Lib, zlib
 
     const cli_module = ctx.createModule(true);
     core.linkInto(cli_module);
-    cli_module.addCSourceFile(.{ .file = source.path(b, "cli/main.cc"), .flags = ctx.cxxFlags("c++23", &.{}) });
+    // Check Wine before the bundled CLI can open a catalog or start a managed process.
+    cli_module.addCSourceFile(.{ .file = source.path(b, "cli/main.cc"), .flags = ctx.cxxFlags("c++23", if (ctx.isWindows()) &.{"-Dwmain=ProfilesMain"} else &.{}) });
+    if (ctx.isWindows()) cli_module.addCSourceFile(.{ .file = b.path("src/profiles/windows_cli.cc"), .flags = ctx.cxxFlags("c++23", &.{}) });
     const cli = ctx.executable("stfc-profiles", cli_module);
     if (ctx.isWindows()) {
         cli_module.linkSystemLibrary("uuid", .{});
