@@ -57,7 +57,7 @@ template <typename Color> std::vector<uint8_t> PhDBandPixels(bool rounded, Color
   for (int y = inset; y < height - inset; ++y) {
     // Match the bottom inset at both ends, clear of the card outline.
     for (int x = inset; x < kPanelPixels - inset; ++x) {
-      const int  edge = std::min(x, kPanelPixels - 1 - x);
+      const int  edge  = std::min(x, kPanelPixels - 1 - x);
       const bool left  = x < stripe.x;
       const bool right = x >= kPanelPixels - kCardCap;
       const bool body  = x >= stripe.x + stripe.width && x < kPhDClockX - kBandGap;
