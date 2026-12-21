@@ -125,6 +125,9 @@ constexpr int32_t TabWidth(EventTrackerStrip strip)
 constexpr Cell CardTab(Cell clock, EventTrackerStrip strip)
 { return clock.height ? Cell{0, clock.y, static_cast<float>(TabWidth(strip)), clock.height} : Cell{}; }
 
+constexpr Cell PhDBandClock(Cell clock)
+{ return clock.height ? Cell{kPhDClockX, clock.y + kPhDBandInset, kCardTabWidth, kTimerFontSize} : Cell{}; }
+
 // The game font centers its line box with the digits slightly above center.
 // Offset only the label, leaving the band and the row hit area in place.
 constexpr Cell PhDBandLabel(Cell clock)

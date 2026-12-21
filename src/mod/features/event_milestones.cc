@@ -95,7 +95,7 @@ unity::Sprite* event_tracker::Hud::TabSprite() const
   static auto& cache = *new std::map<std::tuple<EventTrackerStrip, bool, bool>, TrackerArt<1>>;
   const auto   width = TabWidth(strip_);
   return cache[{strip_, rounded_, PhDBand()}].Load(width, int(kCardClock), {{{0, 0, float(width), kCardClock}}}, [&] {
-    return PhDBand() ? PhDBandPixels(rounded_) : TabPixels(strip_, rounded_);
+    return PhDBand() ? PhDBandPixels(rounded_, colors_.description, colors_.border) : TabPixels(strip_, rounded_);
   })[0];
 }
 

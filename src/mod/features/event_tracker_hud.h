@@ -619,16 +619,13 @@ private:
       const bool urgent = timer.seconds < 3600;
       if (line.countdown.seconds < 0 || line.time != time || (line.countdown.seconds < 3600) != urgent) {
         auto ink = urgent ? colors_.urgent : normal;
-        if (cards)
-          layout |= time.empty() != line.time.empty();
-        if (PhDBand()) {
-          ink = urgent ? colors_.urgent : colors_.count;
-        } else if (cards) {
+        if (cards) {
           auto* background = line.card.clock_image.Get<unity::Image>();
           if (!unity::Alive(background))
             return false;
           background->SetColor(urgent ? colors_.urgent : colors_.description);
           ink = {0.02f, 0.07f, 0.05f, 1};
+          layout |= time.empty() != line.time.empty();
         }
         if (!line.timer.Write(time, ink))
           return false;
@@ -657,8 +654,9 @@ private:
       const Cell clock = line.time.empty() ? Cell{} : cells.timer;
       const auto rail  = TypeRail(cells, group.first, group.last, labels_ == EventTrackerLabels::kStripe, skin_,
                                   clock.height ? strip_ : EventTrackerStrip::kLine);
-      if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, CardTab(clock, strip_))
-          || (!PhDBand() && !PlaceMark(line.card.rule, CardRule(clock, strip_))))
+      const auto tab   = CardTab(clock, strip_);
+      if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, PhDBand() ? PhDBandClock(clock) : tab)
+          || !PlaceMark(line.card.rule, PhDBand() ? tab : CardRule(clock, strip_)))
         return false;
       const auto pips  = ArrangePips(cells.count, line.card.progress, pips_, line.shown.milestone_spans);
       line.card.active = {};
@@ -865,13 +863,16 @@ private:
       if (!Decoration(rect, "TypeLine", colors_.border, nullptr, {}, &line.rail, &line.rail_image))
         return false;
       if (style_ == Style::kCards) {
-        // The PhD sprite includes the bar and both caps. A missing sprite must leave the timer readable.
-        const auto tint = PhDBand() ? unity::Color{1, 1, 1, tab ? 1.f : 0.f} : colors_.description;
-        if (!Decoration(rect, "CountdownTab", tint, nullptr, {}, &line.card.clock, &line.card.clock_image)
-            || (!PhDBand() && !Decoration(rect, "CountdownStrip", colors_.border, nullptr, {}, &line.card.rule)))
+        // PhD puts the artwork on the strip. The clock stays readable even if the sprite is missing.
+        const bool       phd  = PhDBand();
+        const auto       tint = phd ? unity::Color{1, 1, 1, tab ? 1.f : 0.f} : colors_.border;
+        il2cpp::GcHandle strip_image;
+        if (!Decoration(rect, "CountdownTab", colors_.description, nullptr, {}, &line.card.clock,
+                        &line.card.clock_image)
+            || !Decoration(rect, "CountdownStrip", tint, nullptr, {}, &line.card.rule, phd ? &strip_image : nullptr))
           return false;
         if (tab)
-          line.card.clock_image.Get<unity::Image>()->SetSprite(tab);
+          (phd ? strip_image : line.card.clock_image).Get<unity::Image>()->SetSprite(tab);
         for (auto& pip : line.card.pips)
           if (!Decoration(rect, "MilestonePip", colors_.divider, nullptr, {}, nullptr, &pip))
             return false;
