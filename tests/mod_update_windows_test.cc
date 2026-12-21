@@ -390,6 +390,18 @@ int Cases(int argc, char** argv)
   rejects([&] { AtomicReplaceFile(link_file.Get(), destination.Get(), L"unowned.lnk", false); });
   AtomicReplaceFile(link_file.Get(), destination.Get(), profiles_shortcut, false);
   assert(std::filesystem::exists(target_folder / profiles_shortcut));
+  // A create-only collision must identify the shortcut without implying a DLL was replaced.
+  const auto duplicate_path = folder / L"duplicate-profiles-link";
+  auto       duplicate      = CreateRegular(duplicate_path);
+  WriteBytes(duplicate.Get(), "second link");
+  auto attempt = RetainForMutation(duplicate, duplicate_path);
+  try {
+    AtomicReplaceFile(attempt.Get(), destination.Get(), profiles_shortcut, false);
+    assert(false);
+  } catch (const std::runtime_error& error) {
+    assert(std::string_view(error.what()).starts_with("Windows could not create the shortcut (Windows error "));
+  }
+  assert(Identity(ReplacementBaseline(target_folder / profiles_shortcut).Get()) == Identity(link_file.Get()));
   assert(ReadBytes(link_file.Get(), 1024) == "synthetic Profiles link publication");
   const auto restore_path   = folder / L"rollback-copy.dll";
   auto       restore_writer = CreateRegular(restore_path);

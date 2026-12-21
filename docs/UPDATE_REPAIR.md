@@ -123,6 +123,25 @@ Use an absolute DLL path in the Windows Run box. With no console, read-only
 results appear in a dialog. If the installed DLL is missing or cannot load, use
 the generated shortcut to its retained copy instead of the installed-DLL command.
 
+### Windows close diagnostics
+
+If an update reports **Some games are still running**, exit the listed games
+normally. If the update has already stopped, refresh the Mod tab and retry.
+**Fix shortcuts** can rebuild launcher links and their cached worker. It
+cannot close a running game or replace the installed mod DLL.
+
+The installed updater handles shutdown. Once a version with these diagnostics
+is installed, a confirmed update or restart tries to record the close attempt
+in `%LOCALAPPDATA%\STFC Profiles\session-close.log`. An older updater cannot log
+the attempt to install this version. To check without installing another update,
+use **Mod Settings → Updates → More options → Restart open games → Show games**.
+Review the list first. Confirming asks the listed games to close and restart.
+
+For support, share only the lines around the failed attempt for the PID shown
+in the session list. They distinguish a missing eligible window, a Windows
+error sending the request and a game that remained open after the request.
+Window titles, paths, profile names and launch arguments are omitted.
+
 ## macOS
 
 In **Profiles → Mod**, choose a version. In the standalone update panel,

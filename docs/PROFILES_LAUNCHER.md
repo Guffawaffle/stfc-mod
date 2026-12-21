@@ -48,15 +48,16 @@ icons. Profiles, Update and Recover use the same taskbar identity.
 
 ## Restart or update shared sessions
 
-Choose `Restart all sessions` in the in-game mod update details to inspect the
-running sessions for that installation. The preview includes ordinary launches
-and named profiles, rather than every saved profile. Twelve named sessions plus
-an ordinary session appear as thirteen rows in one scrolling table.
+In **Mod Settings → Updates → More options**, choose **Show games** beside
+**Restart open games** to inspect the running sessions for that installation.
+The preview includes ordinary launches and active named profiles. Twelve named
+sessions plus an ordinary session appear as thirteen rows in one scrolling table.
 
 Confirmation captures the displayed plan and reserves the installation before
-asking games to close normally. Cancellation leaves sessions running. Unknown
-launch routes require attention. A refused close prevents installation; the
-coordinator does not force-kill a game to obtain update access.
+asking games to close normally. Cancel before confirming to keep all sessions
+running. Unknown launch routes require attention. A refused close prevents
+installation. The coordinator never forces a game to exit. If a game stays
+open, see [Windows close diagnostics](UPDATE_REPAIR.md#windows-close-diagnostics).
 
 After verifying its signed candidate, the in-game updater asks for Restart
 confirmation. When the authenticated initiating game is the sole ordinary
@@ -128,7 +129,7 @@ STFC Profiles owns catalog operations, session planning, reservations, normal
 close requests, sequential restarts and the Windows native views. The Mac
 launcher consumes the same catalog operations through its bundled CLI. Runtime
 preparation, signed package verification and DLL-host authentication remain with
-the mod. See the pinned [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/7a0c2aad8b0a39029e3e5c59c07a5ab6dbedf58d/docs/SESSION_MAINTENANCE.md).
+the mod. See the pinned [session contract](https://github.com/Guffawaffle/stfc-profiles/blob/c1235a30ff241b899a955d393b687c135c3200ca/docs/SESSION_MAINTENANCE.md).
 
 ## Build and qualification boundaries
 
