@@ -802,10 +802,12 @@ struct ModUpdateRecoveryChoice: Equatable, Identifiable, Sendable {
   var tag: String { backup.release.tag }
   var id: String { backup.identity.path + ":" + backup.sha256 }
 
-  // Inputs are newest transaction first. A downgrade can leave a newer release
-  // further back in time. An identical repair must not hide a distinct rollback.
-  static func ordered(_ choices: [Self], currentSha256: String) -> [Self] {
-    let latest = choices.first { $0.backup.sha256 != currentSha256 } ?? choices.first
+  // Inputs are newest transaction first. Prefer the verified predecessor, but
+  // an identical repair must not hide a distinct rollback.
+  static func ordered(_ choices: [Self], currentSha256: String, recorded: ModUpdateStoredApp? = nil) -> [Self] {
+    let preferred = choices.first { $0.backup == recorded }
+    if let preferred, preferred.backup.sha256 != currentSha256 { return [preferred] }
+    let latest = choices.first { $0.backup.sha256 != currentSha256 } ?? preferred ?? choices.first
     return latest.map { [$0] } ?? []
   }
 
@@ -1441,24 +1443,19 @@ enum ModUpdateSystem {
     return Data(bytes)
   }
 
-  static func publishRecovery(_ record: ModUpdateRecoveryRecord, app: URL, preservingExistingIn preservation: URL? = nil) throws {
+  static func publishRecovery(_ record: ModUpdateRecoveryRecord, app: URL, preservingExistingIn preservation: URL? = nil,
+    baseline: ModUpdateStoredApp? = nil) throws {
     let target = recoveryURL(app)
     var existing = stat()
     var hadExisting = false
+    var archive: Data?
     if lstat(target.path, &existing) == 0 {
       hadExisting = true
       let oldData = try readRecoveryData(target)
-      if let preservation {
+      if preservation != nil {
         // Only bounded, owned regular bytes reach this branch. Preserve their
         // contents without trusting stale metadata as installation authority.
-        let saved = preservation.appendingPathComponent(archivedReceipt)
-        try oldData.write(to: saved, options: .withoutOverwriting)
-        guard chmod(saved.path, S_IRUSR | S_IWUSR) == 0 else {
-          throw ModUpdateFailure("The preserved recovery record could not be made private.")
-        }
-        guard try readRecoveryData(saved) == oldData else {
-          throw ModUpdateFailure("The previous recovery record could not be preserved exactly.")
-        }
+        archive = oldData
       } else {
         let old = try JSONDecoder().decode(ModUpdateRecoveryRecord.self, from: oldData)
         try old.validate(appPath: app.path, gamePath: old.game.path)
@@ -1466,6 +1463,23 @@ enum ModUpdateSystem {
       }
     } else if errno != ENOENT {
       throw ModUpdateFailure("The existing recovery record cannot be inspected safely.")
+    } else if let preservation, let baseline {
+      // First update or missing history. Record only the verified app that
+      // actually moved into this folder. Older launchers could adopt siblings.
+      let prior = ModUpdateRecoveryRecord(schema: 1, repository: record.repository, game: record.game,
+        current: baseline, previous: nil, recoveryDirectory: preservation.lastPathComponent, team: record.team)
+      try prior.validate(appPath: app.path, gamePath: record.game.path)
+      archive = try JSONEncoder().encode(prior)
+    }
+    if let preservation, let archive {
+      let saved = preservation.appendingPathComponent(archivedReceipt)
+      try archive.write(to: saved, options: .withoutOverwriting)
+      guard chmod(saved.path, S_IRUSR | S_IWUSR) == 0 else {
+        throw ModUpdateFailure("The preserved recovery record could not be made private.")
+      }
+      guard try readRecoveryData(saved) == archive else {
+        throw ModUpdateFailure("The previous recovery record could not be preserved exactly.")
+      }
     }
     let data = try JSONEncoder().encode(record)
     _ = try ModUpdateRecoveryRecord.read(data, appPath: app.path, gamePath: record.game.path)
@@ -1573,7 +1587,7 @@ enum ModUpdateSystem {
 
   // Keep physical copies separate until cleanup, including identical repairs.
   private static func inspectBackups(_ app: URL, game: URL, excluding staging: ModUpdateOwnedDirectory? = nil)
-    throws -> (latest: [ModUpdateRecoveryChoice], owned: [ModUpdateStoredApp]) {
+    throws -> (latest: [ModUpdateRecoveryChoice], predecessor: ModUpdateStoredApp?, owned: [ModUpdateStoredApp]) {
     try writableSelf(app)
     let team = try runningPublisher(app)
     let current = try ModUpdateFileIdentity(app)
@@ -1583,9 +1597,9 @@ enum ModUpdateSystem {
     let history = try? ModUpdateRecoveryRecord.read(readRecoveryData(recoveryURL(app)), appPath: app.path, gamePath: game.path)
     let recorded = history?.game == target && history?.current.identity == current && history?.current.sha256 == currentDigest
       ? history?.previous : nil
-    // Archived receipts link the relocated launcher to its predecessor, including
-    // the very first backup which has no receipt inside its own directory.
-    var linked = [recorded].compactMap { $0 }
+    // Legacy repairs could point to another launcher's backup. Only an
+    // in-folder record matching the displaced app itself can prove ownership.
+    var owned: [ModUpdateStoredApp] = []
     for retained in try retainedAppPaths(app, excluding: staging) {
       do {
         let identity = try ModUpdateFileIdentity(retained)
@@ -1596,12 +1610,13 @@ enum ModUpdateSystem {
         guard try identity.matches(retained) else { continue }
         let copy = ModUpdateStoredApp(identity: identity, release: release, sha256: sha256)
         let saved = retained.deletingLastPathComponent().appendingPathComponent(archivedReceipt)
-        if let prior = try? recoveryRecord(at: saved, current: copy, app: app, game: target) {
-          linked.append(copy)
-          if let previous = prior.previous { linked.append(previous) }
+        if (try? recoveryRecord(at: saved, current: copy, app: app, game: target)) != nil {
+          owned.append(copy)
         } else if let data = try? readRecoveryData(saved),
           let other = try? JSONDecoder().decode(ModUpdateRecoveryRecord.self, from: data),
-          other.current.identity.path != app.path || other.game.path != game.path {
+          other.current.identity.path != app.path || (other.game.path != game.path && copy != recorded) {
+          // After moving the game, the current record can still identify the
+          // exact app we just replaced. Its older receipt cannot authorize Trash.
           continue
         }
         choices.append(ModUpdateRecoveryChoice(current: current, currentSha256: currentDigest, game: target,
@@ -1613,13 +1628,9 @@ enum ModUpdateSystem {
     }
     // Fallback discovery can offer an offline restore. Never adopt an unlinked
     // sibling as our own by publishing it on repair or moving it to the Trash.
-    var owned = choices.map(\.backup).filter { linked.contains($0) }
-    if let preferred = choices.first(where: { $0.backup == recorded }) {
-      owned.removeAll { $0 == preferred.backup }
-      owned.insert(preferred.backup, at: 0)
-      return ([preferred], owned)
-    }
-    return (ModUpdateRecoveryChoice.ordered(choices, currentSha256: currentDigest), owned)
+    let latest = ModUpdateRecoveryChoice.ordered(choices, currentSha256: currentDigest, recorded: recorded)
+    let predecessor = latest.first?.backup == recorded ? recorded : nil
+    return (latest, predecessor, owned)
   }
 
   // Only a successful swap and publication can retire a backup. A UUID and a
@@ -1643,7 +1654,7 @@ enum ModUpdateSystem {
       guard let owner = try? ModUpdateFileIdentity(directory), owner.path == directory.path,
         owner.device == record.current.identity.device, owner != staging.identity,
         let names = try? files.contentsOfDirectory(atPath: directory.path) else { continue }
-      guard names == [url.lastPathComponent] || Set(names) == [url.lastPathComponent, archivedReceipt] else { continue }
+      guard Set(names) == [url.lastPathComponent, archivedReceipt] else { continue }
       guard (try? copy.identity.matches(url)) == true,
         (try? installedRelease(url, team: record.team)) == copy.release,
         (try? bundleHash(url)) == copy.sha256,
@@ -1651,15 +1662,16 @@ enum ModUpdateSystem {
       else { continue }
       defer { try? lock.close() }
       let running = await MainActor.run {
-        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains {
-          !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath().path == url.path
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains { peer in
+          guard !peer.isTerminated, peer.processIdentifier != getpid() else { return false }
+          // Launch Services may still report the public path after a swap.
+          guard let path = peer.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path else { return true }
+          return path == app.path || path == url.path
         }
       }
       if running { continue }
-      if names.contains(archivedReceipt) {
-        let saved = directory.appendingPathComponent(archivedReceipt)
-        guard (try? recoveryRecord(at: saved, current: copy, app: app, game: record.game)) != nil else { continue }
-      }
+      let saved = directory.appendingPathComponent(archivedReceipt)
+      guard (try? recoveryRecord(at: saved, current: copy, app: app, game: record.game)) != nil else { continue }
       guard try owner.matches(directory), try copy.identity.matches(url), try keep.identity.matches(kept),
         try record.current.identity.matches(app), try record.game.matches(game),
         Set(try files.contentsOfDirectory(atPath: directory.path)) == Set(names) else { continue }
@@ -1843,7 +1855,8 @@ enum ModUpdateSystem {
       let current = ModUpdateStoredApp(identity: try ModUpdateFileIdentity(app), release: prepared.release,
         sha256: try bundleHash(app))
       let immediatePrevious = previous
-      let retainedDistinct = backups?.owned.first { $0.sha256 != current.sha256 }
+      let retainedDistinct = backups?.predecessor.flatMap { $0.sha256 == current.sha256 ? nil : $0 }
+        ?? backups?.owned.first { $0.sha256 != current.sha256 }
       previous = ModUpdateRecoveryChoice.previousToRetain(currentSha256: current.sha256,
         replaced: previous, retained: retainedDistinct)
       var recoveryDirectory = staging.url.lastPathComponent
@@ -1867,7 +1880,8 @@ enum ModUpdateSystem {
         game: try ModUpdateFileIdentity(game), current: current, previous: previous,
         recoveryDirectory: recoveryDirectory, team: prepared.team)
       do {
-        try publishRecovery(record, app: app, preservingExistingIn: staging.url)
+        let baseline = immediatePrevious.map { ModUpdateStoredApp(identity: original, release: $0.release, sha256: $0.sha256) }
+        try publishRecovery(record, app: app, preservingExistingIn: staging.url, baseline: baseline)
         if let backups, let immediatePrevious, recoveryWarning.isEmpty {
           do {
             try await retireBackups(backups.owned, app: app, game: game, record: record, staging: staging, replaced: immediatePrevious)

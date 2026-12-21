@@ -189,7 +189,8 @@ with the newest recovery folder.
 After a successful install or restore, the launcher moves older verified backups
 for this installation to the Mac Trash. You can recover them there until you
 empty it. Folders with extra files, uncertain ownership or an app still in use
-stay in place. A repair can leave an extra copy until a later successful update
+stay in place. This includes older backups without a matching record inside
+their folder. A repair can leave an extra copy until a later successful update
 because the old launcher is still running.
 
 An explicit reinstall or local restore can repair damaged launcher resources
