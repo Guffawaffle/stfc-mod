@@ -12,11 +12,13 @@
 namespace
 {
 float ui_scale_fixture_dpi           = 1.0f;
+int   ui_scale_fixture_dpi_reads     = 0;
 int   ui_scale_fixture_dpi_refreshes = 0, ui_scale_fixture_cursor_sets = 0;
 bool  ui_scale_selector_tracking = true;
 int   ui_scale_selector_scans    = 0;
 float UiScaleFixtureDpi(bool refresh = false)
 {
+  ++ui_scale_fixture_dpi_reads;
   ui_scale_fixture_dpi_refreshes += refresh;
   return ui_scale_fixture_dpi;
 }
@@ -992,9 +994,11 @@ void UiScaleNativeCases(std::string_view mode)
   Config::Get().graphics.allow_cursor  = true;
   Config::Get().graphics.ui_scale      = 0;
   Config::Get().graphics.ui_scale_menu = 0;
+  const auto dpi_reads                 = ui_scale_fixture_dpi_reads;
   ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
   Require(canvas_updates == 1 && scaler.writes == 1 && scaler.immediate_writes == 1 && scaler.factor == 0.75f,
           "native HUD scale is observed and applied before dependent canvas layouts");
+  Require(ui_scale_fixture_dpi_reads == dpi_reads, "native HUD and menu scales need no monitor lookup");
   ui_scale_fixture_dpi            = 1.5f;
   Config::Get().graphics.ui_scale = 0.6f;
   ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
@@ -1004,6 +1008,20 @@ void UiScaleNativeCases(std::string_view mode)
   ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
   Require(std::abs(scaler.factor - 0.9f) < 0.00001f && UiScaleNear(ui_scale_menu_factor, 1.2f),
           "independent menu preference does not resize the shared HUD frame");
+  Config::Get().graphics.ui_scale = 0;
+  ui_scale_fixture_dpi            = 1.25f;
+  ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
+  Require(scaler.factor == 0.75f && UiScaleNear(ui_scale_menu_factor, 1.0f)
+              && ui_scale_fixture_dpi_reads == dpi_reads + 3,
+          "a menu-only override follows monitor changes and shares one DPI read with the HUD when both are custom");
+  Config::Get().graphics.ui_scale_menu      = 0;
+  Config::Get().graphics.ui_scale_side_chat = 0.8f;
+  ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
+  Require(ui_scale_fixture_dpi_reads == dpi_reads + 3 && UiScaleNear(SideChatScaleFactor(), 0.6f),
+          "side chat alone uses the native factor even after switching back from a custom menu scale");
+  Config::Get().graphics.ui_scale_side_chat = 0;
+  Config::Get().graphics.ui_scale_menu      = 0.8f;
+  ui_scale_fixture_dpi                      = 1.5f;
   Config::Get().graphics.ui_scale = 10;
   ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
   Require(scaler.factor == 5, "render factor upper clamp remains five");
@@ -1508,6 +1526,13 @@ void UiScaleNativeCases(std::string_view mode)
   ui_scale_canvases.push_back(std::move(state));
   ui_scale_hud_factor  = .5f;
   ui_scale_menu_factor = 1.0f;
+  menu.visible                   = false;
+  const auto reads_before_hidden = warp_root_reads;
+  const auto alive_before_hidden = visual_calls;
+  RefreshCanvasUiScales();
+  Require(warp_root_reads == reads_before_hidden + 3 && visual_calls == alive_before_hidden + 3,
+          "hidden menus validate both handles for retirement and only the owner again for visibility");
+  menu.visible = true;
   ApplyCanvasUiScale(ui_scale_canvases.back());
   Require(UiScaleNear(menu_rect.transform.scale, {2, 2, 2}) && UiScaleNear(menu_rect.delta, {-810, -470}),
           "a menu restores its independent content size while preserving the native viewport extent");
@@ -1674,6 +1699,11 @@ void UiScaleNativeCases(std::string_view mode)
             "the navigation overlay keeps its geometry on later refreshes");
 
     ui_scale_entity_overlay.controller = nullptr;
+    visual_dead_object                 = &hidden_menu_rect.transform.header;
+    RefreshCanvasUiScales();
+    visual_dead_object = nullptr;
+    Require(ui_scale_canvases.size() == 1 && ui_scale_canvases.front().owner.Get() == overlay_controller,
+            "a destroyed transform still retires its hidden menu");
     ResetUiScaleState();
     Require(warp_roots.size() == roots, "layout reset releases the overlay and hidden menu handles");
   }

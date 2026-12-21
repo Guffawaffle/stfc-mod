@@ -560,11 +560,14 @@ il2cpp::CallResult<int32_t> UiScaleDialogId(int32_t priority)
 void SaveUiScaleValue(const gameplay_settings::Key& key, double value)
 { runtime_config::SaveSetting(key.section, key.name, value, key.delay); }
 
-void ApplyCanvasUiScale(CanvasUiScaleState& state, bool allow_hidden = false)
+void ApplyCanvasUiScale(CanvasUiScaleState& state, CanvasController* opening = nullptr,
+                        CanvasController* overlay = nullptr)
 {
   auto* canvas = state.owner.Get<CanvasController>();
-  auto* rect   = state.transform.Get<unity::RectTransform>();
-  if (!unity::Alive(canvas) || !unity::Alive(rect) || (!allow_hidden && !canvas->Visible()))
+  if (!unity::Alive(canvas) || (canvas != opening && canvas != overlay && !canvas->Visible()))
+    return;
+  auto* rect = state.transform.Get<unity::RectTransform>();
+  if (!unity::Alive(rect))
     return;
 
   auto* parent      = rect->parent();
@@ -707,12 +710,9 @@ void RefreshCanvasUiScales(CanvasController* opening = nullptr)
     }
   }
   RetireUiScaleCanvases();
-  for (auto& state : ui_scale_canvases) {
-    if (!needs_scale(state))
-      continue;
-    auto* owner = state.owner.Get<CanvasController>();
-    ApplyCanvasUiScale(state, owner == opening || owner == overlay);
-  }
+  for (auto& state : ui_scale_canvases)
+    if (needs_scale(state))
+      ApplyCanvasUiScale(state, opening, overlay);
 }
 
 void ObserveCanvasUiScale(CanvasController* canvas)
@@ -1185,8 +1185,8 @@ void UpdateHudScale(ScreenManager* screen)
   const auto native = scaler->scaleFactor();
   if (!std::isfinite(native) || native <= 0.0f)
     return;
-  const auto  dpi         = WindowDpiScale();
   const auto& graphics    = Config::Get().graphics;
+  const auto  dpi         = graphics.ui_scale == 0.0f && graphics.ui_scale_menu == 0.0f ? 1.0f : WindowDpiScale();
   const auto  hud         = UiScaleRenderFactor(graphics.ui_scale, native, dpi);
   const auto  menu        = UiScaleRenderFactor(graphics.ui_scale_menu, native, dpi);
   const bool  hud_changed = ui_scale_hud_factor > 0.0f && !UiScaleNear(ui_scale_hud_factor, hud);
