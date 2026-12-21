@@ -55,19 +55,22 @@ inline unity::Transform* Transform(il2cpp::Object* object)
   auto* component = object ? object->As<unity::Component>() : nullptr;
   return component ? component->transform() : nullptr;
 }
-inline FleetLocalViewController* LocalView(il2cpp::Object* object)
+template <typename T> T* NearestOwner(il2cpp::Object* object)
 {
+  // Pooled fleet widgets can change owners between refreshes. Include inactive
+  // parents so a disabled widget can still clean up its previous artwork.
   auto* transform = Transform(object);
-  return transform ? transform->FindInParents<FleetLocalViewController>() : nullptr;
+  auto* type      = transform ? T::Class::TypeObject() : nullptr;
+  if (!type)
+    return nullptr;
+  const auto owner = transform->TryCall<"GetComponentInParent", T*>(type, true);
+  return owner ? owner.value : transform->FindInParents<T>();
 }
 inline FleetBarViewController* Bar(il2cpp::Object* object)
-{
-  auto* transform = Transform(object);
-  return transform ? transform->FindInParents<FleetBarViewController>() : nullptr;
-}
+{ return NearestOwner<FleetBarViewController>(object); }
 inline unity::Transform* Body(il2cpp::Object* object)
 {
-  auto* view      = LocalView(object);
+  auto* view      = NearestOwner<FleetLocalViewController>(object);
   auto* transform = Transform(view);
   return transform ? transform->Find("BodyContainer") : nullptr;
 }

@@ -34,6 +34,7 @@ int                              opc_native_style_failure = 0, opc_native_destro
 int                              opc_native_cargo_reads = 0, opc_native_text_writes = 0, opc_native_fleet_reads = 0;
 int                              opc_native_mining_reads = 0, opc_native_layout_writes = 0;
 int                              opc_native_color_writes = 0, opc_native_active_writes = 0;
+int                              opc_native_owner_reads                = 0;
 bool                             opc_native_cargo_change_during_mining = false;
 
 FakeClass& OpcNativeClass(const char* ns, const char* name, FakeClass* parent = &object_class)
@@ -78,6 +79,15 @@ Il2CppObject* OpcNativeComponent(Il2CppObject* object, Il2CppReflectionType* typ
   for (auto* component : OpcNative(object)->components)
     if (il2cpp_class_is_assignable_from(klass, component->header.klass))
       return &component->header;
+  return nullptr;
+}
+Il2CppObject* OpcNativeOwner(Il2CppObject* object, Il2CppReflectionType* type, bool include_inactive, const MethodInfo*)
+{
+  ++opc_native_owner_reads;
+  for (auto* node = OpcNative(object); node; node = node->parent)
+    if (node->object && (include_inactive || node->object->active))
+      if (auto* owner = OpcNativeComponent(&node->object->header, type, nullptr))
+        return owner;
   return nullptr;
 }
 void OpcNativeActive(Il2CppObject* object, bool value, const MethodInfo*)
@@ -219,6 +229,10 @@ void OpcIndicatorsConsumerCases(std::string_view mode)
   property(behaviour, "isActiveAndEnabled", "get_isActiveAndEnabled", reinterpret_cast<void*>(&OpcNativeEnabled),
            bool_class);
   AddMethod(transform, "Find", reinterpret_cast<void*>(&OpcNativeFind), T(transform), {T(string_class)});
+  // Leave the overload unavailable in the lifecycle case to cover the bounded fallback.
+  if (mode == "opc-consumer-render")
+    AddMethod(component_class, "GetComponentInParent", reinterpret_cast<void*>(&OpcNativeOwner), T(component_class),
+              {T(type_class), T(bool_class)});
   AddMethod(game_object_class, "SetActive", reinterpret_cast<void*>(&OpcNativeActive), T(void_class), {T(bool_class)});
   AddMethod(game_object_class, "get_activeSelf", reinterpret_cast<void*>(&OpcNativeEnabled), T(bool_class), {});
   AddMethod(unity_object_class, "Destroy", reinterpret_cast<void*>(&OpcNativeDestroy), T(void_class),
@@ -352,6 +366,17 @@ void OpcIndicatorsConsumerCases(std::string_view mode)
     Require(!fleet_opc::Read(native_fleet, -1, 1001, 4).known && warp_roots.size() == roots,
             "invalid slots refuse sampling and every temporary producer root is released");
   } else if (mode == "opc-consumer-render") {
+    tile_transform.object->active = false;
+    Require(fleet_opc_binding::Body(state_pointer) == body_pointer
+                && fleet_opc_binding::Bar(state_pointer) == reinterpret_cast<FleetBarViewController*>(&native_bar)
+                && opc_native_owner_reads == 2,
+            "a hidden fleet tile and its bar use one inactive-inclusive lookup each");
+    tile_transform.object->active = true;
+    state_transform.parent        = &panel_transform;
+    Require(!fleet_opc_binding::Body(state_pointer) && opc_native_owner_reads == 3,
+            "a pooled widget moved to a different owner cannot reuse its previous tile body");
+    state_transform.parent = &tile_transform;
+
     auto* text_pointer  = reinterpret_cast<unity::TextMeshProUGUI*>(&native_text);
     auto* image_pointer = reinterpret_cast<unity::Image*>(&backing_image);
     for (const auto failure : {1, 2, 3}) {
