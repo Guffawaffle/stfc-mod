@@ -6,6 +6,9 @@ replacement.
 
 ## Windows
 
+Under [Wine](INSTALL.md#install-under-wine), use **View release** and update manually.
+The following installation and recovery controls require native Windows.
+
 After normal startup, open **STFC Profiles.lnk** beside `prime.exe` and choose
 **Mod**. **Update STFC Mod.lnk**, **Recover STFC Mod.lnk** and the in-game
 **Mod Settings > Updates > More options > Update & repair** action all open

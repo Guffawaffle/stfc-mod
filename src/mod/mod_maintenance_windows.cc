@@ -4,6 +4,7 @@
 
 #if _WIN32
 #include "maintenance_releases.h"
+#include "wine_compat.h"
 #include "release_package.h"
 #include <Windows.h>
 #include <shellapi.h>
@@ -488,6 +489,8 @@ int RunMaintenanceCommand(std::wstring_view command)
       } else
         arguments.push_back(MaintenanceUtf8(argv[i]));
     }
+    if (wine_compat::Detected())
+      throw std::runtime_error("STFC Profiles maintenance is disabled under Wine. Install mod updates manually.");
     if (wait_host)
       AwaitMaintenanceHostExit(wait_host->first, wait_host->second);
     if (confirmed && (arguments.empty() || arguments.front() != "--repair-shortcuts"))

@@ -7,6 +7,7 @@
 #include "settings/native_controls.h"
 #include "settings/text_entry.h"
 #include "version.h"
+#include "wine_compat.h"
 
 #include <cpr/cpr.h>
 #include <spdlog/spdlog.h>
@@ -179,7 +180,7 @@ namespace
   template <class Task> void StartWork(UpdateWork operation, std::string status, std::string details, Task work)
   {
     auto& state = Download();
-    if (!UpdateFrameAvailable() || Downloading() || state.closing)
+    if (wine_compat::Detected() || !UpdateFrameAvailable() || Downloading() || state.closing)
       return;
 #if _WIN32
     if (state.review_action.valid())
@@ -302,8 +303,8 @@ namespace
 bool DownloadAvailable()
 {
 #if _WIN32
-  return UpdateFrameAvailable() && !Downloading() && !Download().closing && !windows::Staged()
-         && !windows::InstalledDll().empty();
+  return !wine_compat::Detected() && UpdateFrameAvailable() && !Downloading() && !Download().closing
+         && !windows::Staged() && !windows::InstalledDll().empty();
 #else
   return false;
 #endif
@@ -324,6 +325,8 @@ std::string DownloadStatus()
 #if _WIN32
   if (!UpdateFrameAvailable())
     return "Unavailable";
+  if (wine_compat::Detected())
+    return "Wine detected. Profiles are disabled. Install updates manually from the release page.";
   if (Download().entry_setup.valid())
     return "Preparing recovery…";
   if (Download().inspection.valid())
@@ -346,10 +349,12 @@ void ViewDownloadDetails()
   auto details = "Installed: " + std::string(InstalledVersion()) + "\n\n" + Status() + "\n" + DownloadStatus() + "\n\n"
                  + Download().details;
 #if _WIN32
-  details += "\n\nPrevious version:\n" + Download().previous.details + "\n\nRecovery outside the game:\n"
-             + Download().entry.details;
-  if (!Download().entry.shortcut.empty())
-    details += "\n" + Download().entry.shortcut;
+  if (!wine_compat::Detected()) {
+    details += "\n\nPrevious version:\n" + Download().previous.details + "\n\nRecovery outside the game:\n"
+               + Download().entry.details;
+    if (!Download().entry.shortcut.empty())
+      details += "\n" + Download().entry.shortcut;
+  }
 #endif
   mod_settings::OpenTextEntry({.title       = "Details for support",
                                .value       = "",
@@ -386,7 +391,8 @@ void DownloadScienceRelease()
 bool InstallAvailable()
 {
 #if _WIN32
-  return UpdateFrameAvailable() && !Downloading() && !Download().closing && windows::Staged();
+  return !wine_compat::Detected() && UpdateFrameAvailable() && !Downloading() && !Download().closing
+         && windows::Staged();
 #else
   return false;
 #endif
@@ -505,17 +511,18 @@ namespace
     state.closing         = download.closing;
     state.working         = Downloading();
 #if _WIN32
-    state.review_pending = windows::ReviewPending();
-    state.existing_review = download.existing_review;
-    state.reveal_failed   = download.reveal_failed;
-    state.staged_version  = windows::StagedTag();
-    if (state.staged_version.starts_with('v'))
-      state.staged_version.erase(0, 1);
+    state.windows     = true;
+    state.manual_only = wine_compat::Detected();
+    if (!state.manual_only) {
+      state.review_pending  = windows::ReviewPending();
+      state.existing_review = download.existing_review;
+      state.reveal_failed   = download.reveal_failed;
+      state.staged_version  = windows::StagedTag();
+      if (state.staged_version.starts_with('v'))
+        state.staged_version.erase(0, 1);
+    }
 #endif
-    state.checking = Checking();
-#if _WIN32
-    state.windows = true;
-#endif
+    state.checking          = Checking();
     state.staged            = InstallAvailable();
     state.has_release       = HasRelease();
     state.published         = IdentifyRelease(InstalledVersion()).has_value();
@@ -566,6 +573,9 @@ void RunPrimaryUpdateAction()
 
 void DownloadFrame()
 {
+  // Recovery setup also opens Profiles leases and writes launcher shortcuts on ordinary game launches.
+  if (wine_compat::Detected())
+    return;
   auto& state = Download();
 #if _WIN32
   static bool review_was_pending = false;

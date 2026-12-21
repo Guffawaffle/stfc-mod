@@ -14,6 +14,17 @@
 
 namespace profile_bootstrap
 {
+// An ordinary Wine launch needs no installation or catalog. Never silently change the account
+// selected by an explicit profile launch or accept custody of a managed restart without a lease.
+inline bool AdmitInstallation(bool wine, bool requested, bool maintenance)
+{
+  if (!wine)
+    return true;
+  if (requested || maintenance)
+    throw std::runtime_error("STFC Profiles and managed restarts are disabled under Wine. Start the game normally.");
+  return false;
+}
+
 inline bool IsProfileId(std::string_view value) noexcept
 {
   if (value.size() != 32)

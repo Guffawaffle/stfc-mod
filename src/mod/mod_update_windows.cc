@@ -9,6 +9,7 @@
 #include "version.h"
 #include "windows_signed_description.h"
 #include "windows_signed_publisher.h"
+#include "wine_compat.h"
 
 #if STFC_PROFILES_HOST
 #include <stfc_profiles/catalog.h>
@@ -4142,10 +4143,23 @@ std::string OpenSessionRestart()
 }
 } // namespace mod_updates::windows
 
+namespace
+{
+bool ManualInstallOnly()
+{
+  if (!wine_compat::Detected())
+    return false;
+  MessageBoxW(nullptr,
+              L"STFC Profiles is disabled under Wine. Start the game normally and install mod updates manually.",
+              L"STFC Community Mod", MB_OK | MB_ICONINFORMATION);
+  return true;
+}
+} // namespace
+
 extern "C" __declspec(dllexport) void CALLBACK STFCModRecoveryV1W(HWND, HINSTANCE, LPWSTR command, int)
 {
   // No installation selector, arbitrary arguments, launch context, or network URL is accepted.
-  if (command && *command)
+  if ((command && *command) || ManualInstallOnly())
     return;
   try {
 #if STFC_PROFILES_HOST
@@ -4170,6 +4184,8 @@ extern "C" __declspec(dllexport) void CALLBACK STFCModShortcutsV1W(HWND, HINSTAN
 {
   if (command && *command)
     return;
+  if (wine_compat::Detected())
+    ExitProcess(1);
   try {
     const auto result = mod_updates::windows::CreateRecoveryEntry(true);
     OutputDebugStringA(result.details.c_str());
@@ -4184,7 +4200,7 @@ extern "C" __declspec(dllexport) void CALLBACK STFCModShortcutsV1W(HWND, HINSTAN
 
 extern "C" __declspec(dllexport) void CALLBACK STFCModProfilesV1W(HWND, HINSTANCE, LPWSTR command, int)
 {
-  if (command && *command)
+  if ((command && *command) || ManualInstallOnly())
     return;
   try {
     mod_updates::windows::RunProfilesWindow();
@@ -4202,7 +4218,7 @@ extern "C" __declspec(dllexport) void CALLBACK STFCModProfilesV1W(HWND, HINSTANC
 #if STFC_PROFILES_HOST
 extern "C" __declspec(dllexport) void CALLBACK STFCModRestartV1W(HWND, HINSTANCE, LPWSTR command, int)
 {
-  if (command && *command)
+  if ((command && *command) || ManualInstallOnly())
     return;
   try {
     mod_updates::windows::RunRestartWindow();
@@ -4216,6 +4232,8 @@ extern "C" __declspec(dllexport) void CALLBACK STFCModRestartV1W(HWND, HINSTANCE
 
 extern "C" __declspec(dllexport) void CALLBACK STFCModRestartHostV1W(HWND, HINSTANCE, LPWSTR command, int)
 {
+  if (wine_compat::Detected())
+    return;
   try {
     if (!command)
       return;
@@ -4231,6 +4249,8 @@ extern "C" __declspec(dllexport) void CALLBACK STFCModRestartHostV1W(HWND, HINST
 
 extern "C" __declspec(dllexport) void CALLBACK STFCModUpdateHostV1W(HWND, HINSTANCE, LPWSTR command, int)
 {
+  if (wine_compat::Detected())
+    return;
   if (command && std::wstring_view(command) == L"--science-probe") {
     try {
       // Exact, read-only callback-load probe. It cannot target another process or installation.

@@ -20,6 +20,7 @@
 #include "runtime_config.h"
 #include "text_entry.h"
 #include "tracker_appearance.h"
+#include "wine_compat.h"
 
 #include <spdlog/spdlog.h>
 
@@ -1310,33 +1311,35 @@ void RegisterConfigSettings(PageCatalog& catalog)
   update_release->invoke = [](size_t) { mod_updates::ViewRelease(); };
   catalog.AddAction(update_more, *update_release);
 #if _WIN32
-  auto manage_installation      = Keep<ActionSetting>();
-  manage_installation->identity = "community_mod.updates.manage_installation";
-  manage_installation->label    = "Update & repair";
-  manage_installation->read     = [](size_t) {
-    return ActionSetting::Presentation{"Update & repair", "Open…", "Choose a version or reopen your games",
-                                       mod_updates::UpdateFrameAvailable() && !mod_updates::Downloading()};
-  };
-  manage_installation->invoke = [](size_t) { mod_updates::ManageInstallation(); };
-  catalog.AddAction(update_more, *manage_installation);
-  auto restart_sessions      = Keep<ActionSetting>();
-  restart_sessions->identity = "community_mod.updates.restart_sessions";
-  restart_sessions->label    = "Restart open games";
-  restart_sessions->read     = [](size_t) {
-    return ActionSetting::Presentation{"Restart open games", "Show games", "See which games will close and reopen",
-                                       mod_updates::UpdateFrameAvailable() && !mod_updates::Downloading()};
-  };
-  restart_sessions->invoke = [](size_t) { mod_updates::RestartAllSessions(); };
-  catalog.AddAction(update_more, *restart_sessions);
-  auto restore      = Keep<ActionSetting>();
-  restore->identity = "community_mod.updates.restore";
-  restore->label    = "Previous version";
-  restore->read     = [](size_t) {
-    return ActionSetting::Presentation{"Previous version", "Restore", mod_updates::PreviousVersionStatus(),
-                                       mod_updates::RestoreAvailable()};
-  };
-  restore->invoke = [](size_t) { mod_updates::ConfirmRestore(); };
-  catalog.AddAction(update_more, *restore);
+  if (!wine_compat::Detected()) {
+    auto manage_installation      = Keep<ActionSetting>();
+    manage_installation->identity = "community_mod.updates.manage_installation";
+    manage_installation->label    = "Update & repair";
+    manage_installation->read     = [](size_t) {
+      return ActionSetting::Presentation{"Update & repair", "Open…", "Choose a version or reopen your games",
+                                         mod_updates::UpdateFrameAvailable() && !mod_updates::Downloading()};
+    };
+    manage_installation->invoke = [](size_t) { mod_updates::ManageInstallation(); };
+    catalog.AddAction(update_more, *manage_installation);
+    auto restart_sessions      = Keep<ActionSetting>();
+    restart_sessions->identity = "community_mod.updates.restart_sessions";
+    restart_sessions->label    = "Restart open games";
+    restart_sessions->read     = [](size_t) {
+      return ActionSetting::Presentation{"Restart open games", "Show games", "See which games will close and reopen",
+                                         mod_updates::UpdateFrameAvailable() && !mod_updates::Downloading()};
+    };
+    restart_sessions->invoke = [](size_t) { mod_updates::RestartAllSessions(); };
+    catalog.AddAction(update_more, *restart_sessions);
+    auto restore      = Keep<ActionSetting>();
+    restore->identity = "community_mod.updates.restore";
+    restore->label    = "Previous version";
+    restore->read     = [](size_t) {
+      return ActionSetting::Presentation{"Previous version", "Restore", mod_updates::PreviousVersionStatus(),
+                                         mod_updates::RestoreAvailable()};
+    };
+    restore->invoke = [](size_t) { mod_updates::ConfirmRestore(); };
+    catalog.AddAction(update_more, *restore);
+  }
 #endif
   auto update_status      = Keep<ActionSetting>();
   update_status->identity = "community_mod.updates.status";

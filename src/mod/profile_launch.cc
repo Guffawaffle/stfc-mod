@@ -5,6 +5,7 @@
 #include "arguments.h"
 #include "mod.h"
 #include "profile_bootstrap.h"
+#include "wine_compat.h"
 
 #include <cstdlib>
 #include <memory>
@@ -113,7 +114,13 @@ void Initialize() noexcept
     }
     state.lifecycle.Initialize(Requested(), [&] {
 #if STFC_PROFILES_HOST
-      state.catalog_root = stfc::profiles::DefaultCatalogRoot();
+#if _WIN32
+      const bool wine = wine_compat::Detected();
+      if (!profile_bootstrap::AdmitInstallation(
+              wine, Requested(), wine && GetEnvironmentVariableW(L"STFC_PROFILES_MAINTENANCE_TOKEN", nullptr, 0) > 1))
+        return;
+#endif
+      state.catalog_root              = stfc::profiles::DefaultCatalogRoot();
       const auto game    = std::filesystem::canonical(ProcessImage()).parent_path();
       state.maintenance_authorization = stfc::profiles::MaintenanceAuthorizationFromEnvironment();
 #if _WIN32
