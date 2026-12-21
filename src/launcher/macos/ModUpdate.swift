@@ -1612,11 +1612,11 @@ enum ModUpdateSystem {
         let saved = retained.deletingLastPathComponent().appendingPathComponent(archivedReceipt)
         if (try? recoveryRecord(at: saved, current: copy, app: app, game: target)) != nil {
           owned.append(copy)
-        } else if let data = try? readRecoveryData(saved),
+        } else if copy != recorded, let data = try? readRecoveryData(saved),
           let other = try? JSONDecoder().decode(ModUpdateRecoveryRecord.self, from: data),
-          other.current.identity.path != app.path || (other.game.path != game.path && copy != recorded) {
-          // After moving the game, the current record can still identify the
-          // exact app we just replaced. Its older receipt cannot authorize Trash.
+          other.current.identity.path != app.path || other.game.path != game.path {
+          // Moving the launcher or game can change either path. Only the exact
+          // predecessor in the current record can override this for restore.
           continue
         }
         choices.append(ModUpdateRecoveryChoice(current: current, currentSha256: currentDigest, game: target,
