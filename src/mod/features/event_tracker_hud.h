@@ -34,7 +34,7 @@ struct RowClick {
   RowAction  action = RowAction::None;
 };
 
-// Skins supply paint and artwork. The layout, pagination and hit targets stay the same.
+// Skins share row heights, pagination and hit targets.
 struct Palette {
   unity::Color background, border, divider, badge, next, footer;
   unity::Color description, solo, alliance, other, count, progress, ready, urgent;
@@ -331,6 +331,9 @@ private:
   using Reward = event_follow::FinalReward;
   static constexpr unity::Color white{0.96f, 0.99f, 1, 1};
 
+  bool PhDBand() const
+  { return style_ == Style::kCards && skin_ == EventTrackerSkin::kPhD && strip_ == EventTrackerStrip::kBand; }
+
   static unity::Canvas* DrawerCanvas(unity::Transform* parent)
   {
     // Ask Unity for the nearest canvas, including inactive parents as the original walk does.
@@ -616,13 +619,16 @@ private:
       const bool urgent = timer.seconds < 3600;
       if (line.countdown.seconds < 0 || line.time != time || (line.countdown.seconds < 3600) != urgent) {
         auto ink = urgent ? colors_.urgent : normal;
-        if (cards) {
+        if (cards)
+          layout |= time.empty() != line.time.empty();
+        if (PhDBand()) {
+          ink = urgent ? colors_.urgent : colors_.count;
+        } else if (cards) {
           auto* background = line.card.clock_image.Get<unity::Image>();
           if (!unity::Alive(background))
             return false;
           background->SetColor(urgent ? colors_.urgent : colors_.description);
           ink = {0.02f, 0.07f, 0.05f, 1};
-          layout |= time.empty() != line.time.empty();
         }
         if (!line.timer.Write(time, ink))
           return false;
@@ -648,10 +654,11 @@ private:
   {
     const auto& group = line.group;
     if (style_ == Style::kCards) {
-      const auto rail  = TypeRail(cells, group.first, group.last, labels_ == EventTrackerLabels::kStripe);
+      const auto rail  = TypeRail(cells, group.first, group.last, labels_ == EventTrackerLabels::kStripe,
+                                  skin_ == EventTrackerSkin::kPhD ? kBandGap : 0);
       const Cell clock = line.time.empty() ? Cell{} : cells.timer;
       if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, CardTab(clock, strip_))
-          || !PlaceMark(line.card.rule, CardRule(clock, strip_)))
+          || (!PhDBand() && !PlaceMark(line.card.rule, CardRule(clock, strip_))))
         return false;
       const auto pips  = ArrangePips(cells.count, line.card.progress, pips_, line.shown.milestone_spans);
       line.card.active = {};
@@ -735,8 +742,10 @@ private:
       const auto  single = Arrange(style_, false, ready, target, line.group.timer, group_count, strip_);
       const auto  tall   = Arrange(style_, true, ready, target, line.group.timer, group_count, strip_);
       remaining -= single.height;
-      const bool wrap      = line.wrap && offset + tall.height + remaining + footer + kPadding <= available_;
-      const auto cells     = wrap ? tall : single;
+      const bool wrap  = line.wrap && offset + tall.height + remaining + footer + kPadding <= available_;
+      auto       cells = wrap ? tall : single;
+      if (PhDBand() && cells.timer.width)
+        cells.timer.x = kPhDClockX;
       const auto type      = IsGrouped(style_) ? ArrangeGroupTag(labels_).text : cells.type;
       auto*      object    = line.object.Get<unity::GameObject>();
       auto*      transform = unity::Alive(object) ? object->transform() : nullptr;
@@ -857,9 +866,10 @@ private:
       if (!Decoration(rect, "TypeLine", colors_.border, nullptr, {}, &line.rail, &line.rail_image))
         return false;
       if (style_ == Style::kCards) {
-        if (!Decoration(rect, "CountdownTab", colors_.description, nullptr, {}, &line.card.clock,
-                        &line.card.clock_image)
-            || !Decoration(rect, "CountdownStrip", colors_.border, nullptr, {}, &line.card.rule))
+        // The PhD sprite includes the bar and both caps. A missing sprite must leave the timer readable.
+        const auto tint = PhDBand() ? unity::Color{1, 1, 1, tab ? 1.f : 0.f} : colors_.description;
+        if (!Decoration(rect, "CountdownTab", tint, nullptr, {}, &line.card.clock, &line.card.clock_image)
+            || (!PhDBand() && !Decoration(rect, "CountdownStrip", colors_.border, nullptr, {}, &line.card.rule)))
           return false;
         if (tab)
           line.card.clock_image.Get<unity::Image>()->SetSprite(tab);
@@ -893,7 +903,8 @@ private:
                        Align::Left, true)
            && AddLabel(line.count, "Milestones", rect, font, slim ? 15 : 17, grouped ? Align::Right : Align::Center)
            && AddLabel(line.points, "Progress", rect, font, slim ? 15 : 16, slim ? Align::Right : Align::Left)
-           && AddLabel(line.timer, "Remaining", rect, font, slim ? 15 : 16, grouped ? Align::Center : Align::Right);
+           && AddLabel(line.timer, "Remaining", rect, font, slim ? 15 : kTimerFontSize,
+                       grouped ? Align::Center : Align::Right);
   }
 
   bool CreateFooter(unity::RectTransform* parent, il2cpp::Object* font, unity::Sprite* sprite)

@@ -11,11 +11,11 @@ namespace event_tracker
 {
 // Measure from the nearest corner at pixel centers. The outermost pixel has coverage
 // between zero and one, and the next pixel provides the inner edge of the outline.
-inline float CardDepth(int32_t x, int32_t y)
+inline float CardDepth(int32_t x, int32_t y, float radius = kCardRadius)
 {
-  const float dx = std::max(0.f, kCardRadius - x - 0.5f);
-  const float dy = std::max(0.f, kCardRadius - y - 0.5f);
-  return kCardRadius + 0.5f - std::sqrt(dx * dx + dy * dy);
+  const float dx = std::max(0.f, radius - x - 0.5f);
+  const float dy = std::max(0.f, radius - y - 0.5f);
+  return radius + 0.5f - std::sqrt(dx * dx + dy * dy);
 }
 
 inline uint8_t PixelByte(float value)
@@ -42,6 +42,29 @@ template <typename Color> std::vector<uint8_t> BackgroundPixels(Color fill, Colo
       pixels[i + 1]  = mix(fill.g, frame.g);
       pixels[i + 2]  = mix(fill.b, frame.b);
       pixels[i + 3]  = PixelByte(alpha * std::clamp(depth, 0.f, 1.f));
+    }
+  }
+  return pixels;
+}
+
+// Leave the timer slot transparent. The text alone changes color when time is short.
+inline std::vector<uint8_t> PhDBandPixels(bool rounded)
+{
+  constexpr int        height = static_cast<int>(kCardClock), inset = (height - kTimerFontSize) / 2;
+  std::vector<uint8_t> pixels(kPanelPixels * height * 4);
+  for (int y = inset; y < height - inset; ++y) {
+    for (int x = 0; x < kPanelPixels; ++x) {
+      const int  edge = std::min(x, kPanelPixels - 1 - x);
+      const bool cap  = edge < kCardCap;
+      if (!cap && (x < kBandInset || x >= kPhDClockX - kBandGap))
+        continue;
+      const auto rgb = !cap ? 0x30533F : x < kCardCap ? 0x568369 : 0xFF9900;
+      const int  i   = (y * kPanelPixels + x) * 4;
+      pixels[i]      = rgb >> 16;
+      pixels[i + 1]  = (rgb >> 8) & 255;
+      pixels[i + 2]  = rgb & 255;
+      pixels[i + 3] =
+          rounded && cap ? PixelByte(CardDepth(edge, std::min(y, height - 1 - y) - inset, kTimerFontSize / 2.f)) : 255;
     }
   }
   return pixels;

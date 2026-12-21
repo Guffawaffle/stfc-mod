@@ -92,10 +92,11 @@ event_tracker::Hud::PanelSprites event_tracker::Hud::PanelArtwork(bool border) c
 
 unity::Sprite* event_tracker::Hud::TabSprite() const
 {
-  static auto& cache = *new std::map<std::pair<EventTrackerStrip, bool>, TrackerArt<1>>;
+  static auto& cache = *new std::map<std::tuple<EventTrackerStrip, bool, bool>, TrackerArt<1>>;
   const auto   width = TabWidth(strip_);
-  return cache[{strip_, rounded_}].Load(width, int(kCardClock), {{{0, 0, float(width), kCardClock}}},
-                                        [&] { return TabPixels(strip_, rounded_); })[0];
+  return cache[{strip_, rounded_, PhDBand()}].Load(width, int(kCardClock), {{{0, 0, float(width), kCardClock}}}, [&] {
+    return PhDBand() ? PhDBandPixels(rounded_) : TabPixels(strip_, rounded_);
+  })[0];
 }
 
 unity::Sprite* event_tracker::Hud::MjHatSprite()

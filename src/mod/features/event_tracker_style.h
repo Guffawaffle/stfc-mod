@@ -21,6 +21,7 @@ inline constexpr float   kGroupClock = 24, kGroupTitleX = 64, kGroupGap = 10;
 inline constexpr float   kCardGap = 6, kCardClock = 20, kPipWidth = 60, kPipGap = 3;
 inline constexpr int32_t kCardRadius = 9, kCardCap = kCardRadius + 1, kCardTabWidth = 78;
 inline constexpr int32_t kBandGap = 3, kBandInset = kCardCap + kBandGap;
+inline constexpr int32_t kTimerFontSize = 16, kPhDClockX = static_cast<int32_t>(kWidth) - kBandInset - kCardTabWidth;
 inline constexpr int32_t kPanelPixels = static_cast<int32_t>(kWidth), kPanelSampleHeight = 2 * kCardCap + 2;
 inline constexpr int32_t kMaxPips = event_milestones::Spans{}.size();
 
@@ -157,11 +158,11 @@ struct GroupLines {
   Cell divider, rail, upper_left, upper_right, lower_left, lower_right;
 };
 
-constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false)
+constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false, float stripe_gap = 0)
 {
   if (first && last && !stripe)
     return {};
-  const float start  = first ? cells.type.y + cells.type.height + (stripe ? 0 : 2) : 0;
+  const float start  = first ? cells.type.y + cells.type.height + (stripe ? stripe_gap : 2) : 0;
   const float bottom = cells.timer.height ? cells.timer.y : cells.height;
   const float end    = last ? bottom - 6 : cells.height;
   if (stripe) {
