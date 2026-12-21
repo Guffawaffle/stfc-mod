@@ -126,7 +126,7 @@ jobs:
           STFC_WINDOWS_TOOLCHAIN_URL: ${{ vars.STFC_WINDOWS_TOOLCHAIN_URL }}
         run: |
           if ($env:STFC_WINDOWS_TOOLCHAIN_URL) {
-            python scripts/ci-build-retry.py --prefetch -- zig build fetch-toolchains
+            python scripts/ci-build-retry.py --prefetch -- zig build fetch-toolchains --summary all
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             # Zig's native discovery reads the default toolset even inside a pinned developer shell.
@@ -155,7 +155,7 @@ jobs:
           $sysrootArgs = @()
           if ($env:STFC_WINDOWS_MSVC_SYSROOT) { $sysrootArgs += "-Dmsvc-sysroot=$env:STFC_WINDOWS_MSVC_SYSROOT" }
           python scripts/ci-build-retry.py --prefetch -- zig build install `
-            -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast `
+            -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast --summary all `
             "-Dstfc_source_state_id=git:${{ github.sha }}" `
             "-Dstfc_base_commit=${{ github.sha }}" `
             "-Dstfc_build_invocation_id=github:${{ github.run_id }}:${{ github.run_attempt }}:windows" `
@@ -170,7 +170,7 @@ jobs:
           $sysrootArgs = @()
           if ($env:STFC_WINDOWS_MSVC_SYSROOT) { $sysrootArgs += "-Dmsvc-sysroot=$env:STFC_WINDOWS_MSVC_SYSROOT" }
           python scripts/ci-build-retry.py --prefetch -- zig build test-toolchains test-codegen test-deps test-il2cpp test-mod test-sync test-spud `
-            -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast -Dtest-optimize=Debug `
+            -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast -Dtest-optimize=Debug --summary all `
             -Dprofiles=${{ github.repository == 'Guffawaffle/stfc-mod' }} @sysrootArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify proxy binary contract
@@ -260,9 +260,10 @@ jobs:
         env:
           STFC_WINDOWS_TOOLCHAIN_URL: ${{ vars.STFC_WINDOWS_TOOLCHAIN_URL }}
         run: |
-          python3 scripts/ci-build-retry.py --prefetch -- zig build fetch-toolchains
+          python3 scripts/ci-build-retry.py --prefetch -- zig build fetch-toolchains --summary all
           # The bundled Profiles archive producer needs native Windows XMake/MSVC.
-          python3 scripts/ci-build-retry.py --prefetch -- zig build install build-tests -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast -Dtest-optimize=Debug -Dprofiles=false
+          python3 scripts/ci-build-retry.py --prefetch -- zig build install build-tests \
+            -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseFast -Dtest-optimize=Debug -Dprofiles=false --summary all
           python3 scripts/verify-windows-binary.py
       - name: Report and save Zig build cache
         if: steps.zig_cache.outputs.cache-key != ''
@@ -286,7 +287,9 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
       - name: Test
-        run: python3 scripts/ci-build-retry.py --prefetch -- zig build test-toolchains test-codegen test-il2cpp test-mod test-sync test-launcher test-spud
+        run: |
+          python3 scripts/ci-build-retry.py --prefetch -- zig build test-toolchains test-codegen test-il2cpp test-mod test-sync test-launcher test-spud \
+            --summary all
       - name: Check version and publication contract
         run: |
           python3 -m unittest discover -s tests -p mac_build_identity_test.py

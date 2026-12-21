@@ -1,11 +1,32 @@
 """Measure one Actions cache after restore and before the existing bounded save."""
 
+import hashlib
 import os
+import re
 import stat
+import subprocess
 from pathlib import Path
 
 
 MIB = 1024 * 1024
+
+
+def native_cpu():
+    """Compare Zig's native inputs across runners without logging the environment."""
+    try:
+        targets = subprocess.check_output(["zig", "targets"], stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # Zig 0.16 prints ZON. Ignore unknown formats and the catalog of non-native CPUs.
+    native = targets.partition(b".native = .{")[2]
+    triple = re.search(rb'\.triple\s*=\s*"([A-Za-z0-9_.-]+)"', native)
+    model = re.search(rb'\.name\s*=\s*"([A-Za-z0-9_.-]+)"', native)
+    features = re.search(rb'\.features\s*=\s*\.\{([^}]*)\}', native)
+    if not triple or not model or not features:
+        return None
+    names = sorted(re.findall(rb'"([^"]+)"', features[1]))
+    digest = hashlib.sha256(b"\n".join(names)).hexdigest()[:12]
+    return f"Zig native CPU: {model[1].decode('ascii')} ({triple[1].decode('ascii')}, features {digest})."
 
 
 def measure(path):
@@ -72,6 +93,9 @@ def report(env):
 
 if __name__ == "__main__":
     message, outputs = report(os.environ)
+    if (os.environ.get("RUNNER_OS") in ("Windows", "Linux") and not os.environ.get("CACHE_LIMIT_MIB")
+            and os.environ.get("CACHE_PROFILES") != "true" and (cpu := native_cpu())):
+        message += " " + cpu
     print(message)
     if outputs:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

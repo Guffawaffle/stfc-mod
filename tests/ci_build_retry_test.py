@@ -212,8 +212,8 @@ class ProgressTests(unittest.TestCase):
                     output=output, notes=notes,
                 )
             self.assertEqual((status, output.getvalue()), (0, tree))
-            self.assertEqual(path.read_text(encoding="utf-8"), "**Zig tests** — 1/2 host compile steps cached.\n")
-            self.assertIn("1/2 host compile steps cached", notes.getvalue())
+            self.assertEqual(path.read_text(encoding="utf-8"), "**Zig tests** — 1/2 native compile steps cached.\n")
+            self.assertIn("1/2 native compile steps cached", notes.getvalue())
 
     def test_compile_summary_handles_default_test_names_and_terminal_tree(self):
         summary = API["CompileSummary"]()
