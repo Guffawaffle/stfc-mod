@@ -116,10 +116,12 @@ struct UiScaleNavigationOverlayObject {
 };
 struct UiScaleFleetLabelWidget {
   Il2CppObject            header;
-  FleetDeployedData*      fleet = nullptr;
-  unity::GameObject*      inner = nullptr;
-  unity::TextMeshProUGUI* name  = nullptr;
-  unity::TextMeshProUGUI* level = nullptr;
+  FleetDeployedData*      fleet         = nullptr;
+  unity::GameObject*      inner         = nullptr;
+  unity::TextMeshProUGUI* name          = nullptr;
+  unity::TextMeshProUGUI* level         = nullptr;
+  bool                    fail_context  = false;
+  int                     context_reads = 0;
 };
 struct UiScaleRectObject {
   UiScaleTransformObject transform;
@@ -193,6 +195,7 @@ int                              ui_scale_section_reads = 0;
 Il2CppObject                     ui_scale_navigation_sections{};
 int                              ui_scale_navigation_reads  = 0;
 int                              ui_scale_canvas_name_reads = 0;
+int                              ui_scale_hierarchy_reads   = 0;
 UiScaleNavigationOverlayObject   ui_scale_entity_overlay{};
 SectionID                        ui_scale_section          = SectionID::Navigation_System;
 bool                             ui_scale_section_changing = false;
@@ -220,7 +223,12 @@ NavigationOverlayCanvas* UiScaleEntityOverlay(Il2CppObject*, const MethodInfo*)
 CanvasController* UiScaleEntityController(UiScaleNavigationOverlayObject* overlay, const MethodInfo*)
 { return overlay->controller; }
 FleetDeployedData* UiScaleFleetContext(UiScaleFleetLabelWidget* widget, const MethodInfo*)
-{ return widget->fleet; }
+{
+  ++widget->context_reads;
+  if (widget->fail_context)
+    throw Il2CppExceptionWrapper(&thrown);
+  return widget->fleet;
+}
 SectionID UiScaleSection(Il2CppObject*, const MethodInfo*)
 { return ui_scale_section; }
 bool UiScaleSectionChanging(Il2CppObject*, const MethodInfo*)
@@ -282,13 +290,19 @@ CanvasController* UiScaleScrollerCanvas(SmartScrollerBase* smart, Il2CppReflecti
 unity::GameObject* UiScaleLoadedObject(FleetMeshSelector* selector, const MethodInfo*)
 { return reinterpret_cast<UiScaleSelectorObject*>(selector)->object; }
 unity::Transform* UiScaleObjectTransform(unity::GameObject* object, const MethodInfo*)
-{ return reinterpret_cast<UiScaleGameObject*>(object)->transform; }
+{
+  ++ui_scale_hierarchy_reads;
+  return reinterpret_cast<UiScaleGameObject*>(object)->transform;
+}
 Il2CppString* UiScaleObjectName(unity::GameObject* object, const MethodInfo*)
 { return reinterpret_cast<UiScaleGameObject*>(object)->name; }
 unity::GameObject* UiScaleTransformObjectOwner(unity::Transform* transform, const MethodInfo*)
 { return reinterpret_cast<UiScaleRectObject*>(transform)->object; }
 unity::Transform* UiScaleCanvasTransform(unity::Component* canvas, const MethodInfo*)
-{ return reinterpret_cast<UiScaleCanvasObject*>(canvas)->transform; }
+{
+  ++ui_scale_hierarchy_reads;
+  return reinterpret_cast<UiScaleCanvasObject*>(canvas)->transform;
+}
 Il2CppString* UiScaleCanvasName(CanvasController* canvas, const MethodInfo*)
 {
   ++ui_scale_canvas_name_reads;
@@ -310,7 +324,10 @@ bool UiScaleCanvasActive(CanvasController* canvas, const MethodInfo*)
 il2cpp::Object* UiScaleCanvasContext(CanvasController* canvas, const MethodInfo*)
 { return reinterpret_cast<UiScaleCanvasObject*>(canvas)->context; }
 unity::Transform* UiScaleParent(unity::Transform* transform, const MethodInfo*)
-{ return reinterpret_cast<UiScaleRectObject*>(transform)->parent; }
+{
+  ++ui_scale_hierarchy_reads;
+  return reinterpret_cast<UiScaleRectObject*>(transform)->parent;
+}
 unity::Vector2 UiScaleDelta(unity::RectTransform* transform, const MethodInfo*)
 { return reinterpret_cast<UiScaleRectObject*>(transform)->delta; }
 void UiScaleSetDelta(unity::RectTransform* transform, unity::Vector2 delta, const MethodInfo*)
@@ -795,16 +812,43 @@ void UiScaleNativeCases(std::string_view mode)
     Require(ship_label_scales.empty() && label_root.transform.writes == 0,
             "ship labels wait for the pooled widget to bind a fleet");
 
+    const auto hierarchy_reads = ui_scale_hierarchy_reads;
+    widget.fail_context        = true;
+    BindShipLabelScale(label_widget);
+    Require(ship_label_scales.size() == 1 && warp_roots.size() == roots + 1,
+            "an unavailable fleet context keeps only the widget for retry");
+    widget.fail_context = false;
+    BindShipLabelScale(label_widget);
+    Require(ship_label_scales.empty(), "an unavailable context is checked again before deferring");
+
     widget.fleet = reinterpret_cast<FleetDeployedData*>(&fleet);
+    BindShipLabelScale(label_widget);
+    ReleaseShipLabelScale(label_widget);
+    Require(ship_label_scales.empty() && warp_roots.size() == roots && ui_scale_hierarchy_reads == hierarchy_reads,
+            "releasing a Follow HUD widget needs no nameplate discovery or restoration");
+
     parts[0].parent = inner_transform;
     BindShipLabelScale(label_widget);
-    Require(ship_label_scales.empty(), "text on different branches cannot identify a shared nameplate");
+    Require(warp_roots.size() == roots + 1 && ui_scale_hierarchy_reads == hierarchy_reads,
+            "Follow HUD keeps only the widget without walking the nameplate");
+    setting = 1.0f;
+    ShipLabelScaleFrame();
+    Require(ship_label_scales.empty() && label_root.transform.writes == 0 && inner_root.transform.writes == 0,
+            "the first custom size rejects text on different branches");
     parts[1].parent = inner_transform;
     BindShipLabelScale(label_widget);
-    Require(ship_label_scales.empty(), "the shared plate must be narrower than the entire inner widget");
+    Require(ship_label_scales.empty() && inner_root.transform.writes == 0,
+            "the shared plate must be narrower than the entire inner widget");
     parts[0].parent = parts[1].parent = root_transform;
+    setting                           = 0.0f;
+    const auto before_follow          = ui_scale_hierarchy_reads;
+    const auto context_reads          = widget.context_reads;
+    BindShipLabelScale(label_widget);
     BindShipLabelScale(label_widget);
     ShipLabelScaleFrame();
+    Require(widget.context_reads == context_reads + 1 && ui_scale_hierarchy_reads == before_follow
+                && warp_roots.size() == roots + 1,
+            "repeat binds and a native sweep reuse the confirmed binding without walking the plate");
     const auto nameplate_at_size = [&](float expected_factor) {
       const auto expected_root_scale = native_scale * expected_factor;
       for (size_t i = 0; i < parts.size(); ++i) {
@@ -835,7 +879,8 @@ void UiScaleNativeCases(std::string_view mode)
             "a label shortcut leaves Follow HUD active until the rendered scale is known");
     ui_scale_native_factor = .75f;
     AdjustUiShipLabelScale(true);
-    Require(UiScaleNear(setting, 1.65f) && nameplate_at_size(1.2f + .75f * .05f)
+    Require(ui_scale_hierarchy_reads > before_follow && UiScaleNear(setting, 1.65f)
+                && nameplate_at_size(1.2f + .75f * .05f)
                 && fleet_native_save_calls == label_saved + 1 && fleet_native_saved_key == "ui_scale_ship_label"
                 && std::get<double>(fleet_native_saved_any) == 1.65,
             "the first label shortcut adds one step to the rendered HUD size and saves the custom size");
@@ -907,6 +952,17 @@ void UiScaleNativeCases(std::string_view mode)
     ShipLabelScaleFrame();
     Require(ship_label_restores.empty() && nameplate_at_size(.75f * 1.1f),
             "a delayed rebind of the same plate uses its original scale");
+
+    label_root.transform.fail_read = true;
+    ReleaseShipLabelScale(label_widget);
+    label_root.transform.fail_read = false;
+    setting                        = 0.0f;
+    BindShipLabelScale(label_widget);
+    Require(ship_label_restores.empty() && UiScaleNear(label_root.transform.scale, native_scale),
+            "Follow HUD restores a pooled plate on rebind before the next sweep");
+    ShipLabelScaleFrame();
+    setting = 1.1f;
+    ShipLabelScaleFrame();
 
     UiScaleRectObject replacement_plate{{{&rect_transform_class.klass}, native_scale}, inner_transform};
     label_root.transform.fail_read = true;

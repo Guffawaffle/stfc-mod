@@ -802,6 +802,7 @@ struct ShipLabelScaleTarget {
   il2cpp::GcHandle transform;
   UiTransformScale scale;
   bool             recheck_scale = false;
+  bool             deferred      = false;
 };
 struct ShipLabelScaleBinding {
   il2cpp::GcHandle     widget;
@@ -814,12 +815,6 @@ bool  ship_label_scale_installed = false;
 
 il2cpp::CallResult<unity::Transform*> ObserveShipNameplate(NavigationFleetWidget* widget)
 {
-  const auto context = widget->TryCall<"get_Context", FleetDeployedData*>();
-  if (!context)
-    return {};
-  if (!context.value)
-    return {true, nullptr};
-
   const auto observe_transform = [](auto* object) -> il2cpp::CallResult<unity::Transform*> {
     const auto alive = unity::TryAlive(object);
     if (!alive)
@@ -893,6 +888,22 @@ void RetireShipLabel(ShipLabelScaleTarget& target)
 bool RefreshShipLabelBinding(NavigationFleetWidget* widget, ShipLabelScaleTarget& target, float multiplier)
 {
   if (!target.transform) {
+    // A pooled plate may need an earlier custom scale undone even at native size.
+    const bool can_defer = multiplier == 1.0f && ship_label_restores.empty();
+    if (can_defer && target.deferred)
+      return true;
+
+    const auto context = widget->TryCall<"get_Context", FleetDeployedData*>();
+    if (!context)
+      return true; // Retry an unavailable observation, but drop a confirmed empty pool slot.
+    if (!context.value)
+      return false;
+
+    // Keep only the widget until a scale change. Context rebinds release this target.
+    target.deferred = can_defer;
+    if (can_defer)
+      return true;
+
     const auto plate = ObserveShipNameplate(widget);
     if (!plate)
       return true; // Keep the live binding so discovery can retry.
