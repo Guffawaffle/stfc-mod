@@ -670,16 +670,10 @@ private:
     if (!unity::Alive(parent) || !unity::Alive(root_.Get()) || !unity::Alive(rect) || rect->parent() != parent)
       return false;
     float y = -40;
-    for (auto name : {"CommunityMod_AnomalyTimer", "CommunityMod_HyperthermicDecay"}) {
-      auto* other = parent->Find(name);
-      if (!unity::Alive(other))
-        continue;
-      auto* object = other->gameObject();
-      if (!unity::Alive(object) || !object->activeSelf())
-        continue;
-      auto* panel = other->As<unity::RectTransform>();
+    for (auto lookup : {navigation_hud::AnomalyPanel, navigation_hud::SystemBuffPanel}) {
+      auto* panel = lookup(parent);
       if (!panel)
-        return false;
+        continue;
       const auto top    = panel->TryCall<"get_anchoredPosition", unity::Vector2>();
       const auto height = panel->rect().height;
       if (!top || !std::isfinite(top.value.y) || !std::isfinite(height) || height <= 0)
@@ -687,13 +681,16 @@ private:
       y = std::min(y, top.value.y - height - 8);
     }
 
-    if (layout || y != top_) {
+    if (layout) {
       float height;
       if (!PlaceRows(shown, height))
         return false;
       rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, height}, {-kDrawerInset, y});
-      top_ = y;
+    } else if (y != top_) {
+      // The sibling panels move the whole tracker. Row geometry is local to it.
+      rect->SetAnchoredPosition({-kDrawerInset, y});
     }
+    top_ = y;
     return true;
   }
 

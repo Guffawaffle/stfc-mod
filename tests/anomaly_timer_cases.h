@@ -6,6 +6,7 @@
 
 namespace
 {
+int64_t       anomaly_fixture_ticks   = 120'000'000;
 Il2CppObject *anomaly_fixture_context = nullptr, *anomaly_fixture_address = nullptr, *anomaly_fixture_data = nullptr,
              *anomaly_fixture_timer = nullptr, *anomaly_fixture_manager = nullptr;
 struct AnomalyFontList {
@@ -27,8 +28,10 @@ int64_t AnomalySystem(Il2CppObject*, const MethodInfo*)
 { return 37; }
 bool AnomalyActive(Il2CppObject*, const MethodInfo*)
 { return true; }
+bool AnomalyActiveSelf(Il2CppObject* object, const MethodInfo*)
+{ return LoadingNative(object)->active; }
 unity::TimeSpan AnomalyTime(Il2CppObject*, const MethodInfo*)
-{ return {120'000'000}; }
+{ return {anomaly_fixture_ticks}; }
 int32_t AnomalyFontCount(AnomalyFontList*, const MethodInfo*)
 { return 1; }
 Il2CppObject* AnomalyFontItem(AnomalyFontList* list, int32_t index, const MethodInfo*)
@@ -97,6 +100,7 @@ void AnomalyTimerLifecycleCases()
     AddProperty(cls, name + 4, &method);
   };
   property(behaviour, "get_isActiveAndEnabled", &HudOwnerActive, T(bool_class));
+  property(game_object_class, "get_activeSelf", &AnomalyActiveSelf, T(bool_class));
   property(component_class, "get_gameObject", &AnomalyGameObject, T(game_object_class));
   property(canvas, "get_Context", &HudOwnerContext, T(object_class));
   property(canvas, "get_Visible", &HudOwnerVisible, T(bool_class));
@@ -168,6 +172,15 @@ void AnomalyTimerLifecycleCases()
   auto* first = panel();
   Require(first && first->active, "countdown is mounted and active before opening a target card");
   const auto created = loading_created;
+  auto*      parent  = reinterpret_cast<unity::Transform*>(mount->transform);
+  auto*      rect    = reinterpret_cast<unity::RectTransform*>(first->transform);
+  Require(countdown.ActivePanel(parent) == rect, "the event tracker can reserve space under the mounted timer");
+  anomaly_fixture_ticks = 0;
+  countdown.Update(start + std::chrono::milliseconds(250));
+  Require(!first->active && !countdown.ActivePanel(parent), "an expired countdown gives the space back");
+  anomaly_fixture_ticks = 120'000'000;
+  countdown.Update(start + std::chrono::milliseconds(500));
+  Require(countdown.ActivePanel(parent) == rect && loading_created == created, "the countdown reuses its panel");
   nav_canvas.visible = drawer_canvas.visible = false;
   hud_owner_disabled                         = &native_nav->header;
   mount->active                              = false;
@@ -190,6 +203,7 @@ void AnomalyTimerLifecycleCases()
   Require(panel() && panel() != first && loading_destroyed.contains(&first->header)
               && panel()->transform->parent == replacement_mount->transform,
           "a changed native mount retires the old panel and creates one under the current drawer");
+  Require(!countdown.ActivePanel(parent), "a replacement timer cannot displace events on the old drawer");
   haven_fixture_section = SectionID::Navigation_Galaxy;
   countdown.Update(start + std::chrono::milliseconds(3600));
   Require(!panel(), "leaving the system destroys the countdown despite preserved hidden-owner custody");

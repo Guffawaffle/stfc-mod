@@ -95,6 +95,9 @@ int64_t MirrorRemainingTicks(HudNavigationViewController* nav)
 class AnomalyTimer
 {
 public:
+  unity::RectTransform* ActivePanel(unity::Transform* parent) const
+  { return navigation_hud::ActivePanel(panel_, rect_, parent); }
+
   void Update(AnomalyClock::time_point now = AnomalyClock::now())
   {
     if (now < next_update_)
@@ -116,15 +119,23 @@ public:
     int64_t ticks = mirror_enabled ? MirrorRemainingTicks(nav) : 0;
     if (ticks <= 0 && anomaly_enabled && nav->CanShowGalacticAnomaly())
       ticks = RemainingTicks(nav);
-    auto* label = Label();
+    auto* label = label_.Get<unity::TMP_Text>();
+    auto* panel = panel_.Get<unity::GameObject>();
+    if (panel_ && (!unity::Alive(panel) || !unity::Alive(label))) {
+      DestroyPanel();
+      label = nullptr;
+      panel = nullptr;
+    }
     if (ticks <= 0) {
-      if (auto* panel = label ? label->ParentObject() : nullptr)
+      if (panel && panel->activeSelf())
         panel->SetActive(false);
       return;
     }
-    if (!label)
-      label = Create(nav);
     if (!label) {
+      label = Create(nav);
+      panel = panel_.Get<unity::GameObject>();
+    }
+    if (!label || !panel) {
       static bool warned = false;
       if (!std::exchange(warned, true))
         spdlog::warn("[AnomalyTimer] could not build the countdown panel; leaving the HUD unchanged");
@@ -142,7 +153,7 @@ public:
                             : fmt::format("{:02}m {:02}s", seconds / 60, seconds % 60);
       label->SetText(text);
     }
-    if (auto* panel = label->ParentObject())
+    if (!panel->activeSelf())
       panel->SetActive(true);
   }
 
@@ -184,19 +195,15 @@ private:
     return unity::Alive(anchor.parent.Get()) && anchor.parent.Get() == drawer_parent_.Get();
   }
 
-  unity::TMP_Text* Label()
-  {
-    auto* label = label_.Get<unity::TMP_Text>();
-    return unity::Alive(label) ? label : nullptr;
-  }
-
   void DestroyPanel()
   {
-    if (auto* panel = Label() ? Label()->ParentObject() : nullptr) {
+    if (auto* panel = panel_.Get<unity::GameObject>(); unity::Alive(panel)) {
       panel->SetActive(false);
       unity::Destroy(panel);
     }
     label_.Reset();
+    rect_.Reset();
+    panel_.Reset();
     drawer_parent_.Reset();
     drawer_.Reset();
     shown_seconds_ = -1;
@@ -237,8 +244,10 @@ private:
 
     il2cpp::GcHandle panel, fill, text;
     auto*            panel_rect = unity::CreateUiObject("CommunityMod_AnomalyTimer", parent, panel);
-    if (!panel_rect)
+    if (!panel_rect) {
+      Abandon(panel);
       return nullptr;
+    }
     panel_rect->Place({0.5f, 0}, {0.5f, 0}, {0.5f, 1}, {198, 38}, {0, -40});
     auto* rounded = navigation_hud::NativeBackgroundSprite(nav);
     if (!navigation_hud::AddPanelImage(panel.Get<unity::GameObject>(), {0.64f, 0.34f, 0.46f, 0.85f}, rounded)) {
@@ -269,8 +278,12 @@ private:
     label->SetRaycastTarget(false);
     label->SetEnableWordWrapping(false);
     text.Get<unity::GameObject>()->SetActive(true);
-    // The hierarchy owns the children; keep the label and drawer mount to detect owner replacement.
-    label_         = il2cpp::GcHandle::Strong(label);
+    // Retain the panel we created. The label can disappear before the panel does.
+    label_ = il2cpp::GcHandle::Strong(label);
+    rect_  = il2cpp::GcHandle::Strong(panel_rect);
+    panel_ = std::move(panel);
+    if (!label_ || !rect_ || !panel_)
+      return nullptr;
     drawer_        = std::move(drawer);
     drawer_parent_ = std::move(anchor.parent);
     return label;
@@ -283,7 +296,7 @@ private:
       unity::Destroy(object);
   }
 
-  il2cpp::GcHandle         navigation_, drawer_, drawer_parent_, label_;
+  il2cpp::GcHandle         navigation_, drawer_, drawer_parent_, panel_, rect_, label_;
   AnomalyClock::time_point next_update_{}, next_discovery_{};
   int64_t                  shown_seconds_ = -1;
 };
@@ -300,6 +313,9 @@ bool InstallAnomalyTimer()
   return true;
 }
 } // namespace
+
+unity::RectTransform* navigation_hud::AnomalyPanel(unity::Transform* parent)
+{ return anomaly_timer ? anomaly_timer->ActivePanel(parent) : nullptr; }
 
 const Feature kAnomalyTimer{"AnomalyTimer", &Config::Patches::galacticanomalytimerhooks, InstallAnomalyTimer,
                             AnomalyTimerFrame};
