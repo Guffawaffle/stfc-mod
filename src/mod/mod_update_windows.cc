@@ -1391,9 +1391,16 @@ namespace
     info->RootDirectory  = nullptr;
     info->FileNameLength = static_cast<DWORD>(destination.size() * sizeof(wchar_t));
     std::memcpy(info->FileName, destination.data(), info->FileNameLength);
-    if (!SetFileInformationByHandle(file, FileRenameInfoEx, info, size))
-      throw std::runtime_error("Atomic DLL replacement is unavailable (Windows error " + std::to_string(GetLastError())
-                               + "); the existing target was not deliberately moved or removed.");
+    if (!SetFileInformationByHandle(file, FileRenameInfoEx, info, size)) {
+      const auto error  = GetLastError();
+      const auto action = replace ? "replace" : "create";
+      const auto target = filename.ends_with(L".lnk")   ? "the shortcut"
+                          : filename == L"version.dll"  ? "the installed mod DLL"
+                          : filename == L"recovery.dll" ? "the recovery DLL"
+                                                        : "the recovery record";
+      throw std::runtime_error(std::string("Windows could not ") + action + " " + target + " (Windows error "
+                               + std::to_string(error) + ").");
+    }
   }
 
   void AtomicReplaceDll(HANDLE file, HANDLE destination_directory)
