@@ -443,6 +443,7 @@ private:
 
   struct CardMarks {
     il2cpp::GcHandle                       clock, rule, clock_image, fill;
+    bool                                   has_band = false;
     Cell                                   active{};
     std::array<il2cpp::GcHandle, kMaxPips> pips;
     PipProgress                            progress{};
@@ -617,13 +618,25 @@ private:
       auto       time   = event_follow::CountdownText(timer, style_ == Style::kDetailed);
       const auto normal = skin_ == EventTrackerSkin::kPhD ? colors_.footer : white;
       const bool urgent = timer.seconds < 3600;
-      if (line.countdown.seconds < 0 || line.time != time || (line.countdown.seconds < 3600) != urgent) {
+      const bool recolor = line.countdown.seconds < 0 || (line.countdown.seconds < 3600) != urgent;
+      if (recolor || line.time != time) {
         auto ink = urgent ? colors_.urgent : normal;
         if (cards) {
-          auto* background = line.card.clock_image.Get<unity::Image>();
-          if (!unity::Alive(background))
-            return false;
-          background->SetColor(urgent ? colors_.urgent : colors_.description);
+          if (!time.empty() && (recolor || line.time.empty())) {
+            auto* background = line.card.clock_image.Get<unity::Image>();
+            if (!unity::Alive(background))
+              return false;
+            if (PhDBand()) {
+              // Swap the cached art only when the timer appears or crosses the last-hour threshold.
+              auto* band = TabSprite(urgent);
+              background->SetSprite(band);
+              layout |= line.card.has_band != (band != nullptr);
+              line.card.has_band = band != nullptr;
+            }
+            background->SetColor(line.card.has_band ? unity::Color{1, 1, 1, 1}
+                                 : urgent           ? colors_.urgent
+                                                    : colors_.description);
+          }
           ink = {0.02f, 0.07f, 0.05f, 1};
           layout |= time.empty() != line.time.empty();
         }
@@ -647,16 +660,17 @@ private:
     return true;
   }
 
-  bool PlaceGroup(Line& line, const Layout& cells)
+  bool PlaceGroup(Line& line, const Layout& cells, bool ends_card)
   {
     const auto& group = line.group;
     if (style_ == Style::kCards) {
       const Cell clock = line.time.empty() ? Cell{} : cells.timer;
       const auto rail  = TypeRail(cells, group.first, group.last, labels_ == EventTrackerLabels::kStripe, skin_,
-                                  clock.height ? strip_ : EventTrackerStrip::kLine);
-      const auto tab   = CardTab(clock, strip_);
-      if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, PhDBand() ? PhDBandClock(clock) : tab)
-          || !PlaceMark(line.card.rule, PhDBand() ? tab : CardRule(clock, strip_)))
+                                  clock.height ? strip_ : EventTrackerStrip::kLine, !ends_card);
+      // If the colored sprite is unavailable, keep just the tinted timer behind the text.
+      const auto tab = PhDBand() && !line.card.has_band ? PhDBandClock(clock) : CardTab(clock, strip_);
+      if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, tab)
+          || (!PhDBand() && !PlaceMark(line.card.rule, CardRule(clock, strip_))))
         return false;
       const auto pips  = ArrangePips(cells.count, line.card.progress, pips_, line.shown.milestone_spans);
       line.card.active = {};
@@ -759,11 +773,12 @@ private:
       }
       // A shared countdown belongs to the whole group. Leave it outside the row's modified-click hit area.
       const float row_height = IsGrouped(style_) && line.group.timer ? cells.timer.y : cells.height;
-      if (IsGrouped(style_) && !PlaceGroup(line, cells))
+      const bool  ends_card  = style_ == Style::kCards && (line.group.timer || i + 1 == shown);
+      if (IsGrouped(style_) && !PlaceGroup(line, cells, ends_card))
         return false;
       row->Place({0, 1}, {0, 1}, {0, 1}, {kWidth, row_height}, {0, -offset});
       offset += cells.height;
-      if (style_ == Style::kCards && (line.group.timer || i + 1 == shown)) {
+      if (ends_card) {
         const float bottom = offset - (line.group.timer ? kCardGap : 0);
         if (!panels_[card++].PlaceCard({0, card_top, kWidth, bottom - card_top}))
           return false;
@@ -863,16 +878,12 @@ private:
       if (!Decoration(rect, "TypeLine", colors_.border, nullptr, {}, &line.rail, &line.rail_image))
         return false;
       if (style_ == Style::kCards) {
-        // PhD puts the artwork on the strip. The clock stays readable even if the sprite is missing.
-        const bool       phd  = PhDBand();
-        const auto       tint = phd ? unity::Color{1, 1, 1, tab ? 1.f : 0.f} : colors_.border;
-        il2cpp::GcHandle strip_image;
         if (!Decoration(rect, "CountdownTab", colors_.description, nullptr, {}, &line.card.clock,
                         &line.card.clock_image)
-            || !Decoration(rect, "CountdownStrip", tint, nullptr, {}, &line.card.rule, phd ? &strip_image : nullptr))
+            || (!PhDBand() && !Decoration(rect, "CountdownStrip", colors_.border, nullptr, {}, &line.card.rule)))
           return false;
         if (tab)
-          (phd ? strip_image : line.card.clock_image).Get<unity::Image>()->SetSprite(tab);
+          line.card.clock_image.Get<unity::Image>()->SetSprite(tab);
         for (auto& pip : line.card.pips)
           if (!Decoration(rect, "MilestonePip", colors_.divider, nullptr, {}, nullptr, &pip))
             return false;
@@ -895,6 +906,7 @@ private:
       return false;
     if (detailed && !Decoration(rect, "Badge", colors_.badge, sprite, Arrange(style_, false, false).count, &line.badge))
       return false;
+    const auto timer_align = PhDBand() ? Align::Midline : grouped ? Align::Center : Align::Right;
     return AddLabel(line.type, "Type", rect, font, slim || grouped ? 14 : 16, detailed ? Align::Left : Align::Center)
            && AddLabel(line.title, "Event", rect, font,
                        slim      ? 16
@@ -903,8 +915,7 @@ private:
                        Align::Left, true)
            && AddLabel(line.count, "Milestones", rect, font, slim ? 15 : 17, grouped ? Align::Right : Align::Center)
            && AddLabel(line.points, "Progress", rect, font, slim ? 15 : 16, slim ? Align::Right : Align::Left)
-           && AddLabel(line.timer, "Remaining", rect, font, slim ? 15 : kTimerFontSize,
-                       grouped ? Align::Center : Align::Right);
+           && AddLabel(line.timer, "Remaining", rect, font, slim ? 15 : kTimerFontSize, timer_align);
   }
 
   bool CreateFooter(unity::RectTransform* parent, il2cpp::Object* font, unity::Sprite* sprite)
@@ -939,7 +950,7 @@ private:
 
   using PanelSprites = std::array<unity::Sprite*, 3>;
   PanelSprites   PanelArtwork(bool border) const;
-  unity::Sprite* TabSprite() const;
+  unity::Sprite* TabSprite(bool urgent) const;
 
   struct Panel {
     il2cpp::GcHandle                rect;
@@ -1073,7 +1084,7 @@ private:
 
     // Lay out card backgrounds behind every row, never over the clickable text.
     const bool cards = style_ == Style::kCards;
-    auto*      tab   = cards ? TabSprite() : nullptr;
+    auto*      tab   = cards && !PhDBand() ? TabSprite(false) : nullptr;
     panels_.resize(cards ? per_page + (count > per_page) : 1);
     for (auto& backdrop : panels_) {
       il2cpp::GcHandle card;

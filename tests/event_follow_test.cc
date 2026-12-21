@@ -160,6 +160,27 @@ static void CheckTrackerBackground()
     }
     assert(alpha(0, int(kCardClock) / 2) == 255);
     assert(alpha(0, 0) == (rounded ? 0 : 255) && alpha(0, int(kCardClock) - 1) == alpha(0, 0));
+
+    constexpr auto  edge = ArrangeGroupTag(EventTrackerLabels::kStripe).edge;
+    constexpr Color sage{0.576f, 0.737f, 0.627f, 1}, amber{1, 0.761f, 0.4f, 1};
+    for (auto clock : {sage, amber}) {
+      const auto art = PhDBandPixels(rounded, sage, frame, clock);
+      for (int y = 0; y < int(kCardClock); ++y) {
+        const auto at      = [&](int x, int channel) { return art[(y * kPanelPixels + x) * 4 + channel]; };
+        const bool painted = y >= kPhDBandInset && y < kPhDBandInset + kTimerFontSize;
+        for (int x = int(edge.x); x < edge.x + edge.width; ++x)
+          assert(!at(x, 3));
+        // The rounded cap has antialiased coverage at its outermost rows.
+        assert((at(int(edge.x) - 1, 3) > 0) == painted);
+        assert(at(int(edge.x + edge.width), 3) == (painted ? 255 : 0));
+        for (int x = kPhDClockX; x < kPhDClockX + kCardTabWidth; ++x) {
+          assert(at(x, 3) == at(kPanelPixels / 2, 3));
+          assert(at(x, 3) == (painted ? 255 : 0));
+          if (painted)
+            assert(at(x, 0) == PixelByte(clock.r) && at(x, 1) == PixelByte(clock.g));
+        }
+      }
+    }
   }
   for (bool cards : {false, true}) {
     for (bool border : {false, true}) {
@@ -388,6 +409,18 @@ static void CheckTrackerLayouts(int32_t daily_target)
           assert(body.x == wide.timer.x + wide.timer.width + kBandGap && body.x + body.width == kWidth - kBandInset);
           assert(body.y == tab.y && body.height == tab.height);
           assert(!CardRule(plain.timer, band).width && !CardTab(plain.timer, band).width);
+          constexpr auto phd     = EventTrackerSkin::kPhD;
+          const auto     between = TypeRail(plain, true, true, true, phd, band, true);
+          const auto     final   = TypeRail(wide, true, true, true, phd, band);
+          const auto     slot    = PhDBandClock(wide.timer);
+          const auto     label   = PhDBandLabel(wide.timer);
+          assert(between.y - (stripe.edge.y + stripe.edge.height) == kBandGap);
+          assert(plain.height + stripe.edge.y - (between.y + between.height) == kBandGap);
+          assert(slot.y - (final.y + final.height) == kBandGap);
+          assert(slot.x == label.x && slot.width == label.width);
+          assert(slot.y + slot.height / 2 == label.y + label.height / 2);
+          assert(TypeRail(plain, false, true, true, phd, band).height == plain.height - 6);
+          assert(!PhDBandLabel(plain.timer).height && !PhDBandClock(plain.timer).height);
           assert(CardTab(layout.timer, EventTrackerStrip::kLine).width == layout.timer.width);
           const auto rail = TypeRail(layout, false, true, true);
           assert(rail.x == layout.type.x && rail.y + rail.height < layout.timer.y);

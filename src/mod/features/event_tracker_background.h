@@ -47,27 +47,32 @@ template <typename Color> std::vector<uint8_t> BackgroundPixels(Color fill, Colo
   return pixels;
 }
 
-// Leave the clock clear so its background can change for the last hour without tinting the strip.
-template <typename Color> std::vector<uint8_t> PhDBandPixels(bool rounded, Color cap, Color bar)
+// Share the same sampled edges for the bar and timer even at fractional HUD scales.
+template <typename Color> std::vector<uint8_t> PhDBandPixels(bool rounded, Color cap, Color bar, Color timer)
 {
   constexpr int        height = static_cast<int>(kCardClock), inset = kPhDBandInset;
+  constexpr auto       stripe = ArrangeGroupTag(EventTrackerLabels::kStripe).edge;
   constexpr Color      orange{1, 0.6f, 0, 1};
   std::vector<uint8_t> pixels(kPanelPixels * height * 4);
   for (int y = inset; y < height - inset; ++y) {
     // Match the bottom inset at both ends, clear of the card outline.
     for (int x = inset; x < kPanelPixels - inset; ++x) {
       const int  edge = std::min(x, kPanelPixels - 1 - x);
-      const bool end  = edge < kCardCap;
-      if (!end && (x < kBandInset || x >= kPhDClockX - kBandGap))
+      const bool left  = x < stripe.x;
+      const bool right = x >= kPanelPixels - kCardCap;
+      const bool body  = x >= stripe.x + stripe.width && x < kPhDClockX - kBandGap;
+      const bool clock = x >= kPhDClockX && x < kPhDClockX + kCardTabWidth;
+      if (!left && !right && !body && !clock)
         continue;
-      const auto rgb = !end ? bar : x < kCardCap ? cap : orange;
+      const auto rgb = left ? cap : right ? orange : clock ? timer : bar;
       const int  i   = (y * kPanelPixels + x) * 4;
       pixels[i]      = PixelByte(rgb.r);
       pixels[i + 1]  = PixelByte(rgb.g);
       pixels[i + 2]  = PixelByte(rgb.b);
       pixels[i + 3] =
-          rounded && end ? PixelByte(CardDepth(edge - inset, std::min(y, height - 1 - y) - inset, kTimerFontSize / 2.f))
-                         : 255;
+          rounded && (left || right)
+              ? PixelByte(CardDepth(edge - inset, std::min(y, height - 1 - y) - inset, kTimerFontSize / 2.f))
+              : 255;
     }
   }
   return pixels;

@@ -128,10 +128,9 @@ constexpr Cell CardTab(Cell clock, EventTrackerStrip strip)
 constexpr Cell PhDBandClock(Cell clock)
 { return clock.height ? Cell{kPhDClockX, clock.y + kPhDBandInset, kCardTabWidth, kTimerFontSize} : Cell{}; }
 
-// The game font centers its line box with the digits slightly above center.
-// Offset only the label, leaving the band and the row hit area in place.
+// Keep the full line height for auto-sizing. TMP centers the glyphs on the band's midline.
 constexpr Cell PhDBandLabel(Cell clock)
-{ return clock.height ? Cell{kPhDClockX, clock.y + 2, clock.width, clock.height} : Cell{}; }
+{ return clock.height ? Cell{kPhDClockX, clock.y, clock.width, clock.height} : Cell{}; }
 
 constexpr Cell CardRule(Cell clock, EventTrackerStrip strip = EventTrackerStrip::kLine)
 {
@@ -169,7 +168,7 @@ struct GroupLines {
 
 constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false,
                         EventTrackerSkin  skin  = EventTrackerSkin::kDefault,
-                        EventTrackerStrip strip = EventTrackerStrip::kLine)
+                        EventTrackerStrip strip = EventTrackerStrip::kLine, bool next_tag = false)
 {
   if (first && last && !stripe)
     return {};
@@ -182,6 +181,9 @@ constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe 
   const float end  = last ? bottom - (band ? kBandGap - kPhDBandInset : 6) : cells.height;
   if (stripe) {
     constexpr auto edge = ArrangeGroupTag(EventTrackerLabels::kStripe).edge;
+    // Inside a card the next tag already has a top inset. Count it toward the gap.
+    if (phd_stripe && last && next_tag)
+      return {edge.x, start, edge.width, cells.height + edge.y - kBandGap - start};
     return {edge.x, start, edge.width, end - start};
   }
   return {cells.type.x + (cells.type.width - 1) / 2, start, 1, end - start};
