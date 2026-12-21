@@ -49,6 +49,7 @@ std::vector<CanvasUiScaleState> ui_scale_canvases;
 float                           ui_scale_native_factor = 0.0f, ui_scale_menu_factor = 0.0f, ui_scale_hud_factor = 0.0f;
 std::optional<float>            ui_scale_loaded_ship_multiplier;
 bool                            ui_scale_installed = false;
+bool                            ui_scale_refresh_dpi = true;
 
 struct UiScaleDockWidth {
   il2cpp::GcHandle     frame;
@@ -560,11 +561,14 @@ il2cpp::CallResult<int32_t> UiScaleDialogId(int32_t priority)
 void SaveUiScaleValue(const gameplay_settings::Key& key, double value)
 { runtime_config::SaveSetting(key.section, key.name, value, key.delay); }
 
-void ApplyCanvasUiScale(CanvasUiScaleState& state, bool allow_hidden = false)
+void ApplyCanvasUiScale(CanvasUiScaleState& state, CanvasController* opening = nullptr,
+                        CanvasController* overlay = nullptr)
 {
   auto* canvas = state.owner.Get<CanvasController>();
-  auto* rect   = state.transform.Get<unity::RectTransform>();
-  if (!unity::Alive(canvas) || !unity::Alive(rect) || (!allow_hidden && !canvas->Visible()))
+  if (!unity::Alive(canvas) || (canvas != opening && canvas != overlay && !canvas->Visible()))
+    return;
+  auto* rect = state.transform.Get<unity::RectTransform>();
+  if (!unity::Alive(rect))
     return;
 
   auto* parent      = rect->parent();
@@ -712,12 +716,9 @@ void RefreshCanvasUiScales(CanvasController* opening = nullptr)
     }
   }
   RetireUiScaleCanvases();
-  for (auto& state : ui_scale_canvases) {
-    if (!needs_scale(state))
-      continue;
-    auto* owner = state.owner.Get<CanvasController>();
-    ApplyCanvasUiScale(state, owner == opening || owner == overlay);
-  }
+  for (auto& state : ui_scale_canvases)
+    if (needs_scale(state))
+      ApplyCanvasUiScale(state, opening, overlay);
 }
 
 void ObserveCanvasUiScale(CanvasController* canvas)
@@ -735,6 +736,7 @@ void ResetUiScaleState()
   RestoreSideChatFrameLimits();
   ui_scale_dock_width = {};
   ui_scale_native_factor = ui_scale_menu_factor = ui_scale_hud_factor = 0.0f;
+  ui_scale_refresh_dpi = true;
 }
 
 // Ships already in the system keep the scale they were loaded with, so rescale them by the change.
@@ -1190,8 +1192,11 @@ void UpdateHudScale(ScreenManager* screen)
   const auto native = scaler->scaleFactor();
   if (!std::isfinite(native) || native <= 0.0f)
     return;
-  const auto  dpi         = WindowDpiScale();
+  // Native scaling can span monitor changes. Refresh the cached DPI on the first custom frame.
   const auto& graphics    = Config::Get().graphics;
+  const bool  use_native  = graphics.ui_scale == 0.0f && graphics.ui_scale_menu == 0.0f;
+  const auto  dpi         = use_native ? 1.0f : WindowDpiScale(ui_scale_refresh_dpi);
+  ui_scale_refresh_dpi = use_native;
   const auto  hud         = UiScaleRenderFactor(graphics.ui_scale, native, dpi);
   const auto  menu        = UiScaleRenderFactor(graphics.ui_scale_menu, native, dpi);
   const bool  hud_changed = ui_scale_hud_factor > 0.0f && !UiScaleNear(ui_scale_hud_factor, hud);
@@ -1393,9 +1398,13 @@ void AdjustUiScale(bool up, UiScaleGroup group)
   auto&      graphics = Config::Get().graphics;
   auto&      scale    = menu ? graphics.ui_scale_menu : graphics.ui_scale;
   auto       next     = scale;
+  float      dpi      = 0.0f;
   if (next == 0.0f) {
-    const auto dpi = WindowDpiScale();
-    if (ui_scale_native_factor <= 0.0f || !std::isfinite(dpi) || dpi <= 0.0f)
+    if (ui_scale_native_factor <= 0.0f)
+      return;
+    // A shortcut can be the first consumer after native scaling. Refresh before deriving the saved step.
+    dpi = WindowDpiScale(true);
+    if (!std::isfinite(dpi) || dpi <= 0.0f)
       return;
     next = ui_scale_native_factor / dpi;
   }
@@ -1404,9 +1413,12 @@ void AdjustUiScale(bool up, UiScaleGroup group)
       SaveUiScaleValue);
   if (!change.applied)
     return;
+  if (dpi == 0.0f)
+    dpi = WindowDpiScale(true);
+  ui_scale_refresh_dpi = false;
   scale = next;
   spdlog::info("[UiScale] {} scale {} -> {} (asked {}), DPI scale {}", menu ? "Menu" : "HUD", change.previous,
-               change.value, change.requested, WindowDpiScale(true));
+               change.value, change.requested, dpi);
 }
 
 void AdjustUiShipScale(bool up)
