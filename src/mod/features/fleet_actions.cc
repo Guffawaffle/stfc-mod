@@ -15,6 +15,7 @@
 #include "shortcuts.h"
 
 #include "game/app.h"
+#include "game/base_card.h"
 #include "game/chat.h"
 #include "game/fleet.h"
 #include "game/mining_preview.h"
@@ -225,6 +226,28 @@ FleetTarget MapTarget(PreScanTargetWidget* viewer, bool require_active)
   return {poi, id};
 }
 
+// A reused card can still have the previous station's buttons. Match the displayed
+// battle data and the selected player on both frames, even if the POI has no numeric ID.
+FleetTarget StationSelection(PreScanTargetWidget* viewer, BattleTargetData* target)
+{
+  namespace binding  = mining_preview_binding;
+  const auto& fields = binding::Native();
+  auto*       user   = base_card_binding::Native().user;
+  if (!fields.battle || !user || !target)
+    return {};
+  const auto owner  = target->TryCall<"get_TargetUserID", Il2CppString*>();
+  auto       player = il2cpp::GcHandle::Strong(owner ? reinterpret_cast<Il2CppObject*>(owner.value) : nullptr);
+  if (!player)
+    return {};
+  const auto poi = MapTarget(viewer, true);
+  if (!poi.object || binding::Read<BattleTargetData*>(viewer, fields.battle) != target)
+    return {};
+  auto* context = binding::Read<NavigationInteractionUIContext*>(viewer, fields.context);
+  return context && base_card_binding::SameUser(binding::Read<Il2CppObject*>(context, user), player.Get())
+             ? poi
+             : FleetTarget{};
+}
+
 FleetTarget QueueTarget(PreScanTargetWidget* viewer, bool require_active)
 {
   const auto poi = MapTarget(viewer, require_active);
@@ -403,7 +426,7 @@ void DeferFleetPress(DeferredAction action, FleetPlayerData* fleet, PreScanTarge
                              il2cpp::GcHandle::Strong(target.object)};
   if (action == DeferredAction::EngageStation) {
     // A station's POI need not have a queueable ID. Retain the selection as well as the battle target.
-    const auto poi = MapTarget(viewer, true);
+    const auto poi = StationSelection(viewer, request.target.Get<BattleTargetData>());
     if (!poi.object)
       return;
     request.station_poi    = il2cpp::GcHandle::Strong(poi.object);
@@ -624,16 +647,18 @@ bool ActOnPreScan(PreScanTargetWidget* pre_scan, const FleetPress& pressed, Flee
   if (pressed.primary && buttons && buttons->enabled()) {
     auto*      context = buttons->Context();
     const auto type    = TargetHullType(context);
-    if (replay && replay->action == DeferredAction::EngageStation) {
-      const auto poi = MapTarget(pre_scan, true);
-      if (!poi.object || poi.object != replay->station_poi.Get() || poi.id != replay->station_poi_id
-          || type != HullType::Any || !StationWithoutAdd(pre_scan, context))
-        return true;
-    }
+    const bool station = replay && replay->action == DeferredAction::EngageStation;
+    if (station && (type != HullType::Any || !StationWithoutAdd(pre_scan, context)))
+      return true;
     if (replay
         && (!FleetReplaySourceMatches(*replay, fleet, pre_scan) || pre_scan->scanEngageButtonsWidget() != buttons
             || buttons->Context() != context || !replay->Matches(BattleTarget(context))))
       return true;
+    if (station) {
+      const auto poi = StationSelection(pre_scan, context);
+      if (!poi.object || poi.object != replay->station_poi.Get() || poi.id != replay->station_poi_id)
+        return true;
+    }
     // An armada target whose armada card is already open is joined from that card instead.
     const bool joins_from_card =
         type == HullType::ArmadaTarget && ArmadaViewerShown(unity::Newest<ArmadaObjectViewerWidget>());

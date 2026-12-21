@@ -130,7 +130,10 @@ struct FleetGuardTarget {
   Il2CppObject  header{};
   Il2CppObject* deployed = nullptr;
   bool          station = false, own = false, valid = true;
+  Il2CppString* user = nullptr;
 };
+Il2CppString* FleetGuardUser(FleetGuardTarget* target, const MethodInfo*)
+{ return target->user; }
 bool FleetGuardStation(FleetGuardTarget* target, const MethodInfo*)
 { return target->station; }
 bool FleetGuardOwn(FleetGuardTarget* target, const MethodInfo*)
@@ -144,6 +147,7 @@ struct FleetGuardPoi {
 struct FleetGuardContextData {
   Il2CppObject   header{};
   FleetGuardPoi* poi = nullptr;
+  Il2CppString*  user = nullptr;
 };
 struct FleetGuardPreScan {
   Il2CppObject           header{};
@@ -151,6 +155,7 @@ struct FleetGuardPreScan {
   Il2CppObject*          buttons      = nullptr;
   Il2CppObject*          queue_button = nullptr;
   FleetGuardContextData* context      = nullptr;
+  FleetGuardTarget*      battle       = nullptr;
 };
 struct FleetGuardLoader {
   Il2CppObject       header{};
@@ -518,6 +523,8 @@ void FleetNativeCases()
   auto& loader = Define("Digit.Prime.ObjectViewer", "ParentObjectViewerLoadAndShow", IL2CPP_TYPE_CLASS, &object_class);
   AddField(viewer_base, "<CanvasContext>k__BackingField", warp_context_class, offsetof(FleetGuardPreScan, context));
   AddField(warp_context_class, "Poi", poi, offsetof(FleetGuardContextData, poi));
+  AddField(warp_context_class, "UserId", string_class, offsetof(FleetGuardContextData, user));
+  AddField(viewer, "_battleTargetData", target, offsetof(FleetGuardPreScan, battle));
   AddField(poi, "<ID>k__BackingField", long_class, offsetof(FleetGuardPoi, id));
   AddField(loader, "_activeViewer", viewer_base, offsetof(FleetGuardLoader, viewer));
   AddField(loader, "_activePOI", poi, offsetof(FleetGuardLoader, poi));
@@ -533,6 +540,7 @@ void FleetNativeCases()
   AddMethod(target, "get_IsStarbase", reinterpret_cast<void*>(&FleetGuardStation), T(bool_class), {});
   AddMethod(target, "get_IsOwnStation", reinterpret_cast<void*>(&FleetGuardOwn), T(bool_class), {});
   AddMethod(target, "get_IsValid", reinterpret_cast<void*>(&FleetGuardValid), T(bool_class), {});
+  AddMethod(target, "get_TargetUserID", reinterpret_cast<void*>(&FleetGuardUser), T(string_class), {});
   FleetNativeVisibility mine_visibility{{&visibility.klass}}, scan_visibility{{&visibility.klass}};
   FleetNativeViewer     mining_card{{&mine.klass}, &mine_visibility};
   FleetNativeViewer     scan_card{{&viewer.klass}, &scan_visibility};
@@ -786,12 +794,28 @@ void FleetNativeCases()
   native_target.station    = true;
   native_scan.queue_button = nullptr;
   native_poi.id            = 0;
+  native_target.user       = il2cpp::NewString("station");
+  native_context.user      = il2cpp::NewString("station");
+  native_scan.battle       = &native_target;
   ActOnSelectedFleet(shared);
   Require(pending_replay && pending_replay->action == DeferredAction::EngageStation
               && warp_roots.size() == before_replay + 4,
           "the shared station press retains both target and selection");
   next_frame(0, 1, "a shared Primary press can engage a player station without an Add button");
-  native_poi.id = 42;
+  auto replacement_station = native_target;
+  native_scan.battle       = &replacement_station;
+  ActOnSelectedFleet(shared);
+  next_frame(0, 0, "a recycled preview cannot engage through the previous station's buttons");
+  native_scan.battle  = &native_target;
+  native_context.user = il2cpp::NewString("other");
+  ActOnSelectedFleet(shared);
+  next_frame(0, 0, "a station press cannot target a different navigation user");
+  native_context.user = native_target.user;
+  ActOnSelectedFleet(shared);
+  native_context.user = il2cpp::NewString("other");
+  next_frame(0, 0, "the navigation user must still match at replay");
+  native_context.user = native_target.user;
+  native_poi.id       = 42;
   ActOnSelectedFleet(shared);
   native_loader.poi = &other_poi;
   next_frame(0, 0, "a station card that is still hiding loses its right to engage");
