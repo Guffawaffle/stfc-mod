@@ -189,7 +189,8 @@ int                              ui_scale_scroller_scans = 0, ui_scale_position_
 Il2CppObject                     ui_scale_sections{};
 int                              ui_scale_section_reads = 0;
 Il2CppObject                     ui_scale_navigation_sections{};
-int                              ui_scale_navigation_reads = 0;
+int                              ui_scale_navigation_reads  = 0;
+int                              ui_scale_canvas_name_reads = 0;
 UiScaleNavigationOverlayObject   ui_scale_entity_overlay{};
 SectionID                        ui_scale_section          = SectionID::Navigation_System;
 bool                             ui_scale_section_changing = false;
@@ -287,7 +288,10 @@ unity::GameObject* UiScaleTransformObjectOwner(unity::Transform* transform, cons
 unity::Transform* UiScaleCanvasTransform(unity::Component* canvas, const MethodInfo*)
 { return reinterpret_cast<UiScaleCanvasObject*>(canvas)->transform; }
 Il2CppString* UiScaleCanvasName(CanvasController* canvas, const MethodInfo*)
-{ return reinterpret_cast<UiScaleCanvasObject*>(canvas)->name; }
+{
+  ++ui_scale_canvas_name_reads;
+  return reinterpret_cast<UiScaleCanvasObject*>(canvas)->name;
+}
 int32_t UiScaleCanvasId(CanvasController* canvas, const MethodInfo*)
 { return reinterpret_cast<UiScaleCanvasObject*>(canvas)->instance_id; }
 bool UiScaleCanvasVisible(CanvasController* canvas, const MethodInfo*)
@@ -1399,12 +1403,12 @@ void UiScaleNativeCases(std::string_view mode)
       {&canvas_class.klass}, InstantWarpString("Generic_Canvas"), reinterpret_cast<unity::Transform*>(&menu_rect)};
   interaction.context = reinterpret_cast<il2cpp::Object*>(&navigation_context);
   Require(IsHudScaleCanvas(reinterpret_cast<CanvasController*>(&interaction),
-                           reinterpret_cast<unity::RectTransform*>(&menu_rect)),
+                           reinterpret_cast<unity::RectTransform*>(&menu_rect), il2cpp::ToUtf8(interaction.name)),
           "the map interaction context uses HUD rendering even under a generic canvas name");
   interaction.name    = InstantWarpString("NavigationInteractionUI");
   interaction.context = nullptr;
   Require(IsHudScaleCanvas(reinterpret_cast<CanvasController*>(&interaction),
-                           reinterpret_cast<unity::RectTransform*>(&menu_rect)),
+                           reinterpret_cast<unity::RectTransform*>(&menu_rect), il2cpp::ToUtf8(interaction.name)),
           "native map interaction rendering remains HUD when its transient context is cleared");
   interaction.name     = InstantWarpString("Generic_Canvas");
   ui_scale_hud_factor  = .5f;
@@ -1472,10 +1476,10 @@ void UiScaleNativeCases(std::string_view mode)
   ui_scale_foreground[0] = reinterpret_cast<CanvasController*>(&menu);
   ui_scale_foreground_queries.clear();
   foreground = UiScaleConsumerContext();
-  Require(
-      !IsHudScaleCanvas(reinterpret_cast<CanvasController*>(&menu), reinterpret_cast<unity::RectTransform*>(&menu_rect))
-          && foreground.group == UiScaleGroup::Menu && foreground.canvas_id == 0,
-      "Ship Management remains a menu while passive notifications are visible");
+  Require(!IsHudScaleCanvas(reinterpret_cast<CanvasController*>(&menu),
+                            reinterpret_cast<unity::RectTransform*>(&menu_rect), il2cpp::ToUtf8(menu.name))
+              && foreground.group == UiScaleGroup::Menu && foreground.canvas_id == 0,
+          "Ship Management remains a menu while passive notifications are visible");
   ui_scale_section = SectionID::GameSettings;
   Require(UiScaleConsumerContext().group == UiScaleGroup::Menu,
           "Settings keeps menu shortcut ownership independently of permanent canvases");
@@ -1653,6 +1657,9 @@ void UiScaleNativeCases(std::string_view mode)
     ui_scale_hud_factor  = .7f;
     ui_scale_menu_factor = .9f;
     CanvasController_Show_Hook(show, overlay_controller, 0, true);
+    const auto name_reads = ui_scale_canvas_name_reads;
+    TrackCanvasUiScale(overlay_controller);
+    Require(ui_scale_canvas_name_reads == name_reads + 1, "canvas classification reads the managed name once");
     CanvasController_Show_Hook(show, reinterpret_cast<CanvasController*>(&hidden_menu), 0, true);
     Require(UiScaleNear(overlay_rect.transform.scale.x, .9f / .7f) && !UiScaleNear(overlay_rect.delta, {-10, -20}),
             "a generic Show before navigation ownership can apply the menu scale to a new overlay");
@@ -1672,6 +1679,18 @@ void UiScaleNativeCases(std::string_view mode)
     RefreshCanvasUiScales();
     Require(overlay_rect.transform.writes + overlay_rect.delta_writes == overlay_writes,
             "the navigation overlay keeps its geometry on later refreshes");
+    if (!matching_scales) {
+      overlay_rect.parent = reinterpret_cast<unity::Transform*>(&hidden_menu_rect);
+      RefreshCanvasUiScales();
+      Require(
+          ui_scale_canvases.back().owner.Get() == &overlay.header
+              && UiScaleNear(overlay_rect.transform.scale.x * hidden_menu_rect.transform.scale.x, 1.0f),
+          "reparenting without Show keeps a navigation overlay after its scaled parent and cancels inherited scale");
+      overlay_rect.parent = reinterpret_cast<unity::Transform*>(&frame);
+      RefreshCanvasUiScales();
+      Require(UiScaleNear(overlay_rect.transform.scale, {1, 1, 1}) && UiScaleNear(overlay_rect.delta, {-10, -20}),
+              "leaving a scaled parent restores the navigation overlay without a new Show");
+    }
 
     ui_scale_entity_overlay.controller = nullptr;
     ResetUiScaleState();
