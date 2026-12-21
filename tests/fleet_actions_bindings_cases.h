@@ -129,7 +129,14 @@ struct FleetGuardBar {
 struct FleetGuardTarget {
   Il2CppObject  header{};
   Il2CppObject* deployed = nullptr;
+  bool          station = false, own = false, valid = true;
 };
+bool FleetGuardStation(FleetGuardTarget* target, const MethodInfo*)
+{ return target->station; }
+bool FleetGuardOwn(FleetGuardTarget* target, const MethodInfo*)
+{ return target->own; }
+bool FleetGuardValid(FleetGuardTarget* target, const MethodInfo*)
+{ return target->valid; }
 struct FleetGuardPoi {
   Il2CppObject header{};
   int64_t      id = 42;
@@ -523,6 +530,9 @@ void FleetNativeCases()
   AddMethod(mine, "MineClicked", reinterpret_cast<void*>(&FleetNativeMine), T(void_class), {});
   AddMethod(viewer_base, "HideAllViewers", reinterpret_cast<void*>(&FleetNativeHide), T(void_class), {});
   AddMethod(target, "get_TargetID", reinterpret_cast<void*>(&FleetNativeTarget), T(long_class), {});
+  AddMethod(target, "get_IsStarbase", reinterpret_cast<void*>(&FleetGuardStation), T(bool_class), {});
+  AddMethod(target, "get_IsOwnStation", reinterpret_cast<void*>(&FleetGuardOwn), T(bool_class), {});
+  AddMethod(target, "get_IsValid", reinterpret_cast<void*>(&FleetGuardValid), T(bool_class), {});
   FleetNativeVisibility mine_visibility{{&visibility.klass}}, scan_visibility{{&visibility.klass}};
   FleetNativeViewer     mining_card{{&mine.klass}, &mine_visibility};
   FleetNativeViewer     scan_card{{&viewer.klass}, &scan_visibility};
@@ -771,6 +781,62 @@ void FleetNativeCases()
   fleet_native_target = 100;
   defer({.primary = true});
   next_frame(0, 1, "Primary retries Engage on its original battle target");
+  // Stations have a battle target but no deployed hull, even after the card has finished loading.
+  native_target.deployed   = nullptr;
+  native_target.station    = true;
+  native_scan.queue_button = nullptr;
+  native_poi.id            = 0;
+  ActOnSelectedFleet(shared);
+  Require(pending_replay && pending_replay->action == DeferredAction::EngageStation
+              && warp_roots.size() == before_replay + 4,
+          "the shared station press retains both target and selection");
+  next_frame(0, 1, "a shared Primary press can engage a player station without an Add button");
+  native_poi.id = 42;
+  ActOnSelectedFleet(shared);
+  native_loader.poi = &other_poi;
+  next_frame(0, 0, "a station card that is still hiding loses its right to engage");
+  native_loader.poi = &native_poi;
+  ActOnSelectedFleet(shared);
+  native_loader.poi = native_context.poi = &other_poi;
+  next_frame(0, 0, "a rebound station selection with the same ID cannot receive the old press");
+  native_loader.poi = native_context.poi = &native_poi;
+  ActOnSelectedFleet(shared);
+  ++native_poi.id;
+  next_frame(0, 0, "a reused station POI cannot receive the old press");
+  --native_poi.id;
+  protect_queue = true;
+  ActOnSelectedFleet(shared);
+  next_frame(0, 0, "primary protection also covers stations on a shared shortcut");
+  protect_queue = false;
+  defer({.queue = true});
+  next_frame(0, 0, "Queue alone must never attack a station");
+  native_target.own = true;
+  ActOnSelectedFleet(shared);
+  next_frame(0, 0, "the player's own station cannot receive a shared attack");
+  native_target.own   = false;
+  native_target.valid = false;
+  ActOnSelectedFleet(shared);
+  next_frame(0, 0, "an invalid station cannot receive a shared attack");
+  native_target.valid = true;
+  ActOnSelectedFleet(shared);
+  native_target.station = false;
+  next_frame(0, 0, "reusing the target as a ship cancels the station press");
+  native_target.station = true;
+  ActOnSelectedFleet(shared);
+  ++fleet_native_target;
+  next_frame(0, 0, "a changed station ID cancels the press");
+  --fleet_native_target;
+  native_scan.queue_button = &native_queue_button.header;
+  fleet_mission_active     = false;
+  ActOnSelectedFleet(shared);
+  next_frame(0, 1, "a confirmed station can have a hidden Add button");
+  ActOnSelectedFleet(shared);
+  fleet_mission_active = true;
+  next_frame(0, 0, "the station press cannot redirect when Add becomes available");
+  defer(shared);
+  next_frame(1, 0, "active Add keeps priority even on a station");
+  native_target.station  = false;
+  native_target.deployed = &native_deployed;
   defer(shared);
   native_poi.id++;
   next_frame(0, 0, "a reused POI with a new ID invalidates Add even if the battle target stays the same");
