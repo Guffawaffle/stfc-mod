@@ -43,6 +43,8 @@ struct BattleResultData : il2cpp::Object {
 
   SpecService* specService()
   { return Field<"_specService", SpecService*>(); }
+  il2cpp::CallResult<bool> TryIsPlayerVersusPlayer()
+  { return TryCall<"get_IsPlayerVersusPlayer", bool>(); }
   // A List<IBattleLogEntry>: boxed BattleAction structs, as BattleAction reads them.
   il2cpp::List<il2cpp::Object*>* BattleLogEntries()
   { return Get<"BattleLogEntries", il2cpp::List<il2cpp::Object*>*>(); }

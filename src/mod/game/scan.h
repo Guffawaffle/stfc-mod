@@ -32,6 +32,14 @@ struct TargetData : il2cpp::Object {
   { return Get<"PlayerFleetData", ::FleetPlayerData*>(); }
   HullSpec* Hull()
   { return Get<"Hull", HullSpec*>(); }
+  bool IsStarbase()
+  { return Get<"IsStarbase", bool>(); }
+  bool IsAllianceStarbase()
+  { return Get<"IsAllianceStarbase", bool>(); }
+  bool IsOutpost()
+  { return Get<"IsOutpost", bool>(); }
+  UserProfile* user()
+  { return Field<"User", UserProfile*>(); }
   // The ship's level, shown by its name.
   int32_t TargetLevel()
   { return Get<"TargetLevel", int32_t>(); }
@@ -41,12 +49,8 @@ struct TargetData : il2cpp::Object {
   // Null on the scan screen.
   BattleFleet* battleFleetData()
   { return Field<"BattleFleetData", BattleFleet*>(); }
-  // The report this side is from; null on the scan screen.
-  BattleResultData* battleResult()
-  {
-    auto* parent = Field<"ParentData", BattleTargetData*>();
-    return parent ? parent->battleResultData() : nullptr;
-  }
+  BattleTargetData* parentData()
+  { return Field<"ParentData", BattleTargetData*>(); }
 };
 
 struct TargetDataContext : il2cpp::Object {

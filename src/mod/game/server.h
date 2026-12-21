@@ -539,6 +539,8 @@ struct SpecService : il2cpp::Object {
 struct UserProfile : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "UserProfile">;
 
+  il2cpp::CallResult<bool> TryIsPlayer()
+  { return TryCall<"get_IsPlayer", bool>(); }
   // NPC and marauder profiles have no name; the game names them by this localization id.
   int64_t locaId()
   { return Field<"_locaId", int64_t>(); }

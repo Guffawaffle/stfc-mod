@@ -110,7 +110,9 @@ inline il2cpp::CallResult<int64_t> Art(ForbiddenTechManager* manager, int64_t id
   return refs_root ? refs_root.Get<IdRefs>()->TryCall<"get_ArtId", int64_t>() : il2cpp::CallResult<int64_t>{};
 }
 
-inline il2cpp::CallResult<std::array<int64_t, 2>> EquippedArt(int64_t ship)
+using EquippedArtwork = std::array<int64_t, EntitySlot::kShipTechSlots.size()>;
+
+inline il2cpp::CallResult<EquippedArtwork> EquippedArt(int64_t ship)
 {
   auto                       root    = il2cpp::GcHandle::Strong(ForbiddenTechManager::Instance());
   auto*                      manager = root.Get<ForbiddenTechManager>();
@@ -122,12 +124,12 @@ inline il2cpp::CallResult<std::array<int64_t, 2>> EquippedArt(int64_t ship)
   if (!found)
     return {};
   if (!found.value)
-    return {true, {0, 0}};
+    return {true, {}};
   auto       list_root = il2cpp::GcHandle::Strong(list);
   const auto count     = list_root ? list->TryCall<"get_Count", int32_t>() : il2cpp::CallResult<int32_t>{};
   if (!count || count.value < 0)
     return {};
-  std::array<int64_t, 2> result{};
+  EquippedArtwork result{};
   for (int32_t index = 0; index < count.value; ++index) {
     const auto entry     = list->TryCall<"get_Item", EntitySlot*(int32_t)>(index);
     auto       slot_root = il2cpp::GcHandle::Strong(entry ? entry.value : nullptr);
@@ -137,16 +139,14 @@ inline il2cpp::CallResult<std::array<int64_t, 2>> EquippedArt(int64_t ship)
     const auto spec = slot->TryCall<"get_SlotSpecId", int64_t>();
     if (!spec)
       return {};
-    const int target = spec.value == EntitySlot::kForbiddenTechSlot ? 0
-                       : spec.value == EntitySlot::kChaosTechSlot   ? 1
-                                                                    : -1;
-    if (target < 0)
+    const auto target = EntitySlot::ShipTechIndex(spec.value);
+    if (!target)
       continue;
     const auto id  = SlotItem(slot);
     const auto art = id ? Art(manager, id.value) : il2cpp::CallResult<int64_t>{};
     if (!art)
       return {};
-    result[static_cast<size_t>(target)] = art.value;
+    result[*target] = art.value;
   }
   return {true, result};
 }
