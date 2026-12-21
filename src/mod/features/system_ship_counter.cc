@@ -285,18 +285,10 @@ void SystemShipCounterFrame()
   }
   // Always read the selected service's current object, never an old event
   // reference. Multiple event batches for one ship cost one refresh here.
-  const auto pending = std::exchange(state.changed, {});
-  for (int64_t id : pending) {
-    const auto current = ship_binding::TryFleet(service, id);
-    auto       root    = il2cpp::GcHandle::Strong(current ? current.value : nullptr);
-    if (!current)
-      ShipCounterUnavailable();
-    else if (!current.value)
-      state.model.Remove(id);
-    else if (!root)
-      ShipCounterUnavailable();
-    else
-      ApplyObservedCounterFleet(root.Get<FleetDeployedData>()); // Apply only; no Receipt.
+  if (!state.changed.empty()) {
+    const auto pending = std::exchange(state.changed, {});
+    for (int64_t id : pending)
+      ApplyCurrentCounterFleet(service, id); // Apply only; no Receipt.
   }
   const auto totals = state.model.Count();
   if (!totals) {

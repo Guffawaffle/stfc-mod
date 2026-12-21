@@ -78,15 +78,17 @@ public:
       entries_.erase(observation.id);
       return;
     }
-    entries_.insert_or_assign(observation.id, observation);
+    // Once eligibility is established, only ownership and cloak metadata affect the totals.
+    entries_.insert_or_assign(observation.id,
+                              Entry{observation.isLocal, observation.cloakstatus, observation.detected});
   }
   std::optional<Totals> Count() const
   {
     if (!ready_ || !scope_)
       return std::nullopt;
     Totals result;
+    result.ships = entries_.size();
     for (const auto& [id, observation] : entries_) {
-      ++result.ships;
       result.own += observation.isLocal;
       if (!observation.cloakstatus)
         ++result.cloak_unknown;
@@ -101,6 +103,11 @@ public:
   { return scope_; }
 
 private:
+  struct Entry {
+    bool                   isLocal;
+    std::optional<int32_t> cloakstatus;
+    std::optional<bool>    detected;
+  };
   static bool Eligible(const Observation& observation, const Scope& scope)
   {
     // Client274: Player1, Docked5. Warp/recall can still be in-system while
@@ -108,9 +115,9 @@ private:
     return observation.type == 1 && observation.address == scope && observation.isActive && !observation.destroyed
            && observation.state != 5 && (!observation.removalReason || *observation.removalReason == 0);
   }
-  std::optional<Scope>                     scope_;
-  std::unordered_map<int64_t, Observation> entries_;
-  std::unordered_set<int64_t>              removed_;
-  bool                                     ready_ = false;
+  std::optional<Scope>               scope_;
+  std::unordered_map<int64_t, Entry> entries_;
+  std::unordered_set<int64_t>        removed_;
+  bool                               ready_ = false;
 };
 } // namespace system_ship_counter

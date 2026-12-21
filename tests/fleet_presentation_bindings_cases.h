@@ -498,10 +498,31 @@ void FleetPresentationCases(std::string_view mode)
       Require(base_lod.calls == stable_calls && zoom_gate.calls == stable_visibility_calls
                   && zoom_gate.evaluations == stable_evaluations,
               "same side of every threshold avoids repeated base LOD and visibility work");
-      zoom.normalized = .3f;
+      const auto ship_calls = lod.calls;
+      zoom.normalized       = .3f;
       FleetLabelsAfterZoom(camera);
       Require(base_lod.seen == ZoomLevels::Middle && zoom_gate.seen == ZoomLevels::Middle && zoom_gate.visible,
               "crossing the base threshold at equality refreshes both LOD and the native zoom gate");
+      Require(lod.calls == ship_calls, "a base-only threshold crossing leaves fleet labels alone");
+      zoom.normalized = .4f;
+      FleetLabelsAfterZoom(camera);
+      const auto before_ship = base_lod.calls;
+      const auto before_gate = zoom_gate.calls;
+      zoom.normalized        = .6f;
+      FleetLabelsAfterZoom(camera);
+      Require(lod.calls == ship_calls + 1 && lod.seen == ZoomLevels::Far && base_lod.calls == before_ship
+                  && zoom_gate.calls == before_gate,
+              "a ship-only threshold crossing skips base labels and their visibility gates");
+      zoom.level      = ZoomLevels::Near;
+      zoom.normalized = .4f;
+      FleetLabelsAfterZoom(camera);
+      Require(lod.seen == ZoomLevels::Near && base_lod.calls == before_ship + 1 && zoom_gate.calls > before_gate,
+              "a simultaneous native level change refreshes both kinds of label");
+      zoom.level      = ZoomLevels::Far;
+      zoom.normalized = .3f;
+      FleetLabelsAfterZoom(camera);
+      Require(lod.seen == ZoomLevels::Middle && zoom_gate.visible,
+              "native level changes still reach ships during a base threshold crossing");
       config.graphics.zoom_label_base.zoom_threshold = 0;
       zoom.normalized                                = 0;
       FleetLabelsAfterZoom(camera);
