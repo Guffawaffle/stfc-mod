@@ -127,8 +127,8 @@ public:
       panel = nullptr;
     }
     if (ticks <= 0) {
-      if (panel && panel->activeSelf())
-        panel->SetActive(false);
+      if (panel)
+        SetPanelActive(panel, false);
       return;
     }
     if (!label) {
@@ -153,11 +153,18 @@ public:
                             : fmt::format("{:02}m {:02}s", seconds / 60, seconds % 60);
       label->SetText(text);
     }
-    if (!panel->activeSelf())
-      panel->SetActive(true);
+    SetPanelActive(panel, true);
   }
 
 private:
+  static void SetPanelActive(unity::GameObject* panel, bool visible)
+  {
+    // If Unity cannot report the state, still issue the requested show or hide.
+    const auto active = panel->TryCall<"get_activeSelf", bool>();
+    if (!active || active.value != visible)
+      panel->SetActive(visible);
+  }
+
   // Navigation and the alliance drawer have separate registered owner canvases.
   HudNavigationViewController* Navigation(AnomalyClock::time_point now)
   {

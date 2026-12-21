@@ -157,7 +157,7 @@ public:
         return Retry(now);
 
       // Keep tall layouts out of the lower HUD controls. Scale changes can alter how many rows fit.
-      auto*       canvas    = parent->FindInParents<unity::Canvas>();
+      auto*       canvas    = DrawerCanvas(parent);
       const float scale     = unity::Alive(canvas) ? canvas->scaleFactor() : 0;
       const float height    = scale > 0 ? unity::Screen::height() / scale : 0;
       const float available = std::isfinite(height) && height > 0 ? height * 0.48f : 680;
@@ -327,6 +327,16 @@ private:
   using Align  = unity::TMP_Text::Alignment;
   using Reward = event_follow::FinalReward;
   static constexpr unity::Color white{0.96f, 0.99f, 1, 1};
+
+  static unity::Canvas* DrawerCanvas(unity::Transform* parent)
+  {
+    // Ask Unity for the nearest canvas, including inactive parents as the original walk does.
+    auto* type = unity::Canvas::Class::TypeObject();
+    if (!type)
+      return nullptr;
+    const auto canvas = parent->TryCall<"GetComponentInParent", unity::Canvas*>(type, true);
+    return canvas && canvas.value ? canvas.value : parent->FindInParents<unity::Canvas>();
+  }
 
   struct Label {
     il2cpp::GcHandle handle;
