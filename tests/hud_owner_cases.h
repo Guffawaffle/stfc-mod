@@ -125,6 +125,21 @@ void HudOwnerCases()
           == reinterpret_cast<HudAllianceAndNewsViewController*>(&alliance),
       "the event tracker can still resolve the upper-right drawer without a visible navigation canvas");
   navigation_canvas.visible = true;
+  hud_owner_disabled        = nullptr;
+  il2cpp::Object expected{}, missing{};
+  expected.klass = missing.klass = &nav_context.klass;
+  navigation_canvas.context      = &expected;
+  Require(ScreenManager::RegisteredController<HudNavigationViewController, NavigationViewData>()
+              == reinterpret_cast<HudNavigationViewController*>(&retired_navigation),
+          "a lookup without an expected context keeps the first visible active owner");
+  const auto searches = hud_owner_searches;
+  Require(ScreenManager::RegisteredController<HudNavigationViewController, NavigationViewData>(&expected)
+              == reinterpret_cast<HudNavigationViewController*>(&navigation),
+          "an exact context selects the second visible owner of the same type");
+  Require(!ScreenManager::RegisteredController<HudNavigationViewController, NavigationViewData>(&missing),
+          "another visible context of the right type cannot substitute for a missing owner");
+  Require(hud_owner_searches == searches + 1 && warp_roots.size() == roots,
+          "exact owner lookup searches only the matching hierarchy and releases temporary roots");
   hud_owner_count_throws    = true;
   Require(!ScreenManager::RegisteredController<HudNavigationViewController, NavigationViewData>(),
           "unavailable registry count does not authorize a hierarchy search");

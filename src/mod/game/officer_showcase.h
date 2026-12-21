@@ -3,6 +3,7 @@
 // The showcase's spawned officer and the exact active native orbit provider.
 #include "app.h"
 #include "camera.h"
+#include "inventory.h"
 #include "ui.h"
 #include <cstdint>
 #include <il2cpp/il2cpp.h>
@@ -20,6 +21,8 @@ struct OfficerCinematicDirector : unity::Behaviour {
 };
 struct OfficerShowcaseStoryboard : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Officers", "OfficerShowcaseStoryboard">;
+  InventorySectionContext* inventorySectionContext()
+  { return Field<"_inventorySectionContext", InventorySectionContext*>(); }
   il2cpp::CallResult<unity::GameObject*> TryOfficer()
   {
     static auto* instance_field = il2cpp::detail::ResolveField(OfficerCinematicActorInstance::Class::Raw(), "Instance",
@@ -67,6 +70,9 @@ struct OfficerShowcaseStoryboard : unity::Behaviour {
                ? target->TryCall<"IsChildOf", bool(unity::Transform*)>(parent.Get<unity::Transform>())
                : il2cpp::CallResult<bool>{};
   }
+};
+struct OfficerInventorySectionContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Officers", "OfficerInventorySectionContext">;
 };
 struct OfficerShowcaseViewController : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Officers", "OfficerShowcaseViewController">;
