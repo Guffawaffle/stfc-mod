@@ -15,6 +15,7 @@
 #include "shortcuts.h"
 
 #include "game/app.h"
+#include "game/base_card.h"
 #include "game/chat.h"
 #include "game/fleet.h"
 #include "game/mining_preview.h"
@@ -192,7 +193,7 @@ struct FleetPress {
 };
 
 // A shared chord resolves to one action. Add belongs to the card's POI even before a battle target exists.
-enum class DeferredAction { Add, Engage };
+enum class DeferredAction { Add, Engage, EngageStation };
 struct FleetTarget {
   Il2CppObject* object = nullptr;
   int64_t       id     = 0;
@@ -202,6 +203,8 @@ struct DeferredFleetPress {
   int32_t          frame;
   int64_t          fleet_id, target_id;
   il2cpp::GcHandle fleet, viewer, target;
+  il2cpp::GcHandle station_poi{};
+  int64_t          station_poi_id = 0;
 
   bool Matches(FleetTarget current) const
   { return current.object && target.Get() == current.object && target_id == current.id; }
@@ -215,12 +218,40 @@ FleetTarget BattleTarget(BattleTargetData* context)
   return id && id.value > 0 ? FleetTarget{context, id.value} : FleetTarget{};
 }
 
-FleetTarget QueueTarget(PreScanTargetWidget* viewer, bool require_active)
+FleetTarget MapTarget(PreScanTargetWidget* viewer, bool require_active)
 {
   namespace binding = mining_preview_binding;
   auto*      poi    = binding::QueuePoi(viewer, require_active);
   const auto id     = poi ? binding::Read<int64_t>(poi, binding::Native().id) : 0;
-  return id != 0 && id != -1 ? FleetTarget{poi, id} : FleetTarget{};
+  return {poi, id};
+}
+
+// A reused card can still have the previous station's buttons. Match the displayed
+// battle data and the selected player on both frames, even if the POI has no numeric ID.
+FleetTarget StationSelection(PreScanTargetWidget* viewer, BattleTargetData* target)
+{
+  namespace binding  = mining_preview_binding;
+  const auto& fields = binding::Native();
+  auto*       user   = base_card_binding::Native().user;
+  if (!fields.battle || !user || !target)
+    return {};
+  const auto owner  = target->TryCall<"get_TargetUserID", Il2CppString*>();
+  auto       player = il2cpp::GcHandle::Strong(owner ? reinterpret_cast<Il2CppObject*>(owner.value) : nullptr);
+  if (!player)
+    return {};
+  const auto poi = MapTarget(viewer, true);
+  if (!poi.object || binding::Read<BattleTargetData*>(viewer, fields.battle) != target)
+    return {};
+  auto* context = binding::Read<NavigationInteractionUIContext*>(viewer, fields.context);
+  return context && base_card_binding::SameUser(binding::Read<Il2CppObject*>(context, user), player.Get())
+             ? poi
+             : FleetTarget{};
+}
+
+FleetTarget QueueTarget(PreScanTargetWidget* viewer, bool require_active)
+{
+  const auto poi = MapTarget(viewer, require_active);
+  return poi.id != 0 && poi.id != -1 ? poi : FleetTarget{};
 }
 
 void RetireFleetReplay()
@@ -393,6 +424,16 @@ void DeferFleetPress(DeferredAction action, FleetPlayerData* fleet, PreScanTarge
                              il2cpp::GcHandle::Strong(fleet),
                              il2cpp::GcHandle::Strong(viewer),
                              il2cpp::GcHandle::Strong(target.object)};
+  if (action == DeferredAction::EngageStation) {
+    // A station's POI need not have a queueable ID. Retain the selection as well as the battle target.
+    const auto poi = StationSelection(viewer, request.target.Get<BattleTargetData>());
+    if (!poi.object)
+      return;
+    request.station_poi    = il2cpp::GcHandle::Strong(poi.object);
+    request.station_poi_id = poi.id;
+    if (!request.station_poi)
+      return;
+  }
   if (request.fleet && request.viewer && request.target)
     pending_replay = std::move(request);
 }
@@ -521,8 +562,21 @@ bool FleetReplaySourceMatches(const DeferredFleetPress& request, FleetPlayerData
          && OnlyFleetTarget(viewer);
 }
 
-// Only a fresh, resolved press may use the usual Primary fallback when Add is unavailable.
-bool TryQueueTarget(PreScanTargetWidget* viewer, FleetPlayerData* fleet, ActionQueueManager* queue, bool wave_checked,
+// A station can remain hull-less permanently. Only positive station evidence can distinguish it
+// from a ship whose Add button has not bound yet. Recheck on replay before native Engage.
+bool StationWithoutAdd(PreScanTargetWidget* viewer, BattleTargetData* context)
+{
+  if (!context)
+    return false;
+  const auto station = context->TryCall<"get_IsStarbase", bool>();
+  if (!station || !station.value)
+    return false;
+  const auto own   = context->TryCall<"get_IsOwnStation", bool>();
+  const auto valid = context->TryCall<"get_IsValid", bool>();
+  return own && !own.value && valid && valid.value && viewer->HasInactiveOrMissingAddButton();
+}
+
+bool TryQueueTarget(PreScanTargetWidget* viewer, FleetPlayerData* fleet, ActionQueueManager* queue, bool primary,
                     const DeferredFleetPress* replay)
 {
   const auto unlocked = queue->TryIsQueueUnlocked();
@@ -531,10 +585,15 @@ bool TryQueueTarget(PreScanTargetWidget* viewer, FleetPlayerData* fleet, ActionQ
   if (!unlocked.value)
     return false;
   auto*      buttons = viewer->scanEngageButtonsWidget();
-  const auto type    = TargetHullType(buttons ? buttons->Context() : nullptr);
+  auto*      context = buttons ? buttons->Context() : nullptr;
+  const auto type    = TargetHullType(context);
   if (!replay && type == HullType::Any) {
+    if (primary && StationWithoutAdd(viewer, context) && buttons->enabled()) {
+      DeferFleetPress(DeferredAction::EngageStation, fleet, viewer, BattleTarget(context));
+      return true;
+    }
     // Fresh Primary already checked Wave Defense. Add alone must not arm behind a popup either.
-    if (wave_checked || HandleWaveDefense(false) == WaveInput::None)
+    if (primary || HandleWaveDefense(false) == WaveInput::None)
       DeferFleetPress(DeferredAction::Add, fleet, viewer, QueueTarget(viewer, false));
     return true;
   }
@@ -588,10 +647,18 @@ bool ActOnPreScan(PreScanTargetWidget* pre_scan, const FleetPress& pressed, Flee
   if (pressed.primary && buttons && buttons->enabled()) {
     auto*      context = buttons->Context();
     const auto type    = TargetHullType(context);
+    const bool station = replay && replay->action == DeferredAction::EngageStation;
+    if (station && (type != HullType::Any || !StationWithoutAdd(pre_scan, context)))
+      return true;
     if (replay
         && (!FleetReplaySourceMatches(*replay, fleet, pre_scan) || pre_scan->scanEngageButtonsWidget() != buttons
             || buttons->Context() != context || !replay->Matches(BattleTarget(context))))
       return true;
+    if (station) {
+      const auto poi = StationSelection(pre_scan, context);
+      if (!poi.object || poi.object != replay->station_poi.Get() || poi.id != replay->station_poi_id)
+        return true;
+    }
     // An armada target whose armada card is already open is joined from that card instead.
     const bool joins_from_card =
         type == HullType::ArmadaTarget && ArmadaViewerShown(unity::Newest<ArmadaObjectViewerWidget>());
@@ -1911,7 +1978,7 @@ bool FleetActionShortcuts()
   const bool cycle = Shortcut::IsDown(Action::kCycleMiningPreview);
   const bool view  = Shortcut::IsDown(Action::kActionView);
   if (replayed && !pressed.Any() && !recall && !cycle && !view) {
-    pressed.primary = replayed->action == DeferredAction::Engage;
+    pressed.primary = replayed->action != DeferredAction::Add;
     pressed.queue   = replayed->action == DeferredAction::Add;
   } else {
     replayed.reset();

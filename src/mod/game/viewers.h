@@ -82,6 +82,17 @@ struct PreScanTargetWidget : ObjectViewerBaseWidget {
   }
   GenericButtonWidget* addToQueueButtonWidget()
   { return Field<"_addToQueueButtonWidget", GenericButtonWidget*>(); }
+  bool HasInactiveOrMissingAddButton()
+  {
+    static const bool available = Class::HasField<"_addToQueueButtonWidget", GenericButtonWidget*>();
+    if (!available)
+      return false;
+    auto* add = addToQueueButtonWidget();
+    if (!add)
+      return true;
+    const auto active = unity::TryActiveAndEnabled(add);
+    return active && !active.value;
+  }
   GenericButtonWidget* armadaAttackButton()
   { return Field<"_armadaAttackButton", GenericButtonWidget*>(); }
 };
