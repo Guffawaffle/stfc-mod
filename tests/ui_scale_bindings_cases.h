@@ -995,6 +995,7 @@ void UiScaleNativeCases(std::string_view mode)
   Config::Get().graphics.ui_scale      = 0;
   Config::Get().graphics.ui_scale_menu = 0;
   const auto dpi_reads                 = ui_scale_fixture_dpi_reads;
+  const auto dpi_refreshes             = ui_scale_fixture_dpi_refreshes;
   ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
   Require(canvas_updates == 1 && scaler.writes == 1 && scaler.immediate_writes == 1 && scaler.factor == 0.75f,
           "native HUD scale is observed and applied before dependent canvas layouts");
@@ -1012,8 +1013,8 @@ void UiScaleNativeCases(std::string_view mode)
   ui_scale_fixture_dpi            = 1.25f;
   ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
   Require(scaler.factor == 0.75f && UiScaleNear(ui_scale_menu_factor, 1.0f)
-              && ui_scale_fixture_dpi_reads == dpi_reads + 3,
-          "a menu-only override follows monitor changes and shares one DPI read with the HUD when both are custom");
+              && ui_scale_fixture_dpi_reads == dpi_reads + 3 && ui_scale_fixture_dpi_refreshes == dpi_refreshes + 1,
+          "custom scales follow monitor changes with one shared read per update and a refresh on leaving native");
   Config::Get().graphics.ui_scale_menu      = 0;
   Config::Get().graphics.ui_scale_side_chat = 0.8f;
   ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
@@ -1024,6 +1025,8 @@ void UiScaleNativeCases(std::string_view mode)
   ui_scale_fixture_dpi                      = 1.5f;
   Config::Get().graphics.ui_scale = 10;
   ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
+  Require(ui_scale_fixture_dpi_refreshes == dpi_refreshes + 2,
+          "returning to a custom scale refreshes DPI even if the same monitor is active");
   Require(scaler.factor == 5, "render factor upper clamp remains five");
   Config::Get().graphics.ui_scale = -1;
   ScreenManager_UpdateCanvasRootScaleFactor_Hook(canvas_original, reinterpret_cast<ScreenManager*>(&screen));
@@ -2149,6 +2152,8 @@ void UiScaleNativeCases(std::string_view mode)
   ui_scale_fixture_dpi   = opening_dpi;
 
   const auto saved                     = fleet_native_save_calls;
+  const auto shortcut_reads            = ui_scale_fixture_dpi_reads;
+  const auto shortcut_refreshes        = ui_scale_fixture_dpi_refreshes;
   ui_scale_native_factor               = 0;
   Config::Get().graphics.ui_scale      = 0;
   Config::Get().graphics.ui_scale_step = 0.2f;
@@ -2157,13 +2162,15 @@ void UiScaleNativeCases(std::string_view mode)
           "HUD shortcut without native-size evidence does not persist a guess");
   ui_scale_native_factor = .75f;
   UiScaleConsumerAdjust(true, UiScaleGroup::Hud);
-  Require(UiScaleNear(Config::Get().graphics.ui_scale, .7f) && fleet_native_save_calls == saved + 1
+  Require(ui_scale_fixture_dpi_reads == shortcut_reads + 1 && ui_scale_fixture_dpi_refreshes == shortcut_refreshes + 1
+              && UiScaleNear(Config::Get().graphics.ui_scale, .7f) && fleet_native_save_calls == saved + 1
               && fleet_native_saved_key == "ui_scale" && Config::Get().graphics.ui_scale_menu == .8f,
           "HUD shortcut starts from native pixels divided by DPI and persists without changing menus");
   Config::Get().graphics.ui_scale = 1.95f;
   UiScaleConsumerAdjust(true, UiScaleGroup::Hud);
   Require(Config::Get().graphics.ui_scale == 2 && fleet_native_saved_key == "ui_scale"
-              && std::get<double>(fleet_native_saved_any) == double(2.0f) && ui_scale_fixture_dpi_refreshes == 2,
+              && std::get<double>(fleet_native_saved_any) == double(2.0f)
+              && ui_scale_fixture_dpi_refreshes == shortcut_refreshes + 2,
           "HUD shortcut clamps at two and submits the canonical setting with a DPI refresh");
   Config::Get().graphics.ui_scale_ship = 19.95f;
   UiScaleConsumerAdjustShip(true);
