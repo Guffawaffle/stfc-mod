@@ -802,16 +802,11 @@ struct ModUpdateRecoveryChoice: Equatable, Identifiable, Sendable {
   var tag: String { backup.release.tag }
   var id: String { backup.identity.path + ":" + backup.sha256 }
 
+  // Inputs are newest transaction first. A downgrade can leave a newer release
+  // further back in time. An identical repair must not hide a distinct rollback.
   static func ordered(_ choices: [Self], currentSha256: String) -> [Self] {
-    choices.sorted {
-      let leftSame = $0.backup.sha256 == currentSha256, rightSame = $1.backup.sha256 == currentSha256
-      if leftSame != rightSame { return !leftSame }
-      if let left = try? ModUpdateVersion(tag: $0.tag, channel: $0.backup.release.channel),
-        let right = try? ModUpdateVersion(tag: $1.tag, channel: $1.backup.release.channel), left != right {
-        return left > right
-      }
-      return $0.id < $1.id
-    }
+    let latest = choices.first { $0.backup.sha256 != currentSha256 } ?? choices.first
+    return latest.map { [$0] } ?? []
   }
 
   static func previousToRetain(currentSha256: String, replaced: ModUpdateStoredApp?,
@@ -1416,7 +1411,7 @@ enum ModUpdateSystem {
   }
 
   static func readRecoveryData(_ url: URL) throws -> Data {
-    let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+    let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
     guard descriptor >= 0 else { throw ModUpdateFailure("No previous verified version is recorded for this app.") }
     defer { close(descriptor) }
     var attributes = stat()
@@ -1456,7 +1451,7 @@ enum ModUpdateSystem {
       if let preservation {
         // Only bounded, owned regular bytes reach this branch. Preserve their
         // contents without trusting stale metadata as installation authority.
-        let saved = preservation.appendingPathComponent("previous-recovery-record.json")
+        let saved = preservation.appendingPathComponent(archivedReceipt)
         try oldData.write(to: saved, options: .withoutOverwriting)
         guard chmod(saved.path, S_IRUSR | S_IWUSR) == 0 else {
           throw ModUpdateFailure("The preserved recovery record could not be made private.")
@@ -1536,7 +1531,7 @@ enum ModUpdateSystem {
       }
       entries.remove(at: index)
     }
-    var result: [URL] = []
+    var result: [(app: URL, created: Date)] = []
     for entry in entries {
       var attributes = stat()
       guard lstat(entry.path, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFDIR,
@@ -1547,23 +1542,50 @@ enum ModUpdateSystem {
       guard lstat(retained.path, &retainedAttributes) == 0,
         retainedAttributes.st_mode & S_IFMT == S_IFDIR, retainedAttributes.st_uid == geteuid(),
         retained.resolvingSymlinksInPath().path == retained.path else { continue }
-      result.append(retained)
+      // The swap creates a fresh folder. The app inside it can be much older.
+      let created = try? entry.resourceValues(forKeys: [.creationDateKey]).creationDate
+      result.append((retained, created ?? .distantPast))
       guard result.count <= 128 else { throw ModUpdateFailure("Too many retained apps were found. Preserve them and move older recovery folders aside before checking again.") }
     }
-    return result.sorted { $0.path < $1.path }
+    return result.sorted { $0.created == $1.created ? $0.app.path < $1.app.path : $0.created > $1.created }.map(\.app)
   }
 
   #if os(macOS)
+  private static let archivedReceipt = "previous-recovery-record.json"
+
+  private static func recoveryRecord(at url: URL, current: ModUpdateStoredApp, app: URL,
+    game: ModUpdateFileIdentity) throws -> ModUpdateRecoveryRecord {
+    let record = try ModUpdateRecoveryRecord.read(readRecoveryData(url), appPath: app.path, gamePath: game.path)
+    // The launcher can have moved into a recovery folder since this record was written.
+    guard record.game == game, record.current.identity.device == current.identity.device,
+      record.current.identity.inode == current.identity.inode, record.current.sha256 == current.sha256,
+      record.current.release == current.release else {
+      throw ModUpdateFailure("The saved recovery record belongs to another launcher or game.")
+    }
+    return record
+  }
+
   // Recovery history is advisory. Discover the actual retained apps so lost,
   // stale or malformed records cannot make verified local bytes unreachable.
   static func recoveryChoices(_ app: URL, game: URL, excluding staging: ModUpdateOwnedDirectory? = nil) throws -> [ModUpdateRecoveryChoice] {
+    try inspectBackups(app, game: game, excluding: staging).latest
+  }
+
+  // Keep physical copies separate until cleanup, including identical repairs.
+  private static func inspectBackups(_ app: URL, game: URL, excluding staging: ModUpdateOwnedDirectory? = nil)
+    throws -> (latest: [ModUpdateRecoveryChoice], owned: [ModUpdateStoredApp]) {
     try writableSelf(app)
     let team = try runningPublisher(app)
     let current = try ModUpdateFileIdentity(app)
     let currentDigest = try bundleHash(app)
     let target = try ModUpdateFileIdentity(game)
     var choices: [ModUpdateRecoveryChoice] = []
-    var digests = Set<String>()
+    let history = try? ModUpdateRecoveryRecord.read(readRecoveryData(recoveryURL(app)), appPath: app.path, gamePath: game.path)
+    let recorded = history?.game == target && history?.current.identity == current && history?.current.sha256 == currentDigest
+      ? history?.previous : nil
+    // Archived receipts link the relocated launcher to its predecessor, including
+    // the very first backup which has no receipt inside its own directory.
+    var linked = [recorded].compactMap { $0 }
     for retained in try retainedAppPaths(app, excluding: staging) {
       do {
         let identity = try ModUpdateFileIdentity(retained)
@@ -1571,15 +1593,78 @@ enum ModUpdateSystem {
         let release = try installedRelease(retained, team: team)
         let sha256 = try bundleHash(retained)
         try validateContents(retained, release: release, team: team)
-        guard try identity.matches(retained), digests.insert(sha256).inserted else { continue }
+        guard try identity.matches(retained) else { continue }
+        let copy = ModUpdateStoredApp(identity: identity, release: release, sha256: sha256)
+        let saved = retained.deletingLastPathComponent().appendingPathComponent(archivedReceipt)
+        if let prior = try? recoveryRecord(at: saved, current: copy, app: app, game: target) {
+          linked.append(copy)
+          if let previous = prior.previous { linked.append(previous) }
+        } else if let data = try? readRecoveryData(saved),
+          let other = try? JSONDecoder().decode(ModUpdateRecoveryRecord.self, from: data),
+          other.current.identity.path != app.path || other.game.path != game.path {
+          continue
+        }
         choices.append(ModUpdateRecoveryChoice(current: current, currentSha256: currentDigest, game: target,
-          backup: ModUpdateStoredApp(identity: identity, release: release, sha256: sha256), team: team))
+          backup: copy, team: team))
       } catch { continue } // An incomplete or invalid retained copy is preserved, never executed.
     }
     guard try current.matches(app), try target.matches(game), try bundleHash(app) == currentDigest else {
       throw ModUpdateFailure("The launcher or selected installation changed during local backup inspection.")
     }
-    return ModUpdateRecoveryChoice.ordered(choices, currentSha256: currentDigest)
+    // Fallback discovery can offer an offline restore. Never adopt an unlinked
+    // sibling as our own by publishing it on repair or moving it to the Trash.
+    var owned = choices.map(\.backup).filter { linked.contains($0) }
+    if let preferred = choices.first(where: { $0.backup == recorded }) {
+      owned.removeAll { $0 == preferred.backup }
+      owned.insert(preferred.backup, at: 0)
+      return ([preferred], owned)
+    }
+    return (ModUpdateRecoveryChoice.ordered(choices, currentSha256: currentDigest), owned)
+  }
+
+  // Only a successful swap and publication can retire a backup. A UUID and a
+  // signed bundle alone cannot distinguish two launchers sharing Applications.
+  private static func retireBackups(_ copies: [ModUpdateStoredApp], app: URL, game: URL,
+    record: ModUpdateRecoveryRecord, staging: ModUpdateOwnedDirectory, replaced: ModUpdateStoredApp) async throws {
+    guard let keep = record.previous, !copies.isEmpty else { return }
+    let files = FileManager.default
+    let kept = URL(fileURLWithPath: keep.identity.path)
+    let available = Set(try retainedAppPaths(app, excluding: staging).map(\.path))
+    guard try replaced.identity.matches(staging.url.appendingPathComponent("STFC Community Mod.app")),
+      try record.current.identity.matches(app), try record.game.matches(game),
+      try recoveryRecord(at: recoveryURL(app), current: record.current, app: app, game: record.game) == record,
+      try keep.identity.matches(kept), try bundleHash(kept) == keep.sha256 else { return }
+
+    // Never move this transaction's staging directory. It can still be the
+    // running launcher, even on a B-to-B repair that kept a distinct A.
+    for copy in copies.reversed() where copy != keep && available.contains(copy.identity.path) {
+      let url = URL(fileURLWithPath: copy.identity.path)
+      let directory = url.deletingLastPathComponent()
+      guard let owner = try? ModUpdateFileIdentity(directory), owner.path == directory.path,
+        owner.device == record.current.identity.device, owner != staging.identity,
+        let names = try? files.contentsOfDirectory(atPath: directory.path) else { continue }
+      guard names == [url.lastPathComponent] || Set(names) == [url.lastPathComponent, archivedReceipt] else { continue }
+      guard (try? copy.identity.matches(url)) == true,
+        (try? installedRelease(url, team: record.team)) == copy.release,
+        (try? bundleHash(url)) == copy.sha256,
+        let lock = try? reserveModLauncher(forUpdate: true, executable: url.appendingPathComponent("Contents/MacOS/macOSLauncher"))
+      else { continue }
+      defer { try? lock.close() }
+      let running = await MainActor.run {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains {
+          !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath().path == url.path
+        }
+      }
+      if running { continue }
+      if names.contains(archivedReceipt) {
+        let saved = directory.appendingPathComponent(archivedReceipt)
+        guard (try? recoveryRecord(at: saved, current: copy, app: app, game: record.game)) != nil else { continue }
+      }
+      guard try owner.matches(directory), try copy.identity.matches(url), try keep.identity.matches(kept),
+        try record.current.identity.matches(app), try record.game.matches(game),
+        Set(try files.contentsOfDirectory(atPath: directory.path)) == Set(names) else { continue }
+      try files.trashItem(at: directory, resultingItemURL: nil)
+    }
   }
 
   static func recovery(_ app: URL, game: URL, expected: ModUpdateRecoveryChoice? = nil,
@@ -1716,7 +1801,7 @@ enum ModUpdateSystem {
     // History is refreshed from verified bytes, including retained copies that
     // outlived a failed record publication. Never replace A with B as the only
     // offered backup when repairing B with the identical B payload.
-    let retainedDistinct = (try? recoveryChoices(app, game: game))?.first(where: { $0.backup.sha256 != oldDigest })?.backup
+    let backups = try? inspectBackups(app, game: game)
     let parent = app.deletingLastPathComponent()
     let staging = try ModUpdateOwnedDirectory(parent: parent, prefix: "STFC-Mod-recovery-")
     var retainRecovery = false
@@ -1758,6 +1843,7 @@ enum ModUpdateSystem {
       let current = ModUpdateStoredApp(identity: try ModUpdateFileIdentity(app), release: prepared.release,
         sha256: try bundleHash(app))
       let immediatePrevious = previous
+      let retainedDistinct = backups?.owned.first { $0.sha256 != current.sha256 }
       previous = ModUpdateRecoveryChoice.previousToRetain(currentSha256: current.sha256,
         replaced: previous, retained: retainedDistinct)
       var recoveryDirectory = staging.url.lastPathComponent
@@ -1780,19 +1866,26 @@ enum ModUpdateSystem {
       let record = ModUpdateRecoveryRecord(schema: 1, repository: ModUpdateCandidate.repository,
         game: try ModUpdateFileIdentity(game), current: current, previous: previous,
         recoveryDirectory: recoveryDirectory, team: prepared.team)
-      do { try publishRecovery(record, app: app, preservingExistingIn: staging.url) }
-      catch {
+      do {
+        try publishRecovery(record, app: app, preservingExistingIn: staging.url)
+        if let backups, let immediatePrevious, recoveryWarning.isEmpty {
+          do {
+            try await retireBackups(backups.owned, app: app, game: game, record: record, staging: staging, replaced: immediatePrevious)
+          } catch {
+            recoveryWarning = "The launcher is installed. Some older backups could not be moved to the Trash: \(error.localizedDescription)"
+          }
+        }
+      } catch {
         // The newly installed app and retained baseline were already observed
         // and verified above. Unusable history must not roll back a good install.
         if !recoveryWarning.isEmpty { recoveryWarning += "\n" }
         recoveryWarning += "The signed launcher is installed, but recovery history could not be refreshed: \(error.localizedDescription)"
       }
-      // The staging directory is a real backup now. Warn if keeping it has
-      // taken the next backup scan past its bound. Never prune a player's backups.
+      // Unrecognized folders and failed cleanup can still exceed the scan bound.
       do { _ = try retainedAppPaths(app) }
       catch {
         if !recoveryWarning.isEmpty { recoveryWarning += "\n" }
-        recoveryWarning += "Saved versions could not be listed. \(error.localizedDescription)"
+        recoveryWarning += "The latest backup could not be checked. \(error.localizedDescription)"
       }
       return ModUpdateInstallResult(backup: staged, installedIdentity: current.identity, recoveryWarning: recoveryWarning)
     } catch {
@@ -2635,7 +2728,7 @@ struct ModUpdatePanel: View {
             await update.refreshRecovery(gameApp: observeGame())
             await update.refreshHistory()
           }
-        }.help("Refresh published releases and saved versions on this Mac.")
+        }.help("Refresh published releases and the latest backup on this Mac.")
       }.disabled(update.busy || update.installed)
       HStack {
         Toggle("Include prereleases in this list", isOn: Binding(get: { update.includePrereleases }, set: { value in
@@ -2675,7 +2768,7 @@ struct ModUpdatePanel: View {
       if !update.installed && !update.busy && !gameProblem.isEmpty {
         Text(gameProblem).font(.callout).foregroundStyle(.orange)
       } else if !update.installed, !update.busy, !update.historyProblem.isEmpty || update.recoveryFailed {
-        Text(update.recoveryFailed ? "Couldn’t check saved versions. See Installation details."
+        Text(update.recoveryFailed ? "Couldn’t check the latest backup. See Installation details."
           : "Some versions may be missing. See Installation details.")
           .font(.callout).foregroundStyle(.orange)
       }
@@ -2739,13 +2832,13 @@ struct ModUpdatePanel: View {
     }
     if !installationStatus.isEmpty { Text(verbatim: installationStatus).textSelection(.enabled) }
     if !update.localBackups.isEmpty {
-      Text("Saved versions").font(.headline)
+      Text("Latest backup").font(.headline)
       ForEach(update.localBackups) { backup in
         Text(ModUpdateMaintenanceChoice.saved(backup).label).textSelection(.enabled)
       }
-      Text("Choose a saved version in the Version menu to restore it. Your current launcher will be kept.")
+      Text("Choose this backup in the Version menu to restore it. Your current launcher will be kept. Older verified backups move to the Trash after a successful install.")
       if !update.includePrereleases && update.localBackups.contains(where: { $0.backup.release.channel == .pre }) {
-        Text("Turn on Include prereleases in this list to see saved prereleases in the Version menu.")
+        Text("Turn on Include prereleases in this list to see this backup in the Version menu.")
           .foregroundStyle(.secondary)
       }
     }
