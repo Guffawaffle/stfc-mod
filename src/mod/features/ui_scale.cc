@@ -25,6 +25,7 @@
 #include <cmath>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -501,9 +502,8 @@ std::optional<SideChatFit> CurrentSideChatFit()
   return SideChatFit{*width, fitted, limits, !UiScaleNear(fitted, ratio)};
 }
 
-bool IsHudScaleCanvas(CanvasController* canvas, unity::RectTransform* rect)
+bool IsHudScaleCanvas(CanvasController* canvas, unity::RectTransform* rect, std::string_view name)
 {
-  const auto name = il2cpp::ToUtf8(canvas->name());
   // The navigation owner and its target-card template belong to the HUD even with no bound context.
   if (name.starts_with("HUD") || name.starts_with("Hud") || name == "NavigationInteractionUI"
       || name == "ObjectViewerTemplate_Canvas")
@@ -655,11 +655,13 @@ void TrackCanvasUiScale(CanvasController* canvas, bool navigation_overlay = fals
       ui_scale_canvases.erase(found);
     return;
   }
-  const bool hud   = navigation_overlay || IsHudScaleCanvas(canvas, rect);
+  const auto name  = il2cpp::ToUtf8(canvas->name());
+  const bool hud   = navigation_overlay || IsHudScaleCanvas(canvas, rect, name);
   int32_t    depth = 0;
   for (auto* parent = rect->parent(); parent; parent = parent->parent())
     ++depth;
-  if (const auto found = find_owner(); found != ui_scale_canvases.end() && found->transform.Get() == transform) {
+  const auto found = find_owner();
+  if (found != ui_scale_canvases.end() && found->transform.Get() == transform) {
     found->hud = hud;
     if (found->depth == depth)
       return;
@@ -669,13 +671,12 @@ void TrackCanvasUiScale(CanvasController* canvas, bool navigation_overlay = fals
     state.owner     = il2cpp::GcHandle::Weak(canvas);
     state.transform = il2cpp::GcHandle::Weak(transform);
     state.hud       = hud;
-    state.side_chat = il2cpp::ToUtf8(canvas->name()) == "MainChatScreen_Canvas";
+    state.side_chat = name == "MainChatScreen_Canvas";
     state.depth     = depth;
     if (!state.owner || !state.transform)
       return;
-    // The managed name getter can reenter tracking. Look up the owner again after that call.
-    if (const auto entry = find_owner(); entry != ui_scale_canvases.end())
-      *entry = std::move(state);
+    if (found != ui_scale_canvases.end())
+      *found = std::move(state);
     else
       ui_scale_canvases.push_back(std::move(state));
   }
