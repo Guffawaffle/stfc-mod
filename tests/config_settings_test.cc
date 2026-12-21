@@ -553,6 +553,7 @@ int main()
               && normal->ui.event_tracker_style == EventTrackerStyle::kCompact && normal->ui.event_tracker_rows == 3
               && normal->ui.event_tracker_skin == EventTrackerSkin::kDefault && normal->ui.event_tracker_artwork
               && normal->ui.event_tracker_labels == EventTrackerLabels::kText && normal->ui.event_tracker_border
+              && normal->ui.event_tracker_pips == EventTrackerPips::kEqual
               && normal->ui.event_tracker_strip == EventTrackerStrip::kLine && normal->ui.event_tracker_rounded
               && normal->ui.event_tracker_background_opacity == 100 && normal->ui.event_tracker_soonest_first
               && normal->ui.event_tracker_days == 0 && normal->ui.event_tracker_hide_completed
@@ -610,6 +611,18 @@ int main()
     check_labels("badge", EventTrackerLabels::kBadge, "badge");
     check_labels("Stripe", EventTrackerLabels::kStripe, "stripe");
     check_labels("unknown", EventTrackerLabels::kText, "text");
+    const auto check_pips = [](const char* name, EventTrackerPips expected, const char* canonical) {
+      toml::table effective, reread;
+      const auto  parsed =
+          Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_pips", name}}}}, effective, false);
+      Check(parsed->ui.event_tracker_pips == expected
+                && effective["ui"]["event_tracker_pips"].value<std::string>() == canonical
+                && Config::Parse(effective, reread, false)->ui.event_tracker_pips == expected,
+            "milestone pip widths round-trip independently of style and fall back to equal");
+    };
+    check_pips("equal", EventTrackerPips::kEqual, "equal");
+    check_pips("Proportional", EventTrackerPips::kProportional, "proportional");
+    check_pips("unknown", EventTrackerPips::kEqual, "equal");
     const auto square = Config::Parse(
         toml::table{{"ui", toml::table{{"event_tracker_strip", "Band"}, {"event_tracker_rounded", false}}}},
         mode_effective, false);
@@ -1144,7 +1157,8 @@ int main()
     auto* opacity    = Find<SliderSetting>(catalog, "ui.event_tracker_background_opacity");
     auto* appearance = ExactRow("ui.event_tracker_labels");
     Check(appearance && registered.contains("ui.event_tracker_labels") && registered.contains("ui.event_tracker_strip")
-              && registered.contains("ui.event_tracker_rounded") && appearance->label == "Tracker appearance"
+              && registered.contains("ui.event_tracker_rounded") && registered.contains("ui.event_tracker_pips")
+              && appearance->label == "Tracker appearance" && appearance->default_label().contains("Equal pips")
               && !appearance->Read(0).actionable() && !appearance->make_text_entry(),
           "the tracker preview owns the label and card settings and requires an enabled tracker");
     Check(soonest && hide && days && days->exact_editor, "all three HUD filters have settings controls");
@@ -1307,14 +1321,17 @@ int main()
                 && draft->tracker->style == EventTrackerStyle::kGrouped
                 && draft->tracker->skin == EventTrackerSkin::kPhD && draft->tracker->labels == EventTrackerLabels::kText
                 && draft->tracker->opacity == 37 && !draft->tracker->border && draft->tracker->artwork
-                && draft->tracker->strip == EventTrackerStrip::kLine && draft->tracker->rounded,
-            "the native appearance preview starts from all eight current preferences");
-      const auto original  = *draft->tracker;
-      draft->tracker->skin = EventTrackerSkin::kDefault;
+                && draft->tracker->strip == EventTrackerStrip::kLine && draft->tracker->rounded
+                && draft->tracker->pips == EventTrackerPips::kEqual,
+            "the native appearance preview starts from all current preferences");
+      const auto original     = *draft->tracker;
+      draft->tracker->skin    = EventTrackerSkin::kDefault;
       draft->tracker->strip   = EventTrackerStrip::kBand;
       draft->tracker->rounded = false;
+      draft->tracker->pips    = EventTrackerPips::kProportional;
       draft->cancel();
       Check(!draft->commit("") && Config::Get().ui.event_tracker_skin == original.skin && save_calls == preview_saves
+                && Config::Get().ui.event_tracker_pips == original.pips
                 && Config::Get().ui.event_tracker_strip == original.strip && Config::Get().ui.event_tracker_rounded,
             "cancelling a preview never mutates live appearance and revokes a late Apply");
       draft                   = appearance->make_text_entry();
@@ -1327,6 +1344,11 @@ int main()
       draft->tracker->rounded = false;
       Check(!draft->commit("") && Config::Get().ui.event_tracker_rounded && save_calls == preview_saves,
             "invalid strip selection blocks the entire preview");
+      draft                 = appearance->make_text_entry();
+      draft->tracker->style = EventTrackerStyle::kCards;
+      draft->tracker->pips  = static_cast<EventTrackerPips>(2);
+      Check(!draft->commit("") && Config::Get().ui.event_tracker_style == original.style && save_calls == preview_saves,
+            "invalid pip widths block the entire preview before changing the style");
       auto stale             = appearance->make_text_entry();
       draft                  = appearance->make_text_entry();
       draft->tracker->labels = EventTrackerLabels::kStripe;
@@ -1346,8 +1368,9 @@ int main()
                          true,
                          false,
                          EventTrackerStrip::kBand,
-                         false};
-      Check(draft->commit("") && save_calls == preview_saves + 9
+                         false,
+                         EventTrackerPips::kProportional};
+      Check(draft->commit("") && save_calls == preview_saves + 10
                 && std::get<std::string>(saved.at("ui.event_tracker_style")) == "cards"
                 && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "mj_hat"
                 && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "badge"
@@ -1355,30 +1378,46 @@ int main()
                 && std::get<bool>(saved.at("ui.event_tracker_border"))
                 && !std::get<bool>(saved.at("ui.event_tracker_artwork"))
                 && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "band"
+                && std::get<std::string>(saved.at("ui.event_tracker_pips")) == "proportional"
                 && !std::get<bool>(saved.at("ui.event_tracker_rounded")),
             "the preview uses each existing setting's canonical save path");
-      draft           = appearance->make_text_entry();
-      Check(draft->tracker->strip == EventTrackerStrip::kBand && !draft->tracker->rounded,
+      draft = appearance->make_text_entry();
+      Check(draft->tracker->strip == EventTrackerStrip::kBand && !draft->tracker->rounded
+                && draft->tracker->pips == EventTrackerPips::kProportional,
             "the preview reopens with the selected card options");
       *draft->tracker = original;
-      Check(draft->commit("") && save_calls == preview_saves + 17, "appearance edits round-trip all eight settings");
-      draft                   = appearance->make_text_entry();
-      draft->tracker->opacity = 85;
+      Check(draft->commit("") && save_calls == preview_saves + 19, "appearance edits round-trip all nine settings");
+      const auto restored_saves = save_calls;
+      draft                     = appearance->make_text_entry();
+      draft->tracker->opacity   = 85;
       ++visit;
-      Check(!draft->commit("") && save_calls == preview_saves + 17, "leaving the page revokes an appearance draft");
+      Check(!draft->commit("") && save_calls == restored_saves, "leaving the page revokes an appearance draft");
       stale                 = appearance->make_text_entry();
       auto reset            = appearance->prepare_reset();
       draft                 = appearance->make_text_entry();
       draft->tracker->strip = EventTrackerStrip::kBand;
       Check(draft->commit("") && !stale->commit("") && !reset.current() && Config::Get().ui.event_tracker_rounded
-                && save_calls == preview_saves + 18,
+                && save_calls == restored_saves + 1,
             "changing only the strip invalidates earlier previews and resets without changing corners");
       save_status_override["ui.event_tracker_strip"] = SaveState::Failed;
       Check(appearance->save_status().state == SaveState::Failed && !appearance->status().empty(),
             "the preview exposes failed saves for card preferences");
       appearance->retry();
-      Check(appearance->save_status().state == SaveState::Saved && save_calls == preview_saves + 19,
+      Check(appearance->save_status().state == SaveState::Saved && save_calls == restored_saves + 2,
             "retry only saves the failed card preference");
+      stale                = appearance->make_text_entry();
+      reset                = appearance->prepare_reset();
+      draft                = appearance->make_text_entry();
+      draft->tracker->pips = EventTrackerPips::kProportional;
+      Check(draft->commit("") && !stale->commit("") && !reset.current() && save_calls == restored_saves + 3
+                && Config::Get().ui.event_tracker_pips == EventTrackerPips::kProportional,
+            "changing pip widths alone invalidates earlier previews and resets");
+      save_status_override["ui.event_tracker_pips"] = SaveState::Failed;
+      Check(appearance->save_status().state == SaveState::Failed, "the preview exposes a failed pip save");
+      appearance->retry();
+      Check(appearance->save_status().state == SaveState::Saved && save_calls == restored_saves + 4
+                && std::get<std::string>(saved.at("ui.event_tracker_pips")) == "proportional",
+            "a pip retry leaves the other preferences alone");
       Config::Get().control.save_settings = false;
       stale                               = appearance->make_text_entry();
       draft                               = appearance->make_text_entry();
@@ -1386,8 +1425,8 @@ int main()
       Check(draft->commit("") && !stale->commit("") && !Config::Get().ui.event_tracker_rounded
                 && Config::Get().ui.event_tracker_strip == EventTrackerStrip::kBand,
             "changing only corners invalidates earlier previews and keeps the strip");
-      draft                               = appearance->make_text_entry();
-      draft->tracker->labels              = EventTrackerLabels::kBadge;
+      draft                  = appearance->make_text_entry();
+      draft->tracker->labels = EventTrackerLabels::kBadge;
       Check(draft->commit("") && !runtime_config::CanSaveSetting("ui", "event_tracker_labels")
                 && Config::Get().ui.event_tracker_labels == EventTrackerLabels::kBadge,
             "tracker labels can change for this session while saving is disabled");
@@ -1396,12 +1435,14 @@ int main()
       Check(Config::Get().ui.event_tracker_labels == EventTrackerLabels::kText
                 && Config::Get().ui.event_tracker_skin == original.skin
                 && Config::Get().ui.event_tracker_style == original.style
+                && Config::Get().ui.event_tracker_pips == original.pips
                 && Config::Get().ui.event_tracker_strip == original.strip && Config::Get().ui.event_tracker_rounded,
-            "the preview row resets only labels, strip and corners");
+            "the preview row resets only labels, pips, strip and corners");
       const auto session_saves = save_calls;
       appearance->reset();
-      Check(save_calls == session_saves + 3 && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "line"
+      Check(save_calls == session_saves + 4 && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "line"
                 && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "text"
+                && std::get<std::string>(saved.at("ui.event_tracker_pips")) == "equal"
                 && std::get<bool>(saved.at("ui.event_tracker_rounded")),
             "an explicit reset with saving on writes even defaults already active for this session");
     }
@@ -1811,7 +1852,8 @@ int main()
             && appearance_hits.front()->label == "Tracker appearance"
             && appearance_hits.front()->page == "community_mod.claims",
         "tracker label preferences lead directly to the single appearance preview");
-  for (const auto* term : {"ui.event_tracker_strip", "ui.event_tracker_rounded", "Square", "Band"}) {
+  for (const auto* term : {"ui.event_tracker_strip", "ui.event_tracker_rounded", "Square", "Band",
+                           "ui.event_tracker_pips", "Milestone pips", "Equal", "Proportional", "scaled pips"}) {
     const auto matches = search.Find(term);
     Check(std::ranges::count_if(matches, [](const auto* hit) { return hit->key == "ui.event_tracker_labels"; }) == 1,
           "searching for a card option finds the single appearance row");

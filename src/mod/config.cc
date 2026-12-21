@@ -181,6 +181,11 @@ constexpr Choice<EventTrackerSkin> kEventTrackerSkin[] = {
     {"quasel", EventTrackerSkin::kPhD}, // Read the original preview name. The first match is canonical.
 };
 
+constexpr Choice<EventTrackerPips> kEventTrackerPips[] = {
+    {"equal", EventTrackerPips::kEqual},
+    {"proportional", EventTrackerPips::kProportional},
+};
+
 constexpr Choice<EventTrackerStrip> kEventTrackerStrip[] = {
     {"line", EventTrackerStrip::kLine},
     {"band", EventTrackerStrip::kBand},
@@ -1174,6 +1179,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Choose("ui", "event_tracker_style", u.event_tracker_style, kEventTrackerStyle);
   r.Choose("ui", "event_tracker_skin", u.event_tracker_skin, kEventTrackerSkin);
   r.Choose("ui", "event_tracker_labels", u.event_tracker_labels, kEventTrackerLabels);
+  r.Choose("ui", "event_tracker_pips", u.event_tracker_pips, kEventTrackerPips);
   r.Choose("ui", "event_tracker_strip", u.event_tracker_strip, kEventTrackerStrip);
   r.Read("ui", "event_tracker_rounded", u.event_tracker_rounded);
   r.Read("ui", "event_tracker_artwork", u.event_tracker_artwork);

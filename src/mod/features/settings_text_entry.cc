@@ -571,7 +571,7 @@ void DispatchEditorClick(std::string_view id, size_t overlay_button)
     if (!unity::Application::isFocused())
       return;
     if (auto editor = state.tracker; editor && id != "Cancel") {
-      if (!editor->ReadOpacity() || (id != "Save" && !editor->Click(id))) {
+      if (!editor->ReadControls() || (id != "Save" && !editor->Click(id))) {
         CloseTextEntry();
         return;
       }
@@ -688,11 +688,13 @@ void NativeTextEntryFrame()
       return; // Enter is a bindable key. Saving always requires a click.
     }
     if (escape) {
+      if (auto editor = state.tracker; editor && editor->DismissPicker())
+        return;
       CloseTextEntry();
       return;
     }
     if (auto editor = state.tracker) {
-      if (!editor->ReadOpacity())
+      if (!editor->ReadControls())
         CloseTextEntry();
       return;
     }
