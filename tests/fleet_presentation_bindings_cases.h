@@ -111,12 +111,25 @@ Il2CppObject fp_manager{};
 int32_t      fp_native_index = 7;
 bool         fp_index_throws = false, fp_normalized_throws = false, fp_kind_throws = false, fp_write_throws = false;
 int          fp_index_reads = 0;
-std::function<void()> fp_on_index, fp_on_write, fp_on_normalized, fp_on_original;
+int          fp_id_reads = 0, fp_manager_reads = 0, fp_player_index_reads = 0;
+bool         fp_id_throws = false, fp_local_throws = false;
+std::function<void()> fp_on_local, fp_on_index, fp_on_write, fp_on_normalized, fp_on_original;
 
 int64_t FpId(FpFleet* fleet, const MethodInfo*)
-{ return fleet->id; }
+{
+  ++fp_id_reads;
+  if (fp_id_throws)
+    throw Il2CppExceptionWrapper(&thrown);
+  return fleet->id;
+}
 bool FpLocal(FpFleet* fleet, const MethodInfo*)
-{ return fleet->local; }
+{
+  if (fp_on_local)
+    std::exchange(fp_on_local, {})();
+  if (fp_local_throws)
+    throw Il2CppExceptionWrapper(&thrown);
+  return fleet->local;
+}
 DeployedFleetType FpKind(FpFleet* fleet, const MethodInfo*)
 {
   if (fp_kind_throws)
@@ -181,9 +194,15 @@ FpContext* FpBarContext(FpBar* bar, const MethodInfo*)
 FpArray* FpSlots(FpContext* context, const MethodInfo*)
 { return context->slots; }
 Il2CppObject* FpManager(const MethodInfo*)
-{ return &fp_manager; }
+{
+  ++fp_manager_reads;
+  return &fp_manager;
+}
 int32_t FpPlayerIndex(FleetsManager*, int64_t, const MethodInfo*)
-{ return fp_native_index; }
+{
+  ++fp_player_index_reads;
+  return fp_native_index;
+}
 float FpNormalized(FpZoom* zoom, const MethodInfo*)
 {
   if (fp_on_normalized)
@@ -368,9 +387,40 @@ void FleetPresentationCases(std::string_view mode)
     ship_shortcut_badges::Bind(receiver);
     Require(!ShipBadges().badges.contains(receiver) && replacement_label.text == "H",
             "release from the native override callback cleans an in-flight override and retires its completion");
+    const auto check_rejected_bind = [&](int expected_ids) {
+      fp_id_reads = fp_manager_reads = fp_player_index_reads = 0;
+      ship_shortcut_badges::Bind(receiver);
+      Require(!ShipBadges().badges.contains(receiver) && replacement_label.text == "H",
+              "ineligible bind leaves native text and no badge record");
+      Require(fp_id_reads == expected_ids && fp_manager_reads == 0 && fp_player_index_reads == 0,
+              "badge lookup stops at failed ownership or unusable fleet ID");
+    };
     widget.fleet = &foreign;
+    check_rejected_bind(0);
+    widget.fleet    = &fleet;
+    fp_local_throws = true;
+    check_rejected_bind(0);
+    fp_local_throws = false;
+    fp_id_throws    = true;
+    check_rejected_bind(1);
+    fp_id_throws        = false;
+    const auto valid_id = fleet.id;
+    for (const auto id : {0, -1}) {
+      fleet.id = id;
+      check_rejected_bind(1);
+    }
+    fleet.id = valid_id;
+
+    widget.fleet = &foreign;
+    fp_on_local  = [&] {
+      widget.fleet = &fleet;
+      ship_shortcut_badges::Bind(receiver);
+    };
     ship_shortcut_badges::Bind(receiver);
-    Require(!ShipBadges().badges.contains(receiver), "foreign-player native text remains untouched");
+    Require(ShipBadges().badges.at(receiver).fleet == valid_id && replacement_label.text == "3",
+            "a rejected foreign bind preserves its nested local replacement");
+    widget.fleet = &foreign;
+    check_rejected_bind(0);
     widget.fleet    = &fleet;
     widget.label    = &label;
     fp_native_index = 0;

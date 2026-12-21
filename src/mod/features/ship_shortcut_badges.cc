@@ -227,14 +227,13 @@ void Bind(NavigationFleetWidget* widget)
   auto       fleet_root   = il2cpp::GcHandle::Strong(context ? context.value : nullptr);
   auto*      fleet        = fleet_root.Get<FleetDeployedData>();
   const auto local        = fleet ? fleet->TryIsLocalPlayer() : il2cpp::CallResult<bool>{};
-  const auto id           = fleet ? fleet->TryId() : il2cpp::CallResult<int64_t>{};
-  auto       manager_root = il2cpp::GcHandle::Strong(id ? FleetsManager::Instance() : nullptr);
+  const auto id           = local && local.value ? fleet->TryId() : il2cpp::CallResult<int64_t>{};
+  auto       manager_root = il2cpp::GcHandle::Strong(id && id.value > 0 ? FleetsManager::Instance() : nullptr);
   auto*      manager      = manager_root.Get<FleetsManager>();
   const auto index        = manager ? manager->TryPlayerFleetIndex(id.value) : il2cpp::CallResult<int32_t>{};
   if (!current())
     return;
-  if (!local || !local.value || !id || id.value <= 0 || !index || index.value < 0
-      || static_cast<size_t>(index.value) >= kShipBadgeActions.size()) {
+  if (!index || index.value < 0 || static_cast<size_t>(index.value) >= kShipBadgeActions.size()) {
     state.badges.erase(widget);
     return;
   }
