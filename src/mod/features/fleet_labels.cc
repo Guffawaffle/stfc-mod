@@ -138,7 +138,7 @@ public:
     const auto profile = Profile(lod);
     if (!profile)
       return std::nullopt;
-    if (IsBase(lod) && !camera_.zoom_known)
+    if (!camera_.zoom_known && IsBase(lod))
       return native;
     // Expanded keeps Near where the game would show it, and lifts everything else to Middle.
     const auto expanded = native == ZoomLevels::Near ? ZoomLevels::Near : ZoomLevels::Middle;
@@ -210,7 +210,8 @@ public:
     }
     if (camera_.zoom_known && Enabled() && Revision(lod) == generation) {
       lod->UpdateLOD(camera_.zoom_level);
-      ApplyVisibility(lod, generation, camera_.zoom_level);
+      if constexpr (base)
+        ApplyVisibility(lod, generation, camera_.zoom_level);
     }
   }
 
@@ -302,8 +303,9 @@ public:
       camera_.zoom_known = camera_.normalized_known = camera_.threshold_known = false;
       return;
     }
-    camera_.zoom_level = level.value;
-    camera_.zoom_known = true;
+    const bool level_changed = !was_known || camera_.zoom_level != level.value;
+    camera_.zoom_level       = level.value;
+    camera_.zoom_known       = true;
     if (refresh)
       camera_.threshold_known = false;
     if (UsesThreshold()) {
@@ -316,15 +318,15 @@ public:
           normalized && std::isfinite(normalized.value) && normalized.value >= 0.f && normalized.value <= 1.f;
       if (!camera_.normalized_known) {
         camera_.threshold_known = false;
-        ApplyAll();
+        ApplyLabels();
         return;
       }
       camera_.normalized_zoom = normalized.value;
-      UpdateThreshold();
+      UpdateThreshold(level_changed);
     } else {
       camera_.threshold_known = false;
       if (!was_known || refresh)
-        ApplyAll();
+        ApplyLabels();
     }
   }
 
@@ -455,7 +457,7 @@ private:
   }
 
   // UpdateLOD goes through the hook, which picks each label's level.
-  void ApplyAll()
+  void ApplyLabels(bool fleets = true, bool bases = true)
   {
     if (refreshing_) {
       refresh_pending_ = true;
@@ -473,7 +475,8 @@ private:
     std::vector<std::pair<NavigationLOD*, uint64_t>> pending;
     pending.reserve(widgets_.size());
     for (const auto& [key, binding] : widgets_)
-      pending.emplace_back(key, binding.generation);
+      if (binding.base ? bases : fleets)
+        pending.emplace_back(key, binding.generation);
     for (const auto& [key, generation] : pending) {
       // A nested camera transition or preference edit retires this batch. Reapply from the next live update.
       if (camera_revision_ != camera_revision || refresh_pending_ || !SameProfiles(profiles_, CurrentProfiles())) {
@@ -497,14 +500,14 @@ private:
       if (context && BoundLod(widget, base) == lod && found != widgets_.end() && found->second.generation == generation
           && camera_revision_ == camera_revision) {
         lod->UpdateLOD(level);
-        if (camera_revision_ == camera_revision)
+        if (base && camera_revision_ == camera_revision)
           ApplyVisibility(lod, generation, level);
       }
     }
   }
 
   // Re-applies labels only when a threshold profile crosses its threshold, not on every zoom step.
-  void UpdateThreshold()
+  void UpdateThreshold(bool level_changed)
   {
     const auto profiles = profiles_;
     const auto expanded = [this](const FleetLabelProfile& profile) {
@@ -513,14 +516,18 @@ private:
     const bool player     = expanded(profiles[0]);
     const bool non_player = expanded(profiles[1]);
     const bool base       = expanded(profiles[2]);
-    if (camera_.threshold_known && player == camera_.player_expanded && non_player == camera_.non_player_expanded
-        && base == camera_.base_expanded)
+    // A stable camera level lets us refresh only the affected owners. Player and NPC widgets share
+    // a pool, so keep both fleets together and let the hook read the current fleet type on each bind.
+    const bool fleets =
+        !camera_.threshold_known || player != camera_.player_expanded || non_player != camera_.non_player_expanded;
+    const bool bases = !camera_.threshold_known || base != camera_.base_expanded;
+    if (!fleets && !bases)
       return;
     camera_.threshold_known     = true;
     camera_.player_expanded     = player;
     camera_.non_player_expanded = non_player;
     camera_.base_expanded       = base;
-    ApplyAll();
+    ApplyLabels(level_changed || fleets, level_changed || bases);
     spdlog::debug("[FleetLabels] threshold crossed at normalized zoom {:.4f}", camera_.normalized_zoom);
   }
 
