@@ -127,14 +127,15 @@ the generated shortcut to its retained copy instead of the installed-DLL command
 
 If an update reports **Some games are still running**, exit the listed games
 normally. If the update has already stopped, refresh the Mod tab and retry.
-**Fix shortcuts** only repairs launcher links. It cannot close a running game.
+**Fix shortcuts** can rebuild launcher links and their cached worker. It
+cannot close a running game or replace the installed mod DLL.
 
 The installed updater handles shutdown. Once a version with these diagnostics
-is installed, a confirmed update or restart records the close attempt in
-`%LOCALAPPDATA%\STFC Profiles\session-close.log`. An older updater cannot log
+is installed, a confirmed update or restart tries to record the close attempt
+in `%LOCALAPPDATA%\STFC Profiles\session-close.log`. An older updater cannot log
 the attempt to install this version. To check without installing another update,
 use **Mod Settings → Updates → More options → Restart open games → Show games**.
-Review the list first. Confirming will close the listed games.
+Review the list first. Confirming asks the listed games to close and restart.
 
 For support, share only the lines around the failed attempt for the PID shown
 in the session list. They distinguish a missing eligible window, a Windows

@@ -145,8 +145,9 @@ sessions if selected. A refused close blocks installation. A new or changed
 session set requires review rather than silently closing additional games.
 Versions 2.7.0 through 2.8.0 always use the session preview.
 
-**More options → Restart all sessions → Review…** always opens the explicit
-session preview without installing an update.
+**More options → Restart open games → Show games** opens the session preview
+without installing an update. If a game stays open after you confirm, see
+[Windows close diagnostics](UPDATE_REPAIR.md#windows-close-diagnostics).
 
 On Mac, download and verify
 the complete signed launcher, quit all copies of STFC, install, then reopen the
