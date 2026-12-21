@@ -98,7 +98,7 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   share a label even across countdowns. **Cards** starts a new panel and label for each deadline.
   In **Cards**, a single milestone has one progress bar. Events with two to six milestones have one segment
   per milestone. The current segment fills as you score toward the next milestone. Longer events keep their
-  exact counts. Daily Goals and Alliance Tournament tasks show one bar and the amount left.
+  exact counts. Daily Goals and Alliance Tournament tasks start with one bar and the amount left.
   A new page always starts with a label.
   Solo milestones with the English title prefix `Ticketed Event: ` share a **TICKET** label in place of
   that prefix. They still count as SMS in **Follow Events**.
@@ -107,11 +107,13 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Style** and **Skin** to cycle through choices, or click a name to open the list.
   Under **Layout**, **Grouped** and **Cards** let you choose **Text**, **Badge** or **Stripe**.
   The colored stripe runs beside every row of its type.
-  In **Cards → Milestone pips**, **Equal** gives each milestone the same width by default.
+  With **Cards** selected, open **Progress** to choose **Bar** or **Count** separately for **Daily Goals**
+  and **Alliance Tournament**. **Count** shows your score and target, such as 75/125. Both choices show the amount left.
+  Under **Milestone pips**, **Equal** gives each milestone the same width by default.
   **Proportional** sizes each segment by the extra points needed to earn it. Targets of 100, 500 and 1,000
   take 10%, 40% and 50% of the bar. If the costs are missing, disagree or make a segment too small to read,
   that event keeps equal widths.
-  In **Cards**, choose a thin **Line** or a full **Band** for the countdown and **Rounded** or **Square** corners.
+  In **Cards**, use **Layout** to choose a thin **Line** or a full **Band** for the countdown and **Rounded** or **Square** corners.
   Switch to **Panel** for background opacity, the border and skin artwork.
   Switching apps or clicking outside the preview keeps your draft open. **Apply** updates the HUD.
   **Cancel** or **X** discards the draft.

@@ -381,6 +381,9 @@ public:
     bool               event_tracker_hide_completed     = true;
     bool               event_tracker_alliance_task      = false;
 
+    EventTrackerTaskProgress event_tracker_daily_progress = EventTrackerTaskProgress::kBar;
+    EventTrackerTaskProgress event_tracker_at_progress    = EventTrackerTaskProgress::kBar;
+
     bool reverse_haven_history           = true;
     bool disable_toast_banners           = false;
     bool disable_move_keys               = false;

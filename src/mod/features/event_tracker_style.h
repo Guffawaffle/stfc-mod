@@ -6,12 +6,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards };
 enum class EventTrackerSkin { kDefault, kMjHat, kPhD };
 enum class EventTrackerLabels { kText, kBadge, kStripe };
 enum class EventTrackerStrip { kLine, kBand };
 enum class EventTrackerPips { kEqual, kProportional };
+enum class EventTrackerTaskProgress { kBar, kCount };
 
 namespace event_tracker
 {
@@ -57,6 +59,22 @@ constexpr PipProgress CardPips(bool task, int32_t reached, int32_t total, int64_
     return {1, reached == total ? 1 : 0, total};
   return total <= kMaxPips ? PipProgress{total, reached, milestone_span} : PipProgress{};
 }
+
+struct CardProgress {
+  EventTrackerPips         pips  = EventTrackerPips::kEqual;
+  EventTrackerTaskProgress daily = EventTrackerTaskProgress::kBar;
+  EventTrackerTaskProgress at    = EventTrackerTaskProgress::kBar;
+
+  bool operator==(const CardProgress&) const = default;
+
+  constexpr PipProgress For(std::string_view type, int32_t reached, int32_t total, int64_t span) const
+  {
+    if ((type == "DAILY" && daily == EventTrackerTaskProgress::kCount)
+        || (type == "AT" && at == EventTrackerTaskProgress::kCount))
+      return {};
+    return CardPips(type == "DAILY" || type == "AT", reached, total, span);
+  }
+};
 
 constexpr Cell ArrangePip(Cell count, int32_t index, int32_t total)
 {

@@ -19,13 +19,18 @@ struct TrackerAppearance {
   EventTrackerStrip  strip   = EventTrackerStrip::kLine;
   bool               rounded = true;
   EventTrackerPips   pips    = EventTrackerPips::kEqual;
+  EventTrackerTaskProgress daily_progress = EventTrackerTaskProgress::kBar;
+  EventTrackerTaskProgress at_progress    = EventTrackerTaskProgress::kBar;
 };
 
 // Transient editor navigation never becomes part of the saved appearance.
 struct TrackerControls {
   enum class Picker { None, Style, Skin };
+  enum class Tab { Layout, Progress, Panel };
   Picker picker = Picker::None;
-  bool   panel  = false;
+  Tab    tab    = Tab::Layout;
+
+  static constexpr auto tabs = std::to_array<std::string_view>({"Layout", "Progress", "Panel"});
 
   static constexpr auto styles = std::to_array<std::string_view>({"Compact", "Detailed", "Slim", "Grouped", "Cards"});
   static constexpr auto skins  = std::to_array<std::string_view>({"Default", "MJ_Hat", "PhD"});
@@ -44,8 +49,8 @@ struct TrackerControls {
   {
     const auto open = picker;
     picker          = Picker::None;
-    if (id == "Layout" || id == "Panel")
-      panel = id == "Panel";
+    if (const auto page = std::ranges::find(tabs, id); page != tabs.end())
+      tab = Tab(page - tabs.begin());
     else if (id == "Style" || id == "Skin") {
       const auto next = id == "Style" ? Picker::Style : Picker::Skin;
       if (open != next)

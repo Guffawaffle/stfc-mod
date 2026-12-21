@@ -186,6 +186,11 @@ constexpr Choice<EventTrackerPips> kEventTrackerPips[] = {
     {"proportional", EventTrackerPips::kProportional},
 };
 
+constexpr Choice<EventTrackerTaskProgress> kEventTrackerTaskProgress[] = {
+    {"bar", EventTrackerTaskProgress::kBar},
+    {"count", EventTrackerTaskProgress::kCount},
+};
+
 constexpr Choice<EventTrackerStrip> kEventTrackerStrip[] = {
     {"line", EventTrackerStrip::kLine},
     {"band", EventTrackerStrip::kBand},
@@ -1180,6 +1185,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Choose("ui", "event_tracker_skin", u.event_tracker_skin, kEventTrackerSkin);
   r.Choose("ui", "event_tracker_labels", u.event_tracker_labels, kEventTrackerLabels);
   r.Choose("ui", "event_tracker_pips", u.event_tracker_pips, kEventTrackerPips);
+  r.Choose("ui", "event_tracker_daily_progress", u.event_tracker_daily_progress, kEventTrackerTaskProgress);
+  r.Choose("ui", "event_tracker_at_progress", u.event_tracker_at_progress, kEventTrackerTaskProgress);
   r.Choose("ui", "event_tracker_strip", u.event_tracker_strip, kEventTrackerStrip);
   r.Read("ui", "event_tracker_rounded", u.event_tracker_rounded);
   r.Read("ui", "event_tracker_artwork", u.event_tracker_artwork);
