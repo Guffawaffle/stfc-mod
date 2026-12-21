@@ -635,7 +635,7 @@ bool ReleaseValue(il2cpp::Object* widget)
   } clearing{view->clearing};
   ReleaseSliderEdit(view->slider_edit);
   bool complete = RestoreSliderBadge(view->slider_badge);
-  complete = view->choice_tint.Restore() && complete;
+  complete      = view->choice_tint.Restore() && complete;
   if (auto* slider = widget->As<SettingsSliderWidget>(); view->slider && slider)
     RestoreSliderLayout(slider, view->slider_layout);
   const auto current = widget->TryCall<"get_Context", SettingsOptionContext*>();
