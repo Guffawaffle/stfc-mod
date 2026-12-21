@@ -136,7 +136,7 @@ public:
 
   void Show(const event_follow::MapView& view, size_t limit, EventTrackerStyle style, EventTrackerSkin skin,
             bool artwork, int32_t opacity, bool border, EventTrackerLabels labels, EventTrackerStrip strip,
-            bool rounded)
+            bool rounded, EventTrackerPips pips)
   {
     const std::span<const Row> rows = view.rows;
     if (rows.empty() || !limit)
@@ -186,6 +186,9 @@ public:
       next_owners_  = now + std::chrono::seconds(2);
     }
 
+    // Changing pip sizes reuses the existing bar images and the current page.
+    layout |= style == Style::kCards && pips_ != pips;
+    pips_ = pips;
     if ((opacity != opacity_ || border != show_border_) && !SetBackground(opacity, border))
       return Retry(now);
     const auto per_page  = lines_.size();
@@ -567,6 +570,8 @@ private:
     const auto pips             = cards ? CardPips(task, row.reached, row.total, row.milestone_span) : PipProgress{};
     // A task score moves the fill without relaying out other rows. Completing a segment changes its color.
     layout |= pips.count != line.card.progress.count || pips.earned != line.card.progress.earned;
+    if (pips.count > 1 && pips_ == EventTrackerPips::kProportional)
+      layout |= row.milestone_spans != line.shown.milestone_spans || pips.span != line.card.progress.span;
     line.card.progress = pips;
     if (changed || fraction_changed) {
       std::string count;
@@ -638,20 +643,23 @@ private:
       if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, CardTab(clock, strip_))
           || !PlaceMark(line.card.rule, CardRule(clock, strip_)))
         return false;
+      const auto pips  = ArrangePips(cells.count, line.card.progress, pips_, line.shown.milestone_spans);
+      line.card.active = {};
       for (int32_t i = 0; i < kMaxPips; ++i) {
         auto* pip       = line.card.pips[i].Get<unity::Image>();
         auto* transform = unity::Alive(pip) ? pip->transform() : nullptr;
         auto* rect      = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
         if (!rect)
           return false;
-        const auto cell = ArrangePip(cells.count, i, line.card.progress.count);
+        const auto cell = pips[i];
+        if (i == line.card.progress.earned)
+          line.card.active = cell;
         rect->Place({0, 1}, {0, 1}, {0, 1}, {cell.width, cell.height}, {cell.x, -cell.y});
         if (cell.width) {
           const auto lit = line.shown.reward == Reward::Ready ? colors_.ready : colors_.description;
           pip->SetColor(i < line.card.progress.earned ? lit : colors_.divider);
         }
       }
-      line.card.active = ArrangePip(cells.count, line.card.progress.earned, line.card.progress.count);
       return PlaceMark(line.card.fill, PipFill(line.card.active, line.card.progress.span, line.shown.points_to_next));
     }
     const auto marks =
@@ -1085,6 +1093,7 @@ private:
   EventTrackerSkin         skin_    = EventTrackerSkin::kDefault;
   EventTrackerLabels       labels_  = EventTrackerLabels::kText;
   EventTrackerStrip        strip_   = EventTrackerStrip::kLine;
+  EventTrackerPips         pips_    = EventTrackerPips::kEqual;
   bool                     rounded_ = true;
   bool                     crest_   = false;
   Palette                  colors_{};

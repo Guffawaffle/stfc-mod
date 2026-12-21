@@ -1076,6 +1076,12 @@ event_tracker_skin = "default"
 # Try these choices in Mod Settings > Claims & Confirmations > Tracker appearance.
 event_tracker_labels = "text"
 
+# In Cards, "equal" gives every milestone pip the same width.
+# "proportional" sizes each pip by the additional points needed to reach that milestone.
+# Cards use equal widths if targets are missing or a pip would be too narrow to read.
+# Try both in Mod Settings > Claims & Confirmations > Tracker appearance > Preview > Layout.
+event_tracker_pips = "equal"
+
 # In Cards, choose a thin countdown "line" or a full-height "band" along the bottom of each timed card.
 event_tracker_strip = "line"
 

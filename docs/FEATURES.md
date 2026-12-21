@@ -103,9 +103,16 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Solo milestones with the English title prefix `Ticketed Event: ` share a **TICKET** label in place of
   that prefix. They still count as SMS in **Follow Events**.
   Under **Tracker skin**, choose **Default**, **MJ_Hat** (purple) or **PhD** (green) with any tracker style.
-  Open **Tracker appearance → Preview** to try these combinations on sample events. For **Grouped** and
-  **Cards**, choose **Text**, **Badge** or **Stripe**. The colored stripe runs beside every row of its type.
+  Open **Tracker appearance → Preview** to try these combinations on sample events. Use the arrows beside
+  **Style** and **Skin** to cycle through choices, or click a name to open the list.
+  Under **Layout**, **Grouped** and **Cards** let you choose **Text**, **Badge** or **Stripe**.
+  The colored stripe runs beside every row of its type.
+  In **Cards → Milestone pips**, **Equal** gives each milestone the same width by default.
+  **Proportional** sizes each segment by the extra points needed to earn it. Targets of 100, 500 and 1,000
+  take 10%, 40% and 50% of the bar. If the costs are missing, disagree or make a segment too small to read,
+  that event keeps equal widths.
   In **Cards**, choose a thin **Line** or a full **Band** for the countdown and **Rounded** or **Square** corners.
+  Switch to **Panel** for background opacity, the border and skin artwork.
   Switching apps or clicking outside the preview keeps your draft open. **Apply** updates the HUD.
   **Cancel** or **X** discards the draft.
   Turn off **Show skin artwork** to keep the **MJ_Hat** colors without the portrait. Only **MJ_Hat** has artwork.

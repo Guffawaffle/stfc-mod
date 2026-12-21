@@ -541,7 +541,7 @@ namespace
     { return Value() == value || setting.SetFromUser(value, before).outcome == Outcome::AppliedVerified; }
   };
 
-  // The three editor-only preferences share one Defaults & Help row. Surface failed saves on any of them
+  // The editor-only preferences share one Defaults & Help row. Surface failed saves on any of them
   // without retrying (and potentially overwriting) unrelated values.
   bool NeedsAppearanceRetry(SaveState state)
   {
@@ -549,16 +549,19 @@ namespace
            || state == SaveState::SessionOnly;
   }
 
-  void BindAppearanceDefaults(ActionSetting& action, ChoiceSetting& labels, ChoiceSetting& strip,
+  void BindAppearanceDefaults(ActionSetting& action, ChoiceSetting& labels, ChoiceSetting& pips, ChoiceSetting& strip,
                               BooleanSetting& rounded)
   {
     auto& tags           = labels.state();
+    auto& widths         = pips.state();
     auto& line           = strip.state();
     action.prepare_reset = [&] {
       // Explicit resets must also persist defaults previously applied only for this session.
-      const auto types = PrepareReset(tags), timer = PrepareReset(line), corners = PrepareReset(rounded);
-      return PreparedSettingAction{[=] { return types.current() && timer.current() && corners.current(); },
-                                   [=] { return types.apply() && timer.apply() && corners.apply(); }};
+      const auto types = PrepareReset(tags), bars = PrepareReset(widths);
+      const auto timer = PrepareReset(line), corners = PrepareReset(rounded);
+      return PreparedSettingAction{
+          [=] { return types.current() && bars.current() && timer.current() && corners.current(); },
+          [=] { return types.apply() && bars.apply() && timer.apply() && corners.apply(); }};
     };
     action.reset = [prepare = action.prepare_reset] {
       auto plan = prepare();
@@ -571,12 +574,13 @@ namespace
           setting.RetrySave(setting.Observe());
       };
       retry(tags);
+      retry(widths);
       retry(line);
       retry(rounded);
     };
     action.save_status = [&] {
       SaveStatus result;
-      for (const auto status : {tags.save_status(), line.save_status(), rounded.save_status()}) {
+      for (const auto status : {tags.save_status(), widths.save_status(), line.save_status(), rounded.save_status()}) {
         if (NeedsAppearanceRetry(status.state))
           return status;
         if (status.state == SaveState::Pending || result.state == SaveState::None)
@@ -586,48 +590,52 @@ namespace
     };
     action.status        = [read = action.save_status] { return std::string(SaveStatusText(read())); };
     action.default_label = [&] {
-      return labels.SelectionLabel(*tags.default_value()) + ", " + strip.SelectionLabel(*line.default_value())
+      return labels.SelectionLabel(*tags.default_value()) + ", " + pips.SelectionLabel(*widths.default_value())
+             + " pips, " + strip.SelectionLabel(*line.default_value())
              + (*rounded.default_value() ? ", rounded corners" : ", square corners");
     };
   }
 
   void BindTrackerAppearance(ActionSetting& action, ChoiceSetting& style, ChoiceSetting& skin, ChoiceSetting& labels,
                              ValueSetting<int>& opacity, BooleanSetting& border, BooleanSetting& artwork,
-                             ChoiceSetting& strip, BooleanSetting& rounded)
+                             ChoiceSetting& strip, BooleanSetting& rounded, ChoiceSetting& pips)
   {
-    BindAppearanceDefaults(action, labels, strip, rounded);
+    BindAppearanceDefaults(action, labels, pips, strip, rounded);
     action.make_text_entry = [&]() -> std::optional<TextEntryRequest> {
       if (!NativePreviewAvailable())
         return {};
       const auto                  visit      = native::CurrentPageVisit();
       const auto                  generation = Config::ActivationGeneration();
       const AppearanceField<int>  layout{style.state()}, palette{skin.state()}, tags{labels.state()}, alpha{opacity};
-      const AppearanceField<int>  timer{strip.state()};
+      const AppearanceField<int>  timer{strip.state()}, widths{pips.state()};
       const AppearanceField<bool> frame{border}, art{artwork}, corners{rounded};
       const auto                  current = [=] {
         return native::IsPageVisitCurrent(visit) && generation == Config::ActivationGeneration() && layout.Current()
                && palette.Current() && tags.Current() && alpha.Current() && frame.Current() && art.Current()
-               && timer.Current() && corners.Current();
+               && timer.Current() && corners.Current() && widths.Current();
       };
       if (!current())
         return {};
       auto draft = std::make_shared<TrackerAppearance>(
           static_cast<EventTrackerStyle>(layout.Value()), static_cast<EventTrackerSkin>(palette.Value()),
           static_cast<EventTrackerLabels>(tags.Value()), alpha.Value(), frame.Value(), art.Value(),
-          static_cast<EventTrackerStrip>(timer.Value()), corners.Value());
+          static_cast<EventTrackerStrip>(timer.Value()), corners.Value(),
+          static_cast<EventTrackerPips>(widths.Value()));
       auto open = std::make_shared<bool>(true);
       return TextEntryRequest{
           .title = action.label,
           .commit =
-              [=, &style, &skin, &labels, &strip](std::string_view) {
+              [=, &style, &skin, &labels, &strip, &pips](std::string_view) {
                 if (!*open || !current() || size_t(draft->style) >= style.labels().size()
                     || size_t(draft->skin) >= skin.labels().size() || size_t(draft->labels) >= labels.labels().size()
-                    || size_t(draft->strip) >= strip.labels().size() || draft->opacity < 0 || draft->opacity > 100)
+                    || size_t(draft->strip) >= strip.labels().size() || size_t(draft->pips) >= pips.labels().size()
+                    || draft->opacity < 0 || draft->opacity > 100)
                   return false;
                 *open = false;
                 return layout.Apply(int(draft->style)) && palette.Apply(int(draft->skin))
                        && tags.Apply(int(draft->labels)) && alpha.Apply(draft->opacity) && frame.Apply(draft->border)
-                       && art.Apply(draft->artwork) && timer.Apply(int(draft->strip)) && corners.Apply(draft->rounded);
+                       && art.Apply(draft->artwork) && timer.Apply(int(draft->strip)) && corners.Apply(draft->rounded)
+                       && widths.Apply(int(draft->pips));
               },
           .cancel         = [open] { *open = false; },
           .native_dialog  = true,
@@ -1027,7 +1035,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
           "Ctrl-click (Command-click on Mac) to see the description and progress. Starting another task replaces it. "
           "Browsing tasks and clearing saved follows leave this automatic row alone.",
           {}, UnavailableReason::Retry, tracker_off);
-  // The appearance action owns labels, the countdown strip and corners. Keep other controls directly available.
+  // The appearance action owns labels, pips, the countdown strip and corners. Keep other controls directly available.
   auto& tracker_labels = Choice(
       catalog, nullptr, "ui", "event_tracker_labels", "Tracker appearance", int(Defaults().ui.event_tracker_labels),
       [] { return int(Config::Get().ui.event_tracker_labels); },
@@ -1036,11 +1044,21 @@ void RegisterConfigSettings(PageCatalog& catalog)
         return true;
       },
       Owner("EventTracker", true), Timing::Live,
-      "Preview the tracker with sample events. Grouped and Cards support text, badge and stripe labels with any skin. "
-      "Cards can show a Line or Band (ui.event_tracker_strip) with Rounded or Square corners "
-      "(ui.event_tracker_rounded). "
-      "Use default resets labels, strip and corners.",
+      "Preview sample events. On Layout, choose Text, Badge or Stripe labels for Grouped and Cards. "
+      "Cards offers Equal milestone pips or Proportional pips scaled by the extra points needed for each step "
+      "(ui.event_tracker_pips). Choose a Line or Band (ui.event_tracker_strip) and Rounded or Square corners "
+      "(ui.event_tracker_rounded). Use default resets labels, pips, strip and corners.",
       {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
+  auto& tracker_pips = Choice(
+      catalog, nullptr, "ui", "event_tracker_pips", "Milestone pips", int(Defaults().ui.event_tracker_pips),
+      [] { return int(Config::Get().ui.event_tracker_pips); },
+      [](int value) {
+        Config::Get().ui.event_tracker_pips = static_cast<EventTrackerPips>(value);
+        return true;
+      },
+      Owner("EventTracker", true), Timing::Live,
+      "In Cards, size each pip equally or by the points needed for that step.", {"Equal", "Proportional"},
+      {"equal", "proportional"}, tracker_off);
   auto& tracker_strip = Choice(
       catalog, nullptr, "ui", "event_tracker_strip", "Countdown strip", int(Defaults().ui.event_tracker_strip),
       [] { return int(Config::Get().ui.event_tracker_strip); },
@@ -1112,7 +1130,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Text stays at full brightness.",
       "%", 0, 100, 100, 1, {}, {}, "", 0, tracker_off);
   BindTrackerAppearance(appearance, tracker_style, tracker_skin, tracker_labels, tracker_opacity, tracker_border,
-                        tracker_artwork, tracker_strip, tracker_rounded);
+                        tracker_artwork, tracker_strip, tracker_rounded, tracker_pips);
   const auto tracker_sort_off = []() -> std::string_view {
     if (auto reason = tracker_off(); !reason.empty())
       return reason;

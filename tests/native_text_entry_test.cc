@@ -166,6 +166,32 @@ int main()
             && !KeepTextEntryOnBlur(appearance, TextEntryStage::Active),
         "ordinary text editors still cancel on focus loss");
   appearance.tracker = std::make_shared<TrackerAppearance>();
+  {
+    TrackerControls controls;
+    auto&           draft = *appearance.tracker;
+    draft.style           = EventTrackerStyle::kGrouped;
+    draft.skin            = EventTrackerSkin::kPhD;
+    Check(controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kCards
+              && draft.pips == EventTrackerPips::kEqual,
+          "Cards is one step from Grouped and starts with equal pips");
+    draft.pips = EventTrackerPips::kProportional;
+    Check(controls.Navigate(draft, "Panel") && controls.panel && controls.Navigate(draft, "SkinNext")
+              && draft.skin == EventTrackerSkin::kDefault && controls.Navigate(draft, "SkinPrev")
+              && draft.skin == EventTrackerSkin::kPhD,
+          "skin arrows wrap on the Panel tab");
+    Check(controls.Navigate(draft, "Style") && controls.Navigate(draft, "Grouped") && !controls.Dismiss()
+              && draft.style == EventTrackerStyle::kGrouped && controls.Navigate(draft, "StyleNext")
+              && controls.Navigate(draft, "Layout") && !controls.panel && draft.pips == EventTrackerPips::kProportional,
+          "switching tabs and styles keeps the Cards preference");
+    Check(controls.Navigate(draft, "Skin") && controls.Dismiss() && !controls.Dismiss()
+              && !controls.Navigate(draft, "MJ_Hat") && draft.skin == EventTrackerSkin::kPhD,
+          "Escape dismisses only an open picker and hidden options cannot change the draft");
+    Check(controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kCompact
+              && controls.Navigate(draft, "StylePrev") && draft.style == EventTrackerStyle::kCards
+              && controls.Navigate(draft, "Skin") && controls.Navigate(draft, "MJ_Hat")
+              && draft.skin == EventTrackerSkin::kMjHat,
+          "both pickers allow direct choice and wraparound");
+  }
   Check(KeepTextEntryOnBlur(appearance, TextEntryStage::Opening),
         "a screenshot during native dialog loading does not abandon the tracker preview");
   ShortcutCaptureGuard capture;

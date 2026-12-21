@@ -237,6 +237,61 @@ static void CheckPipProgress()
   assert(!PipFill(ArrangePip(count, 2, 3), next->milestone_span, next->points_to_next).width);
 }
 
+static void CheckProportionalPips()
+{
+  using namespace event_tracker;
+  using event_milestones::Measure;
+  using event_milestones::Spans;
+  using enum EventTrackerPips;
+  // A wider numeric row sets the column width. The bar still ends flush with that column's right edge.
+  constexpr Cell    count{64, 26, 164, 20};
+  constexpr int64_t tiers[] = {1000, 500, 100};
+  constexpr Spans   costs{100, 400, 500};
+  const auto        close = [](float a, float b) { return std::abs(a - b) < 0.001f; };
+  for (int points : {0, 50, 100, 300, 500, 999, 1000, 1100}) {
+    const auto score = Measure(tiers, points);
+    assert(score && score->milestone_spans == costs);
+    const auto pips  = CardPips(false, score->reached, score->total, score->milestone_span);
+    const auto cells = ArrangePips(count, pips, kProportional, score->milestone_spans);
+    assert(close(cells[0].width, 5.4f) && close(cells[1].width, 21.6f) && close(cells[2].width, 27.f));
+    assert(cells[0].x == count.x + count.width - kPipWidth && !cells[3].width);
+    assert(close(cells[0].x + cells[0].width + kPipGap, cells[1].x));
+    assert(close(cells[1].x + cells[1].width + kPipGap, cells[2].x));
+    assert(close(cells[2].x + cells[2].width, count.x + count.width));
+    const auto fill     = PipFill(cells[pips.earned], pips.span, score->points_to_next);
+    const auto expected = points == 50 ? 2.7f : points == 300 ? 10.8f : points == 999 ? 26.f : 0.f;
+    assert(close(fill.width, expected));
+  }
+
+  constexpr auto active = CardPips(false, 1, 3, 400);
+  const auto     equal  = ArrangePips(count, active, kEqual, costs);
+  for (Spans spans : {Spans{}, Spans{1, 400, 599}, Spans{100, 400, 0}, Spans{100, 400, -1}, Spans{100, 401, 500},
+                      Spans{100, 400, 500, 1}, Spans{INT64_MAX, 400, 500}}) {
+    const auto cells = ArrangePips(count, active, kProportional, spans);
+    for (int i = 0; i < active.count; ++i)
+      assert(cells[i].width == 18 && cells[i].x == equal[i].x && cells[i].width == equal[i].width);
+  }
+  static_assert(ArrangePips(count, CardPips(true, 3, 4), kProportional, costs)[0].width == kPipWidth);
+  static_assert(ArrangePips(count, CardPips(false, 0, 1, 12), kProportional, {12})[0].width == kPipWidth);
+  // Exactly three units remains legible. Compute the scale without multiplying large costs in integer space.
+  static_assert(ArrangePips(count, CardPips(false, 0, 2, 1), kProportional, {1, 18})[0].width == 3);
+  constexpr int64_t large[] = {INT64_MAX, INT64_MAX / 3};
+  const auto        huge    = Measure(large, 0);
+  assert(
+      huge
+      && close(ArrangePips(count, CardPips(false, 0, 2, huge->milestone_span), kProportional, huge->milestone_spans)[0]
+                   .width,
+               19));
+  constexpr int64_t long_series[] = {700, 600, 500, 400, 300, 200, 100};
+  const auto        numeric       = Measure(long_series, 250);
+  assert(numeric && numeric->reached == 2 && numeric->total == 7 && numeric->points_to_next == 50
+         && numeric->milestone_spans == Spans{} && !CardPips(false, numeric->reached, numeric->total).count);
+  using Targets = std::array<int64_t, 3>;
+  for (const auto& invalid :
+       {Targets{500, 100, 100}, Targets{500, 100, 0}, Targets{100, 500, 100}, Targets{500, 100, -1}})
+    assert(!Measure(invalid, 1000));
+}
+
 static void CheckTrackerLayouts(int32_t daily_target)
 {
   using namespace event_tracker;
@@ -844,6 +899,7 @@ int main()
   CheckGroupedTracker();
   CheckTrackerBackground();
   CheckPipProgress();
+  CheckProportionalPips();
   CheckEventTimers();
   CheckLastSeen();
   CheckRowShortcuts();
@@ -1163,11 +1219,26 @@ int main()
 
   auto timed              = sms;
   timed.end               = 300;
-  timed.standing          = {1, 3, 200, 400};
+  timed.standing          = {1, 3, 200, 400, {100, 400, 500}};
   timed.deadlines.scoring = now + 1s + 1ms;
   const auto row          = timed.Row();
   assert(row.end == timed.end && row.progress == timed.progress && row.reached == 1 && row.total == 3
-         && row.points_to_next == 200 && row.milestone_span == 400);
+         && row.points_to_next == 200 && row.milestone_span == 400
+         && row.milestone_spans == timed.standing.milestone_spans);
+  {
+    // Costs can change without affecting the active tier or score. Invalidate cached geometry in that case.
+    auto copy                     = timed;
+    copy.standing.milestone_spans = {200, 400, 400};
+    const HudRow original{row, timed.id, timed.start}, revised{copy.Row(), copy.id, copy.start};
+    assert(revised != original && revised.SameEvent(original));
+    Preview drawer;
+    drawer.Include(copy);
+    drawer.Include(timed);
+    drawer.Include(copy);
+    drawer.Finish();
+    assert(drawer.items.size() == 1 && drawer.items[0].Row().milestone_spans == event_milestones::Spans{});
+    assert(drawer.items[0].Row().milestone_span == 400);
+  }
   {
     auto copy                    = timed;
     copy.standing.milestone_span = 500;
@@ -1190,7 +1261,7 @@ int main()
 
   // Even without a separate expiry, Ready keeps the scoring timer until scoring ends.
   timed.complete   = true;
-  timed.standing   = {3, 3, 0};
+  timed.standing   = {3, 3, 0, 0, row.milestone_spans};
   timed.progress   = "Ready to Claim";
   timed.reward     = FinalReward::Ready;
   const auto ready = timed.Row();
@@ -1220,6 +1291,7 @@ int main()
     uncertain.Reconcile(live, timed.start, timed.end, now + 3s, true);
     assert(uncertain.reward == FinalReward::Ready && uncertain.standing.reached == 3
            && !uncertain.standing.milestone_span && uncertain.deadlines.expiry == later.schedule_expiry);
+    assert(uncertain.standing.milestone_spans == row.milestone_spans);
     Observation collected{timed.standing, FinalReward::Claimed, {}};
     collected.Reconcile(live, timed.start, timed.end, now + 4s, true);
     assert(collected.reward == FinalReward::Claimed && !collected.deadlines.VisibleUntil(collected.reward));

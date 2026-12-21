@@ -1,6 +1,9 @@
 #pragma once
 
+#include "event_milestones.h"
+
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -8,17 +11,18 @@ enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards };
 enum class EventTrackerSkin { kDefault, kMjHat, kPhD };
 enum class EventTrackerLabels { kText, kBadge, kStripe };
 enum class EventTrackerStrip { kLine, kBand };
+enum class EventTrackerPips { kEqual, kProportional };
 
 namespace event_tracker
 {
 // The drawer's right edge includes the arrow. Stay under the tiles in the same canvas units.
 inline constexpr float   kWidth = 342, kDrawerInset = 46, kFooterHeight = 38, kPadding = 4;
 inline constexpr float   kGroupClock = 24, kGroupTitleX = 64, kGroupGap = 10;
-inline constexpr float   kCardGap = 6, kCardClock = 20, kPipWidth = 60;
+inline constexpr float   kCardGap = 6, kCardClock = 20, kPipWidth = 60, kPipGap = 3;
 inline constexpr int32_t kCardRadius = 9, kCardCap = kCardRadius + 1, kCardTabWidth = 78;
 inline constexpr int32_t kBandGap = 3, kBandInset = kCardCap + kBandGap;
 inline constexpr int32_t kPanelPixels = static_cast<int32_t>(kWidth), kPanelSampleHeight = 2 * kCardCap + 2;
-inline constexpr int32_t kMaxPips = 6;
+inline constexpr int32_t kMaxPips = event_milestones::Spans{}.size();
 
 constexpr bool IsGrouped(EventTrackerStyle style)
 { return style == EventTrackerStyle::kGrouped || style == EventTrackerStyle::kCards; }
@@ -56,9 +60,49 @@ constexpr Cell ArrangePip(Cell count, int32_t index, int32_t total)
 {
   if (index < 0 || index >= total || total > kMaxPips)
     return {};
-  constexpr float gap   = 3;
-  const float     pitch = (kPipWidth + gap) / total;
-  return {count.x + count.width - (total - index) * pitch + gap, count.y + (count.height - 9) / 2, pitch - gap, 9};
+  const float pitch = (kPipWidth + kPipGap) / total;
+  return {count.x + count.width - (total - index) * pitch + kPipGap, count.y + (count.height - 9) / 2, pitch - kPipGap,
+          9};
+}
+
+// Reserve the gaps first. If a tier cannot show a partial fill with a visible remainder, use equal widths for the row.
+constexpr double PipScale(PipProgress progress, const event_milestones::Spans& spans)
+{
+  if (progress.count < 2 || progress.count > kMaxPips || progress.earned < 0 || progress.earned > progress.count)
+    return 0;
+  if (progress.span != (progress.earned < progress.count ? spans[progress.earned] : 0))
+    return 0;
+  int64_t total = 0, smallest = INT64_MAX;
+  for (int32_t i = 0; i < kMaxPips; ++i) {
+    if (i >= progress.count) {
+      if (spans[i])
+        return 0;
+      continue;
+    }
+    if (spans[i] <= 0 || spans[i] > INT64_MAX - total)
+      return 0;
+    total += spans[i];
+    smallest = std::min(smallest, spans[i]);
+  }
+  const double width = kPipWidth - (progress.count - 1) * kPipGap;
+  return width * smallest >= 3.0 * total ? width / total : 0;
+}
+
+constexpr std::array<Cell, kMaxPips> ArrangePips(Cell count, PipProgress progress, EventTrackerPips mode,
+                                                 const event_milestones::Spans& spans)
+{
+  std::array<Cell, kMaxPips> cells{};
+  const auto                 scale    = mode == EventTrackerPips::kProportional ? PipScale(progress, spans) : 0;
+  int64_t                    previous = 0;
+  for (int32_t i = 0; i < kMaxPips; ++i) {
+    cells[i] = ArrangePip(count, i, progress.count);
+    if (scale && i < progress.count) {
+      cells[i].x     = count.x + count.width - kPipWidth + i * kPipGap + static_cast<float>(previous * scale);
+      cells[i].width = static_cast<float>(spans[i] * scale);
+      previous += spans[i];
+    }
+  }
+  return cells;
 }
 
 // Completed segments are colored separately. Leave a visible gap until the next threshold is earned.

@@ -110,6 +110,7 @@ struct MapRow {
   std::optional<Clock::time_point> scoring_deadline{}, schedule_expiry{};
   int64_t                          details_id = 0; // Signed native EventId for this row's shortcuts. Never persisted.
   int64_t                          milestone_span = 0;
+  event_milestones::Spans          milestone_spans{};
   bool                             operator==(const MapRow&) const = default;
 };
 
@@ -127,7 +128,8 @@ inline MapRow MakeRow(std::string title, std::string_view type, std::string prog
           deadlines.scoring,
           deadlines.expiry,
           details_id,
-          standing.milestone_span};
+          standing.milestone_span,
+          standing.milestone_spans};
 }
 
 enum class TimerKind { None, Scoring, Reset };
@@ -379,6 +381,7 @@ struct Observation {
     round.row.total            = standing.total;
     round.row.points_to_next   = standing.points_to_next;
     round.row.milestone_span   = standing.milestone_span;
+    round.row.milestone_spans  = standing.milestone_spans;
     return collected;
   }
 
@@ -393,7 +396,7 @@ struct Observation {
     if (row.reward == FinalReward::Claimed
         || (row.reward == FinalReward::Ready && (reward == FinalReward::Unknown || reward == FinalReward::Pending))) {
       reward   = row.reward;
-      standing = {row.reached, row.total, row.points_to_next, row.milestone_span};
+      standing = {row.reached, row.total, row.points_to_next, row.milestone_span, row.milestone_spans};
     }
   }
 };
@@ -716,8 +719,13 @@ struct Preview {
     } else if (!other->SameRound(item) || other->complete != item.complete || other->title != item.title
                || other->progress != item.progress || other->end != item.end || other->reward != item.reward)
       other->start = 0; // Conflicting observations of the same persistent key. Suppress both.
-    else if (other->standing.milestone_span != item.standing.milestone_span)
-      other->standing.milestone_span = 0; // Identical text but ambiguous progress within the current tier.
+    else {
+      // Identical progress text can hide conflicting tier costs. Keep the fill only if its own span is known.
+      if (other->standing.milestone_span != item.standing.milestone_span)
+        other->standing.milestone_span = 0;
+      if (other->standing.milestone_spans != item.standing.milestone_spans)
+        other->standing.milestone_spans = {};
+    }
   }
 
   void Finish()
