@@ -189,7 +189,8 @@ int                              ui_scale_scroller_scans = 0, ui_scale_position_
 Il2CppObject                     ui_scale_sections{};
 int                              ui_scale_section_reads = 0;
 Il2CppObject                     ui_scale_navigation_sections{};
-int                              ui_scale_navigation_reads = 0;
+int                              ui_scale_navigation_reads  = 0;
+int                              ui_scale_canvas_name_reads = 0;
 UiScaleNavigationOverlayObject   ui_scale_entity_overlay{};
 SectionID                        ui_scale_section          = SectionID::Navigation_System;
 bool                             ui_scale_section_changing = false;
@@ -287,7 +288,10 @@ unity::GameObject* UiScaleTransformObjectOwner(unity::Transform* transform, cons
 unity::Transform* UiScaleCanvasTransform(unity::Component* canvas, const MethodInfo*)
 { return reinterpret_cast<UiScaleCanvasObject*>(canvas)->transform; }
 Il2CppString* UiScaleCanvasName(CanvasController* canvas, const MethodInfo*)
-{ return reinterpret_cast<UiScaleCanvasObject*>(canvas)->name; }
+{
+  ++ui_scale_canvas_name_reads;
+  return reinterpret_cast<UiScaleCanvasObject*>(canvas)->name;
+}
 int32_t UiScaleCanvasId(CanvasController* canvas, const MethodInfo*)
 { return reinterpret_cast<UiScaleCanvasObject*>(canvas)->instance_id; }
 bool UiScaleCanvasVisible(CanvasController* canvas, const MethodInfo*)
@@ -1669,9 +1673,23 @@ void UiScaleNativeCases(std::string_view mode)
             "a hidden ordinary menu is not refreshed with the navigation overlay");
 
     const auto overlay_writes = overlay_rect.transform.writes + overlay_rect.delta_writes;
+    const auto name_reads     = ui_scale_canvas_name_reads;
     RefreshCanvasUiScales();
     Require(overlay_rect.transform.writes + overlay_rect.delta_writes == overlay_writes,
             "the navigation overlay keeps its geometry on later refreshes");
+    Require(ui_scale_canvas_name_reads == name_reads, "an unchanged navigation overlay skips managed name reads");
+    if (!matching_scales) {
+      overlay_rect.parent = reinterpret_cast<unity::Transform*>(&hidden_menu_rect);
+      RefreshCanvasUiScales();
+      Require(
+          ui_scale_canvases.back().owner.Get() == &overlay.header
+              && UiScaleNear(overlay_rect.transform.scale.x * hidden_menu_rect.transform.scale.x, 1.0f),
+          "reparenting without Show keeps a navigation overlay after its scaled parent and cancels inherited scale");
+      overlay_rect.parent = reinterpret_cast<unity::Transform*>(&frame);
+      RefreshCanvasUiScales();
+      Require(UiScaleNear(overlay_rect.transform.scale, {1, 1, 1}) && UiScaleNear(overlay_rect.delta, {-10, -20}),
+              "leaving a scaled parent restores the navigation overlay without a new Show");
+    }
 
     ui_scale_entity_overlay.controller = nullptr;
     ResetUiScaleState();

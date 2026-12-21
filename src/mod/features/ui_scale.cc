@@ -574,7 +574,7 @@ void ApplyCanvasUiScale(CanvasUiScaleState& state, bool allow_hidden = false)
   float inherited = 1.0f;
   for (auto* ancestor = parent; ancestor; ancestor = ancestor->parent())
     for (const auto& other : ui_scale_canvases)
-      if (&other != &state && other.transform.Get() == ancestor)
+      if (&other != &state && other.ratio != 1.0f && other.transform.Get() == ancestor)
         inherited *= other.ratio;
   float desired = state.hud ? ui_scale_hud_factor : ui_scale_menu_factor;
   if (state.side_chat) {
@@ -644,36 +644,40 @@ void RetireUiScaleCanvases()
 
 void TrackCanvasUiScale(CanvasController* canvas, bool navigation_overlay = false)
 {
-  const auto name      = il2cpp::ToUtf8(canvas->name());
-  auto*      transform = canvas->transform();
-  auto*      rect      = transform ? transform->As<unity::RectTransform>() : nullptr;
-  const auto found     = std::ranges::find_if(
-      ui_scale_canvases, [canvas](const CanvasUiScaleState& state) { return state.owner.Get() == canvas; });
+  const auto find_owner = [canvas] {
+    return std::ranges::find_if(ui_scale_canvases,
+                                [canvas](const CanvasUiScaleState& state) { return state.owner.Get() == canvas; });
+  };
+  auto* transform = canvas->transform();
+  auto* rect      = transform ? transform->As<unity::RectTransform>() : nullptr;
   if (!rect) {
-    if (found != ui_scale_canvases.end())
+    if (const auto found = find_owner(); found != ui_scale_canvases.end())
       ui_scale_canvases.erase(found);
     return;
   }
   const bool hud   = navigation_overlay || IsHudScaleCanvas(canvas, rect);
-  int32_t depth = 0;
+  int32_t    depth = 0;
   for (auto* parent = rect->parent(); parent; parent = parent->parent())
     ++depth;
-  if (found == ui_scale_canvases.end() || found->transform.Get() != transform) {
+  if (const auto found = find_owner(); found != ui_scale_canvases.end() && found->transform.Get() == transform) {
+    found->hud = hud;
+    if (found->depth == depth)
+      return;
+    found->depth = depth;
+  } else {
     CanvasUiScaleState state;
     state.owner     = il2cpp::GcHandle::Weak(canvas);
     state.transform = il2cpp::GcHandle::Weak(transform);
     state.hud       = hud;
-    state.side_chat = name == "MainChatScreen_Canvas";
+    state.side_chat = il2cpp::ToUtf8(canvas->name()) == "MainChatScreen_Canvas";
     state.depth     = depth;
-    if (state.owner && state.transform) {
-      if (found == ui_scale_canvases.end())
-        ui_scale_canvases.push_back(std::move(state));
-      else
-        *found = std::move(state);
-    }
-  } else {
-    found->hud   = hud;
-    found->depth = depth;
+    if (!state.owner || !state.transform)
+      return;
+    // The managed name getter can reenter tracking. Look up the owner again after that call.
+    if (const auto entry = find_owner(); entry != ui_scale_canvases.end())
+      *entry = std::move(state);
+    else
+      ui_scale_canvases.push_back(std::move(state));
   }
   std::ranges::stable_sort(ui_scale_canvases, {}, &CanvasUiScaleState::depth);
 }
