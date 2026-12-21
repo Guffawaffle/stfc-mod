@@ -22,6 +22,7 @@ inline constexpr float   kCardGap = 6, kCardClock = 20, kPipWidth = 60, kPipGap 
 inline constexpr int32_t kCardRadius = 9, kCardCap = kCardRadius + 1, kCardTabWidth = 78;
 inline constexpr int32_t kBandGap = 3, kBandInset = kCardCap + kBandGap;
 inline constexpr int32_t kTimerFontSize = 16, kPhDClockX = static_cast<int32_t>(kWidth) - kBandInset - kCardTabWidth;
+inline constexpr int32_t kPhDBandInset = (static_cast<int32_t>(kCardClock) - kTimerFontSize) / 2;
 inline constexpr int32_t kPanelPixels = static_cast<int32_t>(kWidth), kPanelSampleHeight = 2 * kCardCap + 2;
 inline constexpr int32_t kMaxPips = event_milestones::Spans{}.size();
 
@@ -124,6 +125,11 @@ constexpr int32_t TabWidth(EventTrackerStrip strip)
 constexpr Cell CardTab(Cell clock, EventTrackerStrip strip)
 { return clock.height ? Cell{0, clock.y, static_cast<float>(TabWidth(strip)), clock.height} : Cell{}; }
 
+// The game font centers its line box with the digits slightly above center.
+// Offset only the label, leaving the band and the row hit area in place.
+constexpr Cell PhDBandLabel(Cell clock)
+{ return clock.height ? Cell{kPhDClockX, clock.y + 2, clock.width, clock.height} : Cell{}; }
+
 constexpr Cell CardRule(Cell clock, EventTrackerStrip strip = EventTrackerStrip::kLine)
 {
   if (!clock.height)
@@ -158,13 +164,19 @@ struct GroupLines {
   Cell divider, rail, upper_left, upper_right, lower_left, lower_right;
 };
 
-constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false, float stripe_gap = 0)
+constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false,
+                        EventTrackerSkin  skin  = EventTrackerSkin::kDefault,
+                        EventTrackerStrip strip = EventTrackerStrip::kLine)
 {
   if (first && last && !stripe)
     return {};
-  const float start  = first ? cells.type.y + cells.type.height + (stripe ? stripe_gap : 2) : 0;
-  const float bottom = cells.timer.height ? cells.timer.y : cells.height;
-  const float end    = last ? bottom - 6 : cells.height;
+  const bool  phd_stripe = stripe && skin == EventTrackerSkin::kPhD;
+  const float gap        = !stripe ? 2 : phd_stripe ? kBandGap : 0;
+  const float start      = first ? cells.type.y + cells.type.height + gap : 0;
+  const float bottom     = cells.timer.height ? cells.timer.y : cells.height;
+  // Measure to the first painted pixel, not the top of the padded texture.
+  const bool  band = phd_stripe && strip == EventTrackerStrip::kBand && cells.timer.height;
+  const float end  = last ? bottom - (band ? kBandGap - kPhDBandInset : 6) : cells.height;
   if (stripe) {
     constexpr auto edge = ArrangeGroupTag(EventTrackerLabels::kStripe).edge;
     return {edge.x, start, edge.width, end - start};

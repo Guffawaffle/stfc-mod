@@ -47,18 +47,20 @@ template <typename Color> std::vector<uint8_t> BackgroundPixels(Color fill, Colo
   return pixels;
 }
 
-// Leave the timer slot transparent. The text alone changes color when time is short.
+// Paint the timer on the same baseline as the bar. Only the text changes color for urgency.
 inline std::vector<uint8_t> PhDBandPixels(bool rounded)
 {
-  constexpr int        height = static_cast<int>(kCardClock), inset = (height - kTimerFontSize) / 2;
+  constexpr int        height = static_cast<int>(kCardClock), inset = kPhDBandInset;
   std::vector<uint8_t> pixels(kPanelPixels * height * 4);
   for (int y = inset; y < height - inset; ++y) {
     for (int x = 0; x < kPanelPixels; ++x) {
-      const int  edge = std::min(x, kPanelPixels - 1 - x);
-      const bool cap  = edge < kCardCap;
-      if (!cap && (x < kBandInset || x >= kPhDClockX - kBandGap))
+      const int  edge  = std::min(x, kPanelPixels - 1 - x);
+      const bool cap   = edge < kCardCap;
+      const bool clock = x >= kPhDClockX && x < kPhDClockX + kCardTabWidth;
+      const bool bar   = x >= kBandInset && x < kPhDClockX - kBandGap;
+      if (!cap && !bar && !clock)
         continue;
-      const auto rgb = !cap ? 0x30533F : x < kCardCap ? 0x568369 : 0xFF9900;
+      const auto rgb = bar ? 0x30533F : clock ? 0x203D30 : x < kCardCap ? 0x568369 : 0xFF9900;
       const int  i   = (y * kPanelPixels + x) * 4;
       pixels[i]      = rgb >> 16;
       pixels[i + 1]  = (rgb >> 8) & 255;

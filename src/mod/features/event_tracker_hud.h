@@ -654,9 +654,9 @@ private:
   {
     const auto& group = line.group;
     if (style_ == Style::kCards) {
-      const auto rail  = TypeRail(cells, group.first, group.last, labels_ == EventTrackerLabels::kStripe,
-                                  skin_ == EventTrackerSkin::kPhD ? kBandGap : 0);
       const Cell clock = line.time.empty() ? Cell{} : cells.timer;
+      const auto rail  = TypeRail(cells, group.first, group.last, labels_ == EventTrackerLabels::kStripe, skin_,
+                                  clock.height ? strip_ : EventTrackerStrip::kLine);
       if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, CardTab(clock, strip_))
           || (!PhDBand() && !PlaceMark(line.card.rule, CardRule(clock, strip_))))
         return false;
@@ -742,16 +742,15 @@ private:
       const auto  single = Arrange(style_, false, ready, target, line.group.timer, group_count, strip_);
       const auto  tall   = Arrange(style_, true, ready, target, line.group.timer, group_count, strip_);
       remaining -= single.height;
-      const bool wrap  = line.wrap && offset + tall.height + remaining + footer + kPadding <= available_;
-      auto       cells = wrap ? tall : single;
-      if (PhDBand() && cells.timer.width)
-        cells.timer.x = kPhDClockX;
+      const bool wrap      = line.wrap && offset + tall.height + remaining + footer + kPadding <= available_;
+      const auto cells     = wrap ? tall : single;
+      const auto timer     = PhDBand() ? PhDBandLabel(cells.timer) : cells.timer;
       const auto type      = IsGrouped(style_) ? ArrangeGroupTag(labels_).text : cells.type;
       auto*      object    = line.object.Get<unity::GameObject>();
       auto*      transform = unity::Alive(object) ? object->transform() : nullptr;
       auto*      row       = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
       if (!row || !line.type.Place(type) || !line.title.Place(cells.title) || !line.count.Place(cells.count)
-          || !line.points.Place(cells.points) || !line.timer.Place(cells.timer))
+          || !line.points.Place(cells.points) || !line.timer.Place(timer))
         return false;
       if (style_ == Style::kDetailed) {
         auto* badge = line.badge.Get<unity::RectTransform>();
