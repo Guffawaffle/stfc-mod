@@ -864,18 +864,42 @@ template <class Widget, class Original> void RenderValue(Widget* widget, Origina
     return;
   auto  label_root = il2cpp::GcHandle::Strong(view->label.Get());
   auto* label      = label_root.template Get<TextLocalizer>();
-  view->label_text = view->state->presentation_label();
-  PrefixSettingsSearchLocation(view->label_text, context_root.template Get<SettingsOptionContext>(), view->visit);
+  auto  caption    = view->state->presentation_label();
+  PrefixSettingsSearchLocation(caption, context_root.template Get<SettingsOptionContext>(), view->visit);
+  constexpr char choice_color[] = "<color=#F1FBFF>";
   if constexpr (std::is_same_v<Widget, SettingsSelectionWidget>) {
     if (label && widget->Label() == label && ShowChoiceTint(widget, view))
-      view->label_text = "<color=#F1FBFF>" + view->label_text + "</color>";
+      caption = choice_color + caption + "</color>";
   }
-  auto label_text = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(view->label_text)));
-  if (label && label_text && SameValue(widget, view) && widget->Label() == label) {
-    view->label_applied = true; // A contained exception can still follow a native mutation.
-    if (!label->template TryCall<"OverrideLocalizedText", void(Il2CppString*)>(
-            reinterpret_cast<Il2CppString*>(label_text.Get())))
-      view->choice_tint.Restore();
+  auto label_text = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(il2cpp::NewString(caption)));
+  if (label && SameValue(widget, view) && widget->Label() == label) {
+    bool       remember = bool(label_text);
+    const bool written  = remember
+                          && label->template TryCall<"OverrideLocalizedText", void(Il2CppString*)>(
+                              reinterpret_cast<Il2CppString*>(label_text.Get()));
+    // A contained exception can precede or follow the write. Only on failure,
+    // check which override survived before restoring a bright background.
+    if constexpr (std::is_same_v<Widget, SettingsSelectionWidget>) {
+      if (!written) {
+        bool paired = false;
+        if (SameValue(widget, view) && widget->Label() == label) {
+          const auto text = label->template TryCall<"CurrentText", Il2CppString*>();
+          if (text) {
+            const auto visible = il2cpp::ToUtf8(text.value);
+            remember           = label_text && visible == caption;
+            paired = visible.starts_with(choice_color)
+                     && (remember || (view->label_applied && visible == view->label_text)) && SameValue(widget, view)
+                     && widget->Label() == label;
+          }
+        }
+        if (!paired)
+          view->choice_tint.Restore();
+      }
+    }
+    if (remember) {
+      view->label_applied = true;
+      view->label_text    = std::move(caption);
+    }
   } else {
     view->choice_tint.Restore();
   }
