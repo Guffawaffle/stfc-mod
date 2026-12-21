@@ -142,10 +142,14 @@ the image before mounting it. It checks the app's signature, notarization,
 source, build and Profiles metadata on the mounted image and again on the copy.
 Applying requires a trusted installed launcher on a writable local volume, the selected
 game to be closed, and exclusive installation admission. The whole app is
-exchanged atomically with a verified staged app. The previous app stays in a
-visible `STFC-Mod-recovery-*` folder, with atomic rollback if validation fails;
-profile data stays in its existing folders. Inspection folders retain their
-ownership identity through retirement.
+exchanged atomically with a verified staged app. Validation failure triggers
+atomic rollback. The latest verified backup lives in a visible
+`STFC-Mod-recovery-*` folder. A same-version repair keeps the last distinct
+verified rollback. After publishing the new recovery record, the launcher
+moves older verified folders linked to this launcher and game to the Trash.
+It skips unrecognized folders and the running launcher. A cleanup failure
+leaves the successful install in place. Profile data stays in its existing
+folders. Inspection folders retain their ownership identity through retirement.
 
 Unsigned/local/CI launchers may inspect packages but cannot replace themselves.
 **Cancel transfer** stops a check or download and leaves the installed app intact.

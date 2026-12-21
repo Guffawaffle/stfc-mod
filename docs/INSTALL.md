@@ -158,6 +158,9 @@ Automatic checks are optional. You choose when to download and install.
 Showing prereleases in the version list affects only that list.
 
 In **Mod**, choose a saved version to restore a verified backup.
+On Mac, **Installation details** shows the latest backup. A successful
+install or restore moves [older verified backups](UPDATE_REPAIR.md#macos)
+for this launcher to the Trash.
 Windows also creates **Recover STFC
 Mod.lnk** beside `prime.exe`: close all game sessions, open it, and restore a
 verified backup without starting the game. After a refusal, fix the reported
