@@ -1,4 +1,4 @@
-"""Measure one Actions cache after restore and before the existing bounded save."""
+"""Measure an Actions cache and request a fresh Zig build after an oversized fallback."""
 
 import hashlib
 import os
@@ -55,6 +55,8 @@ def restore_kind(env):
         return "exact hit"
     if env.get("CACHE_MATCHED") == "true":
         return "fallback hit"
+    if env.get("CACHE_REFRESH") == "true":
+        return "no restore, refreshing oversized Zig cache"
     return "no restore"
 
 
@@ -65,7 +67,8 @@ def report(env):
     try:
         size, files = measure(path)
     except OSError as exc:
-        if not limit and isinstance(exc, FileNotFoundError) and not path.exists() and restore_kind(env) == "no restore":
+        if (not limit and isinstance(exc, FileNotFoundError) and not path.exists()
+                and env.get("CACHE_EXACT") != "true" and env.get("CACHE_MATCHED") != "true"):
             size, files = 0, 0
         else:
             return f"{label} cache size unavailable ({type(exc).__name__})." + (
@@ -77,6 +80,7 @@ def report(env):
     before = env.get("CACHE_START_BYTES", "")
     change = f" ({(size - int(before)) / MIB:+,.1f} MiB)" if before.isdecimal() else ""
     eligible = 0 < size <= int(limit) * MIB
+    outputs = {"within_limit": "true"} if eligible else {}
     if env.get("GITHUB_EVENT_NAME") == "pull_request":
         decision = "Pull request, restore only"
     elif env.get("CACHE_EXACT") == "true":
@@ -85,10 +89,16 @@ def report(env):
         decision = "Eligible for save"
     elif not size:
         decision = "Empty, skipping save"
+    elif (env.get("GITHUB_EVENT_NAME") == "push" and env.get("CACHE_PROFILES") != "true"
+          and env.get("CACHE_EXACT") == "false"
+          and before.isdecimal() and int(before) > 0):
+        # actions/cache reports "false" on fallback and leaves cache-hit empty on a miss.
+        # A cold build that's too large must not force every subsequent push cold.
+        decision = "Over limit, requesting a fresh Zig cache on the next push"
+        outputs["refresh"] = "true"
     else:
         decision = "Over limit, keeping the previous archive"
-    return (f"{label} cache after build: {usage}{change}. Limit {int(limit):,} MiB. {decision}.",
-            {"within_limit": "true"} if eligible else {})
+    return f"{label} cache after build: {usage}{change}. Limit {int(limit):,} MiB. {decision}.", outputs
 
 
 if __name__ == "__main__":
@@ -97,6 +107,13 @@ if __name__ == "__main__":
             and os.environ.get("CACHE_PROFILES") != "true" and (cpu := native_cpu())):
         message += " " + cpu
     print(message)
+    if outputs.get("refresh"):
+        try:
+            with Path(".zig-cache-refresh").open("x", encoding="ascii") as marker:
+                marker.write("refresh\n")
+        except OSError:
+            print("Unable to create the Zig refresh marker. Keeping the previous archive.")
+            del outputs["refresh"]
     if outputs:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             for key, value in outputs.items():

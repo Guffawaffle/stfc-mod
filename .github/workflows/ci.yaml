@@ -243,7 +243,7 @@ jobs:
           key: ${{ steps.zig_cache.outputs.cache-key }}
           cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
           start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
-          limit-mib: "16384"
+          limit-mib: "20480"
 
   cross-win:
     needs: scope
@@ -273,7 +273,7 @@ jobs:
           key: ${{ steps.zig_cache.outputs.cache-key }}
           cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
           start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
-          limit-mib: "8192"
+          limit-mib: "10240"
 
   # The native fixtures need no SDK, so they run on Linux too, where they are cheapest.
   test-linux:
@@ -303,12 +303,14 @@ jobs:
           key: ${{ steps.zig_cache.outputs.cache-key }}
           cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
           start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
-          limit-mib: "8192"
+          limit-mib: "10240"
 
   build-mac:
     needs: scope
     if: ${{ always() }}
     name: build-mac (${{ matrix.arch }})
+    # Bound lost runners as well as a stuck compiler. Cold Intel builds also run the full native test suite.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -347,6 +349,7 @@ jobs:
         run: python3 scripts/stamp-version-hash.py "${{ github.sha }}"
       - name: Build
         if: needs.scope.outputs.mode == 'native'
+        timeout-minutes: 30
         run: |
           python3 scripts/ci-build-retry.py --prefetch -- zig build install launcher \
             -Dtarget=${{ matrix.target }} -Doptimize=ReleaseFast --summary all \
@@ -409,7 +412,30 @@ jobs:
           key: ${{ steps.zig_cache.outputs.cache-key }}
           cache-hit: ${{ steps.zig_cache.outputs.cache-hit }}
           start-bytes: ${{ steps.zig_cache.outputs.start-bytes }}
-          limit-mib: "8192"
+          limit-mib: "10240"
+
+  retain-zig-caches:
+    needs: [build-win, test-linux, build-mac, cross-win]
+    if: >-
+      !cancelled() && !failure() &&
+      github.event_name == 'push' && github.repository == 'Guffawaffle/stfc-mod' &&
+      (github.ref == 'refs/heads/play' || github.ref == 'refs/heads/main' ||
+       github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/play-dev')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Keep two Zig archives per platform after a successful save
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/retain-zig-caches.py --apply
 
   attest-win:
     name: attest-win
