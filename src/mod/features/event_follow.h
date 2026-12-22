@@ -2,6 +2,7 @@
 
 #include "event_follow_sources.h"
 #include "event_milestones.h"
+#include "solo_leaderboard.h"
 
 #include <algorithm>
 #include <chrono>
@@ -22,7 +23,7 @@
 namespace event_follow
 {
 // A pass has a participation flag too. It should never be selected just because it is solo.
-enum class Track { Milestones, Pass, PassEvent, Progression, Unknown };
+enum class Track { Milestones, Leaderboard, Pass, PassEvent, Progression, Unknown };
 
 // EventCategories.Values from the client. A failed read must not look like Standard (zero).
 inline Track EventTrack(int32_t category)
@@ -58,6 +59,8 @@ inline std::string_view TrackLabel(Track track, bool solo)
       return "BP";
     case Track::Progression:
       return "TRACK";
+    case Track::Leaderboard:
+      return "SLB";
     case Track::Milestones:
       return solo ? "SMS" : "AMS";
     default:
@@ -67,9 +70,9 @@ inline std::string_view TrackLabel(Track track, bool solo)
 
 inline std::string_view DisplayTitle(std::string_view title, std::string_view type)
 {
-  if (type != "SMS" && type != "AMS")
+  if (type != "SMS" && type != "AMS" && type != "SLB")
     return title;
-  const std::string_view suffix = type == "SMS" ? " - SMS" : " - AMS";
+  const std::string_view suffix = type == "SMS" ? " - SMS" : type == "SLB" ? " - SLB" : " - AMS";
   if (title.size() > suffix.size() && title.ends_with(suffix))
     title.remove_suffix(suffix.size());
   return title;
@@ -111,6 +114,7 @@ struct MapRow {
   int64_t                          details_id = 0; // Signed native EventId for this row's shortcuts. Never persisted.
   int64_t                          milestone_span = 0;
   event_milestones::Spans          milestone_spans{};
+  std::optional<solo_leaderboard::Placement> placement{};
   bool                             operator==(const MapRow&) const = default;
 };
 
@@ -463,8 +467,9 @@ struct HudRow : MapRow {
                       : group_type == "PASS"   ? 1
                       : group_type == "SMS"    ? 2
                       : group_type == "AMS"    ? 3
-                      : group_type == "TICKET" ? 4
-                                               : 5;
+                      : group_type == "SLB"    ? 4
+                      : group_type == "TICKET" ? 5
+                                               : 6;
     return std::tuple{group_end == 0, group_end, rank, group_type};
   }
 
@@ -491,7 +496,7 @@ struct HudRow : MapRow {
       return action != RowAction::None && details_id != 0 && details_id != -1
              && (!scoring_deadline || *scoring_deadline > now);
     if (action == RowAction::Open)
-      return details_id != 0 && (type == "SMS" || type == "AMS" || type == "BP") && scoring_deadline
+      return details_id != 0 && (type == "SMS" || type == "AMS" || type == "BP" || type == "SLB") && scoring_deadline
              && *scoring_deadline > now;
     return action == RowAction::Scoring;
   }
@@ -555,6 +560,20 @@ struct AllianceTask {
 // Build a display copy only when the inputs change or a round enters the time window.
 // The drawer and card checkboxes always operate on the full set of follows.
 struct MapView {
+  // Standings may arrive before Follow is checked. Only the native response starts the comparison clock.
+  struct Comparison {
+    int64_t                     start, end, details_id;
+    solo_leaderboard::Placement placement;
+    Clock::time_point           until;
+
+    bool Matches(const Round& event) const
+    {
+      const auto& local = event.row.placement;
+      return local && start == event.start && end == event.row.end && details_id == event.row.details_id
+             && placement.position == local->position && placement.score == local->score;
+    }
+  };
+  std::unordered_map<std::string, Comparison> comparisons;
   std::vector<HudRow>         rows;
   size_t                      timed_groups = 0;
   std::optional<AllianceTask> alliance;
@@ -564,12 +583,40 @@ struct MapView {
   void Invalidate()
   { next_change = Clock::time_point::min(); }
 
+  void ForgetComparison(const std::string& id)
+  {
+    if (comparisons.erase(id))
+      Invalidate();
+  }
+
+  void ObserveStandings(const std::string& id, int64_t start, int64_t end, int64_t details_id,
+                        solo_leaderboard::Placement placement, Clock::time_point now)
+  {
+    ForgetComparison(id);
+    if (!placement.gap || !details_id)
+      return;
+    std::erase_if(comparisons, [now](const auto& entry) { return entry.second.until <= now; });
+    comparisons.emplace(id, Comparison{start, end, details_id, placement, now + std::chrono::minutes(1)});
+    Invalidate();
+  }
+
   void ClearAllianceTask()
   {
     if (alliance) {
       alliance.reset();
       Invalidate();
     }
+  }
+
+  const Comparison* ComparisonFor(const Round& event, Clock::time_point now)
+  {
+    const auto it = comparisons.find(event.id);
+    if (it == comparisons.end())
+      return nullptr;
+    if (it->second.until > now && it->second.Matches(event))
+      return &it->second;
+    comparisons.erase(it);
+    return nullptr;
   }
 
   void Update(std::span<const Round> events, MapFilter options, Clock::time_point now)
@@ -581,6 +628,8 @@ struct MapView {
     rows.clear();
     timed_groups      = 0;
     const auto append = [&](const Round& event, int64_t details_id) {
+      // A changed score also invalidates a comparison while this row is outside the time filter.
+      const auto* comparison = event.row.placement ? ComparisonFor(event, now) : nullptr;
       if (event.expires <= now || (filter.hide_completed && event.row.reward == FinalReward::Claimed))
         return;
       if (filter.days > 0 && event.row.reward != FinalReward::Ready
@@ -594,6 +643,11 @@ struct MapView {
       next_change = std::min(next_change, event.expires);
       rows.push_back({event.row, event.id, event.start});
       rows.back().details_id = details_id;
+      if (comparison) {
+        rows.back().placement = comparison->placement;
+        rows.back().progress  = solo_leaderboard::Progress(comparison->placement);
+        next_change           = std::min(next_change, comparison->until);
+      }
       if (filter.grouped) {
         const auto deadline = event.row.type == "AT" && alliance ? alliance->deadline.value_or(0) : event.row.end;
         rows.back().Group(deadline, now);
@@ -644,20 +698,26 @@ struct Item {
   Deadlines                             deadlines{};
   bool                                  remove_only = false;
   int64_t                               details_id  = 0;
+  std::optional<solo_leaderboard::Placement> placement{};
 
   std::string_view Label() const
   { return TrackLabel(track, solo); }
 
   MapRow Row() const
   {
-    return MakeRow(std::string(DisplayTitle(title, Label())), Label(), progress, end, reward, standing, deadlines,
-                   details_id);
+    auto result = MakeRow(std::string(DisplayTitle(title, Label())), Label(), progress, end, reward, standing,
+                          deadlines, details_id);
+    if (placement) {
+      result.placement = placement;
+      result.progress  = solo_leaderboard::Progress(*placement);
+    }
+    return result;
   }
 
   bool SameRound(const Item& other) const
   {
     return id == other.id && start == other.start && solo == other.solo && track == other.track
-           && details_id == other.details_id;
+           && details_id == other.details_id && (track != Track::Leaderboard || end == other.end);
   }
 
   bool ReplacesReadyRound(const Item& older) const
@@ -717,7 +777,8 @@ struct Preview {
       if (item.reward == FinalReward::Claimed)
         *other = std::move(item);
     } else if (!other->SameRound(item) || other->complete != item.complete || other->title != item.title
-               || other->progress != item.progress || other->end != item.end || other->reward != item.reward)
+               || other->progress != item.progress || other->end != item.end || other->reward != item.reward
+               || other->placement != item.placement)
       other->start = 0; // Conflicting observations of the same persistent key. Suppress both.
     else {
       // Identical progress text can hide conflicting tier costs. Keep the fill only if its own span is known.

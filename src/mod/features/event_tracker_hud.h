@@ -103,12 +103,14 @@ struct GroupColors {
 
 constexpr GroupColors GroupLabelColors(EventTrackerSkin skin, const Palette& palette, std::string_view type)
 {
-  const bool solo = type == "SMS" || type == "TICKET";
+  const bool solo = type == "SMS" || type == "TICKET" || type == "SLB";
   if (skin == EventTrackerSkin::kPhD) {
     // STFC PhD event colors. Use lighter ink than the swatch outline for plain text and stripes.
     constexpr auto rgb = [](uint32_t value) {
       return unity::Color{(value >> 16) / 255.f, ((value >> 8) & 255) / 255.f, (value & 255) / 255.f, 1};
     };
+    if (type == "SLB")
+      return {rgb(0x5CE5D4), rgb(0x2BBCA7), rgb(0x0B3841)};
     if (solo)
       return {rgb(0x71D6FF), rgb(0x319FCF), rgb(0x1E5A6E)};
     if (type == "AMS")
@@ -485,6 +487,8 @@ private:
 
   static std::string_view Description(std::string_view type)
   {
+    if (type == "SLB")
+      return "Solo leaderboard";
     if (type == "SMS")
       return "Solo milestone";
     if (type == "AMS")
@@ -508,6 +512,8 @@ private:
       return "Ready to Claim";
     if (style_ == Style::kSlim)
       return {};
+    if (row.type == "SLB")
+      return row.progress;
     if (row.reward == Reward::Claimed)
       return "Complete";
     if (row.type == "DAILY" || row.type == "AT") {
@@ -553,17 +559,20 @@ private:
       return line.type.Write(line.group.first ? type : std::string_view{""}, text ? colors.ink : white);
     }
     const bool detailed = style_ == Style::kDetailed;
-    const auto color    = skin_ == EventTrackerSkin::kPhD && (type == "BP" || type == "PASS") ? colors_.urgent
-                          : detailed || type == "—"                                           ? colors_.description
-                          : type == "SMS"                                                     ? colors_.solo
-                          : type == "AMS"                                                     ? colors_.alliance
-                                                                                              : colors_.other;
+    if (type == "SLB")
+      return line.type.Write(detailed ? Description(type) : type, GroupLabelColors(skin_, colors_, type).ink);
+    const auto color = skin_ == EventTrackerSkin::kPhD && (type == "BP" || type == "PASS") ? colors_.urgent
+                       : detailed || type == "—"                                           ? colors_.description
+                       : type == "SMS"                                                     ? colors_.solo
+                       : type == "AMS"                                                     ? colors_.alliance
+                                                                                           : colors_.other;
     return line.type.Write(detailed ? Description(type) : type, color);
   }
 
   bool Update(Line& line, const Row& row, Clock::time_point now, bool& layout)
   {
     const bool ready      = row.reward == Reward::Ready;
+    const bool board      = row.type == "SLB";
     const bool daily      = row.type == "DAILY";
     const bool task       = daily || row.type == "AT";
     const bool grouped    = IsGrouped(style_);
@@ -580,23 +589,32 @@ private:
       line.wrap   = title->preferredWidth() > Arrange(style_, false, ready, task ? row.total : 0).title.width;
       layout      = true;
     }
-    const bool fraction_changed = row.reached != line.shown.reached || row.total != line.shown.total;
-    const auto pips             = cards ? CardPips(task, row.reached, row.total, row.milestone_span) : PipProgress{};
+    // Placement and points can change independently. Only a new place can resize the rank column.
+    const auto place    = [](const Row& r) { return r.placement ? r.placement->position.value_or(0) : 0; };
+    const auto position = place(row);
+    const bool count_changed =
+        board ? position != place(line.shown) : row.reached != line.shown.reached || row.total != line.shown.total;
+    const auto pips        = !cards          ? PipProgress{}
+                             : row.placement ? LeaderboardBar(*row.placement)
+                                             : CardPips(task, row.reached, row.total, row.milestone_span);
+    const bool bar_changed = board && line.card.progress.count != pips.count;
     // A task score moves the fill without relaying out other rows. Completing a segment changes its color.
     layout |= pips.count != line.card.progress.count || pips.earned != line.card.progress.earned;
     if (pips.count > 1 && pips_ == EventTrackerPips::kProportional)
       layout |= row.milestone_spans != line.shown.milestone_spans || pips.span != line.card.progress.span;
     line.card.progress = pips;
-    if (changed || fraction_changed) {
+    if (changed || count_changed || bar_changed) {
       std::string count;
-      if (!slim_ready && !line.card.progress.count)
+      if (board)
+        count = position > 0 ? std::format("#{}", position) : "—";
+      else if (!slim_ready && !line.card.progress.count)
         count = grouped ? fmt::format("{}/{}", fmt::group_digits(row.reached), fmt::group_digits(row.total))
                         : std::format("{}/{}", row.reached, row.total);
       if (!line.count.Write(count, ready ? colors_.ready : colors_.count))
         return false;
       if (line.card.progress.count) {
         line.count_width = kPipWidth;
-      } else if (grouped && (fraction_changed || changed || !line.count_width)) {
+      } else if (grouped) {
         // Cache the width at the font's preferred size. Points and clock ticks don't remeasure it.
         const float measured = line.count.handle.Get<unity::TextMeshProUGUI>()->preferredWidth();
         const float width    = std::isfinite(measured) && measured > 0 ? std::ceil(measured) : 44;
@@ -606,11 +624,13 @@ private:
     }
     // Scoring inside a tier moves only the active fill. A full layout updates it with the pips below.
     if (!layout && line.card.progress.count
-        && (row.points_to_next != line.shown.points_to_next || row.milestone_span != line.shown.milestone_span)
-        && !PlaceMark(line.card.fill, PipFill(line.card.active, pips.span, row.points_to_next)))
+        && (row.points_to_next != line.shown.points_to_next || row.milestone_span != line.shown.milestone_span
+            || row.placement != line.shown.placement)
+        && !PlaceMark(line.card.fill, PipFill(line.card.active, pips.span, Remaining(row))))
       return false;
-    if ((changed || fraction_changed || row.points_to_next != line.shown.points_to_next)
-        && !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
+    const bool progress_changed =
+        board ? row.progress != line.shown.progress : count_changed || row.points_to_next != line.shown.points_to_next;
+    if ((changed || progress_changed) && !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
       return false;
     const auto timer =
         slim_ready || (grouped && !line.group.timer) ? event_follow::Countdown{} : event_follow::CountdownFor(row, now);
@@ -651,6 +671,9 @@ private:
     return true;
   }
 
+  static int64_t Remaining(const Row& row)
+  { return row.placement ? row.placement->gap.value_or(0) : row.points_to_next; }
+
   static bool PlaceMark(const il2cpp::GcHandle& handle, Cell cell)
   {
     auto* rect = handle.Get<unity::RectTransform>();
@@ -689,7 +712,7 @@ private:
           pip->SetColor(i < line.card.progress.earned ? lit : colors_.divider);
         }
       }
-      return PlaceMark(line.card.fill, PipFill(line.card.active, line.card.progress.span, line.shown.points_to_next));
+      return PlaceMark(line.card.fill, PipFill(line.card.active, line.card.progress.span, Remaining(line.shown)));
     }
     const auto marks =
         ArrangeGroupLines(cells, group.first, group.last, group.divider, labels_ == EventTrackerLabels::kStripe);
@@ -761,7 +784,8 @@ private:
       auto*      object    = line.object.Get<unity::GameObject>();
       auto*      transform = unity::Alive(object) ? object->transform() : nullptr;
       auto*      row       = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
-      if (!row || !line.type.Place(type) || !line.title.Place(cells.title) || !line.count.Place(cells.count)
+      const auto count = line.shown.placement && line.card.progress.count ? LeaderboardRank(cells.count) : cells.count;
+      if (!row || !line.type.Place(type) || !line.title.Place(cells.title) || !line.count.Place(count)
           || !line.points.Place(cells.points) || !line.timer.Place(timer))
         return false;
       if (style_ == Style::kDetailed) {

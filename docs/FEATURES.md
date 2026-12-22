@@ -81,6 +81,13 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   HUD scale as the controls in those views.
   On **Events** or **Season Passes**, choose **Follow Events** or use **Follow** on an active event card.
   You can follow events with a single milestone, too.
+  Choose **SLB** rows for solo leaderboard events. They show your place and score separately from
+  milestone progress. **Slim** shows your place only. **Add All** includes leaderboards, while
+  **Add All SMS** and **Add All AMS** stay limited to milestones.
+  Open the game's standings to compare your score with the place above you. When the game supplies both
+  scores, **Cards** fills a bar toward that score. A full bar with **Tied** means you have equal points.
+  The comparison disappears after a minute or when your score or place changes. The tracker never
+  requests standings on its own.
   On Season Passes, **Add All** includes unfinished scoring tasks and skips the pass reward tracks.
   On **Missions → Daily Goals**, check **Follow** below a goal's points award. The HUD shows that goal's
   progress and time until reset. **Detailed** also shows how much remains. The chest track stays separate.

@@ -700,6 +700,145 @@ static void CheckCompletedTasks()
   }
 }
 
+static void CheckLeaderboardFollows()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  const auto now = Clock::time_point{} + 1h;
+  Item       board{"race", 100, true, false, "Hunt - SLB", "#26", now + 2h, Track::Leaderboard, 200};
+  board.deadlines.scoring = board.expires;
+  board.details_id        = -42;
+  board.placement         = solo_leaderboard::Placement{26, 520'600};
+  assert(board.Label() == "SLB" && MenuTitle(board) == "Hunt" && !SeasonTask(board.track));
+  assert(board.Row().placement == board.placement && board.Row().progress == "520,600 pts");
+  assert(DisplayTitle("Hunt - SMS", board.Label()) == "Hunt - SMS");
+  auto conflict             = board;
+  conflict.placement->score = 520'601;
+  Preview duplicate;
+  duplicate.Include(board);
+  duplicate.Include(conflict);
+  duplicate.Finish();
+  assert(duplicate.items.empty() && duplicate.unavailable == 1);
+
+  // A leaderboard can share a name and deadline with a milestone event without joining its bulk selection.
+  Preview list;
+  list.Include(board);
+  list.Include({"solo", 100, true, false, "Hunt - SMS", "100 left", board.expires, Track::Milestones, board.end});
+  list.Include({"alliance", 100, false, false, "Hunt - AMS", "50 left", board.expires, Track::Milestones, board.end});
+  list.Finish();
+  Choices picks;
+  assert(Apply(list, list, {Action::Solo}, 3, picks) && !picks.Selected(board.id));
+  assert(Apply(list, list, {Action::Alliance}, 3, picks) && !picks.Selected(board.id));
+  assert(Apply(list, list, {Action::All}, 3, picks) && picks.Origin(board.id) == Source::All);
+  assert(picks.Origin("solo") == Source::Sms && picks.Origin("alliance") == Source::Ams);
+  assert(Apply(list, list, {Action::ClearBulk}, 3, picks) && picks.ids.empty());
+  auto stale = list;
+  ++stale.items.front().end;
+  assert(!Apply(list, stale, {Action::Toggle, 0}, 3, picks));
+  assert(!Apply(list, stale, {Action::All}, 3, picks) && picks.ids.empty());
+  assert(Apply(list, list, {Action::Toggle, 0}, 3, picks));
+  assert(picks.Selected(board.id) && picks.Origin(board.id) == Source::Manual);
+
+  Round race{board.id, board.start, board.expires, board.Row()};
+  auto  second               = race;
+  second.id                  = "other";
+  second.row.details_id      = 77;
+  auto later                 = race;
+  later.id                   = "later";
+  later.expires              = now + 25h;
+  later.row.scoring_deadline = later.expires;
+  later.row.end              = 300;
+  Round            sms{"solo", 100, board.expires,
+                       MakeRow("Hunt", "SMS", {}, 200, FinalReward::Pending, {1, 4, 100}, board.deadlines, 12)};
+  const std::array rounds{race, second, later, sms};
+  const MapFilter  grouped{false, 1, true, true};
+  MapView          view;
+  view.Update(rounds, grouped, now);
+  const auto& rows = view.rows;
+  assert(rows.size() == 3 && view.timed_groups == 1 && rows[0].type == "SMS" && !rows[0].placement);
+  assert(rows[1].id == board.id && rows[1].group_type == "SLB" && rows[1].title == "Hunt");
+  assert(rows[1].Supports(RowAction::Open, now) && rows[1].Supports(RowAction::Scoring, now));
+  assert(!rows[1].Supports(RowAction::Open, board.expires) && !rows[1].SameEvent(rows[2]));
+  assert(!GroupAt(rows, 1, true).last && !GroupAt(rows, 2, true).first);
+  assert(GroupAt(std::span(rows).first(2), 1, true).timer && GroupAt(std::span(rows).subspan(2), 0, true).first);
+  view.Update(rounds, grouped, now + 1h);
+  assert(rows.size() == 4 && rows.back().id == later.id);
+  view.Update(rounds, grouped, board.expires);
+  assert(rows.size() == 1 && rows.front().id == later.id);
+}
+
+static void CheckLeaderboardComparisons()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  auto            now = Clock::time_point{} + 1h;
+  const MapFilter filter{true, 0, true};
+  Round           board{"race", 100, now + 2h,
+                        MakeRow("Hunt", "SLB", "520,600 pts", 200, FinalReward::Pending, {}, {now + 2h, {}}, -42)};
+  board.row.placement = solo_leaderboard::Placement{26, 520'600};
+  MapView    view;
+  const auto observe = [&](std::optional<int64_t> gap) {
+    view.ObserveStandings(board.id, board.start, board.row.end, board.row.details_id, {26, 520'600, gap}, now);
+  };
+  // The player opened standings before following. Redrawing the HUD must not extend their lifetime.
+  observe(0);
+  view.Update({&board, 1}, filter, now + 10s);
+  assert(view.rows.size() == 1 && view.rows.front().progress == "520,600 pts · Tied with #25");
+  const auto tie = event_tracker::LeaderboardBar(*view.rows.front().placement);
+  assert(tie.count == 1 && tie.earned == 1);
+  assert(!board.row.placement->gap && board.row.progress == "520,600 pts");
+  view.Invalidate();
+  view.Update({&board, 1}, filter, now + 59s);
+  assert(view.rows.front().placement->gap == 0);
+  view.Update({&board, 1}, filter, now + 60s);
+  assert(view.rows.front().placement == board.row.placement && view.rows.front().progress == board.row.progress);
+  assert(!event_tracker::LeaderboardBar(*view.rows.front().placement).count);
+
+  now += 61s;
+  observe(650);
+  view.Update({&board, 1}, filter, now);
+  assert(view.rows.front().progress == "520,600 pts · 650 to #25");
+  const auto bar = event_tracker::LeaderboardBar(*view.rows.front().placement);
+  assert(bar.count == 1 && !bar.earned && bar.span == 521'250);
+  const auto half = event_tracker::LeaderboardBar({3, 500, 500});
+  assert(event_tracker::PipFill({0, 0, 60, 9}, half.span, 500).width == 30);
+  assert(!event_tracker::LeaderboardBar({1, 123}).count);
+  assert(!event_tracker::LeaderboardBar({0, 0}).count);
+  for (bool wrap : {false, true}) {
+    const auto cells = event_tracker::Arrange(EventTrackerStyle::kCards, wrap, false, 0, true, 60);
+    const auto rank  = event_tracker::LeaderboardRank(cells.count);
+    assert(rank.x + rank.width < cells.count.x && rank.y >= cells.type.y + cells.type.height);
+    assert(rank.y + rank.height <= cells.timer.y);
+  }
+  observe(std::nullopt);
+  view.Update({&board, 1}, filter, now);
+  assert(!view.rows.front().placement->gap);
+  const auto mismatch = [&](auto change) {
+    observe(650);
+    auto changed = board;
+    change(changed);
+    view.Update({&changed, 1}, filter, now);
+    assert(view.rows.front().placement == changed.row.placement);
+    view.Invalidate();
+    view.Update({&board, 1}, filter, now);
+    assert(!view.rows.front().placement->gap); // Returning to an old value cannot revive a discarded comparison.
+  };
+  mismatch([](Round& r) { ++r.start; });
+  mismatch([](Round& r) { ++r.row.end; });
+  mismatch([](Round& r) { ++r.row.details_id; });
+  mismatch([](Round& r) { r.row.placement->position = 27; });
+  mismatch([](Round& r) { r.row.placement->score = 520'601; });
+
+  observe(650);
+  auto hidden                    = board;
+  hidden.expires                 = now + 26h;
+  hidden.row.placement->position = 27;
+  view.Update({&hidden, 1}, {true, 1, true}, now);
+  assert(view.rows.empty());
+  view.Update({&board, 1}, filter, now + 1s);
+  assert(!view.rows.front().placement->gap);
+}
+
 static void CheckSingleTierEvent()
 {
   using namespace event_follow;
@@ -936,6 +1075,8 @@ int main()
   CheckEventTimers();
   CheckLastSeen();
   CheckRowShortcuts();
+  CheckLeaderboardFollows();
+  CheckLeaderboardComparisons();
   CheckSingleTierEvent();
   CheckAllianceRefresh();
   CheckAllianceTask();
