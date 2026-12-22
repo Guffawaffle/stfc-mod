@@ -176,10 +176,11 @@ int main()
           "Cards is one step from Grouped and starts with equal pips");
     using Tab = TrackerControls::Tab;
     Check(controls.tab == Tab::Layout && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
+              && draft.SharedProgress() == EventTrackerTaskProgress::kBar
               && draft.daily_progress == EventTrackerTaskProgress::kBar
               && draft.at_progress == EventTrackerTaskProgress::kBar,
-          "Progress starts with bars for both kinds of task");
-    draft.pips = EventTrackerPips::kProportional;
+          "Progress starts with a shared bar setting");
+    draft.pips           = EventTrackerPips::kProportional;
     draft.daily_progress = EventTrackerTaskProgress::kCount;
     Check(controls.Navigate(draft, "Panel") && controls.tab == Tab::Panel && controls.Navigate(draft, "SkinNext")
               && draft.skin == EventTrackerSkin::kDefault && controls.Navigate(draft, "SkinPrev")
@@ -192,7 +193,14 @@ int main()
               && draft.pips == EventTrackerPips::kProportional
               && draft.daily_progress == EventTrackerTaskProgress::kCount
               && draft.at_progress == EventTrackerTaskProgress::kBar,
-          "switching tabs and styles keeps each Cards progress choice");
+          "switching tabs and styles keeps the progress choices");
+    Check(!draft.SharedProgress(), "a legacy mixed configuration has no shared selection");
+    for (auto mode : {EventTrackerTaskProgress::kCount, EventTrackerTaskProgress::kBar}) {
+      draft.SetProgress(mode);
+      Check(draft.SharedProgress() == mode && draft.daily_progress == mode && draft.at_progress == mode
+                && draft.pips == EventTrackerPips::kProportional,
+            "a shared selection preserves milestone widths");
+    }
     Check(controls.Navigate(draft, "Skin") && controls.Dismiss() && !controls.Dismiss()
               && !controls.Navigate(draft, "MJ_Hat") && draft.skin == EventTrackerSkin::kPhD,
           "Escape dismisses only an open picker and hidden options cannot change the draft");

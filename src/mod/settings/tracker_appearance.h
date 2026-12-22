@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace mod_settings
@@ -21,6 +22,12 @@ struct TrackerAppearance {
   EventTrackerPips   pips    = EventTrackerPips::kEqual;
   EventTrackerTaskProgress daily_progress = EventTrackerTaskProgress::kBar;
   EventTrackerTaskProgress at_progress    = EventTrackerTaskProgress::kBar;
+
+  constexpr std::optional<EventTrackerTaskProgress> SharedProgress() const
+  { return event_tracker::CardProgress{pips, daily_progress, at_progress}.SharedMode(); }
+
+  constexpr void SetProgress(EventTrackerTaskProgress mode)
+  { daily_progress = at_progress = mode; }
 };
 
 // Transient editor navigation never becomes part of the saved appearance.

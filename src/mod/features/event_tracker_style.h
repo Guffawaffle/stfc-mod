@@ -1,11 +1,13 @@
 #pragma once
 
 #include "event_milestones.h"
+#include "solo_leaderboard.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards };
@@ -49,6 +51,18 @@ struct PipProgress {
   int64_t span;
 };
 
+// A comparison uses the same single track as a task. A tie fills the track without changing the place.
+constexpr PipProgress LeaderboardBar(const solo_leaderboard::Placement& place)
+{
+  if (!place.score || !place.gap || *place.gap < 0 || *place.score < 0 || *place.gap > INT64_MAX - *place.score)
+    return {};
+  return {1, *place.gap == 0 ? 1 : 0, *place.score + *place.gap};
+}
+
+// A bar occupies the count column. Keep the exact position just under the type tag on that row.
+constexpr Cell LeaderboardRank(Cell count)
+{ return {15, count.y + 2, kGroupTitleX - 20, count.height - 2}; }
+
 // A task has one continuous target, even when it takes only a few actions.
 // A longer milestone series keeps its exact fraction instead of truncating it.
 constexpr PipProgress CardPips(bool task, int32_t reached, int32_t total, int64_t milestone_span = 0)
@@ -66,6 +80,18 @@ struct CardProgress {
   EventTrackerTaskProgress at    = EventTrackerTaskProgress::kBar;
 
   bool operator==(const CardProgress&) const = default;
+
+  // Older installations could select different modes for the two tasks. Keep those choices
+  // until the player selects a shared mode, using the default bar for SLBs in the meantime.
+  constexpr std::optional<EventTrackerTaskProgress> SharedMode() const
+  {
+    if (daily != at)
+      return std::nullopt;
+    return daily;
+  }
+
+  constexpr PipProgress For(const solo_leaderboard::Placement& place) const
+  { return SharedMode() == EventTrackerTaskProgress::kCount ? PipProgress{} : LeaderboardBar(place); }
 
   constexpr PipProgress For(std::string_view type, int32_t reached, int32_t total, int64_t span) const
   {
@@ -186,7 +212,8 @@ struct GroupLines {
 
 constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false,
                         EventTrackerSkin  skin  = EventTrackerSkin::kDefault,
-                        EventTrackerStrip strip = EventTrackerStrip::kLine, bool next_tag = false)
+                        EventTrackerStrip strip = EventTrackerStrip::kLine, bool next_tag = false,
+                        std::string_view type = {})
 {
   if (first && last && !stripe)
     return {};
@@ -204,7 +231,10 @@ constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe 
       return {edge.x, start, edge.width, cells.height + edge.y - kBandGap - start};
     return {edge.x, start, edge.width, end - start};
   }
-  return {cells.type.x + (cells.type.width - 1) / 2, start, 1, end - start};
+  // A Cards bar puts the player's rank below the SLB tag. Keep the entire group's
+  // connector to its left, even when only some rows have a comparison.
+  const float x = type == "SLB" ? cells.type.x : cells.type.x + (cells.type.width - 1) / 2;
+  return {x, start, 1, end - start};
 }
 
 constexpr GroupLines ArrangeGroupLines(const Layout& cells, bool first, bool last, bool divider, bool stripe = false)

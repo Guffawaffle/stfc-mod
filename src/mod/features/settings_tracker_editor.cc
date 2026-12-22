@@ -21,9 +21,9 @@ constexpr float kControlX = -213, kControlWidth = 310, kButtonGap = 8;
 constexpr float kSampleX = 163, kSampleWidth = 410, kSampleHeight = 448;
 using TrackerControls          = mod_settings::TrackerControls;
 using TrackerTab               = TrackerControls::Tab;
-constexpr auto kTrackerButtons = std::to_array<std::string_view>(
-    {"Text", "Badge", "Stripe", "Line", "Band", "Square", "Rounded", "Equal", "Proportional", "DailyBar", "DailyCount",
-     "AtBar", "AtCount", "Border", "Artwork"});
+constexpr auto kTrackerButtons =
+    std::to_array<std::string_view>({"Text", "Badge", "Stripe", "Line", "Band", "Square", "Rounded", "Equal",
+                                     "Proportional", "Bar", "Count", "Border", "Artwork"});
 
 SettingsValueSlider* AddTrackerOpacity(unity::Transform* body, int32_t percent)
 {
@@ -58,7 +58,7 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
 {
   if (!unity::Alive(parent) || !unity::Alive(font))
     return false;
-  const bool crest = draft.skin == EventTrackerSkin::kMjHat && draft.artwork;
+  const bool         crest = draft.skin == EventTrackerSkin::kMjHat && draft.artwork;
   const CardProgress progress{draft.pips, draft.daily_progress, draft.at_progress};
   if (root_ && style_ == draft.style && skin_ == draft.skin && labels_ == draft.labels && strip_ == draft.strip
       && rounded_ == draft.rounded && crest_ == crest) {
@@ -87,8 +87,8 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   colors_    = Colors(skin_, style_);
   available_ = kSampleHeight - 12;
 
-  // Freeze the clocks so switching options compares identical rows, even with an empty live tracker.
-  const auto now    = Clock::now();
+  // Keep the same countdown when switching options.
+  constexpr Clock::time_point now{};
   const auto sample = [&](std::string_view type, const char* title, int reached, int total, int left, int minutes,
                           event_milestones::Spans costs = {}) {
     Row row;
@@ -99,8 +99,12 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
     row.points_to_next   = left;
     row.milestone_spans  = costs;
     row.milestone_span   = reached < total && total <= kMaxPips ? costs[reached] : 0;
-    row.reward           = reached == total ? Reward::Ready : Reward::Pending;
+    row.reward           = total > 0 && reached == total ? Reward::Ready : Reward::Pending;
     row.scoring_deadline = now + std::chrono::minutes(minutes);
+    if (type == "SLB") {
+      row.placement = solo_leaderboard::Placement{26, 520'600, 490'000};
+      row.progress  = solo_leaderboard::Progress(*row.placement);
+    }
     if (IsGrouped(style_))
       row.Group(minutes, now);
     return row;
@@ -109,7 +113,7 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   const std::array rows{sample("BP", "TC Trailblazer", 3, 4, 3000, 342, {2000, 4000, 6000, 12'000}),
                         sample("SMS", "Command Mobilization", 3, 4, 520600, 342, {64000, 130000, 260000, 520600}),
                         sample("SMS", "Winter Trivia", 0, 1, 100, 342, {200}),
-                        sample("AMS", "Mission Key Hunter", 2, 4, 121, 342, {50, 100, 200, 450}),
+                        sample("SLB", "Squadron Race", 0, 0, 0, 342),
                         sample("DAILY", "Q's Gauntlet", 75, 125, 50, 680),
                         sample("AT", "G6 UC Ore", 1304, 5216, 3912, 740),
                         sample("SMS", "Ticketed Event: Ore Miner", 4, 4, 0, 1440, {1, 2, 3, 6})};
@@ -306,9 +310,7 @@ bool SettingsTrackerEditor::BuildChoices(unity::Transform* parent, il2cpp::Objec
     for (size_t i = first; i < last; ++i) {
       const std::string id(kTrackerButtons[i]);
       const float       x      = kControlX - (kControlWidth - width) / 2 + (skip + i - first) * pitch;
-      // The two task rows share captions but each choice needs its own click ID.
-      const std::string label  = first == kDaily || first == kAt ? (i == first ? "Bar" : "Count") : id;
-      auto*             button = AddDialogButton(parent, {id, label}, {width, 36}, {x, -y});
+      auto*             button = AddDialogButton(parent, {id, id}, {width, 36}, {x, -y});
       buttons_[i]              = il2cpp::GcHandle::Strong(button);
       if (!buttons_[i])
         return false;
@@ -327,9 +329,8 @@ bool SettingsTrackerEditor::BuildChoices(unity::Transform* parent, il2cpp::Objec
   if (tab == TrackerTab::Layout)
     return TrackerLabel(parent, font, "Labels · Grouped & Cards", 211) && row(0, kStrip, 246)
            && row(kStrip, kCorners, 298, "Time strip") && row(kCorners, kPips, 350, "Corners");
-  return TrackerLabel(parent, font, "Milestone pips · Cards", 211) && row(kPips, kDaily, 256)
-         && TrackerLabel(parent, font, "Daily Goals", 296) && row(kDaily, kAt, 331)
-         && TrackerLabel(parent, font, "Alliance Tournament", 371) && row(kAt, kBorder, 406);
+  return TrackerLabel(parent, font, "Milestone pips · Cards", 211) && row(kPips, kProgress, 256)
+         && TrackerLabel(parent, font, "Daily Goals, AT & SLB · Cards", 295) && row(kProgress, kBorder, 330);
 }
 
 bool SettingsTrackerEditor::BuildPanel(unity::Transform* parent, il2cpp::Object* font)
@@ -423,12 +424,10 @@ bool SettingsTrackerEditor::Click(std::string_view id)
     draft_->strip = static_cast<EventTrackerStrip>(i - kStrip);
   else if (i < kPips)
     draft_->rounded = i == kCorners + 1;
-  else if (i < kDaily)
+  else if (i < kProgress)
     draft_->pips = static_cast<EventTrackerPips>(i - kPips);
-  else if (i < kAt)
-    draft_->daily_progress = static_cast<EventTrackerTaskProgress>(i - kDaily);
   else if (i < kBorder)
-    draft_->at_progress = static_cast<EventTrackerTaskProgress>(i - kAt);
+    draft_->SetProgress(static_cast<EventTrackerTaskProgress>(i - kProgress));
   else if (i == kBorder)
     draft_->border = !draft_->border;
   else if (i == kArtwork)
@@ -457,6 +456,7 @@ bool SettingsTrackerEditor::Refresh()
       || !style_.Show(TrackerControls::styles, size_t(draft_->style), picker == TrackerControls::Picker::Style)
       || !skin_.Show(TrackerControls::skins, size_t(draft_->skin), picker == TrackerControls::Picker::Skin))
     return false;
+  const auto progress = draft_->SharedProgress();
   for (size_t i = 0; i < buttons_.size(); ++i) {
     if (!OnCurrentTab(i))
       continue;
@@ -466,13 +466,15 @@ bool SettingsTrackerEditor::Refresh()
     const bool enabled  = Enabled(i);
     const bool selected = i == size_t(draft_->labels) || i == kPips + size_t(draft_->pips)
                           || i == kStrip + size_t(draft_->strip) || i == kCorners + size_t(draft_->rounded)
-                          || i == kDaily + size_t(draft_->daily_progress) || i == kAt + size_t(draft_->at_progress)
+                          || (progress && i == kProgress + size_t(*progress))
                           || (i == kBorder && draft_->border) || (i == kArtwork && draft_->artwork);
     button->OverrideAppearance(enabled && selected ? TrackerButton::Primary : TrackerButton::Secondary);
     button->OverrideInteractable(enabled);
     if (i >= kBorder)
       SetDialogButtonText(button, enabled && selected ? "ON" : "OFF");
   }
+  if (auto* status = status_.Get<unity::TMP_Text>(); !showing_error_ && unity::Alive(status))
+    status->SetText(Hint());
   return Paint();
 }
 
@@ -512,11 +514,23 @@ bool SettingsTrackerEditor::Paint()
   return preview_->Preview(sample_.Get<unity::Transform>(), font_.Get<il2cpp::Object>(), *draft_);
 }
 
+std::string_view SettingsTrackerEditor::Hint() const
+{
+  if (controls_.tab != TrackerTab::Progress)
+    return "Apply to use this look on the HUD.";
+  if (draft_->style != EventTrackerStyle::kCards)
+    return "Select Cards to edit progress.";
+  if (!draft_->SharedProgress())
+    return "Mixed settings. Pick Bar or Count\nto use one mode for all three.";
+  return "The gap to #1 can lag.\nCheck standings for updates.";
+}
+
 void SettingsTrackerEditor::Status(std::string_view error)
 {
+  showing_error_ = !error.empty();
   if (auto* status = status_.Get<unity::TMP_Text>(); unity::Alive(status)) {
-    status->SetText(error.empty() ? "Apply to use this look on the HUD." : error);
-    status->SetColor(error.empty() ? kDialogTextColor : kDialogWarningColor);
+    status->SetText(showing_error_ ? error : Hint());
+    status->SetColor(showing_error_ ? kDialogWarningColor : kDialogTextColor);
   }
   if (auto* apply = ModDialogButtonOf("Save"); unity::Alive(apply))
     apply->OverrideInteractable(error.empty());

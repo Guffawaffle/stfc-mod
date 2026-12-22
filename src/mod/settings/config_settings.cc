@@ -604,9 +604,8 @@ namespace
     action.default_label = [&] {
       return labels.SelectionLabel(*tags.default_value()) + ", " + pips.SelectionLabel(*widths.default_value())
              + " pips, " + strip.SelectionLabel(*line.default_value())
-             + (*rounded.default_value() ? ", rounded corners" : ", square corners") + ", Daily Goals "
-             + daily_progress.SelectionLabel(*daily.default_value()) + ", AT "
-             + at_progress.SelectionLabel(*at.default_value());
+             + (*rounded.default_value() ? ", rounded corners" : ", square corners") + ", progress "
+             + daily_progress.SelectionLabel(*daily.default_value());
     };
   }
 
@@ -1038,7 +1037,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "still have milestones left.");
   BOOL("claims", ui, show_event_tracker, "Follow events on the HUD", Owner("EventTracker", true), ReopenView,
        "Follow tasks for future runs. Open the tab if a pick is missing. "
-       "Alt-click a row (Option-click on Mac) to open an active milestone event, Season Pass task or Daily Goal. "
+       "Alt-click a row (Option-click on Mac) to open an active milestone event, solo leaderboard, "
+       "Season Pass task or Daily Goal. "
        "Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description. "
        "Clear Bulk keeps manual picks. Clear All forgets every saved follow.");
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_rows", "Events per HUD page",
@@ -1054,7 +1054,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
           "Ctrl-click (Command-click on Mac) to see the description and progress. Starting another task replaces it. "
           "Browsing tasks and clearing saved follows leave this automatic row alone.",
           {}, UnavailableReason::Retry, tracker_off);
-  // The appearance action owns labels, card progress, the countdown strip and corners.
+  // The appearance action owns labels, progress, the countdown strip and corners.
   auto& tracker_labels = Choice(
       catalog, nullptr, "ui", "event_tracker_labels", "Tracker appearance", int(Defaults().ui.event_tracker_labels),
       [] { return int(Config::Get().ui.event_tracker_labels); },
@@ -1066,9 +1066,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "On Layout, choose Text, Badge or Stripe labels for Grouped and Cards. Cards also offers a countdown Line "
       "or Band (ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "
       "For Cards, open Progress to choose Equal milestone pips or Proportional pips scaled by each step's cost "
-      "(ui.event_tracker_pips). Choose Bar or Count separately for Daily Goals (ui.event_tracker_daily_progress) "
-      "and Alliance Tournament tasks (ui.event_tracker_at_progress). Use default resets labels, progress, strip and "
-      "corners.",
+      "(ui.event_tracker_pips). Choose Bar or Count for Daily Goals, Alliance Tournament tasks and solo leaderboards "
+      "together (ui.event_tracker_daily_progress and ui.event_tracker_at_progress). The gap to the leader uses "
+      "the last known score for #1. Open the standings to check for changes. "
+      "Use default resets labels, progress, strip and corners.",
       {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
   auto& tracker_pips = Choice(
       catalog, nullptr, "ui", "event_tracker_pips", "Milestone pips", int(Defaults().ui.event_tracker_pips),
@@ -1136,8 +1137,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Compact shows progress and time on a second line. Detailed uses the Favors layout. Slim hides points. "
       "Grouped and Cards show the earliest deadline first, with Season Pass tasks first in each group. "
       "In Cards, each group has its own panel with a countdown strip below. Up to six milestones use a bar that fills "
-      "one segment at a time. In Tracker appearance, open Progress to choose a bar or a count for Daily Goals "
-      "and Alliance Tournament tasks.",
+      "one segment at a time. In Tracker appearance, open Progress to choose a bar or a count for Daily Goals, "
+      "Alliance Tournament tasks and solo leaderboards together.",
       {"Compact", "Detailed", "Slim", "Grouped", "Cards"}, {"compact", "detailed", "slim", "grouped", "cards"},
       tracker_off);
   auto& tracker_skin = Choice(
@@ -1462,7 +1463,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "event_milestones", "Log event milestones",
           ACCESS(diagnostics, event_milestones),
           Either(Owner("EventMilestones"), Either(Owner("EventBucketSummaries"), Owner("EventTracker"))),
-          Timing::Live, "Log event group summaries, milestone rewards and score updates received during play.",
+          Timing::Live, "Log event groups, rewards and score updates. With the tracker enabled, also log Events visits "
+                        "and checks of followed alliance milestones and solo leaderboards.",
           [] { spdlog::info("[Diagnostics] event_milestones={}", Config::Get().diagnostics.event_milestones); });
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "event_timers", "Log event timers",
           ACCESS(diagnostics, event_timers), Owner("EventTracker", true), Timing::Live,

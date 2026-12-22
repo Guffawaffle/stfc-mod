@@ -2,6 +2,7 @@
 
 #include "event_follow_sources.h"
 #include "event_milestones.h"
+#include "solo_leaderboard.h"
 
 #include <algorithm>
 #include <chrono>
@@ -22,7 +23,16 @@
 namespace event_follow
 {
 // A pass has a participation flag too. It should never be selected just because it is solo.
-enum class Track { Milestones, Pass, PassEvent, Progression, Unknown };
+enum class Track { Milestones, Leaderboard, Pass, PassEvent, Progression, Unknown };
+
+inline constexpr float kFollowWidth = 94, kFollowInset = 4;
+
+// The leaderboard footer is left aligned. A centered milestone score needs clearance on both sides.
+constexpr bool FitsCardFollow(float width, float height, float text_width, bool leaderboard)
+{
+  constexpr float clearance = kFollowWidth + kFollowInset + 2;
+  return height >= 26 && text_width > 0 && width >= text_width + (leaderboard ? clearance : 2 * clearance);
+}
 
 // EventCategories.Values from the client. A failed read must not look like Standard (zero).
 inline Track EventTrack(int32_t category)
@@ -58,6 +68,8 @@ inline std::string_view TrackLabel(Track track, bool solo)
       return "BP";
     case Track::Progression:
       return "TRACK";
+    case Track::Leaderboard:
+      return "SLB";
     case Track::Milestones:
       return solo ? "SMS" : "AMS";
     default:
@@ -67,9 +79,9 @@ inline std::string_view TrackLabel(Track track, bool solo)
 
 inline std::string_view DisplayTitle(std::string_view title, std::string_view type)
 {
-  if (type != "SMS" && type != "AMS")
+  if (type != "SMS" && type != "AMS" && type != "SLB")
     return title;
-  const std::string_view suffix = type == "SMS" ? " - SMS" : " - AMS";
+  const std::string_view suffix = type == "SMS" ? " - SMS" : type == "SLB" ? " - SLB" : " - AMS";
   if (title.size() > suffix.size() && title.ends_with(suffix))
     title.remove_suffix(suffix.size());
   return title;
@@ -111,6 +123,7 @@ struct MapRow {
   int64_t                          details_id = 0; // Signed native EventId for this row's shortcuts. Never persisted.
   int64_t                          milestone_span = 0;
   event_milestones::Spans          milestone_spans{};
+  std::optional<solo_leaderboard::Placement> placement{};
   bool                             operator==(const MapRow&) const = default;
 };
 
@@ -185,10 +198,39 @@ struct Round {
   std::optional<int64_t> daily_event{}; // Signed notification key, never the saved choice or the round identity.
   bool                   daily_requested = false;
   ScheduleReading        reading{};
+  bool                   retry_progress = false;
+
+  // A group can still hold the snapshot from before a direct score update. This
+  // comparison is only for group reads. Authoritative corrections may go down.
+  bool BehindInGroup(const event_milestones::Standing& incoming) const
+  {
+    return incoming.reached < row.reached
+           || (incoming.reached == row.reached && incoming.points_to_next > row.points_to_next);
+  }
+
+  // Rank and leader can move at a fixed personal score. Only a direct complete
+  // read can replace an existing placement in that case.
+  bool KeepPlacement(const solo_leaderboard::Placement& incoming, bool snapshot) const
+  {
+    if (!row.placement)
+      return false;
+    if (!incoming.position || !incoming.score)
+      return retry_progress || row.placement->position || row.placement->score;
+    return snapshot && row.placement->score
+           && (*incoming.score < *row.placement->score
+               || (*incoming.score == *row.placement->score && row.placement->position));
+  }
 
   // Once known, a round's signed ID must survive refreshes after scoring ends.
   bool ConflictsWith(int64_t observed_start, int64_t observed_id) const
   { return start == observed_start && row.details_id && row.details_id != observed_id; }
+
+  // Scores from other players can change without a local score notification.
+  bool WatchesOtherScores(Clock::time_point now) const
+  {
+    return (row.type == "AMS" || row.type == "SLB") && row.details_id && row.scoring_deadline
+           && *row.scoring_deadline > now && expires > now && row.reward != FinalReward::Claimed;
+  }
 
   // Keep the round until schedule expiry for late scores without displaying unfinished rows past scoring.
   bool Expired(Clock::time_point now) const
@@ -365,6 +407,14 @@ struct Observation {
   FinalReward                reward;
   Deadlines                  deadlines;
 
+  // Recomputing the steady deadlines alone is not a progress change.
+  bool ChangesProgress(const MapRow& row) const
+  {
+    return reward != row.reward || standing.reached != row.reached || standing.total != row.total
+           || standing.points_to_next != row.points_to_next || standing.milestone_span != row.milestone_span
+           || standing.milestone_spans != row.milestone_spans;
+  }
+
   // A card can report collection after scoring ends. Only the first confirmation of a live
   // Ready round counts as a sighting. Replaying an old Claimed card must not renew the pick.
   bool Retire(Round& round, int64_t end, Clock::time_point now) const
@@ -386,14 +436,15 @@ struct Observation {
   }
 
   // Both card and drawer reads can be older than a score or claim notification for the same round.
-  void Reconcile(const Round& previous, int64_t start, int64_t end, Clock::time_point now, bool expiry_unavailable)
+  void Reconcile(const Round& previous, int64_t start, int64_t end, Clock::time_point now, bool expiry_unavailable,
+                 bool snapshot = false)
   {
     if (previous.start != start || previous.Expired(now))
       return;
     const auto& row = previous.row;
     if (expiry_unavailable && row.end == end && row.schedule_expiry && *row.schedule_expiry > now)
       deadlines.expiry = row.schedule_expiry;
-    if (row.reward == FinalReward::Claimed
+    if ((snapshot && row.end == end && previous.BehindInGroup(standing)) || row.reward == FinalReward::Claimed
         || (row.reward == FinalReward::Ready && (reward == FinalReward::Unknown || reward == FinalReward::Pending))) {
       reward   = row.reward;
       standing = {row.reached, row.total, row.points_to_next, row.milestone_span, row.milestone_spans};
@@ -463,8 +514,9 @@ struct HudRow : MapRow {
                       : group_type == "PASS"   ? 1
                       : group_type == "SMS"    ? 2
                       : group_type == "AMS"    ? 3
-                      : group_type == "TICKET" ? 4
-                                               : 5;
+                      : group_type == "SLB"    ? 4
+                      : group_type == "TICKET" ? 5
+                                               : 6;
     return std::tuple{group_end == 0, group_end, rank, group_type};
   }
 
@@ -491,7 +543,7 @@ struct HudRow : MapRow {
       return action != RowAction::None && details_id != 0 && details_id != -1
              && (!scoring_deadline || *scoring_deadline > now);
     if (action == RowAction::Open)
-      return details_id != 0 && (type == "SMS" || type == "AMS" || type == "BP") && scoring_deadline
+      return details_id != 0 && (type == "SMS" || type == "AMS" || type == "BP" || type == "SLB") && scoring_deadline
              && *scoring_deadline > now;
     return action == RowAction::Scoring;
   }
@@ -555,6 +607,21 @@ struct AllianceTask {
 // Build a display copy only when the inputs change or a round enters the time window.
 // The drawer and card checkboxes always operate on the full set of follows.
 struct MapView {
+  // A standings response supersedes the passive gap until the event changes or ends.
+  struct Comparison {
+    int64_t                     start, end, details_id;
+    solo_leaderboard::Placement placement;
+    solo_leaderboard::Gaps      gaps;
+    Clock::time_point           until;
+
+    bool SameRound(int64_t first, int64_t last, int64_t native_id) const
+    { return start == first && end == last && details_id == native_id; }
+
+    bool Matches(int64_t first, int64_t last, int64_t native_id,
+                 const std::optional<solo_leaderboard::Placement>& local, Clock::time_point now) const
+    { return until > now && SameRound(first, last, native_id) && placement == local; }
+  };
+  std::unordered_map<std::string, Comparison> comparisons;
   std::vector<HudRow>         rows;
   size_t                      timed_groups = 0;
   std::optional<AllianceTask> alliance;
@@ -564,12 +631,57 @@ struct MapView {
   void Invalidate()
   { next_change = Clock::time_point::min(); }
 
+  // Saved IDs recur. A delayed notification for a previous round must not evict this one.
+  void ForgetComparison(const std::string& id, int64_t start, int64_t end, int64_t details_id)
+  {
+    const auto it = comparisons.find(id);
+    if (it != comparisons.end() && it->second.SameRound(start, end, details_id)) {
+      comparisons.erase(it);
+      Invalidate();
+    }
+  }
+
+  // A leaderboard opened without following has no HUD row to evict its sample. Retire those
+  // samples on the next native score or standings update, without scanning on frame ticks.
+  void ExpireComparisons(Clock::time_point now)
+  {
+    std::erase_if(comparisons, [now](const auto& entry) { return entry.second.until <= now; });
+  }
+
+  void ObserveStandings(const std::string& id, int64_t start, int64_t end, int64_t details_id,
+                        solo_leaderboard::Placement placement, solo_leaderboard::Gaps gaps, Clock::time_point now,
+                        Clock::time_point expires)
+  {
+    ExpireComparisons(now);
+    if (!details_id || expires <= now)
+      return;
+    if (!gaps.leader)
+      return ForgetComparison(id, start, end, details_id);
+    const auto it = comparisons.find(id);
+    if (it != comparisons.end() && it->second.start >= start && !it->second.SameRound(start, end, details_id))
+      return;
+    comparisons.insert_or_assign(id, Comparison{start, end, details_id, placement, gaps, expires});
+    Invalidate();
+  }
+
   void ClearAllianceTask()
   {
     if (alliance) {
       alliance.reset();
       Invalidate();
     }
+  }
+
+  const Comparison* ComparisonFor(const Round& event, Clock::time_point now)
+  {
+    const auto it = comparisons.find(event.id);
+    if (it == comparisons.end())
+      return nullptr;
+    if (it->second.Matches(event.start, event.row.end, event.row.details_id, event.row.placement, now))
+      return &it->second;
+    if (it->second.start <= event.start)
+      comparisons.erase(it);
+    return nullptr;
   }
 
   void Update(std::span<const Round> events, MapFilter options, Clock::time_point now)
@@ -581,6 +693,8 @@ struct MapView {
     rows.clear();
     timed_groups      = 0;
     const auto append = [&](const Round& event, int64_t details_id) {
+      // Discard an outdated comparison even for a row outside the time filter.
+      const auto* comparison = comparisons.empty() ? nullptr : ComparisonFor(event, now);
       if (event.expires <= now || (filter.hide_completed && event.row.reward == FinalReward::Claimed))
         return;
       if (filter.days > 0 && event.row.reward != FinalReward::Ready
@@ -594,6 +708,12 @@ struct MapView {
       next_change = std::min(next_change, event.expires);
       rows.push_back({event.row, event.id, event.start});
       rows.back().details_id = details_id;
+      if (comparison) {
+        auto& place          = *rows.back().placement;
+        place.gap            = comparison->gaps.leader;
+        rows.back().progress = solo_leaderboard::Progress(place);
+        next_change          = std::min(next_change, comparison->until);
+      }
       if (filter.grouped) {
         const auto deadline = event.row.type == "AT" && alliance ? alliance->deadline.value_or(0) : event.row.end;
         rows.back().Group(deadline, now);
@@ -644,20 +764,40 @@ struct Item {
   Deadlines                             deadlines{};
   bool                                  remove_only = false;
   int64_t                               details_id  = 0;
+  std::optional<solo_leaderboard::Placement> placement{};
 
   std::string_view Label() const
   { return TrackLabel(track, solo); }
 
+  // Use the same verified gap as the HUD without changing the underlying passive sample.
+  void DescribeLeaderboard(const MapView& map, Clock::time_point now)
+  {
+    if (!placement)
+      return;
+    auto       display = *placement;
+    const auto it      = map.comparisons.find(id);
+    if (it != map.comparisons.end() && it->second.Matches(start, end, details_id, placement, now))
+      display.gap = it->second.gaps.leader;
+    progress = solo_leaderboard::Progress(display);
+    if (display.position && *display.position > 0)
+      progress = "#" + std::to_string(*display.position) + "  " + progress;
+  }
+
   MapRow Row() const
   {
-    return MakeRow(std::string(DisplayTitle(title, Label())), Label(), progress, end, reward, standing, deadlines,
-                   details_id);
+    auto result = MakeRow(std::string(DisplayTitle(title, Label())), Label(), progress, end, reward, standing,
+                          deadlines, details_id);
+    if (placement) {
+      result.placement = placement;
+      result.progress  = solo_leaderboard::Progress(*placement);
+    }
+    return result;
   }
 
   bool SameRound(const Item& other) const
   {
     return id == other.id && start == other.start && solo == other.solo && track == other.track
-           && details_id == other.details_id;
+           && details_id == other.details_id && (track != Track::Leaderboard || end == other.end);
   }
 
   bool ReplacesReadyRound(const Item& older) const
@@ -717,7 +857,8 @@ struct Preview {
       if (item.reward == FinalReward::Claimed)
         *other = std::move(item);
     } else if (!other->SameRound(item) || other->complete != item.complete || other->title != item.title
-               || other->progress != item.progress || other->end != item.end || other->reward != item.reward)
+               || other->progress != item.progress || other->end != item.end || other->reward != item.reward
+               || other->placement != item.placement)
       other->start = 0; // Conflicting observations of the same persistent key. Suppress both.
     else {
       // Identical progress text can hide conflicting tier costs. Keep the fill only if its own span is known.

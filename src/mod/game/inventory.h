@@ -380,19 +380,21 @@ struct TournamentSelectionCarouselWidget : Widget<TournamentSelectionCarouselWid
     auto* title = Field<"_titleText", TextLocalizer*>();
     return unity::Alive(title) ? il2cpp::ToUtf8(title->CurrentText()) : std::string{};
   }
+  template <il2cpp::Name Name> il2cpp::Object* CardText()
+  {
+    TextLocalizer* source = Field<Name, TextLocalizer*>();
+    auto*          target = unity::Alive(source) ? source->Get<"Target", unity::Component*>() : nullptr;
+    return unity::Alive(target) ? target : nullptr;
+  }
   il2cpp::Object* PointsText()
-  {
-    auto* source = Field<"_progressBarText", TextLocalizer*>();
-    auto* target = unity::Alive(source) ? source->Get<"Target", unity::Component*>() : nullptr;
-    return unity::Alive(target) ? target : nullptr;
-  }
+  { return CardText<"_progressBarText">(); }
+  // SetPlayerScore and SetPlayerRank use the footer instead of the milestone progress bar.
+  il2cpp::Object* PlayerScoreText()
+  { return CardText<"_subText">(); }
+  il2cpp::Object* PlayerRankText()
+  { return CardText<"_mainText">(); }
   il2cpp::Object* EventCountText()
-  {
-    auto* source = Field<"_upperText", TextLocalizer*>();
-    auto* target = unity::Alive(source) ? source->Get<"Target", unity::Component*>() : nullptr;
-    // TextLocalizer can target either TMP or legacy Text. Both expose the same score-strip properties.
-    return unity::Alive(target) ? target : nullptr;
-  }
+  { return CardText<"_upperText">(); }
 
   // This is the predicate used for the Claim button. A full bar or a notification pip is insufficient.
   static il2cpp::CallResult<bool> TryClaimable(EventModel* event)

@@ -9,6 +9,7 @@
 #include "embedded_mj_hat.h"
 #include "features/checkbox.h"
 #include "features/event_follow_menu.h"
+#include "features/event_refresh.h"
 #include "features/event_tracker_hud.h"
 #include "features/event_tracker_startup.h"
 #include "features/features.h"
@@ -23,6 +24,7 @@
 #include "game/inventory.h"
 #include "game/missions.h"
 #include "game/server.h"
+#include "game/solo_leaderboard.h"
 #include "game/ui.h"
 #include "mod_state.h"
 #include "shortcuts.h"
@@ -40,6 +42,7 @@
 #include <thread>
 #include <tuple>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace
@@ -536,6 +539,8 @@ struct EventTracker {
   bool                             showing            = false;
   bool                             hidden_by_shortcut = false;
   bool                             round_expired      = false;
+  event_refresh::Queue             progress;
+  event_refresh::Visit             visit;
 
   bool OnHud()
   {
@@ -626,7 +631,7 @@ struct EventTracker {
     timers.Invalidate();
   }
 
-  bool SetRound(event_follow::Round item, event_follow::ScheduleReading reading = {})
+  bool SetRound(event_follow::Round item, event_follow::ScheduleReading reading = {}, bool snapshot = false)
   {
     item.reading = reading;
     for (auto& other : events) {
@@ -634,6 +639,13 @@ struct EventTracker {
         continue;
       if (other.start > item.start)
         return false;
+      if (other.start == item.start && (other.row.placement || item.row.placement)
+          && (other.row.placement.has_value() != item.row.placement.has_value() || other.row.end != item.row.end
+              || other.ConflictsWith(item.start, item.row.details_id)))
+        return false;
+      if (snapshot && other.start == item.start && other.row.end == item.row.end
+          && other.row.details_id == item.row.details_id)
+        item.retry_progress = other.retry_progress;
       Seen(item.id);
       other = std::move(item);
       return true;
@@ -717,7 +729,7 @@ std::optional<EventClock::time_point> EventExpiry(int64_t start, int64_t end, in
 // A final reward may still be available after scoring closes. The scoring deadline always determines sort order.
 event_follow::Observation TrackerObservation(EventModel* event, EventSchedule* schedule, milestones::Standing standing,
                                              int64_t start, int64_t end, int64_t now, EventClock::time_point current,
-                                             const event_follow::Round* previous)
+                                             const event_follow::Round* previous, bool snapshot = false)
 {
   event_follow::Observation result{standing, TrackerReward(event, standing), {}};
   if (end <= start)
@@ -728,7 +740,7 @@ event_follow::Observation TrackerObservation(EventModel* event, EventSchedule* s
   if (expiry && expiry.value.Ticks() > end)
     result.deadlines.expiry = EventExpiry(start, expiry.value.Ticks(), now, current);
   if (previous)
-    result.Reconcile(*previous, start, end, current, !expiry);
+    result.Reconcile(*previous, start, end, current, !expiry, snapshot);
   return result;
 }
 
@@ -742,6 +754,8 @@ int64_t DetailsId(EventModel* event, int32_t category)
 
 std::string_view CardTrackLabel(EventModel* event, int32_t category)
 {
+  if (category == 0 && solo_leaderboard::AbsoluteSolo(event))
+    return "SLB";
   const auto track = event_follow::EventTrack(category);
   if (track != event_follow::Track::Milestones)
     return event_follow::TrackLabel(track, false);
@@ -750,8 +764,55 @@ std::string_view CardTrackLabel(EventModel* event, int32_t category)
   return solo && alliance && solo.value != alliance.value ? event_follow::TrackLabel(track, solo.value) : "—";
 }
 
+// Rank-only rounds end at scoring close. Never infer a completion or claim from an empty milestone list.
+event_follow::Item LeaderboardItem(EventModel* event, const std::string& id, int64_t start, int64_t end,
+                                   EventClock::time_point expires, std::string title, int64_t details_id,
+                                   const solo_leaderboard::Placement* observed = nullptr)
+{
+  const auto place = observed     ? *observed
+                     : details_id ? solo_leaderboard::ReadWithLeader(event)
+                                  : solo_leaderboard::Read(event);
+  return {id,
+          start,
+          true,
+          false,
+          std::move(title),
+          {},
+          expires,
+          event_follow::Track::Leaderboard,
+          end,
+          FinalReward::Pending,
+          {},
+          {expires, {}, {}},
+          false,
+          details_id,
+          place};
+}
+
+void ApplyTrackedProgress(event_follow::Round& round, int64_t end, int64_t details_id,
+                          const event_follow::Observation& observation, EventClock::time_point expires)
+{
+  auto& tracker                             = event_tracker_state;
+  const auto& [progress, reward, deadlines] = observation;
+  tracker.Seen(round.id);
+  if (round.reading.expire_ticks != deadlines.reading.expire_ticks)
+    tracker.timers.Invalidate();
+  round.reading = deadlines.reading;
+  // The caption can stay unchanged when the final tier count or schedule expiry becomes available.
+  auto row = event_follow::MakeRow(round.row.title, round.row.type, TrackerProgress(progress, reward), end, reward,
+                                   progress, deadlines, details_id);
+  if (round.row != row || round.expires != expires) {
+    round.row     = std::move(row);
+    round.expires = expires;
+    tracker.InvalidateRounds();
+  }
+}
+
+enum class FollowSource { Direct, Group };
+
 // Individual cards can start a round. Notifications and reward screens only refresh exact matches.
-bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool requested = false)
+bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool requested = false,
+                  const solo_leaderboard::Placement* observed = nullptr, FollowSource source = FollowSource::Direct)
 {
   auto& tracker = event_tracker_state;
   if (!event)
@@ -787,10 +848,10 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
 
   const auto joined   = schedule->TryJoined();
   const auto eligible = event->TryScoringMilestones();
-  if (!joined || !eligible || (sighting_only && (!joined.value || !eligible.value)))
+  if (!joined || !eligible)
     return false;
-  const auto standing = ReadTrackedStanding(event);
-  if (!standing)
+  const bool leaderboard = !eligible.value && solo_leaderboard::AbsoluteSolo(event);
+  if (sighting_only && (!joined.value || (!eligible.value && !leaderboard)))
     return false;
   const auto now     = hyperthermic_decay_binding::TryServerTicks();
   const auto current = EventClock::now();
@@ -799,34 +860,63 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
     return false;
   const auto category = event_list::Category(event);
   if (sighting_only) {
-    if (event_follow::ActiveMilestoneSighting(category, start.value.Ticks(), end.value.Ticks(), now.value))
+    if (event_follow::ActiveMilestoneSighting(category, start.value.Ticks(), end.value.Ticks(), now.value)
+        && (leaderboard || ReadTrackedStanding(event)))
       tracker.Seen(id);
     return false;
   }
   const auto details_id = DetailsId(event, category);
   if (found != tracker.events.end() && found->ConflictsWith(start.value.Ticks(), details_id))
     return false;
-  const auto observation = TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(),
-                                              now.value, current, found != tracker.events.end() ? &*found : nullptr);
+  // A nested individual card can be the very same model as the bucket member.
+  const bool snapshot = !unbound && (card || source == FollowSource::Group);
+  if (snapshot && found->row.end != end.value.Ticks())
+    return false;
+  if (leaderboard) {
+    if (snapshot && !joined.value)
+      return false;
+    if (!unbound && (!found->row.placement || found->row.end != end.value.Ticks()))
+      return false;
+    const auto expires = EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value, current);
+    if (!joined.value || !expires) {
+      tracker.map.ForgetComparison(id, start.value.Ticks(), end.value.Ticks(), details_id);
+      if (!unbound) {
+        tracker.events.erase(found);
+        tracker.InvalidateRounds();
+      }
+      return false;
+    }
+    if (!tracker.Wants(id) && !tracker.CanAdd())
+      return false;
+    const auto item = LeaderboardItem(event, id, start.value.Ticks(), end.value.Ticks(), *expires,
+                                      unbound ? title : found->row.title, details_id, observed);
+    if (!unbound && found->KeepPlacement(*item.placement, snapshot))
+      return true;
+    if (!tracker.SetRound({id, item.start, item.expires, item.Row()}, {}, snapshot))
+      return false;
+    tracker.InvalidateRounds();
+    return true;
+  }
+  if (!unbound && found->row.placement)
+    return false;
+  const auto standing = ReadTrackedStanding(event);
+  if (!standing || (snapshot && !eligible.value))
+    return false;
+  const auto observation =
+      TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(), now.value, current,
+                         found != tracker.events.end() ? &*found : nullptr, snapshot);
   const auto& [progress, reward, deadlines] = observation;
   const auto expires = deadlines.VisibleUntil(reward);
+  if (snapshot && !joined.value && reward != FinalReward::Ready && reward != FinalReward::Claimed)
+    return false;
   if (!expires || !eligible.value || (!joined.value && reward != FinalReward::Ready)) {
     tracker.Retire(id, start.value.Ticks(), end.value.Ticks(), observation);
     return false;
   }
   if (found != tracker.events.end()) {
-    tracker.Seen(id);
-    if (found->reading.expire_ticks != deadlines.reading.expire_ticks)
-      tracker.timers.Invalidate();
-    found->reading = deadlines.reading;
-    // The caption can stay unchanged when the final tier count or schedule expiry becomes available.
-    auto row = event_follow::MakeRow(found->row.title, found->row.type, TrackerProgress(progress, reward),
-                                     end.value.Ticks(), reward, progress, deadlines, details_id);
-    if (found->row != row || found->expires != *expires) {
-      found->row     = std::move(row);
-      found->expires = *expires;
-      tracker.InvalidateRounds();
-    }
+    if (!snapshot)
+      found->retry_progress = false;
+    ApplyTrackedProgress(*found, end.value.Ticks(), details_id, observation, *expires);
     return true;
   }
 
@@ -1022,6 +1112,30 @@ EventModel* FollowCardEvent(MilestoneCard* card, TournamentViewTabs tab)
   return start && end && now && EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value) ? event : nullptr;
 }
 
+struct FollowStrip {
+  unity::RectTransform* rect;
+  unity::TMP_FontAsset* font;
+  float                 height;
+};
+
+std::optional<FollowStrip> MeasureFollowStrip(il2cpp::Object* label, bool leaderboard)
+{
+  if (!label)
+    return {};
+  auto* rect = label->Get<"rectTransform", unity::RectTransform*>();
+  auto* font = label->Get<"font", unity::TMP_FontAsset*>();
+  if (!unity::Alive(rect) || !unity::Alive(font))
+    return {};
+  const auto width  = label->TryCall<"get_preferredWidth", float()>();
+  const auto bounds = rect->rect();
+  if (Config::Get().diagnostics.event_milestones)
+    spdlog::info("[EventTracker] strip={}x{} score_width={} slb={}", bounds.width, bounds.height,
+                 width ? width.value : -1, leaderboard);
+  if (!width || !event_follow::FitsCardFollow(bounds.width, bounds.height, width.value, leaderboard))
+    return {};
+  return FollowStrip{rect, font, bounds.height};
+}
+
 void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs tab)
 {
   auto& tracker  = event_tracker_state;
@@ -1034,32 +1148,26 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs ta
   const auto start = schedule->TryStartTime();
   if (!start || start.value.Ticks() <= 0)
     return;
-  const bool followed = tracker.Wants(id);
+  const bool followed    = tracker.Wants(id);
+  const auto eligible    = event->TryScoringMilestones();
+  const bool leaderboard = eligible && !eligible.value && solo_leaderboard::AbsoluteSolo(event);
   if (!followed) {
-    const auto joined   = schedule->TryJoined();
-    const auto eligible = event->TryScoringMilestones();
-    if (!joined || !joined.value || !eligible || !eligible.value)
+    const auto joined = schedule->TryJoined();
+    if (!joined || !joined.value || !eligible || (!eligible.value && !leaderboard))
       return;
     const auto end = schedule->TryEndTime();
     const auto now = hyperthermic_decay_binding::TryServerTicks();
-    if (!end || !now || !EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value) || !ReadTrackedStanding(event))
+    if (!end || !now || !EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value)
+        || (eligible.value && !ReadTrackedStanding(event)))
       return;
   }
-  auto* label = card->PointsText();
-  auto* rect  = label ? label->Get<"rectTransform", unity::RectTransform*>() : nullptr;
-  auto* font  = label ? label->Get<"font", unity::TMP_FontAsset*>() : nullptr;
-  if (!unity::Alive(rect) || !unity::Alive(font))
+  // Rank cards hide the progress bar. If the full points value is long, try the rank line above it.
+  auto strip = MeasureFollowStrip(leaderboard ? card->PlayerScoreText() : card->PointsText(), leaderboard);
+  if (!strip && leaderboard)
+    strip = MeasureFollowStrip(card->PlayerRankText(), true);
+  if (!strip)
     return;
-  // Leave the centered score intact. Only use the empty right end of its own strip.
-  const auto width  = label->TryCall<"get_preferredWidth", float()>();
-  const auto bounds = rect->rect();
-  if (Config::Get().diagnostics.event_milestones)
-    spdlog::info("[EventTracker] strip={}x{} score_width={}", bounds.width, bounds.height, width ? width.value : -1);
-  constexpr float control_width = 94.0f;
-  constexpr float inset         = 4.0f;
-  if (!width
-      || !(width.value > 0 && bounds.width >= width.value + 2 * (control_width + inset + 2) && bounds.height >= 26))
-    return;
+  const auto [rect, font, height] = *strip;
   const char* failure = nullptr;
   // The square in this font sits two units below the score's visual center.
   auto* toggle = CreateModCheckbox(rect, "CommunityMod_EventFollow", "Follow", font, 40, followed, failure, 2);
@@ -1076,7 +1184,7 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs ta
     root->SetActive(false);
     return;
   }
-  box->Place({1, 0.5f}, {1, 0.5f}, {1, 0.5f}, {control_width, bounds.height}, {-inset, 0});
+  box->Place({1, 0.5f}, {1, 0.5f}, {1, 0.5f}, {event_follow::kFollowWidth, height}, {-event_follow::kFollowInset, 0});
   follow_boxes.push_back({std::move(owner), std::move(control), tab, id, start.value.Ticks(), followed, enabled});
   root->SetActive(true);
   if (Config::Get().diagnostics.event_milestones)
@@ -1329,7 +1437,8 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       ++preview.unavailable;
       return;
     }
-    if (!scoring.value)
+    const bool leaderboard = !scoring.value && category == 0 && solo_leaderboard::AbsoluteSolo(event);
+    if (!scoring.value && !leaderboard)
       return;
     const auto start = schedule->TryStartTime();
     const auto end   = schedule->TryEndTime();
@@ -1339,8 +1448,55 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       return;
     }
     const bool active = joined.value && end.value.Ticks() > now.value;
+    if (leaderboard && !active) {
+      // A stale unjoined group member cannot retire a still-scoring live board.
+      if (grouped && end.value.Ticks() > now.value)
+        return;
+      // The drawer can be the only new observation after a round closes. Keep the saved preference.
+      auto&      tracker    = event_tracker_state;
+      const auto details_id = DetailsId(event, category);
+      if (std::erase_if(tracker.events, [&](const auto& e) {
+            return e.row.placement && e.id == id && e.start == start.value.Ticks() && e.row.end == end.value.Ticks()
+                   && e.row.details_id == details_id;
+          })) {
+        tracker.map.ForgetComparison(id, start.value.Ticks(), end.value.Ticks(), details_id);
+        tracker.InvalidateRounds();
+        retired.emplace_back(id, start.value.Ticks());
+      }
+      return;
+    }
     if (start.value.Ticks() > now.value || (!active && !event_tracker_state.Wants(id)))
       return;
+    const auto& events = event_tracker_state.events;
+    const auto  prior  = std::find_if(events.begin(), events.end(), [&](const auto& other) { return other.id == id; });
+    if (prior != events.end() && prior->start > start.value.Ticks())
+      return;
+    const auto details_id = DetailsId(event, category);
+    if (prior != events.end()
+        && (prior->ConflictsWith(start.value.Ticks(), details_id)
+            || (prior->start == start.value.Ticks() && prior->row.end != end.value.Ticks()))) {
+      ++preview.unavailable;
+      return;
+    }
+    if (leaderboard) {
+      const auto expires = EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value, current);
+      if (!expires)
+        return;
+      auto title = EventTrackerTitle(source, event);
+      if (title.empty()) {
+        event_tracker_state.Seen(id);
+        ++names_missing;
+        ++preview.unavailable;
+        return;
+      }
+      auto item =
+          LeaderboardItem(event, id, start.value.Ticks(), end.value.Ticks(), *expires, std::move(title), details_id);
+      if (prior != events.end() && prior->start == item.start && prior->KeepPlacement(*item.placement, true))
+        item.placement = prior->row.placement;
+      item.DescribeLeaderboard(event_tracker_state.map, current);
+      preview.Include(std::move(item));
+      return;
+    }
     const auto standing = ReadTrackedStanding(event);
     const auto solo     = event_list::TrySolo(event);
     const auto alliance = event_list::TryAlliance(event);
@@ -1348,17 +1504,8 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       ++preview.unavailable;
       return;
     }
-    const auto& events = event_tracker_state.events;
-    const auto  prior  = std::find_if(events.begin(), events.end(), [&](const auto& other) { return other.id == id; });
-    if (prior != events.end() && prior->start > start.value.Ticks())
-      return;
-    const auto details_id = DetailsId(event, category);
-    if (prior != events.end() && prior->ConflictsWith(start.value.Ticks(), details_id)) {
-      ++preview.unavailable;
-      return;
-    }
     const auto observation = TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(),
-                                                now.value, current, prior != events.end() ? &*prior : nullptr);
+                                                now.value, current, prior != events.end() ? &*prior : nullptr, true);
     const auto& [progress, reward, deadlines] = observation;
     const bool complete = progress.reached == progress.total;
     const auto expires  = deadlines.VisibleUntil(reward);
@@ -1426,7 +1573,8 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
 }
 
 struct EventsTab {
-  TournamentViewTabs            tab = TournamentViewTabs::Unavailable;
+  TournamentViewTabs            tab         = TournamentViewTabs::Unavailable;
+  TournamentViewTabs            visible_tab = TournamentViewTabs::Unavailable;
   std::vector<il2cpp::GcHandle> sources;
   il2cpp::GcHandle              canvas;
   event_follow::Menu            menu;
@@ -1469,6 +1617,7 @@ struct EventsTab {
   {
     using event_follow::Action;
     using event_follow::Click;
+    visible_tab = TournamentViewTabs::Unavailable;
     if (sources.empty() && !canvas)
       return;
     auto* owner = canvas.Get<CanvasController>();
@@ -1482,6 +1631,7 @@ struct EventsTab {
       auto* context = owner->Get<"Context", ServerManagedReference*>();
       if (sources.empty() || !context || event_list::RootTab(context->As<TournamentShopContext>()) != tab)
         return Clear();
+      visible_tab = tab;
       if (!menu.Exists())
         return Clear();
       expanded = menu.Expanded();
@@ -1515,6 +1665,7 @@ struct EventsTab {
       auto* view = CanvasController::Of(card);
       if (!unity::Alive(view) || !view->Visible() || (owner && view != owner))
         continue;
+      visible_tab = tab;
       if (!owner && !canvas) {
         auto* label     = card->EventsBucket() ? card->EventCountText() : card->PointsText();
         auto* font      = label ? label->Get<"font", unity::TMP_FontAsset*>() : nullptr;
@@ -1569,7 +1720,7 @@ struct EventsTab {
     }
     for (const auto& item : current->items)
       if (tracker.Wants(item.id))
-        tracker.SetRound({item.id, item.start, item.expires, item.Row()}, item.deadlines.reading);
+        tracker.SetRound({item.id, item.start, item.expires, item.Row()}, item.deadlines.reading, true);
     if (changed)
       tracker.Save();
     tracker.InvalidateRounds();
@@ -1644,9 +1795,31 @@ struct TrackerStartup {
     const auto joined  = schedule->TryJoined();
     const auto scoring = event->TryScoringMilestones();
     const auto now     = hyperthermic_decay_binding::TryServerTicks();
-    if (!start || !end || !joined || !scoring || !scoring.value || !now || start.value.Ticks() <= 0
-        || start.value.Ticks() > now.value || end.value.Ticks() <= start.value.Ticks()) {
+    if (!start || !end || !joined || !scoring || !now || start.value.Ticks() <= 0 || start.value.Ticks() > now.value
+        || end.value.Ticks() <= start.value.Ticks()) {
       ++counts.invalid;
+      return;
+    }
+    if (!scoring.value) {
+      const auto expires = EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value);
+      if (retry || !expires || !joined.value || !solo_leaderboard::AbsoluteSolo(event)) {
+        ++counts.invalid;
+        return;
+      }
+      auto title = locale ? EventTrackerTitle(locale, event) : std::string{};
+      if (title.empty()) {
+        tracker.Seen(saved);
+        ++counts.names;
+        return;
+      }
+      const auto item = LeaderboardItem(event, saved, start.value.Ticks(), end.value.Ticks(), *expires,
+                                        std::move(title), DetailsId(event, category));
+      if (!tracker.SetRound({saved, item.start, item.expires, item.Row()})) {
+        ++counts.invalid;
+        return;
+      }
+      tracker.InvalidateRounds();
+      ++counts.events;
       return;
     }
     const auto standing = ReadTrackedStanding(event);
@@ -1977,7 +2150,8 @@ std::string_view OpenTrackedEvent(const event_follow::HudRow& row)
   const auto joined   = schedule ? schedule->TryJoined() : il2cpp::CallResult<bool>{};
   const auto scoring  = event->TryScoringMilestones();
   const auto now      = hyperthermic_decay_binding::TryServerTicks();
-  if (!joined || !joined.value || !scoring || !scoring.value || !now || now.value < row.start || now.value >= row.end)
+  if (!joined || !joined.value || !scoring || (!scoring.value && row.type != "SLB") || !now || now.value < row.start
+      || now.value >= row.end)
     return "inactive";
   return cache.OpenDetails(row.details_id) ? "requested" : "unavailable";
 }
@@ -2080,11 +2254,138 @@ void LogEventTimers(EventTracker& tracker, EventClock::time_point now)
       });
 }
 
+// Use the section and visible owner already checked by OnHud and EventsTab::Frame.
+// A bound tile (or the last cached tab) alone is not evidence of a visit.
+std::string_view TrackerScreen(const EventTracker& tracker)
+{
+  if (tracker.next_foreground == EventClock::time_point{} || tracker.foreground.group == UiScaleGroup::None)
+    return "unknown";
+  switch (static_cast<SectionID>(tracker.foreground.section)) {
+    case SectionID::Tournament_Group_Selection:
+      return "hub";
+    case SectionID::Tournament_Selection:
+      return "selection";
+    case SectionID::Tournament_Detail:
+    case SectionID::Tournament_Detail_ServerClash:
+      return "detail";
+    case SectionID::Tournament_Leaderboard:
+      return "leaderboard";
+    case SectionID::Tournament_Store_Bucket_Content:
+      return "event_store";
+    default:
+      return tracker.foreground.group == UiScaleGroup::Hud ? "map" : "other";
+  }
+}
+
+void ObserveTrackerVisit(EventTracker& tracker, EventClock::time_point now)
+{
+  const auto tab   = events_tab.visible_tab == TournamentViewTabs::Events       ? "events"
+                     : events_tab.visible_tab == TournamentViewTabs::BattlePass ? "season"
+                                                                                : "unknown";
+  auto&      visit = tracker.visit;
+  if (visit.Observe(TrackerScreen(tracker), tab, now))
+    spdlog::info("[EventTracker] view={} tab={} visit={} since_exit_ms={}", visit.screen, visit.tab, visit.number,
+                 visit.SinceExit(now));
+}
+
+// One update can merge hundreds of models. Wait for the game to finish the batch and populate
+// its participant cache, then look up only the followed AMS and SLB rounds by their native IDs.
+void RefreshMergedProgress(EventTracker& tracker, unsigned frames)
+{
+  unsigned   ams = 0, slb = 0, ams_changed = 0, slb_changed = 0, gaps = 0;
+  const auto now = EventClock::now();
+  if (std::ranges::none_of(tracker.events, [now](const auto& round) { return round.WatchesOtherScores(now); }))
+    return;
+  auto       cache = event_tracker_cache::Existing();
+  const auto ticks = hyperthermic_decay_binding::TryServerTicks();
+  // Zero native frames means this is the single retry, never a new wake.
+  const bool retry  = frames == 0;
+  unsigned   missed = 0;
+  for (auto& round : tracker.events) {
+    auto& row = round.row;
+    const bool pending = std::exchange(round.retry_progress, false);
+    if ((retry && !pending) || !round.WatchesOtherScores(now) || !tracker.Wants(round.id))
+      continue;
+    const auto miss = [&] {
+      ++missed;
+      if (!retry)
+        tracker.progress.Miss(round, now);
+    };
+    if (!cache.manager || !ticks || ticks.value <= 0) {
+      miss();
+      continue;
+    }
+    if (ticks.value < round.start || ticks.value >= row.end)
+      continue;
+    // Only spend the fallback configuration lookup on the final attempt. FindRound
+    // still checks the native ID and both deadlines before accepting the result.
+    using event_tracker_cache::Lookup;
+    auto* event =
+        cache.FindRound(round.id, round.start, row.end, row.details_id, retry ? Lookup::Scoring : Lookup::Details);
+    if (!event || CardTrackLabel(event, event_list::Category(event)) != row.type) {
+      miss();
+      continue;
+    }
+    auto*      schedule = event->Schedule();
+    const auto joined   = schedule ? schedule->TryJoined() : il2cpp::CallResult<bool>{};
+    const auto scoring  = event->TryScoringMilestones();
+    if (!joined || !scoring) {
+      miss();
+      continue;
+    }
+    if (!joined.value || scoring.value != (row.type == "AMS"))
+      continue;
+    if (row.type == "SLB") {
+      const auto place = solo_leaderboard::ReadWithLeader(event);
+      ++slb;
+      if (place.gap)
+        ++gaps;
+      if (!place.position || !place.score) {
+        miss();
+      } else if (row.placement != place) {
+        ++slb_changed;
+        row.placement = place;
+        row.progress  = solo_leaderboard::Progress(place);
+        tracker.map.Invalidate();
+      }
+      continue;
+    }
+    const auto standing = ReadTrackedStanding(event);
+    if (!standing) {
+      miss();
+      continue;
+    }
+    const auto observation =
+        TrackerObservation(event, schedule, *standing, round.start, row.end, ticks.value, now, &round);
+    const auto expires = observation.deadlines.VisibleUntil(observation.reward);
+    ++ams;
+    if (expires && observation.ChangesProgress(row)) {
+      ++ams_changed;
+      ApplyTrackedProgress(round, row.end, row.details_id, observation, *expires);
+    }
+  }
+  // A cache check is not evidence of a new score or a server request.
+  if (Config::Get().diagnostics.event_milestones)
+    spdlog::info("[EventTracker] recheck frames={} ams={} ams_changed={} slb={} slb_changed={} cached_gaps={} retry={} "
+                 "missed={}",
+                 frames, ams, ams_changed, slb, slb_changed, gaps, retry, missed);
+}
+
 void EventTrackerFrame()
 {
   auto& tracker = event_tracker_state;
   tracker.ObserveSave();
-  const bool enabled   = Config::Get().ui.show_event_tracker;
+  const bool enabled = Config::Get().ui.show_event_tracker;
+  if (!enabled || tracker.events.empty()) {
+    tracker.progress = {};
+    tracker.visit    = {};
+  } else if (tracker.progress.Pending()) {
+    const auto now = EventClock::now();
+    if (const auto frames = tracker.progress.Take(now, tracker.events))
+      RefreshMergedProgress(tracker, frames);
+    else if (tracker.progress.TakeRetry(now))
+      RefreshMergedProgress(tracker, 0);
+  }
   if (tracker.daily_navigation) {
     const auto result = enabled ? ScrollToDaily(*tracker.daily_navigation) : "disabled";
     if (result != "pending") {
@@ -2099,6 +2400,7 @@ void EventTrackerFrame()
     tracker.claims.clear();
   if (!enabled) {
     tracker.hidden_by_shortcut = false;
+    tracker.map.comparisons.clear();
     daily_list_seen.Reset();
   }
   if (enabled)
@@ -2137,7 +2439,13 @@ void EventTrackerFrame()
     return tracker.Hide();
   const auto& ui = Config::Get().ui;
   tracker.map.Update(tracker.events, TrackerFilter(ui), now);
-  if (tracker.map.rows.empty() || !(auto_task ? task_hud : tracker.OnHud()))
+  const bool observe = !tracker.events.empty() && Config::Get().diagnostics.event_milestones;
+  const bool on_hud  = auto_task ? task_hud : ((!tracker.map.rows.empty() || observe) && tracker.OnHud());
+  if (observe)
+    ObserveTrackerVisit(tracker, now);
+  else if (!tracker.visit.screen.empty())
+    tracker.visit = {};
+  if (tracker.map.rows.empty() || !on_hud)
     return tracker.Hide();
   // Hide only the panel. Keep the same page and continue receiving score and claim updates.
   if (tracker.hidden_by_shortcut)
@@ -2190,6 +2498,8 @@ void ResetEventTracker()
   event_tracker_state.showing            = false;
   event_tracker_state.hidden_by_shortcut = false;
   event_tracker_state.round_expired      = false;
+  event_tracker_state.progress           = {};
+  event_tracker_state.visit              = {};
 }
 
 void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, MilestoneCard* _this)
@@ -2226,7 +2536,7 @@ void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, Milesto
     for (int32_t i = 0; i < events->Count(); ++i) {
       auto* item = (*events)[i];
       if (item)
-        UpdateFollow(item->As<EventModel>());
+        UpdateFollow(item->As<EventModel>(), nullptr, false, nullptr, FollowSource::Group);
     }
   }
   if (!config.ui.show_event_bucket_summaries)
@@ -2250,6 +2560,59 @@ void TournamentSelectionCarouselWidget_OnAboutToReleaseContext_Hook(auto origina
   original(_this);
 }
 
+void EventModel_MergeVolatileStateFrom_Hook(auto original, EventModel* _this, EventModel* incoming)
+{
+  original(_this, incoming);
+  if (incoming && std::this_thread::get_id() == milestone_game_thread && !ModSessionSuspended())
+    event_tracker_state.progress.dirty = true;
+}
+
+// A full standings response can supersede the cached leader, even before Follow is checked.
+void EventModel_MergeFrom_Hook(auto original, EventModel* _this, int64_t alliance_id, Il2CppString* user_id,
+                               int64_t ranking_id, ServerManagedReference* ranks,
+                               solo_leaderboard::RankingFetchType source)
+{
+  original(_this, alliance_id, user_id, ranking_id, ranks, source);
+  if (std::this_thread::get_id() != milestone_game_thread || ModSessionSuspended()
+      || !Config::Get().ui.show_event_tracker || !EventTrackerAvailable())
+    return;
+  auto* event = _this;
+  if (!solo_leaderboard::AbsoluteSolo(event) || !ranking_id || DetailsId(event, 0) != ranking_id)
+    return;
+  const auto model_id = event->TryCall<"get_Id", int64_t()>();
+  if (!model_id || model_id.value != ranking_id)
+    return;
+  const auto id = event->ConfigId();
+  if (!mod_state::StateWriter::ValidEventId(id))
+    return;
+  auto& tracker  = event_tracker_state;
+  auto* schedule = event->Schedule();
+  if (!schedule)
+    return;
+  const auto start = schedule->TryStartTime(), end = schedule->TryEndTime();
+  const auto joined = schedule->TryJoined();
+  const auto now    = hyperthermic_decay_binding::TryServerTicks();
+  if (!start || !end || !joined || !now)
+    return;
+  const auto current  = EventClock::now();
+  const auto expires  = EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value, current);
+  const bool followed = tracker.Wants(id);
+  if (!joined.value || !expires) {
+    if (followed)
+      UpdateFollow(event);
+    return;
+  }
+  // Use one passive snapshot for both the tracked row and the response comparison.
+  const auto local = solo_leaderboard::ReadWithLeader(event);
+  if (followed)
+    UpdateFollow(event, nullptr, false, &local);
+  const auto gaps = solo_leaderboard::ReadGaps(event, ranks, source, local);
+  tracker.map.ObserveStandings(id, start.value.Ticks(), end.value.Ticks(), ranking_id, local, gaps, current, *expires);
+  if (Config::Get().diagnostics.event_milestones && followed)
+    spdlog::info("[EventTracker] standings slb=true cached_gap={} response_gap={}", local.gap.has_value(),
+                 gaps.leader.has_value());
+}
+
 // The client batches notifications on its own tick. Never refresh an event or retain a managed model here.
 void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, TournamentsEventContainer* _this,
                                                       ServerManagedReference* tournament)
@@ -2261,9 +2624,23 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
   const bool  tracking = config.ui.show_event_tracker && !event_tracker_state.choices.ids.empty();
   const bool  alliance = config.ui.show_event_tracker && config.ui.event_tracker_alliance_task
                          && event_tracker_state.map.alliance.has_value();
-  if (!tracking && !alliance && !config.diagnostics.event_milestones)
+  auto& map = event_tracker_state.map;
+  if (!map.comparisons.empty())
+    map.ExpireComparisons(EventClock::now());
+  const bool comparing = config.ui.show_event_tracker && !map.comparisons.empty();
+  if (!tracking && !alliance && !comparing && !config.diagnostics.event_milestones)
     return;
   auto* event = tournament ? tournament->As<EventModel>() : nullptr;
+  if (comparing && event) {
+    const auto id = event->ConfigId();
+    if (map.comparisons.contains(id)) {
+      if (auto* schedule = event->Schedule()) {
+        const auto start = schedule->TryStartTime(), end = schedule->TryEndTime();
+        if (start && end)
+          map.ForgetComparison(id, start.value.Ticks(), end.value.Ticks(), DetailsId(event, 0));
+      }
+    }
+  }
   if (alliance && event)
     tracker_alliance.ObserveScore(event);
   if (tracking && event) {
@@ -2439,6 +2816,28 @@ bool InstallEventTracker()
   return hooks.Commit();
 }
 
+// Keep score notifications and manual event reads working independently of the batch callback.
+bool InstallEventTrackerProgress()
+{
+  const auto method = EventModel::Class::Method<void(EventModel*)>("MergeVolatileStateFrom");
+  if (!method || method.Info()->klass != EventModel::Class::Raw())
+    return false;
+  il2cpp::HookSet hooks("EventTrackerProgress");
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(method), EventModel_MergeVolatileStateFrom_Hook);
+  return hooks.Commit();
+}
+
+// A missing standings callback must not disable the tracker or local placement.
+bool InstallEventTrackerStandings()
+{
+  const auto method = EventModel::Class::Method<solo_leaderboard::MergeRanks>("MergeFrom");
+  if (!method || method.Info()->klass != EventModel::Class::Raw())
+    return false;
+  il2cpp::HookSet hooks("EventTrackerStandings");
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(method), EventModel_MergeFrom_Hook);
+  return hooks.Commit();
+}
+
 // Keep the existing score and popup observers available if this optional transition changes in a new client.
 bool InstallEventTrackerClaims()
 {
@@ -2505,6 +2904,10 @@ const Feature kEventBucketSummaries{"EventBucketSummaries",        &Config::Patc
                                     InstallRequirement::kOptional, [] { milestone_card_texts.clear(); }};
 const Feature kEventTracker{"EventTracker",    &Config::Patches::eventmilestonehooks, InstallEventTracker,
                             EventTrackerFrame, InstallRequirement::kOptional,         ResetEventTracker};
+const Feature kEventTrackerProgress{"EventTrackerProgress", &Config::Patches::eventmilestonehooks,
+                                    InstallEventTrackerProgress};
+const Feature kEventTrackerStandings{"EventTrackerStandings", &Config::Patches::eventmilestonehooks,
+                                     InstallEventTrackerStandings};
 const Feature kEventTrackerClaims{"EventTrackerClaims", &Config::Patches::eventmilestonehooks,
                                   InstallEventTrackerClaims};
 const Feature kDailyGoalTracker{"DailyGoalTracker", &Config::Patches::eventmilestonehooks, InstallDailyGoalTracker};
