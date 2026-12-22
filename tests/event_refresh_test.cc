@@ -46,6 +46,56 @@ int main()
   q.dirty                        = true;
   assert(q.Take(t + 800ms, rounds) == 1 && !q.Pending());
 
+  // An old bucket can arrive within a tier or across a tier boundary.
+  const auto& rally = rounds.front();
+  assert(rally.BehindInGroup({2, 4, 5800, 10000}));
+  assert(rally.BehindInGroup({1, 4, 100, 10000}));
+  assert(!rally.BehindInGroup({2, 4, 5700, 10000}));
+  assert(!rally.BehindInGroup({2, 4, 5600, 10000}));
+  assert(!rally.BehindInGroup({3, 4, 9900, 10000}));
+
+  // A collapsed drawer restore sees the same bucket as an individual card.
+  event_follow::Observation stale{{2, 4, 5800, 10000}, event_follow::FinalReward::Pending, {}};
+  stale.Reconcile(rally, 100, 200, t, false, true);
+  assert(stale.standing.points_to_next == 5700);
+  stale.standing.points_to_next = 5800;
+  stale.Reconcile(rally, 100, 200, t, false);
+  assert(stale.standing.points_to_next == 5800);
+  stale.Reconcile(rally, 300, 400, t, false, true);
+  assert(stale.standing.points_to_next == 5800);
+
+  auto board          = rally;
+  board.row.type      = "SLB";
+  board.row.placement = solo_leaderboard::Placement{2, 500, 100};
+  assert(board.KeepPlacement({1, 500}, true));
+  assert(board.KeepPlacement({2, 500, 50}, true));
+  assert(board.KeepPlacement({3, 490}, true));
+  assert(!board.KeepPlacement({1, 510}, true));
+  assert(!board.KeepPlacement({1, 500}, false));
+  assert(!board.KeepPlacement({0, 0}, false));
+  q.Miss(board, t);
+  assert(board.retry_progress && board.KeepPlacement({}, false));
+  assert(board.KeepPlacement({{}, 500}, true));
+  assert(board.KeepPlacement({2, {}}, false));
+  assert(!board.KeepPlacement({3, 490}, false));
+
+  // Only the failed row gets a second local read. No third read without a new signal.
+  q                              = {};
+  rounds[0].row.scoring_deadline = t + 1h;
+  q.Miss(rounds[0], t);
+  assert(rally.retry_progress && q.Pending());
+  assert(!q.TakeRetry(t + 249ms));
+  assert(q.TakeRetry(t + 250ms) && !q.Pending());
+  assert(!q.TakeRetry(t + 2s));
+  q.Miss(rounds[0], t);
+  q.dirty = true;
+  assert(q.Take(t + 50ms, rounds) == 1 && !q.TakeRetry(t + 250ms));
+  rounds[0].row.scoring_deadline = t + 150ms;
+  q.Miss(rounds[0], t);
+  assert(q.TakeRetry(t + 1ms));
+  q.Miss(rounds[0], t + 150ms);
+  assert(!q.Pending());
+
   Visit v;
   assert(v.Observe("map", "events", t) && v.number == 0 && v.tab == "unknown");
   assert(!v.Observe("map", "season", t) && v.SinceExit(t) == -1);
