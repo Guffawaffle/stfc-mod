@@ -208,6 +208,19 @@ struct Round {
            || (incoming.reached == row.reached && incoming.points_to_next > row.points_to_next);
   }
 
+  // Rank and leader can move at a fixed personal score. Only a direct complete
+  // read can replace an existing placement in that case.
+  bool KeepPlacement(const solo_leaderboard::Placement& incoming, bool snapshot) const
+  {
+    if (!row.placement)
+      return false;
+    if (!incoming.position || !incoming.score)
+      return retry_progress || row.placement->position || row.placement->score;
+    return snapshot && row.placement->score
+           && (*incoming.score < *row.placement->score
+               || (*incoming.score == *row.placement->score && row.placement->position));
+  }
+
   // Once known, a round's signed ID must survive refreshes after scoring ends.
   bool ConflictsWith(int64_t observed_start, int64_t observed_id) const
   { return start == observed_start && row.details_id && row.details_id != observed_id; }
@@ -423,14 +436,15 @@ struct Observation {
   }
 
   // Both card and drawer reads can be older than a score or claim notification for the same round.
-  void Reconcile(const Round& previous, int64_t start, int64_t end, Clock::time_point now, bool expiry_unavailable)
+  void Reconcile(const Round& previous, int64_t start, int64_t end, Clock::time_point now, bool expiry_unavailable,
+                 bool snapshot = false)
   {
     if (previous.start != start || previous.Expired(now))
       return;
     const auto& row = previous.row;
     if (expiry_unavailable && row.end == end && row.schedule_expiry && *row.schedule_expiry > now)
       deadlines.expiry = row.schedule_expiry;
-    if (row.reward == FinalReward::Claimed
+    if ((snapshot && row.end == end && previous.BehindInGroup(standing)) || row.reward == FinalReward::Claimed
         || (row.reward == FinalReward::Ready && (reward == FinalReward::Unknown || reward == FinalReward::Pending))) {
       reward   = row.reward;
       standing = {row.reached, row.total, row.points_to_next, row.milestone_span, row.milestone_spans};

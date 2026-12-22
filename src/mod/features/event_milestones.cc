@@ -631,7 +631,7 @@ struct EventTracker {
     timers.Invalidate();
   }
 
-  bool SetRound(event_follow::Round item, event_follow::ScheduleReading reading = {})
+  bool SetRound(event_follow::Round item, event_follow::ScheduleReading reading = {}, bool snapshot = false)
   {
     item.reading = reading;
     for (auto& other : events) {
@@ -643,6 +643,9 @@ struct EventTracker {
           && (other.row.placement.has_value() != item.row.placement.has_value() || other.row.end != item.row.end
               || other.ConflictsWith(item.start, item.row.details_id)))
         return false;
+      if (snapshot && other.start == item.start && other.row.end == item.row.end
+          && other.row.details_id == item.row.details_id)
+        item.retry_progress = other.retry_progress;
       Seen(item.id);
       other = std::move(item);
       return true;
@@ -726,7 +729,7 @@ std::optional<EventClock::time_point> EventExpiry(int64_t start, int64_t end, in
 // A final reward may still be available after scoring closes. The scoring deadline always determines sort order.
 event_follow::Observation TrackerObservation(EventModel* event, EventSchedule* schedule, milestones::Standing standing,
                                              int64_t start, int64_t end, int64_t now, EventClock::time_point current,
-                                             const event_follow::Round* previous)
+                                             const event_follow::Round* previous, bool snapshot = false)
 {
   event_follow::Observation result{standing, TrackerReward(event, standing), {}};
   if (end <= start)
@@ -737,7 +740,7 @@ event_follow::Observation TrackerObservation(EventModel* event, EventSchedule* s
   if (expiry && expiry.value.Ticks() > end)
     result.deadlines.expiry = EventExpiry(start, expiry.value.Ticks(), now, current);
   if (previous)
-    result.Reconcile(*previous, start, end, current, !expiry);
+    result.Reconcile(*previous, start, end, current, !expiry, snapshot);
   return result;
 }
 
@@ -865,11 +868,12 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   const auto details_id = DetailsId(event, category);
   if (found != tracker.events.end() && found->ConflictsWith(start.value.Ticks(), details_id))
     return false;
-  const bool group = !unbound && source == FollowSource::Group;
-  if (group && found->row.end != end.value.Ticks())
+  // A nested individual card can be the very same model as the bucket member.
+  const bool snapshot = !unbound && (card || source == FollowSource::Group);
+  if (snapshot && found->row.end != end.value.Ticks())
     return false;
   if (leaderboard) {
-    if (group && !joined.value)
+    if (snapshot && !joined.value)
       return false;
     if (!unbound && (!found->row.placement || found->row.end != end.value.Ticks()))
       return false;
@@ -886,11 +890,9 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
       return false;
     const auto item = LeaderboardItem(event, id, start.value.Ticks(), end.value.Ticks(), *expires,
                                       unbound ? title : found->row.title, details_id, observed);
-    if (group && (!item.placement || item.placement->score < found->row.placement->score))
-      return false;
-    event_follow::Round updated{id, item.start, item.expires, item.Row()};
-    updated.retry_progress = group && found->retry_progress;
-    if (!tracker.SetRound(std::move(updated)))
+    if (!unbound && found->KeepPlacement(*item.placement, snapshot))
+      return true;
+    if (!tracker.SetRound({id, item.start, item.expires, item.Row()}, {}, snapshot))
       return false;
     tracker.InvalidateRounds();
     return true;
@@ -898,20 +900,21 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   if (!unbound && found->row.placement)
     return false;
   const auto standing = ReadTrackedStanding(event);
-  if (!standing || (group && (!eligible.value || found->BehindInGroup(*standing))))
+  if (!standing || (snapshot && !eligible.value))
     return false;
-  const auto observation = TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(),
-                                              now.value, current, found != tracker.events.end() ? &*found : nullptr);
+  const auto observation =
+      TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(), now.value, current,
+                         found != tracker.events.end() ? &*found : nullptr, snapshot);
   const auto& [progress, reward, deadlines] = observation;
   const auto expires = deadlines.VisibleUntil(reward);
-  if (group && !joined.value && reward != FinalReward::Ready && reward != FinalReward::Claimed)
+  if (snapshot && !joined.value && reward != FinalReward::Ready && reward != FinalReward::Claimed)
     return false;
   if (!expires || !eligible.value || (!joined.value && reward != FinalReward::Ready)) {
     tracker.Retire(id, start.value.Ticks(), end.value.Ticks(), observation);
     return false;
   }
   if (found != tracker.events.end()) {
-    if (!group)
+    if (!snapshot)
       found->retry_progress = false;
     ApplyTrackedProgress(*found, end.value.Ticks(), details_id, observation, *expires);
     return true;
@@ -1446,6 +1449,9 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     }
     const bool active = joined.value && end.value.Ticks() > now.value;
     if (leaderboard && !active) {
+      // A stale unjoined group member cannot retire a still-scoring live board.
+      if (grouped && end.value.Ticks() > now.value)
+        return;
       // The drawer can be the only new observation after a round closes. Keep the saved preference.
       auto&      tracker    = event_tracker_state;
       const auto details_id = DetailsId(event, category);
@@ -1466,7 +1472,9 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     if (prior != events.end() && prior->start > start.value.Ticks())
       return;
     const auto details_id = DetailsId(event, category);
-    if (prior != events.end() && prior->ConflictsWith(start.value.Ticks(), details_id)) {
+    if (prior != events.end()
+        && (prior->ConflictsWith(start.value.Ticks(), details_id)
+            || (prior->start == start.value.Ticks() && prior->row.end != end.value.Ticks()))) {
       ++preview.unavailable;
       return;
     }
@@ -1483,6 +1491,8 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       }
       auto item =
           LeaderboardItem(event, id, start.value.Ticks(), end.value.Ticks(), *expires, std::move(title), details_id);
+      if (prior != events.end() && prior->start == item.start && prior->KeepPlacement(*item.placement, true))
+        item.placement = prior->row.placement;
       item.DescribeLeaderboard(event_tracker_state.map, current);
       preview.Include(std::move(item));
       return;
@@ -1495,7 +1505,7 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       return;
     }
     const auto observation = TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(),
-                                                now.value, current, prior != events.end() ? &*prior : nullptr);
+                                                now.value, current, prior != events.end() ? &*prior : nullptr, true);
     const auto& [progress, reward, deadlines] = observation;
     const bool complete = progress.reached == progress.total;
     const auto expires  = deadlines.VisibleUntil(reward);
@@ -1710,7 +1720,7 @@ struct EventsTab {
     }
     for (const auto& item : current->items)
       if (tracker.Wants(item.id))
-        tracker.SetRound({item.id, item.start, item.expires, item.Row()}, item.deadlines.reading);
+        tracker.SetRound({item.id, item.start, item.expires, item.Row()}, item.deadlines.reading, true);
     if (changed)
       tracker.Save();
     tracker.InvalidateRounds();
