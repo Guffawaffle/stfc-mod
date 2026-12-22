@@ -591,11 +591,12 @@ struct MapView {
     solo_leaderboard::Gaps      gaps;
     Clock::time_point           until;
 
-    bool Matches(const Round& event) const
-    {
-      return start == event.start && end == event.row.end && details_id == event.row.details_id
-             && event.row.placement == placement;
-    }
+    bool SameRound(int64_t first, int64_t last, int64_t native_id) const
+    { return start == first && end == last && details_id == native_id; }
+
+    bool Matches(int64_t first, int64_t last, int64_t native_id,
+                 const std::optional<solo_leaderboard::Placement>& local, Clock::time_point now) const
+    { return until > now && SameRound(first, last, native_id) && placement == local; }
   };
   std::unordered_map<std::string, Comparison> comparisons;
   std::vector<HudRow>         rows;
@@ -607,10 +608,14 @@ struct MapView {
   void Invalidate()
   { next_change = Clock::time_point::min(); }
 
-  void ForgetComparison(const std::string& id)
+  // Saved IDs recur. A delayed notification for a previous round must not evict this one.
+  void ForgetComparison(const std::string& id, int64_t start, int64_t end, int64_t details_id)
   {
-    if (comparisons.erase(id))
+    const auto it = comparisons.find(id);
+    if (it != comparisons.end() && it->second.SameRound(start, end, details_id)) {
+      comparisons.erase(it);
       Invalidate();
+    }
   }
 
   // A leaderboard opened without following has no HUD row to evict its sample. Retire those
@@ -624,11 +629,15 @@ struct MapView {
                         solo_leaderboard::Placement placement, solo_leaderboard::Gaps gaps, Clock::time_point now,
                         Clock::time_point expires)
   {
-    ForgetComparison(id);
-    if (!gaps.leader || !details_id || expires <= now)
-      return;
     ExpireComparisons(now);
-    comparisons.emplace(id, Comparison{start, end, details_id, placement, gaps, expires});
+    if (!details_id || expires <= now)
+      return;
+    if (!gaps.leader)
+      return ForgetComparison(id, start, end, details_id);
+    const auto it = comparisons.find(id);
+    if (it != comparisons.end() && it->second.start >= start && !it->second.SameRound(start, end, details_id))
+      return;
+    comparisons.insert_or_assign(id, Comparison{start, end, details_id, placement, gaps, expires});
     Invalidate();
   }
 
@@ -645,9 +654,10 @@ struct MapView {
     const auto it = comparisons.find(event.id);
     if (it == comparisons.end())
       return nullptr;
-    if (it->second.until > now && it->second.Matches(event))
+    if (it->second.Matches(event.start, event.row.end, event.row.details_id, event.row.placement, now))
       return &it->second;
-    comparisons.erase(it);
+    if (it->second.start <= event.start)
+      comparisons.erase(it);
     return nullptr;
   }
 
@@ -735,6 +745,20 @@ struct Item {
 
   std::string_view Label() const
   { return TrackLabel(track, solo); }
+
+  // Use the same verified gap as the HUD without changing the underlying passive sample.
+  void DescribeLeaderboard(const MapView& map, Clock::time_point now)
+  {
+    if (!placement)
+      return;
+    auto       display = *placement;
+    const auto it      = map.comparisons.find(id);
+    if (it != map.comparisons.end() && it->second.Matches(start, end, details_id, placement, now))
+      display.gap = it->second.gaps.leader;
+    progress = solo_leaderboard::Progress(display);
+    if (display.position && *display.position > 0)
+      progress = "#" + std::to_string(*display.position) + "  " + progress;
+  }
 
   MapRow Row() const
   {

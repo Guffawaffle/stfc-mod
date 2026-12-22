@@ -696,7 +696,7 @@ private:
     if (style_ == Style::kCards) {
       const Cell clock = line.time.empty() ? Cell{} : cells.timer;
       const auto rail  = TypeRail(cells, group.first, group.last, labels_ == EventTrackerLabels::kStripe, skin_,
-                                  clock.height ? strip_ : EventTrackerStrip::kLine, !ends_card);
+                                  clock.height ? strip_ : EventTrackerStrip::kLine, !ends_card, line.shown.type);
       // If the colored sprite is unavailable, keep just the tinted timer behind the text.
       const auto tab = PhDBand() && !line.card.has_band ? PhDBandClock(clock) : CardTab(clock, strip_);
       if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, tab)

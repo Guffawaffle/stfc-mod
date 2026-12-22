@@ -212,7 +212,8 @@ struct GroupLines {
 
 constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false,
                         EventTrackerSkin  skin  = EventTrackerSkin::kDefault,
-                        EventTrackerStrip strip = EventTrackerStrip::kLine, bool next_tag = false)
+                        EventTrackerStrip strip = EventTrackerStrip::kLine, bool next_tag = false,
+                        std::string_view type = {})
 {
   if (first && last && !stripe)
     return {};
@@ -230,7 +231,10 @@ constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe 
       return {edge.x, start, edge.width, cells.height + edge.y - kBandGap - start};
     return {edge.x, start, edge.width, end - start};
   }
-  return {cells.type.x + (cells.type.width - 1) / 2, start, 1, end - start};
+  // A Cards bar puts the player's rank below the SLB tag. Keep the entire group's
+  // connector to its left, even when only some rows have a comparison.
+  const float x = type == "SLB" ? cells.type.x : cells.type.x + (cells.type.width - 1) / 2;
+  return {x, start, 1, end - start};
 }
 
 constexpr GroupLines ArrangeGroupLines(const Layout& cells, bool first, bool last, bool divider, bool stripe = false)

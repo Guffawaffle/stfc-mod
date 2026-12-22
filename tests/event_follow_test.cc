@@ -789,6 +789,20 @@ static void CheckLeaderboardFollows()
     assert(!GroupAt(rows, 1, cards).last && !GroupAt(rows, 2, cards).first);
     assert(rows[2].group_type == "SLB" && GroupAt(rows, 2, cards).last);
   }
+  // The type connector must clear the rank under the SLB label for the whole group.
+  for (auto labels : {EventTrackerLabels::kText, EventTrackerLabels::kBadge, EventTrackerLabels::kStripe}) {
+    for (bool wrap : {false, true}) {
+      for (size_t index : {1u, 2u}) {
+        const auto group = GroupAt(rows, index, true);
+        const auto cells = event_tracker::Arrange(EventTrackerStyle::kCards, wrap, false, 0, group.timer, 60);
+        const auto rank  = event_tracker::LeaderboardRank(cells.count);
+        const auto rail =
+            event_tracker::TypeRail(cells, group.first, group.last, labels == EventTrackerLabels::kStripe,
+                                    EventTrackerSkin::kPhD, EventTrackerStrip::kBand, false, rows[index].type);
+        assert(rail.width > 0 && rail.x + rail.width <= rank.x);
+      }
+    }
+  }
   assert(GroupAt(std::span(rows).first(2), 1, true).timer && GroupAt(std::span(rows).subspan(2), 0, true).first);
   view.Update(rounds, grouped, now + 1h);
   assert(rows.size() == 4 && rows.back().id == later.id);
@@ -835,6 +849,36 @@ static void CheckLeaderboardComparisons()
   view.Update({&board, 1}, filter, now);
   assert(view.rows.front().placement->gap == 79'400);
 
+  // The drawer describes the same round without overwriting or evicting its passive sample.
+  Item item{board.id, board.start, true, false, "Hunt", "", board.expires, Track::Leaderboard, board.row.end};
+  item.details_id = board.row.details_id;
+  item.placement  = board.row.placement;
+  item.DescribeLeaderboard(view, now);
+  assert(item.progress == "#26  " + view.rows.front().progress && item.Row().placement == board.row.placement);
+  item.details_id = 77;
+  item.DescribeLeaderboard(view, now);
+  assert(item.progress == "#26  " + board.row.progress);
+
+  // Late score notifications and full or partial standings can share the saved ID but belong to another round.
+  const auto late = [&](int64_t start, int64_t end, int64_t native_id) {
+    view.ForgetComparison(board.id, start, end, native_id);
+    for (const auto gaps : {solo_leaderboard::Gaps{}, solo_leaderboard::Gaps{500}})
+      view.ObserveStandings(board.id, start, end, native_id, *board.row.placement, gaps, now, board.expires);
+    view.Invalidate();
+    view.Update({&board, 1}, filter, now);
+    assert(view.rows.front().placement->gap == 79'400);
+  };
+  late(10, 90, 12);
+  late(100, 200, 77);
+  late(100, 201, -42);
+  view.ForgetComparison(board.id, board.start, board.row.end, board.row.details_id);
+  view.Update({&board, 1}, filter, now);
+  assert(view.rows.front().placement->gap == 29'400 && view.comparisons.empty());
+  view.ObserveStandings(board.id, 10, 90, 12, *board.row.placement, {500}, now, board.expires);
+  observe(79'400);
+  view.Update({&board, 1}, filter, now);
+  assert(view.rows.front().placement->gap == 79'400);
+
   // A leader-only change in the event invalidates the override, even for an unchanged player.
   passive(109'400);
   view.Invalidate();
@@ -853,6 +897,10 @@ static void CheckLeaderboardComparisons()
   observe(650);
   view.Update({&board, 1}, filter, now);
   assert(view.rows.front().progress == "520,600 pts · 650 to #1");
+  item.details_id = board.row.details_id;
+  item.placement  = board.row.placement;
+  item.DescribeLeaderboard(view, now);
+  assert(item.progress == "#26  " + view.rows.front().progress && !item.placement->gap);
   const auto bar = event_tracker::LeaderboardBar(*view.rows.front().placement);
   assert(bar.count == 1 && !bar.earned && bar.span == 521'250);
   const auto half = event_tracker::LeaderboardBar({3, 500, 500});
