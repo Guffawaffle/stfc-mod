@@ -21,6 +21,8 @@ inline constexpr float   kGroupClock = 24, kGroupTitleX = 64, kGroupGap = 10;
 inline constexpr float   kCardGap = 6, kCardClock = 20, kPipWidth = 60, kPipGap = 3;
 inline constexpr int32_t kCardRadius = 9, kCardCap = kCardRadius + 1, kCardTabWidth = 78;
 inline constexpr int32_t kBandGap = 3, kBandInset = kCardCap + kBandGap;
+inline constexpr int32_t kTimerFontSize = 16, kPhDClockX = static_cast<int32_t>(kWidth) - kBandInset - kCardTabWidth;
+inline constexpr int32_t kPhDBandInset = (static_cast<int32_t>(kCardClock) - kTimerFontSize) / 2;
 inline constexpr int32_t kPanelPixels = static_cast<int32_t>(kWidth), kPanelSampleHeight = 2 * kCardCap + 2;
 inline constexpr int32_t kMaxPips = event_milestones::Spans{}.size();
 
@@ -123,6 +125,13 @@ constexpr int32_t TabWidth(EventTrackerStrip strip)
 constexpr Cell CardTab(Cell clock, EventTrackerStrip strip)
 { return clock.height ? Cell{0, clock.y, static_cast<float>(TabWidth(strip)), clock.height} : Cell{}; }
 
+constexpr Cell PhDBandClock(Cell clock)
+{ return clock.height ? Cell{kPhDClockX, clock.y + kPhDBandInset, kCardTabWidth, kTimerFontSize} : Cell{}; }
+
+// Keep the full line height for auto-sizing. TMP centers the glyphs on the band's midline.
+constexpr Cell PhDBandLabel(Cell clock)
+{ return clock.height ? Cell{kPhDClockX, clock.y, clock.width, clock.height} : Cell{}; }
+
 constexpr Cell CardRule(Cell clock, EventTrackerStrip strip = EventTrackerStrip::kLine)
 {
   if (!clock.height)
@@ -157,15 +166,24 @@ struct GroupLines {
   Cell divider, rail, upper_left, upper_right, lower_left, lower_right;
 };
 
-constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false)
+constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false,
+                        EventTrackerSkin  skin  = EventTrackerSkin::kDefault,
+                        EventTrackerStrip strip = EventTrackerStrip::kLine, bool next_tag = false)
 {
   if (first && last && !stripe)
     return {};
-  const float start  = first ? cells.type.y + cells.type.height + (stripe ? 0 : 2) : 0;
-  const float bottom = cells.timer.height ? cells.timer.y : cells.height;
-  const float end    = last ? bottom - 6 : cells.height;
+  const bool  phd_stripe = stripe && skin == EventTrackerSkin::kPhD;
+  const float gap        = !stripe ? 2 : phd_stripe ? kBandGap : 0;
+  const float start      = first ? cells.type.y + cells.type.height + gap : 0;
+  const float bottom     = cells.timer.height ? cells.timer.y : cells.height;
+  // Measure to the first painted pixel, not the top of the padded texture.
+  const bool  band = phd_stripe && strip == EventTrackerStrip::kBand && cells.timer.height;
+  const float end  = last ? bottom - (band ? kBandGap - kPhDBandInset : 6) : cells.height;
   if (stripe) {
     constexpr auto edge = ArrangeGroupTag(EventTrackerLabels::kStripe).edge;
+    // Inside a card the next tag already has a top inset. Count it toward the gap.
+    if (phd_stripe && last && next_tag)
+      return {edge.x, start, edge.width, cells.height + edge.y - kBandGap - start};
     return {edge.x, start, edge.width, end - start};
   }
   return {cells.type.x + (cells.type.width - 1) / 2, start, 1, end - start};
