@@ -43,8 +43,7 @@ private:
   static constexpr size_t kCorners  = kStrip + size_t(EventTrackerStrip::kBand) + 1;
   static constexpr size_t kPips     = kCorners + 2;
   static constexpr size_t kProgress = kPips + size_t(EventTrackerPips::kProportional) + 1;
-  static constexpr size_t kSlb      = kProgress + size_t(EventTrackerTaskProgress::kCount) + 1;
-  static constexpr size_t kBorder   = kSlb + size_t(EventTrackerSlbTarget::kNext) + 1;
+  static constexpr size_t kBorder   = kProgress + size_t(EventTrackerTaskProgress::kCount) + 1;
   static constexpr size_t kArtwork  = kBorder + 1;
 
   struct PickerView {

@@ -178,12 +178,10 @@ int main()
     Check(controls.tab == Tab::Layout && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
               && draft.SharedProgress() == EventTrackerTaskProgress::kBar
               && draft.daily_progress == EventTrackerTaskProgress::kBar
-              && draft.at_progress == EventTrackerTaskProgress::kBar
-              && draft.slb_target == EventTrackerSlbTarget::kLeader,
-          "Progress starts with bars for both kinds of task and compares solo scores with the leader");
-    draft.pips = EventTrackerPips::kProportional;
+              && draft.at_progress == EventTrackerTaskProgress::kBar,
+          "Progress starts with a shared bar setting");
+    draft.pips           = EventTrackerPips::kProportional;
     draft.daily_progress = EventTrackerTaskProgress::kCount;
-    draft.slb_target     = EventTrackerSlbTarget::kNext;
     Check(controls.Navigate(draft, "Panel") && controls.tab == Tab::Panel && controls.Navigate(draft, "SkinNext")
               && draft.skin == EventTrackerSkin::kDefault && controls.Navigate(draft, "SkinPrev")
               && draft.skin == EventTrackerSkin::kPhD,
@@ -194,15 +192,14 @@ int main()
               && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
               && draft.pips == EventTrackerPips::kProportional
               && draft.daily_progress == EventTrackerTaskProgress::kCount
-              && draft.at_progress == EventTrackerTaskProgress::kBar
-              && draft.slb_target == EventTrackerSlbTarget::kNext,
+              && draft.at_progress == EventTrackerTaskProgress::kBar,
           "switching tabs and styles keeps the progress choices");
     Check(!draft.SharedProgress(), "a legacy mixed configuration has no shared selection");
     for (auto mode : {EventTrackerTaskProgress::kCount, EventTrackerTaskProgress::kBar}) {
       draft.SetProgress(mode);
       Check(draft.SharedProgress() == mode && draft.daily_progress == mode && draft.at_progress == mode
-                && draft.slb_target == EventTrackerSlbTarget::kNext && draft.pips == EventTrackerPips::kProportional,
-            "a shared selection leaves the standings target and milestone widths alone");
+                && draft.pips == EventTrackerPips::kProportional,
+            "a shared selection preserves milestone widths");
     }
     Check(controls.Navigate(draft, "Skin") && controls.Dismiss() && !controls.Dismiss()
               && !controls.Navigate(draft, "MJ_Hat") && draft.skin == EventTrackerSkin::kPhD,

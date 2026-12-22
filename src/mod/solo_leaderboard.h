@@ -6,15 +6,12 @@
 #include <optional>
 #include <string>
 
-enum class EventTrackerSlbTarget { kLeader, kNext };
-
 namespace solo_leaderboard
 {
 struct Placement {
   std::optional<int32_t> position{};
   std::optional<int64_t> score{};
-  std::optional<int64_t> gap{}; // Zero means the target has the same score.
-  EventTrackerSlbTarget  target                             = EventTrackerSlbTarget::kLeader;
+  std::optional<int64_t> gap{}; // Zero means a tie with the leader.
   bool                   operator==(const Placement&) const = default;
 };
 
@@ -33,10 +30,7 @@ struct Participant {
 };
 
 struct Gaps {
-  std::optional<int64_t> leader{}, next{};
-
-  std::optional<int64_t> For(EventTrackerSlbTarget target) const
-  { return target == EventTrackerSlbTarget::kLeader ? leader : next; }
+  std::optional<int64_t> leader{};
 };
 
 // Compare positions in one response. The list need not be sorted, and the endpoint's saved local player
@@ -45,15 +39,8 @@ inline Gaps Compare(const Placement& local, int32_t count, auto read)
 {
   if (!local.position || *local.position <= 1 || !local.score || *local.score < 0)
     return {};
-  Gaps       gaps;
-  bool       found = false, seen_leader = false, seen_next = false;
-  const auto capture = [&](const Participant& row, bool& seen, std::optional<int64_t>& gap) {
-    if (seen || !row.score || *row.score < *local.score)
-      gap.reset();
-    else
-      gap = *row.score - *local.score;
-    seen = true;
-  };
+  Gaps gaps;
+  bool found = false;
   for (int32_t i = 0; i < count; ++i) {
     const auto row = read(i);
     if (!row.position)
@@ -63,13 +50,12 @@ inline Gaps Compare(const Placement& local, int32_t count, auto read)
         return {};
       found = true;
     } else if (row.position == local.position) {
-      return {}; // Shared placement has no unique neighbor.
+      return {}; // Ambiguous local placement.
+    } else if (*row.position == 1) {
+      if (gaps.leader || !row.score || *row.score < *local.score)
+        return {};
+      gaps.leader = *row.score - *local.score;
     }
-    // In second place both controls legitimately compare against the same player.
-    if (*row.position == 1)
-      capture(row, seen_leader, gaps.leader);
-    if (*row.position == *local.position - 1)
-      capture(row, seen_next, gaps.next);
   }
   return found ? gaps : Gaps{};
 }
@@ -92,10 +78,8 @@ inline std::string Progress(const Placement& placement)
   auto text = Grouped(*placement.score) + (*placement.score == 1 ? " pt" : " pts");
   if (placement.position == 1)
     return text + " · First place";
-  if (placement.position && *placement.position > 1 && placement.gap) {
-    text += *placement.gap == 0 ? " · Tied with #" : " · " + Grouped(*placement.gap) + " to #";
-    text += placement.target == EventTrackerSlbTarget::kLeader ? "1" : Grouped(*placement.position - 1);
-  }
+  if (placement.position && *placement.position > 1 && placement.gap)
+    text += *placement.gap == 0 ? " · Tied with #1" : " · " + Grouped(*placement.gap) + " to #1";
   return text;
 }
 } // namespace solo_leaderboard

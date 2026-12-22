@@ -22,7 +22,6 @@ struct TrackerAppearance {
   EventTrackerPips   pips    = EventTrackerPips::kEqual;
   EventTrackerTaskProgress daily_progress = EventTrackerTaskProgress::kBar;
   EventTrackerTaskProgress at_progress    = EventTrackerTaskProgress::kBar;
-  EventTrackerSlbTarget    slb_target     = EventTrackerSlbTarget::kLeader;
 
   constexpr std::optional<EventTrackerTaskProgress> SharedProgress() const
   { return event_tracker::CardProgress{pips, daily_progress, at_progress}.SharedMode(); }

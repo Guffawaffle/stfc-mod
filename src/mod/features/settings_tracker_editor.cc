@@ -23,7 +23,7 @@ using TrackerControls          = mod_settings::TrackerControls;
 using TrackerTab               = TrackerControls::Tab;
 constexpr auto kTrackerButtons =
     std::to_array<std::string_view>({"Text", "Badge", "Stripe", "Line", "Band", "Square", "Rounded", "Equal",
-                                     "Proportional", "Bar", "Count", "Leader", "Next place", "Border", "Artwork"});
+                                     "Proportional", "Bar", "Count", "Border", "Artwork"});
 
 SettingsValueSlider* AddTrackerOpacity(unity::Transform* body, int32_t percent)
 {
@@ -58,31 +58,17 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
 {
   if (!unity::Alive(parent) || !unity::Alive(font))
     return false;
-  // A fixed clock keeps the sample countdown unchanged across edits to a single row.
-  constexpr Clock::time_point now{};
-  const auto                  standings = [&](Row& row) {
-    const int64_t gap = draft.slb_target == EventTrackerSlbTarget::kLeader ? 490'000 : 10'000;
-    row.placement     = solo_leaderboard::Placement{26, 520'600, gap, draft.slb_target};
-    row.progress      = solo_leaderboard::Progress(*row.placement);
-  };
   const bool         crest = draft.skin == EventTrackerSkin::kMjHat && draft.artwork;
   const CardProgress progress{draft.pips, draft.daily_progress, draft.at_progress};
   if (root_ && style_ == draft.style && skin_ == draft.skin && labels_ == draft.labels && strip_ == draft.strip
       && rounded_ == draft.rounded && crest_ == crest) {
-    // Reuse the same sample objects. A new comparison changes the bar and the points label together.
-    const bool cards_changed = style_ == Style::kCards && progress_ != progress;
-    bool       layout        = cards_changed;
-    progress_                = progress;
-    for (auto& line : lines_) {
-      if (line.shown.placement && line.shown.placement->target != draft.slb_target) {
-        Row row = line.shown;
-        standings(row);
-        if (!Update(line, row, now, layout))
+    if (style_ == Style::kCards && progress_ != progress) {
+      // Reuse the same sample objects and frozen clocks even when a bar becomes a fraction.
+      progress_   = progress;
+      bool layout = true;
+      for (auto& line : lines_)
+        if (!UpdateProgress(line, line.shown, false, layout))
           return false;
-      } else if (cards_changed && !UpdateProgress(line, line.shown, false, layout))
-        return false;
-    }
-    if (layout) {
       float height = 0;
       if (!PlaceRows(lines_.size(), height))
         return false;
@@ -101,6 +87,8 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   colors_    = Colors(skin_, style_);
   available_ = kSampleHeight - 12;
 
+  // Keep the same countdown when switching options.
+  constexpr Clock::time_point now{};
   const auto sample = [&](std::string_view type, const char* title, int reached, int total, int left, int minutes,
                           event_milestones::Spans costs = {}) {
     Row row;
@@ -113,8 +101,10 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
     row.milestone_span   = reached < total && total <= kMaxPips ? costs[reached] : 0;
     row.reward           = total > 0 && reached == total ? Reward::Ready : Reward::Pending;
     row.scoring_deadline = now + std::chrono::minutes(minutes);
-    if (type == "SLB")
-      standings(row);
+    if (type == "SLB") {
+      row.placement = solo_leaderboard::Placement{26, 520'600, 490'000};
+      row.progress  = solo_leaderboard::Progress(*row.placement);
+    }
     if (IsGrouped(style_))
       row.Group(minutes, now);
     return row;
@@ -340,8 +330,7 @@ bool SettingsTrackerEditor::BuildChoices(unity::Transform* parent, il2cpp::Objec
     return TrackerLabel(parent, font, "Labels · Grouped & Cards", 211) && row(0, kStrip, 246)
            && row(kStrip, kCorners, 298, "Time strip") && row(kCorners, kPips, 350, "Corners");
   return TrackerLabel(parent, font, "Milestone pips · Cards", 211) && row(kPips, kProgress, 256)
-         && TrackerLabel(parent, font, "Daily Goals, AT & SLB · Cards", 295) && row(kProgress, kSlb, 330)
-         && TrackerLabel(parent, font, "SLB · Compare your score with", 371) && row(kSlb, kBorder, 406);
+         && TrackerLabel(parent, font, "Daily Goals, AT & SLB · Cards", 295) && row(kProgress, kBorder, 330);
 }
 
 bool SettingsTrackerEditor::BuildPanel(unity::Transform* parent, il2cpp::Object* font)
@@ -416,10 +405,8 @@ bool SettingsTrackerEditor::Enabled(size_t index) const
 {
   if (index < kStrip)
     return event_tracker::IsGrouped(draft_->style);
-  if (index < kSlb)
-    return draft_->style == EventTrackerStyle::kCards;
   if (index < kBorder)
-    return draft_->style != EventTrackerStyle::kSlim;
+    return draft_->style == EventTrackerStyle::kCards;
   return index != kArtwork || draft_->skin == EventTrackerSkin::kMjHat;
 }
 
@@ -439,10 +426,8 @@ bool SettingsTrackerEditor::Click(std::string_view id)
     draft_->rounded = i == kCorners + 1;
   else if (i < kProgress)
     draft_->pips = static_cast<EventTrackerPips>(i - kPips);
-  else if (i < kSlb)
-    draft_->SetProgress(static_cast<EventTrackerTaskProgress>(i - kProgress));
   else if (i < kBorder)
-    draft_->slb_target = static_cast<EventTrackerSlbTarget>(i - kSlb);
+    draft_->SetProgress(static_cast<EventTrackerTaskProgress>(i - kProgress));
   else if (i == kBorder)
     draft_->border = !draft_->border;
   else if (i == kArtwork)
@@ -481,7 +466,7 @@ bool SettingsTrackerEditor::Refresh()
     const bool enabled  = Enabled(i);
     const bool selected = i == size_t(draft_->labels) || i == kPips + size_t(draft_->pips)
                           || i == kStrip + size_t(draft_->strip) || i == kCorners + size_t(draft_->rounded)
-                          || (progress && i == kProgress + size_t(*progress)) || i == kSlb + size_t(draft_->slb_target)
+                          || (progress && i == kProgress + size_t(*progress))
                           || (i == kBorder && draft_->border) || (i == kArtwork && draft_->artwork);
     button->OverrideAppearance(enabled && selected ? TrackerButton::Primary : TrackerButton::Secondary);
     button->OverrideInteractable(enabled);
@@ -533,9 +518,11 @@ std::string_view SettingsTrackerEditor::Hint() const
 {
   if (controls_.tab != TrackerTab::Progress)
     return "Apply to use this look on the HUD.";
-  if (!draft_->SharedProgress() && draft_->style == EventTrackerStyle::kCards)
+  if (draft_->style != EventTrackerStyle::kCards)
+    return "Select Cards to edit progress.";
+  if (!draft_->SharedProgress())
     return "Mixed settings. Pick Bar or Count\nto use one mode for all three.";
-  return "Open standings for a snapshot.\nGaps expire within a minute.";
+  return "Open standings for the gap to #1.\nIt lasts up to a minute.";
 }
 
 void SettingsTrackerEditor::Status(std::string_view error)

@@ -516,7 +516,7 @@ struct DailyNavigation {
 event_follow::MapFilter TrackerFilter(const Config::Ui& ui)
 {
   return {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed,
-          event_tracker::IsGrouped(ui.event_tracker_style), ui.event_tracker_slb_target};
+          event_tracker::IsGrouped(ui.event_tracker_style)};
 }
 
 struct EventTracker {

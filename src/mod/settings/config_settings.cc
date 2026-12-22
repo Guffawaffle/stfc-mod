@@ -551,27 +551,25 @@ namespace
   }
 
   void BindAppearanceDefaults(ActionSetting& action, ChoiceSetting& labels, ChoiceSetting& pips, ChoiceSetting& strip,
-                              BooleanSetting& rounded, ChoiceSetting& daily_progress, ChoiceSetting& at_progress,
-                              ChoiceSetting& slb_target)
+                              BooleanSetting& rounded, ChoiceSetting& daily_progress, ChoiceSetting& at_progress)
   {
     auto& tags           = labels.state();
     auto& widths         = pips.state();
     auto& line           = strip.state();
     auto& daily          = daily_progress.state();
     auto& at             = at_progress.state();
-    auto& slb            = slb_target.state();
     action.prepare_reset = [&] {
       // Explicit resets must also persist defaults previously applied only for this session.
       const auto types = PrepareReset(tags), bars = PrepareReset(widths);
       const auto timer = PrepareReset(line), corners = PrepareReset(rounded);
-      const auto goals = PrepareReset(daily), tasks = PrepareReset(at), target = PrepareReset(slb);
+      const auto goals = PrepareReset(daily), tasks = PrepareReset(at);
       return PreparedSettingAction{[=] {
                                      return types.current() && bars.current() && timer.current() && corners.current()
-                                            && goals.current() && tasks.current() && target.current();
+                                            && goals.current() && tasks.current();
                                    },
                                    [=] {
                                      return types.apply() && bars.apply() && timer.apply() && corners.apply()
-                                            && goals.apply() && tasks.apply() && target.apply();
+                                            && goals.apply() && tasks.apply();
                                    }};
     };
     action.reset = [prepare = action.prepare_reset] {
@@ -590,12 +588,11 @@ namespace
       retry(rounded);
       retry(daily);
       retry(at);
-      retry(slb);
     };
     action.save_status = [&] {
       SaveStatus result;
       for (const auto status : {tags.save_status(), widths.save_status(), line.save_status(), rounded.save_status(),
-                                daily.save_status(), at.save_status(), slb.save_status()}) {
+                                daily.save_status(), at.save_status()}) {
         if (NeedsAppearanceRetry(status.state))
           return status;
         if (status.state == SaveState::Pending || result.state == SaveState::None)
@@ -608,31 +605,29 @@ namespace
       return labels.SelectionLabel(*tags.default_value()) + ", " + pips.SelectionLabel(*widths.default_value())
              + " pips, " + strip.SelectionLabel(*line.default_value())
              + (*rounded.default_value() ? ", rounded corners" : ", square corners") + ", progress "
-             + daily_progress.SelectionLabel(*daily.default_value()) + ", SLB "
-             + slb_target.SelectionLabel(*slb.default_value());
+             + daily_progress.SelectionLabel(*daily.default_value());
     };
   }
 
   void BindTrackerAppearance(ActionSetting& action, ChoiceSetting& style, ChoiceSetting& skin, ChoiceSetting& labels,
                              ValueSetting<int>& opacity, BooleanSetting& border, BooleanSetting& artwork,
                              ChoiceSetting& strip, BooleanSetting& rounded, ChoiceSetting& pips,
-                             ChoiceSetting& daily_progress, ChoiceSetting& at_progress, ChoiceSetting& slb_target)
+                             ChoiceSetting& daily_progress, ChoiceSetting& at_progress)
   {
-    BindAppearanceDefaults(action, labels, pips, strip, rounded, daily_progress, at_progress, slb_target);
+    BindAppearanceDefaults(action, labels, pips, strip, rounded, daily_progress, at_progress);
     action.make_text_entry = [&]() -> std::optional<TextEntryRequest> {
       if (!NativePreviewAvailable())
         return {};
       const auto                  visit      = native::CurrentPageVisit();
       const auto                  generation = Config::ActivationGeneration();
       const AppearanceField<int>  layout{style.state()}, palette{skin.state()}, tags{labels.state()}, alpha{opacity};
-      const AppearanceField<int>  timer{strip.state()}, widths{pips.state()}, target{slb_target.state()};
+      const AppearanceField<int>  timer{strip.state()}, widths{pips.state()};
       const AppearanceField<int>  daily{daily_progress.state()}, at{at_progress.state()};
       const AppearanceField<bool> frame{border}, art{artwork}, corners{rounded};
       const auto                  current = [=] {
         return native::IsPageVisitCurrent(visit) && generation == Config::ActivationGeneration() && layout.Current()
                && palette.Current() && tags.Current() && alpha.Current() && frame.Current() && art.Current()
-               && timer.Current() && corners.Current() && widths.Current() && daily.Current() && at.Current()
-               && target.Current();
+               && timer.Current() && corners.Current() && widths.Current() && daily.Current() && at.Current();
       };
       if (!current())
         return {};
@@ -640,19 +635,17 @@ namespace
           static_cast<EventTrackerStyle>(layout.Value()), static_cast<EventTrackerSkin>(palette.Value()),
           static_cast<EventTrackerLabels>(tags.Value()), alpha.Value(), frame.Value(), art.Value(),
           static_cast<EventTrackerStrip>(timer.Value()), corners.Value(), static_cast<EventTrackerPips>(widths.Value()),
-          static_cast<EventTrackerTaskProgress>(daily.Value()), static_cast<EventTrackerTaskProgress>(at.Value()),
-          static_cast<EventTrackerSlbTarget>(target.Value()));
+          static_cast<EventTrackerTaskProgress>(daily.Value()), static_cast<EventTrackerTaskProgress>(at.Value()));
       auto open = std::make_shared<bool>(true);
       return TextEntryRequest{
           .title = action.label,
           .commit =
-              [=, &style, &skin, &labels, &strip, &pips, &daily_progress, &at_progress, &slb_target](std::string_view) {
+              [=, &style, &skin, &labels, &strip, &pips, &daily_progress, &at_progress](std::string_view) {
                 if (!*open || !current() || size_t(draft->style) >= style.labels().size()
                     || size_t(draft->skin) >= skin.labels().size() || size_t(draft->labels) >= labels.labels().size()
                     || size_t(draft->strip) >= strip.labels().size() || size_t(draft->pips) >= pips.labels().size()
                     || size_t(draft->daily_progress) >= daily_progress.labels().size()
-                    || size_t(draft->at_progress) >= at_progress.labels().size()
-                    || size_t(draft->slb_target) >= slb_target.labels().size() || draft->opacity < 0
+                    || size_t(draft->at_progress) >= at_progress.labels().size() || draft->opacity < 0
                     || draft->opacity > 100)
                   return false;
                 *open = false;
@@ -660,7 +653,7 @@ namespace
                        && tags.Apply(int(draft->labels)) && alpha.Apply(draft->opacity) && frame.Apply(draft->border)
                        && art.Apply(draft->artwork) && timer.Apply(int(draft->strip)) && corners.Apply(draft->rounded)
                        && widths.Apply(int(draft->pips)) && daily.Apply(int(draft->daily_progress))
-                       && at.Apply(int(draft->at_progress)) && target.Apply(int(draft->slb_target));
+                       && at.Apply(int(draft->at_progress));
               },
           .cancel         = [open] { *open = false; },
           .native_dialog  = true,
@@ -1073,9 +1066,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "or Band (ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "
       "For Cards, open Progress to choose Equal milestone pips or Proportional pips scaled by each step's cost "
       "(ui.event_tracker_pips). Choose Bar or Count for Daily Goals, Alliance Tournament tasks and solo leaderboards "
-      "together (ui.event_tracker_daily_progress and ui.event_tracker_at_progress). Compare your score with the "
-      "Leader or the Next place above you (ui.event_tracker_slb_target). Open standings for a snapshot that lasts "
-      "up to one minute. "
+      "together (ui.event_tracker_daily_progress and ui.event_tracker_at_progress). Open the standings to see the "
+      "points gap to the leader for up to one minute. "
       "Use default resets labels, progress, strip and corners.",
       {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
   auto& tracker_pips = Choice(
@@ -1103,16 +1095,6 @@ void RegisterConfigSettings(PageCatalog& catalog)
       task_progress("event_tracker_daily_progress", "Daily Goals", &Config::Ui::event_tracker_daily_progress);
   auto& at_progress =
       task_progress("event_tracker_at_progress", "Alliance Tournament", &Config::Ui::event_tracker_at_progress);
-  auto& slb_target = Choice(
-      catalog, nullptr, "ui", "event_tracker_slb_target", "Solo leaderboard target",
-      int(Defaults().ui.event_tracker_slb_target), [] { return int(Config::Get().ui.event_tracker_slb_target); },
-      [](int value) {
-        Config::Get().ui.event_tracker_slb_target = static_cast<EventTrackerSlbTarget>(value);
-        return true;
-      },
-      Owner("EventTracker", true), Timing::Live,
-      "Compare your score with first place or with the player one place above you.", {"Leader", "Next place"},
-      {"leader", "next"}, tracker_off);
   auto& tracker_strip = Choice(
       catalog, nullptr, "ui", "event_tracker_strip", "Countdown strip", int(Defaults().ui.event_tracker_strip),
       [] { return int(Config::Get().ui.event_tracker_strip); },
@@ -1184,8 +1166,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Text stays at full brightness.",
       "%", 0, 100, 100, 1, {}, {}, "", 0, tracker_off);
   BindTrackerAppearance(appearance, tracker_style, tracker_skin, tracker_labels, tracker_opacity, tracker_border,
-                        tracker_artwork, tracker_strip, tracker_rounded, tracker_pips, daily_progress, at_progress,
-                        slb_target);
+                        tracker_artwork, tracker_strip, tracker_rounded, tracker_pips, daily_progress, at_progress);
   const auto tracker_sort_off = []() -> std::string_view {
     if (auto reason = tracker_off(); !reason.empty())
       return reason;

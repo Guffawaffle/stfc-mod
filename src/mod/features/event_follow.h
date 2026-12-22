@@ -419,7 +419,6 @@ struct MapFilter {
   int32_t days;
   bool    hide_completed;
   bool    grouped                            = false;
-  EventTrackerSlbTarget slb_target                         = EventTrackerSlbTarget::kLeader;
   bool    operator==(const MapFilter&) const = default;
 };
 
@@ -611,7 +610,7 @@ struct MapView {
                         solo_leaderboard::Placement placement, solo_leaderboard::Gaps gaps, Clock::time_point now)
   {
     ForgetComparison(id);
-    if ((!gaps.leader && !gaps.next) || !details_id)
+    if (!gaps.leader || !details_id)
       return;
     ExpireComparisons(now);
     comparisons.emplace(id, Comparison{start, end, details_id, placement, gaps, now + std::chrono::minutes(1)});
@@ -662,11 +661,10 @@ struct MapView {
       rows.push_back({event.row, event.id, event.start});
       rows.back().details_id = details_id;
       if (comparison) {
-        auto& place           = *rows.back().placement;
-        place.target          = filter.slb_target;
-        place.gap             = comparison->gaps.For(place.target);
-        rows.back().progress  = solo_leaderboard::Progress(place);
-        next_change           = std::min(next_change, comparison->until);
+        auto& place          = *rows.back().placement;
+        place.gap            = comparison->gaps.leader;
+        rows.back().progress = solo_leaderboard::Progress(place);
+        next_change          = std::min(next_change, comparison->until);
       }
       if (filter.grouped) {
         const auto deadline = event.row.type == "AT" && alliance ? alliance->deadline.value_or(0) : event.row.end;

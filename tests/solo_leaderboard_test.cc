@@ -9,10 +9,10 @@
 using namespace solo_leaderboard;
 
 static void CheckGaps(const Placement& current, std::initializer_list<Participant> rows,
-                      std::optional<int64_t> leader = {}, std::optional<int64_t> next = {})
+                      std::optional<int64_t> leader = {})
 {
   const auto gaps = Compare(current, static_cast<int32_t>(rows.size()), [&](int32_t i) { return rows.begin()[i]; });
-  assert(gaps.leader == leader && gaps.next == next);
+  assert(gaps.leader == leader);
 }
 
 static void CheckComparisons()
@@ -21,26 +21,27 @@ static void CheckComparisons()
   const Participant mine{26, 520'600, true};
   const Participant above{25, 521'250};
   const Participant first{1, 600'000};
-  CheckGaps(current, {mine, {21, 550'000}, above, first}, 79'400, 650);
-  CheckGaps(current, {{25, 520'600}, mine, first}, 79'400, 0);
-  CheckGaps(current, {{1, 520'600}, mine, {25, 520'600}}, 0, 0);
+  CheckGaps(current, {mine, {21, 550'000}, above, first}, 79'400);
+  CheckGaps(current, {{25, 520'600}, mine, first}, 79'400);
+  CheckGaps(current, {{1, 520'600}, mine, {25, 520'600}}, 0);
 
-  // Neither mode can borrow the other target's result when its own entry is absent or unreliable.
-  CheckGaps(current, {above, mine}, {}, 650);
+  // Peer scores cannot stand in for a missing, ambiguous or inconsistent leader.
+  CheckGaps(current, {above, mine});
   CheckGaps(current, {first, mine, {24, 535'000}}, 79'400);
   CheckGaps(current, {mine, {24, 535'000}});
   CheckGaps(current, {first, above, mine, {25, 522'000}}, 79'400);
-  CheckGaps(current, {first, above, mine, {1, 610'000}}, {}, 650);
+  CheckGaps(current, {first, above, mine, {1, 610'000}});
+  CheckGaps(current, {{1, 520'600}, mine, first}); // Duplicate after a tie.
+  CheckGaps(current, {{1}, mine, first});
   CheckGaps(current, {mine, {25, 501'000}, first}, 79'400);
-  CheckGaps(current, {mine, {1, 501'000}, above}, {}, 650);
+  CheckGaps(current, {mine, {1, 501'000}, above});
   CheckGaps(current, {mine, {25}, first}, 79'400);
-  CheckGaps(current, {mine, {1}, above}, {}, 650);
+  CheckGaps(current, {mine, {1}, above});
 
-  // From second place, both targets are the same participant.
   const Placement   second{2, 520'600};
   const Participant runner_up{2, 520'600, true};
-  CheckGaps(second, {first, runner_up}, 79'400, 79'400);
-  CheckGaps(second, {runner_up, {1, 520'600}}, 0, 0);
+  CheckGaps(second, {first, runner_up}, 79'400);
+  CheckGaps(second, {runner_up, {1, 520'600}}, 0);
   CheckGaps(second, {runner_up, first, {1, 610'000}});
 
   CheckGaps(current, {});
@@ -56,7 +57,7 @@ static void CheckComparisons()
       assert(false); // Nothing to compare, don't read the list.
       return {};
     });
-    assert(!gaps.leader && !gaps.next);
+    assert(!gaps.leader);
   }
 }
 
@@ -72,9 +73,7 @@ int main()
 
   assert(Progress({26, 520'600, 79'400}) == "520,600 pts · 79,400 to #1");
   assert(Progress({26, 520'600, 0}) == "520,600 pts · Tied with #1");
-  assert(Progress({26, 520'600, 650, EventTrackerSlbTarget::kNext}) == "520,600 pts · 650 to #25");
-  assert(Progress({26, 520'600, 0, EventTrackerSlbTarget::kNext}) == "520,600 pts · Tied with #25");
-  assert(Progress({26, 520'600, {}, EventTrackerSlbTarget::kNext}) == "520,600 pts");
+  assert(Progress({26, 520'600}) == "520,600 pts");
   assert(Progress({50, 4'000'000'000}) == "4,000,000,000 pts");
   assert(Progress({1, 1}) == "1 pt · First place");
   assert(Progress({1}) == "First place");

@@ -70,7 +70,7 @@ inline Gaps ReadGaps(EventModel* event, il2cpp::Object* list, RankingFetchType s
       return {};
     const auto pos  = Position(rank);
     const bool mine = rank == self.value;
-    return {pos, mine || pos == 1 || pos == *local.position - 1 ? Score(rank) : std::nullopt, mine};
+    return {pos, mine || pos == 1 ? Score(rank) : std::nullopt, mine};
   });
 }
 } // namespace solo_leaderboard

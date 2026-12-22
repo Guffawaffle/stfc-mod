@@ -85,9 +85,8 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   You can also pick the **SLB** row in **Follow Events**. **Grouped** and **Cards** give leaderboards
   their own **SLB** tag. **Slim** shows your place only. **Add All** includes leaderboards, while
   **Add All SMS** and **Add All AMS** stay limited to milestones.
-  Open the game's standings to see the points gap to the **Leader**. To compare against the player
-  directly above you instead, choose **Tracker appearance → Progress → Next place**.
-  When the game shows both scores together, **Cards** in **Bar** mode fills a bar toward the selected score.
+  Open the game's standings to see how many points separate you from the leader.
+  When the game shows both scores together, **Cards** in **Bar** mode shows your progress toward first place.
   A full bar with **Tied** means you have equal points, even if your places differ.
   The gap is a snapshot. Other players can score again while you're on the map. The comparison lasts
   up to one minute and clears when your score or place changes. Reopen the standings to refresh it.
