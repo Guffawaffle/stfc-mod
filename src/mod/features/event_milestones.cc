@@ -1,6 +1,7 @@
 // Event progress on Milestone Achieved, groups and the map (ui.show_event_milestones, show_event_bucket_summaries,
 // show_event_tracker, event_tracker_style, event_tracker_skin, event_tracker_labels, event_tracker_artwork,
 // event_tracker_strip, event_tracker_rounded, event_tracker_pips,
+// event_tracker_daily_progress, event_tracker_at_progress,
 // event_tracker_background_opacity, event_tracker_border, event_tracker_rows, event_tracker_soonest_first,
 // event_tracker_days, event_tracker_hide_completed, event_tracker_alliance_task and shortcuts.toggle_event_tracker).
 #include "features/event_milestones.h"
@@ -2257,7 +2258,8 @@ void EventTrackerFrame()
     return tracker.hud.Conceal();
   tracker.hud.Show(tracker.map, ui.event_tracker_rows, ui.event_tracker_style, ui.event_tracker_skin,
                    ui.event_tracker_artwork, ui.event_tracker_background_opacity, ui.event_tracker_border,
-                   ui.event_tracker_labels, ui.event_tracker_strip, ui.event_tracker_rounded, ui.event_tracker_pips);
+                   ui.event_tracker_labels, ui.event_tracker_strip, ui.event_tracker_rounded,
+                   {ui.event_tracker_pips, ui.event_tracker_daily_progress, ui.event_tracker_at_progress});
   tracker.showing = true;
   const auto [row, action] = tracker.hud.TakeRowClick();
   // A dialog may have appeared since the HUD's last layout pass.

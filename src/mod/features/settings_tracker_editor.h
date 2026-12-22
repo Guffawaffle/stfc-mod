@@ -30,17 +30,20 @@ public:
 
 private:
   bool Build(unity::Transform* body, il2cpp::Object* font);
-  bool BuildLayout(unity::Transform* body, il2cpp::Object* font);
+  bool BuildChoices(unity::Transform* body, il2cpp::Object* font, mod_settings::TrackerControls::Tab tab);
   bool BuildPanel(unity::Transform* body, il2cpp::Object* font);
+  bool OnCurrentTab(size_t index) const;
   bool Enabled(size_t index) const;
   bool Refresh();
   bool Paint();
 
-  // Each group follows its enum order, then the Square/Rounded pair and two switches.
-  static constexpr size_t kPips    = size_t(EventTrackerLabels::kStripe) + 1;
-  static constexpr size_t kStrip   = kPips + size_t(EventTrackerPips::kProportional) + 1;
+  // Each tab owns a contiguous range. Within a row the choices follow their enum order.
+  static constexpr size_t kStrip   = size_t(EventTrackerLabels::kStripe) + 1;
   static constexpr size_t kCorners = kStrip + size_t(EventTrackerStrip::kBand) + 1;
-  static constexpr size_t kBorder  = kCorners + 2;
+  static constexpr size_t kPips    = kCorners + 2;
+  static constexpr size_t kDaily   = kPips + size_t(EventTrackerPips::kProportional) + 1;
+  static constexpr size_t kAt      = kDaily + size_t(EventTrackerTaskProgress::kCount) + 1;
+  static constexpr size_t kBorder  = kAt + size_t(EventTrackerTaskProgress::kCount) + 1;
   static constexpr size_t kArtwork = kBorder + 1;
 
   struct PickerView {
@@ -53,7 +56,11 @@ private:
   };
   mod_settings::TrackerControls controls_;
   PickerView                    style_, skin_;
-  il2cpp::GcHandle              layout_, panel_, layout_tab_, panel_tab_, backdrop_;
+  struct Page {
+    il2cpp::GcHandle tab, content;
+  };
+  std::array<Page, mod_settings::TrackerControls::tabs.size()> pages_;
+  il2cpp::GcHandle                                             backdrop_;
 
   std::shared_ptr<mod_settings::TrackerAppearance> draft_;
   std::shared_ptr<event_tracker::Hud>              preview_;

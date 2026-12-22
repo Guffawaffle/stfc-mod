@@ -174,15 +174,25 @@ int main()
     Check(controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kCards
               && draft.pips == EventTrackerPips::kEqual,
           "Cards is one step from Grouped and starts with equal pips");
+    using Tab = TrackerControls::Tab;
+    Check(controls.tab == Tab::Layout && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
+              && draft.daily_progress == EventTrackerTaskProgress::kBar
+              && draft.at_progress == EventTrackerTaskProgress::kBar,
+          "Progress starts with bars for both kinds of task");
     draft.pips = EventTrackerPips::kProportional;
-    Check(controls.Navigate(draft, "Panel") && controls.panel && controls.Navigate(draft, "SkinNext")
+    draft.daily_progress = EventTrackerTaskProgress::kCount;
+    Check(controls.Navigate(draft, "Panel") && controls.tab == Tab::Panel && controls.Navigate(draft, "SkinNext")
               && draft.skin == EventTrackerSkin::kDefault && controls.Navigate(draft, "SkinPrev")
               && draft.skin == EventTrackerSkin::kPhD,
           "skin arrows wrap on the Panel tab");
     Check(controls.Navigate(draft, "Style") && controls.Navigate(draft, "Grouped") && !controls.Dismiss()
               && draft.style == EventTrackerStyle::kGrouped && controls.Navigate(draft, "StyleNext")
-              && controls.Navigate(draft, "Layout") && !controls.panel && draft.pips == EventTrackerPips::kProportional,
-          "switching tabs and styles keeps the Cards preference");
+              && controls.Navigate(draft, "Layout") && controls.tab == Tab::Layout
+              && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
+              && draft.pips == EventTrackerPips::kProportional
+              && draft.daily_progress == EventTrackerTaskProgress::kCount
+              && draft.at_progress == EventTrackerTaskProgress::kBar,
+          "switching tabs and styles keeps each Cards progress choice");
     Check(controls.Navigate(draft, "Skin") && controls.Dismiss() && !controls.Dismiss()
               && !controls.Navigate(draft, "MJ_Hat") && draft.skin == EventTrackerSkin::kPhD,
           "Escape dismisses only an open picker and hidden options cannot change the draft");

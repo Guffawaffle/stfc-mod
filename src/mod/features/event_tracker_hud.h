@@ -138,7 +138,7 @@ public:
 
   void Show(const event_follow::MapView& view, size_t limit, EventTrackerStyle style, EventTrackerSkin skin,
             bool artwork, int32_t opacity, bool border, EventTrackerLabels labels, EventTrackerStrip strip,
-            bool rounded, EventTrackerPips pips)
+            bool rounded, CardProgress progress)
   {
     const std::span<const Row> rows = view.rows;
     if (rows.empty() || !limit)
@@ -188,9 +188,9 @@ public:
       next_owners_  = now + std::chrono::seconds(2);
     }
 
-    // Changing pip sizes reuses the existing bar images and the current page.
-    layout |= style == Style::kCards && pips_ != pips;
-    pips_ = pips;
+    // Changes to progress reuse the existing labels, bar images and current page.
+    layout |= style == Style::kCards && progress_ != progress;
+    progress_ = progress;
     if ((opacity != opacity_ || border != show_border_) && !SetBackground(opacity, border))
       return Retry(now);
     const auto per_page  = lines_.size();
@@ -569,6 +569,46 @@ private:
     return line.type.Write(detailed ? Description(type) : type, color);
   }
 
+  bool UpdateProgress(Line& line, const Row& row, bool changed, bool& layout)
+  {
+    const auto pips = style_ != Style::kCards ? PipProgress{}
+                      : row.placement         ? LeaderboardBar(*row.placement)
+                                              : progress_.For(row.type, row.reached, row.total, row.milestone_span);
+    // A bar/count switch needs a new text width even when the task score hasn't changed.
+    const bool format_changed = pips.count != line.card.progress.count;
+    layout |= format_changed || pips.earned != line.card.progress.earned;
+    if (pips.count > 1 && progress_.pips == EventTrackerPips::kProportional)
+      layout |= row.milestone_spans != line.shown.milestone_spans || pips.span != line.card.progress.span;
+    line.card.progress = pips;
+    if (changed || format_changed) {
+      const bool  ready   = row.reward == Reward::Ready;
+      const bool  grouped = IsGrouped(style_);
+      std::string count;
+      if (row.placement)
+        count = row.placement->position.value_or(0) > 0 ? std::format("#{}", *row.placement->position) : "—";
+      else if (!(ready && style_ == Style::kSlim) && !pips.count)
+        count = grouped ? fmt::format("{}/{}", fmt::group_digits(row.reached), fmt::group_digits(row.total))
+                        : std::format("{}/{}", row.reached, row.total);
+      if (!line.count.Write(count, ready ? colors_.ready : colors_.count))
+        return false;
+      if (pips.count) {
+        line.count_width = kPipWidth;
+      } else if (grouped) {
+        // Measure once per fraction change. Clock ticks reuse this width.
+        const float measured = line.count.handle.Get<unity::TextMeshProUGUI>()->preferredWidth();
+        const float width    = std::isfinite(measured) && measured > 0 ? std::ceil(measured) : 44;
+        layout |= line.count_width != width;
+        line.count_width = width;
+      }
+    }
+    // A full layout already places the active fill. A score change alone moves only that fill.
+    if (!layout && pips.count
+        && (row.points_to_next != line.shown.points_to_next || row.milestone_span != line.shown.milestone_span
+            || row.placement != line.shown.placement))
+      return PlaceMark(line.card.fill, PipFill(line.card.active, pips.span, Remaining(row)));
+    return true;
+  }
+
   bool Update(Line& line, const Row& row, Clock::time_point now, bool& layout)
   {
     const bool ready      = row.reward == Reward::Ready;
@@ -589,55 +629,22 @@ private:
       line.wrap   = title->preferredWidth() > Arrange(style_, false, ready, task ? row.total : 0).title.width;
       layout      = true;
     }
-    // Placement and points can change independently. Only a new place can resize the rank column.
-    const auto place    = [](const Row& r) { return r.placement ? r.placement->position.value_or(0) : 0; };
-    const auto position = place(row);
-    const bool count_changed =
-        board ? position != place(line.shown) : row.reached != line.shown.reached || row.total != line.shown.total;
-    const auto pips        = !cards          ? PipProgress{}
-                             : row.placement ? LeaderboardBar(*row.placement)
-                                             : CardPips(task, row.reached, row.total, row.milestone_span);
-    const bool bar_changed = board && line.card.progress.count != pips.count;
-    // A task score moves the fill without relaying out other rows. Completing a segment changes its color.
-    layout |= pips.count != line.card.progress.count || pips.earned != line.card.progress.earned;
-    if (pips.count > 1 && pips_ == EventTrackerPips::kProportional)
-      layout |= row.milestone_spans != line.shown.milestone_spans || pips.span != line.card.progress.span;
-    line.card.progress = pips;
-    if (changed || count_changed || bar_changed) {
-      std::string count;
-      if (board)
-        count = position > 0 ? std::format("#{}", position) : "—";
-      else if (!slim_ready && !line.card.progress.count)
-        count = grouped ? fmt::format("{}/{}", fmt::group_digits(row.reached), fmt::group_digits(row.total))
-                        : std::format("{}/{}", row.reached, row.total);
-      if (!line.count.Write(count, ready ? colors_.ready : colors_.count))
-        return false;
-      if (line.card.progress.count) {
-        line.count_width = kPipWidth;
-      } else if (grouped) {
-        // Cache the width at the font's preferred size. Points and clock ticks don't remeasure it.
-        const float measured = line.count.handle.Get<unity::TextMeshProUGUI>()->preferredWidth();
-        const float width    = std::isfinite(measured) && measured > 0 ? std::ceil(measured) : 44;
-        layout |= line.count_width != width;
-        line.count_width = width;
-      }
-    }
-    // Scoring inside a tier moves only the active fill. A full layout updates it with the pips below.
-    if (!layout && line.card.progress.count
-        && (row.points_to_next != line.shown.points_to_next || row.milestone_span != line.shown.milestone_span
-            || row.placement != line.shown.placement)
-        && !PlaceMark(line.card.fill, PipFill(line.card.active, pips.span, Remaining(row))))
+    // Only a new position can resize the rank column. A new comparison can still change the bar or text.
+    const auto place         = [](const Row& r) { return r.placement ? r.placement->position.value_or(0) : 0; };
+    const bool score_changed = changed || row.reached != line.shown.reached || row.total != line.shown.total
+                               || (board && place(row) != place(line.shown));
+    if (!UpdateProgress(line, row, score_changed, layout))
       return false;
-    const bool progress_changed =
-        board ? row.progress != line.shown.progress : count_changed || row.points_to_next != line.shown.points_to_next;
-    if ((changed || progress_changed) && !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
+    if ((score_changed || row.points_to_next != line.shown.points_to_next
+         || (board && row.progress != line.shown.progress))
+        && !line.points.Write(Progress(row), ready ? colors_.ready : colors_.progress))
       return false;
     const auto timer =
         slim_ready || (grouped && !line.group.timer) ? event_follow::Countdown{} : event_follow::CountdownFor(row, now);
     if (timer != line.countdown) {
-      auto       time   = event_follow::CountdownText(timer, style_ == Style::kDetailed);
-      const auto normal = skin_ == EventTrackerSkin::kPhD ? colors_.footer : white;
-      const bool urgent = timer.seconds < 3600;
+      auto       time    = event_follow::CountdownText(timer, style_ == Style::kDetailed);
+      const auto normal  = skin_ == EventTrackerSkin::kPhD ? colors_.footer : white;
+      const bool urgent  = timer.seconds < 3600;
       const bool recolor = line.countdown.seconds < 0 || (line.countdown.seconds < 3600) != urgent;
       if (recolor || line.time != time) {
         auto ink = urgent ? colors_.urgent : normal;
@@ -695,7 +702,7 @@ private:
       if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, tab)
           || (!PhDBand() && !PlaceMark(line.card.rule, CardRule(clock, strip_))))
         return false;
-      const auto pips  = ArrangePips(cells.count, line.card.progress, pips_, line.shown.milestone_spans);
+      const auto pips  = ArrangePips(cells.count, line.card.progress, progress_.pips, line.shown.milestone_spans);
       line.card.active = {};
       for (int32_t i = 0; i < kMaxPips; ++i) {
         auto* pip       = line.card.pips[i].Get<unity::Image>();
@@ -1146,7 +1153,7 @@ private:
   EventTrackerSkin         skin_    = EventTrackerSkin::kDefault;
   EventTrackerLabels       labels_  = EventTrackerLabels::kText;
   EventTrackerStrip        strip_   = EventTrackerStrip::kLine;
-  EventTrackerPips         pips_    = EventTrackerPips::kEqual;
+  CardProgress             progress_;
   bool                     rounded_ = true;
   bool                     crest_   = false;
   Palette                  colors_{};
