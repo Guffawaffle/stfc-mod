@@ -186,6 +186,11 @@ the same version keeps the last distinct verified backup when available. If the
 record is missing or stale, the launcher checks the saved apps directly, starting
 with the newest recovery folder.
 
+Moving the game or renaming the folder that contains the launcher can hide a
+backup from **Latest backup**. The launcher leaves that copy on disk when it
+cannot confirm which installation it belongs to. If you need to restore it,
+return the game and launcher to their original locations before checking again.
+
 After a successful install or restore, the launcher moves older verified backups
 for this installation to the Mac Trash. You can recover them there until you
 empty it. Folders with extra files, uncertain ownership or an app still in use
