@@ -14,7 +14,7 @@ enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards };
 enum class EventTrackerSkin { kDefault, kMjHat, kPhD };
 enum class EventTrackerLabels { kText, kBadge, kStripe };
 enum class EventTrackerStrip { kLine, kBand };
-enum class EventTrackerPips { kEqual, kProportional };
+enum class EventTrackerPips { kEqual, kProportional, kFraction };
 enum class EventTrackerTaskProgress { kBar, kCount };
 
 namespace event_tracker
@@ -25,13 +25,51 @@ inline constexpr float   kGroupClock = 24, kGroupTitleX = 64, kGroupGap = 10;
 inline constexpr float   kCardGap = 6, kCardClock = 20, kPipWidth = 60, kPipGap = 3;
 inline constexpr int32_t kCardRadius = 9, kCardCap = kCardRadius + 1, kCardTabWidth = 78;
 inline constexpr int32_t kBandGap = 3, kBandInset = kCardCap + kBandGap;
-inline constexpr int32_t kTimerFontSize = 16, kPhDClockX = static_cast<int32_t>(kWidth) - kBandInset - kCardTabWidth;
-inline constexpr int32_t kPhDBandInset = (static_cast<int32_t>(kCardClock) - kTimerFontSize) / 2;
+inline constexpr int32_t kTimerFontSize = 16;
+
+// The PhD card body runs between the two end caps. All positions use HUD canvas units.
+inline constexpr int kPhDWidth = 350, kPhDGap = 4, kPhDInset = kCardCap + kPhDGap;
+inline constexpr int kPhDBody = kPhDWidth - 2 * kPhDInset, kPhDClockX = kPhDWidth - kPhDInset - kCardTabWidth;
+inline constexpr int kPhDTitleX = kPhDInset + 69, kPhDGlow = 84;
+constexpr bool       PhDCards(EventTrackerStyle style, EventTrackerSkin skin)
+{ return style == EventTrackerStyle::kCards && skin == EventTrackerSkin::kPhD; }
 inline constexpr int32_t kPanelPixels = static_cast<int32_t>(kWidth), kPanelSampleHeight = 2 * kCardCap + 2;
 inline constexpr int32_t kMaxPips = event_milestones::Spans{}.size();
 
 constexpr bool IsGrouped(EventTrackerStyle style)
 { return style == EventTrackerStyle::kGrouped || style == EventTrackerStyle::kCards; }
+
+// Only change the rendered values. The player keeps their choices for the other skins.
+constexpr void ApplyCardDesign(EventTrackerStyle style, EventTrackerSkin skin, EventTrackerLabels& labels,
+                               EventTrackerStrip& strip, bool& rounded)
+{
+  if (PhDCards(style, skin)) {
+    labels  = EventTrackerLabels::kStripe;
+    strip   = EventTrackerStrip::kBand;
+    rounded = false;
+  }
+}
+
+struct PhDFlag {
+  uint32_t bright, deep, tint;
+};
+
+constexpr PhDFlag FlagColors(std::string_view type)
+{
+  if (type == "SMS")
+    return {0x52defb, 0x2fa0d2, 0x38bdf8};
+  if (type == "DAILY")
+    return {0x9ae3ac, 0x579869, 0x36ca67};
+  if (type == "AMS")
+    return {0xcbb8ff, 0x8467d0, 0xa78bfa};
+  if (type == "SLB")
+    return {0x7debd9, 0x2bbca7, 0x2dd4bf};
+  if (type == "AT")
+    return {0xb4d8c0, 0x5f8a6d, 0x7fb391};
+  if (type == "TICKET")
+    return {0x9fcbff, 0x4680cf, 0x60a5fa};
+  return {0xd9deda, 0x6c7775, 0xc5d1c8};
+}
 
 constexpr float ClockSpace(EventTrackerStyle style)
 { return style == EventTrackerStyle::kCards ? kCardClock + kCardGap : kGroupClock; }
@@ -60,8 +98,11 @@ constexpr PipProgress LeaderboardBar(const solo_leaderboard::Placement& place)
 }
 
 // A bar occupies the count column. Keep the exact position just under the type tag on that row.
-constexpr Cell LeaderboardRank(Cell count)
-{ return {15, count.y + 2, kGroupTitleX - 20, count.height - 2}; }
+constexpr Cell LeaderboardRank(Cell count, bool phd_cards = false)
+{
+  return phd_cards ? Cell{kPhDInset + 5, count.y + 2, 56, count.height - 2}
+                   : Cell{15, count.y + 2, kGroupTitleX - 20, count.height - 2};
+}
 
 // A task has one continuous target, even when it takes only a few actions.
 // A longer milestone series keeps its exact fraction instead of truncating it.
@@ -98,7 +139,10 @@ struct CardProgress {
     if ((type == "DAILY" && daily == EventTrackerTaskProgress::kCount)
         || (type == "AT" && at == EventTrackerTaskProgress::kCount))
       return {};
-    return CardPips(type == "DAILY" || type == "AT", reached, total, span);
+    const bool task = type == "DAILY" || type == "AT";
+    if (!task && pips == EventTrackerPips::kFraction)
+      return {};
+    return CardPips(task, reached, total, span);
   }
 };
 
@@ -170,9 +214,8 @@ constexpr Cell CardTab(Cell clock, EventTrackerStrip strip)
 { return clock.height ? Cell{0, clock.y, static_cast<float>(TabWidth(strip)), clock.height} : Cell{}; }
 
 constexpr Cell PhDBandClock(Cell clock)
-{ return clock.height ? Cell{kPhDClockX, clock.y + kPhDBandInset, kCardTabWidth, kTimerFontSize} : Cell{}; }
+{ return clock.height ? Cell{0, clock.y, kPhDWidth, clock.height} : Cell{}; }
 
-// Keep the full line height for auto-sizing. TMP centers the glyphs on the band's midline.
 constexpr Cell PhDBandLabel(Cell clock)
 { return clock.height ? Cell{kPhDClockX, clock.y, clock.width, clock.height} : Cell{}; }
 
@@ -192,8 +235,12 @@ struct GroupTag {
   Cell edge, fill, text;
 };
 
-constexpr GroupTag ArrangeGroupTag(EventTrackerLabels labels)
+constexpr GroupTag ArrangeGroupTag(EventTrackerLabels labels, bool phd_cards = false)
 {
+  if (phd_cards) {
+    constexpr Cell edge{kPhDInset, 0, 4, 25}, flag{kPhDInset + 4, 0, 58, 25};
+    return {edge, flag, flag};
+  }
   constexpr Cell slot{9, 3, kGroupTitleX - 13, 22};
   if (labels == EventTrackerLabels::kBadge)
     return {slot,
@@ -217,18 +264,17 @@ constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe 
 {
   if (first && last && !stripe)
     return {};
-  const bool  phd_stripe = stripe && skin == EventTrackerSkin::kPhD;
-  const float gap        = !stripe ? 2 : phd_stripe ? kBandGap : 0;
-  const float start      = first ? cells.type.y + cells.type.height + gap : 0;
-  const float bottom     = cells.timer.height ? cells.timer.y : cells.height;
-  // Measure to the first painted pixel, not the top of the padded texture.
-  const bool  band = phd_stripe && strip == EventTrackerStrip::kBand && cells.timer.height;
-  const float end  = last ? bottom - (band ? kBandGap - kPhDBandInset : 6) : cells.height;
+  const bool  phd    = stripe && skin == EventTrackerSkin::kPhD;
+  const bool  card   = phd && strip == EventTrackerStrip::kBand;
+  const auto  edge   = ArrangeGroupTag(EventTrackerLabels::kStripe, card).edge;
+  const float gap    = card ? kPhDGap : phd ? kBandGap : stripe ? 0 : 2;
+  const float start  = first ? (stripe ? edge.y + edge.height : cells.type.y + cells.type.height) + gap : 0;
+  const float bottom = cells.timer.height ? cells.timer.y : cells.height;
+  const float end    = !last ? cells.height : card ? bottom - kPhDGap : bottom - 6;
   if (stripe) {
-    constexpr auto edge = ArrangeGroupTag(EventTrackerLabels::kStripe).edge;
-    // Inside a card the next tag already has a top inset. Count it toward the gap.
-    if (phd_stripe && last && next_tag)
-      return {edge.x, start, edge.width, cells.height + edge.y - kBandGap - start};
+    // Count the next flag's top inset toward the gap between types sharing one card.
+    if (phd && last && next_tag)
+      return {edge.x, start, edge.width, cells.height + edge.y - gap - start};
     return {edge.x, start, edge.width, end - start};
   }
   // A Cards bar puts the player's rank below the SLB tag. Keep the entire group's
@@ -260,7 +306,7 @@ constexpr GroupLines ArrangeGroupLines(const Layout& cells, bool first, bool las
 
 constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t daily_target = 0,
                          bool group_timer = true, float group_count = 44,
-                         EventTrackerStrip strip = EventTrackerStrip::kLine)
+                         EventTrackerStrip strip = EventTrackerStrip::kLine, bool phd_cards = false)
 {
   const float extra = wrap ? 20 : 0;
   // Size for the full fraction at completion, so scoring never moves the title or timer.
@@ -272,16 +318,18 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
     case EventTrackerStyle::kCards: {
       // Use one column for the page. Even a pair of ten-digit counts must leave room for progress.
       const float count  = group_count > 0 ? (group_count < 164 ? group_count : 164) : 44;
-      const float points = kGroupTitleX + count + kGroupGap;
+      const float title  = phd_cards ? kPhDTitleX : kGroupTitleX;
+      const float end    = phd_cards ? kPhDWidth - kPhDInset - 6 : right;
+      const float points = title + count + kGroupGap;
       const float height = 46 + extra;
       const float tab    = strip == EventTrackerStrip::kBand ? kBandInset : 0;
       const Cell  clock  = !group_timer                         ? Cell{}
                            : style == EventTrackerStyle::kCards ? Cell{tab, height, kCardTabWidth, kCardClock}
                                                                 : Cell{(kWidth - 90) / 2, height, 90, kGroupClock};
-      return {ArrangeGroupTag(EventTrackerLabels::kText).text,
-              {kGroupTitleX, 2, right - kGroupTitleX, 22 + extra},
-              {kGroupTitleX, 24 + extra, count, 20},
-              {points, 24 + extra, right - points, 20},
+      return {ArrangeGroupTag(EventTrackerLabels::kText, phd_cards).text,
+              {title, 2, end - title, 22 + extra},
+              {title, 24 + extra, count, 20},
+              {points, 24 + extra, end - points, 20},
               clock,
               height + (group_timer ? ClockSpace(style) : 0)};
     }

@@ -184,6 +184,7 @@ constexpr Choice<EventTrackerSkin> kEventTrackerSkin[] = {
 constexpr Choice<EventTrackerPips> kEventTrackerPips[] = {
     {"equal", EventTrackerPips::kEqual},
     {"proportional", EventTrackerPips::kProportional},
+    {"fraction", EventTrackerPips::kFraction},
 };
 
 constexpr Choice<EventTrackerTaskProgress> kEventTrackerTaskProgress[] = {

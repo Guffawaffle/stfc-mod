@@ -47,6 +47,21 @@ constexpr Palette Colors(EventTrackerSkin skin, EventTrackerStyle style)
     // STFC PhD greens. Keep bright green for deadlines and ready rewards, amber for passes and urgency.
     constexpr unity::Color green{0.094f, 0.961f, 0.384f, 1}, text{0.933f, 0.953f, 0.937f, 1};
     constexpr unity::Color sage{0.576f, 0.737f, 0.627f, 1}, amber{1, 0.761f, 0.4f, 1};
+    if (style == EventTrackerStyle::kCards)
+      return {.background  = {0.055f, 0.094f, 0.071f, .92f},
+              .border      = {0.27f, 0.627f, .388f, 1},
+              .divider     = {.576f, .737f, .624f, .27f},
+              .badge       = {.122f, .153f, .133f, 1},
+              .next        = {.224f, .294f, .184f, 1},
+              .footer      = sage,
+              .description = sage,
+              .solo        = sage,
+              .alliance    = sage,
+              .other       = sage,
+              .count       = text,
+              .progress    = {.773f, .82f, .784f, 1},
+              .ready       = {.212f, .792f, .404f, 1},
+              .urgent      = amber};
     return {.background  = {0.055f, 0.094f, 0.071f, 0.96f},
             .border      = {0.275f, 0.459f, 0.337f, 1},
             .divider     = {0.275f, 0.459f, 0.337f, 0.49f},
@@ -101,7 +116,8 @@ struct GroupColors {
   unity::Color ink, rim, fill;
 };
 
-constexpr GroupColors GroupLabelColors(EventTrackerSkin skin, const Palette& palette, std::string_view type)
+constexpr GroupColors GroupLabelColors(EventTrackerSkin skin, const Palette& palette, std::string_view type,
+                                       bool card = false)
 {
   const bool solo = type == "SMS" || type == "TICKET" || type == "SLB";
   if (skin == EventTrackerSkin::kPhD) {
@@ -109,6 +125,10 @@ constexpr GroupColors GroupLabelColors(EventTrackerSkin skin, const Palette& pal
     constexpr auto rgb = [](uint32_t value) {
       return unity::Color{(value >> 16) / 255.f, ((value >> 8) & 255) / 255.f, (value & 255) / 255.f, 1};
     };
+    if (card) {
+      const auto flag = FlagColors(type);
+      return {rgb(flag.bright), rgb(flag.deep), rgb(flag.tint)};
+    }
     if (type == "SLB")
       return {rgb(0x5CE5D4), rgb(0x2BBCA7), rgb(0x0B3841)};
     if (solo)
@@ -140,6 +160,7 @@ public:
             bool artwork, int32_t opacity, bool border, EventTrackerLabels labels, EventTrackerStrip strip,
             bool rounded, CardProgress progress)
   {
+    ApplyCardDesign(style, skin, labels, strip, rounded);
     const std::span<const Row> rows = view.rows;
     if (rows.empty() || !limit)
       return Clear();
@@ -334,7 +355,10 @@ private:
   static constexpr unity::Color white{0.96f, 0.99f, 1, 1};
 
   bool PhDBand() const
-  { return style_ == Style::kCards && skin_ == EventTrackerSkin::kPhD && strip_ == EventTrackerStrip::kBand; }
+  { return PhDCards(style_, skin_); }
+
+  float Width() const
+  { return PhDBand() ? kPhDWidth : kWidth; }
 
   static unity::Canvas* DrawerCanvas(unity::Transform* parent)
   {
@@ -509,7 +533,7 @@ private:
   std::string Progress(const Row& row) const
   {
     if (row.reward == Reward::Ready)
-      return "Ready to Claim";
+      return PhDBand() ? "Ready to claim" : "Ready to Claim";
     if (style_ == Style::kSlim)
       return {};
     if (row.type == "SLB")
@@ -534,7 +558,7 @@ private:
   bool WriteType(Line& line, std::string_view type) const
   {
     if (IsGrouped(style_)) {
-      const auto colors = GroupLabelColors(skin_, colors_, type);
+      const auto colors = GroupLabelColors(skin_, colors_, type, PhDBand());
       auto*      rail   = line.rail_image.Get<unity::Image>();
       if (!unity::Alive(rail))
         return false;
@@ -549,14 +573,16 @@ private:
         auto       tint   = stripe ? colors.ink : colors.rim;
         auto       base   = colors.fill;
         if (stripe)
-          base.a = 0.65f;
+          base.a = PhDBand() ? 0.22f : 0.65f;
         // Pooled rows can switch from a group heading to a continuation on the next page.
         if (!line.group.first)
           tint.a = base.a = 0;
         edge->SetColor(tint);
         fill->SetColor(base);
       }
-      return line.type.Write(line.group.first ? type : std::string_view{""}, text ? colors.ink : white);
+      return line.type.Write(line.group.first ? type : std::string_view{""}, text        ? colors.ink
+                                                                             : PhDBand() ? colors_.count
+                                                                                         : white);
     }
     const bool detailed = style_ == Style::kDetailed;
     if (type == "SLB")
@@ -626,7 +652,8 @@ private:
         return false;
       // Measure localized titles once, after activation, never on a clock tick.
       auto* title = line.title.handle.Get<unity::TextMeshProUGUI>();
-      line.wrap   = title->preferredWidth() > Arrange(style_, false, ready, task ? row.total : 0).title.width;
+      line.wrap   = title->preferredWidth()
+                    > Arrange(style_, false, ready, task ? row.total : 0, false, 44, strip_, PhDBand()).title.width;
       layout      = true;
     }
     // Only a new position can resize the rank column. A new comparison can still change the bar or text.
@@ -695,10 +722,11 @@ private:
     const auto& group = line.group;
     if (style_ == Style::kCards) {
       const Cell clock = line.time.empty() ? Cell{} : cells.timer;
-      const auto rail  = TypeRail(cells, group.first, group.last, labels_ == EventTrackerLabels::kStripe, skin_,
-                                  clock.height ? strip_ : EventTrackerStrip::kLine, !ends_card, line.shown.type);
+      const auto rail  = TypeRail(cells, group.first, group.last, labels_ == EventTrackerLabels::kStripe, skin_, strip_,
+                                  !ends_card, line.shown.type);
       // If the colored sprite is unavailable, keep just the tinted timer behind the text.
-      const auto tab = PhDBand() && !line.card.has_band ? PhDBandClock(clock) : CardTab(clock, strip_);
+      const auto tab =
+          PhDBand() ? (line.card.has_band ? PhDBandClock(clock) : PhDBandLabel(clock)) : CardTab(clock, strip_);
       if (!PlaceMark(line.rail, rail) || !PlaceMark(line.card.clock, tab)
           || (!PhDBand() && !PlaceMark(line.card.rule, CardRule(clock, strip_))))
         return false;
@@ -752,7 +780,7 @@ private:
       float height;
       if (!PlaceRows(shown, height))
         return false;
-      rect->Place({1, 0}, {1, 0}, {1, 1}, {kWidth, height}, {-kDrawerInset, y});
+      rect->Place({1, 0}, {1, 0}, {1, 1}, {Width(), height}, {-kDrawerInset, y});
     } else if (y != top_) {
       // The sibling panels move the whole tracker. Row geometry is local to it.
       rect->SetAnchoredPosition({-kDrawerInset, y});
@@ -781,17 +809,18 @@ private:
       auto&       line   = lines_[i];
       const bool  ready  = line.shown.reward == Reward::Ready;
       const auto  target = line.shown.type == "DAILY" || line.shown.type == "AT" ? line.shown.total : 0;
-      const auto  single = Arrange(style_, false, ready, target, line.group.timer, group_count, strip_);
-      const auto  tall   = Arrange(style_, true, ready, target, line.group.timer, group_count, strip_);
+      const auto  single = Arrange(style_, false, ready, target, line.group.timer, group_count, strip_, PhDBand());
+      const auto  tall   = Arrange(style_, true, ready, target, line.group.timer, group_count, strip_, PhDBand());
       remaining -= single.height;
       const bool wrap      = line.wrap && offset + tall.height + remaining + footer + kPadding <= available_;
       const auto cells     = wrap ? tall : single;
       const auto timer     = PhDBand() ? PhDBandLabel(cells.timer) : cells.timer;
-      const auto type      = IsGrouped(style_) ? ArrangeGroupTag(labels_).text : cells.type;
+      const auto type      = IsGrouped(style_) ? ArrangeGroupTag(labels_, PhDBand()).text : cells.type;
       auto*      object    = line.object.Get<unity::GameObject>();
       auto*      transform = unity::Alive(object) ? object->transform() : nullptr;
       auto*      row       = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
-      const auto count = line.shown.placement && line.card.progress.count ? LeaderboardRank(cells.count) : cells.count;
+      const auto count =
+          line.shown.placement && line.card.progress.count ? LeaderboardRank(cells.count, PhDBand()) : cells.count;
       if (!row || !line.type.Place(type) || !line.title.Place(cells.title) || !line.count.Place(count)
           || !line.points.Place(cells.points) || !line.timer.Place(timer))
         return false;
@@ -807,18 +836,25 @@ private:
       const bool  ends_card  = style_ == Style::kCards && (line.group.timer || i + 1 == shown);
       if (IsGrouped(style_) && !PlaceGroup(line, cells, ends_card))
         return false;
-      row->Place({0, 1}, {0, 1}, {0, 1}, {kWidth, row_height}, {0, -offset});
+      row->Place({0, 1}, {0, 1}, {0, 1}, {Width(), row_height}, {0, -offset});
       offset += cells.height;
       if (ends_card) {
         const float bottom = offset - (line.group.timer ? kCardGap : 0);
-        if (!panels_[card++].PlaceCard({0, card_top, kWidth, bottom - card_top}))
+        Cell        surface{0, card_top, kWidth, bottom - card_top};
+        if (PhDBand()) {
+          surface.x     = kPhDInset;
+          surface.width = kPhDBody;
+          if (line.group.timer && !line.time.empty())
+            surface.height -= kCardClock;
+        }
+        if (!panels_[card++].PlaceCard(surface, PhDBand()))
           return false;
         card_top = offset;
       }
     }
     height = offset + kPadding + footer;
     if (style_ == Style::kCards) {
-      if (next_ && !panels_[card++].PlaceCard({0, height - footer, kWidth, footer}))
+      if (next_ && !panels_[card++].PlaceCard({0, height - footer, Width(), footer}, PhDBand()))
         return false;
       // Reused page slots must not paint behind a shorter page or across its new gaps.
       while (card < panels_.size())
@@ -927,7 +963,7 @@ private:
                  || !Decoration(rect, "ClockLowerRight", colors_.border, nullptr, {}, &line.lower_right))
         return false;
       if (labels_ != EventTrackerLabels::kText) {
-        const auto tag   = ArrangeGroupTag(labels_);
+        const auto tag   = ArrangeGroupTag(labels_, PhDBand());
         auto*      shape = labels_ == EventTrackerLabels::kBadge ? sprite : nullptr;
         if (!Decoration(rect, "TypeEdge", {}, shape, tag.edge, nullptr, &line.tag_edge)
             || !Decoration(rect, "TypeFill", {}, shape, tag.fill, nullptr, &line.tag_fill))
@@ -937,7 +973,13 @@ private:
       return false;
     if (detailed && !Decoration(rect, "Badge", colors_.badge, sprite, Arrange(style_, false, false).count, &line.badge))
       return false;
-    const auto timer_align = PhDBand() ? Align::Midline : grouped ? Align::Center : Align::Right;
+    if (PhDBand())
+      return AddLabel(line.type, "Type", rect, font, 12, Align::Center)
+             && AddLabel(line.title, "Event", rect, font, 14, Align::Left, true)
+             && AddLabel(line.count, "Milestones", rect, font, 13, Align::Right)
+             && AddLabel(line.points, "Progress", rect, font, 13, Align::Left)
+             && AddLabel(line.timer, "Remaining", rect, font, kTimerFontSize, Align::Midline);
+    const auto timer_align = grouped ? Align::Center : Align::Right;
     return AddLabel(line.type, "Type", rect, font, slim || grouped ? 14 : 16, detailed ? Align::Left : Align::Center)
            && AddLabel(line.title, "Event", rect, font,
                        slim      ? 16
@@ -987,9 +1029,11 @@ private:
     il2cpp::GcHandle                rect;
     std::array<il2cpp::GcHandle, 3> images;
 
-    // Fixed top and bottom keep the curves at the same canvas size on every page.
-    // Only the middle stretches. None of the three images overlap.
-    bool Build(unity::RectTransform* surface)
+    // PhD layers a glow and right edge over the gradient. Other panels stretch
+    // just the middle piece between fixed top and bottom curves.
+    il2cpp::GcHandle glow;
+
+    bool Build(unity::RectTransform* surface, bool phd)
     {
       constexpr std::string_view names[]{"Bottom", "Middle", "Top"};
       for (size_t i = 0; i < images.size(); ++i) {
@@ -997,7 +1041,14 @@ private:
         if (!Decoration(surface, names[i], {}, nullptr, {}, &handle, &images[i]))
           return false;
         auto* part = handle.Get<unity::RectTransform>();
-        if (i == 1)
+        if (phd) {
+          if (i == 0)
+            part->Place({0, 0}, {1, 1}, {.5f, .5f}, {}, {});
+          else if (i == 1)
+            glow = std::move(handle);
+          else
+            part->Place({1, 0}, {1, 1}, {1, .5f}, {2, 0}, {});
+        } else if (i == 1)
           part->Place({0, 0}, {1, 1}, {.5f, .5f}, {0, -2 * kCardCap}, {});
         else {
           const float y = i == 0 ? 0.f : 1.f;
@@ -1007,12 +1058,18 @@ private:
       return true;
     }
 
-    bool PlaceCard(Cell cell) const
+    bool PlaceCard(Cell cell, bool phd = false) const
     {
       auto* surface = rect.Get<unity::RectTransform>();
       auto* owner   = unity::Alive(surface) ? surface->gameObject() : nullptr;
       if (!unity::Alive(owner))
         return false;
+      if (phd && cell.height > 0) {
+        auto* light = glow.Get<unity::RectTransform>();
+        if (!unity::Alive(light))
+          return false;
+        light->Place({0, 0}, {1, 0}, {.5f, 0}, {0, std::min(float(kPhDGlow), cell.height)}, {});
+      }
       owner->SetActive(cell.height > 0);
       return !cell.height || PlaceMark(rect, cell);
     }
@@ -1035,7 +1092,7 @@ private:
           return false;
         if (change)
           image->SetSprite(art[i]);
-        image->SetColor(tint);
+        image->SetColor(PhDBand() && !has_art_ && i > 0 ? unity::Color{0, 0, 0, 0} : tint);
       }
     }
     if (auto* trim = trim_.Get<unity::Image>(); unity::Alive(trim)) {
@@ -1127,7 +1184,7 @@ private:
         if (!backdrop.rect)
           return false;
       }
-      if (!backdrop.Build(surface))
+      if (!backdrop.Build(surface, PhDBand()))
         return false;
     }
     if (skin_ == EventTrackerSkin::kMjHat)

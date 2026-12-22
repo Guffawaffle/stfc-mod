@@ -23,6 +23,12 @@ struct TrackerAppearance {
   EventTrackerTaskProgress daily_progress = EventTrackerTaskProgress::kBar;
   EventTrackerTaskProgress at_progress    = EventTrackerTaskProgress::kBar;
 
+  constexpr bool PhDCards() const
+  { return event_tracker::PhDCards(style, skin); }
+
+  constexpr bool HasArtwork() const
+  { return skin == EventTrackerSkin::kMjHat; }
+
   constexpr std::optional<EventTrackerTaskProgress> SharedProgress() const
   { return event_tracker::CardProgress{pips, daily_progress, at_progress}.SharedMode(); }
 
@@ -44,6 +50,19 @@ struct TrackerControls {
   static_assert(styles.size() == size_t(EventTrackerStyle::kCards) + 1);
   static_assert(skins.size() == size_t(EventTrackerSkin::kPhD) + 1);
 
+  static constexpr bool Visible(const TrackerAppearance& draft, Tab page)
+  {
+    if (page == Tab::Layout)
+      return event_tracker::IsGrouped(draft.style) && !draft.PhDCards();
+    return page == Tab::Panel || draft.style == EventTrackerStyle::kCards;
+  }
+
+  void SelectVisibleTab(const TrackerAppearance& draft)
+  {
+    if (!Visible(draft, tab))
+      tab = Visible(draft, Tab::Layout) ? Tab::Layout : Visible(draft, Tab::Progress) ? Tab::Progress : Tab::Panel;
+  }
+
   bool Dismiss()
   {
     if (picker == Picker::None)
@@ -56,9 +75,11 @@ struct TrackerControls {
   {
     const auto open = picker;
     picker          = Picker::None;
-    if (const auto page = std::ranges::find(tabs, id); page != tabs.end())
-      tab = Tab(page - tabs.begin());
-    else if (id == "Style" || id == "Skin") {
+    if (const auto page = std::ranges::find(tabs, id); page != tabs.end()) {
+      const auto requested = Tab(page - tabs.begin());
+      if (Visible(draft, requested))
+        tab = requested;
+    } else if (id == "Style" || id == "Skin") {
       const auto next = id == "Style" ? Picker::Style : Picker::Skin;
       if (open != next)
         picker = next;
@@ -73,6 +94,7 @@ struct TrackerControls {
       draft.skin = EventTrackerSkin(skin - skins.begin());
     else
       return false;
+    SelectVisibleTab(draft);
     return true;
   }
 };

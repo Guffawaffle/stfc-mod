@@ -160,25 +160,39 @@ static void CheckTrackerBackground()
     }
     assert(alpha(0, int(kCardClock) / 2) == 255);
     assert(alpha(0, 0) == (rounded ? 0 : 255) && alpha(0, int(kCardClock) - 1) == alpha(0, 0));
-
-    constexpr auto  edge = ArrangeGroupTag(EventTrackerLabels::kStripe).edge;
-    constexpr Color sage{0.576f, 0.737f, 0.627f, 1}, amber{1, 0.761f, 0.4f, 1};
-    for (auto clock : {sage, amber}) {
-      const auto art = PhDBandPixels(rounded, sage, frame, clock);
-      for (int y = 0; y < int(kCardClock); ++y) {
-        const auto at      = [&](int x, int channel) { return art[(y * kPanelPixels + x) * 4 + channel]; };
-        const bool painted = y >= kPhDBandInset && y < kPhDBandInset + kTimerFontSize;
-        for (int x = int(edge.x); x < edge.x + edge.width; ++x)
-          assert(!at(x, 3));
-        // The rounded cap has antialiased coverage at its outermost rows.
-        assert((at(int(edge.x) - 1, 3) > 0) == painted);
-        assert(at(int(edge.x + edge.width), 3) == (painted ? 255 : 0));
-        for (int x = kPhDClockX; x < kPhDClockX + kCardTabWidth; ++x) {
-          assert(at(x, 3) == at(kPanelPixels / 2, 3));
-          assert(at(x, 3) == (painted ? 255 : 0));
-          if (painted)
-            assert(at(x, 0) == PixelByte(clock.r) && at(x, 1) == PixelByte(clock.g));
-        }
+  }
+  for (bool urgent : {false, true}) {
+    const auto art = PhDBandPixels(urgent);
+    assert(art.size() == kPhDWidth * int(kCardClock) * 4);
+    for (int y = 0; y < int(kCardClock); ++y) {
+      const auto at = [&](int x, int channel) { return art[(y * kPhDWidth + x) * 4 + channel]; };
+      for (int x = 0; x < kPhDGap; ++x) {
+        assert(!at(kCardCap + x, 3));
+        assert(!at(kPhDClockX - kPhDGap + x, 3));
+        assert(!at(kPhDClockX + kCardTabWidth + x, 3));
+      }
+      assert(at(kPhDInset, 3) == 255 && at(kPhDClockX - kPhDGap - 1, 3) == 255);
+      assert(at(kPhDClockX, 0) == (urgent ? 255 : 0x93));
+      assert(at(kPhDClockX + kCardTabWidth - 1, 3) == 255);
+      assert(at(kPhDWidth - kCardCap, 0) == 255 && at(kPhDWidth - kCardCap, 1) == 0x99);
+    }
+    const int center = (kPhDInset + kPhDClockX - kPhDGap) / 2;
+    assert(art[4 * center] == 0x46 && art[4 * ((int(kCardClock) - 1) * kPhDWidth + center)] == 0x52);
+  }
+  for (bool border : {false, true}) {
+    const auto art = PhDPanelPixels(border);
+    assert(art.size() == kPhDArtWidth * kPhDArtHeight * 4);
+    const auto alpha = [&](int x, int y) { return art[4 * ((y + 1) * kPhDArtWidth + x) + 3]; };
+    assert(alpha(kPhDBaseX, 0) == PixelByte(.92f) && alpha(kPhDBaseX, kPhDGlow - 1) == PixelByte(.66f));
+    assert(alpha(kPhDEdgeX, 0) == (border ? PixelByte(.85f) : 0));
+    assert(alpha(kPhDEdgeX, kPhDGlow - 1) == 0);
+    assert(alpha(kPhDGlowX + kPhDBody / 2, 0) > alpha(kPhDGlowX, 0));
+    for (int y = 0; y < kPhDGlow; ++y) {
+      assert(alpha(kPhDBaseX, y) == alpha(kPhDBaseX + 1, y));
+      assert(alpha(kPhDEdgeX, y) == alpha(kPhDEdgeX - 1, y));
+      for (int x = 0; x < kPhDBody; ++x) {
+        assert(alpha(kPhDGlowX + x, y) <= alpha(kPhDGlowX + x, y - 1));
+        assert(alpha(kPhDGlowX + x, y) == alpha(kPhDGlowX + kPhDBody - 1 - x, y));
       }
     }
   }
@@ -431,12 +445,18 @@ static void CheckTrackerLayouts(int32_t daily_target)
           const auto     final   = TypeRail(wide, true, true, true, phd, band);
           const auto     slot    = PhDBandClock(wide.timer);
           const auto     label   = PhDBandLabel(wide.timer);
-          assert(between.y - (stripe.edge.y + stripe.edge.height) == kBandGap);
-          assert(plain.height + stripe.edge.y - (between.y + between.height) == kBandGap);
-          assert(slot.y - (final.y + final.height) == kBandGap);
-          assert(slot.x == label.x && slot.width == label.width);
+          constexpr auto tag     = ArrangeGroupTag(EventTrackerLabels::kStripe, true);
+          assert(tag.edge.x == kPhDInset && tag.edge.width == 4 && tag.edge.height == 25);
+          assert(tag.fill.x == tag.edge.x + tag.edge.width && tag.fill.width == 58);
+          assert(between.y - (tag.edge.y + tag.edge.height) == kPhDGap);
+          assert(plain.height - (between.y + between.height) == kPhDGap);
+          assert(slot.y - (final.y + final.height) == kPhDGap && final.x == tag.edge.x);
+          assert(slot.width == kPhDWidth && label.x == kPhDClockX);
           assert(slot.y + slot.height / 2 == label.y + label.height / 2);
-          assert(TypeRail(plain, false, true, true, phd, band).height == plain.height - 6);
+          assert(TypeRail(plain, false, true, true, phd, band).height == plain.height - kPhDGap);
+          const auto layout_l = Arrange(style, wrap, ready, 0, true, 60, band, true);
+          assert(layout_l.title.x - final.x == 69 && layout_l.title.x == layout_l.count.x);
+          assert(layout_l.points.x + layout_l.points.width < kPhDWidth - kPhDInset);
           assert(!PhDBandLabel(plain.timer).height && !PhDBandClock(plain.timer).height);
           assert(CardTab(layout.timer, EventTrackerStrip::kLine).width == layout.timer.width);
           const auto rail = TypeRail(layout, false, true, true);
@@ -795,7 +815,7 @@ static void CheckLeaderboardFollows()
       for (size_t index : {1u, 2u}) {
         const auto group = GroupAt(rows, index, true);
         const auto cells = event_tracker::Arrange(EventTrackerStyle::kCards, wrap, false, 0, group.timer, 60);
-        const auto rank  = event_tracker::LeaderboardRank(cells.count);
+        const auto rank  = event_tracker::LeaderboardRank(cells.count, labels == EventTrackerLabels::kStripe);
         const auto rail =
             event_tracker::TypeRail(cells, group.first, group.last, labels == EventTrackerLabels::kStripe,
                                     EventTrackerSkin::kPhD, EventTrackerStrip::kBand, false, rows[index].type);
@@ -936,6 +956,9 @@ static void CheckLeaderboardComparisons()
   mismatch([](Round& r) { r.row.placement->gap = 100; });
 
   // A later standings response can change the leader's score when no passive gap is available.
+  constexpr event_tracker::CardProgress fractions{.pips = EventTrackerPips::kFraction};
+  static_assert(!fractions.For("SMS", 3, 4, 100).count);
+  static_assert(fractions.For("DAILY", 3, 4, 100).count == 1 && fractions.For("AT", 2, 5, 0).count == 1);
   constexpr event_tracker::CardProgress bars{};
   constexpr event_tracker::CardProgress counts{.daily = EventTrackerTaskProgress::kCount,
                                                .at    = EventTrackerTaskProgress::kCount};

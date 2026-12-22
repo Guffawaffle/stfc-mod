@@ -1063,9 +1063,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
         return true;
       },
       Owner("EventTracker", true), Timing::Live,
-      "On Layout, choose Text, Badge or Stripe labels for Grouped and Cards. Cards also offers a countdown Line "
-      "or Band (ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "
-      "For Cards, open Progress to choose Equal milestone pips or Proportional pips scaled by each step's cost "
+      "PhD Cards use fixed flags and a countdown band. Choose Text, Badge or Stripe on Layout for Grouped "
+      "and other Cards skins. Other Cards layouts offer Line or Band "
+      "(ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "
+      "In Cards, open Progress for Equal milestone pips, Proportional pips scaled by cost or a Fraction "
       "(ui.event_tracker_pips). Choose Bar or Count for Daily Goals, Alliance Tournament tasks and solo leaderboards "
       "together (ui.event_tracker_daily_progress and ui.event_tracker_at_progress). The gap to the leader uses "
       "the last known score for #1. Open the standings to check for changes. "
@@ -1078,9 +1079,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
         Config::Get().ui.event_tracker_pips = static_cast<EventTrackerPips>(value);
         return true;
       },
-      Owner("EventTracker", true), Timing::Live,
-      "In Cards, size each pip equally or by the points needed for that step.", {"Equal", "Proportional"},
-      {"equal", "proportional"}, tracker_off);
+      Owner("EventTracker", true), Timing::Live, "Show milestones as equal pips, pips sized by cost or a fraction.",
+      {"Equal", "Proportional", "Fraction"}, {"equal", "proportional", "fraction"}, tracker_off);
   const auto task_progress = [&catalog](const char* key, const char* label,
                                         EventTrackerTaskProgress Config::Ui::* field) -> ChoiceSetting& {
     return Choice(
@@ -1120,10 +1120,14 @@ void RegisterConfigSettings(PageCatalog& catalog)
       return ActionSetting::Presentation{setting.label(), "Preview", std::string(setting.parent_off_reason()), false};
     if (observed.state.known() && !NativePreviewAvailable())
       return ActionSetting::Presentation{setting.label(), "Preview", "Game dialog unavailable", false};
-    return ActionSetting::Presentation{setting.label(), "Preview",
-                                       observed.state.known() ? tracker_labels.SelectionLabel(*observed.state.value)
-                                                              : UnavailableSettingText(observed.state.reason),
-                                       observed.state.known()};
+    return ActionSetting::Presentation{
+        setting.label(), "Preview",
+        observed.state.known()
+            ? (event_tracker::PhDCards(Config::Get().ui.event_tracker_style, Config::Get().ui.event_tracker_skin)
+                   ? std::string("PhD Cards")
+                   : tracker_labels.SelectionLabel(*observed.state.value))
+            : UnavailableSettingText(observed.state.reason),
+        observed.state.known()};
   };
   catalog.AddAction("community_mod.claims", appearance);
   auto& tracker_style = Choice(
@@ -1151,10 +1155,12 @@ void RegisterConfigSettings(PageCatalog& catalog)
       Owner("EventTracker", true), Timing::Live,
       "Keep your tracker layout and choose the original colors, MJ_Hat purple or PhD green.",
       {"Default", "MJ_Hat", "PhD"}, {"default", "mj_hat", "phd"}, tracker_off);
-  auto& tracker_artwork = Boolean(catalog, "community_mod.claims", "ui", "event_tracker_artwork", "Show skin artwork",
-                                  ACCESS(ui, event_tracker_artwork), Owner("EventTracker", true), Timing::Live,
-                                  "Turn off to keep the MJ_Hat colors without the portrait. Only MJ_Hat has artwork.",
-                                  {}, UnavailableReason::Retry, tracker_off);
+  auto& tracker_artwork =
+      Boolean(catalog, nullptr, "ui", "event_tracker_artwork", "Show skin artwork", ACCESS(ui, event_tracker_artwork),
+              Owner("EventTracker", true), Timing::Live, "Turn off to keep the MJ_Hat colors without the portrait.", {},
+              UnavailableReason::Retry, tracker_off);
+  catalog.AddBoolean("community_mod.claims", tracker_artwork,
+                     [] { return Config::Get().ui.event_tracker_skin == EventTrackerSkin::kMjHat; });
   auto& tracker_border =
       Boolean(catalog, "community_mod.claims", "ui", "event_tracker_border", "Show tracker border",
               ACCESS(ui, event_tracker_border), Owner("EventTracker", true), Timing::Live,

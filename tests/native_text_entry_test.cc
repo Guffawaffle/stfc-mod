@@ -175,7 +175,16 @@ int main()
               && draft.pips == EventTrackerPips::kEqual,
           "Cards is one step from Grouped and starts with equal pips");
     using Tab = TrackerControls::Tab;
-    Check(controls.tab == Tab::Layout && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
+    Check(!TrackerControls::Visible(draft, Tab::Layout) && !draft.HasArtwork() && controls.tab == Tab::Progress,
+          "PhD Cards opens on Progress and hides fixed layout and artwork");
+    auto labels  = draft.labels;
+    auto strip   = draft.strip;
+    bool rounded = draft.rounded;
+    event_tracker::ApplyCardDesign(draft.style, draft.skin, labels, strip, rounded);
+    Check(labels == EventTrackerLabels::kStripe && strip == EventTrackerStrip::kBand && !rounded
+              && draft.labels == EventTrackerLabels::kText && draft.strip == EventTrackerStrip::kLine && draft.rounded,
+          "rendering the PhD design preserves saved choices for other skins");
+    Check(controls.tab == Tab::Progress && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
               && draft.SharedProgress() == EventTrackerTaskProgress::kBar
               && draft.daily_progress == EventTrackerTaskProgress::kBar
               && draft.at_progress == EventTrackerTaskProgress::kBar,
@@ -188,12 +197,12 @@ int main()
           "skin arrows wrap on the Panel tab");
     Check(controls.Navigate(draft, "Style") && controls.Navigate(draft, "Grouped") && !controls.Dismiss()
               && draft.style == EventTrackerStyle::kGrouped && controls.Navigate(draft, "StyleNext")
-              && controls.Navigate(draft, "Layout") && controls.tab == Tab::Layout
+              && controls.Navigate(draft, "Layout") && controls.tab == Tab::Panel
               && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
               && draft.pips == EventTrackerPips::kProportional
               && draft.daily_progress == EventTrackerTaskProgress::kCount
               && draft.at_progress == EventTrackerTaskProgress::kBar,
-          "switching tabs and styles keeps the progress choices");
+          "hidden Layout leaves the Panel tab selected and switching tabs preserves progress choices");
     Check(!draft.SharedProgress(), "a legacy mixed configuration has no shared selection");
     for (auto mode : {EventTrackerTaskProgress::kCount, EventTrackerTaskProgress::kBar}) {
       draft.SetProgress(mode);
@@ -207,7 +216,8 @@ int main()
     Check(controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kCompact
               && controls.Navigate(draft, "StylePrev") && draft.style == EventTrackerStyle::kCards
               && controls.Navigate(draft, "Skin") && controls.Navigate(draft, "MJ_Hat")
-              && draft.skin == EventTrackerSkin::kMjHat,
+              && draft.skin == EventTrackerSkin::kMjHat && draft.HasArtwork()
+              && TrackerControls::Visible(draft, Tab::Layout),
           "both pickers allow direct choice and wraparound");
   }
   Check(KeepTextEntryOnBlur(appearance, TextEntryStage::Opening),

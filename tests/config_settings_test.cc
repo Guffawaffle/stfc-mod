@@ -624,6 +624,7 @@ int main()
     };
     check_pips("equal", EventTrackerPips::kEqual, "equal");
     check_pips("Proportional", EventTrackerPips::kProportional, "proportional");
+    check_pips("Fraction", EventTrackerPips::kFraction, "fraction");
     check_pips("unknown", EventTrackerPips::kEqual, "equal");
     for (bool daily : {true, false}) {
       toml::table effective, reread;
@@ -1265,14 +1266,18 @@ int main()
               && std::get<int64_t>(saved.at("ui.event_tracker_background_opacity")) == 37
               && opacity->exact_editor->Read(0).value == "37%",
           "dragging the opacity slider saves the nearest whole percentage");
+    const auto& registered_pages = catalog.RegisteredPages();
+    const auto  page             = std::ranges::find(registered_pages, "community_mod.claims", &PageCatalog::Page::id);
+    Check(page != registered_pages.end() && !page->IsVisible(artwork->id()), "the Default skin omits the artwork row");
     Check(skin_view.enabled() && skin_view.selected() == 0 && skin_view.Request(true) == Outcome::AppliedVerified
               && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kMjHat
               && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "mj_hat"
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kDetailed
               && Config::Get().ui.event_tracker_background_opacity == 37,
           "MJ_Hat saves immediately and keeps Detailed and the selected opacity");
-    Check(artwork_view.enabled() && artwork_view.Request(false) == Outcome::AppliedVerified
-              && !Config::Get().ui.event_tracker_artwork && !std::get<bool>(saved.at("ui.event_tracker_artwork"))
+    Check(page->IsVisible(artwork->id()) && artwork_view.enabled()
+              && artwork_view.Request(false) == Outcome::AppliedVerified && !Config::Get().ui.event_tracker_artwork
+              && !std::get<bool>(saved.at("ui.event_tracker_artwork"))
               && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kMjHat
               && Config::Get().ui.event_tracker_background_opacity == 37,
           "hiding the portrait saves the preference and keeps MJ_Hat and opacity");
@@ -1373,7 +1378,7 @@ int main()
             "invalid strip selection blocks the entire preview");
       draft                 = appearance->make_text_entry();
       draft->tracker->style = EventTrackerStyle::kCards;
-      draft->tracker->pips  = static_cast<EventTrackerPips>(2);
+      draft->tracker->pips  = static_cast<EventTrackerPips>(3);
       Check(!draft->commit("") && Config::Get().ui.event_tracker_style == original.style && save_calls == preview_saves,
             "invalid pip widths block the entire preview before changing the style");
       for (auto field : {&TrackerAppearance::daily_progress, &TrackerAppearance::at_progress}) {
@@ -1922,9 +1927,9 @@ int main()
         "tracker label preferences lead directly to the single appearance preview");
   for (const auto* term :
        {"ui.event_tracker_strip", "ui.event_tracker_rounded", "Square", "Band", "ui.event_tracker_pips",
-        "Milestone pips", "Equal", "Proportional", "scaled pips", "ui.event_tracker_daily_progress",
-        "ui.event_tracker_at_progress", "Daily Goals", "Alliance Tournament", "Bar or Count",
-        "solo leaderboard", "gap to the leader"}) {
+        "Milestone pips", "Equal", "Proportional", "Fraction", "scaled pips", "ui.event_tracker_daily_progress",
+        "ui.event_tracker_at_progress", "Daily Goals", "Alliance Tournament", "Bar or Count", "solo leaderboard",
+        "gap to the leader"}) {
     const auto matches = search.Find(term);
     Check(std::ranges::count_if(matches, [](const auto* hit) { return hit->key == "ui.event_tracker_labels"; }) == 1,
           "searching for a card option finds the single appearance row");

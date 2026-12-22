@@ -1075,12 +1075,15 @@ event_tracker_style = "compact"
 # Use "default" for the original look, "mj_hat" for purple or "phd" for PhD green. All skins work with any style.
 event_tracker_skin = "default"
 
-# In Grouped and Cards, show event types as "text", a filled "badge" or a side "stripe" with any skin.
+# In Grouped and Cards, show event types as "text", a filled "badge" or a side "stripe".
+# PhD Cards always use event flags, square corners and a countdown band.
+# Your label, corner and strip choices still apply when switching back to other Cards skins.
 # Try these choices in Mod Settings > Claims & Confirmations > Tracker appearance.
 event_tracker_labels = "text"
 
 # In Cards, "equal" gives every milestone pip the same width.
 # "proportional" sizes each pip by the additional points needed to reach that milestone.
+# "fraction" shows completed milestones as a count such as 3/4.
 # Cards use equal widths if targets are missing or a pip would be too narrow to read.
 # Try these options in Mod Settings > Claims & Confirmations > Tracker appearance > Preview > Progress.
 event_tracker_pips = "equal"
@@ -1097,7 +1100,7 @@ event_tracker_strip = "line"
 # In Cards, use rounded corners (true) or square corners (false), with either countdown strip.
 event_tracker_rounded = true
 
-# Set to false to keep the MJ_Hat colors without the portrait. Only MJ_Hat has artwork.
+# With MJ_Hat selected, set to false to keep the colors without the portrait.
 event_tracker_artwork = true
 
 # Show the outer border around the HUD tracker. Lines between rows stay visible when the border is off.
