@@ -213,6 +213,16 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
         test_gameplay_presentation.dependOn(&run.step);
         test_mod.dependOn(&run.step);
     }
+    {
+        const module = ctx.createModule(true);
+        module.addIncludePath(b.path("src/mod"));
+        module.addCSourceFile(.{ .file = b.path("tests/game_data_test.cc"), .flags = ctx.cxxFlags("c++23", &.{"-UNDEBUG"}) });
+        const exe = ctx.executable("game-data-tests", module);
+        build_tests.dependOn(&b.addInstallArtifact(exe, .{}).step);
+        const run = b.addRunArtifact(exe);
+        b.step("test-game-data", "Run shared game data observation tests").dependOn(&run.step);
+        test_mod.dependOn(&run.step);
+    }
     inline for (.{ "officer_preset_order", "hud_visibility", "toast_parameters", "planned_system_warp", "galaxy_policy", "galaxy_selection_pins", "galaxy_selection_policy" }) |fixture| {
         const module = ctx.createModule(true);
         module.addIncludePath(b.path("src/mod"));

@@ -10,6 +10,7 @@
 #include "features/checkbox.h"
 #include "features/event_follow_menu.h"
 #include "features/event_refresh.h"
+#include "features/event_scores.h"
 #include "features/event_tracker_hud.h"
 #include "features/event_tracker_startup.h"
 #include "features/features.h"
@@ -198,16 +199,82 @@ MilestoneRow* RowForMilestones(AnimatedRewardsScreenViewController* screen)
   return &milestone_rows.emplace_back(MilestoneRow{std::move(owner), {}, {}});
 }
 
-std::optional<milestones::Standing> ReadStanding(EventModel* event, std::optional<int32_t> claimed, bool log,
-                                                 bool allow_single = false)
+// Confine borrowed objects and failed reads to this delivery. A later notification for the
+// same event starts fresh even if it occurs in the same frame.
+struct EventRead {
+  explicit EventRead(EventModel* model)
+      : event(model)
+  {
+  }
+  EventRead(const EventRead&) = delete;
+  EventModel* const event;
+
+  const std::string& Id()
+  {
+    return id.Read([&] { return event->ConfigId(); });
+  }
+  EventSchedule* Schedule()
+  {
+    return schedule.Read([&] { return event->Schedule(); });
+  }
+  auto Start()
+  {
+    return start.Read([&] { return FromSchedule(&EventSchedule::TryStartTime); });
+  }
+  auto End()
+  {
+    return end.Read([&] { return FromSchedule(&EventSchedule::TryEndTime); });
+  }
+  auto Joined()
+  {
+    return joined.Read([&] { return FromSchedule(&EventSchedule::TryJoined); });
+  }
+  auto Eligible()
+  {
+    return eligible.Read([&] { return event->TryScoringMilestones(); });
+  }
+  auto Score()
+  {
+    return score.Read([&] {
+      auto* rank = event->LocalRank();
+      return rank ? rank->TryScore() : il2cpp::CallResult<double>{};
+    });
+  }
+  auto Tiers()
+  {
+    return tiers.Read([&] { return event->Tiers(); });
+  }
+  int32_t TierCount()
+  {
+    return count.Read([&] { return Tiers() ? Tiers()->Count() : 0; });
+  }
+  const std::optional<milestones::Standing>& Standing();
+
+private:
+  template <typename T> T FromSchedule(T (EventSchedule::*getter)())
+  {
+    auto* value = Schedule();
+    return value ? (value->*getter)() : T{};
+  }
+
+  game_data::Field<std::string>                                 id;
+  game_data::Field<EventSchedule*>                              schedule;
+  game_data::Field<il2cpp::CallResult<EventSchedule::DateTime>> start, end;
+  game_data::Field<il2cpp::CallResult<bool>>                    joined, eligible;
+  game_data::Field<il2cpp::CallResult<double>>                  score;
+  game_data::Field<il2cpp::List<ServerManagedReference*>*>      tiers;
+  game_data::Field<int32_t>                                     count;
+  game_data::Field<std::optional<milestones::Standing>>         standing;
+};
+
+std::optional<milestones::Standing> ReadStanding(EventRead& read, std::optional<int32_t> claimed, bool log)
 {
-  auto*      rank  = event->LocalRank();
-  auto*      tiers = event->Tiers();
-  const auto score = rank ? rank->TryScore() : il2cpp::CallResult<double>{};
-  const auto count = tiers ? tiers->Count() : 0;
+  const auto score = read.Score();
+  auto*      tiers = read.Tiers();
+  const auto count = read.TierCount();
   if (log && claimed)
     spdlog::info("[EventMilestones] tiers={} claimed={} score_available={}", count, *claimed, score.succeeded);
-  if (!score || count < (allow_single ? 1 : 2) || (claimed && (*claimed < 1 || *claimed > count)))
+  if (!score || count < (claimed ? 2 : 1) || (claimed && (*claimed < 1 || *claimed > count)))
     return {};
 
   std::vector<int64_t> thresholds;
@@ -226,9 +293,13 @@ std::optional<milestones::Standing> ReadStanding(EventModel* event, std::optiona
   return milestones::Measure(thresholds, score.value);
 }
 
-// Following needs only one visible target. Collect and the group summary still require multiple steps.
+const std::optional<milestones::Standing>& EventRead::Standing()
+{
+  return standing.Read([&] { return ReadStanding(*this, std::nullopt, false); });
+}
+
 std::optional<milestones::Standing> ReadTrackedStanding(EventModel* event)
-{ return ReadStanding(event, std::nullopt, false, true); }
+{ return EventRead(event).Standing(); }
 
 std::optional<milestones::Progress> ReadMilestones(GenericRewardContext* context, bool log)
 {
@@ -239,7 +310,8 @@ std::optional<milestones::Progress> ReadMilestones(GenericRewardContext* context
   if (!unity::Alive(owner) || !event->HasVisibleMilestones())
     return {};
   const auto claimed  = owner->ClaimedMilestoneCount();
-  const auto standing = ReadStanding(event, claimed, log);
+  EventRead  read(event);
+  const auto standing = ReadStanding(read, claimed, log);
   return standing ? milestones::Resolve(*standing, claimed) : std::nullopt;
 }
 
@@ -341,16 +413,47 @@ void AnimatedRewardsScreenViewController_OnAboutToReleaseCanvasContext_Hook(auto
 
 using MilestoneCard = TournamentSelectionCarouselWidget;
 
-// Only log a numeric key for relating two observations of the same event and round.
-void LogMilestoneScore(EventModel* event, EventSchedule* schedule, const std::string& id, const char* source)
+game_data::Source<event_scores::Score> milestone_scores;
+
+void PublishScore(EventRead& read, event_scores::Origin origin)
 {
-  auto*      rank  = event->LocalRank();
-  const auto start = schedule->TryStartTime();
-  const auto score = rank ? rank->TryScore() : il2cpp::CallResult<double>{};
-  if (!start || !start.value.data || !score || !std::isfinite(score.value) || score.value < 0 || id.empty())
-    return;
-  const auto token = std::hash<std::string>{}(id) ^ start.value.data;
-  spdlog::info("[EventMilestones] source={} event={:016x} score={}", source, token, score.value);
+  milestone_scores.Publish([&]() -> std::optional<event_scores::Score> {
+    if (!read.Schedule())
+      return {};
+    if (origin == event_scores::Origin::Group) {
+      const auto joined = read.Joined();
+      if (!joined || !joined.value)
+        return {};
+    }
+    const auto eligible = read.Eligible();
+    if (!eligible || !eligible.value)
+      return {};
+    const auto start = read.Start();
+    if (!start || start.value.Ticks() <= 0 || read.Id().empty())
+      return {};
+    const auto score = read.Score();
+    if (!score || !std::isfinite(score.value) || score.value < 0)
+      return {};
+    return event_scores::Score{read.Id(), start.value.Ticks(), score.value, origin};
+  });
+}
+
+// Use the same round key as TimerLog. DateTime's kind bits are not part of the start ticks.
+void LogMilestoneScore(const event_scores::Score& score)
+{
+  if (score.origin == event_scores::Origin::Notification) {
+    auto* sections = Hub::Sections();
+    if (!sections)
+      return;
+    const auto changing = sections->TryIsSectionChangeInProgress();
+    if (!changing || changing.value || !Hub::IsInSystemOrGalaxyOrStarbase(sections->CurrentSection()))
+      return;
+  }
+  const auto token  = std::hash<std::string>{}(score.id) ^ static_cast<uint64_t>(score.start);
+  const auto source = score.origin == event_scores::Origin::Group   ? "group"
+                      : score.origin == event_scores::Origin::Cache ? "cache"
+                                                                    : "play";
+  spdlog::info("[EventMilestones] source={} event={:016x} score={}", source, token, score.points);
 }
 
 struct BucketSummary {
@@ -368,7 +471,39 @@ struct BucketSummary {
   }
 };
 
-std::optional<BucketSummary> SummarizeEvents(TournamentGroup::Events* events, bool log)
+enum class FollowSource { Direct, Group };
+
+bool UpdateFollow(EventRead& read, MilestoneCard* card = nullptr, bool requested = false,
+                  const solo_leaderboard::Placement* observed = nullptr, FollowSource source = FollowSource::Direct);
+
+// The game's Claim button can still be available after scoring closes. Count events, never tiers.
+bool IncludeInSummary(BucketSummary& summary, EventRead& read)
+{
+  const auto ready = MilestoneCard::TryClaimable(read.event);
+  if (!ready)
+    return false;
+  if (ready.value)
+    ++summary.claimable;
+  const auto joined = read.Joined();
+  if (!joined)
+    summary.progress_known = false;
+  else if (joined.value) {
+    const auto eligible = read.Eligible();
+    if (!eligible)
+      summary.progress_known = false;
+    else if (eligible.value && read.TierCount() != 1) {
+      const auto& progress = read.Standing();
+      if (!progress)
+        summary.progress_known = false;
+      else if (progress->reached < progress->total)
+        ++summary.unfinished;
+    }
+  }
+  return true;
+}
+
+// Invalid members suppress the group hint, but do not prevent delivery to other consumers.
+std::optional<BucketSummary> ObserveGroup(TournamentGroup::Events* events, bool tracking, bool summarize)
 {
   const auto count = events ? events->Count() : 0;
   if (count <= 0)
@@ -376,48 +511,21 @@ std::optional<BucketSummary> SummarizeEvents(TournamentGroup::Events* events, bo
   BucketSummary                   summary;
   std::unordered_set<std::string> seen;
   for (int32_t i = 0; i < count; ++i) {
-    auto* item     = (*events)[i];
-    auto* event    = item ? item->As<EventModel>() : nullptr;
-    auto* schedule = event ? event->Schedule() : nullptr;
-    if (!schedule)
-      return {};
-    const auto id = event->ConfigId();
-    if (id.empty() || !seen.insert(id).second)
-      return {};
-
-    // The game's Claim button can still be available after scoring closes. Count events, never tiers.
-    const auto ready = MilestoneCard::TryClaimable(event);
-    if (!ready)
-      return {};
-    if (ready.value)
-      ++summary.claimable;
-    const auto joined = schedule->TryJoined();
-    if (!joined) {
-      summary.progress_known = false;
+    auto* item  = (*events)[i];
+    auto* event = item ? item->As<EventModel>() : nullptr;
+    if (!event) {
+      summarize = false;
       continue;
     }
-    if (!joined.value)
-      continue;
-    const auto eligible = event->TryScoringMilestones();
-    if (!eligible) {
-      summary.progress_known = false;
-      continue;
-    }
-    if (!eligible.value)
-      continue;
-    if (log)
-      LogMilestoneScore(event, schedule, id, "group");
-    // Single-step events are outside the multi-step milestone summary.
-    auto* tiers = event->Tiers();
-    if (tiers && tiers->Count() == 1)
-      continue;
-    const auto progress = ReadStanding(event, std::nullopt, false);
-    if (!progress)
-      summary.progress_known = false;
-    else if (progress->reached < progress->total)
-      ++summary.unfinished;
+    EventRead read(event);
+    if (tracking)
+      UpdateFollow(read, nullptr, false, nullptr, FollowSource::Group);
+    if (summarize)
+      summarize =
+          read.Schedule() && !read.Id().empty() && seen.insert(read.Id()).second && IncludeInSummary(summary, read);
+    PublishScore(read, event_scores::Origin::Group);
   }
-  return summary;
+  return summarize ? std::optional{summary} : std::nullopt;
 }
 
 bool SetCardProgressText(il2cpp::Object* label, const std::string& text)
@@ -808,22 +916,19 @@ void ApplyTrackedProgress(event_follow::Round& round, int64_t end, int64_t detai
   }
 }
 
-enum class FollowSource { Direct, Group };
-
 // Individual cards can start a round. Notifications and reward screens only refresh exact matches.
-bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool requested = false,
-                  const solo_leaderboard::Placement* observed = nullptr, FollowSource source = FollowSource::Direct)
+bool UpdateFollow(EventRead& read, MilestoneCard* card, bool requested, const solo_leaderboard::Placement* observed,
+                  FollowSource source)
 {
   auto& tracker = event_tracker_state;
-  if (!event)
-    return false;
-  const auto id = event->ConfigId();
+  auto*       event   = read.event;
+  const auto& id      = read.Id();
   if (id.empty() || (!card && !tracker.Wants(id)))
     return false;
-  auto* schedule = event->Schedule();
+  auto* schedule = read.Schedule();
   if (!schedule)
     return false;
-  const auto start = schedule->TryStartTime();
+  const auto start = read.Start();
   if (!start || start.value.Ticks() <= 0)
     return false;
 
@@ -846,8 +951,8 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
                                              event_follow::Today()))
     return false;
 
-  const auto joined   = schedule->TryJoined();
-  const auto eligible = event->TryScoringMilestones();
+  const auto joined   = read.Joined();
+  const auto eligible = read.Eligible();
   if (!joined || !eligible)
     return false;
   const bool leaderboard = !eligible.value && solo_leaderboard::AbsoluteSolo(event);
@@ -855,13 +960,13 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
     return false;
   const auto now     = hyperthermic_decay_binding::TryServerTicks();
   const auto current = EventClock::now();
-  const auto end     = schedule->TryEndTime();
+  const auto end     = read.End();
   if (!now || !end || now.value <= 0)
     return false;
   const auto category = event_list::Category(event);
   if (sighting_only) {
     if (event_follow::ActiveMilestoneSighting(category, start.value.Ticks(), end.value.Ticks(), now.value)
-        && (leaderboard || ReadTrackedStanding(event)))
+        && (leaderboard || read.Standing()))
       tracker.Seen(id);
     return false;
   }
@@ -899,7 +1004,7 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   }
   if (!unbound && found->row.placement)
     return false;
-  const auto standing = ReadTrackedStanding(event);
+  const auto& standing = read.Standing();
   if (!standing || (snapshot && !eligible.value))
     return false;
   const auto observation =
@@ -931,6 +1036,15 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
     return false;
   tracker.InvalidateRounds();
   return true;
+}
+
+bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool requested = false,
+                  const solo_leaderboard::Placement* observed = nullptr)
+{
+  if (!event)
+    return false;
+  EventRead read(event);
+  return UpdateFollow(read, card, requested, observed);
 }
 
 void VisitRewardModels(ServerManagedReference* data, auto visit)
@@ -2023,25 +2137,26 @@ struct TrackerAllianceTask {
   }
 
   // Each score notification carries a borrowed model. A late score cannot select a different task.
-  void ObserveScore(EventModel* event)
+  void ObserveScore(EventRead& read)
   {
+    auto* event = read.event;
     auto& map = event_tracker_state.map;
     if (!map.alliance || event_list::Category(event) != event_follow::kAllianceTaskCategory)
       return;
     const auto id = event->TryEventId();
     if (!id || id.value != map.alliance->event_id)
       return;
-    auto* schedule = event->Schedule();
+    auto* schedule = read.Schedule();
     if (!schedule)
       return;
-    const auto start   = schedule->TryStartTime();
-    const auto end     = schedule->TryEndTime();
+    const auto start   = read.Start();
+    const auto end     = read.End();
     const auto current = event->TryCurrentValue();
     const auto maximum = event->TryMaxValue();
     if (!start || !end || !current || !maximum)
       return;
     const auto score = event_follow::TaskStanding(current.value, maximum.value);
-    if (score && map.alliance->UpdateScore(id.value, event->ConfigId(), start.value.Ticks(), end.value.Ticks(), *score))
+    if (score && map.alliance->UpdateScore(id.value, read.Id(), start.value.Ticks(), end.value.Ticks(), *score))
       map.Invalidate();
   }
 
@@ -2350,7 +2465,8 @@ void RefreshMergedProgress(EventTracker& tracker, unsigned frames)
       }
       continue;
     }
-    const auto standing = ReadTrackedStanding(event);
+    EventRead   read(event);
+    const auto& standing = read.Standing();
     if (!standing) {
       miss();
       continue;
@@ -2362,6 +2478,10 @@ void RefreshMergedProgress(EventTracker& tracker, unsigned frames)
     if (expires && observation.ChangesProgress(row)) {
       ++ams_changed;
       ApplyTrackedProgress(round, row.end, row.details_id, observation, *expires);
+      milestone_scores.Publish([&] {
+        return std::optional{
+            event_scores::Score{round.id, round.start, read.Score().value, event_scores::Origin::Cache}};
+      });
     }
   }
   // A cache check is not evidence of a new score or a server request.
@@ -2523,7 +2643,7 @@ void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, Milesto
     }
   }
   const bool tracking = config.ui.show_event_tracker && !event_tracker_state.choices.ids.empty();
-  if (!config.ui.show_event_bucket_summaries && !tracking)
+  if (!config.ui.show_event_bucket_summaries && !tracking && !milestone_scores.Active())
     return;
   auto* bucket = _this->EventsBucket();
   if (!bucket) {
@@ -2532,16 +2652,9 @@ void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, Milesto
     return;
   }
   auto* events = bucket->DirectEvents();
-  if (tracking && events) {
-    for (int32_t i = 0; i < events->Count(); ++i) {
-      auto* item = (*events)[i];
-      if (item)
-        UpdateFollow(item->As<EventModel>(), nullptr, false, nullptr, FollowSource::Group);
-    }
-  }
+  const auto summary = ObserveGroup(events, tracking, config.ui.show_event_bucket_summaries);
   if (!config.ui.show_event_bucket_summaries)
     return;
-  const auto summary = SummarizeEvents(events, config.diagnostics.event_milestones);
   const auto hint    = summary ? summary->Hint() : std::string{};
   const bool shown   = !hint.empty() && ShowCardMilestones(_this, hint);
   if (config.diagnostics.event_milestones)
@@ -2628,38 +2741,26 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
   if (!map.comparisons.empty())
     map.ExpireComparisons(EventClock::now());
   const bool comparing = config.ui.show_event_tracker && !map.comparisons.empty();
-  if (!tracking && !alliance && !comparing && !config.diagnostics.event_milestones)
+  if (!tracking && !alliance && !comparing && !milestone_scores.Active())
     return;
   auto* event = tournament ? tournament->As<EventModel>() : nullptr;
-  if (comparing && event) {
-    const auto id = event->ConfigId();
-    if (map.comparisons.contains(id)) {
-      if (auto* schedule = event->Schedule()) {
-        const auto start = schedule->TryStartTime(), end = schedule->TryEndTime();
-        if (start && end)
-          map.ForgetComparison(id, start.value.Ticks(), end.value.Ticks(), DetailsId(event, 0));
-      }
-    }
+  if (!event)
+    return;
+  EventRead read(event);
+  if (comparing && map.comparisons.contains(read.Id()) && read.Schedule()) {
+    const auto start = read.Start(), end = read.End();
+    if (start && end)
+      map.ForgetComparison(read.Id(), start.value.Ticks(), end.value.Ticks(), DetailsId(event, 0));
   }
-  if (alliance && event)
-    tracker_alliance.ObserveScore(event);
-  if (tracking && event) {
+  if (alliance)
+    tracker_alliance.ObserveScore(read);
+  if (tracking) {
     if (event->DailyGoal())
       UpdateDaily(event);
     else
-      UpdateFollow(event);
+      UpdateFollow(read);
   }
-  if (!config.diagnostics.event_milestones)
-    return;
-  auto* sections = Hub::Sections();
-  if (!sections)
-    return;
-  const auto changing = sections->TryIsSectionChangeInProgress();
-  if (!changing || changing.value || !Hub::IsInSystemOrGalaxyOrStarbase(sections->CurrentSection()))
-    return;
-  auto* schedule = event ? event->Schedule() : nullptr;
-  if (schedule && event->HasVisibleMilestones())
-    LogMilestoneScore(event, schedule, event->ConfigId(), "play");
+  PublishScore(read, event_scores::Origin::Notification);
 }
 
 void MissionDailyWidget_SetWidgetData_Hook(auto original, MissionDailyWidget* _this)
@@ -2861,6 +2962,8 @@ bool InstallEventBucketSummaries()
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(method), TournamentSelectionCarouselWidget_SetWidgetData_Hook);
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(release), TournamentSelectionCarouselWidget_OnAboutToReleaseContext_Hook);
   event_cards_ready = hooks.Commit();
+  if (event_cards_ready)
+    event_scores::Subscribe({LogMilestoneScore, [] { return Config::Get().diagnostics.event_milestones; }});
   return event_cards_ready;
 }
 
@@ -2879,6 +2982,9 @@ bool InstallEventMilestones()
   return hooks.Commit();
 }
 } // namespace
+
+bool event_scores::Subscribe(game_data::Source<Score>::Listener listener)
+{ return milestone_scores.Subscribe(listener); }
 
 bool EventTrackerShortcut()
 {
