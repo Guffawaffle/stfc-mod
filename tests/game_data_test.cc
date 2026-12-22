@@ -30,13 +30,14 @@ template <size_t I> void Receive(const Score& score)
     last = score;
   }
   ++received[I];
-  assert(score.SameRound(*last) && score.points == last->points && score.origin == last->origin);
+  assert(score.Key() == last->Key() && score.points == last->points && score.origin == last->origin);
 }
 
 template <size_t... I> void Register(std::index_sequence<I...>)
 {
   (assert(source.Subscribe({Receive<I>, [] { return active; }})), ...);
 }
+
 void CheckScoreLog()
 {
   event_scores::ScoreLog             log;
@@ -65,9 +66,20 @@ void CheckScoreLog()
   score.end   = 300;
   log.Observe(score, record);
   assert(previous.size() == 6 && !previous.back());
+  // A delayed notification from another round must not replace this round's baseline.
+  auto earlier  = score;
+  earlier.start = 100;
+  earlier.end   = 200;
+  log.Observe(earlier, record);
+  log.Observe(score, record);
+  log.Observe(earlier, record);
+  assert(previous.size() == 6);
+  score.points += 100;
+  log.Observe(score, record);
+  assert(previous.size() == 7 && previous.back() == 14000);
   log.Reset();
   log.Observe(score, record);
-  assert(previous.size() == 7 && !previous.back());
+  assert(previous.size() == 8 && !previous.back());
 
   using event_scores::PlacementDelta;
   const solo_leaderboard::Placement before{11, 5000, 45000}, after{11, 20000, 30000};
@@ -95,6 +107,11 @@ int main()
   assert(!source.Subscribe({Receive<0>}));
   assert(!source.Active());
   source.Publish(read);
+  {
+    game_data::Source<Score>::Batch outer(source);
+    assert(!outer.Active() && !source.Active());
+    source.Publish(read);
+  }
   assert(reads == 0 && !last);
 
   active = true;
@@ -113,12 +130,12 @@ int main()
   assert(reads == 2 && last->points == 5100);
   auto other      = *last;
   other.native_id = -41;
-  assert(!last->SameRound(other));
+  assert(last->Key() != other.Key());
   other.native_id.reset();
-  assert(!last->SameRound(other));
+  assert(last->Key() != other.Key());
   other.native_id = -42;
   ++other.end;
-  assert(!last->SameRound(other));
+  assert(last->Key() != other.Key());
   for (auto calls : received)
     assert(calls == 1);
 

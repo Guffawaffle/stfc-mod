@@ -676,6 +676,16 @@ struct MapView {
     }
   }
 
+  // The drawer and diagnostics must see the same verified override as the HUD without evicting it.
+  solo_leaderboard::Placement DisplayPlacement(const std::string& id, int64_t start, int64_t end, int64_t details_id,
+                                               solo_leaderboard::Placement local, Clock::time_point now) const
+  {
+    const auto it = comparisons.find(id);
+    if (it != comparisons.end() && it->second.Matches(start, end, details_id, local, now))
+      local.gap = it->second.gaps.leader;
+    return local;
+  }
+
   const Comparison* ComparisonFor(const Round& event, Clock::time_point now)
   {
     const auto it = comparisons.find(event.id);
@@ -778,10 +788,7 @@ struct Item {
   {
     if (!placement)
       return;
-    auto       display = *placement;
-    const auto it      = map.comparisons.find(id);
-    if (it != map.comparisons.end() && it->second.Matches(start, end, details_id, placement, now))
-      display.gap = it->second.gaps.leader;
+    const auto display = map.DisplayPlacement(id, start, end, details_id, *placement, now);
     progress = solo_leaderboard::Progress(display);
     if (display.position && *display.position > 0)
       progress = "#" + std::to_string(*display.position) + "  " + progress;

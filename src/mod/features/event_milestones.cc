@@ -477,15 +477,52 @@ void LogMilestoneScore(const event_scores::Score& score)
   });
 }
 
-void LogPlacementChange(const event_follow::Round& round, const solo_leaderboard::Placement& next, const char* source)
+void LogPlacementChange(const std::string& id, int64_t start, const solo_leaderboard::Placement& before,
+                        const solo_leaderboard::Placement& after, const char* source)
 {
-  if (!Config::Get().diagnostics.event_milestones || !round.row.placement)
-    return;
-  const auto delta = event_scores::PlacementDelta(*round.row.placement, next);
+  const auto delta = event_scores::PlacementDelta(before, after);
   if (!delta.empty())
-    spdlog::info("[EventTracker] source={} event={:016x} type=SLB {}", source,
-                 event_follow::LogToken(round.id, round.start), delta);
+    spdlog::info("[EventTracker] source={} event={:016x} type=SLB {}", source, event_follow::LogToken(id, start),
+                 delta);
 }
+
+// Cards and cache corrections replace the local placement without touching the response comparison.
+void LogLocalPlacement(const event_follow::MapView& map, const event_follow::Round& round,
+                       const solo_leaderboard::Placement& next, const char* source)
+{
+  if (!Config::Get().diagnostics.event_milestones || !round.row.placement || *round.row.placement == next)
+    return;
+  const auto now     = event_follow::Clock::now();
+  const auto display = [&](const auto& place) {
+    return map.DisplayPlacement(round.id, round.start, round.row.end, round.row.details_id, place, now);
+  };
+  LogPlacementChange(round.id, round.start, display(*round.row.placement), display(next), source);
+}
+
+// A score notification can clear a standings override. A standings response can replace it.
+// Compare across the entire callback so the intermediate passive gap is never reported as a change.
+struct TrackedPlacement {
+  int64_t                     start, end, details_id;
+  solo_leaderboard::Placement place;
+
+  static std::optional<TrackedPlacement> Read(const auto& tracker, const std::string& id)
+  {
+    const auto it = std::ranges::find(tracker.events, id, &event_follow::Round::id);
+    if (it == tracker.events.end() || !it->row.placement)
+      return {};
+    const auto& row = it->row;
+    return TrackedPlacement{it->start, row.end, row.details_id,
+                            tracker.map.DisplayPlacement(id, it->start, row.end, row.details_id, *row.placement,
+                                                         event_follow::Clock::now())};
+  }
+
+  void Report(const auto& tracker, const std::string& id, const char* source) const
+  {
+    const auto next = Read(tracker, id);
+    if (next && next->start == start && next->end == end && next->details_id == details_id)
+      LogPlacementChange(id, start, place, next->place, source);
+  }
+};
 
 struct BucketSummary {
   int32_t claimable      = 0;
@@ -787,8 +824,8 @@ struct EventTracker {
       if (other.start == item.start && other.row.end == item.row.end && other.row.details_id == item.row.details_id) {
         if (snapshot)
           item.retry_progress = other.retry_progress;
-        if (item.row.placement)
-          LogPlacementChange(other, *item.row.placement, source);
+        if (source && item.row.placement)
+          LogLocalPlacement(map, other, *item.row.placement, source);
       }
       Seen(item.id);
       other = std::move(item);
@@ -1039,11 +1076,11 @@ bool UpdateFollow(EventRead& read, MilestoneCard* card, bool requested, const so
                                       unbound ? title : found->row.title, details_id, observed);
     if (!unbound && found->KeepPlacement(*item.placement, snapshot))
       return true;
-    const char* origin = observed                               ? "standings"
-                         : card                                 ? "card"
-                         : source == FollowSource::Group        ? "group"
-                         : source == FollowSource::Notification ? "notification"
-                                                                : "direct";
+    // The two callbacks that can also change a standings override report the combined result.
+    const char* origin = observed || source == FollowSource::Notification ? nullptr
+                         : card                                           ? "card"
+                         : source == FollowSource::Group                  ? "group"
+                                                                          : "direct";
     if (!tracker.SetRound({id, item.start, item.expires, item.Row()}, {}, snapshot, origin))
       return false;
     tracker.InvalidateRounds();
@@ -2509,7 +2546,7 @@ void RefreshMergedProgress(EventTracker& tracker, unsigned frames)
         miss();
       } else if (row.placement != place) {
         ++slb_changed;
-        LogPlacementChange(round, place, "cache");
+        LogLocalPlacement(tracker.map, round, place, "cache");
         row.placement = place;
         row.progress  = solo_leaderboard::Progress(place);
         tracker.map.Invalidate();
@@ -2771,11 +2808,15 @@ void EventModel_MergeFrom_Hook(auto original, EventModel* _this, int64_t allianc
     return;
   }
   // Use one passive snapshot for both the tracked row and the response comparison.
+  const auto before =
+      followed && Config::Get().diagnostics.event_milestones ? TrackedPlacement::Read(tracker, id) : std::nullopt;
   const auto local = solo_leaderboard::ReadWithLeader(event);
   if (followed)
     UpdateFollow(event, nullptr, false, &local);
   const auto gaps = solo_leaderboard::ReadGaps(event, ranks, source, local);
   tracker.map.ObserveStandings(id, start.value.Ticks(), end.value.Ticks(), ranking_id, local, gaps, current, *expires);
+  if (before)
+    before->Report(tracker, id, "standings");
   if (Config::Get().diagnostics.event_milestones && followed)
     spdlog::info("[EventTracker] standings slb=true cached_gap={} response_gap={}", local.gap.has_value(),
                  gaps.leader.has_value());
@@ -2802,7 +2843,10 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
   auto* event = tournament ? tournament->As<EventModel>() : nullptr;
   if (!event)
     return;
-  EventRead read(event);
+  EventRead  read(event);
+  const auto before = tracking && config.diagnostics.event_milestones
+                          ? TrackedPlacement::Read(event_tracker_state, read.Id())
+                          : std::nullopt;
   if (comparing && map.comparisons.contains(read.Id()) && read.Schedule()) {
     const auto start = read.Start(), end = read.End();
     if (start && end)
@@ -2816,6 +2860,8 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
     else
       UpdateFollow(read, nullptr, false, nullptr, FollowSource::Notification);
   }
+  if (before)
+    before->Report(event_tracker_state, read.Id(), "notification");
   PublishScore(batch, read, event_scores::Origin::Notification);
 }
 

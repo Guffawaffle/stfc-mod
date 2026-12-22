@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <tuple>
 
 namespace event_scores
 {
@@ -20,8 +21,10 @@ struct Score {
   double                 points;
   Origin                 origin;
 
-  bool SameRound(const Score& other) const
-  { return id == other.id && start == other.start && end == other.end && native_id == other.native_id; }
+  // Earliest end sorts first so bounded diagnostics can retire old rounds.
+  using RoundKey = std::tuple<int64_t, int64_t, std::string, std::optional<int64_t>>;
+  RoundKey Key() const
+  { return {end, start, id, native_id}; }
 };
 
 // Register during feature installation. Active readers receive owned snapshots in

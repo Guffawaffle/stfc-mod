@@ -53,8 +53,11 @@ public:
         : owner_(owner)
         , generation_(owner.generation_)
         , outer_(!std::exchange(owner.busy_, true))
-        , active_(!outer_ || std::ranges::any_of(owner.listeners_, Enabled))
     {
+      // Nested game callbacks share the outer traversal's demand. Predicates may
+      // themselves re-enter, so leave demand off until the first check completes.
+      if (outer_)
+        owner_.active_ = std::ranges::any_of(owner_.listeners_, Enabled);
     }
     Batch(const Batch&)            = delete;
     Batch& operator=(const Batch&) = delete;
@@ -63,12 +66,13 @@ public:
     {
       if (outer_) {
         owner_.Drain();
-        owner_.busy_ = false;
+        owner_.active_ = false;
+        owner_.busy_   = false;
       }
     }
 
     bool Active() const
-    { return active_ && generation_ == owner_.generation_; }
+    { return owner_.active_ && generation_ == owner_.generation_; }
 
     void Publish(auto&& read)
     {
@@ -81,7 +85,7 @@ public:
   private:
     Source&        owner_;
     const uint64_t generation_;
-    const bool     outer_, active_;
+    const bool     outer_;
   };
 
   bool Active()
@@ -136,5 +140,6 @@ private:
   size_t                next_       = 0;
   uint64_t              generation_ = 0;
   bool                  busy_       = false;
+  bool                  active_     = false;
 };
 } // namespace game_data

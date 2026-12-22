@@ -829,6 +829,10 @@ static void CheckLeaderboardComparisons()
                           now, board.expires);
   };
 
+  const auto displayed = [&] {
+    return view.DisplayPlacement(board.id, board.start, board.row.end, board.row.details_id, *board.row.placement, now);
+  };
+
   // Startup can show the game's passive leader without ever opening the standings.
   view.Update({&board, 1}, filter, now);
   assert(view.rows.front().progress == "520,600 pts · 29,400 to #1");
@@ -839,7 +843,9 @@ static void CheckLeaderboardComparisons()
   assert(view.rows.front().placement->gap == 29'400);
 
   // A fresh standings response takes precedence without mutating the underlying event.
+  assert(displayed().gap == 29'400);
   observe(79'400);
+  assert(displayed().gap == 79'400);
   view.Update({&board, 1}, filter, now + 10s);
   assert(view.rows.size() == 1 && view.rows.front().progress == "520,600 pts · 79,400 to #1");
   assert(event_tracker::LeaderboardBar(*view.rows.front().placement).span == 600'000);
@@ -872,6 +878,7 @@ static void CheckLeaderboardComparisons()
   late(100, 200, 77);
   late(100, 201, -42);
   view.ForgetComparison(board.id, board.start, board.row.end, board.row.details_id);
+  assert(displayed().gap == 29'400);
   view.Update({&board, 1}, filter, now);
   assert(view.rows.front().placement->gap == 29'400 && view.comparisons.empty());
   view.ObserveStandings(board.id, 10, 90, 12, *board.row.placement, {500}, now, board.expires);
@@ -943,7 +950,9 @@ static void CheckLeaderboardComparisons()
   view.Update({&board, 1}, filter, now);
   assert(bars.For(*view.rows.front().placement).span == 600'000);
   now += 20s;
+  assert(displayed().gap == 79'400);
   observe(129'400);
+  assert(displayed().gap == 129'400);
   view.Update({&board, 1}, filter, now);
   assert(view.rows.front().progress == "520,600 pts · 129,400 to #1");
   assert(bars.For(*view.rows.front().placement).span == 650'000);

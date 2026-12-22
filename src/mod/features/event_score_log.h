@@ -4,8 +4,9 @@
 #include "solo_leaderboard.h"
 
 #include <format>
+#include <map>
 #include <string>
-#include <unordered_map>
+#include <utility>
 
 namespace event_scores
 {
@@ -15,16 +16,15 @@ class ScoreLog
 public:
   void Observe(const Score& score, auto report)
   {
-    const auto [it, inserted]  = last_.try_emplace(score.id, score);
-    auto&                 last = it->second;
+    const auto [it, inserted] = last_.try_emplace(score.Key(), score.points);
     std::optional<double> previous;
-    if (!inserted && last.SameRound(score)) {
-      if (last.points == score.points)
+    if (!inserted) {
+      if (it->second == score.points)
         return;
-      previous = last.points;
+      previous = std::exchange(it->second, score.points);
+    } else if (last_.size() > kHistoryLimit) {
+      last_.erase(last_.begin());
     }
-    if (!inserted)
-      last = score;
     report(previous);
   }
 
@@ -35,7 +35,9 @@ public:
   }
 
 private:
-  std::unordered_map<std::string, Score> last_;
+  // Bound only the opt-in diagnostic history across long sessions, never event delivery.
+  static constexpr size_t           kHistoryLimit = 512;
+  std::map<Score::RoundKey, double> last_;
 };
 
 // The tracker already owns the previous accepted placement. A missing gap is different from a tie.
