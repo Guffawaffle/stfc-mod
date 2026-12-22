@@ -790,6 +790,14 @@ static void CheckLeaderboardComparisons()
     view.ObserveStandings(board.id, board.start, board.row.end, board.row.details_id, *board.row.placement,
                           {leader, above}, now);
   };
+  // A board that was never followed has no HUD redraw to prune an old comparison.
+  observe(100);
+  view.ExpireComparisons(now + 59s);
+  assert(view.comparisons.size() == 1);
+  view.ExpireComparisons(now + 60s);
+  assert(view.comparisons.empty());
+  now += 61s;
+
   // The player opened standings before following. Redrawing the HUD must not extend their lifetime.
   observe(79'400, 0);
   view.Update({&board, 1}, filter, now + 10s);

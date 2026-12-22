@@ -2411,12 +2411,15 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
   const bool  tracking = config.ui.show_event_tracker && !event_tracker_state.choices.ids.empty();
   const bool  alliance = config.ui.show_event_tracker && config.ui.event_tracker_alliance_task
                          && event_tracker_state.map.alliance.has_value();
-  const bool comparing = config.ui.show_event_tracker && !event_tracker_state.map.comparisons.empty();
+  auto& map = event_tracker_state.map;
+  if (!map.comparisons.empty())
+    map.ExpireComparisons(EventClock::now());
+  const bool comparing = config.ui.show_event_tracker && !map.comparisons.empty();
   if (!tracking && !alliance && !comparing && !config.diagnostics.event_milestones)
     return;
   auto* event = tournament ? tournament->As<EventModel>() : nullptr;
   if (comparing && event)
-    event_tracker_state.map.ForgetComparison(event->ConfigId());
+    map.ForgetComparison(event->ConfigId());
   if (alliance && event)
     tracker_alliance.ObserveScore(event);
   if (tracking && event) {

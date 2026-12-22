@@ -591,13 +591,20 @@ struct MapView {
       Invalidate();
   }
 
+  // A leaderboard opened without following has no HUD row to evict its sample. Retire those
+  // samples on the next native score or standings update, without scanning on frame ticks.
+  void ExpireComparisons(Clock::time_point now)
+  {
+    std::erase_if(comparisons, [now](const auto& entry) { return entry.second.until <= now; });
+  }
+
   void ObserveStandings(const std::string& id, int64_t start, int64_t end, int64_t details_id,
                         solo_leaderboard::Placement placement, solo_leaderboard::Gaps gaps, Clock::time_point now)
   {
     ForgetComparison(id);
     if ((!gaps.leader && !gaps.next) || !details_id)
       return;
-    std::erase_if(comparisons, [now](const auto& entry) { return entry.second.until <= now; });
+    ExpireComparisons(now);
     comparisons.emplace(id, Comparison{start, end, details_id, placement, gaps, now + std::chrono::minutes(1)});
     Invalidate();
   }
