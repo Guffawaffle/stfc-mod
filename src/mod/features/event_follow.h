@@ -256,6 +256,10 @@ inline bool NeedsUnboundSighting(const LastSeen& seen, std::span<const Round> ro
          && std::ranges::none_of(rounds, [&](const Round& r) { return r.id == id && r.start > start; });
 }
 
+// Correlate diagnostic lines without printing event IDs. Never use this token to match live rounds.
+inline uint64_t LogToken(const std::string& id, int64_t start)
+{ return std::hash<std::string>{}(id) ^ static_cast<uint64_t>(start); }
+
 // Diagnostics only. Compare native deadlines, never the continuously changing seconds left.
 // Wake at scoring end even when there is no new score or schedule notification.
 struct TimerLog {
@@ -291,7 +295,7 @@ struct TimerLog {
       const auto& row = round.row;
       if (!round.reading.server_ticks)
         continue; // Only milestone schedules have a native reading. Daily and AT use task resets.
-      const auto token    = std::hash<std::string>{}(round.id) ^ static_cast<uint64_t>(round.start);
+      const auto token    = LogToken(round.id, round.start);
       const auto selected = CountdownFor(row, now).kind;
       if (selected == TimerKind::Scoring)
         next = std::min(next, *row.scoring_deadline);
@@ -672,6 +676,16 @@ struct MapView {
     }
   }
 
+  // The drawer and diagnostics must see the same verified override as the HUD without evicting it.
+  solo_leaderboard::Placement DisplayPlacement(const std::string& id, int64_t start, int64_t end, int64_t details_id,
+                                               solo_leaderboard::Placement local, Clock::time_point now) const
+  {
+    const auto it = comparisons.find(id);
+    if (it != comparisons.end() && it->second.Matches(start, end, details_id, local, now))
+      local.gap = it->second.gaps.leader;
+    return local;
+  }
+
   const Comparison* ComparisonFor(const Round& event, Clock::time_point now)
   {
     const auto it = comparisons.find(event.id);
@@ -774,10 +788,7 @@ struct Item {
   {
     if (!placement)
       return;
-    auto       display = *placement;
-    const auto it      = map.comparisons.find(id);
-    if (it != map.comparisons.end() && it->second.Matches(start, end, details_id, placement, now))
-      display.gap = it->second.gaps.leader;
+    const auto display = map.DisplayPlacement(id, start, end, details_id, *placement, now);
     progress = solo_leaderboard::Progress(display);
     if (display.position && *display.position > 0)
       progress = "#" + std::to_string(*display.position) + "  " + progress;
