@@ -29,8 +29,7 @@ template <size_t I> void Receive(const Score& score)
     last = score;
   }
   ++received[I];
-  assert(score.id == last->id && score.start == last->start && score.points == last->points
-         && score.origin == last->origin);
+  assert(score.SameRound(*last) && score.points == last->points && score.origin == last->origin);
 }
 
 template <size_t... I> void Register(std::index_sequence<I...>)
@@ -44,7 +43,7 @@ int main()
   int  reads = 0;
   auto read  = [&]() -> std::optional<Score> {
     ++reads;
-    return Score{"rally", 100, 5100, Origin::Notification};
+    return Score{"rally", 100, 200, -42, 5100, Origin::Notification};
   };
   assert(!source.Subscribe({nullptr}));
   source.Publish(read);
@@ -69,13 +68,21 @@ int main()
   assert(tracked && tracked->points == 5100);
   source.Publish([&] { return field.Read(read); });
   assert(reads == 2 && last->points == 5100);
+  auto other      = *last;
+  other.native_id = -41;
+  assert(!last->SameRound(other));
+  other.native_id.reset();
+  assert(!last->SameRound(other));
+  other.native_id = -42;
+  ++other.end;
+  assert(!last->SameRound(other));
   for (auto calls : received)
     assert(calls == 1);
 
   // Subsequent updates and reused IDs cannot inherit data from the previous observation.
-  source.Publish([] { return std::optional{Score{"rally", 100, 5200, Origin::Cache}}; });
+  source.Publish([] { return std::optional{Score{"rally", 100, 200, -42, 5200, Origin::Cache}}; });
   assert(last->points == 5200 && last->origin == Origin::Cache);
-  source.Publish([] { return std::optional{Score{"rally", 200, 0, Origin::Group}}; });
+  source.Publish([] { return std::optional{Score{"rally", 200, 300, {}, 0, Origin::Group}}; });
   assert(last->start == 200 && last->points == 0);
   for (auto calls : received)
     assert(calls == 3);
@@ -99,6 +106,46 @@ int main()
   assert(nested.Subscribe({[](const int&) { assert(false); }, [] { return false; }}));
   assert(nested.Subscribe({[](const int& value) { delivery_order = delivery_order * 10 + value; }}));
   nested.Publish([] { return std::optional{1}; });
-  assert(delivery_order == 21);
+  assert(delivery_order == 12);
   assert(nested.Subscribe({[](const int&) {}}));
+
+  // No callbacks inside a group or cache traversal, even for a nested delivery.
+  static game_data::Source<int> batched;
+  static std::vector<int>       delivered;
+  static bool                   walking = false;
+  assert(batched.Subscribe({[](const int&) { throw 1; }}));
+  assert(batched.Subscribe({[](const int&) { assert(false); }, []() -> bool { throw 2; }}));
+  assert(batched.Subscribe({[](const int& value) {
+    assert(!walking);
+    if (value == 1)
+      batched.Publish([] { return std::optional{3}; });
+    if (value == 4) {
+      batched.Reset();
+      batched.Publish([] { return std::optional{6}; });
+    }
+  }}));
+  assert(batched.Subscribe({[](const int& value) { delivered.push_back(value); }}));
+  {
+    game_data::Source<int>::Batch batch(batched);
+    walking = true;
+    batch.Publish([] { return std::optional{1}; });
+    batch.Publish([] { return std::optional{2}; });
+    assert(delivered.empty());
+    walking = false;
+  }
+  assert((delivered == std::vector<int>{1, 2, 3}));
+  {
+    game_data::Source<int>::Batch batch(batched);
+    batch.Publish([] { return std::optional{4}; });
+    batch.Publish([] { return std::optional{5}; });
+  }
+  // Reset in a listener cancels both the rest of the old delivery and waiting samples.
+  assert((delivered == std::vector<int>{1, 2, 3, 6}));
+  {
+    game_data::Source<int>::Batch batch(batched);
+    batch.Publish([] { return std::optional{7}; });
+    batched.Reset();
+    batch.Publish([] { return std::optional{8}; });
+  }
+  assert(delivered.back() == 6);
 }

@@ -208,6 +208,17 @@ struct EventRead {
   }
   EventRead(const EventRead&) = delete;
   EventModel* const event;
+  bool              rejected_score = false;
+
+  std::optional<int64_t> NativeId()
+  {
+    return native_id.Read([&]() -> std::optional<int64_t> {
+      const auto value = event->TryEventId();
+      if (!value || !value.value)
+        return {};
+      return value.value;
+    });
+  }
 
   const std::string& Id()
   {
@@ -258,6 +269,7 @@ private:
   }
 
   game_data::Field<std::string>                                 id;
+  game_data::Field<std::optional<int64_t>>                      native_id;
   game_data::Field<EventSchedule*>                              schedule;
   game_data::Field<il2cpp::CallResult<EventSchedule::DateTime>> start, end;
   game_data::Field<il2cpp::CallResult<bool>>                    joined, eligible;
@@ -413,12 +425,13 @@ void AnimatedRewardsScreenViewController_OnAboutToReleaseCanvasContext_Hook(auto
 
 using MilestoneCard = TournamentSelectionCarouselWidget;
 
-game_data::Source<event_scores::Score> milestone_scores;
+using ScoreSource = game_data::Source<event_scores::Score>;
+ScoreSource milestone_scores;
 
-void PublishScore(EventRead& read, event_scores::Origin origin)
+void PublishScore(ScoreSource::Batch& batch, EventRead& read, event_scores::Origin origin)
 {
-  milestone_scores.Publish([&]() -> std::optional<event_scores::Score> {
-    if (!read.Schedule())
+  batch.Publish([&]() -> std::optional<event_scores::Score> {
+    if (read.rejected_score || !read.Schedule())
       return {};
     if (origin == event_scores::Origin::Group) {
       const auto joined = read.Joined();
@@ -428,13 +441,13 @@ void PublishScore(EventRead& read, event_scores::Origin origin)
     const auto eligible = read.Eligible();
     if (!eligible || !eligible.value)
       return {};
-    const auto start = read.Start();
-    if (!start || start.value.Ticks() <= 0 || read.Id().empty())
+    const auto start = read.Start(), end = read.End();
+    if (!start || !end || start.value.Ticks() <= 0 || end.value.Ticks() <= start.value.Ticks() || read.Id().empty())
       return {};
     const auto score = read.Score();
     if (!score || !std::isfinite(score.value) || score.value < 0)
       return {};
-    return event_scores::Score{read.Id(), start.value.Ticks(), score.value, origin};
+    return event_scores::Score{read.Id(), start.value.Ticks(), end.value.Ticks(), read.NativeId(), score.value, origin};
   });
 }
 
@@ -503,7 +516,8 @@ bool IncludeInSummary(BucketSummary& summary, EventRead& read)
 }
 
 // Invalid members suppress the group hint, but do not prevent delivery to other consumers.
-std::optional<BucketSummary> ObserveGroup(TournamentGroup::Events* events, bool tracking, bool summarize)
+std::optional<BucketSummary> ObserveGroup(TournamentGroup::Events* events, bool tracking, bool summarize,
+                                          ScoreSource::Batch& batch)
 {
   const auto count = events ? events->Count() : 0;
   if (count <= 0)
@@ -523,7 +537,7 @@ std::optional<BucketSummary> ObserveGroup(TournamentGroup::Events* events, bool 
     if (summarize)
       summarize =
           read.Schedule() && !read.Id().empty() && seen.insert(read.Id()).second && IncludeInSummary(summary, read);
-    PublishScore(read, event_scores::Origin::Group);
+    PublishScore(batch, read, event_scores::Origin::Group);
   }
   return summarize ? std::optional{summary} : std::nullopt;
 }
@@ -951,6 +965,14 @@ bool UpdateFollow(EventRead& read, MilestoneCard* card, bool requested, const so
                                              event_follow::Today()))
     return false;
 
+  // Check a known signed ID even if a later field is unavailable. This is the
+  // same decision for the HUD and for every subscriber.
+  const auto category   = event_list::Category(event);
+  const auto details_id = !sighting_only && event_follow::DetailsCategory(category) ? read.NativeId().value_or(0) : 0;
+  if (!unbound && found->ConflictsWith(start.value.Ticks(), details_id)) {
+    read.rejected_score = true;
+    return false;
+  }
   const auto joined   = read.Joined();
   const auto eligible = read.Eligible();
   if (!joined || !eligible)
@@ -963,20 +985,18 @@ bool UpdateFollow(EventRead& read, MilestoneCard* card, bool requested, const so
   const auto end     = read.End();
   if (!now || !end || now.value <= 0)
     return false;
-  const auto category = event_list::Category(event);
   if (sighting_only) {
     if (event_follow::ActiveMilestoneSighting(category, start.value.Ticks(), end.value.Ticks(), now.value)
         && (leaderboard || read.Standing()))
       tracker.Seen(id);
     return false;
   }
-  const auto details_id = DetailsId(event, category);
-  if (found != tracker.events.end() && found->ConflictsWith(start.value.Ticks(), details_id))
-    return false;
   // A nested individual card can be the very same model as the bucket member.
   const bool snapshot = !unbound && (card || source == FollowSource::Group);
-  if (snapshot && found->row.end != end.value.Ticks())
+  if (snapshot && found->row.end != end.value.Ticks()) {
+    read.rejected_score = true;
     return false;
+  }
   if (leaderboard) {
     if (snapshot && !joined.value)
       return false;
@@ -1007,6 +1027,8 @@ bool UpdateFollow(EventRead& read, MilestoneCard* card, bool requested, const so
   const auto& standing = read.Standing();
   if (!standing || (snapshot && !eligible.value))
     return false;
+  if (snapshot && found->BehindInGroup(*standing))
+    read.rejected_score = true;
   const auto observation =
       TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(), now.value, current,
                          found != tracker.events.end() ? &*found : nullptr, snapshot);
@@ -2143,8 +2165,8 @@ struct TrackerAllianceTask {
     auto& map = event_tracker_state.map;
     if (!map.alliance || event_list::Category(event) != event_follow::kAllianceTaskCategory)
       return;
-    const auto id = event->TryEventId();
-    if (!id || id.value != map.alliance->event_id)
+    const auto id = read.NativeId();
+    if (!id || *id != map.alliance->event_id)
       return;
     auto* schedule = read.Schedule();
     if (!schedule)
@@ -2156,7 +2178,7 @@ struct TrackerAllianceTask {
     if (!start || !end || !current || !maximum)
       return;
     const auto score = event_follow::TaskStanding(current.value, maximum.value);
-    if (score && map.alliance->UpdateScore(id.value, read.Id(), start.value.Ticks(), end.value.Ticks(), *score))
+    if (score && map.alliance->UpdateScore(*id, read.Id(), start.value.Ticks(), end.value.Ticks(), *score))
       map.Invalidate();
   }
 
@@ -2407,6 +2429,7 @@ void ObserveTrackerVisit(EventTracker& tracker, EventClock::time_point now)
 // its participant cache, then look up only the followed AMS and SLB rounds by their native IDs.
 void RefreshMergedProgress(EventTracker& tracker, unsigned frames)
 {
+  ScoreSource::Batch batch(milestone_scores);
   unsigned   ams = 0, slb = 0, ams_changed = 0, slb_changed = 0, gaps = 0;
   const auto now = EventClock::now();
   if (std::ranges::none_of(tracker.events, [now](const auto& round) { return round.WatchesOtherScores(now); }))
@@ -2478,9 +2501,9 @@ void RefreshMergedProgress(EventTracker& tracker, unsigned frames)
     if (expires && observation.ChangesProgress(row)) {
       ++ams_changed;
       ApplyTrackedProgress(round, row.end, row.details_id, observation, *expires);
-      milestone_scores.Publish([&] {
-        return std::optional{
-            event_scores::Score{round.id, round.start, read.Score().value, event_scores::Origin::Cache}};
+      batch.Publish([&] {
+        return std::optional{event_scores::Score{round.id, round.start, row.end, row.details_id, read.Score().value,
+                                                 event_scores::Origin::Cache}};
       });
     }
   }
@@ -2602,6 +2625,7 @@ void EventTrackerFrame()
 
 void ResetEventTracker()
 {
+  milestone_scores.Reset();
   tracker_alliance = {};
   tracker_startup = {};
   daily_list_seen.Reset();
@@ -2643,7 +2667,8 @@ void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, Milesto
     }
   }
   const bool tracking = config.ui.show_event_tracker && !event_tracker_state.choices.ids.empty();
-  if (!config.ui.show_event_bucket_summaries && !tracking && !milestone_scores.Active())
+  ScoreSource::Batch batch(milestone_scores);
+  if (!config.ui.show_event_bucket_summaries && !tracking && !batch.Active())
     return;
   auto* bucket = _this->EventsBucket();
   if (!bucket) {
@@ -2652,7 +2677,7 @@ void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, Milesto
     return;
   }
   auto* events = bucket->DirectEvents();
-  const auto summary = ObserveGroup(events, tracking, config.ui.show_event_bucket_summaries);
+  const auto summary = ObserveGroup(events, tracking, config.ui.show_event_bucket_summaries, batch);
   if (!config.ui.show_event_bucket_summaries)
     return;
   const auto hint    = summary ? summary->Hint() : std::string{};
@@ -2741,7 +2766,8 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
   if (!map.comparisons.empty())
     map.ExpireComparisons(EventClock::now());
   const bool comparing = config.ui.show_event_tracker && !map.comparisons.empty();
-  if (!tracking && !alliance && !comparing && !milestone_scores.Active())
+  ScoreSource::Batch batch(milestone_scores);
+  if (!tracking && !alliance && !comparing && !batch.Active())
     return;
   auto* event = tournament ? tournament->As<EventModel>() : nullptr;
   if (!event)
@@ -2750,7 +2776,7 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
   if (comparing && map.comparisons.contains(read.Id()) && read.Schedule()) {
     const auto start = read.Start(), end = read.End();
     if (start && end)
-      map.ForgetComparison(read.Id(), start.value.Ticks(), end.value.Ticks(), DetailsId(event, 0));
+      map.ForgetComparison(read.Id(), start.value.Ticks(), end.value.Ticks(), read.NativeId().value_or(0));
   }
   if (alliance)
     tracker_alliance.ObserveScore(read);
@@ -2760,7 +2786,7 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
     else
       UpdateFollow(read);
   }
-  PublishScore(read, event_scores::Origin::Notification);
+  PublishScore(batch, read, event_scores::Origin::Notification);
 }
 
 void MissionDailyWidget_SetWidgetData_Hook(auto original, MissionDailyWidget* _this)
