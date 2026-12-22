@@ -84,8 +84,10 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Choose **SLB** rows for solo leaderboard events. They show your place and score separately from
   milestone progress. **Slim** shows your place only. **Add All** includes leaderboards, while
   **Add All SMS** and **Add All AMS** stay limited to milestones.
-  Open the game's standings to compare your score with the place above you. When the game supplies both
-  scores, **Cards** fills a bar toward that score. A full bar with **Tied** means you have equal points.
+  Open the game's standings to see the points gap to the **Leader**. To compare against the player
+  directly above you instead, choose **Tracker appearance → Progress → Next place**.
+  When the game shows both scores together, **Cards** fills a bar toward the selected score.
+  A full bar with **Tied** means you have equal points, even if your places differ.
   The comparison disappears after a minute or when your score or place changes. The tracker never
   requests standings on its own.
   On Season Passes, **Add All** includes unfinished scoring tasks and skips the pass reward tracks.

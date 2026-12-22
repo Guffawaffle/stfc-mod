@@ -6,12 +6,15 @@
 #include <optional>
 #include <string>
 
+enum class EventTrackerSlbTarget { kLeader, kNext };
+
 namespace solo_leaderboard
 {
 struct Placement {
   std::optional<int32_t> position{};
   std::optional<int64_t> score{};
-  std::optional<int64_t> gap{}; // Zero means the player above has the same score.
+  std::optional<int64_t> gap{}; // Zero means the target has the same score.
+  EventTrackerSlbTarget  target                             = EventTrackerSlbTarget::kLeader;
   bool                   operator==(const Placement&) const = default;
 };
 
@@ -29,14 +32,28 @@ struct Participant {
   bool                   self = false;
 };
 
+struct Gaps {
+  std::optional<int64_t> leader{}, next{};
+
+  std::optional<int64_t> For(EventTrackerSlbTarget target) const
+  { return target == EventTrackerSlbTarget::kLeader ? leader : next; }
+};
+
 // Compare positions in one response. The list need not be sorted, and the endpoint's saved local player
 // can outlive its list. Require that exact member with the same placement and score as the live event.
-inline std::optional<int64_t> Gap(const Placement& local, int32_t count, auto read)
+inline Gaps Compare(const Placement& local, int32_t count, auto read)
 {
-  if (!local.position || *local.position <= 1 || !local.score)
+  if (!local.position || *local.position <= 1 || !local.score || *local.score < 0)
     return {};
-  bool                   found = false;
-  std::optional<int64_t> gap;
+  Gaps       gaps;
+  bool       found = false, seen_leader = false, seen_next = false;
+  const auto capture = [&](const Participant& row, bool& seen, std::optional<int64_t>& gap) {
+    if (seen || !row.score || *row.score < *local.score)
+      gap.reset();
+    else
+      gap = *row.score - *local.score;
+    seen = true;
+  };
   for (int32_t i = 0; i < count; ++i) {
     const auto row = read(i);
     if (!row.position)
@@ -47,13 +64,14 @@ inline std::optional<int64_t> Gap(const Placement& local, int32_t count, auto re
       found = true;
     } else if (row.position == local.position) {
       return {}; // Shared placement has no unique neighbor.
-    } else if (*row.position == *local.position - 1) {
-      if (gap || !row.score || *row.score < *local.score)
-        return {};
-      gap = *row.score - *local.score;
     }
+    // In second place both controls legitimately compare against the same player.
+    if (*row.position == 1)
+      capture(row, seen_leader, gaps.leader);
+    if (*row.position == *local.position - 1)
+      capture(row, seen_next, gaps.next);
   }
-  return found ? gap : std::nullopt;
+  return found ? gaps : Gaps{};
 }
 
 inline std::string Grouped(int64_t value)
@@ -76,7 +94,7 @@ inline std::string Progress(const Placement& placement)
     return text + " · First place";
   if (placement.position && *placement.position > 1 && placement.gap) {
     text += *placement.gap == 0 ? " · Tied with #" : " · " + Grouped(*placement.gap) + " to #";
-    text += Grouped(*placement.position - 1);
+    text += placement.target == EventTrackerSlbTarget::kLeader ? "1" : Grouped(*placement.position - 1);
   }
   return text;
 }

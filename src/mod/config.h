@@ -383,6 +383,7 @@ public:
 
     EventTrackerTaskProgress event_tracker_daily_progress = EventTrackerTaskProgress::kBar;
     EventTrackerTaskProgress event_tracker_at_progress    = EventTrackerTaskProgress::kBar;
+    EventTrackerSlbTarget    event_tracker_slb_target     = EventTrackerSlbTarget::kLeader;
 
     bool reverse_haven_history           = true;
     bool disable_toast_banners           = false;

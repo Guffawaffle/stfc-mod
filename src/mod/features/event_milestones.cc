@@ -516,7 +516,7 @@ struct DailyNavigation {
 event_follow::MapFilter TrackerFilter(const Config::Ui& ui)
 {
   return {ui.event_tracker_soonest_first, ui.event_tracker_days, ui.event_tracker_hide_completed,
-          event_tracker::IsGrouped(ui.event_tracker_style)};
+          event_tracker::IsGrouped(ui.event_tracker_style), ui.event_tracker_slb_target};
 }
 
 struct EventTracker {
@@ -2376,6 +2376,9 @@ void EventModel_MergeFrom_Hook(auto original, EventModel* _this, int64_t allianc
   auto* event = _this;
   if (!solo_leaderboard::AbsoluteSolo(event) || !ranking_id || DetailsId(event, 0) != ranking_id)
     return;
+  const auto model_id = event->TryCall<"get_Id", int64_t()>();
+  if (!model_id || model_id.value != ranking_id)
+    return;
   const auto id = event->ConfigId();
   if (!mod_state::StateWriter::ValidEventId(id))
     return;
@@ -2392,8 +2395,9 @@ void EventModel_MergeFrom_Hook(auto original, EventModel* _this, int64_t allianc
   if (!start || !end || !joined || !joined.value || !now
       || !EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value))
     return;
-  tracker.map.ObserveStandings(id, start.value.Ticks(), end.value.Ticks(), ranking_id,
-                               solo_leaderboard::Read(event, ranks, source), EventClock::now());
+  const auto local = solo_leaderboard::Read(event);
+  tracker.map.ObserveStandings(id, start.value.Ticks(), end.value.Ticks(), ranking_id, local,
+                               solo_leaderboard::ReadGaps(event, ranks, source, local), EventClock::now());
 }
 
 // The client batches notifications on its own tick. Never refresh an event or retain a managed model here.

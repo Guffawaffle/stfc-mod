@@ -177,10 +177,12 @@ int main()
     using Tab = TrackerControls::Tab;
     Check(controls.tab == Tab::Layout && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
               && draft.daily_progress == EventTrackerTaskProgress::kBar
-              && draft.at_progress == EventTrackerTaskProgress::kBar,
-          "Progress starts with bars for both kinds of task");
+              && draft.at_progress == EventTrackerTaskProgress::kBar
+              && draft.slb_target == EventTrackerSlbTarget::kLeader,
+          "Progress starts with bars for both kinds of task and compares solo scores with the leader");
     draft.pips = EventTrackerPips::kProportional;
     draft.daily_progress = EventTrackerTaskProgress::kCount;
+    draft.slb_target     = EventTrackerSlbTarget::kNext;
     Check(controls.Navigate(draft, "Panel") && controls.tab == Tab::Panel && controls.Navigate(draft, "SkinNext")
               && draft.skin == EventTrackerSkin::kDefault && controls.Navigate(draft, "SkinPrev")
               && draft.skin == EventTrackerSkin::kPhD,
@@ -191,8 +193,9 @@ int main()
               && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
               && draft.pips == EventTrackerPips::kProportional
               && draft.daily_progress == EventTrackerTaskProgress::kCount
-              && draft.at_progress == EventTrackerTaskProgress::kBar,
-          "switching tabs and styles keeps each Cards progress choice");
+              && draft.at_progress == EventTrackerTaskProgress::kBar
+              && draft.slb_target == EventTrackerSlbTarget::kNext,
+          "switching tabs and styles keeps the progress choices");
     Check(controls.Navigate(draft, "Skin") && controls.Dismiss() && !controls.Dismiss()
               && !controls.Navigate(draft, "MJ_Hat") && draft.skin == EventTrackerSkin::kPhD,
           "Escape dismisses only an open picker and hidden options cannot change the draft");

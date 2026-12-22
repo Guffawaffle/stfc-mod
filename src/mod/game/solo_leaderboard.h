@@ -45,32 +45,32 @@ inline std::optional<int64_t> Score(EventRank* rank)
   return score ? WholePoints(score.value) : std::nullopt;
 }
 
-// Only the ranks delivered to MergeFrom can establish a gap. An empty refresh can leave older lists intact.
-inline Placement Read(EventModel* event, il2cpp::Object* list = nullptr,
-                      RankingFetchType source = RankingFetchType::Unknown)
+inline Placement Read(EventModel* event)
 {
   auto* local = event ? event->LocalRank() : nullptr;
-  if (!local)
-    return {};
-  Placement result{Position(local), Score(local)};
-  if (!list || !result.position || *result.position <= 1 || !result.score
+  return local ? Placement{Position(local), Score(local)} : Placement{};
+}
+
+// Only the ranks delivered to MergeFrom can establish a gap. An empty refresh can leave older lists intact.
+inline Gaps ReadGaps(EventModel* event, il2cpp::Object* list, RankingFetchType source, const Placement& local)
+{
+  if (!list || !local.position || *local.position <= 1 || !local.score
       || (source != RankingFetchType::TopPlayers && source != RankingFetchType::PeerPlayers))
-    return result;
+    return {};
   const auto count = list->TryCall<"get_Count", int32_t()>();
   if (!count || count.value <= 0)
-    return result;
+    return {};
   const auto self = event->TryCall<"GetSpecificLocalPlayer", EventRank*(RankingFetchType)>(source);
   if (!self || !self.value)
-    return result;
-  result.gap = Gap(result, count.value, [&](int32_t index) -> Participant {
+    return {};
+  return Compare(local, count.value, [&](int32_t index) -> Participant {
     const auto item = list->TryCall<"get_Item", ServerManagedReference*(int32_t)>(index);
     auto*      rank = item && item.value ? item.value->As<EventRank>() : nullptr;
     if (!rank)
       return {};
     const auto pos  = Position(rank);
     const bool mine = rank == self.value;
-    return {pos, mine || pos == *result.position - 1 ? Score(rank) : std::nullopt, mine};
+    return {pos, mine || pos == 1 || pos == *local.position - 1 ? Score(rank) : std::nullopt, mine};
   });
-  return result;
 }
 } // namespace solo_leaderboard

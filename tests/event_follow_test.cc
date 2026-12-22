@@ -784,26 +784,34 @@ static void CheckLeaderboardComparisons()
                         MakeRow("Hunt", "SLB", "520,600 pts", 200, FinalReward::Pending, {}, {now + 2h, {}}, -42)};
   board.row.placement = solo_leaderboard::Placement{26, 520'600};
   MapView    view;
-  const auto observe = [&](std::optional<int64_t> gap) {
-    view.ObserveStandings(board.id, board.start, board.row.end, board.row.details_id, {26, 520'600, gap}, now);
+  auto       next    = filter;
+  next.slb_target    = EventTrackerSlbTarget::kNext;
+  const auto observe = [&](std::optional<int64_t> leader, std::optional<int64_t> above = {}) {
+    view.ObserveStandings(board.id, board.start, board.row.end, board.row.details_id, *board.row.placement,
+                          {leader, above}, now);
   };
   // The player opened standings before following. Redrawing the HUD must not extend their lifetime.
-  observe(0);
+  observe(79'400, 0);
   view.Update({&board, 1}, filter, now + 10s);
+  assert(view.rows.size() == 1 && view.rows.front().progress == "520,600 pts · 79,400 to #1");
+  assert(event_tracker::LeaderboardBar(*view.rows.front().placement).span == 600'000);
+  view.Update({&board, 1}, next, now + 11s);
   assert(view.rows.size() == 1 && view.rows.front().progress == "520,600 pts · Tied with #25");
   const auto tie = event_tracker::LeaderboardBar(*view.rows.front().placement);
   assert(tie.count == 1 && tie.earned == 1);
   assert(!board.row.placement->gap && board.row.progress == "520,600 pts");
   view.Invalidate();
-  view.Update({&board, 1}, filter, now + 59s);
+  view.Update({&board, 1}, next, now + 59s);
   assert(view.rows.front().placement->gap == 0);
-  view.Update({&board, 1}, filter, now + 60s);
+  view.Update({&board, 1}, next, now + 60s);
   assert(view.rows.front().placement == board.row.placement && view.rows.front().progress == board.row.progress);
   assert(!event_tracker::LeaderboardBar(*view.rows.front().placement).count);
 
   now += 61s;
-  observe(650);
+  observe({}, 650);
   view.Update({&board, 1}, filter, now);
+  assert(!view.rows.front().placement->gap && view.rows.front().progress == "520,600 pts");
+  view.Update({&board, 1}, next, now);
   assert(view.rows.front().progress == "520,600 pts · 650 to #25");
   const auto bar = event_tracker::LeaderboardBar(*view.rows.front().placement);
   assert(bar.count == 1 && !bar.earned && bar.span == 521'250);
@@ -817,6 +825,9 @@ static void CheckLeaderboardComparisons()
     assert(rank.x + rank.width < cells.count.x && rank.y >= cells.type.y + cells.type.height);
     assert(rank.y + rank.height <= cells.timer.y);
   }
+  observe(650);
+  view.Update({&board, 1}, next, now);
+  assert(!view.rows.front().placement->gap && view.rows.front().progress == "520,600 pts");
   observe(std::nullopt);
   view.Update({&board, 1}, filter, now);
   assert(!view.rows.front().placement->gap);

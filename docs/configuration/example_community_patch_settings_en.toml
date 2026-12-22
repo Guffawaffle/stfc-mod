@@ -1086,6 +1086,10 @@ event_tracker_pips = "equal"
 event_tracker_daily_progress = "bar"
 event_tracker_at_progress = "bar"
 
+# Compare your solo leaderboard score with first place ("leader") or the player one place above you ("next").
+# The comparison appears when the game has both scores. Slim hides points.
+event_tracker_slb_target = "leader"
+
 # In Cards, choose a thin countdown "line" or a full-height "band" along the bottom of each timed card.
 event_tracker_strip = "line"
 
