@@ -21,6 +21,16 @@ static void CheckComparisons()
   const Participant mine{26, 520'600, true};
   const Participant above{25, 521'250};
   const Participant first{1, 600'000};
+  assert(LeaderGap(current, first) == 79'400);
+  assert(LeaderGap(current, {1, 520'600}) == 0);
+  assert(LeaderGap({26, 0}, first) == 600'000);
+  assert(!LeaderGap(current, {}));
+  assert(!LeaderGap(current, above));
+  assert(!LeaderGap(current, {1}));
+  assert(!LeaderGap(current, {1, 520'599}));
+  assert(!LeaderGap(current, {1, 600'000, true}));
+  assert(!LeaderGap({26, -1}, first));
+
   CheckGaps(current, {mine, {21, 550'000}, above, first}, 79'400);
   CheckGaps(current, {{25, 520'600}, mine, first}, 79'400);
   CheckGaps(current, {{1, 520'600}, mine, {25, 520'600}}, 0);
@@ -53,6 +63,7 @@ static void CheckComparisons()
   CheckGaps(current, {first, above, mine, mine});
 
   for (const Placement player : {Placement{}, Placement{0, 0}, Placement{1, 73}, Placement{2}}) {
+    assert(!LeaderGap(player, first));
     const auto gaps = Compare(player, 1, [](int32_t) -> Participant {
       assert(false); // Nothing to compare, don't read the list.
       return {};

@@ -522,7 +522,7 @@ std::string_view SettingsTrackerEditor::Hint() const
     return "Select Cards to edit progress.";
   if (!draft_->SharedProgress())
     return "Mixed settings. Pick Bar or Count\nto use one mode for all three.";
-  return "Open standings for the gap to #1.\nIt lasts up to a minute.";
+  return "The gap to #1 can lag.\nCheck standings for updates.";
 }
 
 void SettingsTrackerEditor::Status(std::string_view error)

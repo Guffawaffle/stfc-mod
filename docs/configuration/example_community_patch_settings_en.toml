@@ -1046,10 +1046,13 @@ show_event_bucket_summaries = true
 # You can also follow a completed task to track it when it returns.
 # Saved picks load from game data after the HUD settles. Open the relevant tab if a pick is missing.
 # The tracker uses the HUD scale in System, Galaxy, the station interior and exterior, and Haven.
-# It shows active events using the latest scores supplied by the game.
+# Normal game updates refresh alliance milestone progress and can supply the gap to #1 on solo leaderboards.
+# The gap uses the last known leader score and may lag. Opening the standings can refresh it.
+# The tracker never requests score updates on its own.
 # Compact, Detailed, Grouped and Cards show the scoring countdown until scoring ends, then Ready to Claim without a timer.
 # Slim always hides the countdown on ready rows.
-# Alt-click a HUD row (Option-click on Mac) to open an active milestone event, Season Pass task or Daily Goal.
+# Alt-click a HUD row (Option-click on Mac) to open an active milestone event, solo leaderboard,
+# Season Pass task or Daily Goal.
 # Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description.
 show_event_tracker = false
 

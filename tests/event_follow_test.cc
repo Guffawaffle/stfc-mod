@@ -734,6 +734,8 @@ static void CheckLeaderboardFollows()
   board.placement         = solo_leaderboard::Placement{26, 520'600};
   assert(board.Label() == "SLB" && MenuTitle(board) == "Hunt" && !SeasonTask(board.track));
   assert(board.Row().placement == board.placement && board.Row().progress == "520,600 pts");
+  board.placement->gap = solo_leaderboard::LeaderGap(*board.placement, {1, 600'000});
+  assert(board.Row().placement == board.placement && board.Row().progress == "520,600 pts · 79,400 to #1");
   assert(DisplayTitle("Hunt - SMS", board.Label()) == "Hunt - SMS");
   auto conflict             = board;
   conflict.placement->score = 520'601;
@@ -802,34 +804,47 @@ static void CheckLeaderboardComparisons()
   const MapFilter filter{true, 0, true};
   Round           board{"race", 100, now + 2h,
                         MakeRow("Hunt", "SLB", "520,600 pts", 200, FinalReward::Pending, {}, {now + 2h, {}}, -42)};
-  board.row.placement = solo_leaderboard::Placement{26, 520'600};
+  const auto      passive = [&](std::optional<int64_t> gap) {
+    board.row.placement = solo_leaderboard::Placement{26, 520'600, gap};
+    board.row.progress  = solo_leaderboard::Progress(*board.row.placement);
+  };
+  passive(29'400);
   MapView    view;
   const auto observe = [&](std::optional<int64_t> leader) {
     view.ObserveStandings(board.id, board.start, board.row.end, board.row.details_id, *board.row.placement, {leader},
-                          now);
+                          now, board.expires);
   };
-  // A board that was never followed has no HUD redraw to prune an old comparison.
-  observe(100);
-  view.ExpireComparisons(now + 59s);
-  assert(view.comparisons.size() == 1);
-  view.ExpireComparisons(now + 60s);
-  assert(view.comparisons.empty());
-  now += 61s;
 
-  // The player opened standings before following. Redrawing the HUD must not extend their lifetime.
+  // Startup can show the game's passive leader without ever opening the standings.
+  view.Update({&board, 1}, filter, now);
+  assert(view.rows.front().progress == "520,600 pts · 29,400 to #1");
+  assert(event_tracker::LeaderboardBar(*view.rows.front().placement).span == 550'000);
+  now += 10min;
+  view.Invalidate();
+  view.Update({&board, 1}, filter, now);
+  assert(view.rows.front().placement->gap == 29'400);
+
+  // A fresh standings response takes precedence without mutating the underlying event.
   observe(79'400);
   view.Update({&board, 1}, filter, now + 10s);
   assert(view.rows.size() == 1 && view.rows.front().progress == "520,600 pts · 79,400 to #1");
   assert(event_tracker::LeaderboardBar(*view.rows.front().placement).span == 600'000);
-  assert(!board.row.placement->gap && board.row.progress == "520,600 pts");
+  assert(board.row.placement->gap == 29'400 && board.row.progress == "520,600 pts · 29,400 to #1");
+  now += 10min;
   view.Invalidate();
-  view.Update({&board, 1}, filter, now + 59s);
+  view.Update({&board, 1}, filter, now);
   assert(view.rows.front().placement->gap == 79'400);
-  view.Update({&board, 1}, filter, now + 60s);
-  assert(view.rows.front().placement == board.row.placement && view.rows.front().progress == board.row.progress);
-  assert(!event_tracker::LeaderboardBar(*view.rows.front().placement).count);
 
-  now += 61s;
+  // A leader-only change in the event invalidates the override, even for an unchanged player.
+  passive(109'400);
+  view.Invalidate();
+  view.Update({&board, 1}, filter, now);
+  assert(view.comparisons.empty() && view.rows.front().progress == "520,600 pts · 109,400 to #1");
+  observe(125'000);
+  observe(std::nullopt);
+  view.Update({&board, 1}, filter, now);
+  assert(view.comparisons.empty() && view.rows.front().placement->gap == 109'400);
+  passive(std::nullopt);
   observe(0);
   view.Update({&board, 1}, filter, now);
   assert(view.rows.front().progress == "520,600 pts · Tied with #1");
@@ -867,11 +882,12 @@ static void CheckLeaderboardComparisons()
   mismatch([](Round& r) { ++r.start; });
   mismatch([](Round& r) { ++r.row.end; });
   mismatch([](Round& r) { ++r.row.details_id; });
+  mismatch([](Round& r) { r.row.placement.reset(); });
   mismatch([](Round& r) { r.row.placement->position = 27; });
   mismatch([](Round& r) { r.row.placement->score = 520'601; });
+  mismatch([](Round& r) { r.row.placement->gap = 100; });
 
-  // The leader can score again even if our place and points stay the same. Only a new standings
-  // response supplies that new target. Neither a redraw nor switching to Count extends its life.
+  // A later standings response can change the leader's score when no passive gap is available.
   constexpr event_tracker::CardProgress bars{};
   constexpr event_tracker::CardProgress counts{.daily = EventTrackerTaskProgress::kCount,
                                                .at    = EventTrackerTaskProgress::kCount};
@@ -885,11 +901,9 @@ static void CheckLeaderboardComparisons()
   assert(bars.For(*view.rows.front().placement).span == 650'000);
   assert(!counts.For(*view.rows.front().placement).count);
   view.Invalidate();
-  view.Update({&board, 1}, filter, now + 59s);
-  assert(view.rows.front().placement->gap == 129'400);
-  now += 60s;
+  now += 5min;
   view.Update({&board, 1}, filter, now);
-  assert(!bars.For(*view.rows.front().placement).count && view.rows.front().progress == "520,600 pts");
+  assert(view.rows.front().placement->gap == 129'400);
 
   observe(650);
   auto hidden                    = board;
@@ -899,6 +913,57 @@ static void CheckLeaderboardComparisons()
   assert(view.rows.empty());
   view.Update({&board, 1}, filter, now + 1s);
   assert(!view.rows.front().placement->gap);
+
+  observe(650);
+  view.Update({&board, 1}, filter, board.expires - 1s);
+  assert(view.rows.front().placement->gap == 650);
+  now = board.expires;
+  view.Update({&board, 1}, filter, now);
+  assert(view.rows.empty() && view.comparisons.empty());
+  observe(650);
+  assert(view.comparisons.empty()); // A late response cannot revive the round.
+
+  // An unfollowed board has no HUD redraw to prune a standings response.
+  view.ObserveStandings("other", 300, 400, 80, {2, 500}, {100}, now, now + 1h);
+  view.ExpireComparisons(now + 59min);
+  assert(view.comparisons.size() == 1);
+  view.ExpireComparisons(now + 1h);
+  assert(view.comparisons.empty());
+}
+
+static void CheckMergedProgress()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  const auto now = Clock::time_point{} + 1h;
+  const auto end = now + 2h;
+  Round      round{"rally", 100, end,
+                   MakeRow("Rally", "AMS", {}, 200, FinalReward::Pending, {2, 4, 5'700, 10'000}, {end, {}}, -87)};
+  assert(round.WatchesOtherScores(now));
+  assert(!round.WatchesOtherScores(end));
+  // The same tier and target can have a new points gap, even without a local score change.
+  Observation next{{2, 4, 5'700, 10'000}, FinalReward::Pending, {end + 1ms, {}}};
+  assert(!next.ChangesProgress(round.row));
+  next.standing.points_to_next = 1'400;
+  assert(next.ChangesProgress(round.row));
+  round.row.points_to_next = 1'400;
+  assert(!next.ChangesProgress(round.row));
+  next.standing = {3, 4, 1'400, 10'000};
+  assert(next.ChangesProgress(round.row));
+  next.standing = {4, 4, 0};
+  next.reward   = FinalReward::Ready;
+  assert(next.ChangesProgress(round.row));
+  round.row.reward = FinalReward::Claimed;
+  assert(!round.WatchesOtherScores(now));
+  round.row.reward = FinalReward::Pending;
+  for (auto type : {"SMS", "DAILY", "AT", "BP"}) {
+    round.row.type = type;
+    assert(!round.WatchesOtherScores(now));
+  }
+  round.row.type = "SLB";
+  assert(round.WatchesOtherScores(now));
+  round.row.details_id = 0;
+  assert(!round.WatchesOtherScores(now));
 }
 
 static void CheckSingleTierEvent()
@@ -1139,6 +1204,7 @@ int main()
   CheckRowShortcuts();
   CheckLeaderboardFollows();
   CheckLeaderboardComparisons();
+  CheckMergedProgress();
   CheckSingleTierEvent();
   CheckAllianceRefresh();
   CheckAllianceTask();

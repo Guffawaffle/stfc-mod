@@ -203,6 +203,13 @@ struct Round {
   bool ConflictsWith(int64_t observed_start, int64_t observed_id) const
   { return start == observed_start && row.details_id && row.details_id != observed_id; }
 
+  // Scores from other players can change without a local score notification.
+  bool WatchesOtherScores(Clock::time_point now) const
+  {
+    return (row.type == "AMS" || row.type == "SLB") && row.details_id && row.scoring_deadline
+           && *row.scoring_deadline > now && expires > now && row.reward != FinalReward::Claimed;
+  }
+
   // Keep the round until schedule expiry for late scores without displaying unfinished rows past scoring.
   bool Expired(Clock::time_point now) const
   { return expires <= now && (!row.schedule_expiry || *row.schedule_expiry <= now); }
@@ -377,6 +384,14 @@ struct Observation {
   event_milestones::Standing standing;
   FinalReward                reward;
   Deadlines                  deadlines;
+
+  // Recomputing the steady deadlines alone is not a progress change.
+  bool ChangesProgress(const MapRow& row) const
+  {
+    return reward != row.reward || standing.reached != row.reached || standing.total != row.total
+           || standing.points_to_next != row.points_to_next || standing.milestone_span != row.milestone_span
+           || standing.milestone_spans != row.milestone_spans;
+  }
 
   // A card can report collection after scoring ends. Only the first confirmation of a live
   // Ready round counts as a sighting. Replaying an old Claimed card must not renew the pick.
@@ -569,7 +584,7 @@ struct AllianceTask {
 // Build a display copy only when the inputs change or a round enters the time window.
 // The drawer and card checkboxes always operate on the full set of follows.
 struct MapView {
-  // Standings may arrive before Follow is checked. Only the native response starts the comparison clock.
+  // A standings response supersedes the passive gap until the event changes or ends.
   struct Comparison {
     int64_t                     start, end, details_id;
     solo_leaderboard::Placement placement;
@@ -578,9 +593,8 @@ struct MapView {
 
     bool Matches(const Round& event) const
     {
-      const auto& local = event.row.placement;
-      return local && start == event.start && end == event.row.end && details_id == event.row.details_id
-             && placement.position == local->position && placement.score == local->score;
+      return start == event.start && end == event.row.end && details_id == event.row.details_id
+             && event.row.placement == placement;
     }
   };
   std::unordered_map<std::string, Comparison> comparisons;
@@ -607,13 +621,14 @@ struct MapView {
   }
 
   void ObserveStandings(const std::string& id, int64_t start, int64_t end, int64_t details_id,
-                        solo_leaderboard::Placement placement, solo_leaderboard::Gaps gaps, Clock::time_point now)
+                        solo_leaderboard::Placement placement, solo_leaderboard::Gaps gaps, Clock::time_point now,
+                        Clock::time_point expires)
   {
     ForgetComparison(id);
-    if (!gaps.leader || !details_id)
+    if (!gaps.leader || !details_id || expires <= now)
       return;
     ExpireComparisons(now);
-    comparisons.emplace(id, Comparison{start, end, details_id, placement, gaps, now + std::chrono::minutes(1)});
+    comparisons.emplace(id, Comparison{start, end, details_id, placement, gaps, expires});
     Invalidate();
   }
 
@@ -645,8 +660,8 @@ struct MapView {
     rows.clear();
     timed_groups      = 0;
     const auto append = [&](const Round& event, int64_t details_id) {
-      // A changed score also invalidates a comparison while this row is outside the time filter.
-      const auto* comparison = event.row.placement ? ComparisonFor(event, now) : nullptr;
+      // Discard an outdated comparison even for a row outside the time filter.
+      const auto* comparison = comparisons.empty() ? nullptr : ComparisonFor(event, now);
       if (event.expires <= now || (filter.hide_completed && event.row.reward == FinalReward::Claimed))
         return;
       if (filter.days > 0 && event.row.reward != FinalReward::Ready

@@ -51,10 +51,33 @@ inline Placement Read(EventModel* event)
   return local ? Placement{Position(local), Score(local)} : Placement{};
 }
 
-// Only the ranks delivered to MergeFrom can establish a gap. An empty refresh can leave older lists intact.
+// TopPlayer resolves the event's own leader even before the full standings have been opened.
+// The game can fill that slot lazily. Reading it gives a snapshot with no guarantee of freshness.
+inline Placement ReadWithLeader(EventModel* event)
+{
+  auto* local = event ? event->LocalRank() : nullptr;
+  if (!local)
+    return {};
+  Placement place{Position(local), Score(local)};
+  if (!CanCompare(place))
+    return place;
+  const auto top    = event->TryCall<"get_TopPlayer", ServerManagedReference*()>();
+  auto*      leader = top && top.value ? top.value->As<EventRank>() : nullptr;
+  if (!leader || leader == local)
+    return place;
+  const auto id        = [](EventRank* rank) { return il2cpp::ToUtf8(rank->Get<"Id", Il2CppString*>()); };
+  const auto local_id  = id(local);
+  const auto leader_id = id(leader);
+  if (local_id.empty() || leader_id.empty() || local_id == leader_id)
+    return place;
+  place.gap = LeaderGap(place, {Position(leader), Score(leader)});
+  return place;
+}
+
+// For a standings response use only the rows delivered to MergeFrom. An empty refresh can leave older lists intact.
 inline Gaps ReadGaps(EventModel* event, il2cpp::Object* list, RankingFetchType source, const Placement& local)
 {
-  if (!list || !local.position || *local.position <= 1 || !local.score
+  if (!event || !list || !CanCompare(local)
       || (source != RankingFetchType::TopPlayers && source != RankingFetchType::PeerPlayers))
     return {};
   const auto count = list->TryCall<"get_Count", int32_t()>();

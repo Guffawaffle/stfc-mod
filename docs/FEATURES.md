@@ -85,12 +85,13 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   You can also pick the **SLB** row in **Follow Events**. **Grouped** and **Cards** give leaderboards
   their own **SLB** tag. **Slim** shows your place only. **Add All** includes leaderboards, while
   **Add All SMS** and **Add All AMS** stay limited to milestones.
-  Open the game's standings to see how many points separate you from the leader.
-  When the game shows both scores together, **Cards** in **Bar** mode shows your progress toward first place.
+  The HUD can show how many points you need to catch #1 before you open the standings.
+  It uses the leader's last known score, so the gap can lag as other players score.
+  Opening the standings can refresh the gap.
+  In **Cards**, **Bar** shows your progress toward the leader's score when both scores are available.
   A full bar with **Tied** means you have equal points, even if your places differ.
-  The gap is a snapshot. Other players can score again while you're on the map. The comparison lasts
-  up to one minute and clears when your score or place changes. Reopen the standings to refresh it.
-  The tracker never requests standings on its own.
+  Normal game updates also refresh progress for followed alliance milestones (**AMS**).
+  The tracker never requests score updates on its own.
   On Season Passes, **Add All** includes unfinished scoring tasks and skips the pass reward tracks.
   On **Missions → Daily Goals**, check **Follow** below a goal's points award. The HUD shows that goal's
   progress and time until reset. **Detailed** also shows how much remains. The chest track stays separate.
@@ -133,8 +134,8 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Turn off **Show skin artwork** to keep the **MJ_Hat** colors without the portrait. Only **MJ_Hat** has artwork.
   Adjust **Tracker background opacity** to see more of the view behind the panel. Text stays bright.
   Turn off **Show tracker border** to hide the outer edge and keep the lines between rows.
-  Hold **Alt** on Windows or **Option** on Mac and click a tracker row to open an active solo or
-  alliance milestone event or a Season Pass task. For a Daily Goal, this opens **Missions → Daily Goals**
+  Hold **Alt** on Windows or **Option** on Mac and click a tracker row to open an active solo leaderboard,
+  solo or alliance milestone event, or Season Pass task. For a Daily Goal, this opens **Missions → Daily Goals**
   and scrolls to the goal when the game can locate it in the current list. It leaves **Go** and **Claim** alone.
   On an **AT** row, this opens **Alliance Tournaments → Alliance Tasks** without selecting or starting a task.
   Hold **Ctrl** on Windows or **Command** on Mac and click a tracker row to see the game's scoring

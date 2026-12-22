@@ -1037,7 +1037,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "still have milestones left.");
   BOOL("claims", ui, show_event_tracker, "Follow events on the HUD", Owner("EventTracker", true), ReopenView,
        "Follow tasks for future runs. Open the tab if a pick is missing. "
-       "Alt-click a row (Option-click on Mac) to open an active milestone event, Season Pass task or Daily Goal. "
+       "Alt-click a row (Option-click on Mac) to open an active milestone event, solo leaderboard, "
+       "Season Pass task or Daily Goal. "
        "Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description. "
        "Clear Bulk keeps manual picks. Clear All forgets every saved follow.");
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_rows", "Events per HUD page",
@@ -1066,8 +1067,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "or Band (ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "
       "For Cards, open Progress to choose Equal milestone pips or Proportional pips scaled by each step's cost "
       "(ui.event_tracker_pips). Choose Bar or Count for Daily Goals, Alliance Tournament tasks and solo leaderboards "
-      "together (ui.event_tracker_daily_progress and ui.event_tracker_at_progress). Open the standings to see the "
-      "points gap to the leader for up to one minute. "
+      "together (ui.event_tracker_daily_progress and ui.event_tracker_at_progress). The gap to the leader uses "
+      "the last known score for #1. Open the standings to check for changes. "
       "Use default resets labels, progress, strip and corners.",
       {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
   auto& tracker_pips = Choice(
