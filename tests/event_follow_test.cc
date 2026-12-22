@@ -232,9 +232,19 @@ static void CheckPipProgress()
   assert(PipFill(bar, daily.span, 50).width == 36 && PipFill(bar, alliance.span, 3912).width == 15);
   assert(PipFill(bar, alliance.span, 5215).width == 1 && PipFill(bar, alliance.span, 1).width == kPipWidth - 1);
   assert(CardPips(true, 1, 3).count == 1 && CardPips(false, 1, 3).count == 3);
-  // Count suppresses even a small task bar. Neither setting changes milestone geometry.
+  // One choice controls all continuous progress. Milestone pips keep their own geometry.
+  constexpr CardProgress bars{};
+  constexpr CardProgress counts{.daily = EventTrackerTaskProgress::kCount, .at = EventTrackerTaskProgress::kCount};
+  constexpr solo_leaderboard::Placement race{9, 1'133'496, 66'504};
+  static_assert(bars.For(race).count == 1 && bars.For(race).span == 1'200'000);
+  static_assert(!bars.For(solo_leaderboard::Placement{9, 1'133'496}).count);
+  static_assert(!counts.For(race).count && !counts.For("DAILY", 1, 3, 0).count && !counts.For("AT", 3, 3, 0).count);
+  static_assert(counts.For("SMS", 1, 3, 400).count == 3 && counts.For("AMS", 0, 1, 200).span == 200);
+  // Older mixed settings keep both task preferences and default to a bar for SLBs.
   constexpr CardProgress daily_count{.daily = EventTrackerTaskProgress::kCount};
   constexpr CardProgress at_count{.at = EventTrackerTaskProgress::kCount};
+  static_assert(!daily_count.SharedMode() && !at_count.SharedMode());
+  static_assert(daily_count.For(race).count && at_count.For(race).count);
   static_assert(!daily_count.For("DAILY", 1, 3, 0).count && daily_count.For("AT", 1304, 5216, 0).span == 5216);
   static_assert(!at_count.For("AT", 1304, 5216, 0).count && at_count.For("DAILY", 75, 125, 0).span == 125);
   static_assert(!at_count.For("AT", 3, 3, 0).count && at_count.For("SMS", 1, 3, 400).count == 3);

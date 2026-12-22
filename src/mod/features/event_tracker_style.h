@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards };
@@ -79,6 +80,18 @@ struct CardProgress {
   EventTrackerTaskProgress at    = EventTrackerTaskProgress::kBar;
 
   bool operator==(const CardProgress&) const = default;
+
+  // Older installations could select different modes for the two tasks. Keep those choices
+  // until the player selects a shared mode, using the default bar for SLBs in the meantime.
+  constexpr std::optional<EventTrackerTaskProgress> SharedMode() const
+  {
+    if (daily != at)
+      return std::nullopt;
+    return daily;
+  }
+
+  constexpr PipProgress For(const solo_leaderboard::Placement& place) const
+  { return SharedMode() == EventTrackerTaskProgress::kCount ? PipProgress{} : LeaderboardBar(place); }
 
   constexpr PipProgress For(std::string_view type, int32_t reached, int32_t total, int64_t span) const
   {

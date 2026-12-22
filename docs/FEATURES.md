@@ -87,10 +87,11 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Add All SMS** and **Add All AMS** stay limited to milestones.
   Open the game's standings to see the points gap to the **Leader**. To compare against the player
   directly above you instead, choose **Tracker appearance → Progress → Next place**.
-  When the game shows both scores together, **Cards** fills a bar toward the selected score.
+  When the game shows both scores together, **Cards** in **Bar** mode fills a bar toward the selected score.
   A full bar with **Tied** means you have equal points, even if your places differ.
-  The comparison disappears after a minute or when your score or place changes. The tracker never
-  requests standings on its own.
+  The gap is a snapshot. Other players can score again while you're on the map. The comparison lasts
+  up to one minute and clears when your score or place changes. Reopen the standings to refresh it.
+  The tracker never requests standings on its own.
   On Season Passes, **Add All** includes unfinished scoring tasks and skips the pass reward tracks.
   On **Missions → Daily Goals**, check **Follow** below a goal's points award. The HUD shows that goal's
   progress and time until reset. **Detailed** also shows how much remains. The chest track stays separate.
@@ -117,8 +118,11 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Style** and **Skin** to cycle through choices, or click a name to open the list.
   Under **Layout**, **Grouped** and **Cards** let you choose **Text**, **Badge** or **Stripe**.
   The colored stripe runs beside every row of its type.
-  With **Cards** selected, open **Progress** to choose **Bar** or **Count** separately for **Daily Goals**
-  and **Alliance Tournament**. **Count** shows your score and target, such as 75/125. Both choices show the amount left.
+  With **Cards** selected, open **Progress** to choose **Bar** or **Count** for Daily Goals, Alliance
+  Tournament tasks and solo leaderboards together. **Count** shows the task fraction, such as 75/125.
+  Both modes show the amount left for tasks and your place, score and any available gap for leaderboards.
+  If you previously chose different modes for the two tasks, each keeps its setting and SLBs use **Bar**
+  until you choose a shared mode and press **Apply**.
   Under **Milestone pips**, **Equal** gives each milestone the same width by default.
   **Proportional** sizes each segment by the extra points needed to earn it. Targets of 100, 500 and 1,000
   take 10%, 40% and 50% of the bar. If the costs are missing, disagree or make a segment too small to read,

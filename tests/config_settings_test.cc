@@ -1192,11 +1192,10 @@ int main()
               && registered.contains("ui.event_tracker_rounded") && registered.contains("ui.event_tracker_pips")
               && registered.contains("ui.event_tracker_daily_progress")
               && registered.contains("ui.event_tracker_at_progress")
-              && registered.contains("ui.event_tracker_slb_target")
-              && appearance->label == "Tracker appearance" && appearance->default_label().contains("SLB Leader")
+              && registered.contains("ui.event_tracker_slb_target") && appearance->label == "Tracker appearance"
+              && appearance->default_label().contains("SLB Leader")
               && appearance->default_label().contains("Equal pips")
-              && appearance->default_label().contains("Daily Goals Bar")
-              && appearance->default_label().contains("AT Bar") && !appearance->Read(0).actionable()
+              && appearance->default_label().contains("progress Bar") && !appearance->Read(0).actionable()
               && !appearance->make_text_entry(),
           "the tracker preview owns the label and card settings and requires an enabled tracker");
     Check(soonest && hide && days && days->exact_editor, "all three HUD filters have settings controls");
@@ -1370,8 +1369,7 @@ int main()
       draft->tracker->strip   = EventTrackerStrip::kBand;
       draft->tracker->rounded = false;
       draft->tracker->pips    = EventTrackerPips::kProportional;
-      draft->tracker->daily_progress = EventTrackerTaskProgress::kCount;
-      draft->tracker->at_progress    = EventTrackerTaskProgress::kCount;
+      draft->tracker->SetProgress(EventTrackerTaskProgress::kCount);
       draft->tracker->slb_target     = EventTrackerSlbTarget::kNext;
       draft->cancel();
       Check(!draft->commit("") && Config::Get().ui.event_tracker_skin == original.skin && save_calls == preview_saves
@@ -1429,10 +1427,9 @@ int main()
                          false,
                          EventTrackerStrip::kBand,
                          false,
-                         EventTrackerPips::kProportional,
-                         EventTrackerTaskProgress::kCount,
-                         EventTrackerTaskProgress::kCount,
-                         EventTrackerSlbTarget::kNext};
+                         EventTrackerPips::kProportional};
+      draft->tracker->SetProgress(EventTrackerTaskProgress::kCount);
+      draft->tracker->slb_target = EventTrackerSlbTarget::kNext;
       Check(draft->commit("") && save_calls == preview_saves + 13
                 && std::get<std::string>(saved.at("ui.event_tracker_style")) == "cards"
                 && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "mj_hat"
@@ -1448,7 +1445,8 @@ int main()
                 && !std::get<bool>(saved.at("ui.event_tracker_rounded")),
             "the preview uses each existing setting's canonical save path");
       draft = appearance->make_text_entry();
-      Check(draft->tracker->strip == EventTrackerStrip::kBand && !draft->tracker->rounded
+      Check(draft->tracker->SharedProgress() == EventTrackerTaskProgress::kCount
+                && draft->tracker->strip == EventTrackerStrip::kBand && !draft->tracker->rounded
                 && draft->tracker->pips == EventTrackerPips::kProportional
                 && draft->tracker->daily_progress == EventTrackerTaskProgress::kCount
                 && draft->tracker->at_progress == EventTrackerTaskProgress::kCount
@@ -1498,11 +1496,12 @@ int main()
       stale                       = appearance->make_text_entry();
       reset                       = appearance->prepare_reset();
       draft                       = appearance->make_text_entry();
-      draft->tracker->at_progress = EventTrackerTaskProgress::kCount;
+      Check(!draft->tracker->SharedProgress(), "an existing mixed choice is preserved until a shared mode is selected");
+      draft->tracker->SetProgress(EventTrackerTaskProgress::kCount);
       Check(draft->commit("") && !stale->commit("") && !reset.current() && save_calls == restored_saves + 6
                 && Config::Get().ui.event_tracker_daily_progress == EventTrackerTaskProgress::kCount
                 && std::get<std::string>(saved.at("ui.event_tracker_at_progress")) == "count",
-            "changing only Alliance Tournament preserves Daily Goals and invalidates earlier previews and resets");
+            "applying Count to mixed settings saves only the changed task and invalidates earlier previews and resets");
       save_status_override["ui.event_tracker_at_progress"] = SaveState::Failed;
       Check(appearance->save_status().state == SaveState::Failed, "the preview exposes a failed task progress save");
       appearance->retry();

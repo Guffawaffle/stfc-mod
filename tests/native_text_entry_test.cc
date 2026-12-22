@@ -176,6 +176,7 @@ int main()
           "Cards is one step from Grouped and starts with equal pips");
     using Tab = TrackerControls::Tab;
     Check(controls.tab == Tab::Layout && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
+              && draft.SharedProgress() == EventTrackerTaskProgress::kBar
               && draft.daily_progress == EventTrackerTaskProgress::kBar
               && draft.at_progress == EventTrackerTaskProgress::kBar
               && draft.slb_target == EventTrackerSlbTarget::kLeader,
@@ -196,6 +197,13 @@ int main()
               && draft.at_progress == EventTrackerTaskProgress::kBar
               && draft.slb_target == EventTrackerSlbTarget::kNext,
           "switching tabs and styles keeps the progress choices");
+    Check(!draft.SharedProgress(), "a legacy mixed configuration has no shared selection");
+    for (auto mode : {EventTrackerTaskProgress::kCount, EventTrackerTaskProgress::kBar}) {
+      draft.SetProgress(mode);
+      Check(draft.SharedProgress() == mode && draft.daily_progress == mode && draft.at_progress == mode
+                && draft.slb_target == EventTrackerSlbTarget::kNext && draft.pips == EventTrackerPips::kProportional,
+            "a shared selection leaves the standings target and milestone widths alone");
+    }
     Check(controls.Navigate(draft, "Skin") && controls.Dismiss() && !controls.Dismiss()
               && !controls.Navigate(draft, "MJ_Hat") && draft.skin == EventTrackerSkin::kPhD,
           "Escape dismisses only an open picker and hidden options cannot change the draft");

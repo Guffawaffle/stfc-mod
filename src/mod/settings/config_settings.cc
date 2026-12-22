@@ -607,9 +607,8 @@ namespace
     action.default_label = [&] {
       return labels.SelectionLabel(*tags.default_value()) + ", " + pips.SelectionLabel(*widths.default_value())
              + " pips, " + strip.SelectionLabel(*line.default_value())
-             + (*rounded.default_value() ? ", rounded corners" : ", square corners") + ", Daily Goals "
-             + daily_progress.SelectionLabel(*daily.default_value()) + ", AT "
-             + at_progress.SelectionLabel(*at.default_value()) + ", SLB "
+             + (*rounded.default_value() ? ", rounded corners" : ", square corners") + ", progress "
+             + daily_progress.SelectionLabel(*daily.default_value()) + ", SLB "
              + slb_target.SelectionLabel(*slb.default_value());
     };
   }
@@ -1073,9 +1072,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "On Layout, choose Text, Badge or Stripe labels for Grouped and Cards. Cards also offers a countdown Line "
       "or Band (ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "
       "For Cards, open Progress to choose Equal milestone pips or Proportional pips scaled by each step's cost "
-      "(ui.event_tracker_pips). Choose Bar or Count separately for Daily Goals (ui.event_tracker_daily_progress) "
-      "and Alliance Tournament tasks (ui.event_tracker_at_progress). On Progress, compare your solo leaderboard score "
-      "with the Leader or the Next place above you (ui.event_tracker_slb_target) when standings are available. "
+      "(ui.event_tracker_pips). Choose Bar or Count for Daily Goals, Alliance Tournament tasks and solo leaderboards "
+      "together (ui.event_tracker_daily_progress and ui.event_tracker_at_progress). Compare your score with the "
+      "Leader or the Next place above you (ui.event_tracker_slb_target). Open standings for a snapshot that lasts "
+      "up to one minute. "
       "Use default resets labels, progress, strip and corners.",
       {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
   auto& tracker_pips = Choice(
@@ -1154,8 +1154,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Compact shows progress and time on a second line. Detailed uses the Favors layout. Slim hides points. "
       "Grouped and Cards show the earliest deadline first, with Season Pass tasks first in each group. "
       "In Cards, each group has its own panel with a countdown strip below. Up to six milestones use a bar that fills "
-      "one segment at a time. In Tracker appearance, open Progress to choose a bar or a count for Daily Goals "
-      "and Alliance Tournament tasks.",
+      "one segment at a time. In Tracker appearance, open Progress to choose a bar or a count for Daily Goals, "
+      "Alliance Tournament tasks and solo leaderboards together.",
       {"Compact", "Detailed", "Slim", "Grouped", "Cards"}, {"compact", "detailed", "slim", "grouped", "cards"},
       tracker_off);
   auto& tracker_skin = Choice(

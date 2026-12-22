@@ -36,16 +36,16 @@ private:
   bool Enabled(size_t index) const;
   bool Refresh();
   bool Paint();
+  std::string_view Hint() const;
 
   // Each tab owns a contiguous range. Within a row the choices follow their enum order.
-  static constexpr size_t kStrip   = size_t(EventTrackerLabels::kStripe) + 1;
-  static constexpr size_t kCorners = kStrip + size_t(EventTrackerStrip::kBand) + 1;
-  static constexpr size_t kPips    = kCorners + 2;
-  static constexpr size_t kDaily   = kPips + size_t(EventTrackerPips::kProportional) + 1;
-  static constexpr size_t kAt      = kDaily + size_t(EventTrackerTaskProgress::kCount) + 1;
-  static constexpr size_t kSlb     = kAt + size_t(EventTrackerTaskProgress::kCount) + 1;
-  static constexpr size_t kBorder  = kSlb + size_t(EventTrackerSlbTarget::kNext) + 1;
-  static constexpr size_t kArtwork = kBorder + 1;
+  static constexpr size_t kStrip    = size_t(EventTrackerLabels::kStripe) + 1;
+  static constexpr size_t kCorners  = kStrip + size_t(EventTrackerStrip::kBand) + 1;
+  static constexpr size_t kPips     = kCorners + 2;
+  static constexpr size_t kProgress = kPips + size_t(EventTrackerPips::kProportional) + 1;
+  static constexpr size_t kSlb      = kProgress + size_t(EventTrackerTaskProgress::kCount) + 1;
+  static constexpr size_t kBorder   = kSlb + size_t(EventTrackerSlbTarget::kNext) + 1;
+  static constexpr size_t kArtwork  = kBorder + 1;
 
   struct PickerView {
     il2cpp::GcHandle                button, counter, menu;
@@ -67,4 +67,5 @@ private:
   std::shared_ptr<event_tracker::Hud>              preview_;
   std::array<il2cpp::GcHandle, kArtwork + 1>       buttons_;
   il2cpp::GcHandle                                 sample_, font_, slider_, opacity_, status_;
+  bool                                             showing_error_ = false;
 };

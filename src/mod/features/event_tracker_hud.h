@@ -572,7 +572,7 @@ private:
   bool UpdateProgress(Line& line, const Row& row, bool changed, bool& layout)
   {
     const auto pips = style_ != Style::kCards ? PipProgress{}
-                      : row.placement         ? LeaderboardBar(*row.placement)
+                      : row.placement         ? progress_.For(*row.placement)
                                               : progress_.For(row.type, row.reached, row.total, row.milestone_span);
     // A bar/count switch needs a new text width even when the task score hasn't changed.
     const bool format_changed = pips.count != line.card.progress.count;
