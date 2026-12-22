@@ -104,34 +104,41 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Under **Tracker style**, **Compact** (the default) shows the event type and title above the milestone count,
   points to the next milestone and countdown. **Detailed** uses a taller layout like the Faction Store's Favors
   menu. **Slim** skips the points line to save space.
-  **Grouped** and **Cards** show the earliest deadline first, with one countdown below the events that share it.
+  **Grouped**, **Cards** and **PhD** show the earliest deadline first, with one countdown below the events that share it.
   Season Pass tasks (BP) come first within each deadline. In **Grouped**, consecutive rows of the same type
-  share a label even across countdowns. **Cards** starts a new panel and label for each deadline.
-  In **Cards**, a single milestone has one progress bar. Events with two to six milestones have one segment
+  share a label even across countdowns. **Cards** and **PhD** start a new panel and label for each deadline.
+  In **Cards** and **PhD**, a single milestone has one progress bar. Events with two to six milestones have one segment
   per milestone. The current segment fills as you score toward the next milestone. Longer events keep their
   exact counts. Daily Goals and Alliance Tournament tasks start with one bar and the amount left.
   A new page always starts with a label.
   Solo milestones with the English title prefix `Ticketed Event: ` share a **TICKET** label in place of
   that prefix. They still count as SMS in **Follow Events**.
-  Under **Tracker skin**, choose **Default**, **MJ_Hat** (purple) or **PhD** (green) with any tracker style.
+  Under **Tracker style**, choose **PhD** for curved panels with a 24-hour time bar.
+  Under **Tracker skin**, choose **Default**, **MJ_Hat** (purple) or **Green** with any style.
+  Older PhD and PhDX skins become **Green**. If you used either skin with **Cards**, your style becomes **PhD**.
+  Choose **Cards** and **Green** for the original adjustable layout.
   Open **Tracker appearance → Preview** to try these combinations on sample events. Use the arrows beside
   **Style** and **Skin** to cycle through choices, or click a name to open the list.
-  Under **Layout**, **Grouped** and **Cards** let you choose **Text**, **Badge** or **Stripe**.
-  The colored stripe runs beside every row of its type.
-  With **Cards** selected, open **Progress** to choose **Bar** or **Count** for Daily Goals, Alliance
+  The **PhD** bar stays full with 24 hours or more left.
+  During the last day, the orange marker moves left as time runs out. Events with the same deadline share one bar.
+  **PhD** opens on **Progress**. Use **Panel** to adjust opacity and the fading right border.
+  **Grouped** and **Cards** offer **Text**, **Badge** or **Stripe** under **Layout**.
+  Switching back to those styles restores your layout choices.
+  With **Cards** or **PhD** selected, open **Progress** to choose **Bar** or **Count** for Daily Goals, Alliance
   Tournament tasks and solo leaderboards together. **Count** shows the task fraction, such as 75/125.
   Both modes show the amount left for tasks and your place, score and any available gap for leaderboards.
   If you previously chose different modes for the two tasks, each keeps its setting and SLBs use **Bar**
   until you choose a shared mode and press **Apply**.
-  Under **Milestone pips**, **Equal** gives each milestone the same width by default.
+  Under **Milestones**, choose **Fraction** for a count such as 3/4 or use pips to show each step.
+  **Equal** gives each milestone the same width by default.
   **Proportional** sizes each segment by the extra points needed to earn it. Targets of 100, 500 and 1,000
   take 10%, 40% and 50% of the bar. If the costs are missing, disagree or make a segment too small to read,
   that event keeps equal widths.
-  In **Cards**, use **Layout** to choose a thin **Line** or a full **Band** for the countdown and **Rounded** or **Square** corners.
-  Switch to **Panel** for background opacity, the border and skin artwork.
+  With **Cards** selected, use **Layout** to choose a thin **Line** or a full **Band**
+  for the countdown and **Rounded** or **Square** corners. **Panel** includes the border and background opacity.
   Switching apps or clicking outside the preview keeps your draft open. **Apply** updates the HUD.
   **Cancel** or **X** discards the draft.
-  Turn off **Show skin artwork** to keep the **MJ_Hat** colors without the portrait. Only **MJ_Hat** has artwork.
+  With **MJ_Hat** selected, turn off **Skin artwork** in the preview to keep the colors without the portrait.
   Adjust **Tracker background opacity** to see more of the view behind the panel. Text stays bright.
   Turn off **Show tracker border** to hide the outer edge and keep the lines between rows.
   Hold **Alt** on Windows or **Option** on Mac and click a tracker row to open an active solo leaderboard,

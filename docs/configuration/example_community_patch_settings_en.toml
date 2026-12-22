@@ -1067,25 +1067,30 @@ event_tracker_alliance_task = false
 # "detailed" uses a taller layout like the Favors menu. "slim" omits the points line.
 # "grouped" shares a countdown below each group. Adjacent rows of the same type share a label across countdowns.
 # "cards" shows one panel per shared deadline with a countdown strip below. Up to six milestones fill one segment at a time.
-# Both styles show the earliest deadline first and list Season Pass tasks (BP) first within each group.
-# Both replace the English "Ticketed Event: " prefix on solo milestones with a TICKET label.
+# "phd" shows curved panels with a time bar that drains over the final 24 hours.
+# Grouped, Cards and PhD show the earliest deadline first and list Season Pass tasks (BP) first within each group.
+# These styles replace the English "Ticketed Event: " prefix on solo milestones with a TICKET label.
 # All styles show Ready to Claim in green.
 event_tracker_style = "compact"
 
-# Use "default" for the original look, "mj_hat" for purple or "phd" for PhD green. All skins work with any style.
+# Choose "default", "mj_hat" or "green" with any style. For the original PhD look use "cards" with "green".
+# Old "phd" and "phdx" skins become "green". With "cards", they also switch the style to "phd".
 event_tracker_skin = "default"
 
-# In Grouped and Cards, show event types as "text", a filled "badge" or a side "stripe" with any skin.
+# In Grouped and Cards, show event types as "text", a filled "badge" or a side "stripe".
+# PhD has fixed flags, corners and a curved countdown bar.
+# Your label, corner and strip choices still apply when switching back to Cards.
 # Try these choices in Mod Settings > Claims & Confirmations > Tracker appearance.
 event_tracker_labels = "text"
 
-# In Cards, "equal" gives every milestone pip the same width.
+# In Cards and PhD, "equal" gives every milestone pip the same width.
 # "proportional" sizes each pip by the additional points needed to reach that milestone.
-# Cards use equal widths if targets are missing or a pip would be too narrow to read.
+# "fraction" shows completed milestones as a count such as 3/4.
+# Both use equal widths if targets are missing or a pip would be too narrow to read.
 # Try these options in Mod Settings > Claims & Confirmations > Tracker appearance > Preview > Progress.
 event_tracker_pips = "equal"
 
-# Cards > Progress sets both values together for Daily Goals, Alliance Tournament tasks and solo leaderboards.
+# In Cards and PhD, Progress sets both values together for Daily Goals, Alliance Tournament tasks and solo leaderboards.
 # Choose "bar" for a progress bar or "count" for task fractions and leaderboard numbers without a bar.
 # If the two values differ, each task keeps its own mode and leaderboards use "bar".
 event_tracker_daily_progress = "bar"
@@ -1097,7 +1102,7 @@ event_tracker_strip = "line"
 # In Cards, use rounded corners (true) or square corners (false), with either countdown strip.
 event_tracker_rounded = true
 
-# Set to false to keep the MJ_Hat colors without the portrait. Only MJ_Hat has artwork.
+# With MJ_Hat selected, set to false to keep the colors without the portrait.
 event_tracker_artwork = true
 
 # Show the outer border around the HUD tracker. Lines between rows stay visible when the border is off.

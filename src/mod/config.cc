@@ -167,23 +167,32 @@ constexpr Choice<DiplomacyIcons> kDiplomacyIcons[] = {
 };
 
 constexpr Choice<EventTrackerStyle> kEventTrackerStyle[] = {
-    {"compact", EventTrackerStyle::kCompact},
-    {"detailed", EventTrackerStyle::kDetailed},
-    {"slim", EventTrackerStyle::kSlim},
-    {"grouped", EventTrackerStyle::kGrouped},
-    {"cards", EventTrackerStyle::kCards},
+    {"compact", EventTrackerStyle::kCompact}, {"detailed", EventTrackerStyle::kDetailed},
+    {"slim", EventTrackerStyle::kSlim},       {"grouped", EventTrackerStyle::kGrouped},
+    {"cards", EventTrackerStyle::kCards},     {"phd", EventTrackerStyle::kPhD},
 };
 
 constexpr Choice<EventTrackerSkin> kEventTrackerSkin[] = {
-    {"default", EventTrackerSkin::kDefault},
-    {"mj_hat", EventTrackerSkin::kMjHat},
-    {"phd", EventTrackerSkin::kPhD},
-    {"quasel", EventTrackerSkin::kPhD}, // Read the original preview name. The first match is canonical.
+    {"default", EventTrackerSkin::kDefault}, {"mj_hat", EventTrackerSkin::kMjHat}, {"green", EventTrackerSkin::kGreen},
+    {"phd", EventTrackerSkin::kGreen},       {"phdx", EventTrackerSkin::kGreen},   {"quasel", EventTrackerSkin::kGreen},
 };
+
+// PhD used to be a skin. Its dedicated layout only applied to Cards.
+enum class TrackerMigration { None, Style, Skin };
+TrackerMigration LegacyTracker(const toml::table& file)
+{
+  const auto ui   = file["ui"];
+  const auto skin = AsciiStrToLower(StripAsciiWhitespace(ui["event_tracker_skin"].value_or(std::string{})));
+  if (skin != "phd" && skin != "phdx")
+    return TrackerMigration::None;
+  const auto style = AsciiStrToLower(StripAsciiWhitespace(ui["event_tracker_style"].value_or(std::string{})));
+  return style == "cards" ? TrackerMigration::Style : TrackerMigration::Skin;
+}
 
 constexpr Choice<EventTrackerPips> kEventTrackerPips[] = {
     {"equal", EventTrackerPips::kEqual},
     {"proportional", EventTrackerPips::kProportional},
+    {"fraction", EventTrackerPips::kFraction},
 };
 
 constexpr Choice<EventTrackerTaskProgress> kEventTrackerTaskProgress[] = {
@@ -534,6 +543,24 @@ std::optional<toml::table> startup_effective;
 std::uint64_t              activation_generation = 0;
 // The vars document follows accepted settings, never a rejected parse or the primary editor's write queue.
 std::optional<toml::table> accepted_effective;
+TrackerMigration           pending_tracker = TrackerMigration::None;
+
+// Wait for the writer's owner frame. For legacy Cards save the style first, then migrate
+// the skin when the new style is accepted from disk. Both steps preserve the same appearance.
+void SaveTrackerMigration()
+{
+  if (pending_tracker == TrackerMigration::None || !runtime_config::ActiveQuitVote())
+    return;
+  const bool  style  = std::exchange(pending_tracker, TrackerMigration::None) == TrackerMigration::Style;
+  const auto& config = Config::Get();
+  if (!config.control.save_settings || config.ui.event_tracker_skin != EventTrackerSkin::kGreen
+      || (style && config.ui.event_tracker_style != EventTrackerStyle::kPhD))
+    return;
+  const char* key = style ? "event_tracker_style" : "event_tracker_skin";
+  if (runtime_config::RegisterSetting("ui", key))
+    runtime_config::SaveSetting("ui", key, std::string(style ? "phd" : "green"));
+}
+
 // Anchor polling to the file read at startup, rather than the first frame's later observation.
 std::optional<std::filesystem::file_time_type> checked_settings_time;
 bool                                           reload_deferred_for_save = false;
@@ -868,6 +895,7 @@ Config& Config::Get()
     // Preserve original semantic disk values. A missing key is not its default;
     // only a successfully created complete primary supplies effective defaults.
     runtime_config::Configure(file ? *file : created ? effective : toml::table{});
+    pending_tracker   = file ? LegacyTracker(*file) : TrackerMigration::None;
     startup_effective = effective;
     Activate(std::move(config));
     accepted_effective = std::move(effective);
@@ -896,6 +924,8 @@ bool Config::Reload()
   std::optional<std::filesystem::file_time_type> observed_time;
   runtime_config::ReloadAcceptancePlan           acceptance;
   reload_deferred_for_save = false;
+  pending_tracker          = TrackerMigration::None;
+  auto migration           = TrackerMigration::None;
   try {
     // Capture before opening/parsing: acknowledgement crossing the read must
     // not let older file bytes replace a pending/session-only live intent.
@@ -910,6 +940,12 @@ bool Config::Reload()
       reload_deferred_for_save = true;
       return false;
     }
+    // Never write temporary style or skin overrides back to the primary file.
+    if (std::ranges::none_of(snapshot, [&](const auto& change) {
+          return change.section == "ui" && (change.key == "event_tracker_style" || change.key == "event_tracker_skin")
+                 && runtime_config::ReloadValueProtected(*file, change);
+        }))
+      migration = LegacyTracker(*file);
     runtime_config::ApplyReloadSnapshot(*file, snapshot);
     spdlog::info("reloading settings from {}", File::Config());
     next = Parse(*file, effective, true);
@@ -927,6 +963,8 @@ bool Config::Reload()
     return false;
   }
   const bool accepted   = runtime_config::CommitReloadAcceptance(acceptance);
+  if (accepted)
+    pending_tracker = migration;
   checked_settings_time = observed_time;
   accepted_effective    = std::move(effective);
   RefreshKeyboardDiagnostics();
@@ -960,6 +998,8 @@ void Config::ReloadIfChanged()
     pending.reset();
     if (reload_deferred_for_save)
       Reload(); // A completed/conflicted write need not change the file's timestamp.
+    else
+      SaveTrackerMigration();
     return;
   }
   if (pending != time) {
@@ -1183,6 +1223,10 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "show_event_tracker", u.show_event_tracker);
   r.Choose("ui", "event_tracker_style", u.event_tracker_style, kEventTrackerStyle);
   r.Choose("ui", "event_tracker_skin", u.event_tracker_skin, kEventTrackerSkin);
+  if (LegacyTracker(file) == TrackerMigration::Style) {
+    u.event_tracker_style = EventTrackerStyle::kPhD;
+    r.Record("ui", "event_tracker_style", std::string("phd"));
+  }
   r.Choose("ui", "event_tracker_labels", u.event_tracker_labels, kEventTrackerLabels);
   r.Choose("ui", "event_tracker_pips", u.event_tracker_pips, kEventTrackerPips);
   r.Choose("ui", "event_tracker_daily_progress", u.event_tracker_daily_progress, kEventTrackerTaskProgress);

@@ -5,6 +5,9 @@
 
 #include <cstddef>
 #include <functional>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace runtime_config_fixture
 {
@@ -14,6 +17,7 @@ void               SetPrepareDeferred(bool defer);
 void               SetPrepareFailure(bool fail);
 void               SetCommitObserver(std::function<void(const toml::table&)> observer);
 void               Reset();
+const std::vector<std::pair<std::string, std::string>>& SavedSettings();
 std::size_t        CaptureCount() noexcept;
 std::size_t        PrepareCount() noexcept;
 std::size_t        CommitCount() noexcept;
