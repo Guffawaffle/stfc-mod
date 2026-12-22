@@ -46,6 +46,31 @@ int main()
   q.dirty                        = true;
   assert(q.Take(t + 800ms, rounds) == 1 && !q.Pending());
 
+  // An old bucket can arrive within a tier or across a tier boundary.
+  const auto& rally = rounds.front();
+  assert(rally.BehindInGroup({2, 4, 5800, 10000}));
+  assert(rally.BehindInGroup({1, 4, 100, 10000}));
+  assert(!rally.BehindInGroup({2, 4, 5700, 10000}));
+  assert(!rally.BehindInGroup({2, 4, 5600, 10000}));
+  assert(!rally.BehindInGroup({3, 4, 9900, 10000}));
+
+  // Only the failed row gets a second local read. No third read without a new signal.
+  q                              = {};
+  rounds[0].row.scoring_deadline = t + 1h;
+  q.Miss(rounds[0], t);
+  assert(rally.retry_progress && q.Pending());
+  assert(!q.TakeRetry(t + 249ms));
+  assert(q.TakeRetry(t + 250ms) && !q.Pending());
+  assert(!q.TakeRetry(t + 2s));
+  q.Miss(rounds[0], t);
+  q.dirty = true;
+  assert(q.Take(t + 50ms, rounds) == 1 && !q.TakeRetry(t + 250ms));
+  rounds[0].row.scoring_deadline = t + 150ms;
+  q.Miss(rounds[0], t);
+  assert(q.TakeRetry(t + 1ms));
+  q.Miss(rounds[0], t + 150ms);
+  assert(!q.Pending());
+
   Visit v;
   assert(v.Observe("map", "events", t) && v.number == 0 && v.tab == "unknown");
   assert(!v.Observe("map", "season", t) && v.SinceExit(t) == -1);

@@ -19,9 +19,30 @@ struct Queue {
   Clock::time_point next{};
   unsigned          frames = 0;
   bool              dirty  = false;
+  std::optional<Clock::time_point> retry_at;
 
   bool Pending() const
-  { return dirty || frames != 0; }
+  { return dirty || frames != 0 || retry_at.has_value(); }
+
+  // One local read after the model settles, only for rows missed by a native wake.
+  // Replacing a round drops its flag. A fresh batch supersedes outstanding retries.
+  void Miss(event_follow::Round& round, Clock::time_point now)
+  {
+    using namespace std::chrono_literals;
+    if (!round.WatchesOtherScores(now))
+      return;
+    round.retry_progress = true;
+    const auto due       = std::min(*round.row.scoring_deadline, round.expires) <= now + 300ms ? now : now + 250ms;
+    retry_at             = std::min(retry_at.value_or(due), due);
+  }
+
+  bool TakeRetry(Clock::time_point now)
+  {
+    if (!retry_at || now < *retry_at)
+      return false;
+    retry_at.reset();
+    return true;
+  }
 
   unsigned Take(Clock::time_point now, std::span<const event_follow::Round> rounds)
   {
@@ -39,6 +60,7 @@ struct Queue {
     }
     if (!frames || now < next)
       return 0;
+    retry_at.reset();
     next = now + 1s;
     return std::exchange(frames, 0u);
   }

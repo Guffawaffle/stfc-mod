@@ -805,9 +805,11 @@ void ApplyTrackedProgress(event_follow::Round& round, int64_t end, int64_t detai
   }
 }
 
+enum class FollowSource { Direct, Group };
+
 // Individual cards can start a round. Notifications and reward screens only refresh exact matches.
 bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool requested = false,
-                  const solo_leaderboard::Placement* observed = nullptr)
+                  const solo_leaderboard::Placement* observed = nullptr, FollowSource source = FollowSource::Direct)
 {
   auto& tracker = event_tracker_state;
   if (!event)
@@ -863,7 +865,12 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   const auto details_id = DetailsId(event, category);
   if (found != tracker.events.end() && found->ConflictsWith(start.value.Ticks(), details_id))
     return false;
+  const bool group = !unbound && source == FollowSource::Group;
+  if (group && found->row.end != end.value.Ticks())
+    return false;
   if (leaderboard) {
+    if (group && !joined.value)
+      return false;
     if (!unbound && (!found->row.placement || found->row.end != end.value.Ticks()))
       return false;
     const auto expires = EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value, current);
@@ -879,7 +886,11 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
       return false;
     const auto item = LeaderboardItem(event, id, start.value.Ticks(), end.value.Ticks(), *expires,
                                       unbound ? title : found->row.title, details_id, observed);
-    if (!tracker.SetRound({id, item.start, item.expires, item.Row()}))
+    if (group && (!item.placement || item.placement->score < found->row.placement->score))
+      return false;
+    event_follow::Round updated{id, item.start, item.expires, item.Row()};
+    updated.retry_progress = group && found->retry_progress;
+    if (!tracker.SetRound(std::move(updated)))
       return false;
     tracker.InvalidateRounds();
     return true;
@@ -887,17 +898,21 @@ bool UpdateFollow(EventModel* event, MilestoneCard* card = nullptr, bool request
   if (!unbound && found->row.placement)
     return false;
   const auto standing = ReadTrackedStanding(event);
-  if (!standing)
+  if (!standing || (group && (!eligible.value || found->BehindInGroup(*standing))))
     return false;
   const auto observation = TrackerObservation(event, schedule, *standing, start.value.Ticks(), end.value.Ticks(),
                                               now.value, current, found != tracker.events.end() ? &*found : nullptr);
   const auto& [progress, reward, deadlines] = observation;
   const auto expires = deadlines.VisibleUntil(reward);
+  if (group && !joined.value && reward != FinalReward::Ready && reward != FinalReward::Claimed)
+    return false;
   if (!expires || !eligible.value || (!joined.value && reward != FinalReward::Ready)) {
     tracker.Retire(id, start.value.Ticks(), end.value.Ticks(), observation);
     return false;
   }
   if (found != tracker.events.end()) {
+    if (!group)
+      found->retry_progress = false;
     ApplyTrackedProgress(*found, end.value.Ticks(), details_id, observation, *expires);
     return true;
   }
@@ -2273,27 +2288,51 @@ void RefreshMergedProgress(EventTracker& tracker, unsigned frames)
     return;
   auto       cache = event_tracker_cache::Existing();
   const auto ticks = hyperthermic_decay_binding::TryServerTicks();
-  if (!cache.manager || !ticks || ticks.value <= 0)
-    return;
+  // Zero native frames means this is the single retry, never a new wake.
+  const bool retry  = frames == 0;
+  unsigned   missed = 0;
   for (auto& round : tracker.events) {
     auto& row = round.row;
-    if (!round.WatchesOtherScores(now) || ticks.value < round.start || ticks.value >= row.end
-        || !tracker.Wants(round.id))
+    const bool pending = std::exchange(round.retry_progress, false);
+    if ((retry && !pending) || !round.WatchesOtherScores(now) || !tracker.Wants(round.id))
       continue;
-    auto* event = cache.FindRound(round.id, round.start, row.end, row.details_id, event_tracker_cache::Lookup::Details);
-    if (!event || CardTrackLabel(event, event_list::Category(event)) != row.type)
+    const auto miss = [&] {
+      ++missed;
+      if (!retry)
+        tracker.progress.Miss(round, now);
+    };
+    if (!cache.manager || !ticks || ticks.value <= 0) {
+      miss();
       continue;
+    }
+    if (ticks.value < round.start || ticks.value >= row.end)
+      continue;
+    // Only spend the fallback configuration lookup on the final attempt. FindRound
+    // still checks the native ID and both deadlines before accepting the result.
+    using event_tracker_cache::Lookup;
+    auto* event =
+        cache.FindRound(round.id, round.start, row.end, row.details_id, retry ? Lookup::Scoring : Lookup::Details);
+    if (!event || CardTrackLabel(event, event_list::Category(event)) != row.type) {
+      miss();
+      continue;
+    }
     auto*      schedule = event->Schedule();
     const auto joined   = schedule ? schedule->TryJoined() : il2cpp::CallResult<bool>{};
     const auto scoring  = event->TryScoringMilestones();
-    if (!joined || !joined.value || !scoring || scoring.value != (row.type == "AMS"))
+    if (!joined || !scoring) {
+      miss();
+      continue;
+    }
+    if (!joined.value || scoring.value != (row.type == "AMS"))
       continue;
     if (row.type == "SLB") {
       const auto place = solo_leaderboard::ReadWithLeader(event);
       ++slb;
       if (place.gap)
         ++gaps;
-      if (place.position && place.score && row.placement != place) {
+      if (!place.position || !place.score) {
+        miss();
+      } else if (row.placement != place) {
         ++slb_changed;
         row.placement = place;
         row.progress  = solo_leaderboard::Progress(place);
@@ -2302,8 +2341,10 @@ void RefreshMergedProgress(EventTracker& tracker, unsigned frames)
       continue;
     }
     const auto standing = ReadTrackedStanding(event);
-    if (!standing)
+    if (!standing) {
+      miss();
       continue;
+    }
     const auto observation =
         TrackerObservation(event, schedule, *standing, round.start, row.end, ticks.value, now, &round);
     const auto expires = observation.deadlines.VisibleUntil(observation.reward);
@@ -2315,8 +2356,9 @@ void RefreshMergedProgress(EventTracker& tracker, unsigned frames)
   }
   // A cache check is not evidence of a new score or a server request.
   if (Config::Get().diagnostics.event_milestones)
-    spdlog::info("[EventTracker] recheck frames={} ams={} ams_changed={} slb={} slb_changed={} cached_gaps={}", frames,
-                 ams, ams_changed, slb, slb_changed, gaps);
+    spdlog::info("[EventTracker] recheck frames={} ams={} ams_changed={} slb={} slb_changed={} cached_gaps={} retry={} "
+                 "missed={}",
+                 frames, ams, ams_changed, slb, slb_changed, gaps, retry, missed);
 }
 
 void EventTrackerFrame()
@@ -2328,8 +2370,11 @@ void EventTrackerFrame()
     tracker.progress = {};
     tracker.visit    = {};
   } else if (tracker.progress.Pending()) {
-    if (const auto frames = tracker.progress.Take(EventClock::now(), tracker.events))
+    const auto now = EventClock::now();
+    if (const auto frames = tracker.progress.Take(now, tracker.events))
       RefreshMergedProgress(tracker, frames);
+    else if (tracker.progress.TakeRetry(now))
+      RefreshMergedProgress(tracker, 0);
   }
   if (tracker.daily_navigation) {
     const auto result = enabled ? ScrollToDaily(*tracker.daily_navigation) : "disabled";
@@ -2481,7 +2526,7 @@ void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, Milesto
     for (int32_t i = 0; i < events->Count(); ++i) {
       auto* item = (*events)[i];
       if (item)
-        UpdateFollow(item->As<EventModel>());
+        UpdateFollow(item->As<EventModel>(), nullptr, false, nullptr, FollowSource::Group);
     }
   }
   if (!config.ui.show_event_bucket_summaries)

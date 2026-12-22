@@ -198,6 +198,15 @@ struct Round {
   std::optional<int64_t> daily_event{}; // Signed notification key, never the saved choice or the round identity.
   bool                   daily_requested = false;
   ScheduleReading        reading{};
+  bool                   retry_progress = false;
+
+  // A group can still hold the snapshot from before a direct score update. This
+  // comparison is only for group reads. Authoritative corrections may go down.
+  bool BehindInGroup(const event_milestones::Standing& incoming) const
+  {
+    return incoming.reached < row.reached
+           || (incoming.reached == row.reached && incoming.points_to_next > row.points_to_next);
+  }
 
   // Once known, a round's signed ID must survive refreshes after scoring ends.
   bool ConflictsWith(int64_t observed_start, int64_t observed_id) const
