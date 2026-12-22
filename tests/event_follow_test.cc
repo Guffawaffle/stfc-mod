@@ -244,7 +244,7 @@ static void CheckPipProgress()
   constexpr CardProgress daily_count{.daily = EventTrackerTaskProgress::kCount};
   constexpr CardProgress at_count{.at = EventTrackerTaskProgress::kCount};
   static_assert(!daily_count.SharedMode() && !at_count.SharedMode());
-  static_assert(daily_count.For(race).count && at_count.For(race).count);
+  static_assert(daily_count.For(race).count == 1 && at_count.For(race).count == 1);
   static_assert(!daily_count.For("DAILY", 1, 3, 0).count && daily_count.For("AT", 1304, 5216, 0).span == 5216);
   static_assert(!at_count.For("AT", 1304, 5216, 0).count && at_count.For("DAILY", 75, 125, 0).span == 125);
   static_assert(!at_count.For("AT", 3, 3, 0).count && at_count.For("SMS", 1, 3, 400).count == 3);
@@ -874,6 +874,27 @@ static void CheckLeaderboardComparisons()
   mismatch([](Round& r) { ++r.row.details_id; });
   mismatch([](Round& r) { r.row.placement->position = 27; });
   mismatch([](Round& r) { r.row.placement->score = 520'601; });
+
+  // The leader can score again even if our place and points stay the same. Only a new standings
+  // response supplies that new target. Neither a redraw nor switching to Count extends its life.
+  constexpr event_tracker::CardProgress bars{};
+  constexpr event_tracker::CardProgress counts{.daily = EventTrackerTaskProgress::kCount,
+                                               .at    = EventTrackerTaskProgress::kCount};
+  observe(79'400);
+  view.Update({&board, 1}, filter, now);
+  assert(bars.For(*view.rows.front().placement).span == 600'000);
+  now += 20s;
+  observe(129'400);
+  view.Update({&board, 1}, filter, now);
+  assert(view.rows.front().progress == "520,600 pts · 129,400 to #1");
+  assert(bars.For(*view.rows.front().placement).span == 650'000);
+  assert(!counts.For(*view.rows.front().placement).count);
+  view.Invalidate();
+  view.Update({&board, 1}, filter, now + 59s);
+  assert(view.rows.front().placement->gap == 129'400);
+  now += 60s;
+  view.Update({&board, 1}, filter, now);
+  assert(!bars.For(*view.rows.front().placement).count && view.rows.front().progress == "520,600 pts");
 
   observe(650);
   auto hidden                    = board;
