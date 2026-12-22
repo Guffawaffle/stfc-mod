@@ -711,6 +711,12 @@ static void CheckLeaderboardFollows()
 {
   using namespace event_follow;
   using namespace std::chrono_literals;
+  // A full score such as 1,133,496 PTS fits beside Follow on a left-aligned rank card.
+  static_assert(FitsCardFollow(330, 30, 142, true));
+  static_assert(!FitsCardFollow(330, 30, 142, false));
+  static_assert(FitsCardFollow(330, 30, 95, false));
+  static_assert(!FitsCardFollow(330, 30, 231, true) && FitsCardFollow(330, 30, 80, true));
+  static_assert(!FitsCardFollow(330, 25, 80, true) && !FitsCardFollow(330, 30, 0, true));
   const auto now = Clock::time_point{} + 1h;
   Item       board{"race", 100, true, false, "Hunt - SLB", "#26", now + 2h, Track::Leaderboard, 200};
   board.deadlines.scoring = board.expires;
@@ -766,7 +772,11 @@ static void CheckLeaderboardFollows()
   assert(rows[1].id == board.id && rows[1].group_type == "SLB" && rows[1].title == "Hunt");
   assert(rows[1].Supports(RowAction::Open, now) && rows[1].Supports(RowAction::Scoring, now));
   assert(!rows[1].Supports(RowAction::Open, board.expires) && !rows[1].SameEvent(rows[2]));
-  assert(!GroupAt(rows, 1, true).last && !GroupAt(rows, 2, true).first);
+  for (bool cards : {false, true}) {
+    assert(GroupAt(rows, 0, cards).last && GroupAt(rows, 1, cards).first);
+    assert(!GroupAt(rows, 1, cards).last && !GroupAt(rows, 2, cards).first);
+    assert(rows[2].group_type == "SLB" && GroupAt(rows, 2, cards).last);
+  }
   assert(GroupAt(std::span(rows).first(2), 1, true).timer && GroupAt(std::span(rows).subspan(2), 0, true).first);
   view.Update(rounds, grouped, now + 1h);
   assert(rows.size() == 4 && rows.back().id == later.id);

@@ -81,8 +81,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   HUD scale as the controls in those views.
   On **Events** or **Season Passes**, choose **Follow Events** or use **Follow** on an active event card.
   You can follow events with a single milestone, too.
-  Choose **SLB** rows for solo leaderboard events. They show your place and score separately from
-  milestone progress. **Slim** shows your place only. **Add All** includes leaderboards, while
+  To track a solo leaderboard inside an event group, check **Follow** beside its score or rank.
+  You can also pick the **SLB** row in **Follow Events**. **Grouped** and **Cards** give leaderboards
+  their own **SLB** tag. **Slim** shows your place only. **Add All** includes leaderboards, while
   **Add All SMS** and **Add All AMS** stay limited to milestones.
   Open the game's standings to see the points gap to the **Leader**. To compare against the player
   directly above you instead, choose **Tracker appearance → Progress → Next place**.

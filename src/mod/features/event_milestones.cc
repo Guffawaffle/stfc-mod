@@ -1081,6 +1081,30 @@ EventModel* FollowCardEvent(MilestoneCard* card, TournamentViewTabs tab)
   return start && end && now && EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value) ? event : nullptr;
 }
 
+struct FollowStrip {
+  unity::RectTransform* rect;
+  unity::TMP_FontAsset* font;
+  float                 height;
+};
+
+std::optional<FollowStrip> MeasureFollowStrip(il2cpp::Object* label, bool leaderboard)
+{
+  if (!label)
+    return {};
+  auto* rect = label->Get<"rectTransform", unity::RectTransform*>();
+  auto* font = label->Get<"font", unity::TMP_FontAsset*>();
+  if (!unity::Alive(rect) || !unity::Alive(font))
+    return {};
+  const auto width  = label->TryCall<"get_preferredWidth", float()>();
+  const auto bounds = rect->rect();
+  if (Config::Get().diagnostics.event_milestones)
+    spdlog::info("[EventTracker] strip={}x{} score_width={} slb={}", bounds.width, bounds.height,
+                 width ? width.value : -1, leaderboard);
+  if (!width || !event_follow::FitsCardFollow(bounds.width, bounds.height, width.value, leaderboard))
+    return {};
+  return FollowStrip{rect, font, bounds.height};
+}
+
 void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs tab)
 {
   auto& tracker  = event_tracker_state;
@@ -1093,11 +1117,12 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs ta
   const auto start = schedule->TryStartTime();
   if (!start || start.value.Ticks() <= 0)
     return;
-  const bool followed = tracker.Wants(id);
+  const bool followed    = tracker.Wants(id);
+  const auto eligible    = event->TryScoringMilestones();
+  const bool leaderboard = eligible && !eligible.value && solo_leaderboard::AbsoluteSolo(event);
   if (!followed) {
-    const auto joined   = schedule->TryJoined();
-    const auto eligible = event->TryScoringMilestones();
-    if (!joined || !joined.value || !eligible || (!eligible.value && !solo_leaderboard::AbsoluteSolo(event)))
+    const auto joined = schedule->TryJoined();
+    if (!joined || !joined.value || !eligible || (!eligible.value && !leaderboard))
       return;
     const auto end = schedule->TryEndTime();
     const auto now = hyperthermic_decay_binding::TryServerTicks();
@@ -1105,21 +1130,13 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs ta
         || (eligible.value && !ReadTrackedStanding(event)))
       return;
   }
-  auto* label = card->PointsText();
-  auto* rect  = label ? label->Get<"rectTransform", unity::RectTransform*>() : nullptr;
-  auto* font  = label ? label->Get<"font", unity::TMP_FontAsset*>() : nullptr;
-  if (!unity::Alive(rect) || !unity::Alive(font))
+  // Rank cards hide the progress bar. If the full points value is long, try the rank line above it.
+  auto strip = MeasureFollowStrip(leaderboard ? card->PlayerScoreText() : card->PointsText(), leaderboard);
+  if (!strip && leaderboard)
+    strip = MeasureFollowStrip(card->PlayerRankText(), true);
+  if (!strip)
     return;
-  // Leave the centered score intact. Only use the empty right end of its own strip.
-  const auto width  = label->TryCall<"get_preferredWidth", float()>();
-  const auto bounds = rect->rect();
-  if (Config::Get().diagnostics.event_milestones)
-    spdlog::info("[EventTracker] strip={}x{} score_width={}", bounds.width, bounds.height, width ? width.value : -1);
-  constexpr float control_width = 94.0f;
-  constexpr float inset         = 4.0f;
-  if (!width
-      || !(width.value > 0 && bounds.width >= width.value + 2 * (control_width + inset + 2) && bounds.height >= 26))
-    return;
+  const auto [rect, font, height] = *strip;
   const char* failure = nullptr;
   // The square in this font sits two units below the score's visual center.
   auto* toggle = CreateModCheckbox(rect, "CommunityMod_EventFollow", "Follow", font, 40, followed, failure, 2);
@@ -1136,7 +1153,7 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs ta
     root->SetActive(false);
     return;
   }
-  box->Place({1, 0.5f}, {1, 0.5f}, {1, 0.5f}, {control_width, bounds.height}, {-inset, 0});
+  box->Place({1, 0.5f}, {1, 0.5f}, {1, 0.5f}, {event_follow::kFollowWidth, height}, {-event_follow::kFollowInset, 0});
   follow_boxes.push_back({std::move(owner), std::move(control), tab, id, start.value.Ticks(), followed, enabled});
   root->SetActive(true);
   if (Config::Get().diagnostics.event_milestones)
