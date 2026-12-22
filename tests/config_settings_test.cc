@@ -167,8 +167,9 @@ bool Downloading()
 bool Checking()
 { return false; }
 void             CheckNow() {}
+static std::string_view installed_version = "1.1.9.5-guffa.9 · Release";
 std::string_view InstalledVersion()
-{ return "1.1.9.5-guffa.9 · Release"; }
+{ return installed_version; }
 std::string Status()
 { return "Update checks unavailable"; }
 std::string AvailableVersion()
@@ -474,6 +475,19 @@ int main()
     Check(DecidePrimaryUpdate(state).command == PrimaryUpdateCommand::Download,
           "eligible Windows releases offer the download execution path");
     {
+      auto local = state;
+      local.has_release = local.published = local.can_check = false;
+      local.installed = "2.13.1 · CI local";
+      local.channel   = Channel::Pre;
+      const auto preview = DecidePrimaryUpdate(local);
+      Check(preview.command == PrimaryUpdateCommand::CurrentRelease && preview.presentation.actionable()
+                && preview.presentation.value == "2.13.1 · Release or Pre",
+            "a local Windows build can download from its Pre subscription without a published offer");
+      local.channel = Channel::Release;
+      Check(DecidePrimaryUpdate(local).presentation.value == "2.13.1 · Current Release",
+            "a stable-only local download does not promise previews");
+    }
+    {
       auto wine = state;
       wine.manual_only = true;
       wine.can_download = false;
@@ -742,6 +756,11 @@ int main()
             && std::ranges::any_of(update_page->Controls<ActionSetting>(),
                                    [](const auto* row) { return row->id() == "community_mod.updates.action"; }),
         "Updates keeps its primary action and automatic checks, with one prerelease toggle when enabled");
+  const auto published_version = mod_updates::installed_version;
+  mod_updates::installed_version = "2.13.1 · CI local";
+  Check(!update_page->IsVisible(auto_update->id()), "local CI hides unavailable scheduled checks");
+  mod_updates::installed_version = published_version;
+  Check(update_page->IsVisible(auto_update->id()), "published builds retain the automatic check preference");
 #if !__APPLE__
   auto* update_channel = Find<BooleanSetting>(catalog, "ui.mod_update_channel");
   if constexpr (mod_updates::kChannelSelectionEnabled) {

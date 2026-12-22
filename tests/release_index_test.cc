@@ -89,6 +89,39 @@ int main()
 
   assert(PublishedChannel("v2.5.0") == Channel::Release);
   assert(PublishedChannel("v2.6.0-rc.10") == Channel::Pre);
+  {
+    // Local CI 2.13.1 must reach Pre while stable still points to 2.13.0.
+    constexpr auto display = "2.13.1 · CI local";
+    constexpr auto preview = LocalDownloadChannel(display, Channel::Pre);
+    constexpr auto stable  = LocalDownloadChannel(display, Channel::Release);
+    static_assert(preview == Channel::Pre && stable == Channel::Release);
+    static_assert(LocalDownloadChannel("2.13.1 · DEV local", Channel::Pre) == Channel::Release);
+    static_assert(LocalDownloadChannel("2.13.1 · CI b42.1", Channel::Pre) == Channel::Release);
+    static_assert(LocalDownloadChannel(display, Channel::Dev) == Channel::Release);
+    assert(!IdentifyRelease(display));
+    auto feed = nlohmann::json::parse(R"({"schema":1,"channels":{"release":"v2.6.2","pre":"v2.2.0-rc.1"},
+                                         "currentChannels":{"release":"v2.13.0","pre":"v2.13.1-rc.2"}})");
+    const auto selected = CheckLocalIndex(feed.dump(), "2.13.1", preview);
+    assert(selected.status == CheckStatus::Available && selected.tag == "v2.13.1-rc.2");
+    assert(PublishedChannel(selected.tag) == Channel::Pre);
+    assert(CheckLocalIndex(feed.dump(), "2.13.1", stable).status == CheckStatus::Current);
+    assert(CheckLocalIndex(feed.dump(), "2.13.2", preview).status == CheckStatus::Current);
+    assert(CheckLocalIndex(feed.dump(), "2.13.1", Channel::Dev).status == CheckStatus::Failed);
+    assert(CheckLocalIndex(feed.dump(), "2.13.1-rc.1", preview).status == CheckStatus::Failed);
+    auto& channels = feed["currentChannels"];
+    channels["release"] = "v2.13.1";
+    for (auto subscription : {stable, preview}) {
+      const auto final = CheckLocalIndex(feed.dump(), "2.13.1", subscription);
+      assert(final.status == CheckStatus::Available && final.tag == "v2.13.1");
+    }
+    channels["pre"] = "v2.14.0-rc.1";
+    assert(CheckLocalIndex(feed.dump(), "2.13.1", preview).tag == "v2.14.0-rc.1");
+    channels["pre"] = "v2.14.0-dev.1";
+    assert(CheckLocalIndex(feed.dump(), "2.13.1", preview).status == CheckStatus::Failed);
+    assert(CheckLocalIndex(feed.dump(), "2.13.1", stable).tag == "v2.13.1");
+    channels.erase("pre");
+    assert(CheckLocalIndex(feed.dump(), "2.13.1", preview).tag == "v2.13.1");
+  }
   for (const auto tag : {"v1.1.9.5-guffa.12", "v2.5.0-dev.1", "v2.5.0-ci.123.1", "v2.5.0-rc.0", "v02.5.0", ""})
     assert(!PublishedChannel(tag));
 

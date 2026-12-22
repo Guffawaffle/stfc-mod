@@ -216,4 +216,15 @@ inline CheckResult CheckIndex(std::string_view body, const InstalledRelease& ins
   return {candidate.version > installed.version ? CheckStatus::Available : CheckStatus::Current,
           std::move(candidate.tag)};
 }
+
+// A local build has no installed publication date or signed tag. Its compiled
+// base still sets the lower bound, with CI ordered before RC and final.
+inline CheckResult CheckLocalIndex(std::string_view body, std::string_view base, Channel channel)
+{
+  auto current = mod_version::Parse(base);
+  if (!current || PublishedChannel(*current) != Channel::Release || channel == Channel::Dev)
+    return {};
+  current->stage = mod_version::Stage::Ci;
+  return CheckIndex(body, InstalledRelease{Channel::Release, *current}, channel);
+}
 } // namespace mod_updates
