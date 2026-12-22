@@ -1463,7 +1463,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "event_milestones", "Log event milestones",
           ACCESS(diagnostics, event_milestones),
           Either(Owner("EventMilestones"), Either(Owner("EventBucketSummaries"), Owner("EventTracker"))),
-          Timing::Live, "Log event group summaries, milestone rewards and score updates received during play.",
+          Timing::Live, "Log event groups, rewards and score updates. With the tracker enabled, also log Events visits "
+                        "and checks of followed alliance milestones and solo leaderboards.",
           [] { spdlog::info("[Diagnostics] event_milestones={}", Config::Get().diagnostics.event_milestones); });
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "event_timers", "Log event timers",
           ACCESS(diagnostics, event_timers), Owner("EventTracker", true), Timing::Live,

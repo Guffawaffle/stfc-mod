@@ -1630,7 +1630,8 @@ int main()
   features.back().frame_ready = true;
   const auto resets = cargo_log_resets;
   for (const char* key : {"graphics.ui_scale_logging", "graphics.officer_preview_logging", "audio.trace_events",
-                          "diagnostics.cargo", "diagnostics.event_timers", "diagnostics.system_buffs"}) {
+                          "diagnostics.cargo", "diagnostics.event_milestones", "diagnostics.event_timers",
+                          "diagnostics.system_buffs"}) {
     auto* row = Find<BooleanSetting>(catalog, key);
     Check(row && registered.contains(key) && row->default_value() == false
               && row->metadata().timing == ApplyTiming::Live

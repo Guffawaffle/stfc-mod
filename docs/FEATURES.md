@@ -151,6 +151,10 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Ready to Claim** stays visible in green when a final reward is available, even outside the window.
   **Compact**, **Detailed**, **Grouped** and **Cards** keep the countdown until scoring ends. If a reward is still
   available, you see **Ready to Claim** without a timer. **Slim** always hides the timer on ready rows.
+  **Mod Settings → Diagnostics → Log event milestones** helps investigate stale progress. Turn it on before
+  reproducing the problem. With the tracker enabled, the log includes Events visits and how many followed
+  alliance milestones and solo leaderboards the tracker checked and updated. A check can reuse the same
+  cached scores. Turn logging off when finished.
   **Mod Settings → Diagnostics → Log event timers** records scoring and schedule expiry for followed
   milestone events in `community_patch.log`. Rewards can stop being claimable before the schedule expires.
   **Auto-hide completed tracked events** hides a round once the game confirms collection. It stays checked

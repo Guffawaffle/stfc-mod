@@ -180,6 +180,7 @@ arena_retry_once = false
 # Capture cargo amounts, capacity and full cargo indicators.
 cargo = false
 # Record event group summaries, milestone rewards and incoming event score updates.
+# With the tracker enabled, also log Events visits and checks of followed alliance milestones and solo leaderboards.
 event_milestones = false
 # Log scoring end, schedule expiry and the selected countdown for followed milestone events, including ticketed events.
 event_timers = false

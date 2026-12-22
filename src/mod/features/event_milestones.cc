@@ -9,6 +9,7 @@
 #include "embedded_mj_hat.h"
 #include "features/checkbox.h"
 #include "features/event_follow_menu.h"
+#include "features/event_refresh.h"
 #include "features/event_tracker_hud.h"
 #include "features/event_tracker_startup.h"
 #include "features/features.h"
@@ -538,7 +539,8 @@ struct EventTracker {
   bool                             showing            = false;
   bool                             hidden_by_shortcut = false;
   bool                             round_expired      = false;
-  bool                             progress_pending   = false;
+  event_refresh::Queue             progress;
+  event_refresh::Visit             visit;
 
   bool OnHud()
   {
@@ -1543,7 +1545,8 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
 }
 
 struct EventsTab {
-  TournamentViewTabs            tab = TournamentViewTabs::Unavailable;
+  TournamentViewTabs            tab         = TournamentViewTabs::Unavailable;
+  TournamentViewTabs            visible_tab = TournamentViewTabs::Unavailable;
   std::vector<il2cpp::GcHandle> sources;
   il2cpp::GcHandle              canvas;
   event_follow::Menu            menu;
@@ -1586,6 +1589,7 @@ struct EventsTab {
   {
     using event_follow::Action;
     using event_follow::Click;
+    visible_tab = TournamentViewTabs::Unavailable;
     if (sources.empty() && !canvas)
       return;
     auto* owner = canvas.Get<CanvasController>();
@@ -1599,6 +1603,7 @@ struct EventsTab {
       auto* context = owner->Get<"Context", ServerManagedReference*>();
       if (sources.empty() || !context || event_list::RootTab(context->As<TournamentShopContext>()) != tab)
         return Clear();
+      visible_tab = tab;
       if (!menu.Exists())
         return Clear();
       expanded = menu.Expanded();
@@ -1632,6 +1637,7 @@ struct EventsTab {
       auto* view = CanvasController::Of(card);
       if (!unity::Alive(view) || !view->Visible() || (owner && view != owner))
         continue;
+      visible_tab = tab;
       if (!owner && !canvas) {
         auto* label     = card->EventsBucket() ? card->EventCountText() : card->PointsText();
         auto* font      = label ? label->Get<"font", unity::TMP_FontAsset*>() : nullptr;
@@ -2220,10 +2226,45 @@ void LogEventTimers(EventTracker& tracker, EventClock::time_point now)
       });
 }
 
+// Use the section and visible owner already checked by OnHud and EventsTab::Frame.
+// A bound tile (or the last cached tab) alone is not evidence of a visit.
+std::string_view TrackerScreen(const EventTracker& tracker)
+{
+  if (tracker.next_foreground == EventClock::time_point{} || tracker.foreground.group == UiScaleGroup::None)
+    return "unknown";
+  switch (static_cast<SectionID>(tracker.foreground.section)) {
+    case SectionID::Tournament_Group_Selection:
+      return "hub";
+    case SectionID::Tournament_Selection:
+      return "selection";
+    case SectionID::Tournament_Detail:
+    case SectionID::Tournament_Detail_ServerClash:
+      return "detail";
+    case SectionID::Tournament_Leaderboard:
+      return "leaderboard";
+    case SectionID::Tournament_Store_Bucket_Content:
+      return "event_store";
+    default:
+      return tracker.foreground.group == UiScaleGroup::Hud ? "map" : "other";
+  }
+}
+
+void ObserveTrackerVisit(EventTracker& tracker, EventClock::time_point now)
+{
+  const auto tab   = events_tab.visible_tab == TournamentViewTabs::Events       ? "events"
+                     : events_tab.visible_tab == TournamentViewTabs::BattlePass ? "season"
+                                                                                : "unknown";
+  auto&      visit = tracker.visit;
+  if (visit.Observe(TrackerScreen(tracker), tab, now))
+    spdlog::info("[EventTracker] view={} tab={} visit={} since_exit_ms={}", visit.screen, visit.tab, visit.number,
+                 visit.SinceExit(now));
+}
+
 // One update can merge hundreds of models. Wait for the game to finish the batch and populate
 // its participant cache, then look up only the followed AMS and SLB rounds by their native IDs.
-void RefreshMergedProgress(EventTracker& tracker)
+void RefreshMergedProgress(EventTracker& tracker, unsigned frames)
 {
+  unsigned   ams = 0, slb = 0, ams_changed = 0, slb_changed = 0, gaps = 0;
   const auto now = EventClock::now();
   if (std::ranges::none_of(tracker.events, [now](const auto& round) { return round.WatchesOtherScores(now); }))
     return;
@@ -2246,7 +2287,11 @@ void RefreshMergedProgress(EventTracker& tracker)
       continue;
     if (row.type == "SLB") {
       const auto place = solo_leaderboard::ReadWithLeader(event);
+      ++slb;
+      if (place.gap)
+        ++gaps;
       if (place.position && place.score && row.placement != place) {
+        ++slb_changed;
         row.placement = place;
         row.progress  = solo_leaderboard::Progress(place);
         tracker.map.Invalidate();
@@ -2259,9 +2304,16 @@ void RefreshMergedProgress(EventTracker& tracker)
     const auto observation =
         TrackerObservation(event, schedule, *standing, round.start, row.end, ticks.value, now, &round);
     const auto expires = observation.deadlines.VisibleUntil(observation.reward);
-    if (expires && observation.ChangesProgress(row))
+    ++ams;
+    if (expires && observation.ChangesProgress(row)) {
+      ++ams_changed;
       ApplyTrackedProgress(round, row.end, row.details_id, observation, *expires);
+    }
   }
+  // A cache check is not evidence of a new score or a server request.
+  if (Config::Get().diagnostics.event_milestones)
+    spdlog::info("[EventTracker] recheck frames={} ams={} ams_changed={} slb={} slb_changed={} cached_gaps={}", frames,
+                 ams, ams_changed, slb, slb_changed, gaps);
 }
 
 void EventTrackerFrame()
@@ -2269,8 +2321,13 @@ void EventTrackerFrame()
   auto& tracker = event_tracker_state;
   tracker.ObserveSave();
   const bool enabled = Config::Get().ui.show_event_tracker;
-  if (std::exchange(tracker.progress_pending, false) && enabled)
-    RefreshMergedProgress(tracker);
+  if (!enabled || tracker.events.empty()) {
+    tracker.progress = {};
+    tracker.visit    = {};
+  } else if (tracker.progress.Pending()) {
+    if (const auto frames = tracker.progress.Take(EventClock::now(), tracker.events))
+      RefreshMergedProgress(tracker, frames);
+  }
   if (tracker.daily_navigation) {
     const auto result = enabled ? ScrollToDaily(*tracker.daily_navigation) : "disabled";
     if (result != "pending") {
@@ -2324,7 +2381,13 @@ void EventTrackerFrame()
     return tracker.Hide();
   const auto& ui = Config::Get().ui;
   tracker.map.Update(tracker.events, TrackerFilter(ui), now);
-  if (tracker.map.rows.empty() || !(auto_task ? task_hud : tracker.OnHud()))
+  const bool observe = !tracker.events.empty() && Config::Get().diagnostics.event_milestones;
+  const bool on_hud  = auto_task ? task_hud : ((!tracker.map.rows.empty() || observe) && tracker.OnHud());
+  if (observe)
+    ObserveTrackerVisit(tracker, now);
+  else if (!tracker.visit.screen.empty())
+    tracker.visit = {};
+  if (tracker.map.rows.empty() || !on_hud)
     return tracker.Hide();
   // Hide only the panel. Keep the same page and continue receiving score and claim updates.
   if (tracker.hidden_by_shortcut)
@@ -2377,7 +2440,8 @@ void ResetEventTracker()
   event_tracker_state.showing            = false;
   event_tracker_state.hidden_by_shortcut = false;
   event_tracker_state.round_expired      = false;
-  event_tracker_state.progress_pending   = false;
+  event_tracker_state.progress           = {};
+  event_tracker_state.visit              = {};
 }
 
 void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, MilestoneCard* _this)
@@ -2442,7 +2506,7 @@ void EventModel_MergeVolatileStateFrom_Hook(auto original, EventModel* _this, Ev
 {
   original(_this, incoming);
   if (incoming && std::this_thread::get_id() == milestone_game_thread && !ModSessionSuspended())
-    event_tracker_state.progress_pending = true;
+    event_tracker_state.progress.dirty = true;
 }
 
 // A full standings response can supersede the cached leader, even before Follow is checked.
@@ -2480,8 +2544,11 @@ void EventModel_MergeFrom_Hook(auto original, EventModel* _this, int64_t allianc
   if (!expires)
     return;
   const auto local = solo_leaderboard::ReadWithLeader(event);
-  tracker.map.ObserveStandings(id, start.value.Ticks(), end.value.Ticks(), ranking_id, local,
-                               solo_leaderboard::ReadGaps(event, ranks, source, local), current, *expires);
+  const auto gaps  = solo_leaderboard::ReadGaps(event, ranks, source, local);
+  tracker.map.ObserveStandings(id, start.value.Ticks(), end.value.Ticks(), ranking_id, local, gaps, current, *expires);
+  if (Config::Get().diagnostics.event_milestones && tracker.Wants(id))
+    spdlog::info("[EventTracker] standings slb=true cached_gap={} response_gap={}", local.gap.has_value(),
+                 gaps.leader.has_value());
 }
 
 // The client batches notifications on its own tick. Never refresh an event or retain a managed model here.
