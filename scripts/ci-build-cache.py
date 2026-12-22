@@ -94,7 +94,7 @@ def report(env):
           and before.isdecimal() and int(before) > 0):
         # actions/cache reports "false" on fallback and leaves cache-hit empty on a miss.
         # A cold build that's too large must not force every subsequent push cold.
-        decision = "Over limit, requesting a fresh Zig cache on the next push"
+        decision = "Over limit"
         outputs["refresh"] = "true"
     else:
         decision = "Over limit, keeping the previous archive"
@@ -106,14 +106,16 @@ if __name__ == "__main__":
     if (os.environ.get("RUNNER_OS") in ("Windows", "Linux") and not os.environ.get("CACHE_LIMIT_MIB")
             and os.environ.get("CACHE_PROFILES") != "true" and (cpu := native_cpu())):
         message += " " + cpu
-    print(message)
     if outputs.get("refresh"):
         try:
             with Path(".zig-cache-refresh").open("x", encoding="ascii") as marker:
                 marker.write("refresh\n")
         except OSError:
-            print("Unable to create the Zig refresh marker. Keeping the previous archive.")
+            message += " Unable to create the Zig refresh marker. Keeping the previous archive."
             del outputs["refresh"]
+        else:
+            message += " Requesting a fresh Zig cache on the next push."
+    print(message)
     if outputs:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             for key, value in outputs.items():

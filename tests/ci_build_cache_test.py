@@ -5,12 +5,14 @@ import json
 import os
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 
-API = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/ci-build-cache.py"))
+CACHE_SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ci-build-cache.py"
+API = runpy.run_path(str(CACHE_SCRIPT))
 RETENTION = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/retain-zig-caches.py"))
 report = API["report"]
 MIB = API["MIB"]
@@ -109,6 +111,23 @@ class CacheTest(unittest.TestCase):
         self.assertIn("exact hit", report(dict(env, CACHE_EXACT="true"))[0])
         env.update(GITHUB_EVENT_NAME="push", CACHE_START_BYTES="0", CACHE_LIMIT_MIB="1")
         self.assertEqual(report(env)[1], {"within_limit": "true"})
+
+    def test_refresh_marker_collision_preserves_file_and_reports_failure(self):
+        self.path.mkdir()
+        (self.path / "large").write_bytes(b"x" * (MIB + 1))
+        marker = self.root / ".zig-cache-refresh"
+        marker.write_text("existing")
+        summary, output = self.root / "summary", self.root / "output"
+        output.touch()
+        env = dict(os.environ, **self.env, CACHE_LIMIT_MIB="1", CACHE_START_BYTES="42", CACHE_EXACT="false",
+                   CACHE_PROFILES="false", GITHUB_EVENT_NAME="push", GITHUB_OUTPUT=str(output),
+                   GITHUB_STEP_SUMMARY=str(summary))
+        log = subprocess.check_output([sys.executable, "-I", str(CACHE_SCRIPT)], cwd=self.root, env=env, text=True)
+        self.assertEqual(marker.read_text(), "existing")
+        self.assertEqual(output.read_text(), "")
+        self.assertEqual(summary.read_text(), log)
+        self.assertIn("Unable to create", log)
+        self.assertNotIn("requesting", log.lower())
 
     def test_links_cannot_expand_measurement_outside_cache(self):
         external = self.root / "outside"
