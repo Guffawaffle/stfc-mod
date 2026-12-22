@@ -843,13 +843,15 @@ prepared_fresh prepare_fresh_hook(uintptr_t address, Arch arch,
       result.error = detour_error::kControlFlowEnforced;
       return result;
     }
-    // The source bytes start with the original prologue even when the
-    // target is hooked now (original_prefix), which is what removal puts back.
-    anchor->saved_bytes.assign(source.source_bytes.begin(),
-                               source.source_bytes.begin() +
-                                   static_cast<std::ptrdiff_t>(landing.size()));
+    // A rollback can relink this anchor after the preparation snapshot is
+    // gone. Keep the proof through the resume instruction it depends on.
     anchor->landing = landing;
     anchor->required = required;
+    if (!anchor->save_source(source, trampoline.continuation_bytes)) {
+      result.error = detour_error::kDecodeFailed;
+      result.reason = "missing_landing_snapshot";
+      return result;
+    }
     anchor->relocation_offsets = std::move(trampoline.relocation_offsets);
     result.error = detour_error::kOk;
     result.anchor = std::move(anchor);
@@ -986,8 +988,8 @@ detour_error unhook_target(safe_patch_session &patch, hook_anchor &anchor) {
                           true)) {
     return detour_error::kSuspensionUnavailable;
   }
-  if (!patch_target_bytes(anchor.target, anchor.saved_bytes.data(),
-                          anchor.saved_bytes.size())) {
+  const auto saved = anchor.saved_landing();
+  if (!patch_target_bytes(anchor.target, saved.data(), saved.size())) {
     return detour_error::kProtectionFailed;
   }
   anchor.hooked = false;
@@ -1573,7 +1575,7 @@ detour_error commit(std::span<hook_step> steps, transaction_failure *failure) {
     }
     std::span<const uint8_t> prefix;
     if (stacked) {
-      prefix = hooked.anchor->saved_bytes;
+      prefix = hooked.anchor->saved_landing();
     }
     auto resources = std::make_unique<prepared_install>();
     // A first hook on the target writes it, and is built here because the

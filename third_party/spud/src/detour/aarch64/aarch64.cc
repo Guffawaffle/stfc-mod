@@ -92,7 +92,7 @@ constexpr uint32_t kBrX16 = br_word(16);
 // ldr x<reg>, <literal_words * 4>; br x<reg>: the absolute jump used when a
 // direct B cannot reach. Callers normally use the intra-procedure-call
 // registers x16 and x17, whose BR is accepted by a BTI c landing pad. The
-// trampoline return can also use x0 when the continuation overwrites it.
+// trampoline return can also use a register the continuation overwrites.
 constexpr std::array<uint32_t, 2> absolute_jump(unsigned reg,
                                                 unsigned literal_words) {
   return {kLdrLiteral | (literal_words << 5) | reg, br_word(reg)};
@@ -599,6 +599,40 @@ bool continuation_overwrites_x0(uintptr_t address,
     }
   }
   return false;
+}
+
+// X8 can carry an indirect result pointer. Only borrow it on the return
+// path when the captured instructions overwrite it before any use. A byte
+// load into W8 defines all of X8. Recognize at most seven setup words and
+// the ADRP / LDRB pair, with no control transfer or other memory access
+// except saves of frame registers. Return the number of bytes relied on.
+size_t continuation_overwrites_x8(uintptr_t address,
+                                 const relocation_info &source) {
+  for (size_t i = 0; i < 8; ++i, address += 4) {
+    const auto bytes = source.snapshot(address, 4);
+    if (bytes.empty())
+      return 0;
+    const uint32_t word = word_at(bytes.data());
+    const unsigned rd = word & 31u;
+    if (classify(word) == pc_form::adrp && (rd == 20 || rd == 21)) {
+      // LDRB W8, [Xd, #imm12], unsigned offset without writeback.
+      const auto load = source.snapshot(address, 8);
+      if (load.empty() ||
+          (word_at(load.data() + 4) & 0xFFC003FFu) != (0x39400008u | (rd << 5)))
+        return 0;
+      return (i + 2) * 4;
+    }
+    // STP Xt, Xt2, [SP, #imm] (offset only); check both sources.
+    const unsigned rt2 = (word >> 10) & 31u;
+    if ((word & 0xFFC003E0u) == 0xA90003E0u && rd >= 19 && rd <= 30 &&
+        rt2 >= 19 && rt2 <= 30)
+      continue;
+    if ((word & 0xFFC003FFu) != 0x910003FDu && // ADD X29, SP, #imm
+        word != 0xAA0003F3u &&                 // MOV X19, X0
+        word != 0xAA0103F4u)                   // MOV X20, X1
+      return 0;
+  }
+  return 0;
 }
 } // namespace
 
@@ -1158,6 +1192,7 @@ trampoline_buffer create_trampoline(uintptr_t at, uintptr_t return_address,
   // landing pad, which the indirect fallback cannot. A BL veneer needs no
   // liveness proof: AAPCS64 lets veneers clobber IP0 and IP1 on the way to
   // any call target.
+  size_t continuation_bytes = 0;
   auto emit_jump = [&](uintptr_t to, bool unreachable = false,
                        bool call = false, bool continuation = false) {
     uint32_t b = kB;
@@ -1168,12 +1203,18 @@ trampoline_buffer create_trampoline(uintptr_t at, uintptr_t return_address,
       if (!sizing_only && !unreachable && !call && !scratch_dead(to, reg)) {
         reg = 17;
         if (!scratch_dead(to, reg)) {
-          // BR through X0 has different BTI landing requirements than BR
-          // through IP0/IP1. Keep the alternate form off guarded pages.
-          if (!continuation || bti_guarded_page(to) || !continuation_overwrites_x0(to, relocations)) {
+          // BR through X0 or X8 has different BTI landing requirements
+          // than BR through IP0/IP1. Never use either for a veneer.
+          if (!continuation || bti_guarded_page(to))
             return false;
+          if (continuation_overwrites_x0(to, relocations)) {
+            reg = 0;
+          } else {
+            continuation_bytes = continuation_overwrites_x8(to, relocations);
+            if (continuation_bytes == 0)
+              return false;
+            reg = 8;
           }
-          reg = 0;
         }
       }
       if (!sizing_only && !unreachable && bti_guarded_page(to)) {
@@ -1264,8 +1305,10 @@ trampoline_buffer create_trampoline(uintptr_t at, uintptr_t return_address,
 
   std::vector<uint8_t> bytes(out.size() * 4);
   std::memcpy(bytes.data(), out.data(), bytes.size());
-  return {0, std::move(bytes), std::move(offsets), std::move(ranges),
-          std::move(stack)};
+  trampoline_buffer result{0, std::move(bytes), std::move(offsets),
+                           std::move(ranges), std::move(stack)};
+  result.continuation_bytes = continuation_bytes;
+  return result;
 }
 
 uintptr_t maybe_resolve_jump(uintptr_t address) {
