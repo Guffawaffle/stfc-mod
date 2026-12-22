@@ -85,13 +85,13 @@ event_tracker::Hud::PanelSprites event_tracker::Hud::PanelArtwork(bool border) c
   const bool   rounded = style_ == Style::kCards && rounded_;
   static auto& cache   = *new std::map<std::tuple<EventTrackerSkin, Style, bool, bool>, TrackerArt<3>>;
   auto&        art     = cache[{skin_, style_, border, rounded}];
-  if (PhDBand()) {
+  if (PhD()) {
     constexpr std::array<unity::Rect, 3> layers{{
         {kPhDBaseX, 1, 1, kPhDGlow},
         {kPhDGlowX, 1, kPhDBody, kPhDGlow},
         {kPhDEdgeX, 1, 1, kPhDGlow},
     }};
-    return art.Load(kPhDArtWidth, kPhDArtHeight, layers, [=] { return PhDPanelPixels(border); });
+    return art.Load(kPhDArtWidth, kPhDArtHeight, layers, [=, this] { return PhDPanelPixels(skin_, border); });
   }
   constexpr std::array<unity::Rect, 3> areas{{
       {0, 0, kPanelPixels, kCardCap},
@@ -104,13 +104,19 @@ event_tracker::Hud::PanelSprites event_tracker::Hud::PanelArtwork(bool border) c
 
 unity::Sprite* event_tracker::Hud::TabSprite(bool urgent) const
 {
+  if (PhD()) {
+    static auto& frames = *new std::map<EventTrackerSkin, TrackerArt<1>>;
+    return frames[skin_].Load(kPhDWidth, kPhDElbow, {{{0, 0, kPhDWidth, kPhDElbow}}},
+                              [this] { return PhDFramePixels(skin_); })[0];
+  }
   static auto& cache = *new std::map<std::tuple<EventTrackerStrip, bool, bool, bool>, TrackerArt<1>>;
-  const auto   width = PhDBand() ? kPhDWidth : TabWidth(strip_);
-  auto&        art   = cache[{strip_, rounded_, PhDBand(), urgent}];
+  const auto   width = TabWidth(strip_);
+  auto&        art   = cache[{strip_, rounded_, GreenBand(), urgent}];
   return art.Load(width, int(kCardClock), {{{0, 0, float(width), kCardClock}}}, [&] {
-    if (!PhDBand())
+    if (!GreenBand())
       return TabPixels(strip_, rounded_);
-    return PhDBandPixels(urgent);
+    return GreenBandPixels(rounded_, colors_.description, colors_.border,
+                           urgent ? colors_.urgent : colors_.description);
   })[0];
 }
 

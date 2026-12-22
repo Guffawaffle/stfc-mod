@@ -132,6 +132,70 @@ static void CheckRowShortcuts()
   assert(!row.Supports(Scoring, now));
 }
 
+static void CheckPhD()
+{
+  using namespace event_tracker;
+  constexpr auto phd   = EventTrackerStyle::kPhD;
+  constexpr auto green = EventTrackerSkin::kGreen;
+  constexpr auto band  = EventTrackerStrip::kBand;
+  constexpr auto tag   = ArrangeGroupTag(EventTrackerLabels::kStripe, phd);
+  constexpr auto close = [](float a, float b) { return std::abs(a - b) < .001f; };
+  static_assert(IsCardStyle(phd) && IsGrouped(phd) && !IsCardStyle(EventTrackerStyle::kGrouped));
+  static_assert(PageSize(phd, 3, 3, 230, 3) == 2);
+  static_assert(PageSize(EventTrackerStyle::kCards, 3, 3, 230, 3) == 3);
+  const auto pixels = PhDFramePixels(green);
+  const auto panel  = PhDPanelPixels(green, true);
+  for (auto skin : {EventTrackerSkin::kDefault, EventTrackerSkin::kMjHat, green}) {
+    const auto palette = PhDColors(skin);
+    const auto frame   = PhDFramePixels(skin);
+    const auto art     = PhDPanelPixels(skin, true);
+    assert((frame == pixels) == (skin == green) && (art == panel) == (skin == green));
+    assert(frame[4 * kPhDRunStart] == (palette.bar >> 16));
+    for (size_t i = 3; i < frame.size(); i += 4)
+      assert(frame[i] == pixels[i]);
+    for (size_t i = 3; i < art.size(); i += 4)
+      assert(art[i] == panel[i]);
+  }
+  assert(pixels.size() == kPhDWidth * kPhDElbow * 4);
+  const auto alpha = [&](int col, int row) { return pixels[4 * (row * kPhDWidth + col) + 3]; };
+  assert(!alpha(0, 0) && alpha(18, 0) == 255 && alpha(kPhDRunStart, 0) == 255 && !alpha(kPhDRunStart + 1, 0));
+  assert(alpha(3, 33) == 255 && !alpha(4, 33) && alpha(6, 19) == 255 && !alpha(13, 20));
+  assert(!alpha(394, 9) && alpha(395, 9) == 255 && alpha(403, 9) > 245 && !alpha(403, 0));
+  for (bool wrap : {false, true}) {
+    const auto row   = Arrange(phd, wrap, false, 0, true, kPipWidth, band);
+    const auto plain = Arrange(phd, wrap, true, 0, false, kPipWidth, band);
+    const auto rail  = TypeRail(row, true, true, true, green, band, false, {}, phd);
+    const auto split = TypeRail(plain, true, true, true, green, band, true, {}, phd);
+    assert(tag.edge.x == 0 && rail.x == 0 && close(rail.y, 29 * kPhDScale));
+    assert(close(split.y + split.height, plain.height - 4 * kPhDScale));
+    assert(close(row.title.x, 69 * kPhDScale) && row.title.x == row.count.x);
+    assert(row.points.x + row.points.width < kPhDBody && row.title.width == plain.title.width);
+    assert(LeaderboardRank(row.count, phd).x > rail.width);
+    assert(close(row.height - plain.height, ClockSpace(phd)));
+    assert(close(row.height, row.timer.y + kPhDClock + kPhDGap));
+    const auto full = ArrangePhDBand(row.timer, 60, 86400);
+    const auto half = ArrangePhDBand(row.timer, 60, 43200);
+    const auto last = ArrangePhDBand(row.timer, 60, 1);
+    assert(close(full.frame.y - rail.y - rail.height, 4 * kPhDScale));
+    assert(close(full.time.x + full.time.width, kPhDBody));
+    assert(close(full.frame.width - kPhDBody, (4 + 9) * kPhDScale));
+    assert(close(full.frame.width, kPhDWidth * kPhDScale));
+    assert(full.frame.width < kPhDBody + kDrawerInset);
+    assert(close(full.frame.y + full.frame.height, row.timer.y + row.timer.height));
+    assert(!full.marker.width && !full.used.width && full.remaining.width > 0);
+    assert(ArrangePhDBand(row.timer, 60, 150000).remaining.width == full.remaining.width);
+    assert(ArrangePhDBand(row.timer, 60, 86399).marker.width > 0);
+    assert(close(half.marker.width, full.remaining.width * .025f) && close(half.used.width, half.remaining.width));
+    assert(last.marker.x < half.marker.x && last.remaining.width > 0);
+    assert(close(last.used.x + last.used.width + 4 * kPhDScale, last.time.x));
+    assert(close(last.time.x + last.time.width, kPhDBody));
+    assert(ArrangePhDBand(row.timer, 44, 1).time.x > last.time.x);
+    assert(!ArrangePhDBand(plain.timer, 60, 60).remaining.width);
+    const auto expired = ArrangePhDBand(row.timer, 60, 0);
+    assert(!expired.time.width && !expired.frame.width && !expired.used.width && !expired.marker.width);
+  }
+}
+
 static void CheckTrackerBackground()
 {
   using namespace event_tracker;
@@ -160,27 +224,30 @@ static void CheckTrackerBackground()
     }
     assert(alpha(0, int(kCardClock) / 2) == 255);
     assert(alpha(0, 0) == (rounded ? 0 : 255) && alpha(0, int(kCardClock) - 1) == alpha(0, 0));
-  }
-  for (bool urgent : {false, true}) {
-    const auto art = PhDBandPixels(urgent);
-    assert(art.size() == kPhDWidth * int(kCardClock) * 4);
-    for (int y = 0; y < int(kCardClock); ++y) {
-      const auto at = [&](int x, int channel) { return art[(y * kPhDWidth + x) * 4 + channel]; };
-      for (int x = 0; x < kPhDGap; ++x) {
-        assert(!at(kCardCap + x, 3));
-        assert(!at(kPhDClockX - kPhDGap + x, 3));
-        assert(!at(kPhDClockX + kCardTabWidth + x, 3));
+
+    constexpr auto  edge = ArrangeGroupTag(EventTrackerLabels::kStripe).edge;
+    constexpr Color sage{0.576f, 0.737f, 0.627f, 1}, amber{1, 0.761f, 0.4f, 1};
+    for (auto clock : {sage, amber}) {
+      const auto art = GreenBandPixels(rounded, sage, frame, clock);
+      for (int y = 0; y < int(kCardClock); ++y) {
+        const auto at      = [&](int x, int channel) { return art[(y * kPanelPixels + x) * 4 + channel]; };
+        const bool painted = y >= kGreenBandInset && y < kGreenBandInset + kTimerFontSize;
+        for (int x = int(edge.x); x < edge.x + edge.width; ++x)
+          assert(!at(x, 3));
+        // The rounded cap has antialiased coverage at its outermost rows.
+        assert((at(int(edge.x) - 1, 3) > 0) == painted);
+        assert(at(int(edge.x + edge.width), 3) == (painted ? 255 : 0));
+        for (int x = kGreenClockX; x < kGreenClockX + kCardTabWidth; ++x) {
+          assert(at(x, 3) == at(kPanelPixels / 2, 3));
+          assert(at(x, 3) == (painted ? 255 : 0));
+          if (painted)
+            assert(at(x, 0) == PixelByte(clock.r) && at(x, 1) == PixelByte(clock.g));
+        }
       }
-      assert(at(kPhDInset, 3) == 255 && at(kPhDClockX - kPhDGap - 1, 3) == 255);
-      assert(at(kPhDClockX, 0) == (urgent ? 255 : 0x93));
-      assert(at(kPhDClockX + kCardTabWidth - 1, 3) == 255);
-      assert(at(kPhDWidth - kCardCap, 0) == 255 && at(kPhDWidth - kCardCap, 1) == 0x99);
     }
-    const int center = (kPhDInset + kPhDClockX - kPhDGap) / 2;
-    assert(art[4 * center] == 0x46 && art[4 * ((int(kCardClock) - 1) * kPhDWidth + center)] == 0x52);
   }
   for (bool border : {false, true}) {
-    const auto art = PhDPanelPixels(border);
+    const auto art = PhDPanelPixels(EventTrackerSkin::kGreen, border);
     assert(art.size() == kPhDArtWidth * kPhDArtHeight * 4);
     const auto alpha = [&](int x, int y) { return art[4 * ((y + 1) * kPhDArtWidth + x) + 3]; };
     assert(alpha(kPhDBaseX, 0) == PixelByte(.92f) && alpha(kPhDBaseX, kPhDGlow - 1) == PixelByte(.66f));
@@ -440,24 +507,18 @@ static void CheckTrackerLayouts(int32_t daily_target)
           assert(body.x == wide.timer.x + wide.timer.width + kBandGap && body.x + body.width == kWidth - kBandInset);
           assert(body.y == tab.y && body.height == tab.height);
           assert(!CardRule(plain.timer, band).width && !CardTab(plain.timer, band).width);
-          constexpr auto phd     = EventTrackerSkin::kPhD;
-          const auto     between = TypeRail(plain, true, true, true, phd, band, true);
-          const auto     final   = TypeRail(wide, true, true, true, phd, band);
-          const auto     slot    = PhDBandClock(wide.timer);
-          const auto     label   = PhDBandLabel(wide.timer);
-          constexpr auto tag     = ArrangeGroupTag(EventTrackerLabels::kStripe, true);
-          assert(tag.edge.x == kPhDInset && tag.edge.width == 4 && tag.edge.height == 25);
-          assert(tag.fill.x == tag.edge.x + tag.edge.width && tag.fill.width == 58);
-          assert(between.y - (tag.edge.y + tag.edge.height) == kPhDGap);
-          assert(plain.height - (between.y + between.height) == kPhDGap);
-          assert(slot.y - (final.y + final.height) == kPhDGap && final.x == tag.edge.x);
-          assert(slot.width == kPhDWidth && label.x == kPhDClockX);
+          constexpr auto green   = EventTrackerSkin::kGreen;
+          const auto     between = TypeRail(plain, true, true, true, green, band, true);
+          const auto     final   = TypeRail(wide, true, true, true, green, band);
+          const auto     slot    = GreenBandClock(wide.timer);
+          const auto     label   = GreenBandLabel(wide.timer);
+          assert(between.y - (stripe.edge.y + stripe.edge.height) == kBandGap);
+          assert(plain.height + stripe.edge.y - (between.y + between.height) == kBandGap);
+          assert(slot.y - (final.y + final.height) == kBandGap);
+          assert(slot.x == label.x && slot.width == label.width);
           assert(slot.y + slot.height / 2 == label.y + label.height / 2);
-          assert(TypeRail(plain, false, true, true, phd, band).height == plain.height - kPhDGap);
-          const auto layout_l = Arrange(style, wrap, ready, 0, true, 60, band, true);
-          assert(layout_l.title.x - final.x == 69 && layout_l.title.x == layout_l.count.x);
-          assert(layout_l.points.x + layout_l.points.width < kPhDWidth - kPhDInset);
-          assert(!PhDBandLabel(plain.timer).height && !PhDBandClock(plain.timer).height);
+          assert(TypeRail(plain, false, true, true, green, band).height == plain.height - 6);
+          assert(!GreenBandLabel(plain.timer).height && !GreenBandClock(plain.timer).height);
           assert(CardTab(layout.timer, EventTrackerStrip::kLine).width == layout.timer.width);
           const auto rail = TypeRail(layout, false, true, true);
           assert(rail.x == layout.type.x && rail.y + rail.height < layout.timer.y);
@@ -815,10 +876,10 @@ static void CheckLeaderboardFollows()
       for (size_t index : {1u, 2u}) {
         const auto group = GroupAt(rows, index, true);
         const auto cells = event_tracker::Arrange(EventTrackerStyle::kCards, wrap, false, 0, group.timer, 60);
-        const auto rank  = event_tracker::LeaderboardRank(cells.count, labels == EventTrackerLabels::kStripe);
+        const auto rank  = event_tracker::LeaderboardRank(cells.count);
         const auto rail =
             event_tracker::TypeRail(cells, group.first, group.last, labels == EventTrackerLabels::kStripe,
-                                    EventTrackerSkin::kPhD, EventTrackerStrip::kBand, false, rows[index].type);
+                                    EventTrackerSkin::kGreen, EventTrackerStrip::kBand, false, rows[index].type);
         assert(rail.width > 0 && rail.x + rail.width <= rank.x);
       }
     }
@@ -1268,6 +1329,7 @@ int main()
 {
   CheckGroupedTracker();
   CheckTrackerBackground();
+  CheckPhD();
   CheckPipProgress();
   CheckProportionalPips();
   CheckEventTimers();

@@ -170,20 +170,31 @@ int main()
     TrackerControls controls;
     auto&           draft = *appearance.tracker;
     draft.style           = EventTrackerStyle::kGrouped;
-    draft.skin            = EventTrackerSkin::kPhD;
+    draft.skin            = EventTrackerSkin::kGreen;
     Check(controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kCards
               && draft.pips == EventTrackerPips::kEqual,
           "Cards is one step from Grouped and starts with equal pips");
     using Tab = TrackerControls::Tab;
-    Check(!TrackerControls::Visible(draft, Tab::Layout) && !draft.HasArtwork() && controls.tab == Tab::Progress,
-          "PhD Cards opens on Progress and hides fixed layout and artwork");
+    Check(TrackerControls::Visible(draft, Tab::Layout) && !draft.HasArtwork() && controls.tab == Tab::Layout,
+          "Green Cards opens on Layout with the regular controls");
     auto labels  = draft.labels;
     auto strip   = draft.strip;
     bool rounded = draft.rounded;
-    event_tracker::ApplyCardDesign(draft.style, draft.skin, labels, strip, rounded);
+    event_tracker::ApplyCardDesign(draft.style, labels, strip, rounded);
+    Check(labels == EventTrackerLabels::kText && strip == EventTrackerStrip::kLine && rounded,
+          "Green uses the saved labels, countdown and corners");
+    Check(controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kPhD
+              && controls.tab == Tab::Progress,
+          "PhD moves from Layout to Progress");
+    event_tracker::ApplyCardDesign(draft.style, labels, strip, rounded);
     Check(labels == EventTrackerLabels::kStripe && strip == EventTrackerStrip::kBand && !rounded
               && draft.labels == EventTrackerLabels::kText && draft.strip == EventTrackerStrip::kLine && draft.rounded,
-          "rendering the PhD design preserves saved choices for other skins");
+          "PhD keeps its fixed flags and band without overwriting Green");
+    Check(controls.Navigate(draft, "SkinNext") && draft.skin == EventTrackerSkin::kDefault
+              && controls.Navigate(draft, "Skin") && controls.Navigate(draft, "MJ_Hat") && draft.HasArtwork()
+              && !TrackerControls::Visible(draft, Tab::Layout) && draft.style == EventTrackerStyle::kPhD
+              && controls.Navigate(draft, "SkinNext") && draft.skin == EventTrackerSkin::kGreen,
+          "PhD supports all three palettes without exposing Layout");
     Check(controls.tab == Tab::Progress && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
               && draft.SharedProgress() == EventTrackerTaskProgress::kBar
               && draft.daily_progress == EventTrackerTaskProgress::kBar
@@ -191,18 +202,22 @@ int main()
           "Progress starts with a shared bar setting");
     draft.pips           = EventTrackerPips::kProportional;
     draft.daily_progress = EventTrackerTaskProgress::kCount;
-    Check(controls.Navigate(draft, "Panel") && controls.tab == Tab::Panel && controls.Navigate(draft, "SkinNext")
-              && draft.skin == EventTrackerSkin::kDefault && controls.Navigate(draft, "SkinPrev")
-              && draft.skin == EventTrackerSkin::kPhD,
-          "skin arrows wrap on the Panel tab");
+    Check(controls.Navigate(draft, "Panel") && controls.Navigate(draft, "StylePrev")
+              && draft.style == EventTrackerStyle::kCards && TrackerControls::Visible(draft, Tab::Layout)
+              && controls.Navigate(draft, "Style") && controls.Navigate(draft, "PhD")
+              && draft.style == EventTrackerStyle::kPhD && controls.tab == Tab::Panel
+              && controls.Navigate(draft, "Skin") && !controls.Navigate(draft, "PhD")
+              && draft.skin == EventTrackerSkin::kGreen && draft.labels == EventTrackerLabels::kText
+              && draft.strip == EventTrackerStrip::kLine && draft.rounded,
+          "PhD is only a style and keeps the regular Cards layout choices");
     Check(controls.Navigate(draft, "Style") && controls.Navigate(draft, "Grouped") && !controls.Dismiss()
               && draft.style == EventTrackerStyle::kGrouped && controls.Navigate(draft, "StyleNext")
-              && controls.Navigate(draft, "Layout") && controls.tab == Tab::Panel
+              && controls.Navigate(draft, "Layout") && controls.tab == Tab::Layout
               && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
               && draft.pips == EventTrackerPips::kProportional
               && draft.daily_progress == EventTrackerTaskProgress::kCount
               && draft.at_progress == EventTrackerTaskProgress::kBar,
-          "hidden Layout leaves the Panel tab selected and switching tabs preserves progress choices");
+          "Green exposes Layout again and switching tabs preserves progress choices");
     Check(!draft.SharedProgress(), "a legacy mixed configuration has no shared selection");
     for (auto mode : {EventTrackerTaskProgress::kCount, EventTrackerTaskProgress::kBar}) {
       draft.SetProgress(mode);
@@ -211,9 +226,11 @@ int main()
             "a shared selection preserves milestone widths");
     }
     Check(controls.Navigate(draft, "Skin") && controls.Dismiss() && !controls.Dismiss()
-              && !controls.Navigate(draft, "MJ_Hat") && draft.skin == EventTrackerSkin::kPhD,
+              && !controls.Navigate(draft, "MJ_Hat") && draft.skin == EventTrackerSkin::kGreen,
           "Escape dismisses only an open picker and hidden options cannot change the draft");
-    Check(controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kCompact
+    Check(controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kPhD
+              && controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kCompact
+              && controls.Navigate(draft, "StylePrev") && draft.style == EventTrackerStyle::kPhD
               && controls.Navigate(draft, "StylePrev") && draft.style == EventTrackerStyle::kCards
               && controls.Navigate(draft, "Skin") && controls.Navigate(draft, "MJ_Hat")
               && draft.skin == EventTrackerSkin::kMjHat && draft.HasArtwork()

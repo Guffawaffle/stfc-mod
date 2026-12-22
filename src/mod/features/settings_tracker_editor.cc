@@ -57,14 +57,14 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
                                  const mod_settings::TrackerAppearance& settings)
 {
   auto draft = settings;
-  ApplyCardDesign(draft.style, draft.skin, draft.labels, draft.strip, draft.rounded);
+  ApplyCardDesign(draft.style, draft.labels, draft.strip, draft.rounded);
   if (!unity::Alive(parent) || !unity::Alive(font))
     return false;
   const bool         crest = draft.skin == EventTrackerSkin::kMjHat && draft.artwork;
   const CardProgress progress{draft.pips, draft.daily_progress, draft.at_progress};
   if (root_ && style_ == draft.style && skin_ == draft.skin && labels_ == draft.labels && strip_ == draft.strip
       && rounded_ == draft.rounded && crest_ == crest) {
-    if (style_ == Style::kCards && progress_ != progress) {
+    if (IsCardStyle(style_) && progress_ != progress) {
       // Reuse the same sample objects and frozen clocks even when a bar becomes a fraction.
       progress_   = progress;
       bool layout = true;
@@ -127,17 +127,18 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
     auto& line = lines_[i];
     line.object.Get<unity::GameObject>()->SetActive(true);
     if (IsGrouped(style_))
-      line.group = event_follow::GroupAt(rows, i, style_ == Style::kCards);
+      line.group = event_follow::GroupAt(rows, i, IsCardStyle(style_));
     if (!Update(line, rows[i], now, layout))
       return false;
   }
   float height = 0;
   if (!PlaceRows(rows.size(), height))
     return false;
-  const float extra = crest ? CrestSize() - 4 : 0;
-  const float scale = std::min({1.f, (kSampleWidth - 12) / (Width() + extra), available_ / height});
+  const float left  = crest ? CrestSize() - 4 : 0;
+  const float right = PhD() ? kPhDOverhang : 0;
+  const float scale = std::min({1.f, (kSampleWidth - 12) / (Width() + left + right), available_ / height});
   auto*       rect  = rect_.Get<unity::RectTransform>();
-  rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, {Width(), height}, {extra * scale / 2, 0});
+  rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, {Width(), height}, {(left - right) * scale / 2, 0});
   rect->SetLocalScale({scale, scale, 1.f});
   return true;
 }
@@ -178,7 +179,7 @@ std::array<unity::Color, 3> TrackerSwatch(size_t index)
 {
   const auto skin = EventTrackerSkin(index);
   const auto p    = event_tracker::Colors(skin, EventTrackerStyle::kCards);
-  if (skin == EventTrackerSkin::kPhD)
+  if (skin == EventTrackerSkin::kGreen)
     return {p.footer, p.description, p.border};
   return {p.solo, p.other, skin == EventTrackerSkin::kMjHat ? p.progress : p.urgent};
 }
@@ -427,7 +428,7 @@ bool SettingsTrackerEditor::Enabled(size_t index) const
   if (index < kStrip)
     return TrackerControls::Visible(*draft_, TrackerTab::Layout);
   if (index < kBorder)
-    return draft_->style == EventTrackerStyle::kCards && (index >= kPips || !draft_->PhDCards());
+    return index >= kPips ? event_tracker::IsCardStyle(draft_->style) : draft_->style == EventTrackerStyle::kCards;
   return index != kArtwork || draft_->HasArtwork();
 }
 
@@ -553,8 +554,11 @@ bool SettingsTrackerEditor::Paint()
 
 std::string_view SettingsTrackerEditor::Hint() const
 {
-  if (controls_.tab != TrackerTab::Progress)
+  if (controls_.tab != TrackerTab::Progress) {
+    if (draft_->style == EventTrackerStyle::kPhD)
+      return "The bar drains over the final 24 hours.";
     return "Apply to use this look on the HUD.";
+  }
   if (!draft_->SharedProgress())
     return "Mixed settings. Pick Bar or Count\nto use one mode for all three.";
   return "The gap to #1 can lag.\nCheck standings for updates.";

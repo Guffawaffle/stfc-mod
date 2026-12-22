@@ -15,6 +15,7 @@ std::size_t                             queue_resets  = 0;
 bool                                    fail_capture  = false;
 bool                                    defer_prepare = false, fail_prepare = false;
 toml::table                             accepted_raw;
+std::vector<std::pair<std::string, std::string>> saved_settings;
 std::function<void(const toml::table&)> commit_observer;
 } // namespace
 
@@ -30,8 +31,11 @@ void SetPrepareFailure(bool fail)
 { fail_prepare = fail; }
 void SetCommitObserver(std::function<void(const toml::table&)> observer)
 { commit_observer = std::move(observer); }
+const std::vector<std::pair<std::string, std::string>>& SavedSettings()
+{ return saved_settings; }
 void Reset()
 {
+  saved_settings.clear();
   protected_values.clear();
   captures = 0;
   prepares = commits = 0;
@@ -63,6 +67,15 @@ struct ReloadAcceptance {
   toml::table    raw;
   ReloadSnapshot captured;
 };
+std::optional<std::uint64_t> ActiveQuitVote() noexcept
+{ return 0; }
+bool RegisterSetting(const char*, const char*) noexcept
+{ return true; }
+void SaveSetting(const char* section, const char* key, config_edit::Value value, std::chrono::milliseconds) noexcept
+{
+  if (auto* name = std::get_if<std::string>(&value))
+    saved_settings.emplace_back(std::string(section) + "." + key, *name);
+}
 void Configure(const toml::table& loaded)
 { accepted_raw = loaded; }
 ReloadSnapshot CaptureReload()

@@ -23,9 +23,6 @@ struct TrackerAppearance {
   EventTrackerTaskProgress daily_progress = EventTrackerTaskProgress::kBar;
   EventTrackerTaskProgress at_progress    = EventTrackerTaskProgress::kBar;
 
-  constexpr bool PhDCards() const
-  { return event_tracker::PhDCards(style, skin); }
-
   constexpr bool HasArtwork() const
   { return skin == EventTrackerSkin::kMjHat; }
 
@@ -45,16 +42,17 @@ struct TrackerControls {
 
   static constexpr auto tabs = std::to_array<std::string_view>({"Layout", "Progress", "Panel"});
 
-  static constexpr auto styles = std::to_array<std::string_view>({"Compact", "Detailed", "Slim", "Grouped", "Cards"});
-  static constexpr auto skins  = std::to_array<std::string_view>({"Default", "MJ_Hat", "PhD"});
-  static_assert(styles.size() == size_t(EventTrackerStyle::kCards) + 1);
-  static_assert(skins.size() == size_t(EventTrackerSkin::kPhD) + 1);
+  static constexpr auto styles =
+      std::to_array<std::string_view>({"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD"});
+  static constexpr auto skins = std::to_array<std::string_view>({"Default", "MJ_Hat", "Green"});
+  static_assert(styles.size() == size_t(EventTrackerStyle::kPhD) + 1);
+  static_assert(skins.size() == size_t(EventTrackerSkin::kGreen) + 1);
 
   static constexpr bool Visible(const TrackerAppearance& draft, Tab page)
   {
     if (page == Tab::Layout)
-      return event_tracker::IsGrouped(draft.style) && !draft.PhDCards();
-    return page == Tab::Panel || draft.style == EventTrackerStyle::kCards;
+      return draft.style == EventTrackerStyle::kGrouped || draft.style == EventTrackerStyle::kCards;
+    return page == Tab::Panel || event_tracker::IsCardStyle(draft.style);
   }
 
   void SelectVisibleTab(const TrackerAppearance& draft)

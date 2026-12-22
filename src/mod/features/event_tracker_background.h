@@ -3,6 +3,7 @@
 #include "features/event_tracker_style.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -72,55 +73,104 @@ inline void PhDPixel(uint8_t* pixel, uint32_t from, uint32_t to, float t, float 
   pixel[3] = PixelByte(alpha);
 }
 
+// The frame and the moving rectangles share the same colors at the seam.
+struct PhDPalette {
+  std::array<uint32_t, 4> background;
+  uint32_t                glow, edge, bar, elapsed, timer, accent;
+};
+
+constexpr PhDPalette PhDColors(EventTrackerSkin skin)
+{
+  switch (skin) {
+    case EventTrackerSkin::kGreen:
+      return {{0x091612, 0x081312, 0x061013, 0x050e14}, 0x5a966f, 0x93bc9f, 0x467556, 0x13241e, 0x7fb391, 0xfe9804};
+    case EventTrackerSkin::kMjHat:
+      return {{0x1a0d26, 0x150d23, 0x110e20, 0x0b0a18}, 0xa16bcc, 0xc7a1ff, 0x783d9e, 0x251733, 0xc7a1ff, 0xff963d};
+    default:
+      return {{0x081724, 0x081621, 0x07131e, 0x050e18}, 0x3d91bb, 0x7ab5d4, 0x286585, 0x102536, 0x91cae6, 0xffbb54};
+  }
+}
+
 // Guard each sprite with a copy of its outer texels. The one-column gradients stretch
 // across a panel and must not pick up the adjacent glow through bilinear filtering.
 inline constexpr int        kPhDArtWidth = kPhDBody + 8, kPhDArtHeight = kPhDGlow + 2;
 inline constexpr int        kPhDBaseX = 1, kPhDGlowX = 4, kPhDEdgeX = kPhDArtWidth - 2;
-inline std::vector<uint8_t> PhDPanelPixels(bool border)
+inline std::vector<uint8_t> PhDPanelPixels(EventTrackerSkin skin, bool border)
 {
   constexpr PhDStop    glow[]   = {{0, .34f},    {.15f, .285f}, {.32f, .20f}, {.50f, .115f},
                                    {.68f, .05f}, {.86f, .012f}, {1, 0}};
   constexpr PhDStop    edge[]   = {{0, .85f}, {.20f, .56f}, {.42f, .32f}, {.66f, .14f}, {.86f, .04f}, {1, 0}};
   constexpr PhDStop    base[]   = {{0, .92f}, {.35f, .86f}, {.7f, .75f}, {1, .66f}};
-  constexpr uint32_t   colors[] = {0x091612, 0x081312, 0x061013, 0x050e14};
+  const auto           palette  = PhDColors(skin);
   std::vector<uint8_t> pixels(kPhDArtWidth * kPhDArtHeight * 4);
   for (int y = 0; y < kPhDArtHeight; ++y) {
     auto*       row = pixels.data() + y * kPhDArtWidth * 4;
     const float t   = float(std::clamp(y - 1, 0, kPhDGlow - 1)) / (kPhDGlow - 1);
     const int   i   = t < base[1].at ? 0 : t < base[2].at ? 1 : 2;
     for (int offset = -1; offset <= 1; ++offset) {
-      PhDPixel(row + (kPhDBaseX + offset) * 4, colors[i], colors[i + 1],
+      PhDPixel(row + (kPhDBaseX + offset) * 4, palette.background[i], palette.background[i + 1],
                (t - base[i].at) / (base[i + 1].at - base[i].at), PhDFade(t, base));
       if (border)
-        PhDPixel(row + (kPhDEdgeX + offset) * 4, 0x93bc9f, 0x93bc9f, 0, PhDFade(t, edge));
+        PhDPixel(row + (kPhDEdgeX + offset) * 4, palette.edge, palette.edge, 0, PhDFade(t, edge));
     }
     for (int x = -1; x <= kPhDBody; ++x) {
       const float dx = (std::clamp(x, 0, kPhDBody - 1) + .5f - kPhDBody / 2.f) / (.72f * kPhDBody);
-      PhDPixel(row + (x + kPhDGlowX) * 4, 0x5a966f, 0x5a966f, 0, PhDFade(std::sqrt(dx * dx + t * t), glow));
+      PhDPixel(row + (x + kPhDGlowX) * 4, palette.glow, palette.glow, 0, PhDFade(std::sqrt(dx * dx + t * t), glow));
     }
   }
   return pixels;
 }
 
-inline std::vector<uint8_t> PhDBandPixels(bool urgent)
+// PhD keeps the elbow and end cap in one reusable sprite. The three rectangles
+// between them can move with the clock without generating a texture per tick.
+inline std::vector<uint8_t> PhDFramePixels(EventTrackerSkin skin)
 {
-  constexpr int        height = int(kCardClock), end = kPhDClockX - kPhDGap;
-  std::vector<uint8_t> pixels(kPhDWidth * height * 4);
-  for (int y = 0; y < height; ++y) {
-    for (int x = 0; x < kPhDWidth; ++x) {
-      auto*     pixel = pixels.data() + (y * kPhDWidth + x) * 4;
-      const int edge  = std::min(x, kPhDWidth - 1 - x);
-      if (edge < kCardCap) {
-        const auto cap = x < kCardCap ? 0x93bc9f : 0xff9900;
-        PhDPixel(pixel, cap, cap, 0, CardDepth(edge, std::min(y, height - 1 - y), kCardCap));
-      } else if (x >= kPhDInset && x < end) {
-        const float dx = (2.f * x - end - kPhDInset) / (end - kPhDInset);
-        const float dy = 1 - float(y) / (height - 1);
-        PhDPixel(pixel, 0x528765, 0x467556, std::min(1.f, std::sqrt(dx * dx + dy * dy)));
-      } else if (x >= kPhDClockX && x < kPhDClockX + kCardTabWidth) {
-        const auto timer = urgent ? 0xffc266 : 0x93bc9f;
-        PhDPixel(pixel, timer, timer, 0);
-      }
+  const auto           palette = PhDColors(skin);
+  std::vector<uint8_t> pixels(kPhDWidth * kPhDElbow * 4);
+  for (int y = 0; y < kPhDElbow; ++y) {
+    auto* row = pixels.data() + y * kPhDWidth * 4;
+    // From the bottom up, the outer radius is 18 and the inner radius is 10.
+    // Extend one texel beneath the moving bar to prevent a bilinear seam at fractional HUD scales.
+    for (int x = 0; x <= kPhDRunStart; ++x) {
+      const float dx       = std::max(0.f, 14.f - x - .5f);
+      const float dy       = std::max(0.f, 28.f - y - .5f);
+      const float coverage = y < 18 ? CardDepth(x, y, 18) : std::sqrt(dx * dx + dy * dy) - 9.5f;
+      PhDPixel(row + 4 * x, palette.bar, palette.bar, 0, coverage);
+    }
+    if (y < 18)
+      for (int x = 0; x < 9; ++x)
+        PhDPixel(row + 4 * (kPhDWidth - 1 - x), palette.accent, palette.accent, 0,
+                 CardDepth(x, std::min(y, 17 - y), 9));
+  }
+  return pixels;
+}
+
+// Share the same sampled edges for the bar and timer even at fractional HUD scales.
+template <typename Color> std::vector<uint8_t> GreenBandPixels(bool rounded, Color cap, Color bar, Color timer)
+{
+  constexpr int        height = static_cast<int>(kCardClock), inset = kGreenBandInset;
+  constexpr auto       stripe = ArrangeGroupTag(EventTrackerLabels::kStripe).edge;
+  constexpr Color      orange{1, 0.6f, 0, 1};
+  std::vector<uint8_t> pixels(kPanelPixels * height * 4);
+  for (int y = inset; y < height - inset; ++y) {
+    // Match the bottom inset at both ends, clear of the card outline.
+    for (int x = inset; x < kPanelPixels - inset; ++x) {
+      const int  edge  = std::min(x, kPanelPixels - 1 - x);
+      const bool left  = x < stripe.x;
+      const bool right = x >= kPanelPixels - kCardCap;
+      const bool body  = x >= stripe.x + stripe.width && x < kGreenClockX - kBandGap;
+      const bool clock = x >= kGreenClockX && x < kGreenClockX + kCardTabWidth;
+      if (!left && !right && !body && !clock)
+        continue;
+      const auto rgb = left ? cap : right ? orange : clock ? timer : bar;
+      const int  i   = (y * kPanelPixels + x) * 4;
+      pixels[i]      = PixelByte(rgb.r);
+      pixels[i + 1]  = PixelByte(rgb.g);
+      pixels[i + 2]  = PixelByte(rgb.b);
+      pixels[i + 3] =
+          rounded && (left || right)
+              ? PixelByte(CardDepth(edge - inset, std::min(y, height - 1 - y) - inset, kTimerFontSize / 2.f))
+              : 255;
     }
   }
   return pixels;

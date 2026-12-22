@@ -349,6 +349,34 @@ void ManualTemporaryReloadCases()
             && ReadConfigText(watcher_path) == watcher_bytes,
         "a transient busy watcher rejection retries without requiring another edit or timestamp change");
   runtime_config_fixture::Reset();
+
+  const auto load_tracker = [&](const std::string& text, EventTrackerStyle style) {
+    Write(text);
+    Check(Config::Reload() && Config::Get().ui.event_tracker_style == style
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kGreen,
+          "legacy tracker values activate the expected style with Green");
+    tick();
+  };
+  using Saves = std::vector<std::pair<std::string, std::string>>;
+  load_tracker("[ui]\nevent_tracker_style='slim'\nevent_tracker_skin='PhD'\n", EventTrackerStyle::kSlim);
+  Check(runtime_config_fixture::SavedSettings() == Saves{{"ui.event_tracker_skin", "green"}},
+        "non-card users keep their style and only migrate the skin");
+  runtime_config_fixture::Reset();
+  load_tracker("[ui]\nevent_tracker_style='cards'\nevent_tracker_skin='phdx'\n", EventTrackerStyle::kPhD);
+  Check(runtime_config_fixture::SavedSettings() == Saves{{"ui.event_tracker_style", "phd"}},
+        "migrate the legacy card style before changing the skin");
+  load_tracker("[ui]\nevent_tracker_style='phd'\nevent_tracker_skin='phdx'\n", EventTrackerStyle::kPhD);
+  load_tracker("[ui]\nevent_tracker_style='phd'\nevent_tracker_skin='green'\n", EventTrackerStyle::kPhD);
+  Check(runtime_config_fixture::SavedSettings()
+            == Saves{{"ui.event_tracker_style", "phd"}, {"ui.event_tracker_skin", "green"}},
+        "the second save only changes the skin and the migrated file needs no more edits");
+  runtime_config_fixture::Reset();
+  load_tracker("[control]\nsave_settings=false\n[ui]\nevent_tracker_skin='phd'\n", EventTrackerStyle::kCompact);
+  Check(runtime_config_fixture::SavedSettings().empty(), "turning off saves keeps the fallback temporary");
+  runtime_config_fixture::SetReloadSnapshot({{"ui", "event_tracker_style", std::string("slim")}});
+  load_tracker("[ui]\nevent_tracker_style='cards'\nevent_tracker_skin='phd'\n", EventTrackerStyle::kSlim);
+  Check(runtime_config_fixture::SavedSettings().empty(), "a temporary style cannot migrate a saved skin");
+  runtime_config_fixture::Reset();
 }
 
 int main(int argc, char** argv)
