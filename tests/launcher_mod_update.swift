@@ -728,8 +728,15 @@ import Darwin
     let problemA = ModUpdateFeedback.failure(.download, target: localA.tag, choiceID: publishedA.id, error: transferError)
     try require(problemA.forSelection(publishedB).technical == nil && problemA.forSelection(publishedA) == problemA,
       "A download failure and its details stay with the attempted version")
-    try require(ModUpdateRecoveryChoice.ordered([localB, localA], currentSha256: backupB.sha256).first == localA,
-      "Local restore prefers a distinct verified version over identical reinstall bytes")
+    try require(ModUpdateRecoveryChoice.ordered([localB, localA], currentSha256: backupB.sha256, recorded: backupB) == [localA],
+      "A recorded identical reinstall cannot hide the only distinct verified rollback")
+    let thirdDigest = String(repeating: "c", count: 64)
+    try require(ModUpdateRecoveryChoice.ordered([localA, localB], currentSha256: thirdDigest) == [localA],
+      "Without a record only the newest verified transaction is offered, even after a downgrade")
+    try require(ModUpdateRecoveryChoice.ordered([localA, localB], currentSha256: thirdDigest, recorded: backupB) == [localB],
+      "A verified recorded predecessor wins over a newer sibling")
+    try require(ModUpdateRecoveryChoice.ordered([localA], currentSha256: thirdDigest, recorded: backupB) == [localA],
+      "An absent recorded predecessor cannot suppress a verified fallback")
     let changedTarget = ModUpdateRecoveryChoice(current: recovery.current.identity,
       currentSha256: String(repeating: "c", count: 64), game: recovery.game, backup: backupA, team: recovery.team)
     try require(localA != changedTarget, "Local restore confirmation binds the observed target bytes")
@@ -999,7 +1006,15 @@ import Darwin
       current: ModUpdateStoredApp(identity: try ModUpdateFileIdentity(testApp), release: newRelease, sha256: String(repeating: "a", count: 64)),
       previous: ModUpdateStoredApp(identity: try ModUpdateFileIdentity(previousApp), release: oldRelease, sha256: String(repeating: "b", count: 64)),
       recoveryDirectory: testRecovery.url.lastPathComponent, team: "TQ48U9ZBBH")
-    try ModUpdateSystem.publishRecovery(stored, app: testApp)
+    let originalApp = ModUpdateStoredApp(identity: ModUpdateFileIdentity(path: testApp.path,
+      device: stored.previous!.identity.device, inode: stored.previous!.identity.inode),
+      release: oldRelease, sha256: stored.previous!.sha256)
+    try ModUpdateSystem.publishRecovery(stored, app: testApp, preservingExistingIn: testRecovery.url, baseline: originalApp)
+    let firstArchive = try ModUpdateRecoveryRecord.read(
+      ModUpdateSystem.readRecoveryData(testRecovery.url.appendingPathComponent("previous-recovery-record.json")),
+      appPath: testApp.path, gamePath: testGame.path)
+    try require(firstArchive.current == originalApp && firstArchive.game == stored.game && firstArchive.previous == nil,
+      "The first recovery folder proves which launcher moved without adopting a sibling backup")
     let recordURL = ModUpdateSystem.recoveryURL(testApp)
     let restoredRecord = try ModUpdateRecoveryRecord.read(ModUpdateSystem.readRecoveryData(recordURL), appPath: testApp.path, gamePath: testGame.path)
     try require(restoredRecord == stored, "Atomically published receipt is readable after reopening")

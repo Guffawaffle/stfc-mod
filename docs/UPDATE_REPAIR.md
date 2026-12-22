@@ -147,7 +147,7 @@ Window titles, paths, profile names and launch arguments are omitted.
 In **Profiles → Mod**, choose a version. In the standalone update panel,
 expand **More options** to reach the same picker. **Release notes** opens
 the selected release's notes when available. **Installation details** shows
-saved versions, diagnostics and a link to official downloads. Use **Back to Mod**
+the latest backup, diagnostics and a link to official downloads. Use **Back to Mod**
 to return to the same selection. The same signed/notarized
 package engine handles ordinary updates, same-version reinstalls and explicitly
 selected older releases. Normal update checks still never offer a downgrade.
@@ -180,12 +180,28 @@ If the launcher can’t confirm the disk image was
 ejected, it keeps the working files and shows their location in the current
 technical details.
 
+**Latest backup** offers one verified launcher for offline restore. After an
+update, downgrade or restore, this is the launcher you just replaced. Reinstalling
+the same version keeps the last distinct verified backup when available. If the
+record is missing or stale, the launcher checks the saved apps directly, starting
+with the newest recovery folder.
+
+Moving the game or renaming the folder that contains the launcher can hide a
+backup from **Latest backup**. The launcher leaves that copy on disk when it
+cannot confirm which installation it belongs to. If you need to restore it,
+return the game and launcher to their original locations before checking again.
+
+After a successful install or restore, the launcher moves older verified backups
+for this installation to the Mac Trash. You can recover them there until you
+empty it. Folders with extra files, uncertain ownership or an app still in use
+stay in place. This includes older backups without a matching record inside
+their folder. A repair can leave an extra copy until a later successful update
+because the old launcher is still running.
+
 An explicit reinstall or local restore can repair damaged launcher resources
-when the running host can still authenticate its pinned publisher. The
-replacement retains full signature, notarization and content validation; the
-old contents are preserved. Local backup selection inspects retained signed
-apps directly, so missing or stale history does not hide a usable offline
-backup. Same-version repair preserves the last distinct verified backup.
+when the running host can still authenticate its pinned publisher. The launcher
+checks the replacement's signature, notarization and contents and preserves the
+damaged copy.
 
 The launcher's executable also accepts:
 
