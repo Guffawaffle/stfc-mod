@@ -256,6 +256,10 @@ inline bool NeedsUnboundSighting(const LastSeen& seen, std::span<const Round> ro
          && std::ranges::none_of(rounds, [&](const Round& r) { return r.id == id && r.start > start; });
 }
 
+// Correlate diagnostic lines without printing event IDs. Never use this token to match live rounds.
+inline uint64_t LogToken(const std::string& id, int64_t start)
+{ return std::hash<std::string>{}(id) ^ static_cast<uint64_t>(start); }
+
 // Diagnostics only. Compare native deadlines, never the continuously changing seconds left.
 // Wake at scoring end even when there is no new score or schedule notification.
 struct TimerLog {
@@ -291,7 +295,7 @@ struct TimerLog {
       const auto& row = round.row;
       if (!round.reading.server_ticks)
         continue; // Only milestone schedules have a native reading. Daily and AT use task resets.
-      const auto token    = std::hash<std::string>{}(round.id) ^ static_cast<uint64_t>(round.start);
+      const auto token    = LogToken(round.id, round.start);
       const auto selected = CountdownFor(row, now).kind;
       if (selected == TimerKind::Scoring)
         next = std::min(next, *row.scoring_deadline);

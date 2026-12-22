@@ -10,6 +10,7 @@
 #include "features/checkbox.h"
 #include "features/event_follow_menu.h"
 #include "features/event_refresh.h"
+#include "features/event_score_log.h"
 #include "features/event_scores.h"
 #include "features/event_tracker_hud.h"
 #include "features/event_tracker_startup.h"
@@ -426,7 +427,8 @@ void AnimatedRewardsScreenViewController_OnAboutToReleaseCanvasContext_Hook(auto
 using MilestoneCard = TournamentSelectionCarouselWidget;
 
 using ScoreSource = game_data::Source<event_scores::Score>;
-ScoreSource milestone_scores;
+ScoreSource            milestone_scores;
+event_scores::ScoreLog milestone_log;
 
 void PublishScore(ScoreSource::Batch& batch, EventRead& read, event_scores::Origin origin)
 {
@@ -451,22 +453,38 @@ void PublishScore(ScoreSource::Batch& batch, EventRead& read, event_scores::Orig
   });
 }
 
-// Use the same round key as TimerLog. DateTime's kind bits are not part of the start ticks.
+// A notification may arrive while the player is on another screen.
+const char* ScoreOrigin(event_scores::Origin origin)
+{
+  if (origin == event_scores::Origin::Group)
+    return "group";
+  if (origin == event_scores::Origin::Cache)
+    return "cache";
+  if (auto* sections = Hub::Sections()) {
+    const auto changing = sections->TryIsSectionChangeInProgress();
+    if (changing && !changing.value && Hub::IsInSystemOrGalaxyOrStarbase(sections->CurrentSection()))
+      return "play";
+  }
+  return "notification";
+}
+
 void LogMilestoneScore(const event_scores::Score& score)
 {
-  if (score.origin == event_scores::Origin::Notification) {
-    auto* sections = Hub::Sections();
-    if (!sections)
-      return;
-    const auto changing = sections->TryIsSectionChangeInProgress();
-    if (!changing || changing.value || !Hub::IsInSystemOrGalaxyOrStarbase(sections->CurrentSection()))
-      return;
-  }
-  const auto token  = std::hash<std::string>{}(score.id) ^ static_cast<uint64_t>(score.start);
-  const auto source = score.origin == event_scores::Origin::Group   ? "group"
-                      : score.origin == event_scores::Origin::Cache ? "cache"
-                                                                    : "play";
-  spdlog::info("[EventMilestones] source={} event={:016x} score={}", source, token, score.points);
+  milestone_log.Observe(score, [&](std::optional<double> previous) {
+    spdlog::info("[EventMilestones] source={} event={:016x} score={} previous={}", ScoreOrigin(score.origin),
+                 event_follow::LogToken(score.id, score.start), score.points,
+                 previous ? fmt::format("{}", *previous) : "?");
+  });
+}
+
+void LogPlacementChange(const event_follow::Round& round, const solo_leaderboard::Placement& next, const char* source)
+{
+  if (!Config::Get().diagnostics.event_milestones || !round.row.placement)
+    return;
+  const auto delta = event_scores::PlacementDelta(*round.row.placement, next);
+  if (!delta.empty())
+    spdlog::info("[EventTracker] source={} event={:016x} type=SLB {}", source,
+                 event_follow::LogToken(round.id, round.start), delta);
 }
 
 struct BucketSummary {
@@ -484,7 +502,7 @@ struct BucketSummary {
   }
 };
 
-enum class FollowSource { Direct, Group };
+enum class FollowSource { Direct, Group, Notification };
 
 bool UpdateFollow(EventRead& read, MilestoneCard* card = nullptr, bool requested = false,
                   const solo_leaderboard::Placement* observed = nullptr, FollowSource source = FollowSource::Direct);
@@ -753,7 +771,8 @@ struct EventTracker {
     timers.Invalidate();
   }
 
-  bool SetRound(event_follow::Round item, event_follow::ScheduleReading reading = {}, bool snapshot = false)
+  bool SetRound(event_follow::Round item, event_follow::ScheduleReading reading = {}, bool snapshot = false,
+                const char* source = "restore")
   {
     item.reading = reading;
     for (auto& other : events) {
@@ -765,9 +784,12 @@ struct EventTracker {
           && (other.row.placement.has_value() != item.row.placement.has_value() || other.row.end != item.row.end
               || other.ConflictsWith(item.start, item.row.details_id)))
         return false;
-      if (snapshot && other.start == item.start && other.row.end == item.row.end
-          && other.row.details_id == item.row.details_id)
-        item.retry_progress = other.retry_progress;
+      if (other.start == item.start && other.row.end == item.row.end && other.row.details_id == item.row.details_id) {
+        if (snapshot)
+          item.retry_progress = other.retry_progress;
+        if (item.row.placement)
+          LogPlacementChange(other, *item.row.placement, source);
+      }
       Seen(item.id);
       other = std::move(item);
       return true;
@@ -1017,7 +1039,12 @@ bool UpdateFollow(EventRead& read, MilestoneCard* card, bool requested, const so
                                       unbound ? title : found->row.title, details_id, observed);
     if (!unbound && found->KeepPlacement(*item.placement, snapshot))
       return true;
-    if (!tracker.SetRound({id, item.start, item.expires, item.Row()}, {}, snapshot))
+    const char* origin = observed                               ? "standings"
+                         : card                                 ? "card"
+                         : source == FollowSource::Group        ? "group"
+                         : source == FollowSource::Notification ? "notification"
+                                                                : "direct";
+    if (!tracker.SetRound({id, item.start, item.expires, item.Row()}, {}, snapshot, origin))
       return false;
     tracker.InvalidateRounds();
     return true;
@@ -1856,7 +1883,7 @@ struct EventsTab {
     }
     for (const auto& item : current->items)
       if (tracker.Wants(item.id))
-        tracker.SetRound({item.id, item.start, item.expires, item.Row()}, item.deadlines.reading, true);
+        tracker.SetRound({item.id, item.start, item.expires, item.Row()}, item.deadlines.reading, true, "drawer");
     if (changed)
       tracker.Save();
     tracker.InvalidateRounds();
@@ -2482,6 +2509,7 @@ void RefreshMergedProgress(EventTracker& tracker, unsigned frames)
         miss();
       } else if (row.placement != place) {
         ++slb_changed;
+        LogPlacementChange(round, place, "cache");
         row.placement = place;
         row.progress  = solo_leaderboard::Progress(place);
         tracker.map.Invalidate();
@@ -2518,7 +2546,10 @@ void EventTrackerFrame()
 {
   auto& tracker = event_tracker_state;
   tracker.ObserveSave();
-  const bool enabled = Config::Get().ui.show_event_tracker;
+  const auto& config = Config::Get();
+  if (!config.diagnostics.event_milestones)
+    milestone_log.Reset();
+  const bool enabled = config.ui.show_event_tracker;
   if (!enabled || tracker.events.empty()) {
     tracker.progress = {};
     tracker.visit    = {};
@@ -2625,7 +2656,6 @@ void EventTrackerFrame()
 
 void ResetEventTracker()
 {
-  milestone_scores.Reset();
   tracker_alliance = {};
   tracker_startup = {};
   daily_list_seen.Reset();
@@ -2784,7 +2814,7 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
     if (event->DailyGoal())
       UpdateDaily(event);
     else
-      UpdateFollow(read);
+      UpdateFollow(read, nullptr, false, nullptr, FollowSource::Notification);
   }
   PublishScore(batch, read, event_scores::Origin::Notification);
 }
@@ -3031,9 +3061,16 @@ bool EventTrackerShortcut()
 const Feature kEventMilestones{
     "EventMilestones", &Config::Patches::eventmilestonehooks, InstallEventMilestones,
     nullptr,           InstallRequirement::kOptional,         [] { milestone_rows.clear(); }};
-const Feature kEventBucketSummaries{"EventBucketSummaries",        &Config::Patches::eventmilestonehooks,
-                                    InstallEventBucketSummaries,   nullptr,
-                                    InstallRequirement::kOptional, [] { milestone_card_texts.clear(); }};
+const Feature kEventBucketSummaries{"EventBucketSummaries",
+                                    &Config::Patches::eventmilestonehooks,
+                                    InstallEventBucketSummaries,
+                                    nullptr,
+                                    InstallRequirement::kOptional,
+                                    [] {
+                                      milestone_scores.Reset();
+                                      milestone_log.Reset();
+                                      milestone_card_texts.clear();
+                                    }};
 const Feature kEventTracker{"EventTracker",    &Config::Patches::eventmilestonehooks, InstallEventTracker,
                             EventTrackerFrame, InstallRequirement::kOptional,         ResetEventTracker};
 const Feature kEventTrackerProgress{"EventTrackerProgress", &Config::Patches::eventmilestonehooks,

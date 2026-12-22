@@ -13,12 +13,12 @@ namespace event_scores
 enum class Origin { Notification, Group, Cache };
 
 struct Score {
-  std::string id;
-  int64_t     start;
+  std::string            id;
+  int64_t                start;
   int64_t                end;
   std::optional<int64_t> native_id;
-  double      points;
-  Origin      origin;
+  double                 points;
+  Origin                 origin;
 
   bool SameRound(const Score& other) const
   { return id == other.id && start == other.start && end == other.end && native_id == other.native_id; }

@@ -1,3 +1,4 @@
+#include "features/event_score_log.h"
 #include "features/event_scores.h"
 
 #include <array>
@@ -36,10 +37,52 @@ template <size_t... I> void Register(std::index_sequence<I...>)
 {
   (assert(source.Subscribe({Receive<I>, [] { return active; }})), ...);
 }
+void CheckScoreLog()
+{
+  event_scores::ScoreLog             log;
+  std::vector<std::optional<double>> previous;
+  auto                               record = [&](std::optional<double> value) { previous.push_back(value); };
+  Score                              score{"rally", 100, 200, -42, 0, Origin::Group};
+  log.Observe(score, record);
+  score.origin = Origin::Notification;
+  log.Observe(score, record);
+  assert(previous.size() == 1 && !previous.back());
+
+  score.points = 15000;
+  log.Observe(score, record);
+  score.origin = Origin::Cache;
+  log.Observe(score, record);
+  assert(previous.size() == 2 && previous.back() == 0);
+  // Independent events, downward corrections, and a new round at the same score.
+  log.Observe({"another", 100, 200, -43, 15000, Origin::Group}, record);
+  score.points = 14000;
+  log.Observe(score, record);
+  assert(previous.size() == 4 && previous.back() == 15000);
+  score.native_id = -41;
+  log.Observe(score, record);
+  assert(previous.size() == 5 && !previous.back());
+  score.start = 200;
+  score.end   = 300;
+  log.Observe(score, record);
+  assert(previous.size() == 6 && !previous.back());
+  log.Reset();
+  log.Observe(score, record);
+  assert(previous.size() == 7 && !previous.back());
+
+  using event_scores::PlacementDelta;
+  const solo_leaderboard::Placement before{11, 5000, 45000}, after{11, 20000, 30000};
+  assert(PlacementDelta(before, before).empty());
+  assert(PlacementDelta(before, after) == "score=5000->20000 rank=11->11 gap=45000->30000");
+  assert(PlacementDelta(after, {10, after.score, after.gap}).contains("rank=11->10"));
+  assert(PlacementDelta(after, {11, after.score, 30005}).contains("gap=30000->30005"));
+  assert(PlacementDelta({2, 100, {}}, {2, 100, 0}).contains("gap=?->0"));
+  assert(PlacementDelta({2, 100, 0}, {2, 100, {}}).contains("gap=0->?"));
+}
 } // namespace
 
 int main()
 {
+  CheckScoreLog();
   int  reads = 0;
   auto read  = [&]() -> std::optional<Score> {
     ++reads;
