@@ -554,6 +554,8 @@ int main()
               && normal->ui.event_tracker_skin == EventTrackerSkin::kDefault && normal->ui.event_tracker_artwork
               && normal->ui.event_tracker_labels == EventTrackerLabels::kText && normal->ui.event_tracker_border
               && normal->ui.event_tracker_pips == EventTrackerPips::kEqual
+              && normal->ui.event_tracker_daily_progress == EventTrackerTaskProgress::kBar
+              && normal->ui.event_tracker_at_progress == EventTrackerTaskProgress::kBar
               && normal->ui.event_tracker_strip == EventTrackerStrip::kLine && normal->ui.event_tracker_rounded
               && normal->ui.event_tracker_background_opacity == 100 && normal->ui.event_tracker_soonest_first
               && normal->ui.event_tracker_days == 0 && normal->ui.event_tracker_hide_completed
@@ -623,6 +625,23 @@ int main()
     check_pips("equal", EventTrackerPips::kEqual, "equal");
     check_pips("Proportional", EventTrackerPips::kProportional, "proportional");
     check_pips("unknown", EventTrackerPips::kEqual, "equal");
+    for (bool daily : {true, false}) {
+      toml::table effective, reread;
+      const auto  parsed =
+          Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_daily_progress", daily ? "Count" : "unknown"},
+                                                       {"event_tracker_at_progress", daily ? "unknown" : "COUNT"}}}},
+                        effective, false);
+      const auto restored = Config::Parse(effective, reread, false);
+      Check(parsed->ui.event_tracker_daily_progress
+                    == (daily ? EventTrackerTaskProgress::kCount : EventTrackerTaskProgress::kBar)
+                && parsed->ui.event_tracker_at_progress
+                       == (daily ? EventTrackerTaskProgress::kBar : EventTrackerTaskProgress::kCount)
+                && effective["ui"]["event_tracker_daily_progress"].value<std::string>() == (daily ? "count" : "bar")
+                && effective["ui"]["event_tracker_at_progress"].value<std::string>() == (daily ? "bar" : "count")
+                && restored->ui.event_tracker_daily_progress == parsed->ui.event_tracker_daily_progress
+                && restored->ui.event_tracker_at_progress == parsed->ui.event_tracker_at_progress,
+            "task progress choices round-trip independently and unknown values fall back to bar");
+    }
     const auto square = Config::Parse(
         toml::table{{"ui", toml::table{{"event_tracker_strip", "Band"}, {"event_tracker_rounded", false}}}},
         mode_effective, false);
@@ -1158,8 +1177,12 @@ int main()
     auto* appearance = ExactRow("ui.event_tracker_labels");
     Check(appearance && registered.contains("ui.event_tracker_labels") && registered.contains("ui.event_tracker_strip")
               && registered.contains("ui.event_tracker_rounded") && registered.contains("ui.event_tracker_pips")
-              && appearance->label == "Tracker appearance" && appearance->default_label().contains("Equal pips")
-              && !appearance->Read(0).actionable() && !appearance->make_text_entry(),
+              && registered.contains("ui.event_tracker_daily_progress")
+              && registered.contains("ui.event_tracker_at_progress") && appearance->label == "Tracker appearance"
+              && appearance->default_label().contains("Equal pips")
+              && appearance->default_label().contains("Daily Goals Bar")
+              && appearance->default_label().contains("AT Bar") && !appearance->Read(0).actionable()
+              && !appearance->make_text_entry(),
           "the tracker preview owns the label and card settings and requires an enabled tracker");
     Check(soonest && hide && days && days->exact_editor, "all three HUD filters have settings controls");
     Check(style && !style->multiple()
@@ -1322,16 +1345,22 @@ int main()
                 && draft->tracker->skin == EventTrackerSkin::kPhD && draft->tracker->labels == EventTrackerLabels::kText
                 && draft->tracker->opacity == 37 && !draft->tracker->border && draft->tracker->artwork
                 && draft->tracker->strip == EventTrackerStrip::kLine && draft->tracker->rounded
-                && draft->tracker->pips == EventTrackerPips::kEqual,
+                && draft->tracker->pips == EventTrackerPips::kEqual
+                && draft->tracker->daily_progress == EventTrackerTaskProgress::kBar
+                && draft->tracker->at_progress == EventTrackerTaskProgress::kBar,
             "the native appearance preview starts from all current preferences");
       const auto original     = *draft->tracker;
       draft->tracker->skin    = EventTrackerSkin::kDefault;
       draft->tracker->strip   = EventTrackerStrip::kBand;
       draft->tracker->rounded = false;
       draft->tracker->pips    = EventTrackerPips::kProportional;
+      draft->tracker->daily_progress = EventTrackerTaskProgress::kCount;
+      draft->tracker->at_progress    = EventTrackerTaskProgress::kCount;
       draft->cancel();
       Check(!draft->commit("") && Config::Get().ui.event_tracker_skin == original.skin && save_calls == preview_saves
                 && Config::Get().ui.event_tracker_pips == original.pips
+                && Config::Get().ui.event_tracker_daily_progress == original.daily_progress
+                && Config::Get().ui.event_tracker_at_progress == original.at_progress
                 && Config::Get().ui.event_tracker_strip == original.strip && Config::Get().ui.event_tracker_rounded,
             "cancelling a preview never mutates live appearance and revokes a late Apply");
       draft                   = appearance->make_text_entry();
@@ -1349,6 +1378,14 @@ int main()
       draft->tracker->pips  = static_cast<EventTrackerPips>(2);
       Check(!draft->commit("") && Config::Get().ui.event_tracker_style == original.style && save_calls == preview_saves,
             "invalid pip widths block the entire preview before changing the style");
+      for (auto field : {&TrackerAppearance::daily_progress, &TrackerAppearance::at_progress}) {
+        draft                    = appearance->make_text_entry();
+        draft->tracker->style    = EventTrackerStyle::kCards;
+        (*draft->tracker).*field = static_cast<EventTrackerTaskProgress>(2);
+        Check(!draft->commit("") && Config::Get().ui.event_tracker_style == original.style
+                  && save_calls == preview_saves,
+              "invalid task progress blocks the entire preview before changing the style");
+      }
       auto stale             = appearance->make_text_entry();
       draft                  = appearance->make_text_entry();
       draft->tracker->labels = EventTrackerLabels::kStripe;
@@ -1369,8 +1406,10 @@ int main()
                          false,
                          EventTrackerStrip::kBand,
                          false,
-                         EventTrackerPips::kProportional};
-      Check(draft->commit("") && save_calls == preview_saves + 10
+                         EventTrackerPips::kProportional,
+                         EventTrackerTaskProgress::kCount,
+                         EventTrackerTaskProgress::kCount};
+      Check(draft->commit("") && save_calls == preview_saves + 12
                 && std::get<std::string>(saved.at("ui.event_tracker_style")) == "cards"
                 && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "mj_hat"
                 && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "badge"
@@ -1379,14 +1418,18 @@ int main()
                 && !std::get<bool>(saved.at("ui.event_tracker_artwork"))
                 && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "band"
                 && std::get<std::string>(saved.at("ui.event_tracker_pips")) == "proportional"
+                && std::get<std::string>(saved.at("ui.event_tracker_daily_progress")) == "count"
+                && std::get<std::string>(saved.at("ui.event_tracker_at_progress")) == "count"
                 && !std::get<bool>(saved.at("ui.event_tracker_rounded")),
             "the preview uses each existing setting's canonical save path");
       draft = appearance->make_text_entry();
       Check(draft->tracker->strip == EventTrackerStrip::kBand && !draft->tracker->rounded
-                && draft->tracker->pips == EventTrackerPips::kProportional,
+                && draft->tracker->pips == EventTrackerPips::kProportional
+                && draft->tracker->daily_progress == EventTrackerTaskProgress::kCount
+                && draft->tracker->at_progress == EventTrackerTaskProgress::kCount,
             "the preview reopens with the selected card options");
       *draft->tracker = original;
-      Check(draft->commit("") && save_calls == preview_saves + 19, "appearance edits round-trip all nine settings");
+      Check(draft->commit("") && save_calls == preview_saves + 23, "appearance edits round-trip all eleven settings");
       const auto restored_saves = save_calls;
       draft                     = appearance->make_text_entry();
       draft->tracker->opacity   = 85;
@@ -1418,6 +1461,27 @@ int main()
       Check(appearance->save_status().state == SaveState::Saved && save_calls == restored_saves + 4
                 && std::get<std::string>(saved.at("ui.event_tracker_pips")) == "proportional",
             "a pip retry leaves the other preferences alone");
+      stale                          = appearance->make_text_entry();
+      reset                          = appearance->prepare_reset();
+      draft                          = appearance->make_text_entry();
+      draft->tracker->daily_progress = EventTrackerTaskProgress::kCount;
+      Check(draft->commit("") && !stale->commit("") && !reset.current() && save_calls == restored_saves + 5
+                && std::get<std::string>(saved.at("ui.event_tracker_daily_progress")) == "count"
+                && std::get<std::string>(saved.at("ui.event_tracker_at_progress")) == "bar",
+            "changing only Daily Goals leaves Alliance Tournament alone and invalidates earlier previews and resets");
+      stale                       = appearance->make_text_entry();
+      reset                       = appearance->prepare_reset();
+      draft                       = appearance->make_text_entry();
+      draft->tracker->at_progress = EventTrackerTaskProgress::kCount;
+      Check(draft->commit("") && !stale->commit("") && !reset.current() && save_calls == restored_saves + 6
+                && Config::Get().ui.event_tracker_daily_progress == EventTrackerTaskProgress::kCount
+                && std::get<std::string>(saved.at("ui.event_tracker_at_progress")) == "count",
+            "changing only Alliance Tournament preserves Daily Goals and invalidates earlier previews and resets");
+      save_status_override["ui.event_tracker_at_progress"] = SaveState::Failed;
+      Check(appearance->save_status().state == SaveState::Failed, "the preview exposes a failed task progress save");
+      appearance->retry();
+      Check(appearance->save_status().state == SaveState::Saved && save_calls == restored_saves + 7,
+            "retry only saves the failed task progress preference");
       Config::Get().control.save_settings = false;
       stale                               = appearance->make_text_entry();
       draft                               = appearance->make_text_entry();
@@ -1436,13 +1500,17 @@ int main()
                 && Config::Get().ui.event_tracker_skin == original.skin
                 && Config::Get().ui.event_tracker_style == original.style
                 && Config::Get().ui.event_tracker_pips == original.pips
+                && Config::Get().ui.event_tracker_daily_progress == original.daily_progress
+                && Config::Get().ui.event_tracker_at_progress == original.at_progress
                 && Config::Get().ui.event_tracker_strip == original.strip && Config::Get().ui.event_tracker_rounded,
-            "the preview row resets only labels, pips, strip and corners");
+            "the preview row resets only labels, progress, strip and corners");
       const auto session_saves = save_calls;
       appearance->reset();
-      Check(save_calls == session_saves + 4 && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "line"
+      Check(save_calls == session_saves + 6 && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "line"
                 && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "text"
                 && std::get<std::string>(saved.at("ui.event_tracker_pips")) == "equal"
+                && std::get<std::string>(saved.at("ui.event_tracker_daily_progress")) == "bar"
+                && std::get<std::string>(saved.at("ui.event_tracker_at_progress")) == "bar"
                 && std::get<bool>(saved.at("ui.event_tracker_rounded")),
             "an explicit reset with saving on writes even defaults already active for this session");
     }
@@ -1852,8 +1920,10 @@ int main()
             && appearance_hits.front()->label == "Tracker appearance"
             && appearance_hits.front()->page == "community_mod.claims",
         "tracker label preferences lead directly to the single appearance preview");
-  for (const auto* term : {"ui.event_tracker_strip", "ui.event_tracker_rounded", "Square", "Band",
-                           "ui.event_tracker_pips", "Milestone pips", "Equal", "Proportional", "scaled pips"}) {
+  for (const auto* term :
+       {"ui.event_tracker_strip", "ui.event_tracker_rounded", "Square", "Band", "ui.event_tracker_pips",
+        "Milestone pips", "Equal", "Proportional", "scaled pips", "ui.event_tracker_daily_progress",
+        "ui.event_tracker_at_progress", "Daily Goals", "Alliance Tournament", "Bar or Count"}) {
     const auto matches = search.Find(term);
     Check(std::ranges::count_if(matches, [](const auto* hit) { return hit->key == "ui.event_tracker_labels"; }) == 1,
           "searching for a card option finds the single appearance row");

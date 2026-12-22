@@ -232,6 +232,13 @@ static void CheckPipProgress()
   assert(PipFill(bar, daily.span, 50).width == 36 && PipFill(bar, alliance.span, 3912).width == 15);
   assert(PipFill(bar, alliance.span, 5215).width == 1 && PipFill(bar, alliance.span, 1).width == kPipWidth - 1);
   assert(CardPips(true, 1, 3).count == 1 && CardPips(false, 1, 3).count == 3);
+  // Count suppresses even a small task bar. Neither setting changes milestone geometry.
+  constexpr CardProgress daily_count{.daily = EventTrackerTaskProgress::kCount};
+  constexpr CardProgress at_count{.at = EventTrackerTaskProgress::kCount};
+  static_assert(!daily_count.For("DAILY", 1, 3, 0).count && daily_count.For("AT", 1304, 5216, 0).span == 5216);
+  static_assert(!at_count.For("AT", 1304, 5216, 0).count && at_count.For("DAILY", 75, 125, 0).span == 125);
+  static_assert(!at_count.For("AT", 3, 3, 0).count && at_count.For("SMS", 1, 3, 400).count == 3);
+  static_assert(daily_count.For("BP", 3, 4, 12000).count == 4 && daily_count.For("AMS", 0, 1, 200).span == 200);
   constexpr int64_t trivia[] = {200};
   const auto        half     = event_milestones::Measure(trivia, 100.9);
   assert(half && half->milestone_span == 200 && half->points_to_next == 100);

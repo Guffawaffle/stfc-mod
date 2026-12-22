@@ -20,8 +20,10 @@ namespace
 constexpr float kControlX = -213, kControlWidth = 310, kButtonGap = 8;
 constexpr float kSampleX = 163, kSampleWidth = 410, kSampleHeight = 448;
 using TrackerControls          = mod_settings::TrackerControls;
+using TrackerTab               = TrackerControls::Tab;
 constexpr auto kTrackerButtons = std::to_array<std::string_view>(
-    {"Text", "Badge", "Stripe", "Equal", "Proportional", "Line", "Band", "Square", "Rounded", "Border", "Artwork"});
+    {"Text", "Badge", "Stripe", "Line", "Band", "Square", "Rounded", "Equal", "Proportional", "DailyBar", "DailyCount",
+     "AtBar", "AtCount", "Border", "Artwork"});
 
 SettingsValueSlider* AddTrackerOpacity(unity::Transform* body, int32_t percent)
 {
@@ -57,11 +59,16 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   if (!unity::Alive(parent) || !unity::Alive(font))
     return false;
   const bool crest = draft.skin == EventTrackerSkin::kMjHat && draft.artwork;
+  const CardProgress progress{draft.pips, draft.daily_progress, draft.at_progress};
   if (root_ && style_ == draft.style && skin_ == draft.skin && labels_ == draft.labels && strip_ == draft.strip
       && rounded_ == draft.rounded && crest_ == crest) {
-    if (style_ == Style::kCards && pips_ != draft.pips) {
-      // Only the widths and their fill change. Keep the same sample scores, text and card objects.
-      pips_        = draft.pips;
+    if (style_ == Style::kCards && progress_ != progress) {
+      // Reuse the same sample objects and frozen clocks even when a bar becomes a fraction.
+      progress_   = progress;
+      bool layout = true;
+      for (auto& line : lines_)
+        if (!UpdateProgress(line, line.shown, false, layout))
+          return false;
       float height = 0;
       if (!PlaceRows(lines_.size(), height))
         return false;
@@ -74,7 +81,7 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   skin_      = draft.skin;
   labels_    = draft.labels;
   strip_     = draft.strip;
-  pips_      = draft.pips;
+  progress_  = progress;
   rounded_   = draft.rounded;
   crest_     = crest;
   colors_    = Colors(skin_, style_);
@@ -288,15 +295,8 @@ bool SettingsTrackerEditor::PickerView::Show(std::span<const std::string_view> n
   return true;
 }
 
-bool SettingsTrackerEditor::BuildLayout(unity::Transform* body, il2cpp::Object* font)
+bool SettingsTrackerEditor::BuildChoices(unity::Transform* parent, il2cpp::Object* font, TrackerTab tab)
 {
-  auto* view = AddDialogPart(body, "LayoutOptions", {kModDialogWidth, 0}, {});
-  if (!view)
-    return false;
-  layout_      = il2cpp::GcHandle::Strong(view);
-  auto* parent = view->transform();
-  if (!parent || !layout_)
-    return false;
   const auto row = [&](size_t first, size_t last, float y, std::string_view heading = {}) {
     const size_t skip  = heading.empty() ? 0 : 1;
     const float  pitch = (kControlWidth + kButtonGap) / (last - first + skip);
@@ -306,7 +306,9 @@ bool SettingsTrackerEditor::BuildLayout(unity::Transform* body, il2cpp::Object* 
     for (size_t i = first; i < last; ++i) {
       const std::string id(kTrackerButtons[i]);
       const float       x      = kControlX - (kControlWidth - width) / 2 + (skip + i - first) * pitch;
-      auto*             button = AddDialogButton(parent, {id, id}, {width, 36}, {x, -y});
+      // The two task rows share captions but each choice needs its own click ID.
+      const std::string label  = first == kDaily || first == kAt ? (i == first ? "Bar" : "Count") : id;
+      auto*             button = AddDialogButton(parent, {id, label}, {width, 36}, {x, -y});
       buttons_[i]              = il2cpp::GcHandle::Strong(button);
       if (!buttons_[i])
         return false;
@@ -322,20 +324,16 @@ bool SettingsTrackerEditor::BuildLayout(unity::Transform* body, il2cpp::Object* 
     }
     return true;
   };
-  return TrackerLabel(parent, font, "Labels · Grouped & Cards", 211) && row(0, kPips, 246)
-         && TrackerLabel(parent, font, "Milestone pips · Cards", 282) && row(kPips, kStrip, 327)
-         && row(kStrip, kCorners, 374, "Time strip") && row(kCorners, kBorder, 418, "Corners");
+  if (tab == TrackerTab::Layout)
+    return TrackerLabel(parent, font, "Labels · Grouped & Cards", 211) && row(0, kStrip, 246)
+           && row(kStrip, kCorners, 298, "Time strip") && row(kCorners, kPips, 350, "Corners");
+  return TrackerLabel(parent, font, "Milestone pips · Cards", 211) && row(kPips, kDaily, 256)
+         && TrackerLabel(parent, font, "Daily Goals", 296) && row(kDaily, kAt, 331)
+         && TrackerLabel(parent, font, "Alliance Tournament", 371) && row(kAt, kBorder, 406);
 }
 
-bool SettingsTrackerEditor::BuildPanel(unity::Transform* body, il2cpp::Object* font)
+bool SettingsTrackerEditor::BuildPanel(unity::Transform* parent, il2cpp::Object* font)
 {
-  auto* view = AddDialogPart(body, "PanelOptions", {kModDialogWidth, 0}, {});
-  if (!view)
-    return false;
-  panel_       = il2cpp::GcHandle::Strong(view);
-  auto* parent = view->transform();
-  if (!parent || !panel_)
-    return false;
   opacity_ = il2cpp::GcHandle::Strong(TrackerLabel(parent, font, "Background opacity", 211));
   slider_  = il2cpp::GcHandle::Strong(AddTrackerOpacity(parent, draft_->opacity));
   if (!opacity_ || !slider_ || !TrackerLabel(parent, font, "Border", 307, 194)
@@ -366,12 +364,21 @@ bool SettingsTrackerEditor::Build(unity::Transform* body, il2cpp::Object* font)
   sample_  = il2cpp::GcHandle::Strong(sample->transform());
   font_    = il2cpp::GcHandle::Strong(font);
   preview_ = std::make_shared<event_tracker::Hud>();
-  layout_tab_ =
-      il2cpp::GcHandle::Strong(AddDialogButton(body, {"Layout", "Layout"}, {151, 38}, {kControlX - 79.5f, -171}));
-  panel_tab_ =
-      il2cpp::GcHandle::Strong(AddDialogButton(body, {"Panel", "Panel"}, {151, 38}, {kControlX + 79.5f, -171}));
-  if (!layout_tab_ || !panel_tab_ || !BuildLayout(body, font) || !BuildPanel(body, font))
-    return false;
+  constexpr float pitch = (kControlWidth + kButtonGap) / TrackerControls::tabs.size();
+  for (size_t i = 0; i < pages_.size(); ++i) {
+    const std::string name(TrackerControls::tabs[i]);
+    const float       x    = kControlX + (i + .5f) * pitch - (kControlWidth + kButtonGap) / 2;
+    auto&             page = pages_[i];
+    page.tab   = il2cpp::GcHandle::Strong(AddDialogButton(body, {name, name}, {pitch - kButtonGap, 38}, {x, -171}));
+    auto* view = AddDialogPart(body, name + "Options", {kModDialogWidth, 0}, {});
+    if (!page.tab || !view)
+      return false;
+    page.content = il2cpp::GcHandle::Strong(view);
+    auto* parent = view->transform();
+    if (!page.content || !parent
+        || !(TrackerTab(i) == TrackerTab::Panel ? BuildPanel(parent, font) : BuildChoices(parent, font, TrackerTab(i))))
+      return false;
+  }
 
   // A click outside the list dismisses it without changing a control underneath.
   // The two pinned pickers and their lists draw above this hit target.
@@ -387,9 +394,15 @@ bool SettingsTrackerEditor::Build(unity::Transform* body, il2cpp::Object* font)
          && skin_.List(body, true) && Refresh();
 }
 
+bool SettingsTrackerEditor::OnCurrentTab(size_t index) const
+{
+  const auto tab = index < kPips ? TrackerTab::Layout : index < kBorder ? TrackerTab::Progress : TrackerTab::Panel;
+  return controls_.tab == tab;
+}
+
 bool SettingsTrackerEditor::Enabled(size_t index) const
 {
-  if (index < kPips)
+  if (index < kStrip)
     return event_tracker::IsGrouped(draft_->style);
   if (index < kBorder)
     return draft_->style == EventTrackerStyle::kCards;
@@ -402,16 +415,20 @@ bool SettingsTrackerEditor::Click(std::string_view id)
   if (it == kTrackerButtons.end())
     return controls_.Navigate(*draft_, id) && Refresh();
   const size_t i = it - kTrackerButtons.begin();
-  if (controls_.picker != TrackerControls::Picker::None || controls_.panel != (i >= kBorder) || !Enabled(i))
+  if (controls_.picker != TrackerControls::Picker::None || !OnCurrentTab(i) || !Enabled(i))
     return true;
-  if (i < kPips)
+  if (i < kStrip)
     draft_->labels = static_cast<EventTrackerLabels>(i);
-  else if (i < kStrip)
-    draft_->pips = static_cast<EventTrackerPips>(i - kPips);
   else if (i < kCorners)
     draft_->strip = static_cast<EventTrackerStrip>(i - kStrip);
-  else if (i < kBorder)
+  else if (i < kPips)
     draft_->rounded = i == kCorners + 1;
+  else if (i < kDaily)
+    draft_->pips = static_cast<EventTrackerPips>(i - kPips);
+  else if (i < kAt)
+    draft_->daily_progress = static_cast<EventTrackerTaskProgress>(i - kDaily);
+  else if (i < kBorder)
+    draft_->at_progress = static_cast<EventTrackerTaskProgress>(i - kAt);
   else if (i == kBorder)
     draft_->border = !draft_->border;
   else if (i == kArtwork)
@@ -421,14 +438,16 @@ bool SettingsTrackerEditor::Click(std::string_view id)
 
 bool SettingsTrackerEditor::Refresh()
 {
-  auto* layout = layout_tab_.Get<GenericButtonWidget>();
-  auto* panel  = panel_tab_.Get<GenericButtonWidget>();
   auto* toggle = backdrop_.Get<unity::Toggle>();
-  if (!unity::Alive(layout) || !unity::Alive(panel) || !unity::Alive(toggle)
-      || !ShowTrackerPart(layout_, !controls_.panel) || !ShowTrackerPart(panel_, controls_.panel))
+  if (!unity::Alive(toggle))
     return false;
-  layout->OverrideAppearance(controls_.panel ? TrackerButton::Secondary : TrackerButton::Primary);
-  panel->OverrideAppearance(controls_.panel ? TrackerButton::Primary : TrackerButton::Secondary);
+  for (size_t i = 0; i < pages_.size(); ++i) {
+    auto*      tab    = pages_[i].tab.Get<GenericButtonWidget>();
+    const bool active = TrackerTab(i) == controls_.tab;
+    if (!unity::Alive(tab) || !ShowTrackerPart(pages_[i].content, active))
+      return false;
+    tab->OverrideAppearance(active ? TrackerButton::Primary : TrackerButton::Secondary);
+  }
   const auto picker = controls_.picker;
   auto*      shield = toggle->gameObject();
   if (!unity::Alive(shield))
@@ -438,13 +457,16 @@ bool SettingsTrackerEditor::Refresh()
       || !style_.Show(TrackerControls::styles, size_t(draft_->style), picker == TrackerControls::Picker::Style)
       || !skin_.Show(TrackerControls::skins, size_t(draft_->skin), picker == TrackerControls::Picker::Skin))
     return false;
-  for (size_t i = controls_.panel ? kBorder : 0; i < (controls_.panel ? buttons_.size() : kBorder); ++i) {
+  for (size_t i = 0; i < buttons_.size(); ++i) {
+    if (!OnCurrentTab(i))
+      continue;
     auto* button = buttons_[i].Get<GenericButtonWidget>();
     if (!unity::Alive(button))
       return false;
     const bool enabled  = Enabled(i);
     const bool selected = i == size_t(draft_->labels) || i == kPips + size_t(draft_->pips)
                           || i == kStrip + size_t(draft_->strip) || i == kCorners + size_t(draft_->rounded)
+                          || i == kDaily + size_t(draft_->daily_progress) || i == kAt + size_t(draft_->at_progress)
                           || (i == kBorder && draft_->border) || (i == kArtwork && draft_->artwork);
     button->OverrideAppearance(enabled && selected ? TrackerButton::Primary : TrackerButton::Secondary);
     button->OverrideInteractable(enabled);
@@ -466,7 +488,7 @@ bool SettingsTrackerEditor::ReadControls()
     const auto pressed = toggle->TryCall<"get_isOn", bool()>();
     return pressed && (!pressed.value || DismissPicker());
   }
-  if (!controls_.panel)
+  if (controls_.tab != TrackerTab::Panel)
     return true;
   auto* slider = slider_.Get<SettingsValueSlider>();
   if (!unity::Alive(slider))

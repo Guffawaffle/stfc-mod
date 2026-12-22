@@ -1063,7 +1063,6 @@ event_tracker_alliance_task = false
 # "detailed" uses a taller layout like the Favors menu. "slim" omits the points line.
 # "grouped" shares a countdown below each group. Adjacent rows of the same type share a label across countdowns.
 # "cards" shows one panel per shared deadline with a countdown strip below. Up to six milestones fill one segment at a time.
-# Daily Goals and Alliance Tournament tasks show one bar and the amount left.
 # Both styles show the earliest deadline first and list Season Pass tasks (BP) first within each group.
 # Both replace the English "Ticketed Event: " prefix on solo milestones with a TICKET label.
 # All styles show Ready to Claim in green.
@@ -1079,8 +1078,13 @@ event_tracker_labels = "text"
 # In Cards, "equal" gives every milestone pip the same width.
 # "proportional" sizes each pip by the additional points needed to reach that milestone.
 # Cards use equal widths if targets are missing or a pip would be too narrow to read.
-# Try both in Mod Settings > Claims & Confirmations > Tracker appearance > Preview > Layout.
+# Try these options in Mod Settings > Claims & Confirmations > Tracker appearance > Preview > Progress.
 event_tracker_pips = "equal"
+
+# In Cards, choose "bar" for a progress bar or "count" for the current score and target.
+# Choose separately for Daily Goals and Alliance Tournament tasks.
+event_tracker_daily_progress = "bar"
+event_tracker_at_progress = "bar"
 
 # In Cards, choose a thin countdown "line" or a full-height "band" along the bottom of each timed card.
 event_tracker_strip = "line"
