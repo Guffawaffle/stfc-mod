@@ -77,7 +77,7 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
         if (!UpdateProgress(line, line.shown, false, layout))
           return false;
       float height = 0;
-      if (!PlaceRows(page_.count, height))
+      if (!PlaceRows(page_.count, height, available_))
         return false;
     }
     return (opacity_ == draft.opacity && show_border_ == draft.border) || SetBackground(draft.opacity, draft.border);
@@ -134,7 +134,8 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   rounded_   = draft.rounded;
   crest_     = crest;
   colors_    = Colors(skin_, style_);
-  available_ = kSampleHeight - 12;
+  // Keep the frame, zoom and Next target stable. Titles may wrap only within that frame.
+  available_ = page.tallest;
   requested_ = limit;
   position_  = draft.next_position;
 
@@ -163,11 +164,11 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   }
   page_        = page;
   float height = 0;
-  if (!PlaceRows(shown.size(), height))
+  if (!PlaceRows(shown.size(), height, available_))
     return false;
   const float left  = crest ? CrestSize() - 4 : 0;
   const float right = PhD() ? kPhDOverhang : 0;
-  const float scale = std::min({1.f, (kSampleWidth - 12) / (Width() + left + right), available_ / height});
+  const float scale = std::min({1.f, (kSampleWidth - 12) / (Width() + left + right), (kSampleHeight - 12) / height});
   auto*       rect  = rect_.Get<unity::RectTransform>();
   rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, {Width(), height}, {(left - right) * scale / 2, 0});
   rect->SetLocalScale({scale, scale, 1.f});

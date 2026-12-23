@@ -202,6 +202,34 @@ int main()
       sample.rows = 0;
       page        = sample.SamplePage(14, 436, page, 10, false, deadline);
       Check(page.first == 0 && page.count == 5, "selecting Auto returns to the first page and fits the pane");
+      const auto first_height = page.tallest;
+      page                    = sample.SamplePage(14, 436, page, 0, true, deadline);
+      page                    = sample.SamplePage(14, 436, page, 0, true, deadline);
+      Check(first_height > 0 && first_height <= 436 && page.count == 4 && page.tallest == first_height,
+            "Auto ignores an unsuccessful trial without Next and keeps the full frame on the short page");
+    }
+    for (auto position : {EventTrackerNext::kTop, EventTrackerNext::kBottom}) {
+      auto sample          = draft;
+      sample.style         = EventTrackerStyle::kCompact;
+      sample.rows          = 10;
+      sample.next_position = position;
+      const auto ends      = [](size_t i) { return i < 3 ? size_t(1) : i + 1; };
+      const auto first     = sample.SamplePage(14, 436, {}, 0, false, ends);
+      const auto last      = sample.SamplePage(14, 436, first, 10, true, ends);
+      Check(first.tallest == 10 * 52 + 2 * event_tracker::kPadding + event_tracker::kFooterHeight && last.count == 4
+                && last.tallest == first.tallest,
+            "Compact keeps the ten-entry frame and zoom when Next shows entries 11-14");
+
+      sample.style          = EventTrackerStyle::kCards;
+      sample.rows           = 3;
+      const auto shared     = sample.SamplePage(7, 436, {}, 0, false, ends);
+      const auto separate   = sample.SamplePage(7, 436, shared, 3, true, ends);
+      const auto short_page = sample.SamplePage(7, 436, separate, 3, true, ends);
+      Check(shared.tallest
+                    == 3 * (46 + event_tracker::ClockSpace(sample.style)) + 2 * event_tracker::kPadding
+                           + event_tracker::kFooterHeight
+                && separate.tallest == shared.tallest && short_page.tallest == shared.tallest,
+            "the tallest timer group can be on a later page and sets the frame for every card page");
     }
     Check(TrackerControls::Visible(draft, Tab::Layout) && !draft.HasArtwork() && controls.tab == Tab::Layout,
           "Green Cards opens on Layout with the regular controls");

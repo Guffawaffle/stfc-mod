@@ -888,7 +888,7 @@ private:
     return true;
   }
 
-  bool PlaceRows(size_t shown, float& height)
+  bool PlaceRows(size_t shown, float& height, float fixed_height = 0)
   {
     const auto  paging      = Paging(bool(next_), position_);
     float       offset      = kPadding + paging.before;
@@ -951,7 +951,8 @@ private:
         card_top = offset;
       }
     }
-    height = offset + kPadding + paging.after;
+    // The preview reserves a fixed frame. Keep the bottom pager's card on the same edge as its button.
+    height = fixed_height > 0 ? fixed_height : offset + kPadding + paging.after;
     if (IsCardStyle(style_)) {
       if (next_ && !panels_[card++].PlaceCard({0, paging.before ? 0.f : height - paging.after, Width(), kFooterHeight}))
         return false;
