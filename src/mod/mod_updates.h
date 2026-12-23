@@ -96,10 +96,14 @@ inline PrimaryUpdateDecision DecidePrimaryUpdate(const PrimaryUpdateState& state
             {state.windows ? "Mod update · manual install" : "Mod update · use Mac launcher", "View release",
              state.available_version, state.can_check}};
   }
-  if (state.windows && !state.manual_only && !state.published)
+  if (state.windows && !state.manual_only && !state.published) {
+    const auto preview = LocalDownloadChannel(state.installed, state.channel) == Channel::Pre;
     return {Command::CurrentRelease,
             {"Mod update", "Download",
-             value(state.operation_status.empty() ? "Current Release" : state.operation_status), state.can_download}};
+             value(state.operation_status.empty() ? (preview ? "Release or Pre" : "Current Release")
+                                                  : state.operation_status),
+             state.can_download}};
+  }
   const auto summary = !state.operation_status.empty()                    ? state.operation_status
                        : state.check_status == "Up to date"               ? std::string("Current")
                        : state.check_status.starts_with("Couldn’t check") ? std::string("Check failed")

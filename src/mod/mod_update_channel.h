@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <string_view>
 
 namespace mod_updates
 {
@@ -18,6 +19,14 @@ inline constexpr bool kChannelSelectionEnabled =
 
 inline constexpr Channel EffectiveUpdateSubscription(Channel requested)
 { return kChannelSelectionEnabled || requested == Channel::Dev ? requested : Channel::Release; }
+
+// Only local core builds opt into previews through the manual download action.
+// Other unpublished builds keep their stable recovery path.
+inline constexpr bool LocalCiBuild(std::string_view display)
+{ return display.ends_with(" · CI local"); }
+
+inline constexpr Channel LocalDownloadChannel(std::string_view display, Channel subscription)
+{ return LocalCiBuild(display) && subscription == Channel::Pre ? Channel::Pre : Channel::Release; }
 
 inline constexpr std::chrono::hours AutomaticCheckInterval(Channel subscription)
 { return std::chrono::hours{subscription == Channel::Pre ? 1 : 24}; }

@@ -1342,6 +1342,11 @@ void RegisterConfigSettings(PageCatalog& catalog)
     preference.metadata.description = help;
     preference.default_value       = false;
 #else
+    const auto channel_help =
+        mod_updates::LocalCiBuild(mod_updates::InstalledVersion())
+            ? "On native Windows, Download includes signed previews for this version or newer when enabled. "
+              "Under Wine, install updates manually."
+            : help;
     auto preference = MakeConfigDefinition<bool>(
         "ui", "mod_update_channel", label, false,
         [](const Config& config) { return config.ui.mod_update_channel == "pre"; },
@@ -1350,7 +1355,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
           mod_updates::ChannelPreferenceChanged();
           return true;
         },
-        mod_updates::ChannelSelectionAvailable, Timing::Live, help, "",
+        mod_updates::ChannelSelectionAvailable, Timing::Live, channel_help, "",
         [](bool enabled) -> config_edit::Value { return std::string(enabled ? "pre" : "release"); });
 #endif
     catalog.AddBoolean("community_mod.updates", *Keep<BooleanSetting>(std::move(preference)));
@@ -1423,10 +1428,15 @@ void RegisterConfigSettings(PageCatalog& catalog)
                            }};
   ignore_update.save_status = [](bool) { return mod_updates::IgnoreSaveStatus(); };
   catalog.AddBoolean(update_more, *Keep<BooleanSetting>(std::move(ignore_update)), mod_updates::IgnoreAvailable);
-  BOOL("updates", ui, check_for_mod_updates, "Check automatically", mod_updates::Available, Live,
-       mod_updates::kChannelSelectionEnabled
-           ? "Check for a newer Community Mod version once a day, or once an hour with Include pre-release on."
-           : "Check for a newer Community Mod version once a day.");
+  auto& automatic_updates =
+      Boolean(catalog, nullptr, "ui", "check_for_mod_updates", "Check automatically", ACCESS(ui, check_for_mod_updates),
+              mod_updates::Available, Timing::Live,
+              mod_updates::kChannelSelectionEnabled
+                  ? "Check for a newer Community Mod version once a day, or once an hour with Include pre-release on."
+                  : "Check for a newer Community Mod version once a day.");
+  // Local builds have no published identity for scheduled checks. Preserve the saved preference.
+  catalog.AddBoolean("community_mod.updates", automatic_updates,
+                     [] { return !mod_updates::LocalCiBuild(mod_updates::InstalledVersion()); });
   BOOL("galaxy", graphics, galaxy_extended_selection, "Extended system selection", galaxy_controls::SelectionAvailable,
        Live, "Extend supported Far-tier Galaxy selection.");
   Boolean(catalog, "community_mod.galaxy", "graphics", "galaxy_station_housing", "Station housing",

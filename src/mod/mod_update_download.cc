@@ -240,10 +240,11 @@ namespace
     if (!DownloadAvailable())
       return;
     Download().verifying_download = false;
-    const auto installed = IdentifyRelease(InstalledVersion());
-    if (offered_tag && !installed)
+    const auto display   = InstalledVersion();
+    const auto installed = IdentifyRelease(display);
+    if (offered_tag.has_value() != installed.has_value())
       return;
-    const auto channel = SelectedChannel();
+    const auto channel    = installed ? SelectedChannel() : LocalDownloadChannel(display, SelectedChannel());
     const auto generation = ReleaseGeneration();
     StartWork(UpdateWork::Download, "Downloading…", "Downloading and verifying the signed mod package.",
               [offered_tag = std::move(offered_tag), channel, generation, installed] {
@@ -257,17 +258,15 @@ namespace
                   return StageRelease(*offered_tag, *verified, installed);
                 }
 
-                const auto current = ParseReleaseTag("v" VER_FORK_VERSION_STR, Channel::Release);
-                if (!current)
-                  throw std::runtime_error("This study has no comparable independent version.");
-                const auto selected = CheckIndex(FetchReleaseBody(std::string(update_index_url), max_index_bytes),
-                                                 InstalledRelease{Channel::Release, *current}, Channel::Release);
-                if (selected.status == CheckStatus::Failed)
+                const auto selected = CheckLocalIndex(FetchReleaseBody(std::string(update_index_url), max_index_bytes),
+                                                      VER_FORK_VERSION_STR, channel);
+                if (selected.status == CheckStatus::Current)
+                  return std::string("No signed update matches this build or a newer version on this channel.");
+                if (selected.status != CheckStatus::Available)
                   throw std::runtime_error("The release feed is unavailable or invalid.");
                 const auto actual_channel = PublishedChannel(selected.tag);
-                const auto target = actual_channel ? ParseReleaseTag(selected.tag, *actual_channel) : std::nullopt;
-                if (!target || *target < *current)
-                  throw std::runtime_error("No newer signed update is available on this channel.");
+                if (!actual_channel)
+                  throw std::runtime_error("The selected update is not a signed release or preview.");
                 return StageRelease(selected.tag, *actual_channel, installed);
               });
   }
@@ -673,6 +672,9 @@ void DownloadFrame()
           break;
       }
       spdlog::warn("[ModUpdates] {}", state.details);
+    } else if (state.operation == UpdateWork::Download && !windows::Staged()) {
+      SetDownloadStatus("No matching update", std::move(completed.details));
+      spdlog::info("[ModUpdates] {}", state.details);
     } else if (state.operation == UpdateWork::Restart && !completed.details.empty()) {
       SetDownloadStatus("Couldn’t open restart window", std::move(completed.details));
       spdlog::warn("[ModUpdates] {}", state.details);
