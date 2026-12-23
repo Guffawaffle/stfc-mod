@@ -13,6 +13,7 @@ std::vector<Action>                                fleet_native_keys;
 std::optional<std::vector<Action>>                 fleet_native_down_keys;
 bool                                               fleet_native_primary_mouse = false;
 std::map<Il2CppClass*, std::vector<Il2CppObject*>> fleet_native_widgets;
+std::map<Il2CppClass*, int>                        fleet_native_widget_reads;
 std::string                                        fleet_native_saved_section, fleet_native_saved_key;
 bool                                               fleet_native_saved_value = true;
 config_edit::Value                                 fleet_native_saved_any{true}, fleet_native_session_any{true};
@@ -312,7 +313,7 @@ void FleetMissionCases()
 }
 
 void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& button, FakeClass& listener,
-                       FakeClass& action_type, FakeClass& behaviour)
+                       FakeClass& action_type, FakeClass& behaviour, FleetGuardPanel& panel)
 {
   struct Popup {
     Il2CppObject           header;
@@ -503,11 +504,35 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   Require(!pending_repair_shortcut && fleet_native_requests.empty(),
           "a Repair edge outside anyKeyDown cancels the pending request before shortcut dispatch");
   ResetRepairShortcut();
+
+  panel.fleet       = nullptr;
+  kind              = static_cast<JobType>(11);
+  fleet_native_keys = {Action::kActionRepair, Action::kActionPrimary};
+  views.push_back(&first.header);
+  ++input_frame;
+  Require(FleetActionShortcuts() && presses == 3 && !pending_repair_shortcut,
+          "without a selected fleet, shared Repair and Primary cannot spend on a non-repair popup");
+  Require(PressRepairSpeedup(nullptr, true) == SpeedupPress::kBlocked && presses == 3,
+          "a missing fleet cannot authorize a repair press even when apply is requested");
+  ++input_frame;
+  fleet_popup_tracking = false;
+  Require(FleetActionShortcuts() && presses == 3, "an untracked dialog still blocks the shared shortcut");
+  fleet_popup_tracking = true;
+  ++input_frame;
+  fleet_native_keys = {Action::kActionPrimary};
+  Require(FleetActionShortcuts() && presses == 4, "Primary alone still accepts a foreground speedup without a fleet");
+  views.clear();
+  ++input_frame;
+  fleet_native_keys = {Action::kActionRepair, Action::kActionPrimary};
+  const auto reads  = fleet_native_widget_reads[&popup.klass];
+  Require(!FleetActionShortcuts() && presses == 4, "no popup leaves the shared shortcut available");
+  Require(fleet_native_widget_reads[&popup.klass] == reads + 1, "Primary does not recheck a shared Repair press");
+  panel.fleet = fleet;
+
   control.repair_speedups = false;
   fleet_native_keys.clear();
   instant_repair = {};
   popup_job = popup_target = nullptr;
-  views.clear();
   Require(PressSpeedupPopup(false) == SpeedupPress::kAbsent, "a released popup is no longer a target");
   fleet_popup_tracking = false;
   visible_context      = &overlay;
@@ -1176,7 +1201,7 @@ void FleetNativeCases()
   warp_root_failure = false;
   Require(!pending_replay && warp_roots.size() == before_replay, "failed custody cannot leave a deferred action");
   Require(fleet_normal_presses == moves_before + 8, "a deferred action never falls through to travel");
-  FleetSpeedupCases(popup, generic_button, button, listener, action, behaviour);
+  FleetSpeedupCases(popup, generic_button, button, listener, action, behaviour, native_panel);
   Require(fleet_guard_scene_queries == 0, "Primary and Queue never search the Unity scene");
   fleet_guard_manager = nullptr;
   fleet_guard_actions = nullptr;
@@ -1224,7 +1249,10 @@ bool CaptureBlocksShortcuts() noexcept
 namespace unity::detail
 {
 std::vector<Il2CppObject*> Instances(Il2CppClass* type)
-{ return fleet_native_widgets[type]; }
+{
+  ++fleet_native_widget_reads[type];
+  return fleet_native_widgets[type];
+}
 Il2CppObject* Newest(Il2CppClass* type)
 {
   const auto& values = fleet_native_widgets[type];

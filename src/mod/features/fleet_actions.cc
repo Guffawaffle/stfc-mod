@@ -499,23 +499,20 @@ void BeginRepairShortcut(FleetPlayerData* fleet, RepairShortcutClock::duration d
 // The popup owns Repair before the shared Recall binding or a request for alliance help.
 bool HandleRepairPopup()
 {
-  if (!RepairSpeedupsEnabled())
-    return false;
   const auto frame = unity::Time::frameCount();
   if (frame >= 0 && frame == repair_down_frame)
     return true;
   repair_down_frame = frame;
   if (!InventoryPopupTrackingAvailable() || Hub::IsInChat())
     return false;
-  auto* panel    = FleetBarViewController::NewestPanel();
-  auto  fleet    = il2cpp::GcHandle::Strong(panel ? panel->fleet() : nullptr);
-  auto* selected = fleet.Get<FleetPlayerData>();
-  if (!selected)
-    return false;
-  const auto focus = unity::Key::TryIsInputFocused();
-  const bool apply = frame >= 0 && focus && !focus.value && unity::Application::isFocused()
-                     && selected->CurrentState() == FleetState::Repairing;
-  const auto popup = PressRepairSpeedup(selected, apply, !Shortcut::IsDown(Action::kActionRepair, false));
+  // A shared Primary binding must not accept another job when the fleet selection is unavailable.
+  auto*      panel    = FleetBarViewController::NewestPanel();
+  auto       fleet    = il2cpp::GcHandle::Strong(panel ? panel->fleet() : nullptr);
+  auto*      selected = fleet.Get<FleetPlayerData>();
+  const auto focus    = unity::Key::TryIsInputFocused();
+  const bool apply    = selected && frame >= 0 && focus && !focus.value && unity::Application::isFocused()
+                        && selected->CurrentState() == FleetState::Repairing;
+  const auto popup    = PressRepairSpeedup(selected, apply, !Shortcut::IsDown(Action::kActionRepair, false));
   if (popup == SpeedupPress::kAbsent)
     return false;
   if (popup == SpeedupPress::kPressed)
@@ -1944,8 +1941,9 @@ bool FleetActionShortcuts()
   if (unity::Key::IsInputFocused())
     return false;
 
-  const bool repair = Shortcut::IsDown(Action::kActionRepair);
-  if (repair && HandleRepairPopup())
+  const bool repair          = Shortcut::IsDown(Action::kActionRepair);
+  const bool repair_speedups = repair && RepairSpeedupsEnabled();
+  if (repair_speedups && HandleRepairPopup())
     return true;
 
   // Side chat leaves the map active. Resolve pointer ownership once for a shared Primary/Add click.
@@ -1962,7 +1960,8 @@ bool FleetActionShortcuts()
     }
   }
 
-  if (primary && !Hub::IsInChat()) {
+  // Never retry a tracked popup as Primary after Repair checked it. Keep the untracked canvas fallback.
+  if (primary && (!repair_speedups || !InventoryPopupTrackingAvailable()) && !Hub::IsInChat()) {
     const auto focus = unity::Key::TryIsInputFocused();
     if (focus && !focus.value) {
       const auto speedup = PressSpeedupPopup(!keyboard_primary);

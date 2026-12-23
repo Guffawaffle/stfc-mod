@@ -294,6 +294,8 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool m
   for (auto* view : unity::Instances<InventoryUsePopupViewController>()) {
     if (!unity::Alive(view) || !CanvasController::OnScreen(view))
       continue;
+    if (!apply)
+      return SpeedupPress::kBlocked;
     auto* button = view->oneClickSpeedupButton();
     if (!repair_fleet && (!button || !unity::ActiveAndEnabled(button)))
       continue;
@@ -305,8 +307,6 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool m
   }
   if (!shown)
     return SpeedupPress::kAbsent;
-  if (!apply)
-    return SpeedupPress::kBlocked;
 
   auto*            view    = shown.Get<InventoryUsePopupViewController>();
   auto             context = il2cpp::GcHandle::Strong(view->Context());
@@ -362,7 +362,7 @@ SpeedupPress PressSpeedupPopup(bool mouse)
 { return PressShownSpeedup(nullptr, true, mouse); }
 
 SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply, bool mouse)
-{ return fleet ? PressShownSpeedup(fleet, apply, mouse) : SpeedupPress::kBlocked; }
+{ return PressShownSpeedup(fleet, fleet && apply, mouse); }
 
 const Feature kGiftsAutoOpen{"GiftsAutoOpen", &Config::Patches::giftsbulkclaimhooks, InstallGiftsAutoOpen};
 const Feature kShopLimits{"ShopLimits", &Config::Patches::miscpatches, InstallShopLimits};
