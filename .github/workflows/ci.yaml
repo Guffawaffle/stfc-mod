@@ -51,14 +51,14 @@ jobs:
 
   build-win:
     needs: scope
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ${{ github.event_name == 'pull_request' && (needs.scope.outputs.mode == 'docs' || needs.scope.outputs.mode == 'index') && 'ubuntu-24.04' || 'windows-2025-vs2026' }}
     env:
       XMAKE_VERSION: "3.0.8"
     outputs:
       run_attempt: ${{ steps.build_identity.outputs.run_attempt }}
     steps:
-      # Always produce a conclusive required check when scope validation fails.
+      # A failed scope check must fail this required job. A cancelled run should stop.
       - name: Require successful scope validation
         shell: bash
         env:
@@ -66,7 +66,10 @@ jobs:
           CI_SCOPE: ${{ needs.scope.outputs.mode }}
         run: |
           set -euo pipefail
-          [[ "$SCOPE_RESULT" == success && "$CI_SCOPE" =~ ^(native|docs|index)$ ]]
+          if [[ "$SCOPE_RESULT" != success || ! "$CI_SCOPE" =~ ^(native|docs|index)$ ]]; then
+            echo "::error::Scope validation failed or returned an invalid mode (result=$SCOPE_RESULT)."
+            exit 1
+          fi
           echo "Scope validation succeeded: $CI_SCOPE"
       - uses: actions/checkout@v7
         if: needs.scope.outputs.mode == 'native'
@@ -307,7 +310,7 @@ jobs:
 
   build-mac:
     needs: scope
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     name: build-mac (${{ matrix.arch }})
     # Bound lost runners as well as a stuck compiler. Cold Intel builds also run the full native test suite.
     timeout-minutes: 45
@@ -327,7 +330,7 @@ jobs:
             tests: test-sync test-launcher test-spud
     runs-on: ${{ github.event_name == 'pull_request' && (needs.scope.outputs.mode == 'docs' || needs.scope.outputs.mode == 'index') && 'ubuntu-24.04' || matrix.runner }}
     steps:
-      # Always produce a conclusive required check when scope validation fails.
+      # A failed scope check must fail this required job. A cancelled run should stop.
       - name: Require successful scope validation
         shell: bash
         env:
@@ -335,7 +338,10 @@ jobs:
           CI_SCOPE: ${{ needs.scope.outputs.mode }}
         run: |
           set -euo pipefail
-          [[ "$SCOPE_RESULT" == success && "$CI_SCOPE" =~ ^(native|docs|index)$ ]]
+          if [[ "$SCOPE_RESULT" != success || ! "$CI_SCOPE" =~ ^(native|docs|index)$ ]]; then
+            echo "::error::Scope validation failed or returned an invalid mode (result=$SCOPE_RESULT)."
+            exit 1
+          fi
           echo "Scope validation succeeded: $CI_SCOPE"
       - uses: actions/checkout@v7
         if: needs.scope.outputs.mode == 'native'
@@ -377,7 +383,7 @@ jobs:
             scripts/check-mac-linkage.sh zig-out/bin/stfc-profiles
           fi
       - name: Retain native-detour fixture for architecture qualification
-        if: ${{ always() && needs.scope.outputs.mode == 'native' }}
+        if: ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.mode == 'native' }}
         uses: actions/upload-artifact@v7.0.1
         with:
           name: macos-detour-fixture-${{ matrix.arch }}
