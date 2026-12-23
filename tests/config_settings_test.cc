@@ -2274,6 +2274,13 @@ int main()
   auto* routes = Exact("ui.instant_warp_auto_jump");
   Check(routes && !routes->Read(0).actionable(), "route editor requires the actual installed consumer");
   Enable("InstantWarp");
+  auto* timer = Exact("ui.instant_warp_jump_after");
+  Check(timer && Config::Get().ui.instant_warp_jump_after == 0, "time-based jump starts disabled");
+  timer->invoke(0);
+  Check(editor && !editor->commit("-1") && editor->commit("63") && Config::Get().ui.instant_warp_jump_after == 63,
+        "travel timer accepts exact seconds and rejects negative values");
+  timer->invoke(0);
+  Check(editor->commit("0") && Config::Get().ui.instant_warp_jump_after == 0, "zero disables time-based jumps");
   routes->invoke(0);
   Check(editor && editor->help.starts_with(routes->metadata->description)
             && editor->help.find(reopen) != std::string::npos

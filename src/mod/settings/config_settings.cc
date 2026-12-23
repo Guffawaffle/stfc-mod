@@ -968,6 +968,12 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Suppress subsequent startup offers and interstitials.");
   BOOL("interface", ui, focus_search, "Enable search-focus shortcut", hotkeys, Live,
        "Enable focus search on supported game screens.");
+  Number<int>(catalog, "community_mod.travel", "ui", "instant_warp_jump_after", "Jump when a warp takes",
+              ACCESS(ui, instant_warp_jump_after), Owner("InstantWarp"), Timing::Live,
+              "Jump without asking when the warp takes at least this many seconds. Jumps spend resources. "
+              "Ship lists take priority. Shorter trips and unavailable or unaffordable jumps use Instant warp "
+              "auto-confirm. The system card estimates the choice before the cost is known.",
+              "s", 0, integer, 600, 5, {}, {}, "Off", 0.0f);
   BOOL("travel", graphics, galactic_anomaly_timer, "Galactic Anomaly timer", Owner("AnomalyTimer"), Live,
        "Show the remaining lifetime on supported anomalies.");
   BOOL("travel", graphics, mirror_space_timer, "Mirror Space timer", Owner("AnomalyTimer"), Live,
@@ -1740,7 +1746,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
         },
         Owner("InstantWarp"), Timing::ReopenView,
         "Choose confirmation rules for fleet management using comma-separated ship names, or * for every ship. "
-        "Always ask wins, then jump, then warp, then the default."));
+        "Always ask wins, then jump, then warp, then the travel time rule and the default."));
     ExactText(catalog, "community_mod.travel", setting, [](std::string_view text) -> std::optional<std::string> {
       ShipFilter value;
       return ParseShipFilter(text, value) ? std::optional{FormatShipFilter(value)} : std::nullopt;

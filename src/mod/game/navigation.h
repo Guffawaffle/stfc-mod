@@ -433,6 +433,8 @@ struct NavigationSectionManager : unity::Behaviour {
 
 struct NavigationInteractionUIContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Navigation", "NavigationInteractionUIContext">;
+  float TimeToPosition()
+  { return Field<"TimeToPosition", float>(); }
   il2cpp::CallResult<ITreeNode*> TryTreeNode()
   { return planned_warp_binding::Reference<"get_TreeNode", ITreeNode>(this); }
   il2cpp::CallResult<PathFinderResultData*> TryPath()
@@ -565,8 +567,26 @@ struct BookmarksManager : MonoSingleton<BookmarksManager> {
   }
 };
 
+struct ResourcesUtilities {
+  using Class = il2cpp::Class<"Assembly-CSharp", "", "ResourcesUtilities">;
+  // Pass the native cost list to the one-argument overload.
+  static bool CanAfford(il2cpp::Object* costs)
+  {
+    const auto result = Class::TryCall<"CanAfford", bool(il2cpp::Object*)>(costs);
+    return result && result.value;
+  }
+};
+
 struct CoursePromptPopupDataContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Navigation", "CoursePromptPopupDataContext">;
+
+  bool InWarpRange()
+  {
+    static const bool available = Class::HasField<"IsOutOfWarpRange", bool>();
+    return available && !Field<"IsOutOfWarpRange", bool>();
+  }
+  il2cpp::Object* InstantWarpCost()
+  { return Field<"InstantWarpCost", il2cpp::Object*>(); }
 
   bool HasInstantWarp()
   { return Field<"HasInstantWarp", bool>(); }
@@ -587,6 +607,9 @@ struct CoursePromptPopupDataContext : il2cpp::Object {
 
 struct CoursePromptPopupWidget : Widget<CoursePromptPopupDataContext> {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Navigation", "CoursePromptPopupWidget">;
+
+  GenericButtonContext* instantWarpButtonContext()
+  { return Field<"_instantWarpButtonContext", GenericButtonContext*>(); }
 
   void InitiateRegularWarp()
   { Call<"InitiateRegularWarp">(); }

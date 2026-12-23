@@ -727,6 +727,8 @@ struct CourseData : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "CourseData">;
   FleetPlayerData* PlayerFleet()
   { return Get<"PlayerFleet", FleetPlayerData*>(); }
+  il2cpp::CallResult<float> TryTotalDuration()
+  { return TryCall<"get_TotalDuration", float>(); }
   il2cpp::CallResult<int64_t> TryFleetId()
   { return planned_warp_binding::Scalar<"get_FleetID", int64_t>(this); }
   il2cpp::CallResult<int32_t> TryType()
