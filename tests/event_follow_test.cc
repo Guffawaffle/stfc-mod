@@ -2,6 +2,7 @@
 #include "features/event_follow.h"
 #include "features/event_milestones.h"
 #include "features/event_tracker_background.h"
+#include "features/event_tracker_fold.h"
 #include "features/event_tracker_startup.h"
 #include "features/event_tracker_style.h"
 
@@ -9,6 +10,64 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+
+static void CheckTrackerFold()
+{
+  using namespace event_tracker;
+  using Style         = EventTrackerStyle;
+  using Next          = EventTrackerNext;
+  constexpr auto phd  = Style::kPhD;
+  constexpr auto none = [](size_t) { return 0; };
+  static_assert(NextPosition(phd, Next::kBottom) == Next::kTop);
+  static_assert(NextPosition(Style::kCards, Next::kBottom) == Next::kBottom);
+  constexpr float first = 2 * kPadding + kPhDHeaderSpace + kPhDRow;
+  static_assert(!FitPage(phd, 0, 1, first - .1f, 0, none).count);
+  static_assert(FitPage(phd, 0, 1, first, 0, none).count == 1);
+  const auto all  = FitPage(phd, 0, 11, 1000, 0, none);
+  const auto full = FitPage(phd, 10, 11, 1000, 0, none);
+  const auto last = FitPage(phd, 10, 11, 1000, full.Next(11), none);
+  assert(HeaderText(all, 11) == "11 events" && HeaderText(full, 11) == "1–10 of 11 events");
+  assert(HeaderText(last, 11) == "11–11 of 11 events" && last.Next(11) == 0 && last.tallest == full.tallest);
+  assert(HeaderText(FitPage(phd, 0, 1, 1000, 0, none), 1) == "1 event");
+  FoldState                          state;
+  const FoldState::Clock::time_point now{};
+  const auto                         half = FoldState::duration / 2;
+  state.Toggle(now);
+  const float mid = state.Amount(now + half);
+  assert(state.collapsed && state.Amount(now) == 0 && mid > .5f && state.Amount(now + half * 2) == 1);
+  state.Toggle(now + half * 2);
+  assert(!state.collapsed && state.Amount(now + half * 3) == mid && state.Amount(now + half * 4) == 0);
+  for (auto width : {float(kPhDBody), kWidth}) {
+    const auto tab = FoldTab(width), hit = FoldHit(width);
+    const auto end = ArrangeFold(1, width, 500, 80);
+    assert(std::abs(end.clip.x - tab.x) < .01f && std::abs(end.clip.height - tab.height) < .01f);
+    assert(hit.x > width && hit.x + hit.width <= tab.x + tab.width);
+    assert(std::abs(tab.x + tab.width / 2 - (width + 28 * kPhDScale)) < .01f);
+    assert(end.panel_alpha == 0 && end.tab_alpha == 1 && end.tab_scale == 1);
+    const auto start = ArrangeFold(0, width, 500, 80);
+    assert(start.clip.x == -80 && start.clip.height == 500 && start.tab_alpha == 0);
+  }
+  for (auto skin : {EventTrackerSkin::kDefault, EventTrackerSkin::kMjHat, EventTrackerSkin::kGreen}) {
+    for (auto piece : {FoldArt::Panel, FoldArt::Tab, FoldArt::Header, FoldArt::HeaderNext, FoldArt::Chevron}) {
+      const auto size   = FoldSize(piece);
+      const auto pixels = FoldPixels(piece, skin);
+      assert(pixels.size() == size_t(size.width * size.height * 16));
+      const auto at = [&](int x, int y, int channel) {
+        return pixels[4 * ((2 * (size.height - y) - 1) * 2 * size.width + 2 * x) + channel];
+      };
+      if (piece == FoldArt::Panel)
+        assert(at(0, 58, 3) == 0 && at(196, 58, 3) == 255 && at(196, 58, 0) == 0xde);
+      if (piece == FoldArt::Tab)
+        assert(at(30, 16, 0) == 0xb0 && at(30, 46, 0) == 0xee && at(0, 0, 3) == 0);
+      if (piece == FoldArt::Header || piece == FoldArt::HeaderNext) {
+        const auto colors = PhDColors(skin);
+        const auto bar    = piece == FoldArt::Header ? colors.bar : colors.timer;
+        assert(at(360, 10, 0) == (bar >> 16) && at(392, 10, 3) == 0 && at(399, 12, 3) == 255);
+        assert(at(0, 0, 3) == 0 && at(61, 40, 3) == 255 && at(61, 41, 3) == PixelByte(.66f));
+      }
+    }
+  }
+}
 
 static void CheckLastSeen()
 {
@@ -493,9 +552,12 @@ static void CheckTrackerPages()
           do {
             const auto p = FitPage(style, 0, ends.size(), available, first, end);
             assert(p.first == first && p.count && p.count <= p.capacity);
-            const auto space = Paging(p.count < ends.size(), position);
-            assert(space.before + space.after == (p.count < ends.size() ? kFooterHeight : 0));
-            assert(position == EventTrackerNext::kTop ? !space.after : !space.before);
+            const auto space = Paging(style, p.count < ends.size(), position);
+            assert(space.before + space.after
+                   == (style == Style::kPhD    ? kPhDHeaderSpace
+                       : p.count < ends.size() ? kFooterHeight
+                                               : 0));
+            assert(NextPosition(style, position) == EventTrackerNext::kTop ? !space.after : !space.before);
             float height = space.before + space.after + 2 * kPadding;
             for (size_t i = first; i < first + p.count; ++i) {
               const bool timer = IsGrouped(style) && ends[i] && (i + 1 == first + p.count || ends[i + 1] != ends[i]);
@@ -1495,6 +1557,7 @@ int main()
   CheckGroupedTracker();
   CheckTrackerBackground();
   CheckPhD();
+  CheckTrackerFold();
   CheckTrackerPages();
   CheckPipProgress();
   CheckProportionalPips();

@@ -37,6 +37,12 @@ inline constexpr int64_t kPhDDay      = 24 * 60 * 60;
 inline constexpr float   kPhDScale    = kPhDBody / 391.f;
 inline constexpr float   kPhDOverhang = 13 * kPhDScale, kPhDGap = 9 * kPhDScale;
 inline constexpr float   kPhDClock = 18 * kPhDScale, kPhDRow = 54 * kPhDScale;
+// The arrow panel begins seven design units above the header. The first flag starts 45 below it.
+inline constexpr float kPhDHeaderSpace = 52 * kPhDScale - kPadding;
+inline constexpr float kFoldWidth = 56 * kPhDScale, kFoldHeight = 108 * kPhDScale;
+
+constexpr EventTrackerNext NextPosition(EventTrackerStyle style, EventTrackerNext preference)
+{ return style == EventTrackerStyle::kPhD ? EventTrackerNext::kTop : preference; }
 
 constexpr bool IsCardStyle(EventTrackerStyle style)
 { return style == EventTrackerStyle::kCards || style == EventTrackerStyle::kPhD; }
@@ -436,6 +442,19 @@ struct Page {
   { return first + count < total ? first + count : 0; }
 };
 
+struct PagingSpace {
+  float before, after;
+};
+
+constexpr PagingSpace Paging(EventTrackerStyle style, bool paged, EventTrackerNext position)
+{
+  if (style == EventTrackerStyle::kPhD)
+    return {kPhDHeaderSpace, 0};
+  if (!paged)
+    return {};
+  return position == EventTrackerNext::kTop ? PagingSpace{kFooterHeight, 0} : PagingSpace{0, kFooterHeight};
+}
+
 // Zero means Auto. A manual count is an upper bound, even on a short screen.
 // Fit without a pager first; once needed, it stays available on the last page too.
 constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, float available, size_t selected,
@@ -444,7 +463,8 @@ constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, floa
   if (!total || !(available > 0))
     return {};
   const float normal = Arrange(style, false, false, 0, false).height;
-  const auto  fit    = [&](size_t first, float footer) {
+  const auto  fit    = [&](size_t first, bool paged) {
+    const float footer = Paging(style, paged, EventTrackerNext::kTop).before;
     size_t  count = 0, timers = 0;
     float   height   = 0;
     int64_t previous = 0;
@@ -463,7 +483,7 @@ constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, floa
   };
   selected = std::min(selected, total - 1);
   if (!limit || total <= limit) {
-    const auto [count, height] = fit(0, 0);
+    const auto [count, height] = fit(0, false);
     if (count == total)
       return {0, total, total, selected, height};
   }
@@ -471,7 +491,7 @@ constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, floa
   // Pool enough UI lines for the fullest page so Next never needs to recreate the panel.
   Page page{.selected = selected};
   for (size_t first = 0; first < total;) {
-    const auto [count, height] = fit(first, kFooterHeight);
+    const auto [count, height] = fit(first, true);
     if (!count)
       return {}; // Never put a partial row or a click target over Fleet Commander.
     if (selected >= first && selected < first + count) {
@@ -483,17 +503,6 @@ constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, floa
     first += count;
   }
   return page;
-}
-
-struct PagingSpace {
-  float before, after;
-};
-
-constexpr PagingSpace Paging(bool paged, EventTrackerNext position)
-{
-  if (!paged)
-    return {};
-  return position == EventTrackerNext::kTop ? PagingSpace{kFooterHeight, 0} : PagingSpace{0, kFooterHeight};
 }
 
 // All three edges are in drawer-local units. Missing buttons (e.g. during a

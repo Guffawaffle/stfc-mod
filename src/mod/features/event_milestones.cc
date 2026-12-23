@@ -123,6 +123,15 @@ unity::Sprite* event_tracker::Hud::TabSprite(bool urgent) const
   })[0];
 }
 
+unity::Sprite* event_tracker::Hud::FoldSprite(FoldArt piece) const
+{
+  static auto& cache = *new std::map<std::pair<EventTrackerSkin, FoldArt>, TrackerArt<1>>;
+  auto&        art   = cache[{skin_, piece}];
+  const auto   size  = FoldSize(piece);
+  return art.Load(2 * size.width, 2 * size.height, {{{0, 0, 2.f * size.width, 2.f * size.height}}},
+                  [this, piece] { return FoldPixels(piece, skin_); })[0];
+}
+
 unity::Sprite* event_tracker::Hud::MjHatSprite()
 {
   // Share one embedded image and decoded sprite between Settings and the HUD, even across panel rebuilds.

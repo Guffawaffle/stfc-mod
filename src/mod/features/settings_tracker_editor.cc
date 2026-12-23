@@ -59,6 +59,7 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
                                  const mod_settings::TrackerAppearance& settings, bool advance)
 {
   auto draft = settings;
+  draft.next_position = NextPosition(draft.style, draft.next_position);
   ApplyCardDesign(draft.style, draft.labels, draft.strip, draft.rounded);
   if (!unity::Alive(parent) || !unity::Alive(font))
     return false;
@@ -167,10 +168,12 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   if (!PlaceRows(shown.size(), height, available_))
     return false;
   const float left  = crest ? CrestSize() - 4 : 0;
-  const float right = PhD() ? kPhDOverhang : 0;
-  const float scale = std::min({1.f, (kSampleWidth - 12) / (Width() + left + right), (kSampleHeight - 12) / height});
+  const float right = kFoldWidth;
+  const float scale = std::min(
+      {1.f, (kSampleWidth - 12) / (Width() + left + right), (kSampleHeight - 12) / std::max(height, kFoldHeight)});
   auto*       rect  = rect_.Get<unity::RectTransform>();
-  rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, {Width(), height}, {(left - right) * scale / 2, 0});
+  rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, {Width(), height},
+              {(left - right) * scale / 2, (std::max(height, kFoldHeight) - height) * scale / 2});
   rect->SetLocalScale({scale, scale, 1.f});
   return true;
 }
@@ -364,8 +367,11 @@ bool SettingsTrackerEditor::BuildChoices(unity::Transform* parent, il2cpp::Objec
     rows_label_  = il2cpp::GcHandle::Strong(TrackerLabel(parent, font, "Events per HUD page", 211));
     rows_slider_ = il2cpp::GcHandle::Strong(
         AddTrackerSlider(parent, "RowsSlider", draft_->rows, Config::Ui::kMaxEventTrackerRows));
-    return rows_label_ && rows_slider_ && TrackerLabel(parent, font, "Next button position", 306)
-           && row(kPosition, kButtons, 344);
+    auto* position = AddDialogPart(parent, "NextPosition", {kModDialogWidth, 0}, {});
+    position_row_  = il2cpp::GcHandle::Strong(position);
+    parent         = position ? position->transform() : nullptr;
+    return rows_label_ && rows_slider_ && position_row_ && parent
+           && TrackerLabel(parent, font, "Next button position", 306) && row(kPosition, kButtons, 344);
   }
   if (tab == TrackerTab::Layout) {
     if (!TrackerLabel(parent, font, "Labels", 211) || !row(0, kStrip, 246))
@@ -463,6 +469,8 @@ bool SettingsTrackerEditor::OnCurrentTab(size_t index) const
 
 bool SettingsTrackerEditor::Enabled(size_t index) const
 {
+  if (index >= kPosition)
+    return draft_->style != EventTrackerStyle::kPhD;
   if (index < kStrip)
     return TrackerControls::Visible(*draft_, TrackerTab::Layout);
   if (index < kPips)
@@ -530,7 +538,7 @@ bool SettingsTrackerEditor::Refresh()
     tab->OverrideAppearance(active ? TrackerButton::Primary : TrackerButton::Secondary);
   }
   if (!ShowTrackerPart(card_rows_, Enabled(kStrip)) || !ShowTrackerPart(milestone_widths_, Enabled(kPips))
-      || !ShowTrackerPart(artwork_row_, Enabled(kArtwork)))
+      || !ShowTrackerPart(artwork_row_, Enabled(kArtwork)) || !ShowTrackerPart(position_row_, Enabled(kPosition)))
     return false;
   const auto picker = controls_.picker;
   auto*      shield = toggle->gameObject();
@@ -572,7 +580,7 @@ bool SettingsTrackerEditor::ReadControls()
     return pressed && (!pressed.value || DismissPicker());
   }
   bool advance = false;
-  if (!preview_ || !preview_->ReadNext(advance))
+  if (!preview_ || !preview_->ReadControls(advance))
     return false;
   const bool pages = controls_.tab == TrackerTab::Pages;
   if (!pages && controls_.tab != TrackerTab::Panel)
@@ -607,6 +615,8 @@ bool SettingsTrackerEditor::Paint(bool advance)
 
 std::string_view SettingsTrackerEditor::Hint() const
 {
+  if (controls_.tab == TrackerTab::Pages && draft_->style == EventTrackerStyle::kPhD)
+    return "PhD keeps Next in the header.\nClick the arrow to fold the sample.";
   if (controls_.tab == TrackerTab::Pages)
     return draft_->rows ? "Sample scaled to your limit.\nFewer entries may fit on the HUD."
                         : "Auto fits the preview here and the\nspace above Fleet Commander in game.";

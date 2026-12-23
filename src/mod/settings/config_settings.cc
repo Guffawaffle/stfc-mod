@@ -1117,7 +1117,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       Owner("EventTracker", true), Timing::Live,
       "Open Pages for Events per HUD page (ui.event_tracker_rows). Choose Auto to fit above Fleet Commander "
       "or set a maximum of 1–10. Next button position (ui.event_tracker_next_position) moves the range and Next "
-      "to the Top or Bottom. "
+      "to the Top or Bottom. PhD always uses its top header. Click the arrow to fold the tracker. "
+      "The tab shows the total across all pages. Click it to reopen the same page. "
       "PhD uses fixed flags and a curved countdown bar. Choose Text, Badge or Stripe on Layout for Grouped "
       "and Cards. Cards offers Line or Band "
       "(ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "

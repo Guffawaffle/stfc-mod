@@ -1135,6 +1135,7 @@ event_tracker_background_opacity = 100
 event_tracker_rows = 0
 
 # Show Next and the event range at the bottom or top when there are multiple pages.
+# PhD always uses the top header. This preference still applies to the other styles.
 event_tracker_next_position = "bottom"
 
 # Show events ending soonest first. Ties keep follow order. Turn off to use follow order.

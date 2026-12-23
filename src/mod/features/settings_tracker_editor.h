@@ -68,6 +68,6 @@ private:
   std::shared_ptr<event_tracker::Hud>              preview_;
   std::array<il2cpp::GcHandle, kButtons>           buttons_;
   il2cpp::GcHandle                                 sample_, font_, slider_, opacity_, status_, card_rows_, artwork_row_;
-  il2cpp::GcHandle                                 rows_slider_, rows_label_, milestone_widths_;
+  il2cpp::GcHandle                                 rows_slider_, rows_label_, milestone_widths_, position_row_;
   bool                                             showing_error_ = false;
 };

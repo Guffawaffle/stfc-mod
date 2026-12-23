@@ -120,11 +120,15 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Choose **Cards** and **Green** for the original adjustable layout.
   Open **Tracker appearance → Preview** to try these combinations on sample events. Use the arrows beside
   **Style** and **Skin** to cycle through choices, or click a name to open the list.
-  Open **Pages** in any style to set **Events per HUD page** and **Next button position**.
+  Click the arrow beside the tracker to fold it into a list tab. Its badge shows the total across all pages.
+  Click the tab to reopen the same page. You can try this in Preview without changing the HUD.
+  Open **Pages** in any style to set **Events per HUD page**.
   **Auto** fits the preview pane. On the HUD it fits complete entries above Fleet Commander.
   Choose 1–10 to set a maximum. The preview scales to show your choice, even if fewer entries fit on the HUD.
   Try **Next** on the sample to page through it without changing which events you follow.
-  Choose **Bottom** (the default) or **Top** to move the button and range together. They appear only when needed.
+  **Next** cycles back to the first page. **PhD** keeps the count at the top and adds **Next** when needed.
+  Other styles show **Next button position**. Choose **Bottom** (the default) or **Top** to move the button
+  and range together. Switching to PhD preserves that choice.
   Existing TOML values still work. Set `ui.event_tracker_rows` to 0 for Auto and `ui.event_tracker_next_position`
   to `"bottom"` or `"top"` for the paging controls.
   The **PhD** bar stays full with 24 hours or more left.
