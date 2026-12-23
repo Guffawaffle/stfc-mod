@@ -456,14 +456,12 @@ bool RequestFleetAction(FleetLocalViewController* panel, FleetPlayerData* fleet,
   return requested;
 }
 
-// The repair shortcut may take the free finish or use the selected repair's one-click tokens once.
+// Frame work may open the speedup popup or take a free finish. Only a fresh Repair press may spend tokens.
 using RepairShortcutClock = std::chrono::steady_clock;
 struct PendingRepairShortcut {
   il2cpp::GcHandle                fleet;
   int64_t                         id;
   RepairShortcutClock::time_point deadline, next_step;
-  int                             requests    = 0;
-  bool                            tokens_used = false;
 };
 
 auto&          pending_repair_shortcut    = *new std::optional<PendingRepairShortcut>;
@@ -483,7 +481,7 @@ bool RepairSpeedupsEnabled()
   return control.repair_speedups && control.hotkeys_enabled && !control.use_scopely_hotkeys;
 }
 
-void BeginRepairShortcut(FleetPlayerData* fleet)
+void BeginRepairShortcut(FleetPlayerData* fleet, RepairShortcutClock::duration delay = {})
 {
   ResetRepairShortcut();
   if (!RepairSpeedupsEnabled())
@@ -492,7 +490,31 @@ void BeginRepairShortcut(FleetPlayerData* fleet)
   auto       root = il2cpp::GcHandle::Weak(fleet);
   const auto now  = RepairShortcutClock::now();
   if (id && id.value > 0 && root)
-    pending_repair_shortcut.emplace(PendingRepairShortcut{std::move(root), id.value, now + kRepairShortcutWindow, now});
+    pending_repair_shortcut.emplace(
+        PendingRepairShortcut{std::move(root), id.value, now + kRepairShortcutWindow, now + delay});
+}
+
+// The popup owns Repair before the shared Recall binding or a request for alliance help.
+bool HandleRepairPopup()
+{
+  if (!RepairSpeedupsEnabled() || !InventoryPopupTrackingAvailable() || Hub::IsInChat())
+    return false;
+  auto* panel    = FleetBarViewController::NewestPanel();
+  auto  fleet    = il2cpp::GcHandle::Strong(panel ? panel->fleet() : nullptr);
+  auto* selected = fleet.Get<FleetPlayerData>();
+  if (!selected)
+    return false;
+  const auto focus = unity::Key::TryIsInputFocused();
+  const bool apply =
+      focus && !focus.value && unity::Application::isFocused() && selected->CurrentState() == FleetState::Repairing;
+  const auto popup = PressRepairSpeedup(selected, apply);
+  if (popup == SpeedupPress::kAbsent)
+    return false;
+  if (popup == SpeedupPress::kPressed)
+    BeginRepairShortcut(selected, kRepairShortcutIdle);
+  else
+    ResetRepairShortcut();
+  return true;
 }
 
 void AdvanceRepairShortcut()
@@ -522,33 +544,15 @@ void AdvanceRepairShortcut()
     return;
 
   const auto generation = repair_shortcut_generation;
-  auto       chain      = std::move(*pending_repair_shortcut);
+  if (selected->CurrentState() != FleetState::Repairing || generation != repair_shortcut_generation)
+    return;
   pending_repair_shortcut.reset();
-  if (selected->CurrentState() != FleetState::Repairing) {
-    if (chain.requests == 0 && generation == repair_shortcut_generation)
-      pending_repair_shortcut.emplace(std::move(chain)); // Wait for the normal repair request.
+  if (PressRepairSpeedup(selected, false) != SpeedupPress::kAbsent)
     return;
-  }
-  if (generation != repair_shortcut_generation)
-    return;
-
-  const auto popup = PressRepairSpeedup(selected, chain.requests == 1 && !chain.tokens_used);
-  if (popup == SpeedupPress::kBlocked || generation != repair_shortcut_generation)
-    return;
-  if (popup == SpeedupPress::kPressed) {
-    chain.tokens_used = true;
-  } else {
-    if (chain.requests >= (chain.tokens_used ? 2 : 1))
-      return;
-    auto* manager = FleetsManager::Instance();
-    if (!manager || panel != FleetBarViewController::NewestPanel() || panel->fleet() != selected
-        || !manager->TryRequestRepairSpeedup(selected).value)
-      return;
-    ++chain.requests;
-  }
-  chain.next_step = now + kRepairShortcutIdle;
-  if (generation == repair_shortcut_generation)
-    pending_repair_shortcut.emplace(std::move(chain));
+  auto* manager = FleetsManager::Instance();
+  if (manager && panel == FleetBarViewController::NewestPanel() && panel->fleet() == selected
+      && generation == repair_shortcut_generation && RepairSpeedupsEnabled())
+    (void)manager->TryRequestRepairSpeedup(selected);
 }
 
 bool FleetReplaySourceMatches(const DeferredFleetPress& request, FleetPlayerData* fleet, PreScanTargetWidget* viewer)
@@ -1929,6 +1933,10 @@ bool FleetActionShortcuts()
   if (unity::Key::IsInputFocused())
     return false;
 
+  const bool repair = Shortcut::IsDown(Action::kActionRepair);
+  if (repair && HandleRepairPopup())
+    return true;
+
   // Side chat leaves the map active. Resolve pointer ownership once for a shared Primary/Add click.
   bool       primary          = Shortcut::IsDown(Action::kActionPrimary);
   bool       queue            = Shortcut::IsDown(Action::kActionQueue);
@@ -1973,7 +1981,7 @@ bool FleetActionShortcuts()
       // With disable_preview_recall, recall only works while no target card is open.
       .recall        = recall && (!Config::Get().ui.disable_preview_recall || !TargetViewerShown()),
       .recall_cancel = Shortcut::IsDown(Action::kActionRecallCancel),
-      .repair        = Shortcut::IsDown(Action::kActionRepair),
+      .repair        = repair,
   };
   const bool cycle = Shortcut::IsDown(Action::kCycleMiningPreview);
   const bool view  = Shortcut::IsDown(Action::kActionView);

@@ -762,7 +762,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("controls", control, primary_protects_queue, "Protect queue from primary action", hotkeys, Live,
        "Block primary-action shortcuts while the selected ship has queued targets. Queueing and clearing still work.");
   BOOL("controls", control, repair_speedups, "Repair shortcut uses speedups", hotkeys, Live,
-       "On the selected ship, Repair can use speedup tokens and finish the repair when it becomes free.");
+       "Repair opens speedups or takes the free finish. Press Repair again on the selected ship's popup to use tokens.");
   Number<int>(
       catalog, "community_mod.controls", "control", "select_timer", "Ship locate double-press window",
       ACCESS(control, select_timer), hotkeys, Timing::Live,

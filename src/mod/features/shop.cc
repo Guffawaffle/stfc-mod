@@ -258,6 +258,16 @@ bool InstallArtifactExchange()
   return hooks.Commit();
 }
 
+// The popup's target is action data. Require the selected fleet's exact repair job as the actionable job.
+bool MatchesRepair(InventoryUsePopupContext* data, FleetPlayerData* fleet, Il2CppObject* job)
+{
+  const auto type = data->TryJobType();
+  if (!type || type.value != InventoryUsePopupContext::JobType::RepairFleet || data->ActionableJob() != job)
+    return false;
+  auto* target = data->Target();
+  return target == job || target == fleet;
+}
+
 SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool mouse)
 {
   // Without the popup hooks we cannot establish uniqueness. Never spend or advance a repair in that state.
@@ -305,11 +315,9 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool m
   il2cpp::GcHandle repair_job;
   if (repair_fleet) {
     auto*      data   = context.Get<InventoryUsePopupContext>();
-    const auto type   = data ? data->TryJobType() : il2cpp::CallResult<InventoryUsePopupContext::JobType>{};
     const auto active = repair_fleet->TryCall<"GetActionJob", il2cpp::Object*(ActionType)>(ActionType::Repair);
     repair_job        = active ? il2cpp::GcHandle::Strong(active.value) : il2cpp::GcHandle{};
-    if (!type || type.value != InventoryUsePopupContext::JobType::RepairFleet || !repair_job
-        || data->Target() != repair_job.Get() || data->ActionableJob() != repair_job.Get())
+    if (!data || !repair_job || !MatchesRepair(data, repair_fleet, repair_job.Get()))
       return SpeedupPress::kBlocked;
   }
 
@@ -335,10 +343,11 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool m
       || unity::Input::GetMouseButton(0) || unity::Input::GetMouseButtonUp(0))
     return SpeedupPress::kBlocked;
   if (repair_fleet) {
-    auto* panel = FleetBarViewController::NewestPanel();
-    auto* data  = context.Get<InventoryUsePopupContext>();
-    if (!panel || panel->fleet() != repair_fleet || data->Target() != repair_job.Get()
-        || data->ActionableJob() != repair_job.Get())
+    auto*      panel  = FleetBarViewController::NewestPanel();
+    auto*      data   = context.Get<InventoryUsePopupContext>();
+    const auto active = repair_fleet->TryCall<"GetActionJob", il2cpp::Object*(ActionType)>(ActionType::Repair);
+    if (!panel || panel->fleet() != repair_fleet || !active || active.value != repair_job.Get()
+        || !MatchesRepair(data, repair_fleet, repair_job.Get()) || !Config::Get().control.repair_speedups)
       return SpeedupPress::kBlocked;
   }
   if (shown.Get() != view || view->Context() != context.Get<InventoryUsePopupContext>()

@@ -139,7 +139,7 @@ primary_protects_queue = false
 # Larger values permit slower presses, but may make ordinary repeat selections recenter; values above 1000 are allowed.
 select_timer = 500
 
-# Let the repair shortcut use speedup tokens on the selected repair and take the free finish.
+# Open speedups or take the free finish for the selected repair. Press Repair again on its popup to use tokens.
 repair_speedups = false
 
 # Subgroup: Hotkeys
