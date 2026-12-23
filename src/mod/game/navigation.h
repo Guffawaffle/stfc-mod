@@ -628,8 +628,8 @@ struct BookmarkMessage : il2cpp::Object {
   { return Get<"Name", Il2CppString*>(); }
   Il2CppString* BeautifiedText()
   { return Get<"BeautifiedText", Il2CppString*>(); }
-  void SetBeautifiedText(Il2CppString* value)
-  { Set<"BeautifiedText">(value); }
+  bool TrySetBeautifiedText(Il2CppString* value)
+  { return value && TryCall<"set_BeautifiedText", void(Il2CppString*)>(value) && BeautifiedText() == value; }
 };
 
 // BeautifyBookmarkMessage(message, raw text) builds a chat bookmark's text.

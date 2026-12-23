@@ -400,6 +400,12 @@ struct ChatMessageWidget : unity::Component {
   il2cpp::CallResult<ChatMessage*> TryMessage()
   { return chat_identity_binding::ContextOf<ChatMessage>(this); }
 
+  unity::TextMeshProUGUI* BookmarkBody()
+  {
+    auto* bubble = Field<"_chatBubble", il2cpp::Object*>();
+    return bubble ? bubble->Field<"Message", unity::TextMeshProUGUI*>() : nullptr;
+  }
+
   enum class RetentionStatus { Unavailable, NativeBehavior, Ready };
   static RetentionStatus AvatarRetentionStatus();
   static il2cpp::Method  AvatarRetentionTarget();

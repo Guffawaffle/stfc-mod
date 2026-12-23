@@ -1977,6 +1977,28 @@ void PrivateMessageAudio()
         "letters in a bookmark are not whitespace");
   Check(streamer_mode::MaskBookmark("<link=x>\t<b>Sol</b></link>", "") == "<link=x>\t<b>Hidden</b></link>",
         "whitespace before a generated label must not consume the mask");
+  Check(streamer_mode::MaskBookmark("<link=x>So<b>l</b></link>", "Sol") == "<link=x>Hidden<b></b></link>",
+        "a name split by formatting cannot survive");
+  Check(streamer_mode::MaskBookmark("<link=x><b>Alpha</b> Base (5, 6)</link>", "Alpha Base")
+            == "<link=x><b>Hidden</b> (5, 6)</link>",
+        "mask a complete name across runs");
+  Check(streamer_mode::MaskBookmark("<link=x>Solar <b>Base</b> X:-5 Y:6</link>", "")
+            == "<link=x>Hidden<b></b> X:-5 Y:6</link>",
+        "hide all generated title runs and retain coordinates");
+  bool       covered = false, written = false, rebound = false;
+  const auto present = [&] {
+    return streamer_mode::PresentBookmark(
+        true, [&] { return covered = true; }, [&] { return rebound; }, [&] { return written; },
+        [&] {
+          covered = false;
+          return true;
+        });
+  };
+  Check(!present() && covered, "keep an old row covered after a refresh failure");
+  rebound = true;
+  Check(!present() && covered, "successful refresh cannot expose a failed write");
+  written = true;
+  Check(present() && !covered, "only reveal a confirmed masked row");
   int        binds   = 0;
   const auto bind    = [&] { return ++binds > 1; };
   bool       healthy = streamer_mode::BookmarkRowReady(true, true, bind);
