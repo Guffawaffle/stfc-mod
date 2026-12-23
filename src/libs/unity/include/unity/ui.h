@@ -63,6 +63,8 @@ struct Image : Behaviour {
   { return Get<"overrideSprite", Sprite*>(); }
   void SetOverrideSprite(Sprite* value)
   { Set<"overrideSprite">(value); }
+  Type type()
+  { return Get<"type", Type>(); }
   void SetType(Type value)
   { Set<"type">(value); }
   void SetPreserveAspect(bool value)
@@ -147,6 +149,16 @@ struct LayoutElement : Behaviour {
   void SetIgnoreLayout(bool value)
   { Set<"ignoreLayout">(value); }
 
+  // Sizes a layout group gives the object; -1 leaves the choice to its other layout components.
+  void SetMinWidth(float value)
+  { Set<"minWidth">(value); }
+  void SetPreferredWidth(float value)
+  { Set<"preferredWidth">(value); }
+  void SetMinHeight(float value)
+  { Set<"minHeight">(value); }
+  void SetPreferredHeight(float value)
+  { Set<"preferredHeight">(value); }
+
   bool ExcludeFromLayout()
   {
     if (!TryCall<"set_ignoreLayout", void(bool)>(true))
@@ -167,6 +179,14 @@ struct LayoutRebuilder {
 
 struct HorizontalLayoutGroup : Behaviour {
   using Class = il2cpp::Class<"UnityEngine.UI", "UnityEngine.UI", "HorizontalLayoutGroup">;
+
+  float spacing()
+  { return Get<"spacing", float>(); }
+  // Whether the group sets its children's widths and heights, rather than only placing them.
+  bool childControlWidth()
+  { return Get<"childControlWidth", bool>(); }
+  bool childControlHeight()
+  { return Get<"childControlHeight", bool>(); }
 };
 
 struct PointerEventData : il2cpp::Object {

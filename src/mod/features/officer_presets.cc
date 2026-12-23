@@ -2,6 +2,7 @@
 // SlotId/OrderId, crew saves and rename saves remain owned by the game.
 #include "config.h"
 #include "features/features.h"
+#include "features/officer_preset_search.h"
 #include "mod_state.h"
 #include "officer_preset_handoff.h"
 #include "officer_preset_order.h"
@@ -61,6 +62,9 @@ void LoadPresetOrder()
 // The controller's canonical list roots its current rows. Display sources and
 // their old rows remain rooted across rebuilds, nested saves and replacement.
 struct PresetView {
+  std::string                                        query;
+  bool                                               fresh_search = true;
+  bool                                               ordered      = PresetEnabled();
   il2cpp::GcHandle                                   controller, context, scroller, canonical, display, candidate;
   preset_game::ListAccess                            list;
   preset_boundary::Boundary                          boundary;
@@ -155,11 +159,11 @@ struct PresetView {
                  std::int32_t view) noexcept
   {
     if (canonical_index < 0 || view < 0 || static_cast<std::size_t>(canonical_index) >= tokens.size()
-        || static_cast<std::size_t>(view) >= tokens.size())
+        || static_cast<std::size_t>(view) >= projection.view_to_canonical.size())
       return false;
     auto* items = Items();
     auto* array = reinterpret_cast<il2cpp::Array<OfficerPresetItemContext*>*>(const_cast<void*>(projection.source));
-    if (!items || !array || array->size() != tokens.size())
+    if (!items || !array || array->size() != projection.view_to_canonical.size())
       return false;
     auto* item = (*items)[static_cast<std::size_t>(canonical_index)];
     if (!ItemValid(item, static_cast<std::size_t>(canonical_index)))
@@ -281,7 +285,7 @@ bool PresetRendererReady(PresetView& view, const void* source, std::span<const s
     return false;
   }
   auto* items = view.Items();
-  if (!items || mapping.size() != view.tokens.size()) {
+  if (!items || mapping.size() > view.tokens.size()) {
     view.readiness_reason = "canonical-shape-changed";
     return false;
   }
@@ -394,13 +398,22 @@ bool RenderPresetOrder(const std::shared_ptr<PresetView>& view, bool preserve_sc
   for (std::size_t index = 0; index < rows.size(); ++index)
     if (!view->empty[index] && rows[index].present && rows[index].slot != view->slots[index])
       return false; // A filled slot cannot silently become another native identity.
-  auto root = il2cpp::GcHandle::Strong(
-      il2cpp::Array<OfficerPresetItemContext*>::New(OfficerPresetItemContext::Class::Raw(), rows.size()));
+  auto* source = view->Items();
+  if (!source)
+    return false;
+  if (!PresetEnabled())
+    plan.view_to_canonical = view->native_mapping;
+  if (!view->query.empty())
+    preset_search::Filter(plan.view_to_canonical, source, preset_fields, view->query);
+  if (!view->boundary.Current(view->Observe()))
+    return false;
+  auto root = il2cpp::GcHandle::Strong(il2cpp::Array<OfficerPresetItemContext*>::New(
+      OfficerPresetItemContext::Class::Raw(), plan.view_to_canonical.size()));
   if (!root)
     return false;
   auto* array = reinterpret_cast<il2cpp::Array<OfficerPresetItemContext*>*>(root.Get());
-  auto  projection =
-      std::make_shared<preset_boundary::Projection>(preset_boundary::Projection{array, plan.view_to_canonical});
+  auto  projection = std::make_shared<preset_boundary::Projection>(
+      preset_boundary::Projection{array, plan.view_to_canonical, rows.size()});
   auto* items = view->Items();
   if (!items || !view->boundary.Current(view->Observe()))
     return false;
@@ -430,7 +443,7 @@ bool RenderPresetOrder(const std::shared_ptr<PresetView>& view, bool preserve_sc
       }
     }
   } busy_exit{*view};
-  for (std::size_t index = 0; index < rows.size(); ++index) {
+  for (std::size_t index = 0; index < plan.view_to_canonical.size(); ++index) {
     auto* item = (*items)[plan.view_to_canonical[index]];
     array->Set(index, item);
     if (item)
@@ -533,7 +546,7 @@ void OfficerPresetsViewController_OnDidBindCanvasContext_Hook(auto original, Off
     if (active_preset_view == old)
       active_preset_view.reset();
   }
-  if (!PresetEnabled())
+  if (!PresetEnabled() && !Config::Get().ui.officer_preset_search)
     return;
   auto view = AcquirePresetView(self);
   if (!view)
@@ -631,8 +644,10 @@ void OfficerPresetItemWidget_OnEditNameButtonClicked_Hook(auto original, Officer
   // adapter declines. Never accidentally open the native rename dialog.
   auto  view     = active_preset_view;
   auto* selected = preset_fields.widget_context.Read(self);
-  if (!view || !selected || view->busy || !view->boundary.Current(view->Observe())
-      || preset_fields.item_owner.Read(selected) != view->context.Get())
+  // A filtered neighbour may be many slots away in the full list. Reorder only in the full view.
+  if (!view || !view->query.empty() || !selected || view->busy
+      || (view->projected && view->projected->view_to_canonical.size() != view->tokens.size())
+      || !view->boundary.Current(view->Observe()) || preset_fields.item_owner.Read(selected) != view->context.Get())
     return;
   std::vector<preset_order::Row> rows;
   if (!ReadPresetRows(*view, rows))
@@ -665,9 +680,20 @@ void PresetFrame()
   auto view = active_preset_view;
   if (!view || view->busy || preset_saving || !view->boundary.Current(view->Observe()))
     return;
+  auto query         = preset_search::Query(view->controller.Get<OfficerPresetsViewController>(), view->fresh_search);
+  view->fresh_search = false;
+  if (!view->boundary.Current(view->Observe()))
+    return;
+  if (query != view->query || view->ordered != PresetEnabled()) {
+    view->ordered                 = PresetEnabled();
+    view->query                   = std::move(query);
+    view->projection_requested    = true;
+    view->request_preserve_scroll = false;
+  }
+  const bool project = PresetEnabled() || !view->query.empty();
   const auto phase = view->boundary.State();
   if (phase == preset_boundary::Phase::Native) {
-    if (PresetEnabled() && view->projection_requested
+    if (project && view->projection_requested
         && PresetRendererReady(*view, view->canonical.Get(), view->native_mapping)) {
       view->native_ready = true;
       TracePreset(*view, "native-initialization-ready");
@@ -676,7 +702,7 @@ void PresetFrame()
     return;
   }
   if (phase == preset_boundary::Phase::Transition) {
-    if (PresetEnabled()) {
+    if (project) {
       (void)FinishPresetProjection(view);
       return;
     }
@@ -688,7 +714,7 @@ void PresetFrame()
     RepairPresetView(view);
     return;
   }
-  if (!PresetEnabled() && view->boundary.State() == preset_boundary::Phase::Projected)
+  if (!project && view->boundary.State() == preset_boundary::Phase::Projected)
     RepairPresetView(view);
   else if (view->repair_pending) {
     // Readiness may complete on a later frame; don't regenerate every frame.
@@ -702,7 +728,7 @@ void PresetFrame()
       view->pending_ticket = 0;
       view->pending_scroll.reset();
     }
-  } else if (PresetEnabled() && view->projection_requested && phase == preset_boundary::Phase::Projected) {
+  } else if (project && view->projection_requested && phase == preset_boundary::Phase::Projected) {
     (void)RenderPresetOrder(view, view->request_preserve_scroll);
   }
 }

@@ -190,6 +190,9 @@ public:
     bool objecttracker              = true;
     bool officerpresetreorderhooks  = true;
     bool officerpreviewhooks        = true;
+    bool officerhidemaxhooks        = true;
+    bool officerresethooks          = true;
+    bool officerunavailablehooks    = true;
     bool officersorthooks           = true;
     bool opcindicatorhooks          = true;
     bool panhooks                   = true;
@@ -435,6 +438,11 @@ public:
     bool new_cosmetics_first = false;
     bool lower_decks         = true;
     // Restores the Below Deck Ability officer sort option.
+    bool officer_hide_max                     = true;
+    bool officer_grey_unavailable             = true;
+    bool officer_reset_crew                   = true;
+    bool officer_reset_filters                = true;
+    bool officer_preset_search                = true;
     bool officer_sort                         = true;
     bool show_ship_tech_indicators            = true;
     bool show_ship_tech_indicator_backgrounds = false;

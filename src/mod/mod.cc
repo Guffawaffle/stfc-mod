@@ -288,6 +288,9 @@ constexpr const Feature* kFeatures[] = {
     &kMissionHud,
     &kDailyClaimFilter,
     // officers.cc
+    &kOfficerReset,
+    &kOfficerUnavailable,
+    &kOfficerHideMax,
     &kOfficerSort,
     &kLowerDecks,
     // search_boxes.cc
