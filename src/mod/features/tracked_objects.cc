@@ -16,6 +16,7 @@
 namespace
 {
 bool fleet_mesh_selector_tracking = false;
+bool inventory_list_tracking      = false;
 bool inventory_popup_tracking     = false;
 
 bool InstallObjectTracker()
@@ -33,7 +34,7 @@ bool InstallObjectTracker()
   fleet_mesh_selector_tracking = unity::Track<FleetMeshSelector>();
   unity::Track<FullScreenChatViewController>();
   unity::Track<HousingObjectViewerWidget>();
-  unity::Track<InventoryListViewController>();
+  inventory_list_tracking = unity::Track<InventoryListViewController>();
   // A visible use popup can rebind in place. Track its lifetime and check visibility at press time.
   inventory_popup_tracking = unity::Track<InventoryUsePopupViewController>();
   unity::Track<MiningObjectViewerWidget>();
@@ -51,6 +52,9 @@ bool InstallObjectTracker()
 
 bool FleetMeshSelectorTrackingAvailable()
 { return fleet_mesh_selector_tracking; }
+
+bool InventoryListTrackingAvailable()
+{ return inventory_list_tracking; }
 
 bool InventoryPopupTrackingAvailable()
 { return inventory_popup_tracking; }

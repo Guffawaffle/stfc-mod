@@ -1266,6 +1266,7 @@ constexpr char    kOfficerResetCrewName[]   = "CommunityMod_ResetCrew";
 constexpr char    kOfficerResetFilterName[] = "CommunityMod_ResetFilter";
 
 il2cpp::GcHandle                   officer_reset_screen;
+int32_t                            officer_reset_retries      = 0;
 int32_t                            officer_reset_place_frames = 0;
 mod_settings::NativeCallback<void> officer_reset_crew_click;
 mod_settings::NativeCallback<void> officer_reset_filter_click;
@@ -1412,6 +1413,8 @@ bool PlaceResetCrewButton(OfficerAssignmentViewController* screen)
   if (!parent)
     return false;
   const auto  own  = OfficerResetBoxIn(rect, parent);
+  if (!std::isfinite(own.Height()) || own.Height() < 4.0f)
+    return false;
   const auto  info = OfficerInfoButtonBox(rect, parent);
   auto        box  = info.value_or(own);
   const float gap  = std::clamp(info ? info->left - own.right : own.Height() / 3.0f, 2.0f, own.Height() / 2.0f);
@@ -1508,6 +1511,8 @@ bool PlaceResetFilterButton(OfficerAssignmentViewController* screen)
     unity::LayoutRebuilder::ForceRebuildLayoutImmediate(area);
   const auto  own  = OfficerResetBoxIn(rect, parent);
   const float side = own.Height();
+  if (!std::isfinite(side) || side < 4.0f)
+    return false;
   const float gap  = group ? group->spacing()
                            : std::clamp(OfficerNameBoxGap(rect, parent, own).value_or(side / 4.0f), 2.0f, side / 2.0f);
 
@@ -1598,10 +1603,14 @@ void OfficerResetFrame()
   auto* screen = officer_reset_screen.Get<OfficerAssignmentViewController>();
   if (!unity::Alive(screen))
     return;
-  // The filter button logs its own reason.
-  if (Config::Get().ui.officer_reset_filters)
-    PlaceResetFilterButton(screen);
-  if (Config::Get().ui.officer_reset_crew && !PlaceResetCrewButton(screen) && !officer_reset_failure_logged) {
+  const bool filter = !Config::Get().ui.officer_reset_filters || PlaceResetFilterButton(screen);
+  const bool crew   = !Config::Get().ui.officer_reset_crew || PlaceResetCrewButton(screen);
+  if ((!filter || !crew) && officer_reset_retries > 0) {
+    --officer_reset_retries;
+    officer_reset_place_frames = 1;
+    return;
+  }
+  if (!crew && !officer_reset_failure_logged) {
     officer_reset_failure_logged = true;
     spdlog::warn("[OfficerReset] could not add the crew reset button on Assign Officers");
   }
@@ -1626,6 +1635,7 @@ void OfficerAssignmentViewController_AboutToShow_Hook(auto original, OfficerAssi
     hide(_this->inputField(), kOfficerResetFilterName);
     RestoreOfficerConfirm();
   }
+  officer_reset_retries      = 4;
   officer_reset_place_frames = ui.officer_reset_crew || ui.officer_reset_filters ? kOfficerResetSettleFrames : 0;
 }
 

@@ -29,6 +29,7 @@
 #include "game/inventory.h"
 #include "game/officers.h"
 #include "game/server.h"
+#include "game/spec_service.h"
 #include "game/ui.h"
 
 #include <il2cpp/hook.h>
@@ -1593,46 +1594,45 @@ bool CanBuildHull(InventoryItem* item)
          || state.value == InventoryItem::BlueprintState::UnlockedSchematics;
 }
 
-// The stock sort supplies this exact input, output and comparer for the observed Ship Construction context.
-bool IsCanBuildSort(InventorySectionContext* context, InventorySortList* output, InventorySortList* input,
-                    InventorySortFilter* filter)
+// Both rosters call the same native helper. Match the actual source, destination and
+// comparer before filtering, and pass a rooted copy so callbacks see the full inventory.
+thread_local bool officer_hide_max_on = false;
+il2cpp::GcHandle  officer_hide_max_context;
+bool              OfficerIsMaxed(InventoryItem* item);
+
+bool MatchesInventorySort(InventorySectionContext* context, InventorySortList* output, InventorySortList* input,
+                          InventorySortFilter* filter)
 {
-  return !ModSessionSuspended() && can_build_applied && Config::Get().ui.ship_can_build
-         && can_build_context.Get() == context && unity::Alive(context)
-         && context->UnsortedInventoryItemList() == static_cast<il2cpp::Object*>(input)
+  return context && unity::Alive(context) && context->UnsortedInventoryItemList() == static_cast<il2cpp::Object*>(input)
          && context->SortedInventoryItemList() == static_cast<il2cpp::Object*>(output)
          && context->SortOptions() == filter;
 }
 
-// Pass a rooted filtered copy to the native comparer. Stock observers retain the full underlying inventory.
 bool IListSorterHelper_AddRangeWithFilter_Hook(auto original, InventorySortList* output, InventorySortList* input,
                                                InventorySortFilter* filter, const MethodInfo* method)
 {
-  if (!can_build_applied || ModSessionSuspended() || !input || !output || input == output)
+  if ((!can_build_applied && !officer_hide_max_on) || ModSessionSuspended() || !input || !output || input == output)
     return original(output, input, filter, method);
-  const auto owner   = il2cpp::GcHandle::Strong(can_build_context.Get());
-  auto*      context = owner.Get<InventorySectionContext>();
-  if (!IsCanBuildSort(context, output, input, filter))
+  const auto matches = [&](const il2cpp::GcHandle& handle) {
+    return MatchesInventorySort(handle.Get<InventorySectionContext>(), output, input, filter);
+  };
+  const bool roster = officer_hide_max_on && Config::Get().ui.officer_hide_max && matches(officer_hide_max_context);
+  if (!roster && !(can_build_applied && Config::Get().ui.ship_can_build && matches(can_build_context)))
     return original(output, input, filter, method);
-
-  auto*         source = reinterpret_cast<il2cpp::List<InventoryItem*>*>(input);
-  const int32_t count  = source->Count();
-  const auto    copy   = count > 0 ? il2cpp::GcHandle::Strong(source->GetRange(0, count)) : il2cpp::GcHandle{};
-  auto*         hulls  = copy.Get<il2cpp::List<InventoryItem*>>();
-  if (!hulls || hulls->Count() != count)
+  const auto&   current = roster ? officer_hide_max_context : can_build_context;
+  const auto    owner   = il2cpp::GcHandle::Strong(current.Get());
+  auto*         source  = reinterpret_cast<il2cpp::List<InventoryItem*>*>(input);
+  const int32_t count   = source->Count();
+  const auto    copy    = count > 0 ? il2cpp::GcHandle::Strong(source->GetRange(0, count)) : il2cpp::GcHandle{};
+  auto*         items   = copy.Get<il2cpp::List<InventoryItem*>>();
+  if (!owner || !items || items->Count() != count)
     return original(output, input, filter, method);
-
   for (int32_t index = count - 1; index >= 0; --index)
-    if (auto* item = (*hulls)[index]; item && !CanBuildHull(item))
-      hulls->RemoveAt(index);
-  const int32_t kept = hulls->Count();
-  if (kept == count || !IsCanBuildSort(context, output, input, filter))
+    if (auto* item = (*items)[index]; item && (roster ? OfficerIsMaxed(item) : !CanBuildHull(item)))
+      items->RemoveAt(index);
+  if (items->Count() == count || ModSessionSuspended() || current.Get() != owner.Get() || !matches(owner))
     return original(output, input, filter, method);
-
-  static bool logged = false;
-  if (!std::exchange(logged, true))
-    spdlog::info("[CanBuildFilter] {} of {} hulls meet the blueprint requirement", kept, count);
-  return original(output, reinterpret_cast<InventorySortList*>(hulls), filter, method);
+  return original(output, reinterpret_cast<InventorySortList*>(items), filter, method);
 }
 
 // The ship construction list on screen, or null.
@@ -1690,14 +1690,21 @@ const char* CreateCanBuildToggle(unity::RectTransform* parent, unity::RectTransf
   return nullptr;
 }
 
-bool InstallCanBuildFilter()
+bool InstallInventoryFilterHook()
 {
   using Signature = bool(InventorySortList*, InventorySortList*, InventorySortFilter*);
-  il2cpp::HookSet hooks("CanBuildFilter");
+  il2cpp::HookSet hooks("InventoryFilter");
   IL2CPP_STAGE_AT(
       hooks, SearchHookEntry<InventoryListSorter>(InventoryListSorter::StaticMethod<Signature>("AddRangeWithFilter")),
       IListSorterHelper_AddRangeWithFilter_Hook);
   return hooks.Commit();
+}
+
+// Either patch may be enabled independently. The shared native method gets one owner.
+bool InstallInventoryFilter()
+{
+  static const bool installed = InstallInventoryFilterHook();
+  return installed;
 }
 
 // Adds the checkbox to the ship construction list on screen and sorts the list again when it changes.
@@ -1886,10 +1893,18 @@ std::string OfficerPresetNames(OfficerPresetItemContext* item, OfficerPresetSlot
   if (saved)
     add(il2cpp::ToUtf8(saved->Name()));
   auto* officers = item->Officers();
-  // The row names the captain's synergy group.
+  // Read a rendered captain first, then use the saved first seat for an undrawn row.
+  OfficerSpec* captain_spec = nullptr;
   if (auto* captain = il2cpp::At(officers, 0))
-    if (auto* spec = captain->Spec())
-      add(OfficerPresetText(OfficerText::kSynergy, spec->SynergyLocaId()));
+    captain_spec = captain->Spec();
+  if (!captain_spec && saved) {
+    auto*      ids = saved->OfficerIds();
+    const auto id  = ids && ids->Count() > 0 ? (*ids)[0] : 0;
+    if (auto* service = id > 0 ? spec_service::ExistingSpecService() : nullptr)
+      captain_spec = service->Call<"GetOfficerSpec", OfficerSpec*(int64_t)>(id);
+  }
+  if (captain_spec)
+    add(OfficerPresetText(OfficerText::kSynergy, captain_spec->SynergyLocaId()));
   for (auto* officer : il2cpp::Items(officers))
     if (auto* spec = officer ? officer->Spec() : nullptr)
       add_officer(spec->Id());
@@ -1984,10 +1999,9 @@ namespace
 
 // The checkbox on the Officers screen, and whether it is on, kept for the session. Weak: the list owns it.
 il2cpp::GcHandle officer_hide_max_toggle;
-bool             officer_hide_max_on = false;
+
 // The list the checkbox was added to; a list built again gets its own. Its items, which the checkbox filters.
 il2cpp::GcHandle officer_hide_max_list;
-il2cpp::GcHandle officer_hide_max_context;
 // Building the checkbox failed on this list, so it is not tried again every frame.
 bool officer_hide_max_failed = false;
 
@@ -2002,32 +2016,6 @@ bool OfficerIsMaxed(InventoryItem* item)
 {
   auto* officer = item->Officer();
   return officer && officer->IsMaxed();
-}
-
-// Sorting builds the shown list from the unsorted list, so with the checkbox on, that list holds only the officers
-// below max while the game sorts, then gets every officer back.
-void OfficerInventorySectionContext_Sort_Hook(auto original, OfficerInventorySectionContext* _this)
-{
-  auto*         unsorted = officer_hide_max_on && Config::Get().ui.officer_hide_max
-                                   && officer_hide_max_context.Get<OfficerInventorySectionContext>() == _this
-                               ? _this->UnsortedInventoryItemList()
-                               : nullptr;
-  const int32_t count    = unsorted ? unsorted->Count() : 0;
-  auto*         all      = count > 0 ? unsorted->GetRange(0, count) : nullptr;
-  if (!all) {
-    original(_this);
-    return;
-  }
-  for (int32_t index = count - 1; index >= 0; --index)
-    if (auto* item = (*unsorted)[index]; item && OfficerIsMaxed(item))
-      unsorted->RemoveAt(index);
-  static bool logged = false;
-  if (!std::exchange(logged, true))
-    spdlog::info("[OfficerHideMax] showing {} of {} officers", unsorted->Count(), count);
-  original(_this);
-  unsorted->Clear();
-  for (auto* item : *all)
-    unsorted->Add(item);
 }
 
 // The Officers screen's list on screen, or null.
@@ -2052,12 +2040,7 @@ const char* CreateOfficerHideMaxToggle(OfficerRosterViewController* roster)
 }
 
 bool InstallOfficerHideMax()
-{
-  il2cpp::HookSet hooks("OfficerHideMax");
-  IL2CPP_STAGE(hooks, OfficerInventorySectionContext::Class::Method("Sort", 0),
-               OfficerInventorySectionContext_Sort_Hook);
-  return hooks.Commit();
-}
+{ return InventoryListTrackingAvailable() && InstallInventoryFilter(); }
 
 // Adds the checkbox to the Officers screen and sorts the list again when it changes.
 void OfficerHideMaxFrame()
@@ -2465,7 +2448,7 @@ const Feature kArtifactSearch{"ArtifactSearch",    &Config::Patches::artifactsea
                               ArtifactSearchFrame, InstallRequirement::kOptional,         ResetArtifactSearch};
 const Feature kExocompSearch{"ExocompSearch",    &Config::Patches::exocompsearchhooks, InstallExocompSearch,
                              ExocompSearchFrame, InstallRequirement::kOptional,        ResetExocompSearch};
-const Feature kCanBuildFilter{"CanBuildFilter",    &Config::Patches::canbuildfilterhooks, InstallCanBuildFilter,
+const Feature kCanBuildFilter{"CanBuildFilter",    &Config::Patches::canbuildfilterhooks, InstallInventoryFilter,
                               CanBuildFilterFrame, InstallRequirement::kOptional,         ResetCanBuildFilter};
 const Feature kTechSearch{"TechSearch",    &Config::Patches::techsearchhooks, InstallTechSearch,
                           TechSearchFrame, InstallRequirement::kOptional,     ResetTechSearch};

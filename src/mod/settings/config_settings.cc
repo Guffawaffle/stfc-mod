@@ -1220,15 +1220,15 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Show below-deck officers on ship screens, scans and battle reports. Reports can show tech recorded in the "
        "battle. Click the Lower Decks row in Manage Ships to open officer assignment. "
        "Reopen the screen to refresh its rows.");
-  BOOL("officers", ui, officer_hide_max, "Hide max officers", Owner("OfficerHideMax"), ReopenView,
+  BOOL("officers", ui, officer_hide_max, "Hide max officers", Owner("OfficerHideMax", true), ReopenView,
        "Show a Hide max checkbox on Officers for officers at their highest rank and level.");
   BOOL("officers", ui, officer_grey_unavailable, "Fade unavailable officers", Owner("OfficerUnavailable"), ReopenView,
        "Dim officers on away teams or other deployed ships. You can still select them.");
-  BOOL("officers", ui, officer_reset_crew, "Clear crew button", Owner("OfficerReset"), ReopenView,
+  BOOL("officers", ui, officer_reset_crew, "Clear crew button", Owner("OfficerReset", true), ReopenView,
        "Show a button on Assign Officers to empty all seats. Confirm to save the new crew.");
-  BOOL("officers", ui, officer_reset_filters, "Clear officer filters button", Owner("OfficerReset"), ReopenView,
+  BOOL("officers", ui, officer_reset_filters, "Clear officer filters button", Owner("OfficerReset", true), ReopenView,
        "Show a button on Assign Officers to clear the search and all officer filters.");
-  BOOL("officers", ui, officer_preset_search, "Officer preset search", Owner("OfficerPresetReorder"), ReopenView,
+  BOOL("officers", ui, officer_preset_search, "Officer preset search", Owner("OfficerPresetReorder", true), ReopenView,
        "Search saved presets by name, officer or captain synergy group. Clear the search to reorder.");
   BOOL("officers", ui, officer_sort, "Below Deck Ability sorting", Owner("OfficerSort"), Restart,
        "Add Below Deck Ability sorting to supported screens.");
@@ -1243,7 +1243,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Use deployed-ship power for supported displays.");
   BOOL("officers", ui, reverse_haven_history, "Newest Haven help first", Owner("HavenHistory"), ReopenView,
        "Show the newest Haven help records first.");
-  BOOL("officers", ui, allow_officer_preset_reordering, "Reorder officer presets", Owner("OfficerPresetReorder"),
+  BOOL("officers", ui, allow_officer_preset_reordering, "Reorder officer presets", Owner("OfficerPresetReorder", true),
        Restart,
        "Shift-click the rename button to move a preset up. Control-click (Command-click on Mac) moves it down.");
   BOOL("search", ui, artifact_search, "Artifact search and filters", Owner("ArtifactSearch", true), Live,
