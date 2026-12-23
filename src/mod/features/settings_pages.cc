@@ -103,6 +103,7 @@ struct NativePagesState {
   std::shared_ptr<SettingsPageVisit>                                                 visit;
   std::optional<SettingsPageNavigation>                                              pending;
   std::optional<SettingsPageOpening>                                                 opening;
+  il2cpp::GcHandle                                                                   game_controller, game_context;
   PageVisitObserver                                                                  observer = nullptr;
   NativeCallback<int>                                                                query;
   NativeCallback<Il2CppString*>                                                      text;
@@ -704,6 +705,8 @@ void SettingsPageController_OnCategorySelected_Hook(auto original, SettingsPageC
       binding      = std::move(destination_binding);
     }
   }
+  NativePages().game_controller.Reset();
+  NativePages().game_context.Reset();
   const auto request = ++NativePages().navigation;
   ClosePageVisit();
   if (NativePages().navigation != request)
@@ -721,6 +724,10 @@ void SettingsPageController_OnCategorySelected_Hook(auto original, SettingsPageC
       NativePages().visit = visit;
   }
   original(controller, context); // Native navigation owns SelectedOption, Back and panel release/bind.
+  if (!binding && controller_root && context_root && NativePages().navigation == request) {
+    NativePages().game_controller = il2cpp::GcHandle::Weak(controller);
+    NativePages().game_context    = il2cpp::GcHandle::Weak(context);
+  }
   if (!visit || NativePages().navigation != request || NativePages().visit != visit)
     return;
   visit->refreshing = false;
@@ -738,6 +745,11 @@ void SettingsPageController_OnCategorySelected_Hook(auto original, SettingsPageC
 void SettingsPageController_OnDestroy_Hook(auto original, SettingsPageController* controller)
 {
   if (PagesThread()) {
+    if (NativePages().game_controller.Get() == controller) {
+      ++NativePages().navigation;
+      NativePages().game_controller.Reset();
+      NativePages().game_context.Reset();
+    }
     if (NativePages().visit && NativePages().visit->controller.Get() == controller) {
       ++NativePages().navigation;
       ClosePageVisit();
@@ -992,6 +1004,8 @@ void InvalidateSettingsPages()
   if (!PagesThread())
     return;
   ++NativePages().navigation;
+  NativePages().game_controller.Reset();
+  NativePages().game_context.Reset();
   ClosePageVisit();
   std::set<const void*> seen;
   for (const auto& page : NativePages().pages)
@@ -1353,6 +1367,38 @@ bool mod_settings::native::RegisterPageVisitObserver(PageVisitObserver observer)
 std::span<const PageCatalog::Page> mod_settings::native::NativeSettingsPages()
 {
   return PagesThread() ? std::span<const PageCatalog::Page>(NativePages().pages) : std::span<const PageCatalog::Page>{};
+}
+mod_settings::native::PageVisitToken mod_settings::native::CurrentGameSettingsPage(SettingsPageController*& controller,
+                                                                                   SettingsContainerContext*& context,
+                                                                                   SettingsContainerContext*& mod_root)
+{
+  auto& state = NativePages();
+  if (!PagesThread() || state.visit || !state.game_controller || !state.game_context)
+    return 0;
+  const auto token = state.navigation;
+  auto       owner = il2cpp::GcHandle::Strong(state.game_controller.Get());
+  auto       scope = il2cpp::GcHandle::Strong(state.game_context.Get());
+  if (!owner || !scope)
+    return 0;
+  const auto observed = owner.Get<SettingsPageController>()->TrySettings();
+  auto       settings = il2cpp::GcHandle::Strong(observed ? observed.value : nullptr);
+  if (!settings)
+    return 0;
+  const auto selected = settings.Get<SettingsPageContext>()->TrySelected();
+  if (!selected || selected.value != scope.Get() || token != state.navigation)
+    return 0;
+  for (const auto& tree : state.trees) {
+    if (tree->settings.Get() != settings.Get() || tree->revoked
+        || tree->publication.state() != CategoryPublicationState::Published)
+      continue;
+    mod_root = tree->root.Get<SettingsContainerContext>();
+    if (!mod_root || mod_root == scope.Get())
+      return 0;
+    controller = owner.Get<SettingsPageController>();
+    context    = scope.Get<SettingsContainerContext>();
+    return token;
+  }
+  return 0;
 }
 bool mod_settings::native::CurrentSettingsPage(SettingsPageController*& controller, SettingsContainerContext*& context,
                                                std::string_view& page)

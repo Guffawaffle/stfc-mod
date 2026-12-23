@@ -69,6 +69,9 @@ using PageVisitObserver = void (*)(SettingsPageController*, SettingsContainerCon
                                    bool entering);
 bool                               RegisterPageVisitObserver(PageVisitObserver observer);
 std::span<const PageCatalog::Page> NativeSettingsPages();
+// A game page can host a search field but never grants access to a mod control.
+PageVisitToken CurrentGameSettingsPage(SettingsPageController*& controller, SettingsContainerContext*& context,
+                                       SettingsContainerContext*& mod_root);
 bool CurrentSettingsPage(SettingsPageController*& controller, SettingsContainerContext*& context,
                          std::string_view& page);
 // Deferred until the native row callback has returned; targets remain within the same published tree.

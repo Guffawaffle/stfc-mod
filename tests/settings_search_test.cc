@@ -1,9 +1,76 @@
+#include "settings/game_settings_search.h"
 #include "settings/settings_search.h"
 #include <cassert>
 #include <iostream>
 using namespace mod_settings;
+namespace
+{
+struct TestOption {
+  GameSearchOption         option;
+  std::vector<TestOption*> children;
+};
+struct TestTree {
+  std::optional<std::vector<TestOption*>> Children(TestOption* row)
+  { return row->children; }
+  std::optional<GameSearchOption> Read(TestOption* row, TestOption*, bool)
+  { return row->option; }
+  bool mod_match = false;
+  bool ModMatches(std::string_view query)
+  {
+    mod_match = query == "warp";
+    return mod_match;
+  }
+};
+void TestGameSettingsSearch()
+{
+  using enum GameOptionState;
+  TestOption music{{Visible, false, "Musik", "music_volume"}}, voice{{Disabled, false, "Voice", "voice_volume"}};
+  TestOption hidden{{Hidden, false, "Sound", "sound"}}, blocked{{Disabled, true, "Sound", "blocked"}, {&music}};
+  TestOption audio{{Visible, true, "Audio", "audio"}, {&music, &voice, &hidden}};
+  TestOption mod{{Visible, true, "Mod Settings", "mod"}, {&voice}};
+  TestOption root{{Visible, true, "Settings", "root"}, {&audio, &blocked, &mod}};
+  TestTree   tree;
+  auto       find = [&](std::string_view query) { return GameSearchRows(tree, &root, &mod, query); };
+  assert(find("MuSIK") == std::vector{&music});
+  assert(find("audio music.volume") == std::vector{&music});
+  assert((find("AUDIO") == std::vector{&music, &voice}));
+  assert(find("sound")->empty());
+  assert(find("   ") == root.children && !tree.mod_match);
+  assert(find("Mod Settings") == std::vector{&mod} && !tree.mod_match);
+  assert(find("warp") == std::vector{&mod} && tree.mod_match);
+  assert(GameSearchRows(tree, &audio, &mod, "audio music.volume") == std::vector{&music});
+  assert(GameSearchRows(tree, &audio, &mod, "Voice") == std::vector{&voice});
+  assert(find("") == root.children && find("   ") == root.children);
+  GameSearchPanel panel;
+  auto            shown  = root.children;
+  const auto      filter = [&] {
+    shown = *find("missing");
+    return true;
+  };
+  assert(panel.Bind(42, "missing", filter) && shown.empty());
+  const auto restore = [&] {
+    shown = *find("");
+    return true;
+  };
+  assert(!panel.Recover(0, restore) && shown.empty()); // Selected page temporarily unavailable.
+  assert(!panel.Recover(42, [] { return false; }));
+  assert(panel.Recover(42, restore) && shown == root.children);
+  assert(!panel.Bind(42, "missing", [&] {
+    filter();
+    return false;
+  }));
+  assert(panel.Recover(43, restore) && shown.empty()); // No late writes after navigation.
+  assert(panel.Recover(42, restore) && shown.empty());
+  audio.children.push_back(&root);
+  assert(!find("volume"));
+  audio.children.back() = &music;
+  assert(!find("volume"));
+  assert(find("") == root.children);
+}
+} // namespace
 int main()
 {
+  TestGameSettingsSearch();
   int        reads = 0, writes = 0;
   const auto definition = [&](std::string id, std::string label, SettingMetadata metadata) {
     Definition result{std::move(id), std::move(label),
