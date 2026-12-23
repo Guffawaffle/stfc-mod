@@ -2342,12 +2342,12 @@ void StoreSearchRegenerated(ShopListScrollerViewController* store)
   }
 }
 
+const Feature kBattleLogSearch{"BattleLogSearch",    &Config::Patches::battlelogsearchhooks, InstallBattleLogSearch,
+                               BattleLogSearchFrame, InstallRequirement::kOptional,          ResetBattleLogSearch};
 const Feature kArtifactSearch{"ArtifactSearch",    &Config::Patches::artifactsearchhooks, InstallArtifactSearch,
                               ArtifactSearchFrame, InstallRequirement::kOptional,         ResetArtifactSearch};
 const Feature kExocompSearch{"ExocompSearch",    &Config::Patches::exocompsearchhooks, InstallExocompSearch,
                              ExocompSearchFrame, InstallRequirement::kOptional,        ResetExocompSearch};
-const Feature kBattleLogSearch{"BattleLogSearch",    &Config::Patches::battlelogsearchhooks, InstallBattleLogSearch,
-                               BattleLogSearchFrame, InstallRequirement::kOptional,          ResetBattleLogSearch};
 const Feature kCanBuildFilter{"CanBuildFilter",    &Config::Patches::canbuildfilterhooks, InstallCanBuildFilter,
                               CanBuildFilterFrame, InstallRequirement::kOptional,         ResetCanBuildFilter};
 const Feature kTechSearch{"TechSearch",    &Config::Patches::techsearchhooks, InstallTechSearch,
