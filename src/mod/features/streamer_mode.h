@@ -70,6 +70,7 @@ bool SelfProfileDegraded();
 bool GeneralAccountIdsAvailable();
 bool GeneralAccountIdsDegraded();
 void RefreshGeneralAccountIds();
+void RefreshSystemPrivacy();
 bool StandaloneIdAvailable();
 bool SystemDegraded();
 bool BookmarksDegraded();

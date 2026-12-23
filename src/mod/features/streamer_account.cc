@@ -11,6 +11,7 @@
 #include <il2cpp/hook.h>
 #include <memory>
 #include <spdlog/spdlog.h>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -180,12 +181,14 @@ const Feature kStreamerAccountPrivacy{"StreamerAccountPrivacy", &Config::Patches
 
 namespace
 {
-// The HUD may own several labels for the same system. Keep their localized strings
-// and navigation data native so changing systems or turning the mask off is reversible.
+// Incoming and outgoing HUDs can overlap. Keep a cover on every live system
+// label until the player disables the protection, including during a rebind.
 struct SystemPrivacy {
-  il2cpp::GcHandle             owner;
+  std::vector<il2cpp::GcHandle> owners;
   streamer_mode::SurfaceCovers covers;
-  bool                         hidden = false, incomplete = false;
+  Throttle                      review{std::chrono::milliseconds(250)};
+  std::thread::id               game_thread;
+  bool                          installed = false, hidden = false, incomplete = false, updating = false;
 };
 
 SystemPrivacy& SystemLabels()
@@ -200,59 +203,162 @@ bool HideSystemLabels()
   return ui.streamer_mode && ui.streamer_hide_system;
 }
 
-void ApplySystemLabels(FactionInformation* owner, bool hide)
+bool RememberSystemOwner(SystemPrivacy& labels, FactionInformation* owner)
 {
-  auto&                           labels = SystemLabels();
-  std::vector<il2cpp::GcHandle>   roots;
-  std::vector<unity::GameObject*> objects;
-  if (hide && owner) {
-    auto names = il2cpp::GcHandle::Strong(owner->systemName());
-    for (auto* name : il2cpp::Items(names.Get<il2cpp::List<unity::Component*>>())) {
-      roots.push_back(navigation_hud::SystemNameObject(name));
-      if (auto* object = roots.back().Get<unity::GameObject>())
-        objects.push_back(object);
-    }
-    if (objects.empty()) {
-      labels.incomplete = true;
-      return;
+  if (!owner || std::ranges::any_of(labels.owners, [owner](const auto& weak) { return weak.Get() == owner; }))
+    return true;
+  auto weak = il2cpp::GcHandle::Weak(owner);
+  if (!weak)
+    return false;
+  // OnEnable also runs when protection is off. Discard old owners on admission
+  // instead of growing the list with each rebuilt navigation view.
+  std::erase_if(labels.owners, [](const il2cpp::GcHandle& item) {
+    const auto alive = unity::TryAlive(item.Get());
+    return alive && !alive.value;
+  });
+  labels.owners.push_back(std::move(weak));
+  return true;
+}
+
+bool CollectSystemLabels(FactionInformation* owner, std::vector<il2cpp::GcHandle>& roots)
+{
+  auto  names = il2cpp::GcHandle::Strong(owner->systemName());
+  auto* list  = names.Get<il2cpp::List<unity::Component*>>();
+  if (!list)
+    return false;
+  const auto count = list->TryCall<"get_Count", int32_t>();
+  if (!count || count.value <= 0)
+    return false;
+  bool complete = true;
+  for (int32_t index = 0; index < count.value; ++index) {
+    const auto item   = list->TryCall<"get_Item", unity::Component*>(index);
+    auto       target = navigation_hud::SystemNameObject(item ? item.value : nullptr);
+    if (target)
+      roots.push_back(std::move(target));
+    else
+      complete = false;
+  }
+  return complete;
+}
+
+void RefreshSystemLabels(FactionInformation* binding = nullptr, bool discover = false)
+{
+  auto& labels = SystemLabels();
+  if (!labels.installed || labels.game_thread != std::this_thread::get_id() || ModSessionSuspended())
+    return;
+  if (std::exchange(labels.updating, true)) {
+    labels.incomplete = true;
+    return;
+  }
+  struct Done {
+    bool& updating;
+    ~Done()
+    { updating = false; }
+  } done{labels.updating};
+
+  const bool hide     = HideSystemLabels();
+  bool       complete = RememberSystemOwner(labels, binding);
+  if (!hide && !labels.hidden && !labels.incomplete)
+    return;
+  labels.incomplete = false;
+  labels.hidden     = hide;
+  if (!hide) {
+    labels.incomplete = !labels.covers.Apply();
+    return;
+  }
+
+  std::vector<il2cpp::GcHandle> roots;
+  // A failed weak handle must not prevent protecting this particular bind.
+  if (!complete && unity::Alive(binding))
+    CollectSystemLabels(binding, roots);
+
+  // A settings write can precede the first context callback seen by this mod.
+  if (discover) {
+    auto navigation = navigation_hud::FindNavigation();
+    if (auto* nav = navigation.Get<HudNavigationViewController>()) {
+      auto* current = nav->factionInformationHelper();
+      if (!RememberSystemOwner(labels, current)) {
+        complete = false;
+        if (unity::Alive(current))
+          CollectSystemLabels(current, roots);
+      }
     }
   }
-  const bool complete = labels.covers.Apply(objects);
-  labels.incomplete   = !complete || roots.size() != objects.size();
-  labels.hidden       = hide && owner;
+  std::erase_if(labels.owners, [&](const il2cpp::GcHandle& weak) {
+    auto* raw = weak.Get();
+    if (!raw)
+      return true;
+    auto       owner = il2cpp::GcHandle::Strong(raw);
+    const auto alive = unity::TryAlive(owner.Get());
+    if (!owner || !alive) {
+      complete = false;
+      return false;
+    }
+    if (!alive.value)
+      return true;
+    complete &= CollectSystemLabels(owner.Get<FactionInformation>(), roots);
+    return false;
+  });
+  std::vector<unity::GameObject*> objects;
+  for (const auto& root : roots)
+    objects.push_back(root.Get<unity::GameObject>());
+  // A missing or temporarily empty list is not permission to reveal the old one.
+  complete &= labels.covers.Hold(objects);
+  labels.incomplete |= !complete;
+}
+
+void FactionInformation_OnEnable_Hook(auto original, FactionInformation* self)
+{
+  RefreshSystemLabels(self);
+  original(self);
+  RefreshSystemLabels(self);
 }
 
 void SetSystemNameContext_Hook(auto original, FactionInformation* self, LocaleTextContext* context,
                                il2cpp::ArrayObject* parameters)
 {
+  RefreshSystemLabels(self);
   original(self, context, parameters);
-  auto& labels = SystemLabels();
-  labels.owner = il2cpp::GcHandle::Weak(self);
-  if (HideSystemLabels() || labels.hidden || labels.incomplete)
-    ApplySystemLabels(self, HideSystemLabels());
+  RefreshSystemLabels(self);
 }
 
 void StreamerSystemFrame()
 {
-  auto&      labels = SystemLabels();
-  const bool hide   = HideSystemLabels();
-  if (labels.hidden == hide && !labels.incomplete)
+  auto&      labels  = SystemLabels();
+  const bool hide    = HideSystemLabels();
+  const bool changed = labels.hidden != hide;
+  const bool review  = hide && labels.review.Due();
+  if (!changed && !labels.incomplete && !review)
     return;
-  auto* owner = labels.owner.Get<FactionInformation>();
-  if (!owner && hide)
-    return;
-  ApplySystemLabels(owner, hide);
+  // Retry a partial label list on the next frame. Keep full canvas scans off that path.
+  RefreshSystemLabels(nullptr, changed || (review && (labels.incomplete || labels.owners.empty())));
 }
 
 bool InstallStreamerSystem()
 {
+  using Class = FactionInformation::Class;
+  if (!unity::CanvasGroup::AlphaAvailable() || !Class::HasField<"_systemName", il2cpp::List<unity::Component*>*>())
+    return false;
+  const auto enable = Class::Method<void()>("OnEnable");
+  const auto set    = Class::Method<void(LocaleTextContext*, il2cpp::ArrayObject*)>("SetSystemNameContext");
+  if (!enable || !set || enable.Info()->klass != Class::Raw() || set.Info()->klass != Class::Raw())
+    return false;
+  auto* activate = il2cpp::CheckedEntry(enable);
+  auto* update   = il2cpp::CheckedEntry(set);
+  if (!activate || !update || activate == update)
+    return false;
   il2cpp::HookSet hooks("StreamerSystem");
-  IL2CPP_STAGE(
-      hooks, FactionInformation::Class::Method<void(LocaleTextContext*, il2cpp::ArrayObject*)>("SetSystemNameContext"),
-      SetSystemNameContext_Hook);
-  return hooks.Commit();
+  IL2CPP_STAGE_AT(hooks, activate, FactionInformation_OnEnable_Hook);
+  IL2CPP_STAGE_AT(hooks, update, SetSystemNameContext_Hook);
+  auto& labels       = SystemLabels();
+  labels.game_thread = std::this_thread::get_id();
+  labels.installed   = hooks.Commit();
+  return labels.installed;
 }
 } // namespace
+
+void streamer_mode::RefreshSystemPrivacy()
+{ RefreshSystemLabels(nullptr, true); }
 
 bool streamer_mode::SystemDegraded()
 { return SystemLabels().incomplete; }

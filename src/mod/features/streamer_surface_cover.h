@@ -13,6 +13,13 @@ namespace streamer_mode
 class SurfaceCover
 {
 public:
+  // An inconclusive lookup must keep a privacy cover in place.
+  bool MayStillBeVisible() const
+  {
+    const auto alive = unity::TryAlive(group_.Get());
+    return !alive || alive.value;
+  }
+
   bool Restore()
   { return Change(nullptr); }
 
@@ -81,6 +88,14 @@ class SurfaceCovers
 {
 public:
   bool Apply(std::span<unity::GameObject* const> targets = {})
+  { return Reconcile(targets, false); }
+
+  // Transitions can keep an old label visible after it leaves the current target list.
+  bool Hold(std::span<unity::GameObject* const> targets)
+  { return Reconcile(targets, true); }
+
+private:
+  bool Reconcile(std::span<unity::GameObject* const> targets, bool keep_live)
   {
     if (std::exchange(applying_, true))
       return false;
@@ -95,7 +110,8 @@ public:
       if (target && !covers_[target].Hide(target))
         complete = false;
     for (auto cover = covers_.begin(); cover != covers_.end();) {
-      if (std::ranges::find(targets, cover->first) != targets.end()) {
+      if (std::ranges::find(targets, cover->first) != targets.end()
+          || (keep_live && cover->second.MayStillBeVisible())) {
         ++cover;
       } else if (cover->second.Restore()) {
         cover = covers_.erase(cover);
@@ -107,7 +123,6 @@ public:
     return complete;
   }
 
-private:
   std::map<unity::GameObject*, SurfaceCover> covers_;
   bool                                       applying_ = false;
 };

@@ -890,7 +890,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
             std::move(changed), UnavailableReason::ProtectionUnavailable);
   };
   privacy("streamer_mode", "Streamer Mode", ACCESS(ui, streamer_mode), streamer,
-          "Apply the selected personal-info protections.", streamer_mode::RefreshGeneralAccountIds);
+          "Apply the selected personal-info protections.", [] {
+            streamer_mode::RefreshSystemPrivacy();
+            streamer_mode::RefreshGeneralAccountIds();
+          });
   privacy("streamer_hide_player_id", "Hide my player ID", ACCESS(ui, streamer_hide_player_id), player_id_privacy,
           "Hide your displayed Player ID. Copy still uses the real ID.", streamer_mode::RefreshGeneralAccountIds);
   privacy("streamer_hide_account_id", "Hide my account identifier", ACCESS(ui, streamer_hide_account_id),
@@ -901,7 +904,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
   privacy("streamer_hide_my_alliance", "Hide my alliance", ACCESS(ui, streamer_hide_my_alliance), my_alliance_privacy,
           "Hide your alliance name, tag and emblem on your Player Profile, and your alliance tags in chat.");
   privacy("streamer_hide_system", "Hide my system", ACCESS(ui, streamer_hide_system), location_privacy,
-          "Hide the system name and level on the navigation HUD. Other screens and coordinates remain visible.");
+          "Hide the system name and level on the navigation HUD. Other screens and coordinates remain visible.",
+          streamer_mode::RefreshSystemPrivacy);
   privacy(
       "streamer_hide_bookmarks", "Hide chat bookmark names", ACCESS(ui, streamer_hide_bookmarks), bookmark_privacy,
       "Hide location bookmark names in chat and hide their preview text. Full chat links and coordinates stay usable.");
