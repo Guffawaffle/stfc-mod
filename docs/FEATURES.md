@@ -111,10 +111,6 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   per milestone. The current segment fills as you score toward the next milestone. Longer events keep their
   exact counts. Daily Goals and Alliance Tournament tasks start with one bar and the amount left.
   A new page always starts with a label.
-  Set **Events per HUD page** to **Auto** to fit as many entries as possible above Fleet Commander.
-  In TOML, use `ui.event_tracker_rows = 0` for Auto or 1–10 to set a maximum. Saved limits still apply.
-  When the list needs multiple pages, **Next** cycles through all entries. **Next button position** moves
-  the button and range together. Choose **Bottom** (the default) or **Top**.
   Solo milestones with the English title prefix `Ticketed Event: ` share a **TICKET** label in place of
   that prefix. They still count as SMS in **Follow Events**.
   Under **Tracker style**, choose **PhD** for curved panels with a 24-hour time bar.
@@ -123,6 +119,13 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Choose **Cards** and **Green** for the original adjustable layout.
   Open **Tracker appearance → Preview** to try these combinations on sample events. Use the arrows beside
   **Style** and **Skin** to cycle through choices, or click a name to open the list.
+  Open **Pages** in any style to set **Events per HUD page** and **Next button position**.
+  **Auto** fits the preview pane. On the HUD it fits complete entries above Fleet Commander.
+  Choose 1–10 to set a maximum. The preview scales to show your choice, even if fewer entries fit on the HUD.
+  Try **Next** on the sample to page through it without changing which events you follow.
+  Choose **Bottom** (the default) or **Top** to move the button and range together. They appear only when needed.
+  Existing TOML values still work. Set `ui.event_tracker_rows` to 0 for Auto and `ui.event_tracker_next_position`
+  to `"bottom"` or `"top"` for the paging controls.
   The **PhD** bar stays full with 24 hours or more left.
   During the last day, the orange marker moves left as time runs out. Events with the same deadline share one bar.
   **PhD** opens on **Progress**. Use **Panel** to adjust opacity and the fading right border.

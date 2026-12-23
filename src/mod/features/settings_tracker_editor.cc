@@ -1,6 +1,7 @@
 // A local Settings draft and a sample of the actual tracker. Only the dialog owner's Apply changes settings.
 #include "features/settings_tracker_editor.h"
 
+#include "config.h"
 #include "features/event_tracker_hud.h"
 #include "features/settings_dialog.h"
 #include "game/settings_values.h"
@@ -23,11 +24,11 @@ using TrackerControls          = mod_settings::TrackerControls;
 using TrackerTab               = TrackerControls::Tab;
 constexpr auto kTrackerButtons =
     std::to_array<std::string_view>({"Text", "Badge", "Stripe", "Line", "Band", "Square", "Rounded", "Equal",
-                                     "Proportional", "Fraction", "Bar", "Count", "Border", "Artwork"});
+                                     "Proportional", "Fraction", "Bar", "Count", "Border", "Artwork", "Bottom", "Top"});
 
-SettingsValueSlider* AddTrackerOpacity(unity::Transform* body, int32_t percent)
+SettingsValueSlider* AddTrackerSlider(unity::Transform* body, const char* name, int32_t value, int32_t maximum)
 {
-  auto* root = AddDialogPart(body, "OpacitySlider", {288, 32}, {kControlX, -252});
+  auto* root = AddDialogPart(body, name, {288, 32}, {kControlX, -252});
   if (!root || !AddDialogImage(root, {0, 0, 0, 0}))
     return nullptr;
   root->SetActive(false);
@@ -45,8 +46,9 @@ SettingsValueSlider* AddTrackerOpacity(unity::Transform* body, int32_t percent)
   auto* handle = knob->GetComponent<unity::RectTransform>();
   if (!slider || !bar || !handle || !slider->TryCall<"set_fillRect", void(unity::RectTransform*)>(bar)
       || !slider->TryCall<"set_handleRect", void(unity::RectTransform*)>(handle)
-      || !slider->TryCall<"set_maxValue", void(float)>(100.f) || !slider->TryCall<"set_wholeNumbers", void(bool)>(true)
-      || !slider->TryCall<"SetValueWithoutNotify", void(float)>(float(percent)))
+      || !slider->TryCall<"set_maxValue", void(float)>(float(maximum))
+      || !slider->TryCall<"set_wholeNumbers", void(bool)>(true)
+      || !slider->TryCall<"SetValueWithoutNotify", void(float)>(float(value)))
     return nullptr;
   root->SetActive(true);
   return slider;
@@ -54,7 +56,7 @@ SettingsValueSlider* AddTrackerOpacity(unity::Transform* body, int32_t percent)
 } // namespace
 
 bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
-                                 const mod_settings::TrackerAppearance& settings)
+                                 const mod_settings::TrackerAppearance& settings, bool advance)
 {
   auto draft = settings;
   ApplyCardDesign(draft.style, draft.labels, draft.strip, draft.rounded);
@@ -62,32 +64,24 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
     return false;
   const bool         crest = draft.skin == EventTrackerSkin::kMjHat && draft.artwork;
   const CardProgress progress{draft.pips, draft.daily_progress, draft.at_progress};
-  if (root_ && style_ == draft.style && skin_ == draft.skin && labels_ == draft.labels && strip_ == draft.strip
-      && rounded_ == draft.rounded && crest_ == crest) {
+  const bool         restyle = !root_ || style_ != draft.style || skin_ != draft.skin || labels_ != draft.labels
+                               || strip_ != draft.strip || rounded_ != draft.rounded || crest_ != crest
+                               || position_ != draft.next_position;
+  const size_t       limit   = draft.rows;
+  if (!restyle && requested_ == limit && !advance) {
     if (IsCardStyle(style_) && progress_ != progress) {
       // Reuse the same sample objects and frozen clocks even when a bar becomes a fraction.
       progress_   = progress;
       bool layout = true;
-      for (auto& line : lines_)
+      for (auto& line : std::span(lines_).first(page_.count))
         if (!UpdateProgress(line, line.shown, false, layout))
           return false;
       float height = 0;
-      if (!PlaceRows(lines_.size(), height))
+      if (!PlaceRows(page_.count, height))
         return false;
     }
     return (opacity_ == draft.opacity && show_border_ == draft.border) || SetBackground(draft.opacity, draft.border);
   }
-
-  Clear();
-  style_     = draft.style;
-  skin_      = draft.skin;
-  labels_    = draft.labels;
-  strip_     = draft.strip;
-  progress_  = progress;
-  rounded_   = draft.rounded;
-  crest_     = crest;
-  colors_    = Colors(skin_, style_);
-  available_ = kSampleHeight - 12;
 
   // Keep the same countdown when switching options.
   constexpr Clock::time_point now{};
@@ -107,7 +101,7 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
       row.placement = solo_leaderboard::Placement{26, 520'600, 490'000};
       row.progress  = solo_leaderboard::Progress(*row.placement);
     }
-    if (IsGrouped(style_))
+    if (IsGrouped(draft.style))
       row.Group(minutes, now);
     return row;
   };
@@ -118,21 +112,58 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
                         sample("SLB", "Squadron Race", 0, 0, 0, 342),
                         sample("DAILY", "Q's Gauntlet", 75, 125, 50, 680),
                         sample("AT", "G6 UC Ore", 1304, 5216, 3912, 740),
-                        sample("SMS", "Ticketed Event: Ore Miner", 4, 4, 0, 1440, {1, 2, 3, 6})};
-  if (!CreatePanel(parent, font, nullptr, rows.size(), rows.size()) || !SetBackground(draft.opacity, draft.border))
+                        sample("SMS", "Ticketed Event: Ore Miner", 4, 4, 0, 1440, {1, 2, 3, 6}),
+                        sample("AMS", "Alliance Rally", 2, 4, 500, 1440, {200, 300, 500, 900}),
+                        sample("SMS", "Hostile Hunt", 1, 3, 200, 1680, {100, 200, 300}),
+                        sample("SMS", "Ship Research", 1, 2, 40, 1680, {25, 50}),
+                        sample("SLB", "Explorer Race", 0, 0, 0, 1680),
+                        sample("AMS", "Joint Operations", 3, 5, 60, 2160, {10, 20, 50, 80, 100}),
+                        sample("SMS", "Crystal Miner", 2, 3, 160, 2160, {50, 100, 200}),
+                        sample("SMS", "Officer Training", 0, 2, 15, 2880, {20, 40})};
+  const auto       page = draft.SamplePage(rows.size(), kSampleHeight - 12, page_, requested_, advance,
+                                           [&](size_t i) { return rows[i].group_end; });
+  if (!page.count)
     return false;
-  root_.Get<unity::GameObject>()->SetActive(true);
+  if (restyle || page.capacity != lines_.size())
+    Clear();
+  style_     = draft.style;
+  skin_      = draft.skin;
+  labels_    = draft.labels;
+  strip_     = draft.strip;
+  progress_  = progress;
+  rounded_   = draft.rounded;
+  crest_     = crest;
+  colors_    = Colors(skin_, style_);
+  available_ = kSampleHeight - 12;
+  requested_ = limit;
+  position_  = draft.next_position;
+
+  if (!root_) {
+    if (!CreatePanel(parent, font, nullptr, rows.size(), page.capacity))
+      return false;
+    root_.Get<unity::GameObject>()->SetActive(true);
+  }
+  if (!SetBackground(draft.opacity, draft.border) || !WriteRange(page))
+    return false;
+  const auto shown  = std::span(rows).subspan(page.first, page.count);
   bool layout = true;
-  for (size_t i = 0; i < rows.size(); ++i) {
+  for (size_t i = 0; i < lines_.size(); ++i) {
     auto& line = lines_[i];
-    line.object.Get<unity::GameObject>()->SetActive(true);
+    auto* object = line.object.Get<unity::GameObject>();
+    if (!unity::Alive(object))
+      return false;
+    object->SetActive(i < shown.size());
+    if (i >= shown.size())
+      continue;
     if (IsGrouped(style_))
-      line.group = event_follow::GroupAt(rows, i, IsCardStyle(style_));
-    if (!Update(line, rows[i], now, layout))
+      line.group = event_follow::GroupAt(shown, i, IsCardStyle(style_));
+    line.countdown.seconds = -1;
+    if (!Update(line, shown[i], now, layout))
       return false;
   }
+  page_        = page;
   float height = 0;
-  if (!PlaceRows(rows.size(), height))
+  if (!PlaceRows(shown.size(), height))
     return false;
   const float left  = crest ? CrestSize() - 4 : 0;
   const float right = PhD() ? kPhDOverhang : 0;
@@ -336,6 +367,13 @@ bool SettingsTrackerEditor::BuildChoices(unity::Transform* parent, il2cpp::Objec
     }
     return true;
   };
+  if (tab == TrackerTab::Pages) {
+    rows_label_  = il2cpp::GcHandle::Strong(TrackerLabel(parent, font, "Events per HUD page", 211));
+    rows_slider_ = il2cpp::GcHandle::Strong(
+        AddTrackerSlider(parent, "RowsSlider", draft_->rows, Config::Ui::kMaxEventTrackerRows));
+    return rows_label_ && rows_slider_ && TrackerLabel(parent, font, "Next button position", 306)
+           && row(kPosition, kButtons, 344);
+  }
   if (tab == TrackerTab::Layout) {
     if (!TrackerLabel(parent, font, "Labels", 211) || !row(0, kStrip, 246))
       return false;
@@ -351,7 +389,7 @@ bool SettingsTrackerEditor::BuildChoices(unity::Transform* parent, il2cpp::Objec
 bool SettingsTrackerEditor::BuildPanel(unity::Transform* parent, il2cpp::Object* font)
 {
   opacity_ = il2cpp::GcHandle::Strong(TrackerLabel(parent, font, "Background opacity", 211));
-  slider_  = il2cpp::GcHandle::Strong(AddTrackerOpacity(parent, draft_->opacity));
+  slider_  = il2cpp::GcHandle::Strong(AddTrackerSlider(parent, "OpacitySlider", draft_->opacity, 100));
   if (!opacity_ || !slider_)
     return false;
   for (size_t i = kBorder; i <= kArtwork; ++i) {
@@ -375,7 +413,7 @@ bool SettingsTrackerEditor::BuildPanel(unity::Transform* parent, il2cpp::Object*
 
 bool SettingsTrackerEditor::Build(unity::Transform* body, il2cpp::Object* font)
 {
-  static_assert(kTrackerButtons.size() == kArtwork + 1);
+  static_assert(kTrackerButtons.size() == kButtons);
   status_ = il2cpp::GcHandle::Strong(
       AddDialogText(body, "PreviewStatus", font, 18, {kControlWidth, 44}, {kControlX, -464}, TrackerAlign::Left));
   auto* caption =
@@ -419,6 +457,8 @@ bool SettingsTrackerEditor::Build(unity::Transform* body, il2cpp::Object* font)
 
 bool SettingsTrackerEditor::OnCurrentTab(size_t index) const
 {
+  if (index >= kPosition)
+    return controls_.tab == TrackerTab::Pages;
   const auto tab = index < kPips ? TrackerTab::Layout : index < kBorder ? TrackerTab::Progress : TrackerTab::Panel;
   return controls_.tab == tab;
 }
@@ -454,6 +494,8 @@ bool SettingsTrackerEditor::Click(std::string_view id)
     draft_->border = !draft_->border;
   else if (i == kArtwork)
     draft_->artwork = !draft_->artwork;
+  else
+    draft_->next_position = EventTrackerNext(i - kPosition);
   return Refresh();
 }
 
@@ -464,7 +506,7 @@ bool SettingsTrackerEditor::Refresh()
     return false;
   controls_.SelectVisibleTab(*draft_);
   const auto  visible = [&](TrackerTab tab) { return TrackerControls::Visible(*draft_, tab); };
-  const int   tabs    = 1 + int(visible(TrackerTab::Layout)) + int(visible(TrackerTab::Progress));
+  const int   tabs    = 2 + int(visible(TrackerTab::Layout)) + int(visible(TrackerTab::Progress));
   const float pitch   = (kControlWidth + kButtonGap) / tabs;
   int         slot    = 0;
   for (size_t i = 0; i < pages_.size(); ++i) {
@@ -505,14 +547,12 @@ bool SettingsTrackerEditor::Refresh()
       return false;
     const bool selected = i == size_t(draft_->labels) || i == kPips + size_t(draft_->pips)
                           || i == kStrip + size_t(draft_->strip) || i == kCorners + size_t(draft_->rounded)
-                          || (progress && i == kProgress + size_t(*progress))
-                          || (i == kBorder && draft_->border) || (i == kArtwork && draft_->artwork);
+                          || (progress && i == kProgress + size_t(*progress)) || (i == kBorder && draft_->border)
+                          || (i == kArtwork && draft_->artwork) || i == kPosition + size_t(draft_->next_position);
     button->OverrideAppearance(selected ? TrackerButton::Primary : TrackerButton::Secondary);
-    if (i >= kBorder)
+    if (i == kBorder || i == kArtwork)
       SetDialogButtonText(button, selected ? "ON" : "OFF");
   }
-  if (auto* status = status_.Get<unity::TMP_Text>(); !showing_error_ && unity::Alive(status))
-    status->SetText(Hint());
   return Paint();
 }
 
@@ -528,32 +568,45 @@ bool SettingsTrackerEditor::ReadControls()
     const auto pressed = toggle->TryCall<"get_isOn", bool()>();
     return pressed && (!pressed.value || DismissPicker());
   }
-  if (controls_.tab != TrackerTab::Panel)
-    return true;
-  auto* slider = slider_.Get<SettingsValueSlider>();
+  bool advance = false;
+  if (!preview_ || !preview_->ReadNext(advance))
+    return false;
+  const bool pages = controls_.tab == TrackerTab::Pages;
+  if (!pages && controls_.tab != TrackerTab::Panel)
+    return !advance || Paint(true);
+  auto* slider = (pages ? rows_slider_ : slider_).Get<SettingsValueSlider>();
   if (!unity::Alive(slider))
     return false;
   const auto value = slider->TryCall<"get_value", float()>();
-  if (!value || !std::isfinite(value.value) || value.value < 0 || value.value > 100)
+  const int  maximum = pages ? Config::Ui::kMaxEventTrackerRows : 100;
+  if (!value || !std::isfinite(value.value) || value.value < 0 || value.value > maximum)
     return false;
-  const int percent = int(std::round(value.value));
-  if (percent == draft_->opacity)
+  const int selected = int(std::round(value.value));
+  auto&     current  = pages ? draft_->rows : draft_->opacity;
+  if (selected == current && !advance)
     return true;
-  draft_->opacity = percent;
-  return Paint();
+  current = selected;
+  return Paint(advance);
 }
 
-bool SettingsTrackerEditor::Paint()
+bool SettingsTrackerEditor::Paint(bool advance)
 {
   auto* caption = opacity_.Get<unity::TMP_Text>();
-  if (!unity::Alive(caption))
+  auto* rows    = rows_label_.Get<unity::TMP_Text>();
+  if (!unity::Alive(caption) || !unity::Alive(rows))
     return false;
+  if (auto* status = status_.Get<unity::TMP_Text>(); !showing_error_ && unity::Alive(status))
+    status->SetText(Hint());
   caption->SetText(std::format("Background opacity  {}%", draft_->opacity));
-  return preview_->Preview(sample_.Get<unity::Transform>(), font_.Get<il2cpp::Object>(), *draft_);
+  rows->SetText(std::format("Events per HUD page  {}", draft_->rows ? std::to_string(draft_->rows) : "Auto"));
+  return preview_->Preview(sample_.Get<unity::Transform>(), font_.Get<il2cpp::Object>(), *draft_, advance);
 }
 
 std::string_view SettingsTrackerEditor::Hint() const
 {
+  if (controls_.tab == TrackerTab::Pages)
+    return draft_->rows ? "Sample scaled to your limit.\nFewer entries may fit on the HUD."
+                        : "Auto fits the preview here and the\nspace above Fleet Commander in game.";
   if (controls_.tab != TrackerTab::Progress) {
     if (draft_->style == EventTrackerStyle::kPhD)
       return "The bar drains over the final 24 hours.";

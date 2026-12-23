@@ -175,6 +175,34 @@ int main()
               && draft.pips == EventTrackerPips::kEqual,
           "Cards is one step from Grouped and starts with equal pips");
     using Tab = TrackerControls::Tab;
+    for (size_t i = 0; i < TrackerControls::styles.size(); ++i) {
+      auto sample          = draft;
+      sample.style         = EventTrackerStyle(i);
+      sample.rows          = 7;
+      sample.next_position = EventTrackerNext::kTop;
+      TrackerControls pages;
+      Check(pages.Navigate(sample, "Pages") && pages.tab == Tab::Pages && pages.Navigate(sample, "StyleNext")
+                && pages.tab == Tab::Pages && sample.rows == 7 && sample.next_position == EventTrackerNext::kTop,
+            "Pages is available for every style and preserves paging while changing style");
+    }
+    {
+      auto       sample   = draft;
+      const auto deadline = [](size_t i) { return i / 3 + 1; };
+      sample.style        = EventTrackerStyle::kDetailed;
+      sample.rows         = 10;
+      auto page           = sample.SamplePage(14, 436, {}, 0, false, deadline);
+      Check(page.first == 0 && page.count == 10, "manual preview shows the full saved limit");
+      page                 = sample.SamplePage(14, 436, page, 10, true, deadline);
+      sample.next_position = EventTrackerNext::kTop;
+      page                 = sample.SamplePage(14, 436, page, 10, false, deadline);
+      Check(page.first == 10 && page.count == 4, "moving Next keeps the short final sample page");
+      page = sample.SamplePage(14, 436, page, 10, true, deadline);
+      Check(page.first == 0, "sample Next wraps back to the first page");
+      page        = sample.SamplePage(14, 436, page, 10, true, deadline);
+      sample.rows = 0;
+      page        = sample.SamplePage(14, 436, page, 10, false, deadline);
+      Check(page.first == 0 && page.count == 5, "selecting Auto returns to the first page and fits the pane");
+    }
     Check(TrackerControls::Visible(draft, Tab::Layout) && !draft.HasArtwork() && controls.tab == Tab::Layout,
           "Green Cards opens on Layout with the regular controls");
     auto labels  = draft.labels;

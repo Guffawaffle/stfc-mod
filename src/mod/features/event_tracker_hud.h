@@ -154,8 +154,24 @@ class Hud
 public:
   static constexpr auto kLayoutInterval = std::chrono::milliseconds(250);
 
-  // Use a separate Hud under the Settings popup. It never looks up the drawer or consumes input.
-  bool Preview(unity::Transform* parent, il2cpp::Object* font, const mod_settings::TrackerAppearance& draft);
+  // The preview owns its sample and Next toggle. It never looks up the drawer or polls row gestures.
+  bool Preview(unity::Transform* parent, il2cpp::Object* font, const mod_settings::TrackerAppearance& draft,
+               bool advance);
+
+  bool ReadNext(bool& pressed)
+  {
+    pressed = false;
+    if (!next_)
+      return true;
+    auto* toggle = next_.Get<unity::Toggle>();
+    if (!unity::Alive(toggle))
+      return false;
+    const auto on = toggle->TryCall<"get_isOn", bool()>();
+    if (!on)
+      return false;
+    pressed = on.value;
+    return !pressed || toggle->TryCall<"set_isOn", void(bool)>(false);
+  }
 
   void Show(const event_follow::MapView& view, size_t limit, EventTrackerNext position, EventTrackerStyle style,
             EventTrackerSkin skin, bool artwork, int32_t opacity, bool border, EventTrackerLabels labels,
@@ -174,20 +190,10 @@ public:
     const bool refresh  = now >= owners_.refresh || restyle || count_ != rows.size();
     bool       layout   = !visible_ || restyle || limit != requested_ || timed_groups_ != view.timed_groups
                           || (IsCardStyle(style) && progress_ != progress);
-    size_t selected = page_.selected;
-    if (visible_ && next_) {
-      auto* toggle = next_.Get<unity::Toggle>();
-      if (!unity::Alive(toggle))
-        return Retry(now);
-      const auto pressed = toggle->TryCall<"get_isOn", bool()>();
-      if (!pressed)
-        return Retry(now);
-      if (pressed.value) {
-        if (!toggle->TryCall<"set_isOn", void(bool)>(false))
-          return Retry(now);
-        selected = page_.Next(count_);
-      }
-    }
+    bool advance = false;
+    if (visible_ && !ReadNext(advance))
+      return Retry(now);
+    const size_t selected = advance ? page_.Next(count_) : page_.selected;
     if (!refresh && !layout && selected == page_.selected && now < next_layout_ && opacity == opacity_
         && border == show_border_ && Matches(rows.subspan(page_.first, page_.count)))
       return;
@@ -277,11 +283,8 @@ public:
     }
     if (!Place(layout, shown.size(), *bounds, diagnostics))
       return Retry(now);
-    if (next_ && (!visible_ || first != page_.first || page.count != page_.count)) {
-      const auto caption = std::format("{}–{} of {}", first + 1, first + shown.size(), count_);
-      if (!footer_.Write(caption, colors_.footer))
-        return Retry(now);
-    }
+    if ((!visible_ || first != page_.first || page.count != page_.count) && !WriteRange(page))
+      return Retry(now);
     page_    = page;
     visible_ = true;
   }
@@ -1100,6 +1103,13 @@ private:
            && AddLabel(line.count, "Milestones", rect, font, slim ? 15 : 17, grouped ? Align::Right : Align::Center)
            && AddLabel(line.points, "Progress", rect, font, slim ? 15 : 16, slim ? Align::Right : Align::Left)
            && AddLabel(line.timer, "Remaining", rect, font, slim ? 15 : kTimerFontSize, timer_align);
+  }
+
+  bool WriteRange(const Page& page)
+  {
+    return !next_
+           || footer_.Write(std::format("{}–{} of {}", page.first + 1, page.first + page.count, count_),
+                            colors_.footer);
   }
 
   bool CreateFooter(unity::RectTransform* parent, il2cpp::Object* font, unity::Sprite* sprite)

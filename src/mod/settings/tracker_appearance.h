@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -23,6 +24,19 @@ struct TrackerAppearance {
   EventTrackerTaskProgress daily_progress = EventTrackerTaskProgress::kBar;
   EventTrackerTaskProgress at_progress    = EventTrackerTaskProgress::kBar;
 
+  int32_t          rows          = 0;
+  EventTrackerNext next_position = EventTrackerNext::kBottom;
+
+  // Auto fits the preview pane. A numeric limit illustrates a full page, scaled down if necessary.
+  event_tracker::Page SamplePage(size_t total, float height, const event_tracker::Page& page, size_t last_limit,
+                                 bool advance, auto deadline) const
+  {
+    const size_t limit    = rows;
+    const size_t selected = limit != last_limit ? 0 : advance ? page.Next(total) : page.selected;
+    return event_tracker::FitPage(style, limit, total, limit ? std::numeric_limits<float>::max() : height, selected,
+                                  deadline);
+  }
+
   constexpr bool HasArtwork() const
   { return skin == EventTrackerSkin::kMjHat; }
 
@@ -36,11 +50,11 @@ struct TrackerAppearance {
 // Transient editor navigation never becomes part of the saved appearance.
 struct TrackerControls {
   enum class Picker { None, Style, Skin };
-  enum class Tab { Layout, Progress, Panel };
+  enum class Tab { Layout, Progress, Panel, Pages };
   Picker picker = Picker::None;
   Tab    tab    = Tab::Layout;
 
-  static constexpr auto tabs = std::to_array<std::string_view>({"Layout", "Progress", "Panel"});
+  static constexpr auto tabs = std::to_array<std::string_view>({"Layout", "Progress", "Panel", "Pages"});
 
   static constexpr auto styles =
       std::to_array<std::string_view>({"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD"});
@@ -52,7 +66,7 @@ struct TrackerControls {
   {
     if (page == Tab::Layout)
       return draft.style == EventTrackerStyle::kGrouped || draft.style == EventTrackerStyle::kCards;
-    return page == Tab::Panel || event_tracker::IsCardStyle(draft.style);
+    return page == Tab::Panel || page == Tab::Pages || event_tracker::IsCardStyle(draft.style);
   }
 
   void SelectVisibleTab(const TrackerAppearance& draft)
