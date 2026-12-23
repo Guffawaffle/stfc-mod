@@ -43,6 +43,8 @@ void ClearNavigationMouse() noexcept
   navigation_buttons = {};
   ++navigation_revision;
 }
+bool TextInputOwnsEnter()
+{ return false; }
 bool IsInputFocused()
 { return text_focused; }
 bool Pressed(KeyCode key)

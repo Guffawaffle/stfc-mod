@@ -240,7 +240,9 @@ bool Matches(Action action, bool allow_mouse = true,
     if (!mouse && text_input == Shortcut::TextInputPolicy::SuppressKeyboard) {
       if (std::ranges::contains(typing_keys, resolved.key))
         continue;
-      if (unity::Key::IsInputFocused()) {
+      // Chat may submit before Unity delivers the key or after we cached an unfocused field.
+      const bool enter = resolved.key == unity::KeyCode::Return || resolved.key == unity::KeyCode::KeypadEnter;
+      if ((enter && unity::Key::TextInputOwnsEnter()) || unity::Key::IsInputFocused()) {
         typing_keys.push_back(resolved.key);
         continue;
       }
