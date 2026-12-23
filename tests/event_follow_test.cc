@@ -432,14 +432,15 @@ static void CheckTrackerLayouts(int32_t daily_target)
   PagePosition position;
   position.Next(8, 3);
   assert(position.first == 3);
-  position.Fit(0, 0);
-  position.Fit(8, 3);
+  position = position.Fitted(0, 0).Fitted(8, 3);
   assert(position.first == 3);
   position.Next(8, 3);
   assert(position.first == 6);
-  position.Fit(8, 4); // A taller panel still shows the old first row.
-  assert(position.first == 4);
-  position.Fit(4, 3); // The last page has only one row.
+  const auto taller = position.Fitted(8, 4);
+  assert(taller.first == 4);
+  // If the taller drawer fails to activate, retry from the last displayed page.
+  assert(position.Fitted(8, 3).first == 6);
+  position = taller.Fitted(4, 3); // The last page has only one row.
   assert(position.first == 3);
   position.Next(4, 3);
   assert(position.first == 0);

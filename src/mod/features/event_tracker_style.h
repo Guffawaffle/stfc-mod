@@ -425,10 +425,11 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
 struct PagePosition {
   size_t first = 0;
 
-  constexpr void Fit(size_t total, size_t per_page)
+  [[nodiscard]] constexpr PagePosition Fitted(size_t total, size_t per_page) const
   {
-    if (total && per_page)
-      first = std::min(first, total - 1) / per_page * per_page;
+    if (!total || !per_page)
+      return *this;
+    return {std::min(first, total - 1) / per_page * per_page};
   }
 
   constexpr void Next(size_t total, size_t per_page)
