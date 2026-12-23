@@ -71,6 +71,9 @@ struct trampoline_buffer {
   std::vector<unwind_range> unwind_ranges;
   std::vector<stack_adjustment> stack_adjustments;
   std::unique_ptr<executable_relays> relays;
+  // Extra bytes at the resume address to verify when relinking a removed
+  // hook whose return jump depends on a register overwrite.
+  size_t continuation_bytes = 0;
 
   trampoline_buffer(uintptr_t entry, std::vector<uint8_t> bytes,
                     std::vector<std::pair<uintptr_t, uintptr_t>> offsets,

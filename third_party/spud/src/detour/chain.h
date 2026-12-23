@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -77,7 +78,8 @@ struct hook_anchor {
   void *block = nullptr;
   size_t block_size = 0;
   uintptr_t original = 0;
-  // The landing and the original bytes it covers.
+  // Relinking validates the original landing and any additional bytes
+  // needed to prove the trampoline's return. Only restore the landing.
   stub_bytes landing;
   std::vector<uint8_t> saved_bytes;
   // How far the relocated prologue reaches into the target, and where an
@@ -100,6 +102,20 @@ struct hook_anchor {
   size_t refs = 0;
   // The target holds the landing.
   bool hooked = false;
+
+  bool save_source(const relocation_info &source, size_t continuation_bytes) {
+    const size_t size =
+        continuation_bytes ? required + continuation_bytes : landing.size();
+    const auto saved = source.snapshot(target, size);
+    if (saved.size() < landing.size())
+      return false;
+    saved_bytes.assign(saved.begin(), saved.end());
+    return true;
+  }
+
+  std::span<const uint8_t> saved_landing() const {
+    return std::span<const uint8_t>(saved_bytes).first(landing.size());
+  }
 
   uintptr_t head_slot() const {
     return reinterpret_cast<uintptr_t>(block) + kAnchorHeadOffset;
