@@ -6,8 +6,12 @@
 #include "../src/mod/features/officer_presets.cc"
 
 static std::string preset_test_query;
-std::string        preset_search::Query(OfficerPresetsViewController*, bool)
-{ return preset_test_query; }
+std::string        preset_search::Query(OfficerPresetsViewController*, bool fresh)
+{
+  if (fresh)
+    preset_test_query.clear();
+  return preset_test_query;
+}
 void preset_search::Filter(std::vector<std::size_t>& mapping, il2cpp::Array<OfficerPresetItemContext*>*,
                            const preset_game::Fields&, std::string_view query)
 {
@@ -251,10 +255,26 @@ void OfficerPresetNativeObservations()
   Require(view->projected && view->projected->view_to_canonical.empty() && !scroll.widgets[0].context,
           "an empty search result leaves the native list intact");
   preset_test_query.clear();
+  items[2].owner = nullptr;
+  PresetFrame();
+  Require(view->projected && view->projected->view_to_canonical.empty(), "a transient row read cannot publish slots");
+  items[2].owner = ctx;
   PresetFrame();
   Require(view->projected && view->projected->view_to_canonical.size() == 4 && scroll.widgets[0].context == (*array)[2]
               && scroll.widgets[1].context == (*array)[1],
           "clearing search restores the full local order and empty slots");
+
+  // A rejected filtered render must also retry after the canonical repair.
+  preset_test_bad_renderer = true;
+  preset_test_query        = "2";
+  PresetFrame();
+  preset_test_bad_renderer = false;
+  PresetFrame();
+  PresetFrame();
+  Require(view->projected && view->projected->view_to_canonical.size() == 1 && scroll.widgets[0].context == (*array)[2],
+          "a repaired search is re-applied on the next normal frame");
+  preset_test_query.clear();
+  PresetFrame();
 
   auto replacement         = items[2];
   replacement.presentation = 12;
