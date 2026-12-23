@@ -8,6 +8,7 @@
 #include "game/inventory.h"
 #include "game/navigation.h"
 #include "game/officers.h"
+#include "game/starbase.h"
 #include "game/ui.h"
 #include "game/viewers.h"
 
@@ -16,7 +17,9 @@
 namespace
 {
 bool fleet_mesh_selector_tracking = false;
+bool inventory_list_tracking      = false;
 bool inventory_popup_tracking     = false;
+bool dock_visual_tracking = false, station_badge_tracking = false;
 
 bool InstallObjectTracker()
 {
@@ -27,13 +30,14 @@ bool InstallObjectTracker()
   unity::Track<ArtifactHallDetailsViewController>("OnDidBindCanvasContext", "OnAboutToReleaseCanvasContext");
   unity::Track<AssignShipsWidget>();
   unity::Track<CelestialObjectViewerWidget>();
+  dock_visual_tracking = unity::Track<DrydockFleetVisuals>("Awake", "OnDestroy");
   unity::Track<ElementSelectorViewController>();
   unity::Track<EmbassyObjectViewer>();
   unity::Track<FleetBarViewController>();
   fleet_mesh_selector_tracking = unity::Track<FleetMeshSelector>();
   unity::Track<FullScreenChatViewController>();
   unity::Track<HousingObjectViewerWidget>();
-  unity::Track<InventoryListViewController>();
+  inventory_list_tracking = unity::Track<InventoryListViewController>();
   // A visible use popup can rebind in place. Track its lifetime and check visibility at press time.
   inventory_popup_tracking = unity::Track<InventoryUsePopupViewController>();
   unity::Track<MiningObjectViewerWidget>();
@@ -44,6 +48,8 @@ bool InstallObjectTracker()
   unity::Track<ShipManagementScreenStateViewController>();
   unity::Track<ShipManagementViewController>();
   unity::Track<StarNodeObjectViewerWidget>();
+  // Pooled: shown and hidden rather than created and destroyed.
+  station_badge_tracking = unity::Track<StationFloatyDetailsWidget>("OnEnable", "OnDisable");
   // Each class is a set of its own and reports itself; the tracker serves whichever classes went in.
   return true;
 }
@@ -52,7 +58,13 @@ bool InstallObjectTracker()
 bool FleetMeshSelectorTrackingAvailable()
 { return fleet_mesh_selector_tracking; }
 
+bool InventoryListTrackingAvailable()
+{ return inventory_list_tracking; }
+
 bool InventoryPopupTrackingAvailable()
 { return inventory_popup_tracking; }
+
+bool DockLetterTrackingAvailable()
+{ return dock_visual_tracking && station_badge_tracking; }
 
 const Feature kObjectTracker{"ObjectTracker", &Config::Patches::objecttracker, InstallObjectTracker};

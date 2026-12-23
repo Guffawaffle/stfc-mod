@@ -122,7 +122,8 @@ struct GroupColors {
 constexpr GroupColors GroupLabelColors(EventTrackerSkin skin, const Palette& palette, std::string_view type,
                                        bool card = false)
 {
-  const bool solo = type == "SMS" || type == "TICKET" || type == "SLB";
+  const bool solo     = type == "SMS" || type == "TICKET" || type == "SLB" || type == "XSLB";
+  const bool alliance = type == "AMS" || type == "ALB" || type == "XALB";
   if (skin == EventTrackerSkin::kGreen) {
     // Green event colors. Use lighter ink than the swatch outline for plain text and stripes.
     constexpr auto rgb = [](uint32_t value) { return TrackerRgb(value); };
@@ -130,17 +131,17 @@ constexpr GroupColors GroupLabelColors(EventTrackerSkin skin, const Palette& pal
       const auto flag = FlagColors(type);
       return {rgb(flag.bright), rgb(flag.deep), rgb(flag.tint)};
     }
-    if (type == "SLB")
+    if (type == "SLB" || type == "XSLB")
       return {rgb(0x5CE5D4), rgb(0x2BBCA7), rgb(0x0B3841)};
     if (solo)
       return {rgb(0x71D6FF), rgb(0x319FCF), rgb(0x1E5A6E)};
-    if (type == "AMS")
+    if (alliance)
       return {rgb(0xC4ACFF), rgb(0x886AD9), rgb(0x412E74)};
     if (type == "BP" || type == "PASS")
       return {rgb(0xD3DFD7), rgb(0x6B7A71), rgb(0x303C35)};
     return {rgb(0x9AE1AF), rgb(0x579869), rgb(0x234532)};
   }
-  const auto ink = solo ? palette.solo : type == "AMS" ? palette.alliance : palette.other;
+  const auto ink = solo ? palette.solo : alliance ? palette.alliance : palette.other;
   const auto mix = [ink, bg = palette.background](float weight) {
     return unity::Color{std::lerp(bg.r, ink.r, weight), std::lerp(bg.g, ink.g, weight), std::lerp(bg.b, ink.b, weight),
                         1};
@@ -526,6 +527,12 @@ private:
   {
     if (type == "SLB")
       return "Solo leaderboard";
+    if (type == "ALB")
+      return "Alliance leaderboard";
+    if (type == "XSLB")
+      return "Cross-server solo";
+    if (type == "XALB")
+      return "Cross-server alliance";
     if (type == "SMS")
       return "Solo milestone";
     if (type == "AMS")
@@ -549,7 +556,7 @@ private:
       return PhD() ? "Ready to claim" : "Ready to Claim";
     if (style_ == Style::kSlim)
       return {};
-    if (row.type == "SLB")
+    if (event_leaderboard::IsBoard(row.type))
       return row.progress;
     if (row.reward == Reward::Claimed)
       return "Complete";
@@ -605,7 +612,7 @@ private:
                                                                                      : white);
     }
     const bool detailed = style_ == Style::kDetailed;
-    if (type == "SLB")
+    if (event_leaderboard::IsBoard(type))
       return line.type.Write(detailed ? Description(type) : type, GroupLabelColors(skin_, colors_, type).ink);
     const auto color = skin_ == EventTrackerSkin::kGreen && (type == "BP" || type == "PASS") ? colors_.urgent
                        : detailed || type == "—"                                             ? colors_.description
@@ -662,7 +669,7 @@ private:
   bool Update(Line& line, const Row& row, Clock::time_point now, bool& layout)
   {
     const bool ready      = row.reward == Reward::Ready;
-    const bool board      = row.type == "SLB";
+    const bool board      = event_leaderboard::IsBoard(row.type);
     const bool daily      = row.type == "DAILY";
     const bool task       = daily || row.type == "AT";
     const bool grouped    = IsGrouped(style_);

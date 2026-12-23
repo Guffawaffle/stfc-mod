@@ -9,6 +9,7 @@
 #include <exception>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -27,14 +28,16 @@ struct Identity {
 struct Projection {
   const void              *source = nullptr;
   std::vector<std::size_t> view_to_canonical;
+  // A filtered display can be shorter than its canonical source, including zero visible rows.
+  std::optional<std::size_t> canonical_count = {};
 };
 
-inline bool Permutation(std::span<const std::size_t> mapping) noexcept
+inline bool Permutation(std::span<const std::size_t> mapping, std::optional<std::size_t> count = {}) noexcept
 {
   if (mapping.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
     return false;
   for (std::size_t i = 0; i < mapping.size(); ++i) {
-    if (mapping[i] >= mapping.size())
+    if (mapping[i] >= count.value_or(mapping.size()))
       return false;
     for (std::size_t previous = 0; previous < i; ++previous)
       if (mapping[previous] == mapping[i])
@@ -75,7 +78,8 @@ public:
   {
     if (!identity_.Valid() || save_ || (phase_ != Phase::Native && phase_ != Phase::Projected) || !candidate
         || !candidate->source || candidate->source == identity_.canonical
-        || (display_ && candidate->source == display_->source) || !Permutation(candidate->view_to_canonical))
+        || (display_ && candidate->source == display_->source)
+        || !Permutation(candidate->view_to_canonical, candidate->canonical_count))
       return 0;
     candidate_ = std::move(candidate);
     phase_     = Phase::Transition;

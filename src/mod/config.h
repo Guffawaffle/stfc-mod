@@ -165,6 +165,8 @@ public:
     bool diplomacymarkerhooks       = true;
     bool doubleclickassignshiphooks = true;
     bool eventmilestonehooks        = true;
+    bool battlelogsearchhooks       = true;
+    bool havenbuildingnamehooks     = true;
     bool exocompsearchhooks         = true;
     bool storesearchhooks           = true;
     bool canbuildfilterhooks        = true;
@@ -190,6 +192,9 @@ public:
     bool objecttracker              = true;
     bool officerpresetreorderhooks  = true;
     bool officerpreviewhooks        = true;
+    bool officerhidemaxhooks        = true;
+    bool officerresethooks          = true;
+    bool officerunavailablehooks    = true;
     bool officersorthooks           = true;
     bool opcindicatorhooks          = true;
     bool panhooks                   = true;
@@ -420,6 +425,9 @@ public:
     // Adds a search box and a Hide max checkbox to the Artifact Gallery, to filter its artifacts.
     bool artifact_search = true;
     // Adds a search box to the Exocomps screen that filters the owned exocomps by name.
+    bool battlelog_search         = true;
+    bool show_dock_letters        = true;
+    bool show_haven_building_name = true;
     bool exocomp_search = true;
     // Adds a search box to the stores, such as the faction stores, that filters their offers by name.
     bool store_search = true;
@@ -436,6 +444,11 @@ public:
     bool new_cosmetics_first = false;
     bool lower_decks         = true;
     // Restores the Below Deck Ability officer sort option.
+    bool officer_hide_max                     = true;
+    bool officer_grey_unavailable             = true;
+    bool officer_reset_crew                   = true;
+    bool officer_reset_filters                = true;
+    bool officer_preset_search                = true;
     bool officer_sort                         = true;
     bool show_ship_tech_indicators            = true;
     bool show_ship_tech_indicator_backgrounds = false;

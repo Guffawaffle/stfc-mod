@@ -71,9 +71,6 @@ struct OfficerShowcaseStoryboard : unity::Behaviour {
                : il2cpp::CallResult<bool>{};
   }
 };
-struct OfficerInventorySectionContext : il2cpp::Object {
-  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Officers", "OfficerInventorySectionContext">;
-};
 struct OfficerShowcaseViewController : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Officers", "OfficerShowcaseViewController">;
   unity::TMP_Text* FontDonor()

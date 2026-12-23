@@ -55,6 +55,8 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"diplomacymarkerhooks", &Config::Patches::diplomacymarkerhooks},
     {"doubleclickassignshiphooks", &Config::Patches::doubleclickassignshiphooks},
     {"eventmilestonehooks", &Config::Patches::eventmilestonehooks},
+    {"battlelogsearchhooks", &Config::Patches::battlelogsearchhooks},
+    {"havenbuildingnamehooks", &Config::Patches::havenbuildingnamehooks},
     {"exocompsearchhooks", &Config::Patches::exocompsearchhooks},
     {"forbiddentechconfirmhooks", &Config::Patches::forbiddentechconfirmhooks},
     {"forbiddentechshipnamehooks", &Config::Patches::forbiddentechshipnamehooks},
@@ -77,6 +79,9 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"objecttracker", &Config::Patches::objecttracker},
     {"officerpresetreorderhooks", &Config::Patches::officerpresetreorderhooks},
     {"officerpreviewhooks", &Config::Patches::officerpreviewhooks},
+    {"officerhidemaxhooks", &Config::Patches::officerhidemaxhooks},
+    {"officerresethooks", &Config::Patches::officerresethooks},
+    {"officerunavailablehooks", &Config::Patches::officerunavailablehooks},
     {"officersorthooks", &Config::Patches::officersorthooks},
     {"opcindicatorhooks", &Config::Patches::opcindicatorhooks},
     {"panhooks", &Config::Patches::panhooks},
@@ -1286,6 +1291,9 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   // A present canonical key wins even when malformed; vars record only the canonical name.
   r.ReadRenamed("ui", "focus_search", "patches", "focussearch", u.focus_search);
   r.Read("ui", "artifact_search", u.artifact_search);
+  r.Read("ui", "battlelog_search", u.battlelog_search);
+  r.Read("ui", "show_dock_letters", u.show_dock_letters);
+  r.Read("ui", "show_haven_building_name", u.show_haven_building_name);
   r.Read("ui", "exocomp_search", u.exocomp_search);
   r.Read("ui", "store_search", u.store_search);
   r.Read("ui", "ship_can_build", u.ship_can_build);
@@ -1294,6 +1302,11 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "highlight_opc_fleets", u.highlight_opc_fleets);
   r.Read("ui", "fleet_hud_opc_eta", u.fleet_hud_opc_eta);
   r.Read("ui", "mining_target_opc", u.mining_target_opc);
+  r.Read("ui", "officer_hide_max", u.officer_hide_max);
+  r.Read("ui", "officer_grey_unavailable", u.officer_grey_unavailable);
+  r.Read("ui", "officer_reset_crew", u.officer_reset_crew);
+  r.Read("ui", "officer_reset_filters", u.officer_reset_filters);
+  r.Read("ui", "officer_preset_search", u.officer_preset_search);
   r.Read("ui", "officer_sort", u.officer_sort);
   r.Read("ui", "lower_decks", u.lower_decks);
   r.Read("ui", "new_cosmetics_first", u.new_cosmetics_first);

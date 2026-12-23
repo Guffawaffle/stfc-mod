@@ -18,15 +18,19 @@
 #include "features/checkbox.h"
 #include "features/event_store_search.h"
 #include "features/features.h"
+#include "features/officer_preset_search.h"
 #include "features/search_focus.h"
 #include "frame.h"
 #include "text.h"
 
 #include "game/app.h"
 #include "game/artifacts.h"
+#include "game/battle.h"
 #include "game/consumables.h"
 #include "game/inventory.h"
+#include "game/officers.h"
 #include "game/server.h"
+#include "game/spec_service.h"
 #include "game/ui.h"
 
 #include <il2cpp/hook.h>
@@ -38,6 +42,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -917,6 +922,239 @@ void ResetExocompSearch()
   exocomp_search_failed  = false;
   filtered_exocomp_lists.clear();
 }
+// --- Battle log ---
+
+// The Inbox's Battle Reports tab and the box added to it. Weak: the tab owns the box.
+il2cpp::GcHandle battle_log_view;
+il2cpp::GcHandle battle_log_search_box;
+// The search the reports are filtered by; empty for none.
+std::string battle_log_query;
+// The battlelog_search setting as the list was last filtered.
+bool battle_log_filter_enabled = true;
+bool battle_log_search_shown   = false;
+// Each report's names by report id, built as reports are filtered. A report's names do not change.
+std::unordered_map<int64_t, std::string> battle_log_names;
+
+InboxCombatReportsViewController* BattleLogView()
+{
+  auto* view = battle_log_view.Get<InboxCombatReportsViewController>();
+  return unity::Alive(view) ? view : nullptr;
+}
+
+unity::TMP_InputField* BattleLogSearchBox()
+{
+  auto* box = battle_log_search_box.Get<unity::TMP_InputField>();
+  return unity::Alive(box) ? box : nullptr;
+}
+
+// The names a report's row stands for: each side's player or NPC, the enemy's alliance tag and name, and each side's
+// ship.
+const std::string& BattleLogNames(BattleResultHeader* header)
+{
+  const int64_t id = header->ID();
+  if (battle_log_names.size() >= 1024)
+    battle_log_names.clear();
+  if (auto found = battle_log_names.find(id); id && found != battle_log_names.end())
+    return found->second;
+  std::string names;
+  const auto  add = [&](const std::string& name) {
+    // NPCs without a name of their own localize to "Unknown".
+    if (!name.empty() && name != "Unknown")
+      names += (names.empty() ? "" : " ") + name;
+  };
+  for (auto* profile : {header->PlayerUserProfile(), header->EnemyUserProfile()})
+    if (profile) {
+      const auto name = il2cpp::ToUtf8(profile->name());
+      add(name.empty() ? BattleEnemyName(profile->locaId()) : name);
+    }
+  if (auto* alliance = header->EnemyAllianceProfile()) {
+    add(il2cpp::ToUtf8(alliance->tag()));
+    add(il2cpp::ToUtf8(alliance->name()));
+  }
+  add(BattleHullName(header, header->PlayerShipHullId()));
+  add(BattleHullName(header, header->EnemyShipHullId()));
+  return battle_log_names.insert_or_assign(id, std::move(names)).first->second;
+}
+
+// Regenerates the rows from a copy of what the tab put in its list, without the reports that do not match. The
+// Inbox's own list is left whole.
+void FilterBattleReports(InboxCombatReportsViewController* view)
+{
+  const auto query = StripAsciiWhitespace(battle_log_query);
+  if (query.empty() || !Config::Get().ui.battlelog_search || !BattleLogSearchBox() || BattleLogView() != view)
+    return;
+  auto*         list  = view->selectableList();
+  auto*         shown = list ? list->Data() : nullptr;
+  const int32_t count = shown ? shown->Count() : 0;
+  auto*         kept  = count > 0 ? shown->GetRange(0, count) : nullptr;
+  if (!kept)
+    return;
+  for (int32_t index = count - 1; index >= 0; --index) {
+    auto* item   = (*kept)[index];
+    auto* header = item ? item->As<BattleResultHeader>() : nullptr;
+    // Anything that is not a report header stays, and so does a report without names to match.
+    const std::string* names = header ? &BattleLogNames(header) : nullptr;
+    if (names && !names->empty() && !SearchMatches(*names, query))
+      kept->RemoveAt(index);
+  }
+  if (kept->Count() != count) {
+    auto* provider = list->provider();
+    list->ClearAndGenerateContents(provider ? provider : view, kept);
+  }
+}
+
+void InboxCombatReportsViewController_PopulateBattleReportList_Hook(auto                              original,
+                                                                    InboxCombatReportsViewController* _this)
+{
+  original(_this);
+  FilterBattleReports(_this);
+}
+
+// Puts the box left of the buttons under the list, at their height, and clear of the capacity count where that shares
+// their row. Measured where they are drawn, in the tab's space: the tab's layout settles after it opens. The buttons
+// hide while no report is ticked but keep their place, so a hidden one still marks the row.
+void PlaceBattleLogSearchBox(InboxCombatReportsViewController* view, unity::TMP_InputField* box)
+{
+  auto* box_rect  = SearchRectOf(box);
+  auto* parent    = box_rect ? box_rect->parent() : nullptr;
+  auto* view_rect = parent ? parent->As<unity::RectTransform>() : nullptr;
+  if (!view_rect)
+    return;
+  // A point of `rect`, as a share of its width and height, in the space of the box's parent.
+  const auto at = [&](unity::RectTransform* rect, float x, float y) {
+    const auto area = rect->rect();
+    return view_rect->InverseTransformPoint(
+        rect->TransformPoint({area.x + x * area.width, area.y + y * area.height, 0.0f}));
+  };
+  // The leftmost button.
+  unity::RectTransform* button = nullptr;
+  for (auto* candidate : {view->exportButton(), view->markAsReadButton()})
+    if (auto* rect = candidate && unity::Alive(candidate) ? SearchRectOf(candidate) : nullptr)
+      if (!button || at(rect, 0.0f, 0.5f).x < at(button, 0.0f, 0.5f).x)
+        button = rect;
+  if (!button) {
+    static bool warned = false;
+    if (!std::exchange(warned, true))
+      spdlog::warn("[BattleLogSearch] the Battle Reports tab has no buttons to place the search box by");
+    return;
+  }
+  const auto  bottom = at(button, 0.0f, 0.0f);
+  const auto  top    = at(button, 0.0f, 1.0f);
+  const float height = top.y - bottom.y;
+  const float right  = bottom.x - kArtifactSearchGap;
+  float       left   = right - kSearchBoxHeights * height;
+  auto*       count  = view->capacityWidget();
+  if (auto* rect = count && unity::ActiveAndEnabled(count) ? SearchRectOf(count) : nullptr) {
+    const auto count_end = at(rect, 1.0f, 0.5f);
+    if (count_end.x < right && count_end.y > bottom.y && count_end.y < top.y)
+      left = std::max(left, count_end.x + kArtifactSearchGap);
+  }
+  const float width     = std::max(right - left, 2.0f * height);
+  const auto  view_area = view_rect->rect();
+  // Anchored at the parent's centre.
+  box_rect->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f}, {width, height},
+                  {right - (view_area.x + view_area.width / 2.0f),
+                   (top.y + bottom.y) / 2.0f - (view_area.y + view_area.height / 2.0f)});
+}
+
+void ShowBattleLogSearchBox(bool show)
+{
+  battle_log_search_shown = show;
+  auto* box               = BattleLogSearchBox();
+  if (auto* object = box ? box->gameObject() : nullptr)
+    object->SetActive(show);
+}
+
+void InboxCombatReportsViewController_AboutToShow_Hook(auto original, InboxCombatReportsViewController* _this)
+{
+  // Keep the query when returning from a report. A rebuilt tab must never inherit an invisible filter.
+  if (BattleLogView() != _this || !BattleLogSearchBox())
+    battle_log_query.clear();
+  original(_this);
+  if (BattleLogView() != _this) {
+    battle_log_search_box.Reset();
+    battle_log_names.clear();
+  }
+  battle_log_view = il2cpp::GcHandle::Weak(_this);
+  if (!Config::Get().ui.battlelog_search) {
+    ShowBattleLogSearchBox(false);
+    return;
+  }
+  if (BattleLogSearchBox()) {
+    ShowBattleLogSearchBox(true);
+    return;
+  }
+  // The box goes in the buttons' row, which is drawn over the list on a canvas of its own: added to the tab itself, it
+  // would show faintly through the row.
+  auto*       button      = _this->markAsReadButton();
+  auto*       button_rect = button && unity::Alive(button) ? SearchRectOf(button) : nullptr;
+  auto*       row         = button_rect ? button_rect->parent() : nullptr;
+  auto*       parent      = row ? row->As<unity::RectTransform>() : SearchRectOf(_this);
+  const char* failure     = parent ? nullptr : "the Battle Reports tab has no transform to add the search box to";
+  auto*       box         = parent ? CreateSearchBox(parent, failure) : nullptr;
+  if (!box) {
+    static bool warned = false;
+    if (!std::exchange(warned, true))
+      spdlog::warn("[BattleLogSearch] no search box: {}", failure);
+    return;
+  }
+  battle_log_search_box   = il2cpp::GcHandle::Weak(box);
+  battle_log_search_shown = true;
+  box->SetText(battle_log_query);
+  PlaceBattleLogSearchBox(_this, box);
+  // Where it went, in its parent's space, to tell an off-screen box from a missing one.
+  if (auto* rect = SearchRectOf(box)) {
+    const auto area = rect->rect();
+    const auto at   = rect->anchoredPosition();
+    const auto tab  = parent->rect();
+    spdlog::info("[BattleLogSearch] added the search box to the Inbox's battle reports: {:.0f}x{:.0f} at ({:.0f}, "
+                 "{:.0f}) from the centre of its {:.0f}x{:.0f} parent",
+                 area.width, area.height, at.x, at.y, tab.width, tab.height);
+  }
+}
+
+bool InstallBattleLogSearch()
+{
+  using View = InboxCombatReportsViewController::Class;
+  il2cpp::HookSet hooks("BattleLogSearch");
+  IL2CPP_STAGE(hooks, View::Method("PopulateBattleReportList", 0),
+               InboxCombatReportsViewController_PopulateBattleReportList_Hook);
+  IL2CPP_STAGE(hooks, View::Method("AboutToShow", 0), InboxCombatReportsViewController_AboutToShow_Hook);
+  return hooks.Commit();
+}
+
+// Follows the box's text, and the setting, while the tab is on screen.
+void BattleLogSearchFrame()
+{
+  auto* view = BattleLogView();
+  auto* box  = view ? BattleLogSearchBox() : nullptr;
+  if (!box || !CanvasController::OnScreen(view))
+    return;
+  const bool enabled = Config::Get().ui.battlelog_search;
+  if (enabled != battle_log_search_shown)
+    ShowBattleLogSearchBox(enabled);
+  if (enabled)
+    PlaceBattleLogSearchBox(view, box);
+  auto       text = enabled ? box->text() : std::string();
+  const bool changed =
+      enabled != battle_log_filter_enabled || StripAsciiWhitespace(text) != StripAsciiWhitespace(battle_log_query);
+  battle_log_query          = std::move(text);
+  battle_log_filter_enabled = enabled;
+  // The tab fills its list again, which runs the filter.
+  if (changed)
+    view->PopulateBattleReportList();
+}
+
+void ResetBattleLogSearch()
+{
+  battle_log_view.Reset();
+  battle_log_search_box.Reset();
+  battle_log_query.clear();
+  battle_log_filter_enabled = true;
+  battle_log_search_shown   = false;
+  battle_log_names.clear();
+}
+
 // --- Stores ---
 
 // A store search box's size, in the store screen's units.
@@ -1590,46 +1828,47 @@ bool CanBuildHull(InventoryItem* item)
          || state.value == InventoryItem::BlueprintState::UnlockedSchematics;
 }
 
-// The stock sort supplies this exact input, output and comparer for the observed Ship Construction context.
-bool IsCanBuildSort(InventorySectionContext* context, InventorySortList* output, InventorySortList* input,
-                    InventorySortFilter* filter)
+// Both rosters call the same native helper. Match the actual source, destination and
+// comparer before filtering, and pass a rooted copy so callbacks see the full inventory.
+thread_local bool officer_hide_max_applied = false;
+il2cpp::GcHandle  officer_hide_max_context;
+bool              OfficerIsMaxed(InventoryItem* item);
+
+bool MatchesInventorySort(InventorySectionContext* context, InventorySortList* output, InventorySortList* input,
+                          InventorySortFilter* filter)
 {
-  return !ModSessionSuspended() && can_build_applied && Config::Get().ui.ship_can_build
-         && can_build_context.Get() == context && unity::Alive(context)
-         && context->UnsortedInventoryItemList() == static_cast<il2cpp::Object*>(input)
+  return context && unity::Alive(context) && context->UnsortedInventoryItemList() == static_cast<il2cpp::Object*>(input)
          && context->SortedInventoryItemList() == static_cast<il2cpp::Object*>(output)
          && context->SortOptions() == filter;
 }
 
-// Pass a rooted filtered copy to the native comparer. Stock observers retain the full underlying inventory.
 bool IListSorterHelper_AddRangeWithFilter_Hook(auto original, InventorySortList* output, InventorySortList* input,
                                                InventorySortFilter* filter, const MethodInfo* method)
 {
-  if (!can_build_applied || ModSessionSuspended() || !input || !output || input == output)
+  if ((!can_build_applied && !officer_hide_max_applied) || ModSessionSuspended() || !input || !output
+      || input == output)
     return original(output, input, filter, method);
-  const auto owner   = il2cpp::GcHandle::Strong(can_build_context.Get());
-  auto*      context = owner.Get<InventorySectionContext>();
-  if (!IsCanBuildSort(context, output, input, filter))
+  const auto matches = [&](const il2cpp::GcHandle& handle) {
+    return MatchesInventorySort(handle.Get<InventorySectionContext>(), output, input, filter);
+  };
+  const bool roster =
+      officer_hide_max_applied && Config::Get().ui.officer_hide_max && matches(officer_hide_max_context);
+  if (!roster && !(can_build_applied && Config::Get().ui.ship_can_build && matches(can_build_context)))
     return original(output, input, filter, method);
-
-  auto*         source = reinterpret_cast<il2cpp::List<InventoryItem*>*>(input);
-  const int32_t count  = source->Count();
-  const auto    copy   = count > 0 ? il2cpp::GcHandle::Strong(source->GetRange(0, count)) : il2cpp::GcHandle{};
-  auto*         hulls  = copy.Get<il2cpp::List<InventoryItem*>>();
-  if (!hulls || hulls->Count() != count)
+  const auto&   current = roster ? officer_hide_max_context : can_build_context;
+  const auto    owner   = il2cpp::GcHandle::Strong(current.Get());
+  auto*         source  = reinterpret_cast<il2cpp::List<InventoryItem*>*>(input);
+  const int32_t count   = source->Count();
+  const auto    copy    = count > 0 ? il2cpp::GcHandle::Strong(source->GetRange(0, count)) : il2cpp::GcHandle{};
+  auto*         items   = copy.Get<il2cpp::List<InventoryItem*>>();
+  if (!owner || !items || items->Count() != count)
     return original(output, input, filter, method);
-
   for (int32_t index = count - 1; index >= 0; --index)
-    if (auto* item = (*hulls)[index]; item && !CanBuildHull(item))
-      hulls->RemoveAt(index);
-  const int32_t kept = hulls->Count();
-  if (kept == count || !IsCanBuildSort(context, output, input, filter))
+    if (auto* item = (*items)[index]; item && (roster ? OfficerIsMaxed(item) : !CanBuildHull(item)))
+      items->RemoveAt(index);
+  if (items->Count() == count || ModSessionSuspended() || current.Get() != owner.Get() || !matches(owner))
     return original(output, input, filter, method);
-
-  static bool logged = false;
-  if (!std::exchange(logged, true))
-    spdlog::info("[CanBuildFilter] {} of {} hulls meet the blueprint requirement", kept, count);
-  return original(output, reinterpret_cast<InventorySortList*>(hulls), filter, method);
+  return original(output, reinterpret_cast<InventorySortList*>(items), filter, method);
 }
 
 // The ship construction list on screen, or null.
@@ -1665,7 +1904,7 @@ void PlaceCanBuildToggle(InventoryListViewController* list, unity::Toggle* toggl
 }
 
 // The checkbox and the native search field share the same parent.
-unity::RectTransform* CanBuildParent(unity::RectTransform* search)
+unity::RectTransform* ListCheckboxParent(unity::RectTransform* search)
 {
   auto* parent = search ? search->parent() : nullptr;
   return parent ? parent->As<unity::RectTransform>() : nullptr;
@@ -1687,14 +1926,21 @@ const char* CreateCanBuildToggle(unity::RectTransform* parent, unity::RectTransf
   return nullptr;
 }
 
-bool InstallCanBuildFilter()
+bool InstallInventoryFilterHook()
 {
   using Signature = bool(InventorySortList*, InventorySortList*, InventorySortFilter*);
-  il2cpp::HookSet hooks("CanBuildFilter");
+  il2cpp::HookSet hooks("InventoryFilter");
   IL2CPP_STAGE_AT(
       hooks, SearchHookEntry<InventoryListSorter>(InventoryListSorter::StaticMethod<Signature>("AddRangeWithFilter")),
       IListSorterHelper_AddRangeWithFilter_Hook);
   return hooks.Commit();
+}
+
+// Either patch may be enabled independently. The shared native method gets one owner.
+bool InstallInventoryFilter()
+{
+  static const bool installed = InstallInventoryFilterHook();
+  return installed;
 }
 
 // Adds the checkbox to the ship construction list on screen and sorts the list again when it changes.
@@ -1706,7 +1952,7 @@ void CanBuildFilterFrame()
   auto* list        = ShipConstructionList();
   auto* search      = list ? list->inputField() : nullptr;
   auto* search_rect = unity::Alive(search) ? SearchRectOf(search) : nullptr;
-  auto* parent      = CanBuildParent(search_rect);
+  auto* parent      = ListCheckboxParent(search_rect);
   if (can_build_parent.Get<unity::RectTransform>() != parent) {
     if (auto* previous = CanBuildToggle())
       if (auto* object = previous->gameObject())
@@ -1758,6 +2004,314 @@ void ResetCanBuildFilter()
   can_build_on      = false;
   can_build_failed  = false;
   can_build_applied = false;
+}
+
+// Puts a checkbox left of an inventory list's search box, at its height, measured where the box is drawn. Controls the
+// game shows on the same row just left of the box, such as the Officers screen's total officer level, are skipped.
+void PlaceListCheckbox(InventoryListViewController* list, unity::Toggle* toggle)
+{
+  auto* search      = list->inputField();
+  auto* search_rect = unity::Alive(search) ? SearchRectOf(search) : nullptr;
+  auto* parent      = search_rect ? search_rect->parent() : nullptr;
+  auto* parent_rect = parent ? parent->As<unity::RectTransform>() : nullptr;
+  auto* toggle_rect = SearchRectOf(toggle);
+  if (!parent_rect || !toggle_rect)
+    return;
+  const auto search_area = search_rect->rect();
+  const auto parent_area = parent_rect->rect();
+  auto       search_left = parent_rect->InverseTransformPoint(
+      search_rect->TransformPoint({search_area.x, search_area.y + search_area.height / 2.0f, 0.0f}));
+  const float height = search_area.height;
+  const float width  = kHideMaxBoxShare * height + kArtifactSearchGap + kHideMaxLabelWidth;
+  // Each pass moves past one control that ends at or just right of where the checkbox would end.
+  unity::Behaviour* const obstacles[] = {list->totalOfficerLevelWidget(), list->storeButton()};
+  for (std::size_t pass = 0; pass < std::size(obstacles); ++pass)
+    for (auto* obstacle : obstacles) {
+      auto* rect = unity::Alive(obstacle) && unity::ActiveAndEnabled(obstacle) ? SearchRectOf(obstacle) : nullptr;
+      if (!rect || rect == toggle_rect)
+        continue;
+      const auto area = rect->rect();
+      const auto left =
+          parent_rect->InverseTransformPoint(rect->TransformPoint({area.x, area.y + area.height / 2.0f, 0.0f}));
+      const auto right = parent_rect->InverseTransformPoint(
+          rect->TransformPoint({area.x + area.width, area.y + area.height / 2.0f, 0.0f}));
+      const bool same_row = std::abs(left.y - search_left.y) < height / 2.0f;
+      if (same_row && left.x < search_left.x && right.x > search_left.x - width - kArtifactSearchGap)
+        search_left.x = left.x;
+    }
+  // Anchored at the parent's centre.
+  toggle_rect->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f}, {width, height},
+                     {search_left.x - (parent_area.x + parent_area.width / 2.0f) - kArtifactSearchGap,
+                      search_left.y - (parent_area.y + parent_area.height / 2.0f)});
+}
+
+// --- Officer presets ---
+constexpr float kOfficerPresetsSearchHeights = 7.0f;
+// Officer texts by kind and id: full and short names by spec id, synergy groups by OfficerSpec::SynergyLocaId. The
+// language only changes with a restart.
+enum class OfficerText : int32_t { kFullName, kShortName, kSynergy };
+std::map<std::pair<OfficerText, int64_t>, std::string> officer_preset_texts;
+
+// An officer text in the player's language, from the officer roster's texts; empty when there is none.
+const std::string& OfficerPresetText(OfficerText kind, int64_t id)
+{
+  static const std::string none;
+  if (id <= 0)
+    return none;
+  if (auto found = officer_preset_texts.find({kind, id}); found != officer_preset_texts.end())
+    return found->second;
+  auto* manager  = OfficerManager::Existing();
+  auto* settings = manager && unity::Alive(manager) ? manager->LocaleSettings() : nullptr;
+  auto* context  = !settings                         ? nullptr
+                   : kind == OfficerText::kFullName  ? settings->OfficerFullName()
+                   : kind == OfficerText::kShortName ? settings->OfficerShortName()
+                                                     : settings->SynergyGroup();
+  // Not cached while the texts are not there, so a later search can still find them.
+  if (!context)
+    return none;
+  const auto  identifier = context->Identifier();
+  const auto  category   = context->Category();
+  std::string text;
+  if (const auto slot = identifier.find("{0}"); slot != std::string::npos) {
+    text = LocaleUtilities::Localize(identifier, category, il2cpp::Box(id));
+    // An unknown identifier localizes to itself.
+    auto key = identifier;
+    key.replace(slot, 3, std::to_string(id));
+    if (text == key)
+      text.clear();
+  }
+  static bool reported = false;
+  if (text.empty() && !std::exchange(reported, true))
+    spdlog::info("[OfficerPresetSearch] no text from \"{}\" in \"{}\" for {}; presets are matched without it",
+                 identifier, category, id);
+  return officer_preset_texts.emplace(std::pair{kind, id}, std::move(text)).first->second;
+}
+
+// The names a preset stands for: its name, its captain's synergy group, and each officer's full and short names. Read
+// from both the row and the preset the server sent, since the screen fills in a row only once it has drawn it.
+std::string OfficerPresetNames(OfficerPresetItemContext* item, OfficerPresetSlotParams* saved)
+{
+  std::string names;
+  const auto  add = [&](const std::string& name) {
+    if (!name.empty() && names.find(name) == std::string::npos)
+      names += (names.empty() ? "" : " ") + name;
+  };
+  const auto add_officer = [&](int64_t spec_id) {
+    add(OfficerPresetText(OfficerText::kFullName, spec_id));
+    add(OfficerPresetText(OfficerText::kShortName, spec_id));
+  };
+  add(il2cpp::ToUtf8(item->PresetName()));
+  if (saved)
+    add(il2cpp::ToUtf8(saved->Name()));
+  auto* officers = item->Officers();
+  // Read a rendered captain first, then use the saved first seat for an undrawn row.
+  OfficerSpec* captain_spec = nullptr;
+  if (auto* captain = il2cpp::At(officers, 0))
+    captain_spec = captain->Spec();
+  if (!captain_spec && saved) {
+    auto*      ids = saved->OfficerIds();
+    const auto id  = ids && ids->Count() > 0 ? (*ids)[0] : 0;
+    if (auto* service = id > 0 ? spec_service::ExistingSpecService() : nullptr)
+      captain_spec = service->Call<"GetOfficerSpec", OfficerSpec*(int64_t)>(id);
+  }
+  if (captain_spec)
+    add(OfficerPresetText(OfficerText::kSynergy, captain_spec->SynergyLocaId()));
+  for (auto* officer : il2cpp::Items(officers))
+    if (auto* spec = officer ? officer->Spec() : nullptr)
+      add_officer(spec->Id());
+  // A player's officer has its spec's id.
+  if (saved)
+    for (const int64_t id : il2cpp::Items(saved->OfficerIds()))
+      add_officer(id);
+  return names;
+}
+
+void PlaceOfficerPresetsSearchBox(OfficerPresetsViewController* view, unity::TMP_InputField* box)
+{
+  auto* box_rect    = SearchRectOf(box);
+  auto* parent      = box_rect ? box_rect->parent() : nullptr;
+  auto* parent_rect = parent ? parent->As<unity::RectTransform>() : nullptr;
+  auto* button      = view->fleetPresetButton();
+  auto* button_rect = button ? SearchRectOf(button) : nullptr;
+  if (!parent_rect || !button_rect)
+    return;
+  const auto at = [&](unity::RectTransform* rect, float x, float y) {
+    const auto area = rect->rect();
+    return parent_rect->InverseTransformPoint(
+        rect->TransformPoint({area.x + x * area.width, area.y + y * area.height, 0.0f}));
+  };
+  auto*      visibility = view->fleetPresetButtonVisibility();
+  const bool shown      = unity::ActiveAndEnabled(button) && (!visibility || visibility->IsShown());
+  auto*      count      = view->slotsCountLocalizer();
+  auto*      edge       = shown ? button_rect : (count ? SearchRectOf(count) : nullptr);
+  if (!edge)
+    edge = button_rect;
+  const auto  bottom = at(button_rect, 0.0f, 0.0f);
+  const auto  top    = at(button_rect, 0.0f, 1.0f);
+  const float height = top.y - bottom.y;
+  const float right  = at(edge, 0.0f, 0.5f).x - kArtifactSearchGap;
+  const float width  = kOfficerPresetsSearchHeights * height;
+  const auto  area   = parent_rect->rect();
+  // Anchored at the parent's centre.
+  box_rect->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f}, {width, height},
+                  {right - (area.x + area.width / 2.0f), (top.y + bottom.y) / 2.0f - (area.y + area.height / 2.0f)});
+}
+
+} // namespace
+
+std::string preset_search::Query(OfficerPresetsViewController* view, bool fresh)
+{
+  auto* button = view->fleetPresetButton();
+  auto* rect   = unity::Alive(button) ? SearchRectOf(button) : nullptr;
+  auto* header = rect ? rect->parent() : nullptr;
+  auto* parent = header ? header->As<unity::RectTransform>() : nullptr;
+  if (!parent)
+    return {};
+  if (!Config::Get().ui.officer_preset_search) {
+    if (auto* box = FindSearchControl<unity::TMP_InputField>(parent, kSearchBoxName))
+      if (auto* object = box->gameObject())
+        object->SetActive(false);
+    return {};
+  }
+  const char* failure = nullptr;
+  auto*       box     = CreateSearchBox(parent, failure);
+  if (!box)
+    return {};
+  if (fresh)
+    box->SetText("");
+  if (auto* object = box->gameObject(); object && !object->activeSelf())
+    object->SetActive(true);
+  PlaceOfficerPresetsSearchBox(view, box);
+  const auto text = box->text();
+  return std::string(StripAsciiWhitespace(text));
+}
+
+void preset_search::Filter(std::vector<std::size_t>& mapping, il2cpp::Array<OfficerPresetItemContext*>* items,
+                           const preset_game::Fields& fields, std::string_view query)
+{
+  std::unordered_map<int64_t, OfficerPresetSlotParams*> saved;
+  if (auto* manager = OfficerManager::Existing(); manager && unity::Alive(manager))
+    for (auto* slot : il2cpp::Items(manager->PresetSlots()))
+      if (auto* params = slot ? slot->OfficerPresetSlotParams() : nullptr)
+        saved.emplace(slot->Id(), params);
+  std::erase_if(mapping, [&](std::size_t index) {
+    auto* item = (*items)[index];
+    if (!item || fields.slot.Read(item) < 0)
+      return true;
+    const auto found = saved.find(fields.slot.Read(item));
+    const auto names = OfficerPresetNames(item, found == saved.end() ? nullptr : found->second);
+    return names.empty() || !SearchMatches(names, query);
+  });
+}
+
+namespace
+{
+// --- Officers: Hide max ---
+
+// The checkbox on the Officers screen, and whether it is on, kept for the session. Weak: the list owns it.
+il2cpp::GcHandle officer_hide_max_toggle;
+
+il2cpp::GcHandle officer_hide_max_parent;
+bool             officer_hide_max_on    = false;
+int              officer_hide_max_retry = 0;
+
+unity::Toggle* OfficerHideMaxToggle()
+{
+  auto* toggle = officer_hide_max_toggle.Get<unity::Toggle>();
+  return unity::Alive(toggle) ? toggle : nullptr;
+}
+
+// Whether an item is an officer at its highest rank and level.
+bool OfficerIsMaxed(InventoryItem* item)
+{
+  auto* officer = item->Officer();
+  return officer && officer->IsMaxed();
+}
+
+// The Officers screen's list on screen, or null.
+OfficerRosterViewController* OfficerRoster()
+{
+  for (auto* list : unity::Instances<InventoryListViewController>())
+    if (auto* roster = list->As<OfficerRosterViewController>(); roster && CanvasController::OnScreen(roster))
+      return roster;
+  return nullptr;
+}
+
+bool InstallOfficerHideMax()
+{ return InventoryListTrackingAvailable() && InstallInventoryFilter(); }
+
+// Adds the checkbox to the Officers screen and sorts the list again when it changes.
+void OfficerHideMaxFrame()
+{
+  if (ModSessionSuspended())
+    return;
+  const bool enabled = Config::Get().ui.officer_hide_max;
+  if (!enabled && !officer_hide_max_applied && !officer_hide_max_toggle.Get())
+    return;
+  auto* roster = OfficerRoster();
+  auto* search = roster ? roster->inputField() : nullptr;
+  auto* rect   = unity::Alive(search) ? SearchRectOf(search) : nullptr;
+  auto* parent = ListCheckboxParent(rect);
+  if (officer_hide_max_parent.Get<unity::RectTransform>() != parent) {
+    if (auto* previous = OfficerHideMaxToggle())
+      if (auto* object = previous->gameObject())
+        object->SetActive(false);
+    officer_hide_max_toggle.Reset();
+    officer_hide_max_parent = il2cpp::GcHandle::Weak(parent);
+    officer_hide_max_retry  = 0;
+  }
+
+  // The roster can bind before the search row has a size or a font. Remember the
+  // preference across rebuilds, but filter only while a visible checkbox owns it.
+  const bool ready  = enabled && parent && rect->rect().height > 0;
+  auto*      toggle = OfficerHideMaxToggle();
+  if (ready && !toggle) {
+    if (officer_hide_max_retry > 0) {
+      --officer_hide_max_retry;
+    } else if (auto* source = SearchFontSource(rect); source && source->font()) {
+      const char* failure = nullptr;
+      toggle              = CreateModCheckbox(parent, "CommunityMod_HideMaxOfficers", "Hide max", source->font(),
+                                              rect->rect().height, officer_hide_max_on, failure);
+      if (toggle)
+        officer_hide_max_toggle = il2cpp::GcHandle::Weak(toggle);
+      else {
+        officer_hide_max_retry = 60;
+        static bool warned     = false;
+        if (failure && !std::exchange(warned, true))
+          spdlog::warn("[OfficerHideMax] no Hide max checkbox: {}", failure);
+      }
+    }
+  }
+  if (toggle)
+    if (auto* object = toggle->gameObject(); object && object->activeSelf() != ready)
+      object->SetActive(ready);
+  const bool visible = ready && toggle && unity::ActiveAndEnabled(toggle);
+  if (visible) {
+    PlaceListCheckbox(roster, toggle);
+    officer_hide_max_on = toggle->isOn();
+  }
+  auto* section  = visible && officer_hide_max_on ? roster->CanvasContext() : nullptr;
+  auto* context  = section ? section->As<OfficerInventorySectionContext>() : nullptr;
+  auto* previous = officer_hide_max_context.Get<OfficerInventorySectionContext>();
+  if (previous != context || (officer_hide_max_applied && !context)) {
+    const auto held          = il2cpp::GcHandle::Strong(previous);
+    officer_hide_max_context = il2cpp::GcHandle::Weak(context);
+    if (std::exchange(officer_hide_max_applied, false))
+      if (auto* retired = held.Get<OfficerInventorySectionContext>(); unity::Alive(retired))
+        retired->Sort();
+  }
+  if (context && officer_hide_max_context.Get() && !std::exchange(officer_hide_max_applied, true))
+    context->Sort();
+}
+
+void ResetOfficerHideMax()
+{
+  officer_hide_max_toggle.Reset();
+  officer_hide_max_parent.Reset();
+  officer_hide_max_context.Reset();
+  officer_hide_max_on      = false;
+  officer_hide_max_applied = false;
+  officer_hide_max_retry   = 0;
 }
 
 // --- Forbidden and Chaos Tech ---
@@ -2108,13 +2662,17 @@ void StoreSearchRegenerated(ShopListScrollerViewController* store)
   }
 }
 
+const Feature kBattleLogSearch{"BattleLogSearch",    &Config::Patches::battlelogsearchhooks, InstallBattleLogSearch,
+                               BattleLogSearchFrame, InstallRequirement::kOptional,          ResetBattleLogSearch};
 const Feature kArtifactSearch{"ArtifactSearch",    &Config::Patches::artifactsearchhooks, InstallArtifactSearch,
                               ArtifactSearchFrame, InstallRequirement::kOptional,         ResetArtifactSearch};
 const Feature kExocompSearch{"ExocompSearch",    &Config::Patches::exocompsearchhooks, InstallExocompSearch,
                              ExocompSearchFrame, InstallRequirement::kOptional,        ResetExocompSearch};
-const Feature kCanBuildFilter{"CanBuildFilter",    &Config::Patches::canbuildfilterhooks, InstallCanBuildFilter,
+const Feature kCanBuildFilter{"CanBuildFilter",    &Config::Patches::canbuildfilterhooks, InstallInventoryFilter,
                               CanBuildFilterFrame, InstallRequirement::kOptional,         ResetCanBuildFilter};
 const Feature kTechSearch{"TechSearch",    &Config::Patches::techsearchhooks, InstallTechSearch,
                           TechSearchFrame, InstallRequirement::kOptional,     ResetTechSearch};
 const Feature kStoreSearch{"StoreSearch",    &Config::Patches::storesearchhooks, InstallStoreSearch,
                            StoreSearchFrame, InstallRequirement::kOptional,      ResetStoreSearch};
+const Feature kOfficerHideMax{"OfficerHideMax",    &Config::Patches::officerhidemaxhooks, InstallOfficerHideMax,
+                              OfficerHideMaxFrame, InstallRequirement::kOptional,         ResetOfficerHideMax};

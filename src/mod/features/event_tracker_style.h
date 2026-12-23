@@ -1,7 +1,7 @@
 #pragma once
 
+#include "event_leaderboard.h"
 #include "event_milestones.h"
-#include "solo_leaderboard.h"
 
 #include <algorithm>
 #include <array>
@@ -68,9 +68,9 @@ constexpr PhDFlag FlagColors(std::string_view type)
     return {0x52defb, 0x2fa0d2, 0x38bdf8};
   if (type == "DAILY")
     return {0x9ae3ac, 0x579869, 0x36ca67};
-  if (type == "AMS")
+  if (type == "AMS" || type == "ALB" || type == "XALB")
     return {0xcbb8ff, 0x8467d0, 0xa78bfa};
-  if (type == "SLB")
+  if (event_leaderboard::IsBoard(type))
     return {0x7debd9, 0x2bbca7, 0x2dd4bf};
   if (type == "AT")
     return {0xb4d8c0, 0x5f8a6d, 0x7fb391};
@@ -102,7 +102,7 @@ struct PipProgress {
 };
 
 // A comparison uses the same single track as a task. A tie fills the track without changing the place.
-constexpr PipProgress LeaderboardBar(const solo_leaderboard::Placement& place)
+constexpr PipProgress LeaderboardBar(const event_leaderboard::Placement& place)
 {
   if (!place.score || !place.gap || *place.gap < 0 || *place.score < 0 || *place.gap > INT64_MAX - *place.score)
     return {};
@@ -136,7 +136,7 @@ struct CardProgress {
   bool operator==(const CardProgress&) const = default;
 
   // Older installations could select different modes for the two tasks. Keep those choices
-  // until the player selects a shared mode, using the default bar for SLBs in the meantime.
+  // until the player selects a shared mode, using the default bar for leaderboards in the meantime.
   constexpr std::optional<EventTrackerTaskProgress> SharedMode() const
   {
     if (daily != at)
@@ -144,7 +144,7 @@ struct CardProgress {
     return daily;
   }
 
-  constexpr PipProgress For(const solo_leaderboard::Placement& place) const
+  constexpr PipProgress For(const event_leaderboard::Placement& place) const
   { return SharedMode() == EventTrackerTaskProgress::kCount ? PipProgress{} : LeaderboardBar(place); }
 
   constexpr PipProgress For(std::string_view type, int32_t reached, int32_t total, int64_t span) const
@@ -320,9 +320,9 @@ constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe 
       return {edge.x, start, edge.width, cells.height + edge.y - kBandGap - start};
     return {edge.x, start, edge.width, end - start};
   }
-  // A Cards bar puts the player's rank below the SLB tag. Keep the entire group's
+  // A Cards bar puts the rank below the leaderboard tag. Keep the entire group's
   // connector to its left, even when only some rows have a comparison.
-  const float x = type == "SLB" ? cells.type.x : cells.type.x + (cells.type.width - 1) / 2;
+  const float x = event_leaderboard::IsBoard(type) ? cells.type.x : cells.type.x + (cells.type.width - 1) / 2;
   return {x, start, 1, end - start};
 }
 

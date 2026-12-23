@@ -98,8 +98,8 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
     row.reward           = total > 0 && reached == total ? Reward::Ready : Reward::Pending;
     row.scoring_deadline = now + std::chrono::minutes(minutes);
     if (type == "SLB") {
-      row.placement = solo_leaderboard::Placement{26, 520'600, 490'000};
-      row.progress  = solo_leaderboard::Progress(*row.placement);
+      row.placement = event_leaderboard::Placement{26, 520'600, 490'000};
+      row.progress  = event_leaderboard::Progress(*row.placement);
     }
     if (IsGrouped(draft.style))
       row.Group(minutes, now);
@@ -384,7 +384,7 @@ bool SettingsTrackerEditor::BuildChoices(unity::Transform* parent, il2cpp::Objec
     return card_rows_ && parent && row(kStrip, kCorners, 298, "Time strip") && row(kCorners, kPips, 350, "Corners");
   }
   return TrackerLabel(parent, font, "Milestones", 209) && row(kPips, kProgress, 256)
-         && TrackerLabel(parent, font, "Daily Goals, AT & SLB", 295) && row(kProgress, kBorder, 330);
+         && TrackerLabel(parent, font, "Goals, AT & ranks", 295) && row(kProgress, kBorder, 330);
 }
 
 bool SettingsTrackerEditor::BuildPanel(unity::Transform* parent, il2cpp::Object* font)

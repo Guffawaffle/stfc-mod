@@ -9,6 +9,11 @@
 #include <chrono>
 #include <cstdint>
 #include <span>
+#include <string>
+
+struct BattleResultHeader;
+std::string BattleEnemyName(int64_t loca_id);
+std::string BattleHullName(BattleResultHeader* header, int64_t hull_id);
 
 struct NavigationZoom;
 struct NavigationFleetWidget;
@@ -242,6 +247,9 @@ extern const Feature kGameConfigOverrides;
 
 // haven.cc
 extern const Feature kHavenZoom;
+extern const Feature kHavenBuildingName;
+extern const Feature kDockLetters;
+bool                 DockLetterTrackingAvailable();
 extern const Feature kHavenHistory;
 
 // haven_orbit.cc shares camera.cc's single native constraint owner.
@@ -287,6 +295,8 @@ void Refresh() noexcept;
 } // namespace mission_hud
 
 // officers.cc
+extern const Feature kOfficerReset;
+extern const Feature kOfficerUnavailable;
 extern const Feature kOfficerSort;
 extern const Feature kLowerDecks;
 // officer_presets.cc: local ordering; native save and state-file receipts remain separate.
@@ -319,9 +329,11 @@ void LateScreenShortcut();
 
 // search_boxes.cc
 extern const Feature kArtifactSearch;
+extern const Feature kBattleLogSearch;
 extern const Feature kExocompSearch;
 extern const Feature kStoreSearch;
 extern const Feature kCanBuildFilter;
+extern const Feature kOfficerHideMax;
 extern const Feature kTechSearch;
 // Filters a store's cards by the store search once it has regenerated them.
 struct ShopListScrollerViewController;
@@ -352,6 +364,7 @@ extern const Feature kToasts;
 // tracked_objects.cc
 extern const Feature kObjectTracker;
 bool                 FleetMeshSelectorTrackingAvailable();
+bool                 InventoryListTrackingAvailable();
 bool                 InventoryPopupTrackingAvailable();
 
 // ui_scale.cc

@@ -320,9 +320,9 @@ static void CheckPipProgress()
   // One choice controls all continuous progress. Milestone pips keep their own geometry.
   constexpr CardProgress bars{};
   constexpr CardProgress counts{.daily = EventTrackerTaskProgress::kCount, .at = EventTrackerTaskProgress::kCount};
-  constexpr solo_leaderboard::Placement race{9, 1'133'496, 66'504};
+  constexpr event_leaderboard::Placement race{9, 1'133'496, 66'504};
   static_assert(bars.For(race).count == 1 && bars.For(race).span == 1'200'000);
-  static_assert(!bars.For(solo_leaderboard::Placement{9, 1'133'496}).count);
+  static_assert(!bars.For(event_leaderboard::Placement{9, 1'133'496}).count);
   static_assert(!counts.For(race).count && !counts.For("DAILY", 1, 3, 0).count && !counts.For("AT", 3, 3, 0).count);
   static_assert(counts.For("SMS", 1, 3, 400).count == 3 && counts.For("AMS", 0, 1, 200).span == 200);
   // Older mixed settings keep both task preferences and default to a bar for SLBs.
@@ -894,10 +894,10 @@ static void CheckLeaderboardFollows()
   Item       board{"race", 100, true, false, "Hunt - SLB", "#26", now + 2h, Track::Leaderboard, 200};
   board.deadlines.scoring = board.expires;
   board.details_id        = -42;
-  board.placement         = solo_leaderboard::Placement{26, 520'600};
+  board.placement         = event_leaderboard::Placement{26, 520'600};
   assert(board.Label() == "SLB" && MenuTitle(board) == "Hunt" && !SeasonTask(board.track));
   assert(board.Row().placement == board.placement && board.Row().progress == "520,600 pts");
-  board.placement->gap = solo_leaderboard::LeaderGap(*board.placement, {1, 600'000});
+  board.placement->gap = event_leaderboard::LeaderGap(*board.placement, {1, 600'000});
   assert(board.Row().placement == board.placement && board.Row().progress == "520,600 pts · 79,400 to #1");
   assert(DisplayTitle("Hunt - SMS", board.Label()) == "Hunt - SMS");
   auto conflict             = board;
@@ -973,6 +973,78 @@ static void CheckLeaderboardFollows()
   assert(rows.size() == 1 && rows.front().id == later.id);
 }
 
+static void CheckLeaderboardKinds()
+{
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  using event_leaderboard::Classify;
+  using event_leaderboard::Kind;
+  static_assert(!Classify(false, false, false) && !Classify(true, true, true));
+  static_assert(Classify(true, false, false) == Kind::Solo);
+  static_assert(Classify(false, true, false) == Kind::Alliance);
+  static_assert(Classify(true, false, true) == Kind::CrossSolo);
+  static_assert(Classify(false, true, true) == Kind::CrossAlliance);
+
+  // Same title and deadline, four distinct boards. Never borrow rank or the gap to first.
+  const auto now = Clock::time_point{} + 1h;
+  Preview    list;
+  const auto add = [&](Kind kind, std::string tag, int rank, int64_t score) {
+    Item item{tag, 100, event_leaderboard::Solo(kind), false, "Race - " + tag, {}, now + 2h, Track::Leaderboard, 200};
+    item.details_id        = 1000 + static_cast<int64_t>(list.items.size());
+    item.deadlines.scoring = item.expires;
+    item.placement         = event_leaderboard::Placement{rank, score, {}, kind};
+    assert(item.Label() == tag && MenuTitle(item) == "Race");
+    assert(DisplayTitle("Race - SMS", tag) == "Race - SMS");
+    list.Include(item);
+  };
+  add(Kind::Solo, "SLB", 11, 77600);
+  add(Kind::Alliance, "ALB", 3, 1030750);
+  add(Kind::CrossSolo, "XSLB", 8, 9300);
+  add(Kind::CrossAlliance, "XALB", 11, 15800);
+  list.Finish();
+  assert(list.items.size() == 4);
+  Choices picks;
+  assert(!Apply(list, list, {Action::Solo}, 4, picks));
+  assert(!Apply(list, list, {Action::Alliance}, 4, picks));
+  assert(Apply(list, list, {Action::Toggle, 0}, 4, picks));
+  assert(Apply(list, list, {Action::Toggle, 1}, 4, picks));
+  assert(picks.Selected("SLB") && picks.Selected("ALB") && !picks.Selected("XALB"));
+  assert(Apply(list, list, {Action::All}, 4, picks) && picks.ids.size() == 4);
+  assert(Apply(list, list, {Action::ClearBulk}, 4, picks) && picks.ids.size() == 2);
+  auto stale                     = list;
+  stale.items[1].placement->kind = Kind::CrossAlliance;
+  assert(!Apply(list, stale, {Action::Toggle, 1}, 4, picks));
+
+  MapView            map;
+  std::vector<Round> rounds;
+  for (auto& item : list.items) {
+    rounds.push_back({item.id, item.start, item.expires, item.Row()});
+    assert(rounds.back().WatchesOtherScores(now));
+    map.ObserveStandings(item.id, item.start, item.end, item.details_id, *item.placement, {item.details_id}, now,
+                         item.expires);
+    item.DescribeLeaderboard(map, now);
+    assert(item.progress.starts_with("#" + std::to_string(*item.placement->position) + "  "));
+  }
+  auto& other = stale.items[1];
+  assert(!map.DisplayPlacement(other.id, other.start, other.end, other.details_id, *other.placement, now).gap);
+  map.Update(rounds, {false, 0, true, true}, now);
+  assert(map.rows.size() == 4);
+  for (size_t i = 0; i < map.rows.size(); ++i) {
+    const auto& row = map.rows[i];
+    assert(row.type == row.id && row.group_type == row.id && row.title == "Race");
+    assert(row.placement && row.placement->gap == row.details_id);
+    assert(row.Supports(RowAction::Open, now) && row.Supports(RowAction::Scoring, now));
+    assert(!row.Supports(RowAction::Open, now + 2h));
+    assert(GroupAt(map.rows, i, true).first && GroupAt(map.rows, i, true).last);
+  }
+  assert(list.items[1].progress.find("1,030,750 pts") != std::string::npos);
+  assert(list.items[3].progress.find("15,800 pts") != std::string::npos);
+  auto changed  = *rounds[1].row.placement;
+  changed.score = 1030800;
+  assert(!rounds[1].KeepPlacement(changed, false));
+  assert(!map.DisplayPlacement("ALB", 100, 200, rounds[1].row.details_id, changed, now).gap);
+}
+
 static void CheckLeaderboardComparisons()
 {
   using namespace event_follow;
@@ -982,8 +1054,8 @@ static void CheckLeaderboardComparisons()
   Round           board{"race", 100, now + 2h,
                         MakeRow("Hunt", "SLB", "520,600 pts", 200, FinalReward::Pending, {}, {now + 2h, {}}, -42)};
   const auto      passive = [&](std::optional<int64_t> gap) {
-    board.row.placement = solo_leaderboard::Placement{26, 520'600, gap};
-    board.row.progress  = solo_leaderboard::Progress(*board.row.placement);
+    board.row.placement = event_leaderboard::Placement{26, 520'600, gap};
+    board.row.progress  = event_leaderboard::Progress(*board.row.placement);
   };
   passive(29'400);
   MapView    view;
@@ -1031,7 +1103,7 @@ static void CheckLeaderboardComparisons()
   // Late score notifications and full or partial standings can share the saved ID but belong to another round.
   const auto late = [&](int64_t start, int64_t end, int64_t native_id) {
     view.ForgetComparison(board.id, start, end, native_id);
-    for (const auto gaps : {solo_leaderboard::Gaps{}, solo_leaderboard::Gaps{500}})
+    for (const auto gaps : {event_leaderboard::Gaps{}, event_leaderboard::Gaps{500}})
       view.ObserveStandings(board.id, start, end, native_id, *board.row.placement, gaps, now, board.expires);
     view.Invalidate();
     view.Update({&board, 1}, filter, now);
@@ -1428,6 +1500,7 @@ int main()
   CheckLastSeen();
   CheckRowShortcuts();
   CheckLeaderboardFollows();
+  CheckLeaderboardKinds();
   CheckLeaderboardComparisons();
   CheckMergedProgress();
   CheckSingleTierEvent();

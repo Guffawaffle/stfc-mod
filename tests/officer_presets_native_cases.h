@@ -5,6 +5,15 @@
 // substituted. This is not an in-game or platform-runtime qualification.
 #include "../src/mod/features/officer_presets.cc"
 
+static std::string preset_test_query;
+std::string        preset_search::Query(OfficerPresetsViewController*, bool)
+{ return preset_test_query; }
+void preset_search::Filter(std::vector<std::size_t>& mapping, il2cpp::Array<OfficerPresetItemContext*>*,
+                           const preset_game::Fields&, std::string_view query)
+{
+  std::erase_if(mapping, [&](std::size_t index) { return query != std::to_string(index); });
+}
+
 namespace
 {
 std::optional<nlohmann::json>       preset_test_disk;
@@ -90,7 +99,7 @@ void PresetRebuild(PresetSmartScroller* object, il2cpp::Object*, il2cpp::Object*
   auto* array = reinterpret_cast<il2cpp::Array<OfficerPresetItemContext*>*>(items);
   for (std::size_t index = 0; index < 4; ++index) {
     scroll.widgets[index].header.klass = &preset_widget_class->klass;
-    scroll.widgets[index].context      = (*array)[preset_test_bad_renderer ? 0 : index];
+    scroll.widgets[index].context = index < array->size() ? (*array)[preset_test_bad_renderer ? 0 : index] : nullptr;
   }
 }
 float PresetScroll(PresetSmartScroller* object, const MethodInfo*)
@@ -211,6 +220,41 @@ void OfficerPresetNativeObservations()
   Require(scroll.widgets[0].context == reinterpret_cast<OfficerPresetItemContext*>(&items[2])
               && scroll.widgets[1].context == reinterpret_cast<OfficerPresetItemContext*>(&items[1]),
           "saved exact IDs apply; empty slots keep their native positions");
+
+  preset_test_query = "2";
+  PresetFrame();
+  Require(view->projected && view->projected->view_to_canonical == std::vector<std::size_t>{2}
+              && scroll.widgets[0].context == (*array)[2] && !scroll.widgets[1].context,
+          "a filtered display can contain just a high canonical index");
+  OfficerPresetsViewController_OnSaveSlotsSuccess_Hook(
+      [&](auto*, bool) {
+        Require(scroll.source == context.list, "filtered save still sees the whole native list");
+        il2cpp::Object* receiver = nullptr;
+        Require(PresetSmartScroller_TryGetInstanceForIndex_Hook(PresetLookup, scroller, 2, &receiver)
+                    && receiver == reinterpret_cast<il2cpp::Object*>(&scroll.widgets[0]),
+                "filtered save resolves the native slot to its displayed row");
+      },
+      owner, false);
+  held_keys.fill(false);
+#if __APPLE__
+  held_keys[std::to_underlying(unity::KeyCode::LeftCommand)] = true;
+#else
+  held_keys[std::to_underlying(unity::KeyCode::LeftControl)] = true;
+#endif
+  bool renamed_filtered = false;
+  OfficerPresetItemWidget_OnEditNameButtonClicked_Hook([&](auto*) { renamed_filtered = true; },
+                                                       reinterpret_cast<OfficerPresetItemWidget*>(&scroll.widgets[0]));
+  Require(!renamed_filtered && !preset_save_pending, "no reorder through hidden rows while a filter is active");
+  held_keys.fill(false);
+  preset_test_query = "absent";
+  PresetFrame();
+  Require(view->projected && view->projected->view_to_canonical.empty() && !scroll.widgets[0].context,
+          "an empty search result leaves the native list intact");
+  preset_test_query.clear();
+  PresetFrame();
+  Require(view->projected && view->projected->view_to_canonical.size() == 4 && scroll.widgets[0].context == (*array)[2]
+              && scroll.widgets[1].context == (*array)[1],
+          "clearing search restores the full local order and empty slots");
 
   auto replacement         = items[2];
   replacement.presentation = 12;

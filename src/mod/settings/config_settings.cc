@@ -1055,7 +1055,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "still have milestones left.");
   BOOL("claims", ui, show_event_tracker, "Follow events on the HUD", Owner("EventTracker", true), ReopenView,
        "Follow tasks for future runs. Open the tab if a pick is missing. "
-       "Alt-click a row (Option-click on Mac) to open an active milestone event, solo leaderboard, "
+       "Alt-click a row (Option-click on Mac) to open an active milestone event, solo or alliance leaderboard, "
        "Season Pass task or Daily Goal. "
        "Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description. "
        "Clear Bulk keeps manual picks. Clear All forgets every saved follow.");
@@ -1097,8 +1097,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "and Cards. Cards offers Line or Band "
       "(ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "
       "In Cards or PhD, open Progress for Equal milestone pips, Proportional pips scaled by cost or a Fraction "
-      "(ui.event_tracker_pips). Choose Bar or Count for Daily Goals, Alliance Tournament tasks and solo leaderboards "
-      "together (ui.event_tracker_daily_progress and ui.event_tracker_at_progress). The gap to the leader uses "
+      "(ui.event_tracker_pips). Choose Bar or Count for Daily Goals, Alliance Tournament tasks, "
+      "solo leaderboards (SLB, XSLB) and alliance leaderboards (ALB, XALB) together "
+      "(ui.event_tracker_daily_progress and ui.event_tracker_at_progress). The gap to the leader uses "
       "the last known score for #1. Open the standings to check for changes. "
       "Use default resets paging, labels, progress, strip and corners.",
       {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
@@ -1173,7 +1174,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Cards offers a configurable countdown strip. The curved PhD bar drains over the last 24 hours. "
       "Up to six milestones fill "
       "one segment at a time. In Tracker appearance, open Progress to choose a bar or a count for Daily Goals, "
-      "Alliance Tournament tasks and solo leaderboards together.",
+      "Alliance Tournament tasks and leaderboards together.",
       {"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD"},
       {"compact", "detailed", "slim", "grouped", "cards", "phd"}, tracker_off);
   auto& tracker_skin = Choice(
@@ -1249,6 +1250,16 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Show below-deck officers on ship screens, scans and battle reports. Reports can show tech recorded in the "
        "battle. Click the Lower Decks row in Manage Ships to open officer assignment. "
        "Reopen the screen to refresh its rows.");
+  BOOL("officers", ui, officer_hide_max, "Hide max officers", Owner("OfficerHideMax", true), ReopenView,
+       "Show a Hide max checkbox on Officers for officers at their highest rank and level.");
+  BOOL("officers", ui, officer_grey_unavailable, "Fade unavailable officers", Owner("OfficerUnavailable"), ReopenView,
+       "Dim officers on away teams or other deployed ships. You can still select them.");
+  BOOL("officers", ui, officer_reset_crew, "Clear crew button", Owner("OfficerReset", true), ReopenView,
+       "Show a button on Assign Officers to empty all seats. Confirm to save the new crew.");
+  BOOL("officers", ui, officer_reset_filters, "Clear officer filters button", Owner("OfficerReset", true), ReopenView,
+       "Show a button on Assign Officers to clear the search and all officer filters.");
+  BOOL("officers", ui, officer_preset_search, "Officer preset search", Owner("OfficerPresetReorder", true), ReopenView,
+       "Search saved presets by name, officer or captain synergy group. Clear the search to reorder.");
   BOOL("officers", ui, officer_sort, "Below Deck Ability sorting", Owner("OfficerSort"), Restart,
        "Add Below Deck Ability sorting to supported screens.");
   BOOL("officers", graphics, officer_preview_controls, "Officer preview controls", Owner("OfficerPreviewControls"),
@@ -1260,12 +1271,19 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Keep dock and Manage Ships selections aligned.");
   BOOL("officers", buffs, use_out_of_dock_power, "Use out-of-dock power", Owner("OutOfDockPower"), Restart,
        "Use deployed-ship power for supported displays.");
+  BOOL("officers", ui, show_dock_letters, "Dock letters on the station", Owner("DockLetters", true), Live,
+       "Show the dock letter beside the level of each drydock in the exterior view.");
+  BOOL("officers", ui, show_haven_building_name, "Haven building names", Owner("HavenBuildingName", true), Live,
+       "Show the selected Haven building's name above its action buttons.");
   BOOL("officers", ui, reverse_haven_history, "Newest Haven help first", Owner("HavenHistory"), ReopenView,
        "Show the newest Haven help records first.");
-  BOOL("officers", ui, allow_officer_preset_reordering, "Reorder officer presets", Owner("OfficerPresetReorder"),
-       Restart, "Native preset integration is currently unavailable.");
+  BOOL("officers", ui, allow_officer_preset_reordering, "Reorder officer presets", Owner("OfficerPresetReorder", true),
+       Restart,
+       "Shift-click the rename button to move a preset up. Control-click (Command-click on Mac) moves it down.");
   BOOL("search", ui, artifact_search, "Artifact search and filters", Owner("ArtifactSearch", true), Live,
        "Search the Artifact Gallery by name or hide artifacts already at their maximum level.");
+  BOOL("search", ui, battlelog_search, "Battle report search", Owner("BattleLogSearch", true), ReopenView,
+       "Search Inbox battle reports by player, hostile, enemy alliance or ship.");
   BOOL("search", ui, exocomp_search, "Exocomp search", Owner("ExocompSearch", true), Live,
        "Search owned exocomps by name.");
   BOOL("search", ui, store_search, "Event Store Search", Owner("StoreSearch", true), Live,
@@ -1538,9 +1556,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
           });
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "event_milestones", "Log event milestones",
           ACCESS(diagnostics, event_milestones),
-          Either(Owner("EventMilestones"), Either(Owner("EventBucketSummaries"), Owner("EventTracker"))),
-          Timing::Live, "Log event groups, rewards and score updates. With the tracker enabled, also log Events visits "
-                        "and checks of followed alliance milestones and solo leaderboards.",
+          Either(Owner("EventMilestones"), Either(Owner("EventBucketSummaries"), Owner("EventTracker"))), Timing::Live,
+          "Log event groups, rewards and score updates. With the tracker enabled, also log Events visits "
+          "and checks of followed alliance milestones and leaderboards.",
           [] { spdlog::info("[Diagnostics] event_milestones={}", Config::Get().diagnostics.event_milestones); });
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "event_timers", "Log event timers",
           ACCESS(diagnostics, event_timers), Owner("EventTracker", true), Timing::Live,

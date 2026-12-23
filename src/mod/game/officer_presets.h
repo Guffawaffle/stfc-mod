@@ -4,8 +4,17 @@
 // is projected; the save scope uses only rooted objects and pre-resolved fields.
 #include "ui.h"
 
+struct Officer;
+
 struct OfficerPresetItemContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.OfficerPresets", "OfficerPresetItemContext">;
+
+  // The name the player gave the preset; can be null.
+  Il2CppString* PresetName()
+  { return Field<"PresetName", Il2CppString*>(); }
+  // The crew by seat, captain first; empty seats can be null.
+  il2cpp::Array<Officer*>* Officers()
+  { return Field<"Officers", il2cpp::Array<Officer*>*>(); }
 };
 struct OfficerPresetsViewContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.OfficerPresets", "OfficerPresetsViewContext">;
@@ -15,6 +24,15 @@ struct OfficerPresetItemWidget : il2cpp::Object {
 };
 struct OfficerPresetsViewController : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.OfficerPresets", "OfficerPresetsViewController">;
+
+  // The header's FLEET PRESETS button, which can be hidden, and what hides it.
+  GenericButtonWidget* fleetPresetButton()
+  { return Field<"_fleetPresetButton", GenericButtonWidget*>(); }
+  VisibilityController* fleetPresetButtonVisibility()
+  { return Field<"_fleetPresetButtonVisibility", VisibilityController*>(); }
+  // The header's "Slots 25/25" count.
+  TextLocalizer* slotsCountLocalizer()
+  { return Field<"_slotsCountLocalizer", TextLocalizer*>(); }
 };
 struct PresetSmartScroller : BaseListContainer {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "SmartScrollerBase">;
