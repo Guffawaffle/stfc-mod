@@ -13,6 +13,6 @@ inline bool EnterRequested(bool installed)
   return installed && config.patches.hotkeyhooks && config.patches.doubleclickassignshiphooks
          && config.ui.double_click_to_assign_ship && !Shortcut::CaptureBlocksShortcuts()
          && (unity::Key::Down(unity::KeyCode::Return) || unity::Key::Down(unity::KeyCode::KeypadEnter))
-         && !unity::Key::IsInputFocused();
+         && !unity::Key::TextInputOwnsEnter() && !unity::Key::IsInputFocused();
 }
 } // namespace dock_assignment

@@ -76,6 +76,39 @@ void KeyboardConfirmSubmitNativeCases()
     Require(confirms == 1, "the next frame restores ordinary popup confirmation before the legacy poll");
   }
 
+  for (const auto key : {KeyCode::Return, KeyCode::KeypadEnter}) {
+    for (const bool polled_first : {false, true}) {
+      ++input_frame;
+      confirms = submits  = 0;
+      selected            = nullptr;
+      input_field_focused = false;
+      held_keys.fill(false);
+      down_keys.fill(false);
+      any_held = any_down = polled_first;
+      if (polled_first) {
+        held_keys[std::to_underlying(key)] = down_keys[std::to_underlying(key)] = true;
+        Key::Poll();
+        Require(!Key::IsInputFocused(), "the shortcut poll can cache no focus before chat submits");
+      }
+      selected            = &selected_object;
+      input_field_focused = true;
+      submit();
+      // Unity can deliver OnSubmit before legacy input reports the Enter edge.
+      any_held = any_down                = true;
+      held_keys[std::to_underlying(key)] = down_keys[std::to_underlying(key)] = true;
+      Key::Poll();
+      Require(submits == 1 && confirms == 0, "a chat submission cannot also confirm a popup");
+      Require(Key::Down(key) && !Key::IsInputFocused() && Key::TextInputOwnsEnter(),
+              "chat keeps Enter after focus clears without changing raw input or cached focus");
+
+      ++input_frame;
+      Key::Poll();
+      Require(!Key::TextInputOwnsEnter(), "the submit reservation expires on the next frame");
+      confirm();
+      Require(confirms == 1, "a new popup confirmation is allowed after the submit frame");
+    }
+  }
+
   ++input_frame;
   Key::Poll();
   Require(!Key::IsInputFocused(), "the shortcut snapshot starts with no text focus");

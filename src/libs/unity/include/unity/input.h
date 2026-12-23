@@ -514,6 +514,9 @@ namespace Key
   // A submit can clear focus before another callback sees the same key. A physical submit also preserves
   // the focus observation for ordinary shortcuts when their poll runs later.
   void TextInputSubmitted(bool physical);
+  // A submit or text focus can precede the legacy Return or keypad Enter edge in this frame.
+  // Keep those keys with text input even if the field has since lost focus.
+  bool TextInputOwnsEnter();
   // Respect text ownership already seen this frame. Otherwise check live focus without polling legacy keys.
   il2cpp::CallResult<bool> CheckInputFocus(int32_t frame_number);
   // Takes keyboard focus away from the focused input field. Unity UI only does this on a click elsewhere.

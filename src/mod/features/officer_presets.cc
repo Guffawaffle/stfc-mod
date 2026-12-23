@@ -79,6 +79,7 @@ struct PresetView {
   std::uint64_t                                      pending_ticket = 0;
   std::optional<float>                               pending_scroll;
   bool         native_ready = false, projection_requested = true, request_preserve_scroll = false;
+  unsigned     search_attempts = 0;
   bool         detached = false, busy = false, repair_pending = false;
   const char*  readiness_reason   = "not-checked";
   std::int32_t readiness_index    = -1;
@@ -646,7 +647,8 @@ void OfficerPresetItemWidget_OnEditNameButtonClicked_Hook(auto original, Officer
   auto* selected = preset_fields.widget_context.Read(self);
   // A filtered neighbour may be many slots away in the full list. Reorder only in the full view.
   if (!view || !view->query.empty() || !selected || view->busy
-      || (view->projected && view->projected->view_to_canonical.size() != view->tokens.size())
+      || view->boundary.State() != preset_boundary::Phase::Projected || !view->projected
+      || view->projected->view_to_canonical.size() != view->tokens.size() || view->Source() != view->projected->source
       || !view->boundary.Current(view->Observe()) || preset_fields.item_owner.Read(selected) != view->context.Get())
     return;
   std::vector<preset_order::Row> rows;
@@ -687,9 +689,28 @@ void PresetFrame()
   if (query != view->query || view->ordered != PresetEnabled()) {
     view->ordered                 = PresetEnabled();
     view->query                   = std::move(query);
+    view->search_attempts         = 3;
     view->projection_requested    = true;
     view->request_preserve_scroll = false;
   }
+  // A query change owns a bounded retry until its projection is actually adopted.
+  // A later edit can already be pending while native initialization finishes.
+  const auto search_result = [&](bool ok) {
+    if (!view->search_attempts || view->projection_requested || !view->boundary.Current(view->Observe()))
+      return;
+    if (ok) {
+      if (view->boundary.State() == preset_boundary::Phase::Projected)
+        view->search_attempts = 0;
+    } else if (--view->search_attempts) {
+      view->projection_requested = true;
+    } else {
+      view->fresh_search = true;
+      view->query.clear();
+      // Once canonical repair finishes, try the saved order once without a filter.
+      view->projection_requested = PresetEnabled();
+      view->boundary.RequestCanonical();
+    }
+  };
   const bool project = PresetEnabled() || !view->query.empty();
   const auto phase = view->boundary.State();
   if (phase == preset_boundary::Phase::Native) {
@@ -697,13 +718,13 @@ void PresetFrame()
         && PresetRendererReady(*view, view->canonical.Get(), view->native_mapping)) {
       view->native_ready = true;
       TracePreset(*view, "native-initialization-ready");
-      (void)RenderPresetOrder(view, view->request_preserve_scroll);
+      search_result(RenderPresetOrder(view, view->request_preserve_scroll));
     }
     return;
   }
   if (phase == preset_boundary::Phase::Transition) {
     if (project) {
-      (void)FinishPresetProjection(view);
+      search_result(FinishPresetProjection(view) != PresetProjectionResult::Failed);
       return;
     }
     view->boundary.RequestCanonical();
@@ -729,7 +750,7 @@ void PresetFrame()
       view->pending_scroll.reset();
     }
   } else if (project && view->projection_requested && phase == preset_boundary::Phase::Projected) {
-    (void)RenderPresetOrder(view, view->request_preserve_scroll);
+    search_result(RenderPresetOrder(view, view->request_preserve_scroll));
   }
 }
 
