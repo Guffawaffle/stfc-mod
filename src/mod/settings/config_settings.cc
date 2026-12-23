@@ -873,9 +873,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
         || (ui.streamer_hide_my_alliance
             && (!streamer_mode::SelfProfileAvailable() || streamer_mode::SelfProfileDegraded()
                 || !streamer_mode::ChatAlliancesAvailable() || streamer_mode::ChatAlliancesDegraded()))
-        || (ui.streamer_hide_system && !Installed("StreamerSystem", true))
+        || (ui.streamer_hide_system && (!Installed("StreamerSystem", true) || streamer_mode::SystemDegraded()))
         || (ui.streamer_hide_bookmarks
-            && (!Installed("StreamerBookmarks", true) || !Installed("StreamerChatPrivacy", true)))
+            && (!Installed("StreamerBookmarks", true) || !Installed("StreamerChatPrivacy", true)
+                || streamer_mode::BookmarksDegraded()))
         || (ui.streamer_hide_chat_sender_names
             && (!streamer_mode::ChatNamesAvailable() || streamer_mode::ChatNamesDegraded()))
         || (ui.streamer_hide_chat_alliances
@@ -901,8 +902,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
           "Hide your alliance name, tag and emblem on your Player Profile, and your alliance tags in chat.");
   privacy("streamer_hide_system", "Hide my system", ACCESS(ui, streamer_hide_system), location_privacy,
           "Hide the system name and level on the navigation HUD. Other screens and coordinates remain visible.");
-  privacy("streamer_hide_bookmarks", "Hide chat bookmark names", ACCESS(ui, streamer_hide_bookmarks), bookmark_privacy,
-          "Mask names in shared chat bookmarks. Coordinates, links and ordinary chat text remain available.");
+  privacy(
+      "streamer_hide_bookmarks", "Hide chat bookmark names", ACCESS(ui, streamer_hide_bookmarks), bookmark_privacy,
+      "Hide location bookmark names in chat and hide their preview text. Full chat links and coordinates stay usable.");
   privacy("streamer_hide_chat_sender_names", "Hide chat sender names", ACCESS(ui, streamer_hide_chat_sender_names),
           streamer_mode::ChatNamesAvailable, "Hide sender names in supported chat views. Chat remains readable.");
   privacy("streamer_hide_chat_alliances", "Hide chat alliance tags", ACCESS(ui, streamer_hide_chat_alliances),

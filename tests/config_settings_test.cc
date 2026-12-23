@@ -289,6 +289,10 @@ bool GeneralAccountIdsDegraded()
 { return false; }
 bool StandaloneIdAvailable()
 { return false; }
+bool SystemDegraded()
+{ return false; }
+bool BookmarksDegraded()
+{ return false; }
 bool StandaloneIdDegraded()
 { return false; }
 bool SelfProfileAvailable()

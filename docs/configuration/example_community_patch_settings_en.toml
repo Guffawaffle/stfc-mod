@@ -972,7 +972,7 @@ streamer_hide_my_name = true
 streamer_hide_my_alliance = true
 # Hide the system name and level in the navigation HUD. Coordinates and other screens remain visible.
 streamer_hide_system = false
-# Hide names in chat bookmark links. This does not hide coordinates or ordinary messages.
+# Hide location bookmark names in chat and their preview text. Full chat links and coordinates stay usable.
 streamer_hide_bookmarks = false
 # Hide sender names in supported chat views. Chat remains readable.
 streamer_hide_chat_sender_names = false

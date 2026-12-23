@@ -1965,8 +1965,14 @@ void OfficerPreviewUiReadiness()
 
 void PrivateMessageAudio()
 {
-  Check(streamer_mode::MaskBookmark("<link=Sol>Sol</link> Sol", "Sol") == "<link=Sol>Hidden</link> Hidden",
+  Check(streamer_mode::MaskBookmark("<link=Sol>Sol</link> Sol", "Sol") == "<link=Sol>Hidden</link> Sol",
         "mask bookmark text without changing a link target");
+  Check(streamer_mode::MaskBookmark("<link=12>12 (123, 412)</link>", "12") == "<link=12>Hidden (123, 412)</link>",
+        "a numeric name must not change coordinates");
+  Check(streamer_mode::MaskBookmark(R"(<link="x"><color=red>Sol (12, 5)</color></link>)", "")
+            == R"(<link="x"><color=red>Hidden (12, 5)</color></link>)",
+        "an unnamed location uses the native localized title and retains its link and coordinates");
+  Check(streamer_mode::MaskBookmark("Sol <link=Sol>Sol", "Sol") == "Sol <link=Sol>Sol", "leave malformed markup alone");
   Check(streamer_mode::MaskBookmark("Delta", "") == "Delta", "an absent name cannot erase a bookmark");
   using private_message_audio::Message;
   private_message_audio::Gate gate;

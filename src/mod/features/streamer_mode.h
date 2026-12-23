@@ -71,6 +71,8 @@ bool GeneralAccountIdsAvailable();
 bool GeneralAccountIdsDegraded();
 void RefreshGeneralAccountIds();
 bool StandaloneIdAvailable();
+bool SystemDegraded();
+bool BookmarksDegraded();
 bool StandaloneIdDegraded();
 bool ChatNamesAvailable();
 bool ChatNamesDegraded();

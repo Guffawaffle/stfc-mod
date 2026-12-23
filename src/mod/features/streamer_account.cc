@@ -185,7 +185,7 @@ namespace
 struct SystemPrivacy {
   il2cpp::GcHandle             owner;
   streamer_mode::SurfaceCovers covers;
-  bool                         hidden = false;
+  bool                         hidden = false, incomplete = false;
 };
 
 SystemPrivacy& SystemLabels()
@@ -212,11 +212,14 @@ void ApplySystemLabels(FactionInformation* owner, bool hide)
       if (auto* object = roots.back().Get<unity::GameObject>())
         objects.push_back(object);
     }
-    if (objects.empty())
+    if (objects.empty()) {
+      labels.incomplete = true;
       return;
+    }
   }
-  if (labels.covers.Apply(objects))
-    labels.hidden = hide && owner;
+  const bool complete = labels.covers.Apply(objects);
+  labels.incomplete   = !complete || roots.size() != objects.size();
+  labels.hidden       = hide && owner;
 }
 
 void SetSystemNameContext_Hook(auto original, FactionInformation* self, LocaleTextContext* context,
@@ -225,7 +228,7 @@ void SetSystemNameContext_Hook(auto original, FactionInformation* self, LocaleTe
   original(self, context, parameters);
   auto& labels = SystemLabels();
   labels.owner = il2cpp::GcHandle::Weak(self);
-  if (HideSystemLabels() || labels.hidden)
+  if (HideSystemLabels() || labels.hidden || labels.incomplete)
     ApplySystemLabels(self, HideSystemLabels());
 }
 
@@ -233,7 +236,7 @@ void StreamerSystemFrame()
 {
   auto&      labels = SystemLabels();
   const bool hide   = HideSystemLabels();
-  if (labels.hidden == hide)
+  if (labels.hidden == hide && !labels.incomplete)
     return;
   auto* owner = labels.owner.Get<FactionInformation>();
   if (!owner && hide)
@@ -250,6 +253,9 @@ bool InstallStreamerSystem()
   return hooks.Commit();
 }
 } // namespace
+
+bool streamer_mode::SystemDegraded()
+{ return SystemLabels().incomplete; }
 
 const Feature kStreamerSystem{"StreamerSystem", &Config::Patches::streamermodehooks, InstallStreamerSystem,
                               StreamerSystemFrame};

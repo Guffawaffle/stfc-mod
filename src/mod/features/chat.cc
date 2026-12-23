@@ -479,6 +479,8 @@ struct StreamerChatView {
   il2cpp::GcHandle            label;
   TextLocalizer*              label_key = nullptr; // Index bookkeeping only; never dereferenced.
   streamer_mode::SurfaceCover cover;
+  streamer_mode::SurfaceCover bookmark_cover;
+  bool                        bookmark_healthy = true;
   bool                        updating = false, healthy = true;
 };
 
@@ -591,18 +593,21 @@ bool RememberStreamerChatLabel(StreamerChatView& view, TextLocalizer* label)
   return true;
 }
 
-bool CoverStreamerChatLabel(StreamerChatView& view, TextLocalizer* label)
+bool CoverChatText(streamer_mode::SurfaceCover& cover, TextLocalizer* label)
 {
   // Some admin and unpopulated rows have no sender label.
   if (!label)
-    return view.cover.Restore();
+    return cover.Restore();
   auto root = il2cpp::GcHandle::Strong(label);
   if (!root)
     return false;
   const auto observed = root.Get<TextLocalizer>()->TryCall<"get_gameObject", unity::GameObject*>();
   auto       target   = il2cpp::GcHandle::Strong(observed ? observed.value : nullptr);
-  return target && view.cover.Hide(target.Get<unity::GameObject>());
+  return target && cover.Hide(target.Get<unity::GameObject>());
 }
+
+bool CoverStreamerChatLabel(StreamerChatView& view, TextLocalizer* label)
+{ return CoverChatText(view.cover, label); }
 
 TextLocalizer* StreamerChatProfileName(UserProfileWidget* profile)
 {
@@ -754,7 +759,7 @@ std::shared_ptr<StreamerChatView> ObserveStreamerChatName(il2cpp::Object* owner,
     // Destroying an owned Unity group can reenter the game. Retire outside the vector walk.
     for (const auto& item : retired) {
       RememberStreamerChatLabel(*item, nullptr);
-      if (!item->cover.Restore()) {
+      if (!item->cover.Restore() || !item->bookmark_cover.Restore()) {
         item->healthy = false;
         state.views.push_back(item);
         WarnStreamerChat();
@@ -804,15 +809,37 @@ bool HideBookmarkNames()
   return ui.streamer_mode && ui.streamer_hide_bookmarks;
 }
 
+template <class Widget> BookmarkMessage* LocationBookmark(Widget* widget)
+{
+  const auto message  = widget->TryMessage();
+  auto*      bookmark = message && message.value ? message.value->template As<BookmarkMessage>() : nullptr;
+  return bookmark && bookmark->IsLocation() ? bookmark : nullptr;
+}
+
+// The preview may use cached, truncated text from before a privacy change. Cover only
+// this presentation, independently of the sender mask, until the row is recycled.
+void ApplyBookmarkPreview(StreamerChatView& view, ChatPreviewMessageWidget* widget)
+{
+  const bool hide       = HideBookmarkNames() && widget && LocationBookmark(widget);
+  auto*      label      = hide ? widget->messageText() : nullptr;
+  view.bookmark_healthy = hide ? label && CoverChatText(view.bookmark_cover, label) : view.bookmark_cover.Restore();
+  if (!view.bookmark_healthy) {
+    bookmarks_dirty = true;
+    WarnStreamerChat();
+  }
+}
+
 void BeautifyBookmarkMessage_Hook(auto original, BookmarkMessage* message, Il2CppString* raw)
 {
   original(message, raw);
   if (!message || !StreamerChatOnGameThread())
     return;
-  auto text   = il2cpp::ToUtf8(message->BeautifiedText());
-  auto masked = streamer_mode::MaskBookmark(text, il2cpp::ToUtf8(message->Name()));
   std::erase_if(bookmark_texts,
                 [message](const auto& entry) { return !entry.message.Get() || entry.message.Get() == message; });
+  if (!message->IsLocation())
+    return;
+  auto text   = il2cpp::ToUtf8(message->BeautifiedText());
+  auto masked = streamer_mode::MaskBookmark(text, il2cpp::ToUtf8(message->Name()));
   if (text == masked)
     return;
   auto weak = il2cpp::GcHandle::Weak(message);
@@ -845,19 +872,18 @@ void StreamerBookmarkFrame()
       changed = true;
     }
   }
-  if (!changed)
-    return;
-
   // Reuse the already hooked row bindings. A native refresh can rebind other rows.
   const auto views = StreamerChat().views;
   for (const auto& view : views) {
-    if (view->kind != StreamerChatViewKind::Message || view->updating)
+    if (view->kind == StreamerChatViewKind::Preview) {
+      auto* preview = view->owner.Get<ChatPreviewMessageWidget>();
+      ApplyBookmarkPreview(*view, unity::Alive(preview) ? preview : nullptr);
+      continue;
+    }
+    if (!changed || view->kind != StreamerChatViewKind::Message || view->updating)
       continue;
     auto* widget = view->owner.Get<ChatMessageWidget>();
-    if (!unity::Alive(widget))
-      continue;
-    const auto message = widget->TryMessage();
-    if (message && message.value) {
+    if (unity::Alive(widget) && LocationBookmark(widget)) {
       widget->TryCall<"SetWidgetData", void()>();
       ObserveStreamerChatName(widget, StreamerChatViewKind::Message);
     }
@@ -874,7 +900,8 @@ void ResetStreamerBookmarks()
 bool InstallStreamerBookmarks()
 {
   il2cpp::HookSet hooks("StreamerBookmarks");
-  IL2CPP_STAGE(hooks, BookmarkUtils::Class::Method<void(BookmarkMessage*, Il2CppString*)>("BeautifyBookmarkMessage"),
+  IL2CPP_STAGE(hooks,
+               BookmarkUtils::Class::StaticMethod<void(BookmarkMessage*, Il2CppString*)>("BeautifyBookmarkMessage"),
                BeautifyBookmarkMessage_Hook);
   return hooks.Commit();
 }
@@ -1088,8 +1115,10 @@ void ChatPreviewMessageWidget_SetWidgetData_Hook(auto original, ChatPreviewMessa
   }
   const auto policy = streamer_mode::ChatProtections();
   if (!policy.Any()) {
-    ObserveStreamerChatName(_this, StreamerChatViewKind::Preview, true, false);
+    auto view = ObserveStreamerChatName(_this, StreamerChatViewKind::Preview, true, false);
     original(_this);
+    if (view)
+      ApplyBookmarkPreview(*view, _this);
     return;
   }
   ObserveStreamerChatName(_this, StreamerChatViewKind::Preview, true, false);
@@ -1119,6 +1148,7 @@ void ChatPreviewMessageWidget_SetWidgetData_Hook(auto original, ChatPreviewMessa
       view->healthy = false;
     const bool restored = safe ? view->cover.Restore() : CoverStreamerChatLabel(*view, bind.label);
     view->healthy &= restored;
+    ApplyBookmarkPreview(*view, _this);
     if (!view->healthy)
       WarnStreamerChat();
   }
@@ -1302,6 +1332,14 @@ bool ChatChannelShortcuts()
     }
   }
   return false;
+}
+
+bool streamer_mode::BookmarksDegraded()
+{
+  const auto& state = StreamerChat();
+  return state.untracked || std::ranges::any_of(state.views, [](const auto& view) {
+           return view->owner.Get() && !view->bookmark_healthy;
+         });
 }
 
 bool streamer_mode::ChatNamesAvailable()
