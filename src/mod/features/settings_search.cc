@@ -1,9 +1,10 @@
-// Native root-page search. The inline TMP field reuses PLAY's panel layout and font; metadata/results stay in
-// maintenance_pages. Native page binding projects existing controls into the results panel.
+// One search field for the current game category or the Mod Settings root.
+// Only the panel's result list changes. The game retains its tree and callbacks.
 #include "game/settings_search.h"
 #include "features/features.h"
 #include "features/search_focus.h"
 #include "game/ui.h"
+#include "settings/game_settings_search.h"
 #include "settings/input_release.h"
 #include "settings/maintenance_pages.h"
 #include "settings/native_choice_drawer.h"
@@ -33,6 +34,9 @@ struct NativeSearchState {
   std::uint64_t          revision = 0;
   std::thread::id        thread;
   std::optional<PendingSearchInput> pending;
+  bool                              game = false;
+  std::string                       game_query;
+  il2cpp::GcHandle                  mod_result;
   bool                   active = false, closing = false, opening = false;
 };
 NativeSearchState& NativeSearch()
@@ -52,10 +56,91 @@ bool RootSearchVisit(SettingsPageController*& controller, SettingsContainerConte
 {
   std::string_view page;
   const auto       pages = NativeSettingsPages();
-  if (pages.empty() || !CurrentSettingsPage(controller, context, page) || page != pages.front().id)
-    return false;
-  token = CurrentPageVisit();
+  if (CurrentSettingsPage(controller, context, page)) {
+    if (pages.empty() || page != pages.front().id)
+      return false;
+    token = CurrentPageVisit();
+  } else {
+    SettingsContainerContext* mod_root = nullptr;
+    token                              = CurrentGameSettingsPage(controller, context, mod_root);
+  }
   return token != 0;
+}
+bool SearchVisitCurrent(PageVisitToken token)
+{
+  if (!NativeSearch().game)
+    return IsPageVisitCurrent(token);
+  SettingsPageController*   owner = nullptr;
+  SettingsContainerContext *page = nullptr, *mod_root = nullptr;
+  return token && CurrentGameSettingsPage(owner, page, mod_root) == token;
+}
+
+struct GameSearchHost {
+  std::vector<il2cpp::GcHandle> roots;
+
+  std::optional<std::vector<SettingsOptionContext*>> Children(SettingsOptionContext* row)
+  {
+    auto* page     = row->As<SettingsContainerContext>();
+    auto  children = page ? settings_pages_binding::Children(page) : std::nullopt;
+    if (!children)
+      return std::nullopt;
+    std::vector<SettingsOptionContext*> items;
+    for (auto& child : *children) {
+      items.push_back(child.Get<SettingsOptionContext>());
+      roots.push_back(std::move(child));
+    }
+    return items;
+  }
+
+  std::optional<GameSearchOption> Read(SettingsOptionContext* row, SettingsOptionContext* parent, bool match)
+  {
+    const auto actual = settings_pages_binding::Parent(row);
+    const auto state  = row->TryCall<"get_OptionState", GameOptionState>();
+    if (!actual || actual.value != parent || !state)
+      return std::nullopt;
+    GameSearchOption option{state.value, row->Is<SettingsContainerContext>(), {}, {}};
+    if (!match || option.state == GameOptionState::Hidden)
+      return option;
+    const auto observed = row->TryCall<"get_LabelContext", LocaleTextContext*>();
+    auto       label    = il2cpp::GcHandle::Strong(observed ? observed.value : nullptr);
+    if (label) {
+      const auto id = label.Get<LocaleTextContext>()->TryCall<"get_Identifier", Il2CppString*>();
+      if (id && id.value)
+        option.identifier = il2cpp::ToUtf8(id.value);
+      if (auto* text = LocaleUtilities::Localize(label.Get<LocaleTextContext>()))
+        option.label = il2cpp::ToUtf8(text);
+    }
+    return option;
+  }
+
+  bool ModMatches(std::string_view query)
+  { return HasModSettingsMatch(query); }
+};
+
+bool FilterGamePage(PageVisitToken token, std::string query)
+{
+  SettingsPageController*   owner = nullptr;
+  SettingsContainerContext *page = nullptr, *mod_root = nullptr;
+  if (!token || CurrentGameSettingsPage(owner, page, mod_root) != token)
+    return false;
+  auto controller = il2cpp::GcHandle::Strong(owner);
+  auto scope      = il2cpp::GcHandle::Strong(page);
+  auto mod        = il2cpp::GcHandle::Strong(mod_root);
+  if (!controller || !scope || !mod)
+    return false;
+  GameSearchHost host;
+  auto           rows    = GameSearchRows<SettingsOptionContext>(host, page, mod_root, query);
+  auto&          state   = NativeSearch();
+  const auto     current = [&] {
+    return state.visit == token && state.game && !state.closing && SearchVisitCurrent(token);
+  };
+  if (!rows || !current() || BindPageRows(owner, page, *rows) != PageBindResult::Bound || !current())
+    return false;
+  state.game_query = std::move(query);
+  state.mod_result.Reset();
+  if (!state.game_query.empty() && std::ranges::contains(*rows, mod_root))
+    state.mod_result = il2cpp::GcHandle::Weak(mod_root);
+  return true;
 }
 void CleanupSearch()
 {
@@ -75,6 +160,8 @@ void CloseSearch()
 {
   auto& state   = NativeSearch();
   state.pending.reset();
+  state.game_query.clear();
+  state.mod_result.Reset();
   state.closing = true;
   if (state.opening)
     return;
@@ -130,27 +217,30 @@ bool OpenSearch(SettingsPageController* controller, PageVisitToken token)
       || TextEntryActive())
     return false;
   auto owner = il2cpp::GcHandle::Strong(controller);
-  if (!owner || !IsPageVisitCurrent(token))
+  state.game = !IsPageVisitCurrent(token);
+  if (!owner || !SearchVisitCurrent(token))
     return false;
   state.attempted = token;
   state.visit     = token;
   state.opening   = true;
   try {
-    state.surface.Build(controller, SettingsSearchQuery());
+    state.surface.Build(controller, state.game ? state.game_query : SettingsSearchQuery());
     state.opening = false;
-    if (state.closing || !IsPageVisitCurrent(token))
+    if (state.closing || !SearchVisitCurrent(token))
       throw std::runtime_error("native search page changed");
-    state.revision = SettingsSearchRevision();
+    state.revision = state.game ? 0 : SettingsSearchRevision();
     return true;
   } catch (...) {
     state.opening = false;
     CloseSearch();
+    if (state.game)
+      return false;
     SetSettingsSearchQuery({});
     SetSettingsSearchError("The native search field could not open. Reopen Settings to try again.");
     return false;
   }
 }
-void SearchPageVisit(SettingsPageController* controller, SettingsContainerContext*, std::string_view page,
+void SearchPageVisit(SettingsPageController* controller, SettingsContainerContext* context, std::string_view page,
                      PageVisitToken token, bool entering)
 {
   if (!SearchThread())
@@ -161,6 +251,12 @@ void SearchPageVisit(SettingsPageController* controller, SettingsContainerContex
   if (!entering) {
     CloseSearch();
     return;
+  }
+  auto& state = NativeSearch();
+  if (state.game && state.surface.object) {
+    if (state.mod_result.Get() == context && state.surface.controller.Get() == controller)
+      SetSettingsSearchQuery(state.game_query);
+    CloseSearch();
   }
   OpenSearch(controller, token);
 }
@@ -182,9 +278,13 @@ void NativeSearchFrame()
         CloseSearch();
       return;
     }
+    if (state.surface.object && state.visit != token) {
+      CloseSearch();
+      return;
+    }
     if (!state.surface.object && state.attempted != token)
       OpenSearch(controller, token);
-    if (!state.surface.object || !IsPageVisitCurrent(state.visit) || TextEntryActive()) {
+    if (!state.surface.object || !SearchVisitCurrent(state.visit) || TextEntryActive()) {
       state.pending.reset();
       return;
     }
@@ -195,7 +295,11 @@ void NativeSearchFrame()
       return; // Keep field/query while unfocused; input ownership waits too.
     }
     unity::Key::Poll();
-    if (state.revision != SettingsSearchRevision()) {
+    if (state.game) {
+      const auto query = state.surface.Read();
+      if (query != state.game_query && !FilterGamePage(token, query))
+        throw std::runtime_error("game settings filter unavailable");
+    } else if (state.revision != SettingsSearchRevision()) {
       state.surface.Write(SettingsSearchQuery());
       state.revision = SettingsSearchRevision();
     } else {
@@ -223,6 +327,14 @@ void NativeSearchFrame()
       state.surface.navigation.RestoreInput();
     DeliverPendingSearchInput(state);
   } catch (...) {
+    if (state.game) {
+      try {
+        FilterGamePage(state.visit, {});
+      } catch (...) {
+      }
+      CloseSearch();
+      return;
+    }
     CloseSearch();
     SetSettingsSearchQuery({});
     SetSettingsSearchError("Search became unavailable; normal Settings navigation was restored.");
@@ -257,9 +369,9 @@ bool mod_settings::native::FocusSettingsSearch()
   try {
     const auto current = [&] {
       return search_focus::Settled(SectionID::GameSettings) && !ChoiceDrawerActive(token) && !TextEntryActive()
-             && state.visit == token && state.surface.CanFocus() && IsPageVisitCurrent(token);
+             && state.visit == token && state.surface.CanFocus() && SearchVisitCurrent(token);
     };
-    if (!current() || !state.surface.Focus(current) || !IsPageVisitCurrent(token))
+    if (!current() || !state.surface.Focus(current) || !SearchVisitCurrent(token))
       return false;
     ArmSearchInput();
     return true;

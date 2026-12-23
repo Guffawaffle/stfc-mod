@@ -1,9 +1,49 @@
+#include "settings/game_settings_search.h"
 #include "settings/settings_search.h"
 #include <cassert>
 #include <iostream>
 using namespace mod_settings;
+namespace
+{
+struct TestOption {
+  GameSearchOption         option;
+  std::vector<TestOption*> children;
+};
+struct TestTree {
+  std::optional<std::vector<TestOption*>> Children(TestOption* row)
+  { return row->children; }
+  std::optional<GameSearchOption> Read(TestOption* row, TestOption*, bool)
+  { return row->option; }
+  bool ModMatches(std::string_view query)
+  { return query == "warp"; }
+};
+void TestGameSettingsSearch()
+{
+  using enum GameOptionState;
+  TestOption music{{Visible, false, "Musik", "music_volume"}}, voice{{Disabled, false, "Voice", "voice_volume"}};
+  TestOption hidden{{Hidden, false, "Sound", "sound"}}, blocked{{Disabled, true, "Sound", "blocked"}, {&music}};
+  TestOption audio{{Visible, true, "Audio", "audio"}, {&music, &voice, &hidden}};
+  TestOption mod{{Visible, true, "Mod Settings", "mod"}, {&voice}};
+  TestOption root{{Visible, true, "Settings", "root"}, {&audio, &blocked, &mod}};
+  TestTree   tree;
+  auto       find = [&](std::string_view query) { return GameSearchRows(tree, &root, &mod, query); };
+  assert(find("MuSIK") == std::vector{&music});
+  assert(find("audio music.volume") == std::vector{&music});
+  assert((find("AUDIO") == std::vector{&music, &voice}));
+  assert(find("sound")->empty());
+  assert(find("warp") == std::vector{&mod});
+  assert(GameSearchRows(tree, &audio, &mod, "Voice") == std::vector{&voice});
+  assert(find("") == root.children && find("   ") == root.children);
+  audio.children.push_back(&root);
+  assert(!find("volume"));
+  audio.children.back() = &music;
+  assert(!find("volume"));
+  assert(find("") == root.children);
+}
+} // namespace
 int main()
 {
+  TestGameSettingsSearch();
   int        reads = 0, writes = 0;
   const auto definition = [&](std::string id, std::string label, SettingMetadata metadata) {
     Definition result{std::move(id), std::move(label),
