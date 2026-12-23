@@ -96,6 +96,32 @@ void KeyboardConfirmSubmitNativeCases()
   ++input_frame;
   Key::Poll();
   Require(!Key::IsInputFocused(), "the next shortcut frame reads current focus");
+
+  for (const bool fail : {false, true}) {
+    ++input_frame;
+    selected                = &selected_object;
+    input_field_focused     = true;
+    component_lookup_throws = fail;
+    confirm();
+    component_lookup_throws = false;
+    selected                = nullptr;
+    confirm();
+    Require(confirms == 1, "a second popup callback cannot reuse a typing key after focus clears");
+    Key::Poll();
+    Require(Key::IsInputFocused(), "early focused or unavailable input reserves later shortcuts");
+  }
+  ++input_frame;
+  selected                = &selected_object;
+  component_lookup_throws = true;
+  Key::Poll();
+  Require(!Key::TryIsInputFocused(), "the shortcut focus read failed");
+  component_lookup_throws = false;
+  selected                = nullptr;
+  confirm();
+  Require(confirms == 1, "a failed shortcut focus read reserves popup confirmation for this frame");
+  ++input_frame;
+  confirm();
+  Require(confirms == 2, "confirmation recovers after the failed frame");
   std::cout << "Chat submit and popup confirmation order, focus changes and keyboard polling passed\n";
 }
 

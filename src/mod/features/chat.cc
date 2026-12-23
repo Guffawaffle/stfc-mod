@@ -217,7 +217,8 @@ void ChatMessageListLocalViewController_OnSubmit_Hook(auto original, ChatMessage
 {
   bool submit_down = false, capture = true, keys_observed = false, reconciled = false;
   try {
-    // The selection repair still requires a physical key edge, matching the native chat send gate.
+    // Check the physical edge directly for selection repair. Polling cached keys here would freeze the
+    // shortcut snapshot before Unity finishes delivering this frame's input.
     submit_down =
         unity::Input::GetKeyDown(unity::KeyCode::Return) || unity::Input::GetKeyDown(unity::KeyCode::KeypadEnter);
     capture       = Shortcut::CaptureBlocksShortcuts();

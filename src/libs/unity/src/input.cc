@@ -25,10 +25,10 @@ namespace
   std::atomic<uint64_t>                 navigation_mouse_revision{1};
   std::atomic<Key::NavigationMousePoll> navigation_mouse_poll{nullptr};
   int32_t                               text_input_frame = -1;
-  struct SubmitFocus {
+  struct EarlyFocus {
     int32_t                  number = -1;
     il2cpp::CallResult<bool> focused;
-  } submit_focus;
+  } early_focus;
   // On an idle frame anyKey is false and no key is asked about at all; otherwise each key is one internal call.
   // The optional members cache a read for the rest of the frame.
   struct Frame {
@@ -133,8 +133,8 @@ namespace Key
     const bool consecutive = frame.number >= 0 && frame.number == number - 1;
 #endif
     frame = {.number = number, .any_held = Input::anyKey(), .any_down = Input::anyKeyDown()};
-    if (submit_focus.number == number)
-      frame.focused = submit_focus.focused;
+    if (early_focus.number == number)
+      frame.focused = early_focus.focused;
 #if _WIN32
     PollWindowsModifierReleases(consecutive);
 #endif
@@ -228,20 +228,29 @@ namespace Key
     // the rest of the keyboard ahead of the normal poll.
     if (frame.number == number)
       (void)TryIsInputFocused();
-    else if (submit_focus.number != number)
-      submit_focus = {.number = number, .focused = ReadInputFocus()};
+    else if (early_focus.number != number)
+      early_focus = {.number = number, .focused = ReadInputFocus()};
   }
 
   il2cpp::CallResult<bool> CheckInputFocus(int32_t frame_number)
   {
     if (frame_number < 0)
       return {};
-    const auto cached = frame.focused.value_or(il2cpp::CallResult<bool>{});
-    if (text_input_frame == frame_number || (frame.number == frame_number && cached && cached.value))
+    if (text_input_frame == frame_number)
       return {true, true};
+    const bool polled = frame.number == frame_number;
+    if (polled && frame.focused && (!*frame.focused || frame.focused->value))
+      return *frame.focused;
+    // A cached negative can predate focus acquired this frame. Keep a positive or failed read
+    // for later shortcuts too, without replacing an existing shortcut snapshot.
     const auto focus = ReadInputFocus();
-    if (focus && focus.value)
+    if (!focus || focus.value) {
       text_input_frame = frame_number;
+      if (polled && !frame.focused)
+        frame.focused = focus;
+      else if (!polled && early_focus.number != frame_number)
+        early_focus = {.number = frame_number, .focused = focus};
+    }
     return focus;
   }
 

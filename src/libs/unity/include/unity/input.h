@@ -480,8 +480,8 @@ static_assert(sizeof(InputActionCallbackContext) == 16);
 // Game thread only: the snapshot is a plain global.
 namespace Key
 {
-  // Starts a frame's reads. Every hook that reads keys calls it first, since hooks run in no fixed order within a
-  // frame and reads before it see the previous frame. Cheap after the first call in a frame.
+  // Poll before reading cached keys. Early input callbacks can query Input directly without starting
+  // the shortcut snapshot before Unity has delivered the rest of the frame's input.
   void Poll();
 
   // One process-lifetime producer runs inside Poll after the new snapshot starts and before any reader returns.
