@@ -339,8 +339,8 @@ enum class SpeedupPress { kAbsent, kBlocked, kPressed };
 // Uses the visible native button. A mouse shortcut must target that exact button.
 SpeedupPress PressSpeedupPopup(bool mouse);
 struct FleetPlayerData;
-// Uses speedup tokens only on a visible repair popup for the requested fleet.
-SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply);
+// Without a selected fleet or permission to apply, only check whether a popup owns the shortcut.
+SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply, bool mouse = false);
 // reward_tooltip_progress.cc
 extern const Feature kRewardTooltipProgress;
 // alliance_store.cc

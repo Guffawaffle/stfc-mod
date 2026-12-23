@@ -2,6 +2,7 @@
 
 // Production fleet-action helper; only the native fleet method body and base-card decision are substituted.
 #include "../src/mod/features/fleet_actions.cc"
+#include "game/inventory.h"
 
 namespace
 {
@@ -12,6 +13,7 @@ std::vector<Action>                                fleet_native_keys;
 std::optional<std::vector<Action>>                 fleet_native_down_keys;
 bool                                               fleet_native_primary_mouse = false;
 std::map<Il2CppClass*, std::vector<Il2CppObject*>> fleet_native_widgets;
+std::map<Il2CppClass*, int>                        fleet_native_widget_reads;
 std::string                                        fleet_native_saved_section, fleet_native_saved_key;
 bool                                               fleet_native_saved_value = true;
 config_edit::Value                                 fleet_native_saved_any{true}, fleet_native_session_any{true};
@@ -310,7 +312,12 @@ void FleetMissionCases()
   std::cout << "Mission marker primary action and ordinary navigation passed\n";
 }
 
-void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& button, FakeClass& listener)
+// Shared with the chat pointer cases so mouse Repair goes through the real cached-hit lookup.
+FakeClass& BindCachedRaycast();
+void SetCachedRaycastHit(unity::GameObject* hit, bool failed = false);
+
+void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& button, FakeClass& listener,
+                       FakeClass& action_type, FakeClass& behaviour, FakeClass& native_behaviour, FleetGuardPanel& panel)
 {
   struct Popup {
     Il2CppObject           header;
@@ -359,6 +366,7 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   FleetMissionListener  action{{&listener.klass}, &target};
   FleetGuardQueueButton speedup{{&generic_button.klass}, &action};
   Il2CppObject          data{&context.klass}, rebound{&context.klass};
+  visible_context = &data;
   Popup                 first{{&popup.klass}, &speedup, &data}, second = first;
   auto&                 views = fleet_native_widgets[&popup.klass];
   views                       = {&first.header, &second.header};
@@ -383,10 +391,295 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   speedup.listener = &action;
   Require(presses == 0 && PressSpeedupPopup(false) == SpeedupPress::kPressed && presses == 1,
           "a rebound foreground speedup still presses once");
+
+  // Drive the real Repair/Recall dispatch and maintenance tick with a fake foreground repair.
+  auto& application = Define("UnityEngine", "Application", IL2CPP_TYPE_CLASS, &object_class);
+  auto  focused     = +[](const MethodInfo*) { return true; };
+  AddMethod(application, "get_isFocused", reinterpret_cast<void*>(focused), T(bool_class), {},
+            METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  auto&               job_class = Define("Digit.PrimeServer.Models", "Job", IL2CPP_TYPE_CLASS, &object_class);
+  auto&               fleets = Define("Digit.Prime.FleetManagement", "FleetsManager", IL2CPP_TYPE_CLASS, &object_class);
+  static Il2CppObject fleets_instance{&fleets.klass};
+  auto                instance = +[](const MethodInfo*) { return &fleets_instance; };
+  auto request = +[](FleetsManager*, FleetPlayerData* fleet, ActionType type, int64_t, ActionBehaviour flags,
+                     il2cpp::Object*, const MethodInfo*) {
+    Require(fleet == instant_repair.context && type == ActionType::Repair, "request targets the selected repair");
+    fleet_native_requests.push_back(flags);
+    return true;
+  };
+  AddMethod(fleets, "get_Instance", reinterpret_cast<void*>(instance), T(fleets), {},
+            METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddProperty(fleets, "Instance", fleets.methods.back());
+  AddMethod(fleets, "RequestAction", reinterpret_cast<void*>(request), T(bool_class),
+            {T(fleet_data_class), T(action_type), T(long_class), T(behaviour), T(object_class)});
+  auto& job_type   = Define("Digit.PrimeServer.Models", "JobType", IL2CPP_TYPE_VALUETYPE, nullptr, 4);
+  job_type.is_enum = true;
+  AddField(job_type, "value__", int_class, sizeof(Il2CppObject));
+  AddMethod(fleet_data_class, "GetActionJob", reinterpret_cast<void*>(&RepairActionJob), T(job_class),
+            {T(action_type)});
+  using JobType                     = InventoryUsePopupContext::JobType;
+  static JobType       kind         = JobType::RepairFleet;
+  static Il2CppObject* popup_job    = nullptr;
+  static Il2CppObject* popup_target = nullptr;
+  auto                 read_kind    = +[](Il2CppObject*, const MethodInfo*) { return kind; };
+  auto                 read_job     = +[](Il2CppObject*, const MethodInfo*) { return popup_job; };
+  auto                 read_target  = +[](Il2CppObject*, const MethodInfo*) { return popup_target; };
+  AddMethod(context, "get_JobType", reinterpret_cast<void*>(read_kind), T(job_type), {});
+  AddMethod(context, "get_ActionableJob", reinterpret_cast<void*>(read_job), T(job_class), {});
+  AddProperty(context, "ActionableJob", context.methods.back());
+  AddMethod(context, "get_Target", reinterpret_cast<void*>(read_target), T(object_class), {});
+  AddProperty(context, "Target", context.methods.back());
+  Il2CppObject job{&job_class.klass}, other{&job_class.klass};
+  struct Details {
+    Il2CppObject  header;
+    Il2CppObject* job;
+    Il2CppObject* inventory;
+  };
+  auto& details = Define("Digit.Prime.Inventories", "OneClickSpeedupUseContext", IL2CPP_TYPE_CLASS, &object_class);
+  auto& confirm =
+      Define("Digit.Prime.Inventories", "OneClickSpeedupUseViewController", IL2CPP_TYPE_CLASS, &native_behaviour);
+  AddField(details, "_targetAsIJob", job_class, offsetof(Details, job));
+  AddField(details, "_inventoryUsePopupContext", context, offsetof(Details, inventory));
+  AddField(confirm, "_confirmUseButton", generic_button, offsetof(Popup, speedup));
+  AddMethod(confirm, "get_CanvasContext", reinterpret_cast<void*>(current), T(details), {});
+  AddProperty(confirm, "CanvasContext", confirm.methods.back());
+  AddMethod(confirm, "GetComponentInParent", reinterpret_cast<void*>(parent), T(canvas), {T(type_class)});
+  static Il2CppObject canvas_object{&game_object_class.klass};
+  static Popup*       child_view = nullptr;
+  auto                get_object = +[](Il2CppObject*, const MethodInfo*) { return &canvas_object; };
+  auto get_child = +[](Il2CppObject*, Il2CppReflectionType*, bool, const MethodInfo*) { return child_view; };
+  AddMethod(component_class, "get_gameObject", reinterpret_cast<void*>(get_object), T(game_object_class), {});
+  AddProperty(component_class, "gameObject", component_class.methods.back());
+  AddMethod(game_object_class, "GetComponentInChildren", reinterpret_cast<void*>(get_child), T(component_class),
+            {T(type_class), T(bool_class)});
+  int                   confirmations = 0;
+  FleetMissionButton    ok{{&button.klass}, true, &confirmations};
+  static FleetMissionButton* hit_button = nullptr;
+  auto button_parent = +[](unity::GameObject*, Il2CppReflectionType* type, bool inactive, const MethodInfo*) {
+    return !inactive && type == unity::Button::Class::TypeObject() ? hit_button : nullptr;
+  };
+  AddMethod(game_object_class, "GetComponentInParent", reinterpret_cast<void*>(button_parent), T(component_class),
+            {T(type_class), T(bool_class)});
+  unity::GameObject hit{};
+  hit.klass = &game_object_class.klass;
+  SetCachedRaycastHit(&hit);
+  FleetMissionListener  ok_action{{&listener.klass}, &ok};
+  FleetGuardQueueButton ok_widget{{&generic_button.klass}, &ok_action};
+  Details               cost{{&details.klass}, &job, &rebound};
+  Popup                 cost_view{{&confirm.klass}, &ok_widget, &cost.header};
+  auto*        fleet     = reinterpret_cast<FleetPlayerData*>(&identity_fleet);
+  instant_repair.context = fleet;
+  instant_repair.job     = reinterpret_cast<IJob*>(&job);
+  popup_target = popup_job = &job;
+  fleet_native_requests.clear();
+  fleet_native_state = FleetState::Repairing;
+  auto& control      = Config::Get().control;
+  Require(!control.repair_speedups, "repair speedups default off");
+  fleet_native_keys = {Action::kActionRepair, Action::kActionRecall};
+  FleetActionShortcuts();
+  Require(presses == 1 && !pending_repair_shortcut, "disabled Repair never spends on a popup");
+  fleet_native_requests.clear();
+  control.repair_speedups = true;
   views.clear();
-  Require(PressSpeedupPopup(false) == SpeedupPress::kAbsent, "a released popup is no longer a target");
+  owner_priority = -2; // No dialog yet.
+  fleet_native_down_keys.emplace();
+  ++input_frame;
+  BeginRepairShortcut(fleet);
+  Require(pending_repair_shortcut.has_value(), "the selected repair can await its popup");
+  AdvanceRepairShortcut();
+  constexpr auto confirmation = static_cast<ActionBehaviour>(
+      std::to_underlying(ActionBehaviour::Speedup) | std::to_underlying(ActionBehaviour::RequestConfirmation));
+  Require(fleet_native_requests == std::vector{confirmation} && presses == 1, "request opens a confirmation only");
+  fleet_native_requests.clear();
+  owner_priority = 2;
+  views.push_back(&first.header);
+  ++input_frame;
+  if (pending_repair_shortcut)
+    pending_repair_shortcut->next_step = {};
+  AdvanceRepairShortcut();
+  Require(!pending_repair_shortcut && presses == 1, "waiting past the old idle delay cannot accept a new popup");
+  FleetActionShortcuts();
+  Require(presses == 1, "holding Repair cannot accept a popup");
+  fleet_native_down_keys.reset();
+  const auto previous_frame = input_frame;
+  input_frame               = -1;
+  Require(FleetActionShortcuts() && presses == 1, "unavailable input frame cannot confirm a repair");
+  input_frame                = previous_frame + 1;
+  fleet_native_primary_mouse = true;
+  hit_button                 = &ok;
+  Require(FleetActionShortcuts() && presses == 1, "a mouse Repair away from the one-click button cannot spend");
+  fleet_native_primary_mouse = false;
+  ++input_frame;
+  covered = true;
+  Require(FleetActionShortcuts() && presses == 1, "covered repair popup owns R without spending");
+  covered = false;
+  Require(FleetActionShortcuts() && presses == 1, "uncovering the popup cannot reuse the same Repair press");
+  ++input_frame;
+  popup_job = &other;
+  Require(FleetActionShortcuts() && presses == 1, "another repair job cannot spend");
+  ++input_frame;
+  popup_job    = &job;
+  popup_target = &other;
+  Require(FleetActionShortcuts() && presses == 1, "a different action target cannot spend");
+  ++input_frame;
+  popup_target = &job;
+  kind         = static_cast<JobType>(11);
+  Require(FleetActionShortcuts() && presses == 1, "a non-repair speedup cannot spend through R");
+  ++input_frame;
+  kind = JobType::RepairFleet;
+  Require(FleetActionShortcuts() && presses == 2 && pending_repair_shortcut,
+          "fresh R on the selected repair presses one-click once and schedules the free finish");
+  AdvanceRepairShortcut();
+  Require(FleetActionShortcuts() && presses == 2 && pending_repair_shortcut,
+          "a second Update in the same input frame cannot repeat one-click or cancel the free finish");
+  ++input_frame;
+  fleet_native_down_keys.emplace();
+  pending_repair_shortcut->next_step = {};
+  AdvanceRepairShortcut();
+  Require(presses == 2 && !pending_repair_shortcut, "a lingering popup cannot spend again on a later frame");
+  fleet_native_down_keys.reset();
+  ++input_frame;
+  popup_target = &identity_fleet.header;
+  Require(FleetActionShortcuts() && presses == 3 && pending_repair_shortcut && fleet_native_requests.empty(),
+          "a fleet-targeted popup for the same job consumes R without help or recall");
+  views.clear();
+  // Details can open during the same input frame and can outlive the use popup.
+  visible_context = &cost.header;
+  child_view      = &cost_view;
+  Require(FleetActionShortcuts() && confirmations == 0, "the previous Repair edge cannot accept Details");
+  ++input_frame;
+  pending_repair_shortcut->next_step = {};
+  AdvanceRepairShortcut();
+  Require(!pending_repair_shortcut && fleet_native_requests.empty(),
+          "a Repair edge outside anyKeyDown cancels the pending request before shortcut dispatch");
+  ResetRepairShortcut();
+
+  BeginRepairShortcut(fleet);
+  ++input_frame;
+  fleet_native_down_keys.emplace();
+  AdvanceRepairShortcut();
+  Require(!pending_repair_shortcut && fleet_native_requests.empty() && !confirmations,
+          "the free finish cannot press OK or advance behind Details");
+  // A notification can replace Details at the top of the same Dialog layer after the use view has closed.
+  visible_context = &overlay;
+  BeginRepairShortcut(fleet);
+  ++input_frame;
+  AdvanceRepairShortcut();
+  Require(!pending_repair_shortcut && fleet_native_requests.empty() && !confirmations,
+          "an obscured Details dialog cannot trigger another speedup request");
+  fleet_native_down_keys.reset();
+  ++input_frame;
+  Require(FleetActionShortcuts() && !pending_repair_shortcut && fleet_native_requests.empty() && !confirmations,
+          "Repair cannot reach help or recall behind a same-layer notification");
+  visible_context = &cost.header;
+  panel.fleet = nullptr;
+  ++input_frame;
+  Require(FleetActionShortcuts() && !confirmations, "Details cannot spend after losing the selected ship");
+  panel.fleet = fleet;
+  views.push_back(&first.header);
+  cost.job = &other;
+  ++input_frame;
+  Require(FleetActionShortcuts() && !confirmations && presses == 3, "unrelated Details blocks the popup below");
+  cost.job  = &job;
+  popup_job = &other;
+  ++input_frame;
+  Require(FleetActionShortcuts() && !confirmations, "Details requires the same repair in the inventory context");
+  popup_job = &job;
+  views.clear();
+  covered = true;
+  ++input_frame;
+  Require(FleetActionShortcuts() && !confirmations, "covered Details cannot confirm a repair");
+  covered                    = false;
+  fleet_native_primary_mouse = true;
+  hit_button                 = &target;
+  ++input_frame;
+  Require(FleetActionShortcuts() && !confirmations, "a mouse shortcut away from OK cannot accept Details");
+  fleet_native_primary_mouse = false;
+  cost_view.context          = nullptr;
+  ++input_frame;
+  Require(FleetActionShortcuts() && !confirmations, "an unbound Details controller cannot press OK");
+  cost_view.context = &cost.header;
+  ++input_frame;
+  Require(FleetActionShortcuts() && confirmations == 1 && presses == 3 && pending_repair_shortcut,
+          "fresh Repair accepts only OK on the selected repair's Details");
+  Require(FleetActionShortcuts() && confirmations == 1, "the same frame cannot press OK twice");
+  auto finish_after_close = [&] {
+    owner_priority = -2; // No dialog.
+    fleet_native_down_keys.emplace();
+    ++input_frame;
+    pending_repair_shortcut->next_step = {};
+    AdvanceRepairShortcut();
+    Require(fleet_native_requests == std::vector{confirmation} && confirmations == 1,
+            "closing the last popup permits the free finish request without pressing OK again");
+    fleet_native_requests.clear();
+    fleet_native_down_keys.reset();
+    owner_priority = 2;
+  };
+  finish_after_close();
+  visible_context = &data;
+  child_view      = nullptr;
+
+  panel.fleet       = nullptr;
+  kind              = static_cast<JobType>(11);
+  fleet_native_keys = {Action::kActionRepair, Action::kActionPrimary};
+  views.push_back(&first.header);
+  ++input_frame;
+  Require(FleetActionShortcuts() && presses == 3 && !pending_repair_shortcut,
+          "without a selected fleet, shared Repair and Primary cannot spend on a non-repair popup");
+  Require(PressRepairSpeedup(nullptr, true) == SpeedupPress::kBlocked && presses == 3,
+          "a missing fleet cannot authorize a repair press even when apply is requested");
+  ++input_frame;
   fleet_popup_tracking = false;
-  visible_context      = &overlay;
+  Require(FleetActionShortcuts() && presses == 3, "an untracked dialog still blocks the shared shortcut");
+  fleet_popup_tracking = true;
+  ++input_frame;
+  fleet_native_keys = {Action::kActionPrimary};
+  Require(FleetActionShortcuts() && presses == 4, "Primary alone still accepts a foreground speedup without a fleet");
+  views.clear();
+  owner_priority = -2;
+  ++input_frame;
+  fleet_native_keys = {Action::kActionRepair, Action::kActionPrimary};
+  const auto reads  = fleet_native_widget_reads[&popup.klass];
+  Require(!FleetActionShortcuts() && presses == 4, "no popup leaves the shared shortcut available");
+  Require(fleet_native_widget_reads[&popup.klass] == reads + 1, "Primary does not recheck a shared Repair press");
+  panel.fleet = fleet;
+  Require(PressSpeedupPopup(false) == SpeedupPress::kAbsent, "a released popup is no longer a target");
+
+  owner_priority             = 2;
+  kind                       = JobType::RepairFleet;
+  fleet_native_keys          = {Action::kActionRepair};
+  fleet_native_primary_mouse = true;
+  hit_button                 = &target;
+  views.push_back(&first.header);
+  ++input_frame;
+  Require(FleetActionShortcuts() && presses == 5 && pending_repair_shortcut,
+          "mouse Repair over Smart Speed-Up can use it before skipped Details");
+  views.clear();
+  finish_after_close();
+  visible_context = &cost.header;
+  child_view      = &cost_view;
+  hit_button      = &ok;
+  ++input_frame;
+  Require(FleetActionShortcuts() && confirmations == 2 && presses == 5 && pending_repair_shortcut,
+          "mouse Repair over OK can accept Details");
+  ResetRepairShortcut();
+  fleet_native_primary_mouse = false;
+  visible_context            = &data;
+  child_view                 = nullptr;
+  hit_button                 = nullptr;
+  SetCachedRaycastHit(nullptr);
+
+  fleet_popup_tracking = false;
+  fleet_native_keys    = {Action::kActionRepair, Action::kActionRecall};
+  ++input_frame;
+  Require(FleetActionShortcuts() && presses == 5 && fleet_native_requests.empty() && !pending_repair_shortcut,
+          "an untracked dialog blocks Repair and Recall behind it");
+
+  control.repair_speedups = false;
+  fleet_native_keys.clear();
+  instant_repair = {};
+  popup_job = popup_target = nullptr;
+  visible_context = &overlay;
   Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked,
           "an unrelated top dialog cannot rule out a covered speedup when tracking failed");
   owner_priority  = 1;
@@ -1029,6 +1322,8 @@ void FleetNativeCases()
   fleet_native_widgets[&armada.klass] = {&covered_armada.header};
   expect_no_add();
   fleet_native_widgets.erase(&armada.klass);
+  BindCachedRaycast();
+  SetCachedRaycastHit(nullptr, true);
   fleet_native_primary_mouse = true;
   fleet_native_keys          = {Action::kActionPrimary, Action::kActionQueue};
   native_scan.queue_button   = nullptr;
@@ -1052,7 +1347,7 @@ void FleetNativeCases()
   warp_root_failure = false;
   Require(!pending_replay && warp_roots.size() == before_replay, "failed custody cannot leave a deferred action");
   Require(fleet_normal_presses == moves_before + 8, "a deferred action never falls through to travel");
-  FleetSpeedupCases(popup, generic_button, button, listener);
+  FleetSpeedupCases(popup, generic_button, button, listener, action, behaviour, native_behaviour, native_panel);
   Require(fleet_guard_scene_queries == 0, "Primary and Queue never search the Unity scene");
   fleet_guard_manager = nullptr;
   fleet_guard_actions = nullptr;
@@ -1085,7 +1380,8 @@ bool IsDownWhen(Action action, bool (*eligible)(unity::KeyCode))
 { return IsDown(action) && eligible(unity::KeyCode::None); }
 bool IsDown(Action action, bool allow_mouse)
 {
-  const bool mouse = action == Action::kActionPrimary || action == Action::kActionQueue;
+  const bool mouse =
+      action == Action::kActionPrimary || action == Action::kActionQueue || action == Action::kActionRepair;
   return IsDown(action) && (allow_mouse || !mouse || !fleet_native_primary_mouse);
 }
 bool IsPressed(Action action)
@@ -1099,7 +1395,10 @@ bool CaptureBlocksShortcuts() noexcept
 namespace unity::detail
 {
 std::vector<Il2CppObject*> Instances(Il2CppClass* type)
-{ return fleet_native_widgets[type]; }
+{
+  ++fleet_native_widget_reads[type];
+  return fleet_native_widgets[type];
+}
 Il2CppObject* Newest(Il2CppClass* type)
 {
   const auto& values = fleet_native_widgets[type];
