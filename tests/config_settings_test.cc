@@ -2081,30 +2081,20 @@ int main()
             && appearance_hits.front()->label == "Tracker appearance"
             && appearance_hits.front()->page == "community_mod.claims",
         "tracker label preferences lead directly to the single appearance preview");
-  for (const auto* term : {"ui.event_tracker_strip",
-                           "ui.event_tracker_rounded",
-                           "Square",
-                           "Band",
-                           "ui.event_tracker_pips",
-                           "Milestone pips",
-                           "Equal",
-                           "Proportional",
-                           "Fraction",
-                           "scaled pips",
-                           "ui.event_tracker_daily_progress",
-                           "ui.event_tracker_at_progress",
-                           "Daily Goals",
-                           "Alliance Tournament",
-                           "Bar or Count",
-                           "solo leaderboard",
-                           "gap to the leader",
-                           "Events per HUD page",
-                           "Next button position",
-                           "ui.event_tracker_rows",
-                           "ui.event_tracker_next_position"}) {
+  for (const auto* term :
+       {"ui.event_tracker_strip", "ui.event_tracker_rounded", "Square", "Band", "ui.event_tracker_pips",
+        "Milestone pips", "Equal", "Proportional", "Fraction", "scaled pips", "ui.event_tracker_daily_progress",
+        "ui.event_tracker_at_progress", "Daily Goals", "Alliance Tournament", "Bar or Count", "solo leaderboard",
+        "gap to the leader"}) {
     const auto matches = search.Find(term);
     Check(std::ranges::count_if(matches, [](const auto* hit) { return hit->key == "ui.event_tracker_labels"; }) == 1,
           "searching for a card option finds the single appearance row");
+  }
+  for (const auto* term :
+       {"Events per HUD page", "Next button position", "ui.event_tracker_rows", "ui.event_tracker_next_position"}) {
+    const auto matches = search.Find(term);
+    Check(std::ranges::count_if(matches, [](const auto* hit) { return hit->key == "ui.event_tracker_labels"; }) == 1,
+          "paging searches lead to Tracker appearance");
   }
   const auto cards_hits = search.Find("cards");
   Check(std::ranges::any_of(cards_hits, [](const auto* hit) { return hit->key == "ui.event_tracker_style"; }),
