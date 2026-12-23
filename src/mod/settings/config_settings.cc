@@ -1174,9 +1174,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Compact shows progress and time on a second line. Detailed uses the Favors layout. Slim hides points. "
       "Grouped, Cards and PhD show the earliest deadline first, with Season Pass tasks first in each group. "
       "Cards offers a configurable countdown strip. The curved PhD bar drains over the last 24 hours. "
-      "Up to six milestones fill "
-      "one segment at a time. In Tracker appearance, open Progress to choose a bar or a count for Daily Goals, "
-      "Alliance Tournament tasks and leaderboards together.",
+      "For Cards and PhD, open Tracker appearance and choose Bar or Count under Progress for all events. "
+      "Bar shows up to six milestone segments. Count shows milestone and task fractions.",
       {"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD"},
       {"compact", "detailed", "slim", "grouped", "cards", "phd"}, tracker_off);
   auto& tracker_skin = Choice(

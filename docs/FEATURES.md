@@ -136,7 +136,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Count** shows milestones and tasks as fractions, such as 3/4 or 75/125, and hides progress bars.
   Both modes show how much is left for tasks and your rank, score and any known gap for leaderboards.
   Countdown bars stay visible in either mode.
-  If older settings mix bars and counts, the preview keeps that mix until you choose a mode and press **Apply**.
+  If Daily Goals and Alliance Tournament both use **Count**, milestones now show numbers too.
+  Different task modes, or the old **Fraction** option with task bars, keep their previous display
+  until you choose a shared mode and press **Apply**.
   **Bar** reveals **Milestone segments** below the switch. **Count** hides it and remembers your last choice.
   **Equal** gives each milestone the same width.
   **Proportional** sizes each segment by the extra points needed to earn it. Targets of 100, 500 and 1,000
