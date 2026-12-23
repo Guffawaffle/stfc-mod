@@ -480,8 +480,8 @@ static_assert(sizeof(InputActionCallbackContext) == 16);
 // Game thread only: the snapshot is a plain global.
 namespace Key
 {
-  // Starts a frame's reads. Every hook that reads keys calls it first, since hooks run in no fixed order within a
-  // frame and reads before it see the previous frame. Cheap after the first call in a frame.
+  // Poll before reading cached keys. Early input callbacks can query Input directly without starting
+  // the shortcut snapshot before Unity has delivered the rest of the frame's input.
   void Poll();
 
   // One process-lifetime producer runs inside Poll after the new snapshot starts and before any reader returns.
@@ -511,6 +511,11 @@ namespace Key
   bool IsInputFocused();
   // The same frame-cached observation, preserving unavailable versus a known focus value.
   il2cpp::CallResult<bool> TryIsInputFocused();
+  // A submit can clear focus before another callback sees the same key. A physical submit also preserves
+  // the focus observation for ordinary shortcuts when their poll runs later.
+  void TextInputSubmitted(bool physical);
+  // Respect text ownership already seen this frame. Otherwise check live focus without polling legacy keys.
+  il2cpp::CallResult<bool> CheckInputFocus(int32_t frame_number);
   // Takes keyboard focus away from the focused input field. Unity UI only does this on a click elsewhere.
   // Unavailable focus or a failed clear is failure; success/false means no focused field, success/true means a
   // clear-selection invocation succeeded. A successful invocation does not establish observed blur.
