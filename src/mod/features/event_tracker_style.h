@@ -421,6 +421,21 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
   }
 }
 
+// The first visible row outlives the Unity panel. Reflow around it if the screen or list changes.
+struct PagePosition {
+  size_t first = 0;
+
+  [[nodiscard]] constexpr PagePosition Fitted(size_t total, size_t per_page) const
+  {
+    if (!total || !per_page)
+      return *this;
+    return {std::min(first, total - 1) / per_page * per_page};
+  }
+
+  constexpr void Next(size_t total, size_t per_page)
+  { first = total - first > per_page ? first + per_page : 0; }
+};
+
 // Reserve space for paging only if the requested rows would leave another page.
 constexpr size_t PageSize(EventTrackerStyle style, size_t requested, size_t total, float available,
                           size_t timed_groups = 0)

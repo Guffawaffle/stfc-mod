@@ -187,7 +187,6 @@ public:
       const auto  per_page  = PageSize(style, limit, rows.size(), available, view.timed_groups);
       if (restyle || rows.size() != count_ || per_page != lines_.size() || drawer.Get() != drawer_.Get()
           || parent != parent_.Get()) {
-        const auto first = page_ * lines_.size();
         Clear();
         style_   = style;
         skin_    = skin;
@@ -200,7 +199,6 @@ public:
         parent_  = std::move(anchor.parent);
         if (!Create(rows.size(), per_page))
           return Retry(now);
-        page_ = std::min(first, rows.size() - 1) / per_page;
       }
       requested_    = limit;
       timed_groups_ = view.timed_groups;
@@ -214,9 +212,10 @@ public:
     progress_ = progress;
     if ((opacity != opacity_ || border != show_border_) && !SetBackground(opacity, border))
       return Retry(now);
-    const auto per_page  = lines_.size();
-    const auto last_page = (rows.size() - 1) / per_page;
-    auto       page      = page_;
+    // A previously interrupted layout can leave a new panel with the old session position.
+    // Fit it on each activation and only commit after the rows and footer succeed.
+    const auto per_page = lines_.size();
+    auto       page     = visible_ ? page_ : page_.Fitted(rows.size(), per_page);
     if (next_) {
       auto* toggle = next_.Get<unity::Toggle>();
       if (!unity::Alive(toggle))
@@ -227,12 +226,12 @@ public:
       if (pressed.value) {
         if (!toggle->TryCall<"set_isOn", void(bool)>(false))
           return Retry(now);
-        page = page == last_page ? 0 : page + 1;
+        page.Next(rows.size(), per_page);
       }
     }
-    const auto first = page * per_page;
+    const auto first = page.first;
     const auto shown = rows.subspan(first, std::min(rows.size() - first, per_page));
-    if (!layout && visible_ && now < next_layout_ && page == page_ && Matches(shown))
+    if (!layout && visible_ && now < next_layout_ && first == page_.first && Matches(shown))
       return;
     next_layout_ = now + kLayoutInterval;
     auto* drawer = drawer_.Get<HudAllianceAndNewsViewController>();
@@ -250,7 +249,7 @@ public:
       panel->SetActive(true);
     }
 
-    layout |= !visible_ || page != page_;
+    layout |= !visible_ || first != page_.first;
     for (size_t i = 0; i < lines_.size(); ++i) {
       auto& line = lines_[i];
       if (i >= shown.size() || !line.shown.SameEvent(shown[i]))
@@ -275,7 +274,7 @@ public:
     }
     if (!Place(layout, shown.size()))
       return Retry(now);
-    if (next_ && (!visible_ || page_ != page)) {
+    if (next_ && (!visible_ || first != page_.first)) {
       const auto caption = std::format("{}–{} of {}", first + 1, first + shown.size(), count_);
       if (!footer_.Write(caption, colors_.footer))
         return Retry(now);
@@ -306,7 +305,7 @@ public:
     const auto action  = gesture_.Read(held, up);
     const auto now     = Clock::now();
     RowClick   clicked;
-    const auto count = std::min(lines_.size(), count_ - page_ * lines_.size());
+    const auto count = std::min(lines_.size(), count_ - page_.first);
     for (auto& line : std::span(lines_).first(count)) {
       if (line.details.armed && line.details.Consume() && line.shown.Supports(action, now))
         clicked = {&line.shown, action};
@@ -327,7 +326,7 @@ public:
       return;
     auto* panel = root_.Get<unity::GameObject>();
     if (!unity::Alive(panel))
-      return Reset();
+      return Clear();
     CancelDetails();
     panel->SetActive(false);
     visible_ = false;
@@ -339,7 +338,10 @@ public:
       panel->SetActive(false);
       unity::Destroy(panel);
     }
+    // Map overlays and drawer rebuilds discard every UI handle, but not the session's page.
+    const auto page = page_;
     Reset();
+    page_ = page;
   }
 
   // In-process reload owns scene destruction. Drop handles without invoking any Unity objects.
@@ -1267,7 +1269,8 @@ private:
   bool                     rounded_ = true;
   bool                     crest_   = false;
   Palette                  colors_{};
-  size_t                   count_ = 0, page_ = 0, requested_ = 0, timed_groups_ = 0;
+  PagePosition             page_;
+  size_t                   count_ = 0, requested_ = 0, timed_groups_ = 0;
   float                    top_ = 0, available_ = 0;
   bool                     visible_ = false;
   event_follow::RowGesture gesture_;

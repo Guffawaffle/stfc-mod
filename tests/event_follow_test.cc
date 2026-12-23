@@ -428,6 +428,30 @@ static void CheckTrackerLayouts(int32_t daily_target)
   assert(PageSize(Style::kSlim, 3, 8, 500) == 3);
   assert(PageSize(Style::kSlim, 3, 0, 500) == 0);
   assert(PageSize(Style::kDetailed, 3, 8, 10) == 1);
+  // Select page two, lose the drawer while targeting a hostile, then rebuild it.
+  PagePosition position;
+  position.Next(8, 3);
+  assert(position.first == 3);
+  position = position.Fitted(0, 0).Fitted(8, 3);
+  assert(position.first == 3);
+  position.Next(8, 3);
+  assert(position.first == 6);
+  const auto taller = position.Fitted(8, 4);
+  assert(taller.first == 4);
+  // If the taller drawer fails to activate, retry from the last displayed page.
+  assert(position.Fitted(8, 3).first == 6);
+  // A retained panel can retry after the list shrinks past the saved offset.
+  auto retry = position.Fitted(4, 3);
+  assert(retry.first == 3);
+  retry.Next(4, 3);
+  assert(retry.first == 0);
+  position = taller.Fitted(4, 3); // The last page has only one row.
+  assert(position.first == 3);
+  position.Next(4, 3);
+  assert(position.first == 0);
+  position.Next(8, 3);
+  position = {}; // New session.
+  assert(position.first == 0);
   constexpr auto grouped = Style::kGrouped;
   constexpr auto three   = 3 * Arrange(grouped, false, false, 0, false).height + 2 * kPadding;
   static_assert(PageSize(grouped, 3, 3, three, 0) == 3);
