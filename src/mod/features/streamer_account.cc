@@ -188,7 +188,7 @@ struct SystemPrivacy {
   streamer_mode::SurfaceCovers covers;
   Throttle                      review{std::chrono::milliseconds(250)};
   std::thread::id               game_thread;
-  bool                          installed = false, hidden = false, incomplete = false, updating = false;
+  bool installed = false, hidden = false, incomplete = false, updating = false, rediscover = false;
 };
 
 SystemPrivacy& SystemLabels()
@@ -212,10 +212,11 @@ bool RememberSystemOwner(SystemPrivacy& labels, FactionInformation* owner)
     return false;
   // OnEnable also runs when protection is off. Discard old owners on admission
   // instead of growing the list with each rebuilt navigation view.
-  std::erase_if(labels.owners, [](const il2cpp::GcHandle& item) {
-    const auto alive = unity::TryAlive(item.Get());
-    return alive && !alive.value;
-  });
+  if (!ModSessionSuspended())
+    std::erase_if(labels.owners, [](const il2cpp::GcHandle& item) {
+      const auto alive = unity::TryAlive(item.Get());
+      return alive && !alive.value;
+    });
   labels.owners.push_back(std::move(weak));
   return true;
 }
@@ -241,10 +242,19 @@ bool CollectSystemLabels(FactionInformation* owner, std::vector<il2cpp::GcHandle
   return complete;
 }
 
+bool HoldSystemLabels(SystemPrivacy& labels, const std::vector<il2cpp::GcHandle>& roots)
+{
+  std::vector<unity::GameObject*> objects;
+  for (const auto& root : roots)
+    objects.push_back(root.Get<unity::GameObject>());
+  // A missing or temporarily empty list is not permission to reveal the old one.
+  return labels.covers.Hold(objects);
+}
+
 void RefreshSystemLabels(FactionInformation* binding = nullptr, bool discover = false)
 {
   auto& labels = SystemLabels();
-  if (!labels.installed || labels.game_thread != std::this_thread::get_id() || ModSessionSuspended())
+  if (!labels.installed || labels.game_thread != std::this_thread::get_id())
     return;
   if (std::exchange(labels.updating, true)) {
     labels.incomplete = true;
@@ -256,22 +266,37 @@ void RefreshSystemLabels(FactionInformation* binding = nullptr, bool discover = 
     { updating = false; }
   } done{labels.updating};
 
-  const bool hide     = HideSystemLabels();
-  bool       complete = RememberSystemOwner(labels, binding);
-  if (!hide && !labels.hidden && !labels.incomplete)
+  const bool hide = HideSystemLabels();
+  if (ModSessionSuspended()) {
+    // Native UI continues to draw through reload. Only touch the labels supplied
+    // by this callback until it is safe to consult the navigation controller again.
+    labels.rediscover = true;
+    if (!binding || !hide)
+      return;
+  }
+  bool complete = RememberSystemOwner(labels, binding);
+  if (!hide && !labels.hidden && !labels.incomplete && !labels.rediscover)
     return;
+  if (binding && hide) {
+    // A direct write needs immediate coverage even if its weak registration failed.
+    // Leave any earlier incomplete observation for a full reconciliation.
+    labels.rediscover |= !labels.hidden;
+    labels.hidden = true;
+    std::vector<il2cpp::GcHandle> roots;
+    complete &= CollectSystemLabels(binding, roots);
+    complete &= HoldSystemLabels(labels, roots);
+    labels.incomplete |= !complete;
+    return;
+  }
   labels.incomplete = false;
   labels.hidden     = hide;
+  labels.rediscover = false;
   if (!hide) {
     labels.incomplete = !labels.covers.Apply();
     return;
   }
 
   std::vector<il2cpp::GcHandle> roots;
-  // A failed weak handle must not prevent protecting this particular bind.
-  if (!complete && unity::Alive(binding))
-    CollectSystemLabels(binding, roots);
-
   // A settings write can precede the first context callback seen by this mod.
   if (discover) {
     auto navigation = navigation_hud::FindNavigation();
@@ -299,11 +324,7 @@ void RefreshSystemLabels(FactionInformation* binding = nullptr, bool discover = 
     complete &= CollectSystemLabels(owner.Get<FactionInformation>(), roots);
     return false;
   });
-  std::vector<unity::GameObject*> objects;
-  for (const auto& root : roots)
-    objects.push_back(root.Get<unity::GameObject>());
-  // A missing or temporarily empty list is not permission to reveal the old one.
-  complete &= labels.covers.Hold(objects);
+  complete &= HoldSystemLabels(labels, roots);
   labels.incomplete |= !complete;
 }
 
@@ -328,10 +349,19 @@ void StreamerSystemFrame()
   const bool hide    = HideSystemLabels();
   const bool changed = labels.hidden != hide;
   const bool review  = hide && labels.review.Due();
-  if (!changed && !labels.incomplete && !review)
+  if (!changed && !labels.incomplete && !labels.rediscover && !review)
     return;
   // Retry a partial label list on the next frame. Keep full canvas scans off that path.
-  RefreshSystemLabels(nullptr, changed || (review && (labels.incomplete || labels.owners.empty())));
+  RefreshSystemLabels(nullptr,
+                      changed || labels.rediscover || (review && (labels.incomplete || labels.owners.empty())));
+}
+
+void ResetStreamerSystem()
+{
+  // No Unity calls or restoration while managers are being torn down.
+  auto& labels = SystemLabels();
+  labels.owners.clear();
+  labels.rediscover = true;
 }
 
 bool InstallStreamerSystem()
@@ -363,5 +393,5 @@ void streamer_mode::RefreshSystemPrivacy()
 bool streamer_mode::SystemDegraded()
 { return SystemLabels().incomplete; }
 
-const Feature kStreamerSystem{"StreamerSystem", &Config::Patches::streamermodehooks, InstallStreamerSystem,
-                              StreamerSystemFrame};
+const Feature kStreamerSystem{"StreamerSystem",    &Config::Patches::streamermodehooks, InstallStreamerSystem,
+                              StreamerSystemFrame, InstallRequirement::kOptional,       ResetStreamerSystem};
