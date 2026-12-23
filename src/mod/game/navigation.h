@@ -624,8 +624,8 @@ struct BookmarkMessage : il2cpp::Object {
   il2cpp::CallResult<Il2CppObject*> TryLocation()
   { return TryCall<"get_Location", Il2CppObject*>(); }
 
-  Il2CppString* Name()
-  { return Get<"Name", Il2CppString*>(); }
+  il2cpp::CallResult<Il2CppString*> TryName()
+  { return TryCall<"get_Name", Il2CppString*>(); }
   Il2CppString* BeautifiedText()
   { return Get<"BeautifiedText", Il2CppString*>(); }
   bool TrySetBeautifiedText(Il2CppString* value)

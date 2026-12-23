@@ -846,8 +846,13 @@ void ApplyBookmarkPreview(StreamerChatView& view, ChatPreviewMessageWidget* widg
 
 BookmarkEntry RememberBookmark(BookmarkMessage* message)
 {
+  // Only a successful unnamed read permits a generated coordinate suffix.
+  const auto name = message->TryName();
+  if (!name)
+    return {};
+  const auto title  = il2cpp::ToUtf8(name.value);
   const auto text   = il2cpp::ToUtf8(message->BeautifiedText());
-  auto       masked = streamer_mode::MaskBookmark(text, il2cpp::ToUtf8(message->Name()));
+  auto       masked = streamer_mode::MaskBookmark(text, title);
   if (!masked)
     return {};
   auto weak = il2cpp::GcHandle::Weak(message);
