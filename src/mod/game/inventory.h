@@ -63,6 +63,25 @@ struct InventoryUsePopupViewController : unity::Behaviour {
   { return Field<"_convertAllButton", unity::Component*>(); }
 };
 
+// Optional Smart Speed-Up Details. The original inventory view may already be hidden.
+struct OneClickSpeedupUseContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Inventories", "OneClickSpeedupUseContext">;
+
+  InventoryUsePopupContext* inventoryUsePopupContext()
+  { return Field<"_inventoryUsePopupContext", InventoryUsePopupContext*>(); }
+  il2cpp::Object* targetAsIJob()
+  { return Field<"_targetAsIJob", il2cpp::Object*>(); }
+};
+
+struct OneClickSpeedupUseViewController : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Inventories", "OneClickSpeedupUseViewController">;
+
+  OneClickSpeedupUseContext* Context()
+  { return Get<"CanvasContext", OneClickSpeedupUseContext*>(); }
+  GenericButtonWidget* confirmUseButton()
+  { return Field<"_confirmUseButton", GenericButtonWidget*>(); }
+};
+
 // Sort copies the inventory through the active filter, groups the result and tells the view to regenerate.
 struct InventorySectionContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Inventories", "InventorySectionContext">;

@@ -268,6 +268,50 @@ bool MatchesRepair(InventoryUsePopupContext* data, FleetPlayerData* fleet, Il2Cp
   return target == job || target == fleet;
 }
 
+SpeedupPress PressSpeedupButton(unity::Behaviour* view, GenericButtonWidget* button, InventoryUsePopupContext* data,
+                                FleetPlayerData* repair_fleet, bool mouse, auto still_bound)
+{
+  il2cpp::GcHandle repair_job;
+  if (repair_fleet) {
+    const auto active = repair_fleet->TryCall<"GetActionJob", il2cpp::Object*(ActionType)>(ActionType::Repair);
+    repair_job        = active ? il2cpp::GcHandle::Strong(active.value) : il2cpp::GcHandle{};
+    if (!data || !repair_job || !MatchesRepair(data, repair_fleet, repair_job.Get()))
+      return SpeedupPress::kBlocked;
+  }
+
+  auto*      listener      = button ? button->semaphoreButtonListener() : nullptr;
+  auto*      native_button = listener ? listener->button() : nullptr;
+  const auto enabled = native_button ? native_button->TryCall<"IsInteractable", bool()>() : il2cpp::CallResult<bool>{};
+  if (!enabled || !enabled.value || !unity::ActiveAndEnabled(native_button) || !unity::ActiveAndEnabled(button)
+      || !button->Interactable() || !unity::ActiveAndEnabled(listener) || !CanvasController::OnScreen(view))
+    return SpeedupPress::kBlocked;
+  if (mouse) {
+    const auto top    = ui_pointer::TopObject();
+    auto*      object = top ? top.value.Get<unity::GameObject>() : nullptr;
+    auto*      type   = unity::Button::Class::TypeObject();
+    const auto hit =
+        object && type
+            ? object->TryCall<"GetComponentInParent", unity::Button*(Il2CppReflectionType*, bool)>(type, false)
+            : il2cpp::CallResult<unity::Button*>{};
+    if (!hit || hit.value != native_button)
+      return SpeedupPress::kBlocked;
+  }
+  if (!ScreenManager::IsForegroundCanvas(view) || !unity::Input::MouseButtonStateAvailable()
+      || unity::Input::GetMouseButton(0) || unity::Input::GetMouseButtonUp(0))
+    return SpeedupPress::kBlocked;
+  if (repair_fleet) {
+    auto*      panel  = FleetBarViewController::NewestPanel();
+    const auto active = repair_fleet->TryCall<"GetActionJob", il2cpp::Object*(ActionType)>(ActionType::Repair);
+    if (!panel || panel->fleet() != repair_fleet || !active || active.value != repair_job.Get()
+        || !MatchesRepair(data, repair_fleet, repair_job.Get()) || !Config::Get().control.repair_speedups)
+      return SpeedupPress::kBlocked;
+  }
+  if (!still_bound(repair_job.Get()) || button->semaphoreButtonListener() != listener
+      || listener->button() != native_button)
+    return SpeedupPress::kBlocked;
+  return native_button->TryCall<"Press", void()>() ? SpeedupPress::kPressed : SpeedupPress::kBlocked;
+}
+
 SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool mouse)
 {
   // Without the popup hooks we cannot establish uniqueness. Never spend or advance a repair in that state.
@@ -308,53 +352,32 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool m
   if (!shown)
     return SpeedupPress::kAbsent;
 
-  auto*            view    = shown.Get<InventoryUsePopupViewController>();
-  auto             context = il2cpp::GcHandle::Strong(view->Context());
+  auto* view    = shown.Get<InventoryUsePopupViewController>();
+  auto  context = il2cpp::GcHandle::Strong(view->Context());
   if (!context)
     return SpeedupPress::kBlocked;
-  il2cpp::GcHandle repair_job;
-  if (repair_fleet) {
-    auto*      data   = context.Get<InventoryUsePopupContext>();
-    const auto active = repair_fleet->TryCall<"GetActionJob", il2cpp::Object*(ActionType)>(ActionType::Repair);
-    repair_job        = active ? il2cpp::GcHandle::Strong(active.value) : il2cpp::GcHandle{};
-    if (!data || !repair_job || !MatchesRepair(data, repair_fleet, repair_job.Get()))
-      return SpeedupPress::kBlocked;
-  }
+  auto* data   = context.Get<InventoryUsePopupContext>();
+  auto* button = view->oneClickSpeedupButton();
+  return PressSpeedupButton(view, button, data, repair_fleet, mouse, [&](Il2CppObject*) {
+    return shown.Get() == view && view->Context() == data && view->oneClickSpeedupButton() == button;
+  });
+}
 
-  auto*      button        = view->oneClickSpeedupButton();
-  auto*      listener      = button ? button->semaphoreButtonListener() : nullptr;
-  auto*      native_button = listener ? listener->button() : nullptr;
-  const auto enabled = native_button ? native_button->TryCall<"IsInteractable", bool()>() : il2cpp::CallResult<bool>{};
-  if (!enabled || !enabled.value || !unity::ActiveAndEnabled(native_button) || !unity::ActiveAndEnabled(button)
-      || !button->Interactable() || !unity::ActiveAndEnabled(listener) || !CanvasController::OnScreen(view))
+// Only inspect the foreground dialog's hierarchy. Details can cover or replace the original use popup.
+SpeedupPress PressRepairDetails(CanvasController* canvas, OneClickSpeedupUseContext* details, FleetPlayerData* fleet,
+                                bool mouse)
+{
+  auto* object = canvas->gameObject();
+  auto* view   = object ? object->GetComponentInChildren<OneClickSpeedupUseViewController>() : nullptr;
+  if (!unity::Alive(view) || view->Context() != details || CanvasController::Of(view) != canvas)
     return SpeedupPress::kBlocked;
-  if (mouse) {
-    const auto top    = ui_pointer::TopObject();
-    auto*      object = top ? top.value.Get<unity::GameObject>() : nullptr;
-    auto*      type   = unity::Button::Class::TypeObject();
-    const auto hit =
-        object && type
-            ? object->TryCall<"GetComponentInParent", unity::Button*(Il2CppReflectionType*, bool)>(type, false)
-            : il2cpp::CallResult<unity::Button*>{};
-    if (!hit || hit.value != native_button)
-      return SpeedupPress::kBlocked;
-  }
-  if (!ScreenManager::IsForegroundCanvas(view) || !unity::Input::MouseButtonStateAvailable()
-      || unity::Input::GetMouseButton(0) || unity::Input::GetMouseButtonUp(0))
-    return SpeedupPress::kBlocked;
-  if (repair_fleet) {
-    auto*      panel  = FleetBarViewController::NewestPanel();
-    auto*      data   = context.Get<InventoryUsePopupContext>();
-    const auto active = repair_fleet->TryCall<"GetActionJob", il2cpp::Object*(ActionType)>(ActionType::Repair);
-    if (!panel || panel->fleet() != repair_fleet || !active || active.value != repair_job.Get()
-        || !MatchesRepair(data, repair_fleet, repair_job.Get()) || !Config::Get().control.repair_speedups)
-      return SpeedupPress::kBlocked;
-  }
-  if (shown.Get() != view || view->Context() != context.Get<InventoryUsePopupContext>()
-      || view->oneClickSpeedupButton() != button || button->semaphoreButtonListener() != listener
-      || listener->button() != native_button)
-    return SpeedupPress::kBlocked;
-  return native_button->TryCall<"Press", void()>() ? SpeedupPress::kPressed : SpeedupPress::kBlocked;
+  auto* data   = details->inventoryUsePopupContext();
+  auto* button = view->confirmUseButton();
+  return PressSpeedupButton(view, button, data, fleet, mouse, [&](Il2CppObject* job) {
+    return canvas->Context() == details && CanvasController::Of(view) == canvas && view->Context() == details
+           && details->inventoryUsePopupContext() == data && details->targetAsIJob() == job
+           && view->confirmUseButton() == button;
+  });
 }
 } // namespace
 
@@ -362,7 +385,21 @@ SpeedupPress PressSpeedupPopup(bool mouse)
 { return PressShownSpeedup(nullptr, true, mouse); }
 
 SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply, bool mouse)
-{ return PressShownSpeedup(fleet, fleet && apply, mouse); }
+{
+  if (InventoryPopupTrackingAvailable()) {
+    const auto dialog = ScreenManager::TryGetTopCanvas(2, true);
+    if (!dialog)
+      return SpeedupPress::kBlocked;
+    if (auto* canvas = dialog.value) {
+      auto* context = canvas->Context();
+      if (!context)
+        return SpeedupPress::kBlocked;
+      if (auto* details = context->As<OneClickSpeedupUseContext>())
+        return fleet && apply ? PressRepairDetails(canvas, details, fleet, mouse) : SpeedupPress::kBlocked;
+    }
+  }
+  return PressShownSpeedup(fleet, fleet && apply, mouse);
+}
 
 const Feature kGiftsAutoOpen{"GiftsAutoOpen", &Config::Patches::giftsbulkclaimhooks, InstallGiftsAutoOpen};
 const Feature kShopLimits{"ShopLimits", &Config::Patches::miscpatches, InstallShopLimits};
