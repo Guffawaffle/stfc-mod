@@ -2,32 +2,42 @@
 
 #include "event_list.h"
 
-#include <solo_leaderboard.h>
+#include <event_leaderboard.h>
 
-namespace solo_leaderboard
+namespace event_leaderboard
 {
-enum class RankingFetchType : int32_t { Unknown = 0, TopPlayers = 1, PeerPlayers = 2 };
 using MergeRanks = void(int64_t, Il2CppString*, int64_t, ServerManagedReference*, RankingFetchType);
 
-inline bool AbsoluteSolo(EventModel* event)
+struct EventMetadata : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventMetadata">;
+};
+
+// Only absolute position boards use the rank and gap display. The model distinguishes
+// solo from alliance participation, while its event metadata identifies the server pool.
+inline std::optional<Kind> Board(EventModel* event)
 {
-  if (!event)
-    return false;
-  // IsRankProgression identifies PlacementType.Position. Relative placements use a separate progression.
+  if (!event || event_list::Category(event) != 0)
+    return {};
   const auto ranked = event->TryCall<"get_IsRankProgression", bool()>();
-  if (!ranked || !ranked.value || event_list::Category(event) != 0)
-    return false;
-  const auto solo       = event_list::TrySolo(event);
-  const auto alliance   = event_list::TryAlliance(event);
+  if (!ranked || !ranked.value)
+    return {};
   const auto milestones = event->TryCall<"get_IsMilestoneProgression", bool()>();
-  if (!solo || !solo.value || !alliance || alliance.value || !milestones || milestones.value)
-    return false;
-  const auto chained = event->TryCall<"get_IsChainedEvent", bool()>();
-  if (!chained || !chained.value)
-    return chained.succeeded;
-  const auto active = event->TryCall<"get_IsActiveChainedEvent", bool()>();
-  const auto done   = event->TryCall<"get_IsChainedEventCompleted", bool()>();
-  return active && active.value && done && !done.value;
+  const auto chained    = event->TryCall<"get_IsChainedEvent", bool()>();
+  if (!milestones || milestones.value || !chained)
+    return {};
+  if (chained.value) {
+    const auto active = event->TryCall<"get_IsActiveChainedEvent", bool()>();
+    const auto done   = event->TryCall<"get_IsChainedEventCompleted", bool()>();
+    if (!active || !active.value || !done || done.value)
+      return {};
+  }
+  const auto solo     = event_list::TrySolo(event);
+  const auto alliance = event_list::TryAlliance(event);
+  const auto metadata = event->TryCall<"get_MetaData", EventMetadata*()>();
+  if (!solo || !alliance || !metadata || !metadata.value)
+    return {};
+  const auto cross = metadata.value->TryCall<"get_IsCrossServer", bool()>();
+  return cross ? Classify(solo.value, alliance.value, cross.value) : std::nullopt;
 }
 
 inline std::optional<int32_t> Position(EventRank* rank)
@@ -45,20 +55,21 @@ inline std::optional<int64_t> Score(EventRank* rank)
   return score ? WholePoints(score.value) : std::nullopt;
 }
 
-inline Placement Read(EventModel* event)
+// LocalPlayer is the leaderboard participant, distinct from the alliance member contribution list.
+inline Placement Read(EventModel* event, Kind kind)
 {
   auto* local = event ? event->LocalRank() : nullptr;
-  return local ? Placement{Position(local), Score(local)} : Placement{};
+  return local ? Placement{Position(local), Score(local), {}, kind} : Placement{{}, {}, {}, kind};
 }
 
 // TopPlayer resolves the event's own leader even before the full standings have been opened.
 // The game can fill that slot lazily. Reading it gives a snapshot with no guarantee of freshness.
-inline Placement ReadWithLeader(EventModel* event)
+inline Placement ReadWithLeader(EventModel* event, Kind kind)
 {
   auto* local = event ? event->LocalRank() : nullptr;
   if (!local)
-    return {};
-  Placement place{Position(local), Score(local)};
+    return {{}, {}, {}, kind};
+  Placement place{Position(local), Score(local), {}, kind};
   if (!CanCompare(place))
     return place;
   const auto top    = event->TryCall<"get_TopPlayer", ServerManagedReference*()>();
@@ -77,8 +88,7 @@ inline Placement ReadWithLeader(EventModel* event)
 // For a standings response use only the rows delivered to MergeFrom. An empty refresh can leave older lists intact.
 inline Gaps ReadGaps(EventModel* event, il2cpp::Object* list, RankingFetchType source, const Placement& local)
 {
-  if (!event || !list || !CanCompare(local)
-      || (source != RankingFetchType::TopPlayers && source != RankingFetchType::PeerPlayers))
+  if (!event || !list || !CanCompare(local) || !IsStandings(source))
     return {};
   const auto count = list->TryCall<"get_Count", int32_t()>();
   if (!count || count.value <= 0)
@@ -96,4 +106,4 @@ inline Gaps ReadGaps(EventModel* event, il2cpp::Object* list, RankingFetchType s
     return {pos, mine || pos == 1 ? Score(rank) : std::nullopt, mine};
   });
 }
-} // namespace solo_leaderboard
+} // namespace event_leaderboard

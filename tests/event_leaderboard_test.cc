@@ -1,12 +1,17 @@
-// Local fixture: zig c++ -std=c++23 -Isrc/mod tests/solo_leaderboard_test.cc -o solo_leaderboard_test
-#include "solo_leaderboard.h"
+// Local fixture: zig c++ -std=c++23 -Isrc/mod tests/event_leaderboard_test.cc -o event_leaderboard_test
+#include "event_leaderboard.h"
 
 #include <cassert>
 #include <initializer_list>
 #include <limits>
 #include <optional>
 
-using namespace solo_leaderboard;
+using namespace event_leaderboard;
+
+static_assert(IsStandings(RankingFetchType::TopPlayers));
+static_assert(IsStandings(RankingFetchType::PeerPlayers));
+static_assert(!IsStandings(RankingFetchType::AllianceMembers));
+static_assert(!IsStandings(RankingFetchType::Unknown));
 
 static void CheckGaps(const Placement& current, std::initializer_list<Participant> rows,
                       std::optional<int64_t> leader = {})

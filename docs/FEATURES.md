@@ -81,9 +81,10 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   HUD scale as the controls in those views.
   On **Events** or **Season Passes**, choose **Follow Events** or use **Follow** on an active event card.
   You can follow events with a single milestone, too.
-  To track a solo leaderboard inside an event group, check **Follow** beside its score or rank.
-  You can also pick the **SLB** row in **Follow Events**. **Grouped** and **Cards** give leaderboards
-  their own **SLB** tag. **Slim** shows your place only. **Add All** includes leaderboards, while
+  To track a leaderboard, check **Follow** beside its score or rank, or select it in **Follow Events**.
+  **SLB** shows your own standing and **ALB** shows your alliance’s standing.
+  **XSLB** and **XALB** are their cross-server equivalents. You can follow each board independently,
+  even when the events share a name. **Slim** shows only the place. **Add All** includes leaderboards, while
   **Add All SMS** and **Add All AMS** stay limited to milestones.
   The HUD can show how many points you need to catch #1 before you open the standings.
   It uses the leader's last known score, so the gap can lag as other players score.
@@ -125,9 +126,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Grouped** and **Cards** offer **Text**, **Badge** or **Stripe** under **Layout**.
   Switching back to those styles restores your layout choices.
   With **Cards** or **PhD** selected, open **Progress** to choose **Bar** or **Count** for Daily Goals, Alliance
-  Tournament tasks and solo leaderboards together. **Count** shows the task fraction, such as 75/125.
+  Tournament tasks and leaderboards together. **Count** shows the task fraction, such as 75/125.
   Both modes show the amount left for tasks and your place, score and any available gap for leaderboards.
-  If you previously chose different modes for the two tasks, each keeps its setting and SLBs use **Bar**
+  If you previously chose different modes for the two tasks, each keeps its setting and leaderboards use **Bar**
   until you choose a shared mode and press **Apply**.
   Under **Milestones**, choose **Fraction** for a count such as 3/4 or use pips to show each step.
   **Equal** gives each milestone the same width by default.
@@ -141,7 +142,7 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   With **MJ_Hat** selected, turn off **Skin artwork** in the preview to keep the colors without the portrait.
   Adjust **Tracker background opacity** to see more of the view behind the panel. Text stays bright.
   Turn off **Show tracker border** to hide the outer edge and keep the lines between rows.
-  Hold **Alt** on Windows or **Option** on Mac and click a tracker row to open an active solo leaderboard,
+  Hold **Alt** on Windows or **Option** on Mac and click a tracker row to open an active leaderboard,
   solo or alliance milestone event, or Season Pass task. For a Daily Goal, this opens **Missions → Daily Goals**
   and scrolls to the goal when the game can locate it in the current list. It leaves **Go** and **Claim** alone.
   On an **AT** row, this opens **Alliance Tournaments → Alliance Tasks** without selecting or starting a task.
@@ -160,7 +161,7 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   available, you see **Ready to Claim** without a timer. **Slim** always hides the timer on ready rows.
   **Mod Settings → Diagnostics → Log event milestones** helps investigate stale progress. Turn it on before
   reproducing the problem. With the tracker enabled, the log includes Events visits and how many followed
-  alliance milestones and solo leaderboards the tracker checked and updated. A check can reuse the same
+  alliance milestones and leaderboards the tracker checked and updated. A check can reuse the same
   cached scores. Turn logging off when finished.
   **Mod Settings → Diagnostics → Log event timers** records scoring and schedule expiry for followed
   milestone events in `community_patch.log`. Rewards can stop being claimable before the schedule expires.

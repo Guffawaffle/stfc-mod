@@ -109,10 +109,10 @@ class Menu
     auto*            row = Part(content, child, "Event", 2, row_height * static_cast<float>(index), w, h,
                                 checked ? unity::Color{0.07f, 0.33f, 0.37f, 1} : unity::Color{0.11f, 0.18f, 0.22f, 1});
     const bool       milestone = item.track == Track::Milestones;
-    const unity::Color type      = item.track == Track::Leaderboard ? unity::Color{0.36f, 0.90f, 0.83f, 1}
-                                   : !milestone                     ? unity::Color{0.82f, 0.72f, 1, 1}
-                                   : item.solo                      ? unity::Color{0.49f, 0.87f, 1, 1}
-                                                                    : unity::Color{1, 0.81f, 0.46f, 1};
+    const unity::Color type      = item.track == Track::Leaderboard && item.solo ? unity::Color{0.36f, 0.90f, 0.83f, 1}
+                                   : !milestone                                  ? unity::Color{0.82f, 0.72f, 1, 1}
+                                   : item.solo                                   ? unity::Color{0.49f, 0.87f, 1, 1}
+                                                                                 : unity::Color{1, 0.81f, 0.46f, 1};
     if (!row || !Text(row, item.Label(), 0, 0, 72, h, milestone ? 22 : 18, Align::Center, type)
         || !Text(row, MenuTitle(item), 76, 4, w - 186, 50, 20, Align::Left, {1, 1, 1, 1}, true)
         || !Text(row, item.progress, 76, 54, w - 186, 24, 18, Align::Left,

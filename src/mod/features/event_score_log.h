@@ -1,7 +1,7 @@
 #pragma once
 
+#include "event_leaderboard.h"
 #include "event_scores.h"
-#include "solo_leaderboard.h"
 
 #include <format>
 #include <map>
@@ -41,7 +41,7 @@ private:
 };
 
 // The tracker already owns the previous accepted placement. A missing gap is different from a tie.
-inline std::string PlacementDelta(const solo_leaderboard::Placement& before, const solo_leaderboard::Placement& after)
+inline std::string PlacementDelta(const event_leaderboard::Placement& before, const event_leaderboard::Placement& after)
 {
   if (before == after)
     return {};

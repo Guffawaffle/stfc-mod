@@ -66,7 +66,7 @@ int main()
 
   auto board          = rally;
   board.row.type      = "SLB";
-  board.row.placement = solo_leaderboard::Placement{2, 500, 100};
+  board.row.placement = event_leaderboard::Placement{2, 500, 100};
   assert(board.KeepPlacement({1, 500}, true));
   assert(board.KeepPlacement({2, 500, 50}, true));
   assert(board.KeepPlacement({3, 490}, true));

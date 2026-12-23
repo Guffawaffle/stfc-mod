@@ -82,7 +82,7 @@ void CheckScoreLog()
   assert(previous.size() == 8 && !previous.back());
 
   using event_scores::PlacementDelta;
-  const solo_leaderboard::Placement before{11, 5000, 45000}, after{11, 20000, 30000};
+  const event_leaderboard::Placement before{11, 5000, 45000}, after{11, 20000, 30000};
   assert(PlacementDelta(before, before).empty());
   assert(PlacementDelta(before, after) == "score=5000->20000 rank=11->11 gap=45000->30000");
   assert(PlacementDelta(after, {10, after.score, after.gap}).contains("rank=11->10"));
