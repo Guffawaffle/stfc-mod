@@ -1,5 +1,5 @@
-// [ui] auto_confirm_instant_warp and the instant_warp_* ship filters: answers the warp-or-jump prompt for the ship,
-// previews that answer on the system card's visit button, and the shortcut that cycles the default.
+// Resolve the warp-or-jump prompt from ship rules, travel time and the configured default.
+// Preview the choice on the system card and let the shortcut cycle the default.
 
 #include "config.h"
 #include "features/features.h"
@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -104,14 +105,17 @@ bool ConsumeWarpChoice(CourseData* course)
 auto SnapshotInstantWarpPolicy()
 {
   const auto& ui = Config::Get().ui;
-  return std::tuple{ui.auto_confirm_instant_warp,
+  return std::tuple{ui.auto_confirm_instant_warp, ui.instant_warp_jump_after,
                     std::pair{ui.instant_warp_always_ask.all, ui.instant_warp_always_ask.names},
                     std::pair{ui.instant_warp_auto_jump.all, ui.instant_warp_auto_jump.names},
                     std::pair{ui.instant_warp_auto_warp.all, ui.instant_warp_auto_warp.names}};
 }
 
-// The action auto-confirm takes for `fleet`: always-ask wins, then auto-jump, then auto-warp, then the default.
-InstantWarpConfirmation ResolveConfirmation(FleetPlayerData* fleet)
+bool LongWarp(float seconds, int threshold)
+{ return threshold > 0 && std::isfinite(seconds) && double(seconds) >= threshold; }
+
+// Resolve explicit rules first. Do not inspect the route or its cost unless the timer can change this answer.
+InstantWarpConfirmation ResolveConfirmation(FleetPlayerData* fleet, auto timed_jump)
 {
   auto source = fleet ? il2cpp::GcHandle::Strong(fleet) : il2cpp::GcHandle{};
   if (!source)
@@ -138,7 +142,11 @@ InstantWarpConfirmation ResolveConfirmation(FleetPlayerData* fleet)
     if (*match)
       return action;
   }
-  return ui.auto_confirm_instant_warp;
+  const auto fallback  = ui.auto_confirm_instant_warp;
+  const auto threshold = ui.instant_warp_jump_after;
+  if (threshold > 0 && fallback != InstantWarpConfirmation::kJump && timed_jump(threshold))
+    return InstantWarpConfirmation::kJump;
+  return fallback;
 }
 
 struct InstantWarpCourseFleet {
@@ -194,7 +202,19 @@ void CoursePromptPopupViewController_AboutToShow_Hook(auto original, CoursePromp
   if (!source.fleet)
     return;
   const auto policy = SnapshotInstantWarpPolicy();
-  const auto action = ResolveConfirmation(source.fleet.Get<FleetPlayerData>());
+  il2cpp::GcHandle jump_button, jump_costs;
+  const auto       action = ResolveConfirmation(source.fleet.Get<FleetPlayerData>(), [&](int threshold) {
+    const auto duration = course.Get<CourseData>()->TryTotalDuration();
+    if (!duration || !LongWarp(duration.value, threshold)
+        || !context.Get<CoursePromptPopupDataContext>()->InWarpRange())
+      return false;
+    jump_button = il2cpp::GcHandle::Strong(widget.Get<CoursePromptPopupWidget>()->instantWarpButtonContext());
+    if (!jump_button || !jump_button.Get<il2cpp::Object>()->Is<GenericButtonContext>()
+        || !jump_button.Get<GenericButtonContext>()->Interactable())
+      return false;
+    jump_costs = il2cpp::GcHandle::Strong(context.Get<CoursePromptPopupDataContext>()->InstantWarpCost());
+    return jump_costs && ResourcesUtilities::CanAfford(jump_costs.Get<ServerManagedReference>());
+  });
   spdlog::debug("[InstantWarp] policy action={}", kInstantWarpNames[std::to_underlying(action)]);
   if (action == InstantWarpConfirmation::kNone)
     return;
@@ -212,6 +232,13 @@ void CoursePromptPopupViewController_AboutToShow_Hook(auto original, CoursePromp
   // all policy/fleet lookups, not before them.
   const auto current_context =
       widget.Get<CoursePromptPopupWidget>()->TryCall<"get_Context", CoursePromptPopupDataContext*>();
+  // Affordability and fleet lookups can disable the same button or change a route in place.
+  if (action == InstantWarpConfirmation::kJump && jump_costs) {
+    const auto duration = course.Get<CourseData>()->TryTotalDuration();
+    if (!duration || !LongWarp(duration.value, std::get<1>(policy))
+        || !jump_button.Get<GenericButtonContext>()->Interactable())
+      return;
+  }
   const auto current_widget  = owner.Get<CoursePromptPopupViewController>()->TryPopupWidget();
   const auto current_course  = context.Get<CoursePromptPopupDataContext>()->TryCourseData();
   const auto current_instant = context.Get<CoursePromptPopupDataContext>()->TryHasInstantWarp();
@@ -223,6 +250,12 @@ void CoursePromptPopupViewController_AboutToShow_Hook(auto original, CoursePromp
     spdlog::debug("[InstantWarp] popup changed during policy resolution; keeping native choice");
     return;
   }
+  // The same popup can be rebound in place during a managed affordability or fleet lookup.
+  if (action == InstantWarpConfirmation::kJump && jump_costs
+      && (jump_costs.Get() != context.Get<CoursePromptPopupDataContext>()->InstantWarpCost()
+          || jump_button.Get() != widget.Get<CoursePromptPopupWidget>()->instantWarpButtonContext()
+          || !context.Get<CoursePromptPopupDataContext>()->InWarpRange()))
+    return;
   spdlog::debug("[InstantWarp] answering the prompt with {}", kInstantWarpNames[std::to_underlying(action)]);
   switch (action) {
     case InstantWarpConfirmation::kWarp:
@@ -332,11 +365,11 @@ void InstantWarpFrame()
     return;
   }
 
-  // Without a default or a jump/warp filter every prompt resolves to "ask"; skip the fleet lookups.
+  // Skip fleet lookups when every prompt resolves to ask.
   const auto& ui    = Config::Get().ui;
   const auto  empty = [](const ShipFilter& filter) { return !filter.all && filter.names.empty(); };
   if (ui.auto_confirm_instant_warp == InstantWarpConfirmation::kNone && empty(ui.instant_warp_auto_jump)
-      && empty(ui.instant_warp_auto_warp)) {
+      && empty(ui.instant_warp_auto_warp) && ui.instant_warp_jump_after <= 0) {
     action_label.Clear();
     return;
   }
@@ -363,7 +396,13 @@ void InstantWarpFrame()
                   fleet.Get<FleetPlayerData>())
             : il2cpp::CallResult<bool>{};
     if (has_instant && has_instant.value) {
-      switch (ResolveConfirmation(fleet.Get<FleetPlayerData>())) {
+      // The native cost and jump button are only available on the ensuing prompt.
+      const auto preview = ResolveConfirmation(fleet.Get<FleetPlayerData>(), [&](int threshold) {
+        auto view = InstantWarpRoot(
+            widget.Get<StarNodeObjectViewerWidget>()->TryCall<"get_CanvasContext", NavigationInteractionUIContext*>());
+        return view && LongWarp(view.Get<NavigationInteractionUIContext>()->TimeToPosition(), threshold);
+      });
+      switch (preview) {
         case InstantWarpConfirmation::kWarp:
           desired = "WARP";
           break;

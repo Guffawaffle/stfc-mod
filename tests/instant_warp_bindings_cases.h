@@ -13,11 +13,14 @@ struct InstantWarpPopupObject {
 struct InstantWarpWidgetObject {
   Il2CppObject  header;
   Il2CppObject* context = nullptr;
+  Il2CppObject* button  = nullptr;
 };
 struct InstantWarpContextObject {
   Il2CppObject  header;
   bool          instant = true;
   Il2CppObject* course  = nullptr;
+  bool          out_of_range = false;
+  Il2CppObject* costs        = nullptr;
 };
 struct InstantWarpTextObject {
   Il2CppObject  header;
@@ -95,6 +98,23 @@ CoursePromptPopupDataContext* InstantWarpContext(CoursePromptPopupWidget* widget
     instant_warp_context_read();
   return context;
 }
+float                 warp_duration  = 0;
+int                   duration_reads = 0;
+bool                  jump_enabled = true, can_afford = true;
+std::function<void()> on_cost_check;
+float                 InstantWarpDuration(Il2CppObject*, const MethodInfo*)
+{
+  ++duration_reads;
+  return warp_duration;
+}
+bool InstantWarpEnabled(Il2CppObject*, const MethodInfo*)
+{ return jump_enabled; }
+bool InstantWarpAffordable(Il2CppObject* costs, const MethodInfo*)
+{
+  if (on_cost_check)
+    on_cost_check();
+  return costs && can_afford;
+}
 void InstantWarpRegular(CoursePromptPopupWidget*, const MethodInfo*)
 { ++instant_warp_regular; }
 void InstantWarpJump(CoursePromptPopupWidget*, const MethodInfo*)
@@ -133,6 +153,16 @@ void InstantWarpNativeCases(std::string_view mode)
   auto& hull_class      = Define("Digit.PrimeServer.Models", "HullSpec", IL2CPP_TYPE_CLASS, &object_class);
   auto& localizer_class = Define("Digit.Client.Localization", "Localizer", IL2CPP_TYPE_CLASS, &object_class);
   auto& fleets_class = Define("Digit.Prime.FleetManagement", "FleetsManager", IL2CPP_TYPE_CLASS, &unity_object_class);
+  auto& button_class    = Define("Digit.Client.UI", "GenericButtonContext", IL2CPP_TYPE_CLASS, &object_class);
+  auto& resources       = Define("", "ResourcesUtilities", IL2CPP_TYPE_CLASS, &object_class);
+  AddField(widget_class, "_instantWarpButtonContext", button_class, offsetof(InstantWarpWidgetObject, button));
+  AddField(context_class, "IsOutOfWarpRange", bool_class, offsetof(InstantWarpContextObject, out_of_range));
+  AddField(context_class, "InstantWarpCost", object_class, offsetof(InstantWarpContextObject, costs));
+  AddMethod(button_class, "get_Interactable", reinterpret_cast<void*>(&InstantWarpEnabled), T(bool_class), {});
+  AddProperty(button_class, "Interactable", button_class.methods.back());
+  AddMethod(resources, "CanAfford", reinterpret_cast<void*>(&InstantWarpAffordable), T(bool_class), {T(object_class)},
+            METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddMethod(warp_course_class, "get_TotalDuration", reinterpret_cast<void*>(&InstantWarpDuration), T(float_class), {});
   AddField(popup_class, "_coursePromptPopupWidget", widget_class, offsetof(InstantWarpPopupObject, widget));
   AddField(context_class, "HasInstantWarp", bool_class, offsetof(InstantWarpContextObject, instant));
   AddField(context_class, "CourseData", warp_course_class, offsetof(InstantWarpContextObject, course));
@@ -175,6 +205,7 @@ void InstantWarpNativeCases(std::string_view mode)
   auto*                    text         = reinterpret_cast<TextLocalizer*>(&label);
   auto&                    ui           = Config::Get().ui;
   const auto               reset_policy = [&] {
+    ui.instant_warp_jump_after   = 0;
     ui.auto_confirm_instant_warp = InstantWarpConfirmation::kJump;
     ui.instant_warp_always_ask   = {};
     ui.instant_warp_auto_jump    = {};
@@ -191,24 +222,24 @@ void InstantWarpNativeCases(std::string_view mode)
     return;
   }
   Require(mode == "instant-warp-native" || mode == "instant-warp-targeting", "unknown instant warp fixture mode");
-  Require(ResolveConfirmation(fleet) == InstantWarpConfirmation::kJump,
-          "valid native ship uses the configured default");
+  const auto resolve = [&] { return ResolveConfirmation(fleet, [](int) { return true; }); };
+  Require(resolve() == InstantWarpConfirmation::kJump, "valid native ship uses the configured default");
   ui.instant_warp_auto_warp.names = {ShipNameWords("Enterprise-D")};
-  Require(ResolveConfirmation(fleet) == InstantWarpConfirmation::kWarp,
+  Require(resolve() == InstantWarpConfirmation::kWarp,
           "localized hull words retain punctuation normalization and suffix matching");
   ui.instant_warp_auto_jump.names = {ShipNameWords("Enterprise-D")};
-  Require(ResolveConfirmation(fleet) == InstantWarpConfirmation::kJump, "jump wins over overlapping warp filter");
+  Require(resolve() == InstantWarpConfirmation::kJump, "jump wins over overlapping warp filter");
   ui.instant_warp_always_ask.names = {ShipNameWords("Enterprise-D")};
-  Require(ResolveConfirmation(fleet) == InstantWarpConfirmation::kNone, "always-ask wins over both automatic filters");
+  Require(resolve() == InstantWarpConfirmation::kNone, "always-ask wins over both automatic filters");
   instant_warp_name = nullptr;
-  Require(ResolveConfirmation(fleet) == InstantWarpConfirmation::kNone,
+  Require(resolve() == InstantWarpConfirmation::kNone,
           "unavailable localization cannot rule out a named always-ask exclusion");
   reset_policy();
-  Require(ResolveConfirmation(fleet) == InstantWarpConfirmation::kJump,
+  Require(resolve() == InstantWarpConfirmation::kJump,
           "default remains usable when no name-dependent policy needs localization");
   ui.instant_warp_auto_jump.all   = true;
   ui.instant_warp_auto_warp.names = {ShipNameWords("Enterprise-D")};
-  Require(ResolveConfirmation(fleet) == InstantWarpConfirmation::kJump,
+  Require(resolve() == InstantWarpConfirmation::kJump,
           "a known wildcard decision does not require irrelevant lower-priority name resolution");
   reset_policy();
   instant_warp_name       = InstantWarpString("U.S.S. Enterprise-D");
@@ -468,6 +499,87 @@ void InstantWarpNativeCases(std::string_view mode)
   instant_warp_set_throws = false;
   Require(!owned.Get() && owned.text.empty() && warp_roots.size() == initial_roots,
           "failed native setter cannot manufacture successful retained label ownership");
+  reset_policy();
+  ui.auto_confirm_instant_warp = InstantWarpConfirmation::kNone;
+  Il2CppObject jump_button{&button_class.klass}, costs{&object_class.klass};
+  widget.button   = &jump_button;
+  context.costs   = &costs;
+  warp_duration   = 60;
+  const int jumps = instant_warp_jump, warps = instant_warp_regular;
+  show();
+  Require(duration_reads == 0 && instant_warp_jump == jumps, "disabled timer never reads the route");
+  Require(reinterpret_cast<CourseData*>(&warp_course)->TryTotalDuration().value == 60,
+          "duration getter reads native seconds");
+  Require(reinterpret_cast<CoursePromptPopupDataContext*>(&context)->InWarpRange(), "prompt range binding");
+  Require(reinterpret_cast<CoursePromptPopupWidget*>(&widget)->instantWarpButtonContext()
+              == reinterpret_cast<GenericButtonContext*>(&jump_button),
+          "prompt button binding");
+  Require(reinterpret_cast<GenericButtonContext*>(&jump_button)->Interactable(), "prompt interactable binding");
+  Require(reinterpret_cast<CoursePromptPopupDataContext*>(&context)->InstantWarpCost()
+              == reinterpret_cast<ServerManagedReference*>(&costs),
+          "prompt costs binding");
+  Require(ResourcesUtilities::CanAfford(reinterpret_cast<ServerManagedReference*>(&costs)),
+          "prompt affordability binding");
+  ui.instant_warp_jump_after = 60;
+  show();
+  Require(instant_warp_jump == jumps + 1, "an affordable jump at the exact boundary answers the prompt");
+  for (auto seconds :
+       {59.99f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+    warp_duration = seconds;
+    show();
+  }
+  warp_duration        = 61;
+  context.out_of_range = true;
+  show();
+  context.out_of_range = false;
+  jump_enabled         = false;
+  show();
+  jump_enabled  = true;
+  context.costs = nullptr;
+  show();
+  context.costs = &costs;
+  can_afford    = false;
+  show();
+  Require(instant_warp_jump == jumps + 1 && instant_warp_regular == warps, "unknown or ineligible travel retains ask");
+  ui.auto_confirm_instant_warp = InstantWarpConfirmation::kWarp;
+  show();
+  Require(instant_warp_regular == warps + 1, "unaffordable jump uses configured warp fallback");
+  can_afford    = true;
+  int button_reads          = 0;
+  instant_warp_context_read = [&] {
+    if (++button_reads == 2)
+      jump_enabled = false;
+  };
+  show();
+  instant_warp_context_read = {};
+  jump_enabled              = true;
+  on_cost_check             = [&] { jump_enabled = false; };
+  show();
+  jump_enabled  = true;
+  on_cost_check = [&] { warp_duration = 2; };
+  show();
+  warp_duration = 61;
+  on_cost_check = [&] { context.costs = nullptr; };
+  show();
+  context.costs = &costs;
+  on_cost_check = [&] { ui.instant_warp_jump_after = 90; };
+  show();
+  on_cost_check              = {};
+  ui.instant_warp_jump_after = 60;
+  Require(instant_warp_jump == jumps + 1 && instant_warp_regular == warps + 1,
+          "stale button, duration, cost or timer leaves native choice");
+  const int reads               = duration_reads;
+  ui.instant_warp_auto_warp.all = true;
+  show();
+  ui.instant_warp_always_ask.all = true;
+  show();
+  Require(duration_reads == reads && instant_warp_regular == warps + 2 && instant_warp_jump == jumps + 1,
+          "explicit warp and always ask both outrank the timer");
+  ui.instant_warp_always_ask = {};
+  ui.instant_warp_auto_warp  = {};
+  show();
+  Require(instant_warp_jump == jumps + 2 && warp_roots.size() == initial_roots,
+          "long affordable trip overrides default warp and releases managed roots");
   std::cout << "Instant-warp production prompt, policy, intent and owned-label adapters passed\n";
 }
 } // namespace

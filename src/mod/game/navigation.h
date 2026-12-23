@@ -433,6 +433,8 @@ struct NavigationSectionManager : unity::Behaviour {
 
 struct NavigationInteractionUIContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Navigation", "NavigationInteractionUIContext">;
+  float TimeToPosition()
+  { return Field<"TimeToPosition", float>(); }
   il2cpp::CallResult<ITreeNode*> TryTreeNode()
   { return planned_warp_binding::Reference<"get_TreeNode", ITreeNode>(this); }
   il2cpp::CallResult<PathFinderResultData*> TryPath()
@@ -565,8 +567,33 @@ struct BookmarksManager : MonoSingleton<BookmarksManager> {
   }
 };
 
+struct ResourcesUtilities {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "", "ResourcesUtilities">;
+  // Pass the native cost list to the one-argument overload.
+  static bool CanAfford(ServerManagedReference* costs)
+  {
+    static const auto* method =
+        il2cpp::detail::MethodCall<bool(ServerManagedReference*)>::Resolve(Class::Raw(), "CanAfford", true);
+    if (!costs || !method || !il2cpp::detail::ExactScalarMatches(method->return_type, IL2CPP_TYPE_BOOLEAN))
+      return false;
+    auto* expected = il2cpp_class_from_type(method->parameters[0]);
+    if (!expected || !il2cpp_class_is_assignable_from(expected, costs->klass))
+      return false;
+    const auto result = il2cpp::detail::TryInvoke<bool>(method, nullptr, costs);
+    return result && result.value;
+  }
+};
+
 struct CoursePromptPopupDataContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Navigation", "CoursePromptPopupDataContext">;
+
+  bool InWarpRange()
+  {
+    static const bool available = Class::HasField<"IsOutOfWarpRange", bool>();
+    return available && !Field<"IsOutOfWarpRange", bool>();
+  }
+  ServerManagedReference* InstantWarpCost()
+  { return Field<"InstantWarpCost", ServerManagedReference*>(); }
 
   bool HasInstantWarp()
   { return Field<"HasInstantWarp", bool>(); }
@@ -587,6 +614,9 @@ struct CoursePromptPopupDataContext : il2cpp::Object {
 
 struct CoursePromptPopupWidget : Widget<CoursePromptPopupDataContext> {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Navigation", "CoursePromptPopupWidget">;
+
+  GenericButtonContext* instantWarpButtonContext()
+  { return Field<"_instantWarpButtonContext", GenericButtonContext*>(); }
 
   void InitiateRegularWarp()
   { Call<"InitiateRegularWarp">(); }

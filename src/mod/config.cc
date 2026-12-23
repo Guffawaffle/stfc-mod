@@ -1291,6 +1291,10 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   u.daily_bulk_claim_factions = ReadFactions(r);
   r.Read("ui", "daily_bulk_claim_toggle_default_on", u.daily_bulk_claim_toggle_default_on);
   r.Choose("ui", "auto_confirm_instant_warp", u.auto_confirm_instant_warp, kInstantWarpConfirmation);
+  // A malformed opt-in must not spend resources. toml++ converts true to the integer 1.
+  r.ReadValid("ui", "instant_warp_jump_after", u.instant_warp_jump_after, [&](int seconds) {
+    return seconds == 0 || (seconds > 0 && r.Node("ui", "instant_warp_jump_after").is_integer());
+  });
   u.instant_warp_auto_jump  = ReadShipFilter(r, "instant_warp_auto_jump");
   u.instant_warp_auto_warp  = ReadShipFilter(r, "instant_warp_auto_warp");
   u.instant_warp_always_ask = ReadShipFilter(r, "instant_warp_always_ask");

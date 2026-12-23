@@ -1169,6 +1169,11 @@ auto_confirm_alliance_contribution = false
 #   "jump" - Automatically choose instant jump
 auto_confirm_instant_warp = "none"
 
+# Automatically jump when a warp takes at least this many seconds. Zero turns the timer off.
+# Ship lists take priority. Shorter trips and unavailable or unaffordable jumps use Instant warp auto-confirm.
+# A jump spends the usual resources. The system card estimates the choice before the game calculates the cost.
+instant_warp_jump_after = 0
+
 # Skip the Excelsior Decloaking Deflector confirmation popup.
 auto_confirm_reveal_ability = false
 

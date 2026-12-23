@@ -415,6 +415,7 @@ public:
     bool                     daily_bulk_claim_toggle_default_on = false;
 
     InstantWarpConfirmation               auto_confirm_instant_warp = InstantWarpConfirmation::kNone;
+    int                                   instant_warp_jump_after   = 0;
     ShipFilter                            instant_warp_auto_jump;
     ShipFilter                            instant_warp_auto_warp;
     ShipFilter                            instant_warp_always_ask;
