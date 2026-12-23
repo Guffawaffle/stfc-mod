@@ -516,9 +516,10 @@ void InstantWarpNativeCases(std::string_view mode)
           "prompt button binding");
   Require(reinterpret_cast<GenericButtonContext*>(&jump_button)->Interactable(), "prompt interactable binding");
   Require(reinterpret_cast<CoursePromptPopupDataContext*>(&context)->InstantWarpCost()
-              == reinterpret_cast<il2cpp::Object*>(&costs),
+              == reinterpret_cast<ServerManagedReference*>(&costs),
           "prompt costs binding");
-  Require(ResourcesUtilities::CanAfford(reinterpret_cast<il2cpp::Object*>(&costs)), "prompt affordability binding");
+  Require(ResourcesUtilities::CanAfford(reinterpret_cast<ServerManagedReference*>(&costs)),
+          "prompt affordability binding");
   ui.instant_warp_jump_after = 60;
   show();
   Require(instant_warp_jump == jumps + 1, "an affordable jump at the exact boundary answers the prompt");
@@ -544,6 +545,20 @@ void InstantWarpNativeCases(std::string_view mode)
   show();
   Require(instant_warp_regular == warps + 1, "unaffordable jump uses configured warp fallback");
   can_afford    = true;
+  int button_reads          = 0;
+  instant_warp_context_read = [&] {
+    if (++button_reads == 2)
+      jump_enabled = false;
+  };
+  show();
+  instant_warp_context_read = {};
+  jump_enabled              = true;
+  on_cost_check             = [&] { jump_enabled = false; };
+  show();
+  jump_enabled  = true;
+  on_cost_check = [&] { warp_duration = 2; };
+  show();
+  warp_duration = 61;
   on_cost_check = [&] { context.costs = nullptr; };
   show();
   context.costs = &costs;
@@ -552,7 +567,7 @@ void InstantWarpNativeCases(std::string_view mode)
   on_cost_check              = {};
   ui.instant_warp_jump_after = 60;
   Require(instant_warp_jump == jumps + 1 && instant_warp_regular == warps + 1,
-          "stale cost or timer leaves native choice");
+          "stale button, duration, cost or timer leaves native choice");
   const int reads               = duration_reads;
   ui.instant_warp_auto_warp.all = true;
   show();

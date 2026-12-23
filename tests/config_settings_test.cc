@@ -2274,6 +2274,21 @@ int main()
   auto* routes = Exact("ui.instant_warp_auto_jump");
   Check(routes && !routes->Read(0).actionable(), "route editor requires the actual installed consumer");
   Enable("InstantWarp");
+  const auto check_timer = [](auto raw, int expected) {
+    toml::table effective;
+    const auto  config =
+        Config::Parse(toml::table{{"ui", toml::table{{"instant_warp_jump_after", raw}}}}, effective, false);
+    Check(config->ui.instant_warp_jump_after == expected
+              && effective["ui"]["instant_warp_jump_after"].value_exact<int64_t>() == expected,
+          "only nonnegative TOML integer seconds can opt into resource spending");
+  };
+  check_timer(true, 0);
+  check_timer(-1, 0);
+  check_timer(1.0, 0);
+  check_timer(int64_t{2147483648}, 0);
+  check_timer(0, 0);
+  check_timer(1, 1);
+  check_timer(60, 60);
   auto* timer = Exact("ui.instant_warp_jump_after");
   Check(timer && Config::Get().ui.instant_warp_jump_after == 0, "time-based jump starts disabled");
   timer->invoke(0);

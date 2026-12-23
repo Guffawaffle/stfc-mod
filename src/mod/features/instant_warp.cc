@@ -1,5 +1,5 @@
-// The ship filters, optional travel time threshold and auto_confirm_instant_warp answer the warp-or-jump prompt,
-// previews that answer on the system card's visit button, and the shortcut that cycles the default.
+// Resolve the warp-or-jump prompt from ship rules, travel time and the configured default.
+// Preview the choice on the system card and let the shortcut cycle the default.
 
 #include "config.h"
 #include "features/features.h"
@@ -213,7 +213,7 @@ void CoursePromptPopupViewController_AboutToShow_Hook(auto original, CoursePromp
         || !jump_button.Get<GenericButtonContext>()->Interactable())
       return false;
     jump_costs = il2cpp::GcHandle::Strong(context.Get<CoursePromptPopupDataContext>()->InstantWarpCost());
-    return jump_costs && ResourcesUtilities::CanAfford(jump_costs.Get<il2cpp::Object>());
+    return jump_costs && ResourcesUtilities::CanAfford(jump_costs.Get<ServerManagedReference>());
   });
   spdlog::debug("[InstantWarp] policy action={}", kInstantWarpNames[std::to_underlying(action)]);
   if (action == InstantWarpConfirmation::kNone)
@@ -232,6 +232,13 @@ void CoursePromptPopupViewController_AboutToShow_Hook(auto original, CoursePromp
   // all policy/fleet lookups, not before them.
   const auto current_context =
       widget.Get<CoursePromptPopupWidget>()->TryCall<"get_Context", CoursePromptPopupDataContext*>();
+  // Affordability and fleet lookups can disable the same button or change a route in place.
+  if (action == InstantWarpConfirmation::kJump && jump_costs) {
+    const auto duration = course.Get<CourseData>()->TryTotalDuration();
+    if (!duration || !LongWarp(duration.value, std::get<1>(policy))
+        || !jump_button.Get<GenericButtonContext>()->Interactable())
+      return;
+  }
   const auto current_widget  = owner.Get<CoursePromptPopupViewController>()->TryPopupWidget();
   const auto current_course  = context.Get<CoursePromptPopupDataContext>()->TryCourseData();
   const auto current_instant = context.Get<CoursePromptPopupDataContext>()->TryHasInstantWarp();

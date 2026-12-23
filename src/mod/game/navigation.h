@@ -570,9 +570,16 @@ struct BookmarksManager : MonoSingleton<BookmarksManager> {
 struct ResourcesUtilities {
   using Class = il2cpp::Class<"Assembly-CSharp", "", "ResourcesUtilities">;
   // Pass the native cost list to the one-argument overload.
-  static bool CanAfford(il2cpp::Object* costs)
+  static bool CanAfford(ServerManagedReference* costs)
   {
-    const auto result = Class::TryCall<"CanAfford", bool(il2cpp::Object*)>(costs);
+    static const auto* method =
+        il2cpp::detail::MethodCall<bool(ServerManagedReference*)>::Resolve(Class::Raw(), "CanAfford", true);
+    if (!costs || !method || !il2cpp::detail::ExactScalarMatches(method->return_type, IL2CPP_TYPE_BOOLEAN))
+      return false;
+    auto* expected = il2cpp_class_from_type(method->parameters[0]);
+    if (!expected || !il2cpp_class_is_assignable_from(expected, costs->klass))
+      return false;
+    const auto result = il2cpp::detail::TryInvoke<bool>(method, nullptr, costs);
     return result && result.value;
   }
 };
@@ -585,8 +592,8 @@ struct CoursePromptPopupDataContext : il2cpp::Object {
     static const bool available = Class::HasField<"IsOutOfWarpRange", bool>();
     return available && !Field<"IsOutOfWarpRange", bool>();
   }
-  il2cpp::Object* InstantWarpCost()
-  { return Field<"InstantWarpCost", il2cpp::Object*>(); }
+  ServerManagedReference* InstantWarpCost()
+  { return Field<"InstantWarpCost", ServerManagedReference*>(); }
 
   bool HasInstantWarp()
   { return Field<"HasInstantWarp", bool>(); }
