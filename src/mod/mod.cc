@@ -6,6 +6,7 @@
 #include "arena_login.h"
 #include "config.h"
 #include "features/features.h"
+#include "features/notifications.h"
 #include "file.h"
 #include "frame.h"
 #include "frame_callbacks.h"
@@ -312,8 +313,10 @@ constexpr const Feature* kFeatures[] = {
     &kNativeSettingsTextEntry,
     &kNativeSettingsPages,
     &kNativeSettingsSearch,
+    &kStreamerSystem,
     &kStreamerAccountPrivacy,
     &kStreamerSelfProfile,
+    &kStreamerBookmarks,
     &kStreamerChatPrivacy,
     // shop.cc
     &kGiftsAutoOpen,
@@ -436,6 +439,10 @@ void BeginReload(const char* source, const AppReloadArgs* args = nullptr) noexce
       spdlog::info("[Reload] session {} starting at {}; suspending mod frame work", reload_generation, source);
     });
   }
+#if __APPLE__
+  // This also covers fleet alerts when generic toast hooks are disabled.
+  mac_banners::Invalidate();
+#endif
   arena_login::BeginReload(reload_generation, args);
   // Both teardown stages can run; discard anything a native callback observed between them too. The callbacks
   // only forget native custody and pending work, never invoke the managers the game is about to tear down.

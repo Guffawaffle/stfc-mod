@@ -812,8 +812,8 @@ int main()
         "Streamer Mode defaults off and requires an available native adapter");
   const auto& pages        = catalog.RegisteredPages();
   const auto  privacy_page = std::ranges::find(pages, "community_mod.streamer", &PageCatalog::Page::id);
-  Check(privacy_page != pages.end() && privacy_page->ControlRows() == 8,
-        "Streamer Mode has one master, six independent personal-info choices and compact ship labels");
+  Check(privacy_page != pages.end() && privacy_page->ControlRows() == 10,
+        "Streamer Mode has one master, eight independent privacy choices and compact ship labels");
   auto* streamer_player_id  = Find<BooleanSetting>(catalog, "ui.streamer_hide_player_id");
   auto* streamer_account_id = Find<BooleanSetting>(catalog, "ui.streamer_hide_account_id");
   struct PrivacyControl {
@@ -826,6 +826,8 @@ int main()
       {"ui.streamer_hide_account_id", "Hide my account identifier", true},
       {"ui.streamer_hide_my_name", "Hide my name", true},
       {"ui.streamer_hide_my_alliance", "Hide my alliance", true},
+      {"ui.streamer_hide_system", "Hide my system", false},
+      {"ui.streamer_hide_bookmarks", "Hide chat bookmark names", false},
       {"ui.streamer_hide_chat_sender_names", "Hide chat sender names", false},
       {"ui.streamer_hide_chat_alliances", "Hide chat alliance tags", false},
   };
@@ -2286,7 +2288,7 @@ int main()
   banners->invoke(0);
   Config::Get().ui.disabled_banner_types.clear();
   Check(!editor->commit("Defeat"), "newer external banner state invalidates a draft");
-#if _WIN32
+#if _WIN32 || __APPLE__
   auto* forwarding = Exact("ui.notify_banner_types");
   Check(forwarding && forwarding != banners, "desktop allowlist has its own canonical model");
   forwarding->invoke(0);

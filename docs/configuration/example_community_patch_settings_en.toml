@@ -970,6 +970,10 @@ streamer_hide_account_id = true
 streamer_hide_my_name = true
 # Hide your Player Profile alliance name, tag and emblem, and your own chat alliance tags.
 streamer_hide_my_alliance = true
+# Hide the system name and level in the navigation HUD. Coordinates and other screens remain visible.
+streamer_hide_system = false
+# Hide names in chat bookmark links. This does not hide coordinates or ordinary messages.
+streamer_hide_bookmarks = false
 # Hide sender names in supported chat views. Chat remains readable.
 streamer_hide_chat_sender_names = false
 # Hide chat alliance tags independently of sender names.
@@ -1173,7 +1177,7 @@ instant_warp_auto_warp = ""
 # Specifies types of banners you don't want to see (comma separated)
 disabled_banner_types = ""
 
-# Specifies banner types that should trigger notifications (comma separated)
+# Desktop banner notifications on Windows and macOS. Use comma-separated banner names or All.
 notify_banner_types = ""
 
 # Subgroup: Chat

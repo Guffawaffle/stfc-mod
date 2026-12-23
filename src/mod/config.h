@@ -351,6 +351,8 @@ public:
     bool streamer_hide_account_id            = true;
     bool streamer_hide_my_name               = true;
     bool streamer_hide_my_alliance           = true;
+    bool streamer_hide_system                = false;
+    bool streamer_hide_bookmarks             = false;
     bool streamer_hide_chat_sender_names     = false;
     bool streamer_hide_chat_alliances        = false;
     bool streamer_compact_player_ship_labels = false;

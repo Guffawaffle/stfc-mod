@@ -1,5 +1,6 @@
-// Streamer Mode: protect the standalone native Player ID display.
+// Streamer Mode protects the standalone native Player ID display and the navigation HUD system labels.
 #include "features/features.h"
+#include "features/navigation_hud.h"
 #include "features/streamer_mode.h"
 #include "features/streamer_surface_cover.h"
 #include "frame.h"
@@ -176,3 +177,79 @@ bool streamer_mode::StandaloneIdDegraded()
 
 const Feature kStreamerAccountPrivacy{"StreamerAccountPrivacy", &Config::Patches::streamermodehooks,
                                       InstallStreamerAccountPrivacy, StreamerAccountPrivacyFrame};
+
+namespace
+{
+// The HUD may own several labels for the same system. Keep their localized strings
+// and navigation data native so changing systems or turning the mask off is reversible.
+struct SystemPrivacy {
+  il2cpp::GcHandle             owner;
+  streamer_mode::SurfaceCovers covers;
+  bool                         hidden = false;
+};
+
+SystemPrivacy& SystemLabels()
+{
+  static auto* labels = new SystemPrivacy;
+  return *labels;
+}
+
+bool HideSystemLabels()
+{
+  const auto& ui = Config::Get().ui;
+  return ui.streamer_mode && ui.streamer_hide_system;
+}
+
+void ApplySystemLabels(FactionInformation* owner, bool hide)
+{
+  auto&                           labels = SystemLabels();
+  std::vector<il2cpp::GcHandle>   roots;
+  std::vector<unity::GameObject*> objects;
+  if (hide && owner) {
+    auto names = il2cpp::GcHandle::Strong(owner->systemName());
+    for (auto* name : il2cpp::Items(names.Get<il2cpp::List<unity::Component*>>())) {
+      roots.push_back(navigation_hud::SystemNameObject(name));
+      if (auto* object = roots.back().Get<unity::GameObject>())
+        objects.push_back(object);
+    }
+    if (objects.empty())
+      return;
+  }
+  if (labels.covers.Apply(objects))
+    labels.hidden = hide && owner;
+}
+
+void SetSystemNameContext_Hook(auto original, FactionInformation* self, LocaleTextContext* context,
+                               il2cpp::ArrayObject* parameters)
+{
+  original(self, context, parameters);
+  auto& labels = SystemLabels();
+  labels.owner = il2cpp::GcHandle::Weak(self);
+  if (HideSystemLabels() || labels.hidden)
+    ApplySystemLabels(self, HideSystemLabels());
+}
+
+void StreamerSystemFrame()
+{
+  auto&      labels = SystemLabels();
+  const bool hide   = HideSystemLabels();
+  if (labels.hidden == hide)
+    return;
+  auto* owner = labels.owner.Get<FactionInformation>();
+  if (!owner && hide)
+    return;
+  ApplySystemLabels(owner, hide);
+}
+
+bool InstallStreamerSystem()
+{
+  il2cpp::HookSet hooks("StreamerSystem");
+  IL2CPP_STAGE(
+      hooks, FactionInformation::Class::Method<void(LocaleTextContext*, il2cpp::ArrayObject*)>("SetSystemNameContext"),
+      SetSystemNameContext_Hook);
+  return hooks.Commit();
+}
+} // namespace
+
+const Feature kStreamerSystem{"StreamerSystem", &Config::Patches::streamermodehooks, InstallStreamerSystem,
+                              StreamerSystemFrame};

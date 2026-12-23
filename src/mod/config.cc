@@ -2,6 +2,7 @@
 // file, and reloading when the file changes.
 
 #include "config.h"
+#include "features/notifications.h"
 
 #include "config_filters.h"
 #include "config_save.h"
@@ -877,6 +878,13 @@ void Config::Activate(std::unique_ptr<Config> next)
     ResetQueueRecoveryTracking();
   if (current_config && current_config->diagnostics.cargo != next->diagnostics.cargo)
     ResetCargoDiagnostics();
+#if __APPLE__
+  if (current_config
+      && (current_config->ui.notify_banner_types != next->ui.notify_banner_types
+          || current_config->ui.notify_incoming_player_attack != next->ui.notify_incoming_player_attack
+          || current_config->ui.notify_fleet_events != next->ui.notify_fleet_events))
+    mac_banners::Invalidate();
+#endif
   current_config = std::move(next);
   hook_activity::monitor.Enable(current_config->diagnostics.hook_activity);
   ++activation_generation;
@@ -1197,6 +1205,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   // The old chat switch hid names and alliance tags together. Each new choice inherits that protection
   // independently until explicitly overridden; new configs can select either without coupling them again.
   const auto old_chat = r.Node("ui", "streamer_hide_chat_names") ? "streamer_hide_chat_names" : "streamer_hide_chat";
+  r.Read("ui", "streamer_hide_system", u.streamer_hide_system);
+  r.Read("ui", "streamer_hide_bookmarks", u.streamer_hide_bookmarks);
   r.ReadRenamed("ui", "streamer_hide_chat_sender_names", old_chat, u.streamer_hide_chat_sender_names);
   r.ReadRenamed("ui", "streamer_hide_chat_alliances", old_chat, u.streamer_hide_chat_alliances);
   r.Read("ui", "streamer_compact_player_ship_labels", u.streamer_compact_player_ship_labels);

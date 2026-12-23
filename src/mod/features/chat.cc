@@ -7,6 +7,7 @@
 // [audio] alert_private_message plays a cue for new, unmuted incoming direct messages.
 
 #include "config.h"
+#include "features/bookmark_privacy.h"
 #include "features/chat_startup.h"
 #include "features/features.h"
 #include "features/notification_audio.h"
@@ -17,6 +18,7 @@
 #include "shortcuts.h"
 
 #include "game/chat.h"
+#include "game/navigation.h"
 #include "game/ui.h"
 
 #include <il2cpp/hook.h>
@@ -48,8 +50,10 @@ void ChatService_HandleMessageReceived_Hook(auto original, ChatService* _this, C
 {
   const auto epoch = private_message_inbox.Epoch();
   auto       owner = il2cpp::GcHandle::Strong(message);
+  // Capture the receiving service before native dispatch can swap accounts.
+  auto account = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(_this->CachedLocalUserId()));
   original(_this, message);
-  if (!owner)
+  if (!owner || !account)
     return;
   // The native postprocessor populates the sender profile used by IsMuted. History loading and local-send
   // echoes have separate paths; this method is registered directly with the realtime receive event.
@@ -65,7 +69,8 @@ void ChatService_HandleMessageReceived_Hook(auto original, ChatService* _this, C
   if (!muted || !sender_owner || !id_owner)
     return;
   private_message_inbox.Push(epoch, {il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(id_owner.Get())),
-                                     il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(sender_owner.Get())), muted.value});
+                                     il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(sender_owner.Get())),
+                                     il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(account.Get())), muted.value});
 }
 
 void PrivateMessageAudioFrame()
@@ -785,6 +790,95 @@ std::shared_ptr<StreamerChatView> ObserveStreamerChatName(il2cpp::Object* owner,
   return view;
 }
 
+struct BookmarkText {
+  il2cpp::GcHandle message;
+  std::string      original, masked;
+};
+auto& bookmark_texts   = *new std::vector<BookmarkText>;
+bool  bookmarks_hidden = false;
+bool  bookmarks_dirty  = false;
+
+bool HideBookmarkNames()
+{
+  const auto& ui = Config::Get().ui;
+  return ui.streamer_mode && ui.streamer_hide_bookmarks;
+}
+
+void BeautifyBookmarkMessage_Hook(auto original, BookmarkMessage* message, Il2CppString* raw)
+{
+  original(message, raw);
+  if (!message || !StreamerChatOnGameThread())
+    return;
+  auto text   = il2cpp::ToUtf8(message->BeautifiedText());
+  auto masked = streamer_mode::MaskBookmark(text, il2cpp::ToUtf8(message->Name()));
+  std::erase_if(bookmark_texts,
+                [message](const auto& entry) { return !entry.message.Get() || entry.message.Get() == message; });
+  if (text == masked)
+    return;
+  auto weak = il2cpp::GcHandle::Weak(message);
+  if (!weak)
+    return;
+  bookmark_texts.push_back({std::move(weak), std::move(text), masked});
+  const bool hide = HideBookmarkNames();
+  if (hide)
+    message->SetBeautifiedText(il2cpp::NewString(masked));
+  // A link can be formatted between two changes to the privacy settings.
+  bookmarks_dirty |= hide != bookmarks_hidden;
+}
+
+void StreamerBookmarkFrame()
+{
+  const bool hide = HideBookmarkNames();
+  if ((!bookmarks_dirty && hide == bookmarks_hidden) || !StreamerChatOnGameThread())
+    return;
+  bookmarks_hidden = hide;
+  bookmarks_dirty  = false;
+  bool changed     = false;
+  std::erase_if(bookmark_texts, [](const auto& entry) { return !entry.message.Get(); });
+  for (const auto& entry : bookmark_texts) {
+    auto* message = entry.message.Get<BookmarkMessage>();
+    if (!message)
+      continue;
+    const auto current = il2cpp::ToUtf8(message->BeautifiedText());
+    if (current == (hide ? entry.original : entry.masked)) {
+      message->SetBeautifiedText(il2cpp::NewString(hide ? entry.masked : entry.original));
+      changed = true;
+    }
+  }
+  if (!changed)
+    return;
+
+  // Reuse the already hooked row bindings. A native refresh can rebind other rows.
+  const auto views = StreamerChat().views;
+  for (const auto& view : views) {
+    if (view->kind != StreamerChatViewKind::Message || view->updating)
+      continue;
+    auto* widget = view->owner.Get<ChatMessageWidget>();
+    if (!unity::Alive(widget))
+      continue;
+    const auto message = widget->TryMessage();
+    if (message && message.value) {
+      widget->TryCall<"SetWidgetData", void()>();
+      ObserveStreamerChatName(widget, StreamerChatViewKind::Message);
+    }
+  }
+}
+
+void ResetStreamerBookmarks()
+{
+  bookmark_texts.clear();
+  bookmarks_hidden = false;
+  bookmarks_dirty  = false;
+}
+
+bool InstallStreamerBookmarks()
+{
+  il2cpp::HookSet hooks("StreamerBookmarks");
+  IL2CPP_STAGE(hooks, BookmarkUtils::Class::Method<void(BookmarkMessage*, Il2CppString*)>("BeautifyBookmarkMessage"),
+               BeautifyBookmarkMessage_Hook);
+  return hooks.Commit();
+}
+
 void StreamerChatFrame()
 {
   auto&      state  = StreamerChat();
@@ -1246,3 +1340,6 @@ bool PrivateMessageAudioAvailable()
     return feature.name && std::string_view(feature.name) == "PrivateMessageAudio" && feature.frame_ready;
   });
 }
+
+const Feature kStreamerBookmarks{"StreamerBookmarks",   &Config::Patches::streamermodehooks, InstallStreamerBookmarks,
+                                 StreamerBookmarkFrame, InstallRequirement::kOptional,       ResetStreamerBookmarks};

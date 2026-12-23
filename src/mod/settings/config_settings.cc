@@ -10,6 +10,7 @@
 #include "features/galaxy.h"
 #include "features/navigation_orbit.h"
 #include "features/notification_audio.h"
+#include "features/notifications.h"
 #include "features/streamer_mode.h"
 #include "frame.h"
 #include "game/notifications.h"
@@ -697,7 +698,13 @@ void RegisterConfigSettings(PageCatalog& catalog)
     catalog.AddPage(std::string("community_mod.") + id, label, root);
   catalog.AddPage("community_mod.notifications.hidden", "Hidden Banners", "community_mod.notifications");
 #if _WIN32
-  catalog.AddPage("community_mod.notifications.windows", "Windows Notifications", "community_mod.notifications");
+  constexpr auto desktop_page = "community_mod.notifications.windows";
+  catalog.AddPage(desktop_page, "Windows Notifications", "community_mod.notifications");
+#elif __APPLE__
+  constexpr auto desktop_page = "community_mod.notifications.macos";
+  catalog.AddPage(desktop_page, "macOS Notifications", "community_mod.notifications");
+#else
+  constexpr auto desktop_page = "";
 #endif
   catalog.AddPage("community_mod.audio", "Audio Alerts", "community_mod.notifications");
 
@@ -841,8 +848,13 @@ void RegisterConfigSettings(PageCatalog& catalog)
   const Available my_alliance_privacy = [] {
     return streamer_mode::SelfProfileAvailable() || streamer_mode::ChatAlliancesAvailable();
   };
-  const Available streamer = [player_id_privacy, my_name_privacy, my_alliance_privacy] {
-    return player_id_privacy() || my_name_privacy() || my_alliance_privacy()
+  const auto      location_privacy = Owner("StreamerSystem", true);
+  const Available bookmark_privacy = [] {
+    return Installed("StreamerBookmarks", true) && Installed("StreamerChatPrivacy", true);
+  };
+  const Available streamer = [player_id_privacy, my_name_privacy, my_alliance_privacy, location_privacy,
+                              bookmark_privacy] {
+    return location_privacy() || bookmark_privacy() || player_id_privacy() || my_name_privacy() || my_alliance_privacy()
            || streamer_mode::CompactPlayerShipLabelsAvailable();
   };
   catalog.SetSummary("community_mod.streamer", [] {
@@ -861,6 +873,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
         || (ui.streamer_hide_my_alliance
             && (!streamer_mode::SelfProfileAvailable() || streamer_mode::SelfProfileDegraded()
                 || !streamer_mode::ChatAlliancesAvailable() || streamer_mode::ChatAlliancesDegraded()))
+        || (ui.streamer_hide_system && !Installed("StreamerSystem", true))
+        || (ui.streamer_hide_bookmarks
+            && (!Installed("StreamerBookmarks", true) || !Installed("StreamerChatPrivacy", true)))
         || (ui.streamer_hide_chat_sender_names
             && (!streamer_mode::ChatNamesAvailable() || streamer_mode::ChatNamesDegraded()))
         || (ui.streamer_hide_chat_alliances
@@ -884,6 +899,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
           "Hide your Player Profile name and your chat sender names. Other players' chat names can stay visible.");
   privacy("streamer_hide_my_alliance", "Hide my alliance", ACCESS(ui, streamer_hide_my_alliance), my_alliance_privacy,
           "Hide your alliance name, tag and emblem on your Player Profile, and your alliance tags in chat.");
+  privacy("streamer_hide_system", "Hide my system", ACCESS(ui, streamer_hide_system), location_privacy,
+          "Hide the system name and level on the navigation HUD. Other screens and coordinates remain visible.");
+  privacy("streamer_hide_bookmarks", "Hide chat bookmark names", ACCESS(ui, streamer_hide_bookmarks), bookmark_privacy,
+          "Mask names in shared chat bookmarks. Coordinates, links and ordinary chat text remain available.");
   privacy("streamer_hide_chat_sender_names", "Hide chat sender names", ACCESS(ui, streamer_hide_chat_sender_names),
           streamer_mode::ChatNamesAvailable, "Hide sender names in supported chat views. Chat remains readable.");
   privacy("streamer_hide_chat_alliances", "Hide chat alliance tags", ACCESS(ui, streamer_hide_chat_alliances),
@@ -1718,10 +1737,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
     });
   }
   for (const bool notify : {false, true}) {
-#if !_WIN32
-    if (notify)
-      continue; // Preserve the source control's platform scope.
-#endif
+    if (notify && !*desktop_page)
+      continue;
     auto setting = Keep<ValueSetting<std::string>>(MakeConfigDefinition<std::string>(
         "ui", notify ? "notify_banner_types" : "disabled_banner_types",
         notify ? "Banners allowed to notify" : "Hidden banner types", "",
@@ -1733,13 +1750,17 @@ void RegisterConfigSettings(PageCatalog& catalog)
           std::vector<int> types;
           if (!ParseBannerFilter(text, types))
             return false;
+#if __APPLE__
+          if (notify && Config::Get().ui.notify_banner_types != types)
+            mac_banners::Invalidate();
+#endif
           (notify ? Config::Get().ui.notify_banner_types : Config::Get().ui.disabled_banner_types) = std::move(types);
           return true;
         },
         Owner("Toasts"), Timing::Live,
         "Comma-separated banner names from the English example configuration, or All. Unknown names are rejected. "
         "Hiding a banner does not independently disable sound or desktop notifications."));
-    const auto page = notify ? "community_mod.notifications.windows" : "community_mod.notifications.hidden";
+    const auto page = notify ? desktop_page : "community_mod.notifications.hidden";
     ExactText(catalog, page, setting, [](std::string_view text) -> std::optional<std::string> {
       std::vector<int> types;
       return ParseBannerFilter(text, types) ? std::optional{FormatBannerFilter(types)} : std::nullopt;
