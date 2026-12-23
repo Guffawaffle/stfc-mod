@@ -181,7 +181,7 @@ arena_retry_once = false
 # Capture cargo amounts, capacity and full cargo indicators.
 cargo = false
 # Record event group summaries, milestone rewards and incoming event score updates.
-# With the tracker enabled, also log Events visits and checks of followed alliance milestones and solo leaderboards.
+# With the tracker enabled, also log Events visits and checks of followed alliance milestones and leaderboards.
 event_milestones = false
 # Log scoring end, schedule expiry and the selected countdown for followed milestone events, including ticketed events.
 event_timers = false
@@ -1055,12 +1055,13 @@ show_event_bucket_summaries = true
 # You can also follow a completed task to track it when it returns.
 # Saved picks load from game data after the HUD settles. Open the relevant tab if a pick is missing.
 # The tracker uses the HUD scale in System, Galaxy, the station interior and exterior, and Haven.
-# Normal game updates refresh alliance milestone progress and can supply the gap to #1 on solo leaderboards.
+# SLB and XSLB track your score. ALB and XALB track your alliance. X denotes a cross-server board.
+# Normal game updates refresh alliance milestone progress and can supply the gap to #1 on leaderboards.
 # The gap uses the last known leader score and may lag. Opening the standings can refresh it.
 # The tracker never requests score updates on its own.
 # Compact, Detailed, Grouped and Cards show the scoring countdown until scoring ends, then Ready to Claim without a timer.
 # Slim always hides the countdown on ready rows.
-# Alt-click a HUD row (Option-click on Mac) to open an active milestone event, solo leaderboard,
+# Alt-click a HUD row (Option-click on Mac) to open an active milestone event, leaderboard,
 # Season Pass task or Daily Goal.
 # Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description.
 show_event_tracker = false
@@ -1098,7 +1099,7 @@ event_tracker_labels = "text"
 # Try these options in Mod Settings > Claims & Confirmations > Tracker appearance > Preview > Progress.
 event_tracker_pips = "equal"
 
-# In Cards and PhD, Progress sets both values together for Daily Goals, Alliance Tournament tasks and solo leaderboards.
+# In Cards and PhD, Progress sets both values together for Daily Goals, Alliance Tournament tasks and leaderboards.
 # Choose "bar" for a progress bar or "count" for task fractions and leaderboard numbers without a bar.
 # If the two values differ, each task keeps its own mode and leaderboards use "bar".
 event_tracker_daily_progress = "bar"

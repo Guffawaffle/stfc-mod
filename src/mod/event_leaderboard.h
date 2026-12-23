@@ -5,13 +5,53 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
-namespace solo_leaderboard
+namespace event_leaderboard
 {
+enum class Kind { Solo, Alliance, CrossSolo, CrossAlliance };
+
+// Alliance member contributions share the event ID but have their own ranking and scores.
+enum class RankingFetchType : int32_t { Unknown = 0, TopPlayers = 1, PeerPlayers = 2, AllianceMembers = 3 };
+
+constexpr bool IsStandings(RankingFetchType source)
+{ return source == RankingFetchType::TopPlayers || source == RankingFetchType::PeerPlayers; }
+
+constexpr std::optional<Kind> Classify(bool solo, bool alliance, bool cross_server)
+{
+  if (solo == alliance)
+    return {};
+  if (solo)
+    return cross_server ? Kind::CrossSolo : Kind::Solo;
+  return cross_server ? Kind::CrossAlliance : Kind::Alliance;
+}
+
+constexpr bool Solo(Kind kind)
+{ return kind == Kind::Solo || kind == Kind::CrossSolo; }
+
+constexpr std::string_view Tag(Kind kind)
+{
+  switch (kind) {
+    case Kind::Solo:
+      return "SLB";
+    case Kind::Alliance:
+      return "ALB";
+    case Kind::CrossSolo:
+      return "XSLB";
+    case Kind::CrossAlliance:
+      return "XALB";
+  }
+  return {};
+}
+
+constexpr bool IsBoard(std::string_view type)
+{ return type == "SLB" || type == "ALB" || type == "XSLB" || type == "XALB"; }
+
 struct Placement {
   std::optional<int32_t> position{};
   std::optional<int64_t> score{};
   std::optional<int64_t> gap{}; // Zero means a tie with the leader.
+  Kind                   kind = Kind::Solo; // Keep cached comparisons scoped to the board that supplied them.
   bool                   operator==(const Placement&) const = default;
 };
 
@@ -95,4 +135,4 @@ inline std::string Progress(const Placement& placement)
     text += *placement.gap == 0 ? " · Tied with #1" : " · " + Grouped(*placement.gap) + " to #1";
   return text;
 }
-} // namespace solo_leaderboard
+} // namespace event_leaderboard

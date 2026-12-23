@@ -221,6 +221,12 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
         const run = b.addRunArtifact(exe);
         b.step("test-game-data", "Run shared game data observation tests").dependOn(&run.step);
     }
+    inline for (.{ "event_follow", "event_leaderboard", "event_refresh" }) |fixture| {
+        const module = ctx.createModule(true);
+        module.addIncludePath(b.path("src/mod"));
+        module.addCSourceFile(.{ .file = b.path(b.fmt("tests/{s}_test.cc", .{fixture})), .flags = ctx.cxxFlags("c++23", &.{"-UNDEBUG"}) });
+        addFixture(ctx, build_tests, test_mod, b.fmt("{s}-tests", .{fixture}), module);
+    }
     inline for (.{ "officer_preset_order", "hud_visibility", "toast_parameters", "planned_system_warp", "galaxy_policy", "galaxy_selection_pins", "galaxy_selection_policy" }) |fixture| {
         const module = ctx.createModule(true);
         module.addIncludePath(b.path("src/mod"));

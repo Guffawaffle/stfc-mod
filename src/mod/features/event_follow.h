@@ -1,8 +1,8 @@
 #pragma once
 
 #include "event_follow_sources.h"
+#include "event_leaderboard.h"
 #include "event_milestones.h"
-#include "solo_leaderboard.h"
 
 #include <algorithm>
 #include <chrono>
@@ -69,7 +69,7 @@ inline std::string_view TrackLabel(Track track, bool solo)
     case Track::Progression:
       return "TRACK";
     case Track::Leaderboard:
-      return "SLB";
+      return solo ? "SLB" : "ALB";
     case Track::Milestones:
       return solo ? "SMS" : "AMS";
     default:
@@ -79,11 +79,11 @@ inline std::string_view TrackLabel(Track track, bool solo)
 
 inline std::string_view DisplayTitle(std::string_view title, std::string_view type)
 {
-  if (type != "SMS" && type != "AMS" && type != "SLB")
+  if (type != "SMS" && type != "AMS" && !event_leaderboard::IsBoard(type))
     return title;
-  const std::string_view suffix = type == "SMS" ? " - SMS" : type == "SLB" ? " - SLB" : " - AMS";
-  if (title.size() > suffix.size() && title.ends_with(suffix))
-    title.remove_suffix(suffix.size());
+  if (title.size() > type.size() + 3 && title.ends_with(type)
+      && title.substr(0, title.size() - type.size()).ends_with(" - "))
+    title.remove_suffix(type.size() + 3);
   return title;
 }
 
@@ -123,7 +123,7 @@ struct MapRow {
   int64_t                          details_id = 0; // Signed native EventId for this row's shortcuts. Never persisted.
   int64_t                          milestone_span = 0;
   event_milestones::Spans          milestone_spans{};
-  std::optional<solo_leaderboard::Placement> placement{};
+  std::optional<event_leaderboard::Placement> placement{};
   bool                             operator==(const MapRow&) const = default;
 };
 
@@ -208,9 +208,9 @@ struct Round {
            || (incoming.reached == row.reached && incoming.points_to_next > row.points_to_next);
   }
 
-  // Rank and leader can move at a fixed personal score. Only a direct complete
+  // Rank and leader can move at a fixed score. Only a direct complete
   // read can replace an existing placement in that case.
-  bool KeepPlacement(const solo_leaderboard::Placement& incoming, bool snapshot) const
+  bool KeepPlacement(const event_leaderboard::Placement& incoming, bool snapshot) const
   {
     if (!row.placement)
       return false;
@@ -228,7 +228,7 @@ struct Round {
   // Scores from other players can change without a local score notification.
   bool WatchesOtherScores(Clock::time_point now) const
   {
-    return (row.type == "AMS" || row.type == "SLB") && row.details_id && row.scoring_deadline
+    return (row.type == "AMS" || event_leaderboard::IsBoard(row.type)) && row.details_id && row.scoring_deadline
            && *row.scoring_deadline > now && expires > now && row.reward != FinalReward::Claimed;
   }
 
@@ -514,13 +514,13 @@ struct HudRow : MapRow {
   auto GroupOrder() const
   {
     // A native deadline is shared across observations. Two rounded countdowns can look identical for an hour.
-    const auto rank = group_type == "BP"       ? 0
-                      : group_type == "PASS"   ? 1
-                      : group_type == "SMS"    ? 2
-                      : group_type == "AMS"    ? 3
-                      : group_type == "SLB"    ? 4
-                      : group_type == "TICKET" ? 5
-                                               : 6;
+    const auto rank = group_type == "BP"                       ? 0
+                      : group_type == "PASS"                   ? 1
+                      : group_type == "SMS"                    ? 2
+                      : group_type == "AMS"                    ? 3
+                      : event_leaderboard::IsBoard(group_type) ? 4
+                      : group_type == "TICKET"                 ? 5
+                                                               : 6;
     return std::tuple{group_end == 0, group_end, rank, group_type};
   }
 
@@ -547,8 +547,8 @@ struct HudRow : MapRow {
       return action != RowAction::None && details_id != 0 && details_id != -1
              && (!scoring_deadline || *scoring_deadline > now);
     if (action == RowAction::Open)
-      return details_id != 0 && (type == "SMS" || type == "AMS" || type == "BP" || type == "SLB") && scoring_deadline
-             && *scoring_deadline > now;
+      return details_id != 0 && (type == "SMS" || type == "AMS" || type == "BP" || event_leaderboard::IsBoard(type))
+             && scoring_deadline && *scoring_deadline > now;
     return action == RowAction::Scoring;
   }
 };
@@ -614,15 +614,15 @@ struct MapView {
   // A standings response supersedes the passive gap until the event changes or ends.
   struct Comparison {
     int64_t                     start, end, details_id;
-    solo_leaderboard::Placement placement;
-    solo_leaderboard::Gaps      gaps;
+    event_leaderboard::Placement placement;
+    event_leaderboard::Gaps      gaps;
     Clock::time_point           until;
 
     bool SameRound(int64_t first, int64_t last, int64_t native_id) const
     { return start == first && end == last && details_id == native_id; }
 
     bool Matches(int64_t first, int64_t last, int64_t native_id,
-                 const std::optional<solo_leaderboard::Placement>& local, Clock::time_point now) const
+                 const std::optional<event_leaderboard::Placement>& local, Clock::time_point now) const
     { return until > now && SameRound(first, last, native_id) && placement == local; }
   };
   std::unordered_map<std::string, Comparison> comparisons;
@@ -653,7 +653,7 @@ struct MapView {
   }
 
   void ObserveStandings(const std::string& id, int64_t start, int64_t end, int64_t details_id,
-                        solo_leaderboard::Placement placement, solo_leaderboard::Gaps gaps, Clock::time_point now,
+                        event_leaderboard::Placement placement, event_leaderboard::Gaps gaps, Clock::time_point now,
                         Clock::time_point expires)
   {
     ExpireComparisons(now);
@@ -677,8 +677,8 @@ struct MapView {
   }
 
   // The drawer and diagnostics must see the same verified override as the HUD without evicting it.
-  solo_leaderboard::Placement DisplayPlacement(const std::string& id, int64_t start, int64_t end, int64_t details_id,
-                                               solo_leaderboard::Placement local, Clock::time_point now) const
+  event_leaderboard::Placement DisplayPlacement(const std::string& id, int64_t start, int64_t end, int64_t details_id,
+                                                event_leaderboard::Placement local, Clock::time_point now) const
   {
     const auto it = comparisons.find(id);
     if (it != comparisons.end() && it->second.Matches(start, end, details_id, local, now))
@@ -725,7 +725,7 @@ struct MapView {
       if (comparison) {
         auto& place          = *rows.back().placement;
         place.gap            = comparison->gaps.leader;
-        rows.back().progress = solo_leaderboard::Progress(place);
+        rows.back().progress = event_leaderboard::Progress(place);
         next_change          = std::min(next_change, comparison->until);
       }
       if (filter.grouped) {
@@ -778,10 +778,10 @@ struct Item {
   Deadlines                             deadlines{};
   bool                                  remove_only = false;
   int64_t                               details_id  = 0;
-  std::optional<solo_leaderboard::Placement> placement{};
+  std::optional<event_leaderboard::Placement> placement{};
 
   std::string_view Label() const
-  { return TrackLabel(track, solo); }
+  { return placement ? event_leaderboard::Tag(placement->kind) : TrackLabel(track, solo); }
 
   // Use the same verified gap as the HUD without changing the underlying passive sample.
   void DescribeLeaderboard(const MapView& map, Clock::time_point now)
@@ -789,7 +789,7 @@ struct Item {
     if (!placement)
       return;
     const auto display = map.DisplayPlacement(id, start, end, details_id, *placement, now);
-    progress = solo_leaderboard::Progress(display);
+    progress           = event_leaderboard::Progress(display);
     if (display.position && *display.position > 0)
       progress = "#" + std::to_string(*display.position) + "  " + progress;
   }
@@ -800,7 +800,7 @@ struct Item {
                           deadlines, details_id);
     if (placement) {
       result.placement = placement;
-      result.progress  = solo_leaderboard::Progress(*placement);
+      result.progress  = event_leaderboard::Progress(*placement);
     }
     return result;
   }
@@ -808,7 +808,8 @@ struct Item {
   bool SameRound(const Item& other) const
   {
     return id == other.id && start == other.start && solo == other.solo && track == other.track
-           && details_id == other.details_id && (track != Track::Leaderboard || end == other.end);
+           && details_id == other.details_id
+           && (track != Track::Leaderboard || (end == other.end && Label() == other.Label()));
   }
 
   bool ReplacesReadyRound(const Item& older) const
