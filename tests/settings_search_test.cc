@@ -14,8 +14,12 @@ struct TestTree {
   { return row->children; }
   std::optional<GameSearchOption> Read(TestOption* row, TestOption*, bool)
   { return row->option; }
+  bool mod_match = false;
   bool ModMatches(std::string_view query)
-  { return query == "warp"; }
+  {
+    mod_match = query == "warp";
+    return mod_match;
+  }
 };
 void TestGameSettingsSearch()
 {
@@ -31,9 +35,32 @@ void TestGameSettingsSearch()
   assert(find("audio music.volume") == std::vector{&music});
   assert((find("AUDIO") == std::vector{&music, &voice}));
   assert(find("sound")->empty());
-  assert(find("warp") == std::vector{&mod});
+  assert(find("   ") == root.children && !tree.mod_match);
+  assert(find("Mod Settings") == std::vector{&mod} && !tree.mod_match);
+  assert(find("warp") == std::vector{&mod} && tree.mod_match);
+  assert(GameSearchRows(tree, &audio, &mod, "audio music.volume") == std::vector{&music});
   assert(GameSearchRows(tree, &audio, &mod, "Voice") == std::vector{&voice});
   assert(find("") == root.children && find("   ") == root.children);
+  GameSearchPanel panel;
+  auto            shown  = root.children;
+  const auto      filter = [&] {
+    shown = *find("missing");
+    return true;
+  };
+  assert(panel.Bind(42, "missing", filter) && shown.empty());
+  const auto restore = [&] {
+    shown = *find("");
+    return true;
+  };
+  assert(!panel.Recover(0, restore) && shown.empty()); // Selected page temporarily unavailable.
+  assert(!panel.Recover(42, [] { return false; }));
+  assert(panel.Recover(42, restore) && shown == root.children);
+  assert(!panel.Bind(42, "missing", [&] {
+    filter();
+    return false;
+  }));
+  assert(panel.Recover(43, restore) && shown.empty()); // No late writes after navigation.
+  assert(panel.Recover(42, restore) && shown.empty());
   audio.children.push_back(&root);
   assert(!find("volume"));
   audio.children.back() = &music;

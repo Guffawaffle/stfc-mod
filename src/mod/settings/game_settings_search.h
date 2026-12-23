@@ -13,6 +13,37 @@ struct GameSearchOption {
   std::string     label, identifier;
 };
 
+// A failed native bind can still alter the list. Retain the navigation
+// token until the same panel is restored or another visit supersedes it.
+class GameSearchPanel
+{
+public:
+  bool Bind(uint64_t visit, std::string_view query, auto bind)
+  {
+    owner_ = visit;
+    if (!bind())
+      return false;
+    if (owner_ == visit && StripAsciiWhitespace(query).empty())
+      owner_ = 0;
+    return true;
+  }
+
+  bool Recover(uint64_t current, auto restore)
+  {
+    if (!owner_)
+      return true;
+    if (!current)
+      return false;
+    if (owner_ == current && !restore())
+      return false;
+    owner_ = 0;
+    return true;
+  }
+
+private:
+  uint64_t owner_ = 0;
+};
+
 // Project a list for the current panel. Keep the original contexts, order,
 // parent links and callbacks intact. An empty query restores direct children.
 template <class Row, class Host>
@@ -46,7 +77,7 @@ std::optional<std::vector<Row*>> GameSearchRows(Host& host, Row* scope, Row* mod
       }
       if (row == mod_root) {
         // Never project mod controls outside the visit that owns them.
-        if (host.ModMatches(query))
+        if (host.ModMatches(query) || SearchWords("Mod Settings").contains(SearchWords(query)))
           rows.push_back(row);
         continue;
       }
@@ -60,7 +91,12 @@ std::optional<std::vector<Row*>> GameSearchRows(Host& host, Row* scope, Row* mod
     }
     return true;
   };
-  if (!visit(visit, scope, {}, 0))
+  std::string path;
+  if (!query.empty()) {
+    if (const auto page = host.Read(scope, nullptr, true))
+      path = SearchWords(page->label) + " " + SearchWords(page->identifier);
+  }
+  if (!visit(visit, scope, path, 0))
     return std::nullopt;
   return rows;
 }

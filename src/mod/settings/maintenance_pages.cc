@@ -148,7 +148,7 @@ namespace
 } // namespace
 
 bool HasModSettingsMatch(std::string_view query)
-{ return SearchWords("Mod Settings").contains(SearchWords(query)) || !Tools().index.Find(query).empty(); }
+{ return !Tools().index.Find(query).empty(); }
 const std::string& SettingsSearchQuery()
 { return Tools().query; }
 std::uint64_t SettingsSearchRevision()

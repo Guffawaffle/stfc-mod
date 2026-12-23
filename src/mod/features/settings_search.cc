@@ -35,6 +35,7 @@ struct NativeSearchState {
   std::thread::id        thread;
   std::optional<PendingSearchInput> pending;
   bool                              game = false;
+  GameSearchPanel                   game_panel;
   std::string                       game_query;
   il2cpp::GcHandle                  mod_result;
   bool                   active = false, closing = false, opening = false;
@@ -76,6 +77,7 @@ bool SearchVisitCurrent(PageVisitToken token)
 }
 
 struct GameSearchHost {
+  bool                          mod_match = false;
   std::vector<il2cpp::GcHandle> roots;
 
   std::optional<std::vector<SettingsOptionContext*>> Children(SettingsOptionContext* row)
@@ -94,11 +96,14 @@ struct GameSearchHost {
 
   std::optional<GameSearchOption> Read(SettingsOptionContext* row, SettingsOptionContext* parent, bool match)
   {
-    const auto actual = settings_pages_binding::Parent(row);
-    const auto state  = row->TryCall<"get_OptionState", GameOptionState>();
-    if (!actual || actual.value != parent || !state)
-      return std::nullopt;
-    GameSearchOption option{state.value, row->Is<SettingsContainerContext>(), {}, {}};
+    GameSearchOption option{GameOptionState::Visible, row->Is<SettingsContainerContext>(), {}, {}};
+    if (parent) {
+      const auto actual = settings_pages_binding::Parent(row);
+      const auto state  = row->TryCall<"get_OptionState", GameOptionState>();
+      if (!actual || actual.value != parent || !state)
+        return std::nullopt;
+      option.state = state.value;
+    }
     if (!match || option.state == GameOptionState::Hidden)
       return option;
     const auto observed = row->TryCall<"get_LabelContext", LocaleTextContext*>();
@@ -114,10 +119,13 @@ struct GameSearchHost {
   }
 
   bool ModMatches(std::string_view query)
-  { return HasModSettingsMatch(query); }
+  {
+    mod_match = HasModSettingsMatch(query);
+    return mod_match;
+  }
 };
 
-bool FilterGamePage(PageVisitToken token, std::string query)
+bool FilterGamePage(PageVisitToken token, std::string query, bool restoring = false)
 {
   SettingsPageController*   owner = nullptr;
   SettingsContainerContext *page = nullptr, *mod_root = nullptr;
@@ -132,13 +140,19 @@ bool FilterGamePage(PageVisitToken token, std::string query)
   auto           rows    = GameSearchRows<SettingsOptionContext>(host, page, mod_root, query);
   auto&          state   = NativeSearch();
   const auto     current = [&] {
-    return state.visit == token && state.game && !state.closing && SearchVisitCurrent(token);
+    return (restoring ? !state.surface.object : state.visit == token) && state.game && !state.closing
+           && SearchVisitCurrent(token);
   };
-  if (!rows || !current() || BindPageRows(owner, page, *rows) != PageBindResult::Bound || !current())
+  if (!rows || !current())
+    return false;
+  const auto bind = [&] { return BindPageRows(owner, page, *rows) == PageBindResult::Bound && current(); };
+  if (restoring)
+    return bind();
+  if (!state.game_panel.Bind(token, query, bind))
     return false;
   state.game_query = std::move(query);
   state.mod_result.Reset();
-  if (!state.game_query.empty() && std::ranges::contains(*rows, mod_root))
+  if (host.mod_match)
     state.mod_result = il2cpp::GcHandle::Weak(mod_root);
   return true;
 }
@@ -282,6 +296,13 @@ void NativeSearchFrame()
       CloseSearch();
       return;
     }
+    if (!state.surface.object && !state.game_panel.Recover(token, [&] {
+          if (!FilterGamePage(token, {}, true))
+            return false;
+          state.attempted = 0;
+          return true;
+        }))
+      return;
     if (!state.surface.object && state.attempted != token)
       OpenSearch(controller, token);
     if (!state.surface.object || !SearchVisitCurrent(state.visit) || TextEntryActive()) {
@@ -327,15 +348,9 @@ void NativeSearchFrame()
       state.surface.navigation.RestoreInput();
     DeliverPendingSearchInput(state);
   } catch (...) {
-    if (state.game) {
-      try {
-        FilterGamePage(state.visit, {});
-      } catch (...) {
-      }
-      CloseSearch();
-      return;
-    }
     CloseSearch();
+    if (state.game)
+      return;
     SetSettingsSearchQuery({});
     SetSettingsSearchError("Search became unavailable; normal Settings navigation was restored.");
   }
