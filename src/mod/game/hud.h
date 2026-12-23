@@ -80,6 +80,19 @@ struct HudNavigationViewController : unity::Behaviour {
   { return Get<"CanvasContext", NavigationViewData*>(); }
 };
 
+struct HudCommanderContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.HUD", "HUDHomeLocatorAndFleetCommanderContext">;
+};
+
+struct HudCommander : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.HUD", "HUDHomeLocatorAndFleetCommanderViewController">;
+
+  unity::Component* commanderButton()
+  { return Field<"_fleetCommanderButton", unity::Component*>(); }
+  unity::Component* abilityButton()
+  { return Field<"_useAbilityButton", unity::Component*>(); }
+};
+
 // The upper-right drawer with Help All, Engage and Claim.
 struct HudAllianceAndNewsViewControllerContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.HUD", "HudAllianceAndNewsViewControllerContext">;

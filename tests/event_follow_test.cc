@@ -141,8 +141,8 @@ static void CheckPhD()
   constexpr auto tag   = ArrangeGroupTag(EventTrackerLabels::kStripe, phd);
   constexpr auto close = [](float a, float b) { return std::abs(a - b) < .001f; };
   static_assert(IsCardStyle(phd) && IsGrouped(phd) && !IsCardStyle(EventTrackerStyle::kGrouped));
-  static_assert(PageSize(phd, 3, 3, 230, 3) == 2);
-  static_assert(PageSize(EventTrackerStyle::kCards, 3, 3, 230, 3) == 3);
+  static_assert(FitPage(phd, 3, 3, 230, 0, [](size_t i) { return i + 1; }).count == 2);
+  static_assert(FitPage(EventTrackerStyle::kCards, 3, 3, 230, 0, [](size_t i) { return i + 1; }).count == 3);
   const auto pixels = PhDFramePixels(green);
   const auto panel  = PhDPanelPixels(green, true);
   for (auto skin : {EventTrackerSkin::kDefault, EventTrackerSkin::kMjHat, green}) {
@@ -415,6 +415,101 @@ static void CheckProportionalPips()
     assert(!Measure(invalid, 1000));
 }
 
+static void CheckTrackerPages()
+{
+  using namespace event_tracker;
+  using Style           = EventTrackerStyle;
+  constexpr auto plain  = [](size_t) { return 0; };
+  constexpr auto unique = [](size_t i) { return i + 1; };
+  constexpr auto same   = [](size_t) { return 1; };
+  static_assert(AvailableHeight(1440, -40, -752) == 700);
+  static_assert(AvailableHeight(1440, -104, -752) == 636);
+  static_assert(AvailableHeight(1440, -104, -99) == 0);
+  static_assert(AvailableHeight(1000, -80, {}) == 440);
+  static_assert(FitPage(Style::kCompact, 0, 10, 528, 0, plain).count == 10);
+  static_assert(FitPage(Style::kCompact, 0, 11, 528, 0, plain).count == 9);
+  static_assert(FitPage(Style::kDetailed, 10, 10, 720, 0, plain).count == 9);
+  static_assert(FitPage(Style::kSlim, 0, 20, 648, 0, plain).count == 20);
+  static_assert(FitPage(Style::kSlim, 3, 0, 500, 0, plain).count == 0);
+  static_assert(FitPage(Style::kDetailed, 3, 8, 10, 0, plain).count == 0);
+  static_assert(FitPage(Style::kCompact, 0, 1, 60, 0, plain).count == 1);
+  static_assert(FitPage(Style::kCompact, 0, 2, 97, 0, plain).count == 0);
+  static_assert(FitPage(Style::kCompact, 0, 2, 98, 0, plain).count == 1);
+
+  // Select page two, lose the drawer while targeting a hostile, then rebuild it.
+  const auto fit = [&](size_t selected, size_t limit = 3, size_t total = 8) {
+    return FitPage(Style::kSlim, limit, total, 500, selected, plain);
+  };
+  auto page = fit(0);
+  assert(page.count == 3 && page.capacity == 3);
+  page = fit(page.Next(8));
+  assert(page.first == 3 && fit(page.first).first == 3);
+  page = fit(page.Next(8));
+  assert(page.first == 6 && page.count == 2 && page.Next(8) == 0);
+  assert(fit(page.first, 4).first == 4 && fit(page.first).first == 6);
+  const auto smaller = fit(page.first, 3, 4);
+  assert(smaller.first == 3 && smaller.selected == 3 && smaller.count == 1 && smaller.Next(4) == 0);
+
+  // Repeated reflow while the drawer settles must not walk the selection back to page one.
+  const auto resize = [&](float height, size_t selected) {
+    return FitPage(Style::kCompact, 0, 20, height, selected, plain);
+  };
+  auto current = resize(410, 0);
+  current      = resize(410, current.Next(20));
+  assert(current.first == 7);
+  current = resize(358, current.selected);
+  assert(current.first == 6 && current.Next(20) == 12);
+  current = resize(410, current.selected);
+  assert(current.first == 7);
+  current = resize(1100, current.selected);
+  assert(current.count == 20 && resize(410, current.selected).first == 7);
+
+  constexpr auto grouped = Style::kGrouped;
+  constexpr auto three   = 3 * Arrange(grouped, false, false, 0, false).height + 2 * kPadding;
+  static_assert(FitPage(grouped, 3, 3, three, 0, plain).count == 3);
+  static_assert(FitPage(grouped, 3, 3, three + kGroupClock, 0, same).count == 3);
+  static_assert(FitPage(grouped, 3, 4, three + kGroupClock + kFooterHeight, 0, unique).count == 2);
+  static_assert(FitPage(grouped, 3, 7, three + 3 * kGroupClock + kFooterHeight, 0, unique).count == 3);
+  constexpr auto cards     = Style::kCards;
+  constexpr auto card_page = three + kCardClock + kCardGap + kFooterHeight;
+  static_assert(FitPage(cards, 3, 4, card_page, 0, same).count == 3);
+  static_assert(FitPage(cards, 3, 4, card_page - 1, 0, same).count == 2);
+  static_assert(FitPage(cards, 3, 4, card_page, 0, unique).count == 2);
+  static_assert(FitPage(cards, 3, 3, three, 0, plain).count == 3);
+
+  // A shared timer only costs one strip on each page, including a split deadline.
+  constexpr std::array<int64_t, 12> ends{1, 1, 2, 2, 3, 3, 3, 3, 3, 4, 5, 0};
+  const auto                        end   = [&](size_t i) { return ends[i]; };
+  auto                              dense = FitPage(cards, 0, ends.size(), card_page, 4, end);
+  assert(dense.first == 4 && dense.count == 3 && dense.capacity == 3);
+  for (const auto style : {Style::kSlim, Style::kCompact, Style::kDetailed, grouped, cards, Style::kPhD}) {
+    for (const auto position : {EventTrackerNext::kBottom, EventTrackerNext::kTop}) {
+      for (const float scale : {.75f, 1.f, 1.25f, 1.5f, 2.f}) {
+        for (const int pixels : {420, 690, 740, 960, 1440}) {
+          const float available = AvailableHeight(1440 / scale, -40, -40 - pixels / scale);
+          size_t      first     = 0;
+          do {
+            const auto p = FitPage(style, 0, ends.size(), available, first, end);
+            assert(p.first == first && p.count && p.count <= p.capacity);
+            const auto space = Paging(p.count < ends.size(), position);
+            assert(space.before + space.after == (p.count < ends.size() ? kFooterHeight : 0));
+            assert(position == EventTrackerNext::kTop ? !space.after : !space.before);
+            float height = space.before + space.after + 2 * kPadding;
+            for (size_t i = first; i < first + p.count; ++i) {
+              const bool timer = IsGrouped(style) && ends[i] && (i + 1 == first + p.count || ends[i + 1] != ends[i]);
+              height += Arrange(style, false, false, 0, timer).height;
+            }
+            assert(height <= available + .01f);
+            first += p.count;
+            assert(p.Next(ends.size()) == (first == ends.size() ? 0 : first));
+          } while (first < ends.size());
+          assert(first == ends.size());
+        }
+      }
+    }
+  }
+}
+
 static void CheckTrackerLayouts(int32_t daily_target)
 {
   using namespace event_tracker;
@@ -422,49 +517,8 @@ static void CheckTrackerLayouts(int32_t daily_target)
   static_assert(kWidth == 342 && kDrawerInset == 46);
   constexpr auto timer = Arrange(Style::kCompact, false, false).timer;
   static_assert(timer.x + timer.width == kWidth - 10);
-  assert(PageSize(Style::kDetailed, 10, 10, 720) == 9);
-  assert(PageSize(Style::kCompact, 10, 10, 528) == 10);
-  assert(PageSize(Style::kCompact, 10, 11, 528) == 9);
-  assert(PageSize(Style::kSlim, 3, 8, 500) == 3);
-  assert(PageSize(Style::kSlim, 3, 0, 500) == 0);
-  assert(PageSize(Style::kDetailed, 3, 8, 10) == 1);
-  // Select page two, lose the drawer while targeting a hostile, then rebuild it.
-  PagePosition position;
-  position.Next(8, 3);
-  assert(position.first == 3);
-  position = position.Fitted(0, 0).Fitted(8, 3);
-  assert(position.first == 3);
-  position.Next(8, 3);
-  assert(position.first == 6);
-  const auto taller = position.Fitted(8, 4);
-  assert(taller.first == 4);
-  // If the taller drawer fails to activate, retry from the last displayed page.
-  assert(position.Fitted(8, 3).first == 6);
-  // A retained panel can retry after the list shrinks past the saved offset.
-  auto retry = position.Fitted(4, 3);
-  assert(retry.first == 3);
-  retry.Next(4, 3);
-  assert(retry.first == 0);
-  position = taller.Fitted(4, 3); // The last page has only one row.
-  assert(position.first == 3);
-  position.Next(4, 3);
-  assert(position.first == 0);
-  position.Next(8, 3);
-  position = {}; // New session.
-  assert(position.first == 0);
   constexpr auto grouped = Style::kGrouped;
-  constexpr auto three   = 3 * Arrange(grouped, false, false, 0, false).height + 2 * kPadding;
-  static_assert(PageSize(grouped, 3, 3, three, 0) == 3);
-  static_assert(PageSize(grouped, 3, 3, three + kGroupClock, 1) == 3);
-  static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 1) == 3);
-  static_assert(PageSize(grouped, 3, 4, three + kGroupClock + kFooterHeight, 2) == 2);
-  static_assert(PageSize(grouped, 3, 7, three + 3 * kGroupClock + kFooterHeight, 7) == 3);
-  constexpr auto cards     = Style::kCards;
-  constexpr auto card_page = three + kCardClock + kCardGap + kFooterHeight;
-  static_assert(PageSize(cards, 3, 4, card_page, 1) == 3);
-  static_assert(PageSize(cards, 3, 4, card_page - 1, 1) == 2);
-  static_assert(PageSize(cards, 3, 4, card_page, 2) == 2);
-  static_assert(PageSize(cards, 3, 3, three, 0) == 3);
+  constexpr auto cards   = Style::kCards;
   static_assert(CardPips(false, 1, kMaxPips + 1).count == 0 && CardPips(false, 0, 0).count == 0);
   static_assert(CardPips(false, 0, 3).count == 3 && CardPips(false, 4, 4).earned == 4);
   for (int32_t total = 1; total <= kMaxPips; ++total) {
@@ -1439,6 +1493,7 @@ int main()
   CheckGroupedTracker();
   CheckTrackerBackground();
   CheckPhD();
+  CheckTrackerPages();
   CheckPipProgress();
   CheckProportionalPips();
   CheckEventTimers();
