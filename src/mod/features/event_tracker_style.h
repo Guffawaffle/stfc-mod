@@ -237,21 +237,19 @@ struct PhDBand {
 
 // All events sharing a deadline use the same final day, even if they started at different times.
 // Keep the elbow fixed. Only the straight run between it and the clock drains.
-constexpr PhDBand ArrangePhDBand(Cell clock, float text_width, int64_t seconds)
+constexpr PhDBand ArrangePhDBand(Cell clock, int64_t seconds)
 {
   if (!clock.height || seconds <= 0)
     return {};
   constexpr float start = kPhDRunStart * kPhDScale;
-  const float     width = std::min(text_width + 16 * kPhDScale, kPhDBody / 2.f);
-  const float     x     = kPhDBody - width;
-  const float     span  = x - 4 * kPhDScale - start;
+  const float     span  = clock.x - 4 * kPhDScale - start;
   const float     mark  = seconds >= kPhDDay ? 0.f : span * .025f;
   const float     left  = (span - mark) * (float(std::min(seconds, kPhDDay)) / kPhDDay);
   return {{0, clock.y - 16 * kPhDScale, kPhDBody + kPhDOverhang, kPhDElbow * kPhDScale},
           {start, clock.y, left, kPhDClock},
           {start + left, clock.y, mark, kPhDClock},
           {start + left + mark, clock.y, span - mark - left, kPhDClock},
-          {x, clock.y, width, kPhDClock}};
+          clock};
 }
 
 constexpr Cell CardRule(Cell clock, EventTrackerStrip strip = EventTrackerStrip::kLine)
@@ -361,13 +359,15 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
     case EventTrackerStyle::kCards:
     case EventTrackerStyle::kPhD: {
       // Use one column for the page. Even a pair of ten-digit counts must leave room for progress.
-      const float count  = group_count > 0 ? (group_count < 164 ? group_count : 164) : 44;
+      const float count = group_count > 0 ? (group_count < 164 ? group_count : 164) : 44;
       if (style == EventTrackerStyle::kPhD) {
         const float title = 69 * kPhDScale, end = kPhDBody - 6 * kPhDScale;
         const float points = title + count + 13 * kPhDScale;
         const float lines  = (wrap ? 48 : 24) * kPhDScale;
         const float height = kPhDRow + (wrap ? 24 * kPhDScale : 0);
-        const Cell  clock  = group_timer ? Cell{0, height + 8 * kPhDScale, kCardTabWidth, kPhDClock} : Cell{};
+        // Keep the time column aligned across cards as the countdown loses digits or changes units.
+        const Cell clock =
+            group_timer ? Cell{kPhDBody - kCardTabWidth, height + 8 * kPhDScale, kCardTabWidth, kPhDClock} : Cell{};
         return {ArrangeGroupTag(EventTrackerLabels::kStripe, style).text,
                 {title, 0, end - title, lines},
                 {title, lines, count, 25 * kPhDScale},
