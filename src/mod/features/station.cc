@@ -178,5 +178,6 @@ void ResetDockLetters()
 }
 } // namespace
 
-const Feature kDockLetters{"DockLetters",   nullptr, nullptr, DockLettersFrame, InstallRequirement::kOptional,
-                           ResetDockLetters};
+const Feature kDockLetters{
+    "DockLetters",   nullptr, DockLetterTrackingAvailable, DockLettersFrame, InstallRequirement::kOptional,
+    ResetDockLetters};

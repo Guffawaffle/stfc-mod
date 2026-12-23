@@ -973,7 +973,8 @@ unity::TMP_Text* HavenNameStyle(PlanetaryActionsWidget* widget, unity::RectTrans
 // The sliced image with a sprite on `object`, such as the rounded pill behind a button's text.
 unity::Image* HavenPill(unity::Transform* object)
 {
-  auto* image  = object ? object->gameObject()->GetComponent<unity::Image>() : nullptr;
+  auto* target = unity::Alive(object) ? object->gameObject() : nullptr;
+  auto* image  = unity::Alive(target) ? target->GetComponent<unity::Image>() : nullptr;
   auto* sprite = image ? image->overrideSprite() : nullptr;
   if (image && !sprite)
     sprite = image->sprite();
@@ -1037,13 +1038,29 @@ unity::TMP_Text* CreateHavenNameLabel(PlanetaryActionsWidget* widget, unity::Rec
     return nullptr;
   }
 
-  il2cpp::GcHandle panel, part;
-  auto*            panel_rect = unity::CreateUiObject("CommunityMod_HavenBuildingName", menu, panel);
-  if (!panel_rect)
+  // A failed build can be retried on the next frame. Release both an unparented
+  // child and its panel unless we have a live, rooted label to publish.
+  struct PendingPanel {
+    il2cpp::GcHandle panel, part;
+    bool             published = false;
+    ~PendingPanel()
+    {
+      if (published)
+        return;
+      if (auto* child = part.Get<unity::GameObject>(); unity::Alive(child))
+        unity::Destroy(child);
+      if (auto* root = panel.Get<unity::GameObject>(); unity::Alive(root))
+        unity::Destroy(root);
+    }
+  } pending;
+  auto& panel      = pending.panel;
+  auto& part       = pending.part;
+  auto* panel_rect = unity::CreateUiObject("CommunityMod_HavenBuildingName", menu, panel);
+  if (!panel_rect || !panel)
     return nullptr;
   AddHavenNameBacking(panel.Get<unity::GameObject>(), HavenPillBehind(style, owner));
   auto* rect  = unity::CreateUiObject("Name", panel_rect, part);
-  auto* label = rect ? part.Get<unity::GameObject>()->AddComponent<unity::TextMeshProUGUI>() : nullptr;
+  auto* label = rect && part ? part.Get<unity::GameObject>()->AddComponent<unity::TextMeshProUGUI>() : nullptr;
   if (!label)
     return nullptr;
   // The text fills the backing.
@@ -1060,7 +1077,10 @@ unity::TMP_Text* CreateHavenNameLabel(PlanetaryActionsWidget* widget, unity::Rec
   label->SetEnableWordWrapping(false);
   label->SetOverflowMode(unity::TMP_Text::Overflow::Overflow);
   label->SetRaycastTarget(false);
-  haven_name_label     = il2cpp::GcHandle::Strong(label);
+  haven_name_label = il2cpp::GcHandle::Strong(label);
+  if (!haven_name_label)
+    return nullptr;
+  pending.published    = true;
   haven_named_building = 0;
   return label;
 }

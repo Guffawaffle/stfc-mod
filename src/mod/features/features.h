@@ -249,6 +249,7 @@ extern const Feature kGameConfigOverrides;
 extern const Feature kHavenZoom;
 extern const Feature kHavenBuildingName;
 extern const Feature kDockLetters;
+bool                 DockLetterTrackingAvailable();
 extern const Feature kHavenHistory;
 
 // haven_orbit.cc shares camera.cc's single native constraint owner.

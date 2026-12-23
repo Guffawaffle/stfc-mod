@@ -18,6 +18,7 @@ namespace
 {
 bool fleet_mesh_selector_tracking = false;
 bool inventory_popup_tracking     = false;
+bool dock_visual_tracking = false, station_badge_tracking = false;
 
 bool InstallObjectTracker()
 {
@@ -28,7 +29,7 @@ bool InstallObjectTracker()
   unity::Track<ArtifactHallDetailsViewController>("OnDidBindCanvasContext", "OnAboutToReleaseCanvasContext");
   unity::Track<AssignShipsWidget>();
   unity::Track<CelestialObjectViewerWidget>();
-  unity::Track<DrydockFleetVisuals>();
+  dock_visual_tracking = unity::Track<DrydockFleetVisuals>("Awake", "OnDestroy");
   unity::Track<ElementSelectorViewController>();
   unity::Track<EmbassyObjectViewer>();
   unity::Track<FleetBarViewController>();
@@ -47,7 +48,7 @@ bool InstallObjectTracker()
   unity::Track<ShipManagementViewController>();
   unity::Track<StarNodeObjectViewerWidget>();
   // Pooled: shown and hidden rather than created and destroyed.
-  unity::Track<StationFloatyDetailsWidget>("OnEnable", "OnDisable");
+  station_badge_tracking = unity::Track<StationFloatyDetailsWidget>("OnEnable", "OnDisable");
   // Each class is a set of its own and reports itself; the tracker serves whichever classes went in.
   return true;
 }
@@ -58,5 +59,8 @@ bool FleetMeshSelectorTrackingAvailable()
 
 bool InventoryPopupTrackingAvailable()
 { return inventory_popup_tracking; }
+
+bool DockLetterTrackingAvailable()
+{ return dock_visual_tracking && station_badge_tracking; }
 
 const Feature kObjectTracker{"ObjectTracker", &Config::Patches::objecttracker, InstallObjectTracker};

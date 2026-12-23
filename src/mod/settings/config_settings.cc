@@ -1231,9 +1231,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Keep dock and Manage Ships selections aligned.");
   BOOL("officers", buffs, use_out_of_dock_power, "Use out-of-dock power", Owner("OutOfDockPower"), Restart,
        "Use deployed-ship power for supported displays.");
-  BOOL("officers", ui, show_dock_letters, "Dock letters on the station", Owner("DockLetters"), Live,
+  BOOL("officers", ui, show_dock_letters, "Dock letters on the station", Owner("DockLetters", true), Live,
        "Show the dock letter beside the level of each drydock in the exterior view.");
-  BOOL("officers", ui, show_haven_building_name, "Haven building names", Owner("HavenBuildingName"), Live,
+  BOOL("officers", ui, show_haven_building_name, "Haven building names", Owner("HavenBuildingName", true), Live,
        "Show the selected Haven building's name above its action buttons.");
   BOOL("officers", ui, reverse_haven_history, "Newest Haven help first", Owner("HavenHistory"), ReopenView,
        "Show the newest Haven help records first.");
