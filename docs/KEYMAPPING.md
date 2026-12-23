@@ -94,8 +94,9 @@ An empty or unavailable dock leaves the current ship selected.
 
 With a speedup popup open, press the primary action key or right-click its one-click speedup button.
 With `[control].repair_speedups = true`, Repair (`R` by default) opens the selected ship's speedup popup or takes
-the free finish. Press Repair again on that popup to use the game's one-click speedups. Waiting or holding
-the key never spends tokens. This option is off by default.
+the free finish. Press Repair again on that popup to use the game's one-click speedups. For a mouse binding,
+point at the one-click button. Waiting or holding the key never spends tokens. This option is off by default.
+
 The first press selects immediately. A repeat of the same selected ship strictly before the window expires locates
 it, subject to the preview-locate setting. Zero disables repeat locate; legacy negative values are treated as zero.
 Each successful ship-selection press starts the next window, including a successful locate.

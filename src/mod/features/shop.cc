@@ -361,8 +361,8 @@ SpeedupPress PressShownSpeedup(FleetPlayerData* repair_fleet, bool apply, bool m
 SpeedupPress PressSpeedupPopup(bool mouse)
 { return PressShownSpeedup(nullptr, true, mouse); }
 
-SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply)
-{ return fleet ? PressShownSpeedup(fleet, apply, false) : SpeedupPress::kBlocked; }
+SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply, bool mouse)
+{ return fleet ? PressShownSpeedup(fleet, apply, mouse) : SpeedupPress::kBlocked; }
 
 const Feature kGiftsAutoOpen{"GiftsAutoOpen", &Config::Patches::giftsbulkclaimhooks, InstallGiftsAutoOpen};
 const Feature kShopLimits{"ShopLimits", &Config::Patches::miscpatches, InstallShopLimits};

@@ -466,6 +466,8 @@ struct PendingRepairShortcut {
 
 auto&          pending_repair_shortcut    = *new std::optional<PendingRepairShortcut>;
 uint64_t       repair_shortcut_generation = 0;
+// Unity caches a key-down across all updates in its input frame, even if the popup changes.
+int32_t        repair_down_frame          = -1;
 constexpr auto kRepairShortcutWindow      = std::chrono::seconds(6);
 constexpr auto kRepairShortcutIdle        = std::chrono::milliseconds(1500);
 
@@ -497,7 +499,13 @@ void BeginRepairShortcut(FleetPlayerData* fleet, RepairShortcutClock::duration d
 // The popup owns Repair before the shared Recall binding or a request for alliance help.
 bool HandleRepairPopup()
 {
-  if (!RepairSpeedupsEnabled() || !InventoryPopupTrackingAvailable() || Hub::IsInChat())
+  if (!RepairSpeedupsEnabled())
+    return false;
+  const auto frame = unity::Time::frameCount();
+  if (frame >= 0 && frame == repair_down_frame)
+    return true;
+  repair_down_frame = frame;
+  if (!InventoryPopupTrackingAvailable() || Hub::IsInChat())
     return false;
   auto* panel    = FleetBarViewController::NewestPanel();
   auto  fleet    = il2cpp::GcHandle::Strong(panel ? panel->fleet() : nullptr);
@@ -505,9 +513,9 @@ bool HandleRepairPopup()
   if (!selected)
     return false;
   const auto focus = unity::Key::TryIsInputFocused();
-  const bool apply =
-      focus && !focus.value && unity::Application::isFocused() && selected->CurrentState() == FleetState::Repairing;
-  const auto popup = PressRepairSpeedup(selected, apply);
+  const bool apply = frame >= 0 && focus && !focus.value && unity::Application::isFocused()
+                     && selected->CurrentState() == FleetState::Repairing;
+  const auto popup = PressRepairSpeedup(selected, apply, !Shortcut::IsDown(Action::kActionRepair, false));
   if (popup == SpeedupPress::kAbsent)
     return false;
   if (popup == SpeedupPress::kPressed)
@@ -521,10 +529,13 @@ void AdvanceRepairShortcut()
 {
   if (!pending_repair_shortcut)
     return;
+  if (repair_down_frame >= 0 && unity::Time::frameCount() == repair_down_frame)
+    return;
   const auto now   = RepairShortcutClock::now();
   const auto focus = unity::Key::TryIsInputFocused();
+  // A navigation gesture can trigger Repair without setting Unity's anyKeyDown.
   if (!RepairSpeedupsEnabled() || Shortcut::CaptureBlocksShortcuts() || !focus || focus.value
-      || !unity::Application::isFocused() || unity::Input::anyKeyDown()) {
+      || !unity::Application::isFocused() || unity::Input::anyKeyDown() || Shortcut::IsDown(Action::kActionRepair)) {
     ResetRepairShortcut();
     return;
   }
