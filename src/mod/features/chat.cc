@@ -848,12 +848,12 @@ BookmarkEntry RememberBookmark(BookmarkMessage* message)
 {
   const auto text   = il2cpp::ToUtf8(message->BeautifiedText());
   auto       masked = streamer_mode::MaskBookmark(text, il2cpp::ToUtf8(message->Name()));
-  if (text == masked)
+  if (!masked)
     return {};
   auto weak = il2cpp::GcHandle::Weak(message);
   if (!weak)
     return {};
-  auto entry = std::make_shared<BookmarkText>(BookmarkText{std::move(weak), text, std::move(masked)});
+  auto entry = std::make_shared<BookmarkText>(BookmarkText{std::move(weak), text, std::move(*masked)});
   bookmark_texts.push_back(entry);
   return entry;
 }
@@ -953,7 +953,7 @@ void StreamerBookmarkFrame()
   const bool hide = HideBookmarkNames();
   if ((!bookmarks_dirty && hide == bookmarks_hidden) || !StreamerChatOnGameThread())
     return;
-  bool changed     = std::exchange(bookmarks_reformatted, false) || bookmarks_hidden != hide;
+  const bool changed = std::exchange(bookmarks_reformatted, false) || bookmarks_hidden != hide;
   bookmarks_hidden = hide;
   bookmarks_dirty  = false;
   std::erase_if(bookmark_texts, [](const auto& entry) { return !entry->message.Get(); });
@@ -965,16 +965,25 @@ void StreamerBookmarkFrame()
   }
   const auto views = StreamerChat().views;
   for (const auto& view : views) {
-    if (view->kind == StreamerChatViewKind::Preview) {
-      auto* preview = view->owner.Get<ChatPreviewMessageWidget>();
-      ApplyBookmarkPreview(*view, unity::Alive(preview) ? preview : nullptr);
+    const bool preview = view->kind == StreamerChatViewKind::Preview;
+    if (!preview && view->kind != StreamerChatViewKind::Message)
       continue;
-    }
-    if (view->kind != StreamerChatViewKind::Message)
-      continue;
-    view->bookmark_healthy = streamer_mode::BookmarkRowReady(changed, view->bookmark_healthy, [&] {
-      auto* widget = view->owner.Get<ChatMessageWidget>();
-      return unity::Alive(widget) ? BindBookmarkRow(*view, widget, true) : view->bookmark_cover.Restore();
+    view->bookmark_healthy = streamer_mode::BookmarkRowReady(preview || changed, view->bookmark_healthy, [&] {
+      auto*      owner = view->owner.Get<unity::Component>();
+      const auto alive = unity::TryAlive(owner);
+      return streamer_mode::UpdateBookmarkOwner(
+          alive ? std::optional<bool>{alive.value} : std::nullopt,
+          [&] {
+            if (hide && owner && !view->bookmark_cover.MayStillBeVisible())
+              view->bookmark_cover.Hide(owner->gameObject());
+          },
+          [&] {
+            if (!preview)
+              return BindBookmarkRow(*view, static_cast<ChatMessageWidget*>(owner), true);
+            ApplyBookmarkPreview(*view, static_cast<ChatPreviewMessageWidget*>(owner));
+            return view->bookmark_healthy;
+          },
+          [&] { return view->bookmark_cover.Restore(); });
     });
     if (!view->bookmark_healthy) {
       bookmarks_dirty = true;

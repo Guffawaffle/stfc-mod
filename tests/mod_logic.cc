@@ -1974,7 +1974,7 @@ void PrivateMessageAudio()
   Check(streamer_mode::MaskBookmark(R"(<link="x"><color=red>Sol (12, 5)</color></link>)", "")
             == R"(<link="x"><color=red>Hidden (12, 5)</color></link>)",
         "an unnamed location uses the native localized title and retains its link and coordinates");
-  Check(streamer_mode::MaskBookmark("Sol <link=Sol>Sol", "Sol") == "Sol <link=Sol>Sol", "leave malformed markup alone");
+  Check(!streamer_mode::MaskBookmark("Sol <link=Sol>Sol", "Sol"), "leave malformed markup alone");
   Check(streamer_mode::MaskBookmark("<link=x>tnt</link>", "tnt") == "<link=x>Hidden</link>",
         "letters in a bookmark are not whitespace");
   Check(streamer_mode::MaskBookmark("<link=x>\t<b>Sol</b></link>", "") == "<link=x>\t<b>Hidden</b></link>",
@@ -2001,6 +2001,23 @@ void PrivateMessageAudio()
   Check(!present() && covered, "successful refresh cannot expose a failed write");
   written = true;
   Check(present() && !covered, "only reveal a confirmed masked row");
+  Check(streamer_mode::MaskBookmark("<link=x>Hidden (5, 6)</link>", "Hidden") == "<link=x>Hidden (5, 6)</link>",
+        "a valid label that is already Hidden can be revealed");
+  Check(streamer_mode::MaskBookmark("<link=x>Secret [42] (5, 6)</link>", "Secret [42]")
+                == "<link=x>Hidden (5, 6)</link>"
+            && streamer_mode::MaskBookmark("<link=x>Secret X:42 (5, 6)</link>", "Secret X:42")
+                   == "<link=x>Hidden (5, 6)</link>"
+            && streamer_mode::MaskBookmark("<link=x>Secret (5, 6)</link>", "Secret (5, 6)") == "<link=x>Hidden</link>",
+        "coordinate-like text inside a name stays private");
+  covered = true;
+  Check(!streamer_mode::UpdateBookmarkOwner(
+            std::nullopt, [&] { covered = true; }, [] { return true; },
+            [&] {
+              covered = false;
+              return true;
+            })
+            && covered,
+        "an unknown owner cannot release a prior cover");
   int        binds   = 0;
   const auto bind    = [&] { return ++binds > 1; };
   bool       healthy = streamer_mode::BookmarkRowReady(true, true, bind);
@@ -2008,7 +2025,7 @@ void PrivateMessageAudio()
   healthy = streamer_mode::BookmarkRowReady(false, healthy, bind);
   Check(healthy && binds == 2, "retry a failed bookmark refresh even when the model is already masked");
   Check(streamer_mode::BookmarkRowReady(false, healthy, bind) && binds == 2, "leave healthy rows alone");
-  Check(streamer_mode::MaskBookmark("Delta", "") == "Delta", "an absent name cannot erase a bookmark");
+  Check(!streamer_mode::MaskBookmark("Delta", ""), "an absent name cannot erase a bookmark");
   using private_message_audio::Message;
   private_message_audio::Gate gate;
   Check(gate.Observe({"incoming", "other", "local"}, "local", true), "a new incoming DM can alert");

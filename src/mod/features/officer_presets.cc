@@ -647,7 +647,8 @@ void OfficerPresetItemWidget_OnEditNameButtonClicked_Hook(auto original, Officer
   auto* selected = preset_fields.widget_context.Read(self);
   // A filtered neighbour may be many slots away in the full list. Reorder only in the full view.
   if (!view || !view->query.empty() || !selected || view->busy
-      || (view->projected && view->projected->view_to_canonical.size() != view->tokens.size())
+      || view->boundary.State() != preset_boundary::Phase::Projected || !view->projected
+      || view->projected->view_to_canonical.size() != view->tokens.size() || view->Source() != view->projected->source
       || !view->boundary.Current(view->Observe()) || preset_fields.item_owner.Read(selected) != view->context.Get())
     return;
   std::vector<preset_order::Row> rows;
@@ -705,6 +706,8 @@ void PresetFrame()
     } else {
       view->fresh_search = true;
       view->query.clear();
+      // Once canonical repair finishes, try the saved order once without a filter.
+      view->projection_requested = PresetEnabled();
       view->boundary.RequestCanonical();
     }
   };

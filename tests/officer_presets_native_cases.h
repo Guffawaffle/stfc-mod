@@ -103,7 +103,7 @@ void PresetRebuild(PresetSmartScroller* object, il2cpp::Object*, il2cpp::Object*
   auto* array = reinterpret_cast<il2cpp::Array<OfficerPresetItemContext*>*>(items);
   for (std::size_t index = 0; index < 4; ++index) {
     scroll.widgets[index].header.klass = &preset_widget_class->klass;
-    scroll.widgets[index].context = index < array->size() ? (*array)[preset_test_bad_renderer ? 0 : index] : nullptr;
+    scroll.widgets[index].context      = !preset_test_bad_renderer && index < array->size() ? (*array)[index] : nullptr;
   }
 }
 float PresetScroll(PresetSmartScroller* object, const MethodInfo*)
@@ -268,13 +268,35 @@ void OfficerPresetNativeObservations()
   preset_test_bad_renderer = true;
   preset_test_query        = "2";
   PresetFrame();
+  Require(view->boundary.State() == preset_boundary::Phase::Restore, "reject the invalid filtered renderer");
   preset_test_bad_renderer = false;
   PresetFrame();
+  Require(view->boundary.State() == preset_boundary::Phase::Native, "repair the unfiltered native list first");
   PresetFrame();
+  Require(view->boundary.State() == preset_boundary::Phase::Projected, "retry adopts a filtered projection");
   Require(view->projected && view->projected->view_to_canonical.size() == 1 && scroll.widgets[0].context == (*array)[2],
           "a repaired search is re-applied on the next normal frame");
   preset_test_query.clear();
   PresetFrame();
+
+  items[2].owner    = nullptr;
+  preset_test_query = "1";
+  for (int retry = 0; retry < 3; ++retry)
+    PresetFrame();
+  Require(view->fresh_search && view->search_attempts == 0, "a persistent read error stops rebuilding");
+  items[2].owner = ctx;
+  PresetFrame();
+  Require(preset_test_query.empty() && view->boundary.State() == preset_boundary::Phase::Native
+              && scroll.source == context.list,
+          "exhaustion clears the query and restores the native list");
+  held_keys[std::to_underlying(unity::KeyCode::LeftShift)] = true;
+  OfficerPresetItemWidget_OnEditNameButtonClicked_Hook([](auto*) {},
+                                                       reinterpret_cast<OfficerPresetItemWidget*>(&scroll.widgets[0]));
+  held_keys.fill(false);
+  Require(!preset_save_pending, "a native row cannot reorder against a hidden session order");
+  PresetFrame();
+  Require(view->projected && view->projected->view_to_canonical.size() == 4 && scroll.widgets[0].context == (*array)[2],
+          "one clean attempt restores the full saved order after canonical recovery");
 
   auto replacement         = items[2];
   replacement.presentation = 12;
