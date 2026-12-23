@@ -173,9 +173,9 @@ static void CheckPhD()
     assert(LeaderboardRank(row.count, phd).x > rail.width);
     assert(close(row.height - plain.height, ClockSpace(phd)));
     assert(close(row.height, row.timer.y + kPhDClock + kPhDGap));
-    const auto full = ArrangePhDBand(row.timer, 60, 86400);
-    const auto half = ArrangePhDBand(row.timer, 60, 43200);
-    const auto last = ArrangePhDBand(row.timer, 60, 1);
+    const auto full = ArrangePhDBand(row.timer, 86400);
+    const auto half = ArrangePhDBand(row.timer, 43200);
+    const auto last = ArrangePhDBand(row.timer, 1);
     assert(close(full.frame.y - rail.y - rail.height, 4 * kPhDScale));
     assert(close(full.time.x + full.time.width, kPhDBody));
     assert(close(full.frame.width - kPhDBody, (4 + 9) * kPhDScale));
@@ -183,15 +183,19 @@ static void CheckPhD()
     assert(full.frame.width < kPhDBody + kDrawerInset);
     assert(close(full.frame.y + full.frame.height, row.timer.y + row.timer.height));
     assert(!full.marker.width && !full.used.width && full.remaining.width > 0);
-    assert(ArrangePhDBand(row.timer, 60, 150000).remaining.width == full.remaining.width);
-    assert(ArrangePhDBand(row.timer, 60, 86399).marker.width > 0);
+    assert(ArrangePhDBand(row.timer, 150000).remaining.width == full.remaining.width);
+    assert(ArrangePhDBand(row.timer, 86399).marker.width > 0);
     assert(close(half.marker.width, full.remaining.width * .025f) && close(half.used.width, half.remaining.width));
     assert(last.marker.x < half.marker.x && last.remaining.width > 0);
     assert(close(last.used.x + last.used.width + 4 * kPhDScale, last.time.x));
     assert(close(last.time.x + last.time.width, kPhDBody));
-    assert(ArrangePhDBand(row.timer, 44, 1).time.x > last.time.x);
-    assert(!ArrangePhDBand(plain.timer, 60, 60).remaining.width);
-    const auto expired = ArrangePhDBand(row.timer, 60, 0);
+    for (const auto seconds : {36 * 3600, 13 * 3600 + 18 * 60, 2 * 3600 + 18 * 60, 59 * 60, 1}) {
+      const auto clock = ArrangePhDBand(row.timer, seconds).time;
+      assert(clock.x == full.time.x && clock.width == kCardTabWidth);
+      assert(clock.y == row.timer.y && clock.height == kPhDClock);
+    }
+    assert(!ArrangePhDBand(plain.timer, 60).remaining.width);
+    const auto expired = ArrangePhDBand(row.timer, 0);
     assert(!expired.time.width && !expired.frame.width && !expired.used.width && !expired.marker.width);
   }
 }

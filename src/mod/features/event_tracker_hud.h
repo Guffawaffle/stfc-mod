@@ -474,7 +474,6 @@ private:
     il2cpp::GcHandle                       clock, rule, clock_image, fill;
     il2cpp::GcHandle                       remaining, marker, used;
     Cell                                   clock_slot{};
-    float                                  clock_width = 0;
     bool                                   has_band = false;
     Cell                                   active{};
     std::array<il2cpp::GcHandle, kMaxPips> pips;
@@ -713,14 +712,10 @@ private:
         }
         if (!line.timer.Write(time, ink))
           return false;
-        if (PhD() && !time.empty()) {
-          const float width     = line.timer.handle.Get<unity::TextMeshProUGUI>()->preferredWidth();
-          line.card.clock_width = std::isfinite(width) && width > 0 ? std::ceil(width) : kCardTabWidth;
-        }
       }
-      // While the caption is unchanged only the moving marks need placement.
-      if (PhD() && !layout && !time.empty() && (timer.seconds < kPhDDay || time != line.time)
-          && !PlacePhD(line, timer.seconds, time != line.time))
+      // Only the moving marks need placement during the final day or when a deadline moves back out of it.
+      if (PhD() && !layout && !time.empty() && (timer.seconds < kPhDDay || line.countdown.seconds < kPhDDay)
+          && !PlacePhD(line, timer.seconds, false))
         return false;
       line.countdown = timer;
       line.time      = std::move(time);
@@ -745,7 +740,7 @@ private:
   static bool PlacePhD(Line& line, int64_t seconds, bool place_clock)
   {
     const auto& card = line.card;
-    const auto  band = ArrangePhDBand(card.clock_slot, card.clock_width, seconds);
+    const auto  band = ArrangePhDBand(card.clock_slot, seconds);
     if (place_clock
         && (!PlaceMark(card.rule, band.frame) || !PlaceMark(card.clock, band.time) || !line.timer.Place(band.time)))
       return false;
