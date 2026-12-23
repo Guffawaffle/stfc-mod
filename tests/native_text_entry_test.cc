@@ -256,6 +256,28 @@ int main()
               && draft.daily_progress == EventTrackerTaskProgress::kBar
               && draft.at_progress == EventTrackerTaskProgress::kBar,
           "Progress starts with a shared bar setting");
+    for (auto style : {EventTrackerStyle::kCards, EventTrackerStyle::kPhD}) {
+      auto sample  = draft;
+      sample.style = style;
+      sample.pips  = EventTrackerPips::kProportional;
+      Check(sample.ShowMilestoneWidths(), "Bar offers milestone widths in both card styles");
+      sample.SetProgress(EventTrackerTaskProgress::kCount);
+      const event_tracker::CardProgress counts{sample.pips, sample.daily_progress, sample.at_progress};
+      Check(!sample.ShowMilestoneWidths() && counts.SharedMode() == EventTrackerTaskProgress::kCount
+                && !counts.For("BP", 3, 4, 12000).count && !counts.For("DAILY", 75, 125, 0).count
+                && !counts.For("AT", 1304, 5216, 0).count
+                && !counts.For(event_leaderboard::Placement{26, 520600, 490000}).count,
+            "Count hides segment controls and replaces bars throughout the sample");
+      sample.SetProgress(EventTrackerTaskProgress::kBar);
+      Check(sample.ShowMilestoneWidths() && sample.pips == EventTrackerPips::kProportional,
+            "Bar restores the saved segment widths after Count");
+      sample.pips = EventTrackerPips::kFraction;
+      Check(!sample.SharedProgress() && !sample.ShowMilestoneWidths(),
+            "a legacy milestone fraction with task bars has no shared selection");
+      sample.SetProgress(EventTrackerTaskProgress::kBar);
+      Check(sample.ShowMilestoneWidths() && sample.pips == EventTrackerPips::kEqual,
+            "selecting Bar replaces a legacy fraction with equal segments");
+    }
     draft.pips           = EventTrackerPips::kProportional;
     draft.daily_progress = EventTrackerTaskProgress::kCount;
     Check(controls.Navigate(draft, "Panel") && controls.Navigate(draft, "StylePrev")

@@ -44,7 +44,14 @@ struct TrackerAppearance {
   { return event_tracker::CardProgress{pips, daily_progress, at_progress}.SharedMode(); }
 
   constexpr void SetProgress(EventTrackerTaskProgress mode)
-  { daily_progress = at_progress = mode; }
+  {
+    daily_progress = at_progress = mode;
+    if (mode == EventTrackerTaskProgress::kBar && pips == EventTrackerPips::kFraction)
+      pips = EventTrackerPips::kEqual;
+  }
+
+  constexpr bool ShowMilestoneWidths() const
+  { return event_tracker::IsCardStyle(style) && SharedProgress() == EventTrackerTaskProgress::kBar; }
 };
 
 // Transient editor navigation never becomes part of the saved appearance.

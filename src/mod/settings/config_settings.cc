@@ -1096,10 +1096,12 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "PhD uses fixed flags and a curved countdown bar. Choose Text, Badge or Stripe on Layout for Grouped "
       "and Cards. Cards offers Line or Band "
       "(ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "
-      "In Cards or PhD, open Progress for Equal milestone pips, Proportional pips scaled by cost or a Fraction "
-      "(ui.event_tracker_pips). Choose Bar or Count for Daily Goals, Alliance Tournament tasks, "
-      "solo leaderboards (SLB, XSLB) and alliance leaderboards (ALB, XALB) together "
-      "(ui.event_tracker_daily_progress and ui.event_tracker_at_progress). The gap to the leader uses "
+      "In Cards or PhD, open Progress and choose Bar or Count for all events "
+      "(ui.event_tracker_daily_progress and ui.event_tracker_at_progress). "
+      "Bar offers Equal milestone pips or Proportional pips scaled by cost (ui.event_tracker_pips). "
+      "Count shows a fraction for milestones, Daily Goals and Alliance Tournament tasks. "
+      "Both show ranks for solo leaderboards (SLB, XSLB) and alliance leaderboards (ALB, XALB). "
+      "The gap to the leader uses "
       "the last known score for #1. Open the standings to check for changes. "
       "Use default resets paging, labels, progress, strip and corners.",
       {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
@@ -1110,7 +1112,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
         Config::Get().ui.event_tracker_pips = static_cast<EventTrackerPips>(value);
         return true;
       },
-      Owner("EventTracker", true), Timing::Live, "Show milestones as equal pips, pips sized by cost or a fraction.",
+      Owner("EventTracker", true), Timing::Live, "In Bar mode, use equal milestone segments or scale them by cost.",
       {"Equal", "Proportional", "Fraction"}, {"equal", "proportional", "fraction"}, tracker_off);
   const auto task_progress = [&catalog](const char* key, const char* label,
                                         EventTrackerTaskProgress Config::Ui::* field) -> ChoiceSetting& {
@@ -1120,7 +1122,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
           Config::Get().ui.*field = static_cast<EventTrackerTaskProgress>(value);
           return true;
         },
-        Owner("EventTracker", true), Timing::Live, "In Cards, show a bar or the current score and target.",
+        Owner("EventTracker", true), Timing::Live, "In Cards and PhD, choose Bar or Count for all events.",
         {"Bar", "Count"}, {"bar", "count"}, tracker_off);
   };
   auto& daily_progress =

@@ -135,11 +135,11 @@ struct CardProgress {
 
   bool operator==(const CardProgress&) const = default;
 
-  // Older installations could select different modes for the two tasks. Keep those choices
-  // until the player selects a shared mode, using the default bar for leaderboards in the meantime.
+  // Keep older per-task and milestone-only choices until the player selects a mode for all events.
+  // A shared Count overrides the saved segment width without erasing it.
   constexpr std::optional<EventTrackerTaskProgress> SharedMode() const
   {
-    if (daily != at)
+    if (daily != at || (daily == EventTrackerTaskProgress::kBar && pips == EventTrackerPips::kFraction))
       return std::nullopt;
     return daily;
   }
@@ -153,7 +153,7 @@ struct CardProgress {
         || (type == "AT" && at == EventTrackerTaskProgress::kCount))
       return {};
     const bool task = type == "DAILY" || type == "AT";
-    if (!task && pips == EventTrackerPips::kFraction)
+    if (!task && (pips == EventTrackerPips::kFraction || SharedMode() == EventTrackerTaskProgress::kCount))
       return {};
     return CardPips(task, reached, total, span);
   }

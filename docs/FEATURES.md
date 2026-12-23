@@ -108,9 +108,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Grouped**, **Cards** and **PhD** show the earliest deadline first, with one countdown below the events that share it.
   Season Pass tasks (BP) come first within each deadline. In **Grouped**, consecutive rows of the same type
   share a label even across countdowns. **Cards** and **PhD** start a new panel and label for each deadline.
-  In **Cards** and **PhD**, a single milestone has one progress bar. Events with two to six milestones have one segment
-  per milestone. The current segment fills as you score toward the next milestone. Longer events keep their
-  exact counts. Daily Goals and Alliance Tournament tasks start with one bar and the amount left.
+  In **Bar** mode on **Cards** and **PhD**, a single milestone has one bar. Events with two to six milestones
+  have one segment per milestone. The current segment fills as you score toward the next milestone.
+  Longer events keep their exact counts. Daily Goals and Alliance Tournament tasks show one bar and the amount left.
   A new page always starts with a label.
   Solo milestones with the English title prefix `Ticketed Event: ` share a **TICKET** label in place of
   that prefix. They still count as SMS in **Follow Events**.
@@ -132,13 +132,13 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **PhD** opens on **Progress**. Use **Panel** to adjust opacity and the fading right border.
   **Grouped** and **Cards** offer **Text**, **Badge** or **Stripe** under **Layout**.
   Switching back to those styles restores your layout choices.
-  With **Cards** or **PhD** selected, open **Progress** to choose **Bar** or **Count** for Daily Goals, Alliance
-  Tournament tasks and leaderboards together. **Count** shows the task fraction, such as 75/125.
-  Both modes show the amount left for tasks and your place, score and any available gap for leaderboards.
-  If you previously chose different modes for the two tasks, each keeps its setting and leaderboards use **Bar**
-  until you choose a shared mode and press **Apply**.
-  Under **Milestones**, choose **Fraction** for a count such as 3/4 or use pips to show each step.
-  **Equal** gives each milestone the same width by default.
+  In **Cards** and **PhD**, open **Progress** and choose **Bar** or **Count** for all events.
+  **Count** shows milestones and tasks as fractions, such as 3/4 or 75/125, and hides progress bars.
+  Both modes show how much is left for tasks and your rank, score and any known gap for leaderboards.
+  Countdown bars stay visible in either mode.
+  If older settings mix bars and counts, the preview keeps that mix until you choose a mode and press **Apply**.
+  **Bar** reveals **Milestone segments** below the switch. **Count** hides it and remembers your last choice.
+  **Equal** gives each milestone the same width.
   **Proportional** sizes each segment by the extra points needed to earn it. Targets of 100, 500 and 1,000
   take 10%, 40% and 50% of the bar. If the costs are missing, disagree or make a segment too small to read,
   that event keeps equal widths.

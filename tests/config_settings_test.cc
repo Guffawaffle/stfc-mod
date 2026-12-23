@@ -1571,11 +1571,14 @@ int main()
             "the preview uses each existing setting's canonical save path");
       draft = appearance->make_text_entry();
       Check(draft->tracker->SharedProgress() == EventTrackerTaskProgress::kCount
-                && draft->tracker->strip == EventTrackerStrip::kBand && !draft->tracker->rounded
-                && draft->tracker->pips == EventTrackerPips::kProportional
+                && !draft->tracker->ShowMilestoneWidths() && draft->tracker->strip == EventTrackerStrip::kBand
+                && !draft->tracker->rounded && draft->tracker->pips == EventTrackerPips::kProportional
                 && draft->tracker->daily_progress == EventTrackerTaskProgress::kCount
                 && draft->tracker->at_progress == EventTrackerTaskProgress::kCount,
-            "the preview reopens with the selected card options");
+            "the preview reopens in Count and retains the saved Bar widths");
+      draft->tracker->SetProgress(EventTrackerTaskProgress::kBar);
+      Check(draft->tracker->ShowMilestoneWidths() && draft->tracker->pips == EventTrackerPips::kProportional,
+            "Bar recovers proportional segments after applying and reopening Count");
       *draft->tracker = original;
       Check(draft->commit("") && save_calls == preview_saves + 23, "appearance edits round-trip all eleven settings");
       const auto restored_saves = save_calls;

@@ -24,7 +24,7 @@ using TrackerControls          = mod_settings::TrackerControls;
 using TrackerTab               = TrackerControls::Tab;
 constexpr auto kTrackerButtons =
     std::to_array<std::string_view>({"Text", "Badge", "Stripe", "Line", "Band", "Square", "Rounded", "Equal",
-                                     "Proportional", "Fraction", "Bar", "Count", "Border", "Artwork", "Bottom", "Top"});
+                                     "Proportional", "Bar", "Count", "Border", "Artwork", "Bottom", "Top"});
 
 SettingsValueSlider* AddTrackerSlider(unity::Transform* body, const char* name, int32_t value, int32_t maximum)
 {
@@ -105,7 +105,7 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
       row.Group(minutes, now);
     return row;
   };
-  // Illustrative costs. The same score fills three quarters of the last BP segment in both modes.
+  // The same score fills three quarters of the last BP segment with either width setting.
   const std::array rows{sample("BP", "TC Trailblazer", 3, 4, 3000, 342, {2000, 4000, 6000, 12'000}),
                         sample("SMS", "Command Mobilization", 3, 4, 520600, 342, {64000, 130000, 260000, 520600}),
                         sample("SMS", "Winter Trivia", 0, 1, 100, 342, {200}),
@@ -350,14 +350,6 @@ bool SettingsTrackerEditor::BuildChoices(unity::Transform* parent, il2cpp::Objec
       if (!buttons_[i])
         return false;
       if (first == kPips) {
-        if (i == kPips + size_t(EventTrackerPips::kFraction)) {
-          auto* sample =
-              AddDialogText(parent, "FractionSample", font, 14, {width, 18}, {x, -y + 27}, TrackerAlign::Center);
-          if (!sample)
-            return false;
-          sample->SetText("3/4");
-          continue;
-        }
         constexpr float bar = event_tracker::kPipWidth;
         const auto      cells =
             event_tracker::ArrangePips({x - bar / 2, 0, bar, 9}, {4, 0, 1}, EventTrackerPips(i - first), {1, 2, 3, 6});
@@ -383,8 +375,13 @@ bool SettingsTrackerEditor::BuildChoices(unity::Transform* parent, il2cpp::Objec
     parent      = cards ? cards->transform() : nullptr;
     return card_rows_ && parent && row(kStrip, kCorners, 298, "Time strip") && row(kCorners, kPips, 350, "Corners");
   }
-  return TrackerLabel(parent, font, "Milestones", 209) && row(kPips, kProgress, 256)
-         && TrackerLabel(parent, font, "Goals, AT & ranks", 295) && row(kProgress, kBorder, 330);
+  if (!TrackerLabel(parent, font, "All events", 211) || !row(kProgress, kBorder, 246))
+    return false;
+  auto* widths      = AddDialogPart(parent, "MilestoneWidths", {kModDialogWidth, 0}, {});
+  milestone_widths_ = il2cpp::GcHandle::Strong(widths);
+  parent            = widths ? widths->transform() : nullptr;
+  return milestone_widths_ && parent && TrackerLabel(parent, font, "Milestone segments", 290)
+         && row(kPips, kProgress, 344);
 }
 
 bool SettingsTrackerEditor::BuildPanel(unity::Transform* parent, il2cpp::Object* font)
@@ -468,8 +465,12 @@ bool SettingsTrackerEditor::Enabled(size_t index) const
 {
   if (index < kStrip)
     return TrackerControls::Visible(*draft_, TrackerTab::Layout);
+  if (index < kPips)
+    return draft_->style == EventTrackerStyle::kCards;
+  if (index < kProgress)
+    return draft_->ShowMilestoneWidths();
   if (index < kBorder)
-    return index >= kPips ? event_tracker::IsCardStyle(draft_->style) : draft_->style == EventTrackerStyle::kCards;
+    return event_tracker::IsCardStyle(draft_->style);
   return index != kArtwork || draft_->HasArtwork();
 }
 
@@ -528,7 +529,8 @@ bool SettingsTrackerEditor::Refresh()
     rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, {(pitch - kButtonGap) * 60 / 38, 60}, {x, -171});
     tab->OverrideAppearance(active ? TrackerButton::Primary : TrackerButton::Secondary);
   }
-  if (!ShowTrackerPart(card_rows_, Enabled(kStrip)) || !ShowTrackerPart(artwork_row_, Enabled(kArtwork)))
+  if (!ShowTrackerPart(card_rows_, Enabled(kStrip)) || !ShowTrackerPart(milestone_widths_, Enabled(kPips))
+      || !ShowTrackerPart(artwork_row_, Enabled(kArtwork)))
     return false;
   const auto picker = controls_.picker;
   auto*      shield = toggle->gameObject();
@@ -546,7 +548,7 @@ bool SettingsTrackerEditor::Refresh()
     auto* button = buttons_[i].Get<GenericButtonWidget>();
     if (!unity::Alive(button))
       return false;
-    const bool selected = i == size_t(draft_->labels) || i == kPips + size_t(draft_->pips)
+    const bool selected = i == size_t(draft_->labels) || (i < kProgress && i == kPips + size_t(draft_->pips))
                           || i == kStrip + size_t(draft_->strip) || i == kCorners + size_t(draft_->rounded)
                           || (progress && i == kProgress + size_t(*progress)) || (i == kBorder && draft_->border)
                           || (i == kArtwork && draft_->artwork) || i == kPosition + size_t(draft_->next_position);
@@ -614,7 +616,7 @@ std::string_view SettingsTrackerEditor::Hint() const
     return "Apply to use this look on the HUD.";
   }
   if (!draft_->SharedProgress())
-    return "Mixed settings. Pick Bar or Count\nto use one mode for all three.";
+    return "Mixed settings. Pick Bar or Count\nto use one mode for all events.";
   return "The gap to #1 can lag.\nCheck standings for updates.";
 }
 

@@ -1097,16 +1097,16 @@ event_tracker_skin = "default"
 # Try these choices in Mod Settings > Claims & Confirmations > Tracker appearance.
 event_tracker_labels = "text"
 
-# In Cards and PhD, "equal" gives every milestone pip the same width.
-# "proportional" sizes each pip by the additional points needed to reach that milestone.
-# "fraction" shows completed milestones as a count such as 3/4.
-# Both use equal widths if targets are missing or a pip would be too narrow to read.
-# Try these options in Mod Settings > Claims & Confirmations > Tracker appearance > Preview > Progress.
+# Cards and PhD show milestone segments in Bar mode. "equal" gives each segment the same width.
+# "proportional" sizes each segment by cost. Missing or inconsistent costs, or a segment too narrow to read,
+# cause the tracker to use equal widths for that event.
+# Count remembers these widths. The legacy "fraction" value still shows numeric milestones.
+# Selecting Bar in the preview replaces "fraction" with "equal".
 event_tracker_pips = "equal"
 
-# In Cards and PhD, Progress sets both values together for Daily Goals, Alliance Tournament tasks and leaderboards.
-# Choose "bar" for a progress bar or "count" for task fractions and leaderboard numbers without a bar.
-# If the two values differ, each task keeps its own mode and leaderboards use "bar".
+# In Cards and PhD, Tracker appearance > Preview > Progress sets both values together for all events.
+# Set both to "bar" for progress bars or "count" for numeric milestones, tasks and leaderboard ranks.
+# If the values differ, Daily Goals and Alliance Tournament keep their own modes and leaderboards use "bar".
 event_tracker_daily_progress = "bar"
 event_tracker_at_progress = "bar"
 
