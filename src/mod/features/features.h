@@ -9,6 +9,11 @@
 #include <chrono>
 #include <cstdint>
 #include <span>
+#include <string>
+
+struct BattleResultHeader;
+std::string BattleEnemyName(int64_t loca_id);
+std::string BattleHullName(BattleResultHeader* header, int64_t hull_id);
 
 struct NavigationZoom;
 struct NavigationFleetWidget;
@@ -242,6 +247,9 @@ extern const Feature kGameConfigOverrides;
 
 // haven.cc
 extern const Feature kHavenZoom;
+extern const Feature kHavenBuildingName;
+extern const Feature kDockLetters;
+bool                 DockLetterTrackingAvailable();
 extern const Feature kHavenHistory;
 
 // haven_orbit.cc shares camera.cc's single native constraint owner.
@@ -321,6 +329,7 @@ void LateScreenShortcut();
 
 // search_boxes.cc
 extern const Feature kArtifactSearch;
+extern const Feature kBattleLogSearch;
 extern const Feature kExocompSearch;
 extern const Feature kStoreSearch;
 extern const Feature kCanBuildFilter;

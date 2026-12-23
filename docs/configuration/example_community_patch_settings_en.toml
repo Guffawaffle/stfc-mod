@@ -488,6 +488,8 @@ doubleclickassignshiphooks = true
 
 # Enable event group, tracker and Milestone Achieved hooks. Each display has its own [ui] setting.
 eventmilestonehooks = true
+battlelogsearchhooks = true
+havenbuildingnamehooks = true
 # Enable the Exocomps search box.
 exocompsearchhooks = true
 # Enable the store search box.
@@ -1280,6 +1282,12 @@ hide_instant_repair_button = false
 
 # Add a name search box and a Hide max checkbox to the Artifact Gallery.
 artifact_search = true
+# Search Inbox battle reports by player, hostile, alliance or ship.
+battlelog_search = true
+# Show the dock letter after each drydock level in the station exterior.
+show_dock_letters = true
+# Show the selected Haven building name above its action buttons.
+show_haven_building_name = true
 # Add a name search box to the owned exocomps on the Exocomps screen.
 exocomp_search = true
 # Search store offers, Event Store groups, and the offers inside them by name.

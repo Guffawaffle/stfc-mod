@@ -1241,6 +1241,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Keep dock and Manage Ships selections aligned.");
   BOOL("officers", buffs, use_out_of_dock_power, "Use out-of-dock power", Owner("OutOfDockPower"), Restart,
        "Use deployed-ship power for supported displays.");
+  BOOL("officers", ui, show_dock_letters, "Dock letters on the station", Owner("DockLetters", true), Live,
+       "Show the dock letter beside the level of each drydock in the exterior view.");
+  BOOL("officers", ui, show_haven_building_name, "Haven building names", Owner("HavenBuildingName", true), Live,
+       "Show the selected Haven building's name above its action buttons.");
   BOOL("officers", ui, reverse_haven_history, "Newest Haven help first", Owner("HavenHistory"), ReopenView,
        "Show the newest Haven help records first.");
   BOOL("officers", ui, allow_officer_preset_reordering, "Reorder officer presets", Owner("OfficerPresetReorder", true),
@@ -1248,6 +1252,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Shift-click the rename button to move a preset up. Control-click (Command-click on Mac) moves it down.");
   BOOL("search", ui, artifact_search, "Artifact search and filters", Owner("ArtifactSearch", true), Live,
        "Search the Artifact Gallery by name or hide artifacts already at their maximum level.");
+  BOOL("search", ui, battlelog_search, "Battle report search", Owner("BattleLogSearch", true), ReopenView,
+       "Search Inbox battle reports by player, hostile, enemy alliance or ship.");
   BOOL("search", ui, exocomp_search, "Exocomp search", Owner("ExocompSearch", true), Live,
        "Search owned exocomps by name.");
   BOOL("search", ui, store_search, "Event Store Search", Owner("StoreSearch", true), Live,

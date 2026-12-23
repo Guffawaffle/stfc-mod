@@ -268,6 +268,8 @@ constexpr const Feature* kFeatures[] = {
     &kGameConfigOverrides,
     // haven.cc
     &kHavenZoom,
+    &kHavenBuildingName,
+    &kDockLetters,
     &kHavenHistory,
     &kHavenOrbit,
 #if __APPLE__
@@ -295,6 +297,7 @@ constexpr const Feature* kFeatures[] = {
     &kLowerDecks,
     // search_boxes.cc
     &kArtifactSearch,
+    &kBattleLogSearch,
     &kExocompSearch,
     &kStoreSearch,
     &kCanBuildFilter,
