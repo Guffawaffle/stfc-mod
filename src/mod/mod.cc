@@ -9,6 +9,7 @@
 #include "file.h"
 #include "frame.h"
 #include "frame_callbacks.h"
+#include "hook_activity.h"
 #include "installation.h"
 #include "mod_updates.h"
 #include "profile_label.h"
@@ -423,6 +424,7 @@ template <typename Work> void RunGuarded(const char* name, Work&& work) noexcept
 
 void BeginReload(const char* source, const AppReloadArgs* args = nullptr) noexcept
 {
+  hook_activity::monitor.Pause();
   const bool first = !reload_gate.suspended;
   reload_gate.Begin();
   if (first) {
@@ -495,6 +497,34 @@ bool ContinueFrameDispatch() noexcept
 
 #include "screen_manager_update.inc"
 
+void SampleHookActivity(int64_t now) noexcept
+{
+  using hook_activity::View;
+  RunGuarded("HookHealth", [now] {
+    auto view = View::Paused;
+    if (!reload_gate.suspended && unity::Application::isFocused()) {
+      if (auto* sections = Hub::Sections()) {
+        const auto changing = sections->TryIsSectionChangeInProgress();
+        if (changing && !changing.value) {
+          const auto section = sections->CurrentSection();
+          if (section == SectionID::Navigation_System)
+            view = View::System;
+          else if (section == SectionID::Navigation_Galaxy)
+            view = View::Galaxy;
+        }
+      }
+    }
+    hook_activity::monitor.Sample(
+        now, view, [view](const char* name, bool recovered, int64_t seconds, uint32_t misses) {
+          if (recovered)
+            spdlog::info("[HookHealth] {} resumed", name);
+          else
+            spdlog::warn("[HookHealth] {} suspected gap on {} map: silent for {}s, unmatched changes={}", name,
+                         view == View::System ? "System" : "Galaxy", seconds, misses);
+        });
+  });
+}
+
 // Installs every feature whose [patches] group is on, then the frame tick that runs them.
 bool InstallFeatures(const Config& config)
 {
@@ -551,6 +581,8 @@ bool InstallFeatures(const Config& config)
     // Last, so a feature never sees a frame before it is installed. Without the tick nothing polls, and the settings
     // file is only read at startup.
     const auto frame = EnsureFrameTick();
+    hook_activity::monitor.Installed(hook_activity::Id::Frame, frame.Installed());
+    hook_activity::sample = SampleHookActivity;
     if (config.diagnostics.arena_login || config.diagnostics.arena_retry_once) {
       if (frame.Installed() && EnsureReloadGuards()) {
         RunGuarded("ArenaLogin", [&] {

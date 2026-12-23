@@ -3,6 +3,7 @@
 // Compile the existing production frame owner with game/UI boundaries replaced.
 // The regression must reach quit progress through the real suspended branch.
 #include "frame_callbacks.h"
+#include "hook_activity.h"
 #include "installation.h"
 #include "reload.h"
 #include <cassert>

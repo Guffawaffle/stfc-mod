@@ -10,6 +10,7 @@
 #include "features/action_queue.h"
 #include "config.h"
 #include "features/features.h"
+#include "hook_activity.h"
 
 #include "game/queues.h"
 
@@ -394,6 +395,7 @@ bool IsOwnDeployment(FleetDeployedData* deployment, int64_t fleet_id)
 void ActionQueueManager_OnPlayerFleetStateChangedEventHandler_Hook(auto original, ActionQueueManager* _this,
                                                                    il2cpp::List<FleetPlayerData*>* fleets)
 {
+  hook_activity::monitor.Hit(hook_activity::Id::Queue);
   if (!QueueFixesEnabled())
     return original(_this, fleets);
   QueueCallScope scope(in_player_state_event, true);
@@ -538,7 +540,7 @@ bool InstallQueueAddressGuard()
   IL2CPP_STAGE(hooks, FleetPlayerData::Class::Method<NodeAddress*()>("get_Address"), FleetPlayerData_get_Address_Hook);
   IL2CPP_STAGE(hooks, DeploymentService::Class::Method<FleetDeployedData*(int64_t)>("GetDeployedFleet"),
                DeploymentService_GetDeployedFleet_Hook);
-  return hooks.Commit();
+  return hook_activity::monitor.Installed(hook_activity::Id::Queue, hooks.Commit());
 }
 } // namespace
 

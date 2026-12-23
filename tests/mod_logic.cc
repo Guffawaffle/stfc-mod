@@ -12,6 +12,7 @@
 #include "features/system_buffs.h"
 #include "features/toast_text.h"
 #include "game/app.h"
+#include "hook_activity.h"
 #include "reload.h"
 #include "shortcuts.h"
 #include "text.h"
@@ -2029,8 +2030,96 @@ void EventStoreOfferSearch()
   Check(search.Take(root, true, false).empty() && !search, "A selected bucket clears the draft before field placement");
 }
 
+static void HookActivity()
+{
+  using namespace hook_activity;
+  Monitor m;
+  for (auto id : {Id::Frame, Id::Zoom, Id::Pan, Id::Visibility, Id::System, Id::Queue, Id::Tile})
+    m.Installed(id, true);
+  m.Hit(Id::Tile);
+  Check(m.Snapshot(0).contains("installation only") && !m.Snapshot(0).contains("calls="),
+        "off only lists installation");
+  m.Enable(true);
+  int         warnings = 0, recoveries = 0;
+  std::string last;
+  auto        emit = [&](const char* name, bool recovered, int64_t, uint32_t) {
+    last = name;
+    ++(recovered ? recoveries : warnings);
+  };
+  auto tick = [&](int t, View view = View::System, bool frame = true, bool zoom = true) {
+    if (frame)
+      m.Hit(Id::Frame);
+    if (zoom)
+      m.Hit(Id::Zoom);
+    m.Hit(Id::Pan);
+    m.Sample(t, view, emit);
+  };
+  m.Sample(0, View::System, emit);
+  for (auto id : {Id::System, Id::Visibility, Id::Queue, Id::Tile})
+    m.Hit(id);
+  for (int t = 0; t <= 90; ++t)
+    tick(t);
+  Check(!warnings && m.Snapshot(90).contains("ShipTileClick=installed calls=1 last=~90s"),
+        "idle events do not warn and snapshot does not count disabled calls");
+  m.Expect(Id::Visibility);
+  m.Expect(Id::Visibility);
+  m.Expect(Id::Lod); // unavailable
+  m.Expect(Id::Lod);
+  for (int t = 91; t <= 140; ++t)
+    tick(t);
+  Check(warnings == 1 && last == "LabelVisibility", "two unmatched level changes warn once");
+  m.Hit(Id::Visibility);
+  tick(141);
+  Check(recoveries == 1 && last == "LabelVisibility", "delivery resuming logs one recovery");
+  m.ViewedSystem(100);
+  m.ViewedSystem(101);
+  m.ViewedSystem(101);
+  for (int t = 142; t <= 170; ++t)
+    tick(t);
+  Check(warnings == 1, "one system change is insufficient");
+  m.ViewedSystem(102);
+  for (int t = 171; t <= 200; ++t)
+    tick(t);
+  Check(warnings == 2 && last == "ActiveSystem", "HUD transitions without active system callbacks warn");
+  for (int t = 201; t <= 270; ++t)
+    tick(t, View::System, false);
+  Check(warnings == 3 && last == "FrameTick", "camera updates can detect missing frame delivery");
+  tick(271);
+  Check(recoveries == 2 && last == "FrameTick", "frame delivery resumes");
+  for (int t = 272; t <= 331; ++t)
+    tick(t, View::System, true, false);
+  Check(warnings == 4 && last == "NavigationZoom", "pan and frame activity can confirm zoom silence");
+  tick(332, View::Paused);
+  for (int t = 333; t <= 390; ++t)
+    tick(t, View::Galaxy, true, false);
+  Check(warnings == 4 && recoveries == 2, "no recovery or stale baseline across focus and view changes");
+  tick(391);
+  for (int t = 600; t <= 640; ++t)
+    tick(t, View::System, false);
+  Check(warnings == 4, "a long stall resets the observation window");
+  m.Enable(false);
+  m.Enable(true);
+  Check(m.Snapshot(641).contains("FrameTick=installed calls=0 last=never"), "rearming clears history only");
+  tick(642);
+  m.Hit(Id::Tile);
+  m.Hit(Id::Frame);
+  Check(m.Snapshot(642).contains("ShipTileClick=installed calls=1 last=pending"),
+        "a new hit awaits the next sample");
+  Check(m.Snapshot(700).contains("ShipTileClick=installed calls=1 last=unknown"),
+        "a stalled sampler cannot report a pending click as recent");
+  for (int t = 700; t <= 750; ++t)
+    tick(t, View::System, false);
+  Check(warnings == 4 && m.Snapshot(750).contains("ShipTileClick=installed calls=1 last=unknown"),
+        "sampling after a long gap does not redate old hits or arm stale frames");
+  m.Hit(Id::Tile);
+  tick(751);
+  Check(m.Snapshot(752).contains("ShipTileClick=installed calls=2 last=~1s"),
+        "the next sampled hit restores timing");
+}
+
 int main()
 {
+  HookActivity();
   OfficerPreviewGestures();
   OfficerPreviewControlsSettings();
   OfficerPreviewUiReadiness();

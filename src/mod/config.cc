@@ -9,6 +9,7 @@
 #include "features/features.h"
 #include "features/notification_audio.h"
 #include "file.h"
+#include "hook_activity.h"
 #include "keyboard_layout.h"
 #include "profile_label.h"
 #include "runtime_config.h"
@@ -877,6 +878,7 @@ void Config::Activate(std::unique_ptr<Config> next)
   if (current_config && current_config->diagnostics.cargo != next->diagnostics.cargo)
     ResetCargoDiagnostics();
   current_config = std::move(next);
+  hook_activity::monitor.Enable(current_config->diagnostics.hook_activity);
   ++activation_generation;
 }
 
@@ -1055,6 +1057,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("diagnostics", "event_milestones", diagnostics.event_milestones);
   r.Read("diagnostics", "event_timers", diagnostics.event_timers);
   r.Read("diagnostics", "hook_failures", diagnostics.hook_failures);
+  r.Read("diagnostics", "hook_activity", diagnostics.hook_activity);
   r.Read("diagnostics", "system_buffs", diagnostics.system_buffs);
 
   // [graphics]

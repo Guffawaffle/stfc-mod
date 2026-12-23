@@ -9,6 +9,7 @@
 #include "features/streamer_mode.h"
 #include "file.h"
 #include "frame.h"
+#include "hook_activity.h"
 #include "mod_updates.h"
 #include "runtime_config.h"
 #include "settings/config_settings.h"
@@ -1187,6 +1188,29 @@ int main()
   const auto diagnostics =
       std::ranges::find(catalog.RegisteredPages(), "community_mod.diagnostics", &PageCatalog::Page::id);
   Check(diagnostics != catalog.RegisteredPages().end(), "Diagnostics has its own page");
+  auto*          activity = Find<BooleanSetting>(catalog, "diagnostics.hook_activity");
+  ActionSetting* dump     = nullptr;
+  for (auto* action : diagnostics->Controls<ActionSetting>())
+    if (action->id() == "community_mod.diagnostics.dump_hook_activity")
+      dump = action;
+  Check(activity && activity->default_value() == false && activity->metadata().timing == ApplyTiming::Live
+            && std::ranges::contains(diagnostics->Controls<BooleanSetting>(), activity) && dump
+            && !dump->Read(0).actionable(),
+        "monitor is opt-in and dump respects disabled logging");
+  spdlog::set_level(spdlog::level::info);
+  Check(dump->Read(0).actionable() && dump->Read(0).value == "Installation only",
+        "installation snapshot is available before monitoring starts");
+  Check(activity->SetFromUser(true, activity->Observe()).outcome == Outcome::AppliedVerified
+            && hook_activity::monitor.Enabled() && std::get<bool>(saved.at("diagnostics.hook_activity")),
+        "monitor starts immediately and saves its preference");
+  const auto before_dump = save_calls;
+  dump->invoke(0);
+  Check(dump->Read(0).value.contains("1 logged") && save_calls == before_dump,
+        "manual snapshot reports completion without saving a setting");
+  spdlog::set_level(spdlog::level::off);
+  Check(activity->SetFromUser(false, activity->Observe()).outcome == Outcome::AppliedVerified
+            && !hook_activity::monitor.Enabled(),
+        "monitor stops immediately");
   auto* tracker = Find<BooleanSetting>(catalog, "ui.show_event_tracker");
   auto* rows    = Find<SliderSetting>(catalog, "ui.event_tracker_rows");
   Enable("EventTracker");
@@ -1655,20 +1679,25 @@ int main()
           "non-boolean values cannot opt in to an Arena login action or log");
   }
   auto* hook_log = Find<BooleanSetting>(catalog, "diagnostics.hook_failures");
-  Check(
-      hook_log && hook_log->default_value() == false && hook_log->metadata().timing == ApplyTiming::Restart
-          && std::ranges::any_of(diagnostics->Controls<BooleanSetting>(), [&](auto* item) { return item == hook_log; }),
-      "startup hook diagnostics default off on the Diagnostics page");
-  Check(hook_log->SetFromUser(true, hook_log->Observe()).outcome == Outcome::AppliedVerified
-            && hook_log->restart_pending() && !Config::Get().diagnostics.hook_failures
-            && std::get<bool>(saved.at("diagnostics.hook_failures")),
-        "hook diagnostics are opt-in and saved under Diagnostics for the next startup");
+  Check(hook_log && hook_log->default_value() && hook_log->metadata().timing == ApplyTiming::Restart
+            && std::ranges::contains(diagnostics->Controls<BooleanSetting>(), hook_log),
+        "startup hook details default on under Diagnostics");
+  Check(hook_log->SetFromUser(false, hook_log->Observe()).outcome == Outcome::AppliedVerified
+            && hook_log->restart_pending() && Config::Get().diagnostics.hook_failures
+            && !std::get<bool>(saved.at("diagnostics.hook_failures")),
+        "turning off startup hook details takes effect on the next launch");
   {
     toml::table effective;
-    const auto  parsed =
-        Config::Parse(toml::table{{"diagnostics", toml::table{{"hook_failures", true}}}}, effective, false);
-    Check(parsed->diagnostics.hook_failures && !parsed->diagnostics.event_milestones,
-          "startup hook diagnostics do not enable event logs");
+    const auto  defaults = Config::Parse(toml::table{}, effective, false);
+    Check(defaults->diagnostics.hook_failures && !defaults->diagnostics.hook_activity
+              && !defaults->diagnostics.event_milestones && !defaults->diagnostics.cargo
+              && !defaults->diagnostics.system_buffs,
+          "startup hook details do not enable activity monitoring or feature logs");
+    toml::table settings{{"diagnostics", toml::table{{"hook_failures", false}, {"hook_activity", true}}}};
+    const auto  parsed = Config::Parse(settings, effective, false);
+    Check(!parsed->diagnostics.hook_failures && parsed->diagnostics.hook_activity
+              && effective["diagnostics"]["hook_failures"].value<bool>() == false,
+          "an explicit startup opt-out is preserved independently of live monitoring");
   }
   auto* preview_log = Find<BooleanSetting>(catalog, "graphics.officer_preview_logging");
   Check(preview_log && !preview_log->Observe().state.known(), "preview logging requires its own installed feature");

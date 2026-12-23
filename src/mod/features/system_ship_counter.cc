@@ -5,6 +5,7 @@
 #include "features/features.h"
 #include "features/system_ship_counter_hud.h"
 #include "features/system_ship_counter_state.h"
+#include "hook_activity.h"
 
 #include <il2cpp/hook.h>
 #include <spdlog/spdlog.h>
@@ -172,6 +173,7 @@ void DeploymentService_RemoveDeployedFleet_CounterHook(auto original, ship_bindi
 }
 void DeploymentService_ActiveSystem_CounterHook(auto original, ship_binding::Service* _this, int64_t system)
 {
+  hook_activity::monitor.Hit(hook_activity::Id::System);
   original(_this, system);
   if (ShipCounterThread()) {
     FollowShipCounterService(_this);
@@ -219,6 +221,7 @@ void QueuePendingCounterChanges(ship_binding::EventContainer* events)
 void FleetEventContainer_FireEvents_CounterHook(auto original, ship_binding::EventContainer* _this,
                                                 ship_binding::WorldService* world)
 {
+  hook_activity::monitor.Hit(hook_activity::Id::Fleets);
   QueuePendingCounterChanges(_this);
   original(_this, world);
 }
@@ -243,6 +246,7 @@ void SystemShipCounterFrame()
   const auto scope = state.hud.Poll();
   if (!scope)
     return;
+  hook_activity::monitor.ViewedSystem(scope->system);
   auto  owner   = il2cpp::GcHandle::Strong(state.service.Get());
   auto* service = owner.Get<ship_binding::Service>();
   if (!service || ship_binding::ActiveSystem(service) != scope->system) {
@@ -319,7 +323,10 @@ bool InstallSystemShipCounter()
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(ship_binding::ResetMethod()), DeploymentService_Reset_CounterHook);
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(ship_binding::FireEventsMethod()),
                   FleetEventContainer_FireEvents_CounterHook);
-  if (!hooks.Commit())
+  const bool installed = hooks.Commit();
+  hook_activity::monitor.Installed(hook_activity::Id::System, installed);
+  hook_activity::monitor.Installed(hook_activity::Id::Fleets, installed);
+  if (!installed)
     return false;
   auto& state     = ShipCounterState();
   state.thread    = std::this_thread::get_id();
