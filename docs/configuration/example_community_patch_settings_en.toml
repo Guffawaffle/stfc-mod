@@ -1006,8 +1006,9 @@ auto_open_bulk_claim_flyout = false
 # Settings → Mod Settings → Updates can also check on demand.
 check_for_mod_updates = false
 # Windows: Mod Settings → Updates → Include pre-release uses "pre" when on and "release" when off.
-# On Windows CI local builds, choose Download manually. With "pre", a signed preview of the same
+# On native Windows CI local builds, choose Download manually. With "pre", a signed preview of the same
 # version is eligible. A final release of the same version takes priority over its previews.
+# Under Wine, install updates manually.
 # macOS shares this preference with the launcher instead of using this TOML value.
 mod_update_channel = "release"
 

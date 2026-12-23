@@ -1342,9 +1342,11 @@ void RegisterConfigSettings(PageCatalog& catalog)
     preference.metadata.description = help;
     preference.default_value       = false;
 #else
-    const auto channel_help = mod_updates::LocalCiBuild(mod_updates::InstalledVersion())
-                                  ? "Download selects the newest signed release or preview for this version or newer."
-                                  : help;
+    const auto channel_help =
+        mod_updates::LocalCiBuild(mod_updates::InstalledVersion())
+            ? "On native Windows, Download includes signed previews for this version or newer when enabled. "
+              "Under Wine, install updates manually."
+            : help;
     auto preference = MakeConfigDefinition<bool>(
         "ui", "mod_update_channel", label, false,
         [](const Config& config) { return config.ui.mod_update_channel == "pre"; },
