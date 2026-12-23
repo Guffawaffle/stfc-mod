@@ -10,9 +10,10 @@
 namespace
 {
 std::array<bool, std::to_underlying(unity::KeyCode::Max)> held_keys{}, down_keys{};
-bool                                                      text_focused = false;
-bool                                                      focus_known  = true;
-int                                                       focus_reads  = 0;
+bool                                                      text_focused    = false;
+bool                                                      text_owns_enter = false;
+bool                                                      focus_known     = true;
+int                                                       focus_reads     = 0;
 
 void Check(bool condition, const char* message)
 {
@@ -51,6 +52,8 @@ bool ModifierHeld(KeyCode key)
 { return Pressed(key); }
 bool Down(KeyCode key)
 { return down_keys[std::to_underlying(key)]; }
+bool TextInputOwnsEnter()
+{ return text_owns_enter; }
 bool IsInputFocused()
 {
   ++focus_reads;
@@ -308,6 +311,39 @@ void DockInput()
   Check(!dock_assignment::EnterRequested(true), "released input cannot request assignment");
 }
 
+void ChatSubmitShortcuts()
+{
+  using unity::KeyCode;
+  for (const auto key : {KeyCode::Return, KeyCode::KeypadEnter}) {
+    const auto         enter = KeyChord::Parse(key == KeyCode::Return ? "RETURN" : "KEYENTER");
+    Shortcut::Bindings next;
+    next.actions[std::to_underlying(Action::kActionRepair)]  = {enter, KeyChord::Parse("R")};
+    next.actions[std::to_underlying(Action::kActionPrimary)] = {enter, KeyChord::Parse("MOUSE1")};
+    Shortcut::Set(next);
+
+    SetKeys({key}, {key});
+    text_owns_enter = true;
+    Check(!Shortcut::IsDown(Action::kActionRepair) && !Shortcut::IsDown(Action::kActionPrimary),
+          "chat submit cannot spend speedups through a custom Repair or Primary binding after focus clears");
+    Check(!dock_assignment::EnterRequested(true), "chat submit cannot assign a ship behind chat");
+    Check(unity::Key::Down(key) && unity::Key::Pressed(key), "the raw submit key stays visible to the recorder");
+    SetKeys({key, KeyCode::R, KeyCode::Mouse1}, {key, KeyCode::R, KeyCode::Mouse1});
+    Check(Shortcut::IsDown(Action::kActionRepair) && Shortcut::IsDown(Action::kActionPrimary)
+              && !Shortcut::IsDown(Action::kActionPrimary, false),
+          "chat reserves only Enter and leaves other keyboard and mouse alternatives usable");
+    text_owns_enter = false;
+    SetKeys({key});
+    Check(!Shortcut::IsPressed(Action::kActionPrimary), "a held submit key stays blocked after chat loses focus");
+    SetKeys({});
+    Check(!Shortcut::IsDown(Action::kActionRepair), "releasing Enter does not trigger Repair");
+    SetKeys({key}, {key});
+    Check(Shortcut::IsDown(Action::kActionRepair) && Shortcut::IsDown(Action::kActionPrimary),
+          "a fresh Enter press after release reaches ordinary shortcuts");
+  }
+  SetKeys({});
+  Shortcut::Set({});
+}
+
 void TypingPolicy()
 {
   using Shortcut::TextInputPolicy;
@@ -395,6 +431,7 @@ int main()
   HostPolicy();
   CaptureCancellation();
   DockInput();
+  ChatSubmitShortcuts();
   TypingPolicy();
   std::cout << "PASS shortcut capture policy and production matching/release integration\n";
 }

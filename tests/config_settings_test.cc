@@ -258,6 +258,8 @@ void MigrateLegacyFiles() {}
 namespace unity::Key
 {
 void ClearNavigationMouse() noexcept {}
+bool TextInputOwnsEnter()
+{ return false; }
 bool IsInputFocused()
 { return false; }
 bool Pressed(KeyCode key)

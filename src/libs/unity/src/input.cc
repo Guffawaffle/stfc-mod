@@ -232,6 +232,9 @@ namespace Key
       early_focus = {.number = number, .focused = ReadInputFocus()};
   }
 
+  bool TextInputOwnsEnter()
+  { return frame.number >= 0 && text_input_frame == frame.number; }
+
   il2cpp::CallResult<bool> CheckInputFocus(int32_t frame_number)
   {
     if (frame_number < 0)
