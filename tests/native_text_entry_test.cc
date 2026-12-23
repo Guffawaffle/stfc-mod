@@ -175,6 +175,62 @@ int main()
               && draft.pips == EventTrackerPips::kEqual,
           "Cards is one step from Grouped and starts with equal pips");
     using Tab = TrackerControls::Tab;
+    for (size_t i = 0; i < TrackerControls::styles.size(); ++i) {
+      auto sample          = draft;
+      sample.style         = EventTrackerStyle(i);
+      sample.rows          = 7;
+      sample.next_position = EventTrackerNext::kTop;
+      TrackerControls pages;
+      Check(pages.Navigate(sample, "Pages") && pages.tab == Tab::Pages && pages.Navigate(sample, "StyleNext")
+                && pages.tab == Tab::Pages && sample.rows == 7 && sample.next_position == EventTrackerNext::kTop,
+            "Pages is available for every style and preserves paging while changing style");
+    }
+    {
+      auto       sample   = draft;
+      const auto deadline = [](size_t i) { return i / 3 + 1; };
+      sample.style        = EventTrackerStyle::kDetailed;
+      sample.rows         = 10;
+      auto page           = sample.SamplePage(14, 436, {}, 0, false, deadline);
+      Check(page.first == 0 && page.count == 10, "manual preview shows the full saved limit");
+      page                 = sample.SamplePage(14, 436, page, 10, true, deadline);
+      sample.next_position = EventTrackerNext::kTop;
+      page                 = sample.SamplePage(14, 436, page, 10, false, deadline);
+      Check(page.first == 10 && page.count == 4, "moving Next keeps the short final sample page");
+      page = sample.SamplePage(14, 436, page, 10, true, deadline);
+      Check(page.first == 0, "sample Next wraps back to the first page");
+      page        = sample.SamplePage(14, 436, page, 10, true, deadline);
+      sample.rows = 0;
+      page        = sample.SamplePage(14, 436, page, 10, false, deadline);
+      Check(page.first == 0 && page.count == 5, "selecting Auto returns to the first page and fits the pane");
+      const auto first_height = page.tallest;
+      page                    = sample.SamplePage(14, 436, page, 0, true, deadline);
+      page                    = sample.SamplePage(14, 436, page, 0, true, deadline);
+      Check(first_height > 0 && first_height <= 436 && page.count == 4 && page.tallest == first_height,
+            "Auto ignores an unsuccessful trial without Next and keeps the full frame on the short page");
+    }
+    for (auto position : {EventTrackerNext::kTop, EventTrackerNext::kBottom}) {
+      auto sample          = draft;
+      sample.style         = EventTrackerStyle::kCompact;
+      sample.rows          = 10;
+      sample.next_position = position;
+      const auto ends      = [](size_t i) { return i < 3 ? size_t(1) : i + 1; };
+      const auto first     = sample.SamplePage(14, 436, {}, 0, false, ends);
+      const auto last      = sample.SamplePage(14, 436, first, 10, true, ends);
+      Check(first.tallest == 10 * 52 + 2 * event_tracker::kPadding + event_tracker::kFooterHeight && last.count == 4
+                && last.tallest == first.tallest,
+            "Compact keeps the ten-entry frame and zoom when Next shows entries 11-14");
+
+      sample.style          = EventTrackerStyle::kCards;
+      sample.rows           = 3;
+      const auto shared     = sample.SamplePage(7, 436, {}, 0, false, ends);
+      const auto separate   = sample.SamplePage(7, 436, shared, 3, true, ends);
+      const auto short_page = sample.SamplePage(7, 436, separate, 3, true, ends);
+      Check(shared.tallest
+                    == 3 * (46 + event_tracker::ClockSpace(sample.style)) + 2 * event_tracker::kPadding
+                           + event_tracker::kFooterHeight
+                && separate.tallest == shared.tallest && short_page.tallest == shared.tallest,
+            "the tallest timer group can be on a later page and sets the frame for every card page");
+    }
     Check(TrackerControls::Visible(draft, Tab::Layout) && !draft.HasArtwork() && controls.tab == Tab::Layout,
           "Green Cards opens on Layout with the regular controls");
     auto labels  = draft.labels;
@@ -200,6 +256,28 @@ int main()
               && draft.daily_progress == EventTrackerTaskProgress::kBar
               && draft.at_progress == EventTrackerTaskProgress::kBar,
           "Progress starts with a shared bar setting");
+    for (auto style : {EventTrackerStyle::kCards, EventTrackerStyle::kPhD}) {
+      auto sample  = draft;
+      sample.style = style;
+      sample.pips  = EventTrackerPips::kProportional;
+      Check(sample.ShowMilestoneWidths(), "Bar offers milestone widths in both card styles");
+      sample.SetProgress(EventTrackerTaskProgress::kCount);
+      const event_tracker::CardProgress counts{sample.pips, sample.daily_progress, sample.at_progress};
+      Check(!sample.ShowMilestoneWidths() && counts.SharedMode() == EventTrackerTaskProgress::kCount
+                && !counts.For("BP", 3, 4, 12000).count && !counts.For("DAILY", 75, 125, 0).count
+                && !counts.For("AT", 1304, 5216, 0).count
+                && !counts.For(event_leaderboard::Placement{26, 520600, 490000}).count,
+            "Count hides segment controls and replaces bars throughout the sample");
+      sample.SetProgress(EventTrackerTaskProgress::kBar);
+      Check(sample.ShowMilestoneWidths() && sample.pips == EventTrackerPips::kProportional,
+            "Bar restores the saved segment widths after Count");
+      sample.pips = EventTrackerPips::kFraction;
+      Check(!sample.SharedProgress() && !sample.ShowMilestoneWidths(),
+            "a legacy milestone fraction with task bars has no shared selection");
+      sample.SetProgress(EventTrackerTaskProgress::kBar);
+      Check(sample.ShowMilestoneWidths() && sample.pips == EventTrackerPips::kEqual,
+            "selecting Bar replaces a legacy fraction with equal segments");
+    }
     draft.pips           = EventTrackerPips::kProportional;
     draft.daily_progress = EventTrackerTaskProgress::kCount;
     Check(controls.Navigate(draft, "Panel") && controls.Navigate(draft, "StylePrev")

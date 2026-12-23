@@ -1249,30 +1249,15 @@ int main()
             && !hook_activity::monitor.Enabled(),
         "monitor stops immediately");
   auto* tracker = Find<BooleanSetting>(catalog, "ui.show_event_tracker");
-  auto* rows    = Find<SliderSetting>(catalog, "ui.event_tracker_rows");
   Enable("EventTracker");
   features.back().frame_ready = false;
-  Check(tracker && !tracker->Observe().state.known() && rows && !rows->state().Observe().state.known(),
-        "both HUD tracker controls require its frame callback");
+  Check(tracker && !tracker->Observe().state.known(), "tracker requires its frame callback");
   features.back().frame_ready = true;
   Check(tracker->Observe().state.known() && tracker->default_value() == false, "ready HUD tracker defaults off");
-  Check(rows->minimum() == 0 && rows->maximum() == 10 && rows->Snap(6.7f) == 7
-            && rows->state().metadata().zero_label == "Auto" && rows->state().metadata().timing == ApplyTiming::Live
-            && rows->state().SetFromUser(10, rows->state().Observe()).outcome == Outcome::AppliedVerified
-            && Config::Get().ui.event_tracker_rows == 10 && !Config::Get().ui.show_event_tracker
-            && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 10
-            && rows->state().SetFromUser(0, rows->state().Observe()).outcome == Outcome::AppliedVerified
-            && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 0,
-        "the live HUD page slider saves an integer without enabling tracking");
+  Check(!Find<SliderSetting>(catalog, "ui.event_tracker_rows") && !ExactRow("ui.event_tracker_rows")
+            && !Find<ChoiceSetting>(catalog, "ui.event_tracker_next_position"),
+        "paging preferences have no duplicate standalone controls");
   {
-    auto* next = Find<ChoiceSetting>(catalog, "ui.event_tracker_next_position");
-    Check(next && next->labels() == std::vector<std::string>{"Bottom", "Top"}
-              && next->state().metadata().timing == ApplyTiming::Live
-              && next->state().SetFromUser(1, next->state().Observe()).outcome == Outcome::AppliedVerified
-              && std::get<std::string>(saved.at("ui.event_tracker_next_position")) == "top"
-              && Config::Get().ui.event_tracker_next_position == EventTrackerNext::kTop
-              && next->state().SetFromUser(0, next->state().Observe()).outcome == Outcome::AppliedVerified,
-          "live Next placement changes without enabling tracking");
     auto* soonest = Find<BooleanSetting>(catalog, "ui.event_tracker_soonest_first");
     auto* hide    = Find<BooleanSetting>(catalog, "ui.event_tracker_hide_completed");
     auto* task    = Find<BooleanSetting>(catalog, "ui.event_tracker_alliance_task");
@@ -1289,6 +1274,8 @@ int main()
               && registered.contains("ui.event_tracker_rounded") && registered.contains("ui.event_tracker_pips")
               && registered.contains("ui.event_tracker_daily_progress")
               && registered.contains("ui.event_tracker_at_progress") && appearance->label == "Tracker appearance"
+              && registered.contains("ui.event_tracker_rows") && registered.contains("ui.event_tracker_next_position")
+              && appearance->default_label().contains("pages Auto, Next Bottom")
               && appearance->default_label().contains("Equal pips")
               && appearance->default_label().contains("progress Bar") && !appearance->Read(0).actionable()
               && !appearance->make_text_entry(),
@@ -1470,6 +1457,57 @@ int main()
       Check(draft->commit(""), "restore Grouped for the preview lifecycle checks");
     }
     {
+      const auto before = save_calls;
+      auto       draft  = appearance->make_text_entry();
+      Check(draft && draft->tracker && draft->tracker->rows == 0
+                && draft->tracker->next_position == EventTrackerNext::kBottom,
+            "preview opens at Auto and Bottom");
+      draft->tracker->rows          = 4;
+      draft->tracker->next_position = EventTrackerNext::kTop;
+      draft->cancel();
+      Check(!draft->commit("") && save_calls == before && Config::Get().ui.event_tracker_rows == 0
+                && Config::Get().ui.event_tracker_next_position == EventTrackerNext::kBottom,
+            "cancelling discards both paging changes");
+      for (int invalid : {-1, 11}) {
+        draft                         = appearance->make_text_entry();
+        draft->tracker->rows          = invalid;
+        draft->tracker->next_position = EventTrackerNext::kTop;
+        Check(!draft->commit("") && save_calls == before, "invalid page limit prevents partial Apply");
+      }
+      draft                         = appearance->make_text_entry();
+      draft->tracker->rows          = 1;
+      draft->tracker->next_position = EventTrackerNext(2);
+      Check(!draft->commit("") && save_calls == before, "invalid Next position prevents partial Apply");
+      auto stale           = appearance->make_text_entry();
+      auto reset           = appearance->prepare_reset();
+      draft                = appearance->make_text_entry();
+      draft->tracker->rows = 10;
+      Check(draft->commit("") && save_calls == before + 1 && !stale->commit("") && !reset.current()
+                && Config::Get().ui.event_tracker_rows == 10
+                && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 10,
+            "applying the maximum writes one value and invalidates stale drafts and resets");
+      stale                         = appearance->make_text_entry();
+      reset                         = appearance->prepare_reset();
+      draft                         = appearance->make_text_entry();
+      draft->tracker->next_position = EventTrackerNext::kTop;
+      Check(draft->commit("") && !stale->commit("") && !reset.current() && save_calls == before + 2
+                && std::get<std::string>(saved.at("ui.event_tracker_next_position")) == "top",
+            "applying only the position keeps the selected count");
+      draft = appearance->make_text_entry();
+      Check(draft->tracker->rows == 10 && draft->tracker->next_position == EventTrackerNext::kTop,
+            "reopening restores both paging preferences");
+      save_status_override["ui.event_tracker_rows"] = SaveState::Failed;
+      Check(appearance->save_status().state == SaveState::Failed, "the appearance row surfaces a paging save failure");
+      appearance->retry();
+      Check(appearance->save_status().state == SaveState::Saved && save_calls == before + 3,
+            "retry saves only the failed paging preference");
+      draft->tracker->rows          = 0;
+      draft->tracker->next_position = EventTrackerNext::kBottom;
+      Check(draft->commit("") && save_calls == before + 5 && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 0
+                && std::get<std::string>(saved.at("ui.event_tracker_next_position")) == "bottom",
+            "Apply persists Auto and Bottom together");
+    }
+    {
       const auto preview_saves = save_calls;
       preview_available        = false;
       Check(!appearance->Read(0).actionable() && appearance->Read(0).value == "Game dialog unavailable"
@@ -1560,11 +1598,14 @@ int main()
             "the preview uses each existing setting's canonical save path");
       draft = appearance->make_text_entry();
       Check(draft->tracker->SharedProgress() == EventTrackerTaskProgress::kCount
-                && draft->tracker->strip == EventTrackerStrip::kBand && !draft->tracker->rounded
-                && draft->tracker->pips == EventTrackerPips::kProportional
+                && !draft->tracker->ShowMilestoneWidths() && draft->tracker->strip == EventTrackerStrip::kBand
+                && !draft->tracker->rounded && draft->tracker->pips == EventTrackerPips::kProportional
                 && draft->tracker->daily_progress == EventTrackerTaskProgress::kCount
                 && draft->tracker->at_progress == EventTrackerTaskProgress::kCount,
-            "the preview reopens with the selected card options");
+            "the preview reopens in Count and retains the saved Bar widths");
+      draft->tracker->SetProgress(EventTrackerTaskProgress::kBar);
+      Check(draft->tracker->ShowMilestoneWidths() && draft->tracker->pips == EventTrackerPips::kProportional,
+            "Bar recovers proportional segments after applying and reopening Count");
       *draft->tracker = original;
       Check(draft->commit("") && save_calls == preview_saves + 23, "appearance edits round-trip all eleven settings");
       const auto restored_saves = save_calls;
@@ -1629,6 +1670,8 @@ int main()
             "changing only corners invalidates earlier previews and keeps the strip");
       draft                  = appearance->make_text_entry();
       draft->tracker->labels = EventTrackerLabels::kBadge;
+      draft->tracker->rows          = 1;
+      draft->tracker->next_position = EventTrackerNext::kTop;
       Check(draft->commit("") && !runtime_config::CanSaveSetting("ui", "event_tracker_labels")
                 && Config::Get().ui.event_tracker_labels == EventTrackerLabels::kBadge,
             "tracker labels can change for this session while saving is disabled");
@@ -1640,11 +1683,15 @@ int main()
                 && Config::Get().ui.event_tracker_pips == original.pips
                 && Config::Get().ui.event_tracker_daily_progress == original.daily_progress
                 && Config::Get().ui.event_tracker_at_progress == original.at_progress
-                && Config::Get().ui.event_tracker_strip == original.strip && Config::Get().ui.event_tracker_rounded,
-            "the preview row resets only labels, progress, strip and corners");
+                && Config::Get().ui.event_tracker_strip == original.strip && Config::Get().ui.event_tracker_rounded
+                && Config::Get().ui.event_tracker_rows == 0
+                && Config::Get().ui.event_tracker_next_position == EventTrackerNext::kBottom,
+            "the preview row resets paging, labels, progress, strip and corners");
       const auto session_saves = save_calls;
       appearance->reset();
-      Check(save_calls == session_saves + 6 && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "line"
+      Check(save_calls == session_saves + 8 && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "line"
+                && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 0
+                && std::get<std::string>(saved.at("ui.event_tracker_next_position")) == "bottom"
                 && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "text"
                 && std::get<std::string>(saved.at("ui.event_tracker_pips")) == "equal"
                 && std::get<std::string>(saved.at("ui.event_tracker_daily_progress")) == "bar"
@@ -2087,6 +2134,12 @@ int main()
     const auto matches = search.Find(term);
     Check(std::ranges::count_if(matches, [](const auto* hit) { return hit->key == "ui.event_tracker_labels"; }) == 1,
           "searching for a card option finds the single appearance row");
+  }
+  for (const auto* term :
+       {"Events per HUD page", "Next button position", "ui.event_tracker_rows", "ui.event_tracker_next_position"}) {
+    const auto matches = search.Find(term);
+    Check(std::ranges::count_if(matches, [](const auto* hit) { return hit->key == "ui.event_tracker_labels"; }) == 1,
+          "paging searches lead to Tracker appearance");
   }
   const auto cards_hits = search.Find("cards");
   Check(std::ranges::any_of(cards_hits, [](const auto* hit) { return hit->key == "ui.event_tracker_style"; }),

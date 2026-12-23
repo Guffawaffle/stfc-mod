@@ -479,6 +479,8 @@ namespace
       return write(value, generation);
     };
     auto canonical = Keep<ValueSetting<T>>(definition);
+    if (!page)
+      return *canonical; // The appearance preview owns the editor for this value.
     numbers.push_back({page, canonical.get(), double(minimum), double(maximum)});
     auto editor = ExactNumber(canonical, minimum, maximum);
     // Positive-only convenience sliders start at a usable step; the exact editor retains its own range.
@@ -553,25 +555,29 @@ namespace
   }
 
   void BindAppearanceDefaults(ActionSetting& action, ChoiceSetting& labels, ChoiceSetting& pips, ChoiceSetting& strip,
-                              BooleanSetting& rounded, ChoiceSetting& daily_progress, ChoiceSetting& at_progress)
+                              BooleanSetting& rounded, ChoiceSetting& daily_progress, ChoiceSetting& at_progress,
+                              ValueSetting<int>& rows, ChoiceSetting& position)
   {
     auto& tags           = labels.state();
     auto& widths         = pips.state();
     auto& line           = strip.state();
     auto& daily          = daily_progress.state();
     auto& at             = at_progress.state();
+    auto& next           = position.state();
     action.prepare_reset = [&] {
       // Explicit resets must also persist defaults previously applied only for this session.
       const auto types = PrepareReset(tags), bars = PrepareReset(widths);
       const auto timer = PrepareReset(line), corners = PrepareReset(rounded);
       const auto goals = PrepareReset(daily), tasks = PrepareReset(at);
+      const auto limit = PrepareReset(rows), placement = PrepareReset(next);
       return PreparedSettingAction{[=] {
                                      return types.current() && bars.current() && timer.current() && corners.current()
-                                            && goals.current() && tasks.current();
+                                            && goals.current() && tasks.current() && limit.current()
+                                            && placement.current();
                                    },
                                    [=] {
                                      return types.apply() && bars.apply() && timer.apply() && corners.apply()
-                                            && goals.apply() && tasks.apply();
+                                            && goals.apply() && tasks.apply() && limit.apply() && placement.apply();
                                    }};
     };
     action.reset = [prepare = action.prepare_reset] {
@@ -590,11 +596,13 @@ namespace
       retry(rounded);
       retry(daily);
       retry(at);
+      retry(rows);
+      retry(next);
     };
     action.save_status = [&] {
       SaveStatus result;
       for (const auto status : {tags.save_status(), widths.save_status(), line.save_status(), rounded.save_status(),
-                                daily.save_status(), at.save_status()}) {
+                                daily.save_status(), at.save_status(), rows.save_status(), next.save_status()}) {
         if (NeedsAppearanceRetry(status.state))
           return status;
         if (status.state == SaveState::Pending || result.state == SaveState::None)
@@ -607,16 +615,19 @@ namespace
       return labels.SelectionLabel(*tags.default_value()) + ", " + pips.SelectionLabel(*widths.default_value())
              + " pips, " + strip.SelectionLabel(*line.default_value())
              + (*rounded.default_value() ? ", rounded corners" : ", square corners") + ", progress "
-             + daily_progress.SelectionLabel(*daily.default_value());
+             + daily_progress.SelectionLabel(*daily.default_value()) + ", pages "
+             + SettingNumberText(*rows.default_value(), rows.metadata()) + ", Next "
+             + position.SelectionLabel(*next.default_value());
     };
   }
 
   void BindTrackerAppearance(ActionSetting& action, ChoiceSetting& style, ChoiceSetting& skin, ChoiceSetting& labels,
                              ValueSetting<int>& opacity, BooleanSetting& border, BooleanSetting& artwork,
                              ChoiceSetting& strip, BooleanSetting& rounded, ChoiceSetting& pips,
-                             ChoiceSetting& daily_progress, ChoiceSetting& at_progress)
+                             ChoiceSetting& daily_progress, ChoiceSetting& at_progress, ValueSetting<int>& rows,
+                             ChoiceSetting& position)
   {
-    BindAppearanceDefaults(action, labels, pips, strip, rounded, daily_progress, at_progress);
+    BindAppearanceDefaults(action, labels, pips, strip, rounded, daily_progress, at_progress, rows, position);
     action.make_text_entry = [&]() -> std::optional<TextEntryRequest> {
       if (!NativePreviewAvailable())
         return {};
@@ -626,10 +637,12 @@ namespace
       const AppearanceField<int>  timer{strip.state()}, widths{pips.state()};
       const AppearanceField<int>  daily{daily_progress.state()}, at{at_progress.state()};
       const AppearanceField<bool> frame{border}, art{artwork}, corners{rounded};
+      const AppearanceField<int>  limit{rows}, next{position.state()};
       const auto                  current = [=] {
         return native::IsPageVisitCurrent(visit) && generation == Config::ActivationGeneration() && layout.Current()
                && palette.Current() && tags.Current() && alpha.Current() && frame.Current() && art.Current()
-               && timer.Current() && corners.Current() && widths.Current() && daily.Current() && at.Current();
+               && timer.Current() && corners.Current() && widths.Current() && daily.Current() && at.Current()
+               && limit.Current() && next.Current();
       };
       if (!current())
         return {};
@@ -637,25 +650,28 @@ namespace
           static_cast<EventTrackerStyle>(layout.Value()), static_cast<EventTrackerSkin>(palette.Value()),
           static_cast<EventTrackerLabels>(tags.Value()), alpha.Value(), frame.Value(), art.Value(),
           static_cast<EventTrackerStrip>(timer.Value()), corners.Value(), static_cast<EventTrackerPips>(widths.Value()),
-          static_cast<EventTrackerTaskProgress>(daily.Value()), static_cast<EventTrackerTaskProgress>(at.Value()));
+          static_cast<EventTrackerTaskProgress>(daily.Value()), static_cast<EventTrackerTaskProgress>(at.Value()),
+          limit.Value(), static_cast<EventTrackerNext>(next.Value()));
       auto open = std::make_shared<bool>(true);
       return TextEntryRequest{
           .title = action.label,
           .commit =
-              [=, &style, &skin, &labels, &strip, &pips, &daily_progress, &at_progress](std::string_view) {
+              [=, &style, &skin, &labels, &strip, &pips, &daily_progress, &at_progress, &position](std::string_view) {
                 if (!*open || !current() || size_t(draft->style) >= style.labels().size()
                     || size_t(draft->skin) >= skin.labels().size() || size_t(draft->labels) >= labels.labels().size()
                     || size_t(draft->strip) >= strip.labels().size() || size_t(draft->pips) >= pips.labels().size()
                     || size_t(draft->daily_progress) >= daily_progress.labels().size()
                     || size_t(draft->at_progress) >= at_progress.labels().size() || draft->opacity < 0
-                    || draft->opacity > 100)
+                    || draft->opacity > 100 || draft->rows < 0 || draft->rows > Config::Ui::kMaxEventTrackerRows
+                    || size_t(draft->next_position) >= position.labels().size())
                   return false;
                 *open = false;
                 return layout.Apply(int(draft->style)) && palette.Apply(int(draft->skin))
                        && tags.Apply(int(draft->labels)) && alpha.Apply(draft->opacity) && frame.Apply(draft->border)
                        && art.Apply(draft->artwork) && timer.Apply(int(draft->strip)) && corners.Apply(draft->rounded)
                        && widths.Apply(int(draft->pips)) && daily.Apply(int(draft->daily_progress))
-                       && at.Apply(int(draft->at_progress));
+                       && at.Apply(int(draft->at_progress)) && limit.Apply(draft->rows)
+                       && next.Apply(int(draft->next_position));
               },
           .cancel         = [open] { *open = false; },
           .native_dialog  = true,
@@ -1068,21 +1084,6 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Season Pass task or Daily Goal. "
        "Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description. "
        "Clear Bulk keeps manual picks. Clear All forgets every saved follow.");
-  Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_rows", "Events per HUD page",
-              ACCESS(ui, event_tracker_rows), Owner("EventTracker", true), Timing::Live,
-              "Auto fits as many entries as possible above Fleet Commander. Choose a number to limit the page. "
-              "Next appears only when more entries remain.",
-              "events", 0, Config::Ui::kMaxEventTrackerRows, Config::Ui::kMaxEventTrackerRows, 1, {}, {}, "Auto", 0);
-  Choice(
-      catalog, "community_mod.claims", "ui", "event_tracker_next_position", "Next button position",
-      int(Defaults().ui.event_tracker_next_position), [] { return int(Config::Get().ui.event_tracker_next_position); },
-      [](int value) {
-        Config::Get().ui.event_tracker_next_position = static_cast<EventTrackerNext>(value);
-        return true;
-      },
-      Owner("EventTracker", true), Timing::Live,
-      "Show Next and the event range at the bottom or top of the tracker when there are multiple pages.",
-      {"Bottom", "Top"}, {"bottom", "top"});
   static constexpr auto tracker_off = []() -> std::string_view {
     return Config::Get().ui.show_event_tracker ? "" : "HUD tracker off";
   };
@@ -1092,7 +1093,20 @@ void RegisterConfigSettings(PageCatalog& catalog)
           "Ctrl-click (Command-click on Mac) to see the description and progress. Starting another task replaces it. "
           "Browsing tasks and clearing saved follows leave this automatic row alone.",
           {}, UnavailableReason::Retry, tracker_off);
-  // The appearance action owns labels, progress, the countdown strip and corners.
+  // These preferences share the Tracker appearance action and its draft.
+  auto& tracker_rows =
+      Number<int>(catalog, nullptr, "ui", "event_tracker_rows", "Events per HUD page", ACCESS(ui, event_tracker_rows),
+                  Owner("EventTracker", true), Timing::Live, "Auto fits full entries above Fleet Commander.", "events",
+                  0, Config::Ui::kMaxEventTrackerRows, 0, 1, {}, {}, "Auto", {}, tracker_off);
+  auto& tracker_next = Choice(
+      catalog, nullptr, "ui", "event_tracker_next_position", "Next button position",
+      int(Defaults().ui.event_tracker_next_position), [] { return int(Config::Get().ui.event_tracker_next_position); },
+      [](int value) {
+        Config::Get().ui.event_tracker_next_position = static_cast<EventTrackerNext>(value);
+        return true;
+      },
+      Owner("EventTracker", true), Timing::Live, "Move Next and the range together.", {"Bottom", "Top"},
+      {"bottom", "top"}, tracker_off);
   auto& tracker_labels = Choice(
       catalog, nullptr, "ui", "event_tracker_labels", "Tracker appearance", int(Defaults().ui.event_tracker_labels),
       [] { return int(Config::Get().ui.event_tracker_labels); },
@@ -1101,15 +1115,20 @@ void RegisterConfigSettings(PageCatalog& catalog)
         return true;
       },
       Owner("EventTracker", true), Timing::Live,
+      "Open Pages for Events per HUD page (ui.event_tracker_rows). Choose Auto to fit above Fleet Commander "
+      "or set a maximum of 1–10. Next button position (ui.event_tracker_next_position) moves the range and Next "
+      "to the Top or Bottom. "
       "PhD uses fixed flags and a curved countdown bar. Choose Text, Badge or Stripe on Layout for Grouped "
       "and Cards. Cards offers Line or Band "
       "(ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "
-      "In Cards or PhD, open Progress for Equal milestone pips, Proportional pips scaled by cost or a Fraction "
-      "(ui.event_tracker_pips). Choose Bar or Count for Daily Goals, Alliance Tournament tasks, "
-      "solo leaderboards (SLB, XSLB) and alliance leaderboards (ALB, XALB) together "
-      "(ui.event_tracker_daily_progress and ui.event_tracker_at_progress). The gap to the leader uses "
+      "In Cards or PhD, open Progress and choose Bar or Count for all events "
+      "(ui.event_tracker_daily_progress and ui.event_tracker_at_progress). "
+      "Bar offers Equal milestone pips or Proportional pips scaled by cost (ui.event_tracker_pips). "
+      "Count shows a fraction for milestones, Daily Goals and Alliance Tournament tasks. "
+      "Both show ranks for solo leaderboards (SLB, XSLB) and alliance leaderboards (ALB, XALB). "
+      "The gap to the leader uses "
       "the last known score for #1. Open the standings to check for changes. "
-      "Use default resets labels, progress, strip and corners.",
+      "Use default resets paging, labels, progress, strip and corners.",
       {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
   auto& tracker_pips = Choice(
       catalog, nullptr, "ui", "event_tracker_pips", "Milestone pips", int(Defaults().ui.event_tracker_pips),
@@ -1118,7 +1137,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
         Config::Get().ui.event_tracker_pips = static_cast<EventTrackerPips>(value);
         return true;
       },
-      Owner("EventTracker", true), Timing::Live, "Show milestones as equal pips, pips sized by cost or a fraction.",
+      Owner("EventTracker", true), Timing::Live, "In Bar mode, use equal milestone segments or scale them by cost.",
       {"Equal", "Proportional", "Fraction"}, {"equal", "proportional", "fraction"}, tracker_off);
   const auto task_progress = [&catalog](const char* key, const char* label,
                                         EventTrackerTaskProgress Config::Ui::* field) -> ChoiceSetting& {
@@ -1128,7 +1147,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
           Config::Get().ui.*field = static_cast<EventTrackerTaskProgress>(value);
           return true;
         },
-        Owner("EventTracker", true), Timing::Live, "In Cards, show a bar or the current score and target.",
+        Owner("EventTracker", true), Timing::Live, "In Cards and PhD, choose Bar or Count for all events.",
         {"Bar", "Count"}, {"bar", "count"}, tracker_off);
   };
   auto& daily_progress =
@@ -1180,9 +1199,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Compact shows progress and time on a second line. Detailed uses the Favors layout. Slim hides points. "
       "Grouped, Cards and PhD show the earliest deadline first, with Season Pass tasks first in each group. "
       "Cards offers a configurable countdown strip. The curved PhD bar drains over the last 24 hours. "
-      "Up to six milestones fill "
-      "one segment at a time. In Tracker appearance, open Progress to choose a bar or a count for Daily Goals, "
-      "Alliance Tournament tasks and leaderboards together.",
+      "For Cards and PhD, open Tracker appearance and choose Bar or Count under Progress for all events. "
+      "Bar shows up to six milestone segments. Count shows milestone and task fractions.",
       {"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD"},
       {"compact", "detailed", "slim", "grouped", "cards", "phd"}, tracker_off);
   auto& tracker_skin = Choice(
@@ -1213,7 +1231,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Text stays at full brightness.",
       "%", 0, 100, 100, 1, {}, {}, "", 0, tracker_off);
   BindTrackerAppearance(appearance, tracker_style, tracker_skin, tracker_labels, tracker_opacity, tracker_border,
-                        tracker_artwork, tracker_strip, tracker_rounded, tracker_pips, daily_progress, at_progress);
+                        tracker_artwork, tracker_strip, tracker_rounded, tracker_pips, daily_progress, at_progress,
+                        tracker_rows, tracker_next);
   const auto tracker_sort_off = []() -> std::string_view {
     if (auto reason = tracker_off(); !reason.empty())
       return reason;

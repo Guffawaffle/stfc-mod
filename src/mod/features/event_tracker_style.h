@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards, kPhD };
 enum class EventTrackerSkin { kDefault, kMjHat, kGreen };
@@ -134,11 +135,11 @@ struct CardProgress {
 
   bool operator==(const CardProgress&) const = default;
 
-  // Older installations could select different modes for the two tasks. Keep those choices
-  // until the player selects a shared mode, using the default bar for leaderboards in the meantime.
+  // Keep older per-task and milestone-only choices until the player selects a mode for all events.
+  // A shared Count overrides the saved segment width without erasing it.
   constexpr std::optional<EventTrackerTaskProgress> SharedMode() const
   {
-    if (daily != at)
+    if (daily != at || (daily == EventTrackerTaskProgress::kBar && pips == EventTrackerPips::kFraction))
       return std::nullopt;
     return daily;
   }
@@ -152,7 +153,7 @@ struct CardProgress {
         || (type == "AT" && at == EventTrackerTaskProgress::kCount))
       return {};
     const bool task = type == "DAILY" || type == "AT";
-    if (!task && pips == EventTrackerPips::kFraction)
+    if (!task && (pips == EventTrackerPips::kFraction || SharedMode() == EventTrackerTaskProgress::kCount))
       return {};
     return CardPips(task, reached, total, span);
   }
@@ -428,6 +429,8 @@ struct Page {
   size_t first = 0, count = 0, capacity = 0;
   // Keep the row selected with Next even when a temporary height moves the page boundary.
   size_t selected = 0;
+  // Tallest page before optional title wrapping, including its own timers and pager.
+  float tallest = 0;
 
   constexpr size_t Next(size_t total) const
   { return first + count < total ? first + count : 0; }
@@ -443,26 +446,32 @@ constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, floa
   const float normal = Arrange(style, false, false, 0, false).height;
   const auto  fit    = [&](size_t first, float footer) {
     size_t  count = 0, timers = 0;
+    float   height   = 0;
     int64_t previous = 0;
     while (first + count < total && (!limit || count < limit)) {
       const auto end = IsGrouped(style) ? deadline(first + count) : 0;
       if (end > 0 && end != previous)
         ++timers;
-      if (2 * kPadding + footer + (count + 1) * normal + timers * ClockSpace(style) > available)
+      const float required = 2 * kPadding + footer + (count + 1) * normal + timers * ClockSpace(style);
+      if (required > available)
         break;
+      height   = required;
       previous = end;
       ++count;
     }
-    return count;
+    return std::pair{count, height};
   };
   selected = std::min(selected, total - 1);
-  if ((!limit || total <= limit) && fit(0, 0) == total)
-    return {0, total, total, selected};
+  if (!limit || total <= limit) {
+    const auto [count, height] = fit(0, 0);
+    if (count == total)
+      return {0, total, total, selected, height};
+  }
 
   // Pool enough UI lines for the fullest page so Next never needs to recreate the panel.
   Page page{.selected = selected};
   for (size_t first = 0; first < total;) {
-    const auto count = fit(first, kFooterHeight);
+    const auto [count, height] = fit(first, kFooterHeight);
     if (!count)
       return {}; // Never put a partial row or a click target over Fleet Commander.
     if (selected >= first && selected < first + count) {
@@ -470,6 +479,7 @@ constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, floa
       page.count = count;
     }
     page.capacity = std::max(page.capacity, count);
+    page.tallest  = std::max(page.tallest, height);
     first += count;
   }
   return page;
