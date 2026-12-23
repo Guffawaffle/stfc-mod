@@ -54,6 +54,8 @@ bool                                           starbase_available               
 bool                                           orbit_available                      = true;
 bool                                           streamer_available                   = false;
 bool                                           compact_player_ship_labels_available = false;
+size_t                                         system_refreshes                     = 0;
+bool                                           system_mask_at_refresh               = false;
 size_t                                         streamer_refreshes                   = 0;
 bool                                           streamer_at_refresh                  = false;
 size_t                                         save_calls                           = 0;
@@ -289,6 +291,10 @@ bool GeneralAccountIdsDegraded()
 { return false; }
 bool StandaloneIdAvailable()
 { return false; }
+bool SystemDegraded()
+{ return false; }
+bool BookmarksDegraded()
+{ return false; }
 bool StandaloneIdDegraded()
 { return false; }
 bool SelfProfileAvailable()
@@ -305,6 +311,11 @@ bool ChatAlliancesDegraded()
 { return false; }
 bool CompactPlayerShipLabelsAvailable()
 { return compact_player_ship_labels_available; }
+void RefreshSystemPrivacy()
+{
+  ++system_refreshes;
+  system_mask_at_refresh = Config::Get().ui.streamer_mode && Config::Get().ui.streamer_hide_system;
+}
 void RefreshGeneralAccountIds()
 {
   ++streamer_refreshes;
@@ -822,8 +833,8 @@ int main()
         "Streamer Mode defaults off and requires an available native adapter");
   const auto& pages        = catalog.RegisteredPages();
   const auto  privacy_page = std::ranges::find(pages, "community_mod.streamer", &PageCatalog::Page::id);
-  Check(privacy_page != pages.end() && privacy_page->ControlRows() == 8,
-        "Streamer Mode has one master, six independent personal-info choices and compact ship labels");
+  Check(privacy_page != pages.end() && privacy_page->ControlRows() == 10,
+        "Streamer Mode has one master, eight independent privacy choices and compact ship labels");
   auto* streamer_player_id  = Find<BooleanSetting>(catalog, "ui.streamer_hide_player_id");
   auto* streamer_account_id = Find<BooleanSetting>(catalog, "ui.streamer_hide_account_id");
   struct PrivacyControl {
@@ -836,6 +847,8 @@ int main()
       {"ui.streamer_hide_account_id", "Hide my account identifier", true},
       {"ui.streamer_hide_my_name", "Hide my name", true},
       {"ui.streamer_hide_my_alliance", "Hide my alliance", true},
+      {"ui.streamer_hide_system", "Hide my system", false},
+      {"ui.streamer_hide_bookmarks", "Hide chat bookmark names", false},
       {"ui.streamer_hide_chat_sender_names", "Hide chat sender names", false},
       {"ui.streamer_hide_chat_alliances", "Hide chat alliance tags", false},
   };
@@ -992,6 +1005,19 @@ int main()
   Check(streamer_mode->SetFromUser(true, streamer_mode->Observe()).outcome == Outcome::AppliedVerified
             && streamer_refreshes == 1 && streamer_at_refresh && std::get<bool>(saved.at("ui.streamer_mode")),
         "enabling Streamer Mode refreshes the native row synchronously with masking active and persists the setting");
+  Enable("StreamerSystem");
+  auto* system_mask = Find<BooleanSetting>(catalog, "ui.streamer_hide_system");
+  Check(system_mask && system_refreshes == 1 && !system_mask_at_refresh,
+        "the master immediately reconciles the currently unselected system mask");
+  Check(system_mask->SetFromUser(true, system_mask->Observe()).outcome == Outcome::AppliedVerified
+            && system_refreshes == 2 && system_mask_at_refresh,
+        "selecting Hide my system covers an existing HUD before settings returns");
+  Check(system_mask->SetFromUser(false, system_mask->Observe()).outcome == Outcome::AppliedVerified
+            && system_refreshes == 3 && !system_mask_at_refresh,
+        "clearing the system mask restores the HUD immediately");
+  Check(system_mask->SetFromUser(true, system_mask->Observe()).outcome == Outcome::AppliedVerified
+            && system_refreshes == 4 && system_mask_at_refresh,
+        "a second toggle can cover the same HUD again");
   Check(::streamer_mode::HidePlayerId() && ::streamer_mode::HideAccountId() && ::streamer_mode::HideMyName()
             && ::streamer_mode::HideMyAlliance() && !::streamer_mode::HideChatNames()
             && !::streamer_mode::HideChatAlliances(),
@@ -1056,7 +1082,8 @@ int main()
   Config::Get().ui.streamer_hide_chat_alliances    = true;
   const auto refreshes_before_streamer_off         = streamer_refreshes;
   Check(streamer_mode->Reset(streamer_mode->Observe()).outcome == Outcome::AppliedVerified
-            && streamer_refreshes == refreshes_before_streamer_off + 1 && !streamer_at_refresh
+            && streamer_refreshes == refreshes_before_streamer_off + 1 && !streamer_at_refresh && system_refreshes == 5
+            && !system_mask_at_refresh && Config::Get().ui.streamer_hide_system
             && !std::get<bool>(saved.at("ui.streamer_mode")) && Config::Get().ui.streamer_compact_player_ship_labels
             && Config::Get().ui.streamer_hide_player_id && Config::Get().ui.streamer_hide_account_id
             && Config::Get().ui.streamer_hide_my_name && Config::Get().ui.streamer_hide_my_alliance
@@ -2320,7 +2347,7 @@ int main()
   banners->invoke(0);
   Config::Get().ui.disabled_banner_types.clear();
   Check(!editor->commit("Defeat"), "newer external banner state invalidates a draft");
-#if _WIN32
+#if _WIN32 || __APPLE__
   auto* forwarding = Exact("ui.notify_banner_types");
   Check(forwarding && forwarding != banners, "desktop allowlist has its own canonical model");
   forwarding->invoke(0);

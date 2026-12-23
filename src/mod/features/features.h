@@ -146,6 +146,7 @@ extern const Feature kChat;
 extern const Feature kChatAvatarRetention;
 extern const Feature kChatTitles;
 extern const Feature kPrivateMessageAudio;
+extern const Feature kStreamerBookmarks;
 extern const Feature kStreamerChatPrivacy;
 bool                 PrivateMessageAudioAvailable();
 // Opens chat, or focuses side chat's input. Never swallows the key.
@@ -312,6 +313,7 @@ extern const Feature kNativeSettingsPages;
 extern const Feature kNativeSettingsSearch;
 
 // streamer_account.cc
+extern const Feature kStreamerSystem;
 extern const Feature kStreamerAccountPrivacy;
 // streamer_self_profile.cc
 extern const Feature kStreamerSelfProfile;

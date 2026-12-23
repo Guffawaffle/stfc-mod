@@ -1,41 +1,51 @@
 #if __APPLE__
+// Desktop banners, fleet events and incoming attacks share the game bundle and authorization.
 #include "features/notifications.h"
+
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
+#import <dispatch/dispatch.h>
+
 #include <spdlog/spdlog.h>
+
+#include <optional>
 
 namespace
 {
-UNUserNotificationCenter* Center()
+UNUserNotificationCenter* MacDesktopNotificationCenter()
 {
-  // The injected library uses the game's bundle identity. A command-line host
-  // without an application bundle cannot register a notification center.
-  if (![NSBundle mainBundle].bundleIdentifier.length) return nil;
+  if ([NSBundle mainBundle].bundleIdentifier.length == 0)
+    return nil;
   @try {
     return [UNUserNotificationCenter currentNotificationCenter];
-  } @catch (NSException* exception) {
-    spdlog::warn("[Notify] macOS notification center unavailable: {}", exception.name.UTF8String);
+  } @catch (NSException*) {
     return nil;
   }
 }
-}
+} // namespace
 
 void NotificationDesktopMacInit()
 {
+  // Called on the game thread. A new selection allows another attempt after a transient service error.
+  static std::optional<uint64_t> requested;
+  const auto generation = mac_banners::generation.load(std::memory_order_relaxed);
+  if (requested == generation)
+    return;
+  requested = generation;
   dispatch_async(dispatch_get_main_queue(), ^{
     @autoreleasepool {
-      UNUserNotificationCenter* center = Center();
+      std::lock_guard lock(mac_banners::submission);
+      if (mac_banners::generation.load(std::memory_order_relaxed) != generation)
+        return;
+      UNUserNotificationCenter* center = MacDesktopNotificationCenter();
       if (!center) {
-        spdlog::warn("[Notify] macOS desktop notifications require the game application bundle");
+        spdlog::warn("[Toasts] macOS notification center unavailable for the game application");
         return;
       }
-      // Do not replace the game's delegate or add a second sound. Audio cues
-      // have their own config and backend. macOS controls background banners.
-      [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL granted, NSError* error) {
+      [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert
+                             completionHandler:^(BOOL, NSError* error) {
         if (error)
-          spdlog::warn("[Notify] macOS authorization failed: {}", error.localizedDescription.UTF8String);
-        else
-          spdlog::info("[Notify] macOS desktop notifications authorized={}", bool(granted));
+          spdlog::warn("[Toasts] macOS notification authorization failed (code {})", error.code);
       }];
     }
   });
@@ -43,27 +53,40 @@ void NotificationDesktopMacInit()
 
 void NotificationDesktopMacEmit(std::string_view title, std::string_view body)
 {
+  const auto generation = mac_banners::generation.load(std::memory_order_relaxed);
   @autoreleasepool {
-    NSString* ownedTitle = [[NSString alloc] initWithBytes:title.data() length:title.size() encoding:NSUTF8StringEncoding];
-    NSString* ownedBody = [[NSString alloc] initWithBytes:body.data() length:body.size() encoding:NSUTF8StringEncoding];
-    if (ownedTitle && ownedBody) {
+    NSString* title_copy = [[NSString alloc] initWithBytes:title.data() length:title.size()
+                                                encoding:NSUTF8StringEncoding];
+    NSString* body_copy = [[NSString alloc] initWithBytes:body.data() length:body.size()
+                                               encoding:NSUTF8StringEncoding];
+    if (title_copy && body_copy) {
       dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
-          UNUserNotificationCenter* center = Center();
-          if (!center) return;
+          UNUserNotificationCenter* center = MacDesktopNotificationCenter();
+          if (!center || mac_banners::generation.load(std::memory_order_relaxed) != generation)
+            return;
           [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings* settings) {
             @autoreleasepool {
+              if (mac_banners::generation.load(std::memory_order_relaxed) != generation)
+                return;
               if (settings.authorizationStatus != UNAuthorizationStatusAuthorized
-                  && settings.authorizationStatus != UNAuthorizationStatusProvisional) return;
+                  && settings.authorizationStatus != UNAuthorizationStatusProvisional)
+                return;
               UNMutableNotificationContent* content = [[UNMutableNotificationContent alloc] init];
-              content.title = ownedTitle;
-              content.body = ownedBody;
+              content.title = title_copy;
+              content.body = body_copy;
               UNNotificationRequest* request = [UNNotificationRequest requestWithIdentifier:[NSUUID UUID].UUIDString
-                                                                                  content:content trigger:nil];
-              [center addNotificationRequest:request withCompletionHandler:^(NSError* error) {
-                if (error)
-                  spdlog::warn("[Notify] macOS delivery failed: {}", error.localizedDescription.UTF8String);
-              }];
+                                                                                      content:content trigger:nil];
+              {
+                std::lock_guard lock(mac_banners::submission);
+                if (mac_banners::generation.load(std::memory_order_relaxed) == generation) {
+                  [center addNotificationRequest:request withCompletionHandler:^(NSError* error) {
+                    static std::atomic_flag delivery_error_reported;
+                    if (error && !delivery_error_reported.test_and_set(std::memory_order_relaxed))
+                      spdlog::warn("[Toasts] macOS notification delivery failed (code {})", error.code);
+                  }];
+                }
+              }
 #if !__has_feature(objc_arc)
               [content release];
 #endif
@@ -73,8 +96,8 @@ void NotificationDesktopMacEmit(std::string_view title, std::string_view body)
       });
     }
 #if !__has_feature(objc_arc)
-    [ownedTitle release];
-    [ownedBody release];
+    [title_copy release];
+    [body_copy release];
 #endif
   }
 }

@@ -616,3 +616,23 @@ struct TKTouch : il2cpp::Object {
   void SetPhase(unity::TouchPhase phase)
   { SetField<"phase">(phase); }
 };
+
+// A bookmark shared in chat. Its text is the markup the game builds from the shared location, with the location's name.
+struct BookmarkMessage : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Bookmarks", "BookmarkMessage">;
+
+  il2cpp::CallResult<Il2CppObject*> TryLocation()
+  { return TryCall<"get_Location", Il2CppObject*>(); }
+
+  Il2CppString* Name()
+  { return Get<"Name", Il2CppString*>(); }
+  Il2CppString* BeautifiedText()
+  { return Get<"BeautifiedText", Il2CppString*>(); }
+  void SetBeautifiedText(Il2CppString* value)
+  { Set<"BeautifiedText">(value); }
+};
+
+// BeautifyBookmarkMessage(message, raw text) builds a chat bookmark's text.
+struct BookmarkUtils {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Bookmarks", "BookmarkUtils">;
+};

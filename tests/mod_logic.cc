@@ -1,5 +1,6 @@
 // Settings parsing and shortcut matching, run against production code with Unity input replaced by a fake.
 #include "config.h"
+#include "features/bookmark_privacy.h"
 #include "features/chat_startup.h"
 #include "features/diplomacy_text.h"
 #include "features/event_store_search.h"
@@ -1964,33 +1965,60 @@ void OfficerPreviewUiReadiness()
 
 void PrivateMessageAudio()
 {
+  Check(streamer_mode::MaskBookmark("<link=Sol>Sol</link> Sol", "Sol") == "<link=Sol>Hidden</link> Sol",
+        "mask bookmark text without changing a link target");
+  Check(streamer_mode::MaskBookmark("<link=12>12 (123, 412)</link>", "12") == "<link=12>Hidden (123, 412)</link>",
+        "a numeric name must not change coordinates");
+  Check(streamer_mode::MaskBookmark(R"(<link="x"><color=red>Sol (12, 5)</color></link>)", "")
+            == R"(<link="x"><color=red>Hidden (12, 5)</color></link>)",
+        "an unnamed location uses the native localized title and retains its link and coordinates");
+  Check(streamer_mode::MaskBookmark("Sol <link=Sol>Sol", "Sol") == "Sol <link=Sol>Sol", "leave malformed markup alone");
+  Check(streamer_mode::MaskBookmark("<link=x>tnt</link>", "tnt") == "<link=x>Hidden</link>",
+        "letters in a bookmark are not whitespace");
+  Check(streamer_mode::MaskBookmark("<link=x>\t<b>Sol</b></link>", "") == "<link=x>\t<b>Hidden</b></link>",
+        "whitespace before a generated label must not consume the mask");
+  int        binds   = 0;
+  const auto bind    = [&] { return ++binds > 1; };
+  bool       healthy = streamer_mode::BookmarkRowReady(true, true, bind);
+  Check(!healthy && binds == 1, "a failed bookmark refresh must mark that row degraded");
+  healthy = streamer_mode::BookmarkRowReady(false, healthy, bind);
+  Check(healthy && binds == 2, "retry a failed bookmark refresh even when the model is already masked");
+  Check(streamer_mode::BookmarkRowReady(false, healthy, bind) && binds == 2, "leave healthy rows alone");
+  Check(streamer_mode::MaskBookmark("Delta", "") == "Delta", "an absent name cannot erase a bookmark");
   using private_message_audio::Message;
   private_message_audio::Gate gate;
-  Check(gate.Observe({"incoming", "other"}, "local", true), "a new incoming DM can alert");
-  Check(!gate.Observe({"incoming", "other"}, "local", true), "a repeated message ID must stay silent");
-  Check(!gate.Observe({"self", "local"}, "local", true), "our own DM must stay silent");
-  Check(!gate.Observe({"muted", "other", true}, "local", true), "muted senders must stay silent");
-  Check(!gate.Observe({"muted", "other"}, "local", true), "unmuting must not replay a received DM");
-  Check(!gate.Observe({"disabled", "other"}, "local", false), "disabled audio must stay silent");
-  Check(!gate.Observe({"disabled", "other"}, "local", true), "enabling audio must not replay a received DM");
-  Check(!gate.Observe({"", "other"}, "local", true) && !gate.Observe({"unknown-sender", ""}, "local", true)
-            && !gate.Observe({"unknown-local", "other"}, "", true),
+  Check(gate.Observe({"incoming", "other", "local"}, "local", true), "a new incoming DM can alert");
+  Check(!gate.Observe({"incoming", "other", "local"}, "local", true), "a repeated message ID must stay silent");
+  Check(!gate.Observe({"self", "local", "local"}, "local", true), "our own DM must stay silent");
+  Check(!gate.Observe({"muted", "other", "local", true}, "local", true), "muted senders must stay silent");
+  Check(!gate.Observe({"muted", "other", "local"}, "local", true), "unmuting must not replay a received DM");
+  Check(!gate.Observe({"disabled", "other", "local"}, "local", false), "disabled audio must stay silent");
+  Check(!gate.Observe({"disabled", "other", "local"}, "local", true), "enabling audio must not replay a received DM");
+  Check(!gate.Observe({"", "other", "local"}, "local", true)
+            && !gate.Observe({"unknown-sender", "", "local"}, "local", true)
+            && !gate.Observe({"unknown-local", "other", "local"}, "", true),
         "unobserved message or account identities must stay silent");
-  Check(gate.Observe({"next", "other"}, "local", true), "a distinct DM remains independent of audio coalescing");
+  Check(gate.Observe({"next", "other", "local"}, "local", true),
+        "a distinct DM remains independent of audio coalescing");
 
   private_message_audio::Inbox inbox;
   const auto                   before_reload = inbox.Epoch();
-  inbox.Push(before_reload, {"queued", "other"});
+  inbox.Push(before_reload, {"queued", "other", "local"});
   inbox.Reset();
   inbox.Reset();
-  inbox.Push(before_reload, {"in-flight", "other"});
+  inbox.Push(before_reload, {"in-flight", "other", "local"});
   Check(inbox.Take().empty(), "reload discards queued and in-flight callbacks even after repeated reset");
-  inbox.Push(inbox.Epoch(), {"incoming", "other"});
+  inbox.Push(inbox.Epoch(), {"incoming", "other", "local"});
   const auto resumed = inbox.Take();
   Check(resumed.size() == 1 && !gate.Observe(resumed.front(), "local", true),
         "a reconnect duplicate must stay silent after reload");
   Check(inbox.Take().empty(), "the frame consumes each handoff once");
-  Check(gate.Observe({"incoming", "other"}, "different-local", true), "a different account owns a fresh ID cache");
+  Check(!gate.Observe({"stale", "other", "local"}, "different-local", true), "an old account cannot alert");
+  Check(!gate.Observe({"stale", "other", ""}, "different-local", true), "an unknown recipient stays silent");
+  Check(gate.Observe({"stale", "other", "different-local"}, "different-local", true),
+        "a rejected foreign message cannot poison this account's duplicate cache");
+  Check(gate.Observe({"incoming", "other", "different-local"}, "different-local", true),
+        "a different account owns a fresh ID cache");
 }
 
 void EventStoreOfferSearch()

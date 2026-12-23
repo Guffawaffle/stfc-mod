@@ -1,4 +1,4 @@
-// Toast banners: [ui] disabled_banner_types hides banner types, [ui] notify_banner_types mirrors them to Windows
+// Toast banners: [ui] disabled_banner_types hides banner types, [ui] notify_banner_types mirrors them to desktop
 // notifications with a readable body for battle results, and [audio] alert_* plays a cue for battle results.
 
 #include "config.h"
@@ -543,9 +543,7 @@ bool ToastAudioAvailable()
 void InitializeDesktopNotifications()
 {
 #if __APPLE__
-  static bool requested = false;
-  if (!std::exchange(requested, true))
-    NotificationDesktopMacInit();
+  NotificationDesktopMacInit();
 #endif
 }
 

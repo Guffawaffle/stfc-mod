@@ -316,6 +316,10 @@ void RegisterAudioAlertPages(PageCatalog& catalog)
        [](bool value, std::uint64_t generation) {
          if (generation != 1 || !IncomingAudioAvailable())
            return ApplyResult::Rejected;
+#if __APPLE__
+         if (Config::Get().ui.notify_incoming_player_attack != value)
+           mac_banners::Invalidate();
+#endif
          Config::Get().ui.notify_incoming_player_attack = value;
 #if __APPLE__
          if (value)
