@@ -5,6 +5,11 @@
 
 namespace streamer_mode
 {
+// The message may already have been masked on an earlier frame. A failed
+// presentation refresh still needs another attempt until the row catches up.
+inline bool BookmarkRowReady(bool changed, bool healthy, auto refresh)
+{ return (!changed && healthy) || refresh(); }
+
 // Location bookmarks without a custom name get a localized system title. In either
 // case only replace the displayed link label, never the target or surrounding text.
 inline std::string MaskBookmark(std::string_view text, std::string_view name)
@@ -35,7 +40,7 @@ inline std::string MaskBookmark(std::string_view text, std::string_view name)
       }
       auto visible = label.substr(0, label.find('<'));
       label.remove_prefix(visible.size());
-      if (masked || visible.find_first_not_of(" \\t\\n") == visible.npos) {
+      if (masked || visible.find_first_not_of(" \t\r\n") == visible.npos) {
         result += visible;
         continue;
       }

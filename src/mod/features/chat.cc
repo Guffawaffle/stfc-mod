@@ -809,20 +809,32 @@ bool HideBookmarkNames()
   return ui.streamer_mode && ui.streamer_hide_bookmarks;
 }
 
-template <class Widget> BookmarkMessage* LocationBookmark(Widget* widget)
+template <class Widget> std::optional<bool> IsLocationBookmark(Widget* widget)
 {
-  const auto message  = widget->TryMessage();
-  auto*      bookmark = message && message.value ? message.value->template As<BookmarkMessage>() : nullptr;
-  return bookmark && bookmark->IsLocation() ? bookmark : nullptr;
+  const auto message = widget->TryMessage();
+  if (!message)
+    return {};
+  auto* bookmark = message.value ? message.value->template As<BookmarkMessage>() : nullptr;
+  if (!bookmark)
+    return false;
+  const auto location = bookmark->TryLocation();
+  if (!location)
+    return {};
+  return location.value != nullptr;
 }
 
 // The preview may use cached, truncated text from before a privacy change. Cover only
 // this presentation, independently of the sender mask, until the row is recycled.
 void ApplyBookmarkPreview(StreamerChatView& view, ChatPreviewMessageWidget* widget)
 {
-  const bool hide       = HideBookmarkNames() && widget && LocationBookmark(widget);
-  auto*      label      = hide ? widget->messageText() : nullptr;
-  view.bookmark_healthy = hide ? label && CoverChatText(view.bookmark_cover, label) : view.bookmark_cover.Restore();
+  const auto location = HideBookmarkNames() && widget ? IsLocationBookmark(widget) : std::optional<bool>{false};
+  // If a pooled row cannot be identified, keep it covered until its binding is known.
+  if (location.value_or(true)) {
+    auto* label           = widget->messageText();
+    view.bookmark_healthy = label && CoverChatText(view.bookmark_cover, label) && location.has_value();
+  } else {
+    view.bookmark_healthy = view.bookmark_cover.Restore();
+  }
   if (!view.bookmark_healthy) {
     bookmarks_dirty = true;
     WarnStreamerChat();
@@ -836,7 +848,8 @@ void BeautifyBookmarkMessage_Hook(auto original, BookmarkMessage* message, Il2Cp
     return;
   std::erase_if(bookmark_texts,
                 [message](const auto& entry) { return !entry.message.Get() || entry.message.Get() == message; });
-  if (!message->IsLocation())
+  const auto location = message->TryLocation();
+  if (location && !location.value)
     return;
   auto text   = il2cpp::ToUtf8(message->BeautifiedText());
   auto masked = streamer_mode::MaskBookmark(text, il2cpp::ToUtf8(message->Name()));
@@ -880,12 +893,27 @@ void StreamerBookmarkFrame()
       ApplyBookmarkPreview(*view, unity::Alive(preview) ? preview : nullptr);
       continue;
     }
-    if (!changed || view->kind != StreamerChatViewKind::Message || view->updating)
+    if (view->kind != StreamerChatViewKind::Message)
       continue;
-    auto* widget = view->owner.Get<ChatMessageWidget>();
-    if (unity::Alive(widget) && LocationBookmark(widget)) {
-      widget->TryCall<"SetWidgetData", void()>();
+    view->bookmark_healthy = streamer_mode::BookmarkRowReady(changed, view->bookmark_healthy, [&] {
+      auto* widget = view->owner.Get<ChatMessageWidget>();
+      if (!unity::Alive(widget))
+        return true;
+      if (view->updating)
+        return false;
+      const auto location = IsLocationBookmark(widget);
+      if (!location)
+        return false;
+      if (!*location)
+        return true;
+      if (!widget->TryCall<"SetWidgetData", void()>())
+        return false;
       ObserveStreamerChatName(widget, StreamerChatViewKind::Message);
+      return true;
+    });
+    if (!view->bookmark_healthy) {
+      bookmarks_dirty = true;
+      WarnStreamerChat();
     }
   }
 }

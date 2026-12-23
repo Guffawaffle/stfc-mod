@@ -1973,6 +1973,17 @@ void PrivateMessageAudio()
             == R"(<link="x"><color=red>Hidden (12, 5)</color></link>)",
         "an unnamed location uses the native localized title and retains its link and coordinates");
   Check(streamer_mode::MaskBookmark("Sol <link=Sol>Sol", "Sol") == "Sol <link=Sol>Sol", "leave malformed markup alone");
+  Check(streamer_mode::MaskBookmark("<link=x>tnt</link>", "tnt") == "<link=x>Hidden</link>",
+        "letters in a bookmark are not whitespace");
+  Check(streamer_mode::MaskBookmark("<link=x>\t<b>Sol</b></link>", "") == "<link=x>\t<b>Hidden</b></link>",
+        "whitespace before a generated label must not consume the mask");
+  int        binds   = 0;
+  const auto bind    = [&] { return ++binds > 1; };
+  bool       healthy = streamer_mode::BookmarkRowReady(true, true, bind);
+  Check(!healthy && binds == 1, "a failed bookmark refresh must mark that row degraded");
+  healthy = streamer_mode::BookmarkRowReady(false, healthy, bind);
+  Check(healthy && binds == 2, "retry a failed bookmark refresh even when the model is already masked");
+  Check(streamer_mode::BookmarkRowReady(false, healthy, bind) && binds == 2, "leave healthy rows alone");
   Check(streamer_mode::MaskBookmark("Delta", "") == "Delta", "an absent name cannot erase a bookmark");
   using private_message_audio::Message;
   private_message_audio::Gate gate;

@@ -621,8 +621,8 @@ struct TKTouch : il2cpp::Object {
 struct BookmarkMessage : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Bookmarks", "BookmarkMessage">;
 
-  bool IsLocation()
-  { return Get<"Location", Il2CppObject*>() != nullptr; }
+  il2cpp::CallResult<Il2CppObject*> TryLocation()
+  { return TryCall<"get_Location", Il2CppObject*>(); }
 
   Il2CppString* Name()
   { return Get<"Name", Il2CppString*>(); }
