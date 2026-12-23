@@ -167,8 +167,6 @@ public:
     const auto now = Clock::now();
     if (!root_ && now < next_layout_)
       return;
-    // Keep the last displayed position until the new layout and footer both succeed.
-    auto       page    = page_;
     bool       layout  = false;
     const bool crest   = skin == EventTrackerSkin::kMjHat && artwork;
     const bool restyle = style_ != style || skin_ != skin || crest_ != crest || (IsGrouped(style) && labels_ != labels)
@@ -201,7 +199,6 @@ public:
         parent_  = std::move(anchor.parent);
         if (!Create(rows.size(), per_page))
           return Retry(now);
-        page = page_.Fitted(rows.size(), per_page);
       }
       requested_    = limit;
       timed_groups_ = view.timed_groups;
@@ -215,7 +212,10 @@ public:
     progress_ = progress;
     if ((opacity != opacity_ || border != show_border_) && !SetBackground(opacity, border))
       return Retry(now);
+    // A previously interrupted layout can leave a new panel with the old session position.
+    // Fit it on each activation and only commit after the rows and footer succeed.
     const auto per_page = lines_.size();
+    auto       page     = visible_ ? page_ : page_.Fitted(rows.size(), per_page);
     if (next_) {
       auto* toggle = next_.Get<unity::Toggle>();
       if (!unity::Alive(toggle))

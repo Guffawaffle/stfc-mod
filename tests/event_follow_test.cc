@@ -440,6 +440,11 @@ static void CheckTrackerLayouts(int32_t daily_target)
   assert(taller.first == 4);
   // If the taller drawer fails to activate, retry from the last displayed page.
   assert(position.Fitted(8, 3).first == 6);
+  // A retained panel can retry after the list shrinks past the saved offset.
+  auto retry = position.Fitted(4, 3);
+  assert(retry.first == 3);
+  retry.Next(4, 3);
+  assert(retry.first == 0);
   position = taller.Fitted(4, 3); // The last page has only one row.
   assert(position.first == 3);
   position.Next(4, 3);
