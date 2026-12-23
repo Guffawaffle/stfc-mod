@@ -568,7 +568,7 @@ struct BookmarksManager : MonoSingleton<BookmarksManager> {
 };
 
 struct ResourcesUtilities {
-  using Class = il2cpp::Class<"Assembly-CSharp", "", "ResourcesUtilities">;
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "", "ResourcesUtilities">;
   // Pass the native cost list to the one-argument overload.
   static bool CanAfford(ServerManagedReference* costs)
   {

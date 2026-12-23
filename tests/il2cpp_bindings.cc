@@ -1067,7 +1067,11 @@ API(Il2CppDomain*, il2cpp_domain_get, ())
 { return reinterpret_cast<Il2CppDomain*>(1); }
 END_API
 API(const Il2CppAssembly*, il2cpp_domain_assembly_open, (Il2CppDomain*, const char* name))
-{ return reinterpret_cast<Il2CppAssembly*>(std::string_view(name) == "TouchKit" ? 2 : 1); }
+{
+  if (std::string_view(name) == "Digit.Client.PrimeLib.Runtime")
+    return reinterpret_cast<Il2CppAssembly*>(3);
+  return reinterpret_cast<Il2CppAssembly*>(std::string_view(name) == "TouchKit" ? 2 : 1);
+}
 END_API
 API(const Il2CppImage*, il2cpp_assembly_get_image, (const Il2CppAssembly* assembly))
 { return reinterpret_cast<const Il2CppImage*>(assembly); }
@@ -1078,6 +1082,9 @@ END_API
 API(Il2CppClass*, il2cpp_class_from_name, (const Il2CppImage* image, const char* namespaze, const char* name))
 {
   if (std::string_view(name) == "TKTapRecognizer" && image != reinterpret_cast<const Il2CppImage*>(2))
+    return nullptr;
+  // A name-only match let the jump timer pass here and always fall back to Warp in the game.
+  if (std::string_view(name) == "ResourcesUtilities" && image != reinterpret_cast<const Il2CppImage*>(3))
     return nullptr;
   if (array_class_missing && std::string_view(namespaze) == "System" && std::string_view(name) == "Array")
     return nullptr;
