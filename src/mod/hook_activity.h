@@ -80,6 +80,7 @@ public:
   void Pause() noexcept
   {
     view_     = View::Paused;
+    previous_ = -1;
     system_   = 0;
     expected_ = {};
     for (auto& item : observations_) {
@@ -94,7 +95,9 @@ public:
   {
     if (!Enabled())
       return;
-    if (view != view_ || now - previous_ > 3) {
+    const bool gap   = SamplingGap(now);
+    const bool reset = gap || view != view_;
+    if (reset) {
       Pause();
       view_       = view;
       next_check_ = now + 10;
@@ -106,8 +109,9 @@ public:
       if (count == item.calls)
         continue;
       item.calls   = count;
-      item.last    = now;
-      item.armed   = view != View::Paused;
+      // A hit before a stall can be indistinguishable from one on the first resumed tick.
+      item.last    = gap ? -1 : now;
+      item.armed   = !reset && view != View::Paused;
       item.misses  = 0;
       expected_[i] = 0;
       if (item.warned) {
@@ -155,8 +159,13 @@ public:
       if (!Enabled() || !item.installed)
         continue;
       const auto count = counts_[i].load(std::memory_order_relaxed);
-      result += std::format(" calls={} last={}", count,
-                            !count ? "never" : std::format("~{}s", count == item.calls ? now - item.last : 0));
+      result += std::format(" calls={} last=", count);
+      if (!count)
+        result += "never";
+      else if (count != item.calls)
+        result += SamplingGap(now) ? "unknown" : "pending";
+      else
+        result += item.last < 0 ? "unknown" : std::format("~{}s", now - item.last);
       if (item.warned)
         result += " suspect";
     }
@@ -164,12 +173,15 @@ public:
   }
 
 private:
+  bool SamplingGap(int64_t now) const noexcept
+  { return previous_ < 0 || now - previous_ > 3; }
+
   std::atomic<bool>                               enabled_{false};
   std::array<std::atomic<uint64_t>, names.size()> counts_{};
   std::array<Observation, names.size()>           observations_{};
   std::array<uint32_t, names.size()>              expected_{};
   View                                            view_     = View::Paused;
-  int64_t                                         previous_ = 0, next_check_ = 0, system_ = 0;
+  int64_t                                         previous_ = -1, next_check_ = 0, system_ = 0;
 };
 
 inline Monitor monitor;

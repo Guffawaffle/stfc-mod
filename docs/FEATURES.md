@@ -239,10 +239,13 @@ they last ran. With monitoring off, a dump only shows installation status. Dumps
 The toggle is live and defaults off (`diagnostics.hook_activity`). Counts cover frame updates, camera movement,
 system changes, fleet events, label updates, ship tile clicks and fleet state changes handled by the queue guard.
 
-On a focused map, the monitor compares frame updates with camera activity and looks for repeated system or zoom
-changes without corresponding callbacks. It reports suspected gaps after at least 30 seconds and logs recovery.
-Quiet ship clicks and queue events are normal. If all frame and camera updates stop together, automatic checks
-also stop. A callback can still run even if the feature doesn't work as expected.
+Warnings need a working baseline. Use the feature while the map has focus. Changing views, losing focus or a long
+pause resets that baseline. System-change checks also need the system ship counter enabled. After at least 30 seconds
+of silence during related activity, the monitor can report a suspected gap. It logs when callbacks resume.
+
+Quiet ship clicks and queue events are normal. If frame and camera updates stop together, automatic checks stop too.
+An unsampled hit shows as `pending`. After a sampling gap its timing can be `unknown`. A callback can still run
+even if the feature doesn't work as expected.
 
 ## Compatibility switches
 

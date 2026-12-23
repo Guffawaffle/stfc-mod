@@ -2054,6 +2054,7 @@ static void HookActivity()
     m.Hit(Id::Pan);
     m.Sample(t, view, emit);
   };
+  m.Sample(0, View::System, emit);
   for (auto id : {Id::System, Id::Visibility, Id::Queue, Id::Tile})
     m.Hit(id);
   for (int t = 0; t <= 90; ++t)
@@ -2099,6 +2100,21 @@ static void HookActivity()
   m.Enable(false);
   m.Enable(true);
   Check(m.Snapshot(641).contains("FrameTick=installed calls=0 last=never"), "rearming clears history only");
+  tick(642);
+  m.Hit(Id::Tile);
+  m.Hit(Id::Frame);
+  Check(m.Snapshot(642).contains("ShipTileClick=installed calls=1 last=pending"),
+        "a new hit awaits the next sample");
+  Check(m.Snapshot(700).contains("ShipTileClick=installed calls=1 last=unknown"),
+        "a stalled sampler cannot report a pending click as recent");
+  for (int t = 700; t <= 750; ++t)
+    tick(t, View::System, false);
+  Check(warnings == 4 && m.Snapshot(750).contains("ShipTileClick=installed calls=1 last=unknown"),
+        "sampling after a long gap does not redate old hits or arm stale frames");
+  m.Hit(Id::Tile);
+  tick(751);
+  Check(m.Snapshot(752).contains("ShipTileClick=installed calls=2 last=~1s"),
+        "the next sampled hit restores timing");
 }
 
 int main()
