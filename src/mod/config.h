@@ -241,7 +241,8 @@ public:
     bool cargo            = false;
     bool event_milestones = false;
     bool event_timers     = false;
-    bool hook_failures    = false;
+    bool hook_failures    = true;
+    bool hook_activity    = false;
     bool system_buffs     = false;
   } diagnostics;
 

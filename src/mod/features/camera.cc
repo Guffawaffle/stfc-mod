@@ -10,6 +10,7 @@
 #include "features/navigation_orbit.h"
 #include "features/zoom_entry.h"
 #include "frame.h"
+#include "hook_activity.h"
 #include "runtime_config.h"
 #include "settings/basic_gameplay_settings.h"
 #include "shortcuts.h"
@@ -532,6 +533,7 @@ void NavigationZoom_Update_Hook(auto original, NavigationZoom* _this)
     original(_this);
     return;
   }
+  hook_activity::Pulse(hook_activity::Id::Zoom);
   unity::Key::Poll();
   auto owner = il2cpp::GcHandle::Strong(_this);
   if (!owner) {
@@ -836,6 +838,7 @@ bool NavigationPan_LateUpdate_Hook(auto original, NavigationPan* _this)
     original(_this);
     return true;
   }
+  hook_activity::Pulse(hook_activity::Id::Pan);
   unity::Key::Poll();
   const auto settings = ReadPanSettings();
   const bool keyboard = KeyboardPanActive(settings);
@@ -1016,6 +1019,7 @@ bool InstallPan()
   IL2CPP_STAGE(hooks, TKTouch::Class::Method("populateWithPosition"), TKTouch_populateWithPosition_Hook);
   IL2CPP_STAGE(hooks, NavigationPan::Class::Method("LateUpdate"), NavigationPan_LateUpdate_Hook);
   camera_pan_installed = hooks.Commit();
+  hook_activity::monitor.Installed(hook_activity::Id::Pan, camera_pan_installed);
   return camera_pan_installed;
 }
 
@@ -1066,7 +1070,7 @@ bool EnsureNavigationZoomUpdates()
     il2cpp::HookSet hooks("NavigationZoomUpdates");
     IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(NavigationZoom::Class::Method<void()>("Update")),
                     NavigationZoom_Update_Hook);
-    return hooks.Commit();
+    return hook_activity::monitor.Installed(hook_activity::Id::Zoom, hooks.Commit());
   }();
   return installed;
 }

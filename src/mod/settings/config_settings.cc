@@ -13,6 +13,7 @@
 #include "features/streamer_mode.h"
 #include "frame.h"
 #include "game/notifications.h"
+#include "hook_activity.h"
 #include "image_file_setting.h"
 #include "image_path_entry.h"
 #include "mod_updates.h"
@@ -1457,6 +1458,34 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("hud", ui, hide_instant_repair_button, "Hide Instant Repair button", instant_repair, Live,
        "Hide ordinary Instant Repair for damaged ships. Arena repairs, normal Repair and in-progress repair speedups "
        "stay available.");
+  constexpr auto diagnostics = "community_mod.diagnostics";
+  Boolean(
+      catalog, diagnostics, "diagnostics", "hook_activity", "Monitor hook activity", ACCESS(diagnostics, hook_activity),
+      [] { return true; }, Timing::Live,
+      "Count selected callbacks and log suspected gaps and recoveries during map play. "
+      "Use Dump hook activity now before restarting. Turning monitoring off clears the counts.",
+      [] { hook_activity::monitor.Enable(Config::Get().diagnostics.hook_activity); });
+  static uint32_t dumps = 0;
+  auto            dump  = Keep<ActionSetting>();
+  dump->identity        = "community_mod.diagnostics.dump_hook_activity";
+  dump->label           = "Dump hook activity now";
+  dump->read            = [](size_t) {
+    const bool  logging = spdlog::should_log(spdlog::level::info);
+    std::string status  = hook_activity::monitor.Enabled() ? "Counts and last activity" : "Installation only";
+    if (!logging)
+      status = "Enable info logging first";
+    else if (dumps)
+      status += " (" + std::to_string(dumps) + " logged)";
+    return ActionSetting::Presentation{"Dump hook activity now", "Dump", std::move(status), logging};
+  };
+  dump->invoke = [](size_t) {
+    if (spdlog::should_log(spdlog::level::info)) {
+      spdlog::info("[HookHealth] snapshot {}", hook_activity::monitor.Snapshot(hook_activity::Seconds()));
+      ++dumps;
+      native::RequestPageRefresh();
+    }
+  };
+  catalog.AddAction(diagnostics, *dump);
   BOOL("diagnostics", graphics, ui_scale_logging, "Log HUD scale changes", Owner("UiScale", true), Live,
        "Write HUD and map label scale changes to the mod log as you switch views.");
   BOOL("diagnostics", graphics, officer_preview_logging, "Log officer preview controls",
@@ -1489,8 +1518,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
           "while the HUD tracker is enabled. Includes rows hidden by filters.",
           {}, UnavailableReason::Retry, tracker_off);
   BOOL("diagnostics", diagnostics, hook_failures, "Log hook failures at startup", [] { return true; }, Restart,
-       "Include the game process architecture, failed hook and available reason in community_patch.log. "
-       "Save and restart the game before sending the log to support.");
+       "Include the game architecture and details of failed hooks in community_patch.log. "
+       "On Mac, include the GameAssembly build ID. Restart the game to apply.");
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "system_buffs", "Log System buff trackers",
           ACCESS(diagnostics, system_buffs), system_trackers, Timing::Live,
           "Record changes to active Beam Amplifiers and Mantis buffs in the mod log while their trackers are enabled.",

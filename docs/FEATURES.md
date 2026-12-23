@@ -223,6 +223,27 @@ Target changes apply on reload. Cached categories can send a fresh snapshot then
 Unacknowledged battle journals can replay after a restart or login. Acknowledgements are remembered per profile and destination.
 Proxy, certificate verification, name-cache, and diagnostic options are in the settings example.
 
+## Troubleshoot a feature that stops responding
+
+If the problem starts at launch, check **Mod Settings → Diagnostics → Log hook failures at startup**.
+It defaults to on. If you had it off, turn it on and restart to capture failure details in `community_patch.log`.
+
+If the feature stops working during play, compare two snapshots before restarting.
+
+1. Turn on **Diagnostics → Monitor hook activity**.
+2. Use the feature, then select **Dump hook activity now**. Repeat both steps when the feature stops responding.
+3. Save `community_patch.log` with the time, screen and action you tried. Turn monitoring off to clear the counters.
+
+Look for `[HookHealth]` in the log. Each dump lists selected hooks, how often they ran and roughly how long ago
+they last ran. With monitoring off, a dump only shows installation status. Dumps need info logging or more detail.
+The toggle is live and defaults off (`diagnostics.hook_activity`). Counts cover frame updates, camera movement,
+system changes, fleet events, label updates, ship tile clicks and fleet state changes handled by the queue guard.
+
+On a focused map, the monitor compares frame updates with camera activity and looks for repeated system or zoom
+changes without corresponding callbacks. It reports suspected gaps after at least 30 seconds and logs recovery.
+Quiet ship clicks and queue events are normal. If all frame and camera updates stop together, automatic checks
+also stop. A callback can still run even if the feature doesn't work as expected.
+
 ## Compatibility switches
 
 During an in-process game restart, the mod pauses frame work and shortcuts, discards session-owned UI requests,

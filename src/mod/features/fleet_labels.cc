@@ -8,6 +8,7 @@
 #include "features/navigation_hud.h"
 #include "features/ship_shortcut_badges.h"
 #include "features/streamer_mode.h"
+#include "hook_activity.h"
 
 #include "game/navigation.h"
 
@@ -304,6 +305,12 @@ public:
       return;
     }
     const bool level_changed = !was_known || camera_.zoom_level != level.value;
+    if (was_known && level_changed) {
+      if (!widgets_.empty())
+        hook_activity::monitor.Expect(hook_activity::Id::Lod);
+      if (!visibility_.empty())
+        hook_activity::monitor.Expect(hook_activity::Id::Visibility);
+    }
     camera_.zoom_level       = level.value;
     camera_.zoom_known       = true;
     if (refresh)
@@ -564,6 +571,7 @@ void ResetFleetLabels()
 
 void NavigationZoomEventHandler_OnZoomChanged_Hook(auto original, NavigationZoomEventHandler* _this, ZoomLevels level)
 {
+  hook_activity::monitor.Hit(hook_activity::Id::Visibility);
   auto keep = il2cpp::GcHandle::Strong(_this);
   if (!keep)
     return original(_this, level);
@@ -581,6 +589,7 @@ void NavigationZoomEventHandler_OnZoomChanged_Hook(auto original, NavigationZoom
 
 void NavigationLOD_UpdateLOD_Hook(auto original, NavigationLOD* _this, ZoomLevels level)
 {
+  hook_activity::monitor.Hit(hook_activity::Id::Lod);
   const auto revision  = fleet_labels.Revision(_this);
   const auto effective = fleet_labels.LevelFor(_this, level);
   if (!effective || fleet_labels.Revision(_this) != revision) {
@@ -686,7 +695,7 @@ bool EnsureNavigationLodUpdates()
     il2cpp::HookSet hooks("NavigationLodUpdates");
     IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(NavigationLOD::Class::Method<void(ZoomLevels)>("UpdateLOD")),
                     NavigationLOD_UpdateLOD_Hook);
-    return hooks.Commit();
+    return hook_activity::monitor.Installed(hook_activity::Id::Lod, hooks.Commit());
   }();
   return installed;
 }
@@ -710,7 +719,7 @@ bool EnsureNavigationVisibilityUpdates()
     }
     il2cpp::HookSet hooks("NavigationVisibilityUpdates");
     IL2CPP_STAGE_AT(hooks, NavigationVisibilityEntry(), NavigationZoomEventHandler_OnZoomChanged_Hook);
-    return hooks.Commit();
+    return hook_activity::monitor.Installed(hook_activity::Id::Visibility, hooks.Commit());
   }();
   return installed;
 }

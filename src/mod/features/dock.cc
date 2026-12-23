@@ -14,6 +14,7 @@
 #include "features/features.h"
 #include "features/ship_pin_input.h"
 #include "frame.h"
+#include "hook_activity.h"
 #include "mod_state.h"
 #include "pending_pin_order.h"
 #include "pinned_ship_order.h"
@@ -456,6 +457,7 @@ void AssignOnEnterFrame()
 // Pin badges and ordinary double click share one tile callback owner.
 void ShipTileWidget_HandleOnClick_Hook(auto original, ShipTileWidget* _this)
 {
+  hook_activity::monitor.Hit(hook_activity::Id::Tile);
   if (ship_pin_input::ConsumeTileClick(_this)) {
     last_clicked_ship = nullptr;
     return;
@@ -552,7 +554,7 @@ bool InstallShipTileClick()
   static const bool tile_click_installed = [] {
     il2cpp::HookSet hooks("ShipTileClick");
     IL2CPP_STAGE(hooks, ShipTileWidget::Class::Method("HandleOnClick", 0), ShipTileWidget_HandleOnClick_Hook);
-    return hooks.Commit();
+    return hook_activity::monitor.Installed(hook_activity::Id::Tile, hooks.Commit());
   }();
   return tile_click_installed;
 }

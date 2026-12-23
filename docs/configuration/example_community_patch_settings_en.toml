@@ -184,8 +184,12 @@ cargo = false
 event_milestones = false
 # Log scoring end, schedule expiry and the selected countdown for followed milestone events, including ticketed events.
 event_timers = false
-# Log the game process architecture and details of failed hooks at startup. Save and restart to apply.
-hook_failures = false
+# Log the game architecture, Mac GameAssembly build ID and details of failed hook installations.
+# Restart to apply. Basic failure messages are always logged.
+hook_failures = true
+# Monitor selected callbacks during play. Log suspected gaps and recoveries only.
+# Use Diagnostics > Dump hook activity now to write a snapshot to community_patch.log.
+hook_activity = false
 # Capture changes to the enabled Beam Amplifier and Mantis trackers in System view.
 system_buffs = false
 

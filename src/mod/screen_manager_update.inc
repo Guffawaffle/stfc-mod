@@ -43,6 +43,7 @@ void ScreenManager_Update_Hook(auto original, ScreenManager* _this)
       }
     });
   }
+  hook_activity::Pulse(hook_activity::Id::Frame);
   RunGuarded("ShortcutCapture", [] {
     // An inactive editor adds no engine queries. Held modifiers and popup keys must drain before gameplay resumes.
     if (!Shortcut::CaptureBlocksShortcuts())
