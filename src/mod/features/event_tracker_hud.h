@@ -174,7 +174,7 @@ public:
     const bool refresh  = now >= owners_.refresh || restyle || count_ != rows.size();
     bool       layout   = !visible_ || restyle || limit != requested_ || timed_groups_ != view.timed_groups
                           || (IsCardStyle(style) && progress_ != progress);
-    size_t     selected = page_.first;
+    size_t selected = page_.selected;
     if (visible_ && next_) {
       auto* toggle = next_.Get<unity::Toggle>();
       if (!unity::Alive(toggle))
@@ -188,7 +188,7 @@ public:
         selected = page_.Next(count_);
       }
     }
-    if (!refresh && !layout && selected == page_.first && now < next_layout_ && opacity == opacity_
+    if (!refresh && !layout && selected == page_.selected && now < next_layout_ && opacity == opacity_
         && border == show_border_ && Matches(rows.subspan(page_.first, page_.count)))
       return;
 
@@ -822,12 +822,10 @@ private:
       y = std::min(y, top.value.y - height - 8);
     }
 
-    const auto drawer = anchor->rect();
-    if (!std::isfinite(drawer.y))
-      return {};
+    const auto           drawer = anchor->TryCall<"get_rect", unity::Rect>();
     std::optional<float> commander;
     auto*                controls = owners_.commander.Get<HudCommander>();
-    if (unity::Alive(controls) && unity::ActiveAndEnabled(controls)) {
+    if (drawer && std::isfinite(drawer.value.y) && unity::Alive(controls) && unity::ActiveAndEnabled(controls)) {
       for (auto* button : {controls->commanderButton(), controls->abilityButton()}) {
         auto* object    = unity::Alive(button) ? button->gameObject() : nullptr;
         auto* transform = unity::Alive(object) && object->activeInHierarchy() ? button->transform() : nullptr;
@@ -837,8 +835,15 @@ private:
         const auto box = rect->rect();
         if (!(box.height > 0 && box.width > 0))
           continue;
-        const auto world = rect->TransformPoint({box.x + box.width / 2, box.y + box.height, 0});
-        const auto top   = anchor->InverseTransformPoint(world).y - drawer.y;
+        // A failed conversion must not turn into a valid point at the origin.
+        const unity::Vector3 edge{box.x + box.width / 2, box.y + box.height, 0};
+        const auto           world = transform->TryCall<"TransformPoint", unity::Vector3(unity::Vector3)>(edge);
+        if (!world)
+          continue;
+        const auto local = parent->TryCall<"InverseTransformPoint", unity::Vector3(unity::Vector3)>(world.value);
+        if (!local)
+          continue;
+        const auto top = local.value.y - drawer.value.y;
         if (std::isfinite(top) && (!commander || top > *commander))
           commander = top;
       }

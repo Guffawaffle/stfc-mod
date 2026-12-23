@@ -448,7 +448,21 @@ static void CheckTrackerPages()
   assert(page.first == 6 && page.count == 2 && page.Next(8) == 0);
   assert(fit(page.first, 4).first == 4 && fit(page.first).first == 6);
   const auto smaller = fit(page.first, 3, 4);
-  assert(smaller.first == 3 && smaller.count == 1 && smaller.Next(4) == 0);
+  assert(smaller.first == 3 && smaller.selected == 3 && smaller.count == 1 && smaller.Next(4) == 0);
+
+  // Repeated reflow while the drawer settles must not walk the selection back to page one.
+  const auto resize = [&](float height, size_t selected) {
+    return FitPage(Style::kCompact, 0, 20, height, selected, plain);
+  };
+  auto current = resize(410, 0);
+  current      = resize(410, current.Next(20));
+  assert(current.first == 7);
+  current = resize(358, current.selected);
+  assert(current.first == 6 && current.Next(20) == 12);
+  current = resize(410, current.selected);
+  assert(current.first == 7);
+  current = resize(1100, current.selected);
+  assert(current.count == 20 && resize(410, current.selected).first == 7);
 
   constexpr auto grouped = Style::kGrouped;
   constexpr auto three   = 3 * Arrange(grouped, false, false, 0, false).height + 2 * kPadding;
