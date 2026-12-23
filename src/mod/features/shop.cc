@@ -386,19 +386,23 @@ SpeedupPress PressSpeedupPopup(bool mouse)
 
 SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply, bool mouse)
 {
+  bool dialog_visible = false;
   if (InventoryPopupTrackingAvailable()) {
     const auto dialog = ScreenManager::TryGetTopCanvas(2, true);
     if (!dialog)
       return SpeedupPress::kBlocked;
     if (auto* canvas = dialog.value) {
-      auto* context = canvas->Context();
+      dialog_visible = true;
+      auto* context  = canvas->Context();
       if (!context)
         return SpeedupPress::kBlocked;
       if (auto* details = context->As<OneClickSpeedupUseContext>())
         return fleet && apply ? PressRepairDetails(canvas, details, fleet, mouse) : SpeedupPress::kBlocked;
     }
   }
-  return PressShownSpeedup(fleet, fleet && apply, mouse);
+  // A same-layer notification can hide Details after the original inventory view has closed.
+  const auto popup = PressShownSpeedup(fleet, fleet && apply, mouse);
+  return dialog_visible && popup == SpeedupPress::kAbsent ? SpeedupPress::kBlocked : popup;
 }
 
 const Feature kGiftsAutoOpen{"GiftsAutoOpen", &Config::Patches::giftsbulkclaimhooks, InstallGiftsAutoOpen};

@@ -312,6 +312,10 @@ void FleetMissionCases()
   std::cout << "Mission marker primary action and ordinary navigation passed\n";
 }
 
+// Shared with the chat pointer cases so mouse Repair goes through the real cached-hit lookup.
+FakeClass& BindCachedRaycast();
+void SetCachedRaycastHit(unity::GameObject* hit, bool failed = false);
+
 void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& button, FakeClass& listener,
                        FakeClass& action_type, FakeClass& behaviour, FakeClass& native_behaviour, FleetGuardPanel& panel)
 {
@@ -450,6 +454,15 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
             {T(type_class), T(bool_class)});
   int                   confirmations = 0;
   FleetMissionButton    ok{{&button.klass}, true, &confirmations};
+  static FleetMissionButton* hit_button = nullptr;
+  auto button_parent = +[](unity::GameObject*, Il2CppReflectionType* type, bool inactive, const MethodInfo*) {
+    return !inactive && type == unity::Button::Class::TypeObject() ? hit_button : nullptr;
+  };
+  AddMethod(game_object_class, "GetComponentInParent", reinterpret_cast<void*>(button_parent), T(component_class),
+            {T(type_class), T(bool_class)});
+  unity::GameObject hit{};
+  hit.klass = &game_object_class.klass;
+  SetCachedRaycastHit(&hit);
   FleetMissionListener  ok_action{{&listener.klass}, &ok};
   FleetGuardQueueButton ok_widget{{&generic_button.klass}, &ok_action};
   Details               cost{{&details.klass}, &job, &rebound};
@@ -468,6 +481,7 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   fleet_native_requests.clear();
   control.repair_speedups = true;
   views.clear();
+  owner_priority = -2; // No dialog yet.
   fleet_native_down_keys.emplace();
   ++input_frame;
   BeginRepairShortcut(fleet);
@@ -477,6 +491,7 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
       std::to_underlying(ActionBehaviour::Speedup) | std::to_underlying(ActionBehaviour::RequestConfirmation));
   Require(fleet_native_requests == std::vector{confirmation} && presses == 1, "request opens a confirmation only");
   fleet_native_requests.clear();
+  owner_priority = 2;
   views.push_back(&first.header);
   ++input_frame;
   if (pending_repair_shortcut)
@@ -491,6 +506,7 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   Require(FleetActionShortcuts() && presses == 1, "unavailable input frame cannot confirm a repair");
   input_frame                = previous_frame + 1;
   fleet_native_primary_mouse = true;
+  hit_button                 = &ok;
   Require(FleetActionShortcuts() && presses == 1, "a mouse Repair away from the one-click button cannot spend");
   fleet_native_primary_mouse = false;
   ++input_frame;
@@ -544,7 +560,18 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   AdvanceRepairShortcut();
   Require(!pending_repair_shortcut && fleet_native_requests.empty() && !confirmations,
           "the free finish cannot press OK or advance behind Details");
+  // A notification can replace Details at the top of the same Dialog layer after the use view has closed.
+  visible_context = &overlay;
+  BeginRepairShortcut(fleet);
+  ++input_frame;
+  AdvanceRepairShortcut();
+  Require(!pending_repair_shortcut && fleet_native_requests.empty() && !confirmations,
+          "an obscured Details dialog cannot trigger another speedup request");
   fleet_native_down_keys.reset();
+  ++input_frame;
+  Require(FleetActionShortcuts() && !pending_repair_shortcut && fleet_native_requests.empty() && !confirmations,
+          "Repair cannot reach help or recall behind a same-layer notification");
+  visible_context = &cost.header;
   panel.fleet = nullptr;
   ++input_frame;
   Require(FleetActionShortcuts() && !confirmations, "Details cannot spend after losing the selected ship");
@@ -564,6 +591,7 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   Require(FleetActionShortcuts() && !confirmations, "covered Details cannot confirm a repair");
   covered                    = false;
   fleet_native_primary_mouse = true;
+  hit_button                 = &target;
   ++input_frame;
   Require(FleetActionShortcuts() && !confirmations, "a mouse shortcut away from OK cannot accept Details");
   fleet_native_primary_mouse = false;
@@ -608,6 +636,7 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   fleet_native_keys = {Action::kActionPrimary};
   Require(FleetActionShortcuts() && presses == 4, "Primary alone still accepts a foreground speedup without a fleet");
   views.clear();
+  owner_priority = -2;
   ++input_frame;
   fleet_native_keys = {Action::kActionRepair, Action::kActionPrimary};
   const auto reads  = fleet_native_widget_reads[&popup.klass];
@@ -616,13 +645,29 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   panel.fleet = fleet;
   Require(PressSpeedupPopup(false) == SpeedupPress::kAbsent, "a released popup is no longer a target");
 
-  kind              = JobType::RepairFleet;
-  fleet_native_keys = {Action::kActionRepair};
+  owner_priority             = 2;
+  kind                       = JobType::RepairFleet;
+  fleet_native_keys          = {Action::kActionRepair};
+  fleet_native_primary_mouse = true;
+  hit_button                 = &target;
   views.push_back(&first.header);
   ++input_frame;
-  Require(FleetActionShortcuts() && presses == 5 && pending_repair_shortcut, "Smart Speed-Up before skipped Details");
+  Require(FleetActionShortcuts() && presses == 5 && pending_repair_shortcut,
+          "mouse Repair over Smart Speed-Up can use it before skipped Details");
   views.clear();
   finish_after_close();
+  visible_context = &cost.header;
+  child_view      = &cost_view;
+  hit_button      = &ok;
+  ++input_frame;
+  Require(FleetActionShortcuts() && confirmations == 2 && presses == 5 && pending_repair_shortcut,
+          "mouse Repair over OK can accept Details");
+  ResetRepairShortcut();
+  fleet_native_primary_mouse = false;
+  visible_context            = &data;
+  child_view                 = nullptr;
+  hit_button                 = nullptr;
+  SetCachedRaycastHit(nullptr);
 
   fleet_popup_tracking = false;
   fleet_native_keys    = {Action::kActionRepair, Action::kActionRecall};
@@ -1277,6 +1322,8 @@ void FleetNativeCases()
   fleet_native_widgets[&armada.klass] = {&covered_armada.header};
   expect_no_add();
   fleet_native_widgets.erase(&armada.klass);
+  BindCachedRaycast();
+  SetCachedRaycastHit(nullptr, true);
   fleet_native_primary_mouse = true;
   fleet_native_keys          = {Action::kActionPrimary, Action::kActionQueue};
   native_scan.queue_button   = nullptr;

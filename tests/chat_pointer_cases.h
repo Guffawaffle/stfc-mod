@@ -234,6 +234,41 @@ void OrbitOverlayPointerCases(FakeClass& hub, FakeClass& vector2)
   Require(OrbitPressAllowed(Mouse0), "other configured bindings can still start in the clear scene");
 }
 
+FakeClass& BindCachedRaycast()
+{
+  auto& vector2  = Define("UnityEngine", "Vector2", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(unity::Vector2));
+  auto& raycasts = Define("Digit.Client.UI", "RaycastExtensions", IL2CPP_TYPE_CLASS, &object_class);
+  auto& raycast  = Define("UnityEngine.EventSystems", "RaycastResult", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(void*));
+  auto& list     = Define("PointerFixture", "RaycastList", IL2CPP_TYPE_CLASS, &object_class);
+  raycast.klass.instance_size = sizeof(ChatPointerHit);
+  AddField(raycast, "m_GameObject", game_object_class, offsetof(ChatPointerHit, object));
+  auto& query = AddMethod(raycasts, "CachedRaycast", reinterpret_cast<void*>(&Never), T(list),
+                          {T(event_system_class), T(vector2)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  auto& count = AddMethod(list, "get_Count", reinterpret_cast<void*>(&Never), T(int_class), {});
+  auto& item  = AddMethod(list, "get_Item", reinterpret_cast<void*>(&Never), T(raycast), {T(int_class)});
+  for (auto* method : {&query, &count, &item})
+    method->invoker_method = &WarpInvokerSentinel;
+  chat_pointer_raycast          = &query;
+  chat_pointer_count            = &count;
+  chat_pointer_item             = &item;
+  chat_pointer_list.klass       = &list.klass;
+  chat_pointer_count_box.klass  = &int_class.klass;
+  chat_pointer_hit.header.klass = &raycast.klass;
+  extra_value_box               = &chat_pointer_count_box;
+  extra_value_payload           = &chat_pointer_size;
+  tow_runtime_invoke_override   = &ChatPointerInvoke;
+  type_object_override          = &ChatPointerType;
+  return vector2;
+}
+
+void SetCachedRaycastHit(unity::GameObject* hit, bool failed)
+{
+  chat_pointer_query_throws = failed;
+  chat_pointer_hits.clear();
+  if (hit)
+    chat_pointer_hits.push_back(hit);
+}
+
 void ChatPointerCases()
 {
   // Full fleet dispatch requires a live navigation section, even when a rewards-screen shortcut does not.
@@ -247,21 +282,7 @@ void ChatPointerCases()
   AddProperty(sections, "CurrentSection", &get_section);
   camera_native_sections.klass = &sections.klass;
   camera_native_section = SectionID::Navigation_System;
-  auto& vector2  = Define("UnityEngine", "Vector2", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(unity::Vector2));
-  auto& raycasts = Define("Digit.Client.UI", "RaycastExtensions", IL2CPP_TYPE_CLASS, &object_class);
-  auto& raycast  = Define("UnityEngine.EventSystems", "RaycastResult", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(void*));
-  auto& list     = Define("PointerFixture", "RaycastList", IL2CPP_TYPE_CLASS, &object_class);
-  raycast.klass.instance_size = sizeof(ChatPointerHit);
-  AddField(raycast, "m_GameObject", game_object_class, offsetof(ChatPointerHit, object));
-  auto& query = AddMethod(raycasts, "CachedRaycast", reinterpret_cast<void*>(&Never), T(list),
-                          {T(event_system_class), T(vector2)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
-  auto& count = AddMethod(list, "get_Count", reinterpret_cast<void*>(&Never), T(int_class), {});
-  auto& item  = AddMethod(list, "get_Item", reinterpret_cast<void*>(&Never), T(raycast), {T(int_class)});
-  for (auto* method : {&query, &count, &item})
-    method->invoker_method = &WarpInvokerSentinel;
-  chat_pointer_raycast = &query;
-  chat_pointer_count   = &count;
-  chat_pointer_item    = &item;
+  auto& vector2 = BindCachedRaycast();
   AddMethod(game_object_class, "GetComponentInParent", reinterpret_cast<void*>(&ChatPointerParent), T(component_class),
             {T(type_class), T(bool_class)});
   auto& messages =
@@ -272,13 +293,6 @@ void ChatPointerCases()
   chat_pointer_preview.klass    = &preview.klass;
   chat_pointer_full.klass       = &full.klass;
   chat_pointer_object.klass     = &game_object_class.klass;
-  chat_pointer_list.klass       = &list.klass;
-  chat_pointer_count_box.klass  = &int_class.klass;
-  chat_pointer_hit.header.klass = &raycast.klass;
-  extra_value_box               = &chat_pointer_count_box;
-  extra_value_payload           = &chat_pointer_size;
-  tow_runtime_invoke_override   = &ChatPointerInvoke;
-  type_object_override          = &ChatPointerType;
   auto& rewards =
       Define("Digit.Prime.Missions.UI", "AnimatedRewardsScreenViewController", IL2CPP_TYPE_CLASS, &object_class);
   AddMethod(rewards, "IsActive", reinterpret_cast<void*>(&ChatPointerRewardActive), T(bool_class), {});
