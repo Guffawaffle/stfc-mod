@@ -3,8 +3,10 @@
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,9 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
+GIT_BASH = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
+BASH = os.environ.get("STFC_TEST_BASH") or (
+    str(GIT_BASH) if os.name == "nt" and GIT_BASH.is_file() else shutil.which("bash"))
 sys.path.insert(0, str(ROOT / "scripts"))
 SPEC = importlib.util.spec_from_file_location("ci_scope", ROOT / "scripts/ci-scope.py")
 CI = importlib.util.module_from_spec(SPEC)
@@ -268,6 +273,23 @@ class Scope(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     CI.validate_docs(changed, lambda *_: data, "a" * 40, "b" * 40)
 
+    def check_scope_gate(self, step):
+        self.assertTrue(BASH, "A local Bash is required")
+        # A conditional function call suppresses implicit errexit. The gate must still fail explicitly.
+        script = step.split("run: |\n", 1)[1]
+        command = "check_scope() {\n" + script + "\n}\ncheck_scope || exit $?"
+        for result, mode, accept in (
+            ("success", "native", True), ("success", "docs", True), ("success", "index", True),
+            ("success", "", False), ("success", "other", False), ("failure", "native", False),
+            ("skipped", "", False), ("cancelled", "native", False),
+        ):
+            with self.subTest(result=result, mode=mode):
+                check = subprocess.run([BASH, "--noprofile", "--norc", "-c", command],
+                                       env=dict(os.environ, SCOPE_RESULT=result, CI_SCOPE=mode),
+                                       capture_output=True, text=True, timeout=10)
+                self.assertEqual(check.returncode, 0 if accept else 1, check.stdout + check.stderr)
+                self.assertEqual("Scope validation succeeded" in check.stdout, accept)
+
     def test_required_jobs_keep_producer_identity_and_fail_on_scope_failure(self):
         workflow = (ROOT / ".github/workflows/ci.yaml").read_text()
         jobs = dict(re.findall(r"^  ([a-z][a-z-]*):\n(.*?)(?=^  [a-z][a-z-]*:|\Z)", workflow,
@@ -278,12 +300,15 @@ class Scope(unittest.TestCase):
         self.assertIn("'ubuntu-24.04' || matrix.runner", jobs["build-mac"])
         for job in ("build-win", "build-mac"):
             body = jobs[job]
-            self.assertIn("if: ${{ always() }}", body)
+            self.assertIn("\n    if: ${{ !cancelled() }}\n", body)
+            self.assertNotIn("always()", body)
             self.assertIn("github.event_name == 'pull_request' && (needs.scope.outputs.mode == 'docs'", body)
             first, *native = re.findall(r"^      - .*?(?=^      - |\Z)", body, flags=re.M | re.S)
             self.assertIn("Require successful scope validation", first)
-            self.assertIn('"$SCOPE_RESULT" == success', first)
-            self.assertIn("^(native|docs|index)$", first)
+            self.assertIn("SCOPE_RESULT: ${{ needs.scope.result }}", first)
+            self.assertIn("CI_SCOPE: ${{ needs.scope.outputs.mode }}", first)
+            with self.subTest(job=job):
+                self.check_scope_gate(first)
             for step in native:
                 self.assertIn("needs.scope.outputs.mode == 'native'", step)
         scope = jobs["scope"]
