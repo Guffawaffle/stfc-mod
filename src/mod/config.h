@@ -165,6 +165,8 @@ public:
     bool diplomacymarkerhooks       = true;
     bool doubleclickassignshiphooks = true;
     bool eventmilestonehooks        = true;
+    bool battlelogsearchhooks       = true;
+    bool havenbuildingnamehooks     = true;
     bool exocompsearchhooks         = true;
     bool storesearchhooks           = true;
     bool canbuildfilterhooks        = true;
@@ -419,6 +421,9 @@ public:
     // Adds a search box and a Hide max checkbox to the Artifact Gallery, to filter its artifacts.
     bool artifact_search = true;
     // Adds a search box to the Exocomps screen that filters the owned exocomps by name.
+    bool battlelog_search         = true;
+    bool show_dock_letters        = true;
+    bool show_haven_building_name = true;
     bool exocomp_search = true;
     // Adds a search box to the stores, such as the faction stores, that filters their offers by name.
     bool store_search = true;

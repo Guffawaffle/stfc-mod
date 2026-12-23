@@ -55,6 +55,8 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"diplomacymarkerhooks", &Config::Patches::diplomacymarkerhooks},
     {"doubleclickassignshiphooks", &Config::Patches::doubleclickassignshiphooks},
     {"eventmilestonehooks", &Config::Patches::eventmilestonehooks},
+    {"battlelogsearchhooks", &Config::Patches::battlelogsearchhooks},
+    {"havenbuildingnamehooks", &Config::Patches::havenbuildingnamehooks},
     {"exocompsearchhooks", &Config::Patches::exocompsearchhooks},
     {"forbiddentechconfirmhooks", &Config::Patches::forbiddentechconfirmhooks},
     {"forbiddentechshipnamehooks", &Config::Patches::forbiddentechshipnamehooks},
@@ -1280,6 +1282,9 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   // A present canonical key wins even when malformed; vars record only the canonical name.
   r.ReadRenamed("ui", "focus_search", "patches", "focussearch", u.focus_search);
   r.Read("ui", "artifact_search", u.artifact_search);
+  r.Read("ui", "battlelog_search", u.battlelog_search);
+  r.Read("ui", "show_dock_letters", u.show_dock_letters);
+  r.Read("ui", "show_haven_building_name", u.show_haven_building_name);
   r.Read("ui", "exocomp_search", u.exocomp_search);
   r.Read("ui", "store_search", u.store_search);
   r.Read("ui", "ship_can_build", u.ship_can_build);
