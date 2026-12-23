@@ -503,10 +503,10 @@ bool HandleRepairPopup()
   if (frame >= 0 && frame == repair_down_frame)
     return true;
   repair_down_frame = frame;
-  if (!InventoryPopupTrackingAvailable() || Hub::IsInChat())
+  if (Hub::IsInChat())
     return false;
-  // A shared Primary binding must not accept another job when the fleet selection is unavailable.
-  auto*      panel    = FleetBarViewController::NewestPanel();
+  // Without popup tracking, check canvas ownership only. Never authorize a press without a tracked repair.
+  auto*      panel    = InventoryPopupTrackingAvailable() ? FleetBarViewController::NewestPanel() : nullptr;
   auto       fleet    = il2cpp::GcHandle::Strong(panel ? panel->fleet() : nullptr);
   auto*      selected = fleet.Get<FleetPlayerData>();
   const auto focus    = unity::Key::TryIsInputFocused();
@@ -1960,8 +1960,8 @@ bool FleetActionShortcuts()
     }
   }
 
-  // Never retry a tracked popup as Primary after Repair checked it. Keep the untracked canvas fallback.
-  if (primary && (!repair_speedups || !InventoryPopupTrackingAvailable()) && !Hub::IsInChat()) {
+  // Never retry a popup as Primary after Repair checked it.
+  if (primary && !repair_speedups && !Hub::IsInChat()) {
     const auto focus = unity::Key::TryIsInputFocused();
     if (focus && !focus.value) {
       const auto speedup = PressSpeedupPopup(!keyboard_primary);

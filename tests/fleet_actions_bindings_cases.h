@@ -528,14 +528,19 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   Require(!FleetActionShortcuts() && presses == 4, "no popup leaves the shared shortcut available");
   Require(fleet_native_widget_reads[&popup.klass] == reads + 1, "Primary does not recheck a shared Repair press");
   panel.fleet = fleet;
+  Require(PressSpeedupPopup(false) == SpeedupPress::kAbsent, "a released popup is no longer a target");
+
+  fleet_popup_tracking = false;
+  fleet_native_keys    = {Action::kActionRepair, Action::kActionRecall};
+  ++input_frame;
+  Require(FleetActionShortcuts() && presses == 4 && fleet_native_requests.empty() && !pending_repair_shortcut,
+          "an untracked dialog blocks Repair and Recall behind it");
 
   control.repair_speedups = false;
   fleet_native_keys.clear();
   instant_repair = {};
   popup_job = popup_target = nullptr;
-  Require(PressSpeedupPopup(false) == SpeedupPress::kAbsent, "a released popup is no longer a target");
-  fleet_popup_tracking = false;
-  visible_context      = &overlay;
+  visible_context = &overlay;
   Require(PressSpeedupPopup(false) == SpeedupPress::kBlocked,
           "an unrelated top dialog cannot rule out a covered speedup when tracking failed");
   owner_priority  = 1;
