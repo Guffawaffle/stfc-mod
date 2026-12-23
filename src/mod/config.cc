@@ -77,6 +77,9 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"objecttracker", &Config::Patches::objecttracker},
     {"officerpresetreorderhooks", &Config::Patches::officerpresetreorderhooks},
     {"officerpreviewhooks", &Config::Patches::officerpreviewhooks},
+    {"officerhidemaxhooks", &Config::Patches::officerhidemaxhooks},
+    {"officerresethooks", &Config::Patches::officerresethooks},
+    {"officerunavailablehooks", &Config::Patches::officerunavailablehooks},
     {"officersorthooks", &Config::Patches::officersorthooks},
     {"opcindicatorhooks", &Config::Patches::opcindicatorhooks},
     {"panhooks", &Config::Patches::panhooks},
@@ -1288,6 +1291,11 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "highlight_opc_fleets", u.highlight_opc_fleets);
   r.Read("ui", "fleet_hud_opc_eta", u.fleet_hud_opc_eta);
   r.Read("ui", "mining_target_opc", u.mining_target_opc);
+  r.Read("ui", "officer_hide_max", u.officer_hide_max);
+  r.Read("ui", "officer_grey_unavailable", u.officer_grey_unavailable);
+  r.Read("ui", "officer_reset_crew", u.officer_reset_crew);
+  r.Read("ui", "officer_reset_filters", u.officer_reset_filters);
+  r.Read("ui", "officer_preset_search", u.officer_preset_search);
   r.Read("ui", "officer_sort", u.officer_sort);
   r.Read("ui", "lower_decks", u.lower_decks);
   r.Read("ui", "new_cosmetics_first", u.new_cosmetics_first);

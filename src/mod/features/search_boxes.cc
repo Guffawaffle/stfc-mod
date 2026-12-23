@@ -18,6 +18,7 @@
 #include "features/checkbox.h"
 #include "features/event_store_search.h"
 #include "features/features.h"
+#include "features/officer_preset_search.h"
 #include "features/search_focus.h"
 #include "frame.h"
 #include "text.h"
@@ -26,6 +27,7 @@
 #include "game/artifacts.h"
 #include "game/consumables.h"
 #include "game/inventory.h"
+#include "game/officers.h"
 #include "game/server.h"
 #include "game/ui.h"
 
@@ -38,6 +40,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -1760,6 +1763,356 @@ void ResetCanBuildFilter()
   can_build_applied = false;
 }
 
+// Puts a checkbox left of an inventory list's search box, at its height, measured where the box is drawn. Controls the
+// game shows on the same row just left of the box, such as the Officers screen's total officer level, are skipped.
+void PlaceListCheckbox(InventoryListViewController* list, unity::Toggle* toggle)
+{
+  auto* search      = list->inputField();
+  auto* search_rect = unity::Alive(search) ? SearchRectOf(search) : nullptr;
+  auto* parent      = search_rect ? search_rect->parent() : nullptr;
+  auto* parent_rect = parent ? parent->As<unity::RectTransform>() : nullptr;
+  auto* toggle_rect = SearchRectOf(toggle);
+  if (!parent_rect || !toggle_rect)
+    return;
+  const auto search_area = search_rect->rect();
+  const auto parent_area = parent_rect->rect();
+  auto       search_left = parent_rect->InverseTransformPoint(
+      search_rect->TransformPoint({search_area.x, search_area.y + search_area.height / 2.0f, 0.0f}));
+  const float height = search_area.height;
+  const float width  = kHideMaxBoxShare * height + kArtifactSearchGap + kHideMaxLabelWidth;
+  // Each pass moves past one control that ends at or just right of where the checkbox would end.
+  unity::Behaviour* const obstacles[] = {list->totalOfficerLevelWidget(), list->storeButton()};
+  for (std::size_t pass = 0; pass < std::size(obstacles); ++pass)
+    for (auto* obstacle : obstacles) {
+      auto* rect = unity::Alive(obstacle) && unity::ActiveAndEnabled(obstacle) ? SearchRectOf(obstacle) : nullptr;
+      if (!rect || rect == toggle_rect)
+        continue;
+      const auto area = rect->rect();
+      const auto left =
+          parent_rect->InverseTransformPoint(rect->TransformPoint({area.x, area.y + area.height / 2.0f, 0.0f}));
+      const auto right = parent_rect->InverseTransformPoint(
+          rect->TransformPoint({area.x + area.width, area.y + area.height / 2.0f, 0.0f}));
+      const bool same_row = std::abs(left.y - search_left.y) < height / 2.0f;
+      if (same_row && left.x < search_left.x && right.x > search_left.x - width - kArtifactSearchGap)
+        search_left.x = left.x;
+    }
+  // Anchored at the parent's centre.
+  toggle_rect->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f}, {width, height},
+                     {search_left.x - (parent_area.x + parent_area.width / 2.0f) - kArtifactSearchGap,
+                      search_left.y - (parent_area.y + parent_area.height / 2.0f)});
+}
+
+// Adds a checkbox beside an inventory list's search box, in its font, and places it. Null with `failure` set to what
+// is missing when it cannot.
+unity::Toggle* CreateListCheckbox(InventoryListViewController* list, std::string_view name, std::string_view label,
+                                  bool on, const char*& failure)
+{
+  auto* search      = list->inputField();
+  auto* search_rect = unity::Alive(search) ? SearchRectOf(search) : nullptr;
+  auto* parent      = search_rect ? search_rect->parent() : nullptr;
+  auto* parent_rect = parent ? parent->As<unity::RectTransform>() : nullptr;
+  if (!parent_rect) {
+    failure = "the list has no search box to place the checkbox by";
+    return nullptr;
+  }
+  auto* font_source = SearchFontSource(search_rect);
+  if (!font_source) {
+    failure = "no text nearby to take a font from";
+    return nullptr;
+  }
+  auto* toggle =
+      CreateModCheckbox(parent_rect, name, label, font_source->font(), search_rect->rect().height, on, failure);
+  if (toggle)
+    PlaceListCheckbox(list, toggle);
+  return toggle;
+}
+
+// --- Officer presets ---
+constexpr float kOfficerPresetsSearchHeights = 7.0f;
+// Officer texts by kind and id: full and short names by spec id, synergy groups by OfficerSpec::SynergyLocaId. The
+// language only changes with a restart.
+enum class OfficerText : int32_t { kFullName, kShortName, kSynergy };
+std::map<std::pair<OfficerText, int64_t>, std::string> officer_preset_texts;
+
+// An officer text in the player's language, from the officer roster's texts; empty when there is none.
+const std::string& OfficerPresetText(OfficerText kind, int64_t id)
+{
+  static const std::string none;
+  if (id <= 0)
+    return none;
+  if (auto found = officer_preset_texts.find({kind, id}); found != officer_preset_texts.end())
+    return found->second;
+  auto* manager  = OfficerManager::Existing();
+  auto* settings = manager && unity::Alive(manager) ? manager->LocaleSettings() : nullptr;
+  auto* context  = !settings                         ? nullptr
+                   : kind == OfficerText::kFullName  ? settings->OfficerFullName()
+                   : kind == OfficerText::kShortName ? settings->OfficerShortName()
+                                                     : settings->SynergyGroup();
+  // Not cached while the texts are not there, so a later search can still find them.
+  if (!context)
+    return none;
+  const auto  identifier = context->Identifier();
+  const auto  category   = context->Category();
+  std::string text;
+  if (const auto slot = identifier.find("{0}"); slot != std::string::npos) {
+    text = LocaleUtilities::Localize(identifier, category, il2cpp::Box(id));
+    // An unknown identifier localizes to itself.
+    auto key = identifier;
+    key.replace(slot, 3, std::to_string(id));
+    if (text == key)
+      text.clear();
+  }
+  static bool reported = false;
+  if (text.empty() && !std::exchange(reported, true))
+    spdlog::info("[OfficerPresetSearch] no text from \"{}\" in \"{}\" for {}; presets are matched without it",
+                 identifier, category, id);
+  return officer_preset_texts.emplace(std::pair{kind, id}, std::move(text)).first->second;
+}
+
+// The names a preset stands for: its name, its captain's synergy group, and each officer's full and short names. Read
+// from both the row and the preset the server sent, since the screen fills in a row only once it has drawn it.
+std::string OfficerPresetNames(OfficerPresetItemContext* item, OfficerPresetSlotParams* saved)
+{
+  std::string names;
+  const auto  add = [&](const std::string& name) {
+    if (!name.empty() && names.find(name) == std::string::npos)
+      names += (names.empty() ? "" : " ") + name;
+  };
+  const auto add_officer = [&](int64_t spec_id) {
+    add(OfficerPresetText(OfficerText::kFullName, spec_id));
+    add(OfficerPresetText(OfficerText::kShortName, spec_id));
+  };
+  add(il2cpp::ToUtf8(item->PresetName()));
+  if (saved)
+    add(il2cpp::ToUtf8(saved->Name()));
+  auto* officers = item->Officers();
+  // The row names the captain's synergy group.
+  if (auto* captain = il2cpp::At(officers, 0))
+    if (auto* spec = captain->Spec())
+      add(OfficerPresetText(OfficerText::kSynergy, spec->SynergyLocaId()));
+  for (auto* officer : il2cpp::Items(officers))
+    if (auto* spec = officer ? officer->Spec() : nullptr)
+      add_officer(spec->Id());
+  // A player's officer has its spec's id.
+  if (saved)
+    for (const int64_t id : il2cpp::Items(saved->OfficerIds()))
+      add_officer(id);
+  return names;
+}
+
+void PlaceOfficerPresetsSearchBox(OfficerPresetsViewController* view, unity::TMP_InputField* box)
+{
+  auto* box_rect    = SearchRectOf(box);
+  auto* parent      = box_rect ? box_rect->parent() : nullptr;
+  auto* parent_rect = parent ? parent->As<unity::RectTransform>() : nullptr;
+  auto* button      = view->fleetPresetButton();
+  auto* button_rect = button ? SearchRectOf(button) : nullptr;
+  if (!parent_rect || !button_rect)
+    return;
+  const auto at = [&](unity::RectTransform* rect, float x, float y) {
+    const auto area = rect->rect();
+    return parent_rect->InverseTransformPoint(
+        rect->TransformPoint({area.x + x * area.width, area.y + y * area.height, 0.0f}));
+  };
+  auto*      visibility = view->fleetPresetButtonVisibility();
+  const bool shown      = unity::ActiveAndEnabled(button) && (!visibility || visibility->IsShown());
+  auto*      count      = view->slotsCountLocalizer();
+  auto*      edge       = shown ? button_rect : (count ? SearchRectOf(count) : nullptr);
+  if (!edge)
+    edge = button_rect;
+  const auto  bottom = at(button_rect, 0.0f, 0.0f);
+  const auto  top    = at(button_rect, 0.0f, 1.0f);
+  const float height = top.y - bottom.y;
+  const float right  = at(edge, 0.0f, 0.5f).x - kArtifactSearchGap;
+  const float width  = kOfficerPresetsSearchHeights * height;
+  const auto  area   = parent_rect->rect();
+  // Anchored at the parent's centre.
+  box_rect->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f}, {width, height},
+                  {right - (area.x + area.width / 2.0f), (top.y + bottom.y) / 2.0f - (area.y + area.height / 2.0f)});
+}
+
+} // namespace
+
+std::string preset_search::Query(OfficerPresetsViewController* view, bool fresh)
+{
+  auto* button = view->fleetPresetButton();
+  auto* rect   = unity::Alive(button) ? SearchRectOf(button) : nullptr;
+  auto* header = rect ? rect->parent() : nullptr;
+  auto* parent = header ? header->As<unity::RectTransform>() : nullptr;
+  if (!parent)
+    return {};
+  if (!Config::Get().ui.officer_preset_search) {
+    if (auto* box = FindSearchControl<unity::TMP_InputField>(parent, kSearchBoxName))
+      if (auto* object = box->gameObject())
+        object->SetActive(false);
+    return {};
+  }
+  const char* failure = nullptr;
+  auto*       box     = CreateSearchBox(parent, failure);
+  if (!box)
+    return {};
+  if (fresh)
+    box->SetText("");
+  if (auto* object = box->gameObject(); object && !object->activeSelf())
+    object->SetActive(true);
+  PlaceOfficerPresetsSearchBox(view, box);
+  const auto text = box->text();
+  return std::string(StripAsciiWhitespace(text));
+}
+
+void preset_search::Filter(std::vector<std::size_t>& mapping, il2cpp::Array<OfficerPresetItemContext*>* items,
+                           const preset_game::Fields& fields, std::string_view query)
+{
+  std::unordered_map<int64_t, OfficerPresetSlotParams*> saved;
+  if (auto* manager = OfficerManager::Existing(); manager && unity::Alive(manager))
+    for (auto* slot : il2cpp::Items(manager->PresetSlots()))
+      if (auto* params = slot ? slot->OfficerPresetSlotParams() : nullptr)
+        saved.emplace(slot->Id(), params);
+  std::erase_if(mapping, [&](std::size_t index) {
+    auto* item = (*items)[index];
+    if (!item || fields.slot.Read(item) < 0)
+      return true;
+    const auto found = saved.find(fields.slot.Read(item));
+    const auto names = OfficerPresetNames(item, found == saved.end() ? nullptr : found->second);
+    return names.empty() || !SearchMatches(names, query);
+  });
+}
+
+namespace
+{
+// --- Officers: Hide max ---
+
+// The checkbox on the Officers screen, and whether it is on, kept for the session. Weak: the list owns it.
+il2cpp::GcHandle officer_hide_max_toggle;
+bool             officer_hide_max_on = false;
+// The list the checkbox was added to; a list built again gets its own. Its items, which the checkbox filters.
+il2cpp::GcHandle officer_hide_max_list;
+il2cpp::GcHandle officer_hide_max_context;
+// Building the checkbox failed on this list, so it is not tried again every frame.
+bool officer_hide_max_failed = false;
+
+unity::Toggle* OfficerHideMaxToggle()
+{
+  auto* toggle = officer_hide_max_toggle.Get<unity::Toggle>();
+  return unity::Alive(toggle) ? toggle : nullptr;
+}
+
+// Whether an item is an officer at its highest rank and level.
+bool OfficerIsMaxed(InventoryItem* item)
+{
+  auto* officer = item->Officer();
+  return officer && officer->IsMaxed();
+}
+
+// Sorting builds the shown list from the unsorted list, so with the checkbox on, that list holds only the officers
+// below max while the game sorts, then gets every officer back.
+void OfficerInventorySectionContext_Sort_Hook(auto original, OfficerInventorySectionContext* _this)
+{
+  auto*         unsorted = officer_hide_max_on && Config::Get().ui.officer_hide_max
+                                   && officer_hide_max_context.Get<OfficerInventorySectionContext>() == _this
+                               ? _this->UnsortedInventoryItemList()
+                               : nullptr;
+  const int32_t count    = unsorted ? unsorted->Count() : 0;
+  auto*         all      = count > 0 ? unsorted->GetRange(0, count) : nullptr;
+  if (!all) {
+    original(_this);
+    return;
+  }
+  for (int32_t index = count - 1; index >= 0; --index)
+    if (auto* item = (*unsorted)[index]; item && OfficerIsMaxed(item))
+      unsorted->RemoveAt(index);
+  static bool logged = false;
+  if (!std::exchange(logged, true))
+    spdlog::info("[OfficerHideMax] showing {} of {} officers", unsorted->Count(), count);
+  original(_this);
+  unsorted->Clear();
+  for (auto* item : *all)
+    unsorted->Add(item);
+}
+
+// The Officers screen's list on screen, or null.
+OfficerRosterViewController* OfficerRoster()
+{
+  for (auto* list : unity::Instances<InventoryListViewController>())
+    if (auto* roster = list->As<OfficerRosterViewController>(); roster && CanvasController::OnScreen(roster))
+      return roster;
+  return nullptr;
+}
+
+// Adds the checkbox beside the roster's search box. Null when built, otherwise what is missing.
+const char* CreateOfficerHideMaxToggle(OfficerRosterViewController* roster)
+{
+  const char* failure = nullptr;
+  auto* toggle = CreateListCheckbox(roster, "CommunityMod_HideMaxOfficers", "Hide max", officer_hide_max_on, failure);
+  if (!toggle)
+    return failure;
+  officer_hide_max_toggle = il2cpp::GcHandle::Weak(toggle);
+  spdlog::info("[OfficerHideMax] added the Hide max checkbox to the Officers screen");
+  return nullptr;
+}
+
+bool InstallOfficerHideMax()
+{
+  il2cpp::HookSet hooks("OfficerHideMax");
+  IL2CPP_STAGE(hooks, OfficerInventorySectionContext::Class::Method("Sort", 0),
+               OfficerInventorySectionContext_Sort_Hook);
+  return hooks.Commit();
+}
+
+// Adds the checkbox to the Officers screen and sorts the list again when it changes.
+void OfficerHideMaxFrame()
+{
+  if (!Config::Get().ui.officer_hide_max && !officer_hide_max_toggle.Get())
+    return;
+  auto* roster = OfficerRoster();
+  if (!roster)
+    return;
+  if (officer_hide_max_list.Get<OfficerRosterViewController>() != roster) {
+    officer_hide_max_toggle.Reset();
+    officer_hide_max_list   = il2cpp::GcHandle::Weak(roster);
+    officer_hide_max_failed = false;
+  }
+  auto*      section     = roster->CanvasContext();
+  auto*      context     = section ? section->As<OfficerInventorySectionContext>() : nullptr;
+  const bool new_context = context != officer_hide_max_context.Get<OfficerInventorySectionContext>();
+  if (new_context)
+    officer_hide_max_context = il2cpp::GcHandle::Weak(context);
+  const bool enabled = Config::Get().ui.officer_hide_max;
+  auto*      toggle  = OfficerHideMaxToggle();
+  if (enabled && !toggle && !std::exchange(officer_hide_max_failed, true)) {
+    if (const char* failure = CreateOfficerHideMaxToggle(roster)) {
+      static bool warned = false;
+      if (!std::exchange(warned, true))
+        spdlog::warn("[OfficerHideMax] no Hide max checkbox: {}", failure);
+      return;
+    }
+    toggle = OfficerHideMaxToggle();
+  }
+  if (!toggle)
+    return;
+  if (auto* object = toggle->gameObject(); object && object->activeSelf() != enabled)
+    object->SetActive(enabled);
+  if (enabled)
+    PlaceListCheckbox(roster, toggle);
+  // Off with the setting, so the list shows every officer; the checkbox keeps its state for when it comes back.
+  const bool on       = enabled && toggle->isOn();
+  const bool changed  = on != officer_hide_max_on || (new_context && on);
+  officer_hide_max_on = on;
+  if (changed && context) {
+    spdlog::debug("[OfficerHideMax] {} the maxed officers", on ? "hiding" : "showing");
+    context->Sort();
+  }
+}
+
+void ResetOfficerHideMax()
+{
+  officer_hide_max_toggle.Reset();
+  officer_hide_max_list.Reset();
+  officer_hide_max_context.Reset();
+  officer_hide_max_on     = false;
+  officer_hide_max_failed = false;
+}
+
 // --- Forbidden and Chaos Tech ---
 
 // The last binding candidate and the active screen, exact canvas context, and box it owns.
@@ -2118,3 +2471,5 @@ const Feature kTechSearch{"TechSearch",    &Config::Patches::techsearchhooks, In
                           TechSearchFrame, InstallRequirement::kOptional,     ResetTechSearch};
 const Feature kStoreSearch{"StoreSearch",    &Config::Patches::storesearchhooks, InstallStoreSearch,
                            StoreSearchFrame, InstallRequirement::kOptional,      ResetStoreSearch};
+const Feature kOfficerHideMax{"OfficerHideMax",    &Config::Patches::officerhidemaxhooks, InstallOfficerHideMax,
+                              OfficerHideMaxFrame, InstallRequirement::kOptional,         ResetOfficerHideMax};

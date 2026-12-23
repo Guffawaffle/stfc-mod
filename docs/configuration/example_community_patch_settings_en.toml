@@ -531,6 +531,9 @@ missionhudtweakshooks = true
 objecttracker = true
 officerpresetreorderhooks = true
 officerpreviewhooks = true
+officerhidemaxhooks = true
+officerresethooks = true
+officerunavailablehooks = true
 officersorthooks = true
 opcindicatorhooks = true
 # Restart-only system rotation hook installation. The graphics setting controls live enablement.
@@ -1298,6 +1301,16 @@ fleet_hud_opc_eta = true
 # Standard builds exclude this feature even when set to true. Absence does not confirm protected cargo.
 mining_target_opc = false
 
+# Show a Hide max checkbox on Officers for officers at their highest rank and level.
+officer_hide_max = true
+# Dim officers on away teams or other deployed ships. You can still select them.
+officer_grey_unavailable = true
+# Show a button on Assign Officers to empty all seats. Confirm to save the new crew.
+officer_reset_crew = true
+# Show a button on Assign Officers to clear the search and all officer filters.
+officer_reset_filters = true
+# Search saved presets by name, officer or captain synergy group. Clear the search to reorder.
+officer_preset_search = true
 # Restore the Below Deck Ability officer sort option
 officer_sort = true
 

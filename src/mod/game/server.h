@@ -788,6 +788,17 @@ struct ForbiddenTechSlotParams : il2cpp::Object {
   { return Get<"OwnerId", int64_t>(); }
 };
 
+// A saved officer preset as the server keeps it.
+struct OfficerPresetSlotParams : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "OfficerPresetSlotParams">;
+
+  Il2CppString* Name()
+  { return Get<"Name", Il2CppString*>(); }
+  // The crew by seat, captain first. A RepeatedField<long>, which lists like a List.
+  il2cpp::List<int64_t>* OfficerIds()
+  { return Get<"OfficerIds", il2cpp::List<int64_t>*>(); }
+};
+
 // What an exocomp is and does.
 struct ConsumableSpec : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "ConsumableSpec">;
@@ -796,6 +807,8 @@ struct ConsumableSpec : il2cpp::Object {
   std::string Name()
   { return il2cpp::ToUtf8(Get<"Name", Il2CppString*>()); }
 };
+
+struct Officer;
 
 struct InventoryItem : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "InventoryItem">;
@@ -823,6 +836,9 @@ struct InventoryItem : il2cpp::Object {
   // Named after the property, so the type needs `::` here.
   ::ForbiddenTech* ForbiddenTech()
   { return Get<"ForbiddenTech", ::ForbiddenTech*>(); }
+  // Set for officers.
+  ::Officer* Officer()
+  { return Get<"Officer", ::Officer*>(); }
 };
 
 // The context of a cargo bar.
