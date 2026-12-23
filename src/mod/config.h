@@ -376,7 +376,8 @@ public:
     bool               event_tracker_artwork            = true;
     bool               event_tracker_border             = true;
     int32_t            event_tracker_background_opacity = 100;
-    int32_t            event_tracker_rows               = 3;
+    int32_t            event_tracker_rows               = 0; // Auto
+    EventTrackerNext   event_tracker_next_position      = EventTrackerNext::kBottom;
     bool               event_tracker_soonest_first      = true;
     int32_t            event_tracker_days               = 0;
     bool               event_tracker_hide_completed     = true;

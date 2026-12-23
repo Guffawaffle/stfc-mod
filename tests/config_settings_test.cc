@@ -567,7 +567,8 @@ int main()
     const auto  normal = Config::Parse(toml::table{}, mode_effective, false);
     Check(normal->patches.eventmilestonehooks && normal->ui.show_event_milestones
               && normal->ui.show_event_bucket_summaries && !normal->ui.show_event_tracker
-              && normal->ui.event_tracker_style == EventTrackerStyle::kCompact && normal->ui.event_tracker_rows == 3
+              && normal->ui.event_tracker_style == EventTrackerStyle::kCompact && normal->ui.event_tracker_rows == 0
+              && normal->ui.event_tracker_next_position == EventTrackerNext::kBottom
               && normal->ui.event_tracker_skin == EventTrackerSkin::kDefault && normal->ui.event_tracker_artwork
               && normal->ui.event_tracker_labels == EventTrackerLabels::kText && normal->ui.event_tracker_border
               && normal->ui.event_tracker_pips == EventTrackerPips::kEqual
@@ -710,13 +711,22 @@ int main()
                 && effective["ui"]["event_tracker_background_opacity"].value<int>() == expected,
             "tracker background opacity accepts whole percentages and falls back to the original style");
     }
-    for (const int rows : {0, 1, 10, 11}) {
+    for (const int rows : {-1, 0, 1, 3, 10, 11}) {
       toml::table effective;
       const auto  parsed =
           Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_rows", rows}}}}, effective, false);
-      const int expected = rows == 1 || rows == 10 ? rows : 3;
+      const int expected = rows >= 0 && rows <= 10 ? rows : 0;
       Check(parsed->ui.event_tracker_rows == expected && effective["ui"]["event_tracker_rows"].value<int>() == expected,
-            "tracker page size accepts both endpoints and falls back to three outside the range");
+            "tracker page size accepts Auto and saved row limits and falls back to Auto");
+    }
+    for (const auto* value : {"top", "bottom", "invalid"}) {
+      toml::table effective;
+      const auto  parsed =
+          Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_next_position", value}}}}, effective, false);
+      const bool top = std::string_view(value) == "top";
+      Check(parsed->ui.event_tracker_next_position == (top ? EventTrackerNext::kTop : EventTrackerNext::kBottom)
+                && effective["ui"]["event_tracker_next_position"].value<std::string>() == (top ? "top" : "bottom"),
+            "tracker Next position accepts top and bottom and defaults to bottom");
     }
     for (const int days : {-1, 0, 7, 365, 366}) {
       toml::table effective;
@@ -1219,14 +1229,23 @@ int main()
         "both HUD tracker controls require its frame callback");
   features.back().frame_ready = true;
   Check(tracker->Observe().state.known() && tracker->default_value() == false, "ready HUD tracker defaults off");
-  Check(rows->minimum() == 1 && rows->maximum() == 10 && rows->Snap(6.7f) == 7
-            && rows->state().metadata().timing == ApplyTiming::Live
+  Check(rows->minimum() == 0 && rows->maximum() == 10 && rows->Snap(6.7f) == 7
+            && rows->state().metadata().zero_label == "Auto" && rows->state().metadata().timing == ApplyTiming::Live
             && rows->state().SetFromUser(10, rows->state().Observe()).outcome == Outcome::AppliedVerified
             && Config::Get().ui.event_tracker_rows == 10 && !Config::Get().ui.show_event_tracker
             && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 10
-            && rows->state().SetFromUser(3, rows->state().Observe()).outcome == Outcome::AppliedVerified,
+            && rows->state().SetFromUser(0, rows->state().Observe()).outcome == Outcome::AppliedVerified
+            && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 0,
         "the live HUD page slider saves an integer without enabling tracking");
   {
+    auto* next = Find<ChoiceSetting>(catalog, "ui.event_tracker_next_position");
+    Check(next && next->labels() == std::vector<std::string>{"Bottom", "Top"}
+              && next->state().metadata().timing == ApplyTiming::Live
+              && next->state().SetFromUser(1, next->state().Observe()).outcome == Outcome::AppliedVerified
+              && std::get<std::string>(saved.at("ui.event_tracker_next_position")) == "top"
+              && Config::Get().ui.event_tracker_next_position == EventTrackerNext::kTop
+              && next->state().SetFromUser(0, next->state().Observe()).outcome == Outcome::AppliedVerified,
+          "live Next placement changes without enabling tracking");
     auto* soonest = Find<BooleanSetting>(catalog, "ui.event_tracker_soonest_first");
     auto* hide    = Find<BooleanSetting>(catalog, "ui.event_tracker_hide_completed");
     auto* task    = Find<BooleanSetting>(catalog, "ui.event_tracker_alliance_task");

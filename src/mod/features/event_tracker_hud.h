@@ -7,6 +7,7 @@
 
 #include <il2cpp/il2cpp.h>
 #include <spdlog/fmt/fmt.h>
+#include <spdlog/spdlog.h>
 #include <unity/input.h>
 #include <unity/ui.h>
 
@@ -156,67 +157,25 @@ public:
   // Use a separate Hud under the Settings popup. It never looks up the drawer or consumes input.
   bool Preview(unity::Transform* parent, il2cpp::Object* font, const mod_settings::TrackerAppearance& draft);
 
-  void Show(const event_follow::MapView& view, size_t limit, EventTrackerStyle style, EventTrackerSkin skin,
-            bool artwork, int32_t opacity, bool border, EventTrackerLabels labels, EventTrackerStrip strip,
-            bool rounded, CardProgress progress)
+  void Show(const event_follow::MapView& view, size_t limit, EventTrackerNext position, EventTrackerStyle style,
+            EventTrackerSkin skin, bool artwork, int32_t opacity, bool border, EventTrackerLabels labels,
+            EventTrackerStrip strip, bool rounded, CardProgress progress, bool diagnostics)
   {
     ApplyCardDesign(style, labels, strip, rounded);
     const std::span<const Row> rows = view.rows;
-    if (rows.empty() || !limit)
+    if (rows.empty())
       return Clear();
     const auto now = Clock::now();
     if (!root_ && now < next_layout_)
       return;
-    bool       layout  = false;
-    const bool crest   = skin == EventTrackerSkin::kMjHat && artwork;
-    const bool restyle = style_ != style || skin_ != skin || crest_ != crest || (IsGrouped(style) && labels_ != labels)
-                         || (IsCardStyle(style) && (strip_ != strip || rounded_ != rounded));
-    if (now >= next_owners_ || restyle || count_ != rows.size() || requested_ != limit
-        || timed_groups_ != view.timed_groups) {
-      auto  drawer = navigation_hud::FindAllianceDrawer();
-      auto  anchor = navigation_hud::FindDrawerAnchor(drawer.Get<HudAllianceAndNewsViewController>());
-      auto* parent = anchor.parent.Get<unity::Transform>();
-      if (!unity::Alive(parent))
-        return Retry(now);
-
-      // Keep tall layouts out of the lower HUD controls. Scale changes can alter how many rows fit.
-      auto*       canvas    = DrawerCanvas(parent);
-      const float scale     = unity::Alive(canvas) ? canvas->scaleFactor() : 0;
-      const float height    = scale > 0 ? unity::Screen::height() / scale : 0;
-      const float available = std::isfinite(height) && height > 0 ? height * 0.48f : 680;
-      const auto  per_page  = PageSize(style, limit, rows.size(), available, view.timed_groups);
-      if (restyle || rows.size() != count_ || per_page != lines_.size() || drawer.Get() != drawer_.Get()
-          || parent != parent_.Get()) {
-        Clear();
-        style_   = style;
-        skin_    = skin;
-        labels_  = labels;
-        strip_   = strip;
-        rounded_ = rounded;
-        crest_   = crest;
-        colors_  = Colors(skin, style);
-        drawer_  = std::move(drawer);
-        parent_  = std::move(anchor.parent);
-        if (!Create(rows.size(), per_page))
-          return Retry(now);
-      }
-      requested_    = limit;
-      timed_groups_ = view.timed_groups;
-      layout        = available_ != available;
-      available_    = available;
-      next_owners_  = now + std::chrono::seconds(2);
-    }
-
-    // Changes to progress reuse the existing labels, bar images and current page.
-    layout |= IsCardStyle(style) && progress_ != progress;
-    progress_ = progress;
-    if ((opacity != opacity_ || border != show_border_) && !SetBackground(opacity, border))
-      return Retry(now);
-    // A previously interrupted layout can leave a new panel with the old session position.
-    // Fit it on each activation and only commit after the rows and footer succeed.
-    const auto per_page = lines_.size();
-    auto       page     = visible_ ? page_ : page_.Fitted(rows.size(), per_page);
-    if (next_) {
+    const bool crest    = skin == EventTrackerSkin::kMjHat && artwork;
+    const bool restyle  = style_ != style || skin_ != skin || crest_ != crest || (IsGrouped(style) && labels_ != labels)
+                          || (IsCardStyle(style) && (strip_ != strip || rounded_ != rounded)) || position_ != position;
+    const bool refresh  = now >= owners_.refresh || restyle || count_ != rows.size();
+    bool       layout   = !visible_ || restyle || limit != requested_ || timed_groups_ != view.timed_groups
+                          || (IsCardStyle(style) && progress_ != progress);
+    size_t     selected = page_.first;
+    if (visible_ && next_) {
       auto* toggle = next_.Get<unity::Toggle>();
       if (!unity::Alive(toggle))
         return Retry(now);
@@ -226,19 +185,64 @@ public:
       if (pressed.value) {
         if (!toggle->TryCall<"set_isOn", void(bool)>(false))
           return Retry(now);
-        page.Next(rows.size(), per_page);
+        selected = page_.Next(count_);
       }
     }
-    const auto first = page.first;
-    const auto shown = rows.subspan(first, std::min(rows.size() - first, per_page));
-    if (!layout && visible_ && now < next_layout_ && first == page_.first && Matches(shown))
+    if (!refresh && !layout && selected == page_.first && now < next_layout_ && opacity == opacity_
+        && border == show_border_ && Matches(rows.subspan(page_.first, page_.count)))
       return;
-    next_layout_ = now + kLayoutInterval;
-    auto* drawer = drawer_.Get<HudAllianceAndNewsViewController>();
-    auto* parent = parent_.Get<unity::Transform>();
+
+    bool rebuild = restyle || !root_ || count_ != rows.size();
+    if (refresh) {
+      auto current = navigation_hud::FindAllianceDrawer();
+      auto anchor  = navigation_hud::FindDrawerAnchor(current.Get<HudAllianceAndNewsViewController>());
+      rebuild |= current.Get() != owners_.drawer.Get() || anchor.parent.Get() != owners_.parent.Get();
+      owners_.drawer = std::move(current);
+      owners_.parent = std::move(anchor.parent);
+      owners_.commander =
+          il2cpp::GcHandle::Strong(ScreenManager::RegisteredController<HudCommander, HudCommanderContext>());
+      owners_.refresh = now + std::chrono::seconds(2);
+    }
+    auto* drawer = owners_.drawer.Get<HudAllianceAndNewsViewController>();
+    auto* parent = owners_.parent.Get<unity::Transform>();
     auto* owner  = unity::Alive(parent) ? parent->gameObject() : nullptr;
     if (!unity::Alive(drawer) || !unity::ActiveAndEnabled(drawer) || !unity::Alive(owner)
         || !owner->activeInHierarchy())
+      return Retry(now);
+
+    const auto bounds = Measure(parent);
+    if (!bounds)
+      return Retry(now);
+    const auto page =
+        FitPage(style, limit, rows.size(), bounds->available, selected, [&](size_t i) { return rows[i].group_end; });
+    if (!page.count)
+      return Retry(now);
+
+    if (rebuild || page.capacity != lines_.size()) {
+      // Keep the current native owners rooted while rebuilding only our pooled rows.
+      auto owners = std::move(owners_);
+      Clear();
+      owners_   = std::move(owners);
+      style_    = style;
+      skin_     = skin;
+      labels_   = labels;
+      strip_    = strip;
+      rounded_  = rounded;
+      crest_    = crest;
+      position_ = position;
+      colors_   = Colors(skin, style);
+      if (!Create(rows.size(), page.capacity))
+        return Retry(now);
+    }
+    const auto first = page.first;
+    const auto shown = rows.subspan(first, page.count);
+    layout |= !visible_ || first != page_.first || page.count != page_.count || available_ != bounds->available;
+    available_    = bounds->available;
+    requested_    = limit;
+    timed_groups_ = view.timed_groups;
+    progress_     = progress;
+    next_layout_  = now + kLayoutInterval;
+    if ((opacity != opacity_ || border != show_border_) && !SetBackground(opacity, border))
       return Retry(now);
 
     // TMP initializes its font metrics on activation. Finish layout in this frame before Unity draws the panel.
@@ -249,7 +253,6 @@ public:
       panel->SetActive(true);
     }
 
-    layout |= !visible_ || first != page_.first;
     for (size_t i = 0; i < lines_.size(); ++i) {
       auto& line = lines_[i];
       if (i >= shown.size() || !line.shown.SameEvent(shown[i]))
@@ -272,9 +275,9 @@ public:
           return Retry(now);
       }
     }
-    if (!Place(layout, shown.size()))
+    if (!Place(layout, shown.size(), *bounds, diagnostics))
       return Retry(now);
-    if (next_ && (!visible_ || first != page_.first)) {
+    if (next_ && (!visible_ || first != page_.first || page.count != page_.count)) {
       const auto caption = std::format("{}–{} of {}", first + 1, first + shown.size(), count_);
       if (!footer_.Write(caption, colors_.footer))
         return Retry(now);
@@ -305,7 +308,7 @@ public:
     const auto action  = gesture_.Read(held, up);
     const auto now     = Clock::now();
     RowClick   clicked;
-    const auto count = std::min(lines_.size(), count_ - page_.first);
+    const auto count = page_.count;
     for (auto& line : std::span(lines_).first(count)) {
       if (line.details.armed && line.details.Consume() && line.shown.Supports(action, now))
         clicked = {&line.shown, action};
@@ -795,14 +798,18 @@ private:
            && PlaceMark(line.lower_left, marks.lower_left) && PlaceMark(line.lower_right, marks.lower_right);
   }
 
-  // The drawer and its timer and buff panels share the same canvas scale. Both panels use
-  // their top edge as pivot, anchored against the bottom of the drawer.
-  bool Place(bool layout, size_t shown)
+  struct Bounds {
+    float top, available;
+    bool  measured;
+  };
+
+  // The drawer and the controls can have different parents and scales. Compare the
+  // button tops to the tracker's top anchor in the drawer's local coordinates.
+  std::optional<Bounds> Measure(unity::Transform* parent) const
   {
-    auto* parent = parent_.Get<unity::Transform>();
-    auto* rect   = rect_.Get<unity::RectTransform>();
-    if (!unity::Alive(parent) || !unity::Alive(root_.Get()) || !unity::Alive(rect) || rect->parent() != parent)
-      return false;
+    auto* anchor = parent->As<unity::RectTransform>();
+    if (!anchor)
+      return {};
     float y = -40;
     for (auto lookup : {navigation_hud::AnomalyPanel, navigation_hud::SystemBuffPanel}) {
       auto* panel = lookup(parent);
@@ -811,27 +818,72 @@ private:
       const auto top    = panel->TryCall<"get_anchoredPosition", unity::Vector2>();
       const auto height = panel->rect().height;
       if (!top || !std::isfinite(top.value.y) || !std::isfinite(height) || height <= 0)
-        return false;
+        return {};
       y = std::min(y, top.value.y - height - 8);
     }
 
+    const auto drawer = anchor->rect();
+    if (!std::isfinite(drawer.y))
+      return {};
+    std::optional<float> commander;
+    auto*                controls = owners_.commander.Get<HudCommander>();
+    if (unity::Alive(controls) && unity::ActiveAndEnabled(controls)) {
+      for (auto* button : {controls->commanderButton(), controls->abilityButton()}) {
+        auto* object    = unity::Alive(button) ? button->gameObject() : nullptr;
+        auto* transform = unity::Alive(object) && object->activeInHierarchy() ? button->transform() : nullptr;
+        auto* rect      = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
+        if (!rect)
+          continue;
+        const auto box = rect->rect();
+        if (!(box.height > 0 && box.width > 0))
+          continue;
+        const auto world = rect->TransformPoint({box.x + box.width / 2, box.y + box.height, 0});
+        const auto top   = anchor->InverseTransformPoint(world).y - drawer.y;
+        if (std::isfinite(top) && (!commander || top > *commander))
+          commander = top;
+      }
+    }
+    if (commander)
+      return Bounds{y, AvailableHeight(0, y, commander), true};
+    auto*       canvas = DrawerCanvas(parent);
+    const float scale  = unity::Alive(canvas) ? canvas->scaleFactor() : 0;
+    const float height = scale > 0 ? unity::Screen::height() / scale : 0;
+    if (!std::isfinite(height) || height <= 0)
+      return {};
+    return Bounds{y, AvailableHeight(height, y, {}), false};
+  }
+
+  bool Place(bool layout, size_t shown, const Bounds& bounds, bool diagnostics)
+  {
+    auto* parent = owners_.parent.Get<unity::Transform>();
+    auto* rect   = rect_.Get<unity::RectTransform>();
+    if (!unity::Alive(parent) || !unity::Alive(root_.Get()) || !unity::Alive(rect) || rect->parent() != parent)
+      return false;
     if (layout) {
       float height;
-      if (!PlaceRows(shown, height))
+      if (!PlaceRows(shown, height) || height > available_ + .01f)
         return false;
-      rect->Place({1, 0}, {1, 0}, {1, 1}, {Width(), height}, {-kDrawerInset, y});
-    } else if (y != top_) {
-      // The sibling panels move the whole tracker. Row geometry is local to it.
-      rect->SetAnchoredPosition({-kDrawerInset, y});
+      rect->Place({1, 0}, {1, 0}, {1, 1}, {Width(), height}, {-kDrawerInset, bounds.top});
+      if (diagnostics && (!visible_ || last_height_ != height || last_budget_ != available_)) {
+        spdlog::info("[EventTracker] layout source={} available={:.1f} height={:.1f} rows={}/{} limit={} next={}",
+                     bounds.measured ? "commander" : "canvas", available_, height, shown, count_, requested_,
+                     !next_                                ? "none"
+                     : position_ == EventTrackerNext::kTop ? "top"
+                                                           : "bottom");
+        last_height_ = height;
+        last_budget_ = available_;
+      }
+    } else if (bounds.top != top_) {
+      rect->SetAnchoredPosition({-kDrawerInset, bounds.top});
     }
-    top_ = y;
+    top_ = bounds.top;
     return true;
   }
 
   bool PlaceRows(size_t shown, float& height)
   {
-    const float footer      = next_ ? kFooterHeight : 0;
-    float       offset      = kPadding;
+    const auto  paging      = Paging(bool(next_), position_);
+    float       offset      = kPadding + paging.before;
     const float normal      = Arrange(style_, false, false, 0, false, 44, strip_).height;
     float       remaining   = normal * shown;
     float       group_count = 0;
@@ -851,7 +903,7 @@ private:
       const auto  single = Arrange(style_, false, ready, target, line.group.timer, group_count, strip_);
       const auto  tall   = Arrange(style_, true, ready, target, line.group.timer, group_count, strip_);
       remaining -= single.height;
-      const bool wrap      = line.wrap && offset + tall.height + remaining + footer + kPadding <= available_;
+      const bool wrap      = line.wrap && offset + tall.height + remaining + paging.after + kPadding <= available_;
       const auto cells     = wrap ? tall : single;
       const auto timer     = GreenBand() ? GreenBandLabel(cells.timer) : cells.timer;
       const auto type      = IsGrouped(style_) ? ArrangeGroupTag(labels_, style_).text : cells.type;
@@ -891,9 +943,9 @@ private:
         card_top = offset;
       }
     }
-    height = offset + kPadding + footer;
+    height = offset + kPadding + paging.after;
     if (IsCardStyle(style_)) {
-      if (next_ && !panels_[card++].PlaceCard({0, height - footer, Width(), footer}))
+      if (next_ && !panels_[card++].PlaceCard({0, paging.before ? 0.f : height - paging.after, Width(), kFooterHeight}))
         return false;
       // Reused page slots must not paint behind a shorter page or across its new gaps.
       while (card < panels_.size())
@@ -1054,14 +1106,17 @@ private:
     auto* range     = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
     if (!range)
       return false;
-    range->Place({0, 0}, {0, 0}, {0, 0}, {205, 30}, {12, 6});
+    const bool           top = position_ == EventTrackerNext::kTop;
+    const unity::Vector2 left{0, top ? 1.f : 0.f}, right{1, left.y};
+    const float          inset = top ? -6.f : 6.f;
+    range->Place(left, left, left, {205, 30}, {12, inset});
     il2cpp::GcHandle child;
     auto*            rect  = unity::CreateUiObject("Next", parent, child);
     auto*            owner = child.Get<unity::GameObject>();
     auto*            image = rect && owner ? navigation_hud::AddPanelImage(owner, colors_.next, sprite) : nullptr;
     if (!image || !image->TryCall<"set_raycastTarget", void(bool)>(true))
       return false;
-    rect->Place({1, 0}, {1, 0}, {1, 0}, {112, 30}, {-8, 6});
+    rect->Place(right, right, right, {112, 30}, {-8, inset});
     auto* toggle = owner->AddComponent<unity::Toggle>();
     if (!toggle || !toggle->TryCall<"set_isOn", void(bool)>(false))
       return false;
@@ -1204,7 +1259,7 @@ private:
     auto* nav        = navigation.Get<HudNavigationViewController>();
     auto  font       = NavigationFont(nav);
     if (!font) {
-      auto* object = parent_.Get<unity::Transform>()->gameObject();
+      auto* object = owners_.parent.Get<unity::Transform>()->gameObject();
       auto* label  = unity::Alive(object) ? object->GetComponentInChildren<unity::TextMeshProUGUI>() : nullptr;
       auto* asset  = unity::Alive(label) ? label->font() : nullptr;
       if (unity::Alive(asset))
@@ -1212,7 +1267,7 @@ private:
     }
     if (!font)
       return false;
-    return CreatePanel(parent_.Get<unity::Transform>(), font.Get<il2cpp::Object>(),
+    return CreatePanel(owners_.parent.Get<unity::Transform>(), font.Get<il2cpp::Object>(),
                        navigation_hud::NativeBackgroundSprite(nav), count, per_page);
   }
 
@@ -1254,7 +1309,11 @@ private:
     return true;
   }
 
-  il2cpp::GcHandle         drawer_, parent_, root_, rect_, next_, trim_;
+  struct Owners {
+    il2cpp::GcHandle  drawer, parent, commander;
+    Clock::time_point refresh{};
+  } owners_;
+  il2cpp::GcHandle         root_, rect_, next_, trim_;
   std::vector<Panel>       panels_;
   bool                     has_art_     = false;
   int32_t                  opacity_     = -1;
@@ -1269,11 +1328,13 @@ private:
   bool                     rounded_ = true;
   bool                     crest_   = false;
   Palette                  colors_{};
-  PagePosition             page_;
+  Page                     page_;
+  EventTrackerNext         position_    = EventTrackerNext::kBottom;
+  float                    last_height_ = 0, last_budget_ = 0;
   size_t                   count_ = 0, requested_ = 0, timed_groups_ = 0;
   float                    top_ = 0, available_ = 0;
   bool                     visible_ = false;
   event_follow::RowGesture gesture_;
-  Clock::time_point        next_layout_{}, next_owners_{};
+  Clock::time_point        next_layout_{};
 };
 } // namespace event_tracker

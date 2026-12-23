@@ -13,6 +13,7 @@
 enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards, kPhD };
 enum class EventTrackerSkin { kDefault, kMjHat, kGreen };
 enum class EventTrackerLabels { kText, kBadge, kStripe };
+enum class EventTrackerNext { kBottom, kTop };
 enum class EventTrackerStrip { kLine, kBand };
 enum class EventTrackerPips { kEqual, kProportional, kFraction };
 enum class EventTrackerTaskProgress { kBar, kCount };
@@ -421,34 +422,76 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
   }
 }
 
-// The first visible row outlives the Unity panel. Reflow around it if the screen or list changes.
-struct PagePosition {
-  size_t first = 0;
+// A page boundary can split a deadline. Each visible part needs its own clock.
+// Keep only row indices across drawer rebuilds, never an event or a UI handle.
+struct Page {
+  size_t first = 0, count = 0, capacity = 0;
 
-  [[nodiscard]] constexpr PagePosition Fitted(size_t total, size_t per_page) const
-  {
-    if (!total || !per_page)
-      return *this;
-    return {std::min(first, total - 1) / per_page * per_page};
-  }
-
-  constexpr void Next(size_t total, size_t per_page)
-  { first = total - first > per_page ? first + per_page : 0; }
+  constexpr size_t Next(size_t total) const
+  { return first + count < total ? first + count : 0; }
 };
 
-// Reserve space for paging only if the requested rows would leave another page.
-constexpr size_t PageSize(EventTrackerStyle style, size_t requested, size_t total, float available,
-                          size_t timed_groups = 0)
+// Zero means Auto. A manual count is an upper bound, even on a short screen.
+// Fit without a pager first; once needed, it stays available on the last page too.
+constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, float available, size_t selected,
+                       auto deadline)
 {
-  size_t rows = requested < total ? requested : total;
-  // One page can have at most one countdown per distinct deadline and one per visible item.
-  const float normal = Arrange(style, false, false, 0, false, 44, EventTrackerStrip::kLine).height;
-  while (rows > 1) {
-    const size_t clocks = IsGrouped(style) ? (rows < timed_groups ? rows : timed_groups) : 0;
-    if (rows * normal + clocks * ClockSpace(style) + 2 * kPadding + (rows < total ? kFooterHeight : 0) <= available)
-      break;
-    --rows;
+  if (!total || !(available > 0))
+    return {};
+  const float normal = Arrange(style, false, false, 0, false).height;
+  const auto  fit    = [&](size_t first, float footer) {
+    size_t  count = 0, timers = 0;
+    int64_t previous = 0;
+    while (first + count < total && (!limit || count < limit)) {
+      const auto end = IsGrouped(style) ? deadline(first + count) : 0;
+      if (end > 0 && end != previous)
+        ++timers;
+      if (2 * kPadding + footer + (count + 1) * normal + timers * ClockSpace(style) > available)
+        break;
+      previous = end;
+      ++count;
+    }
+    return count;
+  };
+  if ((!limit || total <= limit) && fit(0, 0) == total)
+    return {0, total, total};
+
+  // The page containing the previous first row survives a resize. Pool enough UI
+  // lines for the fullest page so Next never needs to recreate the panel.
+  Page page;
+  selected = std::min(selected, total - 1);
+  for (size_t first = 0; first < total;) {
+    const auto count = fit(first, kFooterHeight);
+    if (!count)
+      return {}; // Never put a partial row or a click target over Fleet Commander.
+    if (selected >= first && selected < first + count) {
+      page.first = first;
+      page.count = count;
+    }
+    page.capacity = std::max(page.capacity, count);
+    first += count;
   }
-  return rows;
+  return page;
+}
+
+struct PagingSpace {
+  float before, after;
+};
+
+constexpr PagingSpace Paging(bool paged, EventTrackerNext position)
+{
+  if (!paged)
+    return {};
+  return position == EventTrackerNext::kTop ? PagingSpace{kFooterHeight, 0} : PagingSpace{0, kFooterHeight};
+}
+
+// All three edges are in drawer-local units. Missing buttons (e.g. during a
+// scene change) keep a conservative share of the canvas clear below the tracker.
+constexpr float AvailableHeight(float canvas_height, float offset, std::optional<float> commander)
+{
+  constexpr float clearance = 12;
+  if (commander)
+    return std::max(0.f, offset - *commander - clearance);
+  return std::max(0.f, canvas_height * .48f + offset + 40);
 }
 } // namespace event_tracker

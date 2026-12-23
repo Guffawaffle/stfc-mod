@@ -201,6 +201,11 @@ constexpr Choice<EventTrackerTaskProgress> kEventTrackerTaskProgress[] = {
     {"count", EventTrackerTaskProgress::kCount},
 };
 
+constexpr Choice<EventTrackerNext> kEventTrackerNext[] = {
+    {"bottom", EventTrackerNext::kBottom},
+    {"top", EventTrackerNext::kTop},
+};
+
 constexpr Choice<EventTrackerStrip> kEventTrackerStrip[] = {
     {"line", EventTrackerStrip::kLine},
     {"band", EventTrackerStrip::kBand},
@@ -1241,7 +1246,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.ReadValid("ui", "event_tracker_background_opacity", u.event_tracker_background_opacity,
               [](int32_t opacity) { return opacity >= 0 && opacity <= 100; });
   r.ReadValid("ui", "event_tracker_rows", u.event_tracker_rows,
-              [](int32_t rows) { return rows >= 1 && rows <= Ui::kMaxEventTrackerRows; });
+              [](int32_t rows) { return rows >= 0 && rows <= Ui::kMaxEventTrackerRows; });
+  r.Choose("ui", "event_tracker_next_position", u.event_tracker_next_position, kEventTrackerNext);
   r.Read("ui", "event_tracker_soonest_first", u.event_tracker_soonest_first);
   r.ReadValid("ui", "event_tracker_days", u.event_tracker_days,
               [](int32_t days) { return days >= 0 && days <= Ui::kMaxEventTrackerDays; });

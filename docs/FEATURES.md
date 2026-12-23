@@ -111,6 +111,10 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   per milestone. The current segment fills as you score toward the next milestone. Longer events keep their
   exact counts. Daily Goals and Alliance Tournament tasks start with one bar and the amount left.
   A new page always starts with a label.
+  Set **Events per HUD page** to **Auto** to fit as many entries as possible above Fleet Commander.
+  In TOML, use `ui.event_tracker_rows = 0` for Auto or 1–10 to set a maximum. Saved limits still apply.
+  When the list needs multiple pages, **Next** cycles through all entries. **Next button position** moves
+  the button and range together. Choose **Bottom** (the default) or **Top**.
   Solo milestones with the English title prefix `Ticketed Event: ` share a **TICKET** label in place of
   that prefix. They still count as SMS in **Follow Events**.
   Under **Tracker style**, choose **PhD** for curved panels with a 24-hour time bar.

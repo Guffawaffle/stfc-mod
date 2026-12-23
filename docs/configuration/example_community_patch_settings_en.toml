@@ -1120,8 +1120,12 @@ event_tracker_border = true
 # Text and controls stay at full brightness.
 event_tracker_background_opacity = 100
 
-# Followed events per HUD page (1–10). Use Next to see the rest.
-event_tracker_rows = 3
+# 0 = Auto. Fit as many complete rows as possible above Fleet Commander, including space for Next when needed.
+# Set 1–10 to cap the number of entries per page. All followed events remain available.
+event_tracker_rows = 0
+
+# Show Next and the event range at the bottom or top when there are multiple pages.
+event_tracker_next_position = "bottom"
 
 # Show events ending soonest first. Ties keep follow order. Turn off to use follow order.
 # Grouped and Cards always sort by deadline and keep this preference for other styles.

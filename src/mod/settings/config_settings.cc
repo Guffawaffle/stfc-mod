@@ -1045,8 +1045,19 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Clear Bulk keeps manual picks. Clear All forgets every saved follow.");
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_rows", "Events per HUD page",
               ACCESS(ui, event_tracker_rows), Owner("EventTracker", true), Timing::Live,
-              "Choose how many followed events to show at once on the HUD. Use Next for the rest.", "events", 1,
-              Config::Ui::kMaxEventTrackerRows, Config::Ui::kMaxEventTrackerRows, 1, {}, {}, "", 1);
+              "Auto fits as many entries as possible above Fleet Commander. Choose a number to limit the page. "
+              "Next appears only when more entries remain.",
+              "events", 0, Config::Ui::kMaxEventTrackerRows, Config::Ui::kMaxEventTrackerRows, 1, {}, {}, "Auto", 0);
+  Choice(
+      catalog, "community_mod.claims", "ui", "event_tracker_next_position", "Next button position",
+      int(Defaults().ui.event_tracker_next_position), [] { return int(Config::Get().ui.event_tracker_next_position); },
+      [](int value) {
+        Config::Get().ui.event_tracker_next_position = static_cast<EventTrackerNext>(value);
+        return true;
+      },
+      Owner("EventTracker", true), Timing::Live,
+      "Show Next and the event range at the bottom or top of the tracker when there are multiple pages.",
+      {"Bottom", "Top"}, {"bottom", "top"});
   static constexpr auto tracker_off = []() -> std::string_view {
     return Config::Get().ui.show_event_tracker ? "" : "HUD tracker off";
   };
