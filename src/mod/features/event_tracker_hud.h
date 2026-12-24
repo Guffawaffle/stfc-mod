@@ -226,16 +226,10 @@ public:
     if (refresh) {
       auto current = navigation_hud::FindAllianceDrawer();
       auto anchor  = navigation_hud::FindDrawerAnchor(current.Get<HudAllianceAndNewsViewController>());
-      // Target selection can hide the entire drawer. Borrow its geometry, but keep our controls on
-      // the HUD canvas outside the drawer's fading CanvasGroup. OnHud still owns screen visibility.
-      if (auto* source = anchor.parent.Get<unity::Transform>(); unity::Alive(source)) {
-        auto* canvas = DrawerCanvas(source);
-        auto* root   = unity::Alive(canvas) ? canvas->rootCanvas() : nullptr;
-        auto* host   = unity::Alive(root) ? root->transform() : nullptr;
-        if (!unity::Alive(host))
-          return Retry(now);
-        rebuild |= host != owners_.host.Get() || source != owners_.parent.Get();
-        owners_.host   = il2cpp::GcHandle::Strong(host);
+      // Keep the last live anchor through a temporary drawer fade. Parenting here preserves
+      // the native HUD layer, scale and input routing used by the other drawer overlays.
+      if (unity::Alive(anchor.parent.Get<unity::Transform>())) {
+        rebuild |= anchor.parent.Get() != owners_.parent.Get();
         owners_.parent = std::move(anchor.parent);
       }
       owners_.commander =
@@ -243,9 +237,8 @@ public:
       owners_.refresh = now + std::chrono::seconds(2);
     }
     auto* parent = owners_.parent.Get<unity::Transform>();
-    auto* host   = owners_.host.Get<unity::Transform>();
-    auto* owner  = unity::Alive(host) ? host->gameObject() : nullptr;
-    if (!unity::Alive(parent) || !unity::Alive(owner) || !owner->activeInHierarchy())
+    auto* owner  = unity::Alive(parent) ? parent->gameObject() : nullptr;
+    if (!unity::Alive(owner) || !owner->activeInHierarchy())
       return Retry(now);
 
     const auto bounds = Measure(parent);
@@ -904,31 +897,14 @@ private:
   bool Place(bool layout, size_t shown, const Bounds& bounds, bool diagnostics)
   {
     auto* parent = owners_.parent.Get<unity::Transform>();
-    auto* host   = owners_.host.Get<unity::Transform>();
     auto* rect   = rect_.Get<unity::RectTransform>();
-    if (!unity::Alive(parent) || !unity::Alive(host) || !unity::Alive(root_.Get()) || !unity::Alive(rect)
-        || rect->parent() != host)
+    if (!unity::Alive(parent) || !unity::Alive(root_.Get()) || !unity::Alive(rect) || rect->parent() != parent)
       return false;
-    // Both corners are in the drawer's units. Transform the span as well as the origin so HUD
-    // scaling, a different canvas pivot and resolution changes leave the tracker in the same place.
-    auto* anchor = parent->As<unity::RectTransform>();
-    auto* canvas = host->As<unity::RectTransform>();
-    if (!anchor || !canvas)
-      return false;
-    const auto           drawer = anchor->rect();
-    const auto           box    = canvas->rect();
-    const unity::Vector3 edge{drawer.x + drawer.width - kDrawerInset, drawer.y + bounds.top, 0};
-    const auto           at    = host->InverseTransformPoint(parent->TransformPoint(edge));
-    const auto           left  = host->InverseTransformPoint(parent->TransformPoint({edge.x - Width(), edge.y, 0}));
-    const float          scale = (at.x - left.x) / Width();
-    if (!(scale > 0) || !std::isfinite(scale) || !std::isfinite(at.x) || !std::isfinite(at.y))
-      return false;
-    const unity::Vector2 offset{at.x - (box.x + box.width), at.y - (box.y + box.height)};
     if (layout) {
       float height;
       if (!PlaceRows(shown, height) || height > available_ + .01f)
         return false;
-      rect->Place({1, 1}, {1, 1}, {1, 1}, {Width(), height}, offset);
+      rect->Place({1, 0}, {1, 0}, {1, 1}, {Width(), height}, {-kDrawerInset, bounds.top});
       if (diagnostics && (!visible_ || last_height_ != height || last_budget_ != available_)) {
         spdlog::info("[EventTracker] layout source={} available={:.1f} height={:.1f} rows={}/{} limit={} next={}",
                      bounds.measured ? "commander" : "canvas", available_, height, shown, count_, requested_,
@@ -938,13 +914,10 @@ private:
         last_height_ = height;
         last_budget_ = available_;
       }
-    } else if (offset.x != offset_.x || offset.y != offset_.y) {
-      rect->SetAnchoredPosition(offset);
+    } else if (bounds.top != top_) {
+      rect->SetAnchoredPosition({-kDrawerInset, bounds.top});
     }
-    if (layout || scale != scale_)
-      rect->SetLocalScale({scale, scale, 1});
-    offset_ = offset;
-    scale_  = scale;
+    top_ = bounds.top;
     return true;
   }
 
@@ -1394,8 +1367,15 @@ private:
     }
     if (!font)
       return false;
-    return CreatePanel(owners_.host.Get<unity::Transform>(), font.Get<il2cpp::Object>(),
-                       navigation_hud::NativeBackgroundSprite(nav), count, per_page);
+    if (!CreatePanel(owners_.parent.Get<unity::Transform>(), font.Get<il2cpp::Object>(),
+                     navigation_hud::NativeBackgroundSprite(nav), count, per_page))
+      return false;
+    // Only the live tracker opts out of the drawer's target-selection fade. The preview
+    // must still inherit its dialog's visibility and input restrictions.
+    for (auto* group : {expanded_group_.Get<unity::CanvasGroup>(), tab_group_.Get<unity::CanvasGroup>()})
+      if (unity::Alive(group))
+        group->TryCall<"set_ignoreParentGroups", void(bool)>(true);
+    return true;
   }
 
   bool PaintFold(Clock::time_point now)
@@ -1510,7 +1490,7 @@ private:
   }
 
   struct Owners {
-    il2cpp::GcHandle  host, parent, commander;
+    il2cpp::GcHandle  parent, commander;
     Clock::time_point refresh{};
   } owners_;
   il2cpp::GcHandle         root_, rect_, next_, trim_;
@@ -1536,8 +1516,7 @@ private:
   EventTrackerNext         position_    = EventTrackerNext::kBottom;
   float                    last_height_ = 0, last_budget_ = 0;
   size_t                   count_ = 0, requested_ = 0, timed_groups_ = 0;
-  unity::Vector2           offset_{};
-  float                    scale_ = 1, available_ = 0;
+  float                    top_ = 0, available_ = 0;
   bool                     visible_ = false;
   event_follow::RowGesture gesture_;
   Clock::time_point        next_layout_{};
