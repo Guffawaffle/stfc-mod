@@ -9,12 +9,11 @@
 #include <il2cpp/hook.h>
 #include <spdlog/spdlog.h>
 
-#include <algorithm>
 #include <atomic>
 #include <format>
+#include <list>
 #include <mutex>
 #include <utility>
-#include <vector>
 
 namespace
 {
@@ -45,9 +44,10 @@ struct RefreshNotice {
   enum class Result { Waiting, Success, Failure } result = Result::Waiting;
 };
 
-std::mutex                 resync_mutex;
-std::vector<RefreshNotice> resync_notices;
-std::atomic_bool           resync_result_ready{false};
+std::mutex               resync_mutex;
+std::list<RefreshNotice> resync_notices;
+std::list<RefreshNotice> resync_finished;
+std::atomic_bool         resync_result_ready{false};
 
 void TrackRefresh(il2cpp::Object* callbacks, RefreshSource source)
 {
@@ -58,8 +58,7 @@ void TrackRefresh(il2cpp::Object* callbacks, RefreshSource source)
     return;
   }
   std::lock_guard lock(resync_mutex);
-  std::erase_if(resync_notices,
-                [](const auto& item) { return item.result == RefreshNotice::Result::Waiting && !item.receiver.Get(); });
+  std::erase_if(resync_notices, [](const auto& item) { return !item.receiver.Get(); });
   resync_notices.push_back({std::move(weak), source, error_notice::Clock::now()});
 }
 
@@ -75,9 +74,11 @@ void GameService_Sync_Hook(auto original, error_notice::SyncService* _this, il2c
 void FinishRefresh(error_notice::SyncCompletion* receiver, RefreshNotice::Result result)
 {
   std::lock_guard lock(resync_mutex);
-  for (auto& item : resync_notices) {
-    if (item.result == RefreshNotice::Result::Waiting && item.receiver.Get() == receiver) {
-      item.result         = result;
+  for (auto item = resync_notices.begin(); item != resync_notices.end(); ++item) {
+    if (item->receiver.Get() == receiver) {
+      item->result = result;
+      // Queue in callback order without allocating on the callback thread.
+      resync_finished.splice(resync_finished.end(), resync_notices, item);
       resync_result_ready = true;
       return;
     }
@@ -104,13 +105,11 @@ void DeliverRefreshResult(auto show)
   RefreshNotice notice{};
   {
     std::lock_guard lock(resync_mutex);
-    auto            completed = [](const auto& item) { return item.result != RefreshNotice::Result::Waiting; };
-    auto            found     = std::ranges::find_if(resync_notices, completed);
-    if (found == resync_notices.end())
+    if (resync_finished.empty())
       return;
-    notice = std::move(*found);
-    resync_notices.erase(found);
-    resync_result_ready = std::ranges::any_of(resync_notices, completed);
+    notice = std::move(resync_finished.front());
+    resync_finished.pop_front();
+    resync_result_ready = !resync_finished.empty();
   }
   const bool success   = notice.result == RefreshNotice::Result::Success;
   const bool automatic = notice.source == RefreshSource::Recovery;
@@ -129,6 +128,7 @@ void ResetRefreshResults()
 {
   std::lock_guard lock(resync_mutex);
   resync_notices.clear();
+  resync_finished.clear();
   resync_result_ready = false;
 }
 

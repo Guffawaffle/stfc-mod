@@ -2,6 +2,8 @@
 
 #include "../src/mod/features/error_notices.cc"
 
+#include <vector>
+
 namespace
 {
 void RefreshResultCases(FakeClass& service)
