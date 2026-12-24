@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -2028,6 +2029,7 @@ void PrivateMessageAudio()
   Check(!streamer_mode::MaskBookmark("Delta", ""), "an absent name cannot erase a bookmark");
   using private_message_audio::Message;
   private_message_audio::Gate gate;
+  gate.ChatReady(private_message_audio::Gate::Clock::now() - std::chrono::minutes(1));
   Check(gate.Observe({"incoming", "other", "local"}, "local", true), "a new incoming DM can alert");
   Check(!gate.Observe({"incoming", "other", "local"}, "local", true), "a repeated message ID must stay silent");
   Check(!gate.Observe({"self", "local", "local"}, "local", true), "our own DM must stay silent");
@@ -2060,6 +2062,54 @@ void PrivateMessageAudio()
         "a rejected foreign message cannot poison this account's duplicate cache");
   Check(gate.Observe({"incoming", "other", "different-local"}, "different-local", true),
         "a different account owns a fresh ID cache");
+}
+
+void PrivateMessageStartup()
+{
+  using namespace std::chrono_literals;
+  using private_message_audio::Gate;
+  const Gate::Clock::time_point login{};
+  Gate                          gate;
+  Check(!gate.Observe({"self", "me", "me"}, "me", true, login)
+            && !gate.Observe({"muted", "a", "me", true}, "me", true, login)
+            && !gate.Observe({"disabled", "a", "me"}, "me", false, login)
+            && !gate.Observe({"foreign", "a", "other"}, "me", true, login) && gate.WaitingForChat(),
+        "ineligible messages cannot start the login window or spend its first cue");
+  Check(gate.Observe({"one", "a", "me"}, "me", true, login) && !gate.WaitingForChat(),
+        "the first eligible DM can alert before chat readiness");
+  Check(!gate.Observe({"two", "b", "me"}, "me", true, login)
+            && !gate.Observe({"three", "a", "me"}, "me", true, login + 1500ms)
+            && !gate.Observe({"four", "b", "me"}, "me", true, login + 3s),
+        "one login alert covers different senders, frames and clips shorter than the burst");
+  Check(!gate.Observe({"two", "b", "me"}, "me", true, login + 4s)
+            && !gate.Observe({"silent", "b", "me", true}, "me", true, login + 4500ms),
+        "duplicates and muted messages stay silent during login");
+  Check(gate.Observe({"live", "b", "me"}, "me", true, login + 5s)
+            && gate.Observe({"live2", "a", "me"}, "me", true, login + 5s),
+        "two quiet seconds end throttling for the session, ignoring muted and duplicate deliveries");
+
+  gate.ResetSession();
+  gate.ResetSession();
+  Check(gate.WaitingForChat() && !gate.Observe({"four", "b", "me"}, "me", true, login + 6s),
+        "reload rearms login grouping but remembers IDs silenced in the previous burst");
+  gate.ChatReady(login + 7s);
+  Check(gate.Observe({"again", "a", "me"}, "me", true, login + 7s), "new mail after reload gets one cue");
+  for (int second = 1; second < 10; ++second)
+    Check(!gate.Observe({std::to_string(second), "a", "me"}, "me", true, login + 7s + std::chrono::seconds(second)),
+          "a continuous startup burst stays silent");
+  Check(gate.Observe({"cap", "a", "me"}, "me", true, login + 17s),
+        "continuous deliveries cannot extend the ten-second cap");
+
+  Gate quiet;
+  quiet.ChatReady(login);
+  Check(quiet.Observe({"late", "a", "me"}, "me", true, login + 1min)
+            && quiet.Observe({"late2", "a", "me"}, "me", true, login + 1min),
+        "a quiet login does not throttle the first later conversation");
+  Gate accounts;
+  Check(accounts.Observe({"id", "a", "me"}, "me", true, login)
+            && accounts.Observe({"id", "a", "other"}, "other", true, login)
+            && !accounts.Observe({"another", "b", "other"}, "other", true, login),
+        "one account's login alert cannot silence the next account's first cue");
 }
 
 void EventStoreOfferSearch()
@@ -2193,6 +2243,7 @@ int main()
   OfficerPreviewControlsSettings();
   OfficerPreviewUiReadiness();
   PrivateMessageAudio();
+  PrivateMessageStartup();
   MouseNavigationGestures();
   ShipHints();
   HyperthermicDecay();
