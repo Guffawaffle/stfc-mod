@@ -20,6 +20,71 @@ void ErrorNoticeCases()
   app.klass = &prime.klass;
   Require(Refresh(&app) && calls == 1, "the independent binding dispatches one native FullSync");
 
+  auto& requests   = ValuesClass("Fixture.Resync", "Requests");
+  auto& dispatcher = ValuesClass("Digit.Networking.Core", "RequestDispatcher");
+  AddMethod(requests, "get_Count", reinterpret_cast<void*>(+[](Il2CppObject* self, const MethodInfo*) {
+              return reinterpret_cast<TestObject*>(self)->count;
+            }),
+            T(int_class), {});
+  AddField(dispatcher, "_inprogressRequests", requests, offsetof(TestObject, target));
+  TestObject           list{{&requests.klass}, 0, nullptr};
+  TestObject           sender{{&dispatcher.klass}, 0, &list.header};
+  static Il2CppObject* nativeDispatcher = nullptr;
+  nativeDispatcher                      = &sender.header;
+  struct ServiceObject {
+    Il2CppObject header;
+    int32_t      state   = 3;
+    int32_t      regular = 0;
+    bool         queued = false, disconnected = false, data_ready = true, full_ready = true;
+  };
+  auto& service = ValuesClass("Digit.PrimeServer.Services", "GameService");
+  AddMethod(service, "get_State", reinterpret_cast<void*>(+[](Il2CppObject* self, const MethodInfo*) {
+              return reinterpret_cast<ServiceObject*>(self)->state;
+            }),
+            T(int_class), {});
+  for (const char* property : {"get_IsStopped", "get_IsApplicationPaused"})
+    AddMethod(service, property, reinterpret_cast<void*>(+[](Il2CppObject*, const MethodInfo*) { return false; }),
+              T(bool_class), {});
+  AddMethod(service, "get_Dispatcher",
+            reinterpret_cast<void*>(+[](Il2CppObject*, const MethodInfo*) { return nativeDispatcher; }), T(dispatcher),
+            {});
+  AddField(service, "_syncRunning", int_class, offsetof(ServiceObject, regular));
+  AddField(service, "_doSyncAfterSyncCompletes", bool_class, offsetof(ServiceObject, queued));
+  AddField(service, "_rtcDisconnected", bool_class, offsetof(ServiceObject, disconnected));
+  AddField(service, "_staticSyncCompleted", bool_class, offsetof(ServiceObject, data_ready));
+  AddField(service, "_fullSyncCompleted", bool_class, offsetof(ServiceObject, full_ready));
+  ServiceObject sample{{&service.klass}};
+  auto*         game = reinterpret_cast<SyncService*>(&sample);
+  Require(game->Blocker().empty(), "idle service permits refresh");
+  for (int32_t state : {1, 2, 4, 5, 6, -1}) {
+    sample.state = state;
+    Require(!game->Blocker().empty(), "startup, inconsistent, fatal and unknown states block refresh");
+  }
+  sample.state = 0;
+  Require(game->Blocker().empty(), "client 283 can stay at state zero with both syncs complete and no requests");
+  sample.data_ready = false;
+  Require(!game->Blocker().empty(), "state zero alone is never sufficient");
+  sample.data_ready   = true;
+  sample.disconnected = true;
+  Require(!game->Blocker().empty(), "disconnected service must wait");
+  sample.disconnected = false;
+  sample.full_ready   = false;
+  Require(!game->Blocker().empty(), "wait for initial server sync");
+  sample.full_ready = true;
+  sample.regular    = 17;
+  Require(!game->Blocker().empty(), "active background sync blocks a manual refresh");
+  sample.regular = 0;
+  sample.queued  = true;
+  Require(!game->Blocker().empty(), "pending background sync blocks refresh");
+  sample.queued = false;
+  list.count    = 1;
+  Require(!game->Blocker().empty(), "an in-flight request must finish first");
+  list.count = 0;
+  Require(game->Blocker().empty(), "the next press can proceed after the request ends");
+  sender.target = nullptr;
+  Require(!game->Blocker().empty(), "unknown dispatcher state fails closed");
+  nativeDispatcher = nullptr;
+
   const auto  start = Clock::time_point{123s};
   RefreshGate gate;
   Require(gate.Reserve(start) && !gate.Reserve(start), "first keydown reserves before synchronous reentry");

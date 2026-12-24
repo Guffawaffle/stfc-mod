@@ -37,7 +37,7 @@ bool RunErrorRecovery(Il2CppDelegate* callback, MessageBoxResult result)
 bool RedirectError(error_notice::DialogManager* manager, MessageBoxContext* context)
 {
   using namespace error_notice;
-  if (!context || !PlainDialog(context) || !InGame(Hub::App()) || !manager->CanRedirect())
+  if (!context || !PlainDialog(context) || !GameBlocker(Hub::App()).empty() || !manager->CanRedirect())
     return false;
   auto* title = context->Field<"TitleContext", LocaleTextContext*>();
   auto* text  = context->Field<"DescriptionContext", LocaleTextContext*>();
@@ -95,20 +95,27 @@ bool InstallErrorNotices()
                ErrorDialogManager_AddError_Hook);
   return hooks.Commit();
 }
-} // namespace
 
 // --- Manual refresh ---
 
-ResyncResult RequestGameResync()
+ResyncResult TryGameResync(std::string& busy_reason)
 {
   using namespace error_notice;
-  if (manual_refresh.Remaining(Clock::now()))
+  if (const auto remaining = manual_refresh.Remaining(Clock::now())) {
+    spdlog::info("[Resync] cooldown, {}s remaining", remaining);
     return ResyncResult::CoolingDown;
+  }
   auto* app = Hub::App();
-  if (!app)
+  if (!app) {
+    spdlog::info("[Resync] game unavailable");
     return ResyncResult::Unavailable;
-  if (redirecting_error || !CanRefresh(app))
+  }
+  auto reason = redirecting_error ? "Error recovery in progress" : RefreshBlocker(app);
+  if (!reason.empty()) {
+    spdlog::info("[Resync] blocked before FullSync, {}", reason);
+    busy_reason = reason;
     return ResyncResult::Busy;
+  }
   if (!manual_refresh.Reserve(Clock::now()))
     return ResyncResult::CoolingDown;
   const bool requested = Refresh(app);
@@ -116,10 +123,19 @@ ResyncResult RequestGameResync()
   return requested ? ResyncResult::Requested : ResyncResult::Unavailable;
 }
 
+} // namespace
+
+ResyncResult RequestGameResync()
+{
+  std::string reason;
+  return TryGameResync(reason);
+}
+
 void GameResyncShortcut()
 {
   using namespace error_notice;
-  switch (RequestGameResync()) {
+  std::string reason;
+  switch (TryGameResync(reason)) {
     case ResyncResult::Requested:
       UI::Status("Game refresh requested");
       break;
@@ -127,7 +143,7 @@ void GameResyncShortcut()
       UI::Status(std::format("Refresh available in {}s", manual_refresh.Remaining(Clock::now())));
       break;
     case ResyncResult::Busy:
-      UI::Status("Game busy. Try refreshing again shortly.");
+      UI::Status(reason);
       break;
     case ResyncResult::Unavailable:
       UI::Status("Game refresh unavailable");

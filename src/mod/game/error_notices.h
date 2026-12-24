@@ -5,6 +5,8 @@
 #include "settings.h"
 #include "ui.h"
 
+#include <format>
+#include <string>
 #include <string_view>
 
 namespace error_notice
@@ -14,39 +16,61 @@ using Ref = settings_binding::ReferenceObject;
 struct Dispatcher : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.Networking.Core", "RequestDispatcher">;
 
-  bool Idle()
+  std::string Blocker()
   {
     auto* requests = Field<"_inprogressRequests", Ref*>();
     if (!requests)
-      return false;
-    const auto count = reinterpret_cast<il2cpp::Object*>(requests)->TryCall<"get_Count", int32_t>();
-    return count && count.value == 0;
+      return "Waiting for the request list";
+    const auto count = static_cast<il2cpp::Object*>(requests)->TryCall<"get_Count", int32_t>();
+    if (!count || count.value < 0)
+      return "Cannot check pending requests";
+    if (count.value)
+      return std::format("Waiting for {} server request{}", count.value, count.value == 1 ? "" : "s");
+    return {};
   }
 };
 
 struct SyncService : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Services", "GameService">;
 
-  bool Ready()
+  std::string Blocker()
   {
-    constexpr int32_t kRunning  = 3; // GameState.GameStates.RUNNING
-    const auto        state     = TryCall<"get_State", int32_t>();
-    const auto        stopped   = TryCall<"get_IsStopped", bool>();
-    const auto        paused    = TryCall<"get_IsApplicationPaused", bool>();
+    // Client 283 can leave GameState at its initial value after both startup syncs have
+    // completed. Accept that case only with the same positive readiness and idle checks
+    // as RUNNING. Initialization, inconsistent, fatal and unknown states still block.
+    constexpr int32_t kInitial = 0;
+    constexpr int32_t kRunning = 3;
+    const auto        state    = TryCall<"get_State", int32_t>();
+    if (!state)
+      return "Cannot read game service state";
+    if (state.value != kInitial && state.value != kRunning)
+      return std::format("Game service is not ready (state {})", state.value);
+    const auto stopped = TryCall<"get_IsStopped", bool>();
+    const auto paused  = TryCall<"get_IsApplicationPaused", bool>();
+    if (!stopped || !paused)
+      return "Cannot check game service availability";
+    if (stopped.value)
+      return "Game service stopped";
+    if (paused.value)
+      return "Game is paused";
     static const bool available = SyncService::Class::HasField<"_syncRunning", int32_t>()
                                   && SyncService::Class::HasField<"_doSyncAfterSyncCompletes", bool>()
                                   && SyncService::Class::HasField<"_rtcDisconnected", bool>();
-    return available && state && state.value == kRunning && stopped && !stopped.value && paused && !paused.value
-           && Field<"_staticSyncCompleted", bool>() && Field<"_fullSyncCompleted", bool>()
-           && !Field<"_rtcDisconnected", bool>();
-  }
-
-  bool Idle()
-  {
-    // _syncRunning only covers regular sync. Full sync and game actions also use this dispatcher.
+    if (!available)
+      return "Cannot check sync state";
+    if (!Field<"_staticSyncCompleted", bool>())
+      return "Waiting for game data";
+    if (!Field<"_fullSyncCompleted", bool>())
+      return "Waiting for the initial sync";
+    if (Field<"_rtcDisconnected", bool>())
+      return "Waiting for the live connection";
+    if (Field<"_syncRunning", int32_t>() != 0)
+      return "A background sync is running";
+    if (Field<"_doSyncAfterSyncCompletes", bool>())
+      return "A background sync is queued";
+    // Regular sync has its own flag. Full sync and game actions share this dispatcher.
     auto* dispatcher = Call<"get_Dispatcher", Dispatcher*>();
-    return dispatcher && dispatcher->Idle() && Field<"_syncRunning", int32_t>() == 0
-           && !Field<"_doSyncAfterSyncCompletes", bool>();
+    return dispatcher ? dispatcher->Blocker() : "Waiting for the request dispatcher";
   }
 };
 
@@ -62,29 +86,48 @@ struct SyncManager : MonoSingleton<SyncManager> {
   }
 };
 
-inline bool InGame(PrimeApp* app)
+inline std::string GameBlocker(PrimeApp* app)
 {
   if (!app)
-    return false;
+    return "Game unavailable";
   const auto reload = app->TryCall<"get_IsReloading", bool>();
   const auto ready  = app->TryCall<"get_GameServerInitialized", bool>();
-  return reload && !reload.value && ready && ready.value;
+  if (!reload || !ready)
+    return "Cannot check login status";
+  if (reload.value)
+    return "Game is reloading";
+  if (!ready.value)
+    return "Waiting for the game server";
+  return {};
 }
 
-inline bool CanRefresh(PrimeApp* app)
+inline std::string RefreshBlocker(PrimeApp* app)
 {
+  if (auto reason = GameBlocker(app); !reason.empty())
+    return reason;
   auto* sections = Hub::Sections();
-  if (!sections || !InGame(app))
-    return false;
+  if (!sections)
+    return "Waiting for the game screen";
   const auto changing = sections->TryIsSectionChangeInProgress();
-  const auto current  = sections->CurrentSection();
-  const auto dialog   = GameMessageBox::TryCall<"get_IsMessageBoxVisible", bool>();
-  if (!changing || changing.value || current == SectionID::AppInit || current == SectionID::Login
-      || current == SectionID::ServerTransferProgress || !dialog || dialog.value)
-    return false;
+  if (!changing || changing.value)
+    return "Waiting for the screen to finish loading";
+  const auto current = sections->CurrentSection();
+  if (current == SectionID::AppInit || current == SectionID::Login || current == SectionID::ServerTransferProgress)
+    return "Waiting for login or server transfer";
+  const auto dialog = GameMessageBox::TryCall<"get_IsMessageBoxVisible", bool>();
+  if (!dialog)
+    return "Cannot check open dialogs";
+  if (dialog.value)
+    return "Close the active dialog first";
   const auto manager = settings_binding::ExistingSingleton<SyncManager>();
-  auto*      service = manager && manager.value ? manager.value->CurrentService() : nullptr;
-  return service && service->Ready() && service->Idle() && app == Hub::App();
+  if (!manager || !manager.value)
+    return "Waiting for the game manager";
+  auto* service = manager.value->CurrentService();
+  if (!service)
+    return "Waiting for the game service";
+  if (auto reason = service->Blocker(); !reason.empty())
+    return reason;
+  return app == Hub::App() ? "" : "Game session changed";
 }
 
 inline bool Refresh(PrimeApp* app)
