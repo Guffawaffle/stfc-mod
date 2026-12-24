@@ -1264,9 +1264,12 @@ private:
 
   bool PhDHeader(unity::RectTransform* parent, il2cpp::Object* font, bool paged)
   {
-    const auto art = paged ? FoldArt::HeaderNext : FoldArt::Header;
-    if (!FoldImage(parent, "Header", art, FoldCell(Width(), 0, 0, 408, 45))
-        || !AddLabel(footer_, "Range", parent, font, 19 * kPhDScale, Align::Left)
+    const auto art     = paged ? FoldArt::HeaderNext : FoldArt::Header;
+    const bool drawn   = FoldImage(parent, "Header", art, FoldCell(Width(), 0, 0, 408, 45));
+    const auto palette = PhDColors(skin_);
+    if (!drawn && !Decoration(parent, "HeaderBar", TrackerRgb(palette.bar), nullptr, FoldCell(Width(), 0, 0, 391, 25)))
+      return false;
+    if (!AddLabel(footer_, "Range", parent, font, 19 * kPhDScale, Align::Left)
         || !footer_.Place(FoldCell(Width(), 69, 0, paged ? 234 : 318, 25)))
       return false;
     if (!paged)
@@ -1274,17 +1277,18 @@ private:
     il2cpp::GcHandle child;
     auto*            rect  = unity::CreateUiObject("Next", parent, child);
     auto*            owner = child.Get<unity::GameObject>();
-    auto*            image = rect && owner ? navigation_hud::AddPanelImage(owner, {0, 0, 0, 0}, nullptr) : nullptr;
+    const auto       tint  = drawn ? unity::Color{0, 0, 0, 0} : TrackerRgb(palette.timer);
+    auto*            image = rect && owner ? navigation_hud::AddPanelImage(owner, tint, nullptr) : nullptr;
     if (!HitArea(owner, image, next_))
       return false;
     const auto target = FoldCell(Width(), 311, 0, 80, 25);
     rect->Place({0, 1}, {0, 1}, {0, 1}, {target.width, target.height}, {target.x, -target.y});
     Label label;
     if (!AddLabel(label, "Caption", rect, font, 17 * kPhDScale, Align::Center)
-        || !label.Place({5 * kPhDScale, 0, 50 * kPhDScale, target.height}) || !label.Write("NEXT", TrackerRgb(0x050b06))
-        || !FoldImage(rect, "Chevron", FoldArt::Chevron,
-                      {60 * kPhDScale, 5.5f * kPhDScale, 10 * kPhDScale, 14 * kPhDScale}))
+        || !label.Place({5 * kPhDScale, 0, 50 * kPhDScale, target.height})
+        || !label.Write("NEXT", TrackerRgb(0x050b06)))
       return false;
+    FoldImage(rect, "Chevron", FoldArt::Chevron, {60 * kPhDScale, 5.5f * kPhDScale, 10 * kPhDScale, 14 * kPhDScale});
     owner->SetActive(true);
     return true;
   }
@@ -1508,16 +1512,25 @@ private:
     const auto closed = FoldTab(Width());
     tab->Place({0, 1}, {0, 1}, {.5f, .5f}, {closed.width, closed.height},
                {closed.x + closed.width / 2, -closed.y - closed.height / 2});
+    const Cell list{0, -9 * kPhDScale, closed.width, 97 * kPhDScale};
+    if (!FoldImage(tab, "List", FoldArt::Tab, list)
+        && !Decoration(tab, "TabBar", TrackerRgb(PhDColors(skin_).bar), nullptr, list))
+      return false;
     Label badge;
     if (!HitArea(owner, navigation_hud::AddPanelImage(owner, {0, 0, 0, 0}, nullptr), open_)
-        || !FoldImage(tab, "List", FoldArt::Tab, {0, -9 * kPhDScale, closed.width, 97 * kPhDScale})
         || !AddLabel(badge, "TrackedCount", tab, font, 23 * kPhDScale, Align::Center)
         || !badge.Place({14 * kPhDScale, -9 * kPhDScale, 32 * kPhDScale, 32 * kPhDScale})
-        || !badge.Write(std::to_string(count), {1, 1, 1, 1}))
+        || !badge.Write(std::to_string(count), {1, 1, 1, 1})
+        // The badge protrudes above the tab. Route clicks on that strip to its parent toggle too.
+        || !badge.handle.Get<unity::TextMeshProUGUI>()->TryCall<"set_raycastTarget", void(bool)>(true))
       return false;
     // The gradient sits behind the header, its orange cap and the first card.
-    if (!FoldImage(content, "ArrowPanel", FoldArt::Panel, FoldCell(Width(), 225, -7, 219, 108)))
-      return false;
+    if (!FoldImage(content, "ArrowPanel", FoldArt::Panel, FoldCell(Width(), 225, -7, 219, 108))) {
+      Label arrow;
+      if (!AddLabel(arrow, "Arrow", content, font, 30 * kPhDScale, Align::Center) || !arrow.Place(FoldHit(Width()))
+          || !arrow.Write(">"))
+        return false;
+    }
     auto* collapse = unity::CreateUiObject("CollapseTracker", content, target);
     auto* hit      = target.Get<unity::GameObject>();
     if (!collapse || !hit || !HitArea(hit, navigation_hud::AddPanelImage(hit, {0, 0, 0, 0}, nullptr), close_))
