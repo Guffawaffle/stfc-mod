@@ -5,6 +5,7 @@
 #include "features/event_tracker_fold.h"
 #include "features/event_tracker_style.h"
 #include "features/navigation_hud.h"
+#include "game/navigation.h"
 
 #include <il2cpp/il2cpp.h>
 #include <spdlog/fmt/fmt.h>
@@ -150,7 +151,7 @@ constexpr GroupColors GroupLabelColors(EventTrackerSkin skin, const Palette& pal
   return {ink, mix(0.67f), mix(0.30f)};
 }
 
-// The frame owner supplies current rows. Only the drawer, font and our own UI live here.
+// The frame owner supplies current rows. The live panel borrows the drawer's geometry only.
 class Hud
 {
 public:
@@ -198,7 +199,8 @@ public:
 
   void Show(const event_follow::MapView& view, size_t limit, EventTrackerNext position, EventTrackerStyle style,
             EventTrackerSkin skin, bool artwork, int32_t opacity, bool border, EventTrackerLabels labels,
-            EventTrackerStrip strip, bool rounded, CardProgress progress, bool diagnostics)
+            EventTrackerStrip strip, bool rounded, CardProgress progress, bool keep_on_target, int32_t section,
+            bool diagnostics)
   {
     ApplyCardDesign(style, labels, strip, rounded);
     position                        = NextPosition(style, position);
@@ -206,12 +208,12 @@ public:
     if (rows.empty())
       return Clear();
     const auto now = Clock::now();
-    if (!root_ && now < next_layout_)
+    if (!visible_ && now < next_layout_)
       return;
     const bool crest    = skin == EventTrackerSkin::kMjHat && artwork;
     const bool restyle  = style_ != style || skin_ != skin || crest_ != crest || (IsGrouped(style) && labels_ != labels)
                           || (IsCardStyle(style) && (strip_ != strip || rounded_ != rounded)) || position_ != position;
-    const bool refresh  = now >= owners_.refresh || restyle || count_ != rows.size();
+    const bool refresh  = now >= owners_.refresh || restyle || count_ != rows.size() || section != owners_.section;
     bool       layout   = !visible_ || restyle || limit != requested_ || timed_groups_ != view.timed_groups
                           || (IsCardStyle(style) && progress_ != progress);
     bool advance = false;
@@ -222,26 +224,50 @@ public:
         && border == show_border_ && Matches(rows.subspan(page_.first, page_.count)))
       return;
 
+    const bool targeting = TargetVisible(section);
+    const bool changed   = targeting != owners_.targeting;
+    if (changed && diagnostics)
+      spdlog::info("[EventTracker] targeting={} keep={} folded={}", targeting, keep_on_target, fold_.collapsed);
+    owners_.targeting = targeting;
+    if (targeting && !keep_on_target) {
+      Conceal();
+      next_layout_ = now + kLayoutInterval;
+      return;
+    }
     bool rebuild = restyle || !root_ || count_ != rows.size();
-    if (refresh) {
+    if (refresh || changed) {
+      if (section != owners_.section) {
+        owners_.pin = {};
+        owners_.section = section;
+      }
       auto current = navigation_hud::FindAllianceDrawer();
       auto anchor  = navigation_hud::FindDrawerAnchor(current.Get<HudAllianceAndNewsViewController>());
-      // Keep the last live anchor through a temporary drawer fade. Parenting here preserves
-      // the native HUD layer, scale and input routing used by the other drawer overlays.
-      if (unity::Alive(anchor.parent.Get<unity::Transform>())) {
-        rebuild |= anchor.parent.Get() != owners_.parent.Get();
+      if (unity::Alive(anchor.parent.Get<unity::Transform>()))
         owners_.parent = std::move(anchor.parent);
+      if (auto* host = TrackerHost(current.Get<HudAllianceAndNewsViewController>()); host && host != owners_.host.Get()) {
+        owners_.host = il2cpp::GcHandle::Strong(host);
+        owners_.pin  = {};
+        rebuild      = true;
+        if (diagnostics)
+          spdlog::info("[EventTracker] HUD host={}", il2cpp::ToUtf8(unity::TryName(host).value));
       }
-      owners_.commander =
-          il2cpp::GcHandle::Strong(ScreenManager::RegisteredController<HudCommander, HudCommanderContext>());
+      if (auto* commander = ScreenManager::RegisteredController<HudCommander, HudCommanderContext>())
+        owners_.commander = il2cpp::GcHandle::Strong(commander);
       owners_.refresh = now + std::chrono::seconds(2);
     }
-    auto* parent = owners_.parent.Get<unity::Transform>();
-    auto* owner  = unity::Alive(parent) ? parent->gameObject() : nullptr;
+    auto* host  = owners_.host.Get<unity::RectTransform>();
+    auto* owner = unity::Alive(host) ? host->gameObject() : nullptr;
     if (!unity::Alive(owner) || !owner->activeInHierarchy())
       return Retry(now);
 
-    const auto bounds = Measure(parent);
+    const auto box = host->rect();
+    const HudViewport viewport{section, unity::Screen::width(), unity::Screen::height(), box.width, box.height};
+    const auto bounds = targeting ? owners_.pin.ForTarget(viewport, keep_on_target) : MeasurePin(host, box, viewport);
+    if (targeting && !bounds) {
+      Conceal();
+      next_layout_ = now + kLayoutInterval;
+      return;
+    }
     if (!bounds || bounds->available < kFoldHeight)
       return Retry(now);
     const auto page =
@@ -834,14 +860,71 @@ private:
            && PlaceMark(line.lower_left, marks.lower_left) && PlaceMark(line.lower_right, marks.lower_right);
   }
 
-  struct Bounds {
-    float top, available;
-    bool  measured;
-  };
+  static bool TargetVisible(int32_t section)
+  {
+    if (section != int32_t(SectionID::Navigation_System) && section != int32_t(SectionID::Navigation_Galaxy))
+      return false;
+    auto* navigation = NavigationSectionManager::Instance();
+    auto* manager = unity::Alive(navigation) ? navigation->NavigationManager() : nullptr;
+    if (!unity::Alive(manager))
+      return false;
+    const auto visible = manager->TryObjectViewerVisible();
+    return visible && visible.value;
+  }
+
+  // Stay on a scaled HUD canvas with its own input routing, outside the animated Claim contents.
+  static unity::RectTransform* TrackerHost(HudAllianceAndNewsViewController* drawer)
+  {
+    auto* strip = ScreenManager::RegisteredController<HudResources, HudResourcesContext>();
+    auto* canvas = CanvasController::Of(strip);
+    if (!unity::Alive(canvas))
+      canvas = CanvasController::Of(drawer);
+    auto* host = unity::Alive(canvas) ? canvas->transform() : nullptr;
+    return unity::Alive(host) ? host->As<unity::RectTransform>() : nullptr;
+  }
+
+  std::optional<HudBounds> MeasurePin(unity::RectTransform* host, unity::Rect box, HudViewport viewport)
+  {
+    auto& pin = owners_.pin;
+    auto* parent = owners_.parent.Get<unity::Transform>();
+    auto* drawer = unity::Alive(parent) ? parent->As<unity::RectTransform>() : nullptr;
+    if (!drawer)
+      return {};
+    // Pin the expanded drawer's bottom right once per viewport. Following it every frame
+    // would slide the tracker off screen as the player closes Claim.
+    if (!pin.Matches(viewport)) {
+      const auto rect = drawer->rect();
+      auto convert = [&](float x) -> std::optional<unity::Vector3> {
+        const auto world = drawer->TryCall<"TransformPoint", unity::Vector3(unity::Vector3)>(
+            unity::Vector3{x, rect.y, 0});
+        if (!world)
+          return {};
+        const auto local = host->TryCall<"InverseTransformPoint", unity::Vector3(unity::Vector3)>(world.value);
+        if (!local)
+          return {};
+        return local.value;
+      };
+      const auto left = convert(rect.x);
+      const auto edge = convert(rect.x + rect.width);
+      if (!left || !edge || !(rect.width > 0 && box.width > 0 && box.height > 0))
+        return {};
+      const float scale = (edge->x - left->x) / rect.width;
+      const float right = edge->x - (box.x + box.width);
+      const float bottom = edge->y - (box.y + box.height);
+      if (!(scale > 0) || !std::isfinite(scale) || !std::isfinite(right) || !std::isfinite(bottom))
+        return {};
+      // A drawer already closed at login may be translated past the screen edge.
+      pin = {viewport, std::min(right, 0.f), bottom, scale, {}};
+    }
+    const auto measured = Measure(parent);
+    if (measured && (measured->measured || !pin.bounds || !pin.bounds->measured))
+      pin.bounds = measured;
+    return pin.bounds;
+  }
 
   // The drawer and the controls can have different parents and scales. Compare the
   // button tops to the tracker's top anchor in the drawer's local coordinates.
-  std::optional<Bounds> Measure(unity::Transform* parent) const
+  std::optional<HudBounds> Measure(unity::Transform* parent) const
   {
     auto* anchor = parent->As<unity::RectTransform>();
     if (!anchor)
@@ -885,39 +968,42 @@ private:
       }
     }
     if (commander)
-      return Bounds{y, AvailableHeight(0, y, commander), true};
+      return HudBounds{y, AvailableHeight(0, y, commander), true};
     auto*       canvas = DrawerCanvas(parent);
     const float scale  = unity::Alive(canvas) ? canvas->scaleFactor() : 0;
     const float height = scale > 0 ? unity::Screen::height() / scale : 0;
     if (!std::isfinite(height) || height <= 0)
       return {};
-    return Bounds{y, AvailableHeight(height, y, {}), false};
+    return HudBounds{y, AvailableHeight(height, y, {}), false};
   }
 
-  bool Place(bool layout, size_t shown, const Bounds& bounds, bool diagnostics)
+  bool Place(bool layout, size_t shown, const HudBounds& bounds, bool diagnostics)
   {
-    auto* parent = owners_.parent.Get<unity::Transform>();
+    auto* parent = owners_.host.Get<unity::Transform>();
     auto* rect   = rect_.Get<unity::RectTransform>();
     if (!unity::Alive(parent) || !unity::Alive(root_.Get()) || !unity::Alive(rect) || rect->parent() != parent)
       return false;
-    if (layout) {
+    const auto& pin = owners_.pin;
+    const unity::Vector2 offset{pin.right - kDrawerInset * pin.scale, pin.bottom + bounds.top * pin.scale};
+    if (layout || offset.x != offset_.x || offset.y != offset_.y || pin.scale != scale_) {
       float height;
       if (!PlaceRows(shown, height) || height > available_ + .01f)
         return false;
-      rect->Place({1, 0}, {1, 0}, {1, 1}, {Width(), height}, {-kDrawerInset, bounds.top});
+      rect->Place({1, 1}, {1, 1}, {1, 1}, {Width(), height}, offset);
+      rect->SetLocalScale({pin.scale, pin.scale, 1});
+      offset_ = offset;
+      scale_  = pin.scale;
       if (diagnostics && (!visible_ || last_height_ != height || last_budget_ != available_)) {
-        spdlog::info("[EventTracker] layout source={} available={:.1f} height={:.1f} rows={}/{} limit={} next={}",
+        spdlog::info("[EventTracker] layout source={} available={:.1f} height={:.1f} rows={}/{} limit={} next={} "
+                     "offset=({:.1f},{:.1f}) scale={:.3f}",
                      bounds.measured ? "commander" : "canvas", available_, height, shown, count_, requested_,
                      !next_                                ? "none"
                      : position_ == EventTrackerNext::kTop ? "top"
-                                                           : "bottom");
+                                                           : "bottom", offset.x, offset.y, scale_);
         last_height_ = height;
         last_budget_ = available_;
       }
-    } else if (bounds.top != top_) {
-      rect->SetAnchoredPosition({-kDrawerInset, bounds.top});
     }
-    top_ = bounds.top;
     return true;
   }
 
@@ -1359,7 +1445,8 @@ private:
     auto* nav        = navigation.Get<HudNavigationViewController>();
     auto  font       = NavigationFont(nav);
     if (!font) {
-      auto* object = owners_.parent.Get<unity::Transform>()->gameObject();
+      auto* parent = owners_.parent.Get<unity::Transform>();
+      auto* object = unity::Alive(parent) ? parent->gameObject() : nullptr;
       auto* label  = unity::Alive(object) ? object->GetComponentInChildren<unity::TextMeshProUGUI>() : nullptr;
       auto* asset  = unity::Alive(label) ? label->font() : nullptr;
       if (unity::Alive(asset))
@@ -1367,15 +1454,8 @@ private:
     }
     if (!font)
       return false;
-    if (!CreatePanel(owners_.parent.Get<unity::Transform>(), font.Get<il2cpp::Object>(),
-                     navigation_hud::NativeBackgroundSprite(nav), count, per_page))
-      return false;
-    // Only the live tracker opts out of the drawer's target-selection fade. The preview
-    // must still inherit its dialog's visibility and input restrictions.
-    for (auto* group : {expanded_group_.Get<unity::CanvasGroup>(), tab_group_.Get<unity::CanvasGroup>()})
-      if (unity::Alive(group))
-        group->TryCall<"set_ignoreParentGroups", void(bool)>(true);
-    return true;
+    return CreatePanel(owners_.host.Get<unity::Transform>(), font.Get<il2cpp::Object>(),
+                       navigation_hud::NativeBackgroundSprite(nav), count, per_page);
   }
 
   bool PaintFold(Clock::time_point now)
@@ -1490,7 +1570,10 @@ private:
   }
 
   struct Owners {
-    il2cpp::GcHandle  parent, commander;
+    il2cpp::GcHandle  parent, host, commander;
+    TrackerPin        pin;
+    int32_t           section = 0;
+    bool              targeting = false;
     Clock::time_point refresh{};
   } owners_;
   il2cpp::GcHandle         root_, rect_, next_, trim_;
@@ -1516,7 +1599,8 @@ private:
   EventTrackerNext         position_    = EventTrackerNext::kBottom;
   float                    last_height_ = 0, last_budget_ = 0;
   size_t                   count_ = 0, requested_ = 0, timed_groups_ = 0;
-  float                    top_ = 0, available_ = 0;
+  unity::Vector2           offset_{};
+  float                    scale_ = 0, available_ = 0;
   bool                     visible_ = false;
   event_follow::RowGesture gesture_;
   Clock::time_point        next_layout_{};

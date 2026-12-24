@@ -122,6 +122,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Style** and **Skin** to cycle through choices, or click a name to open the list.
   Click the arrow beside the tracker to fold it into a list tab. Its badge shows the total across all pages.
   Click the tab to reopen the same page. You can try this in Preview without changing the HUD.
+  Closing the Claim drawer leaves the tracker and its tab alone. Selecting a target hides the tracker
+  by default. Turn on **Keep tracker visible when targeting** in **Claims & Confirmations** to keep
+  your current page or folded tab in place. Auto still reserves space above Fleet Commander.
   Open **Pages** in any style to set **Events per HUD page**.
   **Auto** fits the preview pane. On the HUD it fits complete entries above Fleet Commander.
   Choose 1–10 to set a maximum. The preview scales to show your choice, even if fewer entries fit on the HUD.

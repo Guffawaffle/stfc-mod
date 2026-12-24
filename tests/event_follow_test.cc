@@ -487,6 +487,16 @@ static void CheckTrackerPages()
   static_assert(AvailableHeight(1440, -104, -752) == 636);
   static_assert(AvailableHeight(1440, -104, -99) == 0);
   static_assert(AvailableHeight(1000, -80, {}) == 440);
+  constexpr HudViewport system{1, 3440, 1440, 3440, 1440};
+  constexpr TrackerPin pin{system, -14, -275, 1, HudBounds{-86, 635.6f, true}};
+  static_assert(!TrackerPin{}.ForTarget(system, true) && !pin.ForTarget(system, false));
+  static_assert(!pin.ForTarget({2, 3440, 1440, 3440, 1440}, true));
+  static_assert(!pin.ForTarget({1, 3440, 1440, 2752, 1152}, true));
+  static_assert(!pin.ForTarget({1, 2560, 1440, 3440, 1440}, true));
+  constexpr auto held = pin.ForTarget(system, true);
+  static_assert(held && held->top == -86 && held->available == 635.6f && held->measured);
+  static_assert(AvailableHeight(1440, held->top, {}) > held->available);
+  static_assert(FitPage(Style::kCompact, 0, 14, held->available, 12, plain).first > 0);
   static_assert(FitPage(Style::kCompact, 0, 10, 528, 0, plain).count == 10);
   static_assert(FitPage(Style::kCompact, 0, 11, 528, 0, plain).count == 9);
   static_assert(FitPage(Style::kDetailed, 10, 10, 720, 0, plain).count == 9);

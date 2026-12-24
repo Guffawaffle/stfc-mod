@@ -361,6 +361,8 @@ struct NavigationManager : il2cpp::Object {
 
   void HideInteraction()
   { Call<"HideInteraction">(); }
+  il2cpp::CallResult<bool> TryObjectViewerVisible()
+  { return TryCall<"get_IsObjectViewerVisible", bool()>(); }
   NavigationOverlayCanvas* EntityUICanvas()
   { return Get<"EntityUICanvas", NavigationOverlayCanvas*>(); }
   il2cpp::CallResult<NavigationInteractionUIViewController*> TryInteractionController();

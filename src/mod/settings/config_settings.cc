@@ -1087,6 +1087,11 @@ void RegisterConfigSettings(PageCatalog& catalog)
   static constexpr auto tracker_off = []() -> std::string_view {
     return Config::Get().ui.show_event_tracker ? "" : "HUD tracker off";
   };
+  Boolean(catalog, "community_mod.claims", "ui", "event_tracker_keep_on_target", "Keep tracker visible when targeting",
+          ACCESS(ui, event_tracker_keep_on_target), Owner("EventTracker", true), Timing::Live,
+          "Keep the current page or folded tab in place when you select a target. "
+          "Folding the Claim drawer always leaves the tracker alone.",
+          {}, UnavailableReason::Retry, tracker_off);
   Boolean(catalog, "community_mod.claims", "ui", "event_tracker_alliance_task", "Auto-follow Alliance Tournament task",
           ACCESS(ui, event_tracker_alliance_task), Owner("EventTracker", true), Timing::Live,
           "Show your active task and its score on the HUD. Alt-click (Option-click on Mac) to open Alliance Tasks. "

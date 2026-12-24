@@ -389,6 +389,7 @@ public:
     int32_t            event_tracker_days               = 0;
     bool               event_tracker_hide_completed     = true;
     bool               event_tracker_alliance_task      = false;
+    bool               event_tracker_keep_on_target     = false;
 
     EventTrackerTaskProgress event_tracker_daily_progress = EventTrackerTaskProgress::kBar;
     EventTrackerTaskProgress event_tracker_at_progress    = EventTrackerTaskProgress::kBar;

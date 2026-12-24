@@ -514,4 +514,29 @@ constexpr float AvailableHeight(float canvas_height, float offset, std::optional
     return std::max(0.f, offset - *commander - clearance);
   return std::max(0.f, canvas_height * .48f + offset + 40);
 }
+
+// A target card hides the two controls used for sizing. Never spend that temporary space on more rows.
+struct HudBounds {
+  float top, available;
+  bool  measured;
+};
+
+struct HudViewport {
+  int32_t section, width, height;
+  float   local_width, local_height;
+
+  bool operator==(const HudViewport&) const = default;
+};
+
+struct TrackerPin {
+  HudViewport viewport{};
+  float       right = 0, bottom = 0, scale = 0;
+  std::optional<HudBounds> bounds;
+
+  constexpr bool Matches(const HudViewport& current) const
+  { return scale > 0 && viewport == current; }
+
+  constexpr std::optional<HudBounds> ForTarget(const HudViewport& current, bool keep) const
+  { return keep && Matches(current) ? bounds : std::nullopt; }
+};
 } // namespace event_tracker

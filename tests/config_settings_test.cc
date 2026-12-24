@@ -588,7 +588,8 @@ int main()
               && normal->ui.event_tracker_strip == EventTrackerStrip::kLine && normal->ui.event_tracker_rounded
               && normal->ui.event_tracker_background_opacity == 100 && normal->ui.event_tracker_soonest_first
               && normal->ui.event_tracker_days == 0 && normal->ui.event_tracker_hide_completed
-              && !normal->ui.event_tracker_alliance_task && !normal->diagnostics.event_milestones
+              && !normal->ui.event_tracker_alliance_task && !normal->ui.event_tracker_keep_on_target
+              && !normal->diagnostics.event_milestones
               && !normal->diagnostics.event_timers,
           "event progress and group summaries default on while following and logging require opt-in");
     const auto timers =
@@ -597,10 +598,13 @@ int main()
               && !timers->diagnostics.event_milestones && !timers->ui.show_event_tracker,
           "timer diagnostics can be enabled independently of event milestones and the tracker display");
     const auto tracking = Config::Parse(
-        toml::table{{"ui", toml::table{{"show_event_tracker", true}, {"event_tracker_alliance_task", true}}}},
+        toml::table{{"ui", toml::table{{"show_event_tracker", true}, {"event_tracker_alliance_task", true},
+                                      {"event_tracker_keep_on_target", true}}}},
         mode_effective, false);
     Check(tracking->ui.show_event_tracker && mode_effective["ui"]["show_event_tracker"].value<bool>() == true
               && tracking->ui.event_tracker_alliance_task
+              && tracking->ui.event_tracker_keep_on_target
+              && mode_effective["ui"]["event_tracker_keep_on_target"].value<bool>() == true
               && mode_effective["ui"]["event_tracker_alliance_task"].value<bool>() == true,
           "a saved tracker preference overrides the default");
     const auto check_style = [](const char* name, EventTrackerStyle expected, const char* canonical) {
@@ -1261,6 +1265,9 @@ int main()
     auto* soonest = Find<BooleanSetting>(catalog, "ui.event_tracker_soonest_first");
     auto* hide    = Find<BooleanSetting>(catalog, "ui.event_tracker_hide_completed");
     auto* task    = Find<BooleanSetting>(catalog, "ui.event_tracker_alliance_task");
+    auto* keep    = Find<BooleanSetting>(catalog, "ui.event_tracker_keep_on_target");
+    Check(keep && !keep->default_value() && keep->metadata().timing == ApplyTiming::Live,
+          "keeping the tracker visible when targeting is a live opt-in");
     Check(task && task->default_value() == false && task->metadata().timing == ApplyTiming::Live,
           "Alliance Tournament auto-follow is a live opt-in");
     auto* days       = Find<SliderSetting>(catalog, "ui.event_tracker_days");
@@ -1299,9 +1306,10 @@ int main()
           "tracker background opacity uses a live whole-percent slider and exact editor");
     NativeViewState sort_view(*soonest), hide_view(*hide), days_view(*days), style_view(*style, 1);
     NativeViewState skin_view(*skin, 1), artwork_view(*artwork), opacity_view(*opacity);
-    NativeViewState task_view(*task), border_view(*border);
+    NativeViewState task_view(*task), border_view(*border), keep_view(*keep);
     const auto      bind = [&] {
       task_view.Bind();
+      keep_view.Bind();
       sort_view.Bind();
       hide_view.Bind();
       days_view.Bind();
@@ -1329,6 +1337,8 @@ int main()
           "turning off the tracker disables both ways to edit background opacity");
     Check(!task_view.enabled() && task_view.Request(true) == Outcome::Rejected,
           "auto-follow is disabled while the tracker is off");
+    Check(!keep_view.enabled() && keep_view.Request(true) == Outcome::Rejected,
+          "the target preference is disabled when the tracker is off");
     Check(!sort_view.enabled() && !hide_view.enabled() && !days_view.enabled()
               && !days->exact_editor->Read(0).actionable() && !sort_view.parentChanged()
               && hide_view.presentation_label().find("HUD tracker off") != std::string::npos,
@@ -1342,6 +1352,10 @@ int main()
               && Config::Get().ui.event_tracker_alliance_task
               && std::get<bool>(saved.at("ui.event_tracker_alliance_task")),
           "auto-follow saves its own setting once tracking is enabled");
+    Check(keep_view.enabled() && keep_view.Request(true) == Outcome::AppliedVerified
+              && Config::Get().ui.event_tracker_keep_on_target
+              && std::get<bool>(saved.at("ui.event_tracker_keep_on_target")),
+          "keeping the tracker visible saves independently of other HUD preferences");
     Check(style_view.enabled() && style_view.selected() == 0 && style_view.Request(true) == Outcome::AppliedVerified
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kDetailed
               && std::get<std::string>(saved.at("ui.event_tracker_style")) == "detailed",

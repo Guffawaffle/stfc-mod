@@ -1075,6 +1075,10 @@ show_event_bucket_summaries = true
 # Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description.
 show_event_tracker = false
 
+# Keep the open tracker or its folded tab in place while a target card is open.
+# Closing the Claim drawer leaves the tracker visible either way.
+event_tracker_keep_on_target = false
+
 # Automatically show the one active Alliance Tournament task and its score on the HUD.
 # Requires show_event_tracker. The task changes when you start another and uses no saved follow slot.
 # Alt-click the AT row (Option-click on Mac) to open Alliance Tasks.
