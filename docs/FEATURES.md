@@ -74,7 +74,7 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 | Forbidden Tech | The selected item shows the ship it is equipped on, including ships without a dock. |
 | Confirmations | Skip the confirmation for Forbidden Tech upgrades, the Alliance contribution max-level warning, and the U.S.S. Excelsior's Decloaking Deflector. Each is off by default. |
 | Refresh game state | Press **Alt+F5** to request fresh game data without reloading. A second notice tells you when the refresh succeeds or fails. Wait for pending actions to finish. The shortcut has a 60-second cooldown after a manual refresh or automatic error recovery. Rebind **Refresh game state** under Client shortcuts. |
-| Brief error notices | See selected ship, ability, Rift, navigation, Armada and alliance help errors while you keep playing. The game still handles recovery. Turn off **Show brief error notices** to restore the original popups. |
+| Brief error notices | Errors with only a standard **Confirm** button can appear as brief notices while you keep playing. If Confirm normally refreshes game data, the refresh runs automatically and a second notice reports the result. Retries, costs and other decisions keep their dialogs. Turn off **Show brief error notices** under **Interface & Scale** to restore the original popups. |
 
 ## Rewards and interface
 

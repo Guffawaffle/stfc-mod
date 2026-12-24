@@ -1184,8 +1184,8 @@ instant_warp_jump_after = 0
 # Skip the Excelsior Decloaking Deflector confirmation popup.
 auto_confirm_reveal_ability = false
 
-# Show brief on-screen notices for recognized informational errors, including a missed Excelsior
-# reveal and trying to use a Rift from outside it. Keep prompts that require a decision.
+# Show brief notices for errors that only need Confirm. Keep the game's normal refresh action.
+# Prompts with retries, resource costs or other decisions still open as dialogs.
 error_notices = true
 
 # Comma-separated ship hull names for which the instant-warp popup is always shown, overriding all automatic actions

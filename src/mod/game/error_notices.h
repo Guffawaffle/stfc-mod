@@ -193,6 +193,22 @@ struct DialogManager : il2cpp::Object {
   }
 };
 
+// The Ok layout is also used for actions such as Retry. Check the actual localized button
+// before treating the dialog as an acknowledgement. Missing button metadata keeps the popup.
+inline bool ConfirmButton(MessageBoxContext* context)
+{
+  auto* button = context->Call<"get_OKContext", GenericButtonContext*>();
+  if (!button || !button->Interactable() || !button->Get<"OverrideLabelConfiguration", bool>())
+    return false;
+  const auto portrait = button->TryCall<"get_ShowMainTextPortrait", bool>();
+  const auto resource = button->TryCall<"get_ResourceData", Ref*>();
+  const auto timer    = button->TryCall<"get_TimerDataContext", Ref*>();
+  if (!portrait || portrait.value || !resource || resource.value || !timer || timer.value)
+    return false;
+  auto* label = button->Get<"MainTextContext", LocaleTextContext*>();
+  return label && label->Category() == "shared_common" && label->Identifier() == "shared_confirm_caps";
+}
+
 inline bool PlainDialog(MessageBoxContext* context)
 {
   using Box               = MessageBoxContext::Class;
@@ -208,7 +224,7 @@ inline bool PlainDialog(MessageBoxContext* context)
          && !context->Field<"ShowExitButton", bool>() && !context->Field<"OnExit", Ref*>()
          && !context->Field<"OnBackButton", Ref*>() && !context->Field<"CustomButtonLeftKey", Ref*>()
          && !context->Field<"CustomButtonRightKey", Ref*>() && !context->Field<"CostResources", Ref*>()
-         && !context->Field<"DisplayResource", Ref*>();
+         && !context->Field<"DisplayResource", Ref*>() && ConfirmButton(context);
 }
 
 inline bool IsSyncCallback(const Il2CppDelegate* action)

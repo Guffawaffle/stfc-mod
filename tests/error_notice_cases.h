@@ -130,6 +130,160 @@ void RefreshResultCases(FakeClass& service)
   Require(sends == sent_before + 2, "losing notices never prevents native recovery");
 }
 
+// Feed the real AddError hook a default error dialog using the client's own field shapes.
+// The mock Confirm delegate calls FullSync and the UI records the exact localized context.
+void ConfirmDialogCases(PrimeApp& app, Il2CppMulticastDelegate& action, const int& calls)
+{
+  struct Text {
+    Il2CppObject  header;
+    Il2CppString* key;
+    Il2CppString* category;
+  };
+  struct Box {
+    Il2CppObject  header;
+    int32_t       layout = 0, decor = 2;
+    bool          dismiss = true, exit = false;
+    Il2CppObject *back = nullptr, *on_exit = nullptr, *left = nullptr, *right = nullptr, *cost = nullptr,
+                 *resource    = nullptr;
+    Il2CppDelegate* selection = nullptr;
+    GSError*        error     = nullptr;
+    Text *          title = nullptr, *description = nullptr;
+  };
+  const auto getter = [](FakeClass& owner, const char* name, FakeClass& result, auto function) {
+    auto& method = AddMethod(owner, name, reinterpret_cast<void*>(+function), T(result), {});
+    AddProperty(owner, name + 4, &method);
+  };
+  const auto   yes     = [](Il2CppObject*, const MethodInfo*) { return true; };
+  const auto   no      = [](Il2CppObject*, const MethodInfo*) { return false; };
+  const auto   none    = [](Il2CppObject*, const MethodInfo*) -> Il2CppObject* { return nullptr; };
+  auto&        prime   = Fake(app.klass);
+  static auto* current = &app;
+  auto&        hub     = ValuesClass("Digit.Client.Core", "Hub");
+  AddProperty(hub, "App",
+              &AddMethod(hub, "get_App", reinterpret_cast<void*>(+[](const MethodInfo*) { return current; }), T(prime),
+                         {}, METHOD_ATTRIBUTE_STATIC | METHOD_ATTRIBUTE_PUBLIC));
+  getter(prime, "get_IsReloading", bool_class, no);
+  getter(prime, "get_GameServerInitialized", bool_class, yes);
+  auto&       manager         = ValuesClass("Digit.Client.UI", "ErrorDialogManager");
+  static bool override_dialog = false;
+  getter(manager, "get_IsDialogOverrideEnabled", bool_class,
+         [](Il2CppObject*, const MethodInfo*) { return override_dialog; });
+  getter(manager, "get_IsDialogDisplayed", bool_class, no);
+  auto& message_box = ValuesClass("Digit.Client.UI", "MessageBox");
+  AddMethod(message_box, "CanShow", reinterpret_cast<void*>(+[](const MethodInfo*) { return true; }), T(bool_class), {},
+            METHOD_ATTRIBUTE_STATIC | METHOD_ATTRIBUTE_PUBLIC);
+  auto& locale = warp_locale_class;
+  getter(locale, "get_Identifier", string_class, [](Text* text, const MethodInfo*) { return text->key; });
+  getter(locale, "get_Category", string_class, [](Text* text, const MethodInfo*) { return text->category; });
+  auto*               common = il2cpp::NewString("shared_common");
+  static Text         label{{&locale.klass}, il2cpp::NewString("shared_confirm_caps"), common};
+  Text                title{{&locale.klass}, il2cpp::NewString("{0}_error_title"), common};
+  Text                body{{&locale.klass}, il2cpp::NewString("{0}_error_{1}"), common};
+  auto&               button = ValuesClass("Digit.Client.UI", "GenericButtonContext");
+  static Il2CppObject ok{&button.klass};
+  getter(button, "get_MainTextContext", locale, [](Il2CppObject*, const MethodInfo*) { return &label; });
+  getter(button, "get_Interactable", bool_class, yes);
+  getter(button, "get_OverrideLabelConfiguration", bool_class, yes);
+  getter(button, "get_ShowMainTextPortrait", bool_class, no);
+  getter(button, "get_ResourceData", object_class, none);
+  getter(button, "get_TimerDataContext", object_class, none);
+  auto&   server = ValuesClass("Digit.Networking.Core", "GSError");
+  GSError error{};
+  error.klass = &server.klass;
+  getter(server, "get_Category", string_class,
+         [](Il2CppObject*, const MethodInfo*) { return il2cpp::NewString("new_category"); });
+  getter(server, "get_Code", int_class, [](Il2CppObject*, const MethodInfo*) { return 987; });
+  auto& box = ValuesClass("Digit.Client.UI", "MessageBoxContext");
+  getter(box, "get_OKContext", button, [](Il2CppObject*, const MethodInfo*) { return &ok; });
+  getter(box, "get_UsesEnabledPref", bool_class, no);
+  getter(box, "get_OkModeResult", int_class, [](Il2CppObject*, const MethodInfo*) { return 2; });
+  AddField(box, "ButtonMode", int_class, offsetof(Box, layout));
+  AddField(box, "TitleDecorMode", int_class, offsetof(Box, decor));
+  AddField(box, "AutoDismissOnAccept", bool_class, offsetof(Box, dismiss));
+  AddField(box, "ShowExitButton", bool_class, offsetof(Box, exit));
+  AddField(box, "OnBackButton", action_class, offsetof(Box, back));
+  AddField(box, "OnExit", action_class, offsetof(Box, on_exit));
+  AddField(box, "CustomButtonLeftKey", button, offsetof(Box, left));
+  AddField(box, "CustomButtonRightKey", button, offsetof(Box, right));
+  AddField(box, "CostResources", object_class, offsetof(Box, cost));
+  AddField(box, "DisplayResource", object_class, offsetof(Box, resource));
+  AddField(box, "OnSelection", action_class, offsetof(Box, selection));
+  AddField(box, "ServerError", server, offsetof(Box, error));
+  AddField(box, "TitleContext", locale, offsetof(Box, title));
+  AddField(box, "DescriptionContext", locale, offsetof(Box, description));
+  Box sample{{&box.klass}};
+  sample.title       = &title;
+  sample.description = &body;
+  sample.selection   = &action.delegate;
+  sample.error       = &error;
+
+  auto& base = Define("Fixture.Notices", "MonoSingleton`1", IL2CPP_TYPE_CLASS, &object_class);
+  auto& ui   = ValuesClass("Digit.Prime.SharedFeatures", "UIManager", &base);
+  AddField(base, "s_initialized", bool_class, 0, true);
+  AddField(base, "s_instance", ui, 0, true);
+  TestObject consumer{{&ui.klass}, 0, &ok};
+  AddField(ui, "_transientBoxPopup", object_class, offsetof(TestObject, target));
+  settings_singleton_instance    = &consumer.header;
+  settings_singleton_initialized = true;
+  static std::vector<Text*> notices;
+  AddMethod(ui, "ShowTransientBox",
+            reinterpret_cast<void*>(+[](Il2CppObject*, Text* text, const MethodInfo*) { notices.push_back(text); }),
+            T(void_class), {T(locale)});
+  error_notice::DialogManager owner{};
+  owner.klass      = &manager.klass;
+  const auto check = [&](bool redirect, bool sync, const char* why) {
+    const auto before = calls;
+    const auto count  = notices.size();
+    const auto roots  = warp_roots.size();
+    int        native = 0;
+    ErrorDialogManager_AddError_Hook([&](auto*, auto*) { ++native; }, &owner,
+                                     reinterpret_cast<MessageBoxContext*>(&sample));
+    Require(native == (redirect ? 0 : 1) && calls == before + int(sync) && notices.size() == count + int(redirect)
+                && (!redirect || notices.back() == &body) && warp_roots.size() == roots,
+            why);
+  };
+  check(true, true, "a previously unknown Confirm-only error displays and runs one original sync");
+  sample.selection = nullptr;
+  check(false, false, "a server error missing its own recovery cannot be treated as a local notice");
+  sample.selection = &action.delegate;
+  sample.back      = &ok;
+  check(false, false, "a separate back action must remain available");
+  sample.back   = nullptr;
+  sample.layout = 1;
+  check(false, false, "two-button prompt stays native");
+  sample.layout = 0;
+  sample.cost   = &ok;
+  check(false, false, "resource cost stays native");
+  sample.cost = nullptr;
+  label.key   = il2cpp::NewString("shared_retry_caps");
+  check(false, false, "a single Retry button stays native");
+  label.key       = il2cpp::NewString("shared_confirm_caps");
+  override_dialog = true;
+  check(false, false, "dialog override stays native");
+  override_dialog = false;
+  consumer.target = nullptr;
+  check(false, false, "missing transient UI keeps the original confirmation");
+  consumer.target  = &ok;
+  action.delegates = reinterpret_cast<decltype(action.delegates)>(&ok);
+  check(false, false, "combined handlers stay native");
+  action.delegates = nullptr;
+  sample.error     = nullptr;
+  check(false, false, "a local action cannot be auto-confirmed");
+  sample.selection    = nullptr;
+  body.key            = il2cpp::NewString("new_local_error");
+  const auto cooldown = manual_refresh.next;
+  check(true, false, "a callback-free error gives a notice without a sync");
+  body.key = il2cpp::NewString("");
+  check(false, false, "a blank notice cannot replace the dialog");
+  body.key = il2cpp::NewString("new_local_error");
+  Require(manual_refresh.next == cooldown, "a local notice does not consume the refresh shortcut");
+  Config::Get().ui.error_notices = false;
+  check(false, false, "disabled routing keeps the original");
+  Config::Get().ui.error_notices = true;
+  settings_singleton_instance    = nullptr;
+  settings_singleton_initialized = false;
+}
+
 void ErrorNoticeCases()
 {
   using namespace std::chrono_literals;
@@ -220,28 +374,6 @@ void ErrorNoticeCases()
   Require(!gate.Reserve(start + 59999ms) && gate.Reserve(start + 60s),
           "an early press neither dispatches nor extends the cooldown");
 
-  for (int32_t code : {1, 7, 11, 15, 20, 21, 22})
-    Require(Informational("activated_abilities", code), "known ability notice");
-  Require(Informational("course", 2) && !Informational("course", 1) && !Informational("course", 3)
-              && !Informational("deployment", 2),
-          "a recall for a ship that is not deployed matches only the verified course error");
-  Require(Informational("deployment", 4) && !Informational("deployment", 3) && !Informational("course", 4),
-          "ship missing from system is a deployment notice without broadening other recall errors");
-  Require(Informational("mirror_universe", 4) && Informational("mirror_universe", 5) && Informational("course", 22)
-              && Informational("course", 23) && Informational("deployment", 7) && Informational("armadas", 21)
-              && Informational("alliance", 18),
-          "Rift, course, recall, Armada and completed alliance help notices");
-  Require(!Informational("fleet", 14) && !Informational("course", 6) && !Informational("deployment", 5)
-              && !Informational("activated_abilities", 6) && !Informational("activated_abilities", 2)
-              && !Informational("network", 429) && !Informational("default", 429)
-              && !Informational("mirror_universe", 15) && !Informational("activated_abilities", 4),
-          "ambiguous repair, resource, desync, network and unrelated category codes retain normal behavior");
-  Require(Navigation("navigation", "network_button_error_dialog_title", "navigation_error_7")
-              && Navigation("navigation", "network_button_error_dialog_title", "navigation_error_8")
-              && !Navigation("navigation", "other", "navigation_error_7")
-              && !Navigation("hud", "network_button_error_dialog_title", "navigation_error_8")
-              && !Navigation("navigation", "network_button_error_dialog_title", "navigation_error_1"),
-          "navigation errors require the exact pair of text keys");
   auto&      owner      = ValuesClass("Digit.Client.UI", "DefaultMesssageCreator");
   static int recoveries = 0;
   auto&      method = AddMethod(owner, "OnSelectionCallback",
@@ -275,7 +407,8 @@ void ErrorNoticeCases()
   action.delegate.method_ptr = nullptr;
   Require(!IsSyncCallback(&action.delegate), "reject redirected callbacks");
   action.delegate.method_ptr = method.methodPointer;
-  action.delegate.target     = nullptr;
+  ConfirmDialogCases(app, action, calls);
+  action.delegate.target = nullptr;
   Require(!IsSyncCallback(&action.delegate) && !IsSyncCallback(nullptr), "reject unbound callbacks");
   int shown = 0;
   ErrorDialogManager_AddError_Hook([&](auto*, auto*) { ++shown; }, nullptr, nullptr);

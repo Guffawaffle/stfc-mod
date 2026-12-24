@@ -177,27 +177,32 @@ bool RedirectError(error_notice::DialogManager* manager, MessageBoxContext* cont
   using namespace error_notice;
   if (!context || !PlainDialog(context) || !GameBlocker(Hub::App()).empty() || !manager->CanRedirect())
     return false;
-  auto* title = context->Field<"TitleContext", LocaleTextContext*>();
-  auto* text  = context->Field<"DescriptionContext", LocaleTextContext*>();
-  if (!title || !text)
+  auto* text = context->Field<"DescriptionContext", LocaleTextContext*>();
+  if (!text)
     return false;
   auto* error    = context->Field<"ServerError", GSError*>();
   auto* callback = context->OnSelection();
   if (!error) {
-    // The two navigation errors are constructed from a pair of localized strings, without a server callback.
-    return !callback && title->Category() == "navigation"
-           && Navigation(text->Category(), title->Identifier(), text->Identifier()) && UI::Show(text);
+    // A text-only error has nothing to run on dismissal. Never synthesize a full sync.
+    if (callback || text->Identifier().empty() || !UI::Show(text))
+      return false;
+    spdlog::info("[ErrorNotices] showed a local Confirm-only error without recovery");
+    return true;
   }
 
-  if (!IsSyncCallback(callback) || title->Category() != "shared_common" || title->Identifier() != "{0}_error_title"
-      || text->Category() != "shared_common" || text->Identifier() != "{0}_error_{1}")
+  // The default creator owns the full sync. Custom handlers must keep their own dialogs,
+  // even when they reuse the same Confirm label or share an error code.
+  auto* title = context->Field<"TitleContext", LocaleTextContext*>();
+  if (!title || !IsSyncCallback(callback) || title->Category() != "shared_common"
+      || title->Identifier() != "{0}_error_title" || text->Category() != "shared_common"
+      || text->Identifier() != "{0}_error_{1}")
     return false;
   const auto category = error->TryCall<"get_Category", Il2CppString*>();
   const auto code     = error->TryCall<"get_Code", int32_t>();
   if (!category || !category.value || !code)
     return false;
   const auto name = il2cpp::ToUtf8(category.value);
-  if (!Informational(name, code.value))
+  if (name.empty())
     return false;
 
   // The UI's single green button forwards the context's own result. Preserve that result even if its
@@ -209,7 +214,10 @@ bool RedirectError(error_notice::DialogManager* manager, MessageBoxContext* cont
     return false;
   if (!RunErrorRecovery(callback, result.value))
     return false;
-  spdlog::info("[ErrorNotices] showed {} {} and ran native recovery", name, code.value);
+  // Only log category identifiers and codes, never the displayed message.
+  const auto safe_name =
+      name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string::npos;
+  spdlog::info("[ErrorNotices] showed {} {} and ran native recovery", safe_name ? name : "server", code.value);
   return true;
 }
 
