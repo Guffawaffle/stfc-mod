@@ -193,6 +193,9 @@ void ErrorNoticeCases()
 
   for (int32_t code : {1, 7, 11, 15, 20, 21, 22})
     Require(Informational("activated_abilities", code), "known ability notice");
+  Require(Informational("course", 2) && !Informational("course", 1) && !Informational("course", 3)
+              && !Informational("deployment", 2),
+          "a recall for a ship that is not deployed matches only the verified course error");
   Require(Informational("mirror_universe", 4) && Informational("mirror_universe", 5) && Informational("course", 22)
               && Informational("course", 23) && Informational("deployment", 7) && Informational("armadas", 21)
               && Informational("alliance", 18),

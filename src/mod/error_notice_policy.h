@@ -15,7 +15,7 @@ constexpr bool Informational(std::string_view category, int32_t code)
   if (category == "mirror_universe")
     return code == 4 || code == 5;
   if (category == "course")
-    return code == 22 || code == 23;
+    return code == 2 || code == 22 || code == 23; // Ship not deployed or too late to cancel.
   return (category == "deployment" && code == 7) || (category == "armadas" && code == 21)
          || (category == "alliance" && code == 18);
 }
