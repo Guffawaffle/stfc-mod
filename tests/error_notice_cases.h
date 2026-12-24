@@ -1,6 +1,23 @@
 #pragma once
 
+#include "features/features.h"
+#include "frame.h"
+
+namespace
+{
+bool                notice_frames = true;
+FeatureInstallation notice_install{"ResyncCompletion", InstallState::kInstalled, true, true};
+bool                NoticeFrameDelivery() noexcept
+{ return notice_frames; }
+std::span<const FeatureInstallation> NoticeInstallations()
+{ return {&notice_install, 1}; }
+} // namespace
+
+#define FrameDeliveryAvailable NoticeFrameDelivery
+#define FeatureInstallations NoticeInstallations
 #include "../src/mod/features/error_notices.cc"
+#undef FeatureInstallations
+#undef FrameDeliveryAvailable
 
 #include <vector>
 
@@ -99,6 +116,18 @@ void RefreshResultCases(FakeClass& service)
     deliver();
     Require(messages.size() == 2 && warp_roots.size() == roots, "reload drops queued and late completions");
   }
+  const auto sent_before = sends;
+  for (bool frames : {false, true}) {
+    notice_frames              = frames;
+    notice_install.frame_ready = !frames;
+    ResyncScope active(RefreshSource::Recovery);
+    send(2);
+    complete(&manual);
+    Require(resync_notices.empty() && resync_finished.empty() && warp_roots.size() == roots,
+            "missing frame delivery or registration leaves no pending callbacks or notices");
+  }
+  notice_install.frame_ready = true;
+  Require(sends == sent_before + 2, "losing notices never prevents native recovery");
 }
 
 void ErrorNoticeCases()

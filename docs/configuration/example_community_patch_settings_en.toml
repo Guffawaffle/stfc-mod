@@ -699,8 +699,8 @@ quit = "F10"
 restart = "F9"
 
 # Request a game-state refresh without reloading. Wait 60 seconds between requests.
-# CTRL-F5
-resync = "CTRL-F5"
+# ALT-F5
+resync = "ALT-F5"
 
 # Re-read this settings file now. It is also re-read by itself about a second after it is saved; changes to
 # [patches] still need a restart.

@@ -556,7 +556,6 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
         const error_notices = b.addRunArtifact(exe);
         error_notices.addArg("error-notices");
         b.step("test-error-notices", "Check error notice selection and refresh throttling").dependOn(&error_notices.step);
-        test_il2cpp.dependOn(&error_notices.step);
         const keyboard_confirm = b.addRunArtifact(exe);
         keyboard_confirm.addArg("keyboard-confirm-focus");
         b.step("test-keyboard-confirm", "Run native popup confirmation focus and submit-order regressions").dependOn(&keyboard_confirm.step);

@@ -201,6 +201,12 @@ bool ModifiersHeld(const KeyChord& chord)
   });
 }
 
+bool IsShiftModifier(const KeyChord::Modifier* modifier)
+{
+  return std::ranges::any_of(
+      modifier->keys, [](auto key) { return key == unity::KeyCode::LeftShift || key == unity::KeyCode::RightShift; });
+}
+
 template <bool (*KeyState)(unity::KeyCode), bool ExtraShift = false>
 bool Matches(Action action, bool allow_mouse = true,
              Shortcut::TextInputPolicy text_input = Shortcut::TextInputPolicy::SuppressKeyboard,
@@ -232,6 +238,12 @@ bool Matches(Action action, bool allow_mouse = true,
         continue;
     } else {
       if (!ModifiersHeld(chord))
+        continue;
+      // Shift stores zoom presets. Never refresh as a side effect unless the player bound Shift explicitly.
+      if (action == Action::kResync && !resolved.shift
+          && (unity::Key::ModifierHeld(unity::KeyCode::LeftShift)
+              || unity::Key::ModifierHeld(unity::KeyCode::RightShift))
+          && std::ranges::none_of(chord.modifiers, IsShiftModifier))
         continue;
     }
     if (eligible && !eligible(resolved.key))
@@ -492,11 +504,7 @@ std::optional<bool> MayOverlap(const KeyChord& first, const KeyChord& second)
       return true;
     if (!inferred_shift)
       return other.modifiers.empty() && !other_shift;
-    return std::ranges::all_of(other.modifiers, [](const auto* modifier) {
-      return std::ranges::any_of(modifier->keys, [](auto key) {
-        return key == unity::KeyCode::LeftShift || key == unity::KeyCode::RightShift;
-      });
-    });
+    return std::ranges::all_of(other.modifiers, IsShiftModifier);
   };
   return admits(first, a.shift, second, b.shift) && admits(second, b.shift, first, a.shift);
 }

@@ -73,7 +73,21 @@ int main()
   fixture::Reset();
   Bind("[shortcuts]\n");
   Hold({KeyCode::LeftControl, KeyCode::F5});
+  Check(!Shortcut::IsDown(Action::kResync), "Ctrl+F5 is free by default");
+  Hold({KeyCode::LeftAlt, KeyCode::F5});
   Check(Shortcut::IsDown(Action::kResync) && !Shortcut::IsDown(Action::kZoomPreset5), "refresh keeps F5 zoom separate");
+  Hold({KeyCode::LeftAlt, KeyCode::LeftShift, KeyCode::F5});
+  Check(!Shortcut::IsDown(Action::kResync) && Shortcut::IsDown(Action::kSetZoomPreset5),
+        "the refresh handler leaves a shifted zoom preset alone");
+  Hold({});
+  Check(!Shortcut::Owns(KeyCode::F5), "release the preset chord before checking camera-first order");
+  Hold({KeyCode::RightAlt, KeyCode::RightShift, KeyCode::F5});
+  Check(Shortcut::IsDown(Action::kSetZoomPreset5) && !Shortcut::IsDown(Action::kResync),
+        "saving a zoom preset first cannot also refresh");
+  Bind("[shortcuts]\nresync='CTRL-SHIFT-F8'\n");
+  Hold({KeyCode::LeftControl, KeyCode::LeftShift, KeyCode::F8});
+  Check(Shortcut::IsDown(Action::kResync), "a custom refresh can explicitly require Shift");
+  Bind("[shortcuts]\n");
   Hold({KeyCode::LeftControl, KeyCode::LeftShift, KeyCode::F9});
   Check(!Shortcut::IsDown(Action::kResync) && Shortcut::IsDown(Action::kLogLevelDebug), "debug logging stays separate");
   Hold({});

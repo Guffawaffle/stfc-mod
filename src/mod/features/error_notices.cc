@@ -3,12 +3,14 @@
 #include "config.h"
 #include "error_notice_policy.h"
 #include "features/features.h"
+#include "frame.h"
 
 #include "game/error_notices.h"
 
 #include <il2cpp/hook.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <atomic>
 #include <format>
 #include <list>
@@ -51,6 +53,11 @@ std::atomic_bool         resync_result_ready{false};
 
 void TrackRefresh(il2cpp::Object* callbacks, RefreshSource source)
 {
+  // Native recovery still runs if the optional frame callback cannot deliver a notice.
+  if (!FrameDeliveryAvailable() || !std::ranges::any_of(FeatureInstallations(), [](const auto& feature) {
+        return feature.frame_ready && feature.name && std::string_view(feature.name) == kResyncCompletion.name;
+      }))
+    return;
   auto* receiver = error_notice::CompletionReceiver(callbacks);
   auto  weak     = il2cpp::GcHandle::Weak(receiver);
   if (!weak) {
@@ -137,11 +144,12 @@ bool InstallResyncCompletion()
   using error_notice::SyncCompletion;
   using Sync = void(error_notice::Ref*, int32_t, int32_t, Il2CppString*, int32_t);
   il2cpp::HookSet hooks("ResyncCompletion");
-  IL2CPP_STAGE(hooks, error_notice::SyncService::Class::Method<Sync>("Sync"), GameService_Sync_Hook);
-  IL2CPP_STAGE(hooks, SyncCompletion::Class::Method<void(int32_t)>("<ImmediateFullSync>b__0"),
-               ImmediateFullSync_Success_Hook);
-  IL2CPP_STAGE(hooks, SyncCompletion::Class::Method<void(GSError*)>("<ImmediateFullSync>b__1"),
-               ImmediateFullSync_Failure_Hook);
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(error_notice::SyncService::Class::Method<Sync>("Sync")),
+                  GameService_Sync_Hook);
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(SyncCompletion::Class::Method<void(int32_t)>("<ImmediateFullSync>b__0")),
+                  ImmediateFullSync_Success_Hook);
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(SyncCompletion::Class::Method<void(GSError*)>("<ImmediateFullSync>b__1")),
+                  ImmediateFullSync_Failure_Hook);
   return hooks.Commit();
 }
 
@@ -221,8 +229,8 @@ void ErrorDialogManager_AddError_Hook(auto original, error_notice::DialogManager
 bool InstallErrorNotices()
 {
   il2cpp::HookSet hooks("ErrorNotices");
-  IL2CPP_STAGE(hooks, error_notice::DialogManager::Class::Method<void(MessageBoxContext*)>("AddError"),
-               ErrorDialogManager_AddError_Hook);
+  const auto      method = error_notice::DialogManager::Class::Method<void(MessageBoxContext*)>("AddError");
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(method), ErrorDialogManager_AddError_Hook);
   return hooks.Commit();
 }
 
