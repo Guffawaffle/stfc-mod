@@ -2375,6 +2375,7 @@ void PlannedWarpBindingObservations()
 #include "discovery_tow_bindings_cases.h"
 #include "screen_actions_bindings_cases.h"
 #include "hotkey_order_bindings_cases.h"
+#include "error_notice_cases.h"
 #include "course_preview_bindings_cases.h"
 #include "instant_warp_bindings_cases.h"
 #include "camera_bindings_cases.h"
@@ -2602,6 +2603,10 @@ try {
   }
   if (argc == 2 && std::string_view(argv[1]) == "hotkey-screen-order") {
     HotkeyOrderNativeCases();
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "error-notices") {
+    ErrorNoticeCases();
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "keyboard-confirm-focus") {

@@ -168,6 +168,7 @@ Their defaults are `SHIFT-'`, `CTRL-'`, and `L`, with settings `show_alliance_he
 | --- | --- | --- |
 | Disable, enable mod hotkeys | `CTRL-ALT-MINUS`, `CTRL-ALT-=` | `set_hotkeys_disabled`, `set_hotkeys_enabled` |
 | Reload settings | `CTRL-SHIFT-F6` | `reload_settings` |
+| Refresh game state (60-second cooldown) | `CTRL-F5` | `resync` |
 | Restart the game | `F9` | `restart` |
 | Quit the game | `F10` | `quit` |
 | Log trace, debug, info | `CTRL-SHIFT-F7`, `CTRL-SHIFT-F9`, `CTRL-SHIFT-F8` | `log_trace`, `log_debug`, `log_info` |

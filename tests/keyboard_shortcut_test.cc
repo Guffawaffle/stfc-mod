@@ -71,6 +71,15 @@ int main()
   using unity::KeyCode;
   namespace fixture = keyboard_layout::fixture;
   fixture::Reset();
+  Bind("[shortcuts]\n");
+  Hold({KeyCode::LeftControl, KeyCode::F5});
+  Check(Shortcut::IsDown(Action::kResync) && !Shortcut::IsDown(Action::kZoomPreset5), "refresh keeps F5 zoom separate");
+  Hold({KeyCode::LeftControl, KeyCode::LeftShift, KeyCode::F9});
+  Check(!Shortcut::IsDown(Action::kResync) && Shortcut::IsDown(Action::kLogLevelDebug), "debug logging stays separate");
+  Hold({});
+  Check(!Shortcut::Owns(KeyCode::F9), "release the debug chord before testing a new F9 press");
+  Hold({KeyCode::F9});
+  Check(!Shortcut::IsDown(Action::kResync) && Shortcut::IsDown(Action::kRestart), "the restart binding stays separate");
   Bind("[shortcuts]\nshow_galaxy='A'\n");
   Hold({KeyCode::A});
   Check(Shortcut::IsDown(Action::kShowGalaxy), "physical mode keeps the existing chord identity");

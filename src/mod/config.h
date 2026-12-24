@@ -202,6 +202,7 @@ public:
     bool pinnedshiphooks            = true;
     bool queueaddressguardhooks     = true;
     bool revealconfirmhooks         = true;
+    bool errornoticehooks           = true;
     bool rewardtooltipprogresshooks = true;
     bool runtimeconfighooks         = true;
     bool shiptechindicatorhooks     = true;
@@ -461,6 +462,7 @@ public:
     bool forbidden_tech_ship_name           = true;
     bool auto_confirm_alliance_contribution = false;
     bool auto_confirm_reveal_ability        = false;
+    bool error_notices                      = true;
 
     int  extend_chest_purchase_max = 160;
     bool extend_donation_slider    = true;

@@ -225,6 +225,8 @@ inline constexpr auto ShortcutCatalog = std::to_array<ShortcutInfo>({
      "Reload the mod's settings from the configuration file."},
     {Action::kRestart, ShortcutGroup::Client, "Clear localization cache and reload",
      "Clear the game's cached text and reload the game."},
+    {Action::kResync, ShortcutGroup::Client, "Refresh game state",
+     "Ask the game server for fresh data without reloading. Wait 60 seconds between requests."},
     {Action::kQuit, ShortcutGroup::Client, "Force close client",
      "Close the game without asking. On Windows, pending settings saves have up to half a second to finish."},
     {Action::kFocusSearch, ShortcutGroup::Interface, "Focus search",
