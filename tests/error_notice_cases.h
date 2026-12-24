@@ -113,7 +113,7 @@ void ErrorNoticeCases()
               ++calls;
             }),
             T(void_class), {T(object_class)});
-  PrimeApp app{};
+  static PrimeApp app{};
   app.klass = &prime.klass;
   Require(Refresh(&app) && calls == 1, "the independent binding dispatches one native FullSync");
 
@@ -196,6 +196,8 @@ void ErrorNoticeCases()
   Require(Informational("course", 2) && !Informational("course", 1) && !Informational("course", 3)
               && !Informational("deployment", 2),
           "a recall for a ship that is not deployed matches only the verified course error");
+  Require(Informational("deployment", 4) && !Informational("deployment", 3) && !Informational("course", 4),
+          "ship missing from system is a deployment notice without broadening other recall errors");
   Require(Informational("mirror_universe", 4) && Informational("mirror_universe", 5) && Informational("course", 22)
               && Informational("course", 23) && Informational("deployment", 7) && Informational("armadas", 21)
               && Informational("alliance", 18),
@@ -216,6 +218,8 @@ void ErrorNoticeCases()
   auto&      method = AddMethod(owner, "OnSelectionCallback",
                                 reinterpret_cast<void*>(+[](Il2CppObject*, MessageBoxResult result, const MethodInfo*) {
                              Require(static_cast<int32_t>(result) == 2, "forward the context result unchanged");
+                             Require(resync_source == RefreshSource::Recovery && Refresh(&app),
+                                     "the original Confirm handler dispatches FullSync with recovery tracking");
                              ++recoveries;
                                 }),
                                 T(void_class), {T(int_class)});
@@ -226,9 +230,12 @@ void ErrorNoticeCases()
   action.delegate.method_ptr = method.methodPointer;
   Require(IsSyncCallback(&action.delegate), "the original single-cast game recovery is recognized");
   manual_refresh.next = Clock::now() + 3s;
-  Require(RunErrorRecovery(&action.delegate, static_cast<MessageBoxResult>(2)) && recoveries == 1 && calls == 1,
-          "an existing manual cooldown cannot swallow or double the original confirmation");
-  Require(manual_refresh.Remaining(Clock::now()) > 3 && RequestGameResync() == ResyncResult::CoolingDown && calls == 1,
+  const auto before   = calls;
+  Require(RunErrorRecovery(&action.delegate, static_cast<MessageBoxResult>(2)) && recoveries == 1 && calls == before + 1
+              && resync_source == RefreshSource::None,
+          "an existing manual cooldown still permits exactly one full sync from Confirm");
+  Require(manual_refresh.Remaining(Clock::now()) > 3 && RequestGameResync() == ResyncResult::CoolingDown
+              && calls == before + 1,
           "automatic recovery guards the independent callable against another request");
   method.virtualMethodPointer = nullptr;
   Require(!IsSyncCallback(&action.delegate), "reject an unavailable native invoke entry");

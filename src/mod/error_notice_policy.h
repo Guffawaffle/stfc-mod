@@ -16,8 +16,9 @@ constexpr bool Informational(std::string_view category, int32_t code)
     return code == 4 || code == 5;
   if (category == "course")
     return code == 2 || code == 22 || code == 23; // Ship not deployed or too late to cancel.
-  return (category == "deployment" && code == 7) || (category == "armadas" && code == 21)
-         || (category == "alliance" && code == 18);
+  if (category == "deployment")
+    return code == 4 || code == 7; // Ship missing from system or quick recall on cooldown.
+  return (category == "armadas" && code == 21) || (category == "alliance" && code == 18);
 }
 
 constexpr bool Navigation(std::string_view category, std::string_view title, std::string_view description)
