@@ -529,9 +529,14 @@ struct HudViewport {
 };
 
 struct TrackerPin {
-  HudViewport viewport{};
-  float       right = 0, bottom = 0, scale = 0;
+  HudViewport              viewport{};
+  float                    right = 0, bottom = 0, scale = 0;
   std::optional<HudBounds> bounds;
+
+  // The expanded drawer ends 14 HUD units inside the screen. A returning menu can
+  // catch it mid-slide. Keep that gutter for the tab, or a larger native inset.
+  static constexpr float DrawerRight(float observed, float scale)
+  { return std::min(observed, -14.f * scale); }
 
   constexpr bool Matches(const HudViewport& current) const
   { return scale > 0 && viewport == current; }

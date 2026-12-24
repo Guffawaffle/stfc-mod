@@ -216,7 +216,7 @@ public:
     const bool refresh  = now >= owners_.refresh || restyle || count_ != rows.size() || section != owners_.section;
     bool       layout   = !visible_ || restyle || limit != requested_ || timed_groups_ != view.timed_groups
                           || (IsCardStyle(style) && progress_ != progress);
-    bool advance = false;
+    bool       advance  = false;
     if (visible_ && !ReadControls(advance))
       return Retry(now);
     const size_t selected = advance ? page_.Next(count_) : page_.selected;
@@ -237,14 +237,15 @@ public:
     bool rebuild = restyle || !root_ || count_ != rows.size();
     if (refresh || changed) {
       if (section != owners_.section) {
-        owners_.pin = {};
+        owners_.pin     = {};
         owners_.section = section;
       }
       auto current = navigation_hud::FindAllianceDrawer();
       auto anchor  = navigation_hud::FindDrawerAnchor(current.Get<HudAllianceAndNewsViewController>());
       if (unity::Alive(anchor.parent.Get<unity::Transform>()))
         owners_.parent = std::move(anchor.parent);
-      if (auto* host = TrackerHost(current.Get<HudAllianceAndNewsViewController>()); host && host != owners_.host.Get()) {
+      if (auto* host = TrackerHost(current.Get<HudAllianceAndNewsViewController>());
+          host && host != owners_.host.Get()) {
         owners_.host = il2cpp::GcHandle::Strong(host);
         owners_.pin  = {};
         rebuild      = true;
@@ -260,7 +261,7 @@ public:
     if (!unity::Alive(owner) || !owner->activeInHierarchy())
       return Retry(now);
 
-    const auto box = host->rect();
+    const auto        box = host->rect();
     const HudViewport viewport{section, unity::Screen::width(), unity::Screen::height(), box.width, box.height};
     const auto bounds = targeting ? owners_.pin.ForTarget(viewport, keep_on_target) : MeasurePin(host, box, viewport);
     if (targeting && !bounds) {
@@ -865,7 +866,7 @@ private:
     if (section != int32_t(SectionID::Navigation_System) && section != int32_t(SectionID::Navigation_Galaxy))
       return false;
     auto* navigation = NavigationSectionManager::Instance();
-    auto* manager = unity::Alive(navigation) ? navigation->NavigationManager() : nullptr;
+    auto* manager    = unity::Alive(navigation) ? navigation->NavigationManager() : nullptr;
     if (!unity::Alive(manager))
       return false;
     const auto visible = manager->TryObjectViewerVisible();
@@ -875,7 +876,7 @@ private:
   // Stay on a scaled HUD canvas with its own input routing, outside the animated Claim contents.
   static unity::RectTransform* TrackerHost(HudAllianceAndNewsViewController* drawer)
   {
-    auto* strip = ScreenManager::RegisteredController<HudResources, HudResourcesContext>();
+    auto* strip  = ScreenManager::RegisteredController<HudResources, HudResourcesContext>();
     auto* canvas = CanvasController::Of(strip);
     if (!unity::Alive(canvas))
       canvas = CanvasController::Of(drawer);
@@ -885,7 +886,7 @@ private:
 
   std::optional<HudBounds> MeasurePin(unity::RectTransform* host, unity::Rect box, HudViewport viewport)
   {
-    auto& pin = owners_.pin;
+    auto& pin    = owners_.pin;
     auto* parent = owners_.parent.Get<unity::Transform>();
     auto* drawer = unity::Alive(parent) ? parent->As<unity::RectTransform>() : nullptr;
     if (!drawer)
@@ -893,10 +894,10 @@ private:
     // Pin the expanded drawer's bottom right once per viewport. Following it every frame
     // would slide the tracker off screen as the player closes Claim.
     if (!pin.Matches(viewport)) {
-      const auto rect = drawer->rect();
-      auto convert = [&](float x) -> std::optional<unity::Vector3> {
-        const auto world = drawer->TryCall<"TransformPoint", unity::Vector3(unity::Vector3)>(
-            unity::Vector3{x, rect.y, 0});
+      const auto rect    = drawer->rect();
+      auto       convert = [&](float x) -> std::optional<unity::Vector3> {
+        const auto world =
+            drawer->TryCall<"TransformPoint", unity::Vector3(unity::Vector3)>(unity::Vector3{x, rect.y, 0});
         if (!world)
           return {};
         const auto local = host->TryCall<"InverseTransformPoint", unity::Vector3(unity::Vector3)>(world.value);
@@ -908,13 +909,12 @@ private:
       const auto edge = convert(rect.x + rect.width);
       if (!left || !edge || !(rect.width > 0 && box.width > 0 && box.height > 0))
         return {};
-      const float scale = (edge->x - left->x) / rect.width;
-      const float right = edge->x - (box.x + box.width);
+      const float scale  = (edge->x - left->x) / rect.width;
+      const float right  = edge->x - (box.x + box.width);
       const float bottom = edge->y - (box.y + box.height);
       if (!(scale > 0) || !std::isfinite(scale) || !std::isfinite(right) || !std::isfinite(bottom))
         return {};
-      // A drawer already closed at login may be translated past the screen edge.
-      pin = {viewport, std::min(right, 0.f), bottom, scale, {}};
+      pin = {viewport, TrackerPin::DrawerRight(right, scale), bottom, scale, {}};
     }
     const auto measured = Measure(parent);
     if (measured && (measured->measured || !pin.bounds || !pin.bounds->measured))
@@ -983,7 +983,7 @@ private:
     auto* rect   = rect_.Get<unity::RectTransform>();
     if (!unity::Alive(parent) || !unity::Alive(root_.Get()) || !unity::Alive(rect) || rect->parent() != parent)
       return false;
-    const auto& pin = owners_.pin;
+    const auto&          pin = owners_.pin;
     const unity::Vector2 offset{pin.right - kDrawerInset * pin.scale, pin.bottom + bounds.top * pin.scale};
     if (layout || offset.x != offset_.x || offset.y != offset_.y || pin.scale != scale_) {
       float height;
@@ -999,7 +999,8 @@ private:
                      bounds.measured ? "commander" : "canvas", available_, height, shown, count_, requested_,
                      !next_                                ? "none"
                      : position_ == EventTrackerNext::kTop ? "top"
-                                                           : "bottom", offset.x, offset.y, scale_);
+                                                           : "bottom",
+                     offset.x, offset.y, scale_);
         last_height_ = height;
         last_budget_ = available_;
       }
@@ -1572,7 +1573,7 @@ private:
   struct Owners {
     il2cpp::GcHandle  parent, host, commander;
     TrackerPin        pin;
-    int32_t           section = 0;
+    int32_t           section   = 0;
     bool              targeting = false;
     Clock::time_point refresh{};
   } owners_;
