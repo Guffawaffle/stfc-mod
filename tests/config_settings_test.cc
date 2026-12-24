@@ -1266,7 +1266,7 @@ int main()
     auto* hide    = Find<BooleanSetting>(catalog, "ui.event_tracker_hide_completed");
     auto* task    = Find<BooleanSetting>(catalog, "ui.event_tracker_alliance_task");
     auto* keep    = Find<BooleanSetting>(catalog, "ui.event_tracker_keep_on_target");
-    Check(keep && !keep->default_value() && keep->metadata().timing == ApplyTiming::Live,
+    Check(keep && keep->default_value() == false && keep->metadata().timing == ApplyTiming::Live,
           "keeping the tracker visible when targeting is a live opt-in");
     Check(task && task->default_value() == false && task->metadata().timing == ApplyTiming::Live,
           "Alliance Tournament auto-follow is a live opt-in");
