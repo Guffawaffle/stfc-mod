@@ -210,7 +210,19 @@ static void CheckPhD()
   static_assert(IsCardStyle(phd) && IsGrouped(phd) && !IsCardStyle(EventTrackerStyle::kGrouped));
   static_assert(FitPage(phd, 3, 3, 230, 0, [](size_t i) { return i + 1; }).count == 2);
   static_assert(FitPage(EventTrackerStyle::kCards, 3, 3, 230, 0, [](size_t i) { return i + 1; }).count == 3);
+  constexpr auto classic = EventTrackerStyle::kPhDClassic;
+  static_assert(IsPhD(classic) && IsGrouped(classic) && IsCardStyle(classic));
+  static_assert(NextPosition(classic, EventTrackerNext::kBottom) == EventTrackerNext::kTop);
+  static_assert(ClockSpace(classic) == ClockSpace(phd));
+  static_assert(PhDColors(green).classic_elapsed == 0x13241e && FlagColors("SLB", classic).deep == 0x2bbca7);
   const auto pixels = PhDFramePixels(green);
+  const auto old    = PhDFramePixels(green, PhDFoot::Classic);
+  assert(!old[4 * 8 + 3] && pixels[4 * 8 + 3] == 255);
+  for (auto piece : {FoldArt::Header, FoldArt::HeaderNext}) {
+    const auto size   = FoldSize(piece);
+    const auto corner = 4 * ((size.height * 2 - 1) * size.width * 2 + 16) + 3;
+    assert(!FoldPixels(piece, green, true)[corner] && FoldPixels(piece, green)[corner] == 255);
+  }
   const auto panel  = PhDPanelPixels(green, true);
   constexpr auto picard = PhDColors(EventTrackerSkin::kPicard);
   static_assert(picard.background == PhDColors(green).background && picard.bar == 0x646b83
@@ -219,7 +231,7 @@ static void CheckPhD()
   for (auto skin : {EventTrackerSkin::kDefault, EventTrackerSkin::kMjHat, green, EventTrackerSkin::kPicard}) {
     const auto palette = PhDColors(skin);
     const auto frame   = PhDFramePixels(skin);
-    const auto solid   = PhDFramePixels(skin, true);
+    const auto solid   = PhDFramePixels(skin, PhDFoot::Filled);
     assert(solid[4 * (25 * kPhDWidth + 61) + 3] == 255 && solid[4 * (26 * kPhDWidth + 61) + 3] == 0);
     assert(solid[4 * kPhDFilledRunStart] == (palette.bar >> 16) && !solid[4 * (kPhDFilledRunStart + 1) + 3]);
     const auto art     = PhDPanelPixels(skin, true);
@@ -238,6 +250,13 @@ static void CheckPhD()
   for (bool wrap : {false, true}) {
     const auto row   = Arrange(phd, wrap, false, 0, true, kPipWidth, band);
     const auto plain = Arrange(phd, wrap, true, 0, false, kPipWidth, band);
+    auto       inset = row;
+    auto       label = ArrangeGroupTag(EventTrackerLabels::kStripe, phd, true).text;
+    InsetFilledHeading(inset, label);
+    assert(close(inset.title.y, 3 * kPhDScale) && inset.title.y == label.y);
+    assert(close(inset.count.y - row.count.y, inset.title.y) && inset.count.y == inset.points.y);
+    assert(inset.count.y + inset.count.height < plain.height && inset.height == row.height
+           && inset.timer.y == row.timer.y);
     const auto rail  = TypeRail(row, true, true, true, green, band, false, {}, phd);
     const auto split = TypeRail(plain, true, true, true, green, band, true, {}, phd);
     assert(tag.edge.x == 0 && rail.x == 0 && close(rail.y, 29 * kPhDScale));
@@ -583,7 +602,8 @@ static void CheckTrackerPages()
   const auto                        end   = [&](size_t i) { return ends[i]; };
   auto                              dense = FitPage(cards, 0, ends.size(), card_page, 4, end);
   assert(dense.first == 4 && dense.count == 3 && dense.capacity == 3);
-  for (const auto style : {Style::kSlim, Style::kCompact, Style::kDetailed, grouped, cards, Style::kPhD}) {
+  for (const auto style :
+       {Style::kSlim, Style::kCompact, Style::kDetailed, grouped, cards, Style::kPhD, Style::kPhDClassic}) {
     for (const auto position : {EventTrackerNext::kBottom, EventTrackerNext::kTop}) {
       for (const float scale : {.75f, 1.f, 1.25f, 1.5f, 2.f}) {
         for (const int pixels : {420, 690, 740, 960, 1440}) {
@@ -594,7 +614,7 @@ static void CheckTrackerPages()
             assert(p.first == first && p.count && p.count <= p.capacity);
             const auto space = Paging(style, p.count < ends.size(), position);
             assert(space.before + space.after
-                   == (style == Style::kPhD    ? kPhDHeaderSpace
+                   == (IsPhD(style)            ? kPhDHeaderSpace
                        : p.count < ends.size() ? kFooterHeight
                                                : 0));
             assert(NextPosition(style, position) == EventTrackerNext::kTop ? !space.after : !space.before);

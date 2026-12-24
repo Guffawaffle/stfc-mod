@@ -67,6 +67,10 @@ template <size_t N> struct TrackerArt {
         spdlog::warn("[EventTracker] Could not create the {}x{} background texture", width, height);
         return {};
       }
+      // A repeating texture can bleed the bright top edge onto the bottom at fractional HUD scales.
+      enum class TextureWrapMode : int32_t { Clamp = 1 };
+      if (!source->TryCall<"set_wrapMode">(TextureWrapMode::Clamp))
+        spdlog::warn("[EventTracker] Could not clamp the {}x{} texture edges", width, height);
     }
     std::array<unity::Sprite*, N> sprites{};
     for (size_t i = 0; i < N; ++i) {
@@ -108,9 +112,10 @@ event_tracker::Hud::PanelSprites event_tracker::Hud::PanelArtwork(bool border) c
 unity::Sprite* event_tracker::Hud::TabSprite(bool urgent) const
 {
   if (PhD()) {
-    static auto& frames = *new std::map<std::pair<EventTrackerSkin, bool>, TrackerArt<1>>;
-    return frames[{skin_, filled_}].Load(kPhDWidth, kPhDElbow, {{{0, 0, kPhDWidth, kPhDElbow}}},
-                                         [this] { return PhDFramePixels(skin_, filled_); })[0];
+    static auto& frames = *new std::map<std::pair<EventTrackerSkin, PhDFoot>, TrackerArt<1>>;
+    const auto   foot   = style_ == Style::kPhDClassic ? PhDFoot::Classic : filled_ ? PhDFoot::Filled : PhDFoot::Thin;
+    return frames[{skin_, foot}].Load(kPhDWidth, kPhDElbow, {{{0, 0, kPhDWidth, kPhDElbow}}},
+                                      [this, foot] { return PhDFramePixels(skin_, foot); })[0];
   }
   static auto& cache = *new std::map<std::tuple<EventTrackerStrip, bool, bool, bool>, TrackerArt<1>>;
   const auto   width = TabWidth(strip_);
@@ -125,11 +130,12 @@ unity::Sprite* event_tracker::Hud::TabSprite(bool urgent) const
 
 unity::Sprite* event_tracker::Hud::FoldSprite(FoldArt piece) const
 {
-  static auto& cache = *new std::map<std::pair<EventTrackerSkin, FoldArt>, TrackerArt<1>>;
-  auto&        art   = cache[{skin_, piece}];
+  static auto& cache   = *new std::map<std::tuple<EventTrackerSkin, FoldArt, bool>, TrackerArt<1>>;
+  const bool   classic = style_ == Style::kPhDClassic && (piece == FoldArt::Header || piece == FoldArt::HeaderNext);
+  auto&        art     = cache[{skin_, piece, classic}];
   const auto   size  = FoldSize(piece);
   return art.Load(2 * size.width, 2 * size.height, {{{0, 0, 2.f * size.width, 2.f * size.height}}},
-                  [this, piece] { return FoldPixels(piece, skin_); })[0];
+                  [this, piece, classic] { return FoldPixels(piece, skin_, classic); })[0];
 }
 
 unity::Sprite* event_tracker::Hud::MjHatSprite()

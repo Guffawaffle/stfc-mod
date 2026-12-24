@@ -258,11 +258,11 @@ int main()
               && draft.daily_progress == EventTrackerTaskProgress::kBar
               && draft.at_progress == EventTrackerTaskProgress::kBar,
           "Progress starts with a shared bar setting");
-    for (auto style : {EventTrackerStyle::kCards, EventTrackerStyle::kPhD}) {
+    for (auto style : {EventTrackerStyle::kCards, EventTrackerStyle::kPhD, EventTrackerStyle::kPhDClassic}) {
       auto sample  = draft;
       sample.style = style;
       sample.pips  = EventTrackerPips::kProportional;
-      Check(sample.ShowMilestoneWidths(), "Bar offers milestone widths in both card styles");
+      Check(sample.ShowMilestoneWidths(), "Bar offers milestone widths in each card style");
       sample.SetProgress(EventTrackerTaskProgress::kCount);
       const event_tracker::CardProgress counts{sample.pips, sample.daily_progress, sample.at_progress};
       Check(!sample.ShowMilestoneWidths() && counts.SharedMode() == EventTrackerTaskProgress::kCount
@@ -309,8 +309,12 @@ int main()
               && !controls.Navigate(draft, "MJ_Hat") && draft.skin == EventTrackerSkin::kGreen,
           "Escape dismisses only an open picker and hidden options cannot change the draft");
     Check(controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kPhD
+              && controls.Navigate(draft, "Layout") && controls.Navigate(draft, "Style")
+              && controls.Navigate(draft, "PhD Classic") && draft.style == EventTrackerStyle::kPhDClassic
+              && !TrackerControls::Visible(draft, Tab::Layout) && controls.tab == Tab::Progress
               && controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kCompact
-              && controls.Navigate(draft, "StylePrev") && draft.style == EventTrackerStyle::kPhD
+              && controls.Navigate(draft, "StylePrev") && draft.style == EventTrackerStyle::kPhDClassic
+              && controls.Navigate(draft, "StylePrev") && draft.style == EventTrackerStyle::kPhD && draft.phd_filled
               && controls.Navigate(draft, "StylePrev") && draft.style == EventTrackerStyle::kCards
               && controls.Navigate(draft, "Skin") && controls.Navigate(draft, "MJ_Hat")
               && draft.skin == EventTrackerSkin::kMjHat && draft.HasArtwork()

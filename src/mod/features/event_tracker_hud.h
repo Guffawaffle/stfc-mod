@@ -70,6 +70,21 @@ constexpr Palette Colors(EventTrackerSkin skin, EventTrackerStyle style)
     // Green palette. Keep bright green for deadlines and ready rewards, amber for passes and urgency.
     constexpr unity::Color green{0.094f, 0.961f, 0.384f, 1}, text{0.933f, 0.953f, 0.937f, 1};
     constexpr unity::Color sage{0.576f, 0.737f, 0.627f, 1}, amber{1, 0.761f, 0.4f, 1};
+    if (style == EventTrackerStyle::kPhDClassic)
+      return {.background  = {0.055f, 0.094f, 0.071f, .92f},
+              .border      = {0.27f, 0.627f, .388f, 1},
+              .divider     = TrackerRgb(0x93bc9f, .26f),
+              .badge       = {.122f, .153f, .133f, 1},
+              .next        = {.224f, .294f, .184f, 1},
+              .footer      = sage,
+              .description = sage,
+              .solo        = sage,
+              .alliance    = sage,
+              .other       = sage,
+              .count       = text,
+              .progress    = {.773f, .82f, .784f, 1},
+              .ready       = TrackerRgb(0x5fe08a),
+              .urgent      = amber};
     return {.background  = {0.055f, 0.094f, 0.071f, 0.96f},
             .border      = {0.275f, 0.459f, 0.337f, 1},
             .divider     = {0.275f, 0.459f, 0.337f, 0.49f},
@@ -125,15 +140,16 @@ struct GroupColors {
 };
 
 constexpr GroupColors GroupLabelColors(EventTrackerSkin skin, const Palette& palette, std::string_view type,
-                                       bool card = false)
+                                       EventTrackerStyle style = EventTrackerStyle::kCompact)
 {
+  const bool card     = IsPhD(style);
   const bool solo     = type == "SMS" || type == "TICKET" || type == "SLB" || type == "XSLB";
   const bool alliance = type == "AMS" || type == "ALB" || type == "XALB";
   if (skin == EventTrackerSkin::kGreen || (card && skin == EventTrackerSkin::kPicard)) {
     // Green event colors. Use lighter ink than the swatch outline for plain text and stripes.
     constexpr auto rgb = [](uint32_t value) { return TrackerRgb(value); };
     if (card) {
-      const auto flag = FlagColors(type);
+      const auto flag = FlagColors(type, style);
       return {rgb(flag.bright), rgb(flag.deep), rgb(flag.tint)};
     }
     if (type == "SLB" || type == "XSLB")
@@ -426,7 +442,7 @@ private:
   { return style_ == Style::kCards && skin_ == EventTrackerSkin::kGreen && strip_ == EventTrackerStrip::kBand; }
 
   bool PhD() const
-  { return style_ == Style::kPhD; }
+  { return IsPhD(style_); }
 
   float Width() const
   { return PhD() ? kPhDBody : kWidth; }
@@ -634,10 +650,14 @@ private:
                        style_ == Style::kDetailed ? " milestone" : "");
   }
 
+  // The first card attaches to the header. Only subsequent cards have a curved top.
+  bool HasCardTop(const Line& line) const
+  { return style_ == Style::kPhD && line.group.first && !line.group.divider && &line != lines_.data(); }
+
   bool WriteType(Line& line, std::string_view type) const
   {
     if (IsGrouped(style_)) {
-      const auto colors = GroupLabelColors(skin_, colors_, type, PhD());
+      const auto colors = GroupLabelColors(skin_, colors_, type, style_);
       auto*      rail   = line.rail_image.Get<unity::Image>();
       if (!unity::Alive(rail))
         return false;
@@ -661,9 +681,9 @@ private:
         auto       base   = colors.fill;
         if (stripe)
           base.a = PhD() ? .26f : .65f;
-        if (PhD()) {
-          // The first card hangs directly from the header. Clear rounded masks when a pooled row moves.
-          const bool top    = line.group.first && !line.group.divider && &line != lines_.data();
+        if (style_ == Style::kPhD) {
+          // Clear rounded masks when a pooled row moves.
+          const bool top    = HasCardTop(line);
           auto*      corner = top ? FoldSprite(filled_ ? FoldArt::FilledLabel : FoldArt::ThinEdge) : nullptr;
           auto*      face   = top ? FoldSprite(filled_ ? FoldArt::FilledLine : FoldArt::ThinLabel) : nullptr;
           edge->SetSprite(corner);
@@ -1054,15 +1074,17 @@ private:
       const auto  tall   = Arrange(style_, true, ready, target, line.group.timer, group_count, strip_);
       remaining -= single.height;
       const bool wrap      = line.wrap && offset + tall.height + remaining + paging.after + kPadding <= available_;
-      const auto cells     = wrap ? tall : single;
+      auto       cells     = wrap ? tall : single;
       const auto timer     = GreenBand() ? GreenBandLabel(cells.timer) : cells.timer;
-      const auto type      = IsGrouped(style_) ? ArrangeGroupTag(labels_, style_, filled_).text : cells.type;
+      auto       type      = IsGrouped(style_) ? ArrangeGroupTag(labels_, style_, filled_).text : cells.type;
+      if (filled_ && HasCardTop(line))
+        InsetFilledHeading(cells, type);
       auto*      object    = line.object.Get<unity::GameObject>();
       auto*      transform = unity::Alive(object) ? object->transform() : nullptr;
       auto*      row       = unity::Alive(transform) ? transform->As<unity::RectTransform>() : nullptr;
       const bool rank      = line.shown.placement && line.card.progress.count;
       const auto count     = rank ? LeaderboardRank(cells.count, style_, filled_) : cells.count;
-      if (PhD()) {
+      if (style_ == Style::kPhD) {
         auto* label = line.count.handle.Get<unity::TextMeshProUGUI>();
         if (!unity::Alive(label))
           return false;
@@ -1201,12 +1223,14 @@ private:
           return false;
         if (PhD()) {
           // If the frame sprite cannot load, leave the bar and timer readable.
+          const auto elapsed =
+              style_ == Style::kPhDClassic ? TrackerRgb(palette.classic_elapsed, .96f) : TrackerRgb(palette.edge, .15f);
           il2cpp::GcHandle frame;
           if (!Decoration(rect, "CountdownElbow", tab ? unity::Color{1, 1, 1, 1} : unity::Color{}, nullptr, {},
                           &line.card.rule, &frame)
               || !Decoration(rect, "TimeRemaining", TrackerRgb(palette.bar), nullptr, {}, &line.card.remaining)
               || !Decoration(rect, "TimeMarker", TrackerRgb(palette.accent), nullptr, {}, &line.card.marker)
-              || !Decoration(rect, "TimeElapsed", TrackerRgb(palette.edge, .15f), nullptr, {}, &line.card.used))
+              || !Decoration(rect, "TimeElapsed", elapsed, nullptr, {}, &line.card.used))
             return false;
           if (tab)
             frame.Get<unity::Image>()->SetSprite(tab);

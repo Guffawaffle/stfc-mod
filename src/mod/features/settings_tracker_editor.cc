@@ -482,7 +482,7 @@ bool SettingsTrackerEditor::OnCurrentTab(size_t index) const
 bool SettingsTrackerEditor::Enabled(size_t index) const
 {
   if (index >= kPosition)
-    return draft_->style != EventTrackerStyle::kPhD;
+    return !event_tracker::IsPhD(draft_->style);
   if (index < kStrip)
     return draft_->style == EventTrackerStyle::kGrouped || draft_->style == EventTrackerStyle::kCards;
   if (index < kRail)
@@ -635,13 +635,13 @@ std::string_view SettingsTrackerEditor::Hint() const
 {
   if (controls_.tab == TrackerTab::Layout && draft_->style == EventTrackerStyle::kPhD)
     return "Filled colors the whole type column.\nThin keeps a stripe beside each label.";
-  if (controls_.tab == TrackerTab::Pages && draft_->style == EventTrackerStyle::kPhD)
+  if (controls_.tab == TrackerTab::Pages && event_tracker::IsPhD(draft_->style))
     return "PhD keeps Next in the header.\nClick the arrow to fold the sample.";
   if (controls_.tab == TrackerTab::Pages)
     return draft_->rows ? "Sample scaled to your limit.\nFewer entries may fit on the HUD."
                         : "Auto fits the preview here and the\nspace above Fleet Commander in game.";
   if (controls_.tab != TrackerTab::Progress) {
-    if (draft_->style == EventTrackerStyle::kPhD)
+    if (event_tracker::IsPhD(draft_->style))
       return "The bar drains over the final 24 hours.";
     return "Apply to use this look on the HUD.";
   }

@@ -1126,13 +1126,13 @@ void RegisterConfigSettings(PageCatalog& catalog)
       Owner("EventTracker", true), Timing::Live,
       "Open Pages for Events per HUD page (ui.event_tracker_rows). Choose Auto to fit above Fleet Commander "
       "or set a maximum of 1–10. Next button position (ui.event_tracker_next_position) moves the range and Next "
-      "to the Top or Bottom. PhD always uses its top header. Click the arrow to fold the tracker. "
+      "to the Top or Bottom. Both PhD styles keep Next at the top. Click the arrow to fold the tracker. "
       "The tab shows the total across all pages. Click it to reopen the same page. "
       "In PhD, open Layout to choose a Thin or Filled event rail (ui.event_tracker_phd_filled). "
       "Choose Text, Badge or Stripe on Layout for Grouped "
       "and Cards. Cards offers Line or Band "
       "(ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "
-      "In Cards or PhD, open Progress and choose Bar or Count for all events "
+      "In Cards or either PhD style, open Progress and choose Bar or Count for all events "
       "(ui.event_tracker_daily_progress and ui.event_tracker_at_progress). "
       "Bar offers Equal milestone pips or Proportional pips scaled by cost (ui.event_tracker_pips). "
       "Count shows a fraction for milestones, Daily Goals and Alliance Tournament tasks. "
@@ -1200,6 +1200,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
     auto        value = tracker_labels.SelectionLabel(*observed.state.value);
     if (ui.event_tracker_style == EventTrackerStyle::kPhD)
       value = ui.event_tracker_phd_filled ? "PhD · Filled" : "PhD · Thin";
+    else if (ui.event_tracker_style == EventTrackerStyle::kPhDClassic)
+      value = "PhD Classic";
     return ActionSetting::Presentation{setting.label(), "Preview", std::move(value), true};
   };
   catalog.AddAction("community_mod.claims", appearance);
@@ -1212,12 +1214,14 @@ void RegisterConfigSettings(PageCatalog& catalog)
       },
       Owner("EventTracker", true), Timing::Live,
       "Compact shows progress and time on a second line. Detailed uses the Favors layout. Slim hides points. "
-      "Grouped, Cards and PhD show the earliest deadline first, with Season Pass tasks first in each group. "
+      "Grouped, Cards and both PhD styles show the earliest deadline first, with Season Pass tasks first in each "
+      "group. "
       "Cards offers a configurable countdown strip. The curved PhD bar drains over the last 24 hours. "
-      "For Cards and PhD, open Tracker appearance and choose Bar or Count under Progress for all events. "
+      "PhD Classic keeps the larger curves, narrow stripes and dark time bar. "
+      "For Cards and both PhD styles, open Tracker appearance and choose Bar or Count under Progress for all events. "
       "Bar shows up to six milestone segments. Count shows milestone and task fractions.",
-      {"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD"},
-      {"compact", "detailed", "slim", "grouped", "cards", "phd"}, tracker_off);
+      {"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD", "PhD Classic"},
+      {"compact", "detailed", "slim", "grouped", "cards", "phd", "phd_classic"}, tracker_off);
   auto& tracker_skin = Choice(
       catalog, "community_mod.claims", "ui", "event_tracker_skin", "Tracker skin",
       int(Defaults().ui.event_tracker_skin), [] { return int(Config::Get().ui.event_tracker_skin); },
@@ -1226,7 +1230,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
         return true;
       },
       Owner("EventTracker", true), Timing::Live,
-      "Choose Default, MJ_Hat, Green or Picard with any style. For the original PhD look, choose Cards and Green.",
+      "Choose Default, MJ_Hat, Green or Picard with any style. For the earlier curved tracker, choose PhD Classic and "
+      "Green.",
       {"Default", "MJ_Hat", "Green", "Picard"}, {"default", "mj_hat", "green", "picard"}, tracker_off);
   auto& tracker_artwork =
       Boolean(catalog, nullptr, "ui", "event_tracker_artwork", "Show skin artwork", ACCESS(ui, event_tracker_artwork),

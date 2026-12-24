@@ -174,9 +174,13 @@ constexpr Choice<DiplomacyIcons> kDiplomacyIcons[] = {
 };
 
 constexpr Choice<EventTrackerStyle> kEventTrackerStyle[] = {
-    {"compact", EventTrackerStyle::kCompact}, {"detailed", EventTrackerStyle::kDetailed},
-    {"slim", EventTrackerStyle::kSlim},       {"grouped", EventTrackerStyle::kGrouped},
-    {"cards", EventTrackerStyle::kCards},     {"phd", EventTrackerStyle::kPhD},
+    {"compact", EventTrackerStyle::kCompact},
+    {"detailed", EventTrackerStyle::kDetailed},
+    {"slim", EventTrackerStyle::kSlim},
+    {"grouped", EventTrackerStyle::kGrouped},
+    {"cards", EventTrackerStyle::kCards},
+    {"phd", EventTrackerStyle::kPhD},
+    {"phd_classic", EventTrackerStyle::kPhDClassic},
 };
 
 constexpr Choice<EventTrackerSkin> kEventTrackerSkin[] = {

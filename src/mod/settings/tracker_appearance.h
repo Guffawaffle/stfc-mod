@@ -65,15 +65,15 @@ struct TrackerControls {
   static constexpr auto tabs = std::to_array<std::string_view>({"Layout", "Progress", "Panel", "Pages"});
 
   static constexpr auto styles =
-      std::to_array<std::string_view>({"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD"});
+      std::to_array<std::string_view>({"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD", "PhD Classic"});
   static constexpr auto skins = std::to_array<std::string_view>({"Default", "MJ_Hat", "Green", "Picard"});
-  static_assert(styles.size() == size_t(EventTrackerStyle::kPhD) + 1);
+  static_assert(styles.size() == size_t(EventTrackerStyle::kPhDClassic) + 1);
   static_assert(skins.size() == size_t(EventTrackerSkin::kPicard) + 1);
 
   static constexpr bool Visible(const TrackerAppearance& draft, Tab page)
   {
     if (page == Tab::Layout)
-      return event_tracker::IsGrouped(draft.style);
+      return event_tracker::IsGrouped(draft.style) && draft.style != EventTrackerStyle::kPhDClassic;
     return page == Tab::Panel || page == Tab::Pages || event_tracker::IsCardStyle(draft.style);
   }
 

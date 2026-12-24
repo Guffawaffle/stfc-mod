@@ -164,22 +164,25 @@ inline void FoldTabPixel(uint8_t* pixel, float x, float y, const PhDPalette& col
     PhDPixel(pixel, colors.bar, colors.tab_edge, 2 * r - 1);
 }
 
-inline void FoldHeaderPixel(uint8_t* pixel, float x, float y, const PhDPalette& colors, bool paged)
+inline void FoldHeaderPixel(uint8_t* pixel, float x, float y, const PhDPalette& colors, bool paged, bool classic)
 {
+  const float outer = classic ? 25.f : 8.f;
+  const float inner = classic ? 10.f : 8.f;
+  const float cx = 62 + inner, cy = 25 + inner;
   if (x >= 395 && std::hypot(x - 395, y - 12.5f) <= 12.5f)
     PhDPixel(pixel, colors.accent, colors.accent, 0);
-  if (x >= 391 || (x < 8 && y < 8 && std::hypot(8 - x, 8 - y) > 8))
+  if (x >= 391 || (x < outer && y < outer && std::hypot(outer - x, outer - y) > outer))
     return;
   if (paged && x >= 311 && y < 25)
     PhDPixel(pixel, colors.timer, colors.timer, 0);
   else if ((y < 25 && (!paged || x < 307)) || (x < 62 && y < 41)
-           || (x < 70 && y < 33 && std::hypot(70 - x, 33 - y) >= 8))
+           || (x < cx && y < cy && std::hypot(cx - x, cy - y) >= inner))
     PhDPixel(pixel, colors.bar, colors.bar, 0);
   else
     PhDPixel(pixel, colors.background.back(), colors.background.back(), 0, .66f);
 }
 
-inline std::vector<uint8_t> FoldPixels(FoldArt piece, EventTrackerSkin skin)
+inline std::vector<uint8_t> FoldPixels(FoldArt piece, EventTrackerSkin skin, bool classic_header = false)
 {
   const auto           colors = PhDColors(skin);
   const auto           size   = FoldSize(piece);
@@ -213,7 +216,7 @@ inline std::vector<uint8_t> FoldPixels(FoldArt piece, EventTrackerSkin skin)
             PhDPixel(pixel, 0x050b06, 0x050b06, 0);
           break;
         default:
-          FoldHeaderPixel(pixel, x, y, colors, piece == FoldArt::HeaderNext);
+          FoldHeaderPixel(pixel, x, y, colors, piece == FoldArt::HeaderNext, classic_header);
           break;
       }
     }

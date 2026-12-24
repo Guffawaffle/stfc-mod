@@ -621,6 +621,7 @@ int main()
     check_style("Grouped", EventTrackerStyle::kGrouped, "grouped");
     check_style("Cards", EventTrackerStyle::kCards, "cards");
     check_style("PhD", EventTrackerStyle::kPhD, "phd");
+    check_style("PhD_Classic", EventTrackerStyle::kPhDClassic, "phd_classic");
     check_style("other", EventTrackerStyle::kCompact, "compact");
     const auto check_skin = [](const char* name, EventTrackerSkin expected, const char* canonical) {
       toml::table effective, reread;
@@ -1289,10 +1290,12 @@ int main()
               && !appearance->make_text_entry(),
           "the tracker preview owns the label and card settings and requires an enabled tracker");
     Check(soonest && hide && days && days->exact_editor, "all three HUD filters have settings controls");
-    Check(style && !style->multiple()
-              && style->labels() == std::vector<std::string>{"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD"}
-              && style->state().metadata().timing == ApplyTiming::Live,
-          "tracker styles are live single-choice options");
+    Check(
+        style && !style->multiple()
+            && style->labels()
+                   == std::vector<std::string>{"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD", "PhD Classic"}
+            && style->state().metadata().timing == ApplyTiming::Live,
+        "tracker styles are live single-choice options");
     Check(skin && !skin->multiple()
               && skin->labels() == std::vector<std::string>{"Default", "MJ_Hat", "Green", "Picard"}
               && skin->state().metadata().timing == ApplyTiming::Live,
@@ -1465,7 +1468,14 @@ int main()
                 && std::get<bool>(saved.at("ui.event_tracker_phd_filled"))
                 && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "picard",
             "PhD saves the rail independently from its palette");
-      draft                = appearance->make_text_entry();
+      draft                 = appearance->make_text_entry();
+      draft->tracker->style = EventTrackerStyle::kPhDClassic;
+      Check(draft->commit("") && appearance->Read(0).value == "PhD Classic"
+                && std::get<std::string>(saved.at("ui.event_tracker_style")) == "phd_classic"
+                && Config::Get().ui.event_tracker_phd_filled,
+            "Classic has its own style and preserves the other PhD rail");
+      draft                 = appearance->make_text_entry();
+      draft->tracker->style = EventTrackerStyle::kPhD;
       draft->tracker->skin = EventTrackerSkin::kGreen;
       Check(draft->commit("") && appearance->Read(0).value == "PhD · Filled"
                 && Config::Get().ui.event_tracker_style == EventTrackerStyle::kPhD,

@@ -1090,12 +1090,13 @@ event_tracker_alliance_task = false
 # "grouped" shares a countdown below each group. Adjacent rows of the same type share a label across countdowns.
 # "cards" shows one panel per shared deadline with a countdown strip below. Up to six milestones fill one segment at a time.
 # "phd" shows curved panels with a time bar that drains over the final 24 hours.
-# Grouped, Cards and PhD show the earliest deadline first and list Season Pass tasks (BP) first within each group.
+# "phd_classic" uses the earlier rounded header, narrow stripes and dark countdown.
+# Grouped, Cards and both PhD styles show the earliest deadline first and list Season Pass tasks (BP) first within each group.
 # These styles replace the English "Ticketed Event: " prefix on solo milestones with a TICKET label.
 # All styles show Ready to Claim in green.
 event_tracker_style = "compact"
 
-# Choose "default", "mj_hat", "green" or "picard" with any style. For the original PhD look use "cards" with "green".
+# Choose "default", "mj_hat", "green" or "picard" with any style. Choose "phd_classic" with "green" for the earlier curved tracker.
 # Old "phd" and "phdx" skins become "green". With "cards", they also switch the style to "phd".
 event_tracker_skin = "default"
 
@@ -1105,16 +1106,17 @@ event_tracker_skin = "default"
 event_tracker_labels = "text"
 
 # In PhD, fill the event type column with its color. False keeps a thin stripe beside the label.
+# PhD Classic always uses a stripe and leaves this preference unchanged.
 event_tracker_phd_filled = false
 
-# Cards and PhD show milestone segments in Bar mode. "equal" gives each segment the same width.
+# Cards and both PhD styles show milestone segments in Bar mode. "equal" gives each segment the same width.
 # "proportional" sizes each segment by cost. Missing or inconsistent costs, or a segment too narrow to read,
 # cause the tracker to use equal widths for that event.
 # Count remembers these widths. The legacy "fraction" value still shows numeric milestones.
 # Selecting Bar in the preview replaces "fraction" with "equal".
 event_tracker_pips = "equal"
 
-# In Cards and PhD, Tracker appearance > Preview > Progress sets both values together for all events.
+# In Cards and both PhD styles, Tracker appearance > Preview > Progress sets both values together for all events.
 # Set both to "bar" for progress bars or "count" for numeric milestones, tasks and leaderboard ranks.
 # If the values differ, Daily Goals and Alliance Tournament keep their own modes and leaderboards use "bar".
 event_tracker_daily_progress = "bar"
@@ -1141,7 +1143,7 @@ event_tracker_background_opacity = 100
 event_tracker_rows = 0
 
 # Show Next and the event range at the bottom or top when there are multiple pages.
-# PhD always uses the top header. This preference still applies to the other styles.
+# Both PhD styles use the top header. This preference still applies to the other styles.
 event_tracker_next_position = "bottom"
 
 # Show events ending soonest first. Ties keep follow order. Turn off to use follow order.
