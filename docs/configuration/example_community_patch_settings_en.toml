@@ -1095,15 +1095,17 @@ event_tracker_alliance_task = false
 # All styles show Ready to Claim in green.
 event_tracker_style = "compact"
 
-# Choose "default", "mj_hat" or "green" with any style. For the original PhD look use "cards" with "green".
+# Choose "default", "mj_hat", "green" or "picard" with any style. For the original PhD look use "cards" with "green".
 # Old "phd" and "phdx" skins become "green". With "cards", they also switch the style to "phd".
 event_tracker_skin = "default"
 
 # In Grouped and Cards, show event types as "text", a filled "badge" or a side "stripe".
-# PhD has fixed flags, corners and a curved countdown bar.
 # Your label, corner and strip choices still apply when switching back to Cards.
 # Try these choices in Mod Settings > Claims & Confirmations > Tracker appearance.
 event_tracker_labels = "text"
+
+# In PhD, fill the event type column with its color. False keeps a thin stripe beside the label.
+event_tracker_phd_filled = false
 
 # Cards and PhD show milestone segments in Bar mode. "equal" gives each segment the same width.
 # "proportional" sizes each segment by cost. Missing or inconsistent costs, or a segment too narrow to read,

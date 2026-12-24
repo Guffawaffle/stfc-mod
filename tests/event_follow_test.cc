@@ -47,8 +47,10 @@ static void CheckTrackerFold()
     const auto start = ArrangeFold(0, width, 500, 80);
     assert(start.clip.x == -80 && start.clip.height == 500 && start.tab_alpha == 0);
   }
-  for (auto skin : {EventTrackerSkin::kDefault, EventTrackerSkin::kMjHat, EventTrackerSkin::kGreen}) {
-    for (auto piece : {FoldArt::Panel, FoldArt::Tab, FoldArt::Header, FoldArt::HeaderNext, FoldArt::Chevron}) {
+  for (auto skin :
+       {EventTrackerSkin::kDefault, EventTrackerSkin::kMjHat, EventTrackerSkin::kGreen, EventTrackerSkin::kPicard}) {
+    for (auto piece : {FoldArt::Panel, FoldArt::Tab, FoldArt::Header, FoldArt::HeaderNext, FoldArt::Chevron,
+                       FoldArt::ThinEdge, FoldArt::ThinLabel, FoldArt::FilledLabel, FoldArt::FilledLine}) {
       const auto size   = FoldSize(piece);
       const auto pixels = FoldPixels(piece, skin);
       assert(pixels.size() == size_t(size.width * size.height * 16));
@@ -59,6 +61,12 @@ static void CheckTrackerFold()
         assert(at(0, 58, 3) == 0 && at(196, 58, 3) == 255 && at(196, 58, 0) == 0xde);
       if (piece == FoldArt::Tab)
         assert(at(30, 16, 0) == 0xb0 && at(30, 46, 0) == 0xee && at(0, 0, 3) == 0);
+      if (piece == FoldArt::ThinEdge || piece == FoldArt::FilledLabel)
+        assert(at(0, 0, 3) == 0 && at(0, 8, 3) == 255);
+      if (piece == FoldArt::ThinLabel)
+        assert(at(0, 0, 3) == 0 && at(4, 0, 3) == 255);
+      if (piece == FoldArt::FilledLine)
+        assert(at(0, 5, 3) && at(328, 1, 3) && !at(328, 2, 3));
       if (piece == FoldArt::Header || piece == FoldArt::HeaderNext) {
         const auto colors = PhDColors(skin);
         const auto bar    = piece == FoldArt::Header ? colors.bar : colors.timer;
@@ -204,9 +212,16 @@ static void CheckPhD()
   static_assert(FitPage(EventTrackerStyle::kCards, 3, 3, 230, 0, [](size_t i) { return i + 1; }).count == 3);
   const auto pixels = PhDFramePixels(green);
   const auto panel  = PhDPanelPixels(green, true);
-  for (auto skin : {EventTrackerSkin::kDefault, EventTrackerSkin::kMjHat, green}) {
+  constexpr auto picard = PhDColors(EventTrackerSkin::kPicard);
+  static_assert(picard.background == PhDColors(green).background && picard.bar == 0x646b83
+                && picard.accent == 0xe7442a);
+  static_assert(FlagColors("ALB").solid == FlagColors("XALB").solid && FlagColors("XSLB").solid == 0x175a50);
+  for (auto skin : {EventTrackerSkin::kDefault, EventTrackerSkin::kMjHat, green, EventTrackerSkin::kPicard}) {
     const auto palette = PhDColors(skin);
     const auto frame   = PhDFramePixels(skin);
+    const auto solid   = PhDFramePixels(skin, true);
+    assert(solid[4 * (25 * kPhDWidth + 61) + 3] == 255 && solid[4 * (26 * kPhDWidth + 61) + 3] == 0);
+    assert(solid[4 * kPhDFilledRunStart] == (palette.bar >> 16) && !solid[4 * (kPhDFilledRunStart + 1) + 3]);
     const auto art     = PhDPanelPixels(skin, true);
     assert((frame == pixels) == (skin == green) && (art == panel) == (skin == green));
     assert(frame[4 * kPhDRunStart] == (palette.bar >> 16));
@@ -234,6 +249,17 @@ static void CheckPhD()
     assert(close(row.height, row.timer.y + kPhDClock + kPhDGap));
     const auto full = ArrangePhDBand(row.timer, 86400);
     const auto half = ArrangePhDBand(row.timer, 43200);
+    const auto block  = ArrangeGroupTag(EventTrackerLabels::kStripe, phd, true);
+    const auto filled = TypeRail(row, true, true, true, green, band, false, {}, phd, true);
+    const auto run    = ArrangePhDBand(row.timer, 43200, true);
+    assert(close(filled.width, 62 * kPhDScale) && close(block.edge.height, filled.y));
+    assert(close(block.text.width + 7 * kPhDScale, row.title.x));
+    assert(close(filled.y + filled.height + 12 * kPhDScale, row.timer.y));
+    assert(close(run.remaining.x, 76 * kPhDScale) && run.time.x == half.time.x && run.time.width == half.time.width);
+    assert(close(run.used.width, run.remaining.width)
+           && close(run.used.x + run.used.width + 4 * kPhDScale, run.time.x));
+    const auto rank = LeaderboardRank(row.count, phd, true);
+    assert(close(rank.x + rank.width / 2, filled.width / 2));
     const auto last = ArrangePhDBand(row.timer, 1);
     assert(close(full.frame.y - rail.y - rail.height, 4 * kPhDScale));
     assert(close(full.time.x + full.time.width, kPhDBody));

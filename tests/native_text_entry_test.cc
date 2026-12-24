@@ -239,19 +239,21 @@ int main()
     event_tracker::ApplyCardDesign(draft.style, labels, strip, rounded);
     Check(labels == EventTrackerLabels::kText && strip == EventTrackerStrip::kLine && rounded,
           "Green uses the saved labels, countdown and corners");
-    Check(controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kPhD
-              && controls.tab == Tab::Progress,
-          "PhD moves from Layout to Progress");
+    Check(controls.Navigate(draft, "StyleNext") && draft.style == EventTrackerStyle::kPhD && controls.tab == Tab::Layout
+              && !draft.phd_filled,
+          "PhD opens Layout with the thin rail by default");
     event_tracker::ApplyCardDesign(draft.style, labels, strip, rounded);
     Check(labels == EventTrackerLabels::kStripe && strip == EventTrackerStrip::kBand && !rounded
               && draft.labels == EventTrackerLabels::kText && draft.strip == EventTrackerStrip::kLine && draft.rounded,
           "PhD keeps its fixed flags and band without overwriting Green");
-    Check(controls.Navigate(draft, "SkinNext") && draft.skin == EventTrackerSkin::kDefault
+    draft.phd_filled = true;
+    Check(controls.Navigate(draft, "SkinNext") && draft.skin == EventTrackerSkin::kPicard
+              && controls.Navigate(draft, "SkinNext") && draft.skin == EventTrackerSkin::kDefault
               && controls.Navigate(draft, "Skin") && controls.Navigate(draft, "MJ_Hat") && draft.HasArtwork()
-              && !TrackerControls::Visible(draft, Tab::Layout) && draft.style == EventTrackerStyle::kPhD
-              && controls.Navigate(draft, "SkinNext") && draft.skin == EventTrackerSkin::kGreen,
-          "PhD supports all three palettes without exposing Layout");
-    Check(controls.tab == Tab::Progress && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
+              && TrackerControls::Visible(draft, Tab::Layout) && draft.style == EventTrackerStyle::kPhD
+              && controls.Navigate(draft, "SkinNext") && draft.skin == EventTrackerSkin::kGreen && draft.phd_filled,
+          "changing palettes preserves the filled rail");
+    Check(controls.tab == Tab::Layout && controls.Navigate(draft, "Progress") && controls.tab == Tab::Progress
               && draft.SharedProgress() == EventTrackerTaskProgress::kBar
               && draft.daily_progress == EventTrackerTaskProgress::kBar
               && draft.at_progress == EventTrackerTaskProgress::kBar,

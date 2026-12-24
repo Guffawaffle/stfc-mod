@@ -556,7 +556,7 @@ namespace
 
   void BindAppearanceDefaults(ActionSetting& action, ChoiceSetting& labels, ChoiceSetting& pips, ChoiceSetting& strip,
                               BooleanSetting& rounded, ChoiceSetting& daily_progress, ChoiceSetting& at_progress,
-                              ValueSetting<int>& rows, ChoiceSetting& position)
+                              ValueSetting<int>& rows, ChoiceSetting& position, BooleanSetting& filled)
   {
     auto& tags           = labels.state();
     auto& widths         = pips.state();
@@ -569,15 +569,16 @@ namespace
       const auto types = PrepareReset(tags), bars = PrepareReset(widths);
       const auto timer = PrepareReset(line), corners = PrepareReset(rounded);
       const auto goals = PrepareReset(daily), tasks = PrepareReset(at);
-      const auto limit = PrepareReset(rows), placement = PrepareReset(next);
+      const auto limit = PrepareReset(rows), placement = PrepareReset(next), rail = PrepareReset(filled);
       return PreparedSettingAction{[=] {
                                      return types.current() && bars.current() && timer.current() && corners.current()
                                             && goals.current() && tasks.current() && limit.current()
-                                            && placement.current();
+                                            && placement.current() && rail.current();
                                    },
                                    [=] {
                                      return types.apply() && bars.apply() && timer.apply() && corners.apply()
-                                            && goals.apply() && tasks.apply() && limit.apply() && placement.apply();
+                                            && goals.apply() && tasks.apply() && limit.apply() && placement.apply()
+                                            && rail.apply();
                                    }};
     };
     action.reset = [prepare = action.prepare_reset] {
@@ -598,11 +599,13 @@ namespace
       retry(at);
       retry(rows);
       retry(next);
+      retry(filled);
     };
     action.save_status = [&] {
       SaveStatus result;
-      for (const auto status : {tags.save_status(), widths.save_status(), line.save_status(), rounded.save_status(),
-                                daily.save_status(), at.save_status(), rows.save_status(), next.save_status()}) {
+      for (const auto status :
+           {tags.save_status(), widths.save_status(), line.save_status(), rounded.save_status(), daily.save_status(),
+            at.save_status(), rows.save_status(), next.save_status(), filled.save_status()}) {
         if (NeedsAppearanceRetry(status.state))
           return status;
         if (status.state == SaveState::Pending || result.state == SaveState::None)
@@ -617,7 +620,8 @@ namespace
              + (*rounded.default_value() ? ", rounded corners" : ", square corners") + ", progress "
              + daily_progress.SelectionLabel(*daily.default_value()) + ", pages "
              + SettingNumberText(*rows.default_value(), rows.metadata()) + ", Next "
-             + position.SelectionLabel(*next.default_value());
+             + position.SelectionLabel(*next.default_value())
+             + (*filled.default_value() ? ", Filled rail" : ", Thin rail");
     };
   }
 
@@ -625,9 +629,9 @@ namespace
                              ValueSetting<int>& opacity, BooleanSetting& border, BooleanSetting& artwork,
                              ChoiceSetting& strip, BooleanSetting& rounded, ChoiceSetting& pips,
                              ChoiceSetting& daily_progress, ChoiceSetting& at_progress, ValueSetting<int>& rows,
-                             ChoiceSetting& position)
+                             ChoiceSetting& position, BooleanSetting& filled)
   {
-    BindAppearanceDefaults(action, labels, pips, strip, rounded, daily_progress, at_progress, rows, position);
+    BindAppearanceDefaults(action, labels, pips, strip, rounded, daily_progress, at_progress, rows, position, filled);
     action.make_text_entry = [&]() -> std::optional<TextEntryRequest> {
       if (!NativePreviewAvailable())
         return {};
@@ -636,13 +640,13 @@ namespace
       const AppearanceField<int>  layout{style.state()}, palette{skin.state()}, tags{labels.state()}, alpha{opacity};
       const AppearanceField<int>  timer{strip.state()}, widths{pips.state()};
       const AppearanceField<int>  daily{daily_progress.state()}, at{at_progress.state()};
-      const AppearanceField<bool> frame{border}, art{artwork}, corners{rounded};
+      const AppearanceField<bool> frame{border}, art{artwork}, corners{rounded}, rail{filled};
       const AppearanceField<int>  limit{rows}, next{position.state()};
       const auto                  current = [=] {
         return native::IsPageVisitCurrent(visit) && generation == Config::ActivationGeneration() && layout.Current()
                && palette.Current() && tags.Current() && alpha.Current() && frame.Current() && art.Current()
                && timer.Current() && corners.Current() && widths.Current() && daily.Current() && at.Current()
-               && limit.Current() && next.Current();
+               && limit.Current() && next.Current() && rail.Current();
       };
       if (!current())
         return {};
@@ -651,7 +655,7 @@ namespace
           static_cast<EventTrackerLabels>(tags.Value()), alpha.Value(), frame.Value(), art.Value(),
           static_cast<EventTrackerStrip>(timer.Value()), corners.Value(), static_cast<EventTrackerPips>(widths.Value()),
           static_cast<EventTrackerTaskProgress>(daily.Value()), static_cast<EventTrackerTaskProgress>(at.Value()),
-          limit.Value(), static_cast<EventTrackerNext>(next.Value()));
+          limit.Value(), static_cast<EventTrackerNext>(next.Value()), rail.Value());
       auto open = std::make_shared<bool>(true);
       return TextEntryRequest{
           .title = action.label,
@@ -671,7 +675,7 @@ namespace
                        && art.Apply(draft->artwork) && timer.Apply(int(draft->strip)) && corners.Apply(draft->rounded)
                        && widths.Apply(int(draft->pips)) && daily.Apply(int(draft->daily_progress))
                        && at.Apply(int(draft->at_progress)) && limit.Apply(draft->rows)
-                       && next.Apply(int(draft->next_position));
+                       && next.Apply(int(draft->next_position)) && rail.Apply(draft->phd_filled);
               },
           .cancel         = [open] { *open = false; },
           .native_dialog  = true,
@@ -1124,7 +1128,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "or set a maximum of 1–10. Next button position (ui.event_tracker_next_position) moves the range and Next "
       "to the Top or Bottom. PhD always uses its top header. Click the arrow to fold the tracker. "
       "The tab shows the total across all pages. Click it to reopen the same page. "
-      "PhD uses fixed flags and a curved countdown bar. Choose Text, Badge or Stripe on Layout for Grouped "
+      "In PhD, open Layout to choose a Thin or Filled event rail (ui.event_tracker_phd_filled). "
+      "Choose Text, Badge or Stripe on Layout for Grouped "
       "and Cards. Cards offers Line or Band "
       "(ui.event_tracker_strip) and Rounded or Square corners (ui.event_tracker_rounded). "
       "In Cards or PhD, open Progress and choose Bar or Count for all events "
@@ -1134,7 +1139,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "Both show ranks for solo leaderboards (SLB, XSLB) and alliance leaderboards (ALB, XALB). "
       "The gap to the leader uses "
       "the last known score for #1. Open the standings to check for changes. "
-      "Use default resets paging, labels, progress, strip and corners.",
+      "Use default resets paging, labels, progress, strip, corners and the PhD rail.",
       {"Text", "Badge", "Stripe"}, {"text", "badge", "stripe"}, tracker_off);
   auto& tracker_pips = Choice(
       catalog, nullptr, "ui", "event_tracker_pips", "Milestone pips", int(Defaults().ui.event_tracker_pips),
@@ -1172,6 +1177,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
   auto& tracker_rounded    = Boolean(catalog, nullptr, "ui", "event_tracker_rounded", "Rounded corners",
                                      ACCESS(ui, event_tracker_rounded), Owner("EventTracker", true), Timing::Live,
                                      "Turn off for square card corners.", {}, UnavailableReason::Retry, tracker_off);
+  auto& tracker_filled =
+      Boolean(catalog, nullptr, "ui", "event_tracker_phd_filled", "Filled PhD rail",
+              ACCESS(ui, event_tracker_phd_filled), Owner("EventTracker", true), Timing::Live,
+              "Fill the type column with the event color in PhD.", {}, UnavailableReason::Retry, tracker_off);
   auto& appearance         = *Keep<ActionSetting>();
   auto& labels             = tracker_labels.state();
   appearance.identity      = labels.id();
@@ -1190,7 +1199,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
     const auto& ui    = Config::Get().ui;
     auto        value = tracker_labels.SelectionLabel(*observed.state.value);
     if (ui.event_tracker_style == EventTrackerStyle::kPhD)
-      value = "PhD";
+      value = ui.event_tracker_phd_filled ? "PhD · Filled" : "PhD · Thin";
     return ActionSetting::Presentation{setting.label(), "Preview", std::move(value), true};
   };
   catalog.AddAction("community_mod.claims", appearance);
@@ -1217,8 +1226,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
         return true;
       },
       Owner("EventTracker", true), Timing::Live,
-      "Choose Default, MJ_Hat or Green with any style. For the original PhD look, choose Cards and Green.",
-      {"Default", "MJ_Hat", "Green"}, {"default", "mj_hat", "green"}, tracker_off);
+      "Choose Default, MJ_Hat, Green or Picard with any style. For the original PhD look, choose Cards and Green.",
+      {"Default", "MJ_Hat", "Green", "Picard"}, {"default", "mj_hat", "green", "picard"}, tracker_off);
   auto& tracker_artwork =
       Boolean(catalog, nullptr, "ui", "event_tracker_artwork", "Show skin artwork", ACCESS(ui, event_tracker_artwork),
               Owner("EventTracker", true), Timing::Live, "Turn off to keep the MJ_Hat colors without the portrait.", {},
@@ -1238,7 +1247,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       "%", 0, 100, 100, 1, {}, {}, "", 0, tracker_off);
   BindTrackerAppearance(appearance, tracker_style, tracker_skin, tracker_labels, tracker_opacity, tracker_border,
                         tracker_artwork, tracker_strip, tracker_rounded, tracker_pips, daily_progress, at_progress,
-                        tracker_rows, tracker_next);
+                        tracker_rows, tracker_next, tracker_filled);
   const auto tracker_sort_off = []() -> std::string_view {
     if (auto reason = tracker_off(); !reason.empty())
       return reason;

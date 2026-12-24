@@ -41,7 +41,8 @@ private:
   // Each tab owns a contiguous range. Within a row the choices follow their enum order.
   static constexpr size_t kStrip    = size_t(EventTrackerLabels::kStripe) + 1;
   static constexpr size_t kCorners  = kStrip + size_t(EventTrackerStrip::kBand) + 1;
-  static constexpr size_t kPips     = kCorners + 2;
+  static constexpr size_t kRail     = kCorners + 2;
+  static constexpr size_t kPips     = kRail + 2;
   static constexpr size_t kProgress = kPips + size_t(EventTrackerPips::kProportional) + 1;
   static constexpr size_t kBorder   = kProgress + size_t(EventTrackerTaskProgress::kCount) + 1;
   static constexpr size_t kArtwork  = kBorder + 1;
@@ -67,6 +68,7 @@ private:
   std::shared_ptr<mod_settings::TrackerAppearance> draft_;
   std::shared_ptr<event_tracker::Hud>              preview_;
   std::array<il2cpp::GcHandle, kButtons>           buttons_;
+  il2cpp::GcHandle                                 label_row_, rail_row_;
   il2cpp::GcHandle                                 sample_, font_, slider_, opacity_, status_, card_rows_, artwork_row_;
   il2cpp::GcHandle                                 rows_slider_, rows_label_, milestone_widths_, position_row_;
   bool                                             showing_error_ = false;

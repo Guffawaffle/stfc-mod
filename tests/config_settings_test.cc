@@ -586,10 +586,10 @@ int main()
               && normal->ui.event_tracker_daily_progress == EventTrackerTaskProgress::kBar
               && normal->ui.event_tracker_at_progress == EventTrackerTaskProgress::kBar
               && normal->ui.event_tracker_strip == EventTrackerStrip::kLine && normal->ui.event_tracker_rounded
-              && normal->ui.event_tracker_background_opacity == 100 && normal->ui.event_tracker_soonest_first
-              && normal->ui.event_tracker_days == 0 && normal->ui.event_tracker_hide_completed
-              && !normal->ui.event_tracker_alliance_task && !normal->ui.event_tracker_keep_on_target
-              && !normal->diagnostics.event_milestones
+              && !normal->ui.event_tracker_phd_filled && normal->ui.event_tracker_background_opacity == 100
+              && normal->ui.event_tracker_soonest_first && normal->ui.event_tracker_days == 0
+              && normal->ui.event_tracker_hide_completed && !normal->ui.event_tracker_alliance_task
+              && !normal->ui.event_tracker_keep_on_target && !normal->diagnostics.event_milestones
               && !normal->diagnostics.event_timers,
           "event progress and group summaries default on while following and logging require opt-in");
     const auto timers =
@@ -637,6 +637,7 @@ int main()
     check_skin("PhD", EventTrackerSkin::kGreen, "green");
     check_skin("phdx", EventTrackerSkin::kGreen, "green");
     check_skin("Green", EventTrackerSkin::kGreen, "green");
+    check_skin("Picard", EventTrackerSkin::kPicard, "picard");
     check_skin("quasel", EventTrackerSkin::kGreen, "green");
     check_skin("slim", EventTrackerSkin::kDefault, "default");
     for (const char* skin : {"phd", " PhDX "}) {
@@ -1292,7 +1293,8 @@ int main()
               && style->labels() == std::vector<std::string>{"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD"}
               && style->state().metadata().timing == ApplyTiming::Live,
           "tracker styles are live single-choice options");
-    Check(skin && !skin->multiple() && skin->labels() == std::vector<std::string>{"Default", "MJ_Hat", "Green"}
+    Check(skin && !skin->multiple()
+              && skin->labels() == std::vector<std::string>{"Default", "MJ_Hat", "Green", "Picard"}
               && skin->state().metadata().timing == ApplyTiming::Live,
           "tracker skins are live single-choice options");
     Check(artwork && artwork->default_value() && artwork->metadata().timing == ApplyTiming::Live,
@@ -1449,16 +1451,23 @@ int main()
       auto draft            = appearance->make_text_entry();
       draft->tracker->style = EventTrackerStyle::kPhD;
       draft->tracker->skin  = EventTrackerSkin::kMjHat;
-      Check(draft->commit("") && appearance->Read(0).value == "PhD"
+      Check(draft->commit("") && appearance->Read(0).value == "PhD · Thin"
                 && std::get<std::string>(saved.at("ui.event_tracker_style")) == "phd"
                 && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "mj_hat"
                 && Config::Get().ui.event_tracker_strip == EventTrackerStrip::kLine
                 && Config::Get().ui.event_tracker_labels == EventTrackerLabels::kText
                 && Config::Get().ui.event_tracker_rounded && Config::Get().ui.event_tracker_background_opacity == 37,
             "PhD saves independently with the player's normal Cards preferences intact");
+      draft                      = appearance->make_text_entry();
+      draft->tracker->phd_filled = true;
+      draft->tracker->skin       = EventTrackerSkin::kPicard;
+      Check(draft->commit("") && appearance->Read(0).value == "PhD · Filled"
+                && std::get<bool>(saved.at("ui.event_tracker_phd_filled"))
+                && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "picard",
+            "PhD saves the rail independently from its palette");
       draft                = appearance->make_text_entry();
       draft->tracker->skin = EventTrackerSkin::kGreen;
-      Check(draft->commit("") && appearance->Read(0).value == "PhD"
+      Check(draft->commit("") && appearance->Read(0).value == "PhD · Filled"
                 && Config::Get().ui.event_tracker_style == EventTrackerStyle::kPhD,
             "changing palettes preserves the PhD style");
       draft                 = appearance->make_text_entry();
@@ -1597,7 +1606,8 @@ int main()
                          false,
                          EventTrackerPips::kProportional};
       draft->tracker->SetProgress(EventTrackerTaskProgress::kCount);
-      Check(draft->commit("") && save_calls == preview_saves + 12
+      Check(draft->commit("") && save_calls == preview_saves + 13
+                && !std::get<bool>(saved.at("ui.event_tracker_phd_filled"))
                 && std::get<std::string>(saved.at("ui.event_tracker_style")) == "cards"
                 && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "mj_hat"
                 && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "badge"
@@ -1621,7 +1631,9 @@ int main()
       Check(draft->tracker->ShowMilestoneWidths() && draft->tracker->pips == EventTrackerPips::kProportional,
             "Bar recovers proportional segments after applying and reopening Count");
       *draft->tracker = original;
-      Check(draft->commit("") && save_calls == preview_saves + 23, "appearance edits round-trip all eleven settings");
+      Check(draft->commit("") && save_calls == preview_saves + 25
+                && std::get<bool>(saved.at("ui.event_tracker_phd_filled")),
+            "appearance edits round-trip all twelve changed settings");
       const auto restored_saves = save_calls;
       draft                     = appearance->make_text_entry();
       draft->tracker->opacity   = 85;
@@ -1698,12 +1710,13 @@ int main()
                 && Config::Get().ui.event_tracker_daily_progress == original.daily_progress
                 && Config::Get().ui.event_tracker_at_progress == original.at_progress
                 && Config::Get().ui.event_tracker_strip == original.strip && Config::Get().ui.event_tracker_rounded
-                && Config::Get().ui.event_tracker_rows == 0
+                && Config::Get().ui.event_tracker_rows == 0 && !Config::Get().ui.event_tracker_phd_filled
                 && Config::Get().ui.event_tracker_next_position == EventTrackerNext::kBottom,
-            "the preview row resets paging, labels, progress, strip and corners");
+            "the preview row resets paging, labels, progress, strip, rail and corners");
       const auto session_saves = save_calls;
       appearance->reset();
-      Check(save_calls == session_saves + 8 && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "line"
+      Check(save_calls == session_saves + 9 && !std::get<bool>(saved.at("ui.event_tracker_phd_filled"))
+                && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "line"
                 && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 0
                 && std::get<std::string>(saved.at("ui.event_tracker_next_position")) == "bottom"
                 && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "text"
@@ -2126,6 +2139,7 @@ int main()
             && appearance_hits.front()->page == "community_mod.claims",
         "tracker label preferences lead directly to the single appearance preview");
   for (const auto* term : {"ui.event_tracker_strip",
+                           "ui.event_tracker_phd_filled",
                            "ui.event_tracker_rounded",
                            "Square",
                            "Band",

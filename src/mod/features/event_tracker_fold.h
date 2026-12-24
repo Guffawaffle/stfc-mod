@@ -83,7 +83,7 @@ inline FoldFrame ArrangeFold(float amount, float width, float height, float extr
 }
 
 // Draw the fixed pieces once at double resolution. All text and the separate hit targets stay native.
-enum class FoldArt { Panel, Tab, Header, HeaderNext, Chevron };
+enum class FoldArt { Panel, Tab, Header, HeaderNext, Chevron, ThinEdge, ThinLabel, FilledLabel, FilledLine };
 
 struct ArtSize {
   int width, height;
@@ -98,12 +98,20 @@ constexpr ArtSize FoldSize(FoldArt piece)
       return {56, 97}; // includes the nine units of badge overhang
     case FoldArt::Chevron:
       return {10, 14};
+    case FoldArt::ThinEdge:
+      return {4, 25};
+    case FoldArt::ThinLabel:
+      return {58, 25};
+    case FoldArt::FilledLabel:
+      return {62, 25};
+    case FoldArt::FilledLine:
+      return {329, 10};
     default:
       return {408, 45};
   }
 }
 
-inline void FoldPanelPixel(uint8_t* pixel, float x, float y, const PhDPalette& colors, bool green)
+inline void FoldPanelPixel(uint8_t* pixel, float x, float y, const PhDPalette& colors)
 {
   constexpr PhDStop vertical[]   = {{0, 1},       {.11f, 1},    {.19f, .94f}, {.33f, .82f}, {.48f, .72f}, {.63f, .60f},
                                     {.70f, .50f}, {.78f, .33f}, {.85f, .16f}, {.93f, .06f}, {1, 0}};
@@ -124,10 +132,10 @@ inline void FoldPanelPixel(uint8_t* pixel, float x, float y, const PhDPalette& c
     PhDPixel(pixel, 0xdee7e8, 0xdee7e8, 0);
     return;
   }
-  PhDPixel(pixel, green ? 0x406c4f : colors.bar, colors.bar, 0, .82f * PhDFade(u, horizontal) * PhDFade(v, vertical));
+  PhDPixel(pixel, colors.panel, colors.panel, 0, .82f * PhDFade(u, horizontal) * PhDFade(v, vertical));
 }
 
-inline void FoldTabPixel(uint8_t* pixel, float x, float y, const PhDPalette& colors, bool green)
+inline void FoldTabPixel(uint8_t* pixel, float x, float y, const PhDPalette& colors)
 {
   const float badge = std::hypot(std::max(0.f, std::abs(x - 30) - 12), std::max(0.f, std::abs(y - 16) - 12));
   if (badge <= 4) {
@@ -153,19 +161,19 @@ inline void FoldTabPixel(uint8_t* pixel, float x, float y, const PhDPalette& col
   if (r < .5f)
     PhDPixel(pixel, colors.timer, colors.bar, 2 * r);
   else
-    PhDPixel(pixel, colors.bar, green ? 0x10231a : colors.elapsed, 2 * r - 1);
+    PhDPixel(pixel, colors.bar, colors.tab_edge, 2 * r - 1);
 }
 
 inline void FoldHeaderPixel(uint8_t* pixel, float x, float y, const PhDPalette& colors, bool paged)
 {
   if (x >= 395 && std::hypot(x - 395, y - 12.5f) <= 12.5f)
     PhDPixel(pixel, colors.accent, colors.accent, 0);
-  if (x >= 391 || (x < 25 && y < 25 && std::hypot(25 - x, 25 - y) > 25))
+  if (x >= 391 || (x < 8 && y < 8 && std::hypot(8 - x, 8 - y) > 8))
     return;
   if (paged && x >= 311 && y < 25)
     PhDPixel(pixel, colors.timer, colors.timer, 0);
   else if ((y < 25 && (!paged || x < 307)) || (x < 62 && y < 41)
-           || (x < 72 && y < 35 && std::hypot(72 - x, 35 - y) >= 10))
+           || (x < 70 && y < 33 && std::hypot(70 - x, 33 - y) >= 8))
     PhDPixel(pixel, colors.bar, colors.bar, 0);
   else
     PhDPixel(pixel, colors.background.back(), colors.background.back(), 0, .66f);
@@ -174,7 +182,6 @@ inline void FoldHeaderPixel(uint8_t* pixel, float x, float y, const PhDPalette& 
 inline std::vector<uint8_t> FoldPixels(FoldArt piece, EventTrackerSkin skin)
 {
   const auto           colors = PhDColors(skin);
-  const bool           green  = skin == EventTrackerSkin::kGreen;
   const auto           size   = FoldSize(piece);
   std::vector<uint8_t> pixels(size.width * size.height * 16);
   for (int j = 0; j < size.height * 2; ++j) {
@@ -183,10 +190,23 @@ inline std::vector<uint8_t> FoldPixels(FoldArt piece, EventTrackerSkin skin)
       const float x = (i + .5f) / 2, y = size.height - (j + .5f) / 2;
       switch (piece) {
         case FoldArt::Panel:
-          FoldPanelPixel(pixel, x, y, colors, green);
+          FoldPanelPixel(pixel, x, y, colors);
           break;
         case FoldArt::Tab:
-          FoldTabPixel(pixel, x, y, colors, green);
+          FoldTabPixel(pixel, x, y, colors);
+          break;
+        case FoldArt::ThinEdge:
+        case FoldArt::ThinLabel:
+        case FoldArt::FilledLabel: {
+          // White masks take their tint from the event type. Both thin pieces share one curve.
+          const float u = x + (piece == FoldArt::ThinLabel ? 4 : 0);
+          if (u >= 8 || y >= 8 || std::hypot(8 - u, 8 - y) <= 8)
+            PhDPixel(pixel, 0xffffff, 0xffffff, 0);
+          break;
+        }
+        case FoldArt::FilledLine:
+          if (y < 2 || (x < 8 && std::hypot(8 - x, 10 - y) >= 8))
+            PhDPixel(pixel, 0xffffff, 0xffffff, 0);
           break;
         case FoldArt::Chevron:
           if (std::abs(x + std::abs(y - 7) - 7.5f) < 2.1f)

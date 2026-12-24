@@ -26,6 +26,7 @@ struct TrackerAppearance {
 
   int32_t          rows          = 0;
   EventTrackerNext next_position = EventTrackerNext::kBottom;
+  bool             phd_filled    = false;
 
   // Auto fits the preview pane. A numeric limit illustrates a full page, scaled down if necessary.
   event_tracker::Page SamplePage(size_t total, float height, const event_tracker::Page& page, size_t last_limit,
@@ -65,14 +66,14 @@ struct TrackerControls {
 
   static constexpr auto styles =
       std::to_array<std::string_view>({"Compact", "Detailed", "Slim", "Grouped", "Cards", "PhD"});
-  static constexpr auto skins = std::to_array<std::string_view>({"Default", "MJ_Hat", "Green"});
+  static constexpr auto skins = std::to_array<std::string_view>({"Default", "MJ_Hat", "Green", "Picard"});
   static_assert(styles.size() == size_t(EventTrackerStyle::kPhD) + 1);
-  static_assert(skins.size() == size_t(EventTrackerSkin::kGreen) + 1);
+  static_assert(skins.size() == size_t(EventTrackerSkin::kPicard) + 1);
 
   static constexpr bool Visible(const TrackerAppearance& draft, Tab page)
   {
     if (page == Tab::Layout)
-      return draft.style == EventTrackerStyle::kGrouped || draft.style == EventTrackerStyle::kCards;
+      return event_tracker::IsGrouped(draft.style);
     return page == Tab::Panel || page == Tab::Pages || event_tracker::IsCardStyle(draft.style);
   }
 

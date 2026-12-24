@@ -181,7 +181,8 @@ constexpr Choice<EventTrackerStyle> kEventTrackerStyle[] = {
 
 constexpr Choice<EventTrackerSkin> kEventTrackerSkin[] = {
     {"default", EventTrackerSkin::kDefault}, {"mj_hat", EventTrackerSkin::kMjHat}, {"green", EventTrackerSkin::kGreen},
-    {"phd", EventTrackerSkin::kGreen},       {"phdx", EventTrackerSkin::kGreen},   {"quasel", EventTrackerSkin::kGreen},
+    {"picard", EventTrackerSkin::kPicard},   {"phd", EventTrackerSkin::kGreen},    {"phdx", EventTrackerSkin::kGreen},
+    {"quasel", EventTrackerSkin::kGreen},
 };
 
 // PhD used to be a skin. Its dedicated layout only applied to Cards.
@@ -1256,6 +1257,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Choose("ui", "event_tracker_at_progress", u.event_tracker_at_progress, kEventTrackerTaskProgress);
   r.Choose("ui", "event_tracker_strip", u.event_tracker_strip, kEventTrackerStrip);
   r.Read("ui", "event_tracker_rounded", u.event_tracker_rounded);
+  r.Read("ui", "event_tracker_phd_filled", u.event_tracker_phd_filled);
   r.Read("ui", "event_tracker_artwork", u.event_tracker_artwork);
   r.Read("ui", "event_tracker_border", u.event_tracker_border);
   r.ReadValid("ui", "event_tracker_background_opacity", u.event_tracker_background_opacity,

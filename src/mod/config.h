@@ -380,6 +380,7 @@ public:
     EventTrackerPips   event_tracker_pips               = EventTrackerPips::kEqual;
     EventTrackerStrip  event_tracker_strip              = EventTrackerStrip::kLine;
     bool               event_tracker_rounded            = true;
+    bool               event_tracker_phd_filled         = false;
     bool               event_tracker_artwork            = true;
     bool               event_tracker_border             = true;
     int32_t            event_tracker_background_opacity = 100;

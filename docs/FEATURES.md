@@ -115,7 +115,7 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Solo milestones with the English title prefix `Ticketed Event: ` share a **TICKET** label in place of
   that prefix. They still count as SMS in **Follow Events**.
   Under **Tracker style**, choose **PhD** for curved panels with a 24-hour time bar.
-  Under **Tracker skin**, choose **Default**, **MJ_Hat** (purple) or **Green** with any style.
+  Under **Tracker skin**, choose **Default**, **MJ_Hat** (purple), **Green** or **Picard** (slate and red) with any style.
   Older PhD and PhDX skins become **Green**. If you used either skin with **Cards**, your style becomes **PhD**.
   Choose **Cards** and **Green** for the original adjustable layout.
   Open **Tracker appearance → Preview** to try these combinations on sample events. Use the arrows beside
@@ -135,8 +135,10 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Existing TOML values still work. Set `ui.event_tracker_rows` to 0 for Auto and `ui.event_tracker_next_position`
   to `"bottom"` or `"top"` for the paging controls.
   The **PhD** bar stays full with 24 hours or more left.
-  During the last day, the orange marker moves left as time runs out. Events with the same deadline share one bar.
-  **PhD** opens on **Progress**. Use **Panel** to adjust opacity and the fading right border.
+  During the last day, the marker moves left as time runs out. Events with the same deadline share one bar.
+  In **PhD**, open **Layout** and choose **Thin** (default) for a stripe beside each type label or **Filled**
+  to color the whole type column. Both fit the same number of entries and work with every skin.
+  Use **Panel** to adjust opacity and the fading right border.
   **Grouped** and **Cards** offer **Text**, **Badge** or **Stripe** under **Layout**.
   Switching back to those styles restores your layout choices.
   In **Cards** and **PhD**, open **Progress** and choose **Bar** or **Count** for all events.

@@ -108,9 +108,9 @@ event_tracker::Hud::PanelSprites event_tracker::Hud::PanelArtwork(bool border) c
 unity::Sprite* event_tracker::Hud::TabSprite(bool urgent) const
 {
   if (PhD()) {
-    static auto& frames = *new std::map<EventTrackerSkin, TrackerArt<1>>;
-    return frames[skin_].Load(kPhDWidth, kPhDElbow, {{{0, 0, kPhDWidth, kPhDElbow}}},
-                              [this] { return PhDFramePixels(skin_); })[0];
+    static auto& frames = *new std::map<std::pair<EventTrackerSkin, bool>, TrackerArt<1>>;
+    return frames[{skin_, filled_}].Load(kPhDWidth, kPhDElbow, {{{0, 0, kPhDWidth, kPhDElbow}}},
+                                         [this] { return PhDFramePixels(skin_, filled_); })[0];
   }
   static auto& cache = *new std::map<std::tuple<EventTrackerStrip, bool, bool, bool>, TrackerArt<1>>;
   const auto   width = TabWidth(strip_);
@@ -2694,6 +2694,7 @@ void EventTrackerFrame()
   tracker.hud.Show(tracker.map, ui.event_tracker_rows, ui.event_tracker_next_position, ui.event_tracker_style,
                    ui.event_tracker_skin, ui.event_tracker_artwork, ui.event_tracker_background_opacity,
                    ui.event_tracker_border, ui.event_tracker_labels, ui.event_tracker_strip, ui.event_tracker_rounded,
+                   ui.event_tracker_phd_filled,
                    {ui.event_tracker_pips, ui.event_tracker_daily_progress, ui.event_tracker_at_progress},
                    ui.event_tracker_keep_on_target, tracker.foreground.section, observe);
   tracker.showing = true;

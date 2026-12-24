@@ -12,7 +12,7 @@
 #include <utility>
 
 enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards, kPhD };
-enum class EventTrackerSkin { kDefault, kMjHat, kGreen };
+enum class EventTrackerSkin { kDefault, kMjHat, kGreen, kPicard };
 enum class EventTrackerLabels { kText, kBadge, kStripe };
 enum class EventTrackerNext { kBottom, kTop };
 enum class EventTrackerStrip { kLine, kBand };
@@ -33,6 +33,7 @@ inline constexpr int32_t kGreenBandInset = (static_cast<int32_t>(kCardClock) - k
 // Anchor the body to the drawer's three tiles. Only the gap and cap extend into the arrow gutter.
 inline constexpr int     kPhDBody = 336, kPhDGlow = 84;
 inline constexpr int     kPhDWidth = 404, kPhDElbow = 34, kPhDRunStart = 28;
+inline constexpr int     kPhDFilledRunStart = 76;
 inline constexpr int64_t kPhDDay      = 24 * 60 * 60;
 inline constexpr float   kPhDScale    = kPhDBody / 391.f;
 inline constexpr float   kPhDOverhang = 13 * kPhDScale, kPhDGap = 9 * kPhDScale;
@@ -65,24 +66,24 @@ constexpr void ApplyCardDesign(EventTrackerStyle style, EventTrackerLabels& labe
 }
 
 struct PhDFlag {
-  uint32_t bright, deep, tint;
+  uint32_t bright, deep, tint, solid;
 };
 
 constexpr PhDFlag FlagColors(std::string_view type)
 {
   if (type == "SMS")
-    return {0x52defb, 0x2fa0d2, 0x38bdf8};
+    return {0x52defb, 0x2fa0d2, 0x38bdf8, 0x1c5c74};
   if (type == "DAILY")
-    return {0x9ae3ac, 0x579869, 0x36ca67};
+    return {0x9ae3ac, 0x579869, 0x36ca67, 0x31583e};
   if (type == "AMS" || type == "ALB" || type == "XALB")
-    return {0xcbb8ff, 0x8467d0, 0xa78bfa};
+    return {0xcbb8ff, 0x8467d0, 0xa78bfa, 0x483f73};
   if (event_leaderboard::IsBoard(type))
-    return {0x7debd9, 0x2bbca7, 0x2dd4bf};
+    return {0x7debd9, 0x259c8c, 0x2dd4bf, 0x175a50};
   if (type == "AT")
-    return {0xb4d8c0, 0x5f8a6d, 0x7fb391};
+    return {0xb4d8c0, 0x5f8a6d, 0x7fb391, 0x355140};
   if (type == "TICKET")
-    return {0x9fcbff, 0x4680cf, 0x60a5fa};
-  return {0xd9deda, 0x6c7775, 0xc5d1c8};
+    return {0x9fcbff, 0x4680cf, 0x60a5fa, 0x284c73};
+  return {0xd9deda, 0x6c7775, 0xc5d1c8, 0x3c4744};
 }
 
 constexpr float ClockSpace(EventTrackerStyle style)
@@ -116,10 +117,10 @@ constexpr PipProgress LeaderboardBar(const event_leaderboard::Placement& place)
 }
 
 // A bar occupies the count column. Keep the exact position just under the type tag on that row.
-constexpr Cell LeaderboardRank(Cell count, EventTrackerStyle style = EventTrackerStyle::kCards)
+constexpr Cell LeaderboardRank(Cell count, EventTrackerStyle style = EventTrackerStyle::kCards, bool filled = false)
 {
   if (style == EventTrackerStyle::kPhD)
-    return {5 * kPhDScale, std::max(count.y, 25 * kPhDScale), 56 * kPhDScale, count.height - 2};
+    return {(filled ? 3 : 5) * kPhDScale, std::max(count.y, 25 * kPhDScale), 56 * kPhDScale, count.height - 2};
   return {15, count.y + 2, kGroupTitleX - 20, count.height - 2};
 }
 
@@ -245,11 +246,11 @@ struct PhDBand {
 
 // All events sharing a deadline use the same final day, even if they started at different times.
 // Keep the elbow fixed. Only the straight run between it and the clock drains.
-constexpr PhDBand ArrangePhDBand(Cell clock, int64_t seconds)
+constexpr PhDBand ArrangePhDBand(Cell clock, int64_t seconds, bool filled = false)
 {
   if (!clock.height || seconds <= 0)
     return {};
-  constexpr float start = kPhDRunStart * kPhDScale;
+  const float     start = (filled ? kPhDFilledRunStart : kPhDRunStart) * kPhDScale;
   const float     span  = clock.x - 4 * kPhDScale - start;
   const float     mark  = seconds >= kPhDDay ? 0.f : span * .025f;
   const float     left  = (span - mark) * (float(std::min(seconds, kPhDDay)) / kPhDDay);
@@ -276,9 +277,15 @@ struct GroupTag {
   Cell edge, fill, text;
 };
 
-constexpr GroupTag ArrangeGroupTag(EventTrackerLabels labels, EventTrackerStyle style = EventTrackerStyle::kCards)
+constexpr GroupTag ArrangeGroupTag(EventTrackerLabels labels, EventTrackerStyle style = EventTrackerStyle::kCards,
+                                   bool filled = false)
 {
   if (style == EventTrackerStyle::kPhD) {
+    if (filled) {
+      // The solid heading owns the full label column. Its second image draws only the top of a new card.
+      constexpr Cell block{0, 0, 62 * kPhDScale, 25 * kPhDScale};
+      return {block, {block.width, 0, kPhDBody - block.width, 10 * kPhDScale}, block};
+    }
     constexpr Cell edge{0, 0, 4 * kPhDScale, 25 * kPhDScale}, flag{edge.width, 0, 58 * kPhDScale, edge.height};
     return {edge, flag, flag};
   }
@@ -301,15 +308,16 @@ struct GroupLines {
 constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false,
                         EventTrackerSkin  skin  = EventTrackerSkin::kDefault,
                         EventTrackerStrip strip = EventTrackerStrip::kLine, bool next_tag = false,
-                        std::string_view type = {}, EventTrackerStyle style = EventTrackerStyle::kCards)
+                        std::string_view type = {}, EventTrackerStyle style = EventTrackerStyle::kCards,
+                        bool filled = false)
 {
   if (first && last && !stripe)
     return {};
   if (stripe && style == EventTrackerStyle::kPhD) {
-    const auto  edge   = ArrangeGroupTag(EventTrackerLabels::kStripe, style).edge;
+    const auto  edge   = ArrangeGroupTag(EventTrackerLabels::kStripe, style, filled).edge;
     const float gap    = 4 * kPhDScale;
-    const float start  = first ? edge.height + gap : 0;
-    const float bottom = cells.timer.height ? cells.timer.y - 16 * kPhDScale : cells.height;
+    const float start  = first ? edge.height + (filled ? 0 : gap) : 0;
+    const float bottom = cells.timer.height ? cells.timer.y - (filled ? 8 : 16) * kPhDScale : cells.height;
     return {edge.x, start, edge.width, (last ? bottom - gap : cells.height) - start};
   }
   const bool  green_stripe = stripe && skin == EventTrackerSkin::kGreen;
