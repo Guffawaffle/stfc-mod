@@ -557,7 +557,7 @@ queueaddressguardhooks = true
 # Enable automatic confirmation of the Excelsior Decloaking Deflector when configured.
 revealconfirmhooks = true
 
-# Enable the brief error notices hook. Restart required after changing this switch.
+# Enable brief error notices and refresh result notifications. Restart required after changing this switch.
 errornoticehooks = true
 syncpatches = true
 

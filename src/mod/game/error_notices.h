@@ -13,6 +13,27 @@ namespace error_notice
 {
 using Ref = settings_binding::ReferenceObject;
 
+// Both delegates created by GameService.ImmediateFullSync share a fresh receiver.
+// Match that exact receiver rather than attributing the next server reply to a key press.
+struct SyncCompletion : il2cpp::Object {
+  using Class =
+      il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Services", "GameService/<>c__DisplayClass51_0">;
+};
+
+// Read fields on the runtime's closed CallbackContainer<int>, not on the closure.
+inline SyncCompletion* CompletionReceiver(il2cpp::Object* callbacks)
+{
+  if (!callbacks)
+    return nullptr;
+  using Delegate = settings_binding::ReferenceDelegate;
+  auto* success  = reinterpret_cast<Il2CppDelegate*>(callbacks->Field<"_onSuccess", Delegate*>());
+  auto* failure  = reinterpret_cast<Il2CppDelegate*>(callbacks->Field<"_onError", Delegate*>());
+  if (!success || !failure || !success->target || success->target != failure->target
+      || success->target->klass != SyncCompletion::Class::Raw())
+    return nullptr;
+  return static_cast<SyncCompletion*>(success->target);
+}
+
 struct Dispatcher : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.Networking.Core", "RequestDispatcher">;
 

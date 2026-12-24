@@ -220,7 +220,9 @@ constexpr const Feature* kFeatures[] = {
     // confirmations.cc
     &kForbiddenTechConfirm,
     &kRevealConfirm,
+    // error_notices.cc
     &kErrorNotices,
+    &kResyncCompletion,
     // cosmetics.cc
     &kNewCosmeticsFirst,
     // dock.cc

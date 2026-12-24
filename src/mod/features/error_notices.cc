@@ -9,12 +9,141 @@
 #include <il2cpp/hook.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <atomic>
 #include <format>
+#include <mutex>
+#include <utility>
+#include <vector>
 
 namespace
 {
 error_notice::RefreshGate manual_refresh;
 bool                      redirecting_error = false;
+
+// --- Native full-sync results ---
+
+enum class RefreshSource { None, Shortcut, Recovery };
+thread_local RefreshSource resync_source = RefreshSource::None;
+
+// FullSync calls GameService.Sync synchronously. Consume this marker once at dispatch,
+// before the original can reenter. Only the exact callback receiver survives that call.
+struct ResyncScope {
+  RefreshSource previous;
+  explicit ResyncScope(RefreshSource source)
+      : previous(std::exchange(resync_source, source))
+  {
+  }
+  ~ResyncScope()
+  { resync_source = previous; }
+};
+
+struct RefreshNotice {
+  il2cpp::GcHandle                receiver;
+  RefreshSource                   source;
+  error_notice::Clock::time_point started;
+  enum class Result { Waiting, Success, Failure } result = Result::Waiting;
+};
+
+std::mutex                 resync_mutex;
+std::vector<RefreshNotice> resync_notices;
+std::atomic_bool           resync_result_ready{false};
+
+void TrackRefresh(il2cpp::Object* callbacks, RefreshSource source)
+{
+  auto* receiver = error_notice::CompletionReceiver(callbacks);
+  auto  weak     = il2cpp::GcHandle::Weak(receiver);
+  if (!weak) {
+    spdlog::warn("[Resync] full refresh callback could not be identified");
+    return;
+  }
+  std::lock_guard lock(resync_mutex);
+  std::erase_if(resync_notices,
+                [](const auto& item) { return item.result == RefreshNotice::Result::Waiting && !item.receiver.Get(); });
+  resync_notices.push_back({std::move(weak), source, error_notice::Clock::now()});
+}
+
+void GameService_Sync_Hook(auto original, error_notice::SyncService* _this, il2cpp::Object* callbacks, int32_t level,
+                           int32_t timeout, Il2CppString* body, int32_t handling)
+{
+  constexpr int32_t kFull = 2;
+  if (level == kFull && resync_source != RefreshSource::None)
+    TrackRefresh(callbacks, std::exchange(resync_source, RefreshSource::None));
+  original(_this, callbacks, level, timeout, body, handling);
+}
+
+void FinishRefresh(error_notice::SyncCompletion* receiver, RefreshNotice::Result result)
+{
+  std::lock_guard lock(resync_mutex);
+  for (auto& item : resync_notices) {
+    if (item.result == RefreshNotice::Result::Waiting && item.receiver.Get() == receiver) {
+      item.result         = result;
+      resync_result_ready = true;
+      return;
+    }
+  }
+}
+
+void ImmediateFullSync_Success_Hook(auto original, error_notice::SyncCompletion* _this, int32_t value)
+{
+  original(_this, value); // Restores periodic sync and forwards the game's own callback.
+  FinishRefresh(_this, RefreshNotice::Result::Success);
+}
+
+void ImmediateFullSync_Failure_Hook(auto original, error_notice::SyncCompletion* _this, GSError* error)
+{
+  original(_this, error);
+  FinishRefresh(_this, RefreshNotice::Result::Failure);
+}
+
+void DeliverRefreshResult(auto show)
+{
+  // Never invoke Unity from a network callback or hold the lock during UI work.
+  if (!resync_result_ready.load())
+    return;
+  RefreshNotice notice{};
+  {
+    std::lock_guard lock(resync_mutex);
+    auto            completed = [](const auto& item) { return item.result != RefreshNotice::Result::Waiting; };
+    auto            found     = std::ranges::find_if(resync_notices, completed);
+    if (found == resync_notices.end())
+      return;
+    notice = std::move(*found);
+    resync_notices.erase(found);
+    resync_result_ready = std::ranges::any_of(resync_notices, completed);
+  }
+  const bool success   = notice.result == RefreshNotice::Result::Success;
+  const bool automatic = notice.source == RefreshSource::Recovery;
+  const auto elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(error_notice::Clock::now() - notice.started);
+  spdlog::info("[Resync] {} full refresh {} ({} ms)", automatic ? "recovery" : "shortcut",
+               success ? "succeeded" : "failed", elapsed.count());
+  if (!automatic || Config::Get().ui.error_notices)
+    show(success ? "Game refresh complete" : "Game refresh failed");
+}
+
+void ShowRefreshResult()
+{ DeliverRefreshResult(error_notice::UI::Status); }
+
+void ResetRefreshResults()
+{
+  std::lock_guard lock(resync_mutex);
+  resync_notices.clear();
+  resync_result_ready = false;
+}
+
+bool InstallResyncCompletion()
+{
+  using error_notice::SyncCompletion;
+  using Sync = void(error_notice::Ref*, int32_t, int32_t, Il2CppString*, int32_t);
+  il2cpp::HookSet hooks("ResyncCompletion");
+  IL2CPP_STAGE(hooks, error_notice::SyncService::Class::Method<Sync>("Sync"), GameService_Sync_Hook);
+  IL2CPP_STAGE(hooks, SyncCompletion::Class::Method<void(int32_t)>("<ImmediateFullSync>b__0"),
+               ImmediateFullSync_Success_Hook);
+  IL2CPP_STAGE(hooks, SyncCompletion::Class::Method<void(GSError*)>("<ImmediateFullSync>b__1"),
+               ImmediateFullSync_Failure_Hook);
+  return hooks.Commit();
+}
 
 // --- Error dialogs ---
 
@@ -26,6 +155,7 @@ bool RunErrorRecovery(Il2CppDelegate* callback, MessageBoxResult result)
   // to a prior key press. A second explicit FullSync here would duplicate the native request.
   manual_refresh.next = error_notice::Clock::now() + error_notice::RefreshGate::kCooldown;
   try {
+    ResyncScope scope(RefreshSource::Recovery);
     il2cpp::InvokeBound(callback, result);
     return true;
   } catch (...) {
@@ -98,7 +228,7 @@ bool InstallErrorNotices()
 
 // --- Manual refresh ---
 
-ResyncResult TryGameResync(std::string& busy_reason)
+ResyncResult TryGameResync(std::string& busy_reason, RefreshSource source)
 {
   using namespace error_notice;
   if (const auto remaining = manual_refresh.Remaining(Clock::now())) {
@@ -118,7 +248,8 @@ ResyncResult TryGameResync(std::string& busy_reason)
   }
   if (!manual_refresh.Reserve(Clock::now()))
     return ResyncResult::CoolingDown;
-  const bool requested = Refresh(app);
+  ResyncScope scope(source);
+  const bool  requested = Refresh(app);
   spdlog::info("[Resync] native full refresh {}", requested ? "requested" : "unavailable");
   return requested ? ResyncResult::Requested : ResyncResult::Unavailable;
 }
@@ -128,14 +259,14 @@ ResyncResult TryGameResync(std::string& busy_reason)
 ResyncResult RequestGameResync()
 {
   std::string reason;
-  return TryGameResync(reason);
+  return TryGameResync(reason, RefreshSource::None);
 }
 
 void GameResyncShortcut()
 {
   using namespace error_notice;
   std::string reason;
-  switch (TryGameResync(reason)) {
+  switch (TryGameResync(reason, RefreshSource::Shortcut)) {
     case ResyncResult::Requested:
       UI::Status("Game refresh requested");
       break;
@@ -152,3 +283,5 @@ void GameResyncShortcut()
 }
 
 const Feature kErrorNotices{"ErrorNotices", &Config::Patches::errornoticehooks, InstallErrorNotices};
+const Feature kResyncCompletion{"ResyncCompletion", &Config::Patches::errornoticehooks, InstallResyncCompletion,
+                                ShowRefreshResult,  InstallRequirement::kOptional,      ResetRefreshResults};

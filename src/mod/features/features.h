@@ -166,6 +166,7 @@ extern const Feature kRevealConfirm;
 
 // error_notices.cc
 extern const Feature kErrorNotices;
+extern const Feature kResyncCompletion;
 enum class ResyncResult { Requested, CoolingDown, Busy, Unavailable };
 // Game thread only. Requests one native refresh without emitting UI or retrying.
 ResyncResult RequestGameResync();

@@ -4,6 +4,101 @@
 
 namespace
 {
+void RefreshResultCases(FakeClass& service)
+{
+  using namespace error_notice;
+  auto& closure               = Define("", "<>c__DisplayClass51_0", IL2CPP_TYPE_CLASS, &object_class);
+  closure.klass.declaringType = &service.klass;
+  service.nested.push_back(&closure.klass);
+  SyncCompletion manual{}, recovery{}, unrelated{};
+  manual.klass = recovery.klass = unrelated.klass = &closure.klass;
+  struct Callbacks {
+    Il2CppObject    header;
+    Il2CppDelegate *success, *error;
+  };
+  auto& type = ValuesClass("Fixture.Resync", "Callbacks");
+  AddField(type, "_onSuccess", action_class, offsetof(Callbacks, success));
+  AddField(type, "_onError", action_class, offsetof(Callbacks, error));
+  Il2CppDelegate success{}, failure{};
+  Callbacks      callbacks{{&type.klass}, &success, &failure};
+  auto*          container = reinterpret_cast<il2cpp::Object*>(&callbacks.header);
+  const auto     roots     = warp_roots.size();
+  SyncService    game{};
+  game.klass = &service.klass;
+  int  sends = 0, completions = 0;
+  auto send = [&](int level) {
+    GameService_Sync_Hook(
+        [&](auto* owner, auto* passed, int actual, int timeout, auto* body, int handling) {
+          Require(owner == &game && passed == container && actual == level && timeout == 30 && !body && handling == 1,
+                  "the original dispatch receives the unmodified request");
+          ++sends;
+        },
+        &game, container, level, 30, nullptr, 1);
+  };
+  auto complete = [&](SyncCompletion* receiver) {
+    ImmediateFullSync_Success_Hook(
+        [&](auto* instance, int value) {
+          Require(receiver == instance && value == 42, "preserve original success callback arguments");
+          ++completions;
+        },
+        receiver, 42);
+  };
+  std::vector<std::string> messages;
+  auto deliver   = [&] { DeliverRefreshResult([&](std::string_view text) { messages.emplace_back(text); }); };
+  success.target = failure.target = &unrelated;
+  send(2);
+  {
+    ResyncScope active(RefreshSource::Shortcut);
+    send(1);
+    Require(resync_notices.empty(), "stock full and periodic syncs stay silent");
+    success.target = failure.target = &manual;
+    send(2);
+    send(2);
+    Require(resync_notices.size() == 1, "only the first full dispatch belongs to the key press");
+  }
+  {
+    ResyncScope active(RefreshSource::Recovery);
+    success.target = failure.target = &recovery;
+    send(2);
+  }
+  complete(&unrelated);
+  deliver();
+  Require(messages.empty() && resync_notices.size() == 2, "no result inferred from a different sync or a request");
+  GSError error{};
+  ImmediateFullSync_Failure_Hook(
+      [&](auto* receiver, auto* passed) {
+        Require(receiver == &recovery && passed == &error && !resync_result_ready.load(),
+                "native error handler runs first");
+        ++completions;
+      },
+      &recovery, &error);
+  complete(&manual);
+  complete(&manual);
+  deliver();
+  deliver();
+  deliver();
+  Require(messages == std::vector<std::string>{"Game refresh failed", "Game refresh complete"} && sends == 5
+              && completions == 4 && warp_roots.size() == roots,
+          "out-of-order results each produce one notice, duplicate callbacks still reach the game");
+  {
+    ResyncScope active(RefreshSource::Shortcut);
+    success.target = &manual;
+    failure.target = &unrelated;
+    send(2);
+    Require(resync_notices.empty(), "mismatched handler owners cannot claim a result");
+  }
+  {
+    ResyncScope active(RefreshSource::Shortcut);
+    success.target = failure.target = &manual;
+    send(2);
+    complete(&manual);
+    ResetRefreshResults();
+    complete(&manual);
+    deliver();
+    Require(messages.size() == 2 && warp_roots.size() == roots, "reload drops queued and late completions");
+  }
+}
+
 void ErrorNoticeCases()
 {
   using namespace std::chrono_literals;
@@ -84,6 +179,7 @@ void ErrorNoticeCases()
   sender.target = nullptr;
   Require(!game->Blocker().empty(), "unknown dispatcher state fails closed");
   nativeDispatcher = nullptr;
+  RefreshResultCases(service);
 
   const auto  start = Clock::time_point{123s};
   RefreshGate gate;
