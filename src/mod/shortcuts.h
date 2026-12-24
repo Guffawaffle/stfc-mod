@@ -75,7 +75,8 @@ bool Replace(Action action, std::span<const std::string> alternatives, std::uint
 // Undo may retain duplicates already present in an observed source list; it still validates every chord and epoch.
 bool Restore(Action action, const BindingSnapshot& previous, std::uint64_t expected_generation);
 // Potential simultaneous match, using the dispatcher's current qualified layout. Unavailable mapping is unknown.
-std::optional<bool> MayOverlap(const KeyChord& first, const KeyChord& second);
+std::optional<bool> MayOverlap(const KeyChord& first, const KeyChord& second, Action first_action = Action::kCount,
+                               Action second_action = Action::kCount);
 // Canonical token from the existing parser catalog; modifiers/unsupported keys have no standalone token.
 std::string KeyToken(unity::KeyCode key);
 

@@ -163,7 +163,7 @@ namespace
             const auto other = KeyChord::ParseExact(binding);
             if (!other)
               return false;
-            const auto overlaps = Shortcut::MayOverlap(*parsed, *other);
+            const auto overlaps = Shortcut::MayOverlap(*parsed, *other, editor.info.action, info.action);
             unknown |= !overlaps.has_value();
             return overlaps.value_or(false);
           }))

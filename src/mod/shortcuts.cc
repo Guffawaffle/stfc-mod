@@ -207,6 +207,9 @@ bool IsShiftModifier(const KeyChord::Modifier* modifier)
       modifier->keys, [](auto key) { return key == unity::KeyCode::LeftShift || key == unity::KeyCode::RightShift; });
 }
 
+bool RequiresShift(const KeyChord& chord, bool inferred_shift)
+{ return inferred_shift || std::ranges::any_of(chord.modifiers, IsShiftModifier); }
+
 template <bool (*KeyState)(unity::KeyCode), bool ExtraShift = false>
 bool Matches(Action action, bool allow_mouse = true,
              Shortcut::TextInputPolicy text_input = Shortcut::TextInputPolicy::SuppressKeyboard,
@@ -240,10 +243,10 @@ bool Matches(Action action, bool allow_mouse = true,
       if (!ModifiersHeld(chord))
         continue;
       // Shift stores zoom presets. Never refresh as a side effect unless the player bound Shift explicitly.
-      if (action == Action::kResync && !resolved.shift
+      if (action == Action::kResync
           && (unity::Key::ModifierHeld(unity::KeyCode::LeftShift)
               || unity::Key::ModifierHeld(unity::KeyCode::RightShift))
-          && std::ranges::none_of(chord.modifiers, IsShiftModifier))
+          && !RequiresShift(chord, resolved.shift))
         continue;
     }
     if (eligible && !eligible(resolved.key))
@@ -487,7 +490,7 @@ bool Replace(Action action, std::span<const std::string> alternatives, uint64_t 
 bool Restore(Action action, const BindingSnapshot& previous, uint64_t expected_generation)
 { return previous.generation != 0 && ReplaceAlternatives(action, previous.alternatives, expected_generation, true); }
 
-std::optional<bool> MayOverlap(const KeyChord& first, const KeyChord& second)
+std::optional<bool> MayOverlap(const KeyChord& first, const KeyChord& second, Action first_action, Action second_action)
 {
   if (first.key == unity::KeyCode::None || second.key == unity::KeyCode::None)
     return false;
@@ -497,16 +500,18 @@ std::optional<bool> MayOverlap(const KeyChord& first, const KeyChord& second)
     return {};
   if (a.key != b.key)
     return false;
-  // Modified chords accept additional modifiers. A bare chord admits none, except the Shift needed to type
-  // its printable character. This is the same restriction used by Matches, without polling/claiming keys.
-  const auto admits = [](const KeyChord& bare, bool inferred_shift, const KeyChord& other, bool other_shift) {
-    if (!bare.modifiers.empty())
-      return true;
+  // Mirror Matches without polling or claiming keys. Refresh rejects extra Shift, and a bare chord
+  // admits no modifiers except the Shift needed to type its printable character.
+  const auto admits = [](Action action, const KeyChord& chord, bool inferred_shift, const KeyChord& other,
+                         bool other_shift) {
+    if (!chord.modifiers.empty())
+      return action != Action::kResync || RequiresShift(chord, inferred_shift) || !RequiresShift(other, other_shift);
     if (!inferred_shift)
       return other.modifiers.empty() && !other_shift;
     return std::ranges::all_of(other.modifiers, IsShiftModifier);
   };
-  return admits(first, a.shift, second, b.shift) && admits(second, b.shift, first, a.shift);
+  return admits(first_action, first, a.shift, second, b.shift)
+         && admits(second_action, second, b.shift, first, a.shift);
 }
 
 Bindings Parse(const toml::table& config, toml::table& parsed, bool extended, bool experimental)

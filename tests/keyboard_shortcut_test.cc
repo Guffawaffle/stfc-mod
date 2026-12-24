@@ -74,6 +74,14 @@ int main()
   Bind("[shortcuts]\n");
   Hold({KeyCode::LeftControl, KeyCode::F5});
   Check(!Shortcut::IsDown(Action::kResync), "Ctrl+F5 is free by default");
+  const auto refresh    = KeyChord::Parse("CTRL-F5");
+  const auto store_zoom = KeyChord::Parse("SHIFT-F5");
+  Check(Shortcut::MayOverlap(refresh, store_zoom, Action::kResync, Action::kSetZoomPreset5) == false
+            && Shortcut::MayOverlap(store_zoom, refresh, Action::kSetZoomPreset5, Action::kResync) == false,
+        "editing either shortcut avoids a false extra-Shift conflict");
+  Check(Shortcut::MayOverlap(KeyChord::Parse("CTRL-SHIFT-F5"), store_zoom, Action::kResync, Action::kSetZoomPreset5)
+            == true,
+        "an explicit Shift refresh still conflicts with saving the preset");
   Hold({KeyCode::LeftAlt, KeyCode::F5});
   Check(Shortcut::IsDown(Action::kResync) && !Shortcut::IsDown(Action::kZoomPreset5), "refresh keeps F5 zoom separate");
   Hold({KeyCode::LeftAlt, KeyCode::LeftShift, KeyCode::F5});
