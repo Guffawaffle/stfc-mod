@@ -205,6 +205,29 @@ void LocalExports()
   auto      isolated = JournalDocument(42, "", legacy);
   Check(other.SaveBattle(42, *isolated, always) && isolated->at("inventory_chests").empty(),
         "a different profile cannot inherit chest observations");
+#if _WIN32
+  LocalFeed  reader(store.Generation(), reconfigured, other.root);
+  const auto held = other.BattlePath(42);
+  {
+    std::unique_ptr<FILE, decltype(&std::fclose)> locked(_wfsopen(held.c_str(), L"rb", _SH_DENYRW), &std::fclose);
+    Check(locked && !std::ifstream(held), "hold a real exclusive reader during indexing");
+    reader.UpdateBattles({}, always);
+  }
+  reader.UpdateBattles({{78, chest->SerializeAsString()}}, always);
+  Check(json::parse(std::ifstream(held)).at("inventory_chests").contains("78"),
+        "an unlocked journal receives its late chest without restarting");
+  reconfigured.battle_limit = 1;
+  LocalFeed pruning(store.Generation(), reconfigured, other.root);
+  pruning.UpdateBattles({}, always);
+  {
+    std::unique_ptr<FILE, decltype(&std::fclose)> locked(_wfsopen(held.c_str(), L"rb", _SH_DENYRW), &std::fclose);
+    auto                                          newer = JournalDocument(43, "", {{"id", 43}});
+    Check(locked && pruning.SaveBattle(43, *newer, always), "an exclusive reader cannot block new battle writes");
+  }
+  pruning.UpdateBattles({}, always);
+  Check(!std::filesystem::exists(held) && std::filesystem::exists(pruning.BattlePath(43)),
+        "pruning resumes after the oldest journal is unlocked");
+#endif
 
   // Use a fresh profile. A backfill and late chest updates need not be in battle order.
   const auto archive = temp / "retention";

@@ -74,14 +74,25 @@ namespace
   { return !Redirected(root) && !Redirected(root / "battles"); }
 
   // Require our envelope and both identities, even on a second read before replacing or pruning a file.
-  std::optional<json> ReadBattle(const fs::path& path, uint64_t id)
+  std::optional<json> ReadBattle(const fs::path& path, uint64_t id, bool* retry = nullptr)
   {
-    if (Redirected(path) || !fs::is_regular_file(path) || fs::file_size(path) > (128u << 20))
+    if (Redirected(path) || !fs::is_regular_file(path))
       return {};
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-      return {}; // A reader may hold a file exclusively. Never block other battles or delete an unverified file.
-    auto       doc = json::parse(in, nullptr, false);
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in || in.tellg() < 0) {
+      if (retry)
+        *retry = true;
+      return {};
+    }
+    if (in.tellg() > (128u << 20))
+      return {};
+    in.seekg(0);
+    auto doc = json::parse(in, nullptr, false);
+    if (in.bad()) {
+      if (retry)
+        *retry = true;
+      return {};
+    }
     const auto key = std::to_string(id);
     if (!doc.is_object() || doc["schema_version"] != 4 || doc["source"] != "server_journal"
         || (doc["journal_format"] != "pb-json-1" && doc["journal_format"] != "server-json")
@@ -145,6 +156,7 @@ bool LocalFeed::LoadBattles(const std::function<bool()>& current)
     return true;
   const auto folder = root / "battles";
   journals.clear();
+  deferred_reads.clear();
   if (fs::exists(folder)) {
     for (const auto& entry : fs::directory_iterator(folder)) {
       if (!current())
@@ -157,8 +169,11 @@ bool LocalFeed::LoadBattles(const std::function<bool()>& current)
       const auto [end, ec] = std::from_chars(first, first + name.size(), id);
       if (ec != std::errc{} || !id || end != first + name.size() || entry.path() != BattlePath(id))
         continue;
-      if (auto doc = ReadBattle(entry.path(), id))
+      bool retry = false;
+      if (auto doc = ReadBattle(entry.path(), id, &retry))
         journals.emplace(id, MissingChests(*doc, false));
+      else if (retry)
+        deferred_reads.push_back(id);
     }
   }
   loaded = true;
@@ -170,13 +185,16 @@ void LocalFeed::TrimBattles(const std::function<bool()>& current)
   while (journals.size() > static_cast<size_t>(options.battle_limit)) {
     if (!current() || !BattleFolder(root))
       return;
-    const auto id   = journals.begin()->first;
-    const auto file = BattlePath(id);
-    if (ReadBattle(file, id)) {
+    const auto id    = journals.begin()->first;
+    const auto file  = BattlePath(id);
+    bool       retry = false;
+    if (ReadBattle(file, id, &retry)) {
       if (!current())
         return;
       fs::remove(file);
     }
+    if (retry)
+      return; // Keep the oldest entry in the index until it can be verified.
     journals.erase(journals.begin());
   }
 }
@@ -225,8 +243,20 @@ void LocalFeed::UpdateBattles(const std::map<int64_t, std::string>& messages, co
       order.pop_front();
     }
   }
+  const bool retry_reads = loaded && !deferred_reads.empty();
   if (!LoadBattles(current))
     return;
+  // A reader may have opened a journal exclusively during startup. Revisit only those paths.
+  if (retry_reads) {
+    std::erase_if(deferred_reads, [&](uint64_t id) {
+      if (!current())
+        return false;
+      bool retry = false;
+      if (auto doc = ReadBattle(BattlePath(id), id, &retry))
+        journals.emplace(id, MissingChests(*doc, false));
+      return !retry;
+    });
+  }
   // Also applies a lower limit on startup or settings reload, even before the next battle.
   TrimBattles(current);
   if (chests.empty())

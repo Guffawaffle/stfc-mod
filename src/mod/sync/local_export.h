@@ -71,6 +71,7 @@ private:
   bool                        loaded = false;
   // Game journal IDs increase with battle time. Download order and file mtimes change on backfill and chest updates.
   std::map<uint64_t, std::vector<std::string>> journals;
+  std::vector<uint64_t>                        deferred_reads;
   bool                                         LoadBattles(const std::function<bool()>& current);
   void                                         TrimBattles(const std::function<bool()>& current);
   std::vector<std::string>                     MissingChests(json& document, bool attach) const;

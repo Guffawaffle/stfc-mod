@@ -14,6 +14,10 @@
 #include <stdexcept>
 #include <string>
 
+#if _WIN32
+#include <share.h>
+#endif
+
 struct CountedLogValue {
   int* formats;
 };
