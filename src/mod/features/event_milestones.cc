@@ -1878,6 +1878,9 @@ void ShowSectionFollow(MetaList* list, const ActiveSection& selected, const Sect
   follow_boxes.push_back({std::move(owner), std::move(control), TournamentViewTabs::Unavailable, item.id, item.start,
                           followed, enabled, false, SectionBinding{std::move(model), item.end}});
   root->SetActive(true);
+  if (Config::Get().diagnostics.event_milestones)
+    spdlog::info("[EventTracker] Boldly Go placed Follow day={} category={} checked={}", selected.section.day,
+                 selected.section.number, followed);
 }
 
 // Tabs can change without releasing the list. Only inspect the visible detail canvas, and read

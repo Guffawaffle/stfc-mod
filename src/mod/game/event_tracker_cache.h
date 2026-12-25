@@ -118,7 +118,7 @@ struct MetaTabContext : il2cpp::Object {
 };
 
 struct MetaTab : Widget<MetaTabContext> {
-  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventTabWidget">;
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents.Controllers", "MetaEventTabWidget">;
   il2cpp::Object* Label()
   {
     auto* button = Field<"_tabButton", GenericButtonWidget*>();
