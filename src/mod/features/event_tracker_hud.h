@@ -308,7 +308,19 @@ public:
 
     // Leave the row snapshot intact while the tab is closed. The first opening
     // frame must fit the current list before fading the content back in.
-    if (folded && !rebuild) {
+    const auto page = folded && !rebuild ? Page{}
+                                         : FitPage(style, limit, rows.size(), bounds->available, selected,
+                                                   [&](size_t i) { return rows[i].group_end; });
+    if (!page.count) {
+      if (rebuild || (!folded && !was_folded))
+        return WaitForSpace(now);
+      // The tab still fits, but a row with its own timer may be taller.
+      // Cancel an opening gesture rather than losing the control.
+      if (!folded) {
+        fold_ = {.collapsed = true};
+        if (!PaintFold(now))
+          return Retry(now);
+      }
       next_layout_ = now + kLayoutInterval;
       if (!WriteBadge(rows.size()) || !PlaceRoot(*bounds))
         return Retry(now);
@@ -317,10 +329,6 @@ public:
       visible_ = true;
       return;
     }
-    const auto page =
-        FitPage(style, limit, rows.size(), bounds->available, selected, [&](size_t i) { return rows[i].group_end; });
-    if (!page.count)
-      return WaitForSpace(now);
 
     if (rebuild) {
       // A different host or a new design invalidates the whole hierarchy.
@@ -1350,7 +1358,7 @@ private:
   {
     if (badge_count_ == count)
       return true;
-    if (!badge_.Write(std::to_string(count)))
+    if (!badge_.Write(std::to_string(count), {1, 1, 1, 1}))
       return false;
     badge_count_ = count;
     return true;

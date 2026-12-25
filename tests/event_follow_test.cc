@@ -597,6 +597,9 @@ static void CheckTrackerReuse()
     assert(!PlanPool(style, slots, 3, 3).paged);
     assert(PlanPool(style, slots, 9, 5).paged);
   }
+  // A tab fits here but opening a timed PhD page must wait for more space.
+  static_assert(kFoldHeight < 100);
+  static_assert(!FitPage(Style::kPhD, 0, 1, 100, 0, [](size_t) { return 1; }).count);
   // A retained last row cannot double as the Cards footer.
   constexpr auto cards = PlanPool(Style::kCards, 9, 8, 4);
   static_assert(cards.lines == 9 && cards.panels == 10 && cards.paged);
