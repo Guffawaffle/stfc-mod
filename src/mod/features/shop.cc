@@ -384,6 +384,42 @@ SpeedupPress PressRepairDetails(CanvasController* canvas, OneClickSpeedupUseCont
 SpeedupPress PressSpeedupPopup(bool mouse)
 { return PressShownSpeedup(nullptr, true, mouse); }
 
+RepairSurface InspectRepairSurface(FleetPlayerData* fleet, RepairJob* job)
+{
+  if (!fleet || !job || !InventoryPopupTrackingAvailable())
+    return RepairSurface::kBlocked;
+  const auto dialog = ScreenManager::TryGetTopCanvas(2, true);
+  if (!dialog)
+    return RepairSurface::kBlocked;
+
+  // A speedup list can stay open after manual token use. It must own the foreground
+  // and the same repair. Details and unrelated dialogs still require player input.
+  il2cpp::GcHandle shown;
+  for (auto* view : unity::Instances<InventoryUsePopupViewController>()) {
+    if (!unity::Alive(view) || !CanvasController::OnScreen(view))
+      continue;
+    if (shown)
+      return RepairSurface::kBlocked;
+    shown = il2cpp::GcHandle::Strong(view);
+    if (!shown)
+      return RepairSurface::kBlocked;
+  }
+  if (!shown)
+    return dialog.value ? RepairSurface::kBlocked : RepairSurface::kPanel;
+
+  auto* view = shown.Get<InventoryUsePopupViewController>();
+  if (!view)
+    return RepairSurface::kBlocked;
+  auto  context = il2cpp::GcHandle::Strong(view->Context());
+  auto* data    = context.Get<InventoryUsePopupContext>();
+  auto* canvas  = CanvasController::Of(view);
+  if (!data || !canvas || (dialog.value && dialog.value != canvas) || !ScreenManager::IsForegroundCanvas(view)
+      || !MatchesRepair(data, fleet, job) || canvas->Context() != data || view->Context() != data
+      || CanvasController::Of(view) != canvas)
+    return RepairSurface::kBlocked;
+  return RepairSurface::kPopup;
+}
+
 SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply, bool mouse)
 {
   bool dialog_visible = false;

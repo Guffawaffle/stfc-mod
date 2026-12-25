@@ -586,13 +586,18 @@ void AdvanceRepairShortcut(RepairShortcutClock::time_point now = RepairShortcutC
   if (!requested && !in_window)
     return;
   const auto arena = selected->TryIsInArena();
-  if (!arena || arena.value || PressRepairSpeedup(selected, false) != SpeedupPress::kAbsent)
+  if (!arena || arena.value)
     return;
 
   const bool free = in_window && job->OffersFreeFinish();
-  if (!requested
-      && (!free || !unity::Input::MouseButtonStateAvailable() || unity::Input::GetMouseButton(0)
+  if (!free && !requested)
+    return;
+  if (free
+      && (!unity::Input::MouseButtonStateAvailable() || unity::Input::GetMouseButton(0)
           || unity::Input::GetMouseButtonUp(0)))
+    return;
+  const auto surface = InspectRepairSurface(selected, job);
+  if (surface == RepairSurface::kBlocked || (!free && surface != RepairSurface::kPanel))
     return;
 
   // UI and quote reads can rebind a panel. Never transfer a free quote to another ship or job.
@@ -608,9 +613,11 @@ void AdvanceRepairShortcut(RepairShortcutClock::time_point now = RepairShortcutC
   if (free)
     free_repair_requests[id.value] = job_id.value;
   const auto result = manager->TryRequestRepairSpeedup(selected);
+  // Client 283 returns false even after forwarding the action. Only report the managed call.
   if (free)
-    spdlog::info("[FreeRepair] Selected repair at {}s, zero cost, finish requested (accepted={})",
-                 remaining.value.ticks / 10'000'000, result && result.value);
+    spdlog::info("[FreeRepair] Selected repair at {}s, zero cost, source={}, request call {}",
+                 remaining.value.ticks / 10'000'000, surface == RepairSurface::kPopup ? "popup" : "panel",
+                 result ? "returned" : "failed");
 }
 
 bool FleetReplaySourceMatches(const DeferredFleetPress& request, FleetPlayerData* fleet, PreScanTargetWidget* viewer)

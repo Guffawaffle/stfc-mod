@@ -437,7 +437,7 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
                      il2cpp::Object*, const MethodInfo*) {
     Require(fleet == instant_repair.context && type == ActionType::Repair, "request targets the selected repair");
     fleet_native_requests.push_back(flags);
-    return true;
+    return false; // Client 283 returns false even after forwarding this request to the job manager.
   };
   AddMethod(fleets, "get_Instance", reinterpret_cast<void*>(instance), T(fleets), {},
             METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
@@ -770,6 +770,67 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   poll_free();
   Require(fleet_native_requests == std::vector{confirmation, confirmation},
           "a new mouse-started repair on the same ship can finish without a shortcut");
+  fleet_native_requests.clear();
+
+  // Leave the use popup open while the price changes. No new key or mouse press is needed.
+  ++job_id;
+  ticks          = 282LL * 10'000'000;
+  owner_priority = 2;
+  first.context = visible_context = &data;
+  popup_target = popup_job = &job;
+  views                    = {&first.header};
+  amount                   = 1;
+  poll_free();
+  BeginRepairShortcut(fleet);
+  poll_free();
+  Require(fleet_native_requests.empty() && !pending_repair_shortcut,
+          "a paid popup stays manual even with a pending request to open speedups");
+  amount          = 0;
+  visible_context = &cost.header;
+  poll_free();
+  visible_context = &overlay;
+  poll_free();
+  visible_context = &data;
+  covered         = true;
+  poll_free();
+  covered              = false;
+  fleet_popup_tracking = false;
+  poll_free();
+  fleet_popup_tracking = true;
+  views.push_back(&second.header);
+  poll_free();
+  views.pop_back();
+  kind = static_cast<JobType>(11);
+  poll_free();
+  kind      = JobType::RepairFleet;
+  popup_job = &other;
+  poll_free();
+  popup_job    = &job;
+  popup_target = &other;
+  poll_free();
+  popup_target          = &job;
+  release_during_lookup = &first;
+  poll_free();
+  release_during_lookup = nullptr;
+  Require(!first.context && fleet_native_requests.empty() && presses == 5 && confirmations == 2,
+          "covered, ambiguous, untracked, unrelated or released popups cannot advance even a free repair");
+  first.context = &data;
+  poll_free();
+  poll_free();
+  Require(fleet_native_requests == std::vector{confirmation} && presses == 5 && confirmations == 2,
+          "the selected job finishes once with its popup still open, without pressing Smart or OK");
+  views.clear();
+  owner_priority = -2;
+  poll_free();
+  Require(fleet_native_requests.size() == 1, "closing the popup cannot request the same free finish again");
+  ++job_id;
+  owner_priority = 1;
+  views          = {&first.header};
+  popup_target   = &identity_fleet.header;
+  poll_free();
+  Require(fleet_native_requests == std::vector{confirmation, confirmation} && presses == 5 && confirmations == 2,
+          "a foreground fleet-targeted popup also allows Free for the selected job");
+  views.clear();
   fleet_native_requests.clear();
   fleet_native_down_keys.reset();
   owner_priority          = 2;

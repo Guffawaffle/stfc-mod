@@ -95,7 +95,8 @@ An empty or unavailable dock leaves the current ship selected.
 With a speedup popup open, press the primary action key or right-click its one-click speedup button.
 With **Repair shortcut uses speedups** (`[control].repair_speedups = true`), the selected ship finishes
 repairing automatically when less than five minutes remain and the game offers **Free**. This includes repairs
-started with the mouse. Switching ships moves the check to the newly selected ship. Close any open dialog first.
+started with the mouse. You can leave that repair’s speedup list open. Smart Speed-Up Details and other
+dialogs pause the automatic finish. Switching ships moves the check to the newly selected ship.
 The option is off by default.
 
 For a longer repair, press **Repair** (`R` by default) to open speedups. Press it again for **Smart Speed-Up**.
