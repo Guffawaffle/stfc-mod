@@ -52,7 +52,7 @@ struct InlineSettingHelp {
 struct NativeTextEntryState {
   SettingsTextEntrySurface                     surface;
   SettingsShortcutEditor                       shortcuts;
-  std::shared_ptr<SettingsTrackerEditor>        tracker;
+  std::shared_ptr<SettingsPreview>             preview;
   bool                                         dialogs_available = false, focus_pending = false;
   float                                        status_end = 0.f;
   TextEntrySession                             session;
@@ -287,7 +287,7 @@ void CleanupTextEntry()
     return;
   UnmountModDialog();
   state.shortcuts                = {};
-  state.tracker.reset();
+  state.preview.reset();
   state.focus_pending            = false;
   state.shortcut_refresh_pending = false;
   state.status_end               = 0.f;
@@ -311,7 +311,7 @@ void CleanupTextEntry()
 }
 void ShowEditorStatus(NativeTextEntryState& state, std::string_view message, bool valid)
 {
-  if (auto editor = state.tracker) {
+  if (auto editor = state.preview) {
     editor->Status(valid ? std::string_view{} : message);
     return;
   }
@@ -363,10 +363,15 @@ bool MountGameEditor(NativeTextEntryState& state, const TextEntryRequest& reques
     if (NativeTextEntry().capture == capture)
       DispatchEditorClick(id);
   };
-  if (request.tracker) {
+  if (request.Preview()) {
     box.block_backdrop = true;
-    state.tracker      = std::make_shared<SettingsTrackerEditor>();
-    state.tracker->Configure(box, request.tracker);
+    if (request.sync)
+      state.preview = ConfigureSyncEditor(box, request.sync);
+    else {
+      auto editor = std::make_shared<SettingsTrackerEditor>();
+      editor->Configure(box, request.tracker);
+      state.preview = std::move(editor);
+    }
   } else if (request.shortcut) {
     state.shortcuts.Configure(box);
     box.build = [&state](unity::Transform* body, il2cpp::Object* font) { return state.shortcuts.Build(body, font); };
@@ -405,7 +410,7 @@ bool MountEditor(NativeTextEntryState& state, il2cpp::Object* host, TextLocalize
       state.opening = false;
       return false;
     }
-    state.focus_pending = !request.read_only && !request.shortcut && !request.tracker;
+    state.focus_pending = !request.read_only && !request.shortcut && !request.Preview();
   } else {
     state.surface.BuildOverlay(host, label, request, state.click.method());
   }
@@ -427,9 +432,9 @@ void UseOverlay(NativeTextEntryState& state, const std::shared_ptr<PendingEditor
     CloseTextEntry();
     return;
   }
-  // The plain text overlay cannot edit a tracker. Leave the direct settings available.
-  if (pending->request.tracker) {
-    spdlog::warn("[NativeSettingsTextEntry] Tracker appearance preview unavailable");
+  // The plain text overlay cannot host a settings preview. Leave the direct settings available.
+  if (pending->request.Preview()) {
+    spdlog::warn("[NativeSettingsTextEntry] Settings preview unavailable");
     CloseTextEntry();
     return;
   }
@@ -456,7 +461,7 @@ void RememberPendingView(NativeTextEntryState& state, const std::shared_ptr<Pend
     if (state.pending == pending && !state.popup.view)
       state.popup.view = std::move(view);
   }
-  if (state.pending == pending && pending->request.tracker && state.popup.view
+  if (state.pending == pending && pending->request.Preview() && state.popup.view
       && !ShieldPendingModDialog(state.popup.view.Get<dialog::View>(), context))
     CloseTextEntry();
 }
@@ -570,7 +575,7 @@ void DispatchEditorClick(std::string_view id, size_t overlay_button)
     }
     if (!unity::Application::isFocused())
       return;
-    if (auto editor = state.tracker; editor && id != "Cancel") {
+    if (auto editor = state.preview; editor && id != "Cancel") {
       if (!editor->ReadControls() || (id != "Save" && !editor->Click(id))) {
         CloseTextEntry();
         return;
@@ -632,9 +637,9 @@ void NativeTextEntryFrame()
     const auto session      = state.session_token;
     const auto shortcut     = state.session.Request()->shortcut;
     const bool keep_on_blur = KeepTextEntryOnBlur(*state.session.Request(), TextEntryStage::Active);
-    const bool tracker      = state.session.Request()->tracker != nullptr;
+    const bool preview      = state.session.Request()->Preview();
     const bool focused      = unity::Application::isFocused();
-    if (tracker) {
+    if (preview) {
       const bool blocked = !focused || !Shortcut::CaptureReady(state.capture);
       const bool ok      = PauseModDialogPointer(blocked);
       if (!state.session.Current(session))
@@ -688,12 +693,12 @@ void NativeTextEntryFrame()
       return; // Enter is a bindable key. Saving always requires a click.
     }
     if (escape) {
-      if (auto editor = state.tracker; editor && editor->DismissPicker())
+      if (auto editor = state.preview; editor && editor->DismissPicker())
         return;
       CloseTextEntry();
       return;
     }
-    if (auto editor = state.tracker) {
+    if (auto editor = state.preview) {
       if (!editor->ReadControls())
         CloseTextEntry();
       return;
@@ -782,8 +787,8 @@ bool OpenSettingsEditor(TextEntryRequest request, il2cpp::Object* widget, TextLo
   state.visit               = visit;
   state.reload_invalidated  = false;
   state.native_requested    = request.native_dialog;
-  state.editor_generation = request.shortcut || request.tracker ? std::optional{Config::ActivationGeneration()}
-                                                               : std::nullopt;
+  state.editor_generation =
+      request.shortcut || request.Preview() ? std::optional{Config::ActivationGeneration()} : std::nullopt;
   try {
     if (!EditorPageInteractive(state)) {
       CloseTextEntry();
@@ -817,7 +822,7 @@ bool OpenSettingsEditor(TextEntryRequest request, il2cpp::Object* widget, TextLo
         unity::Destroy(context.Get<MessageBoxContext>());
       }
     }
-    if (!request.tracker && EditorPageInteractive(state) && EditorOverlayAllowed(state)
+    if (!request.Preview() && EditorPageInteractive(state) && EditorOverlayAllowed(state)
         && MountEditor(state, host.Get<il2cpp::Object>(), label.Get<TextLocalizer>(), request))
       return true;
   } catch (...) {

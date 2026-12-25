@@ -6,6 +6,7 @@
 // HTTP request mid-flight. The shared state is leaked so they never see it destroyed.
 
 #include "sync/sync.h"
+#include "sync/account_store.h"
 #include "sync/input_queue.h"
 #include "sync/local_export.h"
 
@@ -305,6 +306,7 @@ namespace
           auto id  = il2cpp::ToUtf8(session_id);
           {
             std::scoped_lock lock(state.mutex);
+            state.confirmed_account.store(0);
             state.records.Reset();
             state.local.reset();
             state.pending_chests.clear();
@@ -408,6 +410,7 @@ namespace
     std::set<std::string> removed;
     bool                  read_only = false;
     AckedByTarget         stored;
+    AckedByTarget         parked; // Protected by state.mutex. Never perform I/O on a login.
     Clock::time_point     saved_at{};
     std::chrono::seconds  wait{1};
   };
@@ -473,11 +476,21 @@ void Publish(Stream stream, RecordSet records, uint64_t generation, Update mode)
   auto& state = State();
   {
     std::scoped_lock lock(state.mutex);
-    if (!OrdinarySessionOpen(generation) || !state.records.Apply(stream, std::move(records), mode))
+    if (!OrdinarySessionOpen(generation))
       return;
-    // Do not wait for the next frame to revoke a folder if the local identity becomes ambiguous.
-    if (stream == Stream::kProfile && state.local && LocalAccount::Owner(state.records).empty())
-      state.local.reset();
+    if (stream == Stream::kProfile && state.confirmed_account.load() == generation) {
+      // Never transfer the current record store to a different owner, even before the next frame.
+      if (records.size() != 1 || records.begin()->first != LocalAccount::Owner(state.records)) {
+        state.confirmed_account.store(0);
+        state.local.reset();
+        SealOrdinarySession(generation);
+        return;
+      }
+    }
+    if (!state.records.Apply(stream, std::move(records), mode))
+      return;
+    if (stream == Stream::kProfile && !LocalAccount::Owner(state.records).empty())
+      state.confirmed_account.store(generation);
   }
   // Wakes the upload threads only when a stream actually changed.
   state.ready.notify_all();
@@ -499,8 +512,8 @@ bool BattleNeeded(uint64_t id, uint64_t generation)
   // If no target has read its acknowledgement file yet, keep the header and decide again after adoption.
   for (const auto& [name, destination] : state.targets) {
     const auto& delivery = destination->delivery;
-    if (!destination->unavailable && delivery.Config().battlelogs && delivery.AckedAdopted()
-        && !delivery.Acked().Contains(id))
+    if (!destination->unavailable && AccountCurrent(delivery.Config(), state) && delivery.Config().battlelogs
+        && delivery.AckedAdopted() && !delivery.Acked().Contains(id))
       return true;
   }
   return false;
@@ -514,6 +527,11 @@ void AdoptBattleAcks(const std::string& name, Delivery& delivery)
     std::scoped_lock io(file.io);
     LoadBattleAcks(file);
     std::scoped_lock   lock(State().mutex);
+    if (auto parked = file.parked.find(name); parked != file.parked.end()) {
+      file.stored.insert_or_assign(name, parked->second);
+      file.parked.erase(parked);
+      file.retry = true;
+    }
     const auto         stored = file.stored.find(name);
     const AckedBattles empty;
     delivery.AdoptAcked(stored != file.stored.end() && !file.removed.contains(name) ? stored->second : empty);
@@ -543,7 +561,13 @@ static void FlushBattleAcks()
     {
       auto&            state = State();
       std::scoped_lock lock(state.mutex);
-      dirty |= !file.removed.empty();
+      dirty |= !file.removed.empty() || !file.parked.empty();
+      for (auto& [name, acks] : file.parked)
+        file.stored.insert_or_assign(name, acks);
+      file.parked.clear();
+      for (const auto& [name, acks] : file.stored)
+        if (name.starts_with("@account/") && !state.targets.contains(name) && !file.removed.contains(name))
+          snapshot.emplace(name, acks);
       for (const auto& [name, target] : state.targets) {
         auto& delivery = target->delivery;
         dirty |= delivery.TakeAckedDirty();
@@ -615,6 +639,7 @@ void FollowSettings()
   } catch (...) {
     // Reporting must not escape the feature's frame callback.
   }
+  sync_settings::Follow();
   static std::shared_ptr<const Config::Sync> applied;
   const auto                                 config = Config::Sync::Get();
   FollowLocalExport(config->local);
@@ -630,8 +655,15 @@ void FollowSettings()
     std::erase_if(state.targets, [&](const auto& entry) {
       if (config->targets.contains(entry.first))
         return false;
-      entry.second->delivery.Retire();
-      AckFile().removed.insert(entry.first);
+      // Switching accounts or pausing a route must retain the other account's history.
+      auto& delivery = entry.second->delivery;
+      if (delivery.Config().account_generation) {
+        if (delivery.AckedAdopted() && delivery.TakeAckedDirty()) {
+          AckFile().parked.insert_or_assign(entry.first, delivery.Acked());
+        }
+      } else
+        AckFile().removed.insert(entry.first);
+      delivery.Retire();
       return true;
     });
     for (const auto& [name, options] : config->targets) {

@@ -1,6 +1,7 @@
 // Production encoders against independent wire fixtures, and delivery against controlled HTTP outcomes and time.
 // Check throws instead of asserting, so one run reports every failing case.
 
+#include "sync/account_store.h"
 #include "sync/journal.h"
 #include "sync/local_export.h"
 #include "sync/proto_json.h"
@@ -1988,6 +1989,58 @@ int main()
       ++failures;
     }
   };
+  run("account destinations", [] {
+    using namespace sync_settings;
+    Draft draft;
+    auto* r = draft.Add(services[0]);
+    Check(r && draft.SetToken(0, "fake-token-1"), "valid account setting");
+    r->enabled      = true;
+    r->target.ships = true;
+    Check(Invalid(draft.rows).empty(), "valid route");
+    Check(!draft.SetToken(0, "key\r\nvalue") && !draft.Add("https://user@server.example")
+              && !draft.Add("http://server.example/path") && !draft.Add("https://server.example/?key=oops"),
+          "unsafe credential or URL");
+    Check(draft.Add(services[0]) && draft.SetToken(1, "fake-token-1") && !Invalid(draft.rows).empty(),
+          "duplicate token and recipient");
+    Check(draft.SetToken(1, "another-token") && Invalid(draft.rows).empty(), "multiple tokens per service");
+    auto  stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    Scope scope{std::filesystem::temp_directory_path() / ("mod-sync-fixture-" + std::to_string(stamp) + ".toml"),
+                "test", "synthetic-profile/main"};
+    auto  stored = Encode(scope, draft.rows);
+    Check(Decode(scope, stored) == draft.rows, "account store round trip");
+    auto other    = scope;
+    other.binding = "synthetic-profile/other";
+    bool rejected = false;
+    try {
+      Decode(other, stored);
+    } catch (...) {
+      rejected = true;
+    }
+    Check(rejected, "copied settings cannot follow another account");
+    auto t               = draft.rows.front().target;
+    t.account_generation = 77;
+    Check(AccountMatches(t, 77, 77) && !AccountMatches(t, 77, 0) && !AccountMatches(t, 78, 78)
+              && !AccountMatches(t, 78, 77),
+          "verified current generation only");
+#if _WIN32
+    Check(Load(scope).empty(), "first login");
+    Save(scope, {}, draft.rows);
+    std::ifstream file(scope.path);
+    std::string   content((std::istreambuf_iterator<char>(file)), {});
+    file.close();
+    Check(content.find("fake-token") == std::string::npos && Load(scope) == draft.rows, "protected on disk");
+    rejected = false;
+    try {
+      Save(scope, {}, {});
+    } catch (...) {
+      rejected = true;
+    }
+    Check(rejected && Load(scope) == draft.rows, "stale save refused");
+    Save(scope, draft.rows, {});
+    Check(Load(scope).empty(), "remove routes");
+    std::filesystem::remove(scope.path);
+#endif
+  });
   run("slots", Slots);
   run("presets", Presets);
   run("slot transports", SlotTransports);

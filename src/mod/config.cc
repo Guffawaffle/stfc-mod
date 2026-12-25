@@ -280,14 +280,6 @@ std::string Raw(toml::node_view<const toml::node> node)
   return out.str();
 }
 
-// Tokens are shown with their first 9 and last 12 characters, enough to tell two apart in a log.
-std::string MaskToken(std::string token)
-{
-  if (token.size() > 21)
-    std::ranges::replace_if(token.begin() + 9, token.end() - 12, [](char c) { return c != '-'; }, '*');
-  return token;
-}
-
 // Reads settings from the user's file and records every value used in `effective`, which is written out as the
 // runtime vars file so users can see what the mod actually used. A missing or rejected value falls back to the
 // default, which is the member's current value; every rejection logs one warning.
@@ -529,8 +521,7 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
 
       // TOML table keys are unique, so every target is new here.
       effective_targets.insert_or_assign(name.str(), std::move(effective));
-      spdlog::debug("config {} = url {}, token {}, proxy '{}', verify_ssl {}", section, target.url,
-                    MaskToken(target.token), target.proxy, target.verify_ssl);
+      spdlog::debug("config {} = configured, verify_ssl {}", section, target.verify_ssl);
       sync_targets.emplace(name.str(), std::move(target));
     }
 
@@ -673,6 +664,11 @@ bool SaveRuntimeVars(const toml::table& effective, bool startup)
   try {
     const auto diagnostics = keyboard_layout::ReadDiagnostics();
     auto       vars        = effective;
+    // Credentials belong to the primary file, never the generated diagnostic copy.
+    if (auto* targets = vars["sync"]["targets"].as_table())
+      for (auto& [name, entry] : *targets)
+        if (auto* table = entry.as_table())
+          table->insert_or_assign("token", "");
     vars.insert_or_assign("keyboard_mapping", toml::table{{"layout", diagnostics.layout},
                                                           {"status", diagnostics.status},
                                                           {"reason", diagnostics.reason},
@@ -871,6 +867,23 @@ std::unique_ptr<Config> Config::Parse(const toml::table& file, toml::table& effe
 
 std::shared_ptr<const Config::Sync> Config::Sync::Get()
 { return std::atomic_load_explicit(&sync_config, std::memory_order_acquire); }
+
+void Config::PublishAccountTargets(const std::map<std::string, SyncTargetConfig>& targets)
+{
+  auto base = Get().sync_;
+  if (!targets.empty()) {
+    auto merged = std::make_shared<Sync>(*base);
+    for (const auto& [name, target] : targets) {
+      if (!merged->targets.emplace(name, target).second)
+        continue;
+      for (auto& opt : SyncOptions)
+        if (target.*opt.option)
+          merged->options.*opt.option = true;
+    }
+    base = std::move(merged);
+  }
+  std::atomic_store_explicit(&sync_config, std::move(base), std::memory_order_release);
+}
 
 bool Config::SetLocalExport(Sync::Local value)
 {

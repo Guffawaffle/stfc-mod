@@ -25,6 +25,7 @@
 #include "settings/shortcut_catalog.h"
 #include "settings/shortcut_dialog.h"
 #include "settings/shortcut_settings.h"
+#include "settings/sync_editor.h"
 #include "settings/text_entry.h"
 #include "settings/tracker_appearance.h"
 #include "text.h"
@@ -429,6 +430,15 @@ bool CanSaveSetting(const char* section, const char* key) noexcept
          || SavingEnabled();
 }
 } // namespace runtime_config
+namespace sync_settings
+{
+Status Current()
+{ return {"Ready", true}; }
+std::shared_ptr<Draft> Open()
+{ return std::make_shared<Draft>(); }
+bool Apply(const Draft& d)
+{ return d.reviewed && d.Changed(); }
+} // namespace sync_settings
 namespace mod_settings
 {
 #if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
@@ -3010,6 +3020,36 @@ int main()
       Check(Config::Reload(), "load local export fixture");
     };
     reload("[sync]\nresolver_cache_ttl = 413\n[local_export]\n");
+    preview_available  = true;
+    ActionSetting* web = nullptr;
+    for (auto* row : page->Controls<ActionSetting>())
+      if (row->id() == "community_mod.sync.web")
+        web = row;
+    Check(web && web->Read(0).actionable(), "Sync Config uses the native preview");
+    web->invoke(0);
+    Check(editor && editor->sync && editor->Preview() && editor->native_dialog && !editor->apply_on_enter,
+          "web editor captures dialog clicks");
+    auto&                 draft = *editor->sync;
+    sync_settings::Editor model(draft);
+    const auto            paste = []() { return std::string("synthetic-value"); };
+    model.Click(0, paste);
+    Check(draft.rows.size() == 1 && !draft.rows[0].enabled, "new destination starts paused");
+    model.Click(6, paste);
+    model.Click(5, paste);
+    model.Click(10, paste);
+    model.Click(4, paste);
+    model.Click(7, paste);
+    Check(draft.rows.front().enabled && draft.rows.front().target.profile
+              && model.Preview().find("synthetic-value") == std::string::npos,
+          "token paste and data choices are local to the draft");
+    Check(!editor->commit(""), "unreviewed draft cannot apply");
+    model.Click(model.review, paste);
+    draft.reviewed = model.CanApply();
+    Check(draft.reviewed && editor->commit(""), "confirmation is required to apply");
+    CloseTextEntry();
+    preview_available = false;
+    Check(!web->Read(0).actionable() && !web->make_text_entry(), "no plain text fallback for secrets");
+    preview_available   = true;
     const auto original = Config::Sync::Get();
     Check(!original->local.account && !original->local.battlelogs && !original->local.chests
               && original->local.battle_limit == 300 && folder->Read(0).value.starts_with("Default")

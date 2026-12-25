@@ -292,7 +292,23 @@ ship or Haven building IDs look identical. In protobuf battle journals,
 ## Data sync
 
 Sync selected data to STFC Data, Spock's Club, Next Spock's Club, or custom endpoints.
-Each target has its own options and access token.
+Each destination has its own categories and access token. **Sync Config** manages web uploads. Local export works independently and needs no token.
+
+### Configure a web destination
+
+1. Sign in to the game account you want to sync. Open **Settings → Mod Settings**, enable **Save changes to TOML**, then open **Sync → Sync Config → Configure**. Wait for the game to confirm the account.
+2. Choose a service, or use **Add** to create another destination. For a custom service, copy a trusted HTTPS URL with a plain host and path and use **Paste URL**. New destinations start paused. To change the URL, add a new destination and remove the old one.
+3. Copy the token supplied by that service, then choose **Paste token**. Clear your clipboard afterward. The preview shows whether a token is set. Replacing or clearing it pauses the destination.
+4. Use **Data** to select categories. Under **Setup**, turn on **Enabled**. **Previous** and **Next** switch between destinations. You can use the same service with different tokens.
+5. Choose **Review changes** and check the recipients. **Apply** saves the changes for this account. Cached data may be sent as soon as the save succeeds. **Cancel** discards the draft. Check the Sync Config row for a save failure. Requests already sent cannot be recalled.
+
+The launcher selects a profile. Sync Config uses the verified in-game account within that profile or settings file. Changing account or profile starts with its own destinations. These settings are saved separately with Windows user protection or the macOS Keychain. A locked or unavailable store can prevent sync. Check access and restart. Never share a token or include it in a screenshot or support request.
+
+**Already using TOML?** Existing `[sync.targets.*]` and legacy `[sync]` destinations continue separately for every account using that file. Sync Config counts these destinations. Review the active file before adding the same service, especially if you switch accounts. Remove or disable the old entry in the file and reload before enabling its replacement. Earlier versions can include tokens in generated runtime settings. Version 2.14.0 has file-only configuration.
+
+If Sync is unavailable, check `syncpatches = true` under `[patches]` and restart. Find the active file under **Mod Settings → Advanced & Configuration → Settings file → Details**.
+
+### Data categories
 
 | Category | Data |
 | --- | --- |
@@ -307,7 +323,7 @@ Each target has its own options and access token.
 | Profile | Your own level, XP, Power and Haven unlock. Other players' records are never sent. Off unless a target sets `profile`. |
 
 Failed uploads retry with the latest observed values.
-Target changes apply on reload. Cached categories can send a fresh snapshot then. Newly enabled categories may need the next game response.
+TOML destination changes apply on reload. Cached categories can send a fresh snapshot then. Newly enabled categories may need the next game response.
 Unacknowledged battle journals can replay after a restart or login. Acknowledgements are remembered per profile and destination.
 Proxy, certificate verification, name-cache, and diagnostic options are in the settings example.
 

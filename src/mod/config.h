@@ -90,6 +90,7 @@ constexpr auto SyncOptions = std::to_array<SyncConfig::Option>({
 struct SyncTargetConfig : SyncConfig {
   std::string url;
   std::string token;
+  uint64_t    account_generation                        = 0; // Nonzero only for account-bound destinations.
   bool        operator==(const SyncTargetConfig&) const = default;
 };
 
@@ -539,6 +540,8 @@ public:
 
   // Game-thread edits publish a new snapshot without mutating a worker's view of [sync].
   static bool SetLocalExport(Sync::Local value);
+  // Game thread only. Leave the parsed file snapshot and generated runtime vars untouched.
+  static void PublishAccountTargets(const std::map<std::string, SyncTargetConfig>& targets);
 
   // [config], named Game because Config is taken: overrides for the game's own server settings.
   struct Game {

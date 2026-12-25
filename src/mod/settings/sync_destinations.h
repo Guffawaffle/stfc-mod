@@ -1,0 +1,154 @@
+#pragma once
+#include "config.h"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace sync_settings
+{
+inline constexpr std::array<std::string_view, 3> services{
+    "https://spocks.club/sync/ingress/", "https://sync.stfcdata.de", "https://next.spocks.club/sync/ingress/"};
+inline constexpr size_t max_routes = 16; // Bound concurrent upload workers per active account.
+inline constexpr std::array<std::string_view, 23> categories{
+    "Alliance", "Away teams",    "Journals",     "Buffs",        "Buildings", "Diagnostics", "Haven",     "Inventory",
+    "Jobs",     "Mission reqs",  "Missions",     "Officers",     "Profile",   "Research",    "Resources", "Ships",
+    "Slots",    "Store bundles", "Store offers", "Store orders", "Tech",      "Territories", "Traits"};
+static_assert(categories.size() == SyncOptions.size());
+inline constexpr std::array<std::string_view, 4>  groups{"Progress", "Activity", "Economy", "Advanced"};
+inline constexpr std::array<std::string_view, 23> group_keys{"profile",
+                                                             "officers",
+                                                             "ships",
+                                                             "research",
+                                                             "buildings",
+                                                             "buffs",
+                                                             "traits",
+                                                             "tech",
+                                                             "slots",
+                                                             "haven",
+                                                             "battlelogs",
+                                                             "missions",
+                                                             "mission_requirements",
+                                                             "away_assignments",
+                                                             "jobs",
+                                                             "alliance",
+                                                             "territories",
+                                                             "inventory",
+                                                             "resources",
+                                                             "store_offers",
+                                                             "store_bundles",
+                                                             "store_orders",
+                                                             "diagnostics"};
+inline constexpr std::array<size_t, 5>            boundaries{0, 10, 17, 22, 23};
+inline constexpr auto                             indices = [] {
+  std::array<size_t, group_keys.size()> out{};
+  for (size_t i = 0; i < out.size(); ++i) {
+    auto found = std::ranges::find(SyncOptions, group_keys[i], &SyncConfig::Option::key);
+    out[i]     = found - SyncOptions.begin();
+  }
+  return out;
+}();
+static_assert(std::ranges::all_of(indices, [](size_t i) { return i < SyncOptions.size(); }));
+
+struct Route {
+  uint64_t         id      = 0;
+  bool             enabled = false;
+  SyncTargetConfig target;
+  bool             operator==(const Route&) const = default;
+};
+using Routes = std::vector<Route>;
+
+inline bool ValidUrl(std::string_view url)
+{
+  if (!url.starts_with("https://") || url.size() > 512)
+    return false;
+  url.remove_prefix(8);
+  const auto host = url.substr(0, url.find('/'));
+  if (host.empty() || host.size() > 253 || host.find('.') == host.npos || host.find("..") != host.npos
+      || host.front() == '.' || host.back() == '.')
+    return false;
+  constexpr std::string_view safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-";
+  return host.find_first_not_of(safe) == host.npos && url.find_first_not_of(std::string(safe) + "/_~") == url.npos;
+}
+inline bool ValidToken(std::string_view token)
+{
+  return !token.empty() && token.size() <= 4096
+         && std::ranges::all_of(token, [](unsigned char c) { return c >= 33 && c <= 126; });
+}
+inline std::string Host(const Route& route)
+{
+  auto url = std::string_view(route.target.url);
+  if (!ValidUrl(url))
+    return "Choose a service";
+  url.remove_prefix(8);
+  return std::string(url.substr(0, url.find('/')));
+}
+inline size_t Count(const Route& route)
+{
+  return std::ranges::count_if(SyncOptions, [&](auto& opt) { return route.target.*opt.option; });
+}
+inline bool Ready(const Route& route)
+{ return ValidUrl(route.target.url) && ValidToken(route.target.token) && Count(route); }
+inline std::string Invalid(const Routes& rows)
+{
+  if (rows.size() > max_routes)
+    return "Too many destinations.";
+  for (const auto& row : rows) {
+    if (!row.id || row.id > 999999999 || !ValidUrl(row.target.url)
+        || (!row.target.token.empty() && !ValidToken(row.target.token)) || row.target.account_generation
+        || !row.target.verify_ssl || !row.target.proxy.empty())
+      return "Invalid web destination.";
+    if (row.enabled && !Ready(row))
+      return "Add a token and select data before enabling.";
+    for (const auto& other : rows)
+      if (&row != &other
+          && (row.id == other.id
+              || (!row.target.token.empty() && row.target.token == other.target.token
+                  && row.target.url == other.target.url)))
+        return "Duplicate destination and token.";
+  }
+  return {};
+}
+struct Draft {
+  uint64_t generation = 0, revision = 0;
+  Routes   original, rows;
+  size_t   legacy        = 0;
+  bool     named_profile = false, reviewed = false;
+  bool     Changed() const
+  { return original != rows; }
+  Route* Add(std::string_view url)
+  {
+    if (rows.size() >= max_routes || !ValidUrl(url))
+      return nullptr;
+    uint64_t id = 1;
+    for (auto* list : {&original, &rows})
+      for (auto& r : *list)
+        id = std::max(id, r.id + 1);
+    if (id > 999999999)
+      return nullptr;
+    auto& row      = rows.emplace_back();
+    row.id         = id;
+    row.target.url = url;
+    return &row;
+  }
+  bool SetToken(size_t i, std::string_view value)
+  {
+    if (i >= rows.size() || !ValidToken(value))
+      return false;
+    rows[i].target.token = value;
+    rows[i].enabled      = false;
+    return true;
+  }
+};
+struct Status {
+  std::string text;
+  bool        can_edit = false;
+};
+Status                 Current();
+std::shared_ptr<Draft> Open();
+bool                   IsCurrent(const Draft&);
+bool                   Apply(const Draft&);
+std::string            Paste();
+} // namespace sync_settings

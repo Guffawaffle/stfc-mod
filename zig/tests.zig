@@ -879,6 +879,11 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
             },
             .flags = mod_flags,
         });
+        if (ctx.isWindows()) {
+            module.addCSourceFiles(.{ .files = &.{ "src/mod/sync/account_store_windows.cc", "src/mod/config_save.cc" }, .flags = mod_flags });
+            module.linkSystemLibrary("crypt32", .{});
+            module.linkSystemLibrary("user32", .{});
+        }
         addFixture(ctx, build_tests, test_sync, "sync-logic-tests", module);
     }
 

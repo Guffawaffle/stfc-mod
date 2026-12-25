@@ -435,12 +435,22 @@ struct SharedState {
   // records.Generation(), readable without the lock: the game thread reads it for every response, while workers
   // can hold the lock to copy whole snapshots.
   std::atomic<uint64_t> generation = 0;
+  // A full own-profile response must confirm the authenticated player in this generation.
+  std::atomic<uint64_t> confirmed_account = 0;
   InputHealth           health;
   DiagnosticBudget      diagnostic_budget;
   std::atomic_bool      diagnostics_ready{false};
   std::atomic_uint64_t  diagnostic_drops{0};
 };
 SharedState& State();
+
+inline bool AccountMatches(const SyncTargetConfig& target, uint64_t generation, uint64_t confirmed) noexcept
+{ return !target.account_generation || (generation == target.account_generation && generation == confirmed); }
+inline bool AccountCurrent(const SyncTargetConfig& target, const SharedState& state) noexcept
+{
+  return AccountMatches(target, state.generation.load(), state.confirmed_account.load())
+         && (!target.account_generation || state.health.Allows(target.account_generation));
+}
 
 // --- Entry points between the files ---
 

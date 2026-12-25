@@ -43,7 +43,7 @@ void PublishDiagnosticEvent(std::string_view stream, const nlohmann::json& event
         return;
       for (const auto& [name, destination] : state.targets) {
         const auto& delivery = destination->delivery;
-        if (destination->unavailable || !delivery.Config().diagnostics)
+        if (destination->unavailable || !delivery.Config().diagnostics || !AccountCurrent(delivery.Config(), state))
           continue;
         const auto revision = delivery.Revision();
         const auto result   = destination->diagnostics.TryEmplace(

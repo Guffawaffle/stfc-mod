@@ -22,6 +22,7 @@
 #include "mod_updates.h"
 #include "native_controls.h"
 #include "runtime_config.h"
+#include "sync_destinations.h"
 #include "text_entry.h"
 #include "tracker_appearance.h"
 #include "wine_compat.h"
@@ -766,6 +767,37 @@ namespace
 
   void RegisterLocalExport(PageCatalog& catalog)
   {
+    auto web      = Keep<ActionSetting>();
+    web->identity = "community_mod.sync.web";
+    web->label    = "Sync Config";
+    web->read     = [](size_t) {
+      const auto status = sync_settings::Current();
+      const bool live   = Installed("Sync", true) && NativePreviewAvailable();
+      return ActionSetting::Presentation{"Sync Config", "Configure",
+                                         !Installed("Sync", true)           ? "Check syncpatches and restart"
+                                         : !live                            ? "Game dialog unavailable"
+                                         : !runtime_config::SavingEnabled() ? "Turn on Save changes to TOML"
+                                                                            : status.text,
+                                         live && runtime_config::SavingEnabled() && status.can_edit};
+    };
+    web->make_text_entry = []() -> std::optional<TextEntryRequest> {
+      if (!Installed("Sync", true) || !NativePreviewAvailable() || !runtime_config::SavingEnabled())
+        return {};
+      auto draft = sync_settings::Open();
+      if (!draft)
+        return {};
+      return TextEntryRequest{
+          .title          = "Sync Config",
+          .commit         = [draft](std::string_view) { return draft->reviewed && sync_settings::Apply(*draft); },
+          .native_dialog  = true,
+          .apply_on_enter = false,
+          .sync           = draft};
+    };
+    web->invoke = [make = web->make_text_entry](size_t) {
+      if (auto entry = make())
+        OpenTextEntry(std::move(*entry));
+    };
+    catalog.AddAction(sync_page, *web);
     catalog.SetSummary(sync_page, [] {
       if (!ExportReady())
         return "Unavailable";

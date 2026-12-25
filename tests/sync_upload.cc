@@ -45,11 +45,12 @@ class Uploader
 public:
   std::shared_ptr<Destination> destination = std::make_shared<Destination>();
 
-  explicit Uploader(const std::string& path)
+  explicit Uploader(const std::string& path, uint64_t account = 0)
   {
     SyncTargetConfig options;
     options.url         = base + '/' + path;
     options.token       = key; // Generated synthetic fixture key, never a user token.
+    options.account_generation = account;
     options.resources   = true;
     options.diagnostics = true;
     destination->delivery.Configure(options);
@@ -117,8 +118,13 @@ bool Accepted(Destination& destination)
 void RetryAndBestEffort()
 {
   sync_fixture::Fresh();
-  Uploader upload("retry");
+  state.confirmed_account = 0;
+  Uploader upload("retry", state.generation.load());
   Resource(10);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  Check(Control("/control/state").at("retry").at("ordinary").get<int>() == 0, "no uploads before owner confirmation");
+  state.confirmed_account = state.generation.load();
+  state.ready.notify_all();
   Wait([] { return Control("/control/state").at("retry").at("ordinary").get<int>() >= 2; }, "ordinary retry missing");
   Wait([&] { return Accepted(*upload.destination); }, "successful ordinary response was not acknowledged");
   PublishDiagnosticEvent("fixture", json{{"seq", uint64_t{1}}, {"session", "synthetic"}, {"event", "sample"}});
