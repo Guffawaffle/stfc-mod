@@ -3159,7 +3159,14 @@ int main()
     const auto   settings_path = directory.Root() / config_name;
     const auto   before_write  = ReadConfigText(settings_path);
     Check(ReplaceConfigText(settings_path, paused_text, before_write), "persist a confirmed file edit");
-    Config::PublishFileDestinations(std::move(parsed_file));
+    // Model a loader which read the old document before the writer replaced it.
+    const auto generation_before = Config::ActivationGeneration();
+    reload(file_text);
+    Check(Config::ActivationGeneration() != generation_before, "full activation overtook pending result");
+    Check(ReplaceConfigText(settings_path, paused_text, ReadConfigText(settings_path)), "preserve staged pause");
+    Check(sync_settings::ActivateFileEdit(*snapshot, parsed_file), "reload of pre-edit settings cannot discard save");
+    Check(sync_settings::ActivateFileEdit(*snapshot, parsed_file),
+          "activation after reload of saved settings is idempotent");
     Check(Config::Sync::Get()->targets.empty() && Config::Sync::Get()->local.account,
           "apply pause without requiring full reload");
     Check(!ReplaceConfigText(settings_path, file_text, before_write), "stale writer cannot revert the pause");
@@ -3173,6 +3180,8 @@ int main()
     const auto resumed = sync_settings::PrepareFileEdit(paused_text, *Config::Sync::Get(), pause);
     reload(resumed);
     Check(Config::Sync::Get()->targets.at("service.one").profile, "resume preserved selections");
+    Check(!sync_settings::ActivateFileEdit(*snapshot, parsed_file) && !Config::Sync::Get()->targets.empty(),
+          "different file data takes precedence over a late result");
     web->invoke(0);
     SyncEditor delete_file(*editor->sync);
     delete_file.Click(SyncEditor::remove, paste);

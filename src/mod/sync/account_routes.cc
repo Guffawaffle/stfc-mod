@@ -19,7 +19,7 @@ namespace
     uint64_t                            generation = 0, revision = 0, job_generation = 0;
     bool                                ready = false, saving = false, failed = false, saving_file = false;
     std::shared_ptr<Config::Sync>       saved_file;
-    uint64_t                            saving_activation = 0;
+    std::shared_ptr<const Config::Sync> file_before;
     std::future<Routes>                 work;
     std::shared_ptr<const Config::Sync> published;
   };
@@ -84,9 +84,8 @@ bool Follow()
   if (c.work.valid() && c.work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     try {
       auto loaded = c.work.get();
-      // A newer successful full activation takes precedence over a late worker result.
-      if (c.saving_file && c.saving_activation == Config::ActivationGeneration())
-        Config::PublishFileDestinations(std::move(*c.saved_file));
+      if (c.saving_file && !ActivateFileEdit(*c.file_before, std::move(*c.saved_file)))
+        throw std::runtime_error("Sync settings changed again");
       if (c.job_generation == generation) {
         c.saved  = std::move(loaded);
         c.ready  = true;
@@ -104,6 +103,7 @@ bool Follow()
       }
     }
     c.saved_file.reset();
+    c.file_before.reset();
     c.saving = c.saving_file = false;
     refresh  = true;
   }
@@ -174,7 +174,7 @@ bool Apply(const Draft& draft)
     if (draft.original != draft.rows || draft.files != FileRows(*c.published))
       return false;
     auto path = std::filesystem::absolute(File::Path(File::Config())).lexically_normal();
-    c.saving_activation = Config::ActivationGeneration();
+    c.file_before       = c.published;
     auto result         = std::make_shared<Config::Sync>();
     c.work              = mod_tasks::RunBackground(
         [path, result, snapshot = c.published, change = *draft.file_change, rows = c.saved, g = c.generation] {
