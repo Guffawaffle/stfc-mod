@@ -399,6 +399,38 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
             METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
   auto&               job_class = Define("Digit.PrimeServer.Models", "Job", IL2CPP_TYPE_CLASS, &object_class);
   auto&               fleets = Define("Digit.Prime.FleetManagement", "FleetsManager", IL2CPP_TYPE_CLASS, &object_class);
+  auto&               state  = Define("Digit.PrimeServer.Models", "JobState", IL2CPP_TYPE_VALUETYPE, nullptr, 4);
+  state.is_enum              = true;
+  AddField(state, "value__", int_class, sizeof(Il2CppObject));
+  auto&               time  = Define("System", "TimeSpan", IL2CPP_TYPE_VALUETYPE, nullptr, sizeof(unity::TimeSpan));
+  auto&               price = Define("Digit.PrimeServer.Models", "ResourceCostData", IL2CPP_TYPE_CLASS, &object_class);
+  auto&               resource = Define("Digit.PrimeServer.Models", "ResourceData", IL2CPP_TYPE_CLASS, &object_class);
+  static Il2CppObject quote{&price.klass}, required{&resource.klass};
+  static int32_t      job_id = 11;
+  static int64_t      ticks = 600LL * 10'000'000, amount = 10;
+  static bool         has_quote = true, speedups = true, is_repair = true;
+  auto                read_id        = +[](Il2CppObject*, const MethodInfo*) { return job_id; };
+  auto                read_remaining = +[](Il2CppObject*, const MethodInfo*) { return unity::TimeSpan{ticks}; };
+  auto                read_speedup   = +[](Il2CppObject*, const MethodInfo*) { return speedups; };
+  auto                read_repair    = +[](Il2CppObject*, const MethodInfo*) { return is_repair; };
+  auto                read_quote     = +[](Il2CppObject*, const MethodInfo*) { return has_quote ? &quote : nullptr; };
+  auto                read_cost      = +[](Il2CppObject*, const MethodInfo*) { return &required; };
+  static bool         detach_job     = false;
+  auto                read_amount    = +[](Il2CppObject*, const MethodInfo*) {
+    if (detach_job)
+      instant_repair.job = nullptr;
+    return amount;
+  };
+  AddMethod(fleet_data_class, "get_IsInArena", reinterpret_cast<void*>(&RepairInArena), T(bool_class), {});
+  AddMethod(job_class, "get_Id", reinterpret_cast<void*>(read_id), T(int_class), {});
+  AddMethod(job_class, "get_State", reinterpret_cast<void*>(&RepairJobState), T(state), {});
+  AddMethod(job_class, "get_CanSpeedupJob", reinterpret_cast<void*>(read_speedup), T(bool_class), {});
+  AddMethod(job_class, "get_IsRepairFleetJob", reinterpret_cast<void*>(read_repair), T(bool_class), {});
+  AddMethod(job_class, "get_RemainingTime", reinterpret_cast<void*>(read_remaining), T(time), {});
+  AddMethod(job_class, "GetInstantCost", reinterpret_cast<void*>(read_quote), T(price), {});
+  AddMethod(price, "get_Cost", reinterpret_cast<void*>(read_cost), T(resource), {});
+  AddMethod(resource, "get_Amount", reinterpret_cast<void*>(read_amount), T(long_class), {});
+  instant_repair.state = JobState::Active;
   static Il2CppObject fleets_instance{&fleets.klass};
   auto                instance = +[](const MethodInfo*) { return &fleets_instance; };
   auto request = +[](FleetsManager*, FleetPlayerData* fleet, ActionType type, int64_t, ActionBehaviour flags,
@@ -494,10 +526,8 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   owner_priority = 2;
   views.push_back(&first.header);
   ++input_frame;
-  if (pending_repair_shortcut)
-    pending_repair_shortcut->next_step = {};
   AdvanceRepairShortcut();
-  Require(!pending_repair_shortcut && presses == 1, "waiting past the old idle delay cannot accept a new popup");
+  Require(!pending_repair_shortcut && presses == 1, "waiting without a press cannot accept a new popup");
   FleetActionShortcuts();
   Require(presses == 1, "holding Repair cannot accept a popup");
   fleet_native_down_keys.reset();
@@ -527,20 +557,19 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   Require(FleetActionShortcuts() && presses == 1, "a non-repair speedup cannot spend through R");
   ++input_frame;
   kind = JobType::RepairFleet;
-  Require(FleetActionShortcuts() && presses == 2 && pending_repair_shortcut,
-          "fresh R on the selected repair presses one-click once and schedules the free finish");
+  Require(FleetActionShortcuts() && presses == 2 && !pending_repair_shortcut,
+          "fresh R on the selected repair presses one-click once without queuing another paid action");
   AdvanceRepairShortcut();
-  Require(FleetActionShortcuts() && presses == 2 && pending_repair_shortcut,
-          "a second Update in the same input frame cannot repeat one-click or cancel the free finish");
+  Require(FleetActionShortcuts() && presses == 2 && !pending_repair_shortcut,
+          "a second Update in the same input frame cannot repeat one-click or queue a paid action");
   ++input_frame;
   fleet_native_down_keys.emplace();
-  pending_repair_shortcut->next_step = {};
-  AdvanceRepairShortcut();
+  AdvanceRepairShortcut(next_free_repair_check);
   Require(presses == 2 && !pending_repair_shortcut, "a lingering popup cannot spend again on a later frame");
   fleet_native_down_keys.reset();
   ++input_frame;
   popup_target = &identity_fleet.header;
-  Require(FleetActionShortcuts() && presses == 3 && pending_repair_shortcut && fleet_native_requests.empty(),
+  Require(FleetActionShortcuts() && presses == 3 && !pending_repair_shortcut && fleet_native_requests.empty(),
           "a fleet-targeted popup for the same job consumes R without help or recall");
   views.clear();
   // Details can open during the same input frame and can outlive the use popup.
@@ -548,8 +577,7 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   child_view      = &cost_view;
   Require(FleetActionShortcuts() && confirmations == 0, "the previous Repair edge cannot accept Details");
   ++input_frame;
-  pending_repair_shortcut->next_step = {};
-  AdvanceRepairShortcut();
+  AdvanceRepairShortcut(next_free_repair_check);
   Require(!pending_repair_shortcut && fleet_native_requests.empty(),
           "a Repair edge outside anyKeyDown cancels the pending request before shortcut dispatch");
   ResetRepairShortcut();
@@ -600,17 +628,23 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   Require(FleetActionShortcuts() && !confirmations, "an unbound Details controller cannot press OK");
   cost_view.context = &cost.header;
   ++input_frame;
-  Require(FleetActionShortcuts() && confirmations == 1 && presses == 3 && pending_repair_shortcut,
+  Require(FleetActionShortcuts() && confirmations == 1 && presses == 3 && !pending_repair_shortcut,
           "fresh Repair accepts only OK on the selected repair's Details");
   Require(FleetActionShortcuts() && confirmations == 1, "the same frame cannot press OK twice");
   auto finish_after_close = [&] {
     owner_priority = -2; // No dialog.
     fleet_native_down_keys.emplace();
     ++input_frame;
-    pending_repair_shortcut->next_step = {};
-    AdvanceRepairShortcut();
+    ++job_id;
+    ticks  = 100LL * 10'000'000;
+    amount = 5;
+    AdvanceRepairShortcut(next_free_repair_check);
+    Require(fleet_native_requests.empty(), "a delayed paid quote cannot reopen speedups after Smart or OK");
+    amount = 0;
+    AdvanceRepairShortcut(next_free_repair_check);
+    AdvanceRepairShortcut(next_free_repair_check);
     Require(fleet_native_requests == std::vector{confirmation} && confirmations == 1,
-            "closing the last popup permits the free finish request without pressing OK again");
+            "closing the last popup permits exactly one free finish without pressing OK again");
     fleet_native_requests.clear();
     fleet_native_down_keys.reset();
     owner_priority = 2;
@@ -652,7 +686,7 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   hit_button                 = &target;
   views.push_back(&first.header);
   ++input_frame;
-  Require(FleetActionShortcuts() && presses == 5 && pending_repair_shortcut,
+  Require(FleetActionShortcuts() && presses == 5 && !pending_repair_shortcut,
           "mouse Repair over Smart Speed-Up can use it before skipped Details");
   views.clear();
   finish_after_close();
@@ -660,7 +694,7 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   child_view      = &cost_view;
   hit_button      = &ok;
   ++input_frame;
-  Require(FleetActionShortcuts() && confirmations == 2 && presses == 5 && pending_repair_shortcut,
+  Require(FleetActionShortcuts() && confirmations == 2 && presses == 5 && !pending_repair_shortcut,
           "mouse Repair over OK can accept Details");
   ResetRepairShortcut();
   fleet_native_primary_mouse = false;
@@ -675,6 +709,71 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   Require(FleetActionShortcuts() && presses == 5 && fleet_native_requests.empty() && !pending_repair_shortcut,
           "an untracked dialog blocks Repair and Recall behind it");
 
+  // A mouse-started repair has no shortcut state. Only the selected job and the live quote count.
+  fleet_popup_tracking = true;
+  owner_priority       = -2;
+  fleet_native_keys.clear();
+  fleet_native_down_keys.emplace();
+  ++input_frame;
+  ++job_id;
+  auto poll_free = [&] { AdvanceRepairShortcut(next_free_repair_check); };
+  ticks          = 300LL * 10'000'000;
+  poll_free();
+  --ticks;
+  amount = 1;
+  poll_free();
+  amount = -1;
+  poll_free();
+  amount    = 0;
+  has_quote = false;
+  poll_free();
+  has_quote = true;
+  speedups  = false;
+  poll_free();
+  speedups  = true;
+  is_repair = false;
+  poll_free();
+  is_repair               = true;
+  instant_repair.in_arena = true;
+  poll_free();
+  instant_repair.in_arena = false;
+  instant_repair.state    = JobState::Complete;
+  poll_free();
+  instant_repair.state = JobState::Active;
+  detach_job           = true;
+  poll_free();
+  detach_job              = false;
+  instant_repair.job      = reinterpret_cast<IJob*>(&job);
+  control.repair_speedups = false;
+  poll_free();
+  control.repair_speedups = true;
+  owner_priority          = 2;
+  visible_context         = &cost.header;
+  poll_free();
+  owner_priority = -2;
+  panel.fleet    = nullptr;
+  poll_free();
+  Require(fleet_native_requests.empty() && presses == 5 && confirmations == 2,
+          "the boundary, paid or missing price, disabled actions, other jobs, Details and deselection cannot finish");
+  panel.fleet = fleet;
+  poll_free();
+  panel.fleet = nullptr;
+  poll_free();
+  panel.fleet = fleet;
+  poll_free();
+  Require(fleet_native_requests == std::vector{confirmation}, "countdown just below five minutes finishes only once");
+  ++job_id;
+  ticks = 0;
+  poll_free();
+  Require(fleet_native_requests.size() == 1, "no action on a finished timer");
+  ticks = 10'000'000;
+  poll_free();
+  Require(fleet_native_requests == std::vector{confirmation, confirmation},
+          "a new mouse-started repair on the same ship can finish without a shortcut");
+  fleet_native_requests.clear();
+  fleet_native_down_keys.reset();
+  owner_priority          = 2;
+  fleet_popup_tracking    = false;
   control.repair_speedups = false;
   fleet_native_keys.clear();
   instant_repair = {};

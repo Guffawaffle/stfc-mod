@@ -140,7 +140,8 @@ primary_protects_queue = false
 # Larger values permit slower presses, but may make ordinary repeat selections recenter; values above 1000 are allowed.
 select_timer = 500
 
-# Open speedups or take the free finish for the selected repair. Press Repair again for Smart Speed-Up.
+# Automatically finish the selected ship's repair under five minutes when Free, even for mouse-started repairs.
+# Press Repair to open speedups and again for Smart Speed-Up.
 # If Details appears, press Repair once more for OK. With that prompt disabled, Smart Speed-Up can spend immediately.
 repair_speedups = false
 

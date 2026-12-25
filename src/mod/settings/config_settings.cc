@@ -790,8 +790,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("controls", control, primary_protects_queue, "Protect queue from primary action", hotkeys, Live,
        "Block primary-action shortcuts while the selected ship has queued targets. Queueing and clearing still work.");
   BOOL("controls", control, repair_speedups, "Repair shortcut uses speedups", hotkeys, Live,
-       "Repair opens speedups or takes the free finish. Press again for Smart Speed-Up, then again for OK if Details "
-       "appears. Skipping Details lets Smart Speed-Up spend tokens immediately.");
+       "Automatically finish the selected ship’s repair when under five minutes and Free, even if started by mouse. "
+       "Press Repair to open speedups, again for Smart Speed-Up and again for OK if Details appears. Skipping "
+       "Details lets Smart Speed-Up spend tokens immediately.");
   Number<int>(
       catalog, "community_mod.controls", "control", "select_timer", "Ship locate double-press window",
       ACCESS(control, select_timer), hotkeys, Timing::Live,

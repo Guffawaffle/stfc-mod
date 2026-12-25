@@ -547,6 +547,38 @@ struct TimerDataContext : il2cpp::Object {
   }
 };
 
+// Job.Tick updates the speedup quote independently of RemainingTime. Only a real zero price
+// authorizes a free request. Missing cost data must never be interpreted as zero.
+struct RepairJob : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "Job">;
+
+  static il2cpp::CallResult<il2cpp::Object*> ForFleet(FleetPlayerData* fleet)
+  { return fleet->TryCall<"GetActionJob", il2cpp::Object*(ActionType)>(ActionType::Repair); }
+
+  il2cpp::CallResult<int32_t> TryId()
+  { return TryCall<"get_Id", int32_t()>(); }
+
+  bool OffersFreeFinish()
+  {
+    const auto repair  = TryCall<"get_IsRepairFleetJob", bool()>();
+    const auto state   = TryCall<"get_State", JobState()>();
+    const auto speedup = TryCall<"get_CanSpeedupJob", bool()>();
+    if (!repair || !repair.value || !state || state.value != JobState::Active || !speedup || !speedup.value)
+      return false;
+
+    const auto quote = TryCall<"GetInstantCost", ServerManagedReference*()>();
+    auto       cost  = quote ? il2cpp::GcHandle::Strong(quote.value) : il2cpp::GcHandle{};
+    if (!cost)
+      return false;
+    const auto required = cost.Get<il2cpp::Object>()->TryCall<"get_Cost", ServerManagedReference*()>();
+    auto       resource = required ? il2cpp::GcHandle::Strong(required.value) : il2cpp::GcHandle{};
+    if (!resource)
+      return false;
+    const auto amount = resource.Get<il2cpp::Object>()->TryCall<"get_Amount", int64_t()>();
+    return amount && amount.value == 0;
+  }
+};
+
 struct ShipActionPanelLocalViewController : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Ships", "ShipActionPanelLocalViewController">;
 

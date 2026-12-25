@@ -93,11 +93,15 @@ In Manage Ships, the ship selection shortcuts switch to the docked ship in the c
 An empty or unavailable dock leaves the current ship selected.
 
 With a speedup popup open, press the primary action key or right-click its one-click speedup button.
-With `[control].repair_speedups = true`, Repair (`R` by default) opens the selected ship's speedup popup or takes
-the free finish. Press Repair again on that popup for **Smart Speed-Up**. If **Smart Speed-Up Details** appears,
-review the cost and press Repair once more for **OK**. If you turned off that prompt, **Smart Speed-Up** can
-spend tokens immediately. For a mouse binding, point at the button for the current step. Waiting or holding
-the key never confirms another step. This option is off by default.
+With **Repair shortcut uses speedups** (`[control].repair_speedups = true`), the selected ship finishes
+repairing automatically when less than five minutes remain and the game offers **Free**. This includes repairs
+started with the mouse. Switching ships moves the check to the newly selected ship. Close any open dialog first.
+The option is off by default.
+
+For a longer repair, press **Repair** (`R` by default) to open speedups. Press it again for **Smart Speed-Up**.
+If **Smart Speed-Up Details** appears, review the cost and press Repair again for **OK**. Skipping Details
+lets Smart Speed-Up spend tokens immediately. For a mouse binding, point at the button for the current step.
+Waiting or holding the shortcut never confirms a paid step.
 
 The first press selects immediately. A repeat of the same selected ship strictly before the window expires locates
 it, subject to the preview-locate setting. Zero disables repeat locate; legacy negative values are treated as zero.
