@@ -62,6 +62,10 @@ struct AllianceGamesManager : MonoSingleton<AllianceGamesManager> {
   }
 };
 
+struct MetaEventCategory : TournamentGroup {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventCategory">;
+};
+
 enum class Lookup { Details, Scoring, Daily };
 
 // Borrow the managers and their models only for this restore pass or click on the game thread.
@@ -89,6 +93,22 @@ struct Cache {
     ITournament* result = nullptr;
     const auto   found  = manager->TryCall<"TryGetTournament", bool(int64_t, ITournament*&)>(id, result);
     return found && found.value && result ? result->As<EventModel>() : nullptr;
+  }
+
+  // The parent's objective list is scoped to one event, unlike the manager's list of all objectives.
+  MetaEventCategory* MetaEvent(EventModel* parent)
+  {
+    if (!manager || !parent)
+      return nullptr;
+    const auto id = parent->TryEventId();
+    if (!id || !id.value)
+      return nullptr;
+    MetaEventCategory* group = nullptr;
+    const auto found = manager->TryCall<"TryGetMetaEventById", bool(int64_t, MetaEventCategory*&)>(id.value, group);
+    if (!found || !found.value || !group || !group->Is<MetaEventCategory>())
+      return nullptr;
+    const auto key = group->TryCall<"get_EventId", int64_t()>();
+    return key && key.value == id.value ? group : nullptr;
   }
 
   // Prefer the displayed native ID. ConfigId may be shared with an older round.

@@ -294,7 +294,7 @@ struct RefineSelectionHeader : unity::Behaviour {
   }
 };
 
-enum class TournamentViewTabs : int32_t { Unavailable = -1, BattlePass = 0, Events = 1 };
+enum class TournamentViewTabs : int32_t { Unavailable = -1, BattlePass = 0, Events = 1, MetaEvents = 4 };
 
 // The Events hub keeps its store context while switching among its tabs.
 struct TournamentShopContext : il2cpp::Object {
@@ -307,7 +307,9 @@ struct TournamentShopContext : il2cpp::Object {
     if (!ShopContext())
       return TournamentViewTabs::Unavailable;
     const auto tab = TryCall<"get_SelectedTab", TournamentViewTabs()>();
-    if (tab && (tab.value == TournamentViewTabs::Events || tab.value == TournamentViewTabs::BattlePass))
+    if (tab
+        && (tab.value == TournamentViewTabs::Events || tab.value == TournamentViewTabs::BattlePass
+            || tab.value == TournamentViewTabs::MetaEvents))
       return tab.value;
     return TournamentViewTabs::Unavailable;
   }

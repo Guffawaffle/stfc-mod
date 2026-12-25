@@ -1331,6 +1331,8 @@ void ClearFollowBoxes(Il2CppObject* card = nullptr)
 EventModel* FollowCardEvent(MilestoneCard* card, TournamentViewTabs tab)
 {
   auto* event = card->ListedEvent(tab);
+  if (event && tab == TournamentViewTabs::MetaEvents)
+    return event_follow::EventTrack(event_list::Category(event)) == event_follow::Track::Meta ? event : nullptr;
   if (!event || tab != TournamentViewTabs::BattlePass)
     return event;
   if (!event_follow::SeasonTask(event_follow::EventTrack(event_list::Category(event))))
@@ -1626,7 +1628,60 @@ bool ReadFollowBoxes()
   return changed;
 }
 
-// --- First-level Events and Season Passes tabs ---
+// --- First-level Events, Season Passes and Boldly Go tabs ---
+
+// Several goals in a section share the same text. Keep the day and target visible even in a narrow HUD row.
+std::string ObjectiveTitle(EventModel* event, std::string title, const milestones::Standing& progress)
+{
+  const auto day = event->TryCall<"get_Day", uint32_t()>();
+  if (!day || !day.value)
+    return {};
+  if (title.empty())
+    title = EventTrackerTitle(event_tracker_cache::Existing().TitleTemplate(true), event);
+  if (title.empty())
+    return {};
+  if (progress.total == 1 && progress.milestone_spans[0] > 0)
+    return fmt::format("D{} · {} · {}", day.value, fmt::group_digits(progress.milestone_spans[0]), title);
+  return fmt::format("D{} · {}", day.value, title);
+}
+
+void VisitMetaObjectives(EventModel* parent, bool report, auto&& visit)
+{
+  auto  cache = event_tracker_cache::Existing();
+  auto* group = cache.MetaEvent(parent);
+  if (!group) {
+    if (report)
+      spdlog::info("[EventTracker] Boldly Go category unavailable");
+    return;
+  }
+  const auto unlocked = group->TryCall<"get_UnlockedDays", int32_t()>();
+  auto*      goals    = group->Get<"Objectives", TournamentGroup::Events*>();
+  if (!goals || !unlocked)
+    return;
+  const auto count = goals->Count();
+  if (report)
+    spdlog::info("[EventTracker] Boldly Go unlocked={} objectives={}", unlocked.value, count);
+  for (int32_t i = 0; i < count; ++i) {
+    auto* item = (*goals)[i];
+    auto* goal = item ? item->As<EventModel>() : nullptr;
+    if (!goal || event_follow::EventTrack(event_list::Category(goal)) != event_follow::Track::Objective)
+      continue;
+    const auto day = goal->TryCall<"get_Day", uint32_t()>();
+    if (report && i < 3) {
+      const auto section  = goal->TryCall<"get_Section", uint32_t()>();
+      const auto scoring  = goal->TryScoringMilestones();
+      auto*      schedule = goal->Schedule();
+      const auto joined   = schedule ? schedule->TryJoined() : il2cpp::CallResult<bool>{};
+      const auto progress = ReadTrackedStanding(goal);
+      spdlog::info("[EventTracker] Goal day={} section={} active={} scoring={} tiers={} named={} daily={} cache={}",
+                   day.value, section.value, joined && joined.value, scoring && scoring.value,
+                   progress ? progress->total : -1, !EventTrackerTitle(cache.TitleTemplate(false), goal).empty(),
+                   !EventTrackerTitle(cache.TitleTemplate(true), goal).empty(), cache.Find(goal->ConfigId()) == goal);
+    }
+    if (day && event_follow::AvailableObjective(day.value, unlocked.value))
+      visit(goal, true);
+  }
+}
 
 std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_list::Cards* cards,
                                                   TournamentViewTabs tab, bool report)
@@ -1655,6 +1710,9 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
     if (category == 1 || category == 2) // Daily objectives and the chest track have their own menu.
       return;
     const auto track = event_follow::EventTrack(category);
+    if (tab == TournamentViewTabs::MetaEvents && track != event_follow::Track::Meta
+        && track != event_follow::Track::Objective)
+      return;
     if (season && !event_follow::SeasonTask(track)) {
       if (track == event_follow::Track::Unknown)
         ++preview.unavailable;
@@ -1752,6 +1810,8 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       return;
     }
     auto title = EventTrackerTitle(source, event);
+    if (track == event_follow::Track::Objective)
+      title = ObjectiveTitle(event, std::move(title), progress);
     if (title.empty()) {
       event_tracker_state.Seen(id);
       ++names_missing;
@@ -1765,6 +1825,17 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       ++mix[{category, event_list::Term(schedule), grouped, solo.value}];
   };
 
+  auto include = [&](EventModel* event, bool grouped) {
+    if (!event)
+      return;
+    const auto track = event_follow::EventTrack(event_list::Category(event));
+    // Goals must come from the active parent's unlocked list, never from a stale standalone card.
+    if (track == event_follow::Track::Objective)
+      return;
+    inspect(event, grouped);
+    if (track == event_follow::Track::Meta)
+      VisitMetaObjectives(event, report, inspect);
+  };
   const auto count = cards->Count();
   for (int32_t i = 0; i < count; ++i) {
     auto* context = (*cards)[i];
@@ -1772,6 +1843,10 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       return {};
     if (auto* group = context->Bucket()) {
       ++groups;
+      if (auto* meta = group->As<event_tracker_cache::MetaEventCategory>()) {
+        include(meta->Get<"EventModel", EventModel*>(), false);
+        continue;
+      }
       auto* events = group->DirectEvents();
       if (!events) {
         ++preview.unavailable;
@@ -1781,11 +1856,11 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
       for (int32_t j = 0; j < size; ++j) {
         auto* item = (*events)[j];
         ++members;
-        inspect(item ? item->As<EventModel>() : nullptr, true);
+        include(item ? item->As<EventModel>() : nullptr, true);
       }
     } else if (auto* event = context->IndividualEvent()) {
       ++standalone;
-      inspect(event, false);
+      include(event, false);
     }
   }
   // A stale copy from another group must not restore a collected round, regardless of scan order.
@@ -1795,7 +1870,10 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
   if (report)
     spdlog::info("[EventTracker] {} cards={} groups={} members={} standalone={} listed={} solo={} unavailable={} "
                  "missing_titles={}",
-                 season ? "Season Passes" : "Events", count, groups, members, standalone, preview.items.size(),
+                 tab == TournamentViewTabs::MetaEvents ? "Boldly Go"
+                 : season                              ? "Season Passes"
+                                                       : "Events",
+                 count, groups, members, standalone, preview.items.size(),
                  std::count_if(preview.items.begin(), preview.items.end(), [](const auto& x) { return x.solo; }),
                  preview.unavailable, names_missing);
   for (const auto& [key, total] : mix) {
@@ -2096,6 +2174,8 @@ struct TrackerStartup {
       return;
     }
     auto title = locale ? EventTrackerTitle(locale, event) : std::string{};
+    if (event_follow::EventTrack(category) == event_follow::Track::Objective)
+      title = ObjectiveTitle(event, std::move(title), progress);
     if (title.empty()) {
       tracker.Seen(saved);
       ++counts.names;
@@ -2515,7 +2595,8 @@ std::string_view TrackerScreen(const EventTracker& tracker)
 
 void ObserveTrackerVisit(EventTracker& tracker, EventClock::time_point now)
 {
-  const auto tab   = events_tab.visible_tab == TournamentViewTabs::Events       ? "events"
+  const auto tab   = events_tab.visible_tab == TournamentViewTabs::MetaEvents   ? "meta"
+                     : events_tab.visible_tab == TournamentViewTabs::Events     ? "events"
                      : events_tab.visible_tab == TournamentViewTabs::BattlePass ? "season"
                                                                                 : "unknown";
   auto&      visit = tracker.visit;
