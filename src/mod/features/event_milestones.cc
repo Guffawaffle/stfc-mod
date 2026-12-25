@@ -3241,8 +3241,12 @@ void TournamentSelectionCarouselWidget_OnAboutToReleaseContext_Hook(auto origina
 void EventModel_MergeVolatileStateFrom_Hook(auto original, EventModel* _this, EventModel* incoming)
 {
   original(_this, incoming);
-  if (incoming && std::this_thread::get_id() == milestone_game_thread && !ModSessionSuspended())
+  if (incoming && std::this_thread::get_id() == milestone_game_thread && !ModSessionSuspended()) {
     event_tracker_state.progress.dirty = true;
+    auto& attempts                     = event_tracker_state.section_attempts;
+    if (_this && attempts.Waiting() && Config::Get().ui.show_event_tracker)
+      attempts.Wake(event_follow::EventTrack(event_list::Category(_this)));
+  }
 }
 
 // A full standings response can supersede the cached leader, even before Follow is checked.
@@ -3314,10 +3318,22 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
     map.ExpireComparisons(EventClock::now());
   const bool comparing = config.ui.show_event_tracker && !map.comparisons.empty();
   ScoreSource::Batch batch(milestone_scores);
-  if (!tracking && !alliance && !comparing && !batch.Active())
+  auto&              attempts  = event_tracker_state.section_attempts;
+  const bool         binding   = config.ui.show_event_tracker && attempts.Waiting();
+  const bool         observing = tracking || alliance || comparing || batch.Active();
+  if (!observing && !binding)
     return;
   auto* event = tournament ? tournament->As<EventModel>() : nullptr;
   if (!event)
+    return;
+  if (binding || tracking) {
+    const auto track = event_follow::EventTrack(event_list::Category(event));
+    if (binding)
+      attempts.Wake(track);
+    if (tracking && event_meta::IsMetaUpdate(track))
+      event_tracker_state.progress.dirty = true;
+  }
+  if (!observing)
     return;
   EventRead  read(event);
   const auto before = tracking && config.diagnostics.event_milestones
@@ -3331,11 +3347,6 @@ void TournamentsEventContainer_AddToScoreChanged_Hook(auto original, Tournaments
   if (alliance)
     tracker_alliance.ObserveScore(read);
   if (tracking) {
-    const auto track = event_follow::EventTrack(event_list::Category(event));
-    if (track == event_follow::Track::Objective || track == event_follow::Track::Meta) {
-      event_tracker_state.section_attempts = {};
-      event_tracker_state.progress.dirty = true;
-    }
     if (event->DailyGoal())
       UpdateDaily(event);
     else

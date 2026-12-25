@@ -49,10 +49,23 @@ inline std::optional<Pick> Parse(std::string_view id)
   return Pick{section, std::string(id)};
 }
 
+inline bool IsMetaUpdate(event_follow::Track track)
+{ return track == event_follow::Track::Meta || track == event_follow::Track::Objective; }
+
 // Missing scores or a failed UI bind should not keep reading a whole event every layout tick.
 struct BindAttempts {
   std::string id;
   unsigned    attempts = 0;
+
+  // The very first checkbox can be waiting for data before the player has any saved choices.
+  bool Waiting() const
+  { return attempts != 0; }
+
+  void Wake(event_follow::Track track)
+  {
+    if (IsMetaUpdate(track))
+      attempts = 0;
+  }
 
   bool Take(const std::string& selected)
   {

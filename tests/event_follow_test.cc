@@ -1782,6 +1782,15 @@ int main()
   {
     event_meta::BindAttempts attempts;
     assert(attempts.Take("a") && attempts.Take("a") && attempts.Take("a") && !attempts.Take("a"));
+    const Choices first_visit;
+    assert(first_visit.ids.empty() && attempts.Waiting());
+    attempts.Wake(Track::Milestones);
+    assert(!attempts.Take("a"));
+    attempts.Wake(Track::Objective);
+    assert(!attempts.Waiting() && attempts.Take("a"));
+    assert(attempts.Take("a") && attempts.Take("a") && !attempts.Take("a"));
+    attempts.Wake(Track::Meta);
+    assert(attempts.Take("a"));
     assert(attempts.Take("b"));
     attempts = {};
     assert(attempts.Take("b") && attempts.attempts == 1);
