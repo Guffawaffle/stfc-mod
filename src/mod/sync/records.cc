@@ -1032,7 +1032,11 @@ void ProcessStoreBundles(const Input& input)
       snapshot.push_back(StoreBundle(*bundle));
     records[std::string(category)] = {{"category", category}, {"bundles", std::move(snapshot)}};
   }
-  if (!records.empty())
+  if (input.startup_prices) {
+    // A file-managed destination already saw these bundles. Never roll back the live snapshot.
+    for (auto& [name, record] : records)
+      (*input.startup_prices)[name] = std::make_shared<const json>(std::move(record));
+  } else if (!records.empty())
     Publish(Stream::kStoreBundles, std::move(records), input.generation);
 }
 
@@ -1042,8 +1046,9 @@ void ProcessStoreBundles(const Input& input)
 // record, so a repeated response is skipped for as long as the order is among the kRecentStoreOrders most recent kept;
 // an older one has been pruned and would be sent again. It is never part of the event or of a log line.
 // Adds the record to `records` when the order resolves; an order that does not is skipped on its own.
-void AddStoreOrder(const content::Order& order, uint64_t generation, RecordSet& records)
+void AddStoreOrder(const content::Order& order, const Input& input, RecordSet& records)
 {
+  const auto generation = input.generation;
   const auto skip = [](std::string_view reason) { logging::Debug("process", "store order", "not sent: {}", reason); };
   if (order.orderid().empty() || !order.has_created() || order.created().seconds() <= 0 || order.orderitems().empty())
     return skip("the order is incomplete");
@@ -1060,7 +1065,13 @@ void AddStoreOrder(const content::Order& order, uint64_t generation, RecordSet& 
   json        bundle;
   std::string category;
   for (const auto name : kBundleCategories) {
-    const auto snapshot = LoadRecord(Stream::kStoreBundles, std::string(name), generation);
+    std::shared_ptr<const json> snapshot;
+    if (input.startup_prices) {
+      auto it = input.startup_prices->find(std::string(name));
+      if (it != input.startup_prices->end())
+        snapshot = it->second;
+    } else
+      snapshot = LoadRecord(Stream::kStoreBundles, std::string(name), generation);
     if (!snapshot)
       continue;
     for (const auto& candidate : snapshot->at("bundles")) {
@@ -1116,7 +1127,7 @@ void ProcessStoreOrder(const Input& input)
   if (!parsed)
     return;
   RecordSet records;
-  AddStoreOrder(*parsed, input.generation, records);
+  AddStoreOrder(*parsed, input, records);
   if (!records.empty())
     Publish(Stream::kStoreOrders, std::move(records), input.generation);
 }
@@ -1130,7 +1141,7 @@ void ProcessStoreOrders(const Input& input)
     return;
   RecordSet records;
   for (const auto& order : parsed->orders_())
-    AddStoreOrder(order, input.generation, records);
+    AddStoreOrder(order, input, records);
   if (!records.empty())
     Publish(Stream::kStoreOrders, std::move(records), input.generation);
 }

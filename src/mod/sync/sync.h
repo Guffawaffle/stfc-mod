@@ -461,6 +461,8 @@ struct Input {
   std::string user_id;
   // The local player's level, captured with user_id for the own profile instead of using the record's level.
   int32_t level = 0;
+  // Owned by the single worker. A delayed order can refer to prices older than the live bundle stream.
+  std::shared_ptr<Snapshot> startup_prices;
 };
 using Processor = void (*)(const Input&);
 

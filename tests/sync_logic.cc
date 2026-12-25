@@ -1178,6 +1178,14 @@ void StoreOrders()
   ProcessStoreBundles({store.Generation(), changed.SerializeAsString()});
   order(OrderBytes("order-a", {30, 30}));
   Check(Drain(target).count("store_order") == 0, "a repeated order is not sent again");
+  auto prices = std::make_shared<Snapshot>();
+  ProcessStoreBundles({store.Generation(), OrderSnapshot().SerializeAsString(), {}, 0, prices});
+  ProcessStoreOrder({store.Generation(), OrderBytes("before-price-change", {30, 30}), {}, 0, prices});
+  const auto replay = Drain(target);
+  Check(replay.size() == 1 && replay.at("store_order")[0] == expected,
+        "a delayed order uses its earlier price without republishing old bundles");
+  order(OrderBytes("after-price-change", {30, 30}));
+  Check(Drain(target).at("store_order")[0].at("tier") == 0, "live prices survive delayed orders");
   ProcessStoreBundles({store.Generation(), OrderSnapshot().SerializeAsString()});
   Drain(target);
 

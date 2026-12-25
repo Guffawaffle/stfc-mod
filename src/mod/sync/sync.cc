@@ -19,6 +19,7 @@
 #include <il2cpp/hook.h>
 #include <il2cpp/il2cpp.h>
 
+#include <algorithm>
 #include <set>
 #include <thread>
 #include <utility>
@@ -71,17 +72,25 @@ namespace
       EntityGroup::Kind kind;
       std::string       bytes;
       Processor         deferred;
+      bool              live_bundles;
     };
     static constexpr size_t limit      = 16 * 1024 * 1024;
     uint64_t                generation = 0;
     size_t                  size       = 0;
     std::vector<Entry>      held;
-    bool                    Add(uint64_t g, EntityGroup::Kind kind, std::string_view data, Processor deferred = nullptr)
+    bool                    complete = true;
+    bool                    Add(uint64_t g, EntityGroup::Kind kind, std::string_view data, Processor deferred = nullptr,
+                                bool live_bundles = false)
     {
-      if (!g || generation != g || held.size() >= 128 || data.size() > limit - size)
+      if (!g || generation != g || !complete)
         return false;
-      held.push_back({kind, std::string(data), deferred});
+      // Retain a prefix only. A later purchase cannot safely skip a missing price update.
+      complete = false;
+      if (held.size() >= 128 || data.size() > limit - size)
+        return false;
+      held.push_back({kind, std::string(data), deferred, live_bundles});
       size += data.size();
+      complete = true;
       return true;
     }
     std::vector<Entry> Take(uint64_t g)
@@ -116,6 +125,8 @@ namespace
   {
     if (!item.deferred)
       return ProcessorFor(item.kind);
+    if (item.live_bundles && !options.store_orders)
+      return item.deferred == ProcessStoreOffersAndBundles && options.store_offers ? ProcessStoreOffers : nullptr;
     if (item.deferred == ProcessStoreOffersAndBundles)
       return PlatformProcessor(PlatformEntityGroup::Kind::StoreOffers, options);
     if (item.deferred == ProcessStoreOffers)
@@ -155,10 +166,15 @@ namespace
     }
     const auto config = Config::Sync::Get();
     // Preserve arrival order. A later offer snapshot can replace the price used to decode an earlier purchase.
+    std::shared_ptr<Snapshot> prices;
+    if (config->options.store_orders && std::ranges::any_of(batch, &InitialInputs::Entry::live_bundles))
+      prices = std::make_shared<Snapshot>();
     for (auto& item : batch)
       if (auto process = Resolve(item, config->options)) {
-        Submit(generation, item.bytes.size(), 0, true,
-               [&] { return Job{process, false, {generation, std::move(item.bytes)}}; });
+        const bool historical = item.live_bundles || process == ProcessStoreOrder || process == ProcessStoreOrders;
+        Submit(generation, item.bytes.size(), 0, true, [&] {
+          return Job{process, false, {generation, std::move(item.bytes), {}, 0, historical ? prices : nullptr}};
+        });
       }
   }
 
@@ -318,10 +334,14 @@ namespace
             using Kind          = PlatformEntityGroup::Kind;
             auto       process  = PlatformProcessor(type.value, options);
             const bool pending  = loading_account.load() == generation;
+            const bool live_bundles =
+                pending && type.value == Kind::StoreOffers && options.store_bundles && !options.store_orders;
             Processor  deferred = nullptr;
             if (pending) {
               if (type.value == Kind::StoreOffers) {
-                if (!process)
+                if (live_bundles)
+                  deferred = options.store_offers ? ProcessStoreBundles : ProcessStoreOffersAndBundles;
+                else if (!process)
                   deferred = ProcessStoreOffersAndBundles;
                 else if (process == ProcessStoreOffers)
                   deferred = ProcessStoreBundles;
@@ -355,7 +375,8 @@ namespace
               try {
                 std::scoped_lock lock(startup_lock);
                 if (loading_account.load() == generation)
-                  startup.Add(generation, {}, {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, deferred);
+                  startup.Add(generation, {}, {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, deferred,
+                              live_bundles);
                 else
                   process = PlatformProcessor(type.value, Config::Sync::Get()->options);
               } catch (...) {

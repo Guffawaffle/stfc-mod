@@ -473,14 +473,38 @@ void SyncIntakeCases(std::string_view mode)
   Require(!pending_jobs.TryPop() && startup.held.size() == 3, "store data waits for account confirmation");
   sync_intake_settings->options.store_orders = true;
   ReplayInitial(SessionGeneration());
-  {
-    auto bundle = pending_jobs.TryPop();
-    auto order       = pending_jobs.TryPop();
-    auto replacement = pending_jobs.TryPop();
-    Require(bundle && order && replacement && bundle->value.process == ProcessStoreBundles
-                && order->value.process == ProcessStoreOrders && replacement->value.process == ProcessStoreBundles,
-            "a purchase keeps its original offer before the replacement snapshot");
-  }
+  InitialInputs limited{SessionGeneration()};
+  limited.size = InitialInputs::limit - 1;
+  Require(!limited.Add(SessionGeneration(), {}, "AB", ProcessStoreBundles)
+              && !limited.Add(SessionGeneration(), {}, "C", ProcessStoreOrder),
+          "a purchase cannot cross a gap in retained prices");
+  auto expect_job = [&](Processor process) {
+    auto job = pending_jobs.TryPop();
+    Require(job && job->value.process == process, "each price snapshot stays in sequence with purchases");
+    return job->value.input.startup_prices;
+  };
+  expect_job(ProcessStoreBundles);
+  expect_job(ProcessStoreOrders);
+  expect_job(ProcessStoreBundles);
+
+  fresh();
+  sync_intake_settings->options.store_orders  = false;
+  sync_intake_settings->options.store_bundles = true;
+  startup                                     = {SessionGeneration()};
+  loading_account.store(SessionGeneration());
+  registry();
+  expect_job(ProcessStoreBundles);
+  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::OrdersVirtualGood);
+  registry();
+  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
+  registry();
+  expect_job(ProcessStoreBundles);
+  sync_intake_settings->options.store_orders = true;
+  ReplayInitial(SessionGeneration());
+  auto prices = expect_job(ProcessStoreBundles);
+  Require(prices && expect_job(ProcessStoreOrders) == prices && expect_job(ProcessStoreBundles) == prices,
+          "mixed live bundles and deferred purchases use a separate price history");
+  sync_intake_settings->options.store_bundles = false;
   group.kind                                 = static_cast<int32_t>(PlatformEntityGroup::Kind::OrdersVirtualGood);
   sync_intake_settings->options.store_orders = false;
   sync_intake_settings->options.store_offers = true;
