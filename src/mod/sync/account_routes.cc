@@ -44,12 +44,8 @@ namespace
     const auto file = File::Path(File::Config()).lexically_normal();
     const auto path = file.u8string();
     // A file stem or a display name alone cannot establish account identity.
-    const auto profile = File::HasCustomNames()    ? std::string("custom")
-                         : File::Profile().empty() ? "ordinary"
-                                                   : "profile/" + File::Profile();
-    const auto binding =
-        nlohmann::json::array({profile, std::string(reinterpret_cast<const char*>(path.data()), path.size()), owner})
-            .dump();
+    const auto binding = Binding(File::HasAdmittedProfile(), File::HasCustomNames(), File::Profile(),
+                                 std::string_view(reinterpret_cast<const char*>(path.data()), path.size()), owner);
     const auto key = data_sync::DestinationFingerprint("sync-config-v1", binding);
     return {file.parent_path() / (".stfc-sync-" + key + ".toml"), key, binding};
   }
@@ -67,7 +63,7 @@ namespace
     c.published = Config::Sync::Get();
   }
 } // namespace
-void Follow()
+bool Follow()
 {
   auto&      c          = GetController();
   const auto generation = Verified();
@@ -110,6 +106,7 @@ void Follow()
   }
   if (c.published != Config::Sync::Get())
     Publish(c);
+  return c.ready || c.failed;
 }
 Status Current()
 {
@@ -133,7 +130,7 @@ std::shared_ptr<Draft> Open()
   draft->generation = c.generation;
   draft->revision   = c.revision;
   draft->rows = draft->original = c.saved;
-  draft->named_profile          = !File::Profile().empty() && !File::HasCustomNames();
+  draft->named_profile          = File::HasAdmittedProfile();
   for (auto& [key, target] : Config::Sync::Get()->targets)
     if (!target.account_generation)
       ++draft->legacy;

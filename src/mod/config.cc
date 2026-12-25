@@ -868,11 +868,16 @@ std::unique_ptr<Config> Config::Parse(const toml::table& file, toml::table& effe
 std::shared_ptr<const Config::Sync> Config::Sync::Get()
 { return std::atomic_load_explicit(&sync_config, std::memory_order_acquire); }
 
-void Config::PublishAccountTargets(const std::map<std::string, SyncTargetConfig>& targets)
+namespace
 {
-  auto base = Get().sync_;
+using AccountTargets = std::map<std::string, SyncTargetConfig>;
+// Kept on the game thread, separate from the file-backed settings. Preserve the overlay through edits and reloads.
+AccountTargets                      active_account_targets;
+std::shared_ptr<const Config::Sync> WithAccountTargets(std::shared_ptr<const Config::Sync> base,
+                                                       const AccountTargets&               targets)
+{
   if (!targets.empty()) {
-    auto merged = std::make_shared<Sync>(*base);
+    auto merged = std::make_shared<Config::Sync>(*base);
     for (const auto& [name, target] : targets) {
       if (!merged->targets.emplace(name, target).second)
         continue;
@@ -882,7 +887,14 @@ void Config::PublishAccountTargets(const std::map<std::string, SyncTargetConfig>
     }
     base = std::move(merged);
   }
-  std::atomic_store_explicit(&sync_config, std::move(base), std::memory_order_release);
+  return base;
+}
+} // namespace
+void Config::PublishAccountTargets(const std::map<std::string, SyncTargetConfig>& targets)
+{
+  auto combined          = WithAccountTargets(Get().sync_, targets);
+  active_account_targets = targets;
+  std::atomic_store_explicit(&sync_config, std::move(combined), std::memory_order_release);
 }
 
 bool Config::SetLocalExport(Sync::Local value)
@@ -894,8 +906,9 @@ bool Config::SetLocalExport(Sync::Local value)
     return false;
   auto next    = std::make_shared<Sync>(*current);
   next->local  = std::move(value);
+  auto combined = WithAccountTargets(next, active_account_targets);
   config.sync_ = std::move(next);
-  std::atomic_store_explicit(&sync_config, config.sync_, std::memory_order_release);
+  std::atomic_store_explicit(&sync_config, std::move(combined), std::memory_order_release);
   return true;
 }
 
@@ -909,10 +922,11 @@ void Config::Activate(std::unique_ptr<Config> next)
     if (!NotificationSoundFromName(cue.source))
       cue = LoadNotificationAudio(cue.source, directory);
   }
+  auto combined = WithAccountTargets(next->sync_, active_account_targets);
   SetNotificationAudioCoalescing(next->audio.coalescing);
   keyboard_layout::Configure(next->control.keyboard_layout_mode);
   Shortcut::Set(std::move(next->shortcuts_));
-  std::atomic_store_explicit(&sync_config, next->sync_, std::memory_order_release);
+  std::atomic_store_explicit(&sync_config, std::move(combined), std::memory_order_release);
   // A live file reload can turn the protections off/on without a queue callback in between. Retire the old
   // correlation at acceptance, just as the Settings and shortcut paths do; parsing/rejected reloads do not act.
   if (current_config

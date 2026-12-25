@@ -114,6 +114,12 @@ public:
     }
     draft_->reviewed = editor_.CanApply();
     Status(editor_.page == sync_settings::Editor::Page::Review ? editor_.Problem() : editor_.hint);
+    if (editor_.page == sync_settings::Editor::Page::Review && editor_.Problem().empty()) {
+      if (auto* text = status_.Get<unity::TMP_Text>(); unity::Alive(text)) {
+        text->SetText("Cached data may send immediately. Sent requests cannot be recalled.");
+        text->SetColor(kDialogWarningColor);
+      }
+    }
     return true;
   }
 };

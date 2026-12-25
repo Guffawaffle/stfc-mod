@@ -64,6 +64,42 @@ namespace
     state.ready.notify_all();
   }
 
+  std::mutex    startup_lock;
+  InitialInputs startup;
+  bool          DeferredKind(EntityGroup::Kind kind)
+  {
+    using K = EntityGroup::Kind;
+    switch (kind) {
+      case K::BattleResultHeaders:
+      case K::TerritoryStaticData:
+      case K::TerritoryAllianceSlots:
+      case K::TerritoryAllTakeovers:
+      case K::TerritoryTakeover:
+      case K::MissionSpecs:
+      case K::NodeMissions:
+      case K::AllianceDetails:
+        return true;
+      default:
+        return false;
+    }
+  }
+  void ReplayInitial(uint64_t generation)
+  {
+    std::vector<InitialInputs::Entry> batch;
+    {
+      std::scoped_lock lock(startup_lock);
+      if (generation != loading_account.load())
+        return;
+      batch = startup.Take(generation);
+      loading_account.store(0);
+    }
+    for (auto& item : batch)
+      if (auto process = ProcessorFor(item.kind)) {
+        Submit(generation, item.bytes.size(), 0, true,
+               [&] { return Job{process, false, {generation, std::move(item.bytes)}}; });
+      }
+  }
+
   void HandleEntityGroup(EntityGroup* entity_group) noexcept
   {
     const auto generation = SessionGeneration();
@@ -79,7 +115,24 @@ namespace
         return;
       }
       const auto type        = observed_type.value;
-      const auto process     = ProcessorFor(type);
+      auto       process     = ProcessorFor(type);
+      if (!process && loading_account.load() == generation && DeferredKind(type)) {
+        // Disabled inputs are optional. A failed observation cannot seal an unrelated session.
+        required         = false;
+        const auto group = entity_group->TryGroup();
+        if (!group || !group.value)
+          return;
+        auto observed = group.value->TryPayload();
+        if (!observed)
+          return;
+        const auto       bytes = observed.value.bytes;
+        std::scoped_lock lock(startup_lock);
+        if (loading_account.load() == generation) {
+          startup.Add(generation, type, {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+          return;
+        }
+        process = ProcessorFor(type);
+      }
       const bool own_profile = type == EntityGroup::Kind::UserProfiles;
       if (!process && !own_profile)
         return;
@@ -315,6 +368,11 @@ namespace
             state.session.server_url = std::move(url);
             state.session.session_id = std::move(id);
             state.generation         = state.records.Generation();
+          }
+          {
+            std::scoped_lock lock(startup_lock);
+            startup = {state.generation.load()};
+            loading_account.store(startup.generation);
           }
           ForgetOldBattleRequests(state.generation.load());
         }))
@@ -639,7 +697,9 @@ void FollowSettings()
   } catch (...) {
     // Reporting must not escape the feature's frame callback.
   }
-  sync_settings::Follow();
+  const auto awaiting = loading_account.load();
+  if (sync_settings::Follow() && awaiting && awaiting == SessionGeneration())
+    ReplayInitial(awaiting);
   static std::shared_ptr<const Config::Sync> applied;
   const auto                                 config = Config::Sync::Get();
   FollowLocalExport(config->local);

@@ -7,6 +7,15 @@
 
 namespace sync_settings
 {
+inline std::string Binding(bool admitted, bool custom, std::string_view id, std::string_view path,
+                           std::string_view owner)
+{
+  return nlohmann::json::array({admitted ? "launcher"
+                                : custom ? "custom"
+                                         : "ordinary",
+                                admitted ? id : std::string_view{}, path, owner})
+      .dump();
+}
 struct Scope {
   std::filesystem::path path;
   std::string           key;
@@ -62,5 +71,5 @@ inline Routes Decode(const Scope& scope, const std::string& bytes)
 // Called only by the account worker. A missing document is the only empty default.
 Routes Load(const Scope&);
 void   Save(const Scope&, const Routes& expected, const Routes& desired);
-void   Follow();
+bool   Follow();
 } // namespace sync_settings

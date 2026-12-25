@@ -1997,6 +1997,12 @@ int main()
     r->enabled      = true;
     r->target.ships = true;
     Check(Invalid(draft.rows).empty(), "valid route");
+    const auto launcher = Binding(true, true, "one", "config.toml", "me");
+    Check(launcher != Binding(false, true, "one", "config.toml", "me")
+              && launcher != Binding(false, false, "", "config.toml", "me")
+              && launcher != Binding(true, true, "two", "config.toml", "me")
+              && launcher != Binding(true, true, "one", "config.toml", "alt"),
+          "admitted profile ID and verified game owner both scope the same path");
     Check(!draft.SetToken(0, "key\r\nvalue") && !draft.Add("https://user@server.example")
               && !draft.Add("http://server.example/path") && !draft.Add("https://server.example/?key=oops"),
           "unsafe credential or URL");

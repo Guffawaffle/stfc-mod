@@ -554,7 +554,9 @@ namespace
   void ProcessJson(const Input& input)
   {
     const auto config      = Config::Sync::Get();
-    const bool battle_logs = config->options.battlelogs || config->local.battlelogs;
+    // Keep bounded journal IDs until an account target can request replay. Wanted() still gates all I/O.
+    const bool battle_logs = config->options.battlelogs || config->local.battlelogs
+                             || (input.generation && loading_account.load() == input.generation);
     const auto result      = json::parse(input.bytes, nullptr, false);
     if (!result.is_object()) {
       SealOrdinarySession(input.generation);

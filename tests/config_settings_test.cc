@@ -3046,10 +3046,36 @@ int main()
     model.Click(model.review, paste);
     draft.reviewed = model.CanApply();
     Check(draft.reviewed && editor->commit(""), "confirmation is required to apply");
+    model.Click(model.review, paste);
+    for (size_t i = 1; i < sync_settings::max_routes; ++i) {
+      auto* row = draft.Add(sync_settings::services[0]);
+      Check(row && draft.SetToken(i, "test-token-" + std::to_string(i)), "configure independent token");
+      row->target.inventory = row->enabled = true;
+    }
+    model.Click(model.review, paste);
+    for (size_t i = 0; i < sync_settings::max_routes; ++i) {
+      Check(model.Preview().find("#" + std::to_string(i + 1) + " ") != std::string::npos
+                && model.CanApply() == (i + 1 == sync_settings::max_routes),
+            "review all recipients before Apply");
+      model.Click(1, paste);
+    }
     CloseTextEntry();
     preview_available = false;
     Check(!web->Read(0).actionable() && !web->make_text_entry(), "no plain text fallback for secrets");
     preview_available   = true;
+    SyncTargetConfig bound;
+    bound.account_generation = 1;
+    bound.store_orders       = true;
+    Config::PublishAccountTargets({{"bound", bound}});
+    auto local    = Config::Sync::Get()->local;
+    local.account = true;
+    Check(Config::SetLocalExport(local) && Config::Sync::Get()->targets.contains("bound")
+              && Config::Sync::Get()->options.store_orders,
+          "a local edit preserves account uploads before the next frame");
+    reload("[sync]\nresolver_cache_ttl = 413\n[local_export]\n");
+    Check(Config::Sync::Get()->targets.contains("bound") && Config::Sync::Get()->options.store_orders,
+          "reload keeps account-only categories");
+    Config::PublishAccountTargets({});
     const auto original = Config::Sync::Get();
     Check(!original->local.account && !original->local.battlelogs && !original->local.chests
               && original->local.battle_limit == 300 && folder->Read(0).value.starts_with("Default")

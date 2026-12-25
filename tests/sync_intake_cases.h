@@ -2,6 +2,11 @@
 
 // Actual native intake, admission and owned queue. No installer, worker or HTTP body runs.
 #include "../src/mod/sync/sync.cc"
+namespace sync_settings
+{
+bool Follow()
+{ return true; }
+} // namespace sync_settings
 
 namespace
 {
@@ -14,6 +19,8 @@ namespace data_sync
 {
 Processor ProcessorFor(EntityGroup::Kind kind)
 {
+  if (kind == EntityGroup::Kind::BattleResultHeaders && sync_intake_settings->options.battlelogs)
+    return SyncIntakeProcess;
   if (kind == EntityGroup::Kind::Resources)
     return SyncIntakeProcess;
   if (kind == EntityGroup::Kind::AllianceProfiles)
@@ -374,6 +381,28 @@ void SyncIntakeCases(std::string_view mode)
   Require(OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(), "observed empty collection is healthy");
   list.groups = {&group.header};
   fresh();
+  group.kind = static_cast<int32_t>(EntityGroup::Kind::BattleResultHeaders);
+  startup    = {SessionGeneration()};
+  loading_account.store(SessionGeneration());
+  registry();
+  Require(startup.held.size() == 1 && !pending_jobs.TryPop(), "single login batch is held while storage loads");
+  sync_intake_settings->options.battlelogs = true;
+  ReplayInitial(SessionGeneration());
+  {
+    auto queued = pending_jobs.TryPop();
+    Require(queued && queued->value.input.generation == SessionGeneration(), "confirmed opt-in replays early headers");
+  }
+  sync_intake_settings->options.battlelogs = false;
+  startup                                  = {SessionGeneration()};
+  loading_account.store(SessionGeneration());
+  registry();
+  fresh();
+  sync_intake_settings->options.battlelogs = true;
+  ReplayInitial(SessionGeneration());
+  Require(!pending_jobs.TryPop(), "prior owner's batch cannot follow a switch");
+  startup = {};
+  loading_account.store(0);
+  sync_intake_settings->options.battlelogs = false;
   group.kind        = static_cast<int32_t>(EntityGroup::Kind::HullSpecs);
   sync_intake_fault = 5;
   const auto reads  = sync_intake_group_reads;
