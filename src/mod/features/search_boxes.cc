@@ -429,7 +429,8 @@ unity::Image* AddHideMaxImage(unity::RectTransform* parent, std::string_view nam
 // Builds a checkbox under `parent`, out of any layout: a square box with a checkmark, and `label` in `font`, sized for
 // `height`. Clicking either toggles it. The caller places it. Null on failure, with `failure` saying why.
 unity::Toggle* CreateModCheckbox(unity::RectTransform* parent, std::string_view name, std::string_view label_text,
-                                 il2cpp::Object* font, float height, bool on, const char*& failure, float box_y)
+                                 il2cpp::Object* font, float height, bool on, const char*& failure, float box_y,
+                                 float label_gap)
 {
   failure = nullptr;
   if (auto* existing = FindSearchControl<unity::Toggle>(parent, name)) {
@@ -464,20 +465,23 @@ unity::Toggle* CreateModCheckbox(unity::RectTransform* parent, std::string_view 
   auto* check = AddHideMaxImage(box_rect, "Check", {0.3f, 0.8f, 1.0f, 1.0f}, side / 4.0f);
   box->SetActive(true);
 
-  auto* label_rect = CreateSearchPart("Label", root_rect, label_object);
-  auto* label_root = label_object.Get<unity::GameObject>();
-  auto* label      = label_rect && label_root ? label_root->AddComponent<unity::TextMeshProUGUI>() : nullptr;
-  if (!check || !label)
+  if (!check)
     return nullptr;
-  label_rect->Place({0.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 0.5f}, {-(side + kArtifactSearchGap), 0.0f},
-                    {side + kArtifactSearchGap, 0.0f});
-  label->SetFont(font);
-  label->SetFontSize(0.45f * height);
-  label->SetAlignment(unity::TMP_Text::Alignment::Left);
-  label->SetColor({1.0f, 1.0f, 1.0f, 1.0f});
-  label->SetEnableWordWrapping(false);
-  label->SetText(label_text);
-  label_root->SetActive(true);
+  if (!label_text.empty()) {
+    auto* label_rect = CreateSearchPart("Label", root_rect, label_object);
+    auto* label_root = label_object.Get<unity::GameObject>();
+    auto* label      = label_rect && label_root ? label_root->AddComponent<unity::TextMeshProUGUI>() : nullptr;
+    if (!label)
+      return nullptr;
+    label_rect->Place({0.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 0.5f}, {-(side + label_gap), 0.0f}, {side + label_gap, 0.0f});
+    label->SetFont(font);
+    label->SetFontSize(0.45f * height);
+    label->SetAlignment(unity::TMP_Text::Alignment::Left);
+    label->SetColor({1.0f, 1.0f, 1.0f, 1.0f});
+    label->SetEnableWordWrapping(false);
+    label->SetText(label_text);
+    label_root->SetActive(true);
+  }
 
   toggle->SetTargetGraphic(border);
   toggle->SetGraphic(check);

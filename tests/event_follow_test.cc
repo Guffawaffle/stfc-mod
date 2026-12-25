@@ -1055,11 +1055,15 @@ static void CheckLeaderboardFollows()
   using namespace event_follow;
   using namespace std::chrono_literals;
   // A full score such as 1,133,496 PTS fits beside Follow on a left-aligned rank card.
-  static_assert(FitsCardFollow(330, 30, 142, true));
-  static_assert(!FitsCardFollow(330, 30, 142, false));
-  static_assert(FitsCardFollow(330, 30, 95, false));
-  static_assert(!FitsCardFollow(330, 30, 231, true) && FitsCardFollow(330, 30, 80, true));
-  static_assert(!FitsCardFollow(330, 25, 80, true) && !FitsCardFollow(330, 30, 0, true));
+  static_assert(FitCardFollow(330, 30, 142, true)->Width() == 94);
+  // Centered milestone strips measured on live cards, including 122.06M PTS.
+  static_assert(FitCardFollow(331.4f, 28.977f, 134.79f, false)->Width() == 86);
+  static_assert(FitCardFollow(331.4f, 28.977f, 142.79f, false)->Width() == 86);
+  static_assert(FitCardFollow(330, 30, 146, false)->labeled && !FitCardFollow(330, 30, 147, false)->labeled);
+  static_assert(FitCardFollow(330, 30, 270, false)->Width() == 24 && !FitCardFollow(330, 30, 271, false));
+  static_assert(FitCardFollow(330, 30, 95, false)->Width() == 94);
+  static_assert(!FitCardFollow(330, 30, 231, true) && FitCardFollow(330, 30, 80, true));
+  static_assert(!FitCardFollow(330, 25, 80, true) && !FitCardFollow(330, 30, 0, true));
   const auto now = Clock::time_point{} + 1h;
   Item       board{"race", 100, true, false, "Hunt - SLB", "#26", now + 2h, Track::Leaderboard, 200};
   board.deadlines.scoring = board.expires;
