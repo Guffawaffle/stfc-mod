@@ -144,8 +144,8 @@ windows can make ordinary repeat presses trigger locate or exit; neither setting
 | Toggle shortcut hints | `HOME` | `toggle_shortcut_hints` |
 | Hide or show the event tracker on the HUD | `SHIFT-T` | `toggle_event_tracker` |
 
-Turn on **Follow events on the HUD** in **Claims & Confirmations** to use **Shift+T** in System, Galaxy,
-the station interior and exterior, and Haven. Hiding the tracker keeps your follows and score updates active.
+**Shift+T** works in System, Galaxy, the station interior and exterior, and Haven when **Follow events on the HUD**
+is enabled in **Claims & Confirmations** (on by default). Hiding the tracker keeps your follows and score updates active.
 The panel returns when you press the shortcut again or restart the game.
 
 The shield shortcut opens the selection popup. You still choose the shield.

@@ -78,7 +78,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ## Rewards and interface
 
-- Turn on **Mod Settings → Claims & Confirmations → Follow events on the HUD**.
+- **Follow events on the HUD** is on by default under **Mod Settings → Claims & Confirmations**.
+  The tracker starts with the **PhD** style, **Green** skin and **Proportional** progress bars.
+  Saved settings take precedence.
   The tracker appears in System, Galaxy, the station interior and exterior, and Haven. It uses the same
   HUD scale as the controls in those views.
   On **Events** or **Season Passes**, choose **Follow Events** or use **Follow** on an active event card.
@@ -101,12 +103,12 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   On **Missions → Daily Goals**, check **Follow** below a goal's points award. The HUD shows that goal's
   progress and time until reset. **Detailed** also shows how much remains. The chest track stays separate.
   Daily Goals are manual picks. **Clear Bulk** keeps them and **Clear All** forgets them.
-  Turn on **Auto-follow Alliance Tournament task** to see your active task's score and target on the HUD.
+  **Auto-follow Alliance Tournament task** shows your active task's score and target on the HUD by default.
   The countdown, time filter and sort order use the next task board refresh. If the board's timer is
   unavailable, the score stays visible without a countdown.
   Starting a different task replaces the row. Browsing tasks leaves it alone. If the task is missing after
   login, open **Alliance Tournaments → Alliance Tasks** once. **Clear All** only affects saved picks.
-  Under **Tracker style**, **Compact** (the default) shows the event type and title above the milestone count,
+  Under **Tracker style**, **Compact** shows the event type and title above the milestone count,
   points to the next milestone and countdown. **Detailed** uses a taller layout like the Faction Store's Favors
   menu. **Slim** skips the points line to save space.
   **Grouped**, **Cards** and both PhD styles show the earliest deadline first, with one countdown below the events that share it.
@@ -128,15 +130,15 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Style** and **Skin** to cycle through choices, or click a name to open the list.
   Click the arrow beside the tracker to fold it into a list tab. Its badge shows the total across all pages.
   Click the tab to reopen the same page. You can try this in Preview without changing the HUD.
-  Closing the Claim drawer leaves the tracker and its tab alone. Selecting a target hides the tracker
-  by default. Turn on **Keep tracker visible when targeting** in **Claims & Confirmations** to keep
-  your current page or folded tab in place. Auto still reserves space above Fleet Commander.
+  Closing the Claim drawer leaves the tracker and its tab alone. Selecting a target keeps your current page
+  or folded tab in place by default. To hide it when selecting a target, turn off **Keep tracker visible
+  when targeting** in **Claims & Confirmations**. Auto still reserves space above Fleet Commander.
   Open **Pages** in any style to set **Events per HUD page**.
   **Auto** fits the preview pane. On the HUD it fits complete entries above Fleet Commander.
   Choose 1–10 to set a maximum. The preview scales to show your choice, even if fewer entries fit on the HUD.
   Try **Next** on the sample to page through it without changing which events you follow.
   **Next** cycles back to the first page. Both PhD styles keep the count at the top and add **Next** when needed.
-  Other styles show **Next button position**. Choose **Bottom** (the default) or **Top** to move the button
+  Other styles show **Next button position**. Choose **Top** (the default) or **Bottom** to move the button
   and range together. Switching to either PhD style preserves that choice.
   Existing TOML values still work. Set `ui.event_tracker_rows` to 0 for Auto and `ui.event_tracker_next_position`
   to `"bottom"` or `"top"` for the paging controls.
@@ -146,7 +148,7 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   to color the whole type column. Both fit the same number of entries and work with every skin.
   Use **Panel** to adjust opacity and the fading right border. In **PhD** and **PhD Classic**,
   **Background opacity** also controls the elapsed part of the bar between the marker and the timer.
-  **Grouped** and **Cards** offer **Text**, **Badge** or **Stripe** under **Layout**.
+  **Grouped** and **Cards** offer **Text**, **Badge** or **Stripe** (the default) under **Layout**.
   Switching back to those styles restores your layout choices.
   In **Cards** and both PhD styles, open **Progress** and choose **Bar** or **Count** for all events.
   **Count** shows milestones and tasks as fractions, such as 3/4 or 75/125, and hides progress bars.
@@ -160,7 +162,7 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **Proportional** sizes each segment by the extra points needed to earn it. Targets of 100, 500 and 1,000
   take 10%, 40% and 50% of the bar. If the costs are missing, disagree or make a segment too small to read,
   that event keeps equal widths.
-  With **Cards** selected, use **Layout** to choose a thin **Line** or a full **Band**
+  With **Cards** selected, use **Layout** to choose a thin **Line** or a full **Band** (the default)
   for the countdown and **Rounded** or **Square** corners. **Panel** includes the border and background opacity.
   Switching apps or clicking outside the preview keeps your draft open. **Apply** updates the HUD.
   **Cancel** or **X** discards the draft.
