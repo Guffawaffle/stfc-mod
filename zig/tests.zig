@@ -872,7 +872,11 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
     {
         const module = syncModule(ctx, libs);
         module.addCSourceFiles(.{
-            .files = &.{ "tests/sync_logic.cc", "src/mod/sync/journal.cc", "src/mod/sync/records.cc", "src/mod/sync/state.cc" },
+            .files = &.{
+                "tests/sync_logic.cc",           "src/mod/sync/journal.cc",      "src/mod/sync/proto_json.cc",
+                "src/mod/sync/local_account.cc", "src/mod/sync/local_export.cc", "src/mod/sync/records.cc",
+                "src/mod/sync/state.cc",
+            },
             .flags = mod_flags,
         });
         addFixture(ctx, build_tests, test_sync, "sync-logic-tests", module);
@@ -942,6 +946,8 @@ pub fn addSyncUpload(build_ctx: *const Ctx, libs: Libs, steps: Steps) void {
             "src/mod/sync/state.cc",
             "src/mod/sync/diagnostics.cc",
             "src/mod/sync/journal.cc",
+            "src/mod/sync/local_export.cc",
+            "src/mod/sync/proto_json.cc",
         },
         .flags = ctx.cxxFlags("c++23", &.{ "-Wno-invalid-offsetof", "-UNDEBUG" }),
     });

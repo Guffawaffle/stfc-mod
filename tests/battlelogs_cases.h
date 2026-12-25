@@ -2,6 +2,7 @@
 
 // The actual request/retry/resolver implementation, over this executable's owned listener only.
 #include "../src/mod/sync/battlelogs.cc"
+#include <fstream>
 
 namespace data_sync
 {
@@ -253,6 +254,61 @@ void BattleResponseRemoval(bool profile_response)
         "profile barrier must follow exactly the intended synthetic requests");
 }
 
+void LocalBattleCases()
+{
+  FreshBattle();
+  auto config                = std::make_shared<Config::Sync>();
+  config->local.battlelogs   = true;
+  config->local.battle_limit = 1;
+  sync_fixture::settings     = config;
+  const auto root            = std::filesystem::temp_directory_path() / ("stfc_journal_" + NewUuid());
+  Check(std::filesystem::create_directory(root), "temporary battle folder");
+  struct Cleanup {
+    std::filesystem::path owned;
+    ~Cleanup()
+    {
+      std::error_code ec;
+      std::filesystem::remove_all(owned, ec);
+    }
+  } cleanup{root};
+  const auto generation = SessionGeneration();
+  const auto local      = std::make_shared<LocalFeed>(generation, config->local, root);
+  state.local           = local;
+  const auto expected   = local->BattlePath(7001);
+  const auto before     = BattleCounts();
+  QueueNewBattles({7001, 7001, 6999}, generation);
+  Check(!pending.contains({generation, 6999}), "a small local cap excludes older login headers before download");
+  ProcessBattle(battles.Pop());
+  const auto doc = json::parse(std::ifstream(expected));
+  Check(!HasBattle(7001, generation) && doc.at("journal_id") == "7001" && doc.at("schema_version") == 4
+            && doc.at("journal").at("battleLog") == json::array({"-96", "5.0", "-97"}) && !doc.contains("names"),
+        "local-only journal must retain v4 tokens without remote delivery");
+  auto counts       = before;
+  counts["journal"] = before.at("journal").get<int>() + 1;
+  CheckBattleCounts(counts, "local-only journal looked up names");
+  state.local = std::make_shared<LocalFeed>(generation, config->local, root);
+  RequeueLastBattles(generation);
+  ProcessBattle(battles.Pop());
+  CheckBattleCounts(counts, "an existing journal was downloaded again");
+  Check(!CurrentFeed(local), "retired folder selection can no longer publish");
+  auto moved             = std::make_shared<Config::Sync>(*config);
+  moved->local.folder    = root / "second";
+  sync_fixture::settings = moved;
+  Check(!CurrentFeed(state.local), "a folder-only reload retires the old writer immediately");
+  Check(std::filesystem::is_regular_file(expected), "previous exports remain in place");
+  BattleInterest(true);
+  auto mixed              = std::make_shared<Config::Sync>(*Config::Sync::Get());
+  mixed->local.battlelogs = true;
+  sync_fixture::settings  = mixed;
+  state.local             = std::make_shared<LocalFeed>(generation, mixed->local, root / "mixed");
+  QueueNewBattles({7001}, generation);
+  ProcessBattle(battles.Pop());
+  Check(HasBattle(7001, generation) && std::filesystem::is_regular_file(state.local->BattlePath(7001)),
+        "one response supplies both formats");
+  Check(BattleCounts().at("journal") == before.at("journal").get<int>() + 2, "mixed mode fetched twice");
+  state.local.reset();
+}
+
 void BattleLogsCases(std::string_view mode)
 {
   if (mode == "battle-request")
@@ -272,6 +328,7 @@ void BattleLogsCases(std::string_view mode)
     BattleRetryRemoval();
     BattleResponseRemoval(false);
     BattleResponseRemoval(true);
+    LocalBattleCases();
   }
   sync_fixture::session_observer  = {};
   sync_fixture::settings_observer = {};

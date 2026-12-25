@@ -1,0 +1,79 @@
+#pragma once
+
+#include "sync/sync.h"
+
+namespace data_sync
+{
+// Only these extra observations come from the game thread. Never put them into delivery records.
+struct AccountDetails {
+  std::optional<int32_t>     syndicate, emerald;
+  std::map<int64_t, int64_t> skill_owners; // selectable slot spec -> officer
+  bool                       operator==(const AccountDetails&) const = default;
+};
+
+struct LocalAccount {
+  using Versions = std::array<uint64_t, static_cast<size_t>(Stream::kCount)>;
+  Versions                                                   versions{};
+  AccountDetails                                             details;
+  std::map<Stream, std::vector<std::shared_ptr<const json>>> rows;
+
+  // Under the record lock. No managed pointers, file operations or JSON serialization.
+  static std::string                 Owner(const RecordStore& store);
+  static std::vector<int64_t>        MissingSpecs(const RecordStore& store, const AccountDetails& known);
+  static std::optional<LocalAccount> Capture(const RecordStore& store, const AccountDetails& details,
+                                             const Versions& written, const AccountDetails& previous);
+  json                               Document(std::string_view observed, std::string_view exported) const;
+};
+
+std::string         ExportTimestamp();
+std::optional<json> JournalDocument(uint64_t id, std::string_view message, const json& legacy);
+
+struct LocalFeed {
+  const uint64_t              generation;
+  const Config::Sync::Local   options;
+  const std::filesystem::path root;
+  LocalFeed(uint64_t gen, const Config::Sync::Local& flags, std::filesystem::path path)
+      : generation(gen)
+      , options(flags)
+      , root(std::move(path))
+  {
+  }
+
+  // SharedState::mutex guards these.
+  AckedBattles   saved;
+  AccountDetails details;
+
+  // Only the local file worker advances the account cursor, after a successful rename.
+  LocalAccount::Versions written{};
+  AccountDetails         previous;
+
+  std::filesystem::path BattlePath(uint64_t id) const;
+  bool Write(const std::filesystem::path& file, const json& document, const std::function<bool()>& current) const;
+  bool NeedsBattle(uint64_t id, const std::function<bool()>& current);
+  bool SaveBattle(uint64_t id, json& document, const std::function<bool()>& current);
+  void UpdateBattles(const std::map<int64_t, std::string>& messages, const std::function<bool()>& current);
+
+private:
+  // File worker and battle worker only. Never held on the game thread.
+  std::mutex battle_files;
+  bool       loaded = false;
+  // Game journal IDs increase with battle time. Download order and file mtimes change on backfill and chest updates.
+  std::map<uint64_t, std::vector<std::string>> journals;
+  std::map<std::string, json>                  chests;
+  std::deque<std::string>                      order;
+  bool                                         LoadBattles(const std::function<bool()>& current);
+  void                                         TrimBattles(const std::function<bool()>& current);
+  std::vector<std::string>                     MissingChests(json& document, bool attach) const;
+};
+
+inline bool CurrentFeed(const std::shared_ptr<LocalFeed>& feed)
+{
+  if (!feed || !OrdinarySessionOpen(feed->generation) || Config::Sync::Get()->local != feed->options)
+    return false;
+  std::scoped_lock lock(State().mutex);
+  return State().local == feed && OrdinarySessionOpen(feed->generation);
+}
+
+void ObserveChest(uint64_t generation, int64_t ref, std::string message);
+void FollowLocalExport(const Config::Sync::Local& options);
+} // namespace data_sync

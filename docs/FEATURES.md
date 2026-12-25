@@ -227,6 +227,61 @@ Replace the login background with the embedded artwork or a custom image.
 Adjust logo scale and show rotating mod tips.
 Transitions can reuse the artwork or use a black background with logos.
 
+## Local export
+
+Use `[local_export]` in your settings TOML to give a local reader access to battle journals and account progress.
+All three export switches default to `false`. They use the existing `syncpatches` hooks and need no web sync target or token.
+
+| Setting | Files |
+| --- | --- |
+| `battlelogs` | Downloads journals from the game server as it reports recent and new battles. Saves each one in `battles/<id>.json` using [sudo’s v4 format](https://github.com/Guffawaffle/stfc-mod/pull/626). |
+| `battle_limit` | Keeps the newest 300 local battle files by default, ordered by journal ID. Accepts an integer from 1 to 10,000. |
+| `chests` | With `battlelogs`, adds matching inventory items to the battle’s `inventory_chests` by `refId`. A late match updates the same file. |
+| `account` | Replaces `account.json` after the main login records arrive and checks for changes about every two seconds. |
+
+Set `folder` to choose where the mod writes all local exports. This example enables battles and account updates on Windows.
+
+```toml
+[local_export]
+folder = 'D:\STFC\PhD'
+battlelogs = true
+battle_limit = 300
+chests = true
+account = true
+```
+
+On macOS, use a path such as `'/Users/alex/Documents/STFC/PhD'`. A relative path such as
+`'PhD/live'` starts beside the active settings file. An omitted or empty `folder` uses `exports` there.
+The mod creates a separate subfolder for each profile and account pair. Point your reader at that subfolder.
+Changing the folder or turning off export leaves existing files in place. Recent battles can appear again in
+the new location.
+
+While battle export is on, the mod removes older journals above the limit on startup, on settings reload
+and after saving a new battle. Copy any battles you want to keep elsewhere before lowering the limit.
+Raising it lets the archive grow as you play. The game controls how much history is available to download.
+An invalid limit pauses local battle export until corrected. Account updates continue independently.
+
+Chest details are available only when the game shows the mod the unclaimed chest. Unmatched observations
+stay in memory for the current session. Readers need only the battle file, including for late matches.
+
+Choose a private location and share only the intended subfolder with a trusted reader. Battle reports can
+identify other players, and your account file contains progression and inventory.
+
+**Reading the first account snapshot.** The game loads some account details after login.
+`loyalty[].emerald_chain` can show `0` while alliance data is still loading, even when the Syndicate level
+is correct. If you already have an Emerald Chain level, open Emerald Chain in the game and check
+`account.json` again after a few seconds. The exporter refreshes the file when the game supplies the tier.
+
+Fleet Commander skills can also arrive after the first snapshot. Each `fleet_commanders` row pairs a commander
+`id` with a selected `skill`. The `enabled` flag indicates whether that commander is currently slotted.
+Swapping commanders can change several flags at once. Compare snapshots from the same time using both
+`id` and `skill` to match rows.
+
+Readers should scan on startup, watch for new or replaced JSON files and ignore temporary files.
+Use a lossless JSON parser for numeric IDs in `account.json`. Rounding to floating point can make distinct
+ship or Haven building IDs look identical. In protobuf battle journals,
+64-bit IDs are strings. The feed updates as the game supplies data. It has no live ship positions.
+
 ## Data sync
 
 Sync selected data to STFC Data, Spock's Club, Next Spock's Club, or custom endpoints.

@@ -1430,6 +1430,23 @@ show_station_cargo = true
 #
 #  <[========================================================================================]>
 
+[local_export]
+# All files go in a private subfolder per profile and account. Changing the folder leaves old files in place.
+# Blank uses exports beside this TOML. Relative paths start beside this TOML, e.g. 'PhD/live'.
+# For an absolute path use single quotes, e.g. 'D:\STFC\PhD' or '/Users/alex/Documents/STFC/PhD'.
+folder = ""
+# Requires syncpatches. No upload target or token is needed.
+# Download recent and new battle journals from the game server into battles/<id>.json (v4).
+battlelogs = false
+# Keep the newest 1 to 10000 journals per profile and account. Lowering this deletes older exports.
+battle_limit = 300
+# Include observed chest contents in the matching battle JSON, even if they arrive later.
+# Only applies when local battlelogs is enabled.
+chests = false
+# Refresh account.json after login and as observed account data changes.
+# If Emerald Chain shows 0 after login, open it in the game and recheck the file after a few seconds.
+account = false
+
 [sync]
 
 # Target changes apply on settings reload and receive the latest observed state.

@@ -1,7 +1,8 @@
 // Battle logs: the game only sends battle headers, so each new battle's journal is fetched from the game server
-// with the participants' player and alliance names resolved, then uploaded.
+// once for local export and web sync. Only web targets request player and alliance names.
 
 #include "sync/journal.h"
+#include "sync/local_export.h"
 #include "sync/sync.h"
 #include "version.h"
 
@@ -99,9 +100,48 @@ namespace
   const std::string kUnityVersion = "6000.0.59f2-deadlock-fix-test";
   const std::string kClientCurl   = "libcurl/8.10.1-DEV";
 
-  // The immutable category union follows live target settings, including when only unrelated targets remain.
-  bool BattleRequestsAllowed(uint64_t generation)
-  { return OrdinarySessionOpen(generation) && Config::Sync::Get()->options.battlelogs; }
+  // A local journal never needs the player or alliance resolver requests.
+  bool BattleRequestsAllowed(uint64_t generation, std::string_view path = "/journals/get")
+  {
+    const auto config = Config::Sync::Get();
+    return OrdinarySessionOpen(generation)
+           && (config->options.battlelogs || (path == "/journals/get" && config->local.battlelogs));
+  }
+
+  std::shared_ptr<LocalFeed> LocalDestination(uint64_t id, uint64_t generation)
+  {
+    const auto  config  = Config::Sync::Get();
+    const auto& options = config->local;
+    if (!options.battlelogs)
+      return {};
+    auto&            state = State();
+    std::scoped_lock lock(state.mutex);
+    const auto&      local = state.local;
+    if (!local || local->generation != generation || !OrdinarySessionOpen(generation) || local->options != options
+        || local->saved.Contains(id))
+      return {};
+    return local;
+  }
+
+  // Caller holds battle_mutex. Avoid fetching a full login history for a small local window.
+  bool Wanted(uint64_t id, uint64_t generation)
+  {
+    if (BattleNeeded(id, generation))
+      return true;
+    const auto local = LocalDestination(id, generation);
+    if (!local)
+      return false;
+    const auto limit = static_cast<size_t>(local->options.battle_limit);
+    return last_headers.ids.size() <= limit
+           || std::find(last_headers.ids.begin(), last_headers.ids.begin() + limit, id)
+                  != last_headers.ids.begin() + limit;
+  }
+
+  void MarkSaved(const std::shared_ptr<LocalFeed>& local, uint64_t id)
+  {
+    std::scoped_lock lock(State().mutex);
+    local->saved.Add(id);
+  }
 
   // `base` with its path replaced, through libcurl's URL parser so ports and IDN hosts survive.
   std::string WithPath(const std::string& base, const std::string& path)
@@ -167,7 +207,7 @@ namespace
     // The URL and credentials are the captured session's; the version and instance headers are the latest, since
     // the game reports them after login.
     const auto current = Session();
-    if (session.generation != current.generation || !BattleRequestsAllowed(session.generation))
+    if (session.generation != current.generation || !BattleRequestsAllowed(session.generation, path))
       return {};
     auto& http    = GameServerHttp();
     auto& headers = http.GetHeader();
@@ -187,7 +227,7 @@ namespace
       }
     } clear_body{http};
     http.SetBody(body);
-    if (!BattleRequestsAllowed(session.generation))
+    if (!BattleRequestsAllowed(session.generation, path))
       return {};
     const auto response = http.Post();
     if (!OrdinarySessionOpen(session.generation))
@@ -329,38 +369,86 @@ namespace
     return names;
   }
 
-  // Fetches one journal and publishes it with its names. False when the game server did not hand it over.
-  bool FetchBattle(const Battle& battle)
+  // Fetch once for both destinations. Distinguish failed writes from retryable downloads.
+  bool FetchBattle(const Battle& battle, bool& disk_error)
   {
     const auto& session = battle.session;
+    // Disk checks run only on this worker. HTTP acknowledgements and local files have independent cursors.
+    auto local = LocalDestination(battle.id, session.generation);
+    if (local) {
+      try {
+        if (!local->NeedsBattle(battle.id, [&] { return CurrentFeed(local); })) {
+          MarkSaved(local, battle.id);
+          local.reset();
+        }
+      } catch (...) {
+        spdlog::warn("[Local export] Could not check the battle folder.");
+        disk_error = true;
+        local.reset();
+      }
+    }
+    const bool remote = BattleNeeded(battle.id, session.generation);
+    if (!local && !remote)
+      return !disk_error;
+    const bool local_error = std::exchange(disk_error, false);
     logging::Trace("download", "battle log", "fetching the journal of battle {}", battle.id);
     const auto text = RequestGameData(session, "/journals/get", json{{"journal_id", battle.id}}.dump());
     if (text.empty())
       return false;
     auto reply = json::parse(text, nullptr, false);
+    std::optional<std::string> message;
+    json                       journal;
     if (reply.is_discarded()) {
-      // Since 2026-11-19 the game server answers with protobuf; the journal is rebuilt in the JSON shape.
       std::string error;
-      auto        converted = JournalFromProtobuf(text, &error);
-      if (!converted) {
-        logging::Error("process", "battle log", "the protobuf journal of battle {} ({} bytes) does not convert: {}",
-                       battle.id, text.size(), error);
+      message = JournalMessage(text, &error);
+      if (!message) {
+        logging::Error("process", "battle log", "battle {} has no valid journal: {}", battle.id, error);
         return false;
       }
-      if (static_cast<uint64_t>(converted->at("id").get<int64_t>()) != battle.id) {
-        logging::Error("process", "battle log", "the protobuf journal id does not match the request for {}", battle.id);
-        return false;
-      }
-      reply = {{"journal", std::move(*converted)}};
-    } else if (!reply.is_object() || !reply.contains("journal")) {
+    } else if (reply.is_object() && reply.contains("journal") && reply["journal"].is_object()) {
+      journal = std::move(reply["journal"]);
+    } else {
       logging::Error("process", "battle log", "the journal of battle {} does not parse", battle.id);
       return false;
     }
-    auto& journal = reply["journal"];
-    auto  names   = ResolveNames(session, journal);
-    Publish(Stream::kBattles, {{battle.id, {{"names", std::move(names)}, {"journal", std::move(journal)}}}},
-            session.generation);
-    return true;
+
+    // The file and web projections share one response. A local reader needs the unmodified battleLog strings.
+    bool saved = !local_error;
+    disk_error = local_error;
+    if (local && CurrentFeed(local)) {
+      saved = false;
+      try {
+        const std::string_view bytes = message ? std::string_view(*message) : std::string_view{};
+        if (auto document = JournalDocument(battle.id, bytes, journal)) {
+          disk_error = true;
+          saved      = local->SaveBattle(battle.id, *document, [&] { return CurrentFeed(local); });
+          disk_error = !saved;
+          if (saved)
+            MarkSaved(local, battle.id);
+        }
+      } catch (...) {
+        // Keep delivery to web targets independent of conversion and disk failures.
+      }
+      if (!saved && battle.attempts == 0 && CurrentFeed(local))
+        spdlog::warn("[Local export] Could not save battle {}", battle.id);
+    }
+    if (remote || BattleNeeded(battle.id, session.generation)) {
+      if (message) {
+        std::string error;
+        auto        converted = JournalFromMessage(*message, &error);
+        if (!converted || static_cast<uint64_t>(converted->at("id").get<int64_t>()) != battle.id) {
+          logging::Error("process", "battle log", "invalid or mismatched protobuf journal for {}: {}", battle.id,
+                         error);
+          disk_error = false; // Retry the HTTP target independently.
+          return false;
+        }
+        journal = std::move(*converted);
+      }
+      auto names = ResolveNames(session, journal);
+      Publish(Stream::kBattles, {{battle.id, {{"names", std::move(names)}, {"journal", std::move(journal)}}}},
+              session.generation);
+    }
+    return saved;
   }
   // Process one queue item; a requeued job retains ownership of its pending key.
   void ProcessBattle(Battle battle)
@@ -375,14 +463,15 @@ namespace
     {
       // Hold the same lock as header replay so a new destination cannot skip a key we are about to drop.
       std::scoped_lock lock(battle_mutex);
-      if (!BattleRequestsAllowed(generation) || !BattleNeeded(battle.id, generation)) {
+      if (!BattleRequestsAllowed(generation) || !Wanted(battle.id, generation)) {
         pending.erase({generation, battle.id});
         return;
       }
     }
     bool fetched = false;
+    bool disk_error = false;
     try {
-      fetched = FetchBattle(battle);
+      fetched = FetchBattle(battle, disk_error);
     } catch (const std::exception& e) {
       logging::Error("process", "battle log", "battle {} failed: {}", battle.id, e.what());
     }
@@ -390,14 +479,20 @@ namespace
       logging::Error("download", "battle log", "giving up on battle {} after {} attempts", battle.id, kJournalAttempts);
 
     std::scoped_lock lock(battle_mutex);
-    if (!fetched && battle.attempts < kJournalAttempts && BattleRequestsAllowed(generation)
-        && BattleNeeded(battle.id, generation)) {
+    // Retrying a completed download cannot repair a filesystem error. A future header can try again.
+    if (!fetched && !disk_error && battle.attempts < kJournalAttempts && BattleRequestsAllowed(generation)
+        && Wanted(battle.id, generation)) {
       battle.retry_at = Clock::now() + std::chrono::seconds(std::min(1 << (battle.attempts - 1), kJournalMaxBackoff));
       if (auto dropped = battles.Push(battle))
         pending.erase({dropped->session.generation, dropped->id});
       return;
     }
     pending.erase({generation, battle.id});
+    // A new destination may have been enabled after the fetch started, while the pending key blocked replay.
+    if (fetched && Wanted(battle.id, generation) && pending.emplace(generation, battle.id).second) {
+      if (auto dropped = battles.Push({battle.id, battle.session}))
+        pending.erase({dropped->session.generation, dropped->id});
+    }
   }
 } // namespace
 
@@ -430,7 +525,7 @@ static void EnqueueBattleHeaders(const std::vector<uint64_t>& ids, const GameSes
   // Older sessions' entries can never match again; the run loop drops their battles without fetching.
   std::erase_if(pending, [&](const auto& entry) { return entry.first != generation; });
   for (auto id : ids | std::views::reverse) {
-    if (!BattleNeeded(id, generation) || !pending.emplace(generation, id).second)
+    if (!Wanted(id, generation) || !pending.emplace(generation, id).second)
       continue;
     if (auto dropped = battles.Push({id, session}))
       pending.erase({dropped->session.generation, dropped->id});
