@@ -234,28 +234,31 @@ public:
     const bool restyle  = style_ != style || skin_ != skin || crest_ != crest || filled_ != filled
                           || (IsGrouped(style) && labels_ != labels)
                           || (IsCardStyle(style) && (strip_ != strip || rounded_ != rounded)) || position_ != position;
-    const bool refresh  = now >= owners_.refresh || restyle || count_ != rows.size() || section != owners_.section;
-    bool       layout   = !visible_ || restyle || limit != requested_ || timed_groups_ != view.timed_groups
-                          || (IsCardStyle(style) && progress_ != progress);
-    bool       advance  = false;
+    const bool refresh    = !visible_ || now >= owners_.refresh || restyle || section != owners_.section;
+    const bool was_folded = fold_.collapsed;
+    bool       advance    = false;
     if (visible_ && !ReadControls(advance))
       return Retry(now);
+    const bool   folded = fold_.collapsed && !animating_;
+    bool         layout = restyle || (was_folded && !fold_.collapsed) || (IsCardStyle(style) && progress_ != progress);
     const size_t selected = advance ? page_.Next(count_) : page_.selected;
-    if (!refresh && !layout && selected == page_.selected && now < next_layout_ && opacity == opacity_
-        && border == show_border_ && Matches(rows.subspan(page_.first, page_.count)))
-      return;
+    if (!refresh && now < next_layout_) {
+      if (folded && badge_count_ == rows.size())
+        return;
+      if (!folded && !layout && count_ == rows.size() && selected == page_.selected && opacity == opacity_
+          && limit == requested_ && timed_groups_ == view.timed_groups && border == show_border_
+          && Matches(rows.subspan(page_.first, page_.count)))
+        return;
+    }
 
     const bool targeting = TargetVisible(section);
     const bool changed   = targeting != owners_.targeting;
     if (changed && diagnostics)
       spdlog::info("[EventTracker] targeting={} keep={} folded={}", targeting, keep_on_target, fold_.collapsed);
     owners_.targeting = targeting;
-    if (targeting && !keep_on_target) {
-      Conceal();
-      next_layout_ = now + kLayoutInterval;
-      return;
-    }
-    bool rebuild = restyle || !root_ || count_ != rows.size();
+    if (targeting && !keep_on_target)
+      return WaitForSpace(now);
+    bool rebuild = restyle || !root_;
     if (refresh || changed) {
       if (section != owners_.section) {
         owners_.pin     = {};
@@ -263,16 +266,25 @@ public:
       }
       auto current = navigation_hud::FindAllianceDrawer();
       auto anchor  = navigation_hud::FindDrawerAnchor(current.Get<HudAllianceAndNewsViewController>());
-      if (unity::Alive(anchor.parent.Get<unity::Transform>()))
+      if (unity::Alive(anchor.parent.Get<unity::Transform>())) {
+        if (anchor.parent.Get() != owners_.parent.Get())
+          owners_.pin = {};
         owners_.parent = std::move(anchor.parent);
-      if (auto* host = TrackerHost(current.Get<HudAllianceAndNewsViewController>());
-          host && host != owners_.host.Get()) {
+      } else if (!visible_) {
+        return Retry(now);
+      }
+      auto* host = TrackerHost(current.Get<HudAllianceAndNewsViewController>());
+      if (!host && !visible_)
+        return Retry(now);
+      if (host && host != owners_.host.Get()) {
         owners_.host = il2cpp::GcHandle::Strong(host);
         owners_.pin  = {};
         rebuild      = true;
         if (diagnostics)
           spdlog::info("[EventTracker] HUD host={}", il2cpp::ToUtf8(unity::TryName(host).value));
       }
+      if (!visible_ || rebuild)
+        owners_.commander = {};
       if (auto* commander = ScreenManager::RegisteredController<HudCommander, HudCommanderContext>())
         owners_.commander = il2cpp::GcHandle::Strong(commander);
       owners_.refresh = now + std::chrono::seconds(2);
@@ -285,20 +297,41 @@ public:
     const auto        box = host->rect();
     const HudViewport viewport{section, unity::Screen::width(), unity::Screen::height(), box.width, box.height};
     const auto bounds = targeting ? owners_.pin.ForTarget(viewport, keep_on_target) : MeasurePin(host, box, viewport);
-    if (targeting && !bounds) {
-      Conceal();
+    if (targeting && !bounds)
+      return WaitForSpace(now);
+    if (!bounds)
+      return Retry(now);
+    if (bounds->available < kFoldHeight)
+      return WaitForSpace(now);
+    if (!rebuild && !Attached(host))
+      rebuild = true;
+
+    // Leave the row snapshot intact while the tab is closed. The first opening
+    // frame must fit the current list before fading the content back in.
+    const auto page = folded && !rebuild ? Page{}
+                                         : FitPage(style, limit, rows.size(), bounds->available, selected,
+                                                   [&](size_t i) { return rows[i].group_end; });
+    if (!page.count) {
+      if (rebuild || (!folded && !was_folded))
+        return WaitForSpace(now);
+      // The tab still fits, but a row with its own timer may be taller.
+      // Cancel an opening gesture rather than losing the control.
+      if (!folded) {
+        fold_ = {.collapsed = true};
+        if (!PaintFold(now))
+          return Retry(now);
+      }
       next_layout_ = now + kLayoutInterval;
+      if (!WriteBadge(rows.size()) || !PlaceRoot(*bounds))
+        return Retry(now);
+      if (!visible_)
+        root_.Get<unity::GameObject>()->SetActive(true);
+      visible_ = true;
       return;
     }
-    if (!bounds || bounds->available < kFoldHeight)
-      return Retry(now);
-    const auto page =
-        FitPage(style, limit, rows.size(), bounds->available, selected, [&](size_t i) { return rows[i].group_end; });
-    if (!page.count)
-      return Retry(now);
 
-    if (rebuild || page.capacity != lines_.size()) {
-      // Keep the current native owners rooted while rebuilding only our pooled rows.
+    if (rebuild) {
+      // A different host or a new design invalidates the whole hierarchy.
       auto owners = std::move(owners_);
       Clear();
       owners_   = std::move(owners);
@@ -311,12 +344,24 @@ public:
       crest_    = crest;
       position_ = position;
       colors_   = Colors(skin, style);
+    }
+    const auto pool    = PlanPool(style, lines_.size(), rows.size(), page.capacity);
+    const bool recount = count_ != rows.size();
+    if (rebuild || pool.lines > lines_.size() || pool.paged != bool(next_)) {
+      if (diagnostics)
+        spdlog::info("[EventTracker] pool rebuild={} slots={}->{} paged={}", rebuild, lines_.size(), pool.lines,
+                     pool.paged);
       if (!Create(rows.size(), page.capacity))
         return Retry(now);
+      layout = true;
     }
+    layout |= crest_ && recount;
+    count_ = rows.size();
+    if (!WriteBadge(count_))
+      return Retry(now);
     const auto first = page.first;
     const auto shown = rows.subspan(first, page.count);
-    layout |= !visible_ || first != page_.first || page.count != page_.count || available_ != bounds->available;
+    layout |= first != page_.first || page.count != page_.count || !wrap_budget_.Fits(bounds->available);
     available_    = bounds->available;
     requested_    = limit;
     timed_groups_ = view.timed_groups;
@@ -357,7 +402,7 @@ public:
     }
     if (!Place(layout, shown.size(), *bounds, diagnostics))
       return Retry(now);
-    if ((!visible_ || first != page_.first || page.count != page_.count) && !WriteRange(page))
+    if ((!visible_ || recount || first != page_.first || page.count != page_.count) && !WriteRange(page))
       return Retry(now);
     page_    = page;
     visible_ = true;
@@ -409,6 +454,7 @@ public:
       return Clear();
     CancelDetails();
     panel->SetActive(false);
+    next_layout_ = {};
     visible_ = false;
   }
 
@@ -584,6 +630,12 @@ private:
     for (auto& line : lines_)
       line.details.Disarm();
     gesture_ = {};
+  }
+
+  void WaitForSpace(Clock::time_point now)
+  {
+    Conceal();
+    next_layout_ = now + kLayoutInterval;
   }
 
   void Retry(Clock::time_point now)
@@ -1019,39 +1071,56 @@ private:
     return HudBounds{y, AvailableHeight(height, y, {}), false};
   }
 
-  bool Place(bool layout, size_t shown, const HudBounds& bounds, bool diagnostics)
+  bool Attached(unity::Transform* host) const
   {
-    auto* parent = owners_.host.Get<unity::Transform>();
-    auto* rect   = rect_.Get<unity::RectTransform>();
-    if (!unity::Alive(parent) || !unity::Alive(root_.Get()) || !unity::Alive(rect) || rect->parent() != parent)
-      return false;
+    auto* rect = rect_.Get<unity::RectTransform>();
+    return unity::Alive(root_.Get()) && unity::Alive(rect) && rect->parent() == host;
+  }
+
+  // The anchor and scale can move without changing any row geometry.
+  bool PlaceRoot(const HudBounds& bounds, bool resize = false)
+  {
     const auto&          pin = owners_.pin;
     const unity::Vector2 offset{pin.right - kDrawerInset * pin.scale, pin.bottom + bounds.top * pin.scale};
-    if (layout || offset.x != offset_.x || offset.y != offset_.y || pin.scale != scale_) {
-      float height;
-      if (!PlaceRows(shown, height) || height > available_ + .01f)
+    if (resize || offset.x != offset_.x || offset.y != offset_.y || pin.scale != scale_) {
+      auto* rect = rect_.Get<unity::RectTransform>();
+      if (!unity::Alive(rect))
         return false;
-      rect->Place({1, 1}, {1, 1}, {1, 1}, {Width(), height}, offset);
+      rect->Place({1, 1}, {1, 1}, {1, 1}, {Width(), panel_height_}, offset);
       rect->SetLocalScale({pin.scale, pin.scale, 1});
       offset_ = offset;
       scale_  = pin.scale;
-      if (diagnostics && (!visible_ || last_height_ != height || last_budget_ != available_)) {
-        spdlog::info("[EventTracker] layout source={} available={:.1f} height={:.1f} rows={}/{} limit={} next={} "
-                     "offset=({:.1f},{:.1f}) scale={:.3f}",
-                     bounds.measured ? "commander" : "canvas", available_, height, shown, count_, requested_,
-                     !next_                                ? "none"
-                     : position_ == EventTrackerNext::kTop ? "top"
-                                                           : "bottom",
-                     offset.x, offset.y, scale_);
-        last_height_ = height;
-        last_budget_ = available_;
-      }
+    }
+    return true;
+  }
+
+  bool Place(bool layout, size_t shown, const HudBounds& bounds, bool diagnostics)
+  {
+    if (layout) {
+      float height;
+      if (!PlaceRows(shown, height) || height > available_ + .01f)
+        return false;
+    }
+    if (!PlaceRoot(bounds, layout))
+      return false;
+    const float height = panel_height_;
+    if (diagnostics && (!visible_ || (layout && (last_height_ != height || last_budget_ != available_)))) {
+      spdlog::info("[EventTracker] layout source={} available={:.1f} height={:.1f} rows={}/{} limit={} next={} "
+                   "offset=({:.1f},{:.1f}) scale={:.3f}",
+                   bounds.measured ? "commander" : "canvas", available_, height, shown, count_, requested_,
+                   !next_                                ? "none"
+                   : position_ == EventTrackerNext::kTop ? "top"
+                                                         : "bottom",
+                   offset_.x, offset_.y, scale_);
+      last_height_ = height;
+      last_budget_ = available_;
     }
     return true;
   }
 
   bool PlaceRows(size_t shown, float& height, float fixed_height = 0)
   {
+    wrap_budget_            = {};
     const auto  paging      = Paging(style_, bool(next_), position_);
     float       offset      = kPadding + paging.before;
     const float normal      = Arrange(style_, false, false, 0, false, 44, strip_).height;
@@ -1064,6 +1133,11 @@ private:
           remaining += ClockSpace(style_);
       }
     }
+    if (auto* hat = hat_.Get<unity::RectTransform>(); unity::Alive(hat)) {
+      // A single Grouped row can lose its clock while its reward is still visible.
+      const float side = count_ == 1 ? normal + 2 * kPadding : CrestSize();
+      hat->Place({0, 1}, {0, 1}, {1, 1}, {side, side}, {4, IsCardStyle(style_) ? -kPadding : 0.f});
+    }
     size_t card     = 0;
     float  card_top = offset;
     for (size_t i = 0; i < shown; ++i) {
@@ -1073,7 +1147,8 @@ private:
       const auto  single = Arrange(style_, false, ready, target, line.group.timer, group_count, strip_);
       const auto  tall   = Arrange(style_, true, ready, target, line.group.timer, group_count, strip_);
       remaining -= single.height;
-      const bool wrap      = line.wrap && offset + tall.height + remaining + paging.after + kPadding <= available_;
+      const bool wrap =
+          line.wrap && wrap_budget_.Take(offset + tall.height + remaining + paging.after + kPadding, available_);
       auto       cells     = wrap ? tall : single;
       const auto timer     = GreenBand() ? GreenBandLabel(cells.timer) : cells.timer;
       auto       type      = IsGrouped(style_) ? ArrangeGroupTag(labels_, style_, filled_).text : cells.type;
@@ -1279,6 +1354,16 @@ private:
            && AddLabel(line.timer, "Remaining", rect, font, slim ? 15 : kTimerFontSize, timer_align);
   }
 
+  bool WriteBadge(size_t count)
+  {
+    if (badge_count_ == count)
+      return true;
+    if (!badge_.Write(std::to_string(count), {1, 1, 1, 1}))
+      return false;
+    badge_count_ = count;
+    return true;
+  }
+
   bool WriteRange(const Page& page)
   {
     if (PhD())
@@ -1475,7 +1560,7 @@ private:
   { return style_ == Style::kDetailed ? 100.f : style_ == Style::kSlim ? 62.f : 80.f; }
 
   // The skin is optional. A missing sprite must never take the tracker down with it.
-  void CreateMjHat(unity::RectTransform* panel, size_t count)
+  void CreateMjHat(unity::RectTransform* panel)
   {
     const float      top = IsCardStyle(style_) ? -kPadding : 0.f;
     il2cpp::GcHandle child;
@@ -1500,9 +1585,7 @@ private:
     if (!image || !image->TryCall<"set_raycastTarget", void(bool)>(false)
         || !image->TryCall<"set_sprite", void(unity::Sprite*)>(sprite))
       return;
-    // A single Grouped row can lose its clock while its reward is still visible.
-    const float side = count == 1 ? Arrange(style_, false, false, 0, false).height + 2 * kPadding : CrestSize();
-    rect->Place({0, 1}, {0, 1}, {1, 1}, {side, side}, {4, top});
+    hat_ = il2cpp::GcHandle::Strong(rect);
     owner->SetActive(true);
   }
 
@@ -1579,13 +1662,12 @@ private:
     if (!FoldImage(tab, "List", FoldArt::Tab, list)
         && !Decoration(tab, "TabBar", TrackerRgb(PhDColors(skin_).bar), nullptr, list))
       return false;
-    Label badge;
     if (!HitArea(owner, navigation_hud::AddPanelImage(owner, {0, 0, 0, 0}, nullptr), open_)
-        || !AddLabel(badge, "TrackedCount", tab, font, 23 * kPhDScale, Align::Center)
-        || !badge.Place({14 * kPhDScale, -9 * kPhDScale, 32 * kPhDScale, 32 * kPhDScale})
-        || !badge.Write(std::to_string(count), {1, 1, 1, 1})
+        || !AddLabel(badge_, "TrackedCount", tab, font, 23 * kPhDScale, Align::Center)
+        || !badge_.Place({14 * kPhDScale, -9 * kPhDScale, 32 * kPhDScale, 32 * kPhDScale})
+        || !WriteBadge(count)
         // The badge protrudes above the tab. Route clicks on that strip to its parent toggle too.
-        || !badge.handle.Get<unity::TextMeshProUGUI>()->TryCall<"set_raycastTarget", void(bool)>(true))
+        || !badge_.handle.Get<unity::TextMeshProUGUI>()->TryCall<"set_raycastTarget", void(bool)>(true))
       return false;
     // The gradient sits behind the header, its orange cap and the first card.
     if (!FoldImage(content, "ArrowPanel", FoldArt::Panel, FoldCell(Width(), 225, -7, 219, 108))) {
@@ -1607,41 +1689,94 @@ private:
     return true;
   }
 
+  // Stretch the containers over the same content rectangle so newly appended
+  // cards always paint behind the rows, and the pager stays above them.
+  bool AddLayer(std::string_view name, il2cpp::GcHandle& layer)
+  {
+    auto*            parent = content_.Get<unity::RectTransform>();
+    il2cpp::GcHandle child;
+    auto*            rect = unity::Alive(parent) ? unity::CreateUiObject(name, parent, child) : nullptr;
+    if (!rect || !child)
+      return false;
+    rect->Place({0, 0}, {1, 1}, {.5f, .5f}, {}, {});
+    child.Get<unity::GameObject>()->SetActive(true);
+    layer = il2cpp::GcHandle::Strong(rect);
+    return bool(layer);
+  }
+
   bool CreatePanel(unity::Transform* parent, il2cpp::Object* font, unity::Sprite* sprite, size_t count, size_t per_page)
   {
-    auto* rect   = unity::CreateUiObject("CommunityMod_EventTracker", parent, root_);
-    rect_        = il2cpp::GcHandle::Strong(rect);
-    auto* panel  = root_.Get<unity::GameObject>();
-    auto* layout = panel && rect_ ? panel->AddComponent<unity::LayoutElement>() : nullptr;
-    if (!layout || !layout->ExcludeFromLayout() || !CreateFold(rect, font, count))
-      return false;
-    rect = content_.Get<unity::RectTransform>();
-
-    // Lay out card backgrounds behind every row, never over the clickable text.
+    const bool fresh = !root_;
     const bool cards = IsCardStyle(style_);
-    auto*      tab   = cards && !GreenBand() ? TabSprite(false) : nullptr;
-    panels_.resize(cards ? per_page + (!PhD() && count > per_page) : 1);
-    for (auto& backdrop : panels_) {
-      il2cpp::GcHandle card;
-      auto*            surface = cards ? unity::CreateUiObject("DeadlineCard", rect, card) : rect;
-      if (!surface)
-        return false;
-      if (cards) {
-        backdrop.rect = il2cpp::GcHandle::Strong(surface);
-        if (!backdrop.rect)
-          return false;
-      }
-      if (!backdrop.Build(surface, PhD()))
+    const auto pool  = PlanPool(style_, lines_.size(), count, per_page);
+    if (fresh) {
+      auto* rect   = unity::CreateUiObject("CommunityMod_EventTracker", parent, root_);
+      rect_        = il2cpp::GcHandle::Strong(rect);
+      auto* panel  = root_.Get<unity::GameObject>();
+      auto* layout = panel && rect_ ? panel->AddComponent<unity::LayoutElement>() : nullptr;
+      if (!layout || !layout->ExcludeFromLayout() || !CreateFold(rect, font, count)
+          || (cards && !AddLayer("Cards", cards_)))
         return false;
     }
-    if (skin_ == EventTrackerSkin::kMjHat)
-      CreateMjHat(rect, count);
-    lines_.resize(per_page);
-    for (size_t i = 0; i < per_page; ++i)
-      if (!CreateLine(lines_[i], rect, font, sprite, tab, i > 0))
+
+    const auto old_panels = panels_.size();
+    if (pool.panels > old_panels) {
+      auto* base = (cards ? cards_ : content_).Get<unity::RectTransform>();
+      if (!unity::Alive(base))
         return false;
-    if (PhD() ? !PhDHeader(rect, font, count > per_page) : count > per_page && !CreateFooter(rect, font, sprite))
-      return false;
+      panels_.resize(pool.panels);
+      for (auto& backdrop : std::span(panels_).subspan(old_panels)) {
+        il2cpp::GcHandle child;
+        auto*            surface = cards ? unity::CreateUiObject("DeadlineCard", base, child) : base;
+        if (!surface)
+          return false;
+        if (cards) {
+          backdrop.rect = il2cpp::GcHandle::Strong(surface);
+          if (!backdrop.rect)
+            return false;
+        }
+        if (!backdrop.Build(surface, PhD()))
+          return false;
+      }
+    }
+    if (fresh) {
+      if (skin_ == EventTrackerSkin::kMjHat)
+        CreateMjHat(content_.Get<unity::RectTransform>());
+      if (!AddLayer("Rows", rows_))
+        return false;
+    }
+    if (pool.lines > lines_.size()) {
+      auto* rows = rows_.Get<unity::RectTransform>();
+      if (!unity::Alive(rows))
+        return false;
+      auto*      tab       = cards && !GreenBand() ? TabSprite(false) : nullptr;
+      const auto old_lines = lines_.size();
+      lines_.resize(pool.lines);
+      for (size_t i = old_lines; i < lines_.size(); ++i)
+        if (!CreateLine(lines_[i], rows, font, sprite, tab, i > 0))
+          return false;
+    }
+    // New images need the current art and opacity even when the settings did not change.
+    opacity_ = -1;
+    if (fresh || pool.paged != bool(next_)) {
+      if (auto* rect = pager_.Get<unity::RectTransform>(); unity::Alive(rect)) {
+        auto* owner = rect->gameObject();
+        if (!unity::Alive(owner))
+          return false;
+        owner->SetActive(false);
+        unity::Destroy(owner);
+      }
+      pager_  = {};
+      footer_ = {};
+      next_   = {};
+      if (PhD() || pool.paged) {
+        if (!AddLayer("Pager", pager_))
+          return false;
+        auto* pager = pager_.Get<unity::RectTransform>();
+        if (PhD() ? !PhDHeader(pager, font, pool.paged) : !CreateFooter(pager, font, sprite))
+          return false;
+      }
+    }
     count_ = count;
     return true;
   }
@@ -1653,7 +1788,11 @@ private:
     bool              targeting = false;
     Clock::time_point refresh{};
   } owners_;
-  il2cpp::GcHandle         root_, rect_, next_, trim_;
+  il2cpp::GcHandle         root_, rect_, next_, trim_, hat_;
+  il2cpp::GcHandle         cards_, rows_, pager_;
+  WrapBudget               wrap_budget_;
+  Label                    badge_;
+  size_t                   badge_count_ = 0;
   il2cpp::GcHandle         clip_, content_, tab_, expanded_group_, tab_group_, open_, close_;
   FoldState                fold_;
   bool                     animating_    = false;
