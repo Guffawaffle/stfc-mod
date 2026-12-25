@@ -1368,9 +1368,10 @@ EventModel* FollowCardEvent(MilestoneCard* card, TournamentViewTabs tab)
 }
 
 struct FollowStrip {
-  unity::RectTransform* rect;
-  unity::TMP_FontAsset* font;
-  float                 height;
+  unity::RectTransform*          rect;
+  unity::TMP_FontAsset*          font;
+  float                          height;
+  event_follow::CardFollowLayout layout;
 };
 
 std::optional<FollowStrip> MeasureFollowStrip(il2cpp::Object* label, bool leaderboard)
@@ -1386,9 +1387,10 @@ std::optional<FollowStrip> MeasureFollowStrip(il2cpp::Object* label, bool leader
   if (Config::Get().diagnostics.event_milestones)
     spdlog::info("[EventTracker] strip={}x{} score_width={} leaderboard={}", bounds.width, bounds.height,
                  width ? width.value : -1, leaderboard);
-  if (!width || !event_follow::FitsCardFollow(bounds.width, bounds.height, width.value, leaderboard))
+  const auto layout = event_follow::FitCardFollow(bounds.width, bounds.height, width ? width.value : -1, leaderboard);
+  if (!layout)
     return {};
-  return FollowStrip{rect, font, bounds.height};
+  return FollowStrip{rect, font, bounds.height, *layout};
 }
 
 // Both entry points permit manual picks of completed milestones while scoring is still open.
@@ -1429,12 +1431,15 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs ta
     strip = MeasureFollowStrip(card->PlayerRankText(), true);
   if (!strip)
     return;
-  const auto [rect, font, height] = *strip;
-  const char* failure             = nullptr;
+  const auto [rect, font, height, layout] = *strip;
+  const char* failure                     = nullptr;
+  // A pooled card reuses its child by name. Keep each label layout on its own inactive child between binds.
+  const char* name = !layout.labeled                               ? "CommunityMod_EventFollowBox"
+                     : layout.Width() < event_follow::kFollowWidth ? "CommunityMod_EventFollowCompact"
+                                                                   : "CommunityMod_EventFollow";
   // The square in this font sits two units below the score's visual center.
-  const auto layout = event_follow::CardFollow(leaderboard);
-  auto*      toggle =
-      CreateModCheckbox(rect, "CommunityMod_EventFollow", "Follow", font, 40, followed, failure, 2, layout.gap);
+  auto* toggle =
+      CreateModCheckbox(rect, name, layout.labeled ? "Follow" : "", font, 40, followed, failure, 2, layout.gap);
   auto* root = toggle ? toggle->gameObject() : nullptr;
   if (!root)
     return;

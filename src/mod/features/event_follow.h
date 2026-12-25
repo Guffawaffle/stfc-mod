@@ -27,23 +27,33 @@ enum class Track { Milestones, Leaderboard, Pass, PassEvent, Progression, Meta, 
 
 inline constexpr float kFollowInset = 4;
 
-// Keep the same 24-unit square and 58-unit label. Only the space between them changes.
+// Keep the square at its normal size even when the 58-unit label won't fit.
 struct CardFollowLayout {
-  float           gap = 12;
+  float           gap     = 12;
+  bool            labeled = true;
   constexpr float Width() const
-  { return 24 + gap + 58; }
+  { return labeled ? 24 + gap + 58 : 24; }
 };
 
 inline constexpr float kFollowWidth = CardFollowLayout{}.Width();
 
-constexpr CardFollowLayout CardFollow(bool leaderboard)
-{ return leaderboard ? CardFollowLayout{} : CardFollowLayout{4}; }
-
 // The leaderboard footer is left aligned. A centered milestone score needs clearance on both sides.
-constexpr bool FitsCardFollow(float width, float height, float text_width, bool leaderboard)
+constexpr std::optional<CardFollowLayout> FitCardFollow(float width, float height, float text_width, bool leaderboard)
 {
-  const float clearance = CardFollow(leaderboard).Width() + kFollowInset + 2;
-  return height >= 26 && text_width > 0 && width >= text_width + (leaderboard ? clearance : 2 * clearance);
+  if (!(height >= 26 && text_width > 0))
+    return {};
+  const float room = (width - text_width) / (leaderboard ? 1 : 2) - kFollowInset - 2;
+  if (room >= kFollowWidth)
+    return CardFollowLayout{};
+  // Rank cards have a second line for a full control. Milestones have just one strip.
+  if (!leaderboard) {
+    constexpr CardFollowLayout compact{4}, square{0, false};
+    if (room >= compact.Width())
+      return compact;
+    if (room >= square.Width())
+      return square;
+  }
+  return {};
 }
 
 // EventCategories.Values from the client. A failed read must not look like Standard (zero).
