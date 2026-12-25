@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -10,8 +11,6 @@
 
 namespace sync_settings
 {
-inline constexpr std::array<std::string_view, 3> services{
-    "https://spocks.club/sync/ingress/", "https://sync.stfcdata.de", "https://next.spocks.club/sync/ingress/"};
 inline constexpr size_t max_routes = 16; // Bound concurrent upload workers per active account.
 inline constexpr std::array<std::string_view, 23> categories{
     "Alliance", "Away teams",    "Journals",     "Buffs",        "Buildings", "Diagnostics", "Haven",     "Inventory",
@@ -116,12 +115,78 @@ inline std::string Invalid(const Routes& rows)
   return {};
 }
 
-inline constexpr std::array<std::string_view, 3> service_names{"Spock's Club", "STFC Data", "Next Spock's Club"};
-inline std::string_view                          Service(std::string_view url)
+// Guidance for the native editor only. A setup example is not an allowlist.
+// Match the complete endpoint. A different path on the same host is custom.
+enum class Advice { Unverified, Default, Optional, GuideOff };
+struct ServiceGuide {
+  std::string_view                       name, url;
+  std::array<Advice, SyncOptions.size()> advice{};
+
+  using Fields = std::initializer_list<bool SyncConfig::*>;
+  consteval ServiceGuide(std::string_view name, std::string_view url, Fields defaults, Fields off, Fields optional = {})
+      : name(name)
+      , url(url)
+  {
+    auto mark = [&](Fields fields, Advice value) {
+      for (auto field : fields) {
+        auto  entry = std::ranges::find(SyncOptions, field, &SyncConfig::Option::option);
+        auto& slot  = advice.at(entry - SyncOptions.begin());
+        if (slot != Advice::Unverified)
+          throw "Duplicate Sync category in service guide";
+        slot = value;
+      }
+    };
+    mark(defaults, Advice::Default);
+    mark(off, Advice::GuideOff);
+    mark(optional, Advice::Optional);
+  }
+  void ApplyDefaults(SyncConfig& data) const
+  {
+    for (size_t i = 0; i < advice.size(); ++i)
+      data.*SyncOptions[i].option = advice[i] == Advice::Default;
+  }
+  bool MatchesDefaults(const SyncConfig& data) const
+  {
+    for (size_t i = 0; i < advice.size(); ++i)
+      if (data.*SyncOptions[i].option != (advice[i] == Advice::Default))
+        return false;
+    return true;
+  }
+};
+
+// Sources and selection rationale are in docs/FEATURES.md, Data sync.
+// The two Spock's Club guides spell officers as "officer". STFC Data's
+// Logbuch lists four core categories. Its privacy notice describes more.
+inline constexpr std::array services{
+    ServiceGuide{
+        "Spock's Club",
+        "https://spocks.club/sync/ingress/",
+        {&SyncConfig::resources, &SyncConfig::officers, &SyncConfig::research, &SyncConfig::buildings},
+        {&SyncConfig::battlelogs, &SyncConfig::missions, &SyncConfig::tech, &SyncConfig::traits, &SyncConfig::ships}},
+    ServiceGuide{"STFC Data",
+                 "https://sync.stfcdata.de",
+                 {&SyncConfig::research, &SyncConfig::buildings, &SyncConfig::ships, &SyncConfig::officers},
+                 {},
+                 {&SyncConfig::tech, &SyncConfig::resources, &SyncConfig::inventory, &SyncConfig::missions,
+                  &SyncConfig::jobs, &SyncConfig::buffs, &SyncConfig::haven, &SyncConfig::battlelogs}},
+    ServiceGuide{"Next Spock's Club",
+                 "https://next.spocks.club/sync/ingress/",
+                 {&SyncConfig::buffs, &SyncConfig::buildings, &SyncConfig::haven, &SyncConfig::inventory,
+                  &SyncConfig::missions, &SyncConfig::officers, &SyncConfig::research, &SyncConfig::resources,
+                  &SyncConfig::ships, &SyncConfig::slots, &SyncConfig::tech, &SyncConfig::traits},
+                 {&SyncConfig::away_assignments, &SyncConfig::battlelogs, &SyncConfig::jobs}}};
+
+inline const ServiceGuide* GuideFor(std::string_view url)
 {
-  for (size_t i = 0; i < services.size(); ++i)
-    if (url == services[i])
-      return service_names[i];
+  for (const auto& service : services)
+    if (url == service.url)
+      return &service;
+  return nullptr;
+}
+inline std::string_view Service(std::string_view url)
+{
+  if (auto* guide = GuideFor(url))
+    return guide->name;
   return "Custom service";
 }
 // A file row carries a service label and category flags only. The native editor
@@ -130,7 +195,8 @@ struct FileRow {
   std::string      name;
   bool             paused;
   SyncConfig       data;
-  uint32_t         line                             = 0;
+  uint32_t            line                             = 0;
+  const ServiceGuide* guide                            = nullptr;
   bool             operator==(const FileRow&) const = default;
 };
 template <typename F> void VisitFile(const Config::Sync& sync, F visit)
@@ -171,7 +237,7 @@ inline auto FileRows(const Config::Sync& sync)
 {
   std::vector<FileRow> rows;
   VisitFile(sync, [&](const auto& key, const auto& t, bool paused) {
-    auto& row = rows.emplace_back(FileRow{FileName(t.url), paused, {}});
+    auto& row = rows.emplace_back(FileRow{FileName(t.url), paused, {}, 0, GuideFor(t.url)});
     if (auto line = sync.target_lines.find(key); line != sync.target_lines.end())
       row.line = line->second;
     for (auto& opt : SyncOptions)
@@ -237,6 +303,8 @@ struct Draft {
     auto& row      = rows.emplace_back();
     row.id         = id;
     row.target.url = url;
+    if (auto* guide = GuideFor(url))
+      guide->ApplyDefaults(row.target);
     return &row;
   }
   bool SetToken(size_t i, std::string_view value)

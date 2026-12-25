@@ -3051,6 +3051,58 @@ int main()
     using Screen     = SyncEditor::Page;
     const auto paste = []() { return std::string("synthetic-value"); };
     auto&      draft = *editor->sync;
+    {
+      sync_settings::Draft preview;
+      SyncEditor           setup(preview);
+      setup.Footer(true);
+      setup.Click(0, paste);
+      Check(setup.Preview().contains("4 default categories") && setup.Preview().contains("Resources")
+                && !setup.Preview().contains("Ships"),
+            "classic default preview");
+      setup.Click(2, paste);
+      Check(preview.rows.empty() && setup.Preview().contains("12 default categories")
+                && setup.Preview().contains("Ships") && !setup.Preview().contains("Journals"),
+            "switching presets only changes the preview");
+      setup.Footer(true);
+      Check(!setup.On() && !setup.HasToken() && !setup.Control(SyncEditor::defaults).active && setup.Warning().empty()
+                && setup.Preview().contains("Defaults"),
+            "start paused with guide defaults");
+      setup.Click(SyncEditor::groups_begin + 1, paste);
+      setup.Click(SyncEditor::choices, paste);
+      Check(setup.Preview().contains("Journals!") && setup.Guidance().contains("guide") && setup.Primary().active,
+            "a guide-off selection warns without blocking");
+      setup.Click(SyncEditor::groups_begin + 3, paste);
+      setup.Click(SyncEditor::choices, paste);
+      Check(setup.Preview().contains("Diagnostics?") && setup.Guidance().contains("unverified")
+                && setup.Data().diagnostics && setup.Data().battlelogs,
+            "unlisted choices are distinct from guide-off");
+      setup.Footer(true);
+      Check(setup.page == Screen::ConfirmAdd && setup.Guidance().contains("guide")
+                && setup.Guidance().contains("unverified") && setup.Primary().active,
+            "confirmation retains both warnings and allows an override");
+      setup.Footer(false);
+      setup.Click(SyncEditor::connection, paste);
+      setup.Click(SyncEditor::defaults, paste);
+      Check(setup.Warning().empty() && !setup.On() && !setup.HasToken() && !setup.Data().battlelogs
+                && !setup.Data().diagnostics && sync_settings::SelectedCount(setup.Data()) == 12,
+            "Use defaults restores only categories, including clearing diagnostics");
+      setup.Footer(false);
+      setup.Click(1, paste);
+      setup.Footer(true);
+      setup.Click(SyncEditor::groups_begin + 1, paste);
+      setup.Click(SyncEditor::choices, paste);
+      Check(setup.Data().battlelogs && setup.Warning().empty() && sync_settings::SelectedCount(setup.Data()) == 5,
+            "journals are documented but opt-in on STFC Data");
+      setup.Footer(false);
+      setup.Click(sync_settings::services.size(), [] { return std::string("https://spocks.club/another/path"); });
+      setup.Footer(true);
+      Check(!setup.Guide() && setup.Control(SyncEditor::defaults).label.empty() && !setup.On()
+                && sync_settings::SelectedCount(setup.Data()) == 0 && setup.Guidance().contains("service"),
+            "custom paths get neither preset categories nor a made-up guide");
+      setup.Footer(false);
+      setup.Footer(false);
+      Check(!preview.Changed() && preview.rows.empty(), "all preset previews cancel cleanly");
+    }
     SyncEditor model(draft);
     Check(model.page == Screen::List && model.Primary().label == "ADD DESTINATION", "empty list still requires Add");
     model.Footer(true);
@@ -3107,7 +3159,7 @@ int main()
     web->invoke(0);
     auto&                file_draft = *editor->sync;
     sync_settings::Draft copied;
-    auto*                duplicate = copied.Add(sync_settings::services[2]);
+    auto*                duplicate = copied.Add(sync_settings::services[2].url);
     Check(duplicate && copied.SetToken(0, "fake-file-token")
               && sync_settings::MatchesFile(*Config::Sync::Get(), *duplicate),
           "a file destination cannot be accidentally enabled twice");
@@ -3116,6 +3168,19 @@ int main()
               && shared.Preview().contains("Next Spock's Club") && shared.Preview().contains("Inventory")
               && shared.Preview().contains("Profile") && !shared.Preview().contains("fake-file-token"),
           "open on current file destination with effective categories");
+    Check(shared.Preview().contains("Profile?") && shared.Guidance().contains("unverified"),
+          "existing settings receive guidance without changed choices");
+    shared.Footer(true);
+    shared.Click(SyncEditor::defaults, paste);
+    Check(shared.On() && shared.Shared() && shared.Warning().empty() && !shared.Data().profile
+              && sync_settings::SelectedCount(shared.Data()) == 12 && !file_draft.Changed(),
+          "TOML defaults change only the preview and preserve the upload switch");
+    shared.Footer(true);
+    Check(shared.page == Screen::ConfirmFile, "applying file defaults still requires confirmation");
+    shared.Footer(false);
+    shared.Footer(false);
+    Check(shared.Data().profile && shared.Data().inventory && !file_draft.Changed(),
+          "cancel restores all custom file categories");
     shared.Footer(true);
     Check(shared.Control(SyncEditor::token).label.empty() && shared.Control(SyncEditor::clear).label.empty(),
           "file secrets stay file-managed");

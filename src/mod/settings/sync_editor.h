@@ -16,7 +16,7 @@ struct Editor {
   enum class Page { List, Services, Edit, Add, Remove, ConfirmAdd, ConfirmFile, ConfirmOn };
   enum class Result { Stay, Commit, Close };
   static constexpr size_t visible = 6, prev = 6, next = 7, add = 8, remove = 9, connection = 10, groups_begin = 11,
-                          choices = 15, token = 25, power = 26, clear = 27, controls = 28;
+                          choices = 15, token = 25, power = 26, clear = 27, defaults = 28, controls = 29;
   explicit Editor(Draft& value)
       : draft(value)
   {
@@ -93,37 +93,82 @@ struct Editor {
       return "No web destinations";
     return std::string(On() ? "On" : "Paused") + "   ·   " + (HasToken() ? "Token set" : "Token missing");
   }
-  std::string Preview() const
+  const ServiceGuide* Guide() const
   {
     if (page == Page::Services)
-      return chosen.empty() ? "Choose a preset or copy a trusted HTTPS URL and select Paste URL.\n\nNothing is added "
-                              "until you confirm."
-                            : std::string(Service(chosen))
-                                  + "\n\nNext, choose data and set a token. You can save without a token while paused.";
+      return GuideFor(chosen);
+    if (!Size())
+      return nullptr;
+    return Shared() ? File().guide : GuideFor(Account().target.url);
+  }
+  // Keep warnings visible while browsing, editing and confirming. They are
+  // advisory, including when opening categories saved by a previous build.
+  std::string Warning() const
+  {
+    if (page == Page::Services || page == Page::Remove)
+      return {};
+    auto* guide = Guide();
+    if (!guide)
+      return {};
+    bool off = false, unknown = false;
+    for (size_t i = 0; i < SyncOptions.size(); ++i)
+      if (Data().*SyncOptions[i].option) {
+        off |= guide->advice[i] == Advice::GuideOff;
+        unknown |= guide->advice[i] == Advice::Unverified;
+      }
+    if (off && unknown)
+      return "! Off in setup guide\n? Support unverified";
+    if (off)
+      return "! The setup guide leaves these off.";
+    if (unknown)
+      return "? Support unverified. Check with the service.";
+    return {};
+  }
+  static std::string Selection(const SyncConfig& data, const ServiceGuide* guide)
+  {
+    std::string list;
+    for (size_t i = 0; i < SyncOptions.size(); ++i)
+      if (data.*SyncOptions[i].option) {
+        if (!list.empty())
+          list += ", ";
+        list += categories[i];
+        if (guide && guide->advice[i] == Advice::GuideOff)
+          list += "!";
+        if (guide && guide->advice[i] == Advice::Unverified)
+          list += "?";
+      }
+    return list.empty() ? "No data selected." : list;
+  }
+  std::string Preview() const
+  {
+    auto* guide = Guide();
+    if (page == Page::Services) {
+      if (chosen.empty())
+        return "Choose a preset or copy a trusted HTTPS URL and select Paste URL.\n\nNothing is added until you "
+               "confirm.";
+      if (!guide)
+        return "Custom service\n\nStarts paused with no categories. Check which data the service accepts.";
+      SyncConfig defaults;
+      guide->ApplyDefaults(defaults);
+      return std::string(guide->name) + "\n\n" + std::to_string(SelectedCount(defaults)) + " default categories\n"
+             + Selection(defaults, guide) + "\n\nStarts paused. You can change these choices.";
+    }
     if (!Size())
       return "Add a service to choose the data it receives. Local export works separately.";
     std::string out = std::to_string(index + 1) + ". " + Name(index);
-    if (Shared() || Service(Account().target.url) == "Custom service") {
+    if (!guide && Confirming()) {
       auto host = Shared() ? File().name : Host(Account());
-      if (host.size() > 25 && Confirming()) {
+      if (host.size() > 25) {
         out.clear();
         for (size_t n = 0; n < host.size(); n += 24)
           out += host.substr(n, 24) + "\n";
         return out;
       }
     }
-    out += "\n\n" + std::to_string(SelectedCount(Data())) + " categories selected\n";
-    bool first = true;
-    for (size_t k = 0; k < SyncOptions.size(); ++k)
-      if (Data().*SyncOptions[k].option) {
-        if (!first)
-          out += ", ";
-        out += categories[k];
-        first = false;
-      }
-    if (first)
-      out += "No data selected.";
-    return out;
+    out += "\n\n" + std::to_string(SelectedCount(Data())) + " categories selected";
+    if (guide && guide->MatchesDefaults(Data()))
+      out += " · Defaults";
+    return out + "\n" + Selection(Data(), guide);
   }
   std::string Notice() const
   {
@@ -142,7 +187,7 @@ struct Editor {
       return "Paste a token under Connection to turn on uploads.";
     if (!SelectedCount(Data()))
       return "Select a data category to turn on uploads.";
-    return On() ? "Selected categories will sync." : "Turn uploads on under Connection when ready.";
+    return On() ? "Uploads are on for selected categories." : "Turn uploads on under Connection when ready.";
   }
   std::string Explain() const
   {
@@ -156,9 +201,11 @@ struct Editor {
       return On() ? "Add this destination and start uploads for this account?"
                   : "Save this destination as paused for this account? You can enable it later.";
     if (page == Page::ConfirmOn)
-      return "This service will receive the selected data for this account.";
+      return "Start sending the selected data for this account?";
     return {};
   }
+  bool HasChanges() const
+  { return Shared() ? file != draft.files.at(index) : draft.rows != draft.original; }
   std::string Problem() const
   {
     if (!Editing() && !Confirming())
@@ -166,9 +213,7 @@ struct Editor {
     if (page == Page::Remove)
       return {};
     if (Shared())
-      return file == draft.files.at(index) ? "No changes yet." : "";
-    if (draft.rows == draft.original)
-      return "No changes yet.";
+      return {};
     if (!ValidUrl(Account().target.url))
       return "Check the HTTPS URL.";
     if (Account().enabled && MatchesFile(*Config::Sync::Get(), Account()))
@@ -179,13 +224,19 @@ struct Editor {
   {
     if (!hint.empty())
       return hint;
+    if (auto issue = Problem(); !issue.empty())
+      return issue;
+    if (auto warning = Warning(); !warning.empty())
+      return warning;
     if (page == Page::List)
       return Size() ? "Select a destination to see its settings." : "";
     if (page == Page::Services)
       return "Use an HTTPS host and path without a query or password.";
     if (Editing()) {
-      if (auto issue = Problem(); !issue.empty())
-        return issue;
+      if (!HasChanges())
+        return "No changes yet.";
+      if (!Guide())
+        return "Check which categories this service accepts.";
       if (tab)
         return "Green categories are selected.";
       return Shared() ? "The existing token stays in TOML." : "Paste only a token from this service.";
@@ -211,10 +262,11 @@ struct Editor {
     if (page == Page::ConfirmAdd)
       return {"CONFIRM ADD", false, Problem().empty()};
     if (page == Page::ConfirmFile)
-      return {"SAVE TO TOML", false, Problem().empty()};
+      return {"SAVE TO TOML", false, HasChanges()};
     if (page == Page::ConfirmOn)
       return {"TURN ON", false, Problem().empty()};
-    return {(page == Page::Add || Shared() || Enabling()) ? "CONTINUE" : "SAVE CHANGES", false, Problem().empty()};
+    return {(page == Page::Add || Shared() || Enabling()) ? "CONTINUE" : "SAVE CHANGES", false,
+            HasChanges() && Problem().empty()};
   }
   bool Enabling() const
   {
@@ -246,7 +298,7 @@ struct Editor {
     }
     if (page == Page::Services) {
       if (n < services.size())
-        return {std::string(service_names[n]), chosen == services[n]};
+        return {std::string(services[n].name), chosen == services[n].url};
       if (n == services.size())
         return {"Paste URL", !chosen.empty() && Service(chosen) == "Custom service"};
       return {};
@@ -258,6 +310,8 @@ struct Editor {
     if (n >= groups_begin && n < choices)
       return {std::string(groups[n - groups_begin]), tab == n - groups_begin + 1};
     if (!tab) {
+      if (n == defaults && Guide())
+        return {"Use defaults", false, !Guide()->MatchesDefaults(Data())};
       if (n == power)
         return {On() ? "Pause uploads" : "Turn uploads on", On(), On() || (HasToken() && SelectedCount(Data()))};
       if (n == token && !Shared())
@@ -304,14 +358,14 @@ struct Editor {
       return;
     }
     if (page == Page::Services) {
-      chosen = n == services.size() ? paste() : std::string(services[n]);
+      chosen = n == services.size() ? paste() : std::string(services[n].url);
       if (!ValidUrl(chosen)) {
         chosen.clear();
         hint = "Check the HTTPS URL.";
         return;
       }
-      if (n < services.size()
-          && std::ranges::any_of(draft.files, [&](const auto& f) { return f.name == service_names[n]; }))
+      if (auto* guide = Guide();
+          guide && std::ranges::any_of(draft.files, [&](const auto& f) { return f.guide == guide; }))
         hint = "Already in TOML. Use Edit to change that destination.";
       return;
     }
@@ -319,13 +373,26 @@ struct Editor {
       tab = n == connection ? 0 : n - groups_begin + 1;
       return;
     }
+    auto& data = Shared() ? file.data : static_cast<SyncConfig&>(draft.rows.at(index - draft.files.size()).target);
+    if (n == defaults) {
+      if (Shared() && !On())
+        file.paused = true;
+      Guide()->ApplyDefaults(data);
+      hint = "Default categories selected. Review before saving.";
+      return;
+    }
     if (tab) {
       auto  i      = indices[boundaries[tab - 1] + n - choices];
-      auto& data   = Shared() ? file.data : static_cast<SyncConfig&>(draft.rows.at(index - draft.files.size()).target);
       auto& choice = data.*SyncOptions[i].option;
       if (Shared() && !SelectedCount(data))
         file.paused = true;
       choice = !choice;
+      if (auto* guide = Guide(); choice && guide) {
+        if (guide->advice[i] == Advice::GuideOff)
+          hint = "! The setup guide leaves " + std::string(categories[i]) + " off.";
+        if (guide->advice[i] == Advice::Unverified)
+          hint = "? Support unverified for " + std::string(categories[i]) + ".";
+      }
       if (!SelectedCount(data)) {
         if (Shared())
           file.paused = true;

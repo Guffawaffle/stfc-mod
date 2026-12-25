@@ -2044,8 +2044,26 @@ int main()
   };
   run("account destinations", [] {
     using namespace sync_settings;
+    // Validate the actual flags by key, independently of the order of category buttons.
+    const auto defaults_for = [](std::string_view url) {
+      Draft       setup;
+      const auto* row = setup.Add(url);
+      Check(row && !row->enabled && row->target.token.empty(), "preset must require activation");
+      std::string keys;
+      for (const auto& option : SyncOptions)
+        if (row->target.*option.option)
+          keys += std::string(option.key) + " ";
+      return keys;
+    };
+    Check(defaults_for("https://spocks.club/sync/ingress/") == "buildings officers research resources ",
+          "classic Spock's example");
+    Check(defaults_for("https://next.spocks.club/sync/ingress/")
+              == "buffs buildings haven inventory missions officers research resources ships slots tech traits ",
+          "Next Spock's example");
+    Check(defaults_for("https://sync.stfcdata.de") == "buildings officers research ships ", "STFC Data logbook subset");
+    Check(defaults_for("https://sync.stfcdata.de.example.org").empty(), "no host prefix matches");
     Draft draft;
-    auto* r = draft.Add(services[0]);
+    auto* r = draft.Add(services[0].url);
     Check(r && draft.SetToken(0, "fake-token-1"), "valid account setting");
     r->enabled      = true;
     r->target.ships = true;
@@ -2062,7 +2080,7 @@ int main()
     Check(!draft.SetToken(0, "key\r\nvalue") && !draft.Add("https://user@server.example")
               && !draft.Add("http://server.example/path") && !draft.Add("https://server.example/?key=oops"),
           "unsafe credential or URL");
-    Check(draft.Add(services[0]) && draft.SetToken(1, "fake-token-1") && !Invalid(draft.rows).empty(),
+    Check(draft.Add(services[0].url) && draft.SetToken(1, "fake-token-1") && !Invalid(draft.rows).empty(),
           "duplicate token and recipient");
     Check(draft.SetToken(1, "another-token") && Invalid(draft.rows).empty(), "multiple tokens per service");
     auto  stamp = std::chrono::steady_clock::now().time_since_epoch().count();

@@ -308,6 +308,19 @@ Each destination has its own categories and access token. **Sync Config** manage
 
 If Sync is unavailable, check `syncpatches = true` under `[patches]` and restart. Wait for the game account to load. Find the active file under **Mod Settings → Advanced & Configuration → Settings file → Details**.
 
+### Service defaults and warnings
+
+Select a service to preview its starting categories. A new destination starts paused. Existing selections stay as saved. To replace them, choose **Edit → Connection → Use defaults**, review the preview, then save or cancel. This changes only the category choices. If uploads are on, newly selected data can be sent as soon as you save.
+
+| Service | Starting categories | How they were chosen |
+| --- | --- | --- |
+| [Spock's Club](https://spocks.club/syncing/) | Buildings, Officers, Research, Resources | The four categories enabled in its Community Mod setup example |
+| [Next Spock's Club](https://next.spocks.club/syncing/) | Buffs, Buildings, Haven, Inventory, Missions, Officers, Research, Resources, Ships, Slots, Tech, Traits | The twelve categories enabled in the Next setup example |
+| [STFC Data](https://stfcdata.de/index.php?page=logbuch) | Buildings, Officers, Research, Ships | The mod starts with the four categories described in the personal logbook. Its [data notice](https://stfcdata.de/?page=datenschutz) describes additional optional data, including journals. |
+| Custom URL | None | Check the service's instructions. Presets match the exact URL, including the path. |
+
+In the preview, **!** means the service's example leaves that category off. **?** means its public documentation does not confirm support. You can keep either selection. These warnings use the guidance bundled with the mod. They cannot tell whether a service will accept an upload. Journals can include other players' names and alliances. Leave them off unless you want to share them.
+
 ### Data categories
 
 | Category | Data |

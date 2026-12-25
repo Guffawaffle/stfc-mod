@@ -90,7 +90,7 @@ public:
     if (auto* back = ModDialogButtonOf("Cancel"); unity::Alive(back))
       SetDialogButtonText(back, editor_.Left());
     status->SetText(error.empty() ? editor_.Guidance() : std::string(error));
-    status->SetColor(error.empty() ? kDialogTextColor : kDialogWarningColor);
+    status->SetColor(error.empty() && editor_.Warning().empty() ? kDialogTextColor : kDialogWarningColor);
   }
   bool ReadControls() override
   { return sync_settings::IsCurrent(*draft_); }
