@@ -144,7 +144,8 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   During the last day, the marker moves left as time runs out. Events with the same deadline share one bar.
   In **PhD**, open **Layout** and choose **Thin** (default) for a stripe beside each type label or **Filled**
   to color the whole type column. Both fit the same number of entries and work with every skin.
-  Use **Panel** to adjust opacity and the fading right border.
+  Use **Panel** to adjust opacity and the fading right border. In **PhD** and **PhD Classic**,
+  **Background opacity** also controls the elapsed part of the bar between the marker and the timer.
   **Grouped** and **Cards** offer **Text**, **Badge** or **Stripe** under **Layout**.
   Switching back to those styles restores your layout choices.
   In **Cards** and both PhD styles, open **Progress** and choose **Bar** or **Count** for all events.

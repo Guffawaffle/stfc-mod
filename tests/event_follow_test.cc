@@ -258,7 +258,9 @@ static void CheckPhD()
     const auto timer = Arrange(style, false, false, 0, true, kPipWidth, band).timer;
     assert(kPhDNext.x == timer.x && kPhDNext.width == timer.width);
   }
-  static_assert(PhDColors(green).classic_elapsed == 0x13241e && FlagColors("SLB", classic).deep == 0x2bbca7);
+  static_assert(PhDColors(green).elapsed == 0x13241e && FlagColors("SLB", classic).deep == 0x2bbca7);
+  static_assert(PhDElapsedAlpha(0) == 0 && PhDElapsedAlpha(50) == .48f && PhDElapsedAlpha(100) == .96f);
+  static_assert(PhDElapsedAlpha(-1) == 0 && PhDElapsedAlpha(101) == PhDElapsedAlpha(100));
   const auto pixels = PhDFramePixels(green);
   const auto old    = PhDFramePixels(green, PhDFoot::Classic);
   assert(!old[4 * 8 + 3] && pixels[4 * 8 + 3] == 255);
@@ -269,7 +271,7 @@ static void CheckPhD()
   }
   const auto panel  = PhDPanelPixels(green, true);
   constexpr auto picard = PhDColors(EventTrackerSkin::kPicard);
-  static_assert(picard.background == PhDColors(green).background && picard.bar == 0x646b83
+  static_assert(picard.background == PhDColors(green).background && picard.elapsed == 0x111419 && picard.bar == 0x646b83
                 && picard.accent == 0xe7442a);
   static_assert(FlagColors("ALB").solid == FlagColors("XALB").solid && FlagColors("XSLB").solid == 0x175a50);
   for (auto skin : {EventTrackerSkin::kDefault, EventTrackerSkin::kMjHat, green, EventTrackerSkin::kPicard}) {

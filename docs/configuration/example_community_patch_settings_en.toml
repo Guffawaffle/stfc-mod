@@ -1150,6 +1150,7 @@ event_tracker_artwork = true
 event_tracker_border = true
 
 # Set the tracker background opacity from 0 (transparent) to 100 (the style's normal background).
+# In PhD and PhD Classic this also adjusts the elapsed part of the countdown bar.
 # Text and controls stay at full brightness.
 event_tracker_background_opacity = 100
 
