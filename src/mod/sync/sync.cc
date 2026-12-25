@@ -154,10 +154,7 @@ namespace
       loading_account.store(0);
     }
     const auto config = Config::Sync::Get();
-    // The order decoder needs a matching bundle snapshot.
-    std::stable_partition(batch.begin(), batch.end(), [](const auto& item) {
-      return item.deferred != ProcessStoreOrder && item.deferred != ProcessStoreOrders;
-    });
+    // Preserve arrival order. A later offer snapshot can replace the price used to decode an earlier purchase.
     for (auto& item : batch)
       if (auto process = Resolve(item, config->options)) {
         Submit(generation, item.bytes.size(), 0, true,
@@ -341,7 +338,7 @@ namespace
               return;
             const auto group = entity_group->TryGroup();
             if (!group) {
-              if (required)
+              if (process)
                 SealOrdinarySession(generation);
               return;
             }
@@ -349,17 +346,21 @@ namespace
               return;
             auto payload = group.value->TryPayload();
             if (!payload) {
-              if (required)
+              if (process)
                 SealOrdinarySession(generation);
               return;
             }
             const auto bytes = payload.value.bytes;
             if (deferred) {
-              std::scoped_lock lock(startup_lock);
-              if (loading_account.load() == generation)
-                startup.Add(generation, {}, {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, deferred);
-              else
-                process = PlatformProcessor(type.value, Config::Sync::Get()->options);
+              try {
+                std::scoped_lock lock(startup_lock);
+                if (loading_account.load() == generation)
+                  startup.Add(generation, {}, {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, deferred);
+                else
+                  process = PlatformProcessor(type.value, Config::Sync::Get()->options);
+              } catch (...) {
+                // Retaining an optional copy must not interfere with active destinations.
+              }
             }
             if (process)
               Submit(generation, bytes.size(), 0, true,

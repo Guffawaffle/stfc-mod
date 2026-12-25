@@ -468,16 +468,34 @@ void SyncIntakeCases(std::string_view mode)
   registry();
   group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::OrdersVirtualGood);
   registry();
-  Require(!pending_jobs.TryPop() && startup.held.size() == 2, "store data waits for account confirmation");
+  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
+  registry();
+  Require(!pending_jobs.TryPop() && startup.held.size() == 3, "store data waits for account confirmation");
   sync_intake_settings->options.store_orders = true;
   ReplayInitial(SessionGeneration());
   {
     auto bundle = pending_jobs.TryPop();
-    auto order  = pending_jobs.TryPop();
-    Require(bundle && order && bundle->value.process == ProcessStoreBundles
-                && order->value.process == ProcessStoreOrders,
-            "confirmed account replays offers before order history");
+    auto order       = pending_jobs.TryPop();
+    auto replacement = pending_jobs.TryPop();
+    Require(bundle && order && replacement && bundle->value.process == ProcessStoreBundles
+                && order->value.process == ProcessStoreOrders && replacement->value.process == ProcessStoreBundles,
+            "a purchase keeps its original offer before the replacement snapshot");
   }
+  group.kind                                 = static_cast<int32_t>(PlatformEntityGroup::Kind::OrdersVirtualGood);
+  sync_intake_settings->options.store_orders = false;
+  sync_intake_settings->options.store_offers = true;
+  fresh();
+  startup = {SessionGeneration()};
+  loading_account.store(SessionGeneration());
+  sync_intake_fault = 5;
+  registry();
+  Require(OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(),
+          "unrequested order failure cannot seal offers");
+  sync_intake_settings->options.store_orders = true;
+  registry();
+  Require(!OrdinarySessionOpen(SessionGeneration()), "requested order failure seals session");
+  fresh();
+  sync_intake_settings->options.store_offers = false;
   sync_intake_settings->options.store_orders = false;
   startup                                    = {SessionGeneration()};
   loading_account.store(SessionGeneration());
