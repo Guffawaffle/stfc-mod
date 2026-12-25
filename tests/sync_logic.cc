@@ -1191,6 +1191,13 @@ void StoreOrders()
   Check(Drain(target).at("store_order")[0].at("tier") == 0, "a later deferred price supersedes a live one");
   FinishStoreReplay({store.Generation(), {}, {}, 0, prices});
   Check(Drain(target).empty(), "merging the latest prices does not send the same bundles twice");
+  InvalidateStorePrices({store.Generation()});
+  ProcessStoreBundles({store.Generation(), changed.SerializeAsString(), {}, 0, prices});
+  order(OrderBytes("after-gap", {30, 30}));
+  Check(!Drain(target).contains("store_order"), "incomplete history cannot price an order after replay");
+  ProcessStoreBundles({store.Generation(), OrderSnapshot().SerializeAsString()});
+  order(OrderBytes("after-fresh-snapshot", {30, 30}));
+  Check(Drain(target).at("store_order")[0] == expected, "fresh prices restore purchase processing");
   ProcessStoreBundles({store.Generation(), OrderSnapshot().SerializeAsString()});
   Drain(target);
 

@@ -535,9 +535,24 @@ void SyncIntakeCases(std::string_view mode)
   registry();
   sync_intake_settings->options.store_orders = true;
   ReplayInitial(SessionGeneration());
+  Require(expect_job(ProcessStoreBundles) && OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(),
+          "a failed optional price update isolates earlier prices without sealing the session");
+  registry();
+  Require(!expect_job(ProcessStoreOrder), "after replay a purchase cannot use the incomplete history");
+  fresh();
+  startup = {SessionGeneration()};
+  loading_account.store(SessionGeneration());
+  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
+  registry();
   expect_job(ProcessStoreBundles);
-  Require(OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(),
-          "a failed optional price update blocks later purchases without sealing the session");
+  sync_intake_settings->options.store_orders = false;
+  sync_intake_fault                          = 5;
+  registry();
+  expect_job(InvalidateStorePrices);
+  sync_intake_fault                          = 0;
+  sync_intake_settings->options.store_orders = true;
+  ReplayInitial(SessionGeneration());
+  Require(!pending_jobs.TryPop(), "replay never restores live prices from before a missed update");
   group.kind                                 = static_cast<int32_t>(PlatformEntityGroup::Kind::OrdersVirtualGood);
   sync_intake_settings->options.store_orders = false;
   sync_intake_settings->options.store_offers = true;

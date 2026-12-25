@@ -500,6 +500,9 @@ void ProcessOwnProfile(const Input& input);
 
 // sync.cc. Publish drops records from an older session.
 void     Publish(Stream stream, RecordSet records, uint64_t generation, Update mode = Update::kMerge);
+// Drop old prices in FIFO order, leaving other streams (including resolved orders) intact.
+inline void InvalidateStorePrices(const Input& input)
+{ Publish(Stream::kStoreBundles, {}, input.generation, Update::kReplace); }
 std::shared_ptr<const json> LoadRecord(Stream stream, const json& key, uint64_t generation);
 bool                        BattleNeeded(uint64_t id, uint64_t generation);
 void                        AdoptBattleAcks(const std::string& name, Delivery& delivery);

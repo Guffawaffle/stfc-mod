@@ -80,6 +80,13 @@ namespace
     std::vector<Entry>      held;
     bool                    complete = true;
     bool                    price_gap = false;
+    bool                    live_prices = false;
+    void                    MissedPrices()
+    {
+      price_gap = true;
+      if (std::exchange(live_prices, false))
+        Submit(generation, 0, 0, true, [&] { return Job{InvalidateStorePrices, false, {generation}}; });
+    }
     bool                    Add(uint64_t g, EntityGroup::Kind kind, std::string_view data, Processor deferred = nullptr,
                                 bool live_bundles = false)
     {
@@ -170,8 +177,9 @@ namespace
     const bool delayed_orders = config->options.store_orders && std::ranges::any_of(batch, [](const auto& item) {
                                   return item.deferred == ProcessStoreOrder || item.deferred == ProcessStoreOrders;
                                 });
+    // A prefix can still resolve purchases made before a gap, but cannot supply live prices afterward.
     if ((delayed_orders || (delayed_bundles && (config->options.store_bundles || config->options.store_orders)))
-        && std::ranges::any_of(batch, &InitialInputs::Entry::live_bundles))
+        && (!complete || std::ranges::any_of(batch, &InitialInputs::Entry::live_bundles)))
       prices = std::make_shared<Snapshot>();
     for (auto& item : batch)
       if (auto process = Resolve(item, config->options, prices != nullptr)) {
@@ -337,7 +345,7 @@ namespace
       else if (loading_account.load() == generation) {
         std::scoped_lock lock(startup_lock);
         if (startup.generation == generation)
-          startup.price_gap = true;
+          startup.MissedPrices();
       }
     };
     try {
@@ -384,13 +392,19 @@ namespace
               try {
                 std::scoped_lock lock(startup_lock);
                 if (loading_account.load() == generation) {
-                  if (type.value == Kind::StoreOffers || !startup.price_gap)
-                    startup.Add(generation, {}, {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, deferred,
-                                live_bundles);
+                  startup.live_prices |= live_bundles;
+                  if (type.value == Kind::StoreOffers || !startup.price_gap) {
+                    const bool retained =
+                        startup.Add(generation, {}, {reinterpret_cast<const char*>(bytes.data()), bytes.size()},
+                                    deferred, live_bundles);
+                    if (!retained && type.value == Kind::StoreOffers && !live_bundles)
+                      startup.MissedPrices();
+                  }
                 } else
                   process = PlatformProcessor(type.value, Config::Sync::Get()->options);
               } catch (...) {
-                // Retaining an optional copy must not interfere with active destinations.
+                if (type.value == Kind::StoreOffers && !live_bundles)
+                  missed(false);
               }
             }
             if (process)
