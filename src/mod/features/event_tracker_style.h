@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -466,6 +467,38 @@ struct Page {
 
   constexpr size_t Next(size_t total) const
   { return first + count < total ? first + count : 0; }
+};
+
+// Keep the largest page already built. A card-style footer needs a backdrop of its own.
+struct RowPool {
+  size_t lines, panels;
+  bool   paged;
+};
+
+constexpr RowPool PlanPool(EventTrackerStyle style, size_t allocated, size_t total, size_t capacity)
+{
+  const bool paged = total > capacity;
+  const auto lines = std::max(allocated, capacity);
+  return {lines, IsCardStyle(style) ? lines + (!IsPhD(style) && paged) : 1, paged};
+}
+
+// Across this interval every title makes the same wrapping decision. A rejected
+// title can fit before the next page boundary, even when the row count is unchanged.
+struct WrapBudget {
+  float minimum = 0, next = std::numeric_limits<float>::infinity();
+
+  constexpr bool Take(float required, float available)
+  {
+    if (required <= available) {
+      minimum = std::max(minimum, required);
+      return true;
+    }
+    next = std::min(next, required);
+    return false;
+  }
+
+  constexpr bool Fits(float available) const
+  { return minimum <= available && available < next; }
 };
 
 struct PagingSpace {

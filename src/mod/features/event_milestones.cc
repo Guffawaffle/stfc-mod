@@ -3262,10 +3262,11 @@ void EventTrackerFrame()
     ObserveTrackerVisit(tracker, now);
   else if (!tracker.visit.screen.empty())
     tracker.visit = {};
-  if (tracker.map.rows.empty() || !on_hud)
+  if (tracker.map.rows.empty())
     return tracker.Hide();
-  // Hide only the panel. Keep the same page and continue receiving score and claim updates.
-  if (tracker.hidden_by_shortcut)
+  // Section transitions briefly report no HUD. Keep our inactive panel, then
+  // resolve the native host again before showing it on the next screen.
+  if (!on_hud || tracker.hidden_by_shortcut)
     return tracker.hud.Conceal();
   tracker.hud.Show(tracker.map, ui.event_tracker_rows, ui.event_tracker_next_position, ui.event_tracker_style,
                    ui.event_tracker_skin, ui.event_tracker_artwork, ui.event_tracker_background_opacity,

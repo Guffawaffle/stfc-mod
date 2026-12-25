@@ -567,6 +567,51 @@ static void CheckProportionalPips()
     assert(!Measure(invalid, 1000));
 }
 
+static void CheckTrackerReuse()
+{
+  using namespace event_tracker;
+  using Style = EventTrackerStyle;
+  // The overlap between the 9-row first page and the short last page must
+  // neither resize the pool nor remove the pager when the row limit changes.
+  constexpr std::array ends{1, 1, 2, 2, 3, 3, 4, 4, 5, 6, 6, 7};
+  const auto           deadline = [&](size_t i) { return ends[i]; };
+  for (auto style : {Style::kPhD, Style::kPhDClassic}) {
+    size_t slots = 0, added = 0;
+    for (size_t total : {1, 2, 4, 6, 8, 9, 10, 11, 12}) {
+      const auto page = FitPage(style, 0, total, 681.6f, 0, deadline);
+      const auto pool = PlanPool(style, slots, total, page.capacity);
+      assert(pool.paged == (total > 9));
+      assert(pool.panels == pool.lines && pool.lines >= slots);
+      added += pool.lines - slots;
+      slots = pool.lines;
+    }
+    assert(slots == 9 && added == 9);
+    for (float height : {681.6f, 691.2f, 694.f, 681.6f}) {
+      const auto page = FitPage(style, 0, ends.size(), height, 11, deadline);
+      const auto pool = PlanPool(style, slots, ends.size(), page.capacity);
+      assert(page.first + page.count == 12 && page.selected == 11);
+      assert(pool.paged && pool.lines >= slots);
+      slots = pool.lines;
+    }
+    assert(slots == 10);
+    assert(!PlanPool(style, slots, 3, 3).paged);
+    assert(PlanPool(style, slots, 9, 5).paged);
+  }
+  // A retained last row cannot double as the Cards footer.
+  constexpr auto cards = PlanPool(Style::kCards, 9, 8, 4);
+  static_assert(cards.lines == 9 && cards.panels == 10 && cards.paged);
+  static_assert(PlanPool(Style::kCompact, 9, 12, 4).panels == 1);
+
+  WrapBudget budget;
+  assert(budget.Fits(0) && budget.Fits(1000));
+  assert(budget.Take(598, 620) && budget.Take(618, 620));
+  assert(!budget.Take(638, 620) && !budget.Take(639, 620));
+  assert(!budget.Fits(617.99f) && budget.Fits(618) && budget.Fits(637.99f) && !budget.Fits(638));
+  // A rejected wrap can change with no change to capacity or to the deadline groups.
+  budget = {};
+  assert(!budget.Take(620, 619.99f) && budget.Fits(619.99f) && !budget.Fits(620));
+}
+
 static void CheckTrackerPages()
 {
   using namespace event_tracker;
@@ -1665,6 +1710,7 @@ int main()
   CheckTrackerBackground();
   CheckPhD();
   CheckTrackerFold();
+  CheckTrackerReuse();
   CheckTrackerPages();
   CheckPipProgress();
   CheckProportionalPips();
