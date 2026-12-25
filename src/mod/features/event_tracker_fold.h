@@ -19,6 +19,9 @@ constexpr Cell FoldHit(float width)
 constexpr Cell FoldTab(float width)
 { return FoldCell(width, 391, 7, 56, 88); }
 
+inline constexpr Cell  kPhDNext  = PhDTab(7 * kPhDScale, 25 * kPhDScale);
+inline constexpr float kPhDNextX = kPhDNext.x / kPhDScale; // Header art uses design units.
+
 inline std::string HeaderText(const Page& page, size_t total)
 {
   if (page.count == total)
@@ -173,9 +176,9 @@ inline void FoldHeaderPixel(uint8_t* pixel, float x, float y, const PhDPalette& 
     PhDPixel(pixel, colors.accent, colors.accent, 0);
   if (x >= 391 || (x < outer && y < outer && std::hypot(outer - x, outer - y) > outer))
     return;
-  if (paged && x >= 311 && y < 25)
+  if (paged && x >= kPhDNextX && y < 25)
     PhDPixel(pixel, colors.timer, colors.timer, 0);
-  else if ((y < 25 && (!paged || x < 307)) || (x < 62 && y < 41)
+  else if ((y < 25 && (!paged || x < kPhDNextX - 4)) || (x < 62 && y < 41)
            || (x < cx && y < cy && std::hypot(cx - x, cy - y) >= inner))
     PhDPixel(pixel, colors.bar, colors.bar, 0);
   else
