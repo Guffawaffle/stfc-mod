@@ -71,6 +71,12 @@ static void CheckTrackerFold()
         const auto colors = PhDColors(skin);
         const auto bar    = piece == FoldArt::Header ? colors.bar : colors.timer;
         assert(at(360, 10, 0) == (bar >> 16) && at(392, 10, 3) == 0 && at(399, 12, 3) == 255);
+        if (piece == FoldArt::HeaderNext) {
+          // at() samples a quarter design unit into each column of the 2x artwork.
+          const int left = static_cast<int>(std::ceil(kPhDNext.x / kPhDScale - .25f));
+          assert(at(left - 1, 10, 3) == PixelByte(.66f) && at(left, 10, 0) == (colors.timer >> 16));
+          assert(at(390, 10, 3) == 255 && at(391, 10, 3) == 0);
+        }
         assert(at(0, 0, 3) == 0 && at(61, 40, 3) == 255 && at(61, 41, 3) == PixelByte(.66f));
       }
     }
@@ -214,6 +220,10 @@ static void CheckPhD()
   static_assert(IsPhD(classic) && IsGrouped(classic) && IsCardStyle(classic));
   static_assert(NextPosition(classic, EventTrackerNext::kBottom) == EventTrackerNext::kTop);
   static_assert(ClockSpace(classic) == ClockSpace(phd));
+  for (auto style : {phd, classic}) {
+    const auto timer = Arrange(style, false, false, 0, true, kPipWidth, band).timer;
+    assert(kPhDNext.x == timer.x && kPhDNext.width == timer.width);
+  }
   static_assert(PhDColors(green).classic_elapsed == 0x13241e && FlagColors("SLB", classic).deep == 0x2bbca7);
   const auto pixels = PhDFramePixels(green);
   const auto old    = PhDFramePixels(green, PhDFoot::Classic);

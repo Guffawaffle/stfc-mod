@@ -254,6 +254,10 @@ constexpr Cell GreenBandClock(Cell clock)
 constexpr Cell GreenBandLabel(Cell clock)
 { return clock.height ? Cell{kGreenClockX, clock.y, clock.width, clock.height} : Cell{}; }
 
+// Next and the countdowns share one right-aligned column in HUD units.
+constexpr Cell PhDTab(float y, float height)
+{ return {kPhDBody - kCardTabWidth, y, kCardTabWidth, height}; }
+
 struct PhDBand {
   Cell frame, remaining, marker, used, time;
 };
@@ -397,8 +401,7 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
         const float lines  = (wrap ? 48 : 24) * kPhDScale;
         const float height = kPhDRow + (wrap ? 24 * kPhDScale : 0);
         // Keep the time column aligned across cards as the countdown loses digits or changes units.
-        const Cell clock =
-            group_timer ? Cell{kPhDBody - kCardTabWidth, height + 8 * kPhDScale, kCardTabWidth, kPhDClock} : Cell{};
+        const Cell clock = group_timer ? PhDTab(height + 8 * kPhDScale, kPhDClock) : Cell{};
         return {ArrangeGroupTag(EventTrackerLabels::kStripe, style).text,
                 {title, 0, end - title, lines},
                 {title, lines, count, 25 * kPhDScale},

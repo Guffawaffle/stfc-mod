@@ -1321,8 +1321,9 @@ private:
     const auto palette = PhDColors(skin_);
     if (!drawn && !Decoration(parent, "HeaderBar", TrackerRgb(palette.bar), nullptr, FoldCell(Width(), 0, 0, 391, 25)))
       return false;
+    const float range_end = paged ? kPhDNextX - 8 : 387;
     if (!AddLabel(footer_, "Range", parent, font, 19 * kPhDScale, Align::Left)
-        || !footer_.Place(FoldCell(Width(), 69, 0, paged ? 234 : 318, 25)))
+        || !footer_.Place(FoldCell(Width(), 69, 0, range_end - 69, 25)))
       return false;
     if (!paged)
       return true;
@@ -1333,14 +1334,15 @@ private:
     auto*            image = rect && owner ? navigation_hud::AddPanelImage(owner, tint, nullptr) : nullptr;
     if (!HitArea(owner, image, next_))
       return false;
-    const auto target = FoldCell(Width(), 311, 0, 80, 25);
+    constexpr auto target = kPhDNext;
     rect->Place({0, 1}, {0, 1}, {0, 1}, {target.width, target.height}, {target.x, -target.y});
-    Label label;
+    constexpr float inset = (target.width - 65 * kPhDScale) / 2; // Caption, gap and chevron.
+    Label           label;
     if (!AddLabel(label, "Caption", rect, font, 17 * kPhDScale, Align::Center)
-        || !label.Place({5 * kPhDScale, 0, 50 * kPhDScale, target.height})
-        || !label.Write("NEXT", TrackerRgb(0x050b06)))
+        || !label.Place({inset, 0, 50 * kPhDScale, target.height}) || !label.Write("NEXT", TrackerRgb(0x050b06)))
       return false;
-    FoldImage(rect, "Chevron", FoldArt::Chevron, {60 * kPhDScale, 5.5f * kPhDScale, 10 * kPhDScale, 14 * kPhDScale});
+    FoldImage(rect, "Chevron", FoldArt::Chevron,
+              {inset + 55 * kPhDScale, 5.5f * kPhDScale, 10 * kPhDScale, 14 * kPhDScale});
     owner->SetActive(true);
     return true;
   }
