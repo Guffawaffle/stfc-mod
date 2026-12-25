@@ -46,6 +46,10 @@ bool RecordStore::Contains(Stream, const json&) const
 { return false; }
 std::shared_ptr<const json> RecordStore::Find(Stream, const json&) const
 { return {}; }
+// Intake has no stored profile or export worker. test-sync exercises the real exporter.
+std::string LocalAccount::Owner(const RecordStore&)
+{ return {}; }
+void FollowLocalExport(const Config::Sync::Local&) {}
 void Delivery::AdoptAcked(const AckedBattles&) {}
 bool Delivery::TakeAckedDirty()
 { return false; }
