@@ -1418,7 +1418,10 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs ta
   const bool followed    = tracker.Wants(id);
   const auto eligible    = read.Eligible();
   const bool leaderboard = eligible && !eligible.value && event_leaderboard::Board(event).has_value();
-  if (!followed && !CanStartFollow(read, leaderboard))
+  // A saved pick can also be removed through Follow Events or details. Restore its
+  // live round even when the native score leaves no room for a card control.
+  const bool available = followed ? UpdateFollow(read, card, true) : CanStartFollow(read, leaderboard);
+  if (!available)
     return;
   // Rank cards hide the progress bar. If the full points value is long, try the rank line above it.
   auto strip = MeasureFollowStrip(leaderboard ? card->PlayerScoreText() : card->PointsText(), leaderboard);
@@ -1427,23 +1430,24 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs ta
   if (!strip)
     return;
   const auto [rect, font, height] = *strip;
-  const char* failure = nullptr;
+  const char* failure             = nullptr;
   // The square in this font sits two units below the score's visual center.
-  auto* toggle = CreateModCheckbox(rect, "CommunityMod_EventFollow", "Follow", font, 40, followed, failure, 2);
-  auto* root   = toggle ? toggle->gameObject() : nullptr;
+  const auto layout = event_follow::CardFollow(leaderboard);
+  auto*      toggle =
+      CreateModCheckbox(rect, "CommunityMod_EventFollow", "Follow", font, 40, followed, failure, 2, layout.gap);
+  auto* root = toggle ? toggle->gameObject() : nullptr;
   if (!root)
     return;
   auto*      box     = root->GetComponent<unity::RectTransform>();
   auto       owner   = il2cpp::GcHandle::Weak(card);
   auto       control = il2cpp::GcHandle::Weak(toggle);
   const bool enabled = followed || tracker.CanAdd();
-  // Never restore a hidden follow if we couldn't give the player a way to uncheck it.
   if (!box || !owner || !control || !FollowToggleMatches(toggle, followed)
-      || !toggle->TryCall<"set_interactable", void(bool)>(enabled) || (followed && !UpdateFollow(read, card, true))) {
+      || !toggle->TryCall<"set_interactable", void(bool)>(enabled)) {
     root->SetActive(false);
     return;
   }
-  box->Place({1, 0.5f}, {1, 0.5f}, {1, 0.5f}, {event_follow::kFollowWidth, height}, {-event_follow::kFollowInset, 0});
+  box->Place({1, 0.5f}, {1, 0.5f}, {1, 0.5f}, {layout.Width(), height}, {-event_follow::kFollowInset, 0});
   follow_boxes.push_back({std::move(owner), std::move(control), tab, id, start.value.Ticks(), followed, enabled});
   root->SetActive(true);
   if (Config::Get().diagnostics.event_milestones)

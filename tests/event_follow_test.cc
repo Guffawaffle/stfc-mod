@@ -1056,7 +1056,10 @@ static void CheckLeaderboardFollows()
   using namespace std::chrono_literals;
   // A full score such as 1,133,496 PTS fits beside Follow on a left-aligned rank card.
   static_assert(FitsCardFollow(330, 30, 142, true));
-  static_assert(!FitsCardFollow(330, 30, 142, false));
+  // Centered milestone strips measured on live cards, including 122.06M PTS.
+  static_assert(FitsCardFollow(331.4f, 28.977f, 134.79f, false));
+  static_assert(FitsCardFollow(331.4f, 28.977f, 142.79f, false));
+  static_assert(FitsCardFollow(330, 30, 146, false) && !FitsCardFollow(330, 30, 147, false));
   static_assert(FitsCardFollow(330, 30, 95, false));
   static_assert(!FitsCardFollow(330, 30, 231, true) && FitsCardFollow(330, 30, 80, true));
   static_assert(!FitsCardFollow(330, 25, 80, true) && !FitsCardFollow(330, 30, 0, true));

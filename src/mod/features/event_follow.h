@@ -25,12 +25,24 @@ namespace event_follow
 // A pass has a participation flag too. It should never be selected just because it is solo.
 enum class Track { Milestones, Leaderboard, Pass, PassEvent, Progression, Meta, Objective, Unknown };
 
-inline constexpr float kFollowWidth = 94, kFollowInset = 4;
+inline constexpr float kFollowInset = 4;
+
+// Keep the same 24-unit square and 58-unit label. Only the space between them changes.
+struct CardFollowLayout {
+  float           gap = 12;
+  constexpr float Width() const
+  { return 24 + gap + 58; }
+};
+
+inline constexpr float kFollowWidth = CardFollowLayout{}.Width();
+
+constexpr CardFollowLayout CardFollow(bool leaderboard)
+{ return leaderboard ? CardFollowLayout{} : CardFollowLayout{4}; }
 
 // The leaderboard footer is left aligned. A centered milestone score needs clearance on both sides.
 constexpr bool FitsCardFollow(float width, float height, float text_width, bool leaderboard)
 {
-  constexpr float clearance = kFollowWidth + kFollowInset + 2;
+  const float clearance = CardFollow(leaderboard).Width() + kFollowInset + 2;
   return height >= 26 && text_width > 0 && width >= text_width + (leaderboard ? clearance : 2 * clearance);
 }
 
