@@ -13,6 +13,15 @@ namespace
 using Editor = sync_settings::Editor;
 class SyncDialog final : public SettingsPreview
 {
+  struct Tab {
+    il2cpp::GcHandle label, underline;
+  };
+  static constexpr float kTabWidth  = kModDialogWidth / Editor::tabs;
+  static constexpr float kTabHeight = 50.f;
+
+  std::array<Tab, Editor::tabs> tabs_;
+  il2cpp::GcHandle              heading_, section_, count_;
+
   std::shared_ptr<sync_settings::Draft>          draft_;
   Editor                                         editor_;
   std::array<il2cpp::GcHandle, Editor::controls> controls_;
@@ -25,20 +34,50 @@ class SyncDialog final : public SettingsPreview
     auto button = [&](float x, float y, float width = 310.f) {
       return AddDialogButton(body, {Name(i), " "}, {width, 38}, {x, -y});
     };
-    auto pair = [&](size_t k, float y) { return button(k % 2 ? -133.5f : -292.5f, y + 45.f * float(k / 2), 151); };
     if (i < Editor::visible)
       return button(-213, 62 + 47.f * float(i));
     if (i <= Editor::next)
-      return pair(i - Editor::prev, 346);
+      return button(i == Editor::prev ? -292.5f : -133.5f, 346, 151);
     if (i == Editor::add)
       return button(-213, 402);
     if (i == Editor::remove)
       return button(163, 451, 218);
-    if (i == Editor::connection)
-      return button(-213, 58);
-    if (i < Editor::choices)
-      return pair(i - Editor::groups_begin, 103);
-    return button(-213, 210 + 56.f * float(i - Editor::token));
+    return button(-213, 154 + 56.f * float(i - Editor::token));
+  }
+
+  bool MakeTab(unity::Transform* body, il2cpp::Object* font, size_t i)
+  {
+    const auto  slot = i - Editor::connection;
+    const float x    = (float(slot) + .5f) * kTabWidth - kModDialogWidth * .5f;
+    auto*       button =
+        AddDialogFlatButton(body, Name(i), {kTabWidth, kTabHeight}, {x, -kTabHeight * .5f}, {.055f, .13f, .17f, 1});
+    auto* parent = button ? button->transform() : nullptr;
+    if (!parent)
+      return false;
+    auto& tab    = tabs_[slot];
+    controls_[i] = il2cpp::GcHandle::Strong(button);
+    tab.label    = il2cpp::GcHandle::Strong(AddDialogText(parent, "SectionName", font, 20, {kTabWidth - 4, 40}, {0, 1},
+                                                          unity::TMP_Text::Alignment::Center));
+    auto* line   = AddDialogImage(AddDialogPart(parent, "Underline", {kTabWidth - 20, 4}, {0, 2 - kTabHeight * .5f}),
+                                  {.43f, .85f, 1, 1});
+    if (!line)
+      return false;
+    line->SetRaycastTarget(false);
+    tab.underline = il2cpp::GcHandle::Strong(line->gameObject());
+    return controls_[i] && tab.label && tab.underline;
+  }
+
+  bool PaintTab(size_t i, const sync_settings::ControlState& choice)
+  {
+    const auto& tab   = tabs_[i - Editor::connection];
+    auto*       label = tab.label.Get<unity::TMP_Text>();
+    auto*       line  = tab.underline.Get<unity::GameObject>();
+    if (!unity::Alive(label) || !unity::Alive(line))
+      return false;
+    label->SetText(choice.label);
+    label->SetColor(choice.selected ? unity::Color{1, 1, 1, 1} : unity::Color{.68f, .79f, .84f, 1});
+    line->SetActive(choice.selected);
+    return true;
   }
 
   // Reuse the same ten category slots across tabs. The toggle and its label
@@ -63,8 +102,8 @@ class SyncDialog final : public SettingsPreview
       return false;
     const bool           power = i == Editor::power;
     const unity::Vector2 size{power ? 310.f : 151.f, 40};
-    const unity::Vector2 at = power ? unity::Vector2{-213, -266}
-                                    : unity::Vector2{slot % 2 ? -133.5f : -292.5f, -207 - 45.f * float(slot / 2)};
+    const unity::Vector2 at = power ? unity::Vector2{-213, -210}
+                                    : unity::Vector2{slot % 2 ? -133.5f : -292.5f, -176 - 49.f * float(slot / 2)};
     rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, size, at);
     auto* hit = AddDialogImage(AddDialogPart(rect, "ChoiceHit", size, {}), {0, 0, 0, 0});
     if (!hit)
@@ -100,20 +139,33 @@ public:
     auto* panel = AddDialogPart(body, "DestinationPreview", {410, 448}, {163, -262});
     if (!panel || !AddDialogImage(panel, {0.08f, 0.16f, 0.22f, 1}))
       return false;
-    auto label = [&](const char* name, float size, float w, float h, float x, float y, Align align = Align::Center) {
-      return il2cpp::GcHandle::Strong(AddDialogText(body, name, font, size, {w, h}, {x, -y}, align));
+    // Only the add/edit pages need a tab row. Shift the shared headings and
+    // preview together so other pages keep their space for destination rows.
+    auto* heading = AddDialogPart(body, "DestinationInfo", {kModDialogWidth, 0}, {});
+    auto* info    = heading ? heading->GetComponent<unity::RectTransform>() : nullptr;
+    heading_      = il2cpp::GcHandle::Strong(info);
+    if (!heading_)
+      return false;
+    auto label = [&](unity::Transform* parent, const char* name, float size, float w, float h, float x, float y,
+                     Align align = Align::Center) {
+      return il2cpp::GcHandle::Strong(AddDialogText(parent, name, font, size, {w, h}, {x, -y}, align));
     };
-    scope_    = label("AccountScope", 18, 410, 34, 163, 18);
-    position_ = label("DestinationPosition", 20, 316, 34, -213, 18);
-    summary_  = label("DestinationSummary", 19, 394, 38, 163, 66);
-    details_  = label("DataPreview", 18, 378, 272, 163, 226, Align::Top);
-    notice_   = label("ScopeNotice", 16, 382, 59, 163, 394);
-    status_   = label("SyncStatus", 16, 316, 58, -213, 457);
-    explain_  = label("ConfirmOperation", 20, 304, 240, -213, 205);
-    if (!scope_ || !position_ || !summary_ || !details_ || !notice_ || !status_ || !explain_)
+    scope_    = label(info, "AccountScope", 18, 410, 34, 163, 18);
+    position_ = label(info, "DestinationPosition", 20, 316, 34, -213, 18);
+    summary_  = label(info, "DestinationSummary", 19, 394, 38, 163, 66);
+    details_  = label(info, "DataPreview", 18, 378, 254, 163, 217, Align::Top);
+    notice_   = label(info, "ScopeNotice", 16, 382, 59, 163, 386);
+    section_  = label(body, "SectionHeading", 21, 148, 34, -294, 123, Align::Left);
+    count_    = label(body, "SectionCount", 16, 160, 34, -138, 123, Align::Right);
+    status_   = label(body, "SyncStatus", 16, 316, 58, -213, 457);
+    explain_  = label(body, "ConfirmOperation", 20, 304, 240, -213, 205);
+    if (!scope_ || !position_ || !summary_ || !details_ || !notice_ || !section_ || !count_ || !status_ || !explain_)
       return false;
     for (size_t i = 0; i < controls_.size(); ++i) {
-      if (Editor::IsCheckbox(i)) {
+      if (Editor::IsTab(i)) {
+        if (!MakeTab(body, font, i))
+          return false;
+      } else if (Editor::IsCheckbox(i)) {
         if (!MakeCheck(body, font, i))
           return false;
       } else {
@@ -183,7 +235,7 @@ public:
   { return Navigate(false); }
   bool PaintPreview()
   {
-    auto text = [](const il2cpp::GcHandle& owner, const std::string& value) {
+    auto text = [](const il2cpp::GcHandle& owner, std::string_view value) {
       auto* label = owner.Get<unity::TMP_Text>();
       if (!unity::Alive(label))
         return false;
@@ -191,7 +243,8 @@ public:
       return true;
     };
     if (!text(position_, editor_.Position()) || !text(scope_, editor_.Scope()) || !text(summary_, editor_.Summary())
-        || !text(details_, editor_.Preview()) || !text(notice_, editor_.Notice()) || !text(explain_, editor_.Explain()))
+        || !text(details_, editor_.Preview()) || !text(notice_, editor_.Notice()) || !text(explain_, editor_.Explain())
+        || !text(section_, editor_.Section()) || !text(count_, editor_.SectionCount()))
       return false;
     notice_.Get<unity::TMP_Text>()->SetColor(editor_.Confirming() ? kDialogWarningColor : kDialogTextColor);
     Status({});
@@ -199,6 +252,10 @@ public:
   }
   bool Update()
   {
+    auto* info = heading_.Get<unity::RectTransform>();
+    if (!unity::Alive(info))
+      return false;
+    info->SetAnchoredPosition({0, editor_.Editing() ? -kTabHeight - 6.f : 0.f});
     for (size_t i = 0; i < controls_.size(); ++i) {
       auto* widget = controls_[i].Get<unity::Component>();
       auto* object = unity::Alive(widget) ? widget->gameObject() : nullptr;
@@ -208,6 +265,11 @@ public:
       object->SetActive(!choice.label.empty());
       if (choice.label.empty())
         continue;
+      if (Editor::IsTab(i)) {
+        if (!PaintTab(i, choice))
+          return false;
+        continue;
+      }
       if (Editor::IsCheckbox(i)) {
         if (!PaintCheck(i, choice))
           return false;

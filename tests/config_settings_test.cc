@@ -3117,9 +3117,25 @@ int main()
         return values.at(n);
       };
       Check(panel.ReadChecks(sample, changed) && !changed && !reads, "hidden checks stay idle");
+      Check(panel.Control(SyncEditor::connection).label.empty() && panel.SectionCount().empty(),
+            "the destination list has no section navigation");
       panel.Footer(true);
       panel.Click(2, paste);
       panel.Footer(true);
+      Check(panel.Control(SyncEditor::connection).selected && panel.SectionCount().empty(),
+            "Connection opens without a category count");
+      const auto preset = checks.rows;
+      for (size_t group = 0; group < sync_settings::groups.size(); ++group) {
+        const auto tab = SyncEditor::groups_begin + group;
+        panel.Click(tab, paste);
+        Check(panel.Section() == sync_settings::groups[group] && panel.Section() == panel.Control(tab).label,
+              "the heading follows the selected tab");
+        for (size_t i = SyncEditor::connection; i < SyncEditor::choices; ++i)
+          Check(panel.Control(i).selected == (i == tab), "exactly one tab is underlined");
+      }
+      panel.Click(SyncEditor::connection, paste);
+      Check(checks.rows == preset && panel.Control(SyncEditor::connection).selected && panel.Section().empty(),
+            "browsing tabs leaves categories and upload consent alone");
       Check(panel.Control(SyncEditor::power).label == "Enable uploads" && !panel.Control(SyncEditor::power).active,
             "the upload checkbox is disabled without a token");
       values[SyncEditor::power] = true;
@@ -3127,6 +3143,14 @@ int main()
       panel.Click(SyncEditor::token, paste);
       Check(panel.ReadChecks(sample, changed) && changed && panel.On(), "read enabled uploads");
       Check(panel.ReadChecks(sample, changed) && !changed && panel.On(), "repeated reads leave uploads on");
+      panel.Click(SyncEditor::groups_begin + 1, paste);
+      Check(panel.Section() == "Activity" && panel.SectionCount() == "1 of 7 selected",
+            "Activity only counts its own preset categories");
+      values[SyncEditor::choices + 1] = true; // Missions
+      values[SyncEditor::choices + 4] = true; // Jobs
+      Check(panel.ReadChecks(sample, changed) && changed && panel.SectionCount() == "2 of 7 selected"
+                && panel.Preview().contains("13 categories selected"),
+            "a checkbox updates the section count and the destination total");
       for (size_t group = 0; group < sync_settings::groups.size(); ++group) {
         panel.Click(SyncEditor::groups_begin + group, paste);
         const size_t count = sync_settings::boundaries[group + 1] - sync_settings::boundaries[group];
@@ -3152,7 +3176,8 @@ int main()
             "a missing native toggle cannot be interpreted as a player choice");
       panel.Footer(true);
       reads = 0;
-      Check(panel.page == Screen::ConfirmAdd && panel.ReadChecks(sample, changed) && !reads && !changed,
+      Check(panel.page == Screen::ConfirmAdd && panel.ReadChecks(sample, changed) && !reads && !changed
+                && panel.Control(SyncEditor::connection).label.empty() && panel.SectionCount().empty(),
             "confirmation ignores hidden toggles");
       panel.Footer(false);
       panel.Footer(false);
@@ -3195,6 +3220,8 @@ int main()
               && existing.Control(SyncEditor::remove).label.empty() && existing.Control(SyncEditor::add).label.empty(),
           "edit never adds or removes");
     existing.Click(SyncEditor::groups_begin + 2, paste);
+    Check(existing.Section() == "Economy" && !existing.Primary().active && !saved_draft.Changed() && existing.On(),
+          "switching tabs while editing an enabled destination is not a change");
     existing.Click(SyncEditor::choices, paste);
     Check(existing.Primary().label == "SAVE CHANGES" && existing.Footer(true) == Step::Commit
               && saved_draft.rows[0].target.inventory,

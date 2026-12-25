@@ -17,6 +17,10 @@ struct Editor {
   enum class Result { Stay, Commit, Close };
   static constexpr size_t visible = 6, prev = 6, next = 7, add = 8, remove = 9, connection = 10, groups_begin = 11,
                           choices = 15, token = 25, power = 26, clear = 27, defaults = 28, controls = 29;
+  static constexpr size_t tabs = choices - connection;
+  static_assert(tabs == groups.size() + 1 && groups_begin == connection + 1);
+  static constexpr bool IsTab(size_t n)
+  { return n >= connection && n < choices; }
   explicit Editor(Draft& value)
       : draft(value)
   {
@@ -32,6 +36,19 @@ struct Editor {
   { return index < draft.files.size() && page != Page::Services; }
   bool Editing() const
   { return page == Page::Edit || page == Page::Add; }
+  std::string_view Section() const
+  { return Editing() && tab ? groups[tab - 1] : ""; }
+  std::string SectionCount() const
+  {
+    if (Section().empty())
+      return {};
+    const auto  first = boundaries[tab - 1], end = boundaries[tab];
+    const auto& data     = Data();
+    size_t      selected = 0;
+    for (size_t i = first; i < end; ++i)
+      selected += data.*SyncOptions[indices[i]].option;
+    return std::to_string(selected) + " of " + std::to_string(end - first) + " selected";
+  }
   bool Confirming() const
   { return page == Page::ConfirmAdd || page == Page::ConfirmFile || page == Page::ConfirmOn || page == Page::Remove; }
   const FileRow& File() const
@@ -305,10 +322,8 @@ struct Editor {
     }
     if (!Editing())
       return {};
-    if (n == connection)
-      return {"Connection", tab == 0};
-    if (n >= groups_begin && n < choices)
-      return {std::string(groups[n - groups_begin]), tab == n - groups_begin + 1};
+    if (IsTab(n))
+      return {n == connection ? "Connection" : std::string(groups[n - groups_begin]), tab == n - connection};
     if (!tab) {
       if (n == defaults && Guide())
         return {"Use defaults", false, !Guide()->MatchesDefaults(Data())};
@@ -428,8 +443,8 @@ public:
         hint = "Already in TOML. Use Edit to change that destination.";
       return;
     }
-    if (n == connection || (n >= groups_begin && n < choices)) {
-      tab = n == connection ? 0 : n - groups_begin + 1;
+    if (IsTab(n)) {
+      tab = n - connection;
       return;
     }
     if (IsCheckbox(n)) {
