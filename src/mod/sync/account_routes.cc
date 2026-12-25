@@ -2,6 +2,7 @@
 #include "background_task.h"
 #include "file.h"
 #include "runtime_config.h"
+#include "settings/native_controls.h"
 #include "sync/account_store.h"
 #include "sync/local_export.h"
 #include "sync/sync.h"
@@ -41,7 +42,7 @@ namespace
     }
     if (owner.empty())
       return {};
-    const auto file = File::Path(File::Config()).lexically_normal();
+    const auto file = std::filesystem::absolute(File::Path(File::Config())).lexically_normal();
     const auto path = file.u8string();
     // A file stem or a display name alone cannot establish account identity.
     const auto binding = Binding(File::HasAdmittedProfile(), File::HasCustomNames(), File::Profile(),
@@ -67,7 +68,8 @@ bool Follow()
 {
   auto&      c          = GetController();
   const auto generation = Verified();
-  if (c.generation != generation) {
+  bool       refresh    = c.generation != generation;
+  if (refresh) {
     c.generation = generation;
     c.ready = c.failed = false;
     c.saved.clear();
@@ -92,6 +94,7 @@ bool Follow()
       }
     }
     c.saving = false;
+    refresh  = true;
   }
   if (generation && !c.work.valid() && !c.ready && !c.failed) {
     try {
@@ -106,6 +109,8 @@ bool Follow()
   }
   if (c.published != Config::Sync::Get())
     Publish(c);
+  if (refresh)
+    mod_settings::native::RequestPageRefresh();
   return c.ready || c.failed;
 }
 Status Current()

@@ -461,6 +461,36 @@ void SyncIntakeCases(std::string_view mode)
     Require(job && job->value.process == ProcessStoreOffers && job->value.input.bytes.empty(),
             "actual platform registry branch admits observed empty offers payload");
   }
+  fresh();
+  sync_intake_settings->options.store_offers = false;
+  startup                                    = {SessionGeneration()};
+  loading_account.store(SessionGeneration());
+  registry();
+  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::OrdersVirtualGood);
+  registry();
+  Require(!pending_jobs.TryPop() && startup.held.size() == 2, "store data waits for account confirmation");
+  sync_intake_settings->options.store_orders = true;
+  ReplayInitial(SessionGeneration());
+  {
+    auto bundle = pending_jobs.TryPop();
+    auto order  = pending_jobs.TryPop();
+    Require(bundle && order && bundle->value.process == ProcessStoreBundles
+                && order->value.process == ProcessStoreOrders,
+            "confirmed account replays offers before order history");
+  }
+  sync_intake_settings->options.store_orders = false;
+  startup                                    = {SessionGeneration()};
+  loading_account.store(SessionGeneration());
+  registry();
+  fresh();
+  sync_intake_settings->options.store_orders = true;
+  ReplayInitial(SessionGeneration());
+  Require(!pending_jobs.TryPop(), "store order from an earlier account never replays");
+  startup = {};
+  loading_account.store(0);
+  sync_intake_settings->options.store_orders = false;
+  sync_intake_settings->options.store_offers = true;
+  group.kind                                 = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
   for (int fault : {1, 2, 3, 4, 5})
     failed(fault);
   for (int fault : {6, 7, 8}) {

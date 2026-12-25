@@ -249,6 +249,7 @@ std::future<std::string> OpenAudioFilePicker()
 
 namespace File
 {
+bool               relative_config = false;
 const std::string& Config()
 { return config_name; }
 const std::string& DefaultConfig()
@@ -262,6 +263,8 @@ std::string ProfileHeader()
 std::filesystem::path Path(std::string_view name, bool)
 {
   ++path_reads;
+  if (relative_config)
+    return std::filesystem::path(name);
   return directory.Root() / name;
 }
 void MigrateLegacyFiles() {}
@@ -3021,6 +3024,14 @@ int main()
     };
     reload("[sync]\nresolver_cache_ttl = 413\n[local_export]\n");
     preview_available  = true;
+    File::relative_config = true;
+    for (auto* row : page->Controls<ActionSetting>())
+      if (row->id() == "community_mod.sync.info")
+        row->invoke(0);
+    File::relative_config = false;
+    Check(editor && File::FromUtf8(editor->value) == std::filesystem::current_path() / "exports",
+          "Details resolves the ordinary Windows path");
+    CloseTextEntry();
     ActionSetting* web = nullptr;
     for (auto* row : page->Controls<ActionSetting>())
       if (row->id() == "community_mod.sync.web")

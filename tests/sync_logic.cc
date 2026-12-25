@@ -1998,6 +1998,9 @@ int main()
     r->target.ships = true;
     Check(Invalid(draft.rows).empty(), "valid route");
     const auto launcher = Binding(true, true, "one", "config.toml", "me");
+    Check(Binding(false, false, "", "/first/config.toml", "me")
+              != Binding(false, false, "", "/second/config.toml", "me"),
+          "same file name in distinct installations has separate account storage");
     Check(launcher != Binding(false, true, "one", "config.toml", "me")
               && launcher != Binding(false, false, "", "config.toml", "me")
               && launcher != Binding(true, true, "two", "config.toml", "me")

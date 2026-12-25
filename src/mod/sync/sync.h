@@ -464,34 +464,7 @@ struct Input {
 };
 using Processor = void (*)(const Input&);
 
-// Until the protected store answers, keep only a bounded copy of optional startup responses.
-// The processing worker still owns parsing, and only the selected categories are ever replayed.
-struct InitialInputs {
-  struct Entry {
-    EntityGroup::Kind kind;
-    std::string       bytes;
-  };
-  static constexpr size_t limit      = 16 * 1024 * 1024;
-  uint64_t                generation = 0;
-  size_t                  size       = 0;
-  std::vector<Entry>      held;
-  bool                    Add(uint64_t g, EntityGroup::Kind kind, std::string_view data)
-  {
-    if (!g || generation != g || held.size() >= 128 || data.size() > limit - size)
-      return false;
-    held.push_back({kind, std::string(data)});
-    size += data.size();
-    return true;
-  }
-  std::vector<Entry> Take(uint64_t g)
-  {
-    if (!g || generation != g)
-      return {};
-    generation = 0;
-    size       = 0;
-    return std::exchange(held, {});
-  }
-};
+// Nonzero only while waiting for the current generation of protected destinations.
 inline std::atomic<uint64_t> loading_account{0};
 
 // Ordinary loss seals the captured generation; optional name enrichment is best effort.

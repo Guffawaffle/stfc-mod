@@ -799,10 +799,13 @@ namespace
     };
     catalog.AddAction(sync_page, *web);
     catalog.SetSummary(sync_page, [] {
-      if (!ExportReady())
+      if (!Installed("Sync", true))
         return "Unavailable";
-      const auto sync = Config::Sync::Get();
-      return sync->local.account || sync->local.battlelogs ? "Local export on" : "Local export off";
+      const auto sync  = Config::Sync::Get();
+      const bool local = sync->local.account || sync->local.battlelogs;
+      if (local)
+        return sync->targets.empty() ? "Local export on" : "Local and web";
+      return sync->targets.empty() ? "Off" : "Web sync on";
     });
     auto info      = Keep<ActionSetting>();
     info->identity = "community_mod.sync.info";
@@ -817,9 +820,11 @@ namespace
     };
     info->invoke = [](size_t) {
       const auto sync = Config::Sync::Get();
-      const auto path = sync->local_folder_valid
-                            ? sync->local.Directory(File::Path(File::Config()).parent_path()).u8string()
-                            : std::u8string{};
+      std::error_code ec;
+      const auto      file = std::filesystem::absolute(File::Path(File::Config()), ec);
+      const auto      path = sync->local_folder_valid && !ec
+                                 ? sync->local.Directory(file.parent_path()).lexically_normal().u8string()
+                                 : std::u8string{};
       OpenTextEntry({.title = "Local export",
                      .value = std::string(reinterpret_cast<const char*>(path.data()), path.size()),
                      .help =
