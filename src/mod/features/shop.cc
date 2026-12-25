@@ -273,7 +273,7 @@ SpeedupPress PressSpeedupButton(unity::Behaviour* view, GenericButtonWidget* but
 {
   il2cpp::GcHandle repair_job;
   if (repair_fleet) {
-    const auto active = repair_fleet->TryCall<"GetActionJob", il2cpp::Object*(ActionType)>(ActionType::Repair);
+    const auto active = IJob::ForRepair(repair_fleet);
     repair_job        = active ? il2cpp::GcHandle::Strong(active.value) : il2cpp::GcHandle{};
     if (!data || !repair_job || !MatchesRepair(data, repair_fleet, repair_job.Get()))
       return SpeedupPress::kBlocked;
@@ -301,7 +301,7 @@ SpeedupPress PressSpeedupButton(unity::Behaviour* view, GenericButtonWidget* but
     return SpeedupPress::kBlocked;
   if (repair_fleet) {
     auto*      panel  = FleetBarViewController::NewestPanel();
-    const auto active = repair_fleet->TryCall<"GetActionJob", il2cpp::Object*(ActionType)>(ActionType::Repair);
+    const auto active = IJob::ForRepair(repair_fleet);
     if (!panel || panel->fleet() != repair_fleet || !active || active.value != repair_job.Get()
         || !MatchesRepair(data, repair_fleet, repair_job.Get()) || !Config::Get().control.repair_speedups)
       return SpeedupPress::kBlocked;
@@ -383,6 +383,51 @@ SpeedupPress PressRepairDetails(CanvasController* canvas, OneClickSpeedupUseCont
 
 SpeedupPress PressSpeedupPopup(bool mouse)
 { return PressShownSpeedup(nullptr, true, mouse); }
+
+RepairSurface InspectRepairSurface(FleetPlayerData* fleet, RepairJob* job)
+{
+  if (!fleet || !job || !InventoryPopupTrackingAvailable())
+    return RepairSurface::kBlocked;
+  const auto dialog = ScreenManager::TryGetTopCanvas(2, true);
+  if (!dialog)
+    return RepairSurface::kBlocked;
+
+  // A speedup list can stay open after manual token use. It must own the foreground
+  // and the same repair. Details and unrelated dialogs still require player input.
+  il2cpp::GcHandle shown;
+  for (auto* view : unity::Instances<InventoryUsePopupViewController>()) {
+    if (!unity::Alive(view) || !CanvasController::OnScreen(view))
+      continue;
+    if (shown)
+      return RepairSurface::kBlocked;
+    shown = il2cpp::GcHandle::Strong(view);
+    if (!shown)
+      return RepairSurface::kBlocked;
+  }
+  if (!shown) {
+    if (dialog.value)
+      return RepairSurface::kBlocked;
+    // Stock message boxes live above Dialog on Error. A clear Dialog layer alone is insufficient.
+    for (int32_t priority = 6; priority > 2; --priority) {
+      const auto top = ScreenManager::TryGetTopCanvas(priority, true);
+      if (!top || top.value)
+        return RepairSurface::kBlocked;
+    }
+    return RepairSurface::kPanel;
+  }
+
+  auto* view = shown.Get<InventoryUsePopupViewController>();
+  if (!view)
+    return RepairSurface::kBlocked;
+  auto  context = il2cpp::GcHandle::Strong(view->Context());
+  auto* data    = context.Get<InventoryUsePopupContext>();
+  auto* canvas  = CanvasController::Of(view);
+  if (!data || !canvas || (dialog.value && dialog.value != canvas) || !ScreenManager::IsForegroundCanvas(view)
+      || !MatchesRepair(data, fleet, job) || canvas->Context() != data || view->Context() != data
+      || CanvasController::Of(view) != canvas)
+    return RepairSurface::kBlocked;
+  return RepairSurface::kPopup;
+}
 
 SpeedupPress PressRepairSpeedup(FleetPlayerData* fleet, bool apply, bool mouse)
 {

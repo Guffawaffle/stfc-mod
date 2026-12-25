@@ -467,6 +467,9 @@ enum class JobState : int32_t {
 struct IJob : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "IJob">;
 
+  static il2cpp::CallResult<IJob*> ForRepair(FleetPlayerData* fleet)
+  { return fleet->TryCall<"GetActionJob", IJob*(ActionType)>(ActionType::Repair); }
+
   il2cpp::CallResult<JobState> TryState()
   { return planned_warp_binding::Scalar<"get_State", JobState>(this); }
 };
@@ -516,7 +519,7 @@ struct ActionElementWidget : il2cpp::Object {
       return {};
     if (arena.value)
       return {true, false};
-    const auto job = fleet->TryCall<"GetActionJob", IJob*(ActionType)>(type.value);
+    const auto job = IJob::ForRepair(fleet);
     if (!job)
       return {};
     if (!job.value)
@@ -544,6 +547,35 @@ struct TimerDataContext : il2cpp::Object {
     if (!getter || !il2cpp::detail::ValueClassMatches(getter->return_type, TimeSpan::Raw(), sizeof(unity::TimeSpan)))
       return {};
     return il2cpp::detail::TryInvoke<unity::TimeSpan>(getter, this);
+  }
+};
+
+// Job.Tick updates the speedup quote independently of RemainingTime. Only a real zero price
+// authorizes a free request. Missing cost data must never be interpreted as zero.
+struct RepairJob : IJob {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "Job">;
+
+  il2cpp::CallResult<int32_t> TryId()
+  { return TryCall<"get_Id", int32_t()>(); }
+
+  bool OffersFreeFinish()
+  {
+    const auto repair  = TryCall<"get_IsRepairFleetJob", bool()>();
+    const auto state   = TryCall<"get_State", JobState()>();
+    const auto speedup = TryCall<"get_CanSpeedupJob", bool()>();
+    if (!repair || !repair.value || !state || state.value != JobState::Active || !speedup || !speedup.value)
+      return false;
+
+    const auto quote = TryCall<"GetInstantCost", ServerManagedReference*()>();
+    auto       cost  = quote ? il2cpp::GcHandle::Strong(quote.value) : il2cpp::GcHandle{};
+    if (!cost)
+      return false;
+    const auto required = cost.Get<il2cpp::Object>()->TryCall<"get_Cost", ServerManagedReference*()>();
+    auto       resource = required ? il2cpp::GcHandle::Strong(required.value) : il2cpp::GcHandle{};
+    if (!resource)
+      return false;
+    const auto amount = resource.Get<il2cpp::Object>()->TryCall<"get_Amount", int64_t()>();
+    return amount && amount.value == 0;
   }
 };
 

@@ -39,6 +39,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -461,15 +462,45 @@ using RepairShortcutClock = std::chrono::steady_clock;
 struct PendingRepairShortcut {
   il2cpp::GcHandle                fleet;
   int64_t                         id;
-  RepairShortcutClock::time_point deadline, next_step;
+  RepairShortcutClock::time_point deadline;
 };
 
-auto&          pending_repair_shortcut    = *new std::optional<PendingRepairShortcut>;
-uint64_t       repair_shortcut_generation = 0;
+auto&    pending_repair_shortcut    = *new std::optional<PendingRepairShortcut>;
+uint64_t repair_shortcut_generation = 0;
 // Unity caches a key-down across all updates in its input frame, even if the popup changes.
-int32_t        repair_down_frame          = -1;
-constexpr auto kRepairShortcutWindow      = std::chrono::seconds(6);
-constexpr auto kRepairShortcutIdle        = std::chrono::milliseconds(1500);
+int32_t                         repair_down_frame     = -1;
+constexpr auto                  kRepairShortcutWindow = std::chrono::seconds(6);
+constexpr auto                  kFreeRepairPoll       = std::chrono::milliseconds(500);
+RepairShortcutClock::time_point next_free_repair_check;
+// A job can outlive a selection change or be rebound to a new managed object during a sync.
+std::unordered_map<int64_t, int32_t> free_repair_requests;
+
+// Observe the same Repairing -> Docked transition as fleet notifications. Reuse the selection
+// poll, without retaining game objects, retrying the action or treating a return as server success.
+struct FreeRepairObservation {
+  int64_t                         fleet_id;
+  RepairShortcutClock::time_point sent;
+};
+std::optional<FreeRepairObservation> free_repair_observation;
+
+void ObserveFreeRepair(int64_t id, FleetState state, RepairShortcutClock::time_point now)
+{
+  if (!free_repair_observation)
+    return;
+  const auto elapsed = now - free_repair_observation->sent;
+  if (id == free_repair_observation->fleet_id && elapsed <= std::chrono::seconds(10)) {
+    if (state == FleetState::Repairing)
+      return;
+    if (state == FleetState::Docked) {
+      spdlog::info("[FreeRepair] Selected ship observed Docked after {} ms",
+                   std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+      free_repair_observation.reset();
+      return;
+    }
+  }
+  spdlog::info("[FreeRepair] Observation ended without confirming Docked");
+  free_repair_observation.reset();
+}
 
 void ResetRepairShortcut()
 {
@@ -483,7 +514,7 @@ bool RepairSpeedupsEnabled()
   return control.repair_speedups && control.hotkeys_enabled && !control.use_scopely_hotkeys;
 }
 
-void BeginRepairShortcut(FleetPlayerData* fleet, RepairShortcutClock::duration delay = {})
+void BeginRepairShortcut(FleetPlayerData* fleet)
 {
   ResetRepairShortcut();
   if (!RepairSpeedupsEnabled())
@@ -492,8 +523,7 @@ void BeginRepairShortcut(FleetPlayerData* fleet, RepairShortcutClock::duration d
   auto       root = il2cpp::GcHandle::Weak(fleet);
   const auto now  = RepairShortcutClock::now();
   if (id && id.value > 0 && root)
-    pending_repair_shortcut.emplace(
-        PendingRepairShortcut{std::move(root), id.value, now + kRepairShortcutWindow, now + delay});
+    pending_repair_shortcut.emplace(PendingRepairShortcut{std::move(root), id.value, now + kRepairShortcutWindow});
 }
 
 // The popup owns Repair before the shared Recall binding or a request for alliance help.
@@ -515,52 +545,117 @@ bool HandleRepairPopup()
   const auto popup    = PressRepairSpeedup(selected, apply, !Shortcut::IsDown(Action::kActionRepair, false));
   if (popup == SpeedupPress::kAbsent)
     return false;
-  if (popup == SpeedupPress::kPressed)
-    BeginRepairShortcut(selected, kRepairShortcutIdle);
-  else
-    ResetRepairShortcut();
+  // After Smart or Details, observe the resulting quote just like a mouse click. Never
+  // reopen the paid speedup flow because the server hasn't applied the tokens yet.
+  ResetRepairShortcut();
   return true;
 }
 
-void AdvanceRepairShortcut()
+void AdvanceRepairShortcut(RepairShortcutClock::time_point now = RepairShortcutClock::now())
 {
-  if (!pending_repair_shortcut)
+  // A fresh Repair shortcut can request the speedup popup once. A passive check can only
+  // finish an already free repair on the currently selected ship, regardless of how it started.
+  const bool requested = pending_repair_shortcut.has_value();
+  if (!requested && now < next_free_repair_check)
     return;
-  if (repair_down_frame >= 0 && unity::Time::frameCount() == repair_down_frame)
-    return;
-  const auto now   = RepairShortcutClock::now();
-  const auto focus = unity::Key::TryIsInputFocused();
-  // A navigation gesture can trigger Repair without setting Unity's anyKeyDown.
-  if (!RepairSpeedupsEnabled() || Shortcut::CaptureBlocksShortcuts() || !focus || focus.value
-      || !unity::Application::isFocused() || unity::Input::anyKeyDown() || Shortcut::IsDown(Action::kActionRepair)) {
-    ResetRepairShortcut();
+  next_free_repair_check = now + kFreeRepairPoll;
+  if (!RepairSpeedupsEnabled() || Shortcut::CaptureBlocksShortcuts()) {
+    free_repair_observation.reset();
+    if (requested)
+      ResetRepairShortcut();
     return;
   }
-
+  const auto frame = unity::Time::frameCount();
+  if (frame >= 0 && frame == repair_down_frame)
+    return;
+  const auto generation = repair_shortcut_generation;
+  const auto focus      = unity::Key::TryIsInputFocused();
+  if (frame < 0 || !focus || focus.value || !unity::Application::isFocused() || unity::Input::anyKeyDown()
+      || Shortcut::IsDown(Action::kActionRepair) || Hub::IsInChat()) {
+    if (requested && generation == repair_shortcut_generation)
+      ResetRepairShortcut();
+    return;
+  }
   auto*      panel    = FleetBarViewController::NewestPanel();
   auto       fleet    = panel ? il2cpp::GcHandle::Strong(panel->fleet()) : il2cpp::GcHandle{};
   auto*      selected = fleet.Get<FleetPlayerData>();
   const auto id       = selected ? selected->TryId() : il2cpp::CallResult<int64_t>{};
-  if (!pending_repair_shortcut)
+  if (generation != repair_shortcut_generation)
     return;
-  if (now >= pending_repair_shortcut->deadline || !id || id.value != pending_repair_shortcut->id
-      || fleet.Get() != pending_repair_shortcut->fleet.Get()) {
-    ResetRepairShortcut();
+  if (!id || id.value <= 0
+      || (requested
+          && (now >= pending_repair_shortcut->deadline || id.value != pending_repair_shortcut->id
+              || selected != pending_repair_shortcut->fleet.Get()))) {
+    free_repair_observation.reset();
+    if (requested)
+      ResetRepairShortcut();
     return;
   }
-  if (now < pending_repair_shortcut->next_step)
+  const auto state = selected->CurrentState();
+  if (generation != repair_shortcut_generation)
+    return;
+  ObserveFreeRepair(id.value, state, now);
+  if (state != FleetState::Repairing)
+    return;
+  if (requested)
+    pending_repair_shortcut.reset();
+
+  const auto active = IJob::ForRepair(selected);
+  auto       root   = active ? il2cpp::GcHandle::Strong(active.value) : il2cpp::GcHandle{};
+  auto*      job    = root ? root.Get<il2cpp::Object>()->As<RepairJob>() : nullptr;
+  if (!job)
+    return;
+  const auto job_id = job->TryId();
+  if (!job_id || job_id.value == 0)
+    return;
+  const auto last = free_repair_requests.find(id.value);
+  // Never retry on a timer. Once the observation ends, a fresh Repair press can recover
+  // a job that the game left running after a failed request.
+  if (last != free_repair_requests.end() && last->second == job_id.value && (!requested || free_repair_observation))
+    return;
+  free_repair_observation.reset();
+
+  // Job implements ITimerData. Resolve its TimeSpan on the runtime class.
+  const auto        remaining    = root.Get<TimerDataContext>()->TryRemainingTime();
+  constexpr int64_t five_minutes = 300LL * 10'000'000; // System.TimeSpan ticks
+  const bool        in_window    = remaining && remaining.value.ticks > 0 && remaining.value.ticks < five_minutes;
+  if (!requested && !in_window)
+    return;
+  const auto arena = selected->TryIsInArena();
+  if (!arena || arena.value)
     return;
 
-  const auto generation = repair_shortcut_generation;
-  if (selected->CurrentState() != FleetState::Repairing || generation != repair_shortcut_generation)
+  const bool free = in_window && job->OffersFreeFinish();
+  if (!free && !requested)
     return;
-  pending_repair_shortcut.reset();
-  if (PressRepairSpeedup(selected, false) != SpeedupPress::kAbsent)
+  if (free
+      && (!unity::Input::MouseButtonStateAvailable() || unity::Input::GetMouseButton(0)
+          || unity::Input::GetMouseButtonUp(0)))
     return;
-  auto* manager = FleetsManager::Instance();
-  if (manager && panel == FleetBarViewController::NewestPanel() && panel->fleet() == selected
-      && generation == repair_shortcut_generation && RepairSpeedupsEnabled())
-    (void)manager->TryRequestRepairSpeedup(selected);
+  const auto surface = InspectRepairSurface(selected, job);
+  if (surface == RepairSurface::kBlocked || (!free && surface != RepairSurface::kPanel))
+    return;
+
+  // UI and quote reads can rebind a panel. Never transfer a free quote to another ship or job.
+  auto*      manager    = FleetsManager::Instance();
+  const auto current    = IJob::ForRepair(selected);
+  const auto current_id = selected->TryId();
+  if (!manager || !current || current.value != job || !current_id || current_id.value != id.value
+      || selected->CurrentState() != FleetState::Repairing || panel != FleetBarViewController::NewestPanel()
+      || panel->fleet() != selected || generation != repair_shortcut_generation || !RepairSpeedupsEnabled())
+    return;
+
+  // Keep RequestConfirmation even when the quote is zero. If it changes, native UI still owns spending.
+  if (free) {
+    free_repair_requests[id.value] = job_id.value;
+    free_repair_observation        = FreeRepairObservation{id.value, now};
+  }
+  const auto result = manager->TryRequestRepairSpeedup(selected);
+  // Client 283 returns false even after forwarding the action. Only report the managed call.
+  if (free)
+    spdlog::info("[FreeRepair] Selected repair at {}s, zero cost, source={}, request call {}",
+                 remaining.value.ticks / 10'000'000, surface == RepairSurface::kPopup ? "popup" : "panel",
+                 result ? "returned" : "failed");
 }
 
 bool FleetReplaySourceMatches(const DeferredFleetPress& request, FleetPlayerData* fleet, PreScanTargetWidget* viewer)
@@ -1839,6 +1934,9 @@ bool TargetViewerShown()
 void ResetFleetShortcuts()
 {
   ResetRepairShortcut();
+  free_repair_requests.clear();
+  free_repair_observation.reset();
+  next_free_repair_check = {};
   pending_replay.reset();
   fleet_selection_repeat.reset();
   CancelTargetCargo();
