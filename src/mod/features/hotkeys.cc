@@ -596,6 +596,10 @@ bool HandleShortcuts()
   if (!typing && Shortcut::IsDown(Action::kToggleShortcutHints) && ToggleKeybindBadges())
     return true;
 
+  if (!typing && Shortcut::IsDown(Action::kResync)) {
+    GameResyncShortcut();
+    return true;
+  }
   if (!typing && Shortcut::IsDown(Action::kRestart)) {
     spdlog::info("[Hotkeys] clearing the localisation cache and restarting");
     LanguageManager::ClearCache();

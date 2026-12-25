@@ -71,6 +71,37 @@ int main()
   using unity::KeyCode;
   namespace fixture = keyboard_layout::fixture;
   fixture::Reset();
+  Bind("[shortcuts]\n");
+  Hold({KeyCode::LeftControl, KeyCode::F5});
+  Check(!Shortcut::IsDown(Action::kResync), "Ctrl+F5 is free by default");
+  const auto refresh    = KeyChord::Parse("CTRL-F5");
+  const auto store_zoom = KeyChord::Parse("SHIFT-F5");
+  Check(Shortcut::MayOverlap(refresh, store_zoom, Action::kResync, Action::kSetZoomPreset5) == false
+            && Shortcut::MayOverlap(store_zoom, refresh, Action::kSetZoomPreset5, Action::kResync) == false,
+        "editing either shortcut avoids a false extra-Shift conflict");
+  Check(Shortcut::MayOverlap(KeyChord::Parse("CTRL-SHIFT-F5"), store_zoom, Action::kResync, Action::kSetZoomPreset5)
+            == true,
+        "an explicit Shift refresh still conflicts with saving the preset");
+  Hold({KeyCode::LeftAlt, KeyCode::F5});
+  Check(Shortcut::IsDown(Action::kResync) && !Shortcut::IsDown(Action::kZoomPreset5), "refresh keeps F5 zoom separate");
+  Hold({KeyCode::LeftAlt, KeyCode::LeftShift, KeyCode::F5});
+  Check(!Shortcut::IsDown(Action::kResync) && Shortcut::IsDown(Action::kSetZoomPreset5),
+        "the refresh handler leaves a shifted zoom preset alone");
+  Hold({});
+  Check(!Shortcut::Owns(KeyCode::F5), "release the preset chord before checking camera-first order");
+  Hold({KeyCode::RightAlt, KeyCode::RightShift, KeyCode::F5});
+  Check(Shortcut::IsDown(Action::kSetZoomPreset5) && !Shortcut::IsDown(Action::kResync),
+        "saving a zoom preset first cannot also refresh");
+  Bind("[shortcuts]\nresync='CTRL-SHIFT-F8'\n");
+  Hold({KeyCode::LeftControl, KeyCode::LeftShift, KeyCode::F8});
+  Check(Shortcut::IsDown(Action::kResync), "a custom refresh can explicitly require Shift");
+  Bind("[shortcuts]\n");
+  Hold({KeyCode::LeftControl, KeyCode::LeftShift, KeyCode::F9});
+  Check(!Shortcut::IsDown(Action::kResync) && Shortcut::IsDown(Action::kLogLevelDebug), "debug logging stays separate");
+  Hold({});
+  Check(!Shortcut::Owns(KeyCode::F9), "release the debug chord before testing a new F9 press");
+  Hold({KeyCode::F9});
+  Check(!Shortcut::IsDown(Action::kResync) && Shortcut::IsDown(Action::kRestart), "the restart binding stays separate");
   Bind("[shortcuts]\nshow_galaxy='A'\n");
   Hold({KeyCode::A});
   Check(Shortcut::IsDown(Action::kShowGalaxy), "physical mode keeps the existing chord identity");

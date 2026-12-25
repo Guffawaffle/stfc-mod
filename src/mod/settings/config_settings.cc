@@ -1007,6 +1007,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Requires an AAI-enabled build and battle-log hooks; reopen the report after enabling it.");
   BOOL("interface", ui, only_show_first_popup, "Show only the first startup popup", Owner("SkipRevealSequence"), Live,
        "Suppress subsequent startup offers and interstitials.");
+  BOOL("interface", ui, error_notices, "Show brief error notices", Owner("ErrorNotices"), Live,
+       "Show errors that only need Confirm as brief notices. Retries, costs and other choices still open dialogs.");
   BOOL("interface", ui, focus_search, "Enable search-focus shortcut", hotkeys, Live,
        "Enable focus search on supported game screens.");
   Number<int>(catalog, "community_mod.travel", "ui", "instant_warp_jump_after", "Jump when a warp takes",

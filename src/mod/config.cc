@@ -90,6 +90,7 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"pinnedshiphooks", &Config::Patches::pinnedshiphooks},
     {"queueaddressguardhooks", &Config::Patches::queueaddressguardhooks},
     {"revealconfirmhooks", &Config::Patches::revealconfirmhooks},
+    {"errornoticehooks", &Config::Patches::errornoticehooks},
     {"rewardtooltipprogresshooks", &Config::Patches::rewardtooltipprogresshooks},
     {"runtimeconfighooks", &Config::Patches::runtimeconfighooks},
     {"shiptechindicatorhooks", &Config::Patches::shiptechindicatorhooks},
@@ -1331,6 +1332,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "forbidden_tech_ship_name", u.forbidden_tech_ship_name);
   r.Read("ui", "auto_confirm_alliance_contribution", u.auto_confirm_alliance_contribution);
   r.Read("ui", "auto_confirm_reveal_ability", u.auto_confirm_reveal_ability);
+  r.Read("ui", "error_notices", u.error_notices);
   r.Read("ui", "extend_chest_purchase_max", u.extend_chest_purchase_max);
   r.Read("ui", "extend_donation_slider", u.extend_donation_slider);
   r.Read("ui", "extend_donation_max", u.extend_donation_max);
