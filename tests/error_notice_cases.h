@@ -193,10 +193,16 @@ void ConfirmDialogCases(PrimeApp& app, Il2CppMulticastDelegate& action, const in
   getter(button, "get_TimerDataContext", object_class, [](Button* b, const MethodInfo*) { return b->timer; });
   auto&   server = ValuesClass("Digit.Networking.Core", "GSError");
   GSError error{};
-  error.klass = &server.klass;
+  error.klass                 = &server.klass;
+  static const char *category = "new_category", *request = nullptr, *transaction = nullptr;
+  static int32_t     code = 987;
   getter(server, "get_Category", string_class,
-         [](Il2CppObject*, const MethodInfo*) { return il2cpp::NewString("new_category"); });
-  getter(server, "get_Code", int_class, [](Il2CppObject*, const MethodInfo*) { return 987; });
+         [](Il2CppObject*, const MethodInfo*) { return il2cpp::NewString(category); });
+  getter(server, "get_Code", int_class, [](Il2CppObject*, const MethodInfo*) { return code; });
+  getter(server, "get_RequestUrl", string_class,
+         [](Il2CppObject*, const MethodInfo*) { return request ? il2cpp::NewString(request) : nullptr; });
+  getter(server, "get_TransactionId", string_class,
+         [](Il2CppObject*, const MethodInfo*) { return transaction ? il2cpp::NewString(transaction) : nullptr; });
   auto& box = ValuesClass("Digit.Client.UI", "MessageBoxContext");
   getter(box, "get_OKContext", button, [](Il2CppObject*, const MethodInfo*) { return &ok; });
   getter(box, "get_UsesEnabledPref", bool_class, no);
@@ -247,7 +253,47 @@ void ConfirmDialogCases(PrimeApp& app, Il2CppMulticastDelegate& action, const in
             why);
   };
   check(true, true, "a previously unknown Confirm-only error displays and runs one original sync");
-  sample.selection = nullptr;
+  category = "fleet";
+  code     = 9;
+  request  = "https://example.invalid/fleet/change?url=/officer/assign_fleet_officers";
+  check(true, true, "the same fleet error on another request keeps its usual display");
+  request             = "https://example.invalid/officer/assign_fleet_officers?version=1";
+  transaction         = "first";
+  notice_install.name = "ErrorNotices";
+  check(false, false, "an unavailable officer canvas preserves Confirm even when the transient box exists");
+  const auto                             ordinary = notices.size();
+  const auto                             before   = calls;
+  static std::vector<LocaleTextContext*> shown;
+  const auto                             assign = [&] {
+    return RedirectError(&owner, reinterpret_cast<MessageBoxContext*>(&sample), [](LocaleTextContext* message) {
+      shown.push_back(message);
+      return true;
+    });
+  };
+  notice_frames = false;
+  Require(!assign() && shown.empty() && calls == before, "a banner must be able to expire before it replaces Confirm");
+  notice_frames = true;
+  Require(assign() && assign() && shown.size() == 1 && shown.front() == reinterpret_cast<LocaleTextContext*>(&body)
+              && calls == before + 1 && notices.size() == ordinary,
+          "both reports of one assignment share the original error text and one recovery, outside the transient box");
+  sample.cost = &ok;
+  Require(!assign(), "the duplicate check cannot swallow a decision");
+  sample.cost = nullptr;
+  transaction = "second";
+  Require(assign() && calls == before + 2, "a different assignment still recovers in the same frame");
+  code = 10;
+  Require(assign() && calls == before + 3, "a different error on one transaction remains distinct");
+  AssignmentNoticeFrame();
+  Require(assign() && calls == before + 4, "the duplicate guard expires on the next frame");
+  transaction = nullptr;
+  Require(assign() && assign() && calls == before + 6 && shown.size() == 6 && notices.size() == ordinary,
+          "missing transaction IDs never suppress a recovery");
+  ResetAssignmentNotice();
+  notice_install.name = "ResyncCompletion";
+  category            = "new_category";
+  code                = 987;
+  request             = nullptr;
+  sample.selection    = nullptr;
   check(false, false, "a server error missing its own recovery cannot be treated as a local notice");
   sample.selection = &action.delegate;
   sample.back      = &ok;
@@ -301,6 +347,52 @@ void ConfirmDialogCases(PrimeApp& app, Il2CppMulticastDelegate& action, const in
   Config::Get().ui.error_notices = true;
   settings_singleton_instance    = nullptr;
   settings_singleton_initialized = false;
+}
+
+void AssignmentNoticeFrameCases()
+{
+  // Client 283 only has the one-argument parent lookup on Component. The created panel is a GameObject.
+  auto&       transform = Define("UnityEngine", "Transform", IL2CPP_TYPE_CLASS, &component_class);
+  auto&       canvas    = Define("Digit.Client.UI", "CanvasController", IL2CPP_TYPE_CLASS, &component_class);
+  TestObject  owner{{&canvas.klass}, 1, nullptr};
+  TestObject  rect{{&transform.klass}, 0, &owner.header};
+  TestObject  panel{{&game_object_class.klass}, 1, &rect.header};
+  const auto& get_transform = AddMethod(
+      game_object_class, "get_transform",
+      reinterpret_cast<void*>(+[](TestObject* self, const MethodInfo*) { return self->target; }), T(transform), {});
+  AddProperty(game_object_class, "transform", &get_transform);
+  AddMethod(
+      component_class, "GetComponentInParent",
+      reinterpret_cast<void*>(+[](TestObject* self, Il2CppReflectionType*, const MethodInfo*) { return self->target; }),
+      T(canvas), {T(type_class)});
+  const auto& visible =
+      AddMethod(canvas, "get_Visible",
+                reinterpret_cast<void*>(+[](TestObject* self, const MethodInfo*) { return self->count != 0; }),
+                T(bool_class), {});
+  AddProperty(canvas, "Visible", &visible);
+  AddMethod(game_object_class, "SetActive",
+            reinterpret_cast<void*>(+[](TestObject* self, bool active, const MethodInfo*) { self->count = active; }),
+            T(void_class), {T(bool_class)});
+  AddMethod(unity_object_class, "Destroy",
+            reinterpret_cast<void*>(+[](TestObject* self, const MethodInfo*) { self->count = -1; }), T(void_class),
+            {T(unity_object_class)}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+
+  const auto roots   = warp_roots.size();
+  assignment.panel   = il2cpp::GcHandle::Strong(&panel.header);
+  assignment.expires = error_notice::Clock::now() + std::chrono::seconds(5);
+  AssignmentNoticeFrame();
+  Require(assignment.panel.Get() == &panel.header && panel.count == 1, "the crew banner survives its first frame");
+  assignment.expires = error_notice::Clock::now();
+  AssignmentNoticeFrame();
+  Require(!assignment.panel && panel.count == -1 && warp_roots.size() == roots, "expiry removes the crew banner");
+
+  panel.count        = 1;
+  owner.count        = 0;
+  assignment.panel   = il2cpp::GcHandle::Strong(&panel.header);
+  assignment.expires = error_notice::Clock::now() + std::chrono::seconds(5);
+  AssignmentNoticeFrame();
+  Require(!assignment.panel && panel.count == -1 && warp_roots.size() == roots,
+          "leaving the crew canvas clears the banner");
 }
 
 void ErrorNoticeCases()
@@ -427,6 +519,7 @@ void ErrorNoticeCases()
   Require(!IsSyncCallback(&action.delegate), "reject redirected callbacks");
   action.delegate.method_ptr = method.methodPointer;
   ConfirmDialogCases(app, action, calls);
+  AssignmentNoticeFrameCases();
   action.delegate.target = nullptr;
   Require(!IsSyncCallback(&action.delegate) && !IsSyncCallback(nullptr), "reject unbound callbacks");
   int shown = 0;

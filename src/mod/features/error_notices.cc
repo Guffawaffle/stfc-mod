@@ -6,9 +6,11 @@
 #include "frame.h"
 
 #include "game/error_notices.h"
+#include "game/officers.h"
 
 #include <il2cpp/hook.h>
 #include <spdlog/spdlog.h>
+#include <unity/ui.h>
 
 #include <algorithm>
 #include <atomic>
@@ -51,12 +53,17 @@ std::list<RefreshNotice> resync_notices;
 std::list<RefreshNotice> resync_finished;
 std::atomic_bool         resync_result_ready{false};
 
+bool NoticeFramesReady(const Feature& owner)
+{
+  return FrameDeliveryAvailable() && std::ranges::any_of(FeatureInstallations(), [&](const auto& feature) {
+           return feature.frame_ready && feature.name && std::string_view(feature.name) == owner.name;
+         });
+}
+
 void TrackRefresh(il2cpp::Object* callbacks, RefreshSource source)
 {
   // Native recovery still runs if the optional frame callback cannot deliver a notice.
-  if (!FrameDeliveryAvailable() || !std::ranges::any_of(FeatureInstallations(), [](const auto& feature) {
-        return feature.frame_ready && feature.name && std::string_view(feature.name) == kResyncCompletion.name;
-      }))
+  if (!NoticeFramesReady(kResyncCompletion))
     return;
   auto* receiver = error_notice::CompletionReceiver(callbacks);
   auto  weak     = il2cpp::GcHandle::Weak(receiver);
@@ -153,6 +160,101 @@ bool InstallResyncCompletion()
   return hooks.Commit();
 }
 
+// --- Officer assignment ---
+
+// The assignment screen can cover the transient box even when ShowTransientBox succeeds.
+// Put the error on the visible crew canvas itself, outside the scrolling officer list.
+struct AssignmentNotice {
+  il2cpp::GcHandle                panel;
+  error_notice::Clock::time_point expires{};
+  std::string                     transaction;
+  int32_t                         code{};
+};
+AssignmentNotice assignment;
+
+void ResetAssignmentNotice()
+{ assignment = {}; } // The game owns the canvas during session teardown.
+
+void DismissAssignmentNotice()
+{
+  if (auto* panel = assignment.panel.Get<unity::GameObject>(); unity::Alive(panel)) {
+    panel->SetActive(false);
+    unity::Destroy(panel);
+  }
+  ResetAssignmentNotice();
+}
+
+void AssignmentNoticeFrame()
+{
+  // The dispatcher and Confirm Officers can report the same failure in one frame.
+  assignment.transaction.clear();
+  if (!assignment.panel)
+    return;
+  auto* panel = assignment.panel.Get<unity::GameObject>();
+  // CanvasController::Shows uses Component.GetComponentInParent(Type). On client 283 the GameObject
+  // overload also needs a bool, so asking the panel directly would dismiss the banner on its first frame.
+  if (!Config::Get().ui.error_notices || error_notice::Clock::now() >= assignment.expires || !unity::Alive(panel)
+      || !panel->activeInHierarchy() || !CanvasController::Shows(panel->transform()))
+    DismissAssignmentNotice();
+}
+
+bool ShowAssignmentNotice(LocaleTextContext* text)
+{
+  auto screen = il2cpp::GcHandle::Strong(
+      ScreenManager::RegisteredController<OfficerAssignmentViewController, OfficerAssignmentViewContext>());
+  auto* canvas = CanvasController::Of(screen.Get<OfficerAssignmentViewController>());
+  auto* host   = unity::Alive(canvas) ? canvas->gameObject() : nullptr;
+  auto* parent = host ? host->GetComponent<unity::RectTransform>() : nullptr;
+  auto* source = parent ? host->GetComponentInChildren<unity::TextMeshProUGUI>() : nullptr;
+  auto  font   = il2cpp::GcHandle::Strong(source ? source->font() : nullptr);
+  if (!font || parent->rect().width < 320 || parent->rect().height < 160)
+    return false;
+
+  const auto message = il2cpp::ToUtf8(LocaleUtilities::Localize(text));
+  if (message.empty() || message == text->Identifier())
+    return false;
+
+  DismissAssignmentNotice();
+  auto* rect  = unity::CreateUiObject("CommunityMod_OfficerAssignmentError", parent, assignment.panel);
+  auto* panel = assignment.panel.Get<unity::GameObject>();
+  auto* image = rect && panel ? panel->AddComponent<unity::Image>() : nullptr;
+  if (!image || rect->parent() != parent || !image->TryCall<"set_raycastTarget">(false)
+      || !rect->TryCall<"SetAsLastSibling", void()>())
+    return false;
+  const float width = std::min(760.f, parent->rect().width * 0.9f);
+  rect->Place({0.5f, 0.8f}, {0.5f, 0.8f}, {0.5f, 0.5f}, {width, 88}, {});
+  image->SetColor({0.10f, 0.06f, 0.09f, 0.96f});
+
+  il2cpp::GcHandle child;
+  auto*            inner = unity::CreateUiObject("Message", rect, child);
+  auto* label = inner && child ? child.Get<unity::GameObject>()->AddComponent<unity::TextMeshProUGUI>() : nullptr;
+  if (!label || inner->parent() != rect || !label->TryCall<"set_raycastTarget">(false))
+    return false;
+  inner->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {-32, -12}, {});
+  label->SetFont(font.Get<il2cpp::Object>());
+  label->SetAlignment(unity::TMP_Text::Alignment::Center);
+  label->SetColor({1, 0.93f, 0.84f, 1});
+  label->SetFontSize(26);
+  label->SetEnableWordWrapping(true);
+  if (label->TryCall<"set_fontSizeMin">(16.f) && label->TryCall<"set_fontSizeMax">(26.f))
+    label->SetEnableAutoSizing(true);
+  if (!label->TryCall<"set_text">(il2cpp::NewString(message)))
+    return false;
+  child.Get<unity::GameObject>()->SetActive(true);
+  panel->SetActive(true);
+  return unity::ActiveAndEnabled(label) && CanvasController::Shows(label);
+}
+
+bool IsOfficerAssignment(GSError* error)
+{
+  const auto url = error->TryCall<"get_RequestUrl", Il2CppString*>();
+  if (!url || !url.value)
+    return false;
+  const auto request = il2cpp::ToUtf8(url.value);
+  const auto path    = std::string_view(request).substr(0, request.find_first_of("?#"));
+  return path.ends_with("/officer/assign_fleet_officers");
+}
+
 // --- Error dialogs ---
 
 bool RunErrorRecovery(Il2CppDelegate* callback, MessageBoxResult result)
@@ -172,7 +274,8 @@ bool RunErrorRecovery(Il2CppDelegate* callback, MessageBoxResult result)
   }
 }
 
-bool RedirectError(error_notice::DialogManager* manager, MessageBoxContext* context)
+bool RedirectError(error_notice::DialogManager* manager, MessageBoxContext* context,
+                   bool (*show_assignment)(LocaleTextContext*) = ShowAssignmentNotice)
 {
   using namespace error_notice;
   if (!context || !PlainDialog(context) || !GameBlocker(Hub::App()).empty() || !manager->CanRedirect())
@@ -210,14 +313,30 @@ bool RedirectError(error_notice::DialogManager* manager, MessageBoxContext* cont
   auto       root   = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(callback));
   const auto result = context->TryCall<"get_OkModeResult", MessageBoxResult>();
   if (!root || !result || !Config::Get().ui.error_notices || context->OnSelection() != callback
-      || !IsSyncCallback(callback) || !UI::Show(text))
+      || !IsSyncCallback(callback))
     return false;
-  if (!RunErrorRecovery(callback, result.value))
+
+  const bool officers = name == "fleet" && IsOfficerAssignment(error);
+  if (officers) {
+    const auto id          = error->TryCall<"get_TransactionId", Il2CppString*>();
+    auto       transaction = id && id.value ? il2cpp::ToUtf8(id.value) : std::string{};
+    if (!transaction.empty() && transaction == assignment.transaction && code.value == assignment.code)
+      return true;
+    if (!NoticeFramesReady(kErrorNotices) || !show_assignment(text) || !RunErrorRecovery(callback, result.value)) {
+      DismissAssignmentNotice();
+      return false;
+    }
+    assignment.expires     = Clock::now() + std::chrono::seconds(5);
+    assignment.transaction = std::move(transaction);
+    assignment.code        = code.value;
+  } else if (!UI::Show(text) || !RunErrorRecovery(callback, result.value)) {
     return false;
+  }
   // Only log category identifiers and codes, never the displayed message.
   const auto safe_name =
       name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string::npos;
-  spdlog::info("[ErrorNotices] showed {} {} and ran native recovery", safe_name ? name : "server", code.value);
+  spdlog::info("[ErrorNotices] showed {} {}{} and ran native recovery", safe_name ? name : "server", code.value,
+               officers ? " on officer assignment" : "");
   return true;
 }
 
@@ -298,6 +417,7 @@ void GameResyncShortcut()
   }
 }
 
-const Feature kErrorNotices{"ErrorNotices", &Config::Patches::errornoticehooks, InstallErrorNotices};
+const Feature kErrorNotices{"ErrorNotices",        &Config::Patches::errornoticehooks, InstallErrorNotices,
+                            AssignmentNoticeFrame, InstallRequirement::kOptional,      ResetAssignmentNotice};
 const Feature kResyncCompletion{"ResyncCompletion", &Config::Patches::errornoticehooks, InstallResyncCompletion,
                                 ShowRefreshResult,  InstallRequirement::kOptional,      ResetRefreshResults};
