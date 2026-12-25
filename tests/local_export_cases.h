@@ -144,6 +144,15 @@ void LocalExports()
   Check(account == expected && now.ends_with("+00:00"), "exact account projection, no profile or alliance records");
   const auto path = root / "account.json";
   Check(feed.Write(path, account, always), "first snapshot");
+  std::error_code link_error;
+  const auto      link = temp / "linked-account";
+  std::filesystem::create_directory_symlink(root, link, link_error);
+  if (!link_error) {
+    LocalFeed redirected(store.Generation(), options, link);
+    Check(!redirected.Write(link / "account.json", json::object(), always)
+              && json::parse(std::ifstream(path)) == expected,
+          "a redirect inside the selected folder cannot replace another profile's account");
+  }
   Check(std::filesystem::is_regular_file(path) && !std::filesystem::exists(settings_dir),
         "only the selected export tree is created");
   int checks = 0;
@@ -178,13 +187,24 @@ void LocalExports()
         "a late chest updates the original battle after restart");
   chest->mutable_commonparams()->set_refid(78);
   next.UpdateBattles({{78, chest->SerializeAsString()}}, always);
+  auto reconfigured         = options;
+  reconfigured.battle_limit = 12;
+  LocalFeed resized(store.Generation(), reconfigured, root, &next);
   wire.set_id(wire.id() + 1);
   doc = JournalDocument(wire.id(), wire.SerializeAsString(), {});
-  Check(next.SaveBattle(wire.id(), *doc, always)
+  Check(resized.SaveBattle(wire.id(), *doc, always)
             && json::parse(std::ifstream(next.BattlePath(wire.id()))).at("inventory_chests").contains("78")
             && json::parse(std::ifstream(battle)) == updated
             && !std::filesystem::exists(root / "battles" / "chests.jsonl"),
-        "an early chest joins only its own journal without a separate archive");
+        "an early chest survives limit reload and joins only its own journal without a separate archive");
+  const auto legacy     = json::parse(R"({"id":42,"chest_drop":{"chests_gained":[{"params":{"ref_id":78}}]}})");
+  auto       legacy_doc = JournalDocument(42, "", legacy);
+  Check(resized.SaveBattle(42, *legacy_doc, always) && legacy_doc->at("inventory_chests").contains("78"),
+        "legacy server JSON matches numeric chest references");
+  LocalFeed other(store.Generation(), reconfigured, temp / "other", &resized);
+  auto      isolated = JournalDocument(42, "", legacy);
+  Check(other.SaveBattle(42, *isolated, always) && isolated->at("inventory_chests").empty(),
+        "a different profile cannot inherit chest observations");
 
   // Use a fresh profile. A backfill and late chest updates need not be in battle order.
   const auto archive = temp / "retention";

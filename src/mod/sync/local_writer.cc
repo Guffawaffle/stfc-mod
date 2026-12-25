@@ -115,13 +115,14 @@ void FollowLocalExport(const Config::Sync::Local& options)
   auto&                      state  = State();
   bool                       replay = false;
   std::shared_ptr<LocalFeed> local;
+  std::shared_ptr<LocalFeed> prior;
   AccountDetails             details;
   std::vector<int64_t>       missing;
   try {
     {
       std::scoped_lock lock(state.mutex);
       if (applied != options) {
-        state.local.reset();
+        prior = std::move(state.local);
         if (!options.battlelogs || !options.chests) {
           state.pending_chests.clear();
           state.pending_chest_bytes = 0;
@@ -140,7 +141,7 @@ void FollowLocalExport(const Config::Sync::Local& options)
       if (!state.local) {
         const auto base = options.Directory(File::Path(File::Config()).parent_path());
         const auto root = base / DestinationFingerprint(File::Config(), owner);
-        state.local     = std::make_shared<LocalFeed>(generation, options, root);
+        state.local     = std::make_shared<LocalFeed>(generation, options, root, prior.get());
         replay          = options.battlelogs;
       }
       local = state.local;

@@ -95,6 +95,8 @@ namespace
   // run loop finishes with a battle or the queue drops it. Delivery to targets is tracked by the record store.
   auto& pending = *new std::set<std::pair<uint64_t, uint64_t>>;
   auto& last_headers = *new HeaderList; // Guarded by battle_mutex.
+  // Partial header reports can arrive out of order. Local retention follows ID, independent of web replay order.
+  auto& local_headers = *new std::vector<uint64_t>;
 
   // The game client's UnityWebRequest identity, which the game server expects. Update with each client Unity bump.
   const std::string kUnityVersion = "6000.0.59f2-deadlock-fix-test";
@@ -132,9 +134,7 @@ namespace
     if (!local)
       return false;
     const auto limit = static_cast<size_t>(local->options.battle_limit);
-    return last_headers.ids.size() <= limit
-           || std::find(last_headers.ids.begin(), last_headers.ids.begin() + limit, id)
-                  != last_headers.ids.begin() + limit;
+    return limit > 0 && (local_headers.size() < limit || id >= local_headers[limit - 1]);
   }
 
   void MarkSaved(const std::shared_ptr<LocalFeed>& local, uint64_t id)
@@ -370,7 +370,7 @@ namespace
   }
 
   // Fetch once for both destinations. Distinguish failed writes from retryable downloads.
-  bool FetchBattle(const Battle& battle, bool& disk_error)
+  bool FetchBattle(const Battle& battle, std::shared_ptr<LocalFeed>& failed_writer)
   {
     const auto& session = battle.session;
     // Disk checks run only on this worker. HTTP acknowledgements and local files have independent cursors.
@@ -383,14 +383,13 @@ namespace
         }
       } catch (...) {
         spdlog::warn("[Local export] Could not check the battle folder.");
-        disk_error = true;
-        local.reset();
+        failed_writer = std::move(local);
       }
     }
     const bool remote = BattleNeeded(battle.id, session.generation);
     if (!local && !remote)
-      return !disk_error;
-    const bool local_error = std::exchange(disk_error, false);
+      return !failed_writer;
+    const auto local_error = std::move(failed_writer);
     logging::Trace("download", "battle log", "fetching the journal of battle {}", battle.id);
     const auto text = RequestGameData(session, "/journals/get", json{{"journal_id", battle.id}}.dump());
     if (text.empty())
@@ -414,17 +413,18 @@ namespace
 
     // The file and web projections share one response. A local reader needs the unmodified battleLog strings.
     bool saved = !local_error;
-    disk_error = local_error;
+    failed_writer = local_error;
     if (local && CurrentFeed(local)) {
       saved = false;
       try {
         const std::string_view bytes = message ? std::string_view(*message) : std::string_view{};
         if (auto document = JournalDocument(battle.id, bytes, journal)) {
-          disk_error = true;
+          failed_writer = local;
           saved      = local->SaveBattle(battle.id, *document, [&] { return CurrentFeed(local); });
-          disk_error = !saved;
-          if (saved)
+          if (saved) {
+            failed_writer.reset();
             MarkSaved(local, battle.id);
+          }
         }
       } catch (...) {
         // Keep delivery to web targets independent of conversion and disk failures.
@@ -439,7 +439,7 @@ namespace
         if (!converted || static_cast<uint64_t>(converted->at("id").get<int64_t>()) != battle.id) {
           logging::Error("process", "battle log", "invalid or mismatched protobuf journal for {}: {}", battle.id,
                          error);
-          disk_error = false; // Retry the HTTP target independently.
+          failed_writer.reset(); // Retry the HTTP target independently.
           return false;
         }
         journal = std::move(*converted);
@@ -469,9 +469,9 @@ namespace
       }
     }
     bool fetched = false;
-    bool disk_error = false;
+    std::shared_ptr<LocalFeed> failed_writer;
     try {
-      fetched = FetchBattle(battle, disk_error);
+      fetched = FetchBattle(battle, failed_writer);
     } catch (const std::exception& e) {
       logging::Error("process", "battle log", "battle {} failed: {}", battle.id, e.what());
     }
@@ -480,7 +480,7 @@ namespace
 
     std::scoped_lock lock(battle_mutex);
     // Retrying a completed download cannot repair a filesystem error. A future header can try again.
-    if (!fetched && !disk_error && battle.attempts < kJournalAttempts && BattleRequestsAllowed(generation)
+    if (!fetched && !failed_writer && battle.attempts < kJournalAttempts && BattleRequestsAllowed(generation)
         && Wanted(battle.id, generation)) {
       battle.retry_at = Clock::now() + std::chrono::seconds(std::min(1 << (battle.attempts - 1), kJournalMaxBackoff));
       if (auto dropped = battles.Push(battle))
@@ -489,7 +489,8 @@ namespace
     }
     pending.erase({generation, battle.id});
     // A new destination may have been enabled after the fetch started, while the pending key blocked replay.
-    if (fetched && Wanted(battle.id, generation) && pending.emplace(generation, battle.id).second) {
+    if ((fetched || (failed_writer && !CurrentFeed(failed_writer))) && Wanted(battle.id, generation)
+        && pending.emplace(generation, battle.id).second) {
       if (auto dropped = battles.Push({battle.id, battle.session}))
         pending.erase({dropped->session.generation, dropped->id});
     }
@@ -514,8 +515,10 @@ void ForgetOldBattleRequests(uint64_t generation)
 {
   std::scoped_lock lock(battle_mutex);
   std::erase_if(pending, [&](const auto& entry) { return entry.first != generation; });
-  if (last_headers.generation != generation)
+  if (last_headers.generation != generation) {
     last_headers = {generation, {}};
+    local_headers.clear();
+  }
 }
 
 // Caller holds battle_mutex. Replays enqueue known IDs without making old headers newer than the game reports.
@@ -540,7 +543,14 @@ void QueueNewBattles(const std::vector<uint64_t>& ids, uint64_t generation)
   std::scoped_lock lock(battle_mutex);
   if (!OrdinarySessionOpen(generation))
     return;
+  if (last_headers.generation != generation)
+    local_headers.clear();
   MergeHeaderList(last_headers, generation, ids);
+  local_headers.insert(local_headers.end(), ids.begin(), ids.end());
+  std::ranges::sort(local_headers, std::greater{});
+  local_headers.erase(std::unique(local_headers.begin(), local_headers.end()), local_headers.end());
+  if (local_headers.size() > kRecentBattles)
+    local_headers.resize(kRecentBattles);
   EnqueueBattleHeaders(ids, session);
 }
 
@@ -550,8 +560,11 @@ void RequeueLastBattles(uint64_t generation)
   if (session.generation != generation)
     return;
   std::scoped_lock lock(battle_mutex);
-  if (last_headers.generation == generation && OrdinarySessionOpen(generation))
+  if (last_headers.generation == generation && OrdinarySessionOpen(generation)) {
     EnqueueBattleHeaders(last_headers.ids, session);
+    if (Config::Sync::Get()->local.battlelogs && local_headers != last_headers.ids)
+      EnqueueBattleHeaders(local_headers, session);
+  }
 }
 
 void CachePlayerNames(const Input& input)

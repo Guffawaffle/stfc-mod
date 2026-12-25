@@ -214,7 +214,7 @@ def main():
             captured = list(records)
             battle_counts = dict(counters["battle"]["counts"])
         expected = {"battle-request": (0, 0, 0), "battle-prepost": (0, 0, 0), "battle-retry": (3, 1, 1),
-                    "battle-journal": (1, 0, 0), "battle-profile": (1, 1, 0), "battle-native": (7, 3, 2)}
+                    "battle-journal": (1, 0, 0), "battle-profile": (1, 1, 0), "battle-native": (9, 3, 2)}
         if tuple(battle_counts[name] for name in ("journal", "profile", "alliance")) != expected[mode or "battle-native"]:
             raise RuntimeError("battle transport admission/removal/re-enable counts differ")
         if mode:

@@ -32,11 +32,18 @@ struct LocalFeed {
   const uint64_t              generation;
   const Config::Sync::Local   options;
   const std::filesystem::path root;
-  LocalFeed(uint64_t gen, const Config::Sync::Local& flags, std::filesystem::path path)
+  LocalFeed(uint64_t gen, const Config::Sync::Local& flags, std::filesystem::path path,
+            const LocalFeed* prior = nullptr)
       : generation(gen)
       , options(flags)
       , root(std::move(path))
   {
+    // The game thread can hand off the cache without taking the workers' file lock.
+    if (prior && prior->generation == generation && prior->root == root && options.battlelogs && options.chests
+        && prior->options.battlelogs && prior->options.chests)
+      cache = prior->cache;
+    else
+      cache = std::make_shared<ChestCache>();
   }
 
   // SharedState::mutex guards these.
@@ -55,12 +62,15 @@ struct LocalFeed {
 
 private:
   // File worker and battle worker only. Never held on the game thread.
-  std::mutex battle_files;
-  bool       loaded = false;
+  struct ChestCache {
+    std::mutex                  mutex;
+    std::map<std::string, json> chests;
+    std::deque<std::string>     order;
+  };
+  std::shared_ptr<ChestCache> cache;
+  bool                        loaded = false;
   // Game journal IDs increase with battle time. Download order and file mtimes change on backfill and chest updates.
   std::map<uint64_t, std::vector<std::string>> journals;
-  std::map<std::string, json>                  chests;
-  std::deque<std::string>                      order;
   bool                                         LoadBattles(const std::function<bool()>& current);
   void                                         TrimBattles(const std::function<bool()>& current);
   std::vector<std::string>                     MissingChests(json& document, bool attach) const;

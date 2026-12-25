@@ -56,17 +56,6 @@ std::optional<json> JournalDocument(uint64_t id, std::string_view message, const
 std::filesystem::path LocalFeed::BattlePath(uint64_t id) const
 { return root / "battles" / (std::to_string(id) + ".json"); }
 
-bool LocalFeed::Write(const std::filesystem::path& file, const json& document,
-                      const std::function<bool()>& current) const
-{
-  if (!current())
-    return false;
-  std::error_code error;
-  std::filesystem::create_directories(file.parent_path(), error);
-  std::string problem;
-  return !error && ReplaceFileContents(file, document.dump(), problem, current);
-}
-
 namespace
 {
   namespace fs = std::filesystem;
@@ -87,11 +76,11 @@ namespace
   // Require our envelope and both identities, even on a second read before replacing or pruning a file.
   std::optional<json> ReadBattle(const fs::path& path, uint64_t id)
   {
-    if (Redirected(path) || !fs::is_regular_file(path))
+    if (Redirected(path) || !fs::is_regular_file(path) || fs::file_size(path) > (128u << 20))
       return {};
     std::ifstream in(path, std::ios::binary);
     if (!in)
-      return {};
+      return {}; // A reader may hold a file exclusively. Never block other battles or delete an unverified file.
     auto       doc = json::parse(in, nullptr, false);
     const auto key = std::to_string(id);
     if (!doc.is_object() || doc["schema_version"] != 4 || doc["source"] != "server_journal"
@@ -106,23 +95,41 @@ namespace
   }
 } // namespace
 
+bool LocalFeed::Write(const fs::path& file, const json& document, const std::function<bool()>& current) const
+{
+  const auto safe = [&] {
+    return current() && !Redirected(root) && !Redirected(file.parent_path()) && !Redirected(file);
+  };
+  if (!safe())
+    return false;
+  std::error_code error;
+  fs::create_directories(file.parent_path(), error);
+  std::string problem;
+  return !error && ReplaceFileContents(file, document.dump(), problem, safe);
+}
+
 std::vector<std::string> LocalFeed::MissingChests(json& document, bool attach) const
 {
   std::vector<std::string> missing;
   const auto&              journal = document.at("journal");
-  if (!options.chests || !journal.contains("chestDrop") || !journal.at("chestDrop").contains("chestsGained"))
+  const bool               legacy  = journal.contains("chest_drop");
+  const auto               drop    = legacy ? "chest_drop" : "chestDrop";
+  const auto               gained  = legacy ? "chests_gained" : "chestsGained";
+  const auto               params  = legacy ? "params" : "commonParams";
+  const auto               field   = legacy ? "ref_id" : "refId";
+  if (!options.chests || !journal.contains(drop) || !journal.at(drop).contains(gained))
     return missing;
   auto& known = document.at("inventory_chests");
-  for (const auto& chest : journal.at("chestDrop").at("chestsGained")) {
-    if (!chest.contains("commonParams") || !chest.at("commonParams").contains("refId"))
+  for (const auto& chest : journal.at(drop).at(gained)) {
+    if (!chest.contains(params) || !chest.at(params).contains(field))
       continue;
-    const auto& ref = chest.at("commonParams").at("refId");
-    if (!ref.is_string())
+    const auto& ref = chest.at(params).at(field);
+    if (!ref.is_string() && !ref.is_number_integer())
       continue;
-    const auto& key = ref.get_ref<const std::string&>();
+    const auto key = ref.is_string() ? ref.get<std::string>() : ref.dump();
     if (key == "0" || known.contains(key))
       continue;
-    if (auto it = chests.find(key); attach && it != chests.end())
+    if (auto it = cache->chests.find(key); attach && it != cache->chests.end())
       known[key] = it->second;
     else
       missing.push_back(key);
@@ -132,7 +139,7 @@ std::vector<std::string> LocalFeed::MissingChests(json& document, bool attach) c
 
 bool LocalFeed::LoadBattles(const std::function<bool()>& current)
 {
-  if (!options.battlelogs || !current() || !BattleFolder(root))
+  if (!options.battlelogs || options.battle_limit < 1 || !current() || !BattleFolder(root))
     return false;
   if (loaded)
     return true;
@@ -176,7 +183,7 @@ void LocalFeed::TrimBattles(const std::function<bool()>& current)
 
 bool LocalFeed::NeedsBattle(uint64_t id, const std::function<bool()>& current)
 {
-  std::scoped_lock lock(battle_files);
+  std::scoped_lock lock(cache->mutex);
   if (!LoadBattles(current) || journals.contains(id))
     return false;
   if (journals.size() >= static_cast<size_t>(options.battle_limit) && id < journals.begin()->first)
@@ -186,7 +193,7 @@ bool LocalFeed::NeedsBattle(uint64_t id, const std::function<bool()>& current)
 
 bool LocalFeed::SaveBattle(uint64_t id, json& document, const std::function<bool()>& current)
 {
-  std::scoped_lock lock(battle_files);
+  std::scoped_lock lock(cache->mutex);
   if (!LoadBattles(current) || fs::exists(fs::symlink_status(BattlePath(id))))
     return false;
   auto missing = MissingChests(document, true);
@@ -199,17 +206,13 @@ bool LocalFeed::SaveBattle(uint64_t id, json& document, const std::function<bool
 
 void LocalFeed::UpdateBattles(const std::map<int64_t, std::string>& messages, const std::function<bool()>& current)
 {
-  std::scoped_lock lock(battle_files);
-  if (!LoadBattles(current))
-    return;
-  // Also applies a lower limit on startup or settings reload, even before the next battle.
-  TrimBattles(current);
-  if (!options.chests)
-    return;
+  std::scoped_lock lock(cache->mutex);
+  auto&            chests = cache->chests;
+  auto&            order  = cache->order;
   // A chest may arrive before its journal. Unmatched inventory stays only in this session's bounded cache.
   for (const auto& [id, bytes] : messages) {
     const auto ref = std::to_string(id);
-    if (!id || chests.contains(ref))
+    if (!options.chests || !id || chests.contains(ref))
       continue;
     auto item = ProtoJson(kItemType, bytes);
     if (!item || !item->contains("chestParams") || !item->contains("commonParams")
@@ -222,6 +225,12 @@ void LocalFeed::UpdateBattles(const std::map<int64_t, std::string>& messages, co
       order.pop_front();
     }
   }
+  if (!LoadBattles(current))
+    return;
+  // Also applies a lower limit on startup or settings reload, even before the next battle.
+  TrimBattles(current);
+  if (chests.empty())
+    return;
   // For late observations, read only journals with a matching outstanding reference.
   for (auto& [id, missing] : journals) {
     if (!std::ranges::any_of(missing, [&](const auto& ref) { return chests.contains(ref); }))

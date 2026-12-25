@@ -273,11 +273,16 @@ void LocalBattleCases()
   } cleanup{root};
   const auto generation = SessionGeneration();
   const auto local      = std::make_shared<LocalFeed>(generation, config->local, root);
+  QueueNewBattles({7001, 7001}, generation);
+  QueueNewBattles({6999}, generation);
   state.local           = local;
   const auto expected   = local->BattlePath(7001);
   const auto before     = BattleCounts();
-  QueueNewBattles({7001, 7001, 6999}, generation);
-  Check(!pending.contains({generation, 6999}), "a small local cap excludes older login headers before download");
+  RequeueLastBattles(generation);
+  Check(pending.contains({generation, 7001}) && !pending.contains({generation, 6999}),
+        "pre-profile replay selects the highest ID across partial reports");
+  QueueNewBattles({6998}, generation);
+  Check(!pending.contains({generation, 6998}), "a delayed report cannot displace a newer pending journal");
   ProcessBattle(battles.Pop());
   const auto doc = json::parse(std::ifstream(expected));
   Check(!HasBattle(7001, generation) && doc.at("journal_id") == "7001" && doc.at("schema_version") == 4
@@ -296,6 +301,32 @@ void LocalBattleCases()
   sync_fixture::settings = moved;
   Check(!CurrentFeed(state.local), "a folder-only reload retires the old writer immediately");
   Check(std::filesystem::is_regular_file(expected), "previous exports remain in place");
+  state.local = std::make_shared<LocalFeed>(generation, moved->local, moved->local.folder);
+  RequeueLastBattles(generation);
+  const auto interrupted          = state.local->BattlePath(7001);
+  bool       switched             = false;
+  sync_fixture::settings_observer = [&] {
+    if (switched || !std::filesystem::exists(interrupted.parent_path()))
+      return;
+    for (const auto& entry : std::filesystem::directory_iterator(interrupted.parent_path())) {
+      if (entry.path().extension() != ".tmp")
+        continue;
+      switched                  = true;
+      auto replacement          = std::make_shared<Config::Sync>(*moved);
+      replacement->local.folder = root / "third";
+      sync_fixture::settings    = replacement;
+      state.local = std::make_shared<LocalFeed>(generation, replacement->local, replacement->local.folder);
+      RequeueLastBattles(generation);
+      break;
+    }
+  };
+  ProcessBattle(battles.Pop());
+  sync_fixture::settings_observer = {};
+  Check(switched && !std::filesystem::exists(interrupted) && pending.contains({generation, 7001}),
+        "a retired write releases the pending key for the replacement folder");
+  ProcessBattle(battles.Pop());
+  Check(std::filesystem::exists(state.local->BattlePath(7001)), "replacement folder receives the interrupted journal");
+  const auto pre_mixed = BattleCounts();
   BattleInterest(true);
   auto mixed              = std::make_shared<Config::Sync>(*Config::Sync::Get());
   mixed->local.battlelogs = true;
@@ -305,7 +336,7 @@ void LocalBattleCases()
   ProcessBattle(battles.Pop());
   Check(HasBattle(7001, generation) && std::filesystem::is_regular_file(state.local->BattlePath(7001)),
         "one response supplies both formats");
-  Check(BattleCounts().at("journal") == before.at("journal").get<int>() + 2, "mixed mode fetched twice");
+  Check(BattleCounts().at("journal") == pre_mixed.at("journal").get<int>() + 1, "mixed mode fetched twice");
   state.local.reset();
 }
 
