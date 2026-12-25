@@ -281,6 +281,12 @@ void ConfirmDialogCases(PrimeApp& app, Il2CppMulticastDelegate& action, const in
   sample.cost = nullptr;
   transaction = "second";
   Require(assign() && calls == before + 2, "a different assignment still recovers in the same frame");
+  transaction = "first";
+  Require(assign() && calls == before + 2 && shown.size() == 2, "interleaved reports cannot repeat the first recovery");
+  transaction = "unavailable";
+  check(false, false, "a later failure without an available canvas still keeps Confirm");
+  transaction = "second";
+  Require(assign() && calls == before + 2 && shown.size() == 2, "fallback cannot forget earlier recoveries");
   code = 10;
   Require(assign() && calls == before + 3, "a different error on one transaction remains distinct");
   AssignmentNoticeFrame();
@@ -289,6 +295,7 @@ void ConfirmDialogCases(PrimeApp& app, Il2CppMulticastDelegate& action, const in
   Require(assign() && assign() && calls == before + 6 && shown.size() == 6 && notices.size() == ordinary,
           "missing transaction IDs never suppress a recovery");
   ResetAssignmentNotice();
+  Require(assignment_recoveries.empty(), "session reset clears pending assignment identities");
   notice_install.name = "ResyncCompletion";
   category            = "new_category";
   code                = 987;
@@ -352,12 +359,12 @@ void ConfirmDialogCases(PrimeApp& app, Il2CppMulticastDelegate& action, const in
 void AssignmentNoticeFrameCases()
 {
   // Client 283 only has the one-argument parent lookup on Component. The created panel is a GameObject.
-  auto&       transform = Define("UnityEngine", "Transform", IL2CPP_TYPE_CLASS, &component_class);
-  auto&       canvas    = Define("Digit.Client.UI", "CanvasController", IL2CPP_TYPE_CLASS, &component_class);
-  TestObject  owner{{&canvas.klass}, 1, nullptr};
-  TestObject  rect{{&transform.klass}, 0, &owner.header};
-  TestObject  panel{{&game_object_class.klass}, 1, &rect.header};
-  const auto& get_transform = AddMethod(
+  auto&             transform = Define("UnityEngine", "Transform", IL2CPP_TYPE_CLASS, &component_class);
+  auto&             canvas    = Define("Digit.Client.UI", "CanvasController", IL2CPP_TYPE_CLASS, &component_class);
+  static TestObject owner{{&canvas.klass}, 1, nullptr};
+  TestObject        rect{{&transform.klass}, 0, &owner.header};
+  TestObject        panel{{&game_object_class.klass}, 1, &rect.header};
+  const auto&       get_transform = AddMethod(
       game_object_class, "get_transform",
       reinterpret_cast<void*>(+[](TestObject* self, const MethodInfo*) { return self->target; }), T(transform), {});
   AddProperty(game_object_class, "transform", &get_transform);
@@ -370,6 +377,30 @@ void AssignmentNoticeFrameCases()
                 reinterpret_cast<void*>(+[](TestObject* self, const MethodInfo*) { return self->count != 0; }),
                 T(bool_class), {});
   AddProperty(canvas, "Visible", &visible);
+  auto&             screen = Define("Digit.Client.UI", "ScreenManager", IL2CPP_TYPE_CLASS, &unity_object_class);
+  static TestObject dialog{{&canvas.klass}, 1, nullptr};
+  static bool       moving = false, overlay = false, exclusive = false;
+  auto              top = +[](int32_t priority, bool, const MethodInfo*) -> Il2CppObject* {
+    if (priority == 2 && overlay)
+      return &dialog.header;
+    return priority == 0 ? &owner.header : nullptr;
+  };
+  AddMethod(screen, "GetTopCanvas", reinterpret_cast<void*>(top), T(canvas), {T(int_class), T(bool_class)},
+            METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+  AddMethod(canvas, "get_InTransition",
+            reinterpret_cast<void*>(+[](Il2CppObject*, const MethodInfo*) { return moving; }), T(bool_class), {});
+  AddMethod(canvas, "get_ExclusiveInput",
+            reinterpret_cast<void*>(+[](Il2CppObject*, const MethodInfo*) { return exclusive; }), T(bool_class), {});
+  auto* crew = reinterpret_cast<CanvasController*>(&owner.header);
+  Require(AssignmentCanvasReady(crew), "the active crew canvas can display an assignment failure");
+  moving = true;
+  Require(!AssignmentCanvasReady(crew), "a transitioning crew screen cannot replace Confirm");
+  moving  = false;
+  overlay = true;
+  Require(AssignmentCanvasReady(crew), "a passive notification does not block the crew screen");
+  exclusive = true;
+  Require(!AssignmentCanvasReady(crew), "an exclusive dialog covering a visible crew screen keeps Confirm");
+  overlay = exclusive = false;
   AddMethod(game_object_class, "SetActive",
             reinterpret_cast<void*>(+[](TestObject* self, bool active, const MethodInfo*) { self->count = active; }),
             T(void_class), {T(bool_class)});
@@ -518,8 +549,8 @@ void ErrorNoticeCases()
   action.delegate.method_ptr = nullptr;
   Require(!IsSyncCallback(&action.delegate), "reject redirected callbacks");
   action.delegate.method_ptr = method.methodPointer;
-  ConfirmDialogCases(app, action, calls);
   AssignmentNoticeFrameCases();
+  ConfirmDialogCases(app, action, calls);
   action.delegate.target = nullptr;
   Require(!IsSyncCallback(&action.delegate) && !IsSyncCallback(nullptr), "reject unbound callbacks");
   int shown = 0;

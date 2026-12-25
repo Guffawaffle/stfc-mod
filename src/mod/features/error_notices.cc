@@ -7,6 +7,7 @@
 
 #include "game/error_notices.h"
 #include "game/officers.h"
+#include "game/search_focus.h"
 
 #include <il2cpp/hook.h>
 #include <spdlog/spdlog.h>
@@ -18,6 +19,7 @@
 #include <list>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -167,13 +169,17 @@ bool InstallResyncCompletion()
 struct AssignmentNotice {
   il2cpp::GcHandle                panel;
   error_notice::Clock::time_point expires{};
-  std::string                     transaction;
-  int32_t                         code{};
 };
 AssignmentNotice assignment;
+// The dispatcher and Confirm Officers can both report a failure. Replacing the panel for another
+// request must not forget which transactions already ran recovery in this frame.
+std::vector<std::pair<std::string, int32_t>> assignment_recoveries;
 
 void ResetAssignmentNotice()
-{ assignment = {}; } // The game owns the canvas during session teardown.
+{
+  assignment_recoveries.clear();
+  assignment = {}; // The game owns the canvas during session teardown.
+}
 
 void DismissAssignmentNotice()
 {
@@ -181,13 +187,12 @@ void DismissAssignmentNotice()
     panel->SetActive(false);
     unity::Destroy(panel);
   }
-  ResetAssignmentNotice();
+  assignment = {};
 }
 
 void AssignmentNoticeFrame()
 {
-  // The dispatcher and Confirm Officers can report the same failure in one frame.
-  assignment.transaction.clear();
+  assignment_recoveries.clear();
   if (!assignment.panel)
     return;
   auto* panel = assignment.panel.Get<unity::GameObject>();
@@ -198,16 +203,22 @@ void AssignmentNoticeFrame()
     DismissAssignmentNotice();
 }
 
+bool AssignmentCanvasReady(CanvasController* canvas)
+{
+  // A delayed response can arrive while the crew screen is still registered behind a dialog.
+  return unity::Alive(canvas) && search_focus::Foreground() == canvas;
+}
+
 bool ShowAssignmentNotice(LocaleTextContext* text)
 {
   auto screen = il2cpp::GcHandle::Strong(
       ScreenManager::RegisteredController<OfficerAssignmentViewController, OfficerAssignmentViewContext>());
   auto* canvas = CanvasController::Of(screen.Get<OfficerAssignmentViewController>());
-  auto* host   = unity::Alive(canvas) ? canvas->gameObject() : nullptr;
+  auto* host   = AssignmentCanvasReady(canvas) ? canvas->gameObject() : nullptr;
   auto* parent = host ? host->GetComponent<unity::RectTransform>() : nullptr;
   auto* source = parent ? host->GetComponentInChildren<unity::TextMeshProUGUI>() : nullptr;
   auto  font   = il2cpp::GcHandle::Strong(source ? source->font() : nullptr);
-  if (!font || parent->rect().width < 320 || parent->rect().height < 160)
+  if (!unity::Alive(font.Get()) || parent->rect().width < 320 || parent->rect().height < 160)
     return false;
 
   const auto message = il2cpp::ToUtf8(LocaleUtilities::Localize(text));
@@ -227,11 +238,15 @@ bool ShowAssignmentNotice(LocaleTextContext* text)
 
   il2cpp::GcHandle child;
   auto*            inner = unity::CreateUiObject("Message", rect, child);
-  auto* label = inner && child ? child.Get<unity::GameObject>()->AddComponent<unity::TextMeshProUGUI>() : nullptr;
-  if (!label || inner->parent() != rect || !label->TryCall<"set_raycastTarget">(false))
+  if (!inner || inner->parent() != rect) {
+    if (unity::Alive(child.Get()))
+      unity::Destroy(child.Get());
+    return false;
+  }
+  auto* label = child ? child.Get<unity::GameObject>()->AddComponent<unity::TextMeshProUGUI>() : nullptr;
+  if (!label || !label->TryCall<"set_raycastTarget">(false) || !label->TryCall<"set_font">(font.Get<il2cpp::Object>()))
     return false;
   inner->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {-32, -12}, {});
-  label->SetFont(font.Get<il2cpp::Object>());
   label->SetAlignment(unity::TMP_Text::Alignment::Center);
   label->SetColor({1, 0.93f, 0.84f, 1});
   label->SetFontSize(26);
@@ -318,17 +333,17 @@ bool RedirectError(error_notice::DialogManager* manager, MessageBoxContext* cont
 
   const bool officers = name == "fleet" && IsOfficerAssignment(error);
   if (officers) {
-    const auto id          = error->TryCall<"get_TransactionId", Il2CppString*>();
-    auto       transaction = id && id.value ? il2cpp::ToUtf8(id.value) : std::string{};
-    if (!transaction.empty() && transaction == assignment.transaction && code.value == assignment.code)
+    const auto id  = error->TryCall<"get_TransactionId", Il2CppString*>();
+    auto       key = std::pair{il2cpp::ToUtf8(id ? id.value : nullptr), code.value};
+    if (!key.first.empty() && std::ranges::find(assignment_recoveries, key) != assignment_recoveries.end())
       return true;
     if (!NoticeFramesReady(kErrorNotices) || !show_assignment(text) || !RunErrorRecovery(callback, result.value)) {
       DismissAssignmentNotice();
       return false;
     }
-    assignment.expires     = Clock::now() + std::chrono::seconds(5);
-    assignment.transaction = std::move(transaction);
-    assignment.code        = code.value;
+    assignment.expires = Clock::now() + std::chrono::seconds(5);
+    if (!key.first.empty())
+      assignment_recoveries.push_back(std::move(key));
   } else if (!UI::Show(text) || !RunErrorRecovery(callback, result.value)) {
     return false;
   }
