@@ -1,5 +1,6 @@
 // Local fixture: zig c++ -std=c++23 -Isrc/mod tests/event_follow_test.cc -o event_follow_test
 #include "features/event_follow.h"
+#include "features/event_meta.h"
 #include "features/event_milestones.h"
 #include "features/event_tracker_background.h"
 #include "features/event_tracker_fold.h"
@@ -1772,7 +1773,141 @@ int main()
   unknown.track = EventTrack(-1);
   assert(pass.Label() == "PASS" && task.Label() == "BP" && track.Label() == "TRACK");
   assert(EventTrack(25) == Track::Pass && EventTrack(26) == Track::PassEvent);
-  assert(EventTrack(0) == Track::Milestones && EventTrack(20) == Track::Milestones);
+  assert(EventTrack(0) == Track::Milestones && EventTrack(20) == Track::Meta);
+  assert(EventTrack(21) == Track::Objective && !DetailsCategory(20) && !DetailsCategory(21));
+  assert(!SeasonTask(EventTrack(20)) && !SeasonTask(EventTrack(21)));
+  assert(MatchesEventTab(Track::Meta, true) && !MatchesEventTab(Track::Meta, false));
+  assert(!MatchesEventTab(Track::Milestones, true) && MatchesEventTab(Track::Milestones, false));
+  assert(!MatchesEventTab(Track::Objective, true) && !MatchesEventTab(Track::Objective, false));
+  {
+    event_meta::BindAttempts attempts;
+    assert(attempts.Take("a") && attempts.Take("a") && attempts.Take("a") && !attempts.Take("a"));
+    const Choices first_visit;
+    assert(first_visit.ids.empty() && attempts.Waiting());
+    attempts.Wake(Track::Milestones);
+    assert(!attempts.Take("a"));
+    attempts.Wake(Track::Objective);
+    assert(!attempts.Waiting() && attempts.Take("a"));
+    assert(attempts.Take("a") && attempts.Take("a") && !attempts.Take("a"));
+    attempts.Wake(Track::Meta);
+    assert(attempts.Take("a"));
+    assert(attempts.Take("b"));
+    attempts = {};
+    assert(attempts.Take("b") && attempts.attempts == 1);
+  }
+  assert(AvailableObjective(1, 1) && AvailableObjective(2, 3) && !AvailableObjective(2, 1));
+  assert(!AvailableObjective(0, 1) && !AvailableObjective(1, 0) && !AvailableObjective(1, -1));
+  {
+    auto overall = direct, goal = direct;
+    overall.id                 = "crucible";
+    overall.track              = EventTrack(20);
+    const event_meta::Section refinery{1, 1}, hunt{1, 2}, tomorrow{2, 1};
+    goal.id = refinery.Key(overall.id);
+    assert(goal.id != hunt.Key(overall.id) && goal.id != tomorrow.Key(overall.id) && goal.id != refinery.Key("other"));
+    const auto parsed = event_meta::Parse(goal.id);
+    assert(parsed && parsed->section == refinery && parsed->parent == overall.id);
+    assert(!event_meta::Parse("meta:1:0:a") && !event_meta::Parse("meta:1:1:") && !event_meta::Parse("meta:1:01:x"));
+    assert(!event_meta::Parse("meta:-1:2:a") && !event_meta::Parse("meta:1:2147483648:x"));
+    assert(event_meta::Parse(refinery.Key("a:b"))->parent == "a:b");
+    goal.track                 = EventTrack(21);
+    const int64_t thresholds[] = {1490, 1090, 890, 690, 500, 400, 300, 200, 100, 50};
+    overall.standing           = *event_milestones::Measure(thresholds, 72);
+    const auto step            = [](int64_t target, int64_t score) {
+      const int64_t one[] = {target};
+      return event_meta::Step{std::to_string(target), *event_milestones::Measure(one, score),
+                              score >= target ? FinalReward::Claimed : FinalReward::Pending};
+    };
+    std::vector<event_meta::Step> steps;
+    for (int64_t target : {4500000, 900000, 1800000, 2700000, 3600000})
+      steps.push_back(step(target, 3600000));
+    const auto measured = event_meta::Measure(steps);
+    assert(measured && measured->reward == FinalReward::Pending);
+    goal.standing = measured->standing;
+    assert(goal.standing.reached == 4 && goal.standing.total == 5 && goal.standing.milestone_span == 900000);
+    assert(goal.standing.milestone_spans[0] == 900000 && goal.standing.milestone_spans[4] == 900000);
+    const auto pips = event_tracker::CardPips(false, goal.standing.reached, goal.standing.total);
+    assert(pips.count == 5 && pips.earned == 4);
+    assert(!event_meta::Measure({}) && !event_meta::Measure({steps[0], steps[0]}));
+    steps[0] = step(4500000, 3900000);
+    assert(event_meta::Measure(steps)->standing.points_to_next == 600000);
+    steps[0] = step(4500000, 4500000);
+    assert(event_meta::Measure(steps)->reward == FinalReward::Claimed);
+    {
+      const auto instant   = Clock::time_point{};
+      const auto expires   = instant + std::chrono::hours(1);
+      auto       completed = goal;
+      completed.end        = 200;
+      completed.reward     = FinalReward::Claimed;
+      completed.standing   = event_meta::Measure(steps)->standing;
+      completed.complete   = true;
+      Round prior{completed.id, completed.start, expires, completed.Row()};
+      auto  delayed  = completed;
+      delayed.reward = FinalReward::Unknown;
+      event_meta::Reconcile(delayed, prior, instant, false);
+      assert(delayed.reward == FinalReward::Claimed && delayed.complete);
+      delayed.reward = FinalReward::Unknown;
+      ++delayed.end;
+      event_meta::Reconcile(delayed, prior, instant, true);
+      assert(delayed.reward == FinalReward::Unknown);
+      delayed          = goal;
+      delayed.end      = completed.end;
+      prior.row.reward = FinalReward::Ready;
+      event_meta::Reconcile(delayed, prior, instant, false);
+      assert(delayed.reward == FinalReward::Ready && delayed.complete && delayed.standing.reached == 5);
+      ++delayed.start;
+      assert(!event_meta::SameRound(prior, delayed));
+      --delayed.start;
+      ++delayed.standing.total;
+      assert(!event_meta::SameRound(prior, delayed));
+
+      HudRow hud{completed.Row(), completed.id, completed.start};
+      hud.scoring_deadline = expires;
+      assert(!hud.Supports(RowAction::Scoring, instant) && !hud.Supports(RowAction::Open, instant));
+      hud.id   = overall.id;
+      hud.type = overall.Label();
+      assert(hud.Supports(RowAction::Scoring, instant) && !hud.Supports(RowAction::Open, instant));
+    }
+    steps[0].reward = FinalReward::Ready;
+    assert(event_meta::Measure(steps)->reward == FinalReward::Ready);
+    steps[1]         = step(900000, 300000);
+    const auto mixed = event_meta::Measure(steps);
+    assert(mixed && mixed->standing.reached == 4 && mixed->standing.milestone_span == 0);
+    const auto separate = event_meta::Measure({step(100, 50), step(500, 20)});
+    assert(separate && separate->standing.milestone_span == 0 && separate->standing.milestone_spans[0] == 0);
+    assert(overall.Row().type == "META" && overall.Row().points_to_next == 28);
+    assert(goal.Row().type == "GOAL" && goal.Row().points_to_next == 900000);
+
+    // Equal 900K steps look the same in either mode. Exercise the full category-to-HUD path
+    // with uneven cumulative targets and the second step half earned.
+    const auto uneven = event_meta::Measure({step(1000, 300), step(100, 300), step(500, 300)});
+    assert(uneven);
+    auto category                         = goal;
+    category.standing                     = uneven->standing;
+    const auto                        row = category.Row();
+    const event_tracker::CardProgress style{EventTrackerPips::kProportional};
+    const auto                        progress = style.For(row.type, row.reached, row.total, row.milestone_span);
+    assert(progress.count == 3 && progress.earned == 1 && progress.span == 400);
+    const auto bars = event_tracker::ArrangePips({0, 0, 60, 20}, progress, style.pips, row.milestone_spans);
+    assert(std::abs(bars[0].width - 5.4f) < 0.001f && std::abs(bars[1].width - 21.6f) < 0.001f);
+    assert(std::abs(bars[2].width - 27.f) < 0.001f);
+    const auto fill = event_tracker::PipFill(bars[1], progress.span, row.points_to_next);
+    assert(std::abs(fill.width - 10.8f) < 0.001f);
+    assert(style.For(overall.Row().type, overall.standing.reached, overall.standing.total, 0).count == 0);
+    Preview meta;
+    Choices picks;
+    meta.Include(overall);
+    meta.Include(goal);
+    meta.Finish();
+    assert(Apply(meta, meta, {Action::Toggle, 0}, 4, picks));
+    assert(picks.Selected(overall.id) && !picks.Selected(goal.id));
+    assert(Apply(meta, meta, {Action::Toggle, 1}, 4, picks));
+    assert(Apply(meta, meta, {Action::Toggle, 0}, 4, picks));
+    assert(!picks.Selected(overall.id) && picks.Selected(goal.id));
+    auto recycled = meta;
+    ++recycled.items[1].start;
+    assert(!Apply(meta, recycled, {Action::Toggle, 1}, 4, picks));
+    assert(picks.Selected(goal.id));
+  }
   assert(sms.Label() == "SMS" && ams.Label() == "AMS");
   assert(sms.Row().type == "SMS" && sms.Row().title == "Voyage" && sms.title == "Voyage - SMS");
   assert(ams.Row().type == "AMS" && ams.Row().title == "Voyage");

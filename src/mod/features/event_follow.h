@@ -23,7 +23,7 @@
 namespace event_follow
 {
 // A pass has a participation flag too. It should never be selected just because it is solo.
-enum class Track { Milestones, Leaderboard, Pass, PassEvent, Progression, Unknown };
+enum class Track { Milestones, Leaderboard, Pass, PassEvent, Progression, Meta, Objective, Unknown };
 
 inline constexpr float kFollowWidth = 94, kFollowInset = 4;
 
@@ -44,6 +44,10 @@ inline Track EventTrack(int32_t category)
     case 6:  // BattlePassEvent
     case 26: // PlcBpEvent
       return Track::PassEvent;
+    case 20: // MetaEventCategory
+      return Track::Meta;
+    case 21: // MetaEventObjective
+      return Track::Objective;
     case 27: // ProgressionReward
       return Track::Progression;
     default:
@@ -54,6 +58,11 @@ inline Track EventTrack(int32_t category)
 // Only these categories route to the individual tournament details screen.
 inline bool DetailsCategory(int32_t category)
 { return category == 0 || EventTrack(category) == Track::PassEvent; }
+
+// A tab can already be selected while the previous carousel is still bound.
+// Standalone objectives are never picks. Only their parent can supply its unlocked categories.
+constexpr bool MatchesEventTab(Track track, bool boldly_go)
+{ return track != Track::Objective && (track == Track::Meta) == boldly_go; }
 
 // Season Passes mixes ordinary milestones and pass tasks with the reward tracks themselves.
 inline bool SeasonTask(Track track)
@@ -66,6 +75,10 @@ inline std::string_view TrackLabel(Track track, bool solo)
       return "PASS";
     case Track::PassEvent:
       return "BP";
+    case Track::Meta:
+      return "META";
+    case Track::Objective:
+      return "GOAL";
     case Track::Progression:
       return "TRACK";
     case Track::Leaderboard:
@@ -76,6 +89,10 @@ inline std::string_view TrackLabel(Track track, bool solo)
       return "—";
   }
 }
+
+// Only expose goals from an unlocked day of their own Boldly Go event.
+constexpr bool AvailableObjective(uint32_t day, int32_t unlocked)
+{ return day > 0 && unlocked > 0 && day <= static_cast<uint32_t>(unlocked); }
 
 inline std::string_view DisplayTitle(std::string_view title, std::string_view type)
 {
@@ -525,7 +542,11 @@ struct HudRow : MapRow {
   }
 
   bool HasEvent() const
-  { return start > 0 && end > start && !id.empty() && !id.starts_with("daily:") && type != "DAILY"; }
+  {
+    // A category is a collection of objectives with no native tournament or scoring tooltip of its own.
+    return start > 0 && end > start && !id.empty() && !id.starts_with("daily:") && type != "DAILY"
+           && !id.starts_with("meta:") && type != "GOAL";
+  }
 
   bool IsDaily() const
   { return start > 0 && end > start && type == "DAILY" && id.starts_with("daily:") && id.size() > 6; }
@@ -809,6 +830,7 @@ struct Item {
   {
     return id == other.id && start == other.start && solo == other.solo && track == other.track
            && details_id == other.details_id
+           && (track != Track::Objective || (end == other.end && standing.total == other.standing.total))
            && (track != Track::Leaderboard || (end == other.end && Label() == other.Label()));
   }
 

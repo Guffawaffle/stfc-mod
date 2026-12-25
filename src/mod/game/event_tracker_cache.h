@@ -62,6 +62,71 @@ struct AllianceGamesManager : MonoSingleton<AllianceGamesManager> {
   }
 };
 
+struct MetaEventCategory : TournamentGroup {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventCategory">;
+};
+
+struct MetaLocale : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventLocaleSettings">;
+};
+
+// Match MetaEventSectionTabContext.RegenerateTabContext. It supplies day, section and event ConfigId.
+// Borrow the settings for one pass only. Never edit the tab's shared template.
+inline LocaleTextContext* SectionTemplate()
+{
+  for (auto* value : il2cpp::Items(unity::FindObjectsOfTypeAll<MetaLocale>()))
+    if (unity::Alive(value))
+      if (auto* locale = value->Get<"SectionTabLocale", LocaleTextContext*>())
+        return locale;
+  return nullptr;
+}
+
+inline std::string SectionTitle(LocaleTextContext* locale, EventModel* event, int32_t day, int32_t section)
+{
+  auto* id     = locale && event ? event->Get<"ConfigId", Il2CppString*>() : nullptr;
+  auto* object = il2cpp::ObjectClass();
+  auto* args   = id && object ? il2cpp::Array<Il2CppObject*>::New(object, 3) : nullptr;
+  if (!args)
+    return {};
+  auto* day_value     = il2cpp::Box(day);
+  auto* section_value = il2cpp::Box(section);
+  if (!day_value || !section_value)
+    return {};
+  args->Set(0, day_value);
+  args->Set(1, section_value);
+  args->Set(2, &id->object);
+  return EventTrackerText(EventLocaleCopy(locale, args), id);
+}
+
+struct MetaContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventContext">;
+};
+
+struct MetaList : Widget<MetaContext> {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "ObjectiveListWidget">;
+
+  EventModel* FirstObjective()
+  {
+    auto* list  = Field<"_activeObjectives", TournamentGroup::Events*>();
+    auto* first = list && list->Count() > 0 ? (*list)[0] : nullptr;
+    return first ? first->As<EventModel>() : nullptr;
+  }
+};
+
+struct MetaTabContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventTabContext">;
+};
+
+struct MetaTab : Widget<MetaTabContext> {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents.Controllers", "MetaEventTabWidget">;
+  il2cpp::Object* Label()
+  {
+    auto* button = Field<"_tabButton", GenericButtonWidget*>();
+    auto* text   = unity::Alive(button) ? button->mainText() : nullptr;
+    return unity::Alive(text) ? text->Target() : nullptr;
+  }
+};
+
 enum class Lookup { Details, Scoring, Daily };
 
 // Borrow the managers and their models only for this restore pass or click on the game thread.
@@ -89,6 +154,22 @@ struct Cache {
     ITournament* result = nullptr;
     const auto   found  = manager->TryCall<"TryGetTournament", bool(int64_t, ITournament*&)>(id, result);
     return found && found.value && result ? result->As<EventModel>() : nullptr;
+  }
+
+  // The parent's objective list is scoped to one event, unlike the manager's list of all objectives.
+  MetaEventCategory* MetaEvent(EventModel* parent)
+  {
+    if (!manager || !parent)
+      return nullptr;
+    const auto id = parent->TryEventId();
+    if (!id || !id.value)
+      return nullptr;
+    MetaEventCategory* group = nullptr;
+    const auto found = manager->TryCall<"TryGetMetaEventById", bool(int64_t, MetaEventCategory*&)>(id.value, group);
+    if (!found || !found.value || !group || !group->Is<MetaEventCategory>())
+      return nullptr;
+    const auto key = group->TryCall<"get_EventId", int64_t()>();
+    return key && key.value == id.value ? group : nullptr;
   }
 
   // Prefer the displayed native ID. ConfigId may be shared with an older round.

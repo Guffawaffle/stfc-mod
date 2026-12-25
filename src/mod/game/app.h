@@ -113,6 +113,7 @@ enum class SectionID : int32_t {
   Interstitial                             = 769047372,
   Consumables                              = 805312080,
   ShipConstruction_Details                 = 883531056,
+  MetaEvent                                = 910722933,
   Achievement_List_Events                  = 960162474,
   Missions_AwayTeamsList                   = 963848782,
   Shop_Refining_Showcase                   = 985768825,
