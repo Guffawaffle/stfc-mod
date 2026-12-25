@@ -524,6 +524,7 @@ void ReadSyncTargets(Reader& reader, Config::Sync& sync, const SyncConfig& defau
         effective.insert("paused", true);
       effective_targets.insert_or_assign(name.str(), std::move(effective));
       spdlog::debug("config {} = configured, verify_ssl {}", section, target.verify_ssl);
+      sync.target_lines.emplace(name.str(), values->get("url")->source().begin.line);
       (paused ? sync.paused : sync.targets).emplace(name.str(), std::move(target));
     }
 
@@ -540,6 +541,7 @@ void ReadSyncTargets(Reader& reader, Config::Sync& sync, const SyncConfig& defau
       for (const auto& option : SyncOptions)
         target.*option.option = local[option.key].value_exact<bool>().value_or(target.*option.option);
       sync.legacy_default = true;
+      sync.target_lines.emplace("default", reader.Node("sync", "url").node()->source().begin.line);
       (paused ? sync.paused : sync.targets).emplace("default", target);
       toml::table effective{
           {"url", target.url}, {"token", target.token}, {"proxy", target.proxy}, {"verify_ssl", target.verify_ssl}};
@@ -932,6 +934,22 @@ void Config::PublishAccountTargets(const std::map<std::string, SyncTargetConfig>
 {
   auto combined          = WithAccountTargets(Get().sync_, targets);
   active_account_targets = targets;
+  std::atomic_store_explicit(&sync_config, std::move(combined), std::memory_order_release);
+}
+
+void Config::PublishFileDestinations(Sync saved)
+{
+  // A full settings reload can be deferred or fail. The validated file change
+  // must take effect independently and survive the next local export edit.
+  auto& config         = Get();
+  auto  next           = std::make_shared<Sync>(*config.sync_);
+  next->targets        = std::move(saved.targets);
+  next->paused         = std::move(saved.paused);
+  next->legacy_default = saved.legacy_default;
+  next->target_lines   = std::move(saved.target_lines);
+  next->options        = std::move(saved.options);
+  auto combined        = WithAccountTargets(next, active_account_targets);
+  config.sync_         = std::move(next);
   std::atomic_store_explicit(&sync_config, std::move(combined), std::memory_order_release);
 }
 

@@ -539,11 +539,14 @@ public:
     // Paused file entries stay editable without starting delivery or contributing categories.
     std::map<std::string, SyncTargetConfig> paused;
     bool                                    legacy_default = false;
+    std::map<std::string, uint32_t>         target_lines;
     static Sync                             ReadDestinations(const toml::table& file);
   };
 
   // Game-thread edits publish a new snapshot without mutating a worker's view of [sync].
   static bool SetLocalExport(Sync::Local value);
+  // Apply just the settings-file destinations after a successful preserving write.
+  static void PublishFileDestinations(Sync saved);
   // Game thread only. Leave the parsed file snapshot and generated runtime vars untouched.
   static void PublishAccountTargets(const std::map<std::string, SyncTargetConfig>& targets);
 

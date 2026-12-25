@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -387,6 +388,32 @@ private:
   std::array<Cursor, static_cast<size_t>(Stream::kCount)> cursors_;
 };
 
+// Protected by SharedState::mutex. Dormant destinations retain their history across
+// writes and launches. Delivery::AdoptAcked checks the recipient fingerprint on resume.
+struct InactiveAcks {
+  std::set<std::string> paused, removed;
+  AckedByTarget         parked;
+  void                  Follow(const Config::Sync& config)
+  {
+    for (const auto& name : paused)
+      if (!config.paused.contains(name) && !config.targets.contains(name))
+        removed.insert(name);
+    paused.clear();
+    for (const auto& [name, target] : config.paused)
+      paused.insert(name);
+  }
+  void Retire(const std::string& name, Delivery& delivery)
+  {
+    if (delivery.Config().account_generation || paused.contains(name)) {
+      if (delivery.AckedAdopted() && delivery.TakeAckedDirty())
+        parked.insert_or_assign(name, delivery.Acked());
+    } else
+      removed.insert(name);
+    delivery.Retire();
+  }
+  bool Retain(const std::string& name) const
+  { return (name.starts_with("@account/") || paused.contains(name)) && !removed.contains(name); }
+};
 struct DiagnosticObservation {
   std::shared_ptr<const DiagnosticPayload> payload;
   uint64_t                                 generation, revision;
@@ -450,6 +477,13 @@ inline bool AccountCurrent(const SyncTargetConfig& target, const SharedState& st
 {
   return AccountMatches(target, state.generation.load(), state.confirmed_account.load())
          && (!target.account_generation || state.health.Allows(target.account_generation));
+}
+
+// Check under the state lock after preparing the request body, including file targets.
+inline bool CurrentForPost(const Destination& destination, uint64_t revision, const SharedState& state) noexcept
+{
+  return !destination.unavailable && destination.delivery.Revision() == revision
+         && AccountCurrent(destination.delivery.Config(), state);
 }
 
 // --- Entry points between the files ---

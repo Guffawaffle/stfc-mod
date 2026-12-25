@@ -587,15 +587,13 @@ namespace
   // Known limits, all of which only ever cost a replay: two game processes in one folder overwrite each other's
   // record, the file is renamed into place without a flush to disk, and acknowledgements from the last second or two
   // before the game exits are not written.
-  struct BattleAckFile {
+  struct BattleAckFile : InactiveAcks {
     std::mutex            io;
     bool                  loaded  = false;
     bool                  failing = false;
     bool                  retry   = false;
-    std::set<std::string> removed;
     bool                  read_only = false;
     AckedByTarget         stored;
-    AckedByTarget         parked; // Protected by state.mutex. Never perform I/O on a login.
     Clock::time_point     saved_at{};
     std::chrono::seconds  wait{1};
   };
@@ -751,7 +749,7 @@ static void FlushBattleAcks()
         file.stored.insert_or_assign(name, acks);
       file.parked.clear();
       for (const auto& [name, acks] : file.stored)
-        if (name.starts_with("@account/") && !state.targets.contains(name) && !file.removed.contains(name))
+        if (file.Retain(name) && !state.targets.contains(name))
           snapshot.emplace(name, acks);
       for (const auto& [name, target] : state.targets) {
         auto& delivery = target->delivery;
@@ -832,25 +830,18 @@ void FollowSettings()
   FollowLocalExport(config->local);
   if (applied == config)
     return;
-  if (!config->targets.empty())
+  if (!config->targets.empty() || !config->paused.empty())
     StartBattleAckWriter();
   auto& state   = State();
   bool  requeue = false;
   {
     std::scoped_lock lock(state.mutex);
+    AckFile().Follow(*config);
     // Dropping the registry's reference ends the target's thread after its current request (see UploadTarget).
     std::erase_if(state.targets, [&](const auto& entry) {
       if (config->targets.contains(entry.first))
         return false;
-      // Switching accounts or pausing a route must retain the other account's history.
-      auto& delivery = entry.second->delivery;
-      if (delivery.Config().account_generation) {
-        if (delivery.AckedAdopted() && delivery.TakeAckedDirty()) {
-          AckFile().parked.insert_or_assign(entry.first, delivery.Acked());
-        }
-      } else
-        AckFile().removed.insert(entry.first);
-      delivery.Retire();
+      AckFile().Retire(entry.first, entry.second->delivery);
       return true;
     });
     for (const auto& [name, options] : config->targets) {

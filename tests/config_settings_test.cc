@@ -2,6 +2,7 @@
 #include "config.h"
 #include "config_filters.h"
 #include "config_number.h"
+#include "config_save.h"
 #include "config_save_fixture.h"
 #include "features/features.h"
 #include "features/fleet_notification_settings.h"
@@ -3153,8 +3154,18 @@ int main()
     CloseTextEntry();
     auto pause             = edit_data;
     pause.row.paused       = true;
-    const auto paused_text = sync_settings::PrepareFileEdit(file_text, *snapshot, pause);
-    reload(paused_text);
+    Config::Sync parsed_file;
+    const auto   paused_text   = sync_settings::PrepareFileEdit(file_text, *snapshot, pause, &parsed_file);
+    const auto   settings_path = directory.Root() / config_name;
+    const auto   before_write  = ReadConfigText(settings_path);
+    Check(ReplaceConfigText(settings_path, paused_text, before_write), "persist a confirmed file edit");
+    Config::PublishFileDestinations(std::move(parsed_file));
+    Check(Config::Sync::Get()->targets.empty() && Config::Sync::Get()->local.account,
+          "apply pause without requiring full reload");
+    Check(!ReplaceConfigText(settings_path, file_text, before_write), "stale writer cannot revert the pause");
+    Check(Config::SetLocalExport(Config::Sync::Get()->local) && Config::Sync::Get()->targets.empty(),
+          "local edits cannot undo a saved pause");
+    Check(Config::Reload(), "reload paused settings");
     Check(web->Read(0).value.contains("Paused") && page->summary() == "Local export on"
               && Config::Sync::Get()->targets.empty(),
           "paused targets stay visible but stop delivery");
@@ -3171,6 +3182,30 @@ int main()
     const auto cleared = sync_settings::PrepareFileEdit(resumed, *Config::Sync::Get(), *editor->sync->file_change);
     Check(!cleared.contains("fake-file-token") && Config::Sync::ReadDestinations(toml::parse(cleared)).targets.empty(),
           "remove disables the chosen file destination");
+    CloseTextEntry();
+    const std::string custom = "[sync.targets.z]\nurl='https://second.example/"
+                               "private'\ntoken='fake-two'\nprofile=true\n[sync.targets.a]\nurl='https://first.example/"
+                               "private'\ntoken='fake-one'\nprofile=true\n";
+    reload(custom);
+    web->invoke(0);
+    SyncEditor first_custom(*editor->sync);
+    Check(first_custom.Control(0).label.contains("first.example") && first_custom.Scope().contains("line 6")
+              && first_custom.Control(1).label.contains("second.example"),
+          "custom recipients are identifiable and key-ordered");
+    first_custom.Footer(true);
+    first_custom.Click(SyncEditor::power, paste);
+    first_custom.Footer(true);
+    Check(first_custom.Footer(true) == Step::Commit, "confirm shared pause");
+    auto custom_paused = sync_settings::PrepareFileEdit(custom, *Config::Sync::Get(), *editor->sync->file_change);
+    CloseTextEntry();
+    reload(custom_paused);
+    web->invoke(0);
+    SyncEditor reopened(*editor->sync);
+    reopened.Click(SyncEditor::remove, paste);
+    Check(reopened.Control(0).label.empty() && reopened.Preview().contains("first.example")
+              && !reopened.Preview().contains("private") && !reopened.Preview().contains("fake-")
+              && reopened.Summary().contains("Paused"),
+          "pause keeps the same recipient first and removal identifies only the host");
     CloseTextEntry();
     const std::string legacy = "[sync]\nurl='https://spocks.club/sync/ingress/"
                                "'\ntoken='legacy-placeholder'\nprofile=true\n[sync.targets.other]\nurl='https://"

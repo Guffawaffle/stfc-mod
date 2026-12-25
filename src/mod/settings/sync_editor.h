@@ -46,13 +46,14 @@ struct Editor {
   { return Shared() || !Account().target.token.empty(); }
   std::string Name(size_t i) const
   {
-    if (i < draft.files.size())
-      return std::string(draft.files[i].name);
-    const auto& r    = draft.rows.at(i - draft.files.size());
-    auto        name = Service(r.target.url);
-    if (name != "Custom service")
-      return std::string(name);
-    auto host = Host(r);
+    const auto& host_name = [&](size_t at) {
+      if (at < draft.files.size())
+        return draft.files[at].name;
+      const auto& r       = draft.rows.at(at - draft.files.size());
+      auto        service = Service(r.target.url);
+      return service == "Custom service" ? Host(r) : std::string(service);
+    };
+    auto host = host_name(i);
     if (host.size() > 25)
       host = host.substr(0, 10) + "…" + host.substr(host.size() - 12);
     return host;
@@ -80,7 +81,8 @@ struct Editor {
   std::string Scope() const
   {
     if (Shared())
-      return "TOML · All accounts using this file";
+      return File().line ? "TOML line " + std::to_string(File().line) + " · All accounts"
+                         : "TOML · All accounts using this file";
     return draft.named_profile ? "This account · Launcher profile" : "This account only";
   }
   std::string Summary() const
@@ -101,8 +103,8 @@ struct Editor {
     if (!Size())
       return "Add a service to choose the data it receives. Local export works separately.";
     std::string out = std::to_string(index + 1) + ". " + Name(index);
-    if (!Shared() && Service(Account().target.url) == "Custom service") {
-      auto host = Host(Account());
+    if (Shared() || Service(Account().target.url) == "Custom service") {
+      auto host = Shared() ? File().name : Host(Account());
       if (host.size() > 25 && Confirming()) {
         out.clear();
         for (size_t n = 0; n < host.size(); n += 24)

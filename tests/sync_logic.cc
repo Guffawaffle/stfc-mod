@@ -1796,6 +1796,39 @@ void AckedFile()
   bool        newer = false;
   Check(LoadAcked(file, problem, newer).empty() && problem.empty(), "a missing file is empty without a problem");
 
+  // Exercise the same inactive-history owner used by FollowSettings and FlushBattleAcks.
+  Destination destination;
+  auto&       delivery = destination.delivery;
+  delivery.Configure(Options());
+  delivery.AdoptAcked({});
+  StoreBattle(701);
+  Check(SendBattles(delivery) == Ids{701}, "journal sent once before pause");
+  Config::Sync config;
+  config.paused.emplace("site", delivery.Config());
+  InactiveAcks dormant;
+  dormant.Follow(config);
+  const auto  request = delivery.Revision();
+  SharedState state;
+  Check(CurrentForPost(destination, request, state), "live file target can send");
+  dormant.Retire("site", delivery);
+  Check(!CurrentForPost(destination, request, state), "paused file target cannot post a prepared body");
+  Check(dormant.Retain("site") && dormant.parked.at("site").Contains(701), "pause parks dirty journal receipts");
+  Check(SaveAcked(file, dormant.parked, problem), "paused journal history persists");
+  InactiveAcks restarted;
+  restarted.Follow(config);
+  const auto restored = LoadAcked(file, problem, newer);
+  Check(restarted.Retain("site") && restored.contains("site"),
+        "keep acknowledgements across another flush while paused");
+  for (const auto* records : {&std::as_const(dormant.parked), &restored}) {
+    auto resumed = Target();
+    resumed.AdoptAcked(records->at("site"));
+    StoreBattle(702);
+    Check(SendBattles(resumed) == Ids{702}, "resume skips the acknowledged battle and delivers the new one");
+  }
+  config.paused.clear();
+  restarted.Follow(config);
+  Check(!restarted.Retain("site") && restarted.removed.contains("site"), "removing a paused target drops its history");
+
   AckedByTarget saved;
   saved["site"].Restore("00000000000000ff", {7, 8, 18446744073709551615ull});
   saved["other"].Restore("0123456789abcdef", {1});

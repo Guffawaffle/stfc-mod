@@ -8,7 +8,8 @@ namespace sync_settings
 {
 // One confirmed destination per replacement. Reparse with the same inheritance,
 // aliases and default precedence as the game. Never write tokens from the UI.
-inline std::string PrepareFileEdit(std::string text, const Config::Sync& loaded, const FileChange& change)
+inline std::string PrepareFileEdit(std::string text, const Config::Sync& loaded, const FileChange& change,
+                                   Config::Sync* result = nullptr)
 {
   using Path   = stfc::toml_edit::Path;
   auto require = [](bool ok) {
@@ -30,7 +31,7 @@ inline std::string PrepareFileEdit(std::string text, const Config::Sync& loaded,
   const bool legacy = *key == "default" && current.legacy_default;
   auto&      source = current.paused.contains(*key) ? current.paused : current.targets;
   auto       target = source.at(*key);
-  require(change.row.name == Service(target.url));
+  require(change.row.name == FileName(target.url));
   const bool paused = current.paused.contains(*key);
   source.erase(*key);
   Path section = legacy ? Path{"sync", "legacy"} : Path{"sync", "targets", *key};
@@ -57,8 +58,10 @@ inline std::string PrepareFileEdit(std::string text, const Config::Sync& loaded,
     (change.row.paused ? current.paused : current.targets).emplace(*key, std::move(target));
   }
   // Removing an explicit default must never silently activate a shadowed legacy credential.
-  const auto after = Config::Sync::ReadDestinations(stfc::toml_edit::Parse(text));
+  auto after = Config::Sync::ReadDestinations(stfc::toml_edit::Parse(text));
   require(after.targets == current.targets && after.paused == current.paused);
+  if (result)
+    *result = std::move(after);
   return text;
 }
 } // namespace sync_settings

@@ -127,18 +127,27 @@ inline std::string_view                          Service(std::string_view url)
 // A file row carries a service label and category flags only. The native editor
 // never receives the file's credential, arbitrary URL, target name or proxy.
 struct FileRow {
-  std::string_view name;
+  std::string      name;
   bool             paused;
   SyncConfig       data;
+  uint32_t         line                             = 0;
   bool             operator==(const FileRow&) const = default;
 };
 template <typename F> void VisitFile(const Config::Sync& sync, F visit)
 {
-  for (auto& [k, t] : sync.targets)
-    if (!t.account_generation)
-      visit(k, t, false);
-  for (auto& [k, t] : sync.paused)
-    visit(k, t, true);
+  // Merge by target key so a pause never reorders destinations.
+  auto paused = sync.paused.begin();
+  for (const auto& [k, t] : sync.targets) {
+    if (t.account_generation)
+      continue;
+    while (paused != sync.paused.end() && paused->first < k) {
+      visit(paused->first, paused->second, true);
+      ++paused;
+    }
+    visit(k, t, false);
+  }
+  for (; paused != sync.paused.end(); ++paused)
+    visit(paused->first, paused->second, true);
 }
 inline bool MatchesFile(const Config::Sync& sync, const Route& route)
 {
@@ -150,11 +159,21 @@ inline bool MatchesFile(const Config::Sync& sync, const Route& route)
   });
   return duplicate;
 }
+inline std::string FileName(std::string_view url)
+{
+  auto service = Service(url);
+  if (service != "Custom service" || !ValidUrl(url))
+    return std::string(service);
+  url.remove_prefix(8);
+  return std::string(url.substr(0, url.find('/')));
+}
 inline auto FileRows(const Config::Sync& sync)
 {
   std::vector<FileRow> rows;
-  VisitFile(sync, [&](const auto&, const auto& t, bool paused) {
-    auto& row = rows.emplace_back(FileRow{Service(t.url), paused, {}});
+  VisitFile(sync, [&](const auto& key, const auto& t, bool paused) {
+    auto& row = rows.emplace_back(FileRow{FileName(t.url), paused, {}});
+    if (auto line = sync.target_lines.find(key); line != sync.target_lines.end())
+      row.line = line->second;
     for (auto& opt : SyncOptions)
       row.data.*opt.option = t.*opt.option;
   });

@@ -129,9 +129,9 @@ void UploadTarget(std::weak_ptr<Destination> target, std::string name)
           if (!OrdinarySessionOpen(upload->generation))
             continue;
         }
-        if (config.account_generation) {
+        {
           std::scoped_lock current_lock(state.mutex);
-          if (!AccountCurrent(config, state) || delivery.Revision() != revision || destination->unavailable)
+          if (!CurrentForPost(*destination, revision, state))
             continue;
         }
         // Authorizing an attempt cannot retract HTTP already issued if its

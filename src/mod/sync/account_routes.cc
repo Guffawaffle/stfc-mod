@@ -17,7 +17,9 @@ namespace
     Scope                               scope;
     Routes                              saved;
     uint64_t                            generation = 0, revision = 0, job_generation = 0;
-    bool ready = false, saving = false, failed = false, saving_file = false, reload_failed = false;
+    bool                                ready = false, saving = false, failed = false, saving_file = false;
+    std::shared_ptr<Config::Sync>       saved_file;
+    uint64_t                            saving_activation = 0;
     std::future<Routes>                 work;
     std::shared_ptr<const Config::Sync> published;
   };
@@ -73,7 +75,7 @@ bool Follow()
   bool       refresh    = c.generation != generation;
   if (refresh) {
     c.generation = generation;
-    c.ready = c.failed = c.reload_failed = false;
+    c.ready = c.failed = false;
     c.saved.clear();
     c.scope = {};
     ++c.revision;
@@ -82,8 +84,9 @@ bool Follow()
   if (c.work.valid() && c.work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     try {
       auto loaded = c.work.get();
-      if (c.saving_file)
-        c.reload_failed = !Config::Reload();
+      // A newer successful full activation takes precedence over a late worker result.
+      if (c.saving_file && c.saving_activation == Config::ActivationGeneration())
+        Config::PublishFileDestinations(std::move(*c.saved_file));
       if (c.job_generation == generation) {
         c.saved  = std::move(loaded);
         c.ready  = true;
@@ -100,6 +103,7 @@ bool Follow()
           spdlog::warn("[Sync] Protected destinations unavailable. Check storage permissions and restart.");
       }
     }
+    c.saved_file.reset();
     c.saving = c.saving_file = false;
     refresh  = true;
   }
@@ -117,7 +121,6 @@ bool Follow()
   if (c.published != Config::Sync::Get()) {
     if (c.published) {
       ++c.revision;
-      c.reload_failed = false;
       refresh         = true;
     }
     Publish(c);
@@ -135,8 +138,6 @@ Status Current()
     return {c.saving ? "Saving destinations…" : "Loading destinations…"};
   if (!c.ready)
     return {c.failed ? "Storage unavailable · restart" : "Waiting for account"};
-  if (c.reload_failed)
-    return {"Saved · reload settings to apply"};
   if (c.failed)
     return {"Save failed · check settings and retry", true};
   return {DestinationSummary(*Config::Sync::Get(), c.saved), true};
@@ -173,14 +174,17 @@ bool Apply(const Draft& draft)
     if (draft.original != draft.rows || draft.files != FileRows(*c.published))
       return false;
     auto path = std::filesystem::absolute(File::Path(File::Config())).lexically_normal();
-    c.work    = mod_tasks::RunBackground(
-        [path, snapshot = c.published, change = *draft.file_change, rows = c.saved, g = c.generation] {
+    c.saving_activation = Config::ActivationGeneration();
+    auto result         = std::make_shared<Config::Sync>();
+    c.work              = mod_tasks::RunBackground(
+        [path, result, snapshot = c.published, change = *draft.file_change, rows = c.saved, g = c.generation] {
           auto original = ReadConfigText(path);
-          auto desired  = PrepareFileEdit(original, *snapshot, change);
+          auto desired  = PrepareFileEdit(original, *snapshot, change, result.get());
           if (Verified() != g || Config::Sync::Get() != snapshot || !ReplaceConfigText(path, desired, original))
             throw std::runtime_error("Sync destination changed");
           return rows;
         });
+    c.saved_file  = std::move(result);
     c.saving_file = c.saving = true;
     return true;
   }
