@@ -872,6 +872,20 @@ std::unique_ptr<Config> Config::Parse(const toml::table& file, toml::table& effe
 std::shared_ptr<const Config::Sync> Config::Sync::Get()
 { return std::atomic_load_explicit(&sync_config, std::memory_order_acquire); }
 
+bool Config::SetLocalExport(Sync::Local value)
+{
+  auto&       config  = Get();
+  const auto& current = config.sync_;
+  if (!current->local_folder_valid || (!current->local_limit_valid && value.battlelogs) || value.battle_limit < 1
+      || value.battle_limit > 10000)
+    return false;
+  auto next    = std::make_shared<Sync>(*current);
+  next->local  = std::move(value);
+  config.sync_ = std::move(next);
+  std::atomic_store_explicit(&sync_config, config.sync_, std::memory_order_release);
+  return true;
+}
+
 void Config::Activate(std::unique_ptr<Config> next)
 {
   // Prepare only an accepted candidate. Parsing, effective-vars inspection and settings inventories perform no I/O.
@@ -1379,7 +1393,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
       sync->local.battle_limit = static_cast<int>(*count);
     else {
       spdlog::warn("Invalid local_export.battle_limit. Local battle export requires an integer from 1 to 10000.");
-      sync->local.battlelogs = false;
+      sync->local_limit_valid = false;
+      sync->local.battlelogs  = false;
       r.Record("local_export", "battlelogs", false);
     }
   }
@@ -1389,7 +1404,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   if ((selection && !selection.is_string()) || folder.contains('\0')
       || (sync->local.folder.has_root_path() && !sync->local.folder.is_absolute())) {
     spdlog::warn("Invalid local_export.folder. Local export disabled until the folder is corrected.");
-    sync->local = {};
+    sync->local_folder_valid = false;
+    sync->local              = {};
     for (auto key : {"battlelogs", "account", "chests"})
       r.Record("local_export", key, false);
   }

@@ -227,6 +227,12 @@ bool RegisterFrameCallback(ScreenManagerUpdateCallback callback, const char*) no
   image_poll = callback;
   return true;
 }
+std::promise<std::string> export_folder_picked;
+std::future<std::string> OpenExportFolderPicker()
+{
+  export_folder_picked = {};
+  return export_folder_picked.get_future();
+}
 std::future<std::string> OpenImageFilePicker()
 {
   ++picker_opens;
@@ -2982,6 +2988,80 @@ int main()
     reload_logo(initial);
     Check(restart_number->Observe().state.value == initial && !restart_number->restart_pending(),
           "an authoritative external return to startup retires the future restart request");
+  }
+  {
+    const auto page    = std::ranges::find(catalog.RegisteredPages(), "community_mod.sync", &PageCatalog::Page::id);
+    auto*      account = Find<BooleanSetting>(catalog, "local_export.account");
+    auto*      battles = Find<BooleanSetting>(catalog, "local_export.battlelogs");
+    auto*      chests  = Find<BooleanSetting>(catalog, "local_export.chests");
+    auto*      limit   = Exact("local_export.battle_limit");
+    auto*      folder  = Exact("local_export.folder");
+    Check(page != catalog.RegisteredPages().end() && page->parent == "community_mod.settings" && page->label == "Sync"
+              && account && battles && chests && limit && folder,
+          "Sync is a root category with all five local settings");
+    Check(!folder->Read(0).actionable() && !account->Observe().state.known(), "Sync requires installed hooks");
+    Enable("Sync");
+    features.back().frame_ready = false;
+    Check(!battles->Observe().state.known() && !limit->Read(0).actionable(), "Sync also needs frame delivery");
+    features.back().frame_ready = true;
+    frame_delivery = admit_image_poll = true;
+    const auto reload                 = [](std::string_view contents) {
+      std::ofstream(directory.Root() / config_name) << contents;
+      Check(Config::Reload(), "load local export fixture");
+    };
+    reload("[sync]\nresolver_cache_ttl = 413\n[local_export]\n");
+    const auto original = Config::Sync::Get();
+    Check(!original->local.account && !original->local.battlelogs && !original->local.chests
+              && original->local.battle_limit == 300 && folder->Read(0).value.starts_with("Default")
+              && chests->Observe().state.reason == UnavailableReason::ParentOff,
+          "exports start off and chests need journals");
+    Check(account->SetFromUser(true, account->Observe()).outcome == Outcome::AppliedVerified
+              && battles->SetFromUser(true, battles->Observe()).outcome == Outcome::AppliedVerified
+              && chests->SetFromUser(true, chests->Observe()).outcome == Outcome::AppliedVerified
+              && std::get<bool>(saved.at("local_export.account")) && std::get<bool>(saved.at("local_export.battlelogs"))
+              && std::get<bool>(saved.at("local_export.chests")),
+          "persist independent opt-ins using the real TOML keys");
+    const auto edit = limit->make_text_entry();
+    Check(edit && !edit->validate("0").empty() && !edit->validate("10001").empty() && !edit->commit("1.5")
+              && edit->commit("10000") && std::get<int64_t>(saved.at("local_export.battle_limit")) == 10000,
+          "exact battle retention bounds");
+    const auto updated = Config::Sync::Get();
+    Check(!original->local.account && original->local.battle_limit == 300 && updated->local.account
+              && updated->local.battlelogs && updated->local.chests && updated->local.battle_limit == 10000
+              && updated->resolver_cache_ttl == 413,
+          "new immutable snapshot keeps remote sync and old readers intact");
+    const auto selected = (directory.Root() / "Private exports").string();
+    folder->invoke(0);
+    Check(!folder->Read(0).actionable(), "only one picker at a time");
+    export_folder_picked.set_value(selected);
+    image_poll();
+    Check(Config::Sync::Get()->local.folder == File::FromUtf8(selected)
+              && std::get<std::string>(saved.at("local_export.folder")) == selected,
+          "chosen folder applies live");
+    folder->invoke(0);
+    export_folder_picked.set_value("");
+    image_poll();
+    Check(Config::Sync::Get()->local.folder == File::FromUtf8(selected), "cancel preserves chosen folder");
+    folder->invoke(0);
+    folder->reset();
+    export_folder_picked.set_value(selected);
+    image_poll();
+    Check(Config::Sync::Get()->local.Directory(directory.Root()) == directory.Root() / "exports"
+              && std::get<std::string>(saved.at("local_export.folder")).empty(),
+          "reset defeats late picker completion");
+    folder->invoke(0);
+    reload("[local_export]\nfolder = 'Profile exports'\n");
+    export_folder_picked.set_value(selected);
+    image_poll();
+    Check(Config::Sync::Get()->local.folder == "Profile exports", "reload defeats stale native folder selection");
+    reload("[local_export]\nbattlelogs = true\nbattle_limit = 0\n");
+    Check(!battles->Observe().state.known() && account->Observe().state.known()
+              && !Config::Sync::Get()->local.battlelogs,
+          "invalid limit cannot resume trimming with the default");
+    reload("[local_export]\nfolder = 42\naccount = true\n");
+    Check(!account->Observe().state.known() && !folder->Read(0).actionable() && !Config::Sync::Get()->local.account,
+          "invalid destination cannot silently fall back to exports");
+    features.pop_back();
   }
   std::cout << "Production configuration catalog ownership, range, restart and persistence checks passed\n";
 }

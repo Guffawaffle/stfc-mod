@@ -231,8 +231,13 @@ Transitions can reuse the artwork or use a black background with logos.
 
 ## Local export
 
-Use `[local_export]` in your settings TOML to give a local reader access to battle journals and account progress.
-All three export switches default to `false`. They use the existing `syncpatches` hooks and need no web sync target or token.
+Open **Settings → Mod Settings → Sync** on Windows or Mac. Local export starts off and needs no web sync target or token.
+
+1. Keep **Export folder** at its default, `exports` beside your active settings file, or use **Choose folder** to select a private location. **Use default** restores the original location. **Local export → Details** shows the full path.
+2. Turn on **Export account progress** for `account.json`, **Save battle journals** for the `battles` folder, or both. **Include observed chests** needs battle journals. Turn on **Save changes to TOML** to keep your choices after closing the game.
+3. After login, point your reader at the subfolder for your profile and account. **Battle journals per account** starts at 300. Back up any journals you want to keep before lowering the limit.
+
+**Missing or unavailable controls?** Version 2.14.0 has file-only export. Use the TOML keys below if your build has no Sync page. Find your active file under **Mod Settings → Advanced & Configuration → Settings file → Details**. Check `syncpatches = true` under `[patches]` and restart the game after changing it. Check that the folder is writable. Correct an invalid `folder` or `battle_limit` in `[local_export]` before retrying.
 
 | Setting | Files |
 | --- | --- |

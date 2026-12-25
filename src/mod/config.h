@@ -520,6 +520,10 @@ public:
       bool operator==(const Local&) const = default;
     } local;
 
+    // Retain parse failures so live controls cannot reactivate an unsafe fallback.
+    bool local_folder_valid = true;
+    bool local_limit_valid  = true;
+
     // Workers keep this snapshot alive while reading; reloads publish a separate immutable copy.
     [[nodiscard]] static std::shared_ptr<const Sync> Get();
 
@@ -532,6 +536,9 @@ public:
     SyncConfig                              options;
     std::map<std::string, SyncTargetConfig> targets;
   };
+
+  // Game-thread edits publish a new snapshot without mutating a worker's view of [sync].
+  static bool SetLocalExport(Sync::Local value);
 
   // [config], named Game because Config is taken: overrides for the game's own server settings.
   struct Game {
