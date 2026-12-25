@@ -28,6 +28,20 @@ namespace
     static Controller c;
     return c;
   }
+  template <typename Write> bool StartSave(Controller& c, Write write)
+  {
+    auto token = runtime_config::BeginSyncSave();
+    if (!token)
+      return false;
+    c.work   = mod_tasks::RunBackground([token = std::move(token), write = std::move(write)]() mutable {
+      // The future can retain its callable during reload suspension. Release at worker
+      // completion (also on exceptions), independently of the next game-thread Follow.
+      auto pending = std::move(token);
+      return write();
+    });
+    c.saving = true;
+    return true;
+  }
   uint64_t Verified()
   {
     const auto& state = data_sync::State();
@@ -138,6 +152,8 @@ Status Current()
     return {c.saving ? "Saving destinations…" : "Loading destinations…"};
   if (!c.ready)
     return {c.failed ? "Storage unavailable · restart" : "Waiting for account"};
+  if (!runtime_config::ActiveQuitVote())
+    return {"Saving unavailable"};
   if (c.failed)
     return {"Save failed · check settings and retry", true};
   return {DestinationSummary(*Config::Sync::Get(), c.saved), true};
@@ -173,19 +189,20 @@ bool Apply(const Draft& draft)
   if (draft.file_change) {
     if (draft.original != draft.rows || draft.files != FileRows(*c.published))
       return false;
-    auto path = std::filesystem::absolute(File::Path(File::Config())).lexically_normal();
-    c.file_before       = c.published;
+    auto path           = std::filesystem::absolute(File::Path(File::Config())).lexically_normal();
     auto result         = std::make_shared<Config::Sync>();
-    c.work              = mod_tasks::RunBackground(
-        [path, result, snapshot = c.published, change = *draft.file_change, rows = c.saved, g = c.generation] {
-          auto original = ReadConfigText(path);
-          auto desired  = PrepareFileEdit(original, *snapshot, change, result.get());
-          if (Verified() != g || Config::Sync::Get() != snapshot || !ReplaceConfigText(path, desired, original))
-            throw std::runtime_error("Sync destination changed");
-          return rows;
-        });
+    auto write = [path, result, snapshot = c.published, change = *draft.file_change, rows = c.saved, g = c.generation] {
+      auto original = ReadConfigText(path);
+      auto desired  = PrepareFileEdit(original, *snapshot, change, result.get());
+      if (Verified() != g || Config::Sync::Get() != snapshot || !ReplaceConfigText(path, desired, original))
+        throw std::runtime_error("Sync destination changed");
+      return rows;
+    };
+    if (!StartSave(c, std::move(write)))
+      return false;
+    c.file_before = c.published;
     c.saved_file  = std::move(result);
-    c.saving_file = c.saving = true;
+    c.saving_file = true;
     return true;
   }
   if (std::ranges::any_of(draft.rows, [&](const Route& row) {
@@ -193,13 +210,11 @@ bool Apply(const Draft& draft)
                && std::ranges::find(draft.original, row) == draft.original.end();
       }))
     return false;
-  c.work   = mod_tasks::RunBackground([scope = c.scope, rows = draft.rows, expected = c.saved, g = c.generation] {
+  return StartSave(c, [scope = c.scope, rows = draft.rows, expected = c.saved, g = c.generation] {
     if (Verified() != g)
       throw std::runtime_error("Session changed");
     Save(scope, expected, rows);
     return rows;
   });
-  c.saving = true;
-  return true;
 }
 } // namespace sync_settings

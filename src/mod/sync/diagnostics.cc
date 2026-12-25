@@ -12,13 +12,13 @@ void PublishDiagnosticEvent(std::string_view stream, const nlohmann::json& event
   using namespace data_sync;
   SharedState* observed_state = nullptr;
   try {
-    if (!Config::Sync::Get()->options.diagnostics)
-      return;
     auto& state    = State();
     observed_state = &state;
     if (!state.diagnostics_ready.load(std::memory_order_acquire))
       return;
     const auto               generation = state.generation.load();
+    if (!Config::Sync::Get()->OptionsFor(generation).diagnostics)
+      return;
     static const std::string source_id  = NewUuid();
     auto                     body       = DiagnosticEnvelope(stream, event, source_id, VER_FILE_VERSION_STR);
     if (!body) {

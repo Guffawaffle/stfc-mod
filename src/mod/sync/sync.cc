@@ -73,6 +73,7 @@ namespace
       std::string       bytes;
       Processor         deferred;
       bool              live_bundles;
+      bool              consumed = false;
     };
     static constexpr size_t limit      = 16 * 1024 * 1024;
     uint64_t                generation = 0;
@@ -101,14 +102,6 @@ namespace
       complete = true;
       return true;
     }
-    std::vector<Entry> Take(uint64_t g)
-    {
-      if (!g || generation != g)
-        return {};
-      generation = 0;
-      size       = 0;
-      return std::exchange(held, {});
-    }
   };
 
   void      ProcessStoreOffersAndBundles(const Input&);
@@ -129,10 +122,11 @@ namespace
     }
     return nullptr;
   }
-  Processor Resolve(const InitialInputs::Entry& item, const SyncConfig& options, bool replay_prices)
+  Processor Resolve(const InitialInputs::Entry& item, const SyncConfig& options, bool replay_prices,
+                    uint64_t generation)
   {
     if (!item.deferred)
-      return ProcessorFor(item.kind);
+      return ProcessorFor(item.kind, generation);
     if (item.live_bundles && !replay_prices)
       return item.deferred == ProcessStoreOffersAndBundles && options.store_offers ? ProcessStoreOffers : nullptr;
     if (item.deferred == ProcessStoreOffersAndBundles)
@@ -160,37 +154,65 @@ namespace
         return false;
     }
   }
-  void ReplayInitial(uint64_t generation)
+  // A reload can enable a file category before protected storage answers. Queue its
+  // older observations before allowing newer live input. Keep unselected categories
+  // and price history for the remaining account replay. Caller holds startup_lock.
+  void ReplayPending(uint64_t generation, const SyncConfig& options, bool final)
   {
-    std::scoped_lock lock(startup_lock);
-    if (generation != loading_account.load())
+    if (generation != startup.generation || startup.held.empty())
       return;
     const bool complete = startup.complete && !startup.price_gap;
-    auto       batch    = startup.Take(generation);
-    const auto config = Config::Sync::Get();
+    auto&      batch    = startup.held;
     // Preserve arrival order. A later offer snapshot can replace the price used to decode an earlier purchase.
     std::shared_ptr<Snapshot> prices;
     const bool                delayed_bundles = std::ranges::any_of(batch, [](const auto& item) {
       return !item.live_bundles
              && (item.deferred == ProcessStoreBundles || item.deferred == ProcessStoreOffersAndBundles);
     });
-    const bool delayed_orders = config->options.store_orders && std::ranges::any_of(batch, [](const auto& item) {
+    const bool                delayed_orders = options.store_orders && std::ranges::any_of(batch, [](const auto& item) {
                                   return item.deferred == ProcessStoreOrder || item.deferred == ProcessStoreOrders;
-                                });
+                                               });
     // A prefix can still resolve purchases made before a gap, but cannot supply live prices afterward.
-    if ((delayed_orders || (delayed_bundles && (config->options.store_bundles || config->options.store_orders)))
+    if ((delayed_orders || (delayed_bundles && (options.store_bundles || options.store_orders)))
         && (!complete || std::ranges::any_of(batch, &InitialInputs::Entry::live_bundles)))
       prices = std::make_shared<Snapshot>();
     for (auto& item : batch)
-      if (auto process = Resolve(item, config->options, prices != nullptr)) {
+      if (auto process = Resolve(item, options, prices != nullptr, generation)) {
         const bool bundles    = process == ProcessStoreBundles || process == ProcessStoreOffersAndBundles;
+        const bool offers     = process == ProcessStoreOffers || process == ProcessStoreOffersAndBundles;
         const bool historical = bundles || process == ProcessStoreOrder || process == ProcessStoreOrders;
+        // An offer group can also contain prices for a future store order.
+        if (offers)
+          item.deferred = ProcessStoreBundles;
+        if (bundles) {
+          item.live_bundles = true;
+          startup.live_prices |= complete;
+        }
+        item.consumed = !offers && !bundles;
+        if (item.consumed)
+          startup.size -= item.bytes.size();
         Submit(generation, item.bytes.size(), 0, true, [&] {
-          return Job{process, false, {generation, std::move(item.bytes), {}, 0, historical ? prices : nullptr}};
+          return Job{process,
+                     false,
+                     {generation,
+                      final || item.consumed ? std::move(item.bytes) : item.bytes,
+                      {},
+                      0,
+                      historical ? prices : nullptr}};
         });
       }
+    if (!final)
+      std::erase_if(batch, [](const auto& item) { return item.consumed; });
     if (complete && prices && delayed_bundles)
       Submit(generation, 0, 0, true, [&] { return Job{FinishStoreReplay, false, {generation, {}, {}, 0, prices}}; });
+  }
+  void ReplayInitial(uint64_t generation)
+  {
+    std::scoped_lock lock(startup_lock);
+    if (generation != loading_account.load())
+      return;
+    ReplayPending(generation, Config::Sync::Get()->OptionsFor(generation), true);
+    startup = {};
     loading_account.store(0);
   }
 
@@ -209,7 +231,11 @@ namespace
         return;
       }
       const auto type        = observed_type.value;
-      auto       process     = ProcessorFor(type);
+      auto       process     = ProcessorFor(type, generation);
+      if (process && loading_account.load() == generation && DeferredKind(type)) {
+        std::scoped_lock lock(startup_lock);
+        ReplayPending(generation, Config::Sync::Get()->OptionsFor(generation), false);
+      }
       if (!process && loading_account.load() == generation && DeferredKind(type)) {
         // Disabled inputs are optional. A failed observation cannot seal an unrelated session.
         required         = false;
@@ -225,7 +251,7 @@ namespace
           startup.Add(generation, type, {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
           return;
         }
-        process = ProcessorFor(type);
+        process = ProcessorFor(type, generation);
       }
       const bool own_profile = type == EntityGroup::Kind::UserProfiles;
       if (!process && !own_profile)
@@ -333,9 +359,9 @@ namespace
       ProcessStoreBundles(input);
   }
 
-  void HandlePlatformResponse(PlatformServiceResponse* response, const SyncConfig& options) noexcept
+  void HandlePlatformResponse(PlatformServiceResponse* response, const SyncConfig& options,
+                              uint64_t generation) noexcept
   {
-    const auto generation = SessionGeneration();
     if (!OrdinarySessionOpen(generation))
       return;
     const bool required = options.store_offers || options.store_bundles || options.store_orders;
@@ -388,6 +414,10 @@ namespace
               return;
             }
             const auto bytes = payload.value.bytes;
+            if (pending && process) {
+              std::scoped_lock lock(startup_lock);
+              ReplayPending(generation, options, false);
+            }
             if (deferred) {
               try {
                 std::scoped_lock lock(startup_lock);
@@ -401,7 +431,7 @@ namespace
                       startup.MissedPrices();
                   }
                 } else
-                  process = PlatformProcessor(type.value, Config::Sync::Get()->options);
+                  process = PlatformProcessor(type.value, Config::Sync::Get()->OptionsFor(generation));
               } catch (...) {
                 if (type.value == Kind::StoreOffers && !live_bundles)
                   missed(false);
@@ -463,10 +493,11 @@ namespace
           SealOrdinarySession(generation);
       } else if (OrdinarySessionOpen(generation) && service_response) {
         const auto config = Config::Sync::Get();
-        if (config->options.store_offers || config->options.store_bundles || config->options.store_orders
+        const auto& options = config->OptionsFor(generation);
+        if (options.store_offers || options.store_bundles || options.store_orders
             || loading_account.load() == generation)
           if (auto* platform = service_response->As<PlatformServiceResponse>())
-            HandlePlatformResponse(platform, config->options);
+            HandlePlatformResponse(platform, options, generation);
       }
     } catch (...) {
       SealOrdinarySession(generation);
@@ -771,8 +802,8 @@ static void FlushBattleAcks()
     file.saved_at = now;
     if (!SaveAcked(File::Path(File::BattleAcks(), true), snapshot, problem))
       return NoteBattleAckFailure(file, problem.c_str());
-    // What the file holds now. A target removed from the settings is gone from it, so one added again later starts
-    // without a record and is replayed everything.
+    // Removed file targets start fresh. Protected routes can be dormant for another
+    // login. Reusing an account route ID still requires a matching recipient fingerprint.
     file.stored  = std::move(snapshot);
     file.retry   = false;
     file.failing = false;

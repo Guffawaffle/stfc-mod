@@ -437,16 +437,10 @@ bool CanSaveSetting(const char* section, const char* key) noexcept
 } // namespace runtime_config
 namespace sync_settings
 {
-Status Current()
-{ return {DestinationSummary(*Config::Sync::Get(), {}), true}; }
-std::shared_ptr<Draft> Open()
-{
-  auto draft   = std::make_shared<Draft>();
-  draft->files = FileRows(*Config::Sync::Get());
-  return draft;
-}
-bool Apply(const Draft& d)
-{ return d.reviewed && d.Changed(); }
+void TestLogin();
+void TestSwitchDuringSave(const Draft&);
+void TestFilePause();
+bool Follow();
 } // namespace sync_settings
 namespace mod_settings
 {
@@ -3042,6 +3036,7 @@ int main()
     for (auto* row : page->Controls<ActionSetting>())
       if (row->id() == "community_mod.sync.web")
         web = row;
+    sync_settings::TestLogin();
     Check(web && web->Read(0).actionable(), "Sync Config uses the native preview");
     web->invoke(0);
     Check(editor && editor->sync && editor->Preview() && editor->native_dialog && !editor->apply_on_enter,
@@ -3056,8 +3051,8 @@ int main()
       SyncEditor           setup(preview);
       setup.Footer(true);
       setup.Click(0, paste);
-      Check(setup.Preview().contains("4 default categories") && setup.Preview().contains("Resources")
-                && !setup.Preview().contains("Ships"),
+      Check(setup.Preview().contains("4 default categories")
+                && setup.Preview().contains("Resources (incl. alliance bank)") && !setup.Preview().contains("Ships"),
             "classic default preview");
       setup.Click(2, paste);
       Check(preview.rows.empty() && setup.Preview().contains("12 default categories")
@@ -3205,10 +3200,26 @@ int main()
     Check(model.page == Screen::Add && !draft.reviewed, "back from confirmation retains only the draft");
     model.Footer(true);
     Check(model.Footer(true) == Step::Commit && editor->commit(""), "explicitly confirm one add");
+    sync_settings::TestSwitchDuringSave(draft);
     sync_settings::Draft saved_draft;
     saved_draft.rows = saved_draft.original = draft.rows;
     CloseTextEntry();
     SyncEditor existing(saved_draft);
+    {
+      auto routes = saved_draft;
+      routes.rows.push_back(routes.rows.front());
+      routes.rows.back().id           = 42;
+      routes.rows.back().target.token = "another-fixture-token";
+      routes.original                 = routes.rows;
+      SyncEditor same_service(routes);
+      Check(same_service.Control(1).label.starts_with("#42 "), "same service uses stable route numbers");
+      routes.files.emplace_back();
+      same_service.Click(2, paste);
+      same_service.Click(SyncEditor::remove, paste);
+      Check(same_service.page == Screen::Remove && same_service.Preview().starts_with("#42 ")
+                && !same_service.Preview().contains("another-fixture-token"),
+            "shared destinations cannot renumber an account removal confirmation");
+    }
     Check(existing.Primary().label == "EDIT" && existing.Control(SyncEditor::remove).label == "Remove…",
           "edit and remove are distinct");
     existing.Click(SyncEditor::remove, paste);
@@ -3236,6 +3247,9 @@ int main()
         "true\n[sync.targets.'service.one']\nurl='https://next.spocks.club/sync/ingress/"
         "'\ntoken='fake-file-token'\ninventory=true # keep comment\n[local_export]\naccount=true\n";
     reload(file_text);
+    sync_settings::TestFilePause();
+    reload(file_text);
+    Check(sync_settings::Follow(), "reload of a shared destination refreshes the current account");
     Check(web->Read(0).value == "Next Spock's Club · On · TOML" && page->summary() == "Local and web",
           "file destinations count in both summaries");
     web->invoke(0);
@@ -3374,6 +3388,20 @@ int main()
         Config::Sync::ReadDestinations(toml::parse(sync_settings::PrepareFileEdit(legacy, both, legacy_edit)));
     Check(!after.targets.at("default").profile && after.targets.at("other").profile,
           "legacy changes do not change other defaults");
+    for (std::string value : {"", "false", "true", "'true'", "1", "0", "[]"}) {
+      const auto setting = value.empty() ? "" : "paused = " + value + "\n";
+      const auto parsed  = Config::Sync::ReadDestinations(
+          toml::parse("[sync]\nurl='https://legacy.invalid'\ntoken='fixture'\nresources=true\n[sync.legacy]\n" + setting
+                      + "[sync.targets.named]\nurl='https://named.invalid'\ntoken='fixture'\n" + setting));
+      const bool paused = !value.empty() && value != "false";
+      Check(parsed.paused.size() == (paused ? 2 : 0) && parsed.targets.size() == (paused ? 0 : 2)
+                && parsed.options.resources == !paused,
+            "only a missing pause or boolean false permits named and legacy uploads");
+    }
+    Check(Config::Sync::ReadDestinations(
+              toml::parse("[sync]\nurl='https://legacy.invalid'\ntoken='fixture'\nlegacy='paused'\n"))
+              .paused.contains("default"),
+          "malformed legacy table cannot resume a destination");
     reload("[sync]\nresolver_cache_ttl = 413\n[local_export]\n");
     preview_available = false;
     Check(!web->Read(0).actionable() && !web->make_text_entry(), "no plain text fallback for secrets");
@@ -3382,6 +3410,8 @@ int main()
     bound.account_generation = 1;
     bound.store_orders       = true;
     Config::PublishAccountTargets({{"bound", bound}});
+    Check(Config::Sync::Get()->OptionsFor(1).store_orders && !Config::Sync::Get()->OptionsFor(2).store_orders,
+          "only the owning generation inherits protected subscriptions");
     auto local    = Config::Sync::Get()->local;
     local.account = true;
     Check(Config::SetLocalExport(local) && Config::Sync::Get()->targets.contains("bound")

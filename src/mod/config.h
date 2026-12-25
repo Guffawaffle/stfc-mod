@@ -532,9 +532,12 @@ public:
     bool logging = false;
     // Seconds that resolved player and alliance names stay cached.
     int resolver_cache_ttl = 300;
-    // The categories any target wants. Only battle logs are skipped when no target wants them; the rest are stored
-    // regardless, so a target switched on later gets them at once.
-    SyncConfig                              options;
+    // The previous account overlay can outlive a login until the next frame. Only the
+    // matching generation may use it for admission, including required-input failures.
+    SyncConfig        options, file_options;
+    uint64_t          overlay_generation = 0;
+    const SyncConfig& OptionsFor(uint64_t generation) const noexcept
+    { return overlay_generation && overlay_generation != generation ? file_options : options; }
     std::map<std::string, SyncTargetConfig> targets;
     // Paused file entries stay editable without starting delivery or contributing categories.
     std::map<std::string, SyncTargetConfig> paused;

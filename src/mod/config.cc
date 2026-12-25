@@ -473,6 +473,17 @@ std::vector<int> ReadBannerTypes(Reader& reader, std::string_view key)
   return types;
 }
 
+// Omission preserves existing active targets. An explicit invalid pause must never resume uploads.
+bool SyncPaused(toml::node_view<const toml::node> node)
+{
+  if (!node)
+    return false;
+  if (auto paused = node.value_exact<bool>())
+    return *paused;
+  spdlog::warn("[Sync] Invalid paused setting. Uploads to this destination are paused. Use true or false.");
+  return true;
+}
+
 // [sync.targets.<name>] tables. Each target takes its proxy, verify_ssl and categories from [sync] unless it sets
 // its own. Unlike [sync], a target's renamed category keys are read without a deprecation warning.
 void ReadSyncTargets(Reader& reader, Config::Sync& sync, const SyncConfig& defaults)
@@ -519,7 +530,7 @@ void ReadSyncTargets(Reader& reader, Config::Sync& sync, const SyncConfig& defau
         effective.insert(key, target.*member);
       }
 
-      const bool paused = (*values)["paused"].value_exact<bool>().value_or(false);
+      const bool paused = SyncPaused((*values)["paused"]);
       if (paused)
         effective.insert("paused", true);
       effective_targets.insert_or_assign(name.str(), std::move(effective));
@@ -537,7 +548,10 @@ void ReadSyncTargets(Reader& reader, Config::Sync& sync, const SyncConfig& defau
     if (!sync.targets.contains("default") && !sync.paused.contains("default")) {
       // Keep changes to the legacy destination independent of shared [sync] defaults.
       const auto local  = reader.Node("sync", "legacy");
-      const bool paused = local["paused"].value_exact<bool>().value_or(false);
+      const bool malformed = local && !local.is_table();
+      if (malformed)
+        spdlog::warn("[Sync] Expected a [sync.legacy] table. Legacy uploads are paused.");
+      const bool paused = malformed || SyncPaused(local["paused"]);
       for (const auto& option : SyncOptions)
         target.*option.option = local[option.key].value_exact<bool>().value_or(target.*option.option);
       sync.legacy_default = true;
@@ -918,7 +932,11 @@ std::shared_ptr<const Config::Sync> WithAccountTargets(std::shared_ptr<const Con
 {
   if (!targets.empty()) {
     auto merged = std::make_shared<Config::Sync>(*base);
+    merged->file_options       = base->options;
+    merged->overlay_generation = targets.begin()->second.account_generation;
     for (const auto& [name, target] : targets) {
+      if (!target.account_generation || target.account_generation != merged->overlay_generation)
+        throw std::invalid_argument("Inconsistent Sync account generation");
       if (!merged->targets.emplace(name, target).second)
         continue;
       for (auto& opt : SyncOptions)

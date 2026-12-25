@@ -521,7 +521,7 @@ std::optional<Message> Parse(const Input& input, std::string_view about, bool re
 }
 
 // records.cc. Null for responses no target wants.
-Processor ProcessorFor(EntityGroup::Kind kind);
+Processor ProcessorFor(EntityGroup::Kind kind, uint64_t generation = 0);
 void      ProcessRealtimeSlot(const Input& input);
 void      ProcessStoreOffers(const Input& input);
 void      ProcessStoreBundles(const Input& input);

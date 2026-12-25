@@ -555,7 +555,7 @@ namespace
   {
     const auto config      = Config::Sync::Get();
     // Keep bounded journal IDs until an account target can request replay. Wanted() still gates all I/O.
-    const bool battle_logs = config->options.battlelogs || config->local.battlelogs
+    const bool battle_logs = config->OptionsFor(input.generation).battlelogs || config->local.battlelogs
                              || (input.generation && loading_account.load() == input.generation);
     const auto result      = json::parse(input.bytes, nullptr, false);
     if (!result.is_object()) {
@@ -1202,13 +1202,16 @@ void ProcessOwnProfile(const Input& input)
 
 // Established routes retain their baseline for targets enabled later. Gate battle acquisition and the new opt-in
 // routes before required input admission: disabled streams must not seal an unrelated active sync generation.
-Processor ProcessorFor(EntityGroup::Kind kind)
+Processor ProcessorFor(EntityGroup::Kind kind, uint64_t generation)
 {
-  if (kind == EntityGroup::Kind::BattleResultHeaders && Config::Sync::Get()->local.battlelogs)
-    return ProcessBattleHeaders;
   const auto route = std::ranges::find(kRoutes, kind, &Route::type);
   if (route == std::end(kRoutes))
     return nullptr;
-  return !route->enabled || Config::Sync::Get()->options.*route->enabled ? route->process : nullptr;
+  if (!route->enabled)
+    return route->process;
+  const auto config = Config::Sync::Get();
+  if (kind == EntityGroup::Kind::BattleResultHeaders && config->local.battlelogs)
+    return ProcessBattleHeaders;
+  return config->OptionsFor(generation).*route->enabled ? route->process : nullptr;
 }
 } // namespace data_sync

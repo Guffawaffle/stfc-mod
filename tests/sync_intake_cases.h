@@ -17,9 +17,9 @@ std::shared_ptr<const Config::Sync> Config::Sync::Get()
 { return sync_intake_settings; }
 namespace data_sync
 {
-Processor ProcessorFor(EntityGroup::Kind kind)
+Processor ProcessorFor(EntityGroup::Kind kind, uint64_t generation)
 {
-  if (kind == EntityGroup::Kind::BattleResultHeaders && sync_intake_settings->options.battlelogs)
+  if (kind == EntityGroup::Kind::BattleResultHeaders && sync_intake_settings->OptionsFor(generation).battlelogs)
     return SyncIntakeProcess;
   if (kind == EntityGroup::Kind::Resources)
     return SyncIntakeProcess;
@@ -393,6 +393,27 @@ void SyncIntakeCases(std::string_view mode)
     auto queued = pending_jobs.TryPop();
     Require(queued && queued->value.input.generation == SessionGeneration(), "confirmed opt-in replays early headers");
   }
+  fresh();
+  startup = {SessionGeneration()};
+  loading_account.store(SessionGeneration());
+  sync_intake_settings->overlay_generation = SessionGeneration() - 1;
+  bytes.length                             = 1;
+  bytes.data[0]                            = 1;
+  registry();
+  Require(!pending_jobs.TryPop() && startup.held.size() == 1, "previous account cannot require new battle headers");
+  sync_intake_settings->overlay_generation = 0;
+  bytes.data[0]                            = 2;
+  registry();
+  ReplayInitial(SessionGeneration());
+  auto expect_byte = [&](Processor processor, char value) {
+    auto job = pending_jobs.TryPop();
+    Require(job && job->value.process == processor && job->value.input.bytes == std::string(1, value),
+            "newly enabled observations must be queued in arrival order");
+  };
+  expect_byte(SyncIntakeProcess, 1);
+  expect_byte(SyncIntakeProcess, 2);
+  Require(!pending_jobs.TryPop(), "a file reload cannot repeat held headers");
+  bytes.length                             = 0;
   sync_intake_settings->options.battlelogs = false;
   startup                                  = {SessionGeneration()};
   loading_account.store(SessionGeneration());
@@ -489,6 +510,30 @@ void SyncIntakeCases(std::string_view mode)
   expect_job(ProcessStoreBundles);
 
   fresh();
+  startup = {SessionGeneration()};
+  loading_account.store(SessionGeneration());
+  sync_intake_settings->options.store_orders = false;
+  bytes.length                               = 1;
+  bytes.data[0]                              = 1;
+  registry();
+  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::OrderVirtualGood);
+  registry();
+  group.kind                                 = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
+  sync_intake_settings->options.store_offers = true;
+  bytes.data[0]                              = 2;
+  registry();
+  expect_byte(ProcessStoreOffers, 1);
+  expect_byte(ProcessStoreOffers, 2);
+  sync_intake_settings->options.store_orders = true;
+  ReplayInitial(SessionGeneration());
+  expect_job(ProcessStoreBundles);
+  expect_job(ProcessStoreOrder);
+  expect_job(ProcessStoreBundles);
+  Require(!pending_jobs.TryPop(), "offer replay retains price order without a second faction snapshot");
+  bytes.length                               = 0;
+  sync_intake_settings->options.store_offers = false;
+
+  fresh();
   sync_intake_settings->options.store_orders  = false;
   sync_intake_settings->options.store_bundles = true;
   startup                                     = {SessionGeneration()};
@@ -564,8 +609,15 @@ void SyncIntakeCases(std::string_view mode)
   Require(OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(),
           "unrequested order failure cannot seal offers");
   sync_intake_settings->options.store_orders = true;
+  sync_intake_settings->overlay_generation   = SessionGeneration() - 1;
   registry();
-  Require(!OrdinarySessionOpen(SessionGeneration()), "requested order failure seals session");
+  Require(OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(),
+          "account A's store orders cannot seal B before the first frame");
+  sync_intake_settings->file_options.store_orders = true;
+  registry();
+  Require(!OrdinarySessionOpen(SessionGeneration()), "a shared file subscription still requires orders");
+  sync_intake_settings->file_options       = {};
+  sync_intake_settings->overlay_generation = 0;
   fresh();
   sync_intake_settings->options.store_offers = false;
   sync_intake_settings->options.store_orders = false;

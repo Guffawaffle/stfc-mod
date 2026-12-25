@@ -61,6 +61,12 @@ struct Editor {
   { return Shared() ? (!File().paused && SelectedCount(File().data)) : Account().enabled; }
   bool HasToken() const
   { return Shared() || !Account().target.token.empty(); }
+  std::string Reference(size_t i) const
+  {
+    if (i < draft.files.size())
+      return std::to_string(i + 1) + ". ";
+    return "#" + std::to_string(draft.rows.at(i - draft.files.size()).id) + " ";
+  }
   std::string Name(size_t i) const
   {
     const auto& host_name = [&](size_t at) {
@@ -149,6 +155,8 @@ struct Editor {
         if (!list.empty())
           list += ", ";
         list += categories[i];
+        if (SyncOptions[i].option == &SyncConfig::resources)
+          list += " (incl. alliance bank)";
         if (guide && guide->advice[i] == Advice::GuideOff)
           list += "!";
         if (guide && guide->advice[i] == Advice::Unverified)
@@ -172,11 +180,11 @@ struct Editor {
     }
     if (!Size())
       return "Add a service to choose the data it receives. Local export works separately.";
-    std::string out = std::to_string(index + 1) + ". " + Name(index);
+    std::string out = Reference(index) + Name(index);
     if (!guide && Confirming()) {
       auto host = Shared() ? File().name : Host(Account());
       if (host.size() > 25) {
-        out.clear();
+        out = Reference(index) + "\n";
         for (size_t n = 0; n < host.size(); n += 24)
           out += host.substr(n, 24) + "\n";
         return out;
@@ -302,7 +310,7 @@ struct Editor {
         const bool file_row = i < draft.files.size();
         const bool enabled  = file_row ? (!draft.files[i].paused && SelectedCount(draft.files[i].data))
                                        : draft.rows[i - draft.files.size()].enabled;
-        return {std::to_string(i + 1) + ". " + Name(i) + (enabled ? "  ·  On" : "  ·  Paused"), i == index};
+        return {Reference(i) + Name(i) + (enabled ? "  ·  On" : "  ·  Paused"), i == index};
       }
       if ((n == prev || n == next) && Size() > visible)
         return {n == prev ? "Previous" : "Next", false,

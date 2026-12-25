@@ -304,7 +304,7 @@ Each destination has its own categories and access token. **Sync Config** manage
 
 **Existing TOML destinations** apply to every account using that settings file. Select the existing service and use **Edit** to change its categories or pause it. **Save to TOML** confirms the shared change. The editor leaves the URL and token in the file. Remove clears the token in that file. When replacing a service, avoid enabling two copies with the same credentials. Versions through 2.14.0 use file-only setup and do not recognize the new pause setting. Earlier versions may also include tokens in generated runtime settings.
 
-**New destinations** belong to the verified in-game account in the current launcher profile and settings location. Windows user protection or macOS Keychain stores these separately. A different account or profile gets its own list.
+**New destinations** belong to the verified in-game account in the current launcher profile and settings location. Windows user protection or macOS Keychain stores these separately. A different account or profile gets its own list. Use the **# number** to distinguish two destinations on the same service. It stays with the destination when the list changes.
 
 If Sync is unavailable, check `syncpatches = true` under `[patches]` and restart. Wait for the game account to load. Find the active file under **Mod Settings → Advanced & Configuration → Settings file → Details**.
 
@@ -320,6 +320,8 @@ Select a service to preview its starting categories. A new destination starts pa
 | Custom URL | None | Check the service's instructions. Presets match the exact URL, including the path. |
 
 In the preview, **!** means the service's example leaves that category off. **?** means its public documentation does not confirm support. You can keep either selection. These warnings use the guidance bundled with the mod. They cannot tell whether a service will accept an upload. Journals can include other players' names and alliances. Leave them off unless you want to share them.
+
+**Resources includes alliance bank balances** even when Alliance is off. The Alliance checkbox controls league and level. Both Spock's Club presets include Resources.
 
 ### Data categories
 
@@ -337,7 +339,7 @@ In the preview, **!** means the service's example leaves that category off. **?*
 
 Failed uploads retry with the latest observed values.
 TOML destination changes apply on reload. Cached categories can send a fresh snapshot then. Newly enabled categories may need the next game response.
-Unacknowledged battle journals can replay after a restart or login. Acknowledgements are remembered per profile and destination.
+Unacknowledged battle journals can replay after a restart or login. Acknowledgements are remembered per profile and destination. Removing an account destination clears its saved token. Adding it back with the same number, URL and token can reuse its journal acknowledgements, so previously delivered journals may be skipped.
 Proxy, certificate verification, name-cache, and diagnostic options are in the settings example.
 
 ## Troubleshoot a feature that stops responding

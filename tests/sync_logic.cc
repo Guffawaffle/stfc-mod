@@ -1828,6 +1828,27 @@ void AckedFile()
   config.paused.clear();
   restarted.Follow(config);
   Check(!restarted.Retain("site") && restarted.removed.contains("site"), "removing a paused target drops its history");
+  {
+    const std::string key      = "@account/fixture/1";
+    auto              account  = Options();
+    account.account_generation = 1;
+    Delivery original;
+    original.Configure(account);
+    original.AdoptAcked({});
+    Check(std::ranges::contains(SendBattles(original), 701), "protected route acknowledges the journal");
+    restarted.Retire(key, original);
+    Check(restarted.Retain(key), "an absent account route can be dormant across logins");
+    Delivery again;
+    account.account_generation = 2;
+    again.Configure(account);
+    again.AdoptAcked(restarted.parked.at(key));
+    Check(again.Acked().Contains(701), "same recipient and route can reuse journal history");
+    Delivery other;
+    account.token = "different-test-recipient";
+    other.Configure(account);
+    other.AdoptAcked(restarted.parked.at(key));
+    Check(!other.Acked().Contains(701), "route number alone cannot transfer acknowledgements");
+  }
 
   AckedByTarget saved;
   saved["site"].Restore("00000000000000ff", {7, 8, 18446744073709551615ull});
