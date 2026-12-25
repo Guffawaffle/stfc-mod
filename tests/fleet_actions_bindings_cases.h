@@ -455,9 +455,11 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
             {T(action_type)});
   auto& drifted = Define("Game", "DriftedRepairFleet", IL2CPP_TYPE_CLASS, &object_class);
   AddMethod(drifted, "GetActionJob", reinterpret_cast<void*>(&RepairActionJob), T(intptr_class), {T(action_type)});
-  Il2CppObject wrong_result{&drifted.klass};
-  Require(!IJob::ForRepair(reinterpret_cast<FleetPlayerData*>(&wrong_result)),
-          "a native pointer must never be rooted as a repair job");
+  // Bound calls cache FleetPlayerData's method. Resolve the changed declaration directly.
+  using JobResult = decltype(IJob::ForRepair(nullptr).value);
+  Require(il2cpp::detail::MethodCall<il2cpp::Object*(ActionType)>::Resolve(&drifted.klass, "GetActionJob", false)
+              && !il2cpp::detail::MethodCall<JobResult(ActionType)>::Resolve(&drifted.klass, "GetActionJob", false),
+          "an IntPtr return matches an untyped pointer but must never be rooted as a repair job");
   using JobType                     = InventoryUsePopupContext::JobType;
   static JobType       kind         = JobType::RepairFleet;
   static Il2CppObject* popup_job    = nullptr;
