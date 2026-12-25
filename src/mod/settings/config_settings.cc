@@ -704,6 +704,7 @@ namespace
     std::shared_ptr<ValueSetting<std::string>> folder;
     std::future<std::string>                   pending;
     ValueSnapshot<std::string>                 observed;
+    native::PageVisitToken                     visit      = 0;
     uint64_t                                   generation = 0;
     bool                                       registered = false;
     std::string                                error;
@@ -721,6 +722,7 @@ namespace
       observed = folder->Observe();
       if (!observed.state.known())
         return;
+      visit      = native::CurrentPageVisit();
       generation = Config::ActivationGeneration();
       error.clear();
       try {
@@ -747,7 +749,7 @@ namespace
       return;
     try {
       const auto path = picker.pending.get();
-      if (!path.empty() && picker.observed.state.known()) {
+      if (!path.empty() && picker.observed.state.known() && native::IsPageVisitCurrent(picker.visit)) {
         if (picker.generation != Config::ActivationGeneration() || !File::FromUtf8(path).is_absolute())
           picker.error = "Choose the folder again";
         else {
@@ -860,7 +862,7 @@ namespace
     catalog.AddAction(sync_page, *reset);
 
     const auto toggle = [&](const char* key, const char* label, bool LocalExport::* field, Available ready,
-                            const char* help, ParentOffReason parent = nullptr) {
+                            const char* help) {
       auto definition = MakeConfigDefinition<bool>(
           "local_export", key, label, LocalExport{}.*field, [field] { return Config::Sync::Get()->local.*field; },
           [field](bool on) {
@@ -869,7 +871,6 @@ namespace
             return Config::SetLocalExport(std::move(local));
           },
           ready, Timing::Live, help);
-      definition.parent_off = parent;
       catalog.AddBoolean(sync_page, *Keep<BooleanSetting>(std::move(definition)));
     };
     toggle("account", "Export account progress", &LocalExport::account, ExportReady,
@@ -877,10 +878,9 @@ namespace
     toggle("battlelogs", "Save battle journals", &LocalExport::battlelogs, BattleExportReady,
            "Download recent and new battle journals into battles. Journals can identify other players. "
            "Older files above the limit are deleted while this is on.");
+    // Keep the preference editable during a page reset. The writer requires both opt-ins.
     toggle("chests", "Include observed chests", &LocalExport::chests, BattleExportReady,
-           "Add matching chest rewards to saved battle journals. Rewards can arrive later.", []() -> std::string_view {
-             return Config::Sync::Get()->local.battlelogs ? "" : "Turn on Save battle journals";
-           });
+           "Only applies while Save battle journals is on. Matching rewards can arrive later.");
     auto limit = Keep<ValueSetting<int>>(MakeConfigDefinition<int>(
         "local_export", "battle_limit", "Battle journals per account", LocalExport{}.battle_limit,
         [] { return Config::Sync::Get()->local.battle_limit; },

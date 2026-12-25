@@ -3013,11 +3013,13 @@ int main()
     const auto original = Config::Sync::Get();
     Check(!original->local.account && !original->local.battlelogs && !original->local.chests
               && original->local.battle_limit == 300 && folder->Read(0).value.starts_with("Default")
-              && chests->Observe().state.reason == UnavailableReason::ParentOff,
-          "exports start off and chests need journals");
+              && chests->Observe().state.value == false,
+          "exports start off");
+    Check(chests->SetFromUser(true, chests->Observe()).outcome == Outcome::AppliedVerified
+              && !Config::Sync::Get()->local.battlelogs && !Config::Sync::Get()->local.account,
+          "the chest preference alone does not enable any export");
     Check(account->SetFromUser(true, account->Observe()).outcome == Outcome::AppliedVerified
               && battles->SetFromUser(true, battles->Observe()).outcome == Outcome::AppliedVerified
-              && chests->SetFromUser(true, chests->Observe()).outcome == Outcome::AppliedVerified
               && std::get<bool>(saved.at("local_export.account")) && std::get<bool>(saved.at("local_export.battlelogs"))
               && std::get<bool>(saved.at("local_export.chests")),
           "persist independent opt-ins using the real TOML keys");
@@ -3043,17 +3045,53 @@ int main()
     image_poll();
     Check(Config::Sync::Get()->local.folder == File::FromUtf8(selected), "cancel preserves chosen folder");
     folder->invoke(0);
-    folder->reset();
+    ActionSetting* use_default = nullptr;
+    for (auto* row : page->Controls<ActionSetting>())
+      if (row->id() == "community_mod.sync.default_folder")
+        use_default = row;
+    Check(use_default && use_default->Read(0).actionable(), "Use default cancels an outstanding choice");
+    use_default->invoke(0);
     export_folder_picked.set_value(selected);
     image_poll();
     Check(Config::Sync::Get()->local.Directory(directory.Root()) == directory.Root() / "exports"
               && std::get<std::string>(saved.at("local_export.folder")).empty(),
           "reset defeats late picker completion");
     folder->invoke(0);
+    ++visit;
+    export_folder_picked.set_value(selected);
+    image_poll();
+    Check(Config::Sync::Get()->local.folder.empty(), "leaving Sync discards a late folder selection");
+    folder->invoke(0);
     reload("[local_export]\nfolder = 'Profile exports'\n");
     export_folder_picked.set_value(selected);
     image_poll();
     Check(Config::Sync::Get()->local.folder == "Profile exports", "reload defeats stale native folder selection");
+    const auto defaults =
+        std::ranges::find(catalog.RegisteredPages(), "community_mod.sync.defaults", &PageCatalog::Page::id);
+    Check(defaults != catalog.RegisteredPages().end(), "Sync has Defaults & Help");
+    ActionSetting* reset_page = nullptr;
+    for (auto* row : defaults->Controls<ActionSetting>())
+      if (row->id() == "community_mod.sync.defaults.reset")
+        reset_page = row;
+    Check(reset_page != nullptr, "Sync page reset is available");
+    for (const bool journals : {true, false}) {
+      for (const bool include : {false, true}) {
+        reload(
+            std::string("[local_export]\nfolder = 'Test Folder'\naccount = true\nbattle_limit = 10000\nbattlelogs = ")
+            + (journals ? "true" : "false") + "\nchests = " + (include ? "true\n" : "false\n"));
+        saved["local_export.chests"]     = include;
+        saved["local_export.battlelogs"] = journals;
+        reset_page->invoke(0);
+        Check(editor && editor->commit(""), "Sync Defaults & Help resets the full page");
+        CloseTextEntry();
+        Check(Config::Sync::Get()->local == Config::Sync::Local{} && !std::get<bool>(saved.at("local_export.account"))
+                  && !std::get<bool>(saved.at("local_export.battlelogs"))
+                  && !std::get<bool>(saved.at("local_export.chests"))
+                  && std::get<int64_t>(saved.at("local_export.battle_limit")) == 300
+                  && std::get<std::string>(saved.at("local_export.folder")).empty(),
+              "Sync reset restores folder, opt-ins and retention regardless of the prior journal settings");
+      }
+    }
     reload("[local_export]\nbattlelogs = true\nbattle_limit = 0\n");
     Check(!battles->Observe().state.known() && account->Observe().state.known()
               && !Config::Sync::Get()->local.battlelogs,
