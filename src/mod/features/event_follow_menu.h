@@ -13,20 +13,12 @@
 
 namespace event_follow
 {
-// The Favors layout on the Events canvas. Only the rows belong to the ScrollRect.
-// The header, bulk actions and status stay put even during a drag.
-class Menu
+class FollowControls
 {
+protected:
   using Align                         = unity::TMP_Text::Alignment;
-  static constexpr float        width = 576, header = 50, list_top = 72, row_height = 88, footer = 44;
   static constexpr unity::Color blue{0.11f, 0.39f, 0.61f, 1}, edge{0.44f, 0.73f, 0.92f, 1};
-  struct Control {
-    il2cpp::GcHandle toggle;
-    Click            click;
-    bool             initial;
-  };
-  il2cpp::GcHandle     root_, panel_, opener_, arrow_, content_, font_;
-  std::vector<Control> controls_;
+  il2cpp::GcHandle              root_, font_;
 
   static void Destroy(il2cpp::GcHandle& handle)
   {
@@ -76,6 +68,70 @@ class Menu
     const auto state = toggle->TryCall<"get_isOn", bool()>();
     return state && !state.value ? il2cpp::GcHandle::Strong(toggle) : il2cpp::GcHandle{};
   }
+};
+
+class DetailButton : private FollowControls
+{
+  il2cpp::GcHandle toggle_;
+
+public:
+  bool Clicked() const
+  {
+    auto* toggle = toggle_.Get<unity::Toggle>();
+    return unity::Alive(toggle) && toggle->isOn();
+  }
+
+  void Clear()
+  {
+    Destroy(root_);
+    toggle_.Reset();
+    font_.Reset();
+  }
+
+  bool Place(DetailPosition position)
+  {
+    auto* root = root_.Get<unity::GameObject>();
+    auto* rect = unity::Alive(root) ? root->GetComponent<unity::RectTransform>() : nullptr;
+    if (!rect || !unity::Alive(toggle_.Get()))
+      return false;
+    rect->Place({0, 1}, {0, 1}, {0, .5f}, {position.width, position.height}, {position.x, -position.y});
+    return true;
+  }
+
+  bool Create(unity::RectTransform* parent, unity::TMP_FontAsset* font, DetailPosition position, bool followed,
+              bool enabled)
+  {
+    constexpr float w = DetailPosition::width, h = DetailPosition::height;
+    font_        = il2cpp::GcHandle::Strong(font);
+    auto* rect   = Part(parent, root_, "CommunityMod_DetailFollow", 0, 0, w, h, edge);
+    auto* root   = root_.Get<unity::GameObject>();
+    auto* layout = rect ? root->AddComponent<unity::LayoutElement>() : nullptr;
+    if (!font_ || !layout || !layout->ExcludeFromLayout())
+      return false;
+    il2cpp::GcHandle fill;
+    auto* face = Part(rect, fill, "Action", 2, 2, w - 4, h - 4, enabled ? blue : unity::Color{.15f, .21f, .25f, 1});
+    toggle_    = Button(root);
+    if (!face || !Place(position) || !toggle_.Get<unity::Toggle>()->TryCall<"set_interactable", void(bool)>(enabled)
+        || !Text(face, followed ? "UNFOLLOW" : "FOLLOW", 0, -2, w - 4, h - 4, 25, Align::Center))
+      return false;
+    fill.Get<unity::GameObject>()->SetActive(true);
+    root->SetActive(true);
+    return true;
+  }
+};
+
+// The Favors layout on the Events canvas. Only the rows belong to the ScrollRect.
+// The header, bulk actions and status stay put even during a drag.
+class Menu : private FollowControls
+{
+  static constexpr float width = 576, header = 50, list_top = 72, row_height = 88, footer = 44;
+  struct Control {
+    il2cpp::GcHandle toggle;
+    Click            click;
+    bool             initial;
+  };
+  il2cpp::GcHandle     panel_, opener_, arrow_, content_;
+  std::vector<Control> controls_;
 
   bool ButtonAt(unity::RectTransform* panel, Action action, std::string_view label, bool enabled, float x, float y,
                 float w, float h)

@@ -82,6 +82,8 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   The tracker appears in System, Galaxy, the station interior and exterior, and Haven. It uses the same
   HUD scale as the controls in those views.
   On **Events** or **Season Passes**, choose **Follow Events** or use **Follow** on an active event card.
+  On an active event's full details screen, choose **Follow** or **Unfollow** by the title to change
+  your pick without leaving the screen. This also works when you open details from the HUD.
   You can follow events with a single milestone, too.
   To track a leaderboard, check **Follow** beside its score or rank, or select it in **Follow Events**.
   **SLB** shows your own standing and **ALB** shows your alliance’s standing.
@@ -142,7 +144,8 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   During the last day, the marker moves left as time runs out. Events with the same deadline share one bar.
   In **PhD**, open **Layout** and choose **Thin** (default) for a stripe beside each type label or **Filled**
   to color the whole type column. Both fit the same number of entries and work with every skin.
-  Use **Panel** to adjust opacity and the fading right border.
+  Use **Panel** to adjust opacity and the fading right border. In **PhD** and **PhD Classic**,
+  **Background opacity** also controls the elapsed part of the bar between the marker and the timer.
   **Grouped** and **Cards** offer **Text**, **Badge** or **Stripe** under **Layout**.
   Switching back to those styles restores your layout choices.
   In **Cards** and both PhD styles, open **Progress** and choose **Bar** or **Count** for all events.

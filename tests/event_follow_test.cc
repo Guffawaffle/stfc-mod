@@ -12,6 +12,39 @@
 #include <cassert>
 #include <cmath>
 
+static void CheckDetailFollow()
+{
+  using namespace event_follow;
+  const auto wide = PlaceDetail(3440, 1440, 128, 38, 896);
+  assert(wide && wide->x > 1024 && wide->y == 38);
+  const auto narrow = PlaceDetail(1280, 720, 128, 38, 896);
+  assert(narrow && narrow->x == 128 && narrow->y - DetailPosition::height / 2 > 76);
+  assert(!PlaceDetail(1280, 720, 128, 38, 0) && !PlaceDetail(300, 720, 128, 38, 200));
+
+  const DetailRound shown{"event", 100, 300, -42};
+  assert(shown.Current(-42, 100, {}) && shown.Current(0, 299, {}));
+  assert(!shown.Current(42, 200, {}) && !shown.Current(-42, 99, {}) && !shown.Current(-42, 300, {}));
+  std::array<Round, 1> rounds{{{"event", 100, {}, {}}}};
+  rounds[0].row.end        = 300;
+  rounds[0].row.details_id = -42;
+  assert(shown.Current(-42, 200, rounds));
+  rounds[0].row.details_id = 42;
+  assert(!shown.Current(-42, 200, rounds));
+  rounds[0].row.details_id = -42;
+  rounds[0].row.end        = 301;
+  assert(!shown.Current(-42, 200, rounds));
+  rounds[0].start = 101;
+  assert(!shown.Current(-42, 200, rounds));
+  rounds[0].start = 99;
+  assert(shown.Current(-42, 200, rounds));
+  auto next = shown;
+  next.start++;
+  assert(next != shown);
+  next           = shown;
+  next.native_id = 42;
+  assert(next != shown);
+}
+
 static void CheckTrackerFold()
 {
   using namespace event_tracker;
@@ -225,7 +258,9 @@ static void CheckPhD()
     const auto timer = Arrange(style, false, false, 0, true, kPipWidth, band).timer;
     assert(kPhDNext.x == timer.x && kPhDNext.width == timer.width);
   }
-  static_assert(PhDColors(green).classic_elapsed == 0x13241e && FlagColors("SLB", classic).deep == 0x2bbca7);
+  static_assert(PhDColors(green).elapsed == 0x13241e && FlagColors("SLB", classic).deep == 0x2bbca7);
+  static_assert(PhDElapsedAlpha(0) == 0 && PhDElapsedAlpha(50) == .48f && PhDElapsedAlpha(100) == .96f);
+  static_assert(PhDElapsedAlpha(-1) == 0 && PhDElapsedAlpha(101) == PhDElapsedAlpha(100));
   const auto pixels = PhDFramePixels(green);
   const auto old    = PhDFramePixels(green, PhDFoot::Classic);
   assert(!old[4 * 8 + 3] && pixels[4 * 8 + 3] == 255);
@@ -236,7 +271,7 @@ static void CheckPhD()
   }
   const auto panel  = PhDPanelPixels(green, true);
   constexpr auto picard = PhDColors(EventTrackerSkin::kPicard);
-  static_assert(picard.background == PhDColors(green).background && picard.bar == 0x646b83
+  static_assert(picard.background == PhDColors(green).background && picard.elapsed == 0x111419 && picard.bar == 0x646b83
                 && picard.accent == 0xe7442a);
   static_assert(FlagColors("ALB").solid == FlagColors("XALB").solid && FlagColors("XSLB").solid == 0x175a50);
   for (auto skin : {EventTrackerSkin::kDefault, EventTrackerSkin::kMjHat, green, EventTrackerSkin::kPicard}) {
@@ -1625,6 +1660,7 @@ static void CheckEventTimers()
 
 int main()
 {
+  CheckDetailFollow();
   CheckGroupedTracker();
   CheckTrackerBackground();
   CheckPhD();

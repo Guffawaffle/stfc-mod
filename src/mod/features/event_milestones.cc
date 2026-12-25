@@ -570,7 +570,7 @@ struct BucketSummary {
   }
 };
 
-enum class FollowSource { Direct, Group, Notification };
+enum class FollowSource { Direct, Group, Notification, Details };
 
 bool UpdateFollow(EventRead& read, MilestoneCard* card = nullptr, bool requested = false,
                   const event_leaderboard::Placement* observed = nullptr, FollowSource source = FollowSource::Direct);
@@ -1030,7 +1030,8 @@ bool UpdateFollow(EventRead& read, MilestoneCard* card, bool requested, const ev
   auto& tracker = event_tracker_state;
   auto*       event   = read.event;
   const auto& id      = read.Id();
-  if (id.empty() || (!card && !tracker.Wants(id)))
+  const bool  manual  = card || source == FollowSource::Details;
+  if (id.empty() || (!manual && !tracker.Wants(id)))
     return false;
   auto* schedule = read.Schedule();
   if (!schedule)
@@ -1042,7 +1043,7 @@ bool UpdateFollow(EventRead& read, MilestoneCard* card, bool requested, const ev
   tracker.Expire();
   auto found = std::find_if(tracker.events.begin(), tracker.events.end(),
                             [&](const auto& e) { return e.id == id && e.start == start.value.Ticks(); });
-  if (card && !requested) {
+  if (manual && !requested) {
     if (found == tracker.events.end())
       return true;
     tracker.events.erase(found);
@@ -1051,7 +1052,9 @@ bool UpdateFollow(EventRead& read, MilestoneCard* card, bool requested, const ev
   }
   // A score or a nested card whose title is still loading can date a pick without creating a blank HUD row.
   const bool unbound       = found == tracker.events.end();
-  const auto title         = unbound && card ? card->EventTitle() : std::string{};
+  std::string title;
+  if (unbound && manual)
+    title = card ? card->EventTitle() : EventTrackerTitle(event_tracker_cache::Existing().TitleTemplate(false), event);
   const bool sighting_only = unbound && title.empty();
   if (sighting_only
       && !event_follow::NeedsUnboundSighting(tracker.last_seen, tracker.events, id, start.value.Ticks(),
@@ -1085,7 +1088,7 @@ bool UpdateFollow(EventRead& read, MilestoneCard* card, bool requested, const ev
     return false;
   }
   // A nested individual card can be the very same model as the bucket member.
-  const bool snapshot = !unbound && (card || source == FollowSource::Group);
+  const bool snapshot = !unbound && (manual || source == FollowSource::Group);
   if (snapshot && found->row.end != end.value.Ticks()) {
     read.rejected_score = true;
     return false;
@@ -1114,6 +1117,7 @@ bool UpdateFollow(EventRead& read, MilestoneCard* card, bool requested, const ev
     // The two callbacks that can also change a standings override report the combined result.
     const char* origin = observed || source == FollowSource::Notification ? nullptr
                          : card                                           ? "card"
+                         : source == FollowSource::Details                ? "details"
                          : source == FollowSource::Group                  ? "group"
                                                                           : "direct";
     if (!tracker.SetRound({id, item.start, item.expires, item.Row()}, {}, snapshot, origin))
@@ -1387,31 +1391,35 @@ std::optional<FollowStrip> MeasureFollowStrip(il2cpp::Object* label, bool leader
   return FollowStrip{rect, font, bounds.height};
 }
 
+// Both entry points permit manual picks of completed milestones while scoring is still open.
+bool CanStartFollow(EventRead& read, bool leaderboard)
+{
+  const auto joined   = read.Joined();
+  const auto eligible = read.Eligible();
+  if (!joined || !joined.value || !eligible || (!eligible.value && !leaderboard))
+    return false;
+  const auto start = read.Start();
+  const auto end   = read.End();
+  const auto now   = hyperthermic_decay_binding::TryServerTicks();
+  return start && end && now && EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value)
+         && (!eligible.value || read.Standing());
+}
+
 void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs tab)
 {
   auto& tracker  = event_tracker_state;
-  auto* schedule = event->Schedule();
-  if (!schedule)
-    return;
-  const auto id = event->ConfigId();
+  EventRead   read(event);
+  const auto& id = read.Id();
   if (!mod_state::StateWriter::ValidEventId(id))
     return;
-  const auto start = schedule->TryStartTime();
+  const auto start = read.Start();
   if (!start || start.value.Ticks() <= 0)
     return;
   const bool followed    = tracker.Wants(id);
-  const auto eligible    = event->TryScoringMilestones();
+  const auto eligible    = read.Eligible();
   const bool leaderboard = eligible && !eligible.value && event_leaderboard::Board(event).has_value();
-  if (!followed) {
-    const auto joined = schedule->TryJoined();
-    if (!joined || !joined.value || !eligible || (!eligible.value && !leaderboard))
-      return;
-    const auto end = schedule->TryEndTime();
-    const auto now = hyperthermic_decay_binding::TryServerTicks();
-    if (!end || !now || !EventExpiry(start.value.Ticks(), end.value.Ticks(), now.value)
-        || (eligible.value && !ReadTrackedStanding(event)))
-      return;
-  }
+  if (!followed && !CanStartFollow(read, leaderboard))
+    return;
   // Rank cards hide the progress bar. If the full points value is long, try the rank line above it.
   auto strip = MeasureFollowStrip(leaderboard ? card->PlayerScoreText() : card->PointsText(), leaderboard);
   if (!strip && leaderboard)
@@ -1431,7 +1439,7 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs ta
   const bool enabled = followed || tracker.CanAdd();
   // Never restore a hidden follow if we couldn't give the player a way to uncheck it.
   if (!box || !owner || !control || !FollowToggleMatches(toggle, followed)
-      || !toggle->TryCall<"set_interactable", void(bool)>(enabled) || (followed && !UpdateFollow(event, card, true))) {
+      || !toggle->TryCall<"set_interactable", void(bool)>(enabled) || (followed && !UpdateFollow(read, card, true))) {
     root->SetActive(false);
     return;
   }
@@ -1608,6 +1616,132 @@ bool ChangeCardFollow(const FollowBox& box, bool checked)
   const auto start    = schedule ? schedule->TryStartTime() : il2cpp::CallResult<EventSchedule::DateTime>{};
   return start && start.value.Ticks() == box.start && event->ConfigId() == box.id && UpdateFollow(event, card, checked);
 }
+
+// --- Follow on the full event details screen ---
+
+std::optional<event_follow::DetailPosition> MeasureDetailHeader(unity::RectTransform* canvas, il2cpp::Object* label)
+{
+  auto*      rect  = label->Get<"rectTransform", unity::RectTransform*>();
+  const auto width = label->TryCall<"get_preferredWidth", float()>();
+  if (!unity::Alive(rect) || !width)
+    return {};
+  const auto bounds = canvas->rect();
+  const auto area   = rect->rect();
+  const auto point  = [&](float x) {
+    return canvas->InverseTransformPoint(rect->TransformPoint({area.x + x, area.y + area.height / 2, 0}));
+  };
+  const auto left = point(0);
+  return event_follow::PlaceDetail(bounds.width, bounds.height, left.x - bounds.x, bounds.y + bounds.height - left.y,
+                                   point(width.value).x - left.x);
+}
+
+struct DetailFollow {
+  event_follow::DetailButton button;
+  event_follow::DetailRound  round{};
+  il2cpp::GcHandle           owner, model;
+  bool                       followed = false, enabled = false;
+  EventClock::time_point     next_scan{};
+
+  std::string_view last_failure;
+
+  void ResetButton()
+  {
+    button.Clear();
+    owner.Reset();
+    model.Reset();
+  }
+
+  bool Clear(std::string_view reason = {})
+  {
+    if (!reason.empty() && reason != last_failure && Config::Get().diagnostics.event_milestones)
+      spdlog::info("[EventTracker] details unavailable={}", reason);
+    last_failure = reason;
+    ResetButton();
+    return false;
+  }
+
+  // Resolve the active controller again on a click. A stale button must never edit a replacement event.
+  bool Frame()
+  {
+    const auto now     = EventClock::now();
+    const bool clicked = owner && button.Clicked();
+    if (!clicked && now < next_scan)
+      return false;
+    next_scan          = now + std::chrono::milliseconds(180);
+    const auto section = Hub::CurrentSection();
+    if (section != SectionID::Tournament_Detail && section != SectionID::Tournament_Detail_ServerClash)
+      return Clear();
+    auto*      sections = Hub::Sections();
+    const auto changing = sections ? sections->TryIsSectionChangeInProgress() : il2cpp::CallResult<bool>{};
+    if (!changing || changing.value)
+      return Clear();
+    const auto top  = ScreenManager::TryGetTopCanvas(0, true);
+    auto*      root = top && unity::Alive(top.value) && top.value->Visible() ? top.value->gameObject() : nullptr;
+    if (!unity::Alive(root))
+      return Clear("canvas");
+    const auto dialog = ScreenManager::TryGetTopCanvas(2, true);
+    if (!dialog || dialog.value)
+      return Clear("dialog");
+    using namespace event_tracker_cache;
+    const auto view =
+        section == SectionID::Tournament_Detail ? ReadDetail<DetailView>(root) : ReadDetail<ClashView>(root);
+    if (!view.event || !unity::Alive(view.title) || !event_follow::DetailsCategory(event_list::Category(view.event)))
+      return Clear(!view.event ? "model" : "category or title");
+
+    EventRead  read(view.event);
+    const auto start = read.Start();
+    const auto end   = read.End();
+    const auto ticks = hyperthermic_decay_binding::TryServerTicks();
+    if (!start || !end || !ticks || !mod_state::StateWriter::ValidEventId(read.Id()))
+      return Clear("schedule");
+    auto&                     tracker = event_tracker_state;
+    event_follow::DetailRound current{read.Id(), start.value.Ticks(), end.value.Ticks(), read.NativeId().value_or(0)};
+    if (!current.Current(view.selected, ticks.value, tracker.events))
+      return Clear("round");
+
+    auto* canvas = root->GetComponent<unity::RectTransform>();
+    auto* label  = view.title->Target();
+    auto* font   = unity::Alive(label) ? label->Get<"font", unity::TMP_FontAsset*>() : nullptr;
+    if (!unity::Alive(canvas) || !unity::Alive(font))
+      return Clear("title");
+    const auto position = MeasureDetailHeader(canvas, label);
+    if (!position)
+      return Clear("layout");
+
+    const bool saved     = tracker.Wants(current.id);
+    const bool available = saved || tracker.CanAdd();
+    const bool same = owner.Get() == view.owner && model.Get() == view.event && current == round && saved == followed
+                      && available == enabled;
+    if (same && !clicked && button.Place(*position))
+      return false;
+    const auto eligible    = read.Eligible();
+    const bool leaderboard = eligible && !eligible.value && event_leaderboard::Board(view.event).has_value();
+    if (!saved && !CanStartFollow(read, leaderboard))
+      return Clear("eligibility");
+    // A saved choice can reach details before any card has restored its HUD row.
+    if (!same && saved && !UpdateFollow(read, nullptr, true, nullptr, FollowSource::Details))
+      return Clear("restore");
+    ResetButton();
+    const bool changed =
+        same && clicked && available && UpdateFollow(read, nullptr, !saved, nullptr, FollowSource::Details);
+    if (changed)
+      tracker.Remember(current.id, !saved);
+    owner    = il2cpp::GcHandle::Weak(view.owner);
+    model    = il2cpp::GcHandle::Weak(view.event);
+    round    = std::move(current);
+    followed = tracker.Wants(round.id);
+    enabled  = followed || tracker.CanAdd();
+    if (!owner || !model || !button.Create(canvas, font, *position, followed, enabled)) {
+      Clear("button");
+      return changed;
+    }
+    last_failure = {};
+    if (Config::Get().diagnostics.event_milestones)
+      spdlog::info("[EventTracker] details follow={} enabled={} changed={}", followed, enabled, changed);
+    return changed;
+  }
+};
+auto& detail_follow = *new DetailFollow;
 
 // --- Boldly Go category follows ---
 
@@ -3081,12 +3215,15 @@ void EventTrackerFrame()
     tracker.section_attempts   = {};
     tracker.map.comparisons.clear();
     daily_list_seen.Reset();
+    if (detail_follow.owner)
+      detail_follow.Clear();
   }
   if (enabled) {
     tracker_startup.Frame();
     RefreshSectionFollow();
   } else if (tracker_startup.began != EventClock::time_point{})
     tracker_startup = {};
+  const bool detail_changed = enabled && detail_follow.Frame();
   tracker.FlushDates();
   const bool log_timers = enabled && Config::Get().diagnostics.event_timers;
   if (!log_timers || tracker.events.empty())
@@ -3107,7 +3244,7 @@ void EventTrackerFrame()
   tracker.Expire();
   events_tab.Frame();
   // The drawer leaves other cards accessible. Mirror a card edit before the next drawer click.
-  if (ReadFollowBoxes() && events_tab.menu.Open()) {
+  if ((ReadFollowBoxes() || detail_changed) && events_tab.menu.Open()) {
     events_tab.shown.PruneUnselected(tracker.choices);
     if (!events_tab.menu.Show(events_tab.shown, tracker.choices, {}))
       events_tab.menu.Close();
@@ -3168,6 +3305,7 @@ void ResetEventTracker()
   tracker_startup = {};
   daily_list_seen.Reset();
   events_tab = EventsTab{};
+  detail_follow                        = {};
   next_section_scan = {};
   event_tracker_state.section_attempts = {};
   follow_boxes.clear();

@@ -556,7 +556,7 @@ private:
 
   struct CardMarks {
     il2cpp::GcHandle                       clock, rule, clock_image, fill;
-    il2cpp::GcHandle                       remaining, marker, used;
+    il2cpp::GcHandle                       remaining, marker, used, used_image;
     Cell                                   clock_slot{};
     bool                                   has_band = false;
     Cell                                   active{};
@@ -1223,14 +1223,13 @@ private:
           return false;
         if (PhD()) {
           // If the frame sprite cannot load, leave the bar and timer readable.
-          const auto elapsed =
-              style_ == Style::kPhDClassic ? TrackerRgb(palette.classic_elapsed, .96f) : TrackerRgb(palette.edge, .15f);
           il2cpp::GcHandle frame;
           if (!Decoration(rect, "CountdownElbow", tab ? unity::Color{1, 1, 1, 1} : unity::Color{}, nullptr, {},
                           &line.card.rule, &frame)
               || !Decoration(rect, "TimeRemaining", TrackerRgb(palette.bar), nullptr, {}, &line.card.remaining)
               || !Decoration(rect, "TimeMarker", TrackerRgb(palette.accent), nullptr, {}, &line.card.marker)
-              || !Decoration(rect, "TimeElapsed", elapsed, nullptr, {}, &line.card.used))
+              || !Decoration(rect, "TimeElapsed", TrackerRgb(palette.elapsed, 0), nullptr, {}, &line.card.used,
+                             &line.card.used_image))
             return false;
           if (tab)
             frame.Get<unity::Image>()->SetSprite(tab);
@@ -1433,7 +1432,7 @@ private:
   // Keep text, separators, badges and Next at full contrast.
   bool SetBackground(int32_t percent, bool show_border)
   {
-    const float factor = std::clamp(percent, 0, 100) / 100.0f;
+    const float factor = BackgroundFactor(percent);
     const bool  change = opacity_ < 0 || show_border_ != show_border;
     const auto  art    = change ? PanelArtwork(show_border) : PanelSprites{};
     if (change)
@@ -1448,6 +1447,16 @@ private:
         if (change)
           image->SetSprite(art[i]);
         image->SetColor(PhD() && !has_art_ && i > 0 ? unity::Color{0, 0, 0, 0} : tint);
+      }
+    }
+    // The card background ends above the clock. Tint the elapsed section separately, including unused page slots.
+    if (PhD() && opacity_ != percent) {
+      const auto elapsed = TrackerRgb(PhDColors(skin_).elapsed, PhDElapsedAlpha(percent));
+      for (const auto& line : lines_) {
+        auto* image = line.card.used_image.Get<unity::Image>();
+        if (!unity::Alive(image))
+          return false;
+        image->SetColor(elapsed);
       }
     }
     if (auto* trim = trim_.Get<unity::Image>(); unity::Alive(trim)) {

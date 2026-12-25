@@ -7,6 +7,7 @@
 #include <unity/core.h>
 
 #include <string>
+#include <type_traits>
 
 namespace event_tracker_cache
 {
@@ -25,6 +26,62 @@ inline MissionsLocaleSettings* DailyLocale()
 struct ITournament : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "ITournament">;
 };
+
+// Read the model bound to the visible details view. Opening from the HUD need not create a carousel card.
+struct DetailContext : il2cpp::Object {
+  using Class =
+      il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentDetailSectionViewControllerContext">;
+
+  EventModel* Event()
+  {
+    auto* tournament = Field<"Event", ITournament*>();
+    return tournament ? tournament->As<EventModel>() : nullptr;
+  }
+  int64_t SelectedId()
+  { return Field<"SelectedEventId", int64_t>(); }
+};
+
+struct DetailView : unity::Behaviour {
+  using Class   = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentDetailSectionViewController">;
+  using Context = DetailContext;
+};
+
+struct ClashContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentDetailServerClashContext">;
+
+  EventModel* Event()
+  { return Get<"Event", EventModel*>(); }
+};
+
+struct ClashView : unity::Behaviour {
+  using Class =
+      il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Tournaments", "TournamentDetailServerClashViewController">;
+  using Context = ClashContext;
+};
+
+struct Detail {
+  unity::Behaviour* owner    = nullptr;
+  EventModel*       event    = nullptr;
+  TextLocalizer*    title    = nullptr;
+  int64_t           selected = 0;
+};
+
+template <typename View> Detail ReadDetail(unity::GameObject* root)
+{
+  Detail result;
+  for (auto* view : il2cpp::Items(root->GetComponentsInChildren<View>(false))) {
+    if (!unity::Alive(view) || !unity::ActiveAndEnabled(view))
+      continue;
+    auto* raw     = view->template Get<"CanvasContext", il2cpp::Object*>();
+    auto* context = raw ? raw->template As<typename View::Context>() : nullptr;
+    if (!context || result.owner)
+      return {};
+    result = {view, context->Event(), view->template Field<"_titleText", TextLocalizer*>()};
+    if constexpr (std::is_same_v<View, DetailView>)
+      result.selected = context->SelectedId();
+  }
+  return result;
+}
 
 struct AllianceGamesManager : MonoSingleton<AllianceGamesManager> {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Alliances.Games", "AllianceGamesManager">;

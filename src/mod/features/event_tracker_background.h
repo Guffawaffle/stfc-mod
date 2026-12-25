@@ -76,8 +76,15 @@ inline void PhDPixel(uint8_t* pixel, uint32_t from, uint32_t to, float t, float 
 // The frame and the moving rectangles share the same colors at the seam.
 struct PhDPalette {
   std::array<uint32_t, 4> background;
-  uint32_t                glow, edge, bar, panel, timer, accent, tab_edge, classic_elapsed;
+  uint32_t                glow, edge, bar, panel, timer, accent, tab_edge, elapsed;
 };
+
+constexpr float BackgroundFactor(int32_t percent)
+{ return std::clamp(percent, 0, 100) / 100.f; }
+
+// Both PhD styles use Classic's dark trough at full panel opacity.
+constexpr float PhDElapsedAlpha(int32_t percent)
+{ return .96f * BackgroundFactor(percent); }
 
 constexpr PhDPalette PhDColors(EventTrackerSkin skin)
 {
