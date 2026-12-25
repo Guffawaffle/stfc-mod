@@ -373,7 +373,7 @@ void ManualTemporaryReloadCases()
             == Saves{{"ui.event_tracker_style", "phd"}, {"ui.event_tracker_skin", "green"}},
         "the second save only changes the skin and the migrated file needs no more edits");
   runtime_config_fixture::Reset();
-  load_tracker("[control]\nsave_settings=false\n[ui]\nevent_tracker_skin='phd'\n", EventTrackerStyle::kCompact);
+  load_tracker("[control]\nsave_settings=false\n[ui]\nevent_tracker_skin='phd'\n", EventTrackerStyle::kPhD);
   Check(runtime_config_fixture::SavedSettings().empty(), "turning off saves keeps the fallback temporary");
   runtime_config_fixture::SetReloadSnapshot({{"ui", "event_tracker_style", std::string("slim")}});
   load_tracker("[ui]\nevent_tracker_style='cards'\nevent_tracker_skin='phd'\n", EventTrackerStyle::kSlim);

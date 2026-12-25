@@ -579,35 +579,36 @@ int main()
     toml::table mode_effective;
     const auto  normal = Config::Parse(toml::table{}, mode_effective, false);
     Check(normal->patches.eventmilestonehooks && normal->ui.show_event_milestones
-              && normal->ui.show_event_bucket_summaries && !normal->ui.show_event_tracker
-              && normal->ui.event_tracker_style == EventTrackerStyle::kCompact && normal->ui.event_tracker_rows == 0
-              && normal->ui.event_tracker_next_position == EventTrackerNext::kBottom
-              && normal->ui.event_tracker_skin == EventTrackerSkin::kDefault && normal->ui.event_tracker_artwork
-              && normal->ui.event_tracker_labels == EventTrackerLabels::kText && normal->ui.event_tracker_border
-              && normal->ui.event_tracker_pips == EventTrackerPips::kEqual
+              && normal->ui.show_event_bucket_summaries && normal->ui.show_event_tracker
+              && normal->ui.event_tracker_style == EventTrackerStyle::kPhD && normal->ui.event_tracker_rows == 0
+              && normal->ui.event_tracker_next_position == EventTrackerNext::kTop
+              && normal->ui.event_tracker_skin == EventTrackerSkin::kGreen && normal->ui.event_tracker_artwork
+              && normal->ui.event_tracker_labels == EventTrackerLabels::kStripe && normal->ui.event_tracker_border
+              && normal->ui.event_tracker_pips == EventTrackerPips::kProportional
               && normal->ui.event_tracker_daily_progress == EventTrackerTaskProgress::kBar
               && normal->ui.event_tracker_at_progress == EventTrackerTaskProgress::kBar
-              && normal->ui.event_tracker_strip == EventTrackerStrip::kLine && normal->ui.event_tracker_rounded
+              && normal->ui.event_tracker_strip == EventTrackerStrip::kBand && normal->ui.event_tracker_rounded
               && !normal->ui.event_tracker_phd_filled && normal->ui.event_tracker_background_opacity == 100
               && normal->ui.event_tracker_soonest_first && normal->ui.event_tracker_days == 0
-              && normal->ui.event_tracker_hide_completed && !normal->ui.event_tracker_alliance_task
-              && !normal->ui.event_tracker_keep_on_target && !normal->diagnostics.event_milestones
+              && normal->ui.event_tracker_hide_completed && normal->ui.event_tracker_alliance_task
+              && normal->ui.event_tracker_keep_on_target && !normal->diagnostics.event_milestones
               && !normal->diagnostics.event_timers,
-          "event progress and group summaries default on while following and logging require opt-in");
-    const auto timers =
-        Config::Parse(toml::table{{"diagnostics", toml::table{{"event_timers", true}}}}, mode_effective, false);
+          "the tracker defaults to Green PhD with proportional bars and automatic paging, with diagnostics off");
+    const auto timers = Config::Parse(
+        toml::table{{"diagnostics", toml::table{{"event_timers", true}}},
+                    {"ui", toml::table{{"show_event_tracker", false}}}},
+        mode_effective, false);
     Check(timers->diagnostics.event_timers && mode_effective["diagnostics"]["event_timers"].value<bool>() == true
               && !timers->diagnostics.event_milestones && !timers->ui.show_event_tracker,
           "timer diagnostics can be enabled independently of event milestones and the tracker display");
     const auto tracking = Config::Parse(
-        toml::table{{"ui", toml::table{{"show_event_tracker", true}, {"event_tracker_alliance_task", true},
-                                      {"event_tracker_keep_on_target", true}}}},
+        toml::table{{"ui", toml::table{{"show_event_tracker", false}, {"event_tracker_alliance_task", false},
+                                      {"event_tracker_keep_on_target", false}}}},
         mode_effective, false);
-    Check(tracking->ui.show_event_tracker && mode_effective["ui"]["show_event_tracker"].value<bool>() == true
-              && tracking->ui.event_tracker_alliance_task
-              && tracking->ui.event_tracker_keep_on_target
-              && mode_effective["ui"]["event_tracker_keep_on_target"].value<bool>() == true
-              && mode_effective["ui"]["event_tracker_alliance_task"].value<bool>() == true,
+    Check(!tracking->ui.show_event_tracker && mode_effective["ui"]["show_event_tracker"].value<bool>() == false
+              && !tracking->ui.event_tracker_alliance_task && !tracking->ui.event_tracker_keep_on_target
+              && mode_effective["ui"]["event_tracker_keep_on_target"].value<bool>() == false
+              && mode_effective["ui"]["event_tracker_alliance_task"].value<bool>() == false,
           "a saved tracker preference overrides the default");
     const auto check_style = [](const char* name, EventTrackerStyle expected, const char* canonical) {
       toml::table effective;
@@ -615,7 +616,7 @@ int main()
           Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_style", name}}}}, effective, false);
       Check(parsed->ui.event_tracker_style == expected
                 && effective["ui"]["event_tracker_style"].value<std::string>() == canonical,
-            "tracker style reads canonical names and falls back to compact for unknown values");
+            "tracker style reads canonical names and falls back to PhD for unknown values");
     };
     check_style("compact", EventTrackerStyle::kCompact, "compact");
     check_style("Detailed", EventTrackerStyle::kDetailed, "detailed");
@@ -624,7 +625,7 @@ int main()
     check_style("Cards", EventTrackerStyle::kCards, "cards");
     check_style("PhD", EventTrackerStyle::kPhD, "phd");
     check_style("PhD_Classic", EventTrackerStyle::kPhDClassic, "phd_classic");
-    check_style("other", EventTrackerStyle::kCompact, "compact");
+    check_style("other", EventTrackerStyle::kPhD, "phd");
     const auto check_skin = [](const char* name, EventTrackerSkin expected, const char* canonical) {
       toml::table effective, reread;
       const auto  parsed =
@@ -632,7 +633,7 @@ int main()
       Check(parsed->ui.event_tracker_skin == expected
                 && effective["ui"]["event_tracker_skin"].value<std::string>() == canonical
                 && Config::Parse(effective, reread, false)->ui.event_tracker_skin == expected,
-            "tracker skin normalizes its saved name and falls back to the original appearance");
+            "tracker skin normalizes its saved name and falls back to Green");
     };
     check_skin("default", EventTrackerSkin::kDefault, "default");
     check_skin("MJ_Hat", EventTrackerSkin::kMjHat, "mj_hat");
@@ -642,7 +643,7 @@ int main()
     check_skin("Green", EventTrackerSkin::kGreen, "green");
     check_skin("Picard", EventTrackerSkin::kPicard, "picard");
     check_skin("quasel", EventTrackerSkin::kGreen, "green");
-    check_skin("slim", EventTrackerSkin::kDefault, "default");
+    check_skin("slim", EventTrackerSkin::kGreen, "green");
     for (const char* skin : {"phd", " PhDX "}) {
       toml::table effective, reread;
       const auto  loaded = Config::Parse(
@@ -663,11 +664,12 @@ int main()
           Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_labels", name}}}}, effective, false);
       Check(parsed->ui.event_tracker_labels == expected
                 && effective["ui"]["event_tracker_labels"].value<std::string>() == canonical,
-            "tracker label styles save canonical names and fall back to text");
+            "tracker label styles save canonical names and fall back to stripe");
     };
     check_labels("badge", EventTrackerLabels::kBadge, "badge");
     check_labels("Stripe", EventTrackerLabels::kStripe, "stripe");
-    check_labels("unknown", EventTrackerLabels::kText, "text");
+    check_labels("text", EventTrackerLabels::kText, "text");
+    check_labels("unknown", EventTrackerLabels::kStripe, "stripe");
     const auto check_pips = [](const char* name, EventTrackerPips expected, const char* canonical) {
       toml::table effective, reread;
       const auto  parsed =
@@ -675,12 +677,12 @@ int main()
       Check(parsed->ui.event_tracker_pips == expected
                 && effective["ui"]["event_tracker_pips"].value<std::string>() == canonical
                 && Config::Parse(effective, reread, false)->ui.event_tracker_pips == expected,
-            "milestone pip widths round-trip independently of style and fall back to equal");
+            "milestone pip widths round-trip independently of style and fall back to proportional");
     };
     check_pips("equal", EventTrackerPips::kEqual, "equal");
     check_pips("Proportional", EventTrackerPips::kProportional, "proportional");
     check_pips("Fraction", EventTrackerPips::kFraction, "fraction");
-    check_pips("unknown", EventTrackerPips::kEqual, "equal");
+    check_pips("unknown", EventTrackerPips::kProportional, "proportional");
     for (bool daily : {true, false}) {
       toml::table effective, reread;
       const auto  parsed =
@@ -699,17 +701,17 @@ int main()
             "task progress choices round-trip independently and unknown values fall back to bar");
     }
     const auto square = Config::Parse(
-        toml::table{{"ui", toml::table{{"event_tracker_strip", "Band"}, {"event_tracker_rounded", false}}}},
+        toml::table{{"ui", toml::table{{"event_tracker_strip", "Line"}, {"event_tracker_rounded", false}}}},
         mode_effective, false);
-    Check(square->ui.event_tracker_strip == EventTrackerStrip::kBand && !square->ui.event_tracker_rounded
-              && mode_effective["ui"]["event_tracker_strip"].value<std::string>() == "band"
+    Check(square->ui.event_tracker_strip == EventTrackerStrip::kLine && !square->ui.event_tracker_rounded
+              && mode_effective["ui"]["event_tracker_strip"].value<std::string>() == "line"
               && mode_effective["ui"]["event_tracker_rounded"].value<bool>() == false,
           "Cards parses and records independent strip and corner preferences");
     const auto invalid_strip =
         Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_strip", "unknown"}}}}, mode_effective, false);
-    Check(invalid_strip->ui.event_tracker_strip == EventTrackerStrip::kLine
-              && mode_effective["ui"]["event_tracker_strip"].value<std::string>() == "line",
-          "an unknown card strip falls back to a thin line");
+    Check(invalid_strip->ui.event_tracker_strip == EventTrackerStrip::kBand
+              && mode_effective["ui"]["event_tracker_strip"].value<std::string>() == "band",
+          "an unknown card strip falls back to a band");
     const auto colors = Config::Parse(
         toml::table{{"ui", toml::table{{"event_tracker_skin", "mj_hat"}, {"event_tracker_artwork", false}}}},
         mode_effective, false);
@@ -742,10 +744,10 @@ int main()
       toml::table effective;
       const auto  parsed =
           Config::Parse(toml::table{{"ui", toml::table{{"event_tracker_next_position", value}}}}, effective, false);
-      const bool top = std::string_view(value) == "top";
+      const bool top = std::string_view(value) != "bottom";
       Check(parsed->ui.event_tracker_next_position == (top ? EventTrackerNext::kTop : EventTrackerNext::kBottom)
                 && effective["ui"]["event_tracker_next_position"].value<std::string>() == (top ? "top" : "bottom"),
-            "tracker Next position accepts top and bottom and defaults to bottom");
+            "tracker Next position accepts top and bottom and defaults to top");
     }
     for (const int days : {-1, 0, 7, 365, 366}) {
       toml::table effective;
@@ -1261,7 +1263,7 @@ int main()
   features.back().frame_ready = false;
   Check(tracker && !tracker->Observe().state.known(), "tracker requires its frame callback");
   features.back().frame_ready = true;
-  Check(tracker->Observe().state.known() && tracker->default_value() == false, "ready HUD tracker defaults off");
+  Check(tracker->Observe().state.known() && tracker->default_value() == true, "ready HUD tracker defaults on");
   Check(!Find<SliderSetting>(catalog, "ui.event_tracker_rows") && !ExactRow("ui.event_tracker_rows")
             && !Find<ChoiceSetting>(catalog, "ui.event_tracker_next_position"),
         "paging preferences have no duplicate standalone controls");
@@ -1270,10 +1272,10 @@ int main()
     auto* hide    = Find<BooleanSetting>(catalog, "ui.event_tracker_hide_completed");
     auto* task    = Find<BooleanSetting>(catalog, "ui.event_tracker_alliance_task");
     auto* keep    = Find<BooleanSetting>(catalog, "ui.event_tracker_keep_on_target");
-    Check(keep && keep->default_value() == false && keep->metadata().timing == ApplyTiming::Live,
-          "keeping the tracker visible when targeting is a live opt-in");
-    Check(task && task->default_value() == false && task->metadata().timing == ApplyTiming::Live,
-          "Alliance Tournament auto-follow is a live opt-in");
+    Check(keep && keep->default_value() == true && keep->metadata().timing == ApplyTiming::Live,
+          "keeping the tracker visible when targeting defaults on and can change live");
+    Check(task && task->default_value() == true && task->metadata().timing == ApplyTiming::Live,
+          "Alliance Tournament auto-follow defaults on and can change live");
     auto* days       = Find<SliderSetting>(catalog, "ui.event_tracker_days");
     auto* style      = Find<ChoiceSetting>(catalog, "ui.event_tracker_style");
     auto* skin       = Find<ChoiceSetting>(catalog, "ui.event_tracker_skin");
@@ -1281,13 +1283,38 @@ int main()
     auto* border     = Find<BooleanSetting>(catalog, "ui.event_tracker_border");
     auto* opacity    = Find<SliderSetting>(catalog, "ui.event_tracker_background_opacity");
     auto* appearance = ExactRow("ui.event_tracker_labels");
+    Check(appearance && appearance->Read(0).actionable(), "the tracker preview is available by default");
+    {
+      auto preview = appearance->make_text_entry();
+      Check(preview && preview->tracker && preview->tracker->style == EventTrackerStyle::kPhD
+                && preview->tracker->skin == EventTrackerSkin::kGreen && preview->tracker->artwork
+                && preview->tracker->ShowMilestoneWidths() && preview->tracker->pips == EventTrackerPips::kProportional
+                && preview->tracker->next_position == EventTrackerNext::kTop && preview->tracker->rows == 0
+                && preview->tracker->labels == EventTrackerLabels::kStripe && !preview->tracker->phd_filled
+                && preview->tracker->strip == EventTrackerStrip::kBand,
+            "a fresh preview opens with the Green PhD preset");
+      preview->cancel();
+    }
+    // Exercise the existing saved preferences through disable, re-enable, edits and reset.
+    Check(tracker->SetFromUser(false, tracker->Observe()).outcome == Outcome::AppliedVerified
+              && !std::get<bool>(saved.at("ui.show_event_tracker")),
+          "players can disable the tracker");
+    auto& ui                        = Config::Get().ui;
+    ui.event_tracker_style          = EventTrackerStyle::kCompact;
+    ui.event_tracker_skin           = EventTrackerSkin::kDefault;
+    ui.event_tracker_labels         = EventTrackerLabels::kText;
+    ui.event_tracker_pips           = EventTrackerPips::kEqual;
+    ui.event_tracker_strip          = EventTrackerStrip::kLine;
+    ui.event_tracker_next_position  = EventTrackerNext::kBottom;
+    ui.event_tracker_alliance_task  = false;
+    ui.event_tracker_keep_on_target = false;
     Check(appearance && registered.contains("ui.event_tracker_labels") && registered.contains("ui.event_tracker_strip")
               && registered.contains("ui.event_tracker_rounded") && registered.contains("ui.event_tracker_pips")
               && registered.contains("ui.event_tracker_daily_progress")
               && registered.contains("ui.event_tracker_at_progress") && appearance->label == "Tracker appearance"
               && registered.contains("ui.event_tracker_rows") && registered.contains("ui.event_tracker_next_position")
-              && appearance->default_label().contains("pages Auto, Next Bottom")
-              && appearance->default_label().contains("Equal pips")
+              && appearance->default_label().contains("pages Auto, Next Top")
+              && appearance->default_label().contains("Proportional pips")
               && appearance->default_label().contains("progress Bar") && !appearance->Read(0).actionable()
               && !appearance->make_text_entry(),
           "the tracker preview owns the label and card settings and requires an enabled tracker");
@@ -1366,7 +1393,7 @@ int main()
     Check(style_view.enabled() && style_view.selected() == 0 && style_view.Request(true) == Outcome::AppliedVerified
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kDetailed
               && std::get<std::string>(saved.at("ui.event_tracker_style")) == "detailed",
-          "the rebound tracker style defaults to Compact and saves Detailed immediately");
+          "the rebound tracker style keeps Compact and saves Detailed immediately");
     Check(opacity_view.enabled() && opacity_view.number() == 100 && opacity->exact_editor->Read(0).actionable()
               && opacity_view.Request(-1.0f) == Outcome::Rejected && opacity_view.Request(101.0f) == Outcome::Rejected
               && opacity_view.Request(0.0f) == Outcome::AppliedVerified
@@ -1405,9 +1432,9 @@ int main()
               && Config::Get().ui.event_tracker_background_opacity == 37,
           "hiding the tracker border saves immediately and preserves the skin, artwork and opacity");
     Check(style->state().Reset(style->state().Observe()).outcome == Outcome::AppliedVerified
-              && Config::Get().ui.event_tracker_style == EventTrackerStyle::kCompact
-              && std::get<std::string>(saved.at("ui.event_tracker_style")) == "compact",
-          "Use Default restores and saves Compact");
+              && Config::Get().ui.event_tracker_style == EventTrackerStyle::kPhD
+              && std::get<std::string>(saved.at("ui.event_tracker_style")) == "phd",
+          "Use Default restores and saves PhD");
     NativeViewState slim_view(*style, 2);
     slim_view.Bind();
     Check(slim_view.Request(true) == Outcome::AppliedVerified
@@ -1416,8 +1443,8 @@ int main()
           "Slim applies immediately and saves its canonical name");
     Check(Config::Get().ui.event_tracker_skin == EventTrackerSkin::kMjHat
               && skin->state().Reset(skin->state().Observe()).outcome == Outcome::AppliedVerified
-              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kDefault
-              && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "default"
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kGreen
+              && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "green"
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kSlim
               && Config::Get().ui.event_tracker_background_opacity == 37,
           "switching layouts keeps the skin and resetting the skin preserves layout and opacity");
@@ -1425,7 +1452,7 @@ int main()
     Check(artwork_view.enabled() && artwork_view.value() == false
               && artwork->Reset(artwork->Observe()).outcome == Outcome::AppliedVerified
               && Config::Get().ui.event_tracker_artwork && std::get<bool>(saved.at("ui.event_tracker_artwork")),
-          "Default retains the artwork preference and the toggle can restore its default");
+          "Green retains the artwork preference and the toggle can restore its default");
     Check(sort_view.enabled() && hide_view.enabled() && days_view.enabled() && days->exact_editor->Read(0).actionable()
               && sort_view.Request(false) == Outcome::AppliedVerified
               && hide_view.Request(false) == Outcome::AppliedVerified
@@ -1434,24 +1461,24 @@ int main()
               && !std::get<bool>(saved.at("ui.event_tracker_hide_completed"))
               && std::get<int64_t>(saved.at("ui.event_tracker_days")) == 7,
           "tracker controls save booleans and an integer day count");
-    NativeViewState grouped_view(*style, 3), green_view(*skin, 2);
+    NativeViewState grouped_view(*style, 3), default_view(*skin, 0);
     grouped_view.Bind();
-    green_view.Bind();
+    default_view.Bind();
     Check(grouped_view.Request(true) == Outcome::AppliedVerified
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kGrouped
               && std::get<std::string>(saved.at("ui.event_tracker_style")) == "grouped"
-              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kDefault && sort_view.parentChanged(),
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kGreen && sort_view.parentChanged(),
           "Grouped uses the current skin and requests a refresh of the sort control");
     sort_view.Bind();
     Check(!sort_view.enabled() && sort_view.unavailableReason() == "Style sorts by time"
               && sort_view.Request(true) == Outcome::Rejected && !Config::Get().ui.event_tracker_soonest_first,
           "Grouped disables manual sort changes without editing the saved preference");
-    Check(green_view.Request(true) == Outcome::AppliedVerified
-              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kGreen
-              && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "green"
+    Check(default_view.Request(true) == Outcome::AppliedVerified
+              && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kDefault
+              && std::get<std::string>(saved.at("ui.event_tracker_skin")) == "default"
               && Config::Get().ui.event_tracker_style == EventTrackerStyle::kGrouped
               && Config::Get().ui.event_tracker_background_opacity == 37 && Config::Get().ui.event_tracker_artwork,
-          "Green saves immediately and keeps the layout, opacity and portrait preference");
+          "the Default palette saves immediately and keeps the layout, opacity and portrait preference");
     {
       auto draft            = appearance->make_text_entry();
       draft->tracker->style = EventTrackerStyle::kPhD;
@@ -1706,33 +1733,36 @@ int main()
       Check(draft->commit("") && !stale->commit("") && !Config::Get().ui.event_tracker_rounded
                 && Config::Get().ui.event_tracker_strip == EventTrackerStrip::kBand,
             "changing only corners invalidates earlier previews and keeps the strip");
-      draft                  = appearance->make_text_entry();
-      draft->tracker->labels = EventTrackerLabels::kBadge;
+      draft                         = appearance->make_text_entry();
+      draft->tracker->labels        = EventTrackerLabels::kBadge;
+      draft->tracker->pips          = EventTrackerPips::kEqual;
+      draft->tracker->strip         = EventTrackerStrip::kLine;
       draft->tracker->rows          = 1;
-      draft->tracker->next_position = EventTrackerNext::kTop;
+      draft->tracker->next_position = EventTrackerNext::kBottom;
       Check(draft->commit("") && !runtime_config::CanSaveSetting("ui", "event_tracker_labels")
                 && Config::Get().ui.event_tracker_labels == EventTrackerLabels::kBadge,
             "tracker labels can change for this session while saving is disabled");
       appearance->reset();
       Config::Get().control.save_settings = true;
-      Check(Config::Get().ui.event_tracker_labels == EventTrackerLabels::kText
+      Check(Config::Get().ui.event_tracker_labels == EventTrackerLabels::kStripe
                 && Config::Get().ui.event_tracker_skin == original.skin
                 && Config::Get().ui.event_tracker_style == original.style
-                && Config::Get().ui.event_tracker_pips == original.pips
+                && Config::Get().ui.event_tracker_pips == EventTrackerPips::kProportional
                 && Config::Get().ui.event_tracker_daily_progress == original.daily_progress
                 && Config::Get().ui.event_tracker_at_progress == original.at_progress
-                && Config::Get().ui.event_tracker_strip == original.strip && Config::Get().ui.event_tracker_rounded
-                && Config::Get().ui.event_tracker_rows == 0 && !Config::Get().ui.event_tracker_phd_filled
-                && Config::Get().ui.event_tracker_next_position == EventTrackerNext::kBottom,
+                && Config::Get().ui.event_tracker_strip == EventTrackerStrip::kBand
+                && Config::Get().ui.event_tracker_rounded && Config::Get().ui.event_tracker_rows == 0
+                && !Config::Get().ui.event_tracker_phd_filled
+                && Config::Get().ui.event_tracker_next_position == EventTrackerNext::kTop,
             "the preview row resets paging, labels, progress, strip, rail and corners");
       const auto session_saves = save_calls;
       appearance->reset();
       Check(save_calls == session_saves + 9 && !std::get<bool>(saved.at("ui.event_tracker_phd_filled"))
-                && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "line"
+                && std::get<std::string>(saved.at("ui.event_tracker_strip")) == "band"
                 && std::get<int64_t>(saved.at("ui.event_tracker_rows")) == 0
-                && std::get<std::string>(saved.at("ui.event_tracker_next_position")) == "bottom"
-                && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "text"
-                && std::get<std::string>(saved.at("ui.event_tracker_pips")) == "equal"
+                && std::get<std::string>(saved.at("ui.event_tracker_next_position")) == "top"
+                && std::get<std::string>(saved.at("ui.event_tracker_labels")) == "stripe"
+                && std::get<std::string>(saved.at("ui.event_tracker_pips")) == "proportional"
                 && std::get<std::string>(saved.at("ui.event_tracker_daily_progress")) == "bar"
                 && std::get<std::string>(saved.at("ui.event_tracker_at_progress")) == "bar"
                 && std::get<bool>(saved.at("ui.event_tracker_rounded")),

@@ -1088,17 +1088,17 @@ show_event_bucket_summaries = true
 # Alt-click a HUD row (Option-click on Mac) to open an active milestone event, leaderboard,
 # Season Pass task or Daily Goal.
 # Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description.
-show_event_tracker = false
+show_event_tracker = true
 
 # Keep the open tracker or its folded tab in place while a target card is open.
 # Closing the Claim drawer leaves the tracker visible either way.
-event_tracker_keep_on_target = false
+event_tracker_keep_on_target = true
 
 # Automatically show the one active Alliance Tournament task and its score on the HUD.
 # Requires show_event_tracker. The task changes when you start another and uses no saved follow slot.
 # Alt-click the AT row (Option-click on Mac) to open Alliance Tasks.
 # Ctrl-click (Command-click on Mac) to see the task description and progress.
-event_tracker_alliance_task = false
+event_tracker_alliance_task = true
 
 # "compact" shows the type, title, milestone count, points and countdown.
 # "detailed" uses a taller layout like the Favors menu. "slim" omits the points line.
@@ -1109,16 +1109,16 @@ event_tracker_alliance_task = false
 # Grouped, Cards and both PhD styles show the earliest deadline first and list Season Pass tasks (BP) first within each group.
 # These styles replace the English "Ticketed Event: " prefix on solo milestones with a TICKET label.
 # All styles show Ready to Claim in green.
-event_tracker_style = "compact"
+event_tracker_style = "phd"
 
 # Choose "default", "mj_hat", "green" or "picard" with any style. Choose "phd_classic" with "green" for the earlier curved tracker.
 # Old "phd" and "phdx" skins become "green". With "cards", they also switch the style to "phd".
-event_tracker_skin = "default"
+event_tracker_skin = "green"
 
 # In Grouped and Cards, show event types as "text", a filled "badge" or a side "stripe".
 # Your label, corner and strip choices still apply when switching back to Cards.
 # Try these choices in Mod Settings > Claims & Confirmations > Tracker appearance.
-event_tracker_labels = "text"
+event_tracker_labels = "stripe"
 
 # In PhD, fill the event type column with its color. False keeps a thin stripe beside the label.
 # PhD Classic always uses a stripe and leaves this preference unchanged.
@@ -1129,7 +1129,7 @@ event_tracker_phd_filled = false
 # cause the tracker to use equal widths for that event.
 # Count remembers these widths. The legacy "fraction" value still shows numeric milestones.
 # Selecting Bar in the preview replaces "fraction" with "equal".
-event_tracker_pips = "equal"
+event_tracker_pips = "proportional"
 
 # In Cards and both PhD styles, Tracker appearance > Preview > Progress sets both values together for all events.
 # Set both to "bar" for progress bars or "count" for numeric milestones, tasks and leaderboard ranks.
@@ -1138,7 +1138,7 @@ event_tracker_daily_progress = "bar"
 event_tracker_at_progress = "bar"
 
 # In Cards, choose a thin countdown "line" or a full-height "band" along the bottom of each timed card.
-event_tracker_strip = "line"
+event_tracker_strip = "band"
 
 # In Cards, use rounded corners (true) or square corners (false), with either countdown strip.
 event_tracker_rounded = true
@@ -1160,7 +1160,7 @@ event_tracker_rows = 0
 
 # Show Next and the event range at the bottom or top when there are multiple pages.
 # Both PhD styles use the top header. This preference still applies to the other styles.
-event_tracker_next_position = "bottom"
+event_tracker_next_position = "top"
 
 # Show events ending soonest first. Ties keep follow order. Turn off to use follow order.
 # Grouped and Cards always sort by deadline and keep this preference for other styles.

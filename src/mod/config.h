@@ -373,25 +373,25 @@ public:
     bool show_alliance_games_research    = true;
     bool show_event_milestones           = true;
     bool show_event_bucket_summaries     = true;
-    bool show_event_tracker              = false;
+    bool show_event_tracker              = true;
 
-    EventTrackerStyle  event_tracker_style              = EventTrackerStyle::kCompact;
-    EventTrackerSkin   event_tracker_skin               = EventTrackerSkin::kDefault;
-    EventTrackerLabels event_tracker_labels             = EventTrackerLabels::kText;
-    EventTrackerPips   event_tracker_pips               = EventTrackerPips::kEqual;
-    EventTrackerStrip  event_tracker_strip              = EventTrackerStrip::kLine;
+    EventTrackerStyle  event_tracker_style              = EventTrackerStyle::kPhD;
+    EventTrackerSkin   event_tracker_skin               = EventTrackerSkin::kGreen;
+    EventTrackerLabels event_tracker_labels             = EventTrackerLabels::kStripe;
+    EventTrackerPips   event_tracker_pips               = EventTrackerPips::kProportional;
+    EventTrackerStrip  event_tracker_strip              = EventTrackerStrip::kBand;
     bool               event_tracker_rounded            = true;
     bool               event_tracker_phd_filled         = false;
     bool               event_tracker_artwork            = true;
     bool               event_tracker_border             = true;
     int32_t            event_tracker_background_opacity = 100;
     int32_t            event_tracker_rows               = 0; // Auto
-    EventTrackerNext   event_tracker_next_position      = EventTrackerNext::kBottom;
+    EventTrackerNext   event_tracker_next_position      = EventTrackerNext::kTop;
     bool               event_tracker_soonest_first      = true;
     int32_t            event_tracker_days               = 0;
     bool               event_tracker_hide_completed     = true;
-    bool               event_tracker_alliance_task      = false;
-    bool               event_tracker_keep_on_target     = false;
+    bool               event_tracker_alliance_task      = true;
+    bool               event_tracker_keep_on_target     = true;
 
     EventTrackerTaskProgress event_tracker_daily_progress = EventTrackerTaskProgress::kBar;
     EventTrackerTaskProgress event_tracker_at_progress    = EventTrackerTaskProgress::kBar;
