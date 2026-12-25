@@ -59,6 +59,24 @@ inline Track EventTrack(int32_t category)
 inline bool DetailsCategory(int32_t category)
 { return category == 0 || EventTrack(category) == Track::PassEvent; }
 
+struct DetailPosition {
+  float                  x, y; // Left edge and vertical center, measured from the top left of the canvas.
+  static constexpr float width = 170, height = 48;
+};
+
+// Leave room for the frequency label on the right. On narrow canvases put the button below the title.
+inline std::optional<DetailPosition> PlaceDetail(float width, float height, float left, float center, float title_width)
+{
+  constexpr float gap = 28, frequency = 320;
+  if (!(left >= 0 && left + DetailPosition::width + gap <= width && center >= DetailPosition::height / 2 && center <= 80
+        && title_width > 0 && height >= 2 * center + DetailPosition::height + 12))
+    return {};
+  const float x = left + title_width + gap;
+  if (x + DetailPosition::width + gap + frequency <= width)
+    return DetailPosition{x, center};
+  return DetailPosition{left, 2 * center + 12 + DetailPosition::height / 2};
+}
+
 // A tab can already be selected while the previous carousel is still bound.
 // Standalone objectives are never picks. Only their parent can supply its unlocked categories.
 constexpr bool MatchesEventTab(Track track, bool boldly_go)
@@ -255,6 +273,23 @@ struct Round {
 };
 
 inline constexpr int32_t kAllianceTaskCategory = 19; // EventCategories.AllianceGameTask
+
+// The section and its controller can be reused for a different event, even with the same ConfigId.
+struct DetailRound {
+  std::string id;
+  int64_t     start, end, native_id;
+
+  bool operator==(const DetailRound&) const = default;
+
+  bool Current(int64_t selected, int64_t now, std::span<const Round> rounds) const
+  {
+    if (!native_id || (selected && native_id != selected) || start <= 0 || now < start || now >= end)
+      return false;
+    const auto prior = std::ranges::find(rounds, id, &Round::id);
+    return prior == rounds.end() || prior->start < start
+           || (prior->start == start && prior->row.end == end && !prior->ConflictsWith(start, native_id));
+  }
+};
 
 // Daily goals use a separate key. Chest tracks and automatic Alliance Tasks do not have saved picks.
 inline bool ActiveMilestoneSighting(int32_t category, int64_t start, int64_t end, int64_t now)

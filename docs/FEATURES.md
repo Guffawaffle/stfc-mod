@@ -82,6 +82,8 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   The tracker appears in System, Galaxy, the station interior and exterior, and Haven. It uses the same
   HUD scale as the controls in those views.
   On **Events** or **Season Passes**, choose **Follow Events** or use **Follow** on an active event card.
+  On an active event's full details screen, choose **Follow** or **Unfollow** by the title to change
+  your pick without leaving the screen. This also works when you open details from the HUD.
   You can follow events with a single milestone, too.
   To track a leaderboard, check **Follow** beside its score or rank, or select it in **Follow Events**.
   **SLB** shows your own standing and **ALB** shows your alliance’s standing.

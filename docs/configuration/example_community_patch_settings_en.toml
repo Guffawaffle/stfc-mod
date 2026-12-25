@@ -1066,6 +1066,7 @@ show_event_milestones = true
 show_event_bucket_summaries = true
 
 # Follow active events on Events, Season Passes or Boldly Go Events. Choices are saved alongside ship pins.
+# Choose Follow or Unfollow by the event title on the full details screen, including when opened from the HUD.
 # In Boldly Go Events, follow the overall event on its card or select an unlocked day and category
 # and tick Follow beside the category tabs. Each category uses one HUD row. In Cards or PhD,
 # bar mode shows one pip per step for up to six steps. Longer tracks show a count.
