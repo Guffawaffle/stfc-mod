@@ -3103,6 +3103,61 @@ int main()
       setup.Footer(false);
       Check(!preview.Changed() && preview.rows.empty(), "all preset previews cancel cleanly");
     }
+    {
+      // Use the same polling path as the native dialog, including two reads
+      // of one press and the last sample before leaving a tab.
+      sync_settings::Draft                   checks;
+      SyncEditor                             panel(checks);
+      bool                                   changed = false;
+      size_t                                 reads   = 0;
+      std::array<bool, SyncEditor::controls> values{};
+      auto                                   sample = [&](size_t n) -> std::optional<bool> {
+        ++reads;
+        Check(SyncEditor::IsCheckbox(n), "only checkboxes can be read");
+        return values.at(n);
+      };
+      Check(panel.ReadChecks(sample, changed) && !changed && !reads, "hidden checks stay idle");
+      panel.Footer(true);
+      panel.Click(2, paste);
+      panel.Footer(true);
+      Check(panel.Control(SyncEditor::power).label == "Enable uploads" && !panel.Control(SyncEditor::power).active,
+            "the upload checkbox is disabled without a token");
+      values[SyncEditor::power] = true;
+      Check(!panel.ReadChecks(sample, changed) && !panel.On() && reads == 1, "ignore a disabled upload change");
+      panel.Click(SyncEditor::token, paste);
+      Check(panel.ReadChecks(sample, changed) && changed && panel.On(), "read enabled uploads");
+      Check(panel.ReadChecks(sample, changed) && !changed && panel.On(), "repeated reads leave uploads on");
+      for (size_t group = 0; group < sync_settings::groups.size(); ++group) {
+        panel.Click(SyncEditor::groups_begin + group, paste);
+        const size_t count = sync_settings::boundaries[group + 1] - sync_settings::boundaries[group];
+        reads              = 0;
+        values.fill(true);
+        Check(panel.ReadChecks(sample, changed) && reads == count, "read only slots visible in this group");
+        Check(panel.ReadChecks(sample, changed) && !changed, "steady checks do not request a repaint");
+      }
+      Check(sync_settings::SelectedCount(panel.Data()) == 23 && panel.Preview().contains("Diagnostics?"),
+            "shared checkbox slots cover all categories and preserve advisory markers");
+      for (size_t group = 0; group < sync_settings::groups.size(); ++group) {
+        panel.Click(SyncEditor::groups_begin + group, paste);
+        values.fill(false);
+        Check(panel.ReadChecks(sample, changed) && changed, "clear a checked group");
+      }
+      panel.Click(SyncEditor::connection, paste);
+      Check(!sync_settings::SelectedCount(panel.Data()) && !panel.On() && !panel.Control(SyncEditor::power).active,
+            "unchecking the last category pauses the destination");
+      panel.Click(SyncEditor::defaults, paste);
+      Check(panel.Control(SyncEditor::power).active && !panel.On() && panel.Data().officers,
+            "restoring defaults re-enables the control without checking it");
+      Check(!panel.ReadChecks([](size_t) { return std::optional<bool>{}; }, changed) && !panel.On(),
+            "a missing native toggle cannot be interpreted as a player choice");
+      panel.Footer(true);
+      reads = 0;
+      Check(panel.page == Screen::ConfirmAdd && panel.ReadChecks(sample, changed) && !reads && !changed,
+            "confirmation ignores hidden toggles");
+      panel.Footer(false);
+      panel.Footer(false);
+      Check(!checks.Changed() && checks.rows.empty(), "cancel discards all checkbox changes");
+    }
     SyncEditor model(draft);
     Check(model.page == Screen::List && model.Primary().label == "ADD DESTINATION", "empty list still requires Add");
     model.Footer(true);

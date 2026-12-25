@@ -1,3 +1,4 @@
+#include "features/checkbox.h"
 #include "features/settings_dialog.h"
 #include "features/settings_preview.h"
 #include "game/settings_values.h"
@@ -15,6 +16,7 @@ class SyncDialog final : public SettingsPreview
   std::shared_ptr<sync_settings::Draft>          draft_;
   Editor                                         editor_;
   std::array<il2cpp::GcHandle, Editor::controls> controls_;
+  std::array<il2cpp::GcHandle, Editor::power - Editor::choices + 1> labels_;
   il2cpp::GcHandle                               position_, scope_, summary_, details_, notice_, status_, explain_;
   static std::string                             Name(size_t i)
   { return "SyncChoice" + std::to_string(i); }
@@ -36,9 +38,54 @@ class SyncDialog final : public SettingsPreview
       return button(-213, 58);
     if (i < Editor::choices)
       return pair(i - Editor::groups_begin, 103);
-    if (i < Editor::token)
-      return pair(i - Editor::choices, 207);
     return button(-213, 210 + 56.f * float(i - Editor::token));
+  }
+
+  // Reuse the same ten category slots across tabs. The toggle and its label
+  // share a hit area, with a gap between adjacent rows and columns.
+  bool MakeCheck(unity::Transform* body, il2cpp::Object* font, size_t i)
+  {
+    auto*       parent    = body->As<unity::RectTransform>();
+    const char* failure   = nullptr;
+    auto*       toggle    = parent ? CreateModCheckbox(parent, Name(i), " ", font, 38, false, failure, 0, 6) : nullptr;
+    auto*       transform = toggle ? toggle->transform() : nullptr;
+    auto*       rect      = transform ? transform->As<unity::RectTransform>() : nullptr;
+    auto*       object    = toggle ? toggle->gameObject() : nullptr;
+    auto        texts     = il2cpp::Items(object ? object->GetComponentsInChildren<unity::TMP_Text>(true) : nullptr);
+    if (!rect || texts.size() != 1 || !unity::Alive(texts.front()))
+      return false;
+
+    const auto slot = i - Editor::choices;
+    // Retain the label before creating the hit area. The lookup array is temporary.
+    labels_[slot] = il2cpp::GcHandle::Strong(texts.front());
+    controls_[i]  = il2cpp::GcHandle::Strong(toggle);
+    if (!controls_[i] || !labels_[slot])
+      return false;
+    const bool           power = i == Editor::power;
+    const unity::Vector2 size{power ? 310.f : 151.f, 40};
+    const unity::Vector2 at = power ? unity::Vector2{-213, -266}
+                                    : unity::Vector2{slot % 2 ? -133.5f : -292.5f, -207 - 45.f * float(slot / 2)};
+    rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, size, at);
+    auto* hit = AddDialogImage(AddDialogPart(rect, "ChoiceHit", size, {}), {0, 0, 0, 0});
+    if (!hit)
+      return false;
+    hit->SetRaycastTarget(true);
+    return true;
+  }
+
+  bool PaintCheck(size_t i, const sync_settings::ControlState& choice)
+  {
+    auto* toggle = controls_[i].Get<unity::Toggle>();
+    auto* label  = labels_[i - Editor::choices].Get<unity::TMP_Text>();
+    if (!unity::Alive(toggle) || !unity::Alive(label))
+      return false;
+    label->SetText(choice.label);
+    label->SetColor(choice.active ? kDialogTextColor : unity::Color{.5f, .59f, .65f, 1});
+    if (!toggle->TryCall<"set_interactable", void(bool)>(choice.active))
+      return false;
+    toggle->SetIsOn(choice.selected);
+    const auto observed = toggle->TryCall<"get_isOn", bool()>();
+    return observed && observed.value == choice.selected;
   }
 
 public:
@@ -66,9 +113,14 @@ public:
     if (!scope_ || !position_ || !summary_ || !details_ || !notice_ || !status_ || !explain_)
       return false;
     for (size_t i = 0; i < controls_.size(); ++i) {
-      controls_[i] = il2cpp::GcHandle::Strong(Make(body, i));
-      if (!controls_[i])
-        return false;
+      if (Editor::IsCheckbox(i)) {
+        if (!MakeCheck(body, font, i))
+          return false;
+      } else {
+        controls_[i] = il2cpp::GcHandle::Strong(Make(body, i));
+        if (!controls_[i])
+          return false;
+      }
     }
     return Update();
   }
@@ -93,11 +145,25 @@ public:
     status->SetColor(error.empty() && editor_.Warning().empty() ? kDialogTextColor : kDialogWarningColor);
   }
   bool ReadControls() override
-  { return sync_settings::IsCurrent(*draft_); }
+  {
+    if (!sync_settings::IsCurrent(*draft_))
+      return false;
+    bool changed = false;
+    auto read    = [&](size_t i) -> std::optional<bool> {
+      auto* toggle = controls_[i].Get<unity::Toggle>();
+      if (!unity::Alive(toggle))
+        return {};
+      const auto value = toggle->TryCall<"get_isOn", bool()>();
+      if (!value)
+        return {};
+      return value.value;
+    };
+    return editor_.ReadChecks(read, changed) && (!changed || PaintPreview());
+  }
   bool Click(std::string_view id) override
   {
     for (size_t i = 0; i < controls_.size(); ++i)
-      if (id == Name(i)) {
+      if (!Editor::IsCheckbox(i) && id == Name(i)) {
         editor_.Click(i, sync_settings::Paste);
         return Update();
       }
@@ -105,7 +171,9 @@ public:
   }
   bool Navigate(bool primary) override
   {
-    if (!ReadControls() || editor_.Footer(primary) != Editor::Result::Stay)
+    // Dispatch reads the visible toggles before a primary click. Cancel and
+    // Escape must discard the draft without sampling a pending press.
+    if (!sync_settings::IsCurrent(*draft_) || editor_.Footer(primary) != Editor::Result::Stay)
       return false;
     if (!Update())
       throw std::runtime_error("Sync dialog unavailable");
@@ -113,7 +181,7 @@ public:
   }
   bool DismissPicker() override
   { return Navigate(false); }
-  bool Update()
+  bool PaintPreview()
   {
     auto text = [](const il2cpp::GcHandle& owner, const std::string& value) {
       auto* label = owner.Get<unity::TMP_Text>();
@@ -126,23 +194,32 @@ public:
         || !text(details_, editor_.Preview()) || !text(notice_, editor_.Notice()) || !text(explain_, editor_.Explain()))
       return false;
     notice_.Get<unity::TMP_Text>()->SetColor(editor_.Confirming() ? kDialogWarningColor : kDialogTextColor);
+    Status({});
+    return true;
+  }
+  bool Update()
+  {
     for (size_t i = 0; i < controls_.size(); ++i) {
-      auto* button = controls_[i].Get<GenericButtonWidget>();
       auto* widget = controls_[i].Get<unity::Component>();
       auto* object = unity::Alive(widget) ? widget->gameObject() : nullptr;
-      if (!unity::Alive(button) || !unity::Alive(object))
+      if (!unity::Alive(object))
         return false;
       const auto choice = editor_.Control(i);
       object->SetActive(!choice.label.empty());
       if (choice.label.empty())
         continue;
+      if (Editor::IsCheckbox(i)) {
+        if (!PaintCheck(i, choice))
+          return false;
+        continue;
+      }
+      auto* button = controls_[i].Get<GenericButtonWidget>();
       button->OverrideAppearance(choice.selected ? GenericButtonContext::Appearance::Primary
                                                  : GenericButtonContext::Appearance::Secondary);
       SetDialogButtonText(button, choice.label);
       button->OverrideInteractable(choice.active);
     }
-    Status({});
-    return true;
+    return PaintPreview();
   }
 };
 } // namespace

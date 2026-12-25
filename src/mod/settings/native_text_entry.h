@@ -9,7 +9,7 @@ namespace mod_settings
 {
 enum class TextEntryStage { Opening, Active };
 
-// A button-only preview has no keyboard entry to abandon. A mounted shortcut
+// A preview has no keyboard entry to abandon. A mounted shortcut
 // editor can also pause, after stopping any recording in progress.
 inline bool KeepTextEntryOnBlur(const TextEntryRequest& request, TextEntryStage stage)
 { return request.Preview() || (stage == TextEntryStage::Active && request.shortcut); }

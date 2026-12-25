@@ -8,7 +8,7 @@ namespace sync_settings
 struct Draft;
 }
 
-// Button-only editors share the tracker's stock dialog, input capture, blur handling and page lifetime.
+// Preview editors share the tracker's stock dialog, input capture, blur handling and page lifetime.
 struct SettingsPreview {
   virtual ~SettingsPreview()              = default;
   virtual bool Click(std::string_view id) = 0;

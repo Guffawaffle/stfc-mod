@@ -4,7 +4,7 @@
 
 namespace sync_settings
 {
-struct Button {
+struct ControlState {
   std::string label;
   bool        selected = false;
   bool        active   = true;
@@ -187,7 +187,7 @@ struct Editor {
       return "Paste a token under Connection to turn on uploads.";
     if (!SelectedCount(Data()))
       return "Select a data category to turn on uploads.";
-    return On() ? "Uploads are on for selected categories." : "Turn uploads on under Connection when ready.";
+    return On() ? "Uploads are on for selected categories." : "Check Enable uploads under Connection when ready.";
   }
   std::string Explain() const
   {
@@ -238,7 +238,7 @@ struct Editor {
       if (!Guide())
         return "Check which categories this service accepts.";
       if (tab)
-        return "Green categories are selected.";
+        return "Check the categories you want to send.";
       return Shared() ? "The existing token stays in TOML." : "Paste only a token from this service.";
     }
     return {};
@@ -251,7 +251,7 @@ struct Editor {
       return page == Page::Remove ? "KEEP" : "BACK";
     return "CANCEL";
   }
-  Button Primary() const
+  ControlState Primary() const
   {
     if (page == Page::List)
       return {Size() ? "EDIT" : "ADD DESTINATION"};
@@ -275,7 +275,7 @@ struct Editor {
     const auto& old = draft.original.at(index - draft.files.size());
     return On() && (!old.enabled || old.target.token != Account().target.token);
   }
-  Button Control(size_t n) const
+  ControlState Control(size_t n) const
   {
     if (page == Page::List) {
       if (n < visible) {
@@ -313,7 +313,7 @@ struct Editor {
       if (n == defaults && Guide())
         return {"Use defaults", false, !Guide()->MatchesDefaults(Data())};
       if (n == power)
-        return {On() ? "Pause uploads" : "Turn uploads on", On(), On() || (HasToken() && SelectedCount(Data()))};
+        return {"Enable uploads", On(), On() || (HasToken() && SelectedCount(Data()))};
       if (n == token && !Shared())
         return {HasToken() ? "Replace token" : "Paste token"};
       if (n == clear && !Shared() && HasToken())
@@ -327,6 +327,65 @@ struct Editor {
     }
     return {};
   }
+  static constexpr bool IsCheckbox(size_t n)
+  { return n == power || (n >= choices && n < token); }
+
+  // Poll only the current tab. Reading the same value on the next frame
+  // must leave the selection alone.
+  template <class Read> bool ReadChecks(Read read, bool& changed)
+  {
+    changed = false;
+    if (!Editing())
+      return true;
+    const auto first = tab ? choices : power;
+    const auto count = tab ? boundaries[tab] - boundaries[tab - 1] : 1;
+    for (size_t slot = 0; slot < count; ++slot) {
+      const auto n     = first + slot;
+      const auto value = read(n);
+      if (!value)
+        return false;
+      const bool checked = tab ? Data().*SyncOptions[indices[boundaries[tab - 1] + slot]].option : On();
+      if (*value == checked)
+        continue;
+      if (!Control(n).active)
+        return false;
+      SetCheck(n, *value);
+      changed = true;
+    }
+    return true;
+  }
+
+private:
+  void SetCheck(size_t n, bool checked)
+  {
+    hint.clear();
+    if (n == power) {
+      if (Shared())
+        file.paused = !checked;
+      else
+        draft.rows.at(index - draft.files.size()).enabled = checked;
+      return;
+    }
+    const auto i    = indices[boundaries[tab - 1] + n - choices];
+    auto&      data = Shared() ? file.data : static_cast<SyncConfig&>(draft.rows.at(index - draft.files.size()).target);
+    if (Shared() && !SelectedCount(data))
+      file.paused = true;
+    data.*SyncOptions[i].option = checked;
+    if (auto* guide = Guide(); checked && guide) {
+      if (guide->advice[i] == Advice::GuideOff)
+        hint = "! The setup guide leaves " + std::string(categories[i]) + " off.";
+      if (guide->advice[i] == Advice::Unverified)
+        hint = "? Support unverified for " + std::string(categories[i]) + ".";
+    }
+    if (!SelectedCount(data)) {
+      if (Shared())
+        file.paused = true;
+      else
+        draft.rows.at(index - draft.files.size()).enabled = false;
+    }
+  }
+
+public:
   void Browse()
   {
     draft.rows = draft.original;
@@ -373,42 +432,22 @@ struct Editor {
       tab = n == connection ? 0 : n - groups_begin + 1;
       return;
     }
-    auto& data = Shared() ? file.data : static_cast<SyncConfig&>(draft.rows.at(index - draft.files.size()).target);
+    if (IsCheckbox(n)) {
+      SetCheck(n, !b.selected);
+      return;
+    }
     if (n == defaults) {
+      auto& data = Shared() ? file.data : static_cast<SyncConfig&>(draft.rows.at(index - draft.files.size()).target);
       if (Shared() && !On())
         file.paused = true;
       Guide()->ApplyDefaults(data);
       hint = "Default categories selected. Review before saving.";
       return;
     }
-    if (tab) {
-      auto  i      = indices[boundaries[tab - 1] + n - choices];
-      auto& choice = data.*SyncOptions[i].option;
-      if (Shared() && !SelectedCount(data))
-        file.paused = true;
-      choice = !choice;
-      if (auto* guide = Guide(); choice && guide) {
-        if (guide->advice[i] == Advice::GuideOff)
-          hint = "! The setup guide leaves " + std::string(categories[i]) + " off.";
-        if (guide->advice[i] == Advice::Unverified)
-          hint = "? Support unverified for " + std::string(categories[i]) + ".";
-      }
-      if (!SelectedCount(data)) {
-        if (Shared())
-          file.paused = true;
-        else
-          draft.rows.at(index - draft.files.size()).enabled = false;
-      }
+    if (Shared())
       return;
-    }
-    if (Shared()) {
-      file.paused = On();
-      return;
-    }
     const size_t offset = index - draft.files.size();
     auto&        r      = draft.rows.at(offset);
-    if (n == power)
-      r.enabled = !r.enabled;
     if (n == token)
       hint = draft.SetToken(offset, paste()) ? "Token set. Uploads are paused." : "Invalid token on clipboard.";
     if (n == clear) {
