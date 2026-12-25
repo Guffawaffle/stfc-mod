@@ -66,6 +66,28 @@ struct MetaEventCategory : TournamentGroup {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventCategory">;
 };
 
+// The day and section tabs reuse objective widgets. Only trust a bound, unlocked row.
+struct MetaObjectiveWidget : Widget<ServerManagedReference> {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventObjectiveWidget">;
+
+  EventModel* Goal()
+  {
+    static const bool lock_known = Class::HasField<"_lockedDaySelected", bool>();
+    if (!lock_known || !isActiveAndEnabled() || Field<"_lockedDaySelected", bool>())
+      return nullptr;
+    auto* bound = Context();
+    if (!bound || Field<"_metaEventObjective", ServerManagedReference*>() != bound)
+      return nullptr;
+    return bound->As<EventModel>();
+  }
+
+  il2cpp::Object* Title()
+  {
+    auto* label = Field<"_titleText", TextLocalizer*>();
+    return unity::Alive(label) ? label->Target() : nullptr;
+  }
+};
+
 enum class Lookup { Details, Scoring, Daily };
 
 // Borrow the managers and their models only for this restore pass or click on the game thread.

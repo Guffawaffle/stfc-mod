@@ -1775,6 +1775,8 @@ int main()
   assert(EventTrack(0) == Track::Milestones && EventTrack(20) == Track::Meta);
   assert(EventTrack(21) == Track::Objective && !DetailsCategory(20) && !DetailsCategory(21));
   assert(!SeasonTask(EventTrack(20)) && !SeasonTask(EventTrack(21)));
+  static_assert(FitsObjectiveFollow(3000, 80) && FitsObjectiveFollow(1180, 60));
+  static_assert(!FitsObjectiveFollow(1000, 80) && !FitsObjectiveFollow(3000, 30));
   assert(AvailableObjective(1, 1) && AvailableObjective(2, 3) && !AvailableObjective(2, 1));
   assert(!AvailableObjective(0, 1) && !AvailableObjective(1, 0) && !AvailableObjective(1, -1));
   {
