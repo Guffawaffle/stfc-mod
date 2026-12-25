@@ -1820,6 +1820,23 @@ int main()
     assert(mixed && mixed->standing.reached == 4 && mixed->standing.milestone_span == 0);
     assert(overall.Row().type == "META" && overall.Row().points_to_next == 28);
     assert(goal.Row().type == "GOAL" && goal.Row().points_to_next == 900000);
+
+    // Equal 900K steps look the same in either mode. Exercise the full category-to-HUD path
+    // with uneven cumulative targets and the second step half earned.
+    const auto uneven = event_meta::Measure({step(1000, 300), step(100, 300), step(500, 300)});
+    assert(uneven);
+    auto category                         = goal;
+    category.standing                     = uneven->standing;
+    const auto                        row = category.Row();
+    const event_tracker::CardProgress style{EventTrackerPips::kProportional};
+    const auto                        progress = style.For(row.type, row.reached, row.total, row.milestone_span);
+    assert(progress.count == 3 && progress.earned == 1 && progress.span == 400);
+    const auto bars = event_tracker::ArrangePips({0, 0, 60, 20}, progress, style.pips, row.milestone_spans);
+    assert(std::abs(bars[0].width - 5.4f) < 0.001f && std::abs(bars[1].width - 21.6f) < 0.001f);
+    assert(std::abs(bars[2].width - 27.f) < 0.001f);
+    const auto fill = event_tracker::PipFill(bars[1], progress.span, row.points_to_next);
+    assert(std::abs(fill.width - 10.8f) < 0.001f);
+    assert(style.For(overall.Row().type, overall.standing.reached, overall.standing.total, 0).count == 0);
     Preview meta;
     Choices picks;
     meta.Include(overall);
