@@ -296,17 +296,17 @@ Each destination has its own categories and access token. **Sync Config** manage
 
 ### Configure a web destination
 
-1. Sign in to the game account you want to sync. Open **Settings → Mod Settings**, enable **Save changes to TOML**, then open **Sync → Sync Config → Configure**. Wait for the game to confirm the account.
-2. Choose a service, or use **Add** to create another destination. For a custom service, copy a trusted HTTPS URL with a plain host and path and use **Paste URL**. New destinations start paused. To change the URL, add a new destination and remove the old one.
-3. Copy the token supplied by that service, then choose **Paste token**. Clear your clipboard afterward. The preview shows whether a token is set. Replacing or clearing it pauses the destination.
-4. Use **Data** to select categories. Under **Setup**, turn on **Enabled**. **Previous** and **Next** switch between destinations. You can use the same service with different tokens.
-5. Choose **Review changes** and check the recipients. **Apply** saves the changes for this account. Cached data may be sent as soon as the save succeeds. **Cancel** discards the draft. Check the Sync Config row for a save failure. Requests already sent cannot be recalled.
+1. Sign in to the game account you want to sync. Open **Settings → Mod Settings**, enable **Save changes to TOML**, then open **Sync → Sync Config → Configure**. The row shows the service and whether it is on or paused. With several destinations it shows counts. **On** means uploads are enabled. It does not confirm that a service accepted an upload.
+2. Select a destination to preview its scope and data. **Edit** opens its current choices. Use **Connection** to pause or turn on uploads. Under **Progress**, **Activity**, **Economy** and **Advanced**, green categories are selected. **Cancel** discards the edit.
+3. **Add destination** starts a separate setup for this account. Select a service or use **Paste URL** for a trusted HTTPS host and simple path. Select **Continue**. Use **Paste token** under **Connection** and clear your clipboard afterward. Select at least one category before turning on uploads. You can also save a paused destination without a token. Check the service and scope before **Confirm add**.
+4. Use **Remove** on the destination list, then **Keep** or **Remove** on the confirmation. Removing a destination stops future uploads and clears its saved token. Local exports and other destinations stay in place. Requests already sent cannot be recalled.
+5. Check the Sync Config row after saving. An enabled service can receive cached data immediately. Changing or clearing an account token pauses that destination. A locked or unavailable store can prevent sync. Check access and restart. Never share tokens or include them in a screenshot.
 
-The launcher selects a profile. Sync Config uses the verified in-game account within that profile or settings file. Changing account or profile starts with its own destinations. These settings are saved separately with Windows user protection or the macOS Keychain. A locked or unavailable store can prevent sync. Check access and restart. Never share a token or include it in a screenshot or support request.
+**Existing TOML destinations** apply to every account using that settings file. Select the existing service and use **Edit** to change its categories or pause it. **Save to TOML** confirms the shared change. The editor leaves the URL and token in the file. Remove clears the token in that file. When replacing a service, avoid enabling two copies with the same credentials. Versions through 2.14.0 use file-only setup and do not recognize the new pause setting. Earlier versions may also include tokens in generated runtime settings.
 
-**Already using TOML?** Existing `[sync.targets.*]` and legacy `[sync]` destinations continue separately for every account using that file. Sync Config counts these destinations. Review the active file before adding the same service, especially if you switch accounts. Remove or disable the old entry in the file and reload before enabling its replacement. Earlier versions can include tokens in generated runtime settings. Version 2.14.0 has file-only configuration.
+**New destinations** belong to the verified in-game account in the current launcher profile and settings location. Windows user protection or macOS Keychain stores these separately. A different account or profile gets its own list.
 
-If Sync is unavailable, check `syncpatches = true` under `[patches]` and restart. Find the active file under **Mod Settings → Advanced & Configuration → Settings file → Details**.
+If Sync is unavailable, check `syncpatches = true` under `[patches]` and restart. Wait for the game account to load. Find the active file under **Mod Settings → Advanced & Configuration → Settings file → Details**.
 
 ### Data categories
 

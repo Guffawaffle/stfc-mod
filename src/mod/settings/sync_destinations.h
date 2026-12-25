@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -85,10 +86,13 @@ inline std::string Host(const Route& route)
   url.remove_prefix(8);
   return std::string(url.substr(0, url.find('/')));
 }
-inline size_t Count(const Route& route)
+inline size_t SelectedCount(const SyncConfig& target)
 {
-  return std::ranges::count_if(SyncOptions, [&](auto& opt) { return route.target.*opt.option; });
+  return std::ranges::count_if(SyncOptions, [&](const auto& opt) { return target.*opt.option; });
 }
+
+inline size_t Count(const Route& route)
+{ return SelectedCount(route.target); }
 inline bool Ready(const Route& route)
 { return ValidUrl(route.target.url) && ValidToken(route.target.token) && Count(route); }
 inline std::string Invalid(const Routes& rows)
@@ -111,13 +115,96 @@ inline std::string Invalid(const Routes& rows)
   }
   return {};
 }
+
+inline constexpr std::array<std::string_view, 3> service_names{"Spock's Club", "STFC Data", "Next Spock's Club"};
+inline std::string_view                          Service(std::string_view url)
+{
+  for (size_t i = 0; i < services.size(); ++i)
+    if (url == services[i])
+      return service_names[i];
+  return "Custom service";
+}
+// A file row carries a service label and category flags only. The native editor
+// never receives the file's credential, arbitrary URL, target name or proxy.
+struct FileRow {
+  std::string_view name;
+  bool             paused;
+  SyncConfig       data;
+  bool             operator==(const FileRow&) const = default;
+};
+template <typename F> void VisitFile(const Config::Sync& sync, F visit)
+{
+  for (auto& [k, t] : sync.targets)
+    if (!t.account_generation)
+      visit(k, t, false);
+  for (auto& [k, t] : sync.paused)
+    visit(k, t, true);
+}
+inline bool MatchesFile(const Config::Sync& sync, const Route& route)
+{
+  if (route.target.token.empty())
+    return false;
+  bool duplicate = false;
+  VisitFile(sync, [&](const auto&, const auto& target, bool) {
+    duplicate |= target.url == route.target.url && target.token == route.target.token;
+  });
+  return duplicate;
+}
+inline auto FileRows(const Config::Sync& sync)
+{
+  std::vector<FileRow> rows;
+  VisitFile(sync, [&](const auto&, const auto& t, bool paused) {
+    auto& row = rows.emplace_back(FileRow{Service(t.url), paused, {}});
+    for (auto& opt : SyncOptions)
+      row.data.*opt.option = t.*opt.option;
+  });
+  return rows;
+}
+
+inline std::string DestinationSummary(const Config::Sync& sync, const Routes& account)
+{
+  size_t           on = 0, paused = 0, files = 0;
+  std::string_view service;
+  VisitFile(sync, [&](const auto&, const auto& t, bool off) {
+    service = Service(t.url);
+    ++files;
+    if (!off && SelectedCount(t))
+      ++on;
+    else
+      ++paused;
+  });
+  for (const auto& r : account) {
+    service = Service(r.target.url);
+    if (r.enabled)
+      ++on;
+    else
+      ++paused;
+  }
+  if (!on && !paused)
+    return "No web destinations";
+  if (on + paused == 1)
+    return std::string(service) + (on ? " · On" : " · Paused") + (files ? " · TOML" : "");
+  std::string out = std::to_string(on) + " on";
+  if (paused)
+    out += " · " + std::to_string(paused) + " paused";
+  if (files)
+    out += " · " + std::to_string(files) + " TOML";
+  return out;
+}
+struct FileChange {
+  size_t  index;
+  FileRow row;
+  bool    remove;
+};
+
 struct Draft {
   uint64_t generation = 0, revision = 0;
   Routes   original, rows;
-  size_t   legacy        = 0;
+  std::vector<FileRow>      files;
+  std::optional<FileChange> file_change;
   bool     named_profile = false, reviewed = false;
   bool     Changed() const
-  { return original != rows; }
+  { return file_change || original != rows; }
   Route* Add(std::string_view url)
   {
     if (rows.size() >= max_routes || !ValidUrl(url))

@@ -1562,6 +1562,10 @@ verify_ssl = true
 #
 #  <[========================================================================================]>
 
+# Sync Config lists file destinations for all accounts using this file.
+# Set paused = true inside a named target to keep its token and choices without uploads.
+# For the old [sync] url/token pair, [sync.legacy] holds pause and category overrides.
+# Older builds through 2.14.0 ignore these pause and legacy override settings.
 [sync.targets.stfcdata]
 token = ""
 url = "https://sync.stfcdata.de"

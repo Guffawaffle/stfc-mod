@@ -28,6 +28,7 @@
 #include "settings/sync_editor.h"
 #include "settings/text_entry.h"
 #include "settings/tracker_appearance.h"
+#include "sync/file_destination.h"
 #include "text.h"
 
 #include <algorithm>
@@ -436,9 +437,13 @@ bool CanSaveSetting(const char* section, const char* key) noexcept
 namespace sync_settings
 {
 Status Current()
-{ return {"Ready", true}; }
+{ return {DestinationSummary(*Config::Sync::Get(), {}), true}; }
 std::shared_ptr<Draft> Open()
-{ return std::make_shared<Draft>(); }
+{
+  auto draft   = std::make_shared<Draft>();
+  draft->files = FileRows(*Config::Sync::Get());
+  return draft;
+}
 bool Apply(const Draft& d)
 { return d.reviewed && d.Changed(); }
 } // namespace sync_settings
@@ -3040,37 +3045,145 @@ int main()
     web->invoke(0);
     Check(editor && editor->sync && editor->Preview() && editor->native_dialog && !editor->apply_on_enter,
           "web editor captures dialog clicks");
-    auto&                 draft = *editor->sync;
-    sync_settings::Editor model(draft);
-    const auto            paste = []() { return std::string("synthetic-value"); };
+    using SyncEditor = sync_settings::Editor;
+    using Step       = SyncEditor::Result;
+    using Screen     = SyncEditor::Page;
+    const auto paste = []() { return std::string("synthetic-value"); };
+    auto&      draft = *editor->sync;
+    SyncEditor model(draft);
+    Check(model.page == Screen::List && model.Primary().label == "ADD DESTINATION", "empty list still requires Add");
+    model.Footer(true);
     model.Click(0, paste);
-    Check(draft.rows.size() == 1 && !draft.rows[0].enabled, "new destination starts paused");
-    model.Click(6, paste);
-    model.Click(5, paste);
-    model.Click(10, paste);
-    model.Click(4, paste);
-    model.Click(7, paste);
+    Check(draft.rows.empty() && model.page == Screen::Services, "choosing a preset does not add it");
+    model.Footer(true);
+    Check(draft.rows.size() == 1 && !draft.rows[0].enabled && model.page == Screen::Add, "new service starts paused");
+    model.Click(SyncEditor::token, paste);
+    model.Click(SyncEditor::groups_begin, paste);
+    model.Click(SyncEditor::choices, paste);
+    model.Click(SyncEditor::connection, paste);
+    model.Click(SyncEditor::power, paste);
     Check(draft.rows.front().enabled && draft.rows.front().target.profile
               && model.Preview().find("synthetic-value") == std::string::npos,
-          "token paste and data choices are local to the draft");
-    Check(!editor->commit(""), "unreviewed draft cannot apply");
-    model.Click(model.review, paste);
-    draft.reviewed = model.CanApply();
-    Check(draft.reviewed && editor->commit(""), "confirmation is required to apply");
-    model.Click(model.review, paste);
-    for (size_t i = 1; i < sync_settings::max_routes; ++i) {
-      auto* row = draft.Add(sync_settings::services[0]);
-      Check(row && draft.SetToken(i, "test-token-" + std::to_string(i)), "configure independent token");
-      row->target.inventory = row->enabled = true;
-    }
-    model.Click(model.review, paste);
-    for (size_t i = 0; i < sync_settings::max_routes; ++i) {
-      Check(model.Preview().find("#" + std::to_string(i + 1) + " ") != std::string::npos
-                && model.CanApply() == (i + 1 == sync_settings::max_routes),
-            "review all recipients before Apply");
-      model.Click(1, paste);
-    }
+          "token hidden and categories editable");
+    Check(!editor->commit("") && model.Footer(true) == Step::Stay && model.page == Screen::ConfirmAdd
+              && !editor->commit(""),
+          "Add needs its own confirmation");
+    model.Footer(false);
+    Check(model.page == Screen::Add && !draft.reviewed, "back from confirmation retains only the draft");
+    model.Footer(true);
+    Check(model.Footer(true) == Step::Commit && editor->commit(""), "explicitly confirm one add");
+    sync_settings::Draft saved_draft;
+    saved_draft.rows = saved_draft.original = draft.rows;
     CloseTextEntry();
+    SyncEditor existing(saved_draft);
+    Check(existing.Primary().label == "EDIT" && existing.Control(SyncEditor::remove).label == "Remove…",
+          "edit and remove are distinct");
+    existing.Click(SyncEditor::remove, paste);
+    Check(existing.page == Screen::Remove && !saved_draft.Changed() && existing.Left() == "KEEP",
+          "remove names a destination first");
+    existing.Footer(false);
+    existing.Footer(true);
+    Check(existing.page == Screen::Edit && !existing.Primary().active
+              && existing.Control(SyncEditor::remove).label.empty() && existing.Control(SyncEditor::add).label.empty(),
+          "edit never adds or removes");
+    existing.Click(SyncEditor::groups_begin + 2, paste);
+    existing.Click(SyncEditor::choices, paste);
+    Check(existing.Primary().label == "SAVE CHANGES" && existing.Footer(true) == Step::Commit
+              && saved_draft.rows[0].target.inventory,
+          "edit only the chosen destination");
+    saved_draft.reviewed = false;
+    saved_draft.original = saved_draft.rows;
+    SyncEditor removing(saved_draft);
+    removing.Click(SyncEditor::remove, paste);
+    Check(removing.Footer(true) == Step::Commit && saved_draft.rows.empty(), "confirmed removal");
+    const std::string file_text =
+        "[sync]\nprofile = "
+        "true\n[sync.targets.'service.one']\nurl='https://next.spocks.club/sync/ingress/"
+        "'\ntoken='fake-file-token'\ninventory=true # keep comment\n[local_export]\naccount=true\n";
+    reload(file_text);
+    Check(web->Read(0).value == "Next Spock's Club · On · TOML" && page->summary() == "Local and web",
+          "file destinations count in both summaries");
+    web->invoke(0);
+    auto&                file_draft = *editor->sync;
+    sync_settings::Draft copied;
+    auto*                duplicate = copied.Add(sync_settings::services[2]);
+    Check(duplicate && copied.SetToken(0, "fake-file-token")
+              && sync_settings::MatchesFile(*Config::Sync::Get(), *duplicate),
+          "a file destination cannot be accidentally enabled twice");
+    SyncEditor shared(file_draft);
+    Check(shared.Size() == 1 && shared.Shared() && shared.page == Screen::List
+              && shared.Preview().contains("Next Spock's Club") && shared.Preview().contains("Inventory")
+              && shared.Preview().contains("Profile") && !shared.Preview().contains("fake-file-token"),
+          "open on current file destination with effective categories");
+    shared.Footer(true);
+    Check(shared.Control(SyncEditor::token).label.empty() && shared.Control(SyncEditor::clear).label.empty(),
+          "file secrets stay file-managed");
+    shared.Click(SyncEditor::groups_begin + 2, paste);
+    shared.Click(SyncEditor::choices, paste);
+    Check(shared.Footer(true) == Step::Stay && shared.page == Screen::ConfirmFile && !file_draft.Changed(),
+          "shared edit discloses scope before saving");
+    shared.Footer(false);
+    shared.Footer(false);
+    Check(shared.page == Screen::List && shared.Preview().contains("Inventory") && !file_draft.Changed(),
+          "cancel restores original file choices");
+    shared.Footer(true);
+    shared.Click(SyncEditor::groups_begin + 2, paste);
+    shared.Click(SyncEditor::choices, paste);
+    shared.Footer(true);
+    Check(shared.Footer(true) == Step::Commit && file_draft.file_change && file_draft.rows.empty(),
+          "save only one shared edit");
+    const auto snapshot  = Config::Sync::Get();
+    const auto edit_data = *file_draft.file_change;
+    const auto edited    = sync_settings::PrepareFileEdit(file_text, *snapshot, edit_data);
+    Check(edited.contains("# keep comment") && edited.contains("token='fake-file-token'")
+              && edited.contains("account=true")
+              && !Config::Sync::ReadDestinations(toml::parse(edited)).targets.at("service.one").inventory,
+          "preserve unrelated settings and credential");
+    auto try_stale = [&](std::string data) {
+      try {
+        sync_settings::PrepareFileEdit(data, *snapshot, edit_data);
+        return false;
+      } catch (...) {
+        return true;
+      }
+    };
+    std::string changed = file_text;
+    changed.replace(changed.find("fake-file-token"), 15, "different-token");
+    Check(try_stale(changed), "reject a changed recipient");
+    CloseTextEntry();
+    auto pause             = edit_data;
+    pause.row.paused       = true;
+    const auto paused_text = sync_settings::PrepareFileEdit(file_text, *snapshot, pause);
+    reload(paused_text);
+    Check(web->Read(0).value.contains("Paused") && page->summary() == "Local export on"
+              && Config::Sync::Get()->targets.empty(),
+          "paused targets stay visible but stop delivery");
+    pause.row.paused   = false;
+    const auto resumed = sync_settings::PrepareFileEdit(paused_text, *Config::Sync::Get(), pause);
+    reload(resumed);
+    Check(Config::Sync::Get()->targets.at("service.one").profile, "resume preserved selections");
+    web->invoke(0);
+    SyncEditor delete_file(*editor->sync);
+    delete_file.Click(SyncEditor::remove, paste);
+    Check(!editor->sync->file_change && delete_file.Explain().contains("all accounts")
+              && delete_file.Footer(true) == Step::Commit,
+          "confirm a shared removal separately");
+    const auto cleared = sync_settings::PrepareFileEdit(resumed, *Config::Sync::Get(), *editor->sync->file_change);
+    Check(!cleared.contains("fake-file-token") && Config::Sync::ReadDestinations(toml::parse(cleared)).targets.empty(),
+          "remove disables the chosen file destination");
+    CloseTextEntry();
+    const std::string legacy = "[sync]\nurl='https://spocks.club/sync/ingress/"
+                               "'\ntoken='legacy-placeholder'\nprofile=true\n[sync.targets.other]\nurl='https://"
+                               "example.test/upload'\ntoken='other-placeholder'\n";
+    const auto both              = Config::Sync::ReadDestinations(toml::parse(legacy));
+    auto       rows              = sync_settings::FileRows(both);
+    auto       legacy_edit       = sync_settings::FileChange{0, rows.at(0), false};
+    legacy_edit.row.data.profile = false;
+    const auto after =
+        Config::Sync::ReadDestinations(toml::parse(sync_settings::PrepareFileEdit(legacy, both, legacy_edit)));
+    Check(!after.targets.at("default").profile && after.targets.at("other").profile,
+          "legacy changes do not change other defaults");
+    reload("[sync]\nresolver_cache_ttl = 413\n[local_export]\n");
     preview_available = false;
     Check(!web->Read(0).actionable() && !web->make_text_entry(), "no plain text fallback for secrets");
     preview_available   = true;

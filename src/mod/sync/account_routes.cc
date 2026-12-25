@@ -1,9 +1,11 @@
 // Game-thread controller. The OS store owns persistence. Only stable game sessions receive saved changes.
 #include "background_task.h"
+#include "config_save.h"
 #include "file.h"
 #include "runtime_config.h"
 #include "settings/native_controls.h"
 #include "sync/account_store.h"
+#include "sync/file_destination.h"
 #include "sync/local_export.h"
 #include "sync/sync.h"
 
@@ -15,7 +17,7 @@ namespace
     Scope                               scope;
     Routes                              saved;
     uint64_t                            generation = 0, revision = 0, job_generation = 0;
-    bool                                ready = false, saving = false, failed = false;
+    bool ready = false, saving = false, failed = false, saving_file = false, reload_failed = false;
     std::future<Routes>                 work;
     std::shared_ptr<const Config::Sync> published;
   };
@@ -71,7 +73,7 @@ bool Follow()
   bool       refresh    = c.generation != generation;
   if (refresh) {
     c.generation = generation;
-    c.ready = c.failed = false;
+    c.ready = c.failed = c.reload_failed = false;
     c.saved.clear();
     c.scope = {};
     ++c.revision;
@@ -80,6 +82,8 @@ bool Follow()
   if (c.work.valid() && c.work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     try {
       auto loaded = c.work.get();
+      if (c.saving_file)
+        c.reload_failed = !Config::Reload();
       if (c.job_generation == generation) {
         c.saved  = std::move(loaded);
         c.ready  = true;
@@ -90,10 +94,13 @@ bool Follow()
     } catch (...) {
       if (c.job_generation == generation) {
         c.failed = true;
-        spdlog::warn("[Sync] Protected destinations unavailable. Check storage permissions and restart.");
+        if (c.saving_file)
+          spdlog::warn("[Sync] The settings file could not be updated safely. Reload and try again.");
+        else
+          spdlog::warn("[Sync] Protected destinations unavailable. Check storage permissions and restart.");
       }
     }
-    c.saving = false;
+    c.saving = c.saving_file = false;
     refresh  = true;
   }
   if (generation && !c.work.valid() && !c.ready && !c.failed) {
@@ -107,8 +114,14 @@ bool Follow()
       c.failed = true;
     }
   }
-  if (c.published != Config::Sync::Get())
+  if (c.published != Config::Sync::Get()) {
+    if (c.published) {
+      ++c.revision;
+      c.reload_failed = false;
+      refresh         = true;
+    }
     Publish(c);
+  }
   if (refresh)
     mod_settings::native::RequestPageRefresh();
   return c.ready || c.failed;
@@ -122,9 +135,11 @@ Status Current()
     return {c.saving ? "Saving destinations…" : "Loading destinations…"};
   if (!c.ready)
     return {c.failed ? "Storage unavailable · restart" : "Waiting for account"};
+  if (c.reload_failed)
+    return {"Saved · reload settings to apply"};
   if (c.failed)
-    return {"Save failed · previous settings active", true};
-  return {std::to_string(c.saved.size()) + " for this account", true};
+    return {"Save failed · check settings and retry", true};
+  return {DestinationSummary(*Config::Sync::Get(), c.saved), true};
 }
 std::shared_ptr<Draft> Open()
 {
@@ -136,16 +151,14 @@ std::shared_ptr<Draft> Open()
   draft->revision   = c.revision;
   draft->rows = draft->original = c.saved;
   draft->named_profile          = File::HasAdmittedProfile();
-  for (auto& [key, target] : Config::Sync::Get()->targets)
-    if (!target.account_generation)
-      ++draft->legacy;
+  draft->files                  = FileRows(*Config::Sync::Get());
   return draft;
 }
 bool IsCurrent(const Draft& draft)
 {
   auto& c = GetController();
-  return c.ready && !c.work.valid() && draft.generation && draft.generation == Verified()
-         && c.generation == draft.generation && draft.revision == c.revision;
+  return c.ready && c.published == Config::Sync::Get() && !c.work.valid() && draft.generation
+         && draft.generation == Verified() && c.generation == draft.generation && draft.revision == c.revision;
 }
 bool Apply(const Draft& draft)
 {
@@ -156,6 +169,26 @@ bool Apply(const Draft& draft)
   if (c.saved != draft.original)
     return false;
   c.job_generation = c.generation;
+  if (draft.file_change) {
+    if (draft.original != draft.rows || draft.files != FileRows(*c.published))
+      return false;
+    auto path = std::filesystem::absolute(File::Path(File::Config())).lexically_normal();
+    c.work    = mod_tasks::RunBackground(
+        [path, snapshot = c.published, change = *draft.file_change, rows = c.saved, g = c.generation] {
+          auto original = ReadConfigText(path);
+          auto desired  = PrepareFileEdit(original, *snapshot, change);
+          if (Verified() != g || Config::Sync::Get() != snapshot || !ReplaceConfigText(path, desired, original))
+            throw std::runtime_error("Sync destination changed");
+          return rows;
+        });
+    c.saving_file = c.saving = true;
+    return true;
+  }
+  if (std::ranges::any_of(draft.rows, [&](const Route& row) {
+        return row.enabled && MatchesFile(*c.published, row)
+               && std::ranges::find(draft.original, row) == draft.original.end();
+      }))
+    return false;
   c.work   = mod_tasks::RunBackground([scope = c.scope, rows = draft.rows, expected = c.saved, g = c.generation] {
     if (Verified() != g)
       throw std::runtime_error("Session changed");

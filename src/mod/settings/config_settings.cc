@@ -803,9 +803,11 @@ namespace
         return "Unavailable";
       const auto sync  = Config::Sync::Get();
       const bool local = sync->local.account || sync->local.battlelogs;
+      const bool web_on = std::ranges::any_of(
+          sync->targets, [](const auto& entry) { return sync_settings::SelectedCount(entry.second) > 0; });
       if (local)
-        return sync->targets.empty() ? "Local export on" : "Local and web";
-      return sync->targets.empty() ? "Off" : "Web sync on";
+        return web_on ? "Local and web" : "Local export on";
+      return web_on ? "Web sync on" : "Off";
     });
     auto info      = Keep<ActionSetting>();
     info->identity = "community_mod.sync.info";

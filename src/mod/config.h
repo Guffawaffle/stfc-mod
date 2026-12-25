@@ -536,6 +536,10 @@ public:
     // regardless, so a target switched on later gets them at once.
     SyncConfig                              options;
     std::map<std::string, SyncTargetConfig> targets;
+    // Paused file entries stay editable without starting delivery or contributing categories.
+    std::map<std::string, SyncTargetConfig> paused;
+    bool                                    legacy_default = false;
+    static Sync                             ReadDestinations(const toml::table& file);
   };
 
   // Game-thread edits publish a new snapshot without mutating a worker's view of [sync].

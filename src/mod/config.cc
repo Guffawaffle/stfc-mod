@@ -475,7 +475,7 @@ std::vector<int> ReadBannerTypes(Reader& reader, std::string_view key)
 
 // [sync.targets.<name>] tables. Each target takes its proxy, verify_ssl and categories from [sync] unless it sets
 // its own. Unlike [sync], a target's renamed category keys are read without a deprecation warning.
-void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sync_targets, const SyncConfig& defaults)
+void ReadSyncTargets(Reader& reader, Config::Sync& sync, const SyncConfig& defaults)
 {
   // The built-in targets are listed in the vars file as examples; they only sync once given a token.
   auto& effective_targets =
@@ -519,10 +519,12 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
         effective.insert(key, target.*member);
       }
 
-      // TOML table keys are unique, so every target is new here.
+      const bool paused = (*values)["paused"].value_exact<bool>().value_or(false);
+      if (paused)
+        effective.insert("paused", true);
       effective_targets.insert_or_assign(name.str(), std::move(effective));
       spdlog::debug("config {} = configured, verify_ssl {}", section, target.verify_ssl);
-      sync_targets.emplace(name.str(), std::move(target));
+      (paused ? sync.paused : sync.targets).emplace(name.str(), std::move(target));
     }
 
   // Preserve downstream's legacy pair without rewriting the user's primary
@@ -531,17 +533,44 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
   const auto legacy_token = reader.Node("sync", "token").value<std::string>();
   if (legacy_url && legacy_token && !legacy_url->empty() && !legacy_token->empty()) {
     SyncTargetConfig target{defaults, *legacy_url, *legacy_token};
-    if (sync_targets.emplace("default", target).second) {
+    if (!sync.targets.contains("default") && !sync.paused.contains("default")) {
+      // Keep changes to the legacy destination independent of shared [sync] defaults.
+      const auto local  = reader.Node("sync", "legacy");
+      const bool paused = local["paused"].value_exact<bool>().value_or(false);
+      for (const auto& option : SyncOptions)
+        target.*option.option = local[option.key].value_exact<bool>().value_or(target.*option.option);
+      sync.legacy_default = true;
+      (paused ? sync.paused : sync.targets).emplace("default", target);
       toml::table effective{
           {"url", target.url}, {"token", target.token}, {"proxy", target.proxy}, {"verify_ssl", target.verify_ssl}};
       for (const auto& [key, member, old_name] : SyncOptions)
         effective.insert(key, target.*member);
+      if (paused)
+        effective.insert("paused", true);
       effective_targets.insert_or_assign("default", std::move(effective));
       spdlog::info("[Sync] legacy sync.url/token interpreted as sync.targets.default");
     } else {
       spdlog::warn("[Sync] explicit sync.targets.default takes precedence over legacy sync.url/token");
     }
   }
+}
+
+void ReadWeb(Reader& r, Config::Sync& sync)
+{
+  SyncConfig sync_defaults;
+  r.Read("sync", "proxy", sync_defaults.proxy);
+  r.Read("sync", "verify_ssl", sync_defaults.verify_ssl);
+  for (const auto& [key, member, old_name] : SyncOptions)
+    if (old_name.empty())
+      r.Read("sync", key, sync_defaults.*member);
+    else
+      r.ReadRenamed("sync", key, old_name, sync_defaults.*member);
+  ReadSyncTargets(r, sync, sync_defaults);
+  // The global options carry [sync]'s proxy and verify_ssl, and for each category whether any target wants it.
+  sync.options = {.proxy = sync_defaults.proxy, .verify_ssl = sync_defaults.verify_ssl};
+  for (const auto& [key, member, old_name] : SyncOptions)
+    sync.options.*member =
+        std::ranges::any_of(sync.targets | std::views::values, [&](const auto& target) { return target.*member; });
 }
 
 // --- Files and activation ---
@@ -863,6 +892,15 @@ std::unique_ptr<Config> Config::Parse(const toml::table& file, toml::table& effe
   std::unique_ptr<Config> config(new Config);
   config->Read(file, effective, log_values);
   return config;
+}
+
+Config::Sync Config::Sync::ReadDestinations(const toml::table& file)
+{
+  toml::table effective;
+  Reader      reader(file, effective, false);
+  Sync        result;
+  ReadWeb(reader, result);
+  return result;
 }
 
 std::shared_ptr<const Config::Sync> Config::Sync::Get()
@@ -1441,23 +1479,9 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("sync", "debug", sync->debug);
   r.Read("sync", "logging", sync->logging);
   r.Read("sync", "resolver_cache_ttl", sync->resolver_cache_ttl);
-  SyncConfig sync_defaults;
-  r.Read("sync", "proxy", sync_defaults.proxy);
-  r.Read("sync", "verify_ssl", sync_defaults.verify_ssl);
-  for (const auto& [key, member, old_name] : SyncOptions)
-    if (old_name.empty())
-      r.Read("sync", key, sync_defaults.*member);
-    else
-      r.ReadRenamed("sync", key, old_name, sync_defaults.*member);
-  ReadSyncTargets(r, sync->targets, sync_defaults);
+  ReadWeb(r, *sync);
 
   r.Retired("sync.file", "capture sync output with a local HTTP server instead");
-
-  // The global options carry [sync]'s proxy and verify_ssl, and for each category whether any target wants it.
-  sync->options = {.proxy = sync_defaults.proxy, .verify_ssl = sync_defaults.verify_ssl};
-  for (const auto& [key, member, old_name] : SyncOptions)
-    sync->options.*member =
-        std::ranges::any_of(sync->targets | std::views::values, [&](const auto& target) { return target.*member; });
 
   // [config]
   r.Read("config", "settings_url", game.settings_url);

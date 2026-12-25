@@ -575,13 +575,19 @@ void DispatchEditorClick(std::string_view id, size_t overlay_button)
     }
     if (!unity::Application::isFocused())
       return;
-    if (auto editor = state.preview; editor && id != "Cancel") {
-      if (!editor->ReadControls() || (id != "Save" && !editor->Click(id))) {
+    if (auto editor = state.preview) {
+      if (id != "Cancel" && !editor->ReadControls()) {
         CloseTextEntry();
         return;
       }
-      if (id != "Save" || !state.session.Current(session))
+      if (id == "Save" || id == "Cancel") {
+        if (editor->Navigate(id == "Save") || !state.session.Current(session))
+          return;
+      } else {
+        if (!editor->Click(id))
+          CloseTextEntry();
         return;
+      }
     }
     if (id == "Save")
       ApplyTextEntry();

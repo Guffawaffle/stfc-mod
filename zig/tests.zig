@@ -764,6 +764,7 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
 
     inline for (.{ false, true }) |development_package| {
         const module = settingsModule(ctx, libs);
+        libs.toml_editor.linkInto(module);
         // The catalog's lazy picker admission uses the shared frame declarations.
         // This remains header-only: synthetic owners supply those functions.
         libs.spud.includeInto(module);
