@@ -18,6 +18,7 @@
 #include "features/checkbox.h"
 #include "features/event_store_search.h"
 #include "features/features.h"
+#include "features/officer_hide_max.h"
 #include "features/officer_preset_search.h"
 #include "features/search_focus.h"
 #include "frame.h"
@@ -2246,7 +2247,7 @@ void OfficerHideMaxFrame()
   if (ModSessionSuspended())
     return;
   const bool enabled = Config::Get().ui.officer_hide_max;
-  if (!enabled && !officer_hide_max_applied && !officer_hide_max_toggle.Get())
+  if (!enabled && !officer_hide_max_context.Get() && !officer_hide_max_toggle.Get())
     return;
   auto* roster = OfficerRoster();
   auto* search = roster ? roster->inputField() : nullptr;
@@ -2290,18 +2291,12 @@ void OfficerHideMaxFrame()
     PlaceListCheckbox(roster, toggle);
     officer_hide_max_on = toggle->isOn();
   }
-  auto* section  = visible && officer_hide_max_on ? roster->CanvasContext() : nullptr;
-  auto* context  = section ? section->As<OfficerInventorySectionContext>() : nullptr;
-  auto* previous = officer_hide_max_context.Get<OfficerInventorySectionContext>();
-  if (previous != context || (officer_hide_max_applied && !context)) {
-    const auto held          = il2cpp::GcHandle::Strong(previous);
-    officer_hide_max_context = il2cpp::GcHandle::Weak(context);
-    if (std::exchange(officer_hide_max_applied, false))
-      if (auto* retired = held.Get<OfficerInventorySectionContext>(); unity::Alive(retired))
-        retired->Sort();
-  }
-  if (context && officer_hide_max_context.Get() && !std::exchange(officer_hide_max_applied, true))
-    context->Sort();
+  const bool hide = visible && officer_hide_max_on;
+  if (!hide && !officer_hide_max_context)
+    return;
+  auto* section = roster ? roster->CanvasContext() : nullptr;
+  auto* context = section ? section->As<OfficerInventorySectionContext>() : nullptr;
+  officer_hide_max::UpdateRoster(officer_hide_max_context, officer_hide_max_applied, context, hide);
 }
 
 void ResetOfficerHideMax()

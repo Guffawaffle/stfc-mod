@@ -20,6 +20,7 @@ inline bool HasBinding(Action)
 #undef ToggleKeybindBadges
 #undef InstallKeybindBadges
 #undef Shortcut
+#include "features/officer_hide_max.h"
 #include "game/base_card.h"
 #include "game/settings_search.h"
 namespace navigation_fixture_base_card
@@ -166,8 +167,57 @@ void NavigationBadgeCases()
   std::cout << "Production shortcut badge mapping, replacement and visibility cases passed\n";
 }
 
+void OfficerHideMaxCases()
+{
+  struct Roster : OfficerInventorySectionContext {
+    int              sorts = 0;
+    std::vector<int> cards{10, 20, 30};
+  };
+  static bool applied = false;
+  auto& base = Define("Digit.Prime.Inventories", "InventorySectionContext", IL2CPP_TYPE_CLASS, &unity_object_class);
+  auto& type = Define("Digit.Prime.Officers", "OfficerInventorySectionContext", IL2CPP_TYPE_CLASS, &base);
+  constexpr auto flags = METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_VIRTUAL;
+  AddMethod(base, "Sort", reinterpret_cast<void*>(+[](Roster*, const MethodInfo*) {}), T(void_class), {}, flags);
+  AddMethod(type, "Sort", reinterpret_cast<void*>(+[](Roster* list, const MethodInfo*) {
+              ++list->sorts;
+              list->cards = applied ? std::vector<int>{20, 30} : std::vector<int>{10, 20, 30};
+            }),
+            T(void_class), {}, flags);
+  Roster first{}, second{};
+  first.klass = second.klass = &type.klass;
+  il2cpp::GcHandle filtered;
+  const auto       update = [&](Roster* roster, bool hide) {
+    officer_hide_max::UpdateRoster(filtered, applied, roster, hide);
+  };
+  update(&first, true);
+  update(&first, true);
+  Require(first.sorts == 1 && first.cards.size() == 2 && first.cards[1] == 30,
+          "Hide max removes the first officer once");
+  // The native click passes the index and the same list to the showcase.
+  const auto clicked = first.cards[1];
+  update(nullptr, false);
+  Require(!applied && first.sorts == 1 && first.cards[1] == clicked, "opening details preserves the clicked officer");
+  update(&first, true);
+  Require(applied && first.sorts == 2, "returning to the roster reapplies Hide max");
+  update(&second, true);
+  Require(first.sorts == 2 && second.sorts == 1, "a rebind never sorts the outgoing roster");
+  update(&second, false);
+  Require(!applied && !filtered && second.cards.size() == 3, "unchecking restores the visible roster");
+  update(&first, true);
+  update(nullptr, false);
+  update(&first, false);
+  Require(!applied && !filtered && first.cards.size() == 3, "disabling while away restores the roster on return");
+  update(&first, true);
+  const auto before  = first.sorts;
+  visual_dead_object = &first;
+  update(&first, false);
+  visual_dead_object = nullptr;
+  Require(!applied && !filtered && first.sorts == before, "a destroyed roster is released without sorting");
+}
+
 void NavigationSearchCases()
 {
+  OfficerHideMaxCases();
   ScreenActionsNativeCases("screen-actions-dispatch", [] {
     static bool changing = false, moving = false, overlay = false, exclusive = false;
     auto&       screen        = Define("Digit.Client.UI", "ScreenManager", IL2CPP_TYPE_CLASS, &unity_object_class);
