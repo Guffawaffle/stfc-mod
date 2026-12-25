@@ -1644,14 +1644,19 @@ struct DetailFollow {
 
   std::string_view last_failure;
 
+  void ResetButton()
+  {
+    button.Clear();
+    owner.Reset();
+    model.Reset();
+  }
+
   bool Clear(std::string_view reason = {})
   {
     if (!reason.empty() && reason != last_failure && Config::Get().diagnostics.event_milestones)
       spdlog::info("[EventTracker] details unavailable={}", reason);
     last_failure = reason;
-    button.Clear();
-    owner.Reset();
-    model.Reset();
+    ResetButton();
     return false;
   }
 
@@ -1716,7 +1721,7 @@ struct DetailFollow {
     // A saved choice can reach details before any card has restored its HUD row.
     if (!same && saved && !UpdateFollow(read, nullptr, true, nullptr, FollowSource::Details))
       return Clear("restore");
-    Clear();
+    ResetButton();
     const bool changed =
         same && clicked && available && UpdateFollow(read, nullptr, !saved, nullptr, FollowSource::Details);
     if (changed)
@@ -1726,9 +1731,12 @@ struct DetailFollow {
     round    = std::move(current);
     followed = tracker.Wants(round.id);
     enabled  = followed || tracker.CanAdd();
-    if (!owner || !model || !button.Create(canvas, font, *position, followed, enabled))
+    if (!owner || !model || !button.Create(canvas, font, *position, followed, enabled)) {
       Clear("button");
-    else if (Config::Get().diagnostics.event_milestones)
+      return changed;
+    }
+    last_failure = {};
+    if (Config::Get().diagnostics.event_milestones)
       spdlog::info("[EventTracker] details follow={} enabled={} changed={}", followed, enabled, changed);
     return changed;
   }
