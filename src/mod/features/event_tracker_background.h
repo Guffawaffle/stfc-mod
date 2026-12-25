@@ -76,18 +76,52 @@ inline void PhDPixel(uint8_t* pixel, uint32_t from, uint32_t to, float t, float 
 // The frame and the moving rectangles share the same colors at the seam.
 struct PhDPalette {
   std::array<uint32_t, 4> background;
-  uint32_t                glow, edge, bar, elapsed, timer, accent;
+  uint32_t                glow, edge, bar, panel, timer, accent, tab_edge, classic_elapsed;
 };
 
 constexpr PhDPalette PhDColors(EventTrackerSkin skin)
 {
   switch (skin) {
     case EventTrackerSkin::kGreen:
-      return {{0x091612, 0x081312, 0x061013, 0x050e14}, 0x5a966f, 0x93bc9f, 0x467556, 0x13241e, 0x7fb391, 0xfe9804};
+      return {{0x091612, 0x081312, 0x061013, 0x050e14},
+              0x5a966f,
+              0x93bc9f,
+              0x467556,
+              0x406c4f,
+              0x7fb391,
+              0xfe9804,
+              0x10231a,
+              0x13241e};
+    case EventTrackerSkin::kPicard:
+      return {{0x091612, 0x081312, 0x061013, 0x050e14},
+              0x6d748c,
+              0x9ea5ba,
+              0x646b83,
+              0x485068,
+              0x9ea5ba,
+              0xe7442a,
+              0x111419,
+              0x111419};
     case EventTrackerSkin::kMjHat:
-      return {{0x1a0d26, 0x150d23, 0x110e20, 0x0b0a18}, 0xa16bcc, 0xc7a1ff, 0x783d9e, 0x251733, 0xc7a1ff, 0xff963d};
+      return {{0x1a0d26, 0x150d23, 0x110e20, 0x0b0a18},
+              0xa16bcc,
+              0xc7a1ff,
+              0x783d9e,
+              0x783d9e,
+              0xc7a1ff,
+              0xff963d,
+              0x251733,
+              0x251733};
     default:
-      return {{0x081724, 0x081621, 0x07131e, 0x050e18}, 0x3d91bb, 0x7ab5d4, 0x286585, 0x102536, 0x91cae6, 0xffbb54};
+      return {{0x081724, 0x081621, 0x07131e, 0x050e18},
+              0x3d91bb,
+              0x7ab5d4,
+              0x286585,
+              0x286585,
+              0x91cae6,
+              0xffbb54,
+              0x102536,
+              0x102536};
   }
 }
 
@@ -123,18 +157,25 @@ inline std::vector<uint8_t> PhDPanelPixels(EventTrackerSkin skin, bool border)
 
 // PhD keeps the elbow and end cap in one reusable sprite. The three rectangles
 // between them can move with the clock without generating a texture per tick.
-inline std::vector<uint8_t> PhDFramePixels(EventTrackerSkin skin)
+enum class PhDFoot { Thin, Filled, Classic };
+
+inline std::vector<uint8_t> PhDFramePixels(EventTrackerSkin skin, PhDFoot foot = PhDFoot::Thin)
 {
   const auto           palette = PhDColors(skin);
+  const bool           filled  = foot == PhDFoot::Filled;
+  const bool           classic = foot == PhDFoot::Classic;
+  const float          radius  = classic ? 10.f : 8.f;
+  const float          inner_x = (filled ? 62.f : 4.f) + radius;
+  const int            run     = filled ? kPhDFilledRunStart : kPhDRunStart;
   std::vector<uint8_t> pixels(kPhDWidth * kPhDElbow * 4);
   for (int y = 0; y < kPhDElbow; ++y) {
     auto* row = pixels.data() + y * kPhDWidth * 4;
-    // From the bottom up, the outer radius is 18 and the inner radius is 10.
+    // Classic has a broader turn into the same 18-unit bar. The filled foot ends at y=26.
     // Extend one texel beneath the moving bar to prevent a bilinear seam at fractional HUD scales.
-    for (int x = 0; x <= kPhDRunStart; ++x) {
-      const float dx       = std::max(0.f, 14.f - x - .5f);
-      const float dy       = std::max(0.f, 28.f - y - .5f);
-      const float coverage = y < 18 ? CardDepth(x, y, 18) : std::sqrt(dx * dx + dy * dy) - 9.5f;
+    for (int x = 0; x <= run && (!filled || y < 26); ++x) {
+      const float dx       = std::max(0.f, inner_x - x - .5f);
+      const float dy       = std::max(0.f, 18.f + radius - y - .5f);
+      const float coverage = y < 18 ? CardDepth(x, y, classic ? 18 : 8) : std::sqrt(dx * dx + dy * dy) - (radius - .5f);
       PhDPixel(row + 4 * x, palette.bar, palette.bar, 0, coverage);
     }
     if (y < 18)

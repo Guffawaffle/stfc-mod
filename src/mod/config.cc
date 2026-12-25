@@ -175,14 +175,19 @@ constexpr Choice<DiplomacyIcons> kDiplomacyIcons[] = {
 };
 
 constexpr Choice<EventTrackerStyle> kEventTrackerStyle[] = {
-    {"compact", EventTrackerStyle::kCompact}, {"detailed", EventTrackerStyle::kDetailed},
-    {"slim", EventTrackerStyle::kSlim},       {"grouped", EventTrackerStyle::kGrouped},
-    {"cards", EventTrackerStyle::kCards},     {"phd", EventTrackerStyle::kPhD},
+    {"compact", EventTrackerStyle::kCompact},
+    {"detailed", EventTrackerStyle::kDetailed},
+    {"slim", EventTrackerStyle::kSlim},
+    {"grouped", EventTrackerStyle::kGrouped},
+    {"cards", EventTrackerStyle::kCards},
+    {"phd", EventTrackerStyle::kPhD},
+    {"phd_classic", EventTrackerStyle::kPhDClassic},
 };
 
 constexpr Choice<EventTrackerSkin> kEventTrackerSkin[] = {
     {"default", EventTrackerSkin::kDefault}, {"mj_hat", EventTrackerSkin::kMjHat}, {"green", EventTrackerSkin::kGreen},
-    {"phd", EventTrackerSkin::kGreen},       {"phdx", EventTrackerSkin::kGreen},   {"quasel", EventTrackerSkin::kGreen},
+    {"picard", EventTrackerSkin::kPicard},   {"phd", EventTrackerSkin::kGreen},    {"phdx", EventTrackerSkin::kGreen},
+    {"quasel", EventTrackerSkin::kGreen},
 };
 
 // PhD used to be a skin. Its dedicated layout only applied to Cards.
@@ -1257,6 +1262,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Choose("ui", "event_tracker_at_progress", u.event_tracker_at_progress, kEventTrackerTaskProgress);
   r.Choose("ui", "event_tracker_strip", u.event_tracker_strip, kEventTrackerStrip);
   r.Read("ui", "event_tracker_rounded", u.event_tracker_rounded);
+  r.Read("ui", "event_tracker_phd_filled", u.event_tracker_phd_filled);
   r.Read("ui", "event_tracker_artwork", u.event_tracker_artwork);
   r.Read("ui", "event_tracker_border", u.event_tracker_border);
   r.ReadValid("ui", "event_tracker_background_opacity", u.event_tracker_background_opacity,
@@ -1269,6 +1275,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
               [](int32_t days) { return days >= 0 && days <= Ui::kMaxEventTrackerDays; });
   r.Read("ui", "event_tracker_hide_completed", u.event_tracker_hide_completed);
   r.Read("ui", "event_tracker_alliance_task", u.event_tracker_alliance_task);
+  r.Read("ui", "event_tracker_keep_on_target", u.event_tracker_keep_on_target);
   r.Read("ui", "reverse_haven_history", u.reverse_haven_history);
   r.Read("ui", "disable_move_keys", u.disable_move_keys);
   r.Read("ui", "disable_toast_banners", u.disable_toast_banners);

@@ -23,8 +23,8 @@ constexpr float kSampleX = 163, kSampleWidth = 410, kSampleHeight = 448;
 using TrackerControls          = mod_settings::TrackerControls;
 using TrackerTab               = TrackerControls::Tab;
 constexpr auto kTrackerButtons =
-    std::to_array<std::string_view>({"Text", "Badge", "Stripe", "Line", "Band", "Square", "Rounded", "Equal",
-                                     "Proportional", "Bar", "Count", "Border", "Artwork", "Bottom", "Top"});
+    std::to_array<std::string_view>({"Text", "Badge", "Stripe", "Line", "Band", "Square", "Rounded", "Thin", "Filled",
+                                     "Equal", "Proportional", "Bar", "Count", "Border", "Artwork", "Bottom", "Top"});
 
 SettingsValueSlider* AddTrackerSlider(unity::Transform* body, const char* name, int32_t value, int32_t maximum)
 {
@@ -59,14 +59,16 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
                                  const mod_settings::TrackerAppearance& settings, bool advance)
 {
   auto draft = settings;
+  draft.next_position = NextPosition(draft.style, draft.next_position);
   ApplyCardDesign(draft.style, draft.labels, draft.strip, draft.rounded);
   if (!unity::Alive(parent) || !unity::Alive(font))
     return false;
   const bool         crest = draft.skin == EventTrackerSkin::kMjHat && draft.artwork;
+  const bool         filled = draft.style == Style::kPhD && draft.phd_filled;
   const CardProgress progress{draft.pips, draft.daily_progress, draft.at_progress};
   const bool         restyle = !root_ || style_ != draft.style || skin_ != draft.skin || labels_ != draft.labels
                                || strip_ != draft.strip || rounded_ != draft.rounded || crest_ != crest
-                               || position_ != draft.next_position;
+                               || position_ != draft.next_position || filled_ != filled;
   const size_t       limit   = draft.rows;
   if (!restyle && requested_ == limit && !advance) {
     if (IsCardStyle(style_) && progress_ != progress) {
@@ -132,6 +134,7 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   strip_     = draft.strip;
   progress_  = progress;
   rounded_   = draft.rounded;
+  filled_    = filled;
   crest_     = crest;
   colors_    = Colors(skin_, style_);
   // Keep the frame, zoom and Next target stable. Titles may wrap only within that frame.
@@ -167,10 +170,12 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   if (!PlaceRows(shown.size(), height, available_))
     return false;
   const float left  = crest ? CrestSize() - 4 : 0;
-  const float right = PhD() ? kPhDOverhang : 0;
-  const float scale = std::min({1.f, (kSampleWidth - 12) / (Width() + left + right), (kSampleHeight - 12) / height});
+  const float right = kFoldWidth;
+  const float scale = std::min(
+      {1.f, (kSampleWidth - 12) / (Width() + left + right), (kSampleHeight - 12) / std::max(height, kFoldHeight)});
   auto*       rect  = rect_.Get<unity::RectTransform>();
-  rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, {Width(), height}, {(left - right) * scale / 2, 0});
+  rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, {Width(), height},
+              {(left - right) * scale / 2, (std::max(height, kFoldHeight) - height) * scale / 2});
   rect->SetLocalScale({scale, scale, 1.f});
   return true;
 }
@@ -213,6 +218,8 @@ std::array<unity::Color, 3> TrackerSwatch(size_t index)
   const auto p    = event_tracker::Colors(skin, EventTrackerStyle::kCards);
   if (skin == EventTrackerSkin::kGreen)
     return {p.footer, p.description, p.border};
+  if (skin == EventTrackerSkin::kPicard)
+    return {p.border, p.description, p.urgent};
   return {p.solo, p.other, skin == EventTrackerSkin::kMjHat ? p.progress : p.urgent};
 }
 
@@ -364,16 +371,27 @@ bool SettingsTrackerEditor::BuildChoices(unity::Transform* parent, il2cpp::Objec
     rows_label_  = il2cpp::GcHandle::Strong(TrackerLabel(parent, font, "Events per HUD page", 211));
     rows_slider_ = il2cpp::GcHandle::Strong(
         AddTrackerSlider(parent, "RowsSlider", draft_->rows, Config::Ui::kMaxEventTrackerRows));
-    return rows_label_ && rows_slider_ && TrackerLabel(parent, font, "Next button position", 306)
-           && row(kPosition, kButtons, 344);
+    auto* position = AddDialogPart(parent, "NextPosition", {kModDialogWidth, 0}, {});
+    position_row_  = il2cpp::GcHandle::Strong(position);
+    parent         = position ? position->transform() : nullptr;
+    return rows_label_ && rows_slider_ && position_row_ && parent
+           && TrackerLabel(parent, font, "Next button position", 306) && row(kPosition, kButtons, 344);
   }
   if (tab == TrackerTab::Layout) {
-    if (!TrackerLabel(parent, font, "Labels", 211) || !row(0, kStrip, 246))
-      return false;
+    auto* labels = AddDialogPart(parent, "LabelOptions", {kModDialogWidth, 0}, {});
+    auto* rail   = AddDialogPart(parent, "RailOptions", {kModDialogWidth, 0}, {});
     auto* cards = AddDialogPart(parent, "CardLayout", {kModDialogWidth, 0}, {});
+    label_row_   = il2cpp::GcHandle::Strong(labels);
+    rail_row_    = il2cpp::GcHandle::Strong(rail);
+    parent       = labels ? labels->transform() : nullptr;
+    if (!label_row_ || !parent || !TrackerLabel(parent, font, "Labels", 211) || !row(0, kStrip, 246))
+      return false;
+    parent = rail ? rail->transform() : nullptr;
+    if (!rail_row_ || !parent || !TrackerLabel(parent, font, "Event type rail", 211) || !row(kRail, kPips, 246))
+      return false;
     card_rows_  = il2cpp::GcHandle::Strong(cards);
     parent      = cards ? cards->transform() : nullptr;
-    return card_rows_ && parent && row(kStrip, kCorners, 298, "Time strip") && row(kCorners, kPips, 350, "Corners");
+    return card_rows_ && parent && row(kStrip, kCorners, 298, "Time strip") && row(kCorners, kRail, 350, "Corners");
   }
   if (!TrackerLabel(parent, font, "All events", 211) || !row(kProgress, kBorder, 246))
     return false;
@@ -463,10 +481,14 @@ bool SettingsTrackerEditor::OnCurrentTab(size_t index) const
 
 bool SettingsTrackerEditor::Enabled(size_t index) const
 {
+  if (index >= kPosition)
+    return !event_tracker::IsPhD(draft_->style);
   if (index < kStrip)
-    return TrackerControls::Visible(*draft_, TrackerTab::Layout);
-  if (index < kPips)
+    return draft_->style == EventTrackerStyle::kGrouped || draft_->style == EventTrackerStyle::kCards;
+  if (index < kRail)
     return draft_->style == EventTrackerStyle::kCards;
+  if (index < kPips)
+    return draft_->style == EventTrackerStyle::kPhD;
   if (index < kProgress)
     return draft_->ShowMilestoneWidths();
   if (index < kBorder)
@@ -486,8 +508,10 @@ bool SettingsTrackerEditor::Click(std::string_view id)
     draft_->labels = static_cast<EventTrackerLabels>(i);
   else if (i < kCorners)
     draft_->strip = static_cast<EventTrackerStrip>(i - kStrip);
-  else if (i < kPips)
+  else if (i < kRail)
     draft_->rounded = i == kCorners + 1;
+  else if (i < kPips)
+    draft_->phd_filled = i == kRail + 1;
   else if (i < kProgress)
     draft_->pips = static_cast<EventTrackerPips>(i - kPips);
   else if (i < kBorder)
@@ -529,8 +553,9 @@ bool SettingsTrackerEditor::Refresh()
     rect->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, {(pitch - kButtonGap) * 60 / 38, 60}, {x, -171});
     tab->OverrideAppearance(active ? TrackerButton::Primary : TrackerButton::Secondary);
   }
-  if (!ShowTrackerPart(card_rows_, Enabled(kStrip)) || !ShowTrackerPart(milestone_widths_, Enabled(kPips))
-      || !ShowTrackerPart(artwork_row_, Enabled(kArtwork)))
+  if (!ShowTrackerPart(label_row_, Enabled(0)) || !ShowTrackerPart(rail_row_, Enabled(kRail))
+      || !ShowTrackerPart(card_rows_, Enabled(kStrip)) || !ShowTrackerPart(milestone_widths_, Enabled(kPips))
+      || !ShowTrackerPart(artwork_row_, Enabled(kArtwork)) || !ShowTrackerPart(position_row_, Enabled(kPosition)))
     return false;
   const auto picker = controls_.picker;
   auto*      shield = toggle->gameObject();
@@ -550,8 +575,9 @@ bool SettingsTrackerEditor::Refresh()
       return false;
     const bool selected = i == size_t(draft_->labels) || (i < kProgress && i == kPips + size_t(draft_->pips))
                           || i == kStrip + size_t(draft_->strip) || i == kCorners + size_t(draft_->rounded)
-                          || (progress && i == kProgress + size_t(*progress)) || (i == kBorder && draft_->border)
-                          || (i == kArtwork && draft_->artwork) || i == kPosition + size_t(draft_->next_position);
+                          || i == kRail + size_t(draft_->phd_filled) || (progress && i == kProgress + size_t(*progress))
+                          || (i == kBorder && draft_->border) || (i == kArtwork && draft_->artwork)
+                          || i == kPosition + size_t(draft_->next_position);
     button->OverrideAppearance(selected ? TrackerButton::Primary : TrackerButton::Secondary);
     if (i == kBorder || i == kArtwork)
       SetDialogButtonText(button, selected ? "ON" : "OFF");
@@ -572,7 +598,7 @@ bool SettingsTrackerEditor::ReadControls()
     return pressed && (!pressed.value || DismissPicker());
   }
   bool advance = false;
-  if (!preview_ || !preview_->ReadNext(advance))
+  if (!preview_ || !preview_->ReadControls(advance))
     return false;
   const bool pages = controls_.tab == TrackerTab::Pages;
   if (!pages && controls_.tab != TrackerTab::Panel)
@@ -607,11 +633,15 @@ bool SettingsTrackerEditor::Paint(bool advance)
 
 std::string_view SettingsTrackerEditor::Hint() const
 {
+  if (controls_.tab == TrackerTab::Layout && draft_->style == EventTrackerStyle::kPhD)
+    return "Filled colors the whole type column.\nThin keeps a stripe beside each label.";
+  if (controls_.tab == TrackerTab::Pages && event_tracker::IsPhD(draft_->style))
+    return "PhD keeps Next in the header.\nClick the arrow to fold the sample.";
   if (controls_.tab == TrackerTab::Pages)
     return draft_->rows ? "Sample scaled to your limit.\nFewer entries may fit on the HUD."
                         : "Auto fits the preview here and the\nspace above Fleet Commander in game.";
   if (controls_.tab != TrackerTab::Progress) {
-    if (draft_->style == EventTrackerStyle::kPhD)
+    if (event_tracker::IsPhD(draft_->style))
       return "The bar drains over the final 24 hours.";
     return "Apply to use this look on the HUD.";
   }

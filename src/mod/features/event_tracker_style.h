@@ -11,8 +11,8 @@
 #include <string_view>
 #include <utility>
 
-enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards, kPhD };
-enum class EventTrackerSkin { kDefault, kMjHat, kGreen };
+enum class EventTrackerStyle { kCompact, kDetailed, kSlim, kGrouped, kCards, kPhD, kPhDClassic };
+enum class EventTrackerSkin { kDefault, kMjHat, kGreen, kPicard };
 enum class EventTrackerLabels { kText, kBadge, kStripe };
 enum class EventTrackerNext { kBottom, kTop };
 enum class EventTrackerStrip { kLine, kBand };
@@ -33,13 +33,23 @@ inline constexpr int32_t kGreenBandInset = (static_cast<int32_t>(kCardClock) - k
 // Anchor the body to the drawer's three tiles. Only the gap and cap extend into the arrow gutter.
 inline constexpr int     kPhDBody = 336, kPhDGlow = 84;
 inline constexpr int     kPhDWidth = 404, kPhDElbow = 34, kPhDRunStart = 28;
+inline constexpr int     kPhDFilledRunStart = 76;
 inline constexpr int64_t kPhDDay      = 24 * 60 * 60;
 inline constexpr float   kPhDScale    = kPhDBody / 391.f;
 inline constexpr float   kPhDOverhang = 13 * kPhDScale, kPhDGap = 9 * kPhDScale;
 inline constexpr float   kPhDClock = 18 * kPhDScale, kPhDRow = 54 * kPhDScale;
+// The arrow panel begins seven design units above the header. The first flag starts 45 below it.
+inline constexpr float kPhDHeaderSpace = 52 * kPhDScale - kPadding;
+inline constexpr float kFoldWidth = 56 * kPhDScale, kFoldHeight = 108 * kPhDScale;
+
+constexpr bool IsPhD(EventTrackerStyle style)
+{ return style == EventTrackerStyle::kPhD || style == EventTrackerStyle::kPhDClassic; }
+
+constexpr EventTrackerNext NextPosition(EventTrackerStyle style, EventTrackerNext preference)
+{ return IsPhD(style) ? EventTrackerNext::kTop : preference; }
 
 constexpr bool IsCardStyle(EventTrackerStyle style)
-{ return style == EventTrackerStyle::kCards || style == EventTrackerStyle::kPhD; }
+{ return style == EventTrackerStyle::kCards || IsPhD(style); }
 
 inline constexpr int32_t kPanelPixels = static_cast<int32_t>(kWidth), kPanelSampleHeight = 2 * kCardCap + 2;
 inline constexpr int32_t kMaxPips = event_milestones::Spans{}.size();
@@ -51,7 +61,7 @@ constexpr bool IsGrouped(EventTrackerStyle style)
 constexpr void ApplyCardDesign(EventTrackerStyle style, EventTrackerLabels& labels, EventTrackerStrip& strip,
                                bool& rounded)
 {
-  if (style == EventTrackerStyle::kPhD) {
+  if (IsPhD(style)) {
     labels  = EventTrackerLabels::kStripe;
     strip   = EventTrackerStrip::kBand;
     rounded = false;
@@ -59,31 +69,31 @@ constexpr void ApplyCardDesign(EventTrackerStyle style, EventTrackerLabels& labe
 }
 
 struct PhDFlag {
-  uint32_t bright, deep, tint;
+  uint32_t bright, deep, tint, solid;
 };
 
-constexpr PhDFlag FlagColors(std::string_view type)
+constexpr PhDFlag FlagColors(std::string_view type, EventTrackerStyle style = EventTrackerStyle::kPhD)
 {
   if (type == "SMS")
-    return {0x52defb, 0x2fa0d2, 0x38bdf8};
+    return {0x52defb, 0x2fa0d2, 0x38bdf8, 0x1c5c74};
   if (type == "DAILY")
-    return {0x9ae3ac, 0x579869, 0x36ca67};
+    return {0x9ae3ac, 0x579869, 0x36ca67, 0x31583e};
   if (type == "AMS" || type == "ALB" || type == "XALB")
-    return {0xcbb8ff, 0x8467d0, 0xa78bfa};
+    return {0xcbb8ff, 0x8467d0, 0xa78bfa, 0x483f73};
   if (event_leaderboard::IsBoard(type))
-    return {0x7debd9, 0x2bbca7, 0x2dd4bf};
+    return {0x7debd9, style == EventTrackerStyle::kPhDClassic ? 0x2bbca7u : 0x259c8cu, 0x2dd4bf, 0x175a50};
   if (type == "AT")
-    return {0xb4d8c0, 0x5f8a6d, 0x7fb391};
+    return {0xb4d8c0, 0x5f8a6d, 0x7fb391, 0x355140};
   if (type == "TICKET")
-    return {0x9fcbff, 0x4680cf, 0x60a5fa};
-  return {0xd9deda, 0x6c7775, 0xc5d1c8};
+    return {0x9fcbff, 0x4680cf, 0x60a5fa, 0x284c73};
+  return {0xd9deda, 0x6c7775, 0xc5d1c8, 0x3c4744};
 }
 
 constexpr float ClockSpace(EventTrackerStyle style)
 {
   if (!IsCardStyle(style))
     return kGroupClock;
-  return style == EventTrackerStyle::kPhD ? 26 * kPhDScale + kPhDGap : kCardClock + kCardGap;
+  return IsPhD(style) ? 26 * kPhDScale + kPhDGap : kCardClock + kCardGap;
 }
 
 // All coordinates are local to one row. Keep the timer independent of title measurement.
@@ -95,6 +105,17 @@ struct Layout {
   Cell  type, title, count, points, timer;
   float height;
 };
+
+// Use three of the row's five trailing units below the filled card's top rule.
+// The rail, timer and following row stay anchored.
+constexpr void InsetFilledHeading(Layout& row, Cell& label)
+{
+  constexpr float inset = 3 * kPhDScale;
+  label.y += inset;
+  row.title.y += inset;
+  row.count.y += inset;
+  row.points.y += inset;
+}
 
 struct PipProgress {
   int32_t count, earned;
@@ -110,10 +131,10 @@ constexpr PipProgress LeaderboardBar(const event_leaderboard::Placement& place)
 }
 
 // A bar occupies the count column. Keep the exact position just under the type tag on that row.
-constexpr Cell LeaderboardRank(Cell count, EventTrackerStyle style = EventTrackerStyle::kCards)
+constexpr Cell LeaderboardRank(Cell count, EventTrackerStyle style = EventTrackerStyle::kCards, bool filled = false)
 {
-  if (style == EventTrackerStyle::kPhD)
-    return {5 * kPhDScale, std::max(count.y, 25 * kPhDScale), 56 * kPhDScale, count.height - 2};
+  if (IsPhD(style))
+    return {(filled ? 3 : 5) * kPhDScale, std::max(count.y, 25 * kPhDScale), 56 * kPhDScale, count.height - 2};
   return {15, count.y + 2, kGroupTitleX - 20, count.height - 2};
 }
 
@@ -239,11 +260,11 @@ struct PhDBand {
 
 // All events sharing a deadline use the same final day, even if they started at different times.
 // Keep the elbow fixed. Only the straight run between it and the clock drains.
-constexpr PhDBand ArrangePhDBand(Cell clock, int64_t seconds)
+constexpr PhDBand ArrangePhDBand(Cell clock, int64_t seconds, bool filled = false)
 {
   if (!clock.height || seconds <= 0)
     return {};
-  constexpr float start = kPhDRunStart * kPhDScale;
+  const float     start = (filled ? kPhDFilledRunStart : kPhDRunStart) * kPhDScale;
   const float     span  = clock.x - 4 * kPhDScale - start;
   const float     mark  = seconds >= kPhDDay ? 0.f : span * .025f;
   const float     left  = (span - mark) * (float(std::min(seconds, kPhDDay)) / kPhDDay);
@@ -270,9 +291,15 @@ struct GroupTag {
   Cell edge, fill, text;
 };
 
-constexpr GroupTag ArrangeGroupTag(EventTrackerLabels labels, EventTrackerStyle style = EventTrackerStyle::kCards)
+constexpr GroupTag ArrangeGroupTag(EventTrackerLabels labels, EventTrackerStyle style = EventTrackerStyle::kCards,
+                                   bool filled = false)
 {
-  if (style == EventTrackerStyle::kPhD) {
+  if (IsPhD(style)) {
+    if (filled) {
+      // The solid heading owns the full label column. Its second image draws only the top of a new card.
+      constexpr Cell block{0, 0, 62 * kPhDScale, 25 * kPhDScale};
+      return {block, {block.width, 0, kPhDBody - block.width, 10 * kPhDScale}, block};
+    }
     constexpr Cell edge{0, 0, 4 * kPhDScale, 25 * kPhDScale}, flag{edge.width, 0, 58 * kPhDScale, edge.height};
     return {edge, flag, flag};
   }
@@ -295,15 +322,16 @@ struct GroupLines {
 constexpr Cell TypeRail(const Layout& cells, bool first, bool last, bool stripe = false,
                         EventTrackerSkin  skin  = EventTrackerSkin::kDefault,
                         EventTrackerStrip strip = EventTrackerStrip::kLine, bool next_tag = false,
-                        std::string_view type = {}, EventTrackerStyle style = EventTrackerStyle::kCards)
+                        std::string_view type = {}, EventTrackerStyle style = EventTrackerStyle::kCards,
+                        bool filled = false)
 {
   if (first && last && !stripe)
     return {};
-  if (stripe && style == EventTrackerStyle::kPhD) {
-    const auto  edge   = ArrangeGroupTag(EventTrackerLabels::kStripe, style).edge;
+  if (stripe && IsPhD(style)) {
+    const auto  edge   = ArrangeGroupTag(EventTrackerLabels::kStripe, style, filled).edge;
     const float gap    = 4 * kPhDScale;
-    const float start  = first ? edge.height + gap : 0;
-    const float bottom = cells.timer.height ? cells.timer.y - 16 * kPhDScale : cells.height;
+    const float start  = first ? edge.height + (filled ? 0 : gap) : 0;
+    const float bottom = cells.timer.height ? cells.timer.y - (filled ? 8 : 16) * kPhDScale : cells.height;
     return {edge.x, start, edge.width, (last ? bottom - gap : cells.height) - start};
   }
   const bool  green_stripe = stripe && skin == EventTrackerSkin::kGreen;
@@ -359,10 +387,11 @@ constexpr Layout Arrange(EventTrackerStyle style, bool wrap, bool ready, int32_t
   switch (style) {
     case EventTrackerStyle::kGrouped:
     case EventTrackerStyle::kCards:
-    case EventTrackerStyle::kPhD: {
+    case EventTrackerStyle::kPhD:
+    case EventTrackerStyle::kPhDClassic: {
       // Use one column for the page. Even a pair of ten-digit counts must leave room for progress.
       const float count = group_count > 0 ? (group_count < 164 ? group_count : 164) : 44;
-      if (style == EventTrackerStyle::kPhD) {
+      if (IsPhD(style)) {
         const float title = 69 * kPhDScale, end = kPhDBody - 6 * kPhDScale;
         const float points = title + count + 13 * kPhDScale;
         const float lines  = (wrap ? 48 : 24) * kPhDScale;
@@ -436,6 +465,19 @@ struct Page {
   { return first + count < total ? first + count : 0; }
 };
 
+struct PagingSpace {
+  float before, after;
+};
+
+constexpr PagingSpace Paging(EventTrackerStyle style, bool paged, EventTrackerNext position)
+{
+  if (IsPhD(style))
+    return {kPhDHeaderSpace, 0};
+  if (!paged)
+    return {};
+  return position == EventTrackerNext::kTop ? PagingSpace{kFooterHeight, 0} : PagingSpace{0, kFooterHeight};
+}
+
 // Zero means Auto. A manual count is an upper bound, even on a short screen.
 // Fit without a pager first; once needed, it stays available on the last page too.
 constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, float available, size_t selected,
@@ -444,7 +486,8 @@ constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, floa
   if (!total || !(available > 0))
     return {};
   const float normal = Arrange(style, false, false, 0, false).height;
-  const auto  fit    = [&](size_t first, float footer) {
+  const auto  fit    = [&](size_t first, bool paged) {
+    const float footer = Paging(style, paged, EventTrackerNext::kTop).before;
     size_t  count = 0, timers = 0;
     float   height   = 0;
     int64_t previous = 0;
@@ -463,7 +506,7 @@ constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, floa
   };
   selected = std::min(selected, total - 1);
   if (!limit || total <= limit) {
-    const auto [count, height] = fit(0, 0);
+    const auto [count, height] = fit(0, false);
     if (count == total)
       return {0, total, total, selected, height};
   }
@@ -471,7 +514,7 @@ constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, floa
   // Pool enough UI lines for the fullest page so Next never needs to recreate the panel.
   Page page{.selected = selected};
   for (size_t first = 0; first < total;) {
-    const auto [count, height] = fit(first, kFooterHeight);
+    const auto [count, height] = fit(first, true);
     if (!count)
       return {}; // Never put a partial row or a click target over Fleet Commander.
     if (selected >= first && selected < first + count) {
@@ -485,17 +528,6 @@ constexpr Page FitPage(EventTrackerStyle style, size_t limit, size_t total, floa
   return page;
 }
 
-struct PagingSpace {
-  float before, after;
-};
-
-constexpr PagingSpace Paging(bool paged, EventTrackerNext position)
-{
-  if (!paged)
-    return {};
-  return position == EventTrackerNext::kTop ? PagingSpace{kFooterHeight, 0} : PagingSpace{0, kFooterHeight};
-}
-
 // All three edges are in drawer-local units. Missing buttons (e.g. during a
 // scene change) keep a conservative share of the canvas clear below the tracker.
 constexpr float AvailableHeight(float canvas_height, float offset, std::optional<float> commander)
@@ -505,4 +537,34 @@ constexpr float AvailableHeight(float canvas_height, float offset, std::optional
     return std::max(0.f, offset - *commander - clearance);
   return std::max(0.f, canvas_height * .48f + offset + 40);
 }
+
+// A target card hides the two controls used for sizing. Never spend that temporary space on more rows.
+struct HudBounds {
+  float top, available;
+  bool  measured;
+};
+
+struct HudViewport {
+  int32_t section, width, height;
+  float   local_width, local_height;
+
+  bool operator==(const HudViewport&) const = default;
+};
+
+struct TrackerPin {
+  HudViewport              viewport{};
+  float                    right = 0, bottom = 0, scale = 0;
+  std::optional<HudBounds> bounds;
+
+  // The expanded drawer ends 14 HUD units inside the screen. A returning menu can
+  // catch it mid-slide. Keep that gutter for the tab, or a larger native inset.
+  static constexpr float DrawerRight(float observed, float scale)
+  { return std::min(observed, -14.f * scale); }
+
+  constexpr bool Matches(const HudViewport& current) const
+  { return scale > 0 && viewport == current; }
+
+  constexpr std::optional<HudBounds> ForTarget(const HudViewport& current, bool keep) const
+  { return keep && Matches(current) ? bounds : std::nullopt; }
+};
 } // namespace event_tracker

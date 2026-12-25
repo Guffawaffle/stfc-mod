@@ -93,6 +93,15 @@ struct HudCommander : il2cpp::Object {
   { return Field<"_useAbilityButton", unity::Component*>(); }
 };
 
+// The resource strip stays on the HUD when the Claim drawer and target controls change.
+struct HudResourcesContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "MultipleResourcesDataContext">;
+};
+
+struct HudResources : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.HUD", "HUDResourcesViewController">;
+};
+
 // The upper-right drawer with Help All, Engage and Claim.
 struct HudAllianceAndNewsViewControllerContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.HUD", "HudAllianceAndNewsViewControllerContext">;

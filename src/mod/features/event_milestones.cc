@@ -4,7 +4,7 @@
 // event_tracker_daily_progress, event_tracker_at_progress,
 // event_tracker_background_opacity, event_tracker_border, event_tracker_rows, event_tracker_next_position,
 // event_tracker_soonest_first, event_tracker_days, event_tracker_hide_completed, event_tracker_alliance_task
-// and shortcuts.toggle_event_tracker).
+// event_tracker_keep_on_target and shortcuts.toggle_event_tracker).
 #include "features/event_milestones.h"
 #include "config.h"
 #include "embedded_mj_hat.h"
@@ -67,6 +67,10 @@ template <size_t N> struct TrackerArt {
         spdlog::warn("[EventTracker] Could not create the {}x{} background texture", width, height);
         return {};
       }
+      // A repeating texture can bleed the bright top edge onto the bottom at fractional HUD scales.
+      enum class TextureWrapMode : int32_t { Clamp = 1 };
+      if (!source->TryCall<"set_wrapMode">(TextureWrapMode::Clamp))
+        spdlog::warn("[EventTracker] Could not clamp the {}x{} texture edges", width, height);
     }
     std::array<unity::Sprite*, N> sprites{};
     for (size_t i = 0; i < N; ++i) {
@@ -108,9 +112,10 @@ event_tracker::Hud::PanelSprites event_tracker::Hud::PanelArtwork(bool border) c
 unity::Sprite* event_tracker::Hud::TabSprite(bool urgent) const
 {
   if (PhD()) {
-    static auto& frames = *new std::map<EventTrackerSkin, TrackerArt<1>>;
-    return frames[skin_].Load(kPhDWidth, kPhDElbow, {{{0, 0, kPhDWidth, kPhDElbow}}},
-                              [this] { return PhDFramePixels(skin_); })[0];
+    static auto& frames = *new std::map<std::pair<EventTrackerSkin, PhDFoot>, TrackerArt<1>>;
+    const auto   foot   = style_ == Style::kPhDClassic ? PhDFoot::Classic : filled_ ? PhDFoot::Filled : PhDFoot::Thin;
+    return frames[{skin_, foot}].Load(kPhDWidth, kPhDElbow, {{{0, 0, kPhDWidth, kPhDElbow}}},
+                                      [this, foot] { return PhDFramePixels(skin_, foot); })[0];
   }
   static auto& cache = *new std::map<std::tuple<EventTrackerStrip, bool, bool, bool>, TrackerArt<1>>;
   const auto   width = TabWidth(strip_);
@@ -121,6 +126,16 @@ unity::Sprite* event_tracker::Hud::TabSprite(bool urgent) const
     return GreenBandPixels(rounded_, colors_.description, colors_.border,
                            urgent ? colors_.urgent : colors_.description);
   })[0];
+}
+
+unity::Sprite* event_tracker::Hud::FoldSprite(FoldArt piece) const
+{
+  static auto& cache   = *new std::map<std::tuple<EventTrackerSkin, FoldArt, bool>, TrackerArt<1>>;
+  const bool   classic = style_ == Style::kPhDClassic && (piece == FoldArt::Header || piece == FoldArt::HeaderNext);
+  auto&        art     = cache[{skin_, piece, classic}];
+  const auto   size  = FoldSize(piece);
+  return art.Load(2 * size.width, 2 * size.height, {{{0, 0, 2.f * size.width, 2.f * size.height}}},
+                  [this, piece, classic] { return FoldPixels(piece, skin_, classic); })[0];
 }
 
 unity::Sprite* event_tracker::Hud::MjHatSprite()
@@ -2685,7 +2700,9 @@ void EventTrackerFrame()
   tracker.hud.Show(tracker.map, ui.event_tracker_rows, ui.event_tracker_next_position, ui.event_tracker_style,
                    ui.event_tracker_skin, ui.event_tracker_artwork, ui.event_tracker_background_opacity,
                    ui.event_tracker_border, ui.event_tracker_labels, ui.event_tracker_strip, ui.event_tracker_rounded,
-                   {ui.event_tracker_pips, ui.event_tracker_daily_progress, ui.event_tracker_at_progress}, observe);
+                   ui.event_tracker_phd_filled,
+                   {ui.event_tracker_pips, ui.event_tracker_daily_progress, ui.event_tracker_at_progress},
+                   ui.event_tracker_keep_on_target, tracker.foreground.section, observe);
   tracker.showing = true;
   const auto [row, action] = tracker.hud.TakeRowClick();
   // A dialog may have appeared since the HUD's last layout pass.

@@ -107,34 +107,45 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   Under **Tracker style**, **Compact** (the default) shows the event type and title above the milestone count,
   points to the next milestone and countdown. **Detailed** uses a taller layout like the Faction Store's Favors
   menu. **Slim** skips the points line to save space.
-  **Grouped**, **Cards** and **PhD** show the earliest deadline first, with one countdown below the events that share it.
+  **Grouped**, **Cards** and both PhD styles show the earliest deadline first, with one countdown below the events that share it.
   Season Pass tasks (BP) come first within each deadline. In **Grouped**, consecutive rows of the same type
-  share a label even across countdowns. **Cards** and **PhD** start a new panel and label for each deadline.
-  In **Bar** mode on **Cards** and **PhD**, a single milestone has one bar. Events with two to six milestones
+  share a label even across countdowns. **Cards** and both PhD styles start a new panel and label for each deadline.
+  In **Bar** mode on **Cards** and both PhD styles, a single milestone has one bar. Events with two to six milestones
   have one segment per milestone. The current segment fills as you score toward the next milestone.
   Longer events keep their exact counts. Daily Goals and Alliance Tournament tasks show one bar and the amount left.
   A new page always starts with a label.
   Solo milestones with the English title prefix `Ticketed Event: ` share a **TICKET** label in place of
   that prefix. They still count as SMS in **Follow Events**.
-  Under **Tracker style**, choose **PhD** for curved panels with a 24-hour time bar.
-  Under **Tracker skin**, choose **Default**, **MJ_Hat** (purple) or **Green** with any style.
+  Under **Tracker style**, **PhD** and **PhD Classic** use curved panels with a 24-hour time bar.
+  Choose **PhD Classic** for the earlier rounded header, narrow stripes, right-aligned ranks and dark countdown.
+  Switching to Classic preserves your **Thin** or **Filled** choice for **PhD**.
+  Under **Tracker skin**, choose **Default**, **MJ_Hat** (purple), **Green** or **Picard** (slate and red) with any style.
   Older PhD and PhDX skins become **Green**. If you used either skin with **Cards**, your style becomes **PhD**.
   Choose **Cards** and **Green** for the original adjustable layout.
   Open **Tracker appearance → Preview** to try these combinations on sample events. Use the arrows beside
   **Style** and **Skin** to cycle through choices, or click a name to open the list.
-  Open **Pages** in any style to set **Events per HUD page** and **Next button position**.
+  Click the arrow beside the tracker to fold it into a list tab. Its badge shows the total across all pages.
+  Click the tab to reopen the same page. You can try this in Preview without changing the HUD.
+  Closing the Claim drawer leaves the tracker and its tab alone. Selecting a target hides the tracker
+  by default. Turn on **Keep tracker visible when targeting** in **Claims & Confirmations** to keep
+  your current page or folded tab in place. Auto still reserves space above Fleet Commander.
+  Open **Pages** in any style to set **Events per HUD page**.
   **Auto** fits the preview pane. On the HUD it fits complete entries above Fleet Commander.
   Choose 1–10 to set a maximum. The preview scales to show your choice, even if fewer entries fit on the HUD.
   Try **Next** on the sample to page through it without changing which events you follow.
-  Choose **Bottom** (the default) or **Top** to move the button and range together. They appear only when needed.
+  **Next** cycles back to the first page. Both PhD styles keep the count at the top and add **Next** when needed.
+  Other styles show **Next button position**. Choose **Bottom** (the default) or **Top** to move the button
+  and range together. Switching to either PhD style preserves that choice.
   Existing TOML values still work. Set `ui.event_tracker_rows` to 0 for Auto and `ui.event_tracker_next_position`
   to `"bottom"` or `"top"` for the paging controls.
-  The **PhD** bar stays full with 24 hours or more left.
-  During the last day, the orange marker moves left as time runs out. Events with the same deadline share one bar.
-  **PhD** opens on **Progress**. Use **Panel** to adjust opacity and the fading right border.
+  In both PhD styles, the bar stays full with 24 hours or more left.
+  During the last day, the marker moves left as time runs out. Events with the same deadline share one bar.
+  In **PhD**, open **Layout** and choose **Thin** (default) for a stripe beside each type label or **Filled**
+  to color the whole type column. Both fit the same number of entries and work with every skin.
+  Use **Panel** to adjust opacity and the fading right border.
   **Grouped** and **Cards** offer **Text**, **Badge** or **Stripe** under **Layout**.
   Switching back to those styles restores your layout choices.
-  In **Cards** and **PhD**, open **Progress** and choose **Bar** or **Count** for all events.
+  In **Cards** and both PhD styles, open **Progress** and choose **Bar** or **Count** for all events.
   **Count** shows milestones and tasks as fractions, such as 3/4 or 75/125, and hides progress bars.
   Both modes show how much is left for tasks and your rank, score and any known gap for leaderboards.
   Countdown bars stay visible in either mode.
