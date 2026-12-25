@@ -75,6 +75,12 @@ void ChatService_HandleMessageReceived_Hook(auto original, ChatService* _this, C
 
 void PrivateMessageAudioFrame()
 {
+  // Start the window even on quiet logins so the first conversation later in the session is unaffected.
+  if (private_message_gate.WaitingForChat()) {
+    auto chat = il2cpp::GcHandle::Strong(ChatManager::Existing());
+    if (chat && chat.Get<ChatManager>()->isContextInitialised())
+      private_message_gate.ChatReady(private_message_audio::Gate::Clock::now());
+  }
   auto messages = private_message_inbox.Take();
   if (messages.empty())
     return;
@@ -92,13 +98,17 @@ void PrivateMessageAudioFrame()
     return;
   const auto  local_user = il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(id.Get()));
   const auto& cue        = Config::Get().audio.alert_private_message;
+  const auto  now        = private_message_audio::Gate::Clock::now();
   for (const auto& message : messages)
-    if (private_message_gate.Observe(message, local_user, cue.enabled()))
+    if (private_message_gate.Observe(message, local_user, cue.enabled(), now))
       PlayNotificationSound(cue);
 }
 
 void ResetPrivateMessageAudio()
-{ private_message_inbox.Reset(); }
+{
+  private_message_inbox.Reset();
+  private_message_gate.ResetSession();
+}
 
 bool InstallPrivateMessageAudio()
 {

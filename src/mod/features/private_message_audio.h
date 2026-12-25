@@ -3,9 +3,11 @@
 // Realtime chat hands off owned metadata only. No message body or managed object survives the receive callback.
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -60,24 +62,53 @@ private:
 class Gate
 {
 public:
-  bool Observe(const Message& message, std::string_view local_user, bool enabled)
+  using Clock = std::chrono::steady_clock;
+
+  void ResetSession()
+  {
+    startup_end_.reset();
+    last_pending_.reset();
+  }
+  bool WaitingForChat() const
+  { return !startup_end_; }
+  void ChatReady(Clock::time_point now)
+  {
+    if (WaitingForChat())
+      startup_end_ = now + std::chrono::seconds(10);
+  }
+
+  bool Observe(const Message& message, std::string_view local_user, bool enabled, Clock::time_point now = Clock::now())
   {
     if (local_user.empty() || message.receiving_account != local_user || message.id.empty() || message.sender.empty())
       return false;
     if (local_user != local_user_) {
       local_user_ = local_user;
       recent_.clear();
+      last_pending_.reset();
     }
     if (std::ranges::find(recent_, message.id) != recent_.end())
       return false;
     if (recent_.size() == 256)
       recent_.pop_front();
     recent_.push_back(message.id);
-    return enabled && !message.muted && message.sender != local_user;
+    if (!enabled || message.muted || message.sender == local_user)
+      return false;
+
+    // Realtime delivery has no replay flag. Group only the initial burst, even when it spans frames.
+    // An eligible DM can arrive before the chat manager finishes initializing.
+    ChatReady(now);
+    if (now >= *startup_end_)
+      return true;
+    if (last_pending_ && now - *last_pending_ >= std::chrono::seconds(2)) {
+      startup_end_ = now;
+      return true;
+    }
+    return !std::exchange(last_pending_, now);
   }
 
 private:
-  std::string             local_user_;
-  std::deque<std::string> recent_;
+  std::string                      local_user_;
+  std::deque<std::string>          recent_;
+  std::optional<Clock::time_point> startup_end_, last_pending_;
 };
 } // namespace private_message_audio

@@ -58,6 +58,7 @@ alert_victory = "none"
 alert_incoming_player_attack = "none"
 
 # Incoming private messages; none disables the alert. Requires Chat Patches.
+# Pending messages arriving together at login share one alert.
 alert_private_message = "none"
 
 # Fleet cues are independent of desktop notifications and toastbannerhooks.
