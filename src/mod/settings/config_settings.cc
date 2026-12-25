@@ -1270,7 +1270,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
   };
   Boolean(catalog, "community_mod.claims", "ui", "event_tracker_soonest_first", "Show events ending soonest first",
           ACCESS(ui, event_tracker_soonest_first), Owner("EventTracker", true), Timing::Live,
-          "Turn off to use follow order. Grouped and Cards always sort by time remaining. "
+          "Turn off to use follow order. Grouped, Cards and both PhD styles always sort by time remaining. "
           "Other styles keep follow order for ties.",
           {}, UnavailableReason::Retry, tracker_sort_off);
   Number<int>(catalog, "community_mod.claims", "ui", "event_tracker_days", "Maximum days remaining",

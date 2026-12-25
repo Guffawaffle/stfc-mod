@@ -1163,7 +1163,7 @@ event_tracker_rows = 0
 event_tracker_next_position = "top"
 
 # Show events ending soonest first. Ties keep follow order. Turn off to use follow order.
-# Grouped and Cards always sort by deadline and keep this preference for other styles.
+# Grouped, Cards and both PhD styles always sort by deadline and keep this preference for other styles.
 event_tracker_soonest_first = true
 
 # Show events on the HUD when this many days or less remain (1–365). Zero removes the time limit.
