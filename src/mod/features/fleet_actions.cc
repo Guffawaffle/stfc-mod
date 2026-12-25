@@ -475,6 +475,33 @@ RepairShortcutClock::time_point next_free_repair_check;
 // A job can outlive a selection change or be rebound to a new managed object during a sync.
 std::unordered_map<int64_t, int32_t> free_repair_requests;
 
+// Observe the same Repairing -> Docked transition as fleet notifications. Reuse the selection
+// poll, without retaining game objects, retrying the action or treating a return as server success.
+struct FreeRepairObservation {
+  int64_t                         fleet_id;
+  RepairShortcutClock::time_point sent;
+};
+std::optional<FreeRepairObservation> free_repair_observation;
+
+void ObserveFreeRepair(int64_t id, FleetState state, RepairShortcutClock::time_point now)
+{
+  if (!free_repair_observation)
+    return;
+  const auto elapsed = now - free_repair_observation->sent;
+  if (id == free_repair_observation->fleet_id && elapsed <= std::chrono::seconds(10)) {
+    if (state == FleetState::Repairing)
+      return;
+    if (state == FleetState::Docked) {
+      spdlog::info("[FreeRepair] Selected ship observed Docked after {} ms",
+                   std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+      free_repair_observation.reset();
+      return;
+    }
+  }
+  spdlog::info("[FreeRepair] Observation ended without confirming Docked");
+  free_repair_observation.reset();
+}
+
 void ResetRepairShortcut()
 {
   ++repair_shortcut_generation;
@@ -533,6 +560,7 @@ void AdvanceRepairShortcut(RepairShortcutClock::time_point now = RepairShortcutC
     return;
   next_free_repair_check = now + kFreeRepairPoll;
   if (!RepairSpeedupsEnabled() || Shortcut::CaptureBlocksShortcuts()) {
+    free_repair_observation.reset();
     if (requested)
       ResetRepairShortcut();
     return;
@@ -558,11 +586,16 @@ void AdvanceRepairShortcut(RepairShortcutClock::time_point now = RepairShortcutC
       || (requested
           && (now >= pending_repair_shortcut->deadline || id.value != pending_repair_shortcut->id
               || selected != pending_repair_shortcut->fleet.Get()))) {
+    free_repair_observation.reset();
     if (requested)
       ResetRepairShortcut();
     return;
   }
-  if (selected->CurrentState() != FleetState::Repairing || generation != repair_shortcut_generation)
+  const auto state = selected->CurrentState();
+  if (generation != repair_shortcut_generation)
+    return;
+  ObserveFreeRepair(id.value, state, now);
+  if (state != FleetState::Repairing)
     return;
   if (requested)
     pending_repair_shortcut.reset();
@@ -578,6 +611,7 @@ void AdvanceRepairShortcut(RepairShortcutClock::time_point now = RepairShortcutC
   const auto last = free_repair_requests.find(id.value);
   if (last != free_repair_requests.end() && last->second == job_id.value)
     return;
+  free_repair_observation.reset(); // A different repair is already active.
 
   // Job implements ITimerData. Resolve its TimeSpan on the runtime class.
   const auto        remaining    = root.Get<TimerDataContext>()->TryRemainingTime();
@@ -610,8 +644,10 @@ void AdvanceRepairShortcut(RepairShortcutClock::time_point now = RepairShortcutC
     return;
 
   // Keep RequestConfirmation even when the quote is zero. If it changes, native UI still owns spending.
-  if (free)
+  if (free) {
     free_repair_requests[id.value] = job_id.value;
+    free_repair_observation        = FreeRepairObservation{id.value, now};
+  }
   const auto result = manager->TryRequestRepairSpeedup(selected);
   // Client 283 returns false even after forwarding the action. Only report the managed call.
   if (free)
@@ -1897,6 +1933,7 @@ void ResetFleetShortcuts()
 {
   ResetRepairShortcut();
   free_repair_requests.clear();
+  free_repair_observation.reset();
   next_free_repair_check = {};
   pending_replay.reset();
   fleet_selection_repeat.reset();

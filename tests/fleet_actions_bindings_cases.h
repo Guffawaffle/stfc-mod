@@ -822,7 +822,13 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   views.clear();
   owner_priority = -2;
   poll_free();
-  Require(fleet_native_requests.size() == 1, "closing the popup cannot request the same free finish again");
+  Require(fleet_native_requests.size() == 1 && free_repair_observation,
+          "closing the popup cannot request the same free finish again or signal completion");
+  fleet_native_state = FleetState::Docked;
+  poll_free();
+  Require(!free_repair_observation && fleet_native_requests.size() == 1,
+          "the selected ship returning to dock ends the observation without another action");
+  fleet_native_state = FleetState::Repairing;
   ++job_id;
   owner_priority = 1;
   views          = {&first.header};
@@ -830,6 +836,18 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   poll_free();
   Require(fleet_native_requests == std::vector{confirmation, confirmation} && presses == 5 && confirmations == 2,
           "a foreground fleet-targeted popup also allows Free for the selected job");
+  AdvanceRepairShortcut(next_free_repair_check + std::chrono::seconds(11));
+  poll_free();
+  Require(!free_repair_observation && fleet_native_requests.size() == 2,
+          "an unconfirmed repair expires without retrying");
+  ++job_id;
+  poll_free();
+  Require(free_repair_observation.has_value(), "a new repair starts its own observation");
+  panel.fleet = nullptr;
+  poll_free();
+  panel.fleet = fleet;
+  Require(!free_repair_observation && fleet_native_requests.size() == 3,
+          "losing selection cannot carry a completion observation to another ship");
   views.clear();
   fleet_native_requests.clear();
   fleet_native_down_keys.reset();
