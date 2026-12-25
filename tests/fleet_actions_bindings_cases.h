@@ -397,7 +397,11 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   auto  focused     = +[](const MethodInfo*) { return true; };
   AddMethod(application, "get_isFocused", reinterpret_cast<void*>(focused), T(bool_class), {},
             METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
-  auto&               job_class = Define("Digit.PrimeServer.Models", "Job", IL2CPP_TYPE_CLASS, &object_class);
+  auto& job_interface = Define("Digit.PrimeServer.Models", "IJob", IL2CPP_TYPE_CLASS, &object_class);
+  auto& job_class     = Define("Digit.PrimeServer.Models", "Job", IL2CPP_TYPE_CLASS, &object_class);
+  static std::array<Il2CppClass*, 1> interfaces{&job_interface.klass};
+  job_class.klass.implementedInterfaces = interfaces.data();
+  job_class.klass.interfaces_count      = 1;
   auto&               fleets = Define("Digit.Prime.FleetManagement", "FleetsManager", IL2CPP_TYPE_CLASS, &object_class);
   auto&               state  = Define("Digit.PrimeServer.Models", "JobState", IL2CPP_TYPE_VALUETYPE, nullptr, 4);
   state.is_enum              = true;
@@ -447,8 +451,13 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   auto& job_type   = Define("Digit.PrimeServer.Models", "JobType", IL2CPP_TYPE_VALUETYPE, nullptr, 4);
   job_type.is_enum = true;
   AddField(job_type, "value__", int_class, sizeof(Il2CppObject));
-  AddMethod(fleet_data_class, "GetActionJob", reinterpret_cast<void*>(&RepairActionJob), T(job_class),
+  AddMethod(fleet_data_class, "GetActionJob", reinterpret_cast<void*>(&RepairActionJob), T(job_interface),
             {T(action_type)});
+  auto& drifted = Define("Game", "DriftedRepairFleet", IL2CPP_TYPE_CLASS, &object_class);
+  AddMethod(drifted, "GetActionJob", reinterpret_cast<void*>(&RepairActionJob), T(intptr_class), {T(action_type)});
+  Il2CppObject wrong_result{&drifted.klass};
+  Require(!IJob::ForRepair(reinterpret_cast<FleetPlayerData*>(&wrong_result)),
+          "a native pointer must never be rooted as a repair job");
   using JobType                     = InventoryUsePopupContext::JobType;
   static JobType       kind         = JobType::RepairFleet;
   static Il2CppObject* popup_job    = nullptr;
@@ -576,12 +585,16 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   visible_context = &cost.header;
   child_view      = &cost_view;
   Require(FleetActionShortcuts() && confirmations == 0, "the previous Repair edge cannot accept Details");
+  owner_priority = -2;
+  BeginRepairShortcut(fleet);
+  Require(pending_repair_shortcut.has_value(), "the navigation edge test starts with a pending request");
   ++input_frame;
   AdvanceRepairShortcut(next_free_repair_check);
   Require(!pending_repair_shortcut && fleet_native_requests.empty(),
           "a Repair edge outside anyKeyDown cancels the pending request before shortcut dispatch");
   ResetRepairShortcut();
 
+  owner_priority = 2;
   BeginRepairShortcut(fleet);
   ++input_frame;
   fleet_native_down_keys.emplace();
@@ -750,6 +763,10 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
   owner_priority          = 2;
   visible_context         = &cost.header;
   poll_free();
+  owner_priority  = 5; // Stock message box above Dialog, without an inventory popup.
+  visible_context = &overlay;
+  poll_free();
+  Require(fleet_native_requests.empty(), "a stock message box must pause a free finish from the ship panel");
   owner_priority = -2;
   panel.fleet    = nullptr;
   poll_free();
@@ -830,23 +847,45 @@ void FleetSpeedupCases(FakeClass& popup, FakeClass& generic_button, FakeClass& b
           "the selected ship returning to dock ends the observation without another action");
   fleet_native_state = FleetState::Repairing;
   ++job_id;
-  owner_priority = 1;
-  views          = {&first.header};
-  popup_target   = &identity_fleet.header;
+  owner_priority         = 1;
+  views                  = {&first.header};
+  popup_target           = &identity_fleet.header;
+  next_free_repair_check = RepairShortcutClock::now(); // Align the poll with the next live shortcut press.
   poll_free();
   Require(fleet_native_requests == std::vector{confirmation, confirmation} && presses == 5 && confirmations == 2,
           "a foreground fleet-targeted popup also allows Free for the selected job");
-  AdvanceRepairShortcut(next_free_repair_check + std::chrono::seconds(11));
+  views.clear();
+  owner_priority = -2;
+  BeginRepairShortcut(fleet);
+  AdvanceRepairShortcut();
+  Require(fleet_native_requests.size() == 2 && !pending_repair_shortcut && free_repair_observation,
+          "a fresh press cannot duplicate an in-flight free finish");
+  free_repair_observation->sent -= std::chrono::seconds(11);
+  poll_free();
   poll_free();
   Require(!free_repair_observation && fleet_native_requests.size() == 2,
           "an unconfirmed repair expires without retrying");
+  fleet_native_keys = {Action::kActionRepair};
+  fleet_native_down_keys.reset();
+  ++input_frame;
+  FleetActionShortcuts();
+  Require(pending_repair_shortcut.has_value(), "a fresh Repair press can recover a timed-out request");
+  fleet_native_keys.clear();
+  fleet_native_down_keys.emplace();
+  ++input_frame;
+  AdvanceRepairShortcut();
+  poll_free();
+  Require(fleet_native_requests == std::vector{confirmation, confirmation, ActionBehaviour::AskHelp, confirmation}
+              && !pending_repair_shortcut && presses == 5 && confirmations == 2,
+          "explicit retry keeps the normal help request and submits only one new free finish");
+  fleet_native_requests.clear();
   ++job_id;
   poll_free();
   Require(free_repair_observation.has_value(), "a new repair starts its own observation");
   panel.fleet = nullptr;
   poll_free();
   panel.fleet = fleet;
-  Require(!free_repair_observation && fleet_native_requests.size() == 3,
+  Require(!free_repair_observation && fleet_native_requests.size() == 1,
           "losing selection cannot carry a completion observation to another ship");
   views.clear();
   fleet_native_requests.clear();

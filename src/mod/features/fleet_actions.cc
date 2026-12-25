@@ -600,7 +600,7 @@ void AdvanceRepairShortcut(RepairShortcutClock::time_point now = RepairShortcutC
   if (requested)
     pending_repair_shortcut.reset();
 
-  const auto active = RepairJob::ForFleet(selected);
+  const auto active = IJob::ForRepair(selected);
   auto       root   = active ? il2cpp::GcHandle::Strong(active.value) : il2cpp::GcHandle{};
   auto*      job    = root ? root.Get<il2cpp::Object>()->As<RepairJob>() : nullptr;
   if (!job)
@@ -609,9 +609,11 @@ void AdvanceRepairShortcut(RepairShortcutClock::time_point now = RepairShortcutC
   if (!job_id || job_id.value == 0)
     return;
   const auto last = free_repair_requests.find(id.value);
-  if (last != free_repair_requests.end() && last->second == job_id.value)
+  // Never retry on a timer. Once the observation ends, a fresh Repair press can recover
+  // a job that the game left running after a failed request.
+  if (last != free_repair_requests.end() && last->second == job_id.value && (!requested || free_repair_observation))
     return;
-  free_repair_observation.reset(); // A different repair is already active.
+  free_repair_observation.reset();
 
   // Job implements ITimerData. Resolve its TimeSpan on the runtime class.
   const auto        remaining    = root.Get<TimerDataContext>()->TryRemainingTime();
@@ -636,7 +638,7 @@ void AdvanceRepairShortcut(RepairShortcutClock::time_point now = RepairShortcutC
 
   // UI and quote reads can rebind a panel. Never transfer a free quote to another ship or job.
   auto*      manager    = FleetsManager::Instance();
-  const auto current    = RepairJob::ForFleet(selected);
+  const auto current    = IJob::ForRepair(selected);
   const auto current_id = selected->TryId();
   if (!manager || !current || current.value != job || !current_id || current_id.value != id.value
       || selected->CurrentState() != FleetState::Repairing || panel != FleetBarViewController::NewestPanel()

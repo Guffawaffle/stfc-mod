@@ -467,6 +467,9 @@ enum class JobState : int32_t {
 struct IJob : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "IJob">;
 
+  static il2cpp::CallResult<IJob*> ForRepair(FleetPlayerData* fleet)
+  { return fleet->TryCall<"GetActionJob", IJob*(ActionType)>(ActionType::Repair); }
+
   il2cpp::CallResult<JobState> TryState()
   { return planned_warp_binding::Scalar<"get_State", JobState>(this); }
 };
@@ -516,7 +519,7 @@ struct ActionElementWidget : il2cpp::Object {
       return {};
     if (arena.value)
       return {true, false};
-    const auto job = fleet->TryCall<"GetActionJob", IJob*(ActionType)>(type.value);
+    const auto job = IJob::ForRepair(fleet);
     if (!job)
       return {};
     if (!job.value)
@@ -549,11 +552,8 @@ struct TimerDataContext : il2cpp::Object {
 
 // Job.Tick updates the speedup quote independently of RemainingTime. Only a real zero price
 // authorizes a free request. Missing cost data must never be interpreted as zero.
-struct RepairJob : il2cpp::Object {
+struct RepairJob : IJob {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "Job">;
-
-  static il2cpp::CallResult<il2cpp::Object*> ForFleet(FleetPlayerData* fleet)
-  { return fleet->TryCall<"GetActionJob", il2cpp::Object*(ActionType)>(ActionType::Repair); }
 
   il2cpp::CallResult<int32_t> TryId()
   { return TryCall<"get_Id", int32_t()>(); }
