@@ -1066,8 +1066,9 @@ show_event_milestones = true
 show_event_bucket_summaries = true
 
 # Follow active events on Events, Season Passes or Boldly Go Events. Choices are saved alongside ship pins.
-# In Boldly Go Events, follow the event on its card and individual unlocked goals on their rows.
-# The Follow Events drawer lists both. Each choice is saved separately.
+# In Boldly Go Events, follow the overall event on its card or select an unlocked day and category
+# and tick Follow beside the category tabs. Each category uses one HUD row with one pip per step.
+# The Follow Events drawer lists the event and unlocked categories separately.
 # Add All SMS, Add All AMS and Add All add unfinished events without changing existing picks.
 # Clear Bulk keeps manual picks. Clear All also forgets saved events outside the current list.
 # On Daily Goals, check Follow below the points award to track individual objectives.

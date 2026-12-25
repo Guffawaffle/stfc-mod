@@ -34,10 +34,6 @@ constexpr bool FitsCardFollow(float width, float height, float text_width, bool 
   return height >= 26 && text_width > 0 && width >= text_width + (leaderboard ? clearance : 2 * clearance);
 }
 
-// The objective icon and wrapped title occupy the left edge. Leave the centered info button clear.
-constexpr bool FitsObjectiveFollow(float width, float height)
-{ return height >= 36 && width * 0.36f - kFollowWidth / 2 >= 360 && width * 0.14f - kFollowWidth / 2 >= 80; }
-
 // EventCategories.Values from the client. A failed read must not look like Standard (zero).
 inline Track EventTrack(int32_t category)
 {
@@ -825,6 +821,7 @@ struct Item {
   {
     return id == other.id && start == other.start && solo == other.solo && track == other.track
            && details_id == other.details_id
+           && (track != Track::Objective || (end == other.end && standing.total == other.standing.total))
            && (track != Track::Leaderboard || (end == other.end && Label() == other.Label()));
   }
 

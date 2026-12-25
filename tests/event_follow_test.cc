@@ -1,5 +1,6 @@
 // Local fixture: zig c++ -std=c++23 -Isrc/mod tests/event_follow_test.cc -o event_follow_test
 #include "features/event_follow.h"
+#include "features/event_meta.h"
 #include "features/event_milestones.h"
 #include "features/event_tracker_background.h"
 #include "features/event_tracker_fold.h"
@@ -1775,20 +1776,48 @@ int main()
   assert(EventTrack(0) == Track::Milestones && EventTrack(20) == Track::Meta);
   assert(EventTrack(21) == Track::Objective && !DetailsCategory(20) && !DetailsCategory(21));
   assert(!SeasonTask(EventTrack(20)) && !SeasonTask(EventTrack(21)));
-  static_assert(FitsObjectiveFollow(3000, 80) && FitsObjectiveFollow(1180, 60));
-  static_assert(!FitsObjectiveFollow(1000, 80) && !FitsObjectiveFollow(3000, 30));
   assert(AvailableObjective(1, 1) && AvailableObjective(2, 3) && !AvailableObjective(2, 1));
   assert(!AvailableObjective(0, 1) && !AvailableObjective(1, 0) && !AvailableObjective(1, -1));
   {
     auto overall = direct, goal = direct;
     overall.id                 = "crucible";
     overall.track              = EventTrack(20);
-    goal.id                    = "refinery";
+    const event_meta::Section refinery{1, 1}, hunt{1, 2}, tomorrow{2, 1};
+    goal.id = refinery.Key(overall.id);
+    assert(goal.id != hunt.Key(overall.id) && goal.id != tomorrow.Key(overall.id) && goal.id != refinery.Key("other"));
+    const auto parsed = event_meta::Parse(goal.id);
+    assert(parsed && parsed->section == refinery && parsed->parent == overall.id);
+    assert(!event_meta::Parse("meta:1:0:a") && !event_meta::Parse("meta:1:1:") && !event_meta::Parse("meta:1:01:x"));
+    assert(!event_meta::Parse("meta:-1:2:a") && !event_meta::Parse("meta:1:2147483648:x"));
+    assert(event_meta::Parse(refinery.Key("a:b"))->parent == "a:b");
     goal.track                 = EventTrack(21);
     const int64_t thresholds[] = {1490, 1090, 890, 690, 500, 400, 300, 200, 100, 50};
-    const int64_t targets[]    = {4500000};
     overall.standing           = *event_milestones::Measure(thresholds, 72);
-    goal.standing              = *event_milestones::Measure(targets, 3600000);
+    const auto step            = [](int64_t target, int64_t score) {
+      const int64_t one[] = {target};
+      return event_meta::Step{std::to_string(target), *event_milestones::Measure(one, score),
+                              score >= target ? FinalReward::Claimed : FinalReward::Pending};
+    };
+    std::vector<event_meta::Step> steps;
+    for (int64_t target : {4500000, 900000, 1800000, 2700000, 3600000})
+      steps.push_back(step(target, 3600000));
+    const auto measured = event_meta::Measure(steps);
+    assert(measured && measured->reward == FinalReward::Pending);
+    goal.standing = measured->standing;
+    assert(goal.standing.reached == 4 && goal.standing.total == 5 && goal.standing.milestone_span == 900000);
+    assert(goal.standing.milestone_spans[0] == 900000 && goal.standing.milestone_spans[4] == 900000);
+    const auto pips = event_tracker::CardPips(false, goal.standing.reached, goal.standing.total);
+    assert(pips.count == 5 && pips.earned == 4);
+    assert(!event_meta::Measure({}) && !event_meta::Measure({steps[0], steps[0]}));
+    steps[0] = step(4500000, 3900000);
+    assert(event_meta::Measure(steps)->standing.points_to_next == 600000);
+    steps[0] = step(4500000, 4500000);
+    assert(event_meta::Measure(steps)->reward == FinalReward::Claimed);
+    steps[0].reward = FinalReward::Ready;
+    assert(event_meta::Measure(steps)->reward == FinalReward::Ready);
+    steps[1]         = step(900000, 300000);
+    const auto mixed = event_meta::Measure(steps);
+    assert(mixed && mixed->standing.reached == 4 && mixed->standing.milestone_span == 0);
     assert(overall.Row().type == "META" && overall.Row().points_to_next == 28);
     assert(goal.Row().type == "GOAL" && goal.Row().points_to_next == 900000);
     Preview meta;

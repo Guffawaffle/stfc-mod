@@ -1093,7 +1093,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "still have milestones left.");
   BOOL("claims", ui, show_event_tracker, "Follow events on the HUD", Owner("EventTracker", true), ReopenView,
        "Follow tasks for future runs. Open the tab if a pick is missing. "
-       "In Boldly Go Events, follow the event on its card or individual goals on unlocked days. "
+       "In Boldly Go Events, follow the event or a category on an unlocked day. Each pip marks one step. "
        "Alt-click a row (Option-click on Mac) to open an active milestone event, solo or alliance leaderboard, "
        "Season Pass task or Daily Goal. "
        "Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description. "

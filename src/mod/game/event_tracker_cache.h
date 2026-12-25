@@ -66,25 +66,64 @@ struct MetaEventCategory : TournamentGroup {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventCategory">;
 };
 
-// The day and section tabs reuse objective widgets. Only trust a bound, unlocked row.
-struct MetaObjectiveWidget : Widget<ServerManagedReference> {
-  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventObjectiveWidget">;
+struct MetaLocale : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventLocaleSettings">;
+};
 
-  EventModel* Goal()
+// Match MetaEventSectionTabContext.RegenerateTabContext. It supplies day, section and event ConfigId.
+// Borrow the settings for one pass only. Never edit the tab's shared template.
+inline LocaleTextContext* SectionTemplate()
+{
+  for (auto* value : il2cpp::Items(unity::FindObjectsOfTypeAll<MetaLocale>()))
+    if (unity::Alive(value))
+      if (auto* locale = value->Get<"SectionTabLocale", LocaleTextContext*>())
+        return locale;
+  return nullptr;
+}
+
+inline std::string SectionTitle(LocaleTextContext* locale, EventModel* event, int32_t day, int32_t section)
+{
+  auto* id     = locale && event ? event->Get<"ConfigId", Il2CppString*>() : nullptr;
+  auto* object = il2cpp::ObjectClass();
+  auto* args   = id && object ? il2cpp::Array<Il2CppObject*>::New(object, 3) : nullptr;
+  if (!args)
+    return {};
+  auto* day_value     = il2cpp::Box(day);
+  auto* section_value = il2cpp::Box(section);
+  if (!day_value || !section_value)
+    return {};
+  args->Set(0, day_value);
+  args->Set(1, section_value);
+  args->Set(2, &id->object);
+  return EventTrackerText(EventLocaleCopy(locale, args), id);
+}
+
+struct MetaContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventContext">;
+};
+
+struct MetaList : Widget<MetaContext> {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "ObjectiveListWidget">;
+
+  EventModel* FirstObjective()
   {
-    static const bool lock_known = Class::HasField<"_lockedDaySelected", bool>();
-    if (!lock_known || !isActiveAndEnabled() || Field<"_lockedDaySelected", bool>())
-      return nullptr;
-    auto* bound = Context();
-    if (!bound || Field<"_metaEventObjective", ServerManagedReference*>() != bound)
-      return nullptr;
-    return bound->As<EventModel>();
+    auto* list  = Field<"_activeObjectives", TournamentGroup::Events*>();
+    auto* first = list && list->Count() > 0 ? (*list)[0] : nullptr;
+    return first ? first->As<EventModel>() : nullptr;
   }
+};
 
-  il2cpp::Object* Title()
+struct MetaTabContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventTabContext">;
+};
+
+struct MetaTab : Widget<MetaTabContext> {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventTabWidget">;
+  il2cpp::Object* Label()
   {
-    auto* label = Field<"_titleText", TextLocalizer*>();
-    return unity::Alive(label) ? label->Target() : nullptr;
+    auto* button = Field<"_tabButton", GenericButtonWidget*>();
+    auto* text   = unity::Alive(button) ? button->mainText() : nullptr;
+    return unity::Alive(text) ? text->Target() : nullptr;
   }
 };
 
