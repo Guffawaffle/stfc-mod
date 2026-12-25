@@ -1776,6 +1776,16 @@ int main()
   assert(EventTrack(0) == Track::Milestones && EventTrack(20) == Track::Meta);
   assert(EventTrack(21) == Track::Objective && !DetailsCategory(20) && !DetailsCategory(21));
   assert(!SeasonTask(EventTrack(20)) && !SeasonTask(EventTrack(21)));
+  assert(MatchesEventTab(Track::Meta, true) && !MatchesEventTab(Track::Meta, false));
+  assert(!MatchesEventTab(Track::Milestones, true) && MatchesEventTab(Track::Milestones, false));
+  assert(!MatchesEventTab(Track::Objective, true) && !MatchesEventTab(Track::Objective, false));
+  {
+    event_meta::BindAttempts attempts;
+    assert(attempts.Take("a") && attempts.Take("a") && attempts.Take("a") && !attempts.Take("a"));
+    assert(attempts.Take("b"));
+    attempts = {};
+    assert(attempts.Take("b") && attempts.attempts == 1);
+  }
   assert(AvailableObjective(1, 1) && AvailableObjective(2, 3) && !AvailableObjective(2, 1));
   assert(!AvailableObjective(0, 1) && !AvailableObjective(1, 0) && !AvailableObjective(1, -1));
   {
@@ -1813,11 +1823,48 @@ int main()
     assert(event_meta::Measure(steps)->standing.points_to_next == 600000);
     steps[0] = step(4500000, 4500000);
     assert(event_meta::Measure(steps)->reward == FinalReward::Claimed);
+    {
+      const auto instant   = Clock::time_point{};
+      const auto expires   = instant + std::chrono::hours(1);
+      auto       completed = goal;
+      completed.end        = 200;
+      completed.reward     = FinalReward::Claimed;
+      completed.standing   = event_meta::Measure(steps)->standing;
+      completed.complete   = true;
+      Round prior{completed.id, completed.start, expires, completed.Row()};
+      auto  delayed  = completed;
+      delayed.reward = FinalReward::Unknown;
+      event_meta::Reconcile(delayed, prior, instant, false);
+      assert(delayed.reward == FinalReward::Claimed && delayed.complete);
+      delayed.reward = FinalReward::Unknown;
+      ++delayed.end;
+      event_meta::Reconcile(delayed, prior, instant, true);
+      assert(delayed.reward == FinalReward::Unknown);
+      delayed          = goal;
+      delayed.end      = completed.end;
+      prior.row.reward = FinalReward::Ready;
+      event_meta::Reconcile(delayed, prior, instant, false);
+      assert(delayed.reward == FinalReward::Ready && delayed.complete && delayed.standing.reached == 5);
+      ++delayed.start;
+      assert(!event_meta::SameRound(prior, delayed));
+      --delayed.start;
+      ++delayed.standing.total;
+      assert(!event_meta::SameRound(prior, delayed));
+
+      HudRow hud{completed.Row(), completed.id, completed.start};
+      hud.scoring_deadline = expires;
+      assert(!hud.Supports(RowAction::Scoring, instant) && !hud.Supports(RowAction::Open, instant));
+      hud.id   = overall.id;
+      hud.type = overall.Label();
+      assert(hud.Supports(RowAction::Scoring, instant) && !hud.Supports(RowAction::Open, instant));
+    }
     steps[0].reward = FinalReward::Ready;
     assert(event_meta::Measure(steps)->reward == FinalReward::Ready);
     steps[1]         = step(900000, 300000);
     const auto mixed = event_meta::Measure(steps);
     assert(mixed && mixed->standing.reached == 4 && mixed->standing.milestone_span == 0);
+    const auto separate = event_meta::Measure({step(100, 50), step(500, 20)});
+    assert(separate && separate->standing.milestone_span == 0 && separate->standing.milestone_spans[0] == 0);
     assert(overall.Row().type == "META" && overall.Row().points_to_next == 28);
     assert(goal.Row().type == "GOAL" && goal.Row().points_to_next == 900000);
 

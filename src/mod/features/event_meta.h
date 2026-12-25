@@ -49,6 +49,44 @@ inline std::optional<Pick> Parse(std::string_view id)
   return Pick{section, std::string(id)};
 }
 
+// Missing scores or a failed UI bind should not keep reading a whole event every layout tick.
+struct BindAttempts {
+  std::string id;
+  unsigned    attempts = 0;
+
+  bool Take(const std::string& selected)
+  {
+    if (selected != id) {
+      id       = selected;
+      attempts = 0;
+    }
+    if (attempts >= 3)
+      return false;
+    ++attempts;
+    return true;
+  }
+};
+
+inline bool SameRound(const event_follow::Round& previous, const event_follow::Item& item)
+{
+  return previous.id == item.id && previous.start == item.start && previous.row.end == item.end
+         && previous.row.total == item.standing.total;
+}
+
+// The native score and reward flags can settle on different frames. Preserve known rewards
+// on the same round, using the ordinary tracker rules for snapshots versus authoritative updates.
+inline void Reconcile(event_follow::Item& item, const event_follow::Round& previous,
+                      event_follow::Clock::time_point now, bool snapshot)
+{
+  if (!SameRound(previous, item))
+    return;
+  event_follow::Observation observation{item.standing, item.reward, item.deadlines};
+  observation.Reconcile(previous, item.start, item.end, now, false, snapshot);
+  item.standing = observation.standing;
+  item.reward   = observation.reward;
+  item.complete = item.standing.reached == item.standing.total;
+}
+
 struct Step {
   std::string                id;
   event_milestones::Standing standing;
@@ -83,11 +121,18 @@ inline std::optional<Progress> Measure(std::vector<Step> steps)
   out.total          = static_cast<int32_t>(steps.size());
   int64_t previous   = 0;
   bool    cumulative = true;
+  std::optional<int64_t> unfinished_score;
   for (size_t i = 0; i < steps.size(); ++i) {
     const auto& step   = steps[i].standing;
     const auto  target = step.milestone_spans[0];
     if (target <= previous || (step.reached && out.points_to_next))
       cumulative = false;
+    if (!step.reached) {
+      const auto score = target - step.points_to_next;
+      if (unfinished_score && *unfinished_score != score)
+        cumulative = false;
+      unfinished_score = score;
+    }
     if (steps.size() <= out.milestone_spans.size())
       out.milestone_spans[i] = target - previous;
     if (step.reached)
