@@ -965,7 +965,10 @@ void Config::PublishFileDestinations(Sync saved)
   next->paused         = std::move(saved.paused);
   next->legacy_default = saved.legacy_default;
   next->target_lines   = std::move(saved.target_lines);
-  next->options        = std::move(saved.options);
+  // A destination edit can coincide with a pending global proxy or certificate
+  // change. Only a full reload may activate transport settings for game requests.
+  for (const auto& option : SyncOptions)
+    next->options.*option.option = saved.options.*option.option;
   auto combined        = WithAccountTargets(next, active_account_targets);
   config.sync_         = std::move(next);
   std::atomic_store_explicit(&sync_config, std::move(combined), std::memory_order_release);

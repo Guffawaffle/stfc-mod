@@ -306,7 +306,7 @@ Each destination has its own categories and access token. **Sync Config** manage
 
 **New destinations** belong to the verified in-game account in the current launcher profile and settings location. Windows user protection or macOS Keychain stores these separately. A different account or profile gets its own list. Use the **# number** to distinguish two destinations on the same service. It stays with the destination when the list changes.
 
-If Sync is unavailable, check `syncpatches = true` under `[patches]` and restart. Wait for the game account to load. Find the active file under **Mod Settings → Advanced & Configuration → Settings file → Details**.
+If Sync is unavailable, wait for the game account to load and check `syncpatches = true` under `[patches]`. If Sync Config says **Saving unavailable**, also check `runtimeconfighooks = true` in that section. Restart after changing either setting. Find the active file under **Mod Settings → Advanced & Configuration → Settings file → Details**.
 
 ### Service defaults and warnings
 

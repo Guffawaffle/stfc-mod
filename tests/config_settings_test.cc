@@ -3388,6 +3388,24 @@ int main()
         Config::Sync::ReadDestinations(toml::parse(sync_settings::PrepareFileEdit(legacy, both, legacy_edit)));
     Check(!after.targets.at("default").profile && after.targets.at("other").profile,
           "legacy changes do not change other defaults");
+    {
+      const std::string target = "[sync.targets.fixed]\nurl='https://service.invalid'\ntoken='fixture'\n"
+                                 "proxy=''\nverify_ssl=true\nresources=true\n";
+      reload("[sync]\nproxy='http://active.invalid'\nverify_ssl=true\n" + target);
+      const auto active = Config::Sync::Get();
+      const auto disk   = "[sync]\nproxy='http://pending.invalid'\nverify_ssl=false\n" + target;
+      auto       change = sync_settings::FileChange{0, sync_settings::FileRows(*active).at(0), false};
+      change.row.paused = true;
+      Config::Sync saved;
+      sync_settings::PrepareFileEdit(disk, *active, change, &saved);
+      Check(!saved.options.verify_ssl && saved.options.proxy == "http://pending.invalid"
+                && sync_settings::ActivateFileEdit(*active, std::move(saved)),
+            "a file pause can complete while a global transport change awaits full reload");
+      const auto current = Config::Sync::Get();
+      Check(current->paused.contains("fixed") && !current->options.resources && current->options.verify_ssl
+                && current->options.proxy == "http://active.invalid",
+            "a destination edit cannot activate pending transport settings for game requests");
+    }
     for (std::string value : {"", "false", "true", "'true'", "1", "0", "[]"}) {
       const auto setting = value.empty() ? "" : "paused = " + value + "\n";
       const auto parsed  = Config::Sync::ReadDestinations(
