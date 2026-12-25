@@ -47,10 +47,11 @@ pub fn protobufLite(ctx: *const Ctx, absl: Lib) Lib {
 
 /// Generate and compile C++ for the game messages. null until Zig has fetched the host's protoc.
 ///
-/// Three host steps:
+/// Four host steps:
 ///   1. protoc parses every schema into one descriptor set.
 ///   2. select-proto keeps the root messages and the types they reach, so unused messages emit no code.
 ///   3. protoc writes lite C++ from the trimmed set.
+///   4. proto-table describes the same fields for JSON export without linking full protobuf reflection.
 /// Only the server models, the platform's store content, shared stfc types, and two well-known types are compiled.
 /// The other schema files are catalogs no sync code reads.
 pub fn generate(ctx: *const Ctx, runtime: Lib) ?Lib {
@@ -106,7 +107,11 @@ pub fn generate(ctx: *const Ctx, runtime: Lib) ?Lib {
     emit.addArgs(schemas);
     inline for (well_known) |name| emit.addArg(name ++ ".proto");
 
-    var lib: Lib = .{ .include_dirs = ctx.dirs(&.{generated}) };
+    const table = b.addRunArtifact(hostTool(b, "proto-table", "zig/tools/proto_table.zig", .Debug));
+    table.addFileArg(selected);
+    const table_file = table.addOutputFileArg("proto_table.inc");
+
+    var lib: Lib = .{ .include_dirs = ctx.dirs(&.{ generated, table_file.dirname() }) };
     const module = ctx.createModule(true);
     lib.includeInto(module);
     // Headers only: consumers link protobuf-lite next to these objects.

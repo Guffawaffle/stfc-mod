@@ -248,6 +248,8 @@ const std::string& DefaultConfig()
 { return config_name; }
 const std::string& Vars()
 { return vars_name; }
+std::filesystem::path FromUtf8(std::string_view text)
+{ return std::u8string(text.begin(), text.end()); }
 std::string ProfileHeader()
 { return {}; }
 std::filesystem::path Path(std::string_view name, bool)

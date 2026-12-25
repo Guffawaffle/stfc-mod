@@ -7,6 +7,7 @@
 
 #include "sync/sync.h"
 #include "sync/input_queue.h"
+#include "sync/local_export.h"
 
 #include "features/features.h"
 #include "file.h"
@@ -305,6 +306,9 @@ namespace
           {
             std::scoped_lock lock(state.mutex);
             state.records.Reset();
+            state.local.reset();
+            state.pending_chests.clear();
+            state.pending_chest_bytes = 0;
             state.session.generation = state.records.Generation();
             state.session.server_url = std::move(url);
             state.session.session_id = std::move(id);
@@ -471,6 +475,9 @@ void Publish(Stream stream, RecordSet records, uint64_t generation, Update mode)
     std::scoped_lock lock(state.mutex);
     if (!OrdinarySessionOpen(generation) || !state.records.Apply(stream, std::move(records), mode))
       return;
+    // Do not wait for the next frame to revoke a folder if the local identity becomes ambiguous.
+    if (stream == Stream::kProfile && state.local && LocalAccount::Owner(state.records).empty())
+      state.local.reset();
   }
   // Wakes the upload threads only when a stream actually changed.
   state.ready.notify_all();
@@ -610,6 +617,7 @@ void FollowSettings()
   }
   static std::shared_ptr<const Config::Sync> applied;
   const auto                                 config = Config::Sync::Get();
+  FollowLocalExport(config->local);
   if (applied == config)
     return;
   if (!config->targets.empty())

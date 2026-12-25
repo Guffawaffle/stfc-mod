@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -284,6 +285,8 @@ AckedByTarget AckedFromJson(const json& document);
 AckedByTarget LoadAcked(const std::filesystem::path& file, std::string& problem, bool& newer);
 // Writes through a temporary file and a rename, so a crash leaves the old file or the new one. False with `problem`.
 bool SaveAcked(const std::filesystem::path& file, const AckedByTarget& acked, std::string& problem);
+bool ReplaceFileContents(const std::filesystem::path& file, std::string_view text, std::string& problem,
+                         const std::function<bool()>& still_current = {});
 
 // The battle ids a session has been told about, newest first, kept so that a target that comes on later can have the
 // ones it lacks fetched. Several message sources report the list and none is known to be complete, so reports are
@@ -313,6 +316,7 @@ public:
 
 private:
   friend class Delivery;
+  friend struct LocalAccount;
   // `version` moves on with every change, so a target can tell at a glance that it has nothing new. `full` says a
   // complete list has arrived this session; until then no target can be sent a full baseline.
   struct Collection {
@@ -415,9 +419,14 @@ struct GameSession {
   int32_t     instance_id = 0;
 };
 
-// Shared by the game thread, the processing thread and the network workers. Leaked on purpose: the detached
+struct LocalFeed;
+// Shared by the game thread, the processing thread and the workers. Leaked on purpose: the detached
 // workers may still run during process exit, after static destructors.
 struct SharedState {
+  std::shared_ptr<LocalFeed> local;
+  // Inventory can precede the local profile at login. Hold only opted-in, bounded chest observations.
+  std::map<int64_t, std::string>                      pending_chests;
+  size_t                                              pending_chest_bytes = 0;
   std::mutex                                          mutex;
   std::condition_variable                             ready;
   RecordStore                                         records;

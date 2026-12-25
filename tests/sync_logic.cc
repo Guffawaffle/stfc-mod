@@ -2,6 +2,8 @@
 // Check throws instead of asserting, so one run reports every failing case.
 
 #include "sync/journal.h"
+#include "sync/local_export.h"
+#include "sync/proto_json.h"
 #include "sync/sync.h"
 
 #include <Digit.PrimePlatform.Content.pb.h>
@@ -11,6 +13,10 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+
+#if _WIN32
+#include <share.h>
+#endif
 
 struct CountedLogValue {
   int* formats;
@@ -1938,6 +1944,7 @@ void ProtobufJournals()
         "a body without a battle report group is refused");
   Check(!JournalFromProtobuf(BattleReportBody(game::JournalResponse{})), "a journal without an id is refused");
 }
+#include "local_export_cases.h"
 } // namespace
 
 // Stand-ins for config.cc, sync.cc and battlelogs.cc, which this test does not link: no threads, no game, one store.
@@ -1958,6 +1965,7 @@ void Publish(Stream stream, RecordSet records, uint64_t generation, Update mode)
 std::shared_ptr<const json> LoadRecord(Stream stream, const json& key, uint64_t generation)
 { return OrdinarySessionOpen(generation) ? store.Find(stream, key) : nullptr; }
 void QueueNewBattles(const std::vector<uint64_t>&, uint64_t) {}
+void ObserveChest(uint64_t, int64_t, std::string) {}
 void CachePlayerNames(const Input&)
 {
   if (throw_optional_names)
@@ -2006,6 +2014,8 @@ int main()
   run("name caches", NameCaches);
   run("logging", SyncLogging);
   run("protobuf journals", ProtobufJournals);
+  run("v4 protobuf mapping", ProtoJsonMapping);
+  run("local exports", LocalExports);
   run("protobuf wire types", WireTypes);
   run("store offer counts", StoreOfferCounts);
   run("store bundles", StoreBundles);

@@ -340,6 +340,12 @@ bool SaveAcked(const std::filesystem::path& file, const AckedByTarget& acked, st
     problem = "the acknowledgement record exceeds the size limit";
     return false;
   }
+  return ReplaceFileContents(file, text, problem);
+}
+
+bool ReplaceFileContents(const std::filesystem::path& file, std::string_view text, std::string& problem,
+                         const std::function<bool()>& still_current)
+{
   static std::atomic_uint64_t sequence{0};
 #if _WIN32
   const auto process = _getpid();
@@ -358,6 +364,11 @@ bool SaveAcked(const std::filesystem::path& file, const AckedByTarget& acked, st
       std::filesystem::remove(temporary, error);
       return false;
     }
+  }
+  if (still_current && !still_current()) {
+    problem = "the session or settings changed";
+    std::filesystem::remove(temporary, error);
+    return false;
   }
   std::filesystem::rename(temporary, file, error);
   if (error) {

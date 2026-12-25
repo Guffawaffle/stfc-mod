@@ -1365,8 +1365,36 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   u.notify_fleet_events = ParseFleetNotifications(r.Get<std::string>("ui", "notify_fleet_events", ""));
   r.Record("ui", "notify_fleet_events", FormatFleetNotifications(u.notify_fleet_events));
 
-  // [sync]
   auto sync = std::make_shared<Sync>();
+  // [local_export]
+  const auto folder  = r.Get<std::string>("local_export", "folder", "");
+  sync->local.folder = File::FromUtf8(folder);
+  r.ReadOptIn("local_export", "battlelogs", sync->local.battlelogs);
+  r.ReadOptIn("local_export", "account", sync->local.account);
+  r.ReadOptIn("local_export", "chests", sync->local.chests);
+  // A typo must not turn a large archive into a single file or silently trim it to the default.
+  if (const auto limit = r.Node("local_export", "battle_limit")) {
+    const auto count = limit.value_exact<int64_t>();
+    if (count && *count >= 1 && *count <= 10000)
+      sync->local.battle_limit = static_cast<int>(*count);
+    else {
+      spdlog::warn("Invalid local_export.battle_limit. Local battle export requires an integer from 1 to 10000.");
+      sync->local.battlelogs = false;
+      r.Record("local_export", "battlelogs", false);
+    }
+  }
+  r.Record("local_export", "battle_limit", sync->local.battle_limit);
+  // Never redirect an explicit invalid selection to the default folder or the current drive.
+  const auto selection = r.Node("local_export", "folder");
+  if ((selection && !selection.is_string()) || folder.contains('\0')
+      || (sync->local.folder.has_root_path() && !sync->local.folder.is_absolute())) {
+    spdlog::warn("Invalid local_export.folder. Local export disabled until the folder is corrected.");
+    sync->local = {};
+    for (auto key : {"battlelogs", "account", "chests"})
+      r.Record("local_export", key, false);
+  }
+
+  // [sync]
   r.Read("sync", "debug", sync->debug);
   r.Read("sync", "logging", sync->logging);
   r.Read("sync", "resolver_cache_ttl", sync->resolver_cache_ttl);

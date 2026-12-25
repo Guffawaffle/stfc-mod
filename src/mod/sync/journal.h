@@ -16,4 +16,7 @@ namespace data_sync
 {
 // The journal object for a protobuf /journals/get body, or nullopt with a short reason in `error`. Never throws.
 std::optional<nlohmann::json> JournalFromProtobuf(std::string_view body, std::string* error = nullptr);
+// Split the envelope from the legacy HTTP projection. Local-only exports keep the original wire fields.
+std::optional<std::string>    JournalMessage(std::string_view body, std::string* error = nullptr);
+std::optional<nlohmann::json> JournalFromMessage(std::string_view message, std::string* error = nullptr);
 } // namespace data_sync

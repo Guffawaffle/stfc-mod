@@ -1,6 +1,7 @@
 // Game responses become canonical wire records, on the processing thread. Each processor parses one response kind
 // and publishes its records; Delivery (state.cc) owns comparison, removal and initial-sync state.
 
+#include "sync/local_export.h"
 #include "sync/sync.h"
 #include "text.h"
 
@@ -214,15 +215,25 @@ namespace
   }
   void ProcessInventory(const Input& input)
   {
+    const auto  config = Config::Sync::Get();
+    const auto& local  = config->local;
     Read<pb::InventoryResponse>(
         input, Stream::kInventory,
-        [](const auto& response, auto& records) {
+        [&](const auto& response, auto& records) {
           for (const auto& inventory : response.inventories() | std::views::values)
             for (const auto& item : inventory.items())
               if (item.has_commonparams()) {
                 const auto id                           = item.commonparams().refid();
                 records[json::array({item.type(), id})] = {
                     {"item_type", item.type()}, {"refid", id}, {"count", item.count()}};
+                if (local.battlelogs && local.chests && id && item.type() == pb::INVENTORYITEMTYPE_INVENTORYCHEST
+                    && item.has_chestparams()) {
+                  try {
+                    ObserveChest(input.generation, id, item.SerializeAsString());
+                  } catch (...) {
+                    // This optional observation must never seal ordinary sync input.
+                  }
+                }
               }
         },
         Update::kFull);
@@ -542,7 +553,8 @@ namespace
   // The game's JSON response mixes categories, one section each.
   void ProcessJson(const Input& input)
   {
-    const bool battle_logs = Config::Sync::Get()->options.battlelogs;
+    const auto config      = Config::Sync::Get();
+    const bool battle_logs = config->options.battlelogs || config->local.battlelogs;
     const auto result      = json::parse(input.bytes, nullptr, false);
     if (!result.is_object()) {
       SealOrdinarySession(input.generation);
@@ -1168,6 +1180,8 @@ void ProcessOwnProfile(const Input& input)
 // routes before required input admission: disabled streams must not seal an unrelated active sync generation.
 Processor ProcessorFor(EntityGroup::Kind kind)
 {
+  if (kind == EntityGroup::Kind::BattleResultHeaders && Config::Sync::Get()->local.battlelogs)
+    return ProcessBattleHeaders;
   const auto route = std::ranges::find(kRoutes, kind, &Route::type);
   if (route == std::end(kRoutes))
     return nullptr;

@@ -1535,6 +1535,45 @@ void LegacySyncTargets()
   const auto  original = source;
   (void)Config::Parse(source, effective, false);
   Check(source == original, "legacy sync conversion does not mutate the primary input");
+  for (auto key : {"account", "battlelogs", "chests"})
+    Check(!effective["local_export"][key].value_or(true), "legacy sync never opts in to local export");
+  Check(effective["local_export"]["folder"].value_or("missing") == std::string_view{},
+        "by default local files stay beside the settings");
+  Check(effective["local_export"]["battle_limit"].value_or(0) == 300, "default local journal retention");
+  for (const auto value : {"1", "10000", "0", "-1", "10001", "true", "1.5", "'300'"}) {
+    toml::table limits;
+    (void)Config::Parse(
+        toml::parse(std::string("[local_export]\naccount=true\nbattlelogs=true\nbattle_limit=") + value), limits,
+        false);
+    const bool valid = std::string_view(value) == "1" || std::string_view(value) == "10000";
+    Check(limits["local_export"]["battlelogs"].value_or(!valid) == valid
+              && limits["local_export"]["account"].value_or(false),
+          "invalid limits pause local battle files only");
+    if (valid)
+      Check(limits["local_export"]["battle_limit"].value_or(0) == std::stoi(value), "honor both limit endpoints");
+  }
+  toml::table standalone;
+  (void)Config::Parse(
+      toml::parse("[local_export]\nfolder = 'PhD Data/live'\naccount = true\nbattlelogs = true\nchests = true\n"),
+      standalone, false);
+  Check(standalone["local_export"]["folder"].value_or("") == std::string_view{"PhD Data/live"},
+        "export folder preserves nested paths and spaces");
+  for (auto key : {"account", "battlelogs", "chests"})
+    Check(standalone["local_export"][key].value_or(false), "local export switches work without a URL or token");
+  const auto reject_folder = [](std::string_view value) {
+    toml::table invalid;
+    (void)Config::Parse(
+        toml::parse(std::string("[local_export]\naccount = true\nbattlelogs = true\nfolder = ") + std::string(value)),
+        invalid, false);
+    Check(!invalid["local_export"]["account"].value_or(true) && !invalid["local_export"]["battlelogs"].value_or(true),
+          "invalid folder must not silently export elsewhere");
+  };
+  reject_folder("false");
+  reject_folder(R"("bad\u0000path")");
+#ifdef _WIN32
+  reject_folder("'D:relative'");
+  reject_folder("'/missing-drive'");
+#endif
   const auto target = effective["sync"]["targets"]["default"];
   Check(target["url"].value_or(std::string{}) == "https://legacy.example.invalid/ingress"
             && target["token"].value_or(std::string{}) == "fixture-token-never-used",

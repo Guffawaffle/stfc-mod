@@ -63,6 +63,8 @@ const std::string& DefaultConfig()
 { return config_name; }
 const std::string& Vars()
 { return vars_name; }
+std::filesystem::path FromUtf8(std::string_view text)
+{ return std::u8string(text.begin(), text.end()); }
 std::string ProfileHeader()
 { return named_profile ? profile_label::Header("Quasel \xc3\xa9", "0123456789abcdef0123456789abcdef") : std::string{}; }
 std::filesystem::path Path(std::string_view name, bool)
@@ -470,10 +472,14 @@ int main(int argc, char** argv)
     bool reloads_ok = true;
     for (int i = 0; i < 20; ++i) {
       std::weak_ptr<const Config::Sync> previous = Config::Sync::Get();
-      Write(std::format("[patches]\nuiscalehooks = true\n[shortcuts]\nquit = \"F2\"\n[sync]\nresolver_cache_ttl = {}",
-                        200 + i));
+      Write(std::format("[patches]\nuiscalehooks = true\n[shortcuts]\nquit = \"F2\"\n[sync]\nresolver_cache_ttl = {}\n"
+                        "[local_export]\naccount = true\nfolder = 'PhD Data/{}'",
+                        200 + i, i));
       reloads_ok &= Config::Reload();
       reloads_ok &= Config::Sync::Get()->resolver_cache_ttl == 200 + i;
+      const auto sync = Config::Sync::Get();
+      reloads_ok &=
+          sync->local.account && sync->local.Directory(directory) == directory / "PhD Data" / std::to_string(i);
       if (i != 0)
         reloads_ok &= previous.expired();
     }

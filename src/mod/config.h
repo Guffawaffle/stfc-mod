@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
@@ -504,6 +505,21 @@ public:
   } ui;
 
   struct Sync {
+    // Local files never participate in the HTTP target option union.
+    struct Local {
+      bool                  battlelogs   = false;
+      bool                  account      = false;
+      bool                  chests       = false;
+      int                   battle_limit = 300;
+      std::filesystem::path folder;
+
+      // A fully qualified path replaces the settings directory on both platforms.
+      std::filesystem::path Directory(const std::filesystem::path& settings_dir) const
+      { return folder.empty() ? settings_dir / "exports" : settings_dir / folder; }
+
+      bool operator==(const Local&) const = default;
+    } local;
+
     // Workers keep this snapshot alive while reading; reloads publish a separate immutable copy.
     [[nodiscard]] static std::shared_ptr<const Sync> Get();
 
