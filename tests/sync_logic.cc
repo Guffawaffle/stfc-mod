@@ -1186,6 +1186,11 @@ void StoreOrders()
         "a delayed order uses its earlier price without republishing old bundles");
   order(OrderBytes("after-price-change", {30, 30}));
   Check(Drain(target).at("store_order")[0].at("tier") == 0, "live prices survive delayed orders");
+  ProcessStoreBundles({store.Generation(), changed.SerializeAsString(), {}, 0, prices});
+  ProcessStoreOrder({store.Generation(), OrderBytes("delayed-new-price", {30, 30}), {}, 0, prices});
+  Check(Drain(target).at("store_order")[0].at("tier") == 0, "a later deferred price supersedes a live one");
+  FinishStoreReplay({store.Generation(), {}, {}, 0, prices});
+  Check(Drain(target).empty(), "merging the latest prices does not send the same bundles twice");
   ProcessStoreBundles({store.Generation(), OrderSnapshot().SerializeAsString()});
   Drain(target);
 

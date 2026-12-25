@@ -491,6 +491,7 @@ Processor ProcessorFor(EntityGroup::Kind kind);
 void      ProcessRealtimeSlot(const Input& input);
 void      ProcessStoreOffers(const Input& input);
 void      ProcessStoreBundles(const Input& input);
+void      FinishStoreReplay(const Input& input);
 void      ProcessStoreOrder(const Input& input);
 void      ProcessStoreOrders(const Input& input);
 void      ProcessAllianceLeague(const Input& input);

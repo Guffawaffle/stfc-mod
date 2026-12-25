@@ -1040,6 +1040,17 @@ void ProcessStoreBundles(const Input& input)
     Publish(Stream::kStoreBundles, std::move(records), input.generation);
 }
 
+// A subscription can disappear between two snapshots as the previous account's routes retire.
+// Only the final merged prices may become live, after older purchases have been decoded.
+void FinishStoreReplay(const Input& input)
+{
+  RecordSet latest;
+  for (const auto& [key, value] : *input.startup_prices)
+    latest.emplace(key, *value);
+  if (!latest.empty())
+    Publish(Stream::kStoreBundles, std::move(latest), input.generation);
+}
+
 // A refining store purchase: the platform's result of an order, resolved against the last store bundle snapshot.
 // The order identifies the bundle and grant. The matching offer supplies its inferred cost. Skip ambiguous or
 // visibly stale offers. The order id only keys the

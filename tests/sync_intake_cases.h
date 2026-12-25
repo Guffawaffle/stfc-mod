@@ -32,6 +32,7 @@ Processor ProcessorFor(EntityGroup::Kind kind)
 void ProcessRealtimeSlot(const Input&) {}
 void ProcessStoreOffers(const Input&) {}
 void          ProcessStoreBundles(const Input&) {}
+void          FinishStoreReplay(const Input&) {}
 void          ProcessStoreOrder(const Input&) {}
 void          ProcessStoreOrders(const Input&) {}
 void ProcessOwnProfile(const Input&) {}
@@ -504,7 +505,39 @@ void SyncIntakeCases(std::string_view mode)
   auto prices = expect_job(ProcessStoreBundles);
   Require(prices && expect_job(ProcessStoreOrders) == prices && expect_job(ProcessStoreBundles) == prices,
           "mixed live bundles and deferred purchases use a separate price history");
+  fresh();
+  startup = {SessionGeneration()};
+  loading_account.store(SessionGeneration());
+  sync_intake_settings->options.store_orders = false;
+  registry();
+  expect_job(ProcessStoreBundles);
   sync_intake_settings->options.store_bundles = false;
+  registry();
+  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::OrderVirtualGood);
+  registry();
+  sync_intake_settings->options.store_orders = true;
+  ReplayInitial(SessionGeneration());
+  prices = expect_job(ProcessStoreBundles);
+  Require(prices && expect_job(ProcessStoreBundles) == prices && expect_job(ProcessStoreOrder) == prices
+              && expect_job(FinishStoreReplay) == prices,
+          "retiring a live route keeps the newer delayed price");
+
+  fresh();
+  startup = {SessionGeneration()};
+  loading_account.store(SessionGeneration());
+  sync_intake_settings->options.store_orders = false;
+  group.kind                                 = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
+  registry();
+  sync_intake_fault = 5;
+  registry();
+  sync_intake_fault = 0;
+  group.kind        = static_cast<int32_t>(PlatformEntityGroup::Kind::OrderVirtualGood);
+  registry();
+  sync_intake_settings->options.store_orders = true;
+  ReplayInitial(SessionGeneration());
+  expect_job(ProcessStoreBundles);
+  Require(OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(),
+          "a failed optional price update blocks later purchases without sealing the session");
   group.kind                                 = static_cast<int32_t>(PlatformEntityGroup::Kind::OrdersVirtualGood);
   sync_intake_settings->options.store_orders = false;
   sync_intake_settings->options.store_offers = true;

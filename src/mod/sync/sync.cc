@@ -79,6 +79,7 @@ namespace
     size_t                  size       = 0;
     std::vector<Entry>      held;
     bool                    complete = true;
+    bool                    price_gap = false;
     bool                    Add(uint64_t g, EntityGroup::Kind kind, std::string_view data, Processor deferred = nullptr,
                                 bool live_bundles = false)
     {
@@ -121,16 +122,14 @@ namespace
     }
     return nullptr;
   }
-  Processor Resolve(const InitialInputs::Entry& item, const SyncConfig& options)
+  Processor Resolve(const InitialInputs::Entry& item, const SyncConfig& options, bool replay_prices)
   {
     if (!item.deferred)
       return ProcessorFor(item.kind);
-    if (item.live_bundles && !options.store_orders)
+    if (item.live_bundles && !replay_prices)
       return item.deferred == ProcessStoreOffersAndBundles && options.store_offers ? ProcessStoreOffers : nullptr;
     if (item.deferred == ProcessStoreOffersAndBundles)
       return PlatformProcessor(PlatformEntityGroup::Kind::StoreOffers, options);
-    if (item.deferred == ProcessStoreOffers)
-      return options.store_offers ? item.deferred : nullptr;
     if (item.deferred == ProcessStoreBundles)
       return options.store_bundles || options.store_orders ? item.deferred : nullptr;
     return options.store_orders ? item.deferred : nullptr;
@@ -156,26 +155,35 @@ namespace
   }
   void ReplayInitial(uint64_t generation)
   {
-    std::vector<InitialInputs::Entry> batch;
-    {
-      std::scoped_lock lock(startup_lock);
-      if (generation != loading_account.load())
-        return;
-      batch = startup.Take(generation);
-      loading_account.store(0);
-    }
+    std::scoped_lock lock(startup_lock);
+    if (generation != loading_account.load())
+      return;
+    const bool complete = startup.complete && !startup.price_gap;
+    auto       batch    = startup.Take(generation);
     const auto config = Config::Sync::Get();
     // Preserve arrival order. A later offer snapshot can replace the price used to decode an earlier purchase.
     std::shared_ptr<Snapshot> prices;
-    if (config->options.store_orders && std::ranges::any_of(batch, &InitialInputs::Entry::live_bundles))
+    const bool                delayed_bundles = std::ranges::any_of(batch, [](const auto& item) {
+      return !item.live_bundles
+             && (item.deferred == ProcessStoreBundles || item.deferred == ProcessStoreOffersAndBundles);
+    });
+    const bool delayed_orders = config->options.store_orders && std::ranges::any_of(batch, [](const auto& item) {
+                                  return item.deferred == ProcessStoreOrder || item.deferred == ProcessStoreOrders;
+                                });
+    if ((delayed_orders || (delayed_bundles && (config->options.store_bundles || config->options.store_orders)))
+        && std::ranges::any_of(batch, &InitialInputs::Entry::live_bundles))
       prices = std::make_shared<Snapshot>();
     for (auto& item : batch)
-      if (auto process = Resolve(item, config->options)) {
-        const bool historical = item.live_bundles || process == ProcessStoreOrder || process == ProcessStoreOrders;
+      if (auto process = Resolve(item, config->options, prices != nullptr)) {
+        const bool bundles    = process == ProcessStoreBundles || process == ProcessStoreOffersAndBundles;
+        const bool historical = bundles || process == ProcessStoreOrder || process == ProcessStoreOrders;
         Submit(generation, item.bytes.size(), 0, true, [&] {
           return Job{process, false, {generation, std::move(item.bytes), {}, 0, historical ? prices : nullptr}};
         });
       }
+    if (complete && prices && delayed_bundles)
+      Submit(generation, 0, 0, true, [&] { return Job{FinishStoreReplay, false, {generation, {}, {}, 0, prices}}; });
+    loading_account.store(0);
   }
 
   void HandleEntityGroup(EntityGroup* entity_group) noexcept
@@ -323,30 +331,31 @@ namespace
     if (!OrdinarySessionOpen(generation))
       return;
     const bool required = options.store_offers || options.store_bundles || options.store_orders;
+    auto       missed   = [&](bool active) {
+      if (active)
+        SealOrdinarySession(generation);
+      else if (loading_account.load() == generation) {
+        std::scoped_lock lock(startup_lock);
+        if (startup.generation == generation)
+          startup.price_gap = true;
+      }
+    };
     try {
       if (!VisitEntityGroups<PlatformEntityGroup>(response, [&](PlatformEntityGroup* entity_group) {
             const auto type = entity_group->TryType();
             if (!type) {
-              if (required)
-                SealOrdinarySession(generation);
+              missed(required);
               return;
             }
             using Kind          = PlatformEntityGroup::Kind;
             auto       process  = PlatformProcessor(type.value, options);
             const bool pending  = loading_account.load() == generation;
             const bool live_bundles =
-                pending && type.value == Kind::StoreOffers && options.store_bundles && !options.store_orders;
+                pending && type.value == Kind::StoreOffers && (options.store_bundles || options.store_orders);
             Processor  deferred = nullptr;
             if (pending) {
               if (type.value == Kind::StoreOffers) {
-                if (live_bundles)
-                  deferred = options.store_offers ? ProcessStoreBundles : ProcessStoreOffersAndBundles;
-                else if (!process)
-                  deferred = ProcessStoreOffersAndBundles;
-                else if (process == ProcessStoreOffers)
-                  deferred = ProcessStoreBundles;
-                else if (process == ProcessStoreBundles)
-                  deferred = ProcessStoreOffers;
+                deferred = options.store_offers ? ProcessStoreBundles : ProcessStoreOffersAndBundles;
               } else if (!process) {
                 if (type.value == Kind::OrderVirtualGood)
                   deferred = ProcessStoreOrder;
@@ -358,26 +367,27 @@ namespace
               return;
             const auto group = entity_group->TryGroup();
             if (!group) {
-              if (process)
-                SealOrdinarySession(generation);
+              if (process || type.value == Kind::StoreOffers)
+                missed(process != nullptr);
               return;
             }
             if (!group.value)
               return;
             auto payload = group.value->TryPayload();
             if (!payload) {
-              if (process)
-                SealOrdinarySession(generation);
+              if (process || type.value == Kind::StoreOffers)
+                missed(process != nullptr);
               return;
             }
             const auto bytes = payload.value.bytes;
             if (deferred) {
               try {
                 std::scoped_lock lock(startup_lock);
-                if (loading_account.load() == generation)
-                  startup.Add(generation, {}, {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, deferred,
-                              live_bundles);
-                else
+                if (loading_account.load() == generation) {
+                  if (type.value == Kind::StoreOffers || !startup.price_gap)
+                    startup.Add(generation, {}, {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, deferred,
+                                live_bundles);
+                } else
                   process = PlatformProcessor(type.value, Config::Sync::Get()->options);
               } catch (...) {
                 // Retaining an optional copy must not interfere with active destinations.
@@ -387,11 +397,9 @@ namespace
               Submit(generation, bytes.size(), 0, true,
                      [&] { return Job{process, false, {generation, {bytes.begin(), bytes.end()}}}; });
           }))
-        if (required)
-          SealOrdinarySession(generation);
+        missed(required);
     } catch (...) {
-      if (required)
-        SealOrdinarySession(generation);
+      missed(required);
     }
   }
 
