@@ -2,6 +2,7 @@
 #include "config.h"
 #include "config_filters.h"
 #include "config_number.h"
+#include "config_save.h"
 #include "config_save_fixture.h"
 #include "features/features.h"
 #include "features/fleet_notification_settings.h"
@@ -25,8 +26,10 @@
 #include "settings/shortcut_catalog.h"
 #include "settings/shortcut_dialog.h"
 #include "settings/shortcut_settings.h"
+#include "settings/sync_editor.h"
 #include "settings/text_entry.h"
 #include "settings/tracker_appearance.h"
+#include "sync/file_destination.h"
 #include "text.h"
 
 #include <algorithm>
@@ -227,6 +230,12 @@ bool RegisterFrameCallback(ScreenManagerUpdateCallback callback, const char*) no
   image_poll = callback;
   return true;
 }
+std::promise<std::string> export_folder_picked;
+std::future<std::string> OpenExportFolderPicker()
+{
+  export_folder_picked = {};
+  return export_folder_picked.get_future();
+}
 std::future<std::string> OpenImageFilePicker()
 {
   ++picker_opens;
@@ -242,6 +251,7 @@ std::future<std::string> OpenAudioFilePicker()
 
 namespace File
 {
+bool               relative_config = false;
 const std::string& Config()
 { return config_name; }
 const std::string& DefaultConfig()
@@ -255,6 +265,8 @@ std::string ProfileHeader()
 std::filesystem::path Path(std::string_view name, bool)
 {
   ++path_reads;
+  if (relative_config)
+    return std::filesystem::path(name);
   return directory.Root() / name;
 }
 void MigrateLegacyFiles() {}
@@ -423,6 +435,13 @@ bool CanSaveSetting(const char* section, const char* key) noexcept
          || SavingEnabled();
 }
 } // namespace runtime_config
+namespace sync_settings
+{
+void TestLogin();
+void TestSwitchDuringSave(const Draft&);
+void TestFilePause();
+bool Follow();
+} // namespace sync_settings
 namespace mod_settings
 {
 #if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
@@ -2982,6 +3001,551 @@ int main()
     reload_logo(initial);
     Check(restart_number->Observe().state.value == initial && !restart_number->restart_pending(),
           "an authoritative external return to startup retires the future restart request");
+  }
+  {
+    const auto page    = std::ranges::find(catalog.RegisteredPages(), "community_mod.sync", &PageCatalog::Page::id);
+    auto*      account = Find<BooleanSetting>(catalog, "local_export.account");
+    auto*      battles = Find<BooleanSetting>(catalog, "local_export.battlelogs");
+    auto*      chests  = Find<BooleanSetting>(catalog, "local_export.chests");
+    auto*      limit   = Exact("local_export.battle_limit");
+    auto*      folder  = Exact("local_export.folder");
+    Check(page != catalog.RegisteredPages().end() && page->parent == "community_mod.settings" && page->label == "Sync"
+              && account && battles && chests && limit && folder,
+          "Sync is a root category with all five local settings");
+    Check(!folder->Read(0).actionable() && !account->Observe().state.known(), "Sync requires installed hooks");
+    Enable("Sync");
+    features.back().frame_ready = false;
+    Check(!battles->Observe().state.known() && !limit->Read(0).actionable(), "Sync also needs frame delivery");
+    features.back().frame_ready = true;
+    frame_delivery = admit_image_poll = true;
+    const auto reload                 = [](std::string_view contents) {
+      std::ofstream(directory.Root() / config_name) << contents;
+      Check(Config::Reload(), "load local export fixture");
+    };
+    reload("[sync]\nresolver_cache_ttl = 413\n[local_export]\n");
+    {
+      const auto vars    = toml::parse(ReadConfigText(directory.Root() / vars_name));
+      const auto targets = vars["sync"]["targets"].as_table();
+      Check(targets && targets->size() == 2
+                && (*targets)["stfcdata"]["url"] == "https://sync.stfcdata.de"
+                && (*targets)["nextspocksclub"]["url"] == "https://next.spocks.club/sync/ingress/",
+            "generated Sync examples match the two supported destinations");
+    }
+    preview_available  = true;
+    File::relative_config = true;
+    for (auto* row : page->Controls<ActionSetting>())
+      if (row->id() == "community_mod.sync.info")
+        row->invoke(0);
+    File::relative_config = false;
+    Check(editor && File::FromUtf8(editor->value) == std::filesystem::current_path() / "exports",
+          "Details resolves the ordinary Windows path");
+    CloseTextEntry();
+    ActionSetting* web = nullptr;
+    for (auto* row : page->Controls<ActionSetting>())
+      if (row->id() == "community_mod.sync.web")
+        web = row;
+    sync_settings::TestLogin();
+    Check(web && web->Read(0).actionable(), "Sync Config uses the native preview");
+    web->invoke(0);
+    Check(editor && editor->sync && editor->Preview() && editor->native_dialog && !editor->apply_on_enter,
+          "web editor captures dialog clicks");
+    using SyncEditor = sync_settings::Editor;
+    using Step       = SyncEditor::Result;
+    using Screen     = SyncEditor::Page;
+    const auto paste = []() { return std::string("synthetic-value"); };
+    auto&      draft = *editor->sync;
+    {
+      sync_settings::Draft preview;
+      SyncEditor           setup(preview);
+      setup.Footer(true);
+      Check(setup.Control(0).label == "STFC Data" && setup.Control(1).label == "Next Spock's Club"
+                && setup.Control(2).label == "Paste URL" && setup.Control(3).label.empty(),
+            "the picker offers only the two supported presets and custom URLs");
+      setup.Click(0, paste);
+      Check(setup.Preview().contains("4 default categories") && setup.Preview().contains("Ships")
+                && !setup.Preview().contains("Resources"),
+            "STFC Data default preview");
+      setup.Click(1, paste);
+      Check(preview.rows.empty() && setup.Preview().contains("12 default categories")
+                && setup.Preview().contains("Resources (incl. alliance bank)")
+                && setup.Preview().contains("Ships") && !setup.Preview().contains("Journals"),
+            "switching presets only changes the preview");
+      setup.Footer(true);
+      Check(!setup.On() && !setup.HasToken() && !setup.Control(SyncEditor::defaults).active && setup.Warning().empty()
+                && setup.Preview().contains("Defaults"),
+            "start paused with guide defaults");
+      setup.Click(SyncEditor::groups_begin + 1, paste);
+      setup.Click(SyncEditor::choices, paste);
+      Check(setup.Preview().contains("Journals!") && setup.Guidance().contains("guide") && setup.Primary().active,
+            "a guide-off selection warns without blocking");
+      setup.Click(SyncEditor::groups_begin + 3, paste);
+      setup.Click(SyncEditor::choices, paste);
+      Check(setup.Preview().contains("Diagnostics?") && setup.Guidance().contains("unverified")
+                && setup.Data().diagnostics && setup.Data().battlelogs,
+            "unlisted choices are distinct from guide-off");
+      setup.Footer(true);
+      Check(setup.page == Screen::ConfirmAdd && setup.Guidance().contains("guide")
+                && setup.Guidance().contains("unverified") && setup.Primary().active,
+            "confirmation retains both warnings and allows an override");
+      setup.Footer(false);
+      setup.Click(SyncEditor::connection, paste);
+      setup.Click(SyncEditor::defaults, paste);
+      Check(setup.Warning().empty() && !setup.On() && !setup.HasToken() && !setup.Data().battlelogs
+                && !setup.Data().diagnostics && sync_settings::SelectedCount(setup.Data()) == 12,
+            "Use defaults restores only categories, including clearing diagnostics");
+      setup.Footer(false);
+      setup.Click(0, paste);
+      setup.Footer(true);
+      setup.Click(SyncEditor::groups_begin + 1, paste);
+      setup.Click(SyncEditor::choices, paste);
+      Check(setup.Data().battlelogs && setup.Warning().empty() && sync_settings::SelectedCount(setup.Data()) == 5,
+            "journals are documented but opt-in on STFC Data");
+      setup.Footer(false);
+      setup.Click(sync_settings::services.size(), [] { return std::string("https://next.spocks.club/another/path"); });
+      setup.Footer(true);
+      Check(!setup.Guide() && setup.Control(SyncEditor::defaults).label.empty() && !setup.On()
+                && sync_settings::SelectedCount(setup.Data()) == 0 && setup.Guidance().contains("service"),
+            "custom paths get neither preset categories nor a made-up guide");
+      setup.Footer(false);
+      setup.Footer(false);
+      Check(!preview.Changed() && preview.rows.empty(), "all preset previews cancel cleanly");
+    }
+    {
+      // Use the same polling path as the native dialog, including two reads
+      // of one press and the last sample before leaving a tab.
+      sync_settings::Draft                   checks;
+      SyncEditor                             panel(checks);
+      bool                                   changed = false;
+      size_t                                 reads   = 0;
+      std::array<bool, SyncEditor::controls> values{};
+      auto                                   sample = [&](size_t n) -> std::optional<bool> {
+        ++reads;
+        Check(SyncEditor::IsCheckbox(n), "only checkboxes can be read");
+        return values.at(n);
+      };
+      Check(panel.ReadChecks(sample, changed) && !changed && !reads, "hidden checks stay idle");
+      Check(panel.Control(SyncEditor::connection).label.empty() && panel.SectionCount().empty(),
+            "the destination list has no section navigation");
+      panel.Footer(true);
+      panel.Click(1, paste);
+      panel.Footer(true);
+      Check(panel.Control(SyncEditor::connection).selected && panel.SectionCount().empty(),
+            "Connection opens without a category count");
+      const auto preset = checks.rows;
+      for (size_t group = 0; group < sync_settings::groups.size(); ++group) {
+        const auto tab = SyncEditor::groups_begin + group;
+        panel.Click(tab, paste);
+        Check(panel.Section() == sync_settings::groups[group] && panel.Section() == panel.Control(tab).label,
+              "the heading follows the selected tab");
+        for (size_t i = SyncEditor::connection; i < SyncEditor::choices; ++i)
+          Check(panel.Control(i).selected == (i == tab), "exactly one tab is underlined");
+      }
+      panel.Click(SyncEditor::connection, paste);
+      Check(checks.rows == preset && panel.Control(SyncEditor::connection).selected && panel.Section().empty(),
+            "browsing tabs leaves categories and upload consent alone");
+      Check(panel.Control(SyncEditor::power).label == "Enable uploads" && !panel.Control(SyncEditor::power).active,
+            "the upload checkbox is disabled without a token");
+      values[SyncEditor::power] = true;
+      Check(!panel.ReadChecks(sample, changed) && !panel.On() && reads == 1, "ignore a disabled upload change");
+      panel.Click(SyncEditor::token, paste);
+      Check(panel.ReadChecks(sample, changed) && changed && panel.On(), "read enabled uploads");
+      Check(panel.ReadChecks(sample, changed) && !changed && panel.On(), "repeated reads leave uploads on");
+      panel.Click(SyncEditor::groups_begin + 1, paste);
+      Check(panel.Section() == "Activity" && panel.SectionCount() == "1 of 7 selected",
+            "Activity only counts its own preset categories");
+      values[SyncEditor::choices + 1] = true; // Missions
+      values[SyncEditor::choices + 4] = true; // Jobs
+      Check(panel.ReadChecks(sample, changed) && changed && panel.SectionCount() == "2 of 7 selected"
+                && panel.Preview().contains("13 categories selected"),
+            "a checkbox updates the section count and the destination total");
+      for (size_t group = 0; group < sync_settings::groups.size(); ++group) {
+        panel.Click(SyncEditor::groups_begin + group, paste);
+        const size_t count = sync_settings::boundaries[group + 1] - sync_settings::boundaries[group];
+        reads              = 0;
+        values.fill(true);
+        Check(panel.ReadChecks(sample, changed) && reads == count, "read only slots visible in this group");
+        Check(panel.ReadChecks(sample, changed) && !changed, "steady checks do not request a repaint");
+      }
+      Check(sync_settings::SelectedCount(panel.Data()) == 23 && panel.Preview().contains("Diagnostics?"),
+            "shared checkbox slots cover all categories and preserve advisory markers");
+      for (size_t group = 0; group < sync_settings::groups.size(); ++group) {
+        panel.Click(SyncEditor::groups_begin + group, paste);
+        values.fill(false);
+        Check(panel.ReadChecks(sample, changed) && changed, "clear a checked group");
+      }
+      panel.Click(SyncEditor::connection, paste);
+      Check(!sync_settings::SelectedCount(panel.Data()) && !panel.On() && !panel.Control(SyncEditor::power).active,
+            "unchecking the last category pauses the destination");
+      panel.Click(SyncEditor::defaults, paste);
+      Check(panel.Control(SyncEditor::power).active && !panel.On() && panel.Data().officers,
+            "restoring defaults re-enables the control without checking it");
+      Check(!panel.ReadChecks([](size_t) { return std::optional<bool>{}; }, changed) && !panel.On(),
+            "a missing native toggle cannot be interpreted as a player choice");
+      panel.Footer(true);
+      reads = 0;
+      Check(panel.page == Screen::ConfirmAdd && panel.ReadChecks(sample, changed) && !reads && !changed
+                && panel.Control(SyncEditor::connection).label.empty() && panel.SectionCount().empty(),
+            "confirmation ignores hidden toggles");
+      panel.Footer(false);
+      panel.Footer(false);
+      Check(!checks.Changed() && checks.rows.empty(), "cancel discards all checkbox changes");
+    }
+    SyncEditor model(draft);
+    Check(model.page == Screen::List && model.Primary().label == "ADD DESTINATION", "empty list still requires Add");
+    model.Footer(true);
+    model.Click(0, paste);
+    Check(draft.rows.empty() && model.page == Screen::Services, "choosing a preset does not add it");
+    model.Footer(true);
+    Check(draft.rows.size() == 1 && !draft.rows[0].enabled && model.page == Screen::Add, "new service starts paused");
+    model.Click(SyncEditor::token, paste);
+    model.Click(SyncEditor::groups_begin, paste);
+    model.Click(SyncEditor::choices, paste);
+    model.Click(SyncEditor::connection, paste);
+    model.Click(SyncEditor::power, paste);
+    Check(draft.rows.front().enabled && draft.rows.front().target.profile
+              && model.Preview().find("synthetic-value") == std::string::npos,
+          "token hidden and categories editable");
+    Check(!editor->commit("") && model.Footer(true) == Step::Stay && model.page == Screen::ConfirmAdd
+              && !editor->commit(""),
+          "Add needs its own confirmation");
+    model.Footer(false);
+    Check(model.page == Screen::Add && !draft.reviewed, "back from confirmation retains only the draft");
+    model.Footer(true);
+    Check(model.Footer(true) == Step::Commit && editor->commit(""), "explicitly confirm one add");
+    sync_settings::TestSwitchDuringSave(draft);
+    sync_settings::Draft saved_draft;
+    saved_draft.rows = saved_draft.original = draft.rows;
+    CloseTextEntry();
+    SyncEditor existing(saved_draft);
+    {
+      auto routes = saved_draft;
+      routes.rows.push_back(routes.rows.front());
+      routes.rows.back().id           = 42;
+      routes.rows.back().target.token = "another-fixture-token";
+      routes.original                 = routes.rows;
+      SyncEditor same_service(routes);
+      Check(same_service.Control(1).label.starts_with("#42 "), "same service uses stable route numbers");
+      routes.files.emplace_back();
+      same_service.Click(2, paste);
+      same_service.Click(SyncEditor::remove, paste);
+      Check(same_service.page == Screen::Remove && same_service.Preview().starts_with("#42 ")
+                && !same_service.Preview().contains("another-fixture-token"),
+            "shared destinations cannot renumber an account removal confirmation");
+    }
+    Check(existing.Primary().label == "EDIT" && existing.Control(SyncEditor::remove).label == "Remove…",
+          "edit and remove are distinct");
+    existing.Click(SyncEditor::remove, paste);
+    Check(existing.page == Screen::Remove && !saved_draft.Changed() && existing.Left() == "KEEP",
+          "remove names a destination first");
+    existing.Footer(false);
+    existing.Footer(true);
+    Check(existing.page == Screen::Edit && !existing.Primary().active
+              && existing.Control(SyncEditor::remove).label.empty() && existing.Control(SyncEditor::add).label.empty(),
+          "edit never adds or removes");
+    existing.Click(SyncEditor::groups_begin + 2, paste);
+    Check(existing.Section() == "Economy" && !existing.Primary().active && !saved_draft.Changed() && existing.On(),
+          "switching tabs while editing an enabled destination is not a change");
+    existing.Click(SyncEditor::choices, paste);
+    Check(existing.Primary().label == "SAVE CHANGES" && existing.Footer(true) == Step::Commit
+              && saved_draft.rows[0].target.inventory,
+          "edit only the chosen destination");
+    saved_draft.reviewed = false;
+    saved_draft.original = saved_draft.rows;
+    SyncEditor removing(saved_draft);
+    removing.Click(SyncEditor::remove, paste);
+    Check(removing.Footer(true) == Step::Commit && saved_draft.rows.empty(), "confirmed removal");
+    const std::string file_text =
+        "[sync]\nprofile = "
+        "true\n[sync.targets.'service.one']\nurl='https://next.spocks.club/sync/ingress/"
+        "'\ntoken='fake-file-token'\ninventory=true # keep comment\n[local_export]\naccount=true\n";
+    reload(file_text);
+    sync_settings::TestFilePause();
+    reload(file_text);
+    Check(sync_settings::Follow(), "reload of a shared destination refreshes the current account");
+    Check(web->Read(0).value == "Next Spock's Club · On · TOML" && page->summary() == "Local and web",
+          "file destinations count in both summaries");
+    web->invoke(0);
+    auto&                file_draft = *editor->sync;
+    sync_settings::Draft copied;
+    auto*                duplicate = copied.Add("https://next.spocks.club/sync/ingress/");
+    Check(duplicate && copied.SetToken(0, "fake-file-token")
+              && sync_settings::MatchesFile(*Config::Sync::Get(), *duplicate),
+          "a file destination cannot be accidentally enabled twice");
+    SyncEditor shared(file_draft);
+    Check(shared.Size() == 1 && shared.Shared() && shared.page == Screen::List
+              && shared.Preview().contains("Next Spock's Club") && shared.Preview().contains("Inventory")
+              && shared.Preview().contains("Profile") && !shared.Preview().contains("fake-file-token"),
+          "open on current file destination with effective categories");
+    Check(shared.Preview().contains("Profile?") && shared.Guidance().contains("unverified"),
+          "existing settings receive guidance without changed choices");
+    shared.Footer(true);
+    shared.Click(SyncEditor::defaults, paste);
+    Check(shared.On() && shared.Shared() && shared.Warning().empty() && !shared.Data().profile
+              && sync_settings::SelectedCount(shared.Data()) == 12 && !file_draft.Changed(),
+          "TOML defaults change only the preview and preserve the upload switch");
+    shared.Footer(true);
+    Check(shared.page == Screen::ConfirmFile, "applying file defaults still requires confirmation");
+    shared.Footer(false);
+    shared.Footer(false);
+    Check(shared.Data().profile && shared.Data().inventory && !file_draft.Changed(),
+          "cancel restores all custom file categories");
+    shared.Footer(true);
+    Check(shared.Control(SyncEditor::token).label.empty() && shared.Control(SyncEditor::clear).label.empty(),
+          "file secrets stay file-managed");
+    shared.Click(SyncEditor::groups_begin + 2, paste);
+    shared.Click(SyncEditor::choices, paste);
+    Check(shared.Footer(true) == Step::Stay && shared.page == Screen::ConfirmFile && !file_draft.Changed(),
+          "shared edit discloses scope before saving");
+    shared.Footer(false);
+    shared.Footer(false);
+    Check(shared.page == Screen::List && shared.Preview().contains("Inventory") && !file_draft.Changed(),
+          "cancel restores original file choices");
+    shared.Footer(true);
+    shared.Click(SyncEditor::groups_begin + 2, paste);
+    shared.Click(SyncEditor::choices, paste);
+    shared.Footer(true);
+    Check(shared.Footer(true) == Step::Commit && file_draft.file_change && file_draft.rows.empty(),
+          "save only one shared edit");
+    const auto snapshot  = Config::Sync::Get();
+    const auto edit_data = *file_draft.file_change;
+    const auto edited    = sync_settings::PrepareFileEdit(file_text, *snapshot, edit_data);
+    Check(edited.contains("# keep comment") && edited.contains("token='fake-file-token'")
+              && edited.contains("account=true")
+              && !Config::Sync::ReadDestinations(toml::parse(edited)).targets.at("service.one").inventory,
+          "preserve unrelated settings and credential");
+    auto try_stale = [&](std::string data) {
+      try {
+        sync_settings::PrepareFileEdit(data, *snapshot, edit_data);
+        return false;
+      } catch (...) {
+        return true;
+      }
+    };
+    std::string changed = file_text;
+    changed.replace(changed.find("fake-file-token"), 15, "different-token");
+    Check(try_stale(changed), "reject a changed recipient");
+    CloseTextEntry();
+    auto pause             = edit_data;
+    pause.row.paused       = true;
+    Config::Sync parsed_file;
+    const auto   paused_text   = sync_settings::PrepareFileEdit(file_text, *snapshot, pause, &parsed_file);
+    const auto   settings_path = directory.Root() / config_name;
+    const auto   before_write  = ReadConfigText(settings_path);
+    Check(ReplaceConfigText(settings_path, paused_text, before_write), "persist a confirmed file edit");
+    // Model a loader which read the old document before the writer replaced it.
+    const auto generation_before = Config::ActivationGeneration();
+    reload(file_text);
+    Check(Config::ActivationGeneration() != generation_before, "full activation overtook pending result");
+    Check(ReplaceConfigText(settings_path, paused_text, ReadConfigText(settings_path)), "preserve staged pause");
+    Check(sync_settings::ActivateFileEdit(*snapshot, parsed_file), "reload of pre-edit settings cannot discard save");
+    Check(sync_settings::ActivateFileEdit(*snapshot, parsed_file),
+          "activation after reload of saved settings is idempotent");
+    Check(Config::Sync::Get()->targets.empty() && Config::Sync::Get()->local.account,
+          "apply pause without requiring full reload");
+    Check(!ReplaceConfigText(settings_path, file_text, before_write), "stale writer cannot revert the pause");
+    Check(Config::SetLocalExport(Config::Sync::Get()->local) && Config::Sync::Get()->targets.empty(),
+          "local edits cannot undo a saved pause");
+    Check(Config::Reload(), "reload paused settings");
+    Check(web->Read(0).value.contains("Paused") && page->summary() == "Local export on"
+              && Config::Sync::Get()->targets.empty(),
+          "paused targets stay visible but stop delivery");
+    pause.row.paused   = false;
+    const auto resumed = sync_settings::PrepareFileEdit(paused_text, *Config::Sync::Get(), pause);
+    reload(resumed);
+    Check(Config::Sync::Get()->targets.at("service.one").profile, "resume preserved selections");
+    Check(!sync_settings::ActivateFileEdit(*snapshot, parsed_file) && !Config::Sync::Get()->targets.empty(),
+          "different file data takes precedence over a late result");
+    web->invoke(0);
+    SyncEditor delete_file(*editor->sync);
+    delete_file.Click(SyncEditor::remove, paste);
+    Check(!editor->sync->file_change && delete_file.Explain().contains("all accounts")
+              && delete_file.Footer(true) == Step::Commit,
+          "confirm a shared removal separately");
+    const auto cleared = sync_settings::PrepareFileEdit(resumed, *Config::Sync::Get(), *editor->sync->file_change);
+    Check(!cleared.contains("fake-file-token") && Config::Sync::ReadDestinations(toml::parse(cleared)).targets.empty(),
+          "remove disables the chosen file destination");
+    CloseTextEntry();
+    const std::string custom = "[sync.targets.z]\nurl='https://second.example/"
+                               "private'\ntoken='fake-two'\nprofile=true\n[sync.targets.a]\nurl='https://first.example/"
+                               "private'\ntoken='fake-one'\nprofile=true\n";
+    reload(custom);
+    web->invoke(0);
+    SyncEditor first_custom(*editor->sync);
+    Check(first_custom.Control(0).label.contains("first.example") && first_custom.Scope().contains("line 6")
+              && first_custom.Control(1).label.contains("second.example"),
+          "custom recipients are identifiable and key-ordered");
+    first_custom.Footer(true);
+    first_custom.Click(SyncEditor::power, paste);
+    first_custom.Footer(true);
+    Check(first_custom.Footer(true) == Step::Commit, "confirm shared pause");
+    auto custom_paused = sync_settings::PrepareFileEdit(custom, *Config::Sync::Get(), *editor->sync->file_change);
+    CloseTextEntry();
+    reload(custom_paused);
+    web->invoke(0);
+    SyncEditor reopened(*editor->sync);
+    reopened.Click(SyncEditor::remove, paste);
+    Check(reopened.Control(0).label.empty() && reopened.Preview().contains("first.example")
+              && !reopened.Preview().contains("private") && !reopened.Preview().contains("fake-")
+              && reopened.Summary().contains("Paused"),
+          "pause keeps the same recipient first and removal identifies only the host");
+    CloseTextEntry();
+    const std::string legacy = "[sync]\nurl='https://spocks.club/sync/ingress/"
+                               "'\ntoken='legacy-placeholder'\nprofile=true\n[sync.targets.other]\nurl='https://"
+                               "example.test/upload'\ntoken='other-placeholder'\n";
+    const auto both              = Config::Sync::ReadDestinations(toml::parse(legacy));
+    auto       rows              = sync_settings::FileRows(both);
+    Check(!rows.at(0).guide && rows.at(0).name == "spocks.club" && !rows.at(0).paused,
+          "a saved classic destination remains editable without preset guidance");
+    auto       legacy_edit       = sync_settings::FileChange{0, rows.at(0), false};
+    legacy_edit.row.data.profile = false;
+    const auto after =
+        Config::Sync::ReadDestinations(toml::parse(sync_settings::PrepareFileEdit(legacy, both, legacy_edit)));
+    Check(!after.targets.at("default").profile && after.targets.at("other").profile,
+          "legacy changes do not change other defaults");
+    Check(after.targets.at("default").url == "https://spocks.club/sync/ingress/"
+              && after.targets.at("default").token == "legacy-placeholder",
+          "editing a classic destination never redirects its token to Next");
+    {
+      const std::string target = "[sync.targets.fixed]\nurl='https://service.invalid'\ntoken='fixture'\n"
+                                 "proxy=''\nverify_ssl=true\nresources=true\n";
+      reload("[sync]\nproxy='http://active.invalid'\nverify_ssl=true\n" + target);
+      const auto active = Config::Sync::Get();
+      const auto disk   = "[sync]\nproxy='http://pending.invalid'\nverify_ssl=false\n" + target;
+      auto       change = sync_settings::FileChange{0, sync_settings::FileRows(*active).at(0), false};
+      change.row.paused = true;
+      Config::Sync saved;
+      sync_settings::PrepareFileEdit(disk, *active, change, &saved);
+      Check(!saved.options.verify_ssl && saved.options.proxy == "http://pending.invalid"
+                && sync_settings::ActivateFileEdit(*active, std::move(saved)),
+            "a file pause can complete while a global transport change awaits full reload");
+      const auto current = Config::Sync::Get();
+      Check(current->paused.contains("fixed") && !current->options.resources && current->options.verify_ssl
+                && current->options.proxy == "http://active.invalid",
+            "a destination edit cannot activate pending transport settings for game requests");
+    }
+    for (std::string value : {"", "false", "true", "'true'", "1", "0", "[]"}) {
+      const auto setting = value.empty() ? "" : "paused = " + value + "\n";
+      const auto parsed  = Config::Sync::ReadDestinations(
+          toml::parse("[sync]\nurl='https://legacy.invalid'\ntoken='fixture'\nresources=true\n[sync.legacy]\n" + setting
+                      + "[sync.targets.named]\nurl='https://named.invalid'\ntoken='fixture'\n" + setting));
+      const bool paused = !value.empty() && value != "false";
+      Check(parsed.paused.size() == (paused ? 2 : 0) && parsed.targets.size() == (paused ? 0 : 2)
+                && parsed.options.resources == !paused,
+            "only a missing pause or boolean false permits named and legacy uploads");
+    }
+    Check(Config::Sync::ReadDestinations(
+              toml::parse("[sync]\nurl='https://legacy.invalid'\ntoken='fixture'\nlegacy='paused'\n"))
+              .paused.contains("default"),
+          "malformed legacy table cannot resume a destination");
+    reload("[sync]\nresolver_cache_ttl = 413\n[local_export]\n");
+    preview_available = false;
+    Check(!web->Read(0).actionable() && !web->make_text_entry(), "no plain text fallback for secrets");
+    preview_available   = true;
+    SyncTargetConfig bound;
+    bound.account_generation = 1;
+    bound.store_orders       = true;
+    Config::PublishAccountTargets({{"bound", bound}});
+    Check(Config::Sync::Get()->OptionsFor(1).store_orders && !Config::Sync::Get()->OptionsFor(2).store_orders,
+          "only the owning generation inherits protected subscriptions");
+    auto local    = Config::Sync::Get()->local;
+    local.account = true;
+    Check(Config::SetLocalExport(local) && Config::Sync::Get()->targets.contains("bound")
+              && Config::Sync::Get()->options.store_orders,
+          "a local edit preserves account uploads before the next frame");
+    reload("[sync]\nresolver_cache_ttl = 413\n[local_export]\n");
+    Check(Config::Sync::Get()->targets.contains("bound") && Config::Sync::Get()->options.store_orders,
+          "reload keeps account-only categories");
+    Config::PublishAccountTargets({});
+    const auto original = Config::Sync::Get();
+    Check(!original->local.account && !original->local.battlelogs && !original->local.chests
+              && original->local.battle_limit == 300 && folder->Read(0).value.starts_with("Default")
+              && chests->Observe().state.value == false,
+          "exports start off");
+    Check(chests->SetFromUser(true, chests->Observe()).outcome == Outcome::AppliedVerified
+              && !Config::Sync::Get()->local.battlelogs && !Config::Sync::Get()->local.account,
+          "the chest preference alone does not enable any export");
+    Check(account->SetFromUser(true, account->Observe()).outcome == Outcome::AppliedVerified
+              && battles->SetFromUser(true, battles->Observe()).outcome == Outcome::AppliedVerified
+              && std::get<bool>(saved.at("local_export.account")) && std::get<bool>(saved.at("local_export.battlelogs"))
+              && std::get<bool>(saved.at("local_export.chests")),
+          "persist independent opt-ins using the real TOML keys");
+    const auto edit = limit->make_text_entry();
+    Check(edit && !edit->validate("0").empty() && !edit->validate("10001").empty() && !edit->commit("1.5")
+              && edit->commit("10000") && std::get<int64_t>(saved.at("local_export.battle_limit")) == 10000,
+          "exact battle retention bounds");
+    const auto updated = Config::Sync::Get();
+    Check(!original->local.account && original->local.battle_limit == 300 && updated->local.account
+              && updated->local.battlelogs && updated->local.chests && updated->local.battle_limit == 10000
+              && updated->resolver_cache_ttl == 413,
+          "new immutable snapshot keeps remote sync and old readers intact");
+    const auto selected = (directory.Root() / "Private exports").string();
+    folder->invoke(0);
+    Check(!folder->Read(0).actionable(), "only one picker at a time");
+    export_folder_picked.set_value(selected);
+    image_poll();
+    Check(Config::Sync::Get()->local.folder == File::FromUtf8(selected)
+              && std::get<std::string>(saved.at("local_export.folder")) == selected,
+          "chosen folder applies live");
+    folder->invoke(0);
+    export_folder_picked.set_value("");
+    image_poll();
+    Check(Config::Sync::Get()->local.folder == File::FromUtf8(selected), "cancel preserves chosen folder");
+    folder->invoke(0);
+    ActionSetting* use_default = nullptr;
+    for (auto* row : page->Controls<ActionSetting>())
+      if (row->id() == "community_mod.sync.default_folder")
+        use_default = row;
+    Check(use_default && use_default->Read(0).actionable(), "Use default cancels an outstanding choice");
+    use_default->invoke(0);
+    export_folder_picked.set_value(selected);
+    image_poll();
+    Check(Config::Sync::Get()->local.Directory(directory.Root()) == directory.Root() / "exports"
+              && std::get<std::string>(saved.at("local_export.folder")).empty(),
+          "reset defeats late picker completion");
+    folder->invoke(0);
+    ++visit;
+    export_folder_picked.set_value(selected);
+    image_poll();
+    Check(Config::Sync::Get()->local.folder.empty(), "leaving Sync discards a late folder selection");
+    folder->invoke(0);
+    reload("[local_export]\nfolder = 'Profile exports'\n");
+    export_folder_picked.set_value(selected);
+    image_poll();
+    Check(Config::Sync::Get()->local.folder == "Profile exports", "reload defeats stale native folder selection");
+    const auto defaults =
+        std::ranges::find(catalog.RegisteredPages(), "community_mod.sync.defaults", &PageCatalog::Page::id);
+    Check(defaults != catalog.RegisteredPages().end(), "Sync has Defaults & Help");
+    ActionSetting* reset_page = nullptr;
+    for (auto* row : defaults->Controls<ActionSetting>())
+      if (row->id() == "community_mod.sync.defaults.reset")
+        reset_page = row;
+    Check(reset_page != nullptr, "Sync page reset is available");
+    for (const bool journals : {true, false}) {
+      for (const bool include : {false, true}) {
+        reload(
+            std::string("[local_export]\nfolder = 'Test Folder'\naccount = true\nbattle_limit = 10000\nbattlelogs = ")
+            + (journals ? "true" : "false") + "\nchests = " + (include ? "true\n" : "false\n"));
+        saved["local_export.chests"]     = include;
+        saved["local_export.battlelogs"] = journals;
+        reset_page->invoke(0);
+        Check(editor && editor->commit(""), "Sync Defaults & Help resets the full page");
+        CloseTextEntry();
+        Check(Config::Sync::Get()->local == Config::Sync::Local{} && !std::get<bool>(saved.at("local_export.account"))
+                  && !std::get<bool>(saved.at("local_export.battlelogs"))
+                  && !std::get<bool>(saved.at("local_export.chests"))
+                  && std::get<int64_t>(saved.at("local_export.battle_limit")) == 300
+                  && std::get<std::string>(saved.at("local_export.folder")).empty(),
+              "Sync reset restores folder, opt-ins and retention regardless of the prior journal settings");
+      }
+    }
+    reload("[local_export]\nbattlelogs = true\nbattle_limit = 0\n");
+    Check(!battles->Observe().state.known() && account->Observe().state.known()
+              && !Config::Sync::Get()->local.battlelogs,
+          "invalid limit cannot resume trimming with the default");
+    reload("[local_export]\nfolder = 42\naccount = true\n");
+    Check(!account->Observe().state.known() && !folder->Read(0).actionable() && !Config::Sync::Get()->local.account,
+          "invalid destination cannot silently fall back to exports");
+    features.pop_back();
   }
   std::cout << "Production configuration catalog ownership, range, restart and persistence checks passed\n";
 }

@@ -280,14 +280,6 @@ std::string Raw(toml::node_view<const toml::node> node)
   return out.str();
 }
 
-// Tokens are shown with their first 9 and last 12 characters, enough to tell two apart in a log.
-std::string MaskToken(std::string token)
-{
-  if (token.size() > 21)
-    std::ranges::replace_if(token.begin() + 9, token.end() - 12, [](char c) { return c != '-'; }, '*');
-  return token;
-}
-
 // Reads settings from the user's file and records every value used in `effective`, which is written out as the
 // runtime vars file so users can see what the mod actually used. A missing or rejected value falls back to the
 // default, which is the member's current value; every rejection logs one warning.
@@ -481,9 +473,20 @@ std::vector<int> ReadBannerTypes(Reader& reader, std::string_view key)
   return types;
 }
 
+// Omission preserves existing active targets. An explicit invalid pause must never resume uploads.
+bool SyncPaused(toml::node_view<const toml::node> node)
+{
+  if (!node)
+    return false;
+  if (auto paused = node.value_exact<bool>())
+    return *paused;
+  spdlog::warn("[Sync] Invalid paused setting. Uploads to this destination are paused. Use true or false.");
+  return true;
+}
+
 // [sync.targets.<name>] tables. Each target takes its proxy, verify_ssl and categories from [sync] unless it sets
 // its own. Unlike [sync], a target's renamed category keys are read without a deprecation warning.
-void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sync_targets, const SyncConfig& defaults)
+void ReadSyncTargets(Reader& reader, Config::Sync& sync, const SyncConfig& defaults)
 {
   // The built-in targets are listed in the vars file as examples; they only sync once given a token.
   auto& effective_targets =
@@ -493,7 +496,6 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
                toml::table{
                    {"stfcdata", toml::table{{"token", ""}, {"url", "https://sync.stfcdata.de"}}},
                    {"nextspocksclub", toml::table{{"token", ""}, {"url", "https://next.spocks.club/sync/ingress/"}}},
-                   {"spocksclub", toml::table{{"token", ""}, {"url", "https://spocks.club/sync/ingress/"}}},
                })
            .first->second.as_table();
 
@@ -527,11 +529,13 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
         effective.insert(key, target.*member);
       }
 
-      // TOML table keys are unique, so every target is new here.
+      const bool paused = SyncPaused((*values)["paused"]);
+      if (paused)
+        effective.insert("paused", true);
       effective_targets.insert_or_assign(name.str(), std::move(effective));
-      spdlog::debug("config {} = url {}, token {}, proxy '{}', verify_ssl {}", section, target.url,
-                    MaskToken(target.token), target.proxy, target.verify_ssl);
-      sync_targets.emplace(name.str(), std::move(target));
+      spdlog::debug("config {} = configured, verify_ssl {}", section, target.verify_ssl);
+      sync.target_lines.emplace(name.str(), values->get("url")->source().begin.line);
+      (paused ? sync.paused : sync.targets).emplace(name.str(), std::move(target));
     }
 
   // Preserve downstream's legacy pair without rewriting the user's primary
@@ -540,17 +544,48 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
   const auto legacy_token = reader.Node("sync", "token").value<std::string>();
   if (legacy_url && legacy_token && !legacy_url->empty() && !legacy_token->empty()) {
     SyncTargetConfig target{defaults, *legacy_url, *legacy_token};
-    if (sync_targets.emplace("default", target).second) {
+    if (!sync.targets.contains("default") && !sync.paused.contains("default")) {
+      // Keep changes to the legacy destination independent of shared [sync] defaults.
+      const auto local  = reader.Node("sync", "legacy");
+      const bool malformed = local && !local.is_table();
+      if (malformed)
+        spdlog::warn("[Sync] Expected a [sync.legacy] table. Legacy uploads are paused.");
+      const bool paused = malformed || SyncPaused(local["paused"]);
+      for (const auto& option : SyncOptions)
+        target.*option.option = local[option.key].value_exact<bool>().value_or(target.*option.option);
+      sync.legacy_default = true;
+      sync.target_lines.emplace("default", reader.Node("sync", "url").node()->source().begin.line);
+      (paused ? sync.paused : sync.targets).emplace("default", target);
       toml::table effective{
           {"url", target.url}, {"token", target.token}, {"proxy", target.proxy}, {"verify_ssl", target.verify_ssl}};
       for (const auto& [key, member, old_name] : SyncOptions)
         effective.insert(key, target.*member);
+      if (paused)
+        effective.insert("paused", true);
       effective_targets.insert_or_assign("default", std::move(effective));
       spdlog::info("[Sync] legacy sync.url/token interpreted as sync.targets.default");
     } else {
       spdlog::warn("[Sync] explicit sync.targets.default takes precedence over legacy sync.url/token");
     }
   }
+}
+
+void ReadWeb(Reader& r, Config::Sync& sync)
+{
+  SyncConfig sync_defaults;
+  r.Read("sync", "proxy", sync_defaults.proxy);
+  r.Read("sync", "verify_ssl", sync_defaults.verify_ssl);
+  for (const auto& [key, member, old_name] : SyncOptions)
+    if (old_name.empty())
+      r.Read("sync", key, sync_defaults.*member);
+    else
+      r.ReadRenamed("sync", key, old_name, sync_defaults.*member);
+  ReadSyncTargets(r, sync, sync_defaults);
+  // The global options carry [sync]'s proxy and verify_ssl, and for each category whether any target wants it.
+  sync.options = {.proxy = sync_defaults.proxy, .verify_ssl = sync_defaults.verify_ssl};
+  for (const auto& [key, member, old_name] : SyncOptions)
+    sync.options.*member =
+        std::ranges::any_of(sync.targets | std::views::values, [&](const auto& target) { return target.*member; });
 }
 
 // --- Files and activation ---
@@ -673,6 +708,11 @@ bool SaveRuntimeVars(const toml::table& effective, bool startup)
   try {
     const auto diagnostics = keyboard_layout::ReadDiagnostics();
     auto       vars        = effective;
+    // Credentials belong to the primary file, never the generated diagnostic copy.
+    if (auto* targets = vars["sync"]["targets"].as_table())
+      for (auto& [name, entry] : *targets)
+        if (auto* table = entry.as_table())
+          table->insert_or_assign("token", "");
     vars.insert_or_assign("keyboard_mapping", toml::table{{"layout", diagnostics.layout},
                                                           {"status", diagnostics.status},
                                                           {"reason", diagnostics.reason},
@@ -869,8 +909,84 @@ std::unique_ptr<Config> Config::Parse(const toml::table& file, toml::table& effe
   return config;
 }
 
+Config::Sync Config::Sync::ReadDestinations(const toml::table& file)
+{
+  toml::table effective;
+  Reader      reader(file, effective, false);
+  Sync        result;
+  ReadWeb(reader, result);
+  return result;
+}
+
 std::shared_ptr<const Config::Sync> Config::Sync::Get()
 { return std::atomic_load_explicit(&sync_config, std::memory_order_acquire); }
+
+namespace
+{
+using AccountTargets = std::map<std::string, SyncTargetConfig>;
+// Kept on the game thread, separate from the file-backed settings. Preserve the overlay through edits and reloads.
+AccountTargets                      active_account_targets;
+std::shared_ptr<const Config::Sync> WithAccountTargets(std::shared_ptr<const Config::Sync> base,
+                                                       const AccountTargets&               targets)
+{
+  if (!targets.empty()) {
+    auto merged = std::make_shared<Config::Sync>(*base);
+    merged->file_options       = base->options;
+    merged->overlay_generation = targets.begin()->second.account_generation;
+    for (const auto& [name, target] : targets) {
+      if (!target.account_generation || target.account_generation != merged->overlay_generation)
+        throw std::invalid_argument("Inconsistent Sync account generation");
+      if (!merged->targets.emplace(name, target).second)
+        continue;
+      for (auto& opt : SyncOptions)
+        if (target.*opt.option)
+          merged->options.*opt.option = true;
+    }
+    base = std::move(merged);
+  }
+  return base;
+}
+} // namespace
+void Config::PublishAccountTargets(const std::map<std::string, SyncTargetConfig>& targets)
+{
+  auto combined          = WithAccountTargets(Get().sync_, targets);
+  active_account_targets = targets;
+  std::atomic_store_explicit(&sync_config, std::move(combined), std::memory_order_release);
+}
+
+void Config::PublishFileDestinations(Sync saved)
+{
+  // A full settings reload can be deferred or fail. The validated file change
+  // must take effect independently and survive the next local export edit.
+  auto& config         = Get();
+  auto  next           = std::make_shared<Sync>(*config.sync_);
+  next->targets        = std::move(saved.targets);
+  next->paused         = std::move(saved.paused);
+  next->legacy_default = saved.legacy_default;
+  next->target_lines   = std::move(saved.target_lines);
+  // A destination edit can coincide with a pending global proxy or certificate
+  // change. Only a full reload may activate transport settings for game requests.
+  for (const auto& option : SyncOptions)
+    next->options.*option.option = saved.options.*option.option;
+  auto combined        = WithAccountTargets(next, active_account_targets);
+  config.sync_         = std::move(next);
+  std::atomic_store_explicit(&sync_config, std::move(combined), std::memory_order_release);
+}
+
+bool Config::SetLocalExport(Sync::Local value)
+{
+  auto&       config  = Get();
+  const auto& current = config.sync_;
+  if (!current->local_folder_valid || (!current->local_limit_valid && value.battlelogs) || value.battle_limit < 1
+      || value.battle_limit > 10000)
+    return false;
+  auto next    = std::make_shared<Sync>(*current);
+  next->local  = std::move(value);
+  auto combined = WithAccountTargets(next, active_account_targets);
+  config.sync_ = std::move(next);
+  std::atomic_store_explicit(&sync_config, std::move(combined), std::memory_order_release);
+  return true;
+}
 
 void Config::Activate(std::unique_ptr<Config> next)
 {
@@ -882,10 +998,11 @@ void Config::Activate(std::unique_ptr<Config> next)
     if (!NotificationSoundFromName(cue.source))
       cue = LoadNotificationAudio(cue.source, directory);
   }
+  auto combined = WithAccountTargets(next->sync_, active_account_targets);
   SetNotificationAudioCoalescing(next->audio.coalescing);
   keyboard_layout::Configure(next->control.keyboard_layout_mode);
   Shortcut::Set(std::move(next->shortcuts_));
-  std::atomic_store_explicit(&sync_config, next->sync_, std::memory_order_release);
+  std::atomic_store_explicit(&sync_config, std::move(combined), std::memory_order_release);
   // A live file reload can turn the protections off/on without a queue callback in between. Retire the old
   // correlation at acceptance, just as the Settings and shortcut paths do; parsing/rejected reloads do not act.
   if (current_config
@@ -1379,7 +1496,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
       sync->local.battle_limit = static_cast<int>(*count);
     else {
       spdlog::warn("Invalid local_export.battle_limit. Local battle export requires an integer from 1 to 10000.");
-      sync->local.battlelogs = false;
+      sync->local_limit_valid = false;
+      sync->local.battlelogs  = false;
       r.Record("local_export", "battlelogs", false);
     }
   }
@@ -1389,7 +1507,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   if ((selection && !selection.is_string()) || folder.contains('\0')
       || (sync->local.folder.has_root_path() && !sync->local.folder.is_absolute())) {
     spdlog::warn("Invalid local_export.folder. Local export disabled until the folder is corrected.");
-    sync->local = {};
+    sync->local_folder_valid = false;
+    sync->local              = {};
     for (auto key : {"battlelogs", "account", "chests"})
       r.Record("local_export", key, false);
   }
@@ -1398,23 +1517,9 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("sync", "debug", sync->debug);
   r.Read("sync", "logging", sync->logging);
   r.Read("sync", "resolver_cache_ttl", sync->resolver_cache_ttl);
-  SyncConfig sync_defaults;
-  r.Read("sync", "proxy", sync_defaults.proxy);
-  r.Read("sync", "verify_ssl", sync_defaults.verify_ssl);
-  for (const auto& [key, member, old_name] : SyncOptions)
-    if (old_name.empty())
-      r.Read("sync", key, sync_defaults.*member);
-    else
-      r.ReadRenamed("sync", key, old_name, sync_defaults.*member);
-  ReadSyncTargets(r, sync->targets, sync_defaults);
+  ReadWeb(r, *sync);
 
   r.Retired("sync.file", "capture sync output with a local HTTP server instead");
-
-  // The global options carry [sync]'s proxy and verify_ssl, and for each category whether any target wants it.
-  sync->options = {.proxy = sync_defaults.proxy, .verify_ssl = sync_defaults.verify_ssl};
-  for (const auto& [key, member, old_name] : SyncOptions)
-    sync->options.*member =
-        std::ranges::any_of(sync->targets | std::views::values, [&](const auto& target) { return target.*member; });
 
   // [config]
   r.Read("config", "settings_url", game.settings_url);

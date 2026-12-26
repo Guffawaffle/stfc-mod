@@ -143,6 +143,7 @@ fn addModSources(ctx: *const Ctx, module: *std.Build.Module, flags: []const []co
         module.addCSourceFiles(.{ .root = root, .files = globFiles(b, root, "", &.{".mm"}, &.{}), .flags = flags });
         module.linkFramework("Cocoa", .{});
         module.linkFramework("UserNotifications", .{});
+        module.linkFramework("Security", .{});
     } else if (ctx.isWindows()) {
         inline for (.{ "winmm", "rpcrt4", "runtimeobject", "mfuuid", "shlwapi", "ole32", "crypt32", "bcrypt", "wintrust", "version" }) |lib| module.linkSystemLibrary(lib, .{});
     }

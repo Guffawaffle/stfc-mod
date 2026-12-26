@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -387,6 +388,32 @@ private:
   std::array<Cursor, static_cast<size_t>(Stream::kCount)> cursors_;
 };
 
+// Protected by SharedState::mutex. Dormant destinations retain their history across
+// writes and launches. Delivery::AdoptAcked checks the recipient fingerprint on resume.
+struct InactiveAcks {
+  std::set<std::string> paused, removed;
+  AckedByTarget         parked;
+  void                  Follow(const Config::Sync& config)
+  {
+    for (const auto& name : paused)
+      if (!config.paused.contains(name) && !config.targets.contains(name))
+        removed.insert(name);
+    paused.clear();
+    for (const auto& [name, target] : config.paused)
+      paused.insert(name);
+  }
+  void Retire(const std::string& name, Delivery& delivery)
+  {
+    if (delivery.Config().account_generation || paused.contains(name)) {
+      if (delivery.AckedAdopted() && delivery.TakeAckedDirty())
+        parked.insert_or_assign(name, delivery.Acked());
+    } else
+      removed.insert(name);
+    delivery.Retire();
+  }
+  bool Retain(const std::string& name) const
+  { return (name.starts_with("@account/") || paused.contains(name)) && !removed.contains(name); }
+};
 struct DiagnosticObservation {
   std::shared_ptr<const DiagnosticPayload> payload;
   uint64_t                                 generation, revision;
@@ -435,12 +462,29 @@ struct SharedState {
   // records.Generation(), readable without the lock: the game thread reads it for every response, while workers
   // can hold the lock to copy whole snapshots.
   std::atomic<uint64_t> generation = 0;
+  // A full own-profile response must confirm the authenticated player in this generation.
+  std::atomic<uint64_t> confirmed_account = 0;
   InputHealth           health;
   DiagnosticBudget      diagnostic_budget;
   std::atomic_bool      diagnostics_ready{false};
   std::atomic_uint64_t  diagnostic_drops{0};
 };
 SharedState& State();
+
+inline bool AccountMatches(const SyncTargetConfig& target, uint64_t generation, uint64_t confirmed) noexcept
+{ return !target.account_generation || (generation == target.account_generation && generation == confirmed); }
+inline bool AccountCurrent(const SyncTargetConfig& target, const SharedState& state) noexcept
+{
+  return AccountMatches(target, state.generation.load(), state.confirmed_account.load())
+         && (!target.account_generation || state.health.Allows(target.account_generation));
+}
+
+// Check under the state lock after preparing the request body, including file targets.
+inline bool CurrentForPost(const Destination& destination, uint64_t revision, const SharedState& state) noexcept
+{
+  return !destination.unavailable && destination.delivery.Revision() == revision
+         && AccountCurrent(destination.delivery.Config(), state);
+}
 
 // --- Entry points between the files ---
 
@@ -451,8 +495,13 @@ struct Input {
   std::string user_id;
   // The local player's level, captured with user_id for the own profile instead of using the record's level.
   int32_t level = 0;
+  // Owned by the single worker. A delayed order can refer to prices older than the live bundle stream.
+  std::shared_ptr<Snapshot> startup_prices;
 };
 using Processor = void (*)(const Input&);
+
+// Nonzero only while waiting for the current generation of protected destinations.
+inline std::atomic<uint64_t> loading_account{0};
 
 // Ordinary loss seals the captured generation; optional name enrichment is best effort.
 bool OrdinarySessionOpen(uint64_t generation) noexcept;
@@ -472,10 +521,11 @@ std::optional<Message> Parse(const Input& input, std::string_view about, bool re
 }
 
 // records.cc. Null for responses no target wants.
-Processor ProcessorFor(EntityGroup::Kind kind);
+Processor ProcessorFor(EntityGroup::Kind kind, uint64_t generation = 0);
 void      ProcessRealtimeSlot(const Input& input);
 void      ProcessStoreOffers(const Input& input);
 void      ProcessStoreBundles(const Input& input);
+void      FinishStoreReplay(const Input& input);
 void      ProcessStoreOrder(const Input& input);
 void      ProcessStoreOrders(const Input& input);
 void      ProcessAllianceLeague(const Input& input);
@@ -484,6 +534,9 @@ void ProcessOwnProfile(const Input& input);
 
 // sync.cc. Publish drops records from an older session.
 void     Publish(Stream stream, RecordSet records, uint64_t generation, Update mode = Update::kMerge);
+// Drop old prices in FIFO order, leaving other streams (including resolved orders) intact.
+inline void InvalidateStorePrices(const Input& input)
+{ Publish(Stream::kStoreBundles, {}, input.generation, Update::kReplace); }
 std::shared_ptr<const json> LoadRecord(Stream stream, const json& key, uint64_t generation);
 bool                        BattleNeeded(uint64_t id, uint64_t generation);
 void                        AdoptBattleAcks(const std::string& name, Delivery& delivery);

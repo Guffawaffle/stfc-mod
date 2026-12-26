@@ -90,6 +90,7 @@ constexpr auto SyncOptions = std::to_array<SyncConfig::Option>({
 struct SyncTargetConfig : SyncConfig {
   std::string url;
   std::string token;
+  uint64_t    account_generation                        = 0; // Nonzero only for account-bound destinations.
   bool        operator==(const SyncTargetConfig&) const = default;
 };
 
@@ -520,6 +521,10 @@ public:
       bool operator==(const Local&) const = default;
     } local;
 
+    // Retain parse failures so live controls cannot reactivate an unsafe fallback.
+    bool local_folder_valid = true;
+    bool local_limit_valid  = true;
+
     // Workers keep this snapshot alive while reading; reloads publish a separate immutable copy.
     [[nodiscard]] static std::shared_ptr<const Sync> Get();
 
@@ -527,11 +532,26 @@ public:
     bool logging = false;
     // Seconds that resolved player and alliance names stay cached.
     int resolver_cache_ttl = 300;
-    // The categories any target wants. Only battle logs are skipped when no target wants them; the rest are stored
-    // regardless, so a target switched on later gets them at once.
-    SyncConfig                              options;
+    // The previous account overlay can outlive a login until the next frame. Only the
+    // matching generation may use it for admission, including required-input failures.
+    SyncConfig        options, file_options;
+    uint64_t          overlay_generation = 0;
+    const SyncConfig& OptionsFor(uint64_t generation) const noexcept
+    { return overlay_generation && overlay_generation != generation ? file_options : options; }
     std::map<std::string, SyncTargetConfig> targets;
+    // Paused file entries stay editable without starting delivery or contributing categories.
+    std::map<std::string, SyncTargetConfig> paused;
+    bool                                    legacy_default = false;
+    std::map<std::string, uint32_t>         target_lines;
+    static Sync                             ReadDestinations(const toml::table& file);
   };
+
+  // Game-thread edits publish a new snapshot without mutating a worker's view of [sync].
+  static bool SetLocalExport(Sync::Local value);
+  // Apply just the settings-file destinations after a successful preserving write.
+  static void PublishFileDestinations(Sync saved);
+  // Game thread only. Leave the parsed file snapshot and generated runtime vars untouched.
+  static void PublishAccountTargets(const std::map<std::string, SyncTargetConfig>& targets);
 
   // [config], named Game because Config is taken: overrides for the game's own server settings.
   struct Game {

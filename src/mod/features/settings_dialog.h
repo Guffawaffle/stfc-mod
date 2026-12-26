@@ -59,6 +59,9 @@ unity::TMP_Text* AddDialogText(unity::Transform* parent, std::string_view name, 
 // One of the game's buttons, only while a dialog is being built.
 GenericButtonWidget* AddDialogButton(unity::Transform* parent, const ModDialogButton& button, unity::Vector2 size,
                                      unity::Vector2 position);
+// A plain Unity button for custom content. Shares the dialog's click routing and lifetime.
+unity::Button* AddDialogFlatButton(unity::Transform* parent, std::string_view id, unity::Vector2 size,
+                                   unity::Vector2 position, unity::Color background);
 // The dialog's own button `id`, below the content; null when there is none.
 GenericButtonWidget* ModDialogButtonOf(std::string_view id);
 void                 SetDialogButtonText(GenericButtonWidget* button, std::string_view text);

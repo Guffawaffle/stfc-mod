@@ -1431,6 +1431,8 @@ show_station_cargo = true
 #  <[========================================================================================]>
 
 [local_export]
+# Settings → Mod Settings → Sync. Local export → Details shows the active base folder.
+# In 2.14.0 edit this section directly. Check [patches] syncpatches and restart after enabling it.
 # All files go in a private subfolder per profile and account. Changing the folder leaves old files in place.
 # Blank uses exports beside this TOML. Relative paths start beside this TOML, e.g. 'PhD/live'.
 # For an absolute path use single quotes, e.g. 'D:\STFC\PhD' or '/Users/alex/Documents/STFC/PhD'.
@@ -1560,6 +1562,10 @@ verify_ssl = true
 #
 #  <[========================================================================================]>
 
+# Sync Config lists file destinations for all accounts using this file.
+# Set paused = true inside a named target to keep its token and choices without uploads.
+# For the old [sync] url/token pair, [sync.legacy] holds pause and category overrides.
+# Older builds through 2.14.0 ignore these pause and legacy override settings.
 [sync.targets.stfcdata]
 token = ""
 url = "https://sync.stfcdata.de"
@@ -1577,17 +1583,3 @@ url = "https://sync.stfcdata.de"
 [sync.targets.nextspocksclub]
 token = ""
 url = "https://next.spocks.club/sync/ingress/"
-
-#  <[========================================================================================]>
-#
-#        ****                               ***           *       *
-#       *      *   *  ***     ***          *   *  ****   ***            ***   ***     ****
-#        ***    ****  *  *   *             *   *  *   *   *       *    *   *  *  *   **
-#           *      *  *  *   *             *   *  ****    *       *    *   *  *  *     **
-#       ****    ***   *  *    ***           ***   *       **      *     ***   *  *   ***
-#
-#  <[========================================================================================]>
-
-[sync.targets.spocksclub]
-token = ""
-url = "https://spocks.club/sync/ingress/"

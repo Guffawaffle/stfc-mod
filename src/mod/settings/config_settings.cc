@@ -12,6 +12,8 @@
 #include "features/notification_audio.h"
 #include "features/notifications.h"
 #include "features/streamer_mode.h"
+#include "file.h"
+#include "folder_picker.h"
 #include "frame.h"
 #include "game/notifications.h"
 #include "hook_activity.h"
@@ -20,6 +22,7 @@
 #include "mod_updates.h"
 #include "native_controls.h"
 #include "runtime_config.h"
+#include "sync_destinations.h"
 #include "text_entry.h"
 #include "tracker_appearance.h"
 #include "wine_compat.h"
@@ -687,6 +690,249 @@ namespace
         OpenTextEntry(std::move(*request));
     };
   }
+
+  using LocalExport = Config::Sync::Local;
+  constexpr auto sync_page = "community_mod.sync";
+
+  bool ExportReady()
+  { return Installed("Sync", true) && Config::Sync::Get()->local_folder_valid; }
+
+  bool BattleExportReady()
+  { return ExportReady() && Config::Sync::Get()->local_limit_valid; }
+
+  // The native dialogs are asynchronous. Only the game thread observes or edits settings.
+  struct ExportFolderSelection {
+    std::shared_ptr<ValueSetting<std::string>> folder;
+    std::future<std::string>                   pending;
+    ValueSnapshot<std::string>                 observed;
+    native::PageVisitToken                     visit      = 0;
+    uint64_t                                   generation = 0;
+    bool                                       registered = false;
+    std::string                                error;
+
+    void Cancel()
+    {
+      observed = {};
+      error.clear();
+    }
+
+    void Choose()
+    {
+      if (pending.valid())
+        return;
+      observed = folder->Observe();
+      if (!observed.state.known())
+        return;
+      visit      = native::CurrentPageVisit();
+      generation = Config::ActivationGeneration();
+      error.clear();
+      try {
+        if (!registered && FrameDeliveryAvailable())
+          registered = RegisterFrameCallback(PollExportFolder, "ExportFolderPicker");
+        if (!registered || !FrameDeliveryAvailable()) {
+          error = "Picker unavailable. Edit local_export.folder in TOML.";
+          return;
+        }
+        pending = OpenExportFolderPicker();
+      } catch (...) {
+        error = "Could not open the folder picker";
+      }
+    }
+
+    static void PollExportFolder();
+  };
+  std::shared_ptr<ExportFolderSelection> export_picker;
+
+  void ExportFolderSelection::PollExportFolder()
+  {
+    auto& picker = *export_picker;
+    if (!picker.pending.valid() || picker.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+      return;
+    try {
+      const auto path = picker.pending.get();
+      if (!path.empty() && picker.observed.state.known() && native::IsPageVisitCurrent(picker.visit)) {
+        if (picker.generation != Config::ActivationGeneration() || !File::FromUtf8(path).is_absolute())
+          picker.error = "Choose the folder again";
+        else {
+          const auto result = picker.folder->SetFromUser(path, picker.observed).outcome;
+          if (result != Outcome::AppliedVerified && result != Outcome::Unchanged)
+            picker.error = "Setting changed. Choose the folder again.";
+        }
+      }
+    } catch (...) {
+      picker.error = "Could not select the folder";
+    }
+    native::RequestPageRefresh();
+  }
+
+  void RegisterLocalExport(PageCatalog& catalog)
+  {
+    auto web      = Keep<ActionSetting>();
+    web->identity = "community_mod.sync.web";
+    web->label    = "Sync Config";
+    web->read     = [](size_t) {
+      const auto status = sync_settings::Current();
+      const bool live   = Installed("Sync", true) && NativePreviewAvailable();
+      return ActionSetting::Presentation{"Sync Config", "Configure",
+                                         !Installed("Sync", true)           ? "Check syncpatches and restart"
+                                         : !live                            ? "Game dialog unavailable"
+                                         : !runtime_config::SavingEnabled() ? "Turn on Save changes to TOML"
+                                                                            : status.text,
+                                         live && runtime_config::SavingEnabled() && status.can_edit};
+    };
+    web->make_text_entry = []() -> std::optional<TextEntryRequest> {
+      if (!Installed("Sync", true) || !NativePreviewAvailable() || !runtime_config::SavingEnabled())
+        return {};
+      auto draft = sync_settings::Open();
+      if (!draft)
+        return {};
+      return TextEntryRequest{
+          .title          = "Sync Config",
+          .commit         = [draft](std::string_view) { return draft->reviewed && sync_settings::Apply(*draft); },
+          .native_dialog  = true,
+          .apply_on_enter = false,
+          .sync           = draft};
+    };
+    web->invoke = [make = web->make_text_entry](size_t) {
+      if (auto entry = make())
+        OpenTextEntry(std::move(*entry));
+    };
+    catalog.AddAction(sync_page, *web);
+    catalog.SetSummary(sync_page, [] {
+      if (!Installed("Sync", true))
+        return "Unavailable";
+      const auto sync  = Config::Sync::Get();
+      const bool local = sync->local.account || sync->local.battlelogs;
+      const bool web_on = std::ranges::any_of(
+          sync->targets, [](const auto& entry) { return sync_settings::SelectedCount(entry.second) > 0; });
+      if (local)
+        return web_on ? "Local and web" : "Local export on";
+      return web_on ? "Web sync on" : "Off";
+    });
+    auto info      = Keep<ActionSetting>();
+    info->identity = "community_mod.sync.info";
+    info->label    = "Local export";
+    info->read     = [](size_t) {
+      const auto  sync   = Config::Sync::Get();
+      const char* detail = !Installed("Sync", true)    ? "Check [patches] syncpatches = true and restart"
+                           : !sync->local_folder_valid ? "Fix [local_export] folder in TOML"
+                           : !sync->local_limit_valid  ? "Fix battle_limit in TOML (1–10000)"
+                                                       : "Private files for a local reader";
+      return ActionSetting::Presentation{"Local export", "Details", detail};
+    };
+    info->invoke = [](size_t) {
+      const auto sync = Config::Sync::Get();
+      std::error_code ec;
+      const auto      file = std::filesystem::absolute(File::Path(File::Config()), ec);
+      const auto      path = sync->local_folder_valid && !ec
+                                 ? sync->local.Directory(file.parent_path()).lexically_normal().u8string()
+                                 : std::u8string{};
+      OpenTextEntry({.title = "Local export",
+                     .value = std::string(reinterpret_cast<const char*>(path.data()), path.size()),
+                     .help =
+                         "In your reader, select the profile and account subfolder here after login. Files can "
+                         "contain inventory and player names. No web sync token is needed.\n\n"
+                         "Unavailable? Find Settings file in Advanced & Configuration. Check syncpatches = true "
+                         "under [patches] and restart. Check folder permissions and battle_limit under [local_export].",
+                     .commit      = [](std::string_view) { return true; },
+                     .read_only   = true,
+                     .apply_label = "Close"});
+    };
+    catalog.AddAction(sync_page, *info);
+
+    auto picker = export_picker = Keep<ExportFolderSelection>();
+    picker->folder              = Keep<ValueSetting<std::string>>(MakeConfigDefinition<std::string>(
+        "local_export", "folder", "Export folder", "",
+        [] {
+          const auto text = Config::Sync::Get()->local.folder.u8string();
+          return std::string(reinterpret_cast<const char*>(text.data()), text.size());
+        },
+        [](const std::string& path) {
+          auto local   = Config::Sync::Get()->local;
+          local.folder = File::FromUtf8(path);
+          return Config::SetLocalExport(std::move(local));
+        },
+        ExportReady, Timing::Live,
+        "Choose a private folder. The default is exports beside the active settings file. Old files stay in place."));
+    auto folder                 = picker->folder;
+    auto choose                 = Keep<ActionSetting>();
+    choose->identity            = folder->id() + ".exact";
+    choose->label               = folder->label();
+    choose->metadata            = &folder->metadata();
+    choose->default_label       = [] { return "exports beside the settings file"; };
+    choose->status              = [folder] { return folder->status_text(); };
+    choose->save_status         = [folder] { return folder->save_status(); };
+    choose->retry               = [folder] { folder->RetrySave(folder->Observe()); };
+    choose->reset               = [picker, folder] {
+      picker->Cancel();
+      folder->Reset(folder->Observe());
+    };
+    choose->prepare_reset = [picker, folder] {
+      auto plan  = PrepareReset(*folder);
+      plan.apply = [picker, apply = plan.apply] {
+        picker->Cancel();
+        return apply();
+      };
+      return plan;
+    };
+    choose->read = [picker, folder](size_t) {
+      const auto state = folder->Observe().state;
+      auto       value = !state.known()         ? std::string("Unavailable")
+                         : state.value->empty() ? std::string("Default · exports")
+                                                : *state.value;
+      if (picker->pending.valid())
+        value = "Choosing a folder...";
+      else if (!picker->error.empty())
+        value = picker->error;
+      return ActionSetting::Presentation{folder->label(), "Choose folder", value,
+                                         state.known() && !picker->pending.valid()};
+    };
+    choose->invoke = [picker](size_t) { picker->Choose(); };
+    catalog.AddAction(sync_page, *choose);
+    auto reset      = Keep<ActionSetting>();
+    reset->identity = "community_mod.sync.default_folder";
+    reset->label    = "Default export folder";
+    reset->read     = [folder, picker](size_t) {
+      const auto state = folder->Observe().state;
+      return ActionSetting::Presentation{"Default export folder", "Use default", "exports beside the settings file",
+                                         state.known() && (!state.value->empty() || picker->pending.valid())};
+    };
+    reset->invoke = [choose](size_t) { choose->reset(); };
+    catalog.AddAction(sync_page, *reset);
+
+    const auto toggle = [&](const char* key, const char* label, bool LocalExport::* field, Available ready,
+                            const char* help) {
+      auto definition = MakeConfigDefinition<bool>(
+          "local_export", key, label, LocalExport{}.*field, [field] { return Config::Sync::Get()->local.*field; },
+          [field](bool on) {
+            auto local   = Config::Sync::Get()->local;
+            local.*field = on;
+            return Config::SetLocalExport(std::move(local));
+          },
+          ready, Timing::Live, help);
+      catalog.AddBoolean(sync_page, *Keep<BooleanSetting>(std::move(definition)));
+    };
+    toggle("account", "Export account progress", &LocalExport::account, ExportReady,
+           "Update account.json as the game reports changes after login. Includes inventory and progress.");
+    toggle("battlelogs", "Save battle journals", &LocalExport::battlelogs, BattleExportReady,
+           "Download recent and new battle journals into battles. Journals can identify other players. "
+           "Older files above the limit are deleted while this is on.");
+    // Keep the preference editable during a page reset. The writer requires both opt-ins.
+    toggle("chests", "Include observed chests", &LocalExport::chests, BattleExportReady,
+           "Only applies while Save battle journals is on. Matching rewards can arrive later.");
+    auto limit = Keep<ValueSetting<int>>(MakeConfigDefinition<int>(
+        "local_export", "battle_limit", "Battle journals per account", LocalExport{}.battle_limit,
+        [] { return Config::Sync::Get()->local.battle_limit; },
+        [](int count) {
+          auto local         = Config::Sync::Get()->local;
+          local.battle_limit = count;
+          return Config::SetLocalExport(std::move(local));
+        },
+        BattleExportReady, Timing::Live,
+        "Back up journals before lowering this limit. Battle export deletes older files above the limit."));
+    numbers.push_back({sync_page, limit.get(), 1, 10000});
+    catalog.AddAction(sync_page, *ExactNumber(limit, 1, 10000));
+  }
 } // namespace
 
 void RegisterConfigSettings(PageCatalog& catalog)
@@ -713,6 +959,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
                                                                   {"search", "Search & Filters"},
                                                                   {"shortcuts", "Shortcuts"},
                                                                   {"streamer", "Streamer Mode"},
+                                                                  {"sync", "Sync"},
                                                                   {"advanced", "Advanced & Configuration"},
                                                                   {"diagnostics", "Diagnostics"}})
     catalog.AddPage(std::string("community_mod.") + id, label, root);
@@ -1416,6 +1663,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
     }
   };
   catalog.AddAction("community_mod.loading", *image_action);
+  RegisterLocalExport(catalog);
   constexpr auto update_more = "community_mod.updates.more";
   catalog.AddPage(update_more, "More options", "community_mod.updates");
   catalog.SetSummary("community_mod.updates", [] { return std::string(mod_updates::InstalledVersion()); });

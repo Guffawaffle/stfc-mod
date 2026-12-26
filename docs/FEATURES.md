@@ -231,8 +231,13 @@ Transitions can reuse the artwork or use a black background with logos.
 
 ## Local export
 
-Use `[local_export]` in your settings TOML to give a local reader access to battle journals and account progress.
-All three export switches default to `false`. They use the existing `syncpatches` hooks and need no web sync target or token.
+Open **Settings → Mod Settings → Sync** on Windows or Mac. Local export starts off and needs no web sync target or token. To keep changes after closing the game, turn on **Save changes to TOML** before choosing your options.
+
+1. Keep **Export folder** at its default, `exports` beside your active settings file, or use **Choose folder** to select a private location. **Use default** restores the original location. **Local export → Details** shows the full path.
+2. Turn on **Export account progress** for `account.json`, **Save battle journals** for the `battles` folder, or both. **Include observed chests** adds matching rewards only while **Save battle journals** is on.
+3. After login, point your reader at the subfolder for your profile and account. **Battle journals per account** starts at 300. Back up any journals you want to keep before lowering the limit.
+
+**Missing or unavailable controls?** Version 2.14.0 has file-only export. Use the TOML keys below if your build has no Sync page. Find your active file under **Mod Settings → Advanced & Configuration → Settings file → Details**. Check `syncpatches = true` under `[patches]` and restart the game after changing it. Check that the folder is writable. Correct an invalid `folder` or `battle_limit` in `[local_export]` before retrying.
 
 | Setting | Files |
 | --- | --- |
@@ -286,8 +291,40 @@ ship or Haven building IDs look identical. In protobuf battle journals,
 
 ## Data sync
 
-Sync selected data to STFC Data, Spock's Club, Next Spock's Club, or custom endpoints.
-Each target has its own options and access token.
+Sync selected data to Next Spock's Club, STFC Data, or a custom endpoint.
+
+If you previously configured the original Spock's Club, it remains a custom destination with its existing settings. Uploads stay enabled if they were on. To switch, pause or remove the old destination and add Next Spock's Club with its own token.
+Each destination has its own categories and access token. **Sync Config** manages web uploads. Local export works independently and needs no token.
+
+### Configure a web destination
+
+1. Sign in to the game account you want to sync. Open **Settings → Mod Settings**, enable **Save changes to TOML**, then open **Sync → Sync Config → Configure**. The row shows the service and whether it is on or paused. With several destinations it shows counts. **On** means uploads are enabled. It does not confirm that a service accepted an upload.
+2. Select a destination and choose **Edit**. The cyan underline shows which tab is open. Switching tabs leaves your choices unchanged. Under **Connection**, check **Enable uploads** to start sending or clear it to pause. In **Progress**, **Activity**, **Economy** and **Advanced**, click a box or its label to change what you share. Each tab shows its own count alongside the destination total in the preview. **Cancel** discards the edit.
+3. **Add destination** starts a separate setup for this account. Select a service or use **Paste URL** for a trusted HTTPS host and simple path. Select **Continue**. Use **Paste token** under **Connection** and clear your clipboard afterward. A token and at least one checked category are required to enable uploads. You can also save a paused destination without a token. Check the service and scope before **Confirm add**.
+4. Use **Remove** on the destination list, then **Keep** or **Remove** on the confirmation. Removing a destination stops future uploads and clears its saved token. Local exports and other destinations stay in place. Requests already sent cannot be recalled.
+5. Check the Sync Config row after saving. An enabled service can receive cached data immediately. Changing or clearing an account token pauses that destination. A locked or unavailable store can prevent sync. Check access and restart. Never share tokens or include them in a screenshot.
+
+**Existing TOML destinations** apply to every account using that settings file. Select the existing service and use **Edit** to change its categories or pause it. **Save to TOML** confirms the shared change. The editor leaves the URL and token in the file. Remove clears the token in that file. When replacing a service, avoid enabling two copies with the same credentials. Versions through 2.14.0 use file-only setup and do not recognize the new pause setting. Earlier versions may also include tokens in generated runtime settings.
+
+**New destinations** belong to the verified in-game account in the current launcher profile and settings location. Windows user protection or macOS Keychain stores these separately. A different account or profile gets its own list. Use the **# number** to distinguish two destinations on the same service. It stays with the destination when the list changes.
+
+If Sync is unavailable, wait for the game account to load and check `syncpatches = true` under `[patches]`. If Sync Config says **Saving unavailable**, also check `runtimeconfighooks = true` in that section. Restart after changing either setting. Find the active file under **Mod Settings → Advanced & Configuration → Settings file → Details**.
+
+### Service defaults and warnings
+
+Select a service to preview its starting categories. A new destination starts paused. Existing selections stay as saved. To replace them, choose **Edit → Connection → Use defaults**, review the preview, then save or cancel. This changes only the category choices. If uploads are on, newly selected data can be sent as soon as you save.
+
+| Service | Starting categories | How they were chosen |
+| --- | --- | --- |
+| [Next Spock's Club](https://next.spocks.club/syncing/) | Buffs, Buildings, Haven, Inventory, Missions, Officers, Research, Resources, Ships, Slots, Tech, Traits | The twelve categories enabled in the Next setup example |
+| [STFC Data](https://stfcdata.de/index.php?page=logbuch) | Buildings, Officers, Research, Ships | The mod starts with the four categories described in the personal logbook. Its [data notice](https://stfcdata.de/?page=datenschutz) describes additional optional data, including journals. |
+| Custom URL | None | Check the service's instructions. Presets match the exact URL, including the path. |
+
+In the preview, **!** means the service's example leaves that category off. **?** means its public documentation does not confirm support. You can keep either selection. These warnings use the guidance bundled with the mod. They cannot tell whether a service will accept an upload. Journals can include other players' names and alliances. Leave them off unless you want to share them.
+
+**Resources includes alliance bank balances** even when Alliance is off. The Alliance checkbox controls league and level. The Next Spock's Club preset includes Resources.
+
+### Data categories
 
 | Category | Data |
 | --- | --- |
@@ -302,8 +339,8 @@ Each target has its own options and access token.
 | Profile | Your own level, XP, Power and Haven unlock. Other players' records are never sent. Off unless a target sets `profile`. |
 
 Failed uploads retry with the latest observed values.
-Target changes apply on reload. Cached categories can send a fresh snapshot then. Newly enabled categories may need the next game response.
-Unacknowledged battle journals can replay after a restart or login. Acknowledgements are remembered per profile and destination.
+TOML destination changes apply on reload. Cached categories can send a fresh snapshot then. Newly enabled categories may need the next game response.
+Unacknowledged battle journals can replay after a restart or login. Acknowledgements are remembered per profile and destination. Removing an account destination clears its saved token. Adding it back with the same number, URL and token can reuse its journal acknowledgements, so previously delivered journals may be skipped.
 Proxy, certificate verification, name-cache, and diagnostic options are in the settings example.
 
 ## Troubleshoot a feature that stops responding
