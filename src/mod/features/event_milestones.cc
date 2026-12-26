@@ -1497,7 +1497,7 @@ bool UpdateDaily(EventModel* event, LocaleTextContext* title_template = nullptr,
   const auto ready   = event->TryDailyClaimable();
   if (!current || !maximum || !key || !claimed || !ready)
     return false;
-  const auto standing = event_follow::TaskStanding(current.value, maximum.value);
+  const auto standing = event_follow::DailyStanding(current.value, maximum.value);
   if (!standing || (known && (found->daily_event != key.value || found->row.total != standing->total)))
     return false;
   if (unbound) {
@@ -2756,8 +2756,8 @@ std::string_view ShowTaskTooltip(EventModel* task, const event_follow::HudRow& r
   const auto maximum = task->TryMaxValue();
   if (!value || !maximum)
     return "progress";
-  const auto standing = event_follow::TaskStanding(value.value, maximum.value);
-  if (!standing || standing->total != row.total)
+  const auto standing = row.TaskTooltipStanding(value.value, maximum.value);
+  if (!standing)
     return "progress";
   const auto show = row.IsDaily() ? event_tooltip::ShowDaily : event_tooltip::ShowAllianceTask;
   return show(task, standing->reached, standing->total).reason;
@@ -3564,7 +3564,7 @@ void ObserveDailyRequest(ServerManagedReference* data)
     const auto target = event->TryMaxValue();
     if (!start || !key || !value || !target)
       return;
-    const auto standing = event_follow::TaskStanding(value.value, target.value);
+    const auto standing = event_follow::DailyStanding(value.value, target.value);
     if (standing)
       event_follow::BeginDaily(tracker.events, event_follow::DailyKey(event->ConfigId()), start.value.Ticks(),
                                key.value, *standing, EventClock::now());
