@@ -5,10 +5,12 @@
 
 #include <unity/input.h>
 
+#include <algorithm>
 #include <cmath>
 #include <format>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace event_tooltip
 {
@@ -123,13 +125,8 @@ inline Result ShowAllianceTask(EventModel* task, int32_t current, int32_t maximu
                   locale->Get<"ShortDescriptionLocale", LocaleTextContext*>());
 }
 
-inline Result Show(const std::string& config, int64_t start, int64_t end, int64_t details_id)
+inline Result ShowObjectives(event_tracker_cache::Cache& cache, EventModel* event)
 {
-  auto  cache = event_tracker_cache::Existing();
-  auto* event = cache.FindRound(config, start, end, details_id, event_tracker_cache::Lookup::Scoring);
-  if (!event)
-    return {"round"};
-
   // Resolve Count and Item on the live generic list, rather than on System.Object.
   il2cpp::Object* list = event->Get<"ScoringObjectives", ServerManagedReference*>();
   if (!list || !list->Is<event_list::ManagedList>())
@@ -179,5 +176,57 @@ inline Result Show(const std::string& config, int64_t start, int64_t end, int64_
   }
 
   return Display(header, first, body, count.value);
+}
+
+inline Result Show(const std::string& config, int64_t start, int64_t end, int64_t details_id)
+{
+  auto  cache = event_tracker_cache::Existing();
+  auto* event = cache.FindRound(config, start, end, details_id, event_tracker_cache::Lookup::Scoring);
+  return event ? ShowObjectives(cache, event) : Result{"round"};
+}
+
+// META parents can have no scoring list. A GOAL is a group of objectives, each with
+// its own ConfigId. Keep the descriptions scoped to that day and category.
+inline Result ShowMeta(event_tracker_cache::Cache& cache, EventModel* parent, const std::vector<EventModel*>& goals,
+                       const std::string& title, const std::string& progress)
+{
+  if (goals.empty()) {
+    const auto result = ShowObjectives(cache, parent);
+    if (result.reason == "requested" || result.reason == "busy")
+      return result;
+  }
+  auto* locale = cache.TournamentLocale();
+  auto* header = locale ? locale->Get<"EventObjectivesTooltipTitleContext", LocaleTextContext*>() : nullptr;
+  if (!header || header->Identifier().empty())
+    return {"settings"};
+  auto*       meta = event_tracker_cache::MetaSettings();
+  std::string body = title;
+  if (!progress.empty())
+    body += "\n" + progress;
+  std::vector<std::string> seen;
+  const auto               describe = [&](EventModel* model) {
+    auto* id = model->Get<"ConfigId", Il2CppString*>();
+    if (!id)
+      return;
+    const auto add = [&](LocaleTextContext* text) {
+      auto line = EventTrackerText(EventLocaleForConfig(text, id), id);
+      if (line.empty() || line == title || std::ranges::find(seen, line) != seen.end())
+        return false;
+      body += "\n\n" + line;
+      seen.push_back(std::move(line));
+      return true;
+    };
+    if (meta)
+      add(meta->Get<"Title", LocaleTextContext*>());
+    if (!meta || !add(meta->Get<"Description", LocaleTextContext*>())) {
+      if (!add(locale->Get<"LongDescriptionLocale", LocaleTextContext*>()))
+        add(locale->Get<"ShortDescriptionLocale", LocaleTextContext*>());
+    }
+  };
+  if (goals.empty())
+    describe(parent);
+  for (auto* goal : goals)
+    describe(goal);
+  return Display(header, header, body, static_cast<int32_t>(goals.size()));
 }
 } // namespace event_tooltip

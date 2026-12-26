@@ -49,6 +49,23 @@ inline std::optional<Pick> Parse(std::string_view id)
   return Pick{section, std::string(id)};
 }
 
+// Day changes replace the section tabs. Ask for each change once, then wait for the
+// objective list to confirm it. Never keep forcing a tab after the player has navigated away.
+struct TabNavigation {
+  enum class Step { Day, Section, Wait, Done, Cancel };
+  Section wanted;
+  bool    sent_day = false, sent_section = false;
+
+  Step Next(Section visible, bool confirmed) const
+  {
+    if (visible.day != wanted.day)
+      return sent_section ? Step::Cancel : sent_day ? Step::Wait : Step::Day;
+    if (visible.number != wanted.number)
+      return sent_section ? Step::Wait : Step::Section;
+    return confirmed ? Step::Done : Step::Wait;
+  }
+};
+
 inline bool IsMetaUpdate(event_follow::Track track)
 { return track == event_follow::Track::Meta || track == event_follow::Track::Objective; }
 

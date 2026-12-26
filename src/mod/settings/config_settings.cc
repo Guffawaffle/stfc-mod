@@ -1098,8 +1098,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Follow tasks for future runs. Open the tab if a pick is missing. "
        "In Boldly Go Events, follow the event or a category on an unlocked day. Each pip marks one step. "
        "Alt-click a row (Option-click on Mac) to open an active milestone event, solo or alliance leaderboard, "
-       "Season Pass task or Daily Goal. "
-       "Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description. "
+       "Season Pass task, Daily Goal or Boldly Go event. A GOAL row opens its day and category. "
+       "Ctrl-click (Command-click on Mac) to see scoring or the objective description. "
        "Clear Bulk keeps manual picks. Clear All forgets every saved follow.");
   static constexpr auto tracker_off = []() -> std::string_view {
     return Config::Get().ui.show_event_tracker ? "" : "HUD tracker off";

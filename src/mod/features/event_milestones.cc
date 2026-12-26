@@ -715,12 +715,13 @@ struct TrackerClaim {
 };
 
 // A section change can recycle every widget. Carry only the clicked row's values across frames.
-struct DailyNavigation {
-  event_follow::HudRow     row;
-  std::optional<SectionID> origin;
-  EventClock::time_point   expires;
-  EventClock::time_point   next_check{};
-  bool                     entered = false;
+struct RowNavigation {
+  event_follow::HudRow                     row;
+  std::optional<SectionID>                 origin;
+  EventClock::time_point                   expires;
+  EventClock::time_point                   next_check{};
+  bool                                     entered = false;
+  std::optional<event_meta::TabNavigation> tabs{};
 };
 
 event_follow::MapFilter TrackerFilter(const Config::Ui& ui)
@@ -742,7 +743,7 @@ struct EventTracker {
   event_follow::MapView            map;
   event_follow::TimerLog           timers;
   event_tracker::Hud               hud;
-  std::optional<DailyNavigation>   daily_navigation;
+  std::optional<RowNavigation>     navigation;
   UiScaleContext                   foreground{};
   EventClock::time_point           next_foreground{};
   bool                             showing            = false;
@@ -2987,8 +2988,8 @@ std::string_view DailyShortcut(const event_follow::HudRow& row, event_follow::Ro
   auto* sections = Hub::Sections();
   if (!sections || action != event_follow::RowAction::Open)
     return "section";
-  auto& pending = event_tracker_state.daily_navigation;
-  pending       = DailyNavigation{row, sections->CurrentSection(), EventClock::now() + std::chrono::seconds(5)};
+  auto& pending = event_tracker_state.navigation;
+  pending       = RowNavigation{row, sections->CurrentSection(), EventClock::now() + std::chrono::seconds(5)};
   if (!sections->TriggerSectionChange(SectionID::Missions_DailyGoals, nullptr, false, false, true)) {
     pending.reset();
     return "unavailable";
@@ -2996,7 +2997,7 @@ std::string_view DailyShortcut(const event_follow::HudRow& row, event_follow::Ro
   return "requested";
 }
 
-std::string_view ScrollToDaily(DailyNavigation& request)
+std::string_view AwaitDestination(RowNavigation& request, SectionID target)
 {
   const auto now = EventClock::now();
   if (now >= request.expires)
@@ -3013,7 +3014,7 @@ std::string_view ScrollToDaily(DailyNavigation& request)
     return request.entered ? "left" : "pending";
   }
   const auto section = sections->CurrentSection();
-  if (section != SectionID::Missions_DailyGoals)
+  if (section != target)
     return !request.entered && section == request.origin ? "pending" : "left";
   request.entered = true;
   if (now < request.next_check)
@@ -3021,6 +3022,131 @@ std::string_view ScrollToDaily(DailyNavigation& request)
   request.next_check = now + std::chrono::milliseconds(100);
   if (!event_tracker_loading::Clear())
     return "pending";
+
+  return "ready";
+}
+
+// The tracker stores a category key, not a native event. Resolve the parent against the displayed
+// round, then use its own unlocked objectives. Do not guess a tournament ID from a category number.
+std::string_view MetaShortcut(const event_follow::HudRow& row, event_follow::RowAction action)
+{
+  using namespace event_tracker_cache;
+  auto&      pending = event_tracker_state.navigation;
+  const auto pick    = event_meta::Parse(row.id);
+  if ((row.type == "GOAL") != pick.has_value() || !row.Supports(action, EventClock::now()))
+    return "key";
+  auto  cache  = Existing();
+  auto* parent = cache.FindRound(pick ? pick->parent : row.id, row.start, row.end, row.details_id, Lookup::Scoring);
+  if (!parent || event_follow::EventTrack(event_list::Category(parent)) != event_follow::Track::Meta)
+    return "round";
+  auto*      group    = cache.MetaEvent(parent);
+  auto*      schedule = parent->Schedule();
+  const auto joined   = schedule ? schedule->TryJoined() : il2cpp::CallResult<bool>{};
+  const auto now      = hyperthermic_decay_binding::TryServerTicks();
+  const auto id       = parent->TryEventId();
+  if (!group || !joined || !joined.value || !now || now.value < row.start || now.value >= row.end || !id || !id.value)
+    return "inactive";
+  std::vector<EventModel*> goals;
+  if (pick) {
+    const auto unlocked = group->TryCall<"get_UnlockedDays", int32_t()>();
+    auto*      list     = group->Get<"Objectives", TournamentGroup::Events*>();
+    if (!unlocked || !event_follow::AvailableObjective(pick->section.day, unlocked.value) || !list)
+      return "locked";
+    const auto count = list->Count();
+    for (int32_t i = 0; i < count; ++i) {
+      auto* item = (*list)[i];
+      auto* goal = item ? item->As<EventModel>() : nullptr;
+      if (ObjectiveSection(goal) == pick->section)
+        goals.push_back(goal);
+    }
+    if (goals.empty() || !std::cmp_equal(goals.size(), row.total))
+      return "objectives";
+  }
+  if (action == event_follow::RowAction::Scoring)
+    return event_tooltip::ShowMeta(cache, parent, goals, row.title, row.progress).reason;
+
+  auto*      sections = Hub::Sections();
+  const auto changing = sections ? sections->TryIsSectionChangeInProgress() : il2cpp::CallResult<bool>{};
+  if (!changing || changing.value)
+    return "busy";
+  if (cache.FindById(id.value) != parent)
+    return "round";
+  const auto origin = sections->CurrentSection();
+  // TournamentManager.GoToTournamentDetails dispatches MetaEventCategory to its own screen.
+  if (!cache.OpenDetails(id.value))
+    return "unavailable";
+  if (pick) {
+    pending                 = RowNavigation{row, origin, EventClock::now() + std::chrono::seconds(5)};
+    pending->row.details_id = id.value;
+    pending->tabs           = event_meta::TabNavigation{pick->section};
+  }
+  return "requested";
+}
+
+std::string_view SelectMetaCategory(RowNavigation& request)
+{
+  using namespace event_tracker_cache;
+  // The shortcut fires on release. A new press gives control back to the player, even
+  // between the throttled checks while the game is rebuilding its category tabs.
+  if (unity::Input::PointerAvailable() && unity::Input::GetMouseButtonDown(0))
+    return "changed";
+  const auto state = AwaitDestination(request, SectionID::MetaEvent);
+  if (state != "ready")
+    return state;
+  const auto top  = ScreenManager::TryGetTopCanvas(0, true);
+  auto*      root = top && unity::Alive(top.value) ? top.value->gameObject() : nullptr;
+  if (!unity::Alive(root))
+    return "pending";
+  if (!request.tabs)
+    return "key";
+  auto& nav = *request.tabs;
+  for (auto* view : il2cpp::Items(root->GetComponentsInChildren<MetaView>(false))) {
+    auto* list    = unity::Alive(view) && unity::ActiveAndEnabled(view) ? view->Objectives() : nullptr;
+    auto* context = unity::Alive(list) ? list->Context() : nullptr;
+    auto* group   = context ? context->Field<"MetaEvent", MetaEventCategory*>() : nullptr;
+    auto* parent  = group ? group->Get<"EventModel", EventModel*>() : nullptr;
+    if (!parent)
+      continue;
+    const auto& row = request.row;
+    const auto  id  = parent->TryEventId();
+    if (!id || id.value != row.details_id || nav.wanted.Key(parent->ConfigId()) != row.id)
+      return "different event";
+    const auto unlocked = group->TryCall<"get_UnlockedDays", int32_t()>();
+    if (!unlocked || !event_follow::AvailableObjective(nav.wanted.day, unlocked.value))
+      return "locked";
+    const auto day     = context->TryCall<"get_LastDaySelected", int32_t()>();
+    const auto section = context->TryCall<"get_LastSectionSelected", int32_t()>();
+    if (!day || !section || day.value < 1 || section.value < 0)
+      return "pending";
+    using Step          = event_meta::TabNavigation::Step;
+    const auto selected = ActiveMetaSection(list);
+    const auto step     = nav.Next({static_cast<uint32_t>(day.value), static_cast<uint32_t>(section.value)},
+                                   selected && selected->section == nav.wanted);
+    if (step == Step::Done)
+      return "selected";
+    if (step == Step::Cancel)
+      return "changed";
+    if (step == Step::Wait)
+      return "pending";
+    const bool change_day = step == Step::Day;
+    const auto target     = nav.wanted;
+    const auto [bar, index] =
+        view->FindTab(change_day, id.value, static_cast<int32_t>(target.day), static_cast<int32_t>(target.number));
+    if (!bar)
+      return "pending";
+    // A listener can change the view and then throw. Record the attempt before dispatch
+    // and never retry a failed call or touch the navigation reference after it.
+    (change_day ? nav.sent_day : nav.sent_section) = true;
+    return bar->TryCall<"RequestSelect", void(int32_t, bool)>(index, false) ? "pending" : "unavailable";
+  }
+  return "pending";
+}
+
+std::string_view ScrollToDaily(RowNavigation& request)
+{
+  const auto state = AwaitDestination(request, SectionID::Missions_DailyGoals);
+  if (state != "ready")
+    return state;
 
   MissionDailyWidget* witness = nullptr;
   for (auto& box : follow_boxes) {
@@ -3207,11 +3333,14 @@ void EventTrackerFrame()
     } else if (tracker.progress.TakeRetry(now))
       RefreshMergedProgress(tracker, 0);
   }
-  if (tracker.daily_navigation) {
-    const auto result = enabled ? ScrollToDaily(*tracker.daily_navigation) : "disabled";
+  if (tracker.navigation) {
+    const bool tabs   = tracker.navigation->tabs.has_value();
+    const auto result = !enabled ? "disabled"
+                        : tabs   ? SelectMetaCategory(*tracker.navigation)
+                                 : ScrollToDaily(*tracker.navigation);
     if (result != "pending") {
-      tracker.daily_navigation.reset();
-      spdlog::info("[EventTracker] daily scroll={}", result);
+      tracker.navigation.reset();
+      spdlog::info("[EventTracker] {}={}", tabs ? "category" : "daily scroll", result);
     }
   }
   const bool auto_task = enabled && Config::Get().ui.event_tracker_alliance_task;
@@ -3288,7 +3417,13 @@ void EventTrackerFrame()
   // A dialog may have appeared since the HUD's last layout pass.
   if (!row || !event_tracker_loading::Clear() || CurrentUiScaleContext().group != UiScaleGroup::Hud)
     return;
-  if (row->type == "AT") {
+  tracker.navigation.reset();
+  if (row->type == "META" || row->type == "GOAL") {
+    const auto clicked = *row;
+    const auto result  = MetaShortcut(clicked, action);
+    spdlog::info("[EventTracker] {} {}={}", clicked.type, action == event_follow::RowAction::Open ? "open" : "tooltip",
+                 result);
+  } else if (row->type == "AT") {
     const auto result = TrackerAllianceTask::Shortcut(*row, action);
     spdlog::info("[EventTracker] AT {}={}", action == event_follow::RowAction::Open ? "open" : "tooltip", result);
   } else if (row->IsDaily()) {
@@ -3320,7 +3455,7 @@ void ResetEventTracker()
   event_tracker_state.section_attempts = {};
   follow_boxes.clear();
   event_tracker_state.hud.Reset();
-  event_tracker_state.daily_navigation.reset();
+  event_tracker_state.navigation.reset();
   event_tracker_state.claims.clear();
   event_tracker_state.events.clear();
   event_tracker_state.timers.Reset();
