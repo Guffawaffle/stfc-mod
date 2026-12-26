@@ -101,6 +101,9 @@ void TestSwitchDuringSave(const Draft& draft)
 }
 void TestFilePause()
 {
+  const auto scope = Identity(Verified());
+  Require(std::filesystem::equivalent(scope.path.parent_path(),
+                                      std::filesystem::absolute(File::Path(File::Config())).parent_path()));
   Require(Follow());
   auto draft = Open();
   Require(draft && draft->files.size() == 1);

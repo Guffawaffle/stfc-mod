@@ -115,9 +115,9 @@ namespace
       records[instance.id()] = AwayAssignment(instance);
     });
   }
-  void ProcessBattleHeaders(const Input& input)
+  template <bool required> void ProcessBattleHeaders(const Input& input)
   {
-    const auto response = Parse<pb::BattleResultHeadersResponse>(input, "battle headers");
+    const auto response = Parse<pb::BattleResultHeadersResponse>(input, "battle headers", required);
     if (!response)
       return;
     std::vector<uint64_t> ids;
@@ -553,10 +553,10 @@ namespace
   // The game's JSON response mixes categories, one section each.
   void ProcessJson(const Input& input)
   {
+    // Sample the loading flag first. Once it clears, the account settings have been published.
+    const bool observing   = input.generation && loading_account.load() == input.generation;
     const auto config      = Config::Sync::Get();
-    // Keep bounded journal IDs until an account target can request replay. Wanted() still gates all I/O.
-    const bool battle_logs = config->OptionsFor(input.generation).battlelogs || config->local.battlelogs
-                             || (input.generation && loading_account.load() == input.generation);
+    const bool battle_logs = observing || config->OptionsFor(input.generation).battlelogs || config->local.battlelogs;
     const auto result      = json::parse(input.bytes, nullptr, false);
     if (!result.is_object()) {
       SealOrdinarySession(input.generation);
@@ -632,7 +632,7 @@ namespace
   constexpr Route kRoutes[] = {
       {EntityGroup::Kind::AwayAssignmentsList, ProcessAwayAssignments},
       {EntityGroup::Kind::AwayAssignmentsInstance, ProcessAwayAssignment},
-      {EntityGroup::Kind::BattleResultHeaders, ProcessBattleHeaders, &SyncConfig::battlelogs},
+      {EntityGroup::Kind::BattleResultHeaders, ProcessBattleHeaders<true>, &SyncConfig::battlelogs},
       {EntityGroup::Kind::UserProfiles, CachePlayerNames, &SyncConfig::battlelogs},
       {EntityGroup::Kind::AllianceProfiles, CacheAllianceNames, &SyncConfig::battlelogs},
       {EntityGroup::Kind::AllianceDetails, ProcessAllianceLeague, &SyncConfig::alliance},
@@ -1200,6 +1200,9 @@ void ProcessOwnProfile(const Input& input)
   PublishTerritories(input.generation);
 }
 
+void ObserveBattleHeaders(const Input& input)
+{ ProcessBattleHeaders<false>(input); }
+
 // Established routes retain their baseline for targets enabled later. Gate battle acquisition and the new opt-in
 // routes before required input admission: disabled streams must not seal an unrelated active sync generation.
 Processor ProcessorFor(EntityGroup::Kind kind, uint64_t generation)
@@ -1209,9 +1212,12 @@ Processor ProcessorFor(EntityGroup::Kind kind, uint64_t generation)
     return nullptr;
   if (!route->enabled)
     return route->process;
-  const auto config = Config::Sync::Get();
-  if (kind == EntityGroup::Kind::BattleResultHeaders && config->local.battlelogs)
-    return ProcessBattleHeaders;
-  return config->OptionsFor(generation).*route->enabled ? route->process : nullptr;
+  const bool headers   = kind == EntityGroup::Kind::BattleResultHeaders;
+  const bool observing = headers && generation && loading_account.load() == generation;
+  const auto config    = Config::Sync::Get();
+  if (config->OptionsFor(generation).*route->enabled || (headers && config->local.battlelogs))
+    return route->process;
+  // QueueNewBattles retains only a bounded history. Wanted() still gates all journal I/O.
+  return observing ? ObserveBattleHeaders : nullptr;
 }
 } // namespace data_sync

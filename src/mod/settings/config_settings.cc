@@ -824,9 +824,8 @@ namespace
       const auto sync = Config::Sync::Get();
       std::error_code ec;
       const auto      file = std::filesystem::absolute(File::Path(File::Config()), ec);
-      const auto      path = sync->local_folder_valid && !ec
-                                 ? sync->local.Directory(file.parent_path()).lexically_normal().u8string()
-                                 : std::u8string{};
+      const auto      path =
+          sync->local_folder_valid && !ec ? sync->local.Directory(file.parent_path()).u8string() : std::u8string{};
       OpenTextEntry({.title = "Local export",
                      .value = std::string(reinterpret_cast<const char*>(path.data()), path.size()),
                      .help =

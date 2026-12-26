@@ -141,7 +141,6 @@ namespace
   {
     using K = EntityGroup::Kind;
     switch (kind) {
-      case K::BattleResultHeaders:
       case K::TerritoryStaticData:
       case K::TerritoryAllianceSlots:
       case K::TerritoryAllTakeovers:
@@ -256,7 +255,7 @@ namespace
       const bool own_profile = type == EntityGroup::Kind::UserProfiles;
       if (!process && !own_profile)
         return;
-      required              = (process != CachePlayerNames && process != CacheAllianceNames) || own_profile;
+      required              = !BestEffort(process) || own_profile;
       Il2CppString* user_id = nullptr;
       int32_t       level   = 0;
       if (type == EntityGroup::Kind::PlanetaryMapResponse || own_profile) {
@@ -293,7 +292,7 @@ namespace
         return;
       }
       const auto user_units = user_id ? static_cast<size_t>(user_id->length) : 0;
-      required = (process != CachePlayerNames && process != CacheAllianceNames) || (own_profile && user_units);
+      required              = !BestEffort(process) || (own_profile && user_units);
       // A missing local identity deliberately supplies no owner-qualified map.
       if (type == EntityGroup::Kind::PlanetaryMapResponse && !user_units)
         return;

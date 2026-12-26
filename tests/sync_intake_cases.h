@@ -17,11 +17,15 @@ std::shared_ptr<const Config::Sync> Config::Sync::Get()
 { return sync_intake_settings; }
 namespace data_sync
 {
+void      ObserveBattleHeaders(const Input&) {}
 Processor ProcessorFor(EntityGroup::Kind kind, uint64_t generation)
 {
-  if (kind == EntityGroup::Kind::BattleResultHeaders && sync_intake_settings->OptionsFor(generation).battlelogs)
-    return SyncIntakeProcess;
-  if (kind == EntityGroup::Kind::Resources)
+  if (kind == EntityGroup::Kind::BattleResultHeaders) {
+    if (sync_intake_settings->OptionsFor(generation).battlelogs)
+      return SyncIntakeProcess;
+    return generation && loading_account.load() == generation ? ObserveBattleHeaders : nullptr;
+  }
+  if (kind == EntityGroup::Kind::Resources || kind == EntityGroup::Kind::Json)
     return SyncIntakeProcess;
   if (kind == EntityGroup::Kind::AllianceProfiles)
     return CacheAllianceNames;
@@ -385,13 +389,23 @@ void SyncIntakeCases(std::string_view mode)
   group.kind = static_cast<int32_t>(EntityGroup::Kind::BattleResultHeaders);
   startup    = {SessionGeneration()};
   loading_account.store(SessionGeneration());
+  sync_intake_fault = 5;
   registry();
-  Require(startup.held.size() == 1 && !pending_jobs.TryPop(), "single login batch is held while storage loads");
+  Require(OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(),
+          "optional header read failure is harmless");
+  sync_intake_fault = 0;
+  registry();
+  group.kind = static_cast<int32_t>(EntityGroup::Kind::Json);
+  registry();
+  group.kind                               = static_cast<int32_t>(EntityGroup::Kind::BattleResultHeaders);
   sync_intake_settings->options.battlelogs = true;
   ReplayInitial(SessionGeneration());
   {
-    auto queued = pending_jobs.TryPop();
-    Require(queued && queued->value.input.generation == SessionGeneration(), "confirmed opt-in replays early headers");
+    auto first  = pending_jobs.TryPop();
+    auto second = pending_jobs.TryPop();
+    Require(first && first->value.process == ObserveBattleHeaders && second
+                && second->value.process == SyncIntakeProcess && !pending_jobs.TryPop() && startup.held.empty(),
+            "login headers precede JSON deltas and are not replayed after them");
   }
   fresh();
   startup = {SessionGeneration()};
@@ -400,7 +414,7 @@ void SyncIntakeCases(std::string_view mode)
   bytes.length                             = 1;
   bytes.data[0]                            = 1;
   registry();
-  Require(!pending_jobs.TryPop() && startup.held.size() == 1, "previous account cannot require new battle headers");
+  Require(startup.held.empty(), "previous account cannot require new battle headers");
   sync_intake_settings->overlay_generation = 0;
   bytes.data[0]                            = 2;
   registry();
@@ -410,7 +424,7 @@ void SyncIntakeCases(std::string_view mode)
     Require(job && job->value.process == processor && job->value.input.bytes == std::string(1, value),
             "newly enabled observations must be queued in arrival order");
   };
-  expect_byte(SyncIntakeProcess, 1);
+  expect_byte(ObserveBattleHeaders, 1);
   expect_byte(SyncIntakeProcess, 2);
   Require(!pending_jobs.TryPop(), "a file reload cannot repeat held headers");
   bytes.length                             = 0;
@@ -418,7 +432,11 @@ void SyncIntakeCases(std::string_view mode)
   startup                                  = {SessionGeneration()};
   loading_account.store(SessionGeneration());
   registry();
-  fresh();
+  {
+    auto prior = pending_jobs.TryPop();
+    fresh();
+    Require(prior && !OrdinarySessionOpen(prior->value.input.generation), "old observations are stale after a switch");
+  }
   sync_intake_settings->options.battlelogs = true;
   ReplayInitial(SessionGeneration());
   Require(!pending_jobs.TryPop(), "prior owner's batch cannot follow a switch");

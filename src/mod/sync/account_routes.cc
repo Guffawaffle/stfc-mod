@@ -48,6 +48,11 @@ namespace
     auto        g     = state.confirmed_account.load();
     return g && data_sync::OrdinarySessionOpen(g) ? g : 0;
   }
+  // Match the game settings reader. On POSIX a symlink followed by ".." can
+  // address a different directory if the path is simplified before opening it.
+  std::filesystem::path SettingsPath()
+  { return std::filesystem::absolute(File::Path(File::Config())); }
+
   Scope Identity(uint64_t generation)
   {
     auto&       state = data_sync::State();
@@ -60,7 +65,7 @@ namespace
     }
     if (owner.empty())
       return {};
-    const auto file = std::filesystem::absolute(File::Path(File::Config())).lexically_normal();
+    const auto file = SettingsPath();
     const auto path = file.u8string();
     // A file stem or a display name alone cannot establish account identity.
     const auto binding = Binding(File::HasAdmittedProfile(), File::HasCustomNames(), File::Profile(),
@@ -189,7 +194,7 @@ bool Apply(const Draft& draft)
   if (draft.file_change) {
     if (draft.original != draft.rows || draft.files != FileRows(*c.published))
       return false;
-    auto path           = std::filesystem::absolute(File::Path(File::Config())).lexically_normal();
+    auto path           = SettingsPath();
     auto result         = std::make_shared<Config::Sync>();
     auto write = [path, result, snapshot = c.published, change = *draft.file_change, rows = c.saved, g = c.generation] {
       auto original = ReadConfigText(path);

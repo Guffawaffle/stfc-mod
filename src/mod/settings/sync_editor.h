@@ -164,6 +164,13 @@ struct Editor {
       }
     return list.empty() ? "No data selected." : list;
   }
+  std::string WrappedHost() const
+  {
+    if (!Confirming() || !Size() || Guide())
+      return {};
+    auto host = Shared() ? File().name : Host(Account());
+    return host.size() > 25 ? host : std::string{};
+  }
   std::string Preview() const
   {
     auto* guide = Guide();
@@ -181,14 +188,11 @@ struct Editor {
     if (!Size())
       return "Add a service to choose the data it receives. Local export works separately.";
     std::string out = Reference(index) + Name(index);
-    if (!guide && Confirming()) {
-      auto host = Shared() ? File().name : Host(Account());
-      if (host.size() > 25) {
-        out = Reference(index) + "\n";
-        for (size_t n = 0; n < host.size(); n += 24)
-          out += host.substr(n, 24) + "\n";
-        return out;
-      }
+    if (auto host = WrappedHost(); !host.empty()) {
+      out = Reference(index) + "\n";
+      for (size_t n = 0; n < host.size(); n += 24)
+        out += host.substr(n, 24) + "\n";
+      return out;
     }
     out += "\n\n" + std::to_string(SelectedCount(Data())) + " categories selected";
     if (guide && guide->MatchesDefaults(Data()))
@@ -253,6 +257,14 @@ struct Editor {
       return issue;
     if (auto warning = Warning(); !warning.empty())
       return warning;
+    // A long custom host needs the full preview. Use the three-line status
+    // area for the selection instead, keeping the bank disclosure visible.
+    if (page != Page::Remove && !WrappedHost().empty()) {
+      auto list = Selection(Data(), nullptr);
+      if (list.size() > 46)
+        list = Data().resources ? "Includes alliance bank.\nBack to review data." : "Back to review data.";
+      return std::to_string(SelectedCount(Data())) + " categories selected\n" + list;
+    }
     if (page == Page::List)
       return Size() ? "Select a destination to see its settings." : "";
     if (page == Page::Services)

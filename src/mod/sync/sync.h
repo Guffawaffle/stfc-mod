@@ -520,7 +520,9 @@ std::optional<Message> Parse(const Input& input, std::string_view about, bool re
   return std::nullopt;
 }
 
-// records.cc. Null for responses no target wants.
+// records.cc. While the store loads, observe journal IDs in the same FIFO as JSON
+// headers. Interest is still unknown, so a lost observation must not seal the session.
+void      ObserveBattleHeaders(const Input& input);
 Processor ProcessorFor(EntityGroup::Kind kind, uint64_t generation = 0);
 void      ProcessRealtimeSlot(const Input& input);
 void      ProcessStoreOffers(const Input& input);
@@ -558,6 +560,9 @@ void ForgetOldBattleRequests(uint64_t generation);
 void CachePlayerNames(const Input& input);
 void CacheAllianceNames(const Input& input);
 
+inline bool BestEffort(Processor process)
+{ return process == CachePlayerNames || process == CacheAllianceNames || process == ObserveBattleHeaders; }
+
 // The owned worker's dispatch policy is also exercised without threads/game
 // bindings by sync-logic-tests. Optional names never hide a valid own profile.
 inline void ProcessOwnedInput(Processor process, bool own_profile, const Input& input) noexcept
@@ -568,7 +573,7 @@ inline void ProcessOwnedInput(Processor process, bool own_profile, const Input& 
     if (process)
       process(input);
   } catch (...) {
-    if (process != CachePlayerNames && process != CacheAllianceNames)
+    if (!BestEffort(process))
       SealOrdinarySession(input.generation);
   }
   if (own_profile && !input.user_id.empty() && OrdinarySessionOpen(input.generation)) {

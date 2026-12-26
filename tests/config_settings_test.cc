@@ -251,7 +251,8 @@ std::future<std::string> OpenAudioFilePicker()
 
 namespace File
 {
-bool               relative_config = false;
+bool                  relative_config = false;
+std::filesystem::path custom_root;
 const std::string& Config()
 { return config_name; }
 const std::string& DefaultConfig()
@@ -267,6 +268,8 @@ std::filesystem::path Path(std::string_view name, bool)
   ++path_reads;
   if (relative_config)
     return std::filesystem::path(name);
+  if (!custom_root.empty())
+    return custom_root / name;
   return directory.Root() / name;
 }
 void MigrateLegacyFiles() {}
@@ -3056,6 +3059,25 @@ int main()
     const auto paste = []() { return std::string("synthetic-value"); };
     auto&      draft = *editor->sync;
     {
+      sync_settings::Draft custom;
+      auto*                route = custom.Add("https://journals.example.long-domain.test/sync");
+      Check(route != nullptr, "long custom URL");
+      route->target.resources = route->target.battlelogs = true;
+      SyncEditor confirm(custom);
+      confirm.page = Screen::ConfirmAdd;
+      auto shown   = confirm.Preview();
+      std::erase(shown, '\n');
+      Check(shown.contains("journals.example.long-domain.test") && confirm.Guidance().contains("2 categories")
+                && confirm.Guidance().contains("Journals")
+                && confirm.Guidance().contains("Resources (incl. alliance bank)"),
+            "a wrapped host keeps both selections and the bank disclosure");
+      for (auto& field : SyncOptions)
+        route->target.*field.option = true;
+      Check(confirm.Guidance().contains("23 categories") && confirm.Guidance().contains("alliance bank")
+                && confirm.Guidance().contains("Back"),
+            "a long selection retains the bank warning and a way to review the full list");
+    }
+    {
       sync_settings::Draft preview;
       SyncEditor           setup(preview);
       setup.Footer(true);
@@ -3260,7 +3282,29 @@ int main()
         "true\n[sync.targets.'service.one']\nurl='https://next.spocks.club/sync/ingress/"
         "'\ntoken='fake-file-token'\ninventory=true # keep comment\n[local_export]\naccount=true\n";
     reload(file_text);
+#ifndef _WIN32
+    // The reader follows the symlink before "..". Both settings files contain
+    // identical targets, so checking the recipient alone cannot catch a wrong write.
+    const auto real = directory.Root() / "real";
+    const auto link = directory.Root() / "linked";
+    std::filesystem::create_directories(real / "child");
+    std::filesystem::create_directory_symlink(real / "child", link);
+    std::ofstream(real / config_name) << file_text;
+    File::custom_root = link / "..";
+    for (auto* row : page->Controls<ActionSetting>())
+      if (row->id() == "community_mod.sync.info")
+        row->invoke(0);
+    Check(editor && File::FromUtf8(editor->value) == File::custom_root / "exports",
+          "local export details preserve symlink traversal");
+    CloseTextEntry();
+#endif
     sync_settings::TestFilePause();
+#ifndef _WIN32
+    File::custom_root.clear();
+    Check(ReadConfigText(directory.Root() / config_name) == file_text
+              && Config::Sync::ReadDestinations(toml::parse(ReadConfigText(real / config_name))).paused.size() == 1,
+          "pause updates only the file read through the symlink");
+#endif
     reload(file_text);
     Check(sync_settings::Follow(), "reload of a shared destination refreshes the current account");
     Check(web->Read(0).value == "Next Spock's Club · On · TOML" && page->summary() == "Local and web",

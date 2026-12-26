@@ -37,6 +37,7 @@ namespace
 {
 using namespace data_sync;
 RecordStore       store;
+HeaderList        observed_headers;
 InputHealth       input_health;
 bool              throw_optional_names = false;
 auto              settings             = std::make_shared<Config::Sync>();
@@ -1916,6 +1917,37 @@ void AckedReplayTrigger()
   adopting.AdoptAcked({});
   Check(adopting.TakeBattleReplay(), "adopting a record with battle logs on asks");
 }
+void MixedLoginHeaders()
+{
+  const auto generation        = store.Generation();
+  settings->options.battlelogs = false;
+  loading_account.store(generation);
+  game::BattleResultHeadersResponse older;
+  for (int id = int(kRecentBattles); id > 0; --id)
+    older.add_headers()->set_id(id);
+  const auto headers = ProcessorFor(EntityGroup::Kind::BattleResultHeaders, generation);
+  const auto delta   = ProcessorFor(EntityGroup::Kind::Json, generation);
+  Check(headers && delta && BestEffort(headers), "early headers are optional FIFO observations");
+  ProcessOwnedInput(headers, false, {generation, "\x80"});
+  Check(OrdinarySessionOpen(generation), "malformed optional headers cannot seal unrelated streams");
+  ProcessOwnedInput(headers, false, {generation, older.SerializeAsString()});
+  ProcessOwnedInput(delta, false, {generation, R"({"battle_result_headers":[{"id":301}]})"});
+
+  // The web-only target adopts its acknowledgements after both jobs have run.
+  settings->options.battlelogs = true;
+  loading_account.store(0);
+  auto target = Target();
+  target.AdoptAcked({});
+  Check(target.TakeBattleReplay() && observed_headers.generation == generation
+            && observed_headers.ids.size() == kRecentBattles && observed_headers.ids.front() == 301
+            && observed_headers.ids.back() == 2,
+        "newer JSON headers survive a full protobuf batch before adoption");
+
+  const auto enabled = ProcessorFor(EntityGroup::Kind::BattleResultHeaders, generation);
+  Check(enabled && !BestEffort(enabled), "enabled journal intake is still required");
+  ProcessOwnedInput(enabled, false, {generation, "\x80"});
+  Check(!OrdinarySessionOpen(generation), "required header parse failures still seal input");
+}
 void HeaderListMerge()
 {
   HeaderList list;
@@ -2039,7 +2071,8 @@ void Publish(Stream stream, RecordSet records, uint64_t generation, Update mode)
 }
 std::shared_ptr<const json> LoadRecord(Stream stream, const json& key, uint64_t generation)
 { return OrdinarySessionOpen(generation) ? store.Find(stream, key) : nullptr; }
-void QueueNewBattles(const std::vector<uint64_t>&, uint64_t) {}
+void QueueNewBattles(const std::vector<uint64_t>& ids, uint64_t generation)
+{ MergeHeaderList(observed_headers, generation, ids); }
 void ObserveChest(uint64_t, int64_t, std::string) {}
 void CachePlayerNames(const Input&)
 {
@@ -2184,6 +2217,7 @@ int main()
   run("acknowledged battle bound", AckedBound);
   run("acknowledged battle file", AckedFile);
   run("battle replay trigger", AckedReplayTrigger);
+  run("mixed login headers", MixedLoginHeaders);
   run("battle header merge", HeaderListMerge);
   run("ordinary processing loss", ProcessingLossAndDeliberateFilters);
   run("restart does not infer ACK", RestartDoesNotInferAcknowledgement);
