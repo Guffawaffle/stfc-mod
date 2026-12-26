@@ -50,6 +50,18 @@ std::function<void()> screen_actions_section_callback, screen_actions_direction_
 std::function<void()> screen_actions_navigation_callback;
 std::function<void(ScreenActionsController*)> screen_actions_active_callback;
 
+Il2CppObject        screen_actions_shortcuts{};
+std::vector<Action> screen_actions_handlers;
+Il2CppObject*       ScreenActionsShortcuts(const MethodInfo*)
+{ return &screen_actions_shortcuts; }
+template <Action Shortcut>
+void ScreenActionsHandle(Il2CppObject* self, unity::InputActionCallbackContext context, const MethodInfo*)
+{
+  Require(self == &screen_actions_shortcuts && !context.state && context.action_index == 0,
+          "the native shortcut runs on the current manager with an empty callback context");
+  screen_actions_handlers.push_back(Shortcut);
+}
+
 Il2CppObject* ScreenActionsSections(const MethodInfo*)
 { return screen_actions_current_sections; }
 SectionID ScreenActionsSection(Il2CppObject*, const MethodInfo*)
@@ -448,8 +460,6 @@ void ScreenActionsNativeCases(std::string_view mode, void (*extra_case)() = null
                                                    {Action::kShowExoComp, SectionID::Consumables},
                                                    {Action::kShowDaily, SectionID::Missions_DailyGoals},
                                                    {Action::kShowGifts, SectionID::Shop_List},
-                                                   {Action::kShowAlliance, SectionID::Alliance_Main},
-                                                   {Action::kShowAllianceHelp, SectionID::Alliance_Help},
                                                    {Action::kShowAllianceArmada, SectionID::Alliance_Armadas},
                                                    {Action::kShowSettings, SectionID::GameSettings}};
     for (const auto [shortcut, expected] : routes) {
@@ -457,6 +467,25 @@ void ScreenActionsNativeCases(std::string_view mode, void (*extra_case)() = null
       const auto before = screen_actions_navigations;
       Require(ScreenShortcuts() && screen_actions_destination == expected && screen_actions_navigations == before + 1,
               "actual screen shortcut table retains its exact native section destination and one-action dispatch");
+    }
+    auto& manager  = Define("Digit.Prime.GameInput", "ShortcutsManager", IL2CPP_TYPE_CLASS, &object_class);
+    auto& instance = AddMethod(manager, "get_Instance", reinterpret_cast<void*>(&ScreenActionsShortcuts), T(manager),
+                               {}, METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
+    AddProperty(manager, "Instance", &instance);
+    screen_actions_shortcuts.klass = &manager.klass;
+    auto& callback = Define("UnityEngine.InputSystem", "CallbackContext", IL2CPP_TYPE_VALUETYPE, nullptr,
+                            sizeof(unity::InputActionCallbackContext));
+    AddMethod(manager, "OnAllianceAction", reinterpret_cast<void*>(&ScreenActionsHandle<Action::kShowAlliance>),
+              T(void_class), {T(callback)});
+    AddMethod(manager, "OnHelpAllianceAction", reinterpret_cast<void*>(&ScreenActionsHandle<Action::kShowAllianceHelp>),
+              T(void_class), {T(callback)});
+    for (const auto shortcut : {Action::kShowAlliance, Action::kShowAllianceHelp}) {
+      fleet_native_keys = {shortcut};
+      screen_actions_handlers.clear();
+      const auto before = screen_actions_navigations;
+      Require(ScreenShortcuts() && screen_actions_handlers == std::vector<Action>{shortcut}
+                  && screen_actions_navigations == before,
+              "each alliance shortcut calls its native handler exactly once without a direct section change");
     }
     fleet_native_keys = {Action::kShowResearch, Action::kShowInventory};
     Require(ScreenShortcuts() && screen_actions_destination == SectionID::InventoryList,
