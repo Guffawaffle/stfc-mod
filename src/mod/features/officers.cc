@@ -743,6 +743,17 @@ constexpr float kFleetTechGap = 0.6f;
 // The space between the bridge tiles and the below decks row, in bridge tiles; the captain's marker hangs into it.
 constexpr float kFleetRowGap = 0.2f;
 
+// Swap Ship shares the ship screen and its canvas. Its buttons replace the action bar while
+// its tile decorations can overlap the bridge. Neither is evidence for a new crew layout.
+bool FleetBelowDeckDetailsReady()
+{
+  auto* sections = Hub::Sections();
+  if (!sections || sections->CurrentSection() != SectionID::ShipManagement_Details)
+    return false;
+  const auto changing = sections->TryIsSectionChangeInProgress();
+  return changing && !changing.value;
+}
+
 // The ship screen's bridge officer tiles are centred over its action buttons and moved up, with a row of every below
 // decks seat in the space they leave; the tech slots move up too and sit apart to the right. The row is a child of
 // the officers widget, so it moves, shows and hides with it. The widget is held weakly; the row strongly.
@@ -793,7 +804,7 @@ struct FleetBelowDeckRow {
     if (now < next_check)
       return false;
     next_check = now + std::chrono::milliseconds(250);
-    if (!unity::ActiveAndEnabled(Widget()))
+    if (!unity::ActiveAndEnabled(Widget()) || !FleetBelowDeckDetailsReady())
       return false;
     ShipOfficerLayout::ActionVisibility visibility;
     for (const auto& action : actions) {
@@ -979,7 +990,7 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
   const auto active = unity::TryActiveAndEnabled(screen);
   if (!active)
     return row.layout.RetryMissing() ? nullptr : "the ship screen state could not be read";
-  if (!active.value) {
+  if (!active.value || !FleetBelowDeckDetailsReady()) {
     row.layout.WaitForScreen();
     return nullptr;
   }
@@ -1128,10 +1139,13 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
     if (corners.second.x - corners.first.x <= 1
         || std::ranges::any_of(buttons, [&](auto* button) { return FleetBelowDeckInside(rect, button); }))
       continue;
-    if (bridge.Holds(corners, margin_x, margin_y))
-      group.push_back({rect, {bridge_x, up}});
-    else if (!tech.Empty() && tech.Holds(corners, margin_x, margin_y))
-      group.push_back({rect, {tech_x, up}});
+    const bool on_bridge = bridge.Holds(corners, margin_x, margin_y);
+    if (!on_bridge && (tech.Empty() || !tech.Holds(corners, margin_x, margin_y)))
+      continue;
+    // A tile may still be visible as Details returns. Leave the entire selection hierarchy in place.
+    if (rect->FindInParents<ShipSelectionViewController>())
+      continue;
+    group.push_back({rect, {on_bridge ? bridge_x : tech_x, up}});
   }
   row.moved.clear();
   size_t extra = 0;
