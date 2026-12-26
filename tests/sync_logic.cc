@@ -2076,8 +2076,8 @@ int main()
           keys += std::string(option.key) + " ";
       return keys;
     };
-    Check(defaults_for("https://spocks.club/sync/ingress/") == "buildings officers research resources ",
-          "classic Spock's example");
+    Check(!GuideFor("https://spocks.club/sync/ingress/") && defaults_for("https://spocks.club/sync/ingress/").empty(),
+          "the retired endpoint is a custom URL without preset defaults");
     Check(defaults_for("https://next.spocks.club/sync/ingress/")
               == "buffs buildings haven inventory missions officers research resources ships slots tech traits ",
           "Next Spock's example");

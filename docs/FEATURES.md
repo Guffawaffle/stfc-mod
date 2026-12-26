@@ -291,7 +291,9 @@ ship or Haven building IDs look identical. In protobuf battle journals,
 
 ## Data sync
 
-Sync selected data to STFC Data, Spock's Club, Next Spock's Club, or custom endpoints.
+Sync selected data to Next Spock's Club, STFC Data, or a custom endpoint.
+
+If you previously configured the original Spock's Club, it remains a custom destination with its existing settings. Uploads stay enabled if they were on. To switch, pause or remove the old destination and add Next Spock's Club with its own token.
 Each destination has its own categories and access token. **Sync Config** manages web uploads. Local export works independently and needs no token.
 
 ### Configure a web destination
@@ -314,14 +316,13 @@ Select a service to preview its starting categories. A new destination starts pa
 
 | Service | Starting categories | How they were chosen |
 | --- | --- | --- |
-| [Spock's Club](https://spocks.club/syncing/) | Buildings, Officers, Research, Resources | The four categories enabled in its Community Mod setup example |
 | [Next Spock's Club](https://next.spocks.club/syncing/) | Buffs, Buildings, Haven, Inventory, Missions, Officers, Research, Resources, Ships, Slots, Tech, Traits | The twelve categories enabled in the Next setup example |
 | [STFC Data](https://stfcdata.de/index.php?page=logbuch) | Buildings, Officers, Research, Ships | The mod starts with the four categories described in the personal logbook. Its [data notice](https://stfcdata.de/?page=datenschutz) describes additional optional data, including journals. |
 | Custom URL | None | Check the service's instructions. Presets match the exact URL, including the path. |
 
 In the preview, **!** means the service's example leaves that category off. **?** means its public documentation does not confirm support. You can keep either selection. These warnings use the guidance bundled with the mod. They cannot tell whether a service will accept an upload. Journals can include other players' names and alliances. Leave them off unless you want to share them.
 
-**Resources includes alliance bank balances** even when Alliance is off. The Alliance checkbox controls league and level. Both Spock's Club presets include Resources.
+**Resources includes alliance bank balances** even when Alliance is off. The Alliance checkbox controls league and level. The Next Spock's Club preset includes Resources.
 
 ### Data categories
 

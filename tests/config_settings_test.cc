@@ -3023,6 +3023,14 @@ int main()
       Check(Config::Reload(), "load local export fixture");
     };
     reload("[sync]\nresolver_cache_ttl = 413\n[local_export]\n");
+    {
+      const auto vars    = toml::parse(ReadConfigText(directory.Root() / vars_name));
+      const auto targets = vars["sync"]["targets"].as_table();
+      Check(targets && targets->size() == 2
+                && (*targets)["stfcdata"]["url"] == "https://sync.stfcdata.de"
+                && (*targets)["nextspocksclub"]["url"] == "https://next.spocks.club/sync/ingress/",
+            "generated Sync examples match the two supported destinations");
+    }
     preview_available  = true;
     File::relative_config = true;
     for (auto* row : page->Controls<ActionSetting>())
@@ -3050,12 +3058,16 @@ int main()
       sync_settings::Draft preview;
       SyncEditor           setup(preview);
       setup.Footer(true);
+      Check(setup.Control(0).label == "STFC Data" && setup.Control(1).label == "Next Spock's Club"
+                && setup.Control(2).label == "Paste URL" && setup.Control(3).label.empty(),
+            "the picker offers only the two supported presets and custom URLs");
       setup.Click(0, paste);
-      Check(setup.Preview().contains("4 default categories")
-                && setup.Preview().contains("Resources (incl. alliance bank)") && !setup.Preview().contains("Ships"),
-            "classic default preview");
-      setup.Click(2, paste);
+      Check(setup.Preview().contains("4 default categories") && setup.Preview().contains("Ships")
+                && !setup.Preview().contains("Resources"),
+            "STFC Data default preview");
+      setup.Click(1, paste);
       Check(preview.rows.empty() && setup.Preview().contains("12 default categories")
+                && setup.Preview().contains("Resources (incl. alliance bank)")
                 && setup.Preview().contains("Ships") && !setup.Preview().contains("Journals"),
             "switching presets only changes the preview");
       setup.Footer(true);
@@ -3082,14 +3094,14 @@ int main()
                 && !setup.Data().diagnostics && sync_settings::SelectedCount(setup.Data()) == 12,
             "Use defaults restores only categories, including clearing diagnostics");
       setup.Footer(false);
-      setup.Click(1, paste);
+      setup.Click(0, paste);
       setup.Footer(true);
       setup.Click(SyncEditor::groups_begin + 1, paste);
       setup.Click(SyncEditor::choices, paste);
       Check(setup.Data().battlelogs && setup.Warning().empty() && sync_settings::SelectedCount(setup.Data()) == 5,
             "journals are documented but opt-in on STFC Data");
       setup.Footer(false);
-      setup.Click(sync_settings::services.size(), [] { return std::string("https://spocks.club/another/path"); });
+      setup.Click(sync_settings::services.size(), [] { return std::string("https://next.spocks.club/another/path"); });
       setup.Footer(true);
       Check(!setup.Guide() && setup.Control(SyncEditor::defaults).label.empty() && !setup.On()
                 && sync_settings::SelectedCount(setup.Data()) == 0 && setup.Guidance().contains("service"),
@@ -3115,7 +3127,7 @@ int main()
       Check(panel.Control(SyncEditor::connection).label.empty() && panel.SectionCount().empty(),
             "the destination list has no section navigation");
       panel.Footer(true);
-      panel.Click(2, paste);
+      panel.Click(1, paste);
       panel.Footer(true);
       Check(panel.Control(SyncEditor::connection).selected && panel.SectionCount().empty(),
             "Connection opens without a category count");
@@ -3255,7 +3267,7 @@ int main()
     web->invoke(0);
     auto&                file_draft = *editor->sync;
     sync_settings::Draft copied;
-    auto*                duplicate = copied.Add(sync_settings::services[2].url);
+    auto*                duplicate = copied.Add("https://next.spocks.club/sync/ingress/");
     Check(duplicate && copied.SetToken(0, "fake-file-token")
               && sync_settings::MatchesFile(*Config::Sync::Get(), *duplicate),
           "a file destination cannot be accidentally enabled twice");
@@ -3382,12 +3394,17 @@ int main()
                                "example.test/upload'\ntoken='other-placeholder'\n";
     const auto both              = Config::Sync::ReadDestinations(toml::parse(legacy));
     auto       rows              = sync_settings::FileRows(both);
+    Check(!rows.at(0).guide && rows.at(0).name == "spocks.club" && !rows.at(0).paused,
+          "a saved classic destination remains editable without preset guidance");
     auto       legacy_edit       = sync_settings::FileChange{0, rows.at(0), false};
     legacy_edit.row.data.profile = false;
     const auto after =
         Config::Sync::ReadDestinations(toml::parse(sync_settings::PrepareFileEdit(legacy, both, legacy_edit)));
     Check(!after.targets.at("default").profile && after.targets.at("other").profile,
           "legacy changes do not change other defaults");
+    Check(after.targets.at("default").url == "https://spocks.club/sync/ingress/"
+              && after.targets.at("default").token == "legacy-placeholder",
+          "editing a classic destination never redirects its token to Next");
     {
       const std::string target = "[sync.targets.fixed]\nurl='https://service.invalid'\ntoken='fixture'\n"
                                  "proxy=''\nverify_ssl=true\nresources=true\n";

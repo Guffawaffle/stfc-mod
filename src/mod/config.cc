@@ -496,7 +496,6 @@ void ReadSyncTargets(Reader& reader, Config::Sync& sync, const SyncConfig& defau
                toml::table{
                    {"stfcdata", toml::table{{"token", ""}, {"url", "https://sync.stfcdata.de"}}},
                    {"nextspocksclub", toml::table{{"token", ""}, {"url", "https://next.spocks.club/sync/ingress/"}}},
-                   {"spocksclub", toml::table{{"token", ""}, {"url", "https://spocks.club/sync/ingress/"}}},
                })
            .first->second.as_table();
 

@@ -155,14 +155,9 @@ struct ServiceGuide {
 };
 
 // Sources and selection rationale are in docs/FEATURES.md, Data sync.
-// The two Spock's Club guides spell officers as "officer". STFC Data's
+// Next Spock's Club spells officers as "officer". STFC Data's
 // Logbuch lists four core categories. Its privacy notice describes more.
 inline constexpr std::array services{
-    ServiceGuide{
-        "Spock's Club",
-        "https://spocks.club/sync/ingress/",
-        {&SyncConfig::resources, &SyncConfig::officers, &SyncConfig::research, &SyncConfig::buildings},
-        {&SyncConfig::battlelogs, &SyncConfig::missions, &SyncConfig::tech, &SyncConfig::traits, &SyncConfig::ships}},
     ServiceGuide{"STFC Data",
                  "https://sync.stfcdata.de",
                  {&SyncConfig::research, &SyncConfig::buildings, &SyncConfig::ships, &SyncConfig::officers},
