@@ -329,8 +329,9 @@ constexpr ScreenShortcut kScreens[] = {
     {Action::kShowExoComp, Goto<SectionID::Consumables>},
     {Action::kShowDaily, Goto<SectionID::Missions_DailyGoals>},
     {Action::kShowGifts, Goto<SectionID::Shop_List>},
-    {Action::kShowAlliance, Goto<SectionID::Alliance_Main>},
-    {Action::kShowAllianceHelp, Goto<SectionID::Alliance_Help>},
+    // The native handlers supply the alliance profile even on the first visit after login.
+    {Action::kShowAlliance, Native<"OnAllianceAction">},
+    {Action::kShowAllianceHelp, Native<"OnHelpAllianceAction">},
     {Action::kShowAllianceArmada, Goto<SectionID::Alliance_Armadas>},
     {Action::kShowSettings, ShowSettings},
 };
