@@ -401,12 +401,14 @@ void SyncIntakeCases(std::string_view mode)
   sync_intake_settings->options.battlelogs = true;
   ReplayInitial(SessionGeneration());
   {
-    auto first  = pending_jobs.TryPop();
-    auto second = pending_jobs.TryPop();
-    Require(first && first->value.process == ObserveBattleHeaders && second
-                && second->value.process == SyncIntakeProcess && !pending_jobs.TryPop() && startup.held.empty(),
-            "login headers precede JSON deltas and are not replayed after them");
+    auto first = pending_jobs.TryPop();
+    Require(first && first->value.process == ObserveBattleHeaders, "login headers precede JSON deltas");
   }
+  {
+    auto second = pending_jobs.TryPop();
+    Require(second && second->value.process == SyncIntakeProcess, "the JSON delta follows login headers");
+  }
+  Require(!pending_jobs.TryPop() && startup.held.empty(), "login headers are not replayed after the delta");
   fresh();
   startup = {SessionGeneration()};
   loading_account.store(SessionGeneration());
