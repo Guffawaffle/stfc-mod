@@ -1123,7 +1123,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
   const Available streamer = [player_id_privacy, my_name_privacy, my_alliance_privacy, location_privacy,
                               bookmark_privacy] {
     return location_privacy() || bookmark_privacy() || player_id_privacy() || my_name_privacy() || my_alliance_privacy()
-           || streamer_mode::CompactPlayerShipLabelsAvailable();
+           || streamer_mode::CompactPlayerShipLabelsAvailable() || Installed("Chat", true);
   };
   catalog.SetSummary("community_mod.streamer", [] {
     const auto& ui = Config::Get().ui;
@@ -1171,6 +1171,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
           "Hide your Player Profile name and your chat sender names. Other players' chat names can stay visible.");
   privacy("streamer_hide_my_alliance", "Hide my alliance", ACCESS(ui, streamer_hide_my_alliance), my_alliance_privacy,
           "Hide your alliance name, tag and emblem on your Player Profile, and your alliance tags in chat.");
+  privacy("streamer_keep_chat_closed", "Keep chat closed on login", ACCESS(ui, streamer_keep_chat_closed),
+          Owner("Chat", true), "Skip automatic alliance chat opening while streaming. You can still open chat manually. "
+                               "Chat already open stays open.");
   privacy("streamer_hide_system", "Hide my system", ACCESS(ui, streamer_hide_system), location_privacy,
           "Hide the system name and level on the navigation HUD. Other screens and coordinates remain visible.",
           streamer_mode::RefreshSystemPrivacy);
@@ -1342,8 +1345,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Follow tasks for future runs. Open the tab if a pick is missing. "
        "In Boldly Go Events, follow the event or a category on an unlocked day. Each pip marks one step. "
        "Alt-click a row (Option-click on Mac) to open an active milestone event, solo or alliance leaderboard, "
-       "Season Pass task or Daily Goal. "
-       "Ctrl-click (Command-click on Mac) to see scoring or the Daily Goal description. "
+       "Season Pass task, Daily Goal or Boldly Go event. A GOAL row opens its day and category. "
+       "Ctrl-click (Command-click on Mac) to see scoring or the objective description. "
        "Clear Bulk keeps manual picks. Clear All forgets every saved follow.");
   static constexpr auto tracker_off = []() -> std::string_view {
     return Config::Get().ui.show_event_tracker ? "" : "HUD tracker off";
@@ -1598,7 +1601,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("chat", ui, show_player_title, "Show player titles", Owner("ChatTitles"), ReopenView,
        "Reopen chat to rebuild existing message titles.");
   BOOL("chat", ui, auto_open_chat, "Open alliance chat on login", Owner("Chat"), Restart,
-       "Open alliance side chat once the station and chat have finished loading.");
+       "Open alliance side chat once the station and chat have loaded. Streamer Mode can skip this.");
   FLOAT("chat", ui, default_chat_width, "Initial side-chat width", Owner("Chat"), Restart,
         "Starting width in canvas units. Zero keeps the game's width; larger values fit the available space.",
         "canvas units", 0, 10000, 1000, 25);

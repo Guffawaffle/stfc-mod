@@ -389,7 +389,7 @@ struct TimerLog {
   }
 };
 
-// Daily objectives and Alliance Tournament tasks report units directly. Neither the task description nor the points
+// Alliance Tournament tasks report whole units directly. Neither the task description nor the points
 // award determines the fraction (e.g. three trials can be worth 75 units).
 inline std::optional<event_milestones::Standing> TaskStanding(double value, double target)
 {
@@ -399,6 +399,15 @@ inline std::optional<event_milestones::Standing> TaskStanding(double value, doub
   const auto current = static_cast<int32_t>(value);
   const auto maximum = static_cast<int32_t>(target);
   return event_milestones::Standing{current, maximum, maximum - current};
+}
+
+// Daily Goals can award partial points for a single action. Display earned whole points without
+// rounding up to the goal or relaxing validation of the target and the original score.
+inline std::optional<event_milestones::Standing> DailyStanding(double value, double target)
+{
+  if (!(value >= 0 && value <= target))
+    return {};
+  return TaskStanding(std::floor(value), target);
 }
 
 inline std::string DailyKey(std::string_view config)
@@ -600,13 +609,22 @@ struct HudRow : MapRow {
 
   bool HasEvent() const
   {
-    // A category is a collection of objectives with no native tournament or scoring tooltip of its own.
+    // A GOAL is a category under a parent event. Resolve its parent separately on click.
     return start > 0 && end > start && !id.empty() && !id.starts_with("daily:") && type != "DAILY"
            && !id.starts_with("meta:") && type != "GOAL";
   }
 
   bool IsDaily() const
   { return start > 0 && end > start && type == "DAILY" && id.starts_with("daily:") && id.size() > 6; }
+
+  // Match the progress rules used to build this row, including fractional Daily Goal scores.
+  std::optional<event_milestones::Standing> TaskTooltipStanding(double value, double maximum) const
+  {
+    const auto standing = IsDaily() ? DailyStanding(value, maximum) : TaskStanding(value, maximum);
+    if (!standing || standing->total != total)
+      return {};
+    return standing;
+  }
 
   bool SameEvent(const HudRow& other) const
   {
@@ -616,6 +634,10 @@ struct HudRow : MapRow {
 
   bool Supports(RowAction action, Clock::time_point now) const
   {
+    if (type == "META" || type == "GOAL") {
+      const bool key = type == "META" ? HasEvent() : start > 0 && end > start && id.starts_with("meta:");
+      return key && action != RowAction::None && scoring_deadline && *scoring_deadline > now;
+    }
     if (IsDaily())
       return action != RowAction::None && details_id != 0 && scoring_deadline && *scoring_deadline > now;
     if (!HasEvent())

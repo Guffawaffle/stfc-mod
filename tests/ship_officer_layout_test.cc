@@ -25,6 +25,23 @@ void TickToSample(ShipOfficerLayout& layout)
 
 int main()
 {
+  Check(ShipOfficerLayout::InActionRow(95, 100, 40));
+  Check(!ShipOfficerLayout::InActionRow(59, 100, 40));
+  ShipOfficerLayout::ActionVisibility hidden;
+  hidden.Observe(true, false);
+  hidden.Observe(false, false);
+  Check(!hidden.Changed());
+  ShipOfficerLayout::ActionVisibility docked;
+  docked.Observe(true, true);
+  docked.Observe(false, false);
+  Check(!docked.Changed());
+  docked.Observe(false, true);
+  Check(docked.Changed());
+  ShipOfficerLayout::ActionVisibility departed;
+  departed.Observe(true, true);
+  departed.Observe(true, false);
+  Check(departed.Changed());
+
   // The proposed center can stay clipped for several frames while the canvas has no usable bounds.
   Check(ShipOfficerLayout::FitsCanvas(577, 961, 0, 1984));
   Check(!ShipOfficerLayout::FitsCanvas(-15, 369, 0, 1984));

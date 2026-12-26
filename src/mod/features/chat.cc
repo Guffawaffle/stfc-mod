@@ -150,7 +150,8 @@ void ChatFrame()
     return;
   }
   // Once both requests are complete, only the section observation above remains for the next login boundary.
-  if ((!ui.auto_open_chat || chat_startup.completed) && (!custom_width || chat_width_applied))
+  const bool open = chat_startup.WantsOpen(ui.auto_open_chat, ui.streamer_mode, ui.streamer_keep_chat_closed);
+  if (!open && (!custom_width || chat_width_applied))
     return;
   auto  manager = il2cpp::GcHandle::Strong(ChatManager::Existing());
   auto* chat    = manager.Get<ChatManager>();
@@ -165,7 +166,7 @@ void ChatFrame()
       UiScaleChatWidthInitialized(ui.default_chat_width);
     }
   }
-  if (!ui.auto_open_chat || chat_startup.completed)
+  if (!open)
     return;
   auto         preview = il2cpp::GcHandle::Strong(chat_preview.Get());
   const bool   station = section == SectionID::Starbase_Interior || section == SectionID::Starbase_Exterior;

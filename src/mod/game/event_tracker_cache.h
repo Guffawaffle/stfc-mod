@@ -8,6 +8,7 @@
 
 #include <string>
 #include <type_traits>
+#include <utility>
 
 namespace event_tracker_cache
 {
@@ -129,13 +130,18 @@ struct MetaLocale : il2cpp::Object {
 
 // Match MetaEventSectionTabContext.RegenerateTabContext. It supplies day, section and event ConfigId.
 // Borrow the settings for one pass only. Never edit the tab's shared template.
-inline LocaleTextContext* SectionTemplate()
+inline il2cpp::Object* MetaSettings()
 {
   for (auto* value : il2cpp::Items(unity::FindObjectsOfTypeAll<MetaLocale>()))
-    if (unity::Alive(value))
-      if (auto* locale = value->Get<"SectionTabLocale", LocaleTextContext*>())
-        return locale;
+    if (unity::Alive(value) && value->Get<"SectionTabLocale", LocaleTextContext*>())
+      return value;
   return nullptr;
+}
+
+inline LocaleTextContext* SectionTemplate()
+{
+  auto* settings = MetaSettings();
+  return settings ? settings->Get<"SectionTabLocale", LocaleTextContext*>() : nullptr;
 }
 
 inline std::string SectionTitle(LocaleTextContext* locale, EventModel* event, int32_t day, int32_t section)
@@ -172,6 +178,38 @@ struct MetaList : Widget<MetaContext> {
 
 struct MetaTabContext : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventTabContext">;
+};
+
+struct MetaView : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.MetaEvents", "MetaEventViewController">;
+
+  MetaList* Objectives()
+  { return Field<"_objectiveListWidget", MetaList*>(); }
+
+  // Use the live tab data. Neither day nor category numbers are list offsets.
+  std::pair<TabBar*, int32_t> FindTab(bool day, int64_t event_id, int32_t wanted_day, int32_t wanted_section)
+  {
+    auto* owner = day ? Field<"_dayTabBarViewController", TabBarViewController*>()
+                      : Field<"_sectionTabBarViewController", TabBarViewController*>();
+    auto* bar   = unity::Alive(owner) ? owner->tabBar() : nullptr;
+    if (!unity::Alive(bar) || !unity::ActiveAndEnabled(bar))
+      return {};
+    const auto count = bar->TryCall<"get_Count", int32_t()>();
+    if (!count || count.value <= 0)
+      return {};
+    for (int32_t i = 0; i < count.value; ++i) {
+      auto* item = bar->DataItem(i);
+      auto* tab  = item ? item->As<MetaTabContext>() : nullptr;
+      if (!tab || tab->Field<"_metaEventId", int64_t>() != event_id || tab->Field<"_day", int32_t>() != wanted_day
+          || (!day && tab->Field<"_section", int32_t>() != wanted_section))
+        continue;
+      const auto locked = tab->TryCall<"get_IsLocked", bool()>();
+      if (!locked || locked.value)
+        return {};
+      return {bar, i};
+    }
+    return {};
+  }
 };
 
 struct MetaTab : Widget<MetaTabContext> {
