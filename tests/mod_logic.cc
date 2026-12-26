@@ -1744,7 +1744,18 @@ void ChatStartupOptions()
     Check(invalid->ui.default_chat_width == 0.0f && effective["ui"]["default_chat_width"].value<float>() == 0.0f,
           "invalid chat width keeps the native default and truthful effective value");
   }
+  Check(defaults->ui.streamer_keep_chat_closed, "Streamer Mode skips chat auto-open by default");
+  const auto opt_out = Config::Parse(toml::parse("[ui]\nstreamer_keep_chat_closed=false"), effective, false);
+  Check(!opt_out->ui.streamer_keep_chat_closed && effective["ui"]["streamer_keep_chat_closed"].value<bool>() == false,
+        "the streamer chat opt-out survives parsing");
   ChatStartup::Gate gate;
+  Check(!gate.WantsOpen(false, true, false) && gate.WantsOpen(true, false, true) && !gate.Tick(true, false, 1),
+        "only requested auto-open starts the grace period outside Streamer Mode");
+  Check(!gate.WantsOpen(true, true, true) && !gate.WantsOpen(true, false, true) && !gate.Tick(true, false, 5),
+        "enabling Streamer Mode during the delay cancels this login without a delayed reveal");
+  gate = {};
+  Check(gate.WantsOpen(true, true, false), "a new login honors the explicit streamer opt-out");
+  gate = {};
   Check(!gate.Tick(false, false, 0) && !gate.Tick(true, false, 1) && !gate.Tick(true, false, 3.9),
         "side chat waits for readiness to settle");
   Check(!gate.Tick(false, false, 4) && !gate.Tick(true, false, 5) && !gate.Tick(true, false, 7.9)
