@@ -600,7 +600,7 @@ struct HudRow : MapRow {
 
   bool HasEvent() const
   {
-    // A category is a collection of objectives with no native tournament or scoring tooltip of its own.
+    // A GOAL is a category under a parent event. Resolve its parent separately on click.
     return start > 0 && end > start && !id.empty() && !id.starts_with("daily:") && type != "DAILY"
            && !id.starts_with("meta:") && type != "GOAL";
   }
@@ -616,6 +616,10 @@ struct HudRow : MapRow {
 
   bool Supports(RowAction action, Clock::time_point now) const
   {
+    if (type == "META" || type == "GOAL") {
+      const bool key = type == "META" ? HasEvent() : start > 0 && end > start && id.starts_with("meta:");
+      return key && action != RowAction::None && scoring_deadline && *scoring_deadline > now;
+    }
     if (IsDaily())
       return action != RowAction::None && details_id != 0 && scoring_deadline && *scoring_deadline > now;
     if (!HasEvent())

@@ -1961,10 +1961,26 @@ int main()
 
       HudRow hud{completed.Row(), completed.id, completed.start};
       hud.scoring_deadline = expires;
-      assert(!hud.Supports(RowAction::Scoring, instant) && !hud.Supports(RowAction::Open, instant));
-      hud.id   = overall.id;
+      assert(hud.Supports(RowAction::Scoring, instant) && hud.Supports(RowAction::Open, instant));
+      assert(!hud.Supports(RowAction::None, instant) && !hud.Supports(RowAction::Open, expires));
+      hud.id = overall.id;
+      assert(!hud.Supports(RowAction::Open, instant));
       hud.type = overall.Label();
-      assert(hud.Supports(RowAction::Scoring, instant) && !hud.Supports(RowAction::Open, instant));
+      assert(hud.Supports(RowAction::Scoring, instant) && hud.Supports(RowAction::Open, instant));
+      assert(!hud.Supports(RowAction::Scoring, expires));
+      hud.scoring_deadline.reset();
+      assert(!hud.Supports(RowAction::Open, instant));
+      using Motion = event_meta::TabNavigation;
+      Motion nav{hunt};
+      assert(nav.Next(tomorrow, false) == Motion::Step::Day);
+      nav.sent_day = true;
+      assert(nav.Next(tomorrow, false) == Motion::Step::Wait);
+      assert(nav.Next(refinery, true) == Motion::Step::Section);
+      nav.sent_section = true;
+      assert(nav.Next(refinery, false) == Motion::Step::Wait);
+      assert(nav.Next(tomorrow, false) == Motion::Step::Cancel);
+      assert(nav.Next(hunt, false) == Motion::Step::Wait);
+      assert(nav.Next(hunt, true) == Motion::Step::Done);
     }
     steps[0].reward = FinalReward::Ready;
     assert(event_meta::Measure(steps)->reward == FinalReward::Ready);
