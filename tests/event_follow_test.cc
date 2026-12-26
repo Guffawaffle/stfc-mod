@@ -6,6 +6,7 @@
 #include "features/event_tracker_fold.h"
 #include "features/event_tracker_startup.h"
 #include "features/event_tracker_style.h"
+#include "features/idle_search.h"
 
 #include <algorithm>
 #include <array>
@@ -626,6 +627,16 @@ static void CheckTrackerPages()
   static_assert(AvailableHeight(1440, -104, -752) == 636);
   static_assert(AvailableHeight(1440, -104, -99) == 0);
   static_assert(AvailableHeight(1000, -80, {}) == 440);
+  {
+    IdleSearch search;
+    const auto time = IdleSearch::Clock::now();
+    assert(search.Due(time));
+    search.Miss(time);
+    assert(!search.Due(time + std::chrono::milliseconds(124)));
+    assert(search.Due(time + std::chrono::milliseconds(125)));
+    search.Wake();
+    assert(search.Due(time));
+  }
   constexpr HudViewport system{1, 3440, 1440, 3440, 1440};
   static_assert(TrackerPin::DrawerRight(-14, 1) == TrackerPin::DrawerRight(300, 1));
   static_assert(TrackerPin::DrawerRight(0, 1.5f) == -21);

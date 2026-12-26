@@ -17,6 +17,13 @@ struct LocalAccount {
   AccountDetails                                             details;
   std::map<Stream, std::vector<std::shared_ptr<const json>>> rows;
 
+  // One per feed. Only unresolved spec IDs need another game-thread read.
+  struct SkillLookup {
+    uint64_t             generation = 0, revision = 0;
+    std::vector<int64_t> pending;
+  };
+  static bool RefreshSkills(const RecordStore& store, const AccountDetails& known, SkillLookup& lookup);
+
   // Under the record lock. No managed pointers, file operations or JSON serialization.
   static std::string                 Owner(const RecordStore& store);
   static std::vector<int64_t>        MissingSpecs(const RecordStore& store, const AccountDetails& known);
@@ -49,6 +56,7 @@ struct LocalFeed {
   // SharedState::mutex guards these.
   AckedBattles   saved;
   AccountDetails details;
+  LocalAccount::SkillLookup skills;
 
   // Only the local file worker advances the account cursor, after a successful rename.
   LocalAccount::Versions written{};

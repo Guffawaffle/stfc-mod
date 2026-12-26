@@ -2,6 +2,7 @@
 #include "sync/local_export.h"
 
 #include <Digit.PrimeServer.Models.pb.h>
+#include <algorithm>
 
 #include <ctime>
 #include <set>
@@ -30,6 +31,18 @@ std::string LocalAccount::Owner(const RecordStore& store)
   if (!own || !own->full || own->records.size() != 1 || !own->records.begin()->first.is_string())
     return {};
   return own->records.begin()->first.get<std::string>();
+}
+
+bool LocalAccount::RefreshSkills(const RecordStore& store, const AccountDetails& known, SkillLookup& lookup)
+{
+  const auto& slots    = store.streams_[static_cast<size_t>(Stream::kSlots)];
+  const auto  revision = slots ? slots->version : 0;
+  if (lookup.generation != store.Generation() || lookup.revision != revision) {
+    lookup = {store.Generation(), revision, MissingSpecs(store, known)};
+    return true;
+  }
+  std::erase_if(lookup.pending, [&](int64_t id) { return known.skill_owners.contains(id); });
+  return false;
 }
 
 std::vector<int64_t> LocalAccount::MissingSpecs(const RecordStore& store, const AccountDetails& known)

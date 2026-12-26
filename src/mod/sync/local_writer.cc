@@ -146,15 +146,21 @@ void FollowLocalExport(const Config::Sync::Local& options)
       }
       local = state.local;
       if (options.account) {
-        details = local->details;
-        missing = LocalAccount::MissingSpecs(state.records, details);
+        LocalAccount::RefreshSkills(state.records, local->details, local->skills);
+        missing = local->skills.pending;
       }
     }
     if (options.account) {
       ReadDetails(details, missing);
       std::scoped_lock lock(state.mutex);
-      if (state.local == local)
-        local->details = std::move(details);
+      if (state.local == local) {
+        // Apply just this observation. Keep the last known tier on a transient read failure.
+        if (details.syndicate)
+          local->details.syndicate = details.syndicate;
+        if (details.emerald)
+          local->details.emerald = details.emerald;
+        local->details.skill_owners.merge(details.skill_owners);
+      }
     }
     static const bool started = [] {
       std::thread(RunWriter).detach();

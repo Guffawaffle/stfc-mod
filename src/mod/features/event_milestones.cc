@@ -17,6 +17,7 @@
 #include "features/event_tracker_hud.h"
 #include "features/event_tracker_startup.h"
 #include "features/features.h"
+#include "features/idle_search.h"
 #include "frame.h"
 #include "game/daily_goal_scroll.h"
 #include "game/event_leaderboard.h"
@@ -1329,6 +1330,7 @@ struct FollowBox {
     toggle.Reset();
   }
 };
+IdleSearch follow_search;
 auto& follow_boxes    = *new std::vector<FollowBox>;
 auto& daily_list_seen = *new il2cpp::GcHandle;
 
@@ -1454,6 +1456,7 @@ void ShowFollowBox(MilestoneCard* card, EventModel* event, TournamentViewTabs ta
     return;
   }
   box->Place({1, 0.5f}, {1, 0.5f}, {1, 0.5f}, {layout.Width(), height}, {-event_follow::kFollowInset, 0});
+  follow_search.Wake();
   follow_boxes.push_back({std::move(owner), std::move(control), tab, id, start.value.Ticks(), followed, enabled});
   root->SetActive(true);
   if (Config::Get().diagnostics.event_milestones)
@@ -1593,6 +1596,7 @@ void ShowDailyFollowBox(MissionDailyWidget* widget)
   }
   // Use the empty space below the point award, between the reward preview and Go/Claim.
   box->Place({0.5f, 0.5f}, {0.5f, 0.5f}, {0.5f, 0.5f}, {94, 32}, {0, -32});
+  follow_search.Wake();
   follow_boxes.push_back({std::move(owner), std::move(control), TournamentViewTabs::Unavailable, id,
                           start.value.Ticks(), followed, enabled, true});
   root->SetActive(true);
@@ -2056,6 +2060,7 @@ void ShowSectionFollow(MetaList* list, const ActiveSection& selected, const Sect
   if (followed)
     tracker.InvalidateRounds();
   box->Place({0, 0}, {0, 0}, {0, 0.5f}, {event_follow::kFollowWidth, 36}, {header.x, header.y});
+  follow_search.Wake();
   follow_boxes.push_back({std::move(owner), std::move(control), TournamentViewTabs::Unavailable, item.id, item.start,
                           followed, enabled, false, SectionBinding{std::move(model), item.end}});
   root->SetActive(true);
@@ -2131,11 +2136,18 @@ void                   RefreshSectionFollow()
 // Observe only our controls. Read a game's event model on a user change, never to refresh a score on a timer.
 bool ReadFollowBoxes()
 {
+  if (follow_boxes.empty())
+    return false;
+  const auto now = IdleSearch::Clock::now();
+  if (!follow_search.Due(now))
+    return false;
+  follow_search.Miss(now);
   bool changed = false;
   for (auto& box : follow_boxes) {
     auto* toggle = box.toggle.Get<unity::Toggle>();
-    if (!unity::Alive(toggle))
+    if (!unity::Alive(toggle) || !unity::ActiveAndEnabled(toggle))
       continue;
+    follow_search.Wake();
     // Expiry or a score notification can remove a follow while the card stays on screen.
     const auto& events   = event_tracker_state.events;
     const bool  followed = std::any_of(events.begin(), events.end(), [&](const auto& event) {
@@ -2366,6 +2378,7 @@ std::optional<event_follow::Preview> ReadEventTab(MilestoneCard* source, event_l
 }
 
 struct EventsTab {
+  IdleSearch                    search;
   TournamentViewTabs            tab         = TournamentViewTabs::Unavailable;
   TournamentViewTabs            visible_tab = TournamentViewTabs::Unavailable;
   std::vector<il2cpp::GcHandle> sources;
@@ -2382,6 +2395,7 @@ struct EventsTab {
 
   TournamentViewTabs Bind(MilestoneCard* card)
   {
+    search.Wake();
     const auto next = event_list::RootTab(card->EventsHub());
     if (next == TournamentViewTabs::Unavailable)
       return next;
@@ -2412,6 +2426,9 @@ struct EventsTab {
     using event_follow::Click;
     visible_tab = TournamentViewTabs::Unavailable;
     if (sources.empty() && !canvas)
+      return;
+    const auto now = IdleSearch::Clock::now();
+    if (!canvas && !search.Due(now))
       return;
     auto* owner = canvas.Get<CanvasController>();
     if (!unity::Alive(owner) || !owner->isActiveAndEnabled() || !owner->Visible()) {
@@ -2486,8 +2503,11 @@ struct EventsTab {
       if (cards)
         break;
     }
-    if (!source)
+    if (!source) {
+      search.Miss(now);
       return Clear();
+    }
+    search.Wake();
 
     auto& tracker = event_tracker_state;
     auto  current = ReadEventTab(source, cards, tab, Config::Get().diagnostics.event_milestones);

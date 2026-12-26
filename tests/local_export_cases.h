@@ -117,6 +117,32 @@ void LocalExports()
                                {3, {{"slot_type", 4}, {"item_id", 44}, {"spec_id", 20}}}});
   Check(LocalAccount::MissingSpecs(store, {}) == std::vector<int64_t>{19, 20}, "selected skills only");
   const AccountDetails details{12, 3, {{19, 6}, {20, 7}}};
+  {
+    LocalAccount::SkillLookup lookup;
+    Check(LocalAccount::RefreshSkills(store, {}, lookup) && lookup.pending == std::vector<int64_t>{19, 20},
+          "initial selective skill scan");
+    AccountDetails partial;
+    partial.skill_owners.emplace(19, 6);
+    Check(!LocalAccount::RefreshSkills(store, partial, lookup) && lookup.pending == std::vector<int64_t>{20},
+          "retry unresolved skills without a new slot scan");
+    Check(!LocalAccount::RefreshSkills(store, details, lookup) && lookup.pending.empty(),
+          "stop successful lookups on unchanged records");
+    RecordStore changed_slots;
+    changed_slots.Reset();
+    changed_slots.Apply(Stream::kSlots, {{1, {{"slot_type", 4}, {"item_id", 12}, {"spec_id", 27}}}});
+    LocalAccount::SkillLookup changed_lookup;
+    Check(LocalAccount::RefreshSkills(changed_slots, {}, changed_lookup) && changed_lookup.pending.size() == 1,
+          "feed owns its own lookup");
+    changed_slots.Apply(Stream::kSlots, {{1, {{"slot_type", 3}}}});
+    Check(LocalAccount::RefreshSkills(changed_slots, {}, changed_lookup) && changed_lookup.pending.empty(),
+          "slot changes retire unresolved IDs");
+    changed_slots.Reset();
+    changed_slots.Apply(Stream::kSlots, {{1, {{"slot_type", 4}, {"item_id", 12}, {"spec_id", 28}}}});
+    changed_slots.Apply(Stream::kSlots, {{1, {{"slot_type", 4}, {"item_id", 12}, {"spec_id", 29}}}});
+    Check(LocalAccount::RefreshSkills(changed_slots, {}, changed_lookup)
+              && changed_lookup.pending == std::vector<int64_t>{29},
+          "same revision in a new generation invalidates the old lookup");
+  }
   const auto           copy = LocalAccount::Capture(store, details, {}, {});
   Check(copy && !LocalAccount::Capture(store, details, copy->versions, details), "unchanged snapshot coalesces");
   store.Apply(Stream::kResources, {{8, {{"rid", 8}, {"amount", 1}}}});
