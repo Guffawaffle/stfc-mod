@@ -145,15 +145,35 @@ void LocalExports()
   }
   const auto           copy = LocalAccount::Capture(store, details, {}, {});
   Check(copy && !LocalAccount::Capture(store, details, copy->versions, details), "unchanged snapshot coalesces");
+  const auto now = ExportTimestamp();
+  json       account;
+  copy->UpdateDocument(account, now, now);
+  auto saved = account;
+  Check(LocalAccount::Tracks(Stream::kResources) && !LocalAccount::Tracks(Stream::kBattles)
+            && !LocalAccount::Tracks(Stream::kAlliance),
+        "only account sections trigger a refresh");
   store.Apply(Stream::kResources, {{8, {{"rid", 8}, {"amount", 1}}}});
+  const auto resources = LocalAccount::Capture(store, details, copy->versions, details);
+  Check(resources && resources->rows.size() == 1 && resources->rows.contains(Stream::kResources),
+        "one resource update leaves all other streams alone");
+  resources->UpdateDocument(saved, now, now);
   store.Apply(Stream::kActiveMissions, {{nullptr, json::array({{{"mid", nullptr}}})}});
-  const auto changed = LocalAccount::Capture(store, details, copy->versions, details);
-  const auto now     = ExportTimestamp();
-  Check(changed
-            && changed->Document(now, now)["missions"]
-                   == json::array({{{"id", 9}, {"active", false}, {"completed", true}}}),
+  const auto changed = LocalAccount::Capture(store, details, resources->versions, details);
+  Check(changed && changed->rows.size() == 2, "mission changes capture both input streams together");
+  changed->UpdateDocument(saved, now, now);
+  Check(saved["missions"] == json::array({{{"id", 9}, {"active", false}, {"completed", true}}}),
         "active mission sentinel clears only active flags");
-  const auto account  = copy->Document(now, now);
+  json rebuilt;
+  LocalAccount::Capture(store, details, {}, {})->UpdateDocument(rebuilt, now, now);
+  Check(saved == rebuilt, "incremental updates match a complete account rebuild");
+  auto supplemental      = details;
+  supplemental.syndicate = 13;
+  supplemental.skill_owners.clear();
+  auto retry = LocalAccount::Capture(store, supplemental, changed->versions, details);
+  Check(retry && retry->rows.size() == 2, "tier and spec retries update only dependent sections");
+  retry->UpdateDocument(rebuilt, now, now);
+  Check(rebuilt["loyalty"][0]["syndicate"] == 13 && rebuilt["fleet_commanders"].empty(),
+        "late tier and slot information refresh their sections");
   auto       expected = json::parse(R"({
     "buildings":[{"id":0,"level":4}],"research":[{"id":9,"level":1}],
     "resources":[{"id":8,"amount":9007199254740993}],"tech":[{"id":8,"tier":2,"level":5,"shards":8}],
@@ -185,8 +205,7 @@ void LocalExports()
   Check(!feed.Write(path, json::object(), [&] { return ++checks == 1; })
             && json::parse(std::ifstream(path)) == expected,
         "session change before rename preserves the previous complete file");
-  Check(feed.Write(path, changed->Document(now, now), always)
-            && json::parse(std::ifstream(path))["resources"][0]["amount"] == 1,
+  Check(feed.Write(path, saved, always) && json::parse(std::ifstream(path))["resources"][0]["amount"] == 1,
         "delta replaces the file");
   game::JournalResponse wire;
   wire.set_id(9007199254740997LL);

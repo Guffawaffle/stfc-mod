@@ -478,6 +478,8 @@ void Publish(Stream stream, RecordSet records, uint64_t generation, Update mode)
     // Do not wait for the next frame to revoke a folder if the local identity becomes ambiguous.
     if (stream == Stream::kProfile && state.local && LocalAccount::Owner(state.records).empty())
       state.local.reset();
+    if (stream == Stream::kProfile || (state.local && state.local->options.account && LocalAccount::Tracks(stream)))
+      state.local_pending.store(true);
   }
   // Wakes the upload threads only when a stream actually changed.
   state.ready.notify_all();

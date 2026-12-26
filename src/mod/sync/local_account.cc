@@ -73,11 +73,6 @@ std::optional<LocalAccount> LocalAccount::Capture(const RecordStore& store, cons
     if (!store.streams_[static_cast<size_t>(stream)])
       return std::nullopt;
 
-  constexpr Stream streams[] = {Stream::kBuildings, Stream::kResearch,       Stream::kResources,
-                                Stream::kTech,      Stream::kActiveMissions, Stream::kCompletedMissions,
-                                Stream::kOfficers,  Stream::kTraits,         Stream::kShips,
-                                Stream::kEmerald,   Stream::kSlots,          Stream::kInventory,
-                                Stream::kHaven,     Stream::kHavenProsperity};
   LocalAccount     copy;
   for (const auto stream : streams) {
     const auto i = static_cast<size_t>(stream);
@@ -86,8 +81,20 @@ std::optional<LocalAccount> LocalAccount::Capture(const RecordStore& store, cons
   }
   if (written == copy.versions && observed == previous)
     return std::nullopt;
+  const bool first   = written == Versions{};
+  const auto changed = [&](Stream stream) {
+    const auto i = static_cast<size_t>(stream);
+    return first || copy.versions[i] != written[i];
+  };
+  // Each of these sections has more than one input. Capture all of its inputs together.
+  const bool missions = changed(Stream::kActiveMissions) || changed(Stream::kCompletedMissions);
+  const bool loyalty  = observed.syndicate != previous.syndicate || observed.emerald != previous.emerald;
+  const bool skills   = observed.skill_owners != previous.skill_owners;
   copy.details = observed;
   for (const auto stream : streams) {
+    if (!changed(stream) && !(missions && (stream == Stream::kActiveMissions || stream == Stream::kCompletedMissions))
+        && !(stream == Stream::kEmerald && loyalty) && !(stream == Stream::kSlots && skills))
+      continue;
     auto& rows = copy.rows[stream];
     if (const auto& source = store.streams_[static_cast<size_t>(stream)]) {
       rows.reserve(source->records.size());
@@ -98,11 +105,12 @@ std::optional<LocalAccount> LocalAccount::Capture(const RecordStore& store, cons
   return copy;
 }
 
-json LocalAccount::Document(std::string_view observed, std::string_view exported) const
+void LocalAccount::UpdateDocument(json& out, std::string_view observed, std::string_view exported) const
 {
-  json       out;
   const auto project = [&](Stream stream, const char* name,
                            std::initializer_list<std::pair<const char*, const char*>> columns) {
+    if (!rows.contains(stream))
+      return;
     auto& list = out[name] = json::array();
     for (const auto& record : rows.at(stream)) {
       json row;
@@ -127,53 +135,60 @@ json LocalAccount::Document(std::string_view observed, std::string_view exported
            {"level", "level"},
            {"status", "status"},
            {"position", "position"}});
-  const auto& prosperity  = rows.at(Stream::kHavenProsperity);
-  out["haven_prosperity"] = prosperity.empty() ? json(0) : prosperity.front()->at("prosperity");
-
-  auto& missions = out["missions"] = json::array();
-  struct Flags {
-    bool active = false, completed = false;
-  };
-  std::map<int64_t, Flags> flags;
-  for (const auto& list : rows.at(Stream::kActiveMissions))
-    for (const auto& item : *list)
-      if (!item.at("mid").is_null())
-        flags[item.at("mid").get<int64_t>()].active = true;
-  for (const auto& item : rows.at(Stream::kCompletedMissions))
-    flags[item->at("mid").get<int64_t>()].completed = true;
-  for (const auto& [id, state] : flags)
-    missions.push_back({{"id", id}, {"active", state.active}, {"completed", state.completed}});
-
-  auto& loyalty = out["loyalty"] = json::array();
-  auto  emerald                  = details.emerald;
-  if (!emerald && !rows.at(Stream::kEmerald).empty()) {
-    const auto claimed = rows.at(Stream::kEmerald).front()->at("level").get<int32_t>();
-    if (claimed >= 0)
-      emerald = claimed;
+  if (rows.contains(Stream::kHavenProsperity)) {
+    const auto& prosperity  = rows.at(Stream::kHavenProsperity);
+    out["haven_prosperity"] = prosperity.empty() ? json(0) : prosperity.front()->at("prosperity");
   }
-  if (details.syndicate && emerald)
-    loyalty.push_back({{"emerald_chain", *emerald}, {"syndicate", *details.syndicate}});
 
-  auto&                                 commanders = out["fleet_commanders"] = json::array();
-  std::set<int64_t>                     active;
-  std::set<std::pair<int64_t, int64_t>> skills;
-  for (const auto& slot : rows.at(Stream::kSlots)) {
-    if (!slot->at("item_id").is_number_integer())
-      continue;
-    const auto item = slot->at("item_id").get<int64_t>();
-    if (!item)
-      continue;
-    if (slot->at("slot_type") == pb::SLOTTYPE_FLEETCOMMANDER)
-      active.insert(item);
-    if (slot->at("slot_type") == pb::SLOTTYPE_SELECTABLESKILL) {
-      const auto known = details.skill_owners.find(slot->at("spec_id").get<int64_t>());
-      if (known != details.skill_owners.end())
-        skills.emplace(known->second, item);
+  if (rows.contains(Stream::kActiveMissions)) {
+    auto& missions = out["missions"] = json::array();
+    struct Flags {
+      bool active = false, completed = false;
+    };
+    std::map<int64_t, Flags> flags;
+    for (const auto& list : rows.at(Stream::kActiveMissions))
+      for (const auto& item : *list)
+        if (!item.at("mid").is_null())
+          flags[item.at("mid").get<int64_t>()].active = true;
+    for (const auto& item : rows.at(Stream::kCompletedMissions))
+      flags[item->at("mid").get<int64_t>()].completed = true;
+    for (const auto& [id, state] : flags)
+      missions.push_back({{"id", id}, {"active", state.active}, {"completed", state.completed}});
+  }
+
+  if (rows.contains(Stream::kEmerald)) {
+    auto& loyalty = out["loyalty"] = json::array();
+    auto  emerald                  = details.emerald;
+    if (!emerald && !rows.at(Stream::kEmerald).empty()) {
+      const auto claimed = rows.at(Stream::kEmerald).front()->at("level").get<int32_t>();
+      if (claimed >= 0)
+        emerald = claimed;
     }
+    if (details.syndicate && emerald)
+      loyalty.push_back({{"emerald_chain", *emerald}, {"syndicate", *details.syndicate}});
   }
-  for (const auto& [id, skill] : skills)
-    commanders.push_back({{"id", id}, {"skill", skill}, {"enabled", active.contains(id)}});
+
+  if (rows.contains(Stream::kSlots)) {
+    auto&                                 commanders = out["fleet_commanders"] = json::array();
+    std::set<int64_t>                     active;
+    std::set<std::pair<int64_t, int64_t>> skills;
+    for (const auto& slot : rows.at(Stream::kSlots)) {
+      if (!slot->at("item_id").is_number_integer())
+        continue;
+      const auto item = slot->at("item_id").get<int64_t>();
+      if (!item)
+        continue;
+      if (slot->at("slot_type") == pb::SLOTTYPE_FLEETCOMMANDER)
+        active.insert(item);
+      if (slot->at("slot_type") == pb::SLOTTYPE_SELECTABLESKILL) {
+        const auto known = details.skill_owners.find(slot->at("spec_id").get<int64_t>());
+        if (known != details.skill_owners.end())
+          skills.emplace(known->second, item);
+      }
+    }
+    for (const auto& [id, skill] : skills)
+      commanders.push_back({{"id", id}, {"skill", skill}, {"enabled", active.contains(id)}});
+  }
   out["meta"] = {{"last_synced_at", observed}, {"exported_at", exported}};
-  return out;
 }
 } // namespace data_sync

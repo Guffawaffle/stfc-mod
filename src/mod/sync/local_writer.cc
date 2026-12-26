@@ -4,6 +4,7 @@
 #include "file.h"
 #include "game/account_export.h"
 
+#include <algorithm>
 #include <thread>
 
 namespace data_sync
@@ -40,7 +41,7 @@ namespace
       std::scoped_lock lock(state.mutex);
       if (local != state.local || !OrdinarySessionOpen(local->generation))
         return;
-      if (local->options.account)
+      if (std::exchange(local->account_dirty, false))
         account = LocalAccount::Capture(state.records, local->details, local->written, local->previous);
       chests.swap(state.pending_chests);
       state.pending_chest_bytes = 0;
@@ -59,8 +60,8 @@ namespace
     }
     if (account) {
       const auto observed = ExportTimestamp();
-      const auto document = account->Document(observed, ExportTimestamp());
-      if (local->Write(local->root / "account.json", document, current)) {
+      account->UpdateDocument(local->document, observed, ExportTimestamp());
+      if (local->Write(local->root / "account.json", local->document, current)) {
         local->written  = account->versions;
         local->previous = std::move(account->details);
       } else if (current()) {
@@ -74,14 +75,23 @@ namespace
     auto& state   = State();
     bool  failing = false;
     for (;;) {
+      std::shared_ptr<LocalFeed> local;
       try {
         std::unique_lock lock(state.mutex);
-        state.ready.wait(lock, [&] { return state.local != nullptr; });
-        auto local = state.local;
+        state.ready.wait(
+            lock, [&] { return state.local && (state.local->account_dirty || state.local->options.battlelogs); });
+        local = state.local;
         lock.unlock();
         Flush(local);
         failing = false;
       } catch (...) {
+        if (local && local->options.account) {
+          // Rebuild after a failed projection or rename. Never advance or reuse a partial document.
+          local->written  = {};
+          local->document = nullptr;
+          std::scoped_lock lock(state.mutex);
+          local->account_dirty = true;
+        }
         if (!std::exchange(failing, true))
           spdlog::warn("[Local export] Account write failed. Retrying.");
       }
@@ -108,11 +118,18 @@ void FollowLocalExport(const Config::Sync::Local& options)
 {
   static Config::Sync::Local applied;
   static Clock::time_point   next;
+  static Clock::time_point   retry   = Clock::time_point::max();
   const bool                 enabled = options.account || options.battlelogs;
-  if (options == applied && (!enabled || Clock::now() < next))
+  auto&                      state   = State();
+  // Coalesce bursts at the existing cadence. With no changes there is no game lookup or record lock.
+  if (options == applied && (!enabled || (!state.local_pending.load() && retry == Clock::time_point::max())))
     return;
-  next                              = Clock::now() + std::chrono::seconds(2);
-  auto&                      state  = State();
+  const auto now = Clock::now();
+  if (options == applied && (now < next || (!state.local_pending.load() && now < retry)))
+    return;
+  next                               = now + std::chrono::seconds(2);
+  retry                              = Clock::time_point::max();
+  bool                       changed = false;
   bool                       replay = false;
   std::shared_ptr<LocalFeed> local;
   std::shared_ptr<LocalFeed> prior;
@@ -121,6 +138,8 @@ void FollowLocalExport(const Config::Sync::Local& options)
   try {
     {
       std::scoped_lock lock(state.mutex);
+      // Publish uses this same lock. A change during the reads below queues another pass.
+      changed = state.local_pending.exchange(false);
       if (applied != options) {
         prior = std::move(state.local);
         if (!options.battlelogs || !options.chests) {
@@ -143,6 +162,7 @@ void FollowLocalExport(const Config::Sync::Local& options)
         const auto root = base / DestinationFingerprint(File::Config(), owner);
         state.local     = std::make_shared<LocalFeed>(generation, options, root, prior.get());
         replay          = options.battlelogs;
+        changed         = true;
       }
       local = state.local;
       if (options.account) {
@@ -154,12 +174,18 @@ void FollowLocalExport(const Config::Sync::Local& options)
       ReadDetails(details, missing);
       std::scoped_lock lock(state.mutex);
       if (state.local == local) {
+        changed |= (details.syndicate && local->details.syndicate != details.syndicate)
+                   || (details.emerald && local->details.emerald != details.emerald) || !details.skill_owners.empty();
         // Apply just this observation. Keep the last known tier on a transient read failure.
         if (details.syndicate)
           local->details.syndicate = details.syndicate;
         if (details.emerald)
           local->details.emerald = details.emerald;
         local->details.skill_owners.merge(details.skill_owners);
+        local->account_dirty |= changed;
+        if (!details.syndicate || !details.emerald
+            || std::ranges::any_of(missing, [&](auto id) { return !local->details.skill_owners.contains(id); }))
+          retry = changed ? next : now + std::chrono::seconds(30);
       }
     }
     static const bool started = [] {
@@ -171,6 +197,7 @@ void FollowLocalExport(const Config::Sync::Local& options)
     if (replay)
       RequeueLastBattles(local->generation);
   } catch (...) {
+    state.local_pending.store(true);
     spdlog::warn("[Local export] Could not initialize this profile");
   }
 }

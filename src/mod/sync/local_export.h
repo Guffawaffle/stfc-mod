@@ -12,6 +12,19 @@ struct AccountDetails {
 };
 
 struct LocalAccount {
+  static constexpr Stream streams[] = {Stream::kBuildings, Stream::kResearch,       Stream::kResources,
+                                       Stream::kTech,      Stream::kActiveMissions, Stream::kCompletedMissions,
+                                       Stream::kOfficers,  Stream::kTraits,         Stream::kShips,
+                                       Stream::kEmerald,   Stream::kSlots,          Stream::kInventory,
+                                       Stream::kHaven,     Stream::kHavenProsperity};
+  static constexpr bool   Tracks(Stream stream)
+  {
+    for (const auto candidate : streams)
+      if (candidate == stream)
+        return true;
+    return false;
+  }
+
   using Versions = std::array<uint64_t, static_cast<size_t>(Stream::kCount)>;
   Versions                                                   versions{};
   AccountDetails                                             details;
@@ -29,7 +42,8 @@ struct LocalAccount {
   static std::vector<int64_t>        MissingSpecs(const RecordStore& store, const AccountDetails& known);
   static std::optional<LocalAccount> Capture(const RecordStore& store, const AccountDetails& details,
                                              const Versions& written, const AccountDetails& previous);
-  json                               Document(std::string_view observed, std::string_view exported) const;
+  // Apply captured sections to this feed's complete document. The first capture supplies every section.
+  void UpdateDocument(json& out, std::string_view observed, std::string_view exported) const;
 };
 
 std::string         ExportTimestamp();
@@ -57,10 +71,12 @@ struct LocalFeed {
   AckedBattles   saved;
   AccountDetails details;
   LocalAccount::SkillLookup skills;
+  bool                      account_dirty = false;
 
   // Only the local file worker advances the account cursor, after a successful rename.
   LocalAccount::Versions written{};
   AccountDetails         previous;
+  json                   document;
 
   std::filesystem::path BattlePath(uint64_t id) const;
   bool Write(const std::filesystem::path& file, const json& document, const std::function<bool()>& current) const;
