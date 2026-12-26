@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iterator>
@@ -489,8 +490,23 @@ bool AddBelowDeckTech(BelowDeckRow& row, TargetInfoWidget* side, TargetData* tar
   return true;
 }
 
-// Adds the row under the side's bridge officers, with a copy of the captain's tile for each below decks seat.
-// The copies are bound once they have started. Null when added or not needed, otherwise what failed.
+// Whether a side is laid out mirrored, as the right-hand side of a scan or report is: its captain's tile, which
+// leads the bridge row, sits right of the side's centre.
+bool BelowDeckMirrored(TargetInfoWidget* side, unity::RectTransform* captain)
+{
+  auto* space = BelowDeckRectOf(side);
+  if (!space)
+    return false;
+  const auto area = space->rect();
+  const auto tile = captain->rect();
+  const auto at   = space->InverseTransformPoint(
+      captain->TransformPoint({tile.x + tile.width / 2, tile.y + tile.height / 2, 0}));
+  return at.x > area.x + area.width / 2;
+}
+
+// Adds the row under the side's bridge officers, with a copy of the captain's tile for each below decks seat. The row
+// starts under the captain and grows away from it, to the right, or to the left on a mirrored side. The copies are
+// bound once they have started. Null when added or not needed, otherwise what failed.
 const char* AddBelowDeckRow(BelowDeckRow& row, TargetInfoWidget* side)
 {
   const auto officers = BelowDeckOfficers(side);
@@ -509,34 +525,42 @@ const char* AddBelowDeckRow(BelowDeckRow& row, TargetInfoWidget* side)
   auto size = tile_rect->sizeDelta();
   if (size.x <= 1 || size.y <= 1)
     size = {100, 100};
-  // The row starts under the first bridge tile shown.
-  float first_tile_x = 1e9f;
+  // The outer edges of the bridge tiles shown.
+  float first_tile_x = 1e9f, last_tile_x = -1e9f;
   for (auto* each : il2cpp::Items(bridge)) {
     auto* rect   = unity::Alive(each) ? BelowDeckRectOf(each) : nullptr;
     auto* object = rect ? rect->gameObject() : nullptr;
-    if (object && object->activeSelf())
-      first_tile_x = std::min(first_tile_x, rect->anchoredPosition().x - rect->pivot().x * size.x);
+    if (!object || !object->activeSelf())
+      continue;
+    const float left = rect->anchoredPosition().x - rect->pivot().x * size.x;
+    first_tile_x     = std::min(first_tile_x, left);
+    last_tile_x      = std::max(last_tile_x, left + size.x);
   }
   if (first_tile_x == 1e9f)
     return nullptr;
 
+  const bool  mirrored = BelowDeckMirrored(side, tile_rect);
   const float step     = size.x * kBelowDeckTileScale + kBelowDeckTileGap;
   const auto  row_pos  = officers_row->anchoredPosition();
   const auto  row_size = officers_row->sizeDelta();
   const auto  row_piv  = officers_row->pivot();
-  auto*       holder   = unity::CreateUiObject("ModBelowDecks", holder_parent, row.holder);
+  // The corner the row and its tiles hang from: top left, or top right on a mirrored side.
+  const unity::Vector2 corner = {mirrored ? 1.0f : 0.0f, 1};
+  auto*                holder = unity::CreateUiObject("ModBelowDecks", holder_parent, row.holder);
   if (!holder)
     return "the below decks row could not be created";
-  holder->Place(officers_row->anchorMin(), officers_row->anchorMax(), {0, 1},
+  holder->Place(officers_row->anchorMin(), officers_row->anchorMax(), corner,
                 {step * kBelowDeckSeats, size.y * kBelowDeckTileScale},
-                {row_pos.x - row_piv.x * row_size.x + first_tile_x, row_pos.y - row_size.y - kBelowDeckTileGap});
+                {row_pos.x - row_piv.x * row_size.x + (mirrored ? last_tile_x : first_tile_x),
+                 row_pos.y - row_size.y - kBelowDeckTileGap});
   holder->gameObject()->SetActive(true);
   for (size_t i = 0; i < officers.size(); ++i) {
     auto* copy = unity::Instantiate(tile, holder);
     auto* spot = unity::Alive(copy) ? BelowDeckRectOf(copy) : nullptr;
     if (!spot)
       return "a below decks officer tile could not be created";
-    spot->Place({0, 1}, {0, 1}, {0, 1}, size, {static_cast<float>(i) * step, 0});
+    const float x = static_cast<float>(i) * step;
+    spot->Place(corner, corner, corner, size, {mirrored ? -x : x, 0});
     spot->SetLocalScale({kBelowDeckTileScale, kBelowDeckTileScale, 1.0f});
     spot->gameObject()->SetActive(true);
     row.tiles.push_back(il2cpp::GcHandle::Weak(copy));
@@ -730,10 +754,17 @@ struct FleetBelowDeckRow {
     unity::Vector2   shifted;
   };
 
-  il2cpp::GcHandle              widget;
-  il2cpp::GcHandle              holder;
-  il2cpp::GcHandle              cover_button;
-  std::vector<il2cpp::GcHandle> tiles;
+  struct ActionButton {
+    il2cpp::GcHandle object;
+    bool             shown;
+  };
+
+  il2cpp::GcHandle                      widget;
+  il2cpp::GcHandle                      holder;
+  il2cpp::GcHandle                      cover_button;
+  std::vector<ActionButton>             actions;
+  std::chrono::steady_clock::time_point next_check{};
+  std::vector<il2cpp::GcHandle>         tiles;
   std::vector<Moved>            moved;
   // A dock can keep the same fleet object and crew when the ship changes.
   il2cpp::GcHandle           fleet;
@@ -752,19 +783,50 @@ struct FleetBelowDeckRow {
     return (placed || layout.Pending()) && fleet_data && fleet.Get<FleetPlayerData>() == fleet_data
            && (!ship_id || !ship || ship_id == ship) && seats == now;
   }
-  // The row only; what was moved stays, so a new crew does not make the screen jump.
-  void ClearOfficers()
+  // Docking, warping and mining can change the action bar without a crew update. Check cached buttons
+  // at most four times a second. Hidden screens keep their layout until they return.
+  bool ActionsChanged()
+  {
+    if (actions.empty())
+      return false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_check)
+      return false;
+    next_check = now + std::chrono::milliseconds(250);
+    if (!unity::ActiveAndEnabled(Widget()))
+      return false;
+    ShipOfficerLayout::ActionVisibility visibility;
+    for (const auto& action : actions) {
+      auto* object = action.object.Get<unity::GameObject>();
+      if (!unity::Alive(object)) {
+        visibility.Observe(action.shown, false);
+        continue;
+      }
+      const auto shown = object->TryActiveInHierarchy();
+      if (!shown)
+        return false;
+      visibility.Observe(action.shown, shown.value);
+    }
+    return visibility.Changed();
+  }
+  // Keep the last positions between measurements, including when only the action buttons changed.
+  void ClearLayout()
   {
     cover_button.Reset();
     DestroyBelowDeckObject(holder.Get<unity::GameObject>());
     holder.Reset();
     tiles.clear();
-    fleet.Reset();
-    seats.clear();
-    ship_id.reset();
+    actions.clear();
     layout       = {};
     placed       = false;
     start_frames = 0;
+  }
+  void ClearOfficers()
+  {
+    ClearLayout();
+    fleet.Reset();
+    seats.clear();
+    ship_id.reset();
   }
   // Measure at native positions. Reapply the last layout between samples without rereading the restore points.
   void SetPositions(bool shifted) const
@@ -971,8 +1033,11 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
   auto*                                    bar     = unity::Alive(actions) ? BelowDeckRectOf(actions) : nullptr;
   std::vector<unity::RectTransform*>       buttons;
   std::vector<FleetBelowDeckArea::Corners> button_corners;
-  float                                    row_top = -1e9f;
-  auto button_components = BelowDeckComponents(bar ? bar->gameObject() : nullptr, unity::Button::Class::TypeObject());
+  float                                    row_top       = -1e9f;
+  float                                    button_height = 0;
+  row.actions.clear();
+  auto button_components =
+      BelowDeckComponents(bar ? bar->gameObject() : nullptr, unity::Button::Class::TypeObject(), true);
   if (bar && !button_components)
     return "the ship screen's action buttons could not be read";
   for (auto* component : il2cpp::Items(button_components.Get<il2cpp::Array<il2cpp::Object*>>())) {
@@ -980,16 +1045,29 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
     auto* rect   = unity::Alive(button) ? BelowDeckRectOf(button) : nullptr;
     if (!rect)
       continue;
+    auto* object = rect->gameObject();
+    if (!unity::Alive(object))
+      continue;
+    const auto shown = object->TryActiveInHierarchy();
+    if (!shown)
+      return row.layout.RetryMissing() ? wait() : "the ship action visibility could not be read";
+    if (auto weak = il2cpp::GcHandle::Weak(object))
+      row.actions.push_back({std::move(weak), shown.value});
+    if (!shown.value)
+      continue;
     const auto corners = FleetBelowDeckCorners(rect, space);
     if (corners.second.x - corners.first.x > width && corners.second.y <= bridge.bottom) {
       buttons.push_back(rect);
       button_corners.push_back(corners);
-      row_top = std::max(row_top, corners.second.y);
+      if (corners.second.y > row_top) {
+        row_top       = corners.second.y;
+        button_height = corners.second.y - corners.first.y;
+      }
     }
   }
   FleetBelowDeckArea button_row;
   for (const auto& corners : button_corners)
-    if (corners.second.y >= row_top - 1)
+    if (ShipOfficerLayout::InActionRow(corners.second.y, row_top, button_height))
       button_row.Add(corners);
   // A single bad measurement would be kept for the lifetime of this crew. Confirm the proposed
   // shift on the next frame and never move an on-screen bridge past the edge of its canvas.
@@ -1144,6 +1222,10 @@ void FleetBelowDecksFrame(bool enabled)
   std::erase_if(fleet_below_deck_rows, [](const FleetBelowDeckRow& row) { return !unity::Alive(row.Widget()); });
   for (auto& row : fleet_below_deck_rows) {
     auto* widget = row.Widget();
+    if (row.placed && row.ActionsChanged()) {
+      row.ClearLayout();
+      row.layout.Begin();
+    }
     if (row.layout.Due()) {
       if (const char* failure = AddFleetBelowDeckRow(row, widget)) {
         row.Clear();
