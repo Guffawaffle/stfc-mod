@@ -1223,6 +1223,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   const auto old_chat = r.Node("ui", "streamer_hide_chat_names") ? "streamer_hide_chat_names" : "streamer_hide_chat";
   r.Read("ui", "streamer_hide_system", u.streamer_hide_system);
   r.Read("ui", "streamer_hide_bookmarks", u.streamer_hide_bookmarks);
+  r.Read("ui", "streamer_keep_chat_closed", u.streamer_keep_chat_closed);
   r.ReadRenamed("ui", "streamer_hide_chat_sender_names", old_chat, u.streamer_hide_chat_sender_names);
   r.ReadRenamed("ui", "streamer_hide_chat_alliances", old_chat, u.streamer_hide_chat_alliances);
   r.Read("ui", "streamer_compact_player_ship_labels", u.streamer_compact_player_ship_labels);

@@ -988,6 +988,8 @@ streamer_hide_my_alliance = true
 streamer_hide_system = false
 # Hide location bookmark names in chat and their preview text. Full chat links and coordinates stay usable.
 streamer_hide_bookmarks = false
+# In Streamer Mode, skip auto_open_chat for this login. Manual chat and the configured width still work.
+streamer_keep_chat_closed = true
 # Hide sender names in supported chat views. Chat remains readable.
 streamer_hide_chat_sender_names = false
 # Hide chat alliance tags independently of sender names.

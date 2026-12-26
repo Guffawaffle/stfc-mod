@@ -845,8 +845,8 @@ int main()
         "Streamer Mode defaults off and requires an available native adapter");
   const auto& pages        = catalog.RegisteredPages();
   const auto  privacy_page = std::ranges::find(pages, "community_mod.streamer", &PageCatalog::Page::id);
-  Check(privacy_page != pages.end() && privacy_page->ControlRows() == 10,
-        "Streamer Mode has one master, eight independent privacy choices and compact ship labels");
+  Check(privacy_page != pages.end() && privacy_page->ControlRows() == 11,
+        "Streamer Mode has one master, nine independent privacy choices and compact ship labels");
   auto* streamer_player_id  = Find<BooleanSetting>(catalog, "ui.streamer_hide_player_id");
   auto* streamer_account_id = Find<BooleanSetting>(catalog, "ui.streamer_hide_account_id");
   struct PrivacyControl {
@@ -860,6 +860,7 @@ int main()
       {"ui.streamer_hide_my_name", "Hide my name", true},
       {"ui.streamer_hide_my_alliance", "Hide my alliance", true},
       {"ui.streamer_hide_system", "Hide my system", false},
+      {"ui.streamer_keep_chat_closed", "Keep chat closed on login", true},
       {"ui.streamer_hide_bookmarks", "Hide chat bookmark names", false},
       {"ui.streamer_hide_chat_sender_names", "Hide chat sender names", false},
       {"ui.streamer_hide_chat_alliances", "Hide chat alliance tags", false},
