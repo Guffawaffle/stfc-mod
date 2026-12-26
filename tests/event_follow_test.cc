@@ -963,6 +963,14 @@ static void CheckDailyGoals()
   assert(trials && trials->reached == 0 && trials->total == 75 && trials->points_to_next == 75);
   assert(!TaskStanding(0, 0) && !TaskStanding(-1, 5) && !TaskStanding(6, 5) && !TaskStanding(0, 0x1p31));
   assert(!TaskStanding(2.5, 5) && !TaskStanding(0, 75.1) && !TaskStanding(NAN, 2));
+  const auto partial = DailyStanding(19.75, 100);
+  assert(partial && partial->reached == 19 && partial->total == 100 && partial->points_to_next == 81);
+  const auto almost = DailyStanding(std::nextafter(100.0, 0.0), 100);
+  assert(almost && almost->reached == 99 && almost->points_to_next == 1);
+  const auto complete = DailyStanding(100, 100);
+  assert(complete && complete->reached == complete->total && complete->points_to_next == 0);
+  assert(!DailyStanding(-0.1, 100) && !DailyStanding(100.1, 100) && !DailyStanding(19, 100.5));
+  assert(!DailyStanding(NAN, 100) && !DailyStanding(INFINITY, 100) && !DailyStanding(19, INFINITY));
   const auto id = DailyKey("trials");
   assert(DailyKey("").empty() && id != "trials");
   Choices choices;
@@ -984,6 +992,11 @@ static void CheckDailyGoals()
   assert(daily.rows.size() == 1);
   auto clicked = daily.rows.front();
   assert(clicked.IsDaily() && !clicked.HasEvent() && clicked.details_id == -42);
+  auto defensive  = clicked;
+  defensive.total = 100;
+  const auto tooltip = defensive.TaskTooltipStanding(19.204929358632683, 100);
+  assert(tooltip && tooltip->reached == 19 && tooltip->total == 100);
+  assert(!defensive.TaskTooltipStanding(19.2, 101) && !defensive.TaskTooltipStanding(100.1, 100));
   assert(clicked.Supports(RowAction::Open, now) && clicked.Supports(RowAction::Scoring, now));
   assert(!clicked.Supports(RowAction::None, now) && !clicked.Supports(RowAction::Open, reset)
          && !clicked.Supports(RowAction::Scoring, reset));
@@ -1550,6 +1563,7 @@ static void CheckAllianceRefresh()
   assert(!clicked.Supports(RowAction::None, now) && !clicked.Supports(RowAction::Open, now + 19h)
          && !clicked.Supports(RowAction::Scoring, now + 19h));
   assert(view.alliance->Matches(clicked, ticks) && !view.alliance->Matches(clicked, *reset));
+  assert(clicked.TaskTooltipStanding(19, 3570) && !clicked.TaskTooltipStanding(19.2, 3570));
   auto refreshed             = clicked;
   refreshed.scoring_deadline = now + 43h;
   assert(!clicked.SameEvent(refreshed));
