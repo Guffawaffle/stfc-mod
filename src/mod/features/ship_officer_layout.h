@@ -3,11 +3,27 @@
 #include <cmath>
 #include <optional>
 
-// One placement per crew binding. Waiting for the screen costs no geometry samples.
+// Recenter when the crew or the visible ship actions change. Waiting for the screen costs no geometry samples.
 class ShipOfficerLayout
 {
 public:
   enum class Decision { Wait, Center, KeepNative };
+
+  struct ActionVisibility {
+    bool any = false, changed = false;
+
+    void Observe(bool was_shown, bool shown)
+    {
+      any |= shown;
+      changed |= was_shown != shown;
+    }
+    bool Changed() const
+    { return any && changed; }
+  };
+
+  // A miner's Locate sits slightly below Recall. Exclude the next row of controls.
+  static bool InActionRow(float top, float row_top, float height)
+  { return top >= row_top - height / 2; }
 
   static bool FitsCanvas(float left, float right, float canvas_left, float canvas_right)
   {
