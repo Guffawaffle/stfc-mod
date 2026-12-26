@@ -1,0 +1,1204 @@
+diff --git a/docs/configuration/example_community_patch_settings_en.toml b/docs/configuration/example_community_patch_settings_en.toml
+index 1c48292..66edbb3 100644
+--- a/docs/configuration/example_community_patch_settings_en.toml
++++ b/docs/configuration/example_community_patch_settings_en.toml
+@@ -320,6 +320,9 @@ artifactexchangehooks = true
+ artifactsearchhooks = true
+ audioeventhooks = true
+
++# Enable the battle report CSV hooks and, on Windows, saving battle journals next to the game's CSV exports.
++battlereportpatches = true
++
+ # Enable the buff fixes
+ bufffixhooks = true
+
+@@ -410,6 +413,27 @@ transitionscreenhooks = true
+ uiscalehooks = true
+ zoomhooks = true
+
++[battlereport]
++
++# Subgroup: Battle Report Features
++# ---------------------------------
++
++# Automatically fetch and save each battle's full journal as <battle id>.json, for the battles the game lists at
++# login and each new one after it. Battles already saved are skipped. Needs syncpatches, but no sync target.
++# What each chest held is added to its battle, and listed in chests.jsonl in the same folder.
++# Windows: files go to the folder of the last CSV the game exported, or <game_dir>\prime_Data until there is one.
++# macOS: files go to a battle_journals folder next to the mod's settings.
++auto_journal_export = false
++
++# Enable enhancements to the battle report CSV export. Needs battlereportpatches.
++# Currently: fixes incorrect damage totals and appends extra damage columns to battle log rows.
++csv_enhancements = false
++
++# Put the battle's full journal at the end of the CSV, as a "Battle JSON" row followed by one row of base64 text.
++# Needs csv_enhancements. The text is the same JSON that auto_journal_export saves, and is far longer than a
++# spreadsheet cell can show: leave this off for CSVs you open in a spreadsheet.
++csv_battle_json = false
++
+ #  <[==================================================================================================================================]>
+ #
+ #       *   *                *                               *          ****  *                     *                    *
+diff --git a/src/mod/config.cc b/src/mod/config.cc
+index d126b68..c7293f0 100644
+--- a/src/mod/config.cc
++++ b/src/mod/config.cc
+@@ -779,6 +779,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
+       {"artifactexchangehooks", &Patches::artifactexchangehooks},
+       {"artifactsearchhooks", &Patches::artifactsearchhooks},
+       {"audioeventhooks", &Patches::audioeventhooks},
++      {"battlereportpatches", &Patches::battlereportpatches},
+       {"bufffixhooks", &Patches::bufffixhooks},
+       {"cargoformathooks", &Patches::cargoformathooks},
+       {"opcindicatorhooks", &Patches::opcindicatorhooks},
+@@ -1005,8 +1006,14 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
+   u.disabled_banner_types = ReadBannerTypes(r, "disabled_banner_types");
+   u.notify_banner_types   = ReadBannerTypes(r, "notify_banner_types");
+
++  // [battlereport]
++  r.Read("battlereport", "auto_journal_export", battlereport.auto_journal_export);
++  r.Read("battlereport", "csv_enhancements", battlereport.csv_enhancements);
++  r.Read("battlereport", "csv_battle_json", battlereport.csv_battle_json);
++
+   // [sync]
+   auto sync = std::make_shared<Sync>();
++  sync->journal_export = battlereport.auto_journal_export;
+   r.Read("sync", "debug", sync->debug);
+   r.Read("sync", "logging", sync->logging);
+   r.Read("sync", "resolver_cache_ttl", sync->resolver_cache_ttl);
+diff --git a/src/mod/config.h b/src/mod/config.h
+index b91f215..2796802 100644
+--- a/src/mod/config.h
++++ b/src/mod/config.h
+@@ -179,6 +179,7 @@ public:
+     bool artifactexchangehooks      = true;
+     bool artifactsearchhooks        = true;
+     bool audioeventhooks            = true;
++    bool battlereportpatches        = true;
+     bool bufffixhooks               = true;
+     bool cargoformathooks           = true;
+     bool opcindicatorhooks          = true;
+@@ -297,6 +298,14 @@ public:
+     bool use_out_of_dock_power = true;
+   } buffs;
+
++  struct BattleReport {
++    // Saves each battle's journal as <battle id>.json; read by sync's battle-log thread through Sync::journal_export.
++    bool auto_journal_export = false;
++    // Corrects the exported CSV's damage totals and adds its mitigated critical damage columns.
++    bool csv_enhancements = false;
++    bool csv_battle_json  = false;
++  } battlereport;
++
+   struct Audio {
+     bool                     trace_events = false;
+     std::vector<std::string> disabled_events;
+@@ -407,10 +416,17 @@ public:
+     bool logging = false;
+     // Seconds that resolved player and alliance names stay cached.
+     int resolver_cache_ttl = 300;
++    // [battlereport] auto_journal_export, copied here for the battle-log thread.
++    bool journal_export = false;
+     // The categories any target wants. Only battle logs are skipped when no target wants them; the rest are stored
+     // regardless, so a target switched on later gets them at once.
+     SyncConfig                              options;
+     std::map<std::string, SyncTargetConfig> targets;
++
++    // Battle headers are processed, and their journals downloaded, only while a target or the journal export wants
++    // them.
++    bool FetchesJournals() const
++    { return options.battlelogs || journal_export; }
+   };
+
+   // [config], named Game because Config is taken: overrides for the game's own server settings.
+diff --git a/src/mod/features/features.h b/src/mod/features/features.h
+index fbce075..c1f34bb 100644
+--- a/src/mod/features/features.h
++++ b/src/mod/features/features.h
+@@ -7,6 +7,7 @@
+
+ #include <chrono>
+ #include <cstdint>
++#include <filesystem>
+ #include <optional>
+
+ struct NavigationZoom;
+@@ -68,6 +69,15 @@ extern const Feature kAnomalyTimer;
+ // audio.cc
+ extern const Feature kAudio;
+
++// battle_report.cc. Following the game's CSV folder is Windows only.
++extern const Feature kBattleReportCsv;
++#if _WIN32
++extern const Feature kBattleExportFolder;
++#endif
++// Where battle journals are saved, created if need be: the folder of the last CSV the game saved, or a default one.
++// Empty when there is none to write to. Any thread.
++std::filesystem::path BattleExportFolder();
++
+ // buffs.cc
+ extern const Feature kOutOfDockPower;
+ extern const Feature kBuffCrashGuard;
+diff --git a/src/mod/file.cc b/src/mod/file.cc
+index 4a24586..90d1b95 100644
+--- a/src/mod/file.cc
++++ b/src/mod/file.cc
+@@ -40,12 +40,6 @@ bool debug = false;
+ #endif
+ bool trace = false;
+
+-std::string ToUtf8(const std::filesystem::path& path)
+-{
+-  const auto text = path.u8string();
+-  return {text.begin(), text.end()};
+-}
+-
+ // The process's arguments as UTF-8, program name first.
+ std::vector<std::string> Arguments()
+ {
+@@ -98,7 +92,7 @@ void MigrateMacPreferences()
+   if (!fs::is_regular_file(old_path))
+     return;
+
+-  spdlog::info("moving settings from {} to {}", ToUtf8(old_dir), ToUtf8(new_dir));
++  spdlog::info("moving settings from {} to {}", File::ToUtf8(old_dir), File::ToUtf8(new_dir));
+   try {
+     fs::rename(old_dir, new_dir);
+     fs::create_directories(old_dir);
+@@ -110,7 +104,7 @@ void MigrateMacPreferences()
+     info << "A symlink has been placed for your convenience, but it is generally recommended, that you use the new "
+             "path and delete this directory going forward.";
+   } catch (const std::exception& error) {
+-    spdlog::warn("could not move settings from {}: {}", ToUtf8(old_dir), error.what());
++    spdlog::warn("could not move settings from {}: {}", File::ToUtf8(old_dir), error.what());
+   }
+ #endif
+ }
+@@ -186,6 +180,34 @@ std::filesystem::path Path(std::string_view name, bool create_dir)
+ std::filesystem::path FromUtf8(std::string_view text)
+ { return std::u8string(text.begin(), text.end()); }
+
++std::string ToUtf8(const std::filesystem::path& path)
++{
++  const auto text = path.u8string();
++  return {text.begin(), text.end()};
++}
++
++std::error_code Save(const std::filesystem::path& path, std::string_view text)
++{
++  auto partial = path;
++  partial += ".tmp";
++  std::error_code error;
++  {
++    std::ofstream file(partial, std::ios::binary | std::ios::trunc);
++    file << text;
++    file.close();
++    if (!file)
++      error = std::make_error_code(std::errc::io_error);
++  }
++  if (!error)
++    std::filesystem::rename(partial, path, error);
++  // A file another program holds open cannot be replaced on Windows; the partial one is not left beside it.
++  if (error) {
++    std::error_code ignored;
++    std::filesystem::remove(partial, ignored);
++  }
++  return error;
++}
++
+ void MigrateLegacyFiles()
+ {
+   MigrateMacPreferences();
+diff --git a/src/mod/file.h b/src/mod/file.h
+index 51e667f..c22c626 100644
+--- a/src/mod/file.h
++++ b/src/mod/file.h
+@@ -6,6 +6,7 @@
+ #include <filesystem>
+ #include <string>
+ #include <string_view>
++#include <system_error>
+
+ namespace File
+ {
+@@ -32,6 +33,11 @@ bool Trace();
+ std::filesystem::path Path(std::string_view name, bool create_dir = false);
+ // A path from UTF-8 text. std::filesystem::path(std::string) reads the ANSI code page on Windows instead.
+ std::filesystem::path FromUtf8(std::string_view text);
++// UTF-8 text of a path. path::string() converts to the ANSI code page on Windows and throws on what it cannot map.
++std::string ToUtf8(const std::filesystem::path& path);
++
++// Writes `text` as `path`, under another name first, so a reader never sees half a file. The error when it fails.
++std::error_code Save(const std::filesystem::path& path, std::string_view text);
+
+ // Moves settings left behind by older releases. Logs, so call after the logger is up.
+ void MigrateLegacyFiles();
+diff --git a/src/mod/game/battle.h b/src/mod/game/battle.h
+index 2359481..4846739 100644
+--- a/src/mod/game/battle.h
++++ b/src/mod/game/battle.h
+@@ -1,13 +1,49 @@
+ #pragma once
+
+-// Battle reports: the battle a report shows, each side's fleet, and the battle's log.
++// Battle reports: the attack record a report's rows are built from, the journal a report is made from, and the
++// utility that exports a report as CSV.
+
+ #include "server.h"
+
+ #include <il2cpp/il2cpp.h>
+
++#include <cstddef>
+ #include <cstdint>
+
++// Digit.PrimeServer.Models.BattleActionAttackData, a value type. Its own methods take a pointer to these fields as
++// their receiver, and it is too large for registers, so it is passed by address as a parameter too. The field order
++// follows the client's dump.
++struct BattleActionAttackData {
++  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "BattleActionAttackData">;
++
++  int64_t attacker_ship_loca_id;
++  int64_t target_ship_loca_id;
++  bool    critical_hit;
++  int64_t shield_damage_taken;
++  int64_t hull_damage_taken;
++  int64_t isolytic_damage_taken;
++  int64_t mitigated_damage;
++  int64_t mitigated_isolytic_damage;
++  int64_t mitigated_apex_barrier;
++  int64_t mitigated_critical_damage;
++  int64_t mitigated_isolytic_critical_damage;
++};
++static_assert(sizeof(BattleActionAttackData) == 0x58 && offsetof(BattleActionAttackData, shield_damage_taken) == 0x18
++              && offsetof(BattleActionAttackData, mitigated_critical_damage) == 0x48
++              && offsetof(BattleActionAttackData, mitigated_isolytic_critical_damage) == 0x50);
++
++// The server's journal of one battle, as the protobuf message the client keeps for its report.
++struct JournalResponse : il2cpp::Object {
++  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "JournalResponse">;
++
++  // The message as the server sent it. Null when it cannot be written.
++  il2cpp::Array<uint8_t>* ToByteArray()
++  {
++    using MessageExtensions = il2cpp::Class<"Google.Protobuf", "Google.Protobuf", "MessageExtensions">;
++    return MessageExtensions::Call<"ToByteArray", il2cpp::Array<uint8_t>*>(static_cast<il2cpp::Object*>(this));
++  }
++};
++
+ // The ships of one side's fleet in a battle report.
+ struct BattleFleet : il2cpp::Object {
+   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "BattleFleet">;
+@@ -41,6 +77,9 @@ struct BattleAction : il2cpp::Object {
+ struct BattleResultData : il2cpp::Object {
+   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "BattleResultData">;
+
++  // The report the server sent: a JournalResponse since client build 267.
++  il2cpp::Object* BattleResult()
++  { return Get<"BattleResult", il2cpp::Object*>(); }
+   SpecService* specService()
+   { return Field<"_specService", SpecService*>(); }
+   // The BattleType property; named Type so it does not hide the enum.
+@@ -50,3 +89,6 @@ struct BattleResultData : il2cpp::Object {
+   il2cpp::List<il2cpp::Object*>* BattleLogEntries()
+   { return Get<"BattleLogEntries", il2cpp::List<il2cpp::Object*>*>(); }
+ };
++
++// Only hooked.
++using BattleReportCSVUtility = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Combat", "BattleReportCSVUtility">;
+diff --git a/src/mod/mod.cc b/src/mod/mod.cc
+index 336a7e0..c2c0645 100644
+--- a/src/mod/mod.cc
++++ b/src/mod/mod.cc
+@@ -118,6 +118,11 @@ constexpr const Feature* kFeatures[] = {
+     &kAnomalyTimer,
+     // audio.cc
+     &kAudio,
++    // battle_report.cc
++    &kBattleReportCsv,
++#if _WIN32
++    &kBattleExportFolder,
++#endif
+     // buffs.cc
+     &kOutOfDockPower,
+     &kBuffCrashGuard,
+diff --git a/src/mod/sync/battlelogs.cc b/src/mod/sync/battlelogs.cc
+index 290816d..da6d281 100644
+--- a/src/mod/sync/battlelogs.cc
++++ b/src/mod/sync/battlelogs.cc
+@@ -1,8 +1,14 @@
+-// Battle logs: the game only sends battle headers, so each new battle's journal is fetched from the game server
+-// with the participants' player and alliance names resolved, then uploaded.
++// Battle logs: the game only sends battle headers, so each new battle's journal is fetched from the game server,
++// turned into JSON when the server sends protobuf (journal.cc), and uploaded with the participants' player and
++// alliance names resolved. [battlereport] auto_journal_export also saves each journal as a file, whether or not a
++// target wants battle logs.
+
+ #include "sync/journal.h"
++#include "sync/proto_json.h"
+ #include "sync/sync.h"
++
++#include "features/features.h"
++#include "file.h"
+ #include "version.h"
+
+ #include <Digit.PrimeServer.Models.pb.h>
+@@ -11,11 +17,16 @@
+ #include <spdlog/fmt/fmt.h>
+
+ #include <algorithm>
++#include <charconv>
+ #include <chrono>
++#include <filesystem>
++#include <fstream>
+ #include <memory>
++#include <mutex>
+ #include <optional>
+ #include <ranges>
+ #include <set>
++#include <system_error>
+ #include <thread>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -64,6 +75,73 @@ namespace
+   // {generation, id} of battles queued or being fetched, so each journal is fetched once. Entries leave when the
+   // run loop finishes with a battle or the queue drops it. Delivery to targets is tracked by the record store.
+   auto& pending = *new std::set<std::pair<uint64_t, uint64_t>>;
++  // Battles whose journal file is known to be on disk, so headers the server sends again do not queue them again.
++  // Guarded by battle_mutex.
++  auto& exported = *new std::unordered_set<uint64_t>;
++  // {generation, id} of battles given up on. The server lists a battle again with every header update, and without
++  // this each one would be fetched again, forever, for the same failure. Guarded by battle_mutex.
++  auto& abandoned = *new std::set<std::pair<uint64_t, uint64_t>>;
++
++  // The chests seen in the player's inventory, by the id a journal names them with. The game server no longer puts
++  // a chest's contents in its battle's journal, but they are in the inventory until the chest is claimed. Guarded by
++  // battle_mutex.
++  auto& chests = *new std::unordered_map<int64_t, json>;
++  // The same chests as InventoryItem messages in protobuf JSON, for the journal export. Guarded by battle_mutex.
++  auto& chest_messages = *new std::unordered_map<int64_t, json>;
++
++  // chests.jsonl, beside the saved journals, keeps every chest seen, so a journal saved after its chests were claimed
++  // or after a restart still has their contents. Taken before battle_mutex, never after.
++  auto& chest_file_mutex = *new std::mutex;
++  // The file read last, and the chests it holds. Guarded by chest_file_mutex.
++  auto& chest_file     = *new std::filesystem::path;
++  auto& chests_in_file = *new std::unordered_set<int64_t>;
++
++  constexpr std::string_view kInventoryItem   = "Digit.PrimeServer.Models.InventoryItem";
++  constexpr std::string_view kJournalResponse = "Digit.PrimeServer.Models.JournalResponse";
++  // How the journal export writes protobuf messages: protobuf JSON (proto_json.h).
++  constexpr std::string_view kJournalFormat = "pb-json-1";
++
++  // The chests.jsonl of the export folder, or empty when there is none.
++  std::filesystem::path ChestFilePath()
++  {
++    const auto folder = BattleExportFolder();
++    return folder.empty() ? folder : folder / "chests.jsonl";
++  }
++
++  // Reads chests.jsonl once per folder, for the chests earlier runs saw. A chest the inventory already showed this run
++  // keeps what it showed. Lines from before pb-json-1 hold a chest as a journal holds one and fill `chests` only.
++  // Call with chest_file_mutex held.
++  void ReadChestFile(const std::filesystem::path& path)
++  {
++    if (path.empty() || path == chest_file)
++      return;
++    chest_file = path;
++    chests_in_file.clear();
++    std::ifstream                         file(path);
++    std::vector<std::pair<int64_t, json>> old_shape, messages;
++    for (std::string line; std::getline(file, line);) {
++      auto chest = json::parse(line, nullptr, false);
++      if (!chest.is_object() || !chest.contains("item"))
++        continue;
++      if (chest.value("format", "") == kJournalFormat) {
++        int64_t    id   = 0;
++        const auto text = chest.value("refId", "");
++        if (std::from_chars(text.data(), text.data() + text.size(), id).ec != std::errc{})
++          continue;
++        chests_in_file.insert(id);
++        messages.emplace_back(id, std::move(chest["item"]));
++      } else if (const auto id = chest.find("ref_id"); id != chest.end() && id->is_number_integer()) {
++        chests_in_file.insert(id->get<int64_t>());
++        old_shape.emplace_back(id->get<int64_t>(), std::move(chest["item"]));
++      }
++    }
++    std::scoped_lock lock(battle_mutex);
++    for (auto& [id, item] : old_shape)
++      chests.try_emplace(id, std::move(item));
++    for (auto& [id, item] : messages)
++      chest_messages.try_emplace(id, std::move(item));
++  }
++
+   // Guarded by battle_mutex.
+   auto& last_headers = *new HeaderList;
+
+@@ -196,6 +274,7 @@ namespace
+       const auto fleet = journal.find(side);
+       if (fleet == journal.end() || !fleet->is_object() || !fleet->value("ref_ids", json()).is_null())
+         continue;
++      // Keyed by fleet id; iterating an object visits its values.
+       const auto deployed_fleets = fleet->find("deployed_fleets");
+       if (deployed_fleets == fleet->end() || !deployed_fleets->is_structured())
+         continue;
+@@ -303,46 +382,218 @@ namespace
+     return names;
+   }
+
+-  // Fetches one journal and publishes it with its names. False when the game server did not hand it over.
+-  bool FetchBattle(const Battle& battle)
++  // The game server's reply for one journal as {"journal": {...}}: the JSON it used to send, or the protobuf it has
++  // sent since 2026-11-19, rebuilt in the JSON shape (journal.cc). Null, with the reason in `error`, for anything
++  // else or for another battle's journal.
++  json ParseJournal(uint64_t id, const std::string& text, std::string& error)
+   {
+-    const auto& session = battle.session;
+-    logging::Trace("download", "battle log", "fetching the journal of battle {}", battle.id);
+-    const auto text = RequestGameData(session, "/journals/get", json{{"journal_id", battle.id}}.dump());
+-    if (text.empty())
+-      return false;
+     json reply;
+     if (IsJsonBody(text)) {
+       reply = json::parse(text, nullptr, false);
+       if (!reply.is_object() || !reply.contains("journal")) {
+-        logging::Error("process", "battle log", "the journal of battle {} does not parse", battle.id);
+-        return false;
++        error = "the JSON is not a journal";
++        return nullptr;
+       }
++    } else if (auto journal = JournalFromProtobuf(text, &error)) {
++      reply = json{{"journal", std::move(*journal)}};
+     } else {
+-      // Since 2026-11-19 the game server answers with protobuf; the journal is rebuilt in the JSON shape.
+-      std::string error;
+-      auto        converted = JournalFromProtobuf(text, &error);
+-      if (!converted) {
+-        logging::Error("process", "battle log", "the protobuf journal of battle {} ({} bytes) does not convert: {}",
+-                       battle.id, text.size(), error);
+-        return false;
++      // Once per run, the reply is kept for whoever looks into it.
++      static std::atomic<bool> saved = false;
++      if (auto raw = BattleExportFolder(); !raw.empty() && !saved.exchange(true)) {
++        raw /= fmt::format("journal-{}.pb", id);
++        std::ofstream(raw, std::ios::binary | std::ios::trunc) << text;
++        error += fmt::format("; its bytes are saved to {}", File::ToUtf8(raw));
++      }
++      return nullptr;
++    }
++    const auto& journal = reply["journal"];
++    if (!journal.is_object() || journal.value("id", json()) != id) {
++      error = "it is another battle's journal";
++      return nullptr;
++    }
++    return reply;
++  }
++
++  // Forgets a battle for the rest of the session.
++  void Abandon(const Battle& battle)
++  {
++    std::scoped_lock lock(battle_mutex);
++    std::erase_if(abandoned, [&](const auto& entry) { return entry.first != battle.session.generation; });
++    abandoned.emplace(battle.session.generation, battle.id);
++  }
++
++  // --- Journal export ---
++
++  // The file [battlereport] auto_journal_export saves a battle to, or empty when there is no folder to save to.
++  std::filesystem::path ExportPath(uint64_t id)
++  {
++    const auto folder = BattleExportFolder();
++    return folder.empty() ? folder : folder / fmt::format("{}.json", id);
++  }
++
++  void MarkExported(uint64_t id)
++  {
++    std::scoped_lock lock(battle_mutex);
++    exported.insert(id);
++  }
++
++  // Saves one journal's export document (JournalExport). The file
++  // is written under another name and renamed, so a file at `path` is always complete. A journal that cannot be
++  // saved is tried again when the server next lists its battle; only the first failure is logged, since a folder
++  // that cannot be written fails for every battle.
++  bool ExportJournal(uint64_t id, const json& root, const std::filesystem::path& path)
++  {
++    const auto error = File::Save(path, root.dump(2, ' ', false, json::error_handler_t::replace));
++    if (!error) {
++      logging::Debug("export", "battle log", "saved the journal of battle {}", id);
++      return true;
++    }
++    static std::atomic<bool> reported = false;
++    if (!reported.exchange(true))
++      spdlog::warn("[Sync] could not save the journal of battle {} to {}: {}", id, File::ToUtf8(path),
++                   error.message());
++    return false;
++  }
++
++  // Gives the journal's chests the contents the inventory showed for them: what the inventory's chest params have and
++  // the journal's lack. A chest the inventory has not shown yet stays as the server sent it; chests.jsonl gets it when
++  // it does.
++  void FillChests(json& journal)
++  {
++    const auto drop = journal.find("chest_drop");
++    if (drop == journal.end() || !drop->is_object() || !drop->contains("chests_gained"))
++      return;
++    std::scoped_lock lock(battle_mutex);
++    for (auto& chest : (*drop)["chests_gained"]) {
++      if (!chest.is_object() || !chest.contains("params") || !chest["params"].is_object())
++        continue;
++      auto&      params = chest["params"];
++      const auto known  = chests.find(params.value("ref_id", int64_t{0}));
++      if (known == chests.end() || !known->second.contains("params"))
++        continue;
++      for (const auto& [key, value] : known->second["params"].items())
++        if (!params.contains(key))
++          params[key] = value;
++    }
++  }
++
++  // Fetches one journal for whoever still needs it: the journal export's file, and the targets, for which it is
++  // published with its names. False when the game server did not hand it over, which is worth another try. A reply
++  // that is not a journal would be the same next time, so its battle is abandoned instead.
++  bool FetchBattle(const Battle& battle)
++  {
++    const auto& session = battle.session;
++    const auto  config  = Config::Sync::Get();
++    // Stays empty when the journal is not wanted as a file, or an earlier run already saved it.
++    std::filesystem::path file;
++    if (config->journal_export) {
++      file = ExportPath(battle.id);
++      std::error_code error;
++      if (!file.empty() && std::filesystem::file_size(file, error) > 0 && !error) {
++        MarkExported(battle.id);
++        file.clear();
+       }
+-      reply = {{"journal", std::move(*converted)}};
+     }
+-    auto& journal = reply["journal"];
+-    auto  names   = ResolveNames(session, journal);
+-    Publish(Stream::kBattles, {{battle.id, {{"names", std::move(names)}, {"journal", std::move(journal)}}}},
+-            session.generation);
++    const bool publish = config->options.battlelogs && !HasBattle(battle.id, session.generation);
++    if (file.empty() && !publish)
++      return true;
++
++    logging::Trace("download", "battle log", "fetching the journal of battle {}", battle.id);
++    const auto text = RequestGameData(session, "/journals/get", json{{"journal_id", battle.id}}.dump());
++    if (text.empty())
++      return false;
++    std::string error;
++    auto        reply = ParseJournal(battle.id, text, error);
++    if (reply.is_null()) {
++      logging::Error("process", "battle log", "the journal of battle {} ({} bytes) does not convert: {}", battle.id,
++                     text.size(), error);
++      Abandon(battle);
++      return true;
++    }
++    FillChests(reply["journal"]);
++    if (!file.empty()) {
++      auto document = IsJsonBody(text) ? std::optional(JournalExport(battle.id, reply))
++                                       : JournalExport(JournalMessage(text).value_or(""), &error);
++      if (!document)
++        logging::Error("process", "battle log", "the journal of battle {} is not saved: {}", battle.id, error);
++      else if (ExportJournal(battle.id, *document, file))
++        MarkExported(battle.id);
++    }
++    if (publish) {
++      auto& journal = reply["journal"];
++      auto  names   = ResolveNames(session, journal);
++      Publish(Stream::kBattles, {{battle.id, {{"names", std::move(names)}, {"journal", std::move(journal)}}}},
++              session.generation);
++    }
+     return true;
+   }
+ } // namespace
+
++// Version 4 writes the JournalResponse message as protobuf JSON (journal_format "pb-json-1", described in
++// docs/battle_journal_format.md), with the chests it names from the inventory beside it. Version 3 was the message
++// rebuilt in the shape of the JSON the server used to send; version 2 the message under its own field names.
++std::optional<json> JournalExport(std::string_view message, std::string* error)
++{
++  ProtoJsonNotes notes;
++  auto           journal = ProtoJson(kJournalResponse, message, error, &notes);
++  if (!journal)
++    return std::nullopt;
++  const auto id = journal->value("id", "0");
++  if (id == "0") {
++    if (error)
++      *error = "the journal has no id";
++    return std::nullopt;
++  }
++  if (!notes.unknown.empty() || !notes.skipped.empty()) {
++    static std::atomic<bool> reported = false;
++    if (!reported.exchange(true))
++      spdlog::warn("[Sync] a battle journal has fields the mod's schema lacks ({}) or cannot read ({})",
++                   notes.unknown.empty() ? "none" : notes.unknown, notes.skipped.empty() ? "none" : notes.skipped);
++  }
++
++  // The chests the journal names, by refId, as the inventory last showed them.
++  {
++    std::scoped_lock lock(chest_file_mutex);
++    ReadChestFile(ChestFilePath());
++  }
++  auto inventory_chests = json::object();
++  if (const auto drop = journal->find("chestDrop"); drop != journal->end()) {
++    std::scoped_lock lock(battle_mutex);
++    for (const auto& chest : drop->value("chestsGained", json::array())) {
++      const auto ref = chest.value("commonParams", json::object()).value("refId", "0");
++      int64_t    key = 0;
++      std::from_chars(ref.data(), ref.data() + ref.size(), key);
++      if (const auto known = chest_messages.find(key); known != chest_messages.end())
++        inventory_chests[ref] = known->second;
++    }
++  }
++  return json{{"schema_version", 4},
++              {"journal_format", kJournalFormat},
++              {"mod_version", VER_FILE_VERSION_STR},
++              {"source", "server_journal"},
++              {"journal_id", id},
++              {"journal", std::move(*journal)},
++              {"inventory_chests", std::move(inventory_chests)}};
++}
++
++json JournalExport(uint64_t id, json reply)
++{
++  // A server that still answers with JSON: its journal as it sent it.
++  return {{"schema_version", 4},
++          {"journal_format", "server-json"},
++          {"mod_version", VER_FILE_VERSION_STR},
++          {"source", "server_journal"},
++          {"journal_id", std::to_string(id)},
++          {"journal", std::move(reply["journal"])},
++          {"inventory_chests", json::object()}};
++}
++
+ void RunBattleLogs()
+ {
+   for (;;) {
+     auto battle = battles.Pop();
+     // A battle from an older session, or one queued before battle logs were switched off, is only forgotten.
+-    if (battle.session.generation == SessionGeneration() && Config::Sync::Get()->options.battlelogs) {
++    if (battle.session.generation == SessionGeneration() && Config::Sync::Get()->FetchesJournals()) {
+       // A retried journal goes to the back of the queue, so everything queued before it has been fetched; only
+       // what arrived later waits for it.
+       if (const auto now = Clock::now(); battle.retry_at > now)
+@@ -357,6 +608,7 @@ void RunBattleLogs()
+         if (++battle.attempts >= kJournalAttempts) {
+           logging::Error("download", "battle log", "giving up on battle {} after {} attempts", battle.id,
+                          kJournalAttempts);
++          Abandon(battle);
+         } else if (battle.session.generation == SessionGeneration()) {
+           battle.retry_at =
+               Clock::now() + std::chrono::seconds(std::min(1 << (battle.attempts - 1), kJournalMaxBackoff));
+@@ -378,19 +630,66 @@ void QueueNewBattles(const std::vector<uint64_t>& ids, uint64_t generation)
+   const auto session = Session();
+   if (session.generation != generation)
+     return;
++  const auto       config = Config::Sync::Get();
+   std::scoped_lock lock(battle_mutex);
+   // Kept, merged with what other reports said, so a target that comes on later has the ids it lacks fetched.
+   MergeHeaderList(last_headers, generation, ids);
+   // Older sessions' entries can never match again; the run loop drops their battles without fetching.
+   std::erase_if(pending, [&](const auto& entry) { return entry.first != generation; });
+   for (auto id : ids | std::views::reverse) {
+-    if (HasBattle(id, generation) || BattleAckedEverywhere(id) || !pending.emplace(generation, id).second)
++    // Queued for the targets that lack it until it is published, or for the journal export's file.
++    const bool wanted = (config->options.battlelogs && !HasBattle(id, generation) && !BattleAckedEverywhere(id))
++                        || (config->journal_export && !exported.contains(id));
++    if (!wanted || abandoned.contains({generation, id}) || !pending.emplace(generation, id).second)
+       continue;
+     if (auto dropped = battles.Push({id, session}))
+       pending.erase({dropped->session.generation, dropped->id});
+   }
+ }
+
++void ProcessChests(const Input& input)
++{
++  auto seen = ChestsFromInventory(input.bytes);
++  if (seen.empty())
++    return;
++  std::scoped_lock file_lock(chest_file_mutex);
++  const auto       path = ChestFilePath();
++  // An unclaimed chest is in every inventory response; the file already has the ones earlier runs saw.
++  ReadChestFile(path);
++
++  std::string          lines;
++  std::vector<int64_t> added;
++  const auto           now =
++      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
++  {
++    std::scoped_lock lock(battle_mutex);
++    for (auto& chest : seen) {
++      auto message = ProtoJson(kInventoryItem, chest.message);
++      if (message && !path.empty() && chests_in_file.insert(chest.ref_id).second) {
++        const json line{
++            {"format", kJournalFormat}, {"refId", std::to_string(chest.ref_id)}, {"seen", now}, {"item", *message}};
++        lines += line.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
++        added.push_back(chest.ref_id);
++      }
++      if (message)
++        chest_messages.insert_or_assign(chest.ref_id, std::move(*message));
++      chests.insert_or_assign(chest.ref_id, std::move(chest.item));
++    }
++  }
++  if (lines.empty())
++    return;
++  std::ofstream file(path, std::ios::binary | std::ios::app);
++  file << lines;
++  if (file.flush())
++    return;
++  // Not written, so the next inventory response tries these again.
++  for (const auto id : added)
++    chests_in_file.erase(id);
++  static bool reported = false;
++  if (!std::exchange(reported, true))
++    spdlog::warn("[Sync] could not add to {}", File::ToUtf8(path));
++}
++
+ void RequeueLastBattles(const Input& input)
+ {
+   std::vector<uint64_t> ids;
+diff --git a/src/mod/sync/journal.cc b/src/mod/sync/journal.cc
+index 9dd347f..f9f42f8 100644
+--- a/src/mod/sync/journal.cc
++++ b/src/mod/sync/journal.cc
+@@ -17,6 +17,8 @@
+ #include <limits>
+ #include <string>
+ #include <system_error>
++#include <utility>
++#include <vector>
+
+ namespace data_sync
+ {
+@@ -499,12 +501,27 @@ namespace
+     return result;
+   }
+
+-  std::optional<json> Fail(std::string* error, const char* reason)
++  std::nullopt_t Fail(std::string* error, const char* reason)
+   {
+     if (error)
+       *error = reason;
+     return std::nullopt;
+   }
++
++  // A JournalResponse message in the JSON shape.
++  std::optional<json> ConvertJournal(std::string_view message, std::string* error)
++  {
++    pb::JournalResponse journal;
++    if (message.size() > static_cast<size_t>(std::numeric_limits<int>::max())
++        || !journal.ParseFromArray(message.data(), static_cast<int>(message.size())))
++      return Fail(error, "the JournalResponse does not parse");
++    if (journal.id() == 0)
++      return Fail(error, "the JournalResponse has no id");
++    auto result = Journal(journal);
++    // Fails here rather than in the uploader if a wire string is not valid UTF-8.
++    (void)result.dump();
++    return result;
++  }
+ } // namespace
+
+ bool IsJsonBody(std::string_view body)
+@@ -513,7 +530,7 @@ bool IsJsonBody(std::string_view body)
+   return start != std::string_view::npos && body[start] == '{';
+ }
+
+-std::optional<json> JournalFromProtobuf(std::string_view body, std::string* error)
++std::optional<std::string> JournalMessage(std::string_view body, std::string* error)
+ {
+   try {
+     if (body.empty())
+@@ -533,19 +550,48 @@ std::optional<json> JournalFromProtobuf(std::string_view body, std::string* erro
+     if (group == groups.end())
+       return Fail(error, "there is no battle report entity group");
+
+-    pb::JournalResponse journal;
+-    if (group->group().size() > static_cast<size_t>(std::numeric_limits<int>::max())
+-        || !journal.ParseFromArray(group->group().data(), static_cast<int>(group->group().size())))
+-      return Fail(error, "the JournalResponse does not parse");
+-    if (journal.id() == 0)
+-      return Fail(error, "the JournalResponse has no id");
++    return group->group();
++  } catch (const std::exception&) {
++    return Fail(error, "the reply could not be read");
++  }
++}
+
+-    auto result = Journal(journal);
+-    // Fails here rather than in the uploader if a wire string is not valid UTF-8.
+-    (void)result.dump();
+-    return result;
++std::optional<json> JournalFromProtobuf(std::string_view body, std::string* error)
++{
++  try {
++    const auto message = JournalMessage(body, error);
++    return message ? ConvertJournal(*message, error) : std::nullopt;
+   } catch (const std::exception&) {
+     return Fail(error, "the journal could not be converted");
+   }
+ }
++
++std::optional<json> JournalFromMessage(std::string_view message, std::string* error)
++{
++  try {
++    if (message.size() > kMaxJournalBytes)
++      return Fail(error, "the message is too large");
++    return ConvertJournal(message, error);
++  } catch (const std::exception&) {
++    return Fail(error, "the journal could not be converted");
++  }
++}
++
++std::vector<InventoryChest> ChestsFromInventory(std::string_view message)
++{
++  std::vector<InventoryChest> chests;
++  try {
++    pb::InventoryResponse response;
++    if (message.size() > kMaxJournalBytes
++        || !response.ParseFromArray(message.data(), static_cast<int>(message.size())))
++      return chests;
++    for (const auto& [_, inventory] : response.inventories())
++      for (const auto& item : inventory.items())
++        if (item.type() == pb::INVENTORYITEMTYPE_INVENTORYCHEST && item.has_chestparams())
++          chests.push_back({item.commonparams().refid(), Item(item, nullptr), item.SerializeAsString()});
++  } catch (const std::exception&) {
++    chests.clear();
++  }
++  return chests;
++}
+ } // namespace data_sync
+diff --git a/src/mod/sync/journal.h b/src/mod/sync/journal.h
+index a573ad9..da6fc71 100644
+--- a/src/mod/sync/journal.h
++++ b/src/mod/sync/journal.h
+@@ -8,15 +8,34 @@
+
+ #include <nlohmann/json.hpp>
+
++#include <cstdint>
+ #include <optional>
+ #include <string>
+ #include <string_view>
++#include <vector>
+
+ namespace data_sync
+ {
+ // True when the first non-whitespace byte is '{': a server that still answers with JSON.
+ bool IsJsonBody(std::string_view body);
+
++// The JournalResponse message in a protobuf /journals/get body, or nullopt with a short reason in `error`.
++std::optional<std::string> JournalMessage(std::string_view body, std::string* error = nullptr);
+ // The journal object for a protobuf /journals/get body, or nullopt with a short reason in `error`. Never throws.
+ std::optional<nlohmann::json> JournalFromProtobuf(std::string_view body, std::string* error = nullptr);
++// The same for a JournalResponse message on its own, which is how the client holds a battle report.
++std::optional<nlohmann::json> JournalFromMessage(std::string_view message, std::string* error = nullptr);
++// A chest in the player's inventory. A chest holds its contents while it is unclaimed, which the journal itself no
++// longer does.
++struct InventoryChest {
++  // The id a journal names it with (params.ref_id).
++  int64_t ref_id;
++  // As a journal's chests_gained holds one.
++  nlohmann::json item;
++  // The InventoryItem message itself.
++  std::string message;
++};
++
++// The chests in an InventoryResponse message. Empty for bytes that are not one.
++std::vector<InventoryChest> ChestsFromInventory(std::string_view message);
+ } // namespace data_sync
+diff --git a/src/mod/sync/records.cc b/src/mod/sync/records.cc
+index 86a8f3d..2bca85f 100644
+--- a/src/mod/sync/records.cc
++++ b/src/mod/sync/records.cc
+@@ -552,7 +552,7 @@ namespace
+   // The game's JSON response mixes categories, one section each.
+   void ProcessJson(const Input& input)
+   {
+-    const bool battle_logs = Config::Sync::Get()->options.battlelogs;
++    const bool battle_logs = Config::Sync::Get()->FetchesJournals();
+     const auto result      = json::parse(input.bytes, nullptr, false);
+     if (!result.is_object()) {
+       logging::Error("process", "JSON response", "the response does not parse");
+@@ -728,7 +728,7 @@ namespace
+   struct Route {
+     EntityGroup::Kind type;
+     Processor         process;
+-    // Battle log routes only run while a target wants battle logs.
++    // Battle log routes only run while a target or the journal export wants battle logs.
+     bool battle_logs = false;
+   };
+   constexpr Route kRoutes[] = {
+@@ -2009,6 +2009,6 @@ Processor ProcessorFor(EntityGroup::Kind kind)
+   const auto route = std::ranges::find(kRoutes, kind, &Route::type);
+   if (route == std::end(kRoutes))
+     return nullptr;
+-  return !route->battle_logs || Config::Sync::Get()->options.battlelogs ? route->process : nullptr;
++  return !route->battle_logs || Config::Sync::Get()->FetchesJournals() ? route->process : nullptr;
+ }
+ } // namespace data_sync
+diff --git a/src/mod/sync/sync.cc b/src/mod/sync/sync.cc
+index 57650c8..e9a34ac 100644
+--- a/src/mod/sync/sync.cc
++++ b/src/mod/sync/sync.cc
+@@ -67,7 +67,9 @@ namespace
+     // UserProfiles also carries the local player's own record, stored like every category for the targets that
+     // sync the profile.
+     const bool own_profile = type == EntityGroup::Kind::UserProfiles;
+-    if (!process && !own_profile)
++    // A chest's contents are in the inventory and no longer in its battle's journal; battlelogs.cc joins them.
++    const bool chests = type == EntityGroup::Kind::PlayerInventories && Config::Sync::Get()->FetchesJournals();
++    if (!process && !own_profile && !chests)
+       return;
+     const auto bytes = group->Span();
+     Input      input{.generation = SessionGeneration(), .bytes = {bytes.begin(), bytes.end()}};
+@@ -82,6 +84,8 @@ namespace
+     }
+     if (process)
+       pending_jobs.Push({process, input});
++    if (chests)
++      pending_jobs.Push({ProcessChests, input});
+     // Skipped if the local profile is not ready; a later response retries.
+     if (own_profile && !input.user_id.empty())
+       pending_jobs.Push({ProcessOwnProfile, std::move(input)});
+diff --git a/src/mod/sync/sync.h b/src/mod/sync/sync.h
+index ae84f7a..44ebc05 100644
+--- a/src/mod/sync/sync.h
++++ b/src/mod/sync/sync.h
+@@ -544,9 +544,18 @@ void UploadTarget(std::weak_ptr<Delivery> target, std::string name);
+ // RunBattleLogs is the battle-log thread and never returns.
+ void RunBattleLogs();
+ void QueueNewBattles(const std::vector<uint64_t>& ids, uint64_t generation);
++// The document one battle is exported as, to its own file or into a battle report's CSV: a JournalResponse message
++// as protobuf JSON, with the chests it names, wrapped with what a reader needs to tell exports apart. nullopt with a
++// reason in `error` for bytes that are not a journal.
++std::optional<json> JournalExport(std::string_view message, std::string* error);
++// The same for the journal of a server that answers with JSON: `reply` is {"journal": ...}.
++json JournalExport(uint64_t id, json reply);
+ // Decides again for the last header list of this session, after a target came on or lost its record. Processing thread.
+ void RequeueLastBattles(const Input& input);
+ void CachePlayerNames(const Input& input);
++// Remembers the contents of the chests in an inventory response, for the journals that name them, and adds each new
++// chest to chests.jsonl beside the saved journals.
++void ProcessChests(const Input& input);
+ void CacheAllianceNames(const Input& input);
+
+ // fleets.cc. Client fleet records are read on the game thread, from sync's frame work.
+diff --git a/src/mod/text.h b/src/mod/text.h
+index bdca267..5cc8460 100644
+--- a/src/mod/text.h
++++ b/src/mod/text.h
+@@ -1,7 +1,7 @@
+ #pragma once
+
+-// Text helpers that never touch the game, so the tests can use them: ASCII case and trimming for settings, server
+-// timestamps, ship name matching and search box matching.
++// Text helpers that never touch the game, so the tests can use them: ASCII case and trimming for settings, base64,
++// server timestamps, ship name matching and search box matching.
+
+ #include <algorithm>
+ #include <array>
+@@ -54,6 +54,25 @@ constexpr std::vector<std::string> StrSplit(std::string_view input, char delimit
+   return result;
+ }
+
++// Standard base64 with padding, for binary or multi-line text that has to sit in one cell or field.
++constexpr std::string Base64(std::string_view bytes)
++{
++  constexpr std::string_view kDigits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++  std::string                text;
++  text.reserve((bytes.size() + 2) / 3 * 4);
++  for (size_t i = 0; i < bytes.size(); i += 3) {
++    const size_t   left  = bytes.size() - i;
++    const uint32_t group = static_cast<uint32_t>(static_cast<uint8_t>(bytes[i])) << 16
++                           | (left > 1 ? static_cast<uint32_t>(static_cast<uint8_t>(bytes[i + 1])) << 8 : 0)
++                           | (left > 2 ? static_cast<uint32_t>(static_cast<uint8_t>(bytes[i + 2])) : 0);
++    text += kDigits[group >> 18];
++    text += kDigits[group >> 12 & 63];
++    text += left > 1 ? kDigits[group >> 6 & 63] : '=';
++    text += left > 2 ? kDigits[group & 63] : '=';
++  }
++  return text;
++}
++
+ // Seconds since the Unix epoch for a "YYYY-MM-DDTHH:MM:SS" server timestamp, which is UTC. A fraction or
+ // zone suffix after the seconds is ignored.
+ inline std::optional<int64_t> ParseUtcTimestamp(std::string_view timestamp)
+diff --git a/tests/sync_logic.cc b/tests/sync_logic.cc
+index 9e577d6..f684c11 100644
+--- a/tests/sync_logic.cc
++++ b/tests/sync_logic.cc
+@@ -2,6 +2,7 @@
+ // Check throws instead of asserting, so one run reports every failing case.
+
+ #include "sync/journal.h"
++#include "sync/proto_json.h"
+ #include "sync/sync.h"
+
+ #include <Digit.PrimePlatform.Content.pb.h>
+@@ -14,6 +15,7 @@
+ #include <fstream>
+ #include <functional>
+ #include <iostream>
++#include <limits>
+ #include <map>
+ #include <set>
+ #include <stdexcept>
+@@ -3138,6 +3140,100 @@ void ProtobufJournals()
+         "a body without a battle report group is refused");
+   Check(!JournalFromProtobuf(BattleReportBody(game::JournalResponse{})), "a journal without an id is refused");
+ }
++// A report the client holds is a JournalResponse without its reply's envelope; an inventory holds the chests a
++// journal names.
++void JournalMessagesAndChests()
++{
++  const auto message = SyntheticJournal().SerializeAsString();
++  Check(JournalFromMessage(message) == JournalFromProtobuf(BattleReportBody(SyntheticJournal())),
++        "a journal converts the same without its reply's envelope");
++  Check(!JournalFromMessage(message.substr(0, message.size() / 2)), "a truncated journal message is refused");
++  Check(!JournalFromMessage(game::JournalResponse{}.SerializeAsString()), "a journal message without an id is refused");
++
++  game::InventoryResponse inventories;
++  auto& inventory = (*inventories.mutable_inventories())[2];
++  auto* chest     = inventory.add_items();
++  chest->set_type(game::INVENTORYITEMTYPE_INVENTORYCHEST);
++  chest->set_count(1);
++  chest->mutable_commonparams()->set_refid(77);
++  auto* held = chest->mutable_chestparams()->add_chestitems();
++  held->set_type(game::INVENTORYITEMTYPE_INVENTORYRESOURCE);
++  held->set_count(500);
++  held->mutable_commonparams()->set_refid(9);
++  auto* resource = inventory.add_items();
++  resource->set_type(game::INVENTORYITEMTYPE_INVENTORYRESOURCE);
++  resource->mutable_commonparams()->set_refid(5);
++  const auto bytes  = inventories.SerializeAsString();
++  const auto chests = ChestsFromInventory(bytes);
++  Check(chests.size() == 1 && chests[0].ref_id == 77, "only the chests of an inventory are read, by their id");
++  Check(chests[0].message == chest->SerializeAsString(), "a chest keeps its message");
++  const auto& params = chests[0].item["params"];
++  Check(params["items"].size() == 1 && params["items"][0]["count"] == 500 && params["chest_item_9_amount"] == 500,
++        "a chest keeps its contents, as a journal's chest would hold them");
++  Check(ChestsFromInventory(bytes.substr(0, bytes.size() - 3)).empty(), "a truncated inventory gives no chests");
++}
++
++// The protobuf JSON mapping, from the generated field table.
++void ProtoJsonMapping()
++{
++  constexpr std::string_view kJournal = "Digit.PrimeServer.Models.JournalResponse";
++  game::JournalResponse      journal;
++  journal.set_id(2872239108398048434);
++  journal.set_battletype(3);
++  journal.set_initiatorid("abc");
++  journal.mutable_battletime()->set_seconds(1778478870);
++  journal.mutable_battletime()->set_nanos(5000000);
++  journal.mutable_coords()->set_x(1.1f);
++  journal.mutable_coords()->set_y(std::numeric_limits<float>::quiet_NaN());
++  journal.add_battlelog("-96");
++  journal.add_battlelog("1.2000000000000002");
++  (*journal.mutable_resourcesdropped())[-5] = 9007199254740993;
++  auto* chest                               = journal.mutable_chestdrop()->add_chestsgained();
++  chest->set_type(game::INVENTORYITEMTYPE_INVENTORYCHEST);
++  chest->mutable_commonparams()->set_refid(77);
++  chest->mutable_chestparams()->set_buyerid("x");
++
++  ProtoJsonNotes notes;
++  const auto     converted = ProtoJson(kJournal, journal.SerializeAsString(), nullptr, &notes);
++  Check(converted.has_value(), "a journal converts");
++  if (!converted)
++    return;
++  const auto& j = *converted;
++  Check(j["id"] == "2872239108398048434" && j["systemId"] == "0" && j["battleType"] == 3 && j["initiatorWins"] == false,
++        "64-bit integers are strings, 32-bit ones numbers, and zeros are written");
++  Check(j["battleTime"] == "2026-05-11T05:54:30.005Z", "a timestamp is RFC 3339 in UTC");
++  Check(j["coords"]["x"].dump() == "1.1" && j["coords"]["y"] == "NaN", "floats are shortest, NaN is text");
++  Check(j["battleLog"] == json::array({"-96", "1.2000000000000002"}), "repeated strings stay strings");
++  Check(j["resourcesDropped"] == json{{"-5", "9007199254740993"}}, "map keys are text and 64-bit values strings");
++  Check(!j.contains("initiatorFleetData") && j["resourcesTransferred"] == json::object(),
++        "an unsent message is left out, an empty map is written");
++  const auto& item = j["chestDrop"]["chestsGained"][0];
++  Check(item["commonParams"]["refId"] == "77" && item["chestParams"]["buyerId"] == "x"
++            && !item.contains("resourceParams") && item["chestParams"]["chestItems"] == json::array(),
++        "a oneof writes only the member that is set");
++  Check(notes.skipped.empty() && notes.unknown.empty(), "a well-formed journal has nothing to note");
++
++  // A newer client's field, a field sent with another wire type, and a message whose own bytes are bad.
++  auto bytes = journal.SerializeAsString();
++  bytes += std::string("\x98\x06\x01", 3);     // field 99, varint
++  bytes += std::string("\x22\x01\x00", 3);     // field 4 (battleType), length-delimited
++  bytes += std::string("\x62\x02\xff\xff", 4); // field 12 (initiatorFleetData), a bad varint inside
++  const auto drifted = ProtoJson(kJournal, bytes, nullptr, &notes);
++  Check(drifted && (*drifted)["battleType"] == 3 && !drifted->contains("initiatorFleetData")
++            && (*drifted)["id"] == "2872239108398048434",
++        "fields the schema cannot read are left out and the rest converts");
++  Check(notes.unknown == "Digit.PrimeServer.Models.JournalResponse#99", "an unknown field is named");
++  Check(notes.skipped.contains("JournalResponse.battleType")
++            && notes.skipped.contains("JournalResponse.initiatorFleetData"),
++        "a field left out is named");
++
++  std::string error;
++  Check(!ProtoJson(kJournal, bytes.substr(0, bytes.size() - 1), &error) && !error.empty(),
++        "bytes that end mid-field are refused");
++  Check(!ProtoJson("No.Such.Message", "", &error), "an unknown type is refused");
++  Check(ProtoJson(kJournal, "") == ProtoJson(kJournal, game::JournalResponse{}.SerializeAsString()),
++        "an empty message has every field at its zero");
++}
+ } // namespace
+
+ // Stand-ins for config.cc, sync.cc, battlelogs.cc and fleets.cc, which this test does not link: no threads, no game,
+@@ -3214,6 +3310,8 @@ int main()
+   run("name caches", NameCaches);
+   run("logging", SyncLogging);
+   run("protobuf journals", ProtobufJournals);
++  run("journal messages and chests", JournalMessagesAndChests);
++  run("protobuf JSON", ProtoJsonMapping);
+   run("wire types", WireTypes);
+   run("store offer counts", StoreOfferCounts);
+   run("store bundles", StoreBundles);
+diff --git a/zig/protobuf.zig b/zig/protobuf.zig
+index aa27232..4e99980 100644
+--- a/zig/protobuf.zig
++++ b/zig/protobuf.zig
+@@ -47,10 +47,11 @@ pub fn protobufLite(ctx: *const Ctx, absl: Lib) Lib {
+
+ /// Generate and compile C++ for the game messages. null until Zig has fetched the host's protoc.
+ ///
+-/// Three host steps:
++/// Four host steps:
+ ///   1. protoc parses every schema into one descriptor set.
+ ///   2. select-proto keeps the root messages and the types they reach, so unused messages emit no code.
+ ///   3. protoc writes lite C++ from the trimmed set.
++///   4. proto-table writes the field table for protobuf JSON, since protobuf-lite has no reflection.
+ /// Only the server models, the platform's store content and events, shared stfc types, the sync messages the game
+ /// does not declare (stfc.sync.proto), and two well-known types are compiled. The other schema files are catalogs no
+ /// sync code reads.
+@@ -120,7 +121,12 @@ pub fn generate(ctx: *const Ctx, runtime: Lib) ?Lib {
+     emit.addArgs(schemas);
+     inline for (well_known) |name| emit.addArg(name ++ ".proto");
+
+-    var lib: Lib = .{ .include_dirs = ctx.dirs(&.{generated}) };
++    // 4. The field table proto_json.cc writes protobuf JSON with, from the same trimmed set.
++    const table = b.addRunArtifact(hostTool(b, "proto-table", "zig/tools/proto_table.zig", .Debug));
++    table.addFileArg(selected);
++    const table_file = table.addOutputFileArg("proto_table.inc");
++
++    var lib: Lib = .{ .include_dirs = ctx.dirs(&.{ generated, table_file.dirname() }) };
+     const module = ctx.createModule(true);
+     lib.includeInto(module);
+     // Headers only: consumers link protobuf-lite next to these objects.
+diff --git a/zig/tests.zig b/zig/tests.zig
+index e95cc10..0fed44b 100644
+--- a/zig/tests.zig
++++ b/zig/tests.zig
+@@ -165,7 +165,10 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) void {
+         inline for (.{ libs.proto, libs.proto_runtime, libs.spdlog, libs.toml, deps.nlohmannJson(ctx) }) |lib|
+             lib.linkInto(module);
+         module.addCSourceFiles(.{
+-            .files = &.{ "tests/sync_logic.cc", "src/mod/sync/journal.cc", "src/mod/sync/records.cc", "src/mod/sync/state.cc" },
++            .files = &.{
++                "tests/sync_logic.cc",     "src/mod/sync/journal.cc", "src/mod/sync/proto_json.cc",
++                "src/mod/sync/records.cc", "src/mod/sync/state.cc",
++            },
+             .flags = mod_flags,
+         });
+         addFixture(ctx, build_tests, test_sync, "sync-logic-tests", module);
