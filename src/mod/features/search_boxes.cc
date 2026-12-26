@@ -5,8 +5,8 @@
 //   The checkbox hides artifacts at their maximum level and keeps its state for the session. The filter runs after
 //   the gallery sorts, by trimming the sorted copy of the artifact list that its tiles show, so the sort dropdown
 //   and the gallery's own refreshes keep it.
-// - [ui] exocomp_search: a search box above the owned exocomps on the Exocomps screen, left of the store button. The
-//   list is regenerated from a filtered copy each time the game fills it.
+// - [ui] exocomp_search: a search box left of Store and any visible Clear button on the Exocomps screen.
+//   The list is regenerated from a filtered copy each time the game fills it.
 // - [ui] ship_can_build: a "Can build" checkbox beside the ship construction list's search box that hides hulls
 //   without all their blueprints or schematics. The sort receives a shorter input, then applies the stock filters.
 // - [ui] tech_search: a search box left of the sort dropdown on the Forbidden Tech and Chaos Tech screen. The grid is
@@ -773,8 +773,26 @@ void ConsumableItemsViewController_UpdateInventoryItemsForSelectedSlotIndex_Hook
     FilterExocomps(panel);
 }
 
-// Puts the box between the header's title and the store button, at the button's height, measured where they are
-// drawn: the panel's layout settles after the screen opens, and the title changes with the slot.
+// The Clear button's RectTransform while it shows, for a slot whose exocomp can be removed; null while it is hidden.
+unity::RectTransform* ShownExocompClearButton(ConsumableItemsViewController* panel)
+{
+  auto* clear = panel->clearSlotButton();
+  if (!unity::Alive(clear) || !unity::ActiveAndEnabled(clear))
+    return nullptr;
+  auto* rect   = SearchRectOf(clear);
+  auto* holder = rect ? rect->parent() : nullptr;
+  auto* object = holder ? holder->gameObject() : nullptr;
+  auto* fade   = object ? object->GetComponent<unity::CanvasGroup>() : nullptr;
+  if (unity::Alive(fade)) {
+    const auto alpha = fade->TryCall<"get_alpha", float()>();
+    if (alpha && alpha.value <= 0.0f)
+      return nullptr;
+  }
+  return rect;
+}
+
+// Puts the box between the header's title and the buttons, at the store button's height, measured where they are
+// drawn: the panel's layout settles after the screen opens, and the title and the Clear button change with the slot.
 void PlaceExocompSearchBox(ConsumableItemsViewController* panel, unity::TMP_InputField* box)
 {
   auto* store       = panel->storeButton();
@@ -789,7 +807,14 @@ void PlaceExocompSearchBox(ConsumableItemsViewController* panel, unity::TMP_Inpu
   const auto store_left  = parent_rect->InverseTransformPoint(
       store_rect->TransformPoint({store_area.x, store_area.y + store_area.height / 2.0f, 0.0f}));
   const float height = store_area.height;
-  const float right  = store_left.x - kArtifactSearchGap;
+  float       right  = store_left.x;
+  if (auto* clear_rect = ShownExocompClearButton(panel)) {
+    const auto clear_area = clear_rect->rect();
+    const auto clear_left = parent_rect->InverseTransformPoint(
+        clear_rect->TransformPoint({clear_area.x, clear_area.y + clear_area.height / 2.0f, 0.0f}));
+    right = std::min(right, clear_left.x);
+  }
+  right -= kArtifactSearchGap;
   // The title's right edge, from the width its text needs; without one, half the header stays clear.
   float left   = parent_area.x + parent_area.width / 2.0f;
   auto* title  = panel->selectedCategoryText();
