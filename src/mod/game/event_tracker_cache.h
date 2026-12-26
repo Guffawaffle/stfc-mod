@@ -8,6 +8,7 @@
 
 #include <string>
 #include <type_traits>
+#include <utility>
 
 namespace event_tracker_cache
 {
@@ -186,16 +187,16 @@ struct MetaView : il2cpp::Object {
   { return Field<"_objectiveListWidget", MetaList*>(); }
 
   // Use the live tab data. Neither day nor category numbers are list offsets.
-  bool Select(bool day, int64_t event_id, int32_t wanted_day, int32_t wanted_section)
+  std::pair<TabBar*, int32_t> FindTab(bool day, int64_t event_id, int32_t wanted_day, int32_t wanted_section)
   {
     auto* owner = day ? Field<"_dayTabBarViewController", TabBarViewController*>()
                       : Field<"_sectionTabBarViewController", TabBarViewController*>();
     auto* bar   = unity::Alive(owner) ? owner->tabBar() : nullptr;
     if (!unity::Alive(bar) || !unity::ActiveAndEnabled(bar))
-      return false;
+      return {};
     const auto count = bar->TryCall<"get_Count", int32_t()>();
     if (!count || count.value <= 0)
-      return false;
+      return {};
     for (int32_t i = 0; i < count.value; ++i) {
       auto* item = bar->DataItem(i);
       auto* tab  = item ? item->As<MetaTabContext>() : nullptr;
@@ -203,9 +204,11 @@ struct MetaView : il2cpp::Object {
           || (!day && tab->Field<"_section", int32_t>() != wanted_section))
         continue;
       const auto locked = tab->TryCall<"get_IsLocked", bool()>();
-      return locked && !locked.value && bar->TryCall<"RequestSelect", void(int32_t, bool)>(i, false);
+      if (!locked || locked.value)
+        return {};
+      return {bar, i};
     }
-    return false;
+    return {};
   }
 };
 

@@ -3086,6 +3086,10 @@ std::string_view MetaShortcut(const event_follow::HudRow& row, event_follow::Row
 std::string_view SelectMetaCategory(RowNavigation& request)
 {
   using namespace event_tracker_cache;
+  // The shortcut fires on release. A new press gives control back to the player, even
+  // between the throttled checks while the game is rebuilding its category tabs.
+  if (unity::Input::PointerAvailable() && unity::Input::GetMouseButtonDown(0))
+    return "changed";
   const auto state = AwaitDestination(request, SectionID::MetaEvent);
   if (state != "ready")
     return state;
@@ -3126,11 +3130,14 @@ std::string_view SelectMetaCategory(RowNavigation& request)
       return "pending";
     const bool change_day = step == Step::Day;
     const auto target     = nav.wanted;
-    auto&      sent       = change_day ? nav.sent_day : nav.sent_section;
-    sent                  = true;
-    if (!view->Select(change_day, id.value, static_cast<int32_t>(target.day), static_cast<int32_t>(target.number)))
-      sent = false;
-    break;
+    const auto [bar, index] =
+        view->FindTab(change_day, id.value, static_cast<int32_t>(target.day), static_cast<int32_t>(target.number));
+    if (!bar)
+      return "pending";
+    // A listener can change the view and then throw. Record the attempt before dispatch
+    // and never retry a failed call or touch the navigation reference after it.
+    (change_day ? nav.sent_day : nav.sent_section) = true;
+    return bar->TryCall<"RequestSelect", void(int32_t, bool)>(index, false) ? "pending" : "unavailable";
   }
   return "pending";
 }
