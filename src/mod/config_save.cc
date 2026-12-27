@@ -5,7 +5,6 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
-#include <mutex>
 #include <sstream>
 #include <stdexcept>
 
@@ -97,9 +96,6 @@ bool ReplaceConfigText(const std::filesystem::path& path, std::string_view bytes
     if (closed != 0) {
       throw std::system_error(errno, std::generic_category(), "could not close temporary config file");
     }
-    // Serialize the check and replacement across the setting writer and the Sync editor.
-    static std::mutex replacements;
-    std::scoped_lock  guard(replacements);
     // Recheck after staging, immediately before commit. Another editor can still
     // race the native replacement; arbitrary external editors do not share our lock.
     if (expected && ReadConfigText(path) != *expected) {

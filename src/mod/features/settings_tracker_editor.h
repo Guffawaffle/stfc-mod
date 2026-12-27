@@ -1,6 +1,5 @@
 #pragma once
 
-#include "features/settings_preview.h"
 #include "settings/tracker_appearance.h"
 
 #include <il2cpp/il2cpp.h>
@@ -20,14 +19,14 @@ class Hud;
 }
 
 // The settings owner handles Apply, Back and cancellation. The sample has its own HUD and no game events.
-class SettingsTrackerEditor final : public SettingsPreview
+class SettingsTrackerEditor
 {
 public:
   void Configure(ModDialog& dialog, std::shared_ptr<mod_settings::TrackerAppearance> draft);
-  bool Click(std::string_view id) override;
-  bool ReadControls() override;
-  bool DismissPicker() override;
-  void Status(std::string_view error) override;
+  bool Click(std::string_view id);
+  bool ReadControls();
+  bool DismissPicker();
+  void Status(std::string_view error);
 
 private:
   bool Build(unity::Transform* body, il2cpp::Object* font);
