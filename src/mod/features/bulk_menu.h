@@ -64,9 +64,10 @@ class Menu : public DropdownMenu
   std::chrono::steady_clock::time_point redraw_at_{};
   size_t                                page_{};
   size_t                                review_page_{};
-  bool                                  reviewing_{};
-  review::Draft                         draft_;
-  il2cpp::GcHandle                      alert_;
+  bool                                  reviewing_{}, review_on_open_{}, customized_{};
+  review::Draft                         draft_, visible_;
+  il2cpp::GcHandle                      alert_, receipt_;
+  std::chrono::steady_clock::time_point expires_{};
   using Layout                 = store_input::ClaimLayout;
   static constexpr float width = Layout::panel_width;
 
@@ -90,7 +91,7 @@ class Menu : public DropdownMenu
         return false;
       line.Get<unity::GameObject>()->SetActive(true);
     }
-    if (enabled && (!active || action == Action::Details)) {
+    if (enabled && (!active || action == Action::Details || id)) {
       auto button = Button(obj);
       if (!button)
         return false;
@@ -179,6 +180,9 @@ class Menu : public DropdownMenu
   void ResetReview()
   {
     review_error_.clear();
+    review_on_open_ = false;
+    customized_     = false;
+    visible_.clear();
     reviewing_   = false;
     review_page_ = 0;
     draft_.clear();
@@ -204,9 +208,10 @@ class Menu : public DropdownMenu
     auto count = std::ranges::count_if(draft_, [](auto& pair) { return pair.second == review::Decision::Restore; });
     auto lost  = std::ranges::count_if(items, [](auto& pair) { return pair.second.missing; });
     const auto title   = fmt::format("{}  ·  Review", report_.title);
-    const auto summary = report_.can_review ? fmt::format("{} missing  ·  {} selected now  ·  {} after review", lost,
-                                                          report_.selected_count, report_.selected_count + count)
-                                            : "Preview only. Let the store finish loading, then refresh.";
+    const auto summary = !report_.can_review ? "Preview only. Let the store finish loading, then refresh."
+                         : draft_.empty() ? fmt::format("{} missing  ·  {} selected now", lost, report_.selected_count)
+                                          : fmt::format("{} missing  ·  {} selected now  ·  {} after review", lost,
+                                                        report_.selected_count, report_.selected_count + count);
     if (!panel || !Text(panel, title, 14, 4, 414, 38, 23, Align::Left)
         || !Add(panel, Action::ExitReview, "Back to list", 438, 6, 126)
         || !Add(panel, Action::Close, "Close", 570, 6, 94)
@@ -253,15 +258,20 @@ class Menu : public DropdownMenu
         return false;
       part.Get<unity::GameObject>()->SetActive(true);
     }
-    auto note = fmt::format("{}-{} of {}   ·   {} decisions   ·   Nothing will be claimed.", first + 1, end,
-                            items.size(), draft_.size());
+    visible_ = customized_ || !report_.can_review ? review::Draft{} : review::VisibleRestores(order, first, end);
+    const bool quick = draft_.empty() && !visible_.empty();
+    auto note  = quick ? fmt::format("{}-{} of {}  ·  {} selected after restore  ·  Nothing claimed.", first + 1, end,
+                                     items.size(), report_.selected_count + visible_.size())
+                       : fmt::format("{}-{} of {}   ·   {} decisions   ·   Nothing will be claimed.", first + 1, end,
+                                     items.size(), draft_.size());
+    auto apply = quick ? fmt::format("Restore shown ({})", visible_.size()) : "Review choices";
     if (!Text(panel, review_error_.empty() ? note : review_error_, 12, bottom, 650, 26, 16, Align::Left,
               review_error_.empty() ? kDialogTextColor : kDialogWarningColor)
         || !Add(panel, Action::Back, "Previous", 10, bottom + 29, 112, first != 0)
         || !Add(panel, Action::Next, "Next", 128, bottom + 29, 98, end < items.size())
         || !Add(panel, Action::ExitReview, "Cancel", 332, bottom + 29, 116)
-        || !Add(panel, Action::ApplyReview, "Review choices", 454, bottom + 29, 210,
-                report_.can_review && !draft_.empty()))
+        || !Add(panel, Action::ApplyReview, apply, 454, bottom + 29, 210,
+                report_.can_review && (quick || !draft_.empty())))
       return false;
     body_.Get<unity::GameObject>()->SetActive(true);
     panel_.Get<unity::GameObject>()->SetActive(true);
@@ -271,6 +281,32 @@ class Menu : public DropdownMenu
   std::string review_error_;
 
 public:
+  // A verified save gets a short receipt on the existing opener. Leave
+  // errors in the dialog so the player can read them at their own pace.
+  bool Saved(size_t selected)
+  {
+    if (!Exists())
+      return false;
+    auto* parent = root_.Get<unity::GameObject>()->GetComponent<unity::RectTransform>();
+    if (!parent)
+      return false;
+    Destroy(receipt_);
+    const auto w    = parent->rect().width - 4;
+    auto*      mark = Part(parent, receipt_, "SelectionSaved", 2, 2, w, 40, {.04f, .33f, .31f, 1});
+    if (!mark || !Text(mark, fmt::format("Saved · {}", selected), 0, 0, w, 40, 19, Align::Center)) {
+      Destroy(receipt_);
+      return false;
+    }
+    receipt_.Get<unity::GameObject>()->SetActive(true);
+    expires_ = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    return true;
+  }
+  void ExpireReceipt()
+  {
+    if (receipt_ && std::chrono::steady_clock::now() >= expires_)
+      Destroy(receipt_);
+  }
+
   void Alert(bool show)
   {
     if (!alert_ && show && Exists()) {
@@ -312,6 +348,7 @@ public:
   {
     Close();
     alert_.Reset();
+    receipt_.Reset();
     DestroyOpener();
   }
 
@@ -339,7 +376,8 @@ public:
     const auto now   = std::chrono::steady_clock::now();
     bool       focus = !reviewing_ && !report_.waiting && field->isFocused();
     if (focus || focused_) {
-      auto text = field->text();
+      review_on_open_ = false;
+      auto text       = field->text();
       if (pending_ != text) {
         pending_   = std::move(text);
         redraw_at_ = now + std::chrono::milliseconds(120);
@@ -354,9 +392,15 @@ public:
       if (!state)
         return Action::Close;
       if (state.value) {
+        review_on_open_ = false;
         if (c.id && reviewing_ && (c.action == Action::RestoreChoice || c.action == Action::LeaveChoice)) {
           review_error_.clear();
-          draft_[c.id] = c.action == Action::RestoreChoice ? review::Decision::Restore : review::Decision::LeaveOff;
+          customized_   = true;
+          auto decision = c.action == Action::RestoreChoice ? review::Decision::Restore : review::Decision::LeaveOff;
+          if (auto it = draft_.find(c.id); it != draft_.end() && it->second == decision)
+            draft_.erase(it);
+          else
+            draft_[c.id] = decision;
         }
         return c.action;
       }
@@ -366,19 +410,23 @@ public:
     return Action::None;
   }
 
-  void Set(Report report)
+  void Set(Report report, bool opening = false)
   {
     ResetReview();
-    report_ = std::move(report);
+    review_on_open_ = opening && report.can_review;
+    report_         = std::move(report);
   }
   bool SetFindings(std::map<int64_t, std::string> lines, review::Items items)
   {
     report_.efficiency   = std::move(lines);
     report_.review_items = std::move(items);
+    if (std::exchange(review_on_open_, false)
+        && std::ranges::any_of(report_.review_items, [](const auto& row) { return row.second.recoverable; }))
+      reviewing_ = true;
     return !report_.review_items.empty() || (details_ && !report_.efficiency.empty());
   }
   const review::Draft& ChoicesToApply() const
-  { return draft_; }
+  { return draft_.empty() ? visible_ : draft_; }
   const review::Items& ItemsToReview() const
   { return report_.review_items; }
   bool CanReview() const

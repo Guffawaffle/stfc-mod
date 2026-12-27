@@ -19,6 +19,27 @@ struct Item {
 using Items = std::map<int64_t, Item>;
 enum class Decision { Restore, LeaveOff };
 using Draft = std::map<int64_t, Decision>;
+
+// A forced save can reset the game's initial-load flag. Only a post-save
+// readback with the exact expected ID/quantity map may ignore that flag.
+inline bool MatchesSelection(bool loaded, const Choices& live, const Choices& saved, const Choices* expected = nullptr)
+{ return live == saved && (expected ? live == *expected : loaded); }
+
+// Never silently skip a disabled or warning-only row in a page-wide action.
+inline Draft VisibleRestores(const std::vector<const Item*>& rows, size_t first, size_t end)
+{
+  Draft choices;
+  if (first >= end || end > rows.size())
+    return {};
+  for (auto i = first; i < end; ++i) {
+    auto& item = *rows[i];
+    if (!item.missing || !item.recoverable)
+      return {};
+    choices.emplace(item.id, Decision::Restore);
+  }
+  return choices;
+}
+
 struct Plan {
   Choices restore;
   Ids     leave;

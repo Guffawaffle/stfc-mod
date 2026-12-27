@@ -136,11 +136,13 @@ namespace
     return result;
   }
 
-  // Only an open drawer can display an unsettled binding. No write, history
-  // hook or confirmation may use the relaxed display path.
+  // Preview never grants permission to write. A readback is scoped to the
+  // just-completed save and still requires a clean main context.
   std::optional<State> Observe(bool diagnostic = false, Ids* removed = nullptr, Manager* purging = nullptr,
-                               std::string* why = nullptr)
+                               std::string* why = nullptr, const Choices* readback = nullptr)
   {
+    if (readback && (diagnostic || removed || purging))
+      return {};
     const bool preview = diagnostic && why && !removed && !purging;
     auto       fail    = [&](const char* reason) -> std::optional<State> {
       if (why)
@@ -162,7 +164,7 @@ namespace
     if (!Manager::Class::HasField<"_hasLoadedPersistedRefineSelection", bool>())
       return fail("Selection load flag unavailable.");
     bool loaded = shop->Field<"_hasLoadedPersistedRefineSelection", bool>();
-    if (!loaded && !preview)
+    if (!loaded && !preview && !readback)
       return {};
     auto* main    = shop->Field<"_mainContext", Context*>();
     auto* context = purging ? main : CurrentContext(Header());
@@ -226,19 +228,19 @@ namespace
         removed->insert(id.value);
       }
     }
-    const char* reason = !loaded           ? "Waiting for the saved selection load flag."
-                         : context != main ? "Waiting for the main store binding."
-                                           : context->WaitReason();
+    const char* reason = !loaded && !readback ? "Waiting for the saved selection load flag."
+                         : context != main    ? "Waiting for the main store binding."
+                                              : context->WaitReason();
     if (!reason)
       reason = selection.value->WaitReason();
-    if (!reason && previous != live)
-      reason = "Live and saved selections differ.";
+    if (!reason && !review::MatchesSelection(loaded, *live, *previous, readback))
+      reason = previous != live ? "Live and saved selections differ." : "Selections differ from the requested choices.";
     if (why && reason)
       *why = reason;
     bool settled = !reason;
     if (!diagnostic && !settled)
       return {};
-    return State{scope, std::move(*live), std::move(*previous), settled, context, shop, section};
+    return State{scope, std::move(*live), std::move(*previous), settled && loaded, context, shop, section};
   }
 
   std::string Receipt(const Snapshot& copy)
@@ -801,6 +803,8 @@ namespace
       ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
       if (!WriteHistory(state.scope, history, next))
         return "Could not update local history. Check the store before retrying. Nothing was claimed.";
+      if (ribbon.menu.Saved(expected.size()))
+        return {};
       return fmt::format("Restored {}. Left off {}. {} selected in the store. Nothing was claimed.",
                          expected.size() - state.live.size(), leave.size(), expected.size());
     };
@@ -847,11 +851,19 @@ namespace
     auto saved = state.shop->TryCall<"SaveBulkSelectionCollection", void(bool)>(true);
     if (auto* header = Header(); CurrentContext(header) == context)
       header->TryCall<"RefreshDataAndAnimations", void()>();
-    auto after = Observe();
+    std::string reason;
+    auto        after = Observe(false, nullptr, nullptr, &reason, &expected);
     if (!saved || !after || after->scope != state.scope || after->context != state.context || after->shop != state.shop
-        || after->section != state.section || after->live != expected || after->persisted != expected)
-      return "Could not verify every choice. Reopen the store and review your selections. Your local copy is "
-             "unchanged.";
+        || after->section != state.section) {
+      spdlog::warn("[BulkSelections] {} restore readback failed expected={} reason={}", state.scope.key,
+                   expected.size(),
+                   !saved           ? "save failed"
+                   : reason.empty() ? "binding changed"
+                                    : reason);
+      return "Save unverified. Check Claim List before retrying. Your backup is unchanged.";
+    }
+    spdlog::info("[BulkSelections] {} restore verified added={} total={} loaded={}", state.scope.key,
+                 plan.missing.size(), expected.size(), after->settled);
     if (reviewed)
       return finish(expected);
     RecordChange(state, *after, Change::Restored);
@@ -958,7 +970,7 @@ namespace
     Forget();
   }
 
-  bool ReadDrawer(bool automatic)
+  bool ReadDrawer(bool automatic, bool opening)
   {
     const auto  now = Retry::Clock::now();
     std::string why;
@@ -993,13 +1005,14 @@ namespace
                  recovered);
     ribbon.shown = std::move(state);
     ribbon.menu.SelectTab(std::move(tab));
-    ribbon.menu.Set(std::move(report));
+    ribbon.menu.Set(std::move(report), opening);
     ribbon.next_tab_check = now + std::chrono::milliseconds(200);
     return true;
   }
 
   void UpdateMenu(RefineSelectionHeader* header)
   {
+    ribbon.menu.ExpireReceipt();
     if (!ribbon.menu.Expanded()) {
       if (ribbon.findings && ribbon.findings->ready.load(std::memory_order_acquire)) {
         ribbon.menu.Alert(!ribbon.findings->review_items.empty());
@@ -1050,7 +1063,7 @@ namespace
       if (!automatic)
         spdlog::info("[BulkSelections] {} claim list", action == Action::Open ? "Opening" : "Refreshing");
       try {
-        if (!ReadDrawer(automatic))
+        if (!ReadDrawer(automatic, action == Action::Open))
           return;
       } catch (...) {
         ribbon.shown.reset();

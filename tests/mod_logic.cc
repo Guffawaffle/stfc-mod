@@ -2559,6 +2559,28 @@ static void ClaimRecovery()
         "leave off also blocks a backup restore");
   Compare(history, {{10, 2}, {30, 1}}, plan->restore, Change::Confirmed);
   Check(AllowsRestore(history, 30) && history.at(30).last == 1, "native re-selection supersedes leave off");
+  const Choices expected{{10, 2}, {30, 2}, {40, 1}};
+  Check(!review::MatchesSelection(false, expected, expected) && review::MatchesSelection(true, expected, expected)
+            && review::MatchesSelection(false, expected, expected, &expected),
+        "cleared load flag permits exact readback only, never a write");
+  const Choices wrongQuantity{{10, 1}, {30, 2}, {40, 1}};
+  const Choices substituted{{10, 2}, {20, 2}, {40, 1}};
+  Check(!review::MatchesSelection(false, expected, wrongQuantity, &expected)
+            && !review::MatchesSelection(false, wrongQuantity, wrongQuantity, &expected)
+            && !review::MatchesSelection(true, substituted, substituted, &expected)
+            && !review::MatchesSelection(true, expected, substituted),
+        "same counts with wrong quantities, IDs or divergent lists fail verification");
+  auto hidden = items.at(10);
+  hidden.id   = 40;
+  std::vector<const review::Item*> page{&items.at(10), &items.at(30), &hidden};
+  Check(review::VisibleRestores(page, 0, 2) == review::Draft{{10, Restore}, {30, Restore}}
+            && review::VisibleRestores(page, 2, 3) == review::Draft{{40, Restore}},
+        "quick restore is scoped to exactly the visible page");
+  hidden.recoverable = false;
+  Check(review::VisibleRestores(page, 1, 3).empty() && review::VisibleRestores(page, 0, 4).empty(),
+        "disabled rows or stale bounds block page restore");
+  hidden.missing = false;
+  Check(review::VisibleRestores(page, 0, 3).empty(), "warning-only rows cannot join a page restore");
 }
 
 static void ClaimEconomy()
