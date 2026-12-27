@@ -115,9 +115,9 @@ namespace
       records[instance.id()] = AwayAssignment(instance);
     });
   }
-  void ProcessBattleHeaders(const Input& input)
+  template <bool required> void ProcessBattleHeaders(const Input& input)
   {
-    const auto response = Parse<pb::BattleResultHeadersResponse>(input, "battle headers");
+    const auto response = Parse<pb::BattleResultHeadersResponse>(input, "battle headers", required);
     if (!response)
       return;
     std::vector<uint64_t> ids;
@@ -553,8 +553,10 @@ namespace
   // The game's JSON response mixes categories, one section each.
   void ProcessJson(const Input& input)
   {
+    // Sample the loading flag first. Once it clears, the account settings have been published.
+    const bool observing   = input.generation && loading_account.load() == input.generation;
     const auto config      = Config::Sync::Get();
-    const bool battle_logs = config->options.battlelogs || config->local.battlelogs;
+    const bool battle_logs = observing || config->OptionsFor(input.generation).battlelogs || config->local.battlelogs;
     const auto result      = json::parse(input.bytes, nullptr, false);
     if (!result.is_object()) {
       SealOrdinarySession(input.generation);
@@ -630,7 +632,7 @@ namespace
   constexpr Route kRoutes[] = {
       {EntityGroup::Kind::AwayAssignmentsList, ProcessAwayAssignments},
       {EntityGroup::Kind::AwayAssignmentsInstance, ProcessAwayAssignment},
-      {EntityGroup::Kind::BattleResultHeaders, ProcessBattleHeaders, &SyncConfig::battlelogs},
+      {EntityGroup::Kind::BattleResultHeaders, ProcessBattleHeaders<true>, &SyncConfig::battlelogs},
       {EntityGroup::Kind::UserProfiles, CachePlayerNames, &SyncConfig::battlelogs},
       {EntityGroup::Kind::AllianceProfiles, CacheAllianceNames, &SyncConfig::battlelogs},
       {EntityGroup::Kind::AllianceDetails, ProcessAllianceLeague, &SyncConfig::alliance},
@@ -1030,8 +1032,23 @@ void ProcessStoreBundles(const Input& input)
       snapshot.push_back(StoreBundle(*bundle));
     records[std::string(category)] = {{"category", category}, {"bundles", std::move(snapshot)}};
   }
-  if (!records.empty())
+  if (input.startup_prices) {
+    // A file-managed destination already saw these bundles. Never roll back the live snapshot.
+    for (auto& [name, record] : records)
+      (*input.startup_prices)[name] = std::make_shared<const json>(std::move(record));
+  } else if (!records.empty())
     Publish(Stream::kStoreBundles, std::move(records), input.generation);
+}
+
+// A subscription can disappear between two snapshots as the previous account's routes retire.
+// Only the final merged prices may become live, after older purchases have been decoded.
+void FinishStoreReplay(const Input& input)
+{
+  RecordSet latest;
+  for (const auto& [key, value] : *input.startup_prices)
+    latest.emplace(key, *value);
+  if (!latest.empty())
+    Publish(Stream::kStoreBundles, std::move(latest), input.generation);
 }
 
 // A refining store purchase: the platform's result of an order, resolved against the last store bundle snapshot.
@@ -1040,8 +1057,9 @@ void ProcessStoreBundles(const Input& input)
 // record, so a repeated response is skipped for as long as the order is among the kRecentStoreOrders most recent kept;
 // an older one has been pruned and would be sent again. It is never part of the event or of a log line.
 // Adds the record to `records` when the order resolves; an order that does not is skipped on its own.
-void AddStoreOrder(const content::Order& order, uint64_t generation, RecordSet& records)
+void AddStoreOrder(const content::Order& order, const Input& input, RecordSet& records)
 {
+  const auto generation = input.generation;
   const auto skip = [](std::string_view reason) { logging::Debug("process", "store order", "not sent: {}", reason); };
   if (order.orderid().empty() || !order.has_created() || order.created().seconds() <= 0 || order.orderitems().empty())
     return skip("the order is incomplete");
@@ -1058,7 +1076,13 @@ void AddStoreOrder(const content::Order& order, uint64_t generation, RecordSet& 
   json        bundle;
   std::string category;
   for (const auto name : kBundleCategories) {
-    const auto snapshot = LoadRecord(Stream::kStoreBundles, std::string(name), generation);
+    std::shared_ptr<const json> snapshot;
+    if (input.startup_prices) {
+      auto it = input.startup_prices->find(std::string(name));
+      if (it != input.startup_prices->end())
+        snapshot = it->second;
+    } else
+      snapshot = LoadRecord(Stream::kStoreBundles, std::string(name), generation);
     if (!snapshot)
       continue;
     for (const auto& candidate : snapshot->at("bundles")) {
@@ -1114,7 +1138,7 @@ void ProcessStoreOrder(const Input& input)
   if (!parsed)
     return;
   RecordSet records;
-  AddStoreOrder(*parsed, input.generation, records);
+  AddStoreOrder(*parsed, input, records);
   if (!records.empty())
     Publish(Stream::kStoreOrders, std::move(records), input.generation);
 }
@@ -1128,7 +1152,7 @@ void ProcessStoreOrders(const Input& input)
     return;
   RecordSet records;
   for (const auto& order : parsed->orders_())
-    AddStoreOrder(order, input.generation, records);
+    AddStoreOrder(order, input, records);
   if (!records.empty())
     Publish(Stream::kStoreOrders, std::move(records), input.generation);
 }
@@ -1176,15 +1200,24 @@ void ProcessOwnProfile(const Input& input)
   PublishTerritories(input.generation);
 }
 
+void ObserveBattleHeaders(const Input& input)
+{ ProcessBattleHeaders<false>(input); }
+
 // Established routes retain their baseline for targets enabled later. Gate battle acquisition and the new opt-in
 // routes before required input admission: disabled streams must not seal an unrelated active sync generation.
-Processor ProcessorFor(EntityGroup::Kind kind)
+Processor ProcessorFor(EntityGroup::Kind kind, uint64_t generation)
 {
-  if (kind == EntityGroup::Kind::BattleResultHeaders && Config::Sync::Get()->local.battlelogs)
-    return ProcessBattleHeaders;
   const auto route = std::ranges::find(kRoutes, kind, &Route::type);
   if (route == std::end(kRoutes))
     return nullptr;
-  return !route->enabled || Config::Sync::Get()->options.*route->enabled ? route->process : nullptr;
+  if (!route->enabled)
+    return route->process;
+  const bool headers   = kind == EntityGroup::Kind::BattleResultHeaders;
+  const bool observing = headers && generation && loading_account.load() == generation;
+  const auto config    = Config::Sync::Get();
+  if (config->OptionsFor(generation).*route->enabled || (headers && config->local.battlelogs))
+    return route->process;
+  // QueueNewBattles retains only a bounded history. Wanted() still gates all journal I/O.
+  return observing ? ObserveBattleHeaders : nullptr;
 }
 } // namespace data_sync

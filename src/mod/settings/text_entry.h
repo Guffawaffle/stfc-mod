@@ -5,6 +5,10 @@
 #include <string>
 #include <string_view>
 
+namespace sync_settings
+{
+struct Draft;
+}
 namespace mod_settings
 {
 class ShortcutDialog;
@@ -24,6 +28,9 @@ struct TextEntryRequest {
   bool                               apply_on_enter = true;
   std::shared_ptr<ShortcutDialog>    shortcut;
   std::shared_ptr<TrackerAppearance> tracker;
+  std::shared_ptr<sync_settings::Draft> sync;
+  bool                                  Preview() const
+  { return tracker || sync; }
 };
 #if defined(STFC_SETTINGS_TEXT_ENTRY_FIXTURE) || (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__)
 bool OpenTextEntry(TextEntryRequest request);

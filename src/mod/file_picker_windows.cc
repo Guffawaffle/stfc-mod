@@ -1,6 +1,7 @@
 #if _WIN32
 #include "background_task.h"
 #include "settings/audio_file_picker.h"
+#include "settings/folder_picker.h"
 #include "settings/image_file_picker.h"
 #include <Windows.h>
 #include <filesystem>
@@ -10,9 +11,11 @@
 
 namespace
 {
-std::future<std::string> OpenFilePicker(bool image)
+enum class PickerKind { Audio, Image, Folder };
+
+std::future<std::string> OpenFilePicker(PickerKind kind)
 {
-  return mod_tasks::RunBackground([image]() -> std::string {
+  return mod_tasks::RunBackground([kind]() -> std::string {
     struct Apartment {
       HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
       ~Apartment()
@@ -30,11 +33,19 @@ std::future<std::string> OpenFilePicker(bool image)
     check(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)));
     DWORD options = 0;
     check(dialog->GetOptions(&options));
-    check(dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR));
-    const COMDLG_FILTERSPEC filter = image ? COMDLG_FILTERSPEC{L"Images (*.png; *.jpg; *.jpeg)", L"*.png;*.jpg;*.jpeg"}
+    options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+    if (kind == PickerKind::Folder) {
+      check(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_DONTADDTORECENT));
+      check(dialog->SetTitle(L"Choose a private export folder"));
+    } else {
+      check(dialog->SetOptions(options | FOS_FILEMUSTEXIST));
+      const bool              image  = kind == PickerKind::Image;
+      const COMDLG_FILTERSPEC filter = image
+                                           ? COMDLG_FILTERSPEC{L"Images (*.png; *.jpg; *.jpeg)", L"*.png;*.jpg;*.jpeg"}
                                            : COMDLG_FILTERSPEC{L"Audio files (*.wav; *.mp3)", L"*.wav;*.mp3"};
-    check(dialog->SetFileTypes(1, &filter));
-    check(dialog->SetTitle(image ? L"Choose a loading image" : L"Choose an alert sound"));
+      check(dialog->SetFileTypes(1, &filter));
+      check(dialog->SetTitle(image ? L"Choose a loading image" : L"Choose an alert sound"));
+    }
     // Unowned: a modal dialog owned by the Unity window would disable game input.
     const auto result = dialog->Show(nullptr);
     if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
@@ -55,7 +66,9 @@ std::future<std::string> OpenFilePicker(bool image)
 }
 } // namespace
 std::future<std::string> OpenAudioFilePicker()
-{ return OpenFilePicker(false); }
+{ return OpenFilePicker(PickerKind::Audio); }
 std::future<std::string> OpenImageFilePicker()
-{ return OpenFilePicker(true); }
+{ return OpenFilePicker(PickerKind::Image); }
+std::future<std::string> OpenExportFolderPicker()
+{ return OpenFilePicker(PickerKind::Folder); }
 #endif

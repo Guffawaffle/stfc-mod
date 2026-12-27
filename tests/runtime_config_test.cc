@@ -59,6 +59,34 @@ void DeferredQuitDuringReload()
   {
     FrameCallbacks callbacks;
     prepare(callbacks);
+    fixture.work       = false;
+    fixture.finished   = true;
+    mod_state::settled = true;
+    available          = false;
+    assert(!runtime_config::BeginSyncSave());
+    available                           = true;
+    Config::Get().control.save_settings = false;
+    assert(!runtime_config::BeginSyncSave());
+    Config::Get().control.save_settings = true;
+    auto pending                        = runtime_config::BeginSyncSave();
+    assert(pending && !runtime_config::BeginSyncSave());
+    assert(!WantsQuit([] { return true; }));
+    DispatchFixtureFrame();
+    assert(!resumes && !runtime_config::BeginSyncSave());
+    std::thread([token = std::move(pending)]() mutable { token.reset(); }).join();
+    assert(!runtime_config::BeginSyncSave());
+    request_quit = [](int) {
+      ++resumes;
+      assert(!WantsQuit([] { return false; }));
+    };
+    DispatchFixtureFrame();
+    DispatchFixtureFrame();
+    assert(resumes == 1 && !draining && !stopped && runtime_config::BeginSyncSave());
+    frame_fixture::CheckSuspended();
+  }
+  {
+    FrameCallbacks callbacks;
+    prepare(callbacks);
     available = false;
     assert(!runtime_config::ActiveQuitVote());
     available = true;

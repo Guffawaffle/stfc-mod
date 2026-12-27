@@ -9,10 +9,10 @@ namespace mod_settings
 {
 enum class TextEntryStage { Opening, Active };
 
-// A tracker preview has no keyboard entry to abandon. A mounted shortcut
+// A preview has no keyboard entry to abandon. A mounted shortcut
 // editor can also pause, after stopping any recording in progress.
 inline bool KeepTextEntryOnBlur(const TextEntryRequest& request, TextEntryStage stage)
-{ return request.tracker || (stage == TextEntryStage::Active && request.shortcut); }
+{ return request.Preview() || (stage == TextEntryStage::Active && request.shortcut); }
 
 // Game-free request/session ownership. Draft validation never writes; each explicit Apply invokes commit once.
 class TextEntrySession
