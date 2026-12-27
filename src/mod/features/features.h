@@ -352,6 +352,10 @@ void StoreSearchRegenerated(ShopListScrollerViewController* store);
 // shop.cc
 extern const Feature kGiftsAutoOpen;
 extern const Feature kShopLimits;
+struct RefineSelectionHeader;
+RefineSelectionHeader* CurrentBulkSelectionHeader();
+extern const Feature   kBulkSelections;
+extern const Feature   kStorePrompt;
 #if _WIN32
 extern const Feature kDonationLimit;
 #endif

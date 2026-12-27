@@ -1,6 +1,7 @@
 // Settings parsing and shortcut matching, run against production code with Unity input replaced by a fake.
 #include "config.h"
 #include "features/bookmark_privacy.h"
+#include "features/bulk_copy.h"
 #include "features/chat_startup.h"
 #include "features/diplomacy_text.h"
 #include "features/event_store_search.h"
@@ -2286,8 +2287,39 @@ static void HookActivity()
         "the next sampled hit restores timing");
 }
 
+static void BulkSelectionCopy()
+{
+  using namespace bulk_copy;
+  const Scope scope{"owner-A", "283", "RefineSelection"};
+  auto        checksum = [](std::string_view input) { return std::to_string(std::hash<std::string_view>{}(input)); };
+  Snapshot    snap{1798380100, {{42, 4}, {70, 1}, {110, 10}}};
+  auto        encoded = Encode(scope, snap, checksum);
+  Check(!encoded.empty() && Decode(scope, encoded, checksum) == snap, "native bulk quantities round trip");
+  Choices choices;
+  Check(Add(choices, "123:4") && !Add(choices, "123:8") && !Add(choices, "17:0") && !Add(choices, "12:3:4")
+            && !Add(choices, "12:4294967296") && !Add(choices, "-1:1") && !Add(choices, "31:1x"),
+        "reject malformed native rows");
+  Check(!Decode({"owner-B", "283", "RefineSelection"}, encoded, checksum)
+            && !Decode({"owner-A", "283", "FactionSelection"}, encoded, checksum)
+            && !Decode({"owner-A", "284", "RefineSelection"}, encoded, checksum)
+            && !Decode(scope, encoded + "14:1\n", checksum)
+            && !Decode(scope, encoded.substr(0, encoded.size() - 1), checksum)
+            && Encode({"owner-A", "283", "StoreSelection"}, snap, checksum).empty()
+            && Encode(scope, {snap.saved, {}}, checksum).empty(),
+        "isolation, invalid key, client drift, checksum and empty protections");
+  auto       eligible = [](int64_t id, uint32_t q) { return id == 42 && q == 4; };
+  const auto plan     = Reconcile(snap, {{70, 9}, {90, 2}}, eligible);
+  Check(plan.missing == Choices{{42, 4}} && plan.skipped == 1 && plan.kept == 1,
+        "skip missing or locked bundles and preserve newer choices");
+  // A fresh read after a simulated loss has no dependency on a live UI or a claim callback.
+  auto restored = Reconcile(*Decode(scope, encoded, checksum), {}, [](auto, auto) { return true; });
+  Check(restored.missing == snap.entries && Reconcile(snap, restored.missing, eligible).missing.empty(),
+        "a second restore adds nothing");
+}
+
 int main()
 {
+  BulkSelectionCopy();
   HookActivity();
   OfficerPreviewGestures();
   OfficerPreviewControlsSettings();

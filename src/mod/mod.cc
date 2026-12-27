@@ -332,6 +332,8 @@ constexpr const Feature* kFeatures[] = {
     &kAllianceGamesStore,
     &kRewardTooltipProgress,
     &kShopLimits,
+    &kStorePrompt,
+    &kBulkSelections,
 #if _WIN32
     &kDonationLimit,
 #endif

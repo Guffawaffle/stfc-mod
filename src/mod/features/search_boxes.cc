@@ -1548,7 +1548,9 @@ bool PlaceRefinerySearchInHeader(RefineSelectionHeader* header, unity::RectTrans
 {
   const float center_x = area.x + area.width / 2.0f;
   const auto  status   = RefineStatusRight(parent, header->StatusText());
-  const float left     = status && std::isfinite(*status) ? *status + kArtifactSearchGap : center_x;
+  const float left     = status && std::isfinite(*status)
+                             ? *status + kArtifactSearchGap + (CurrentBulkSelectionHeader() == header ? 134.f : 0.f)
+                             : center_x;
   float       right    = area.x + area.width - kArtifactSearchGap;
   float       y        = area.y + area.height / 2.0f;
   for (auto* control : header->ActionControls()) {
