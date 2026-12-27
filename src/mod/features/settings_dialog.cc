@@ -456,6 +456,12 @@ bool MountModDialog(View* view, MessageBoxContext* context, ModDialog dialog)
   return false;
 }
 
+void ForgetModDialog(MessageBoxContext* owner)
+{
+  if (owner && shown_mod_dialog && shown_mod_dialog->context.Get() == owner)
+    shown_mod_dialog.reset();
+}
+
 void UnmountModDialog()
 {
   auto rendered = std::exchange(shown_mod_dialog, {});

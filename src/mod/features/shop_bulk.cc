@@ -222,6 +222,9 @@ namespace
     }
   }
 
+  void Forget()
+  { ribbon = {}; }
+
   void Release()
   {
     if (auto* object = ribbon.object.Get<unity::GameObject>(); unity::Alive(object))
@@ -321,6 +324,6 @@ namespace
 RefineSelectionHeader* CurrentBulkSelectionHeader()
 { return bulk_copy::Header(); }
 const Feature kBulkSelections{"BulkSelections", &Config::Patches::miscpatches, bulk_copy::Install,
-                              bulk_copy::Frame, InstallRequirement::kOptional, bulk_copy::Release};
+                              bulk_copy::Frame, InstallRequirement::kOptional, bulk_copy::Forget};
 const Feature kStorePrompt{"StorePrompt",      nullptr, nullptr, store_prompt::Frame, InstallRequirement::kOptional,
                            store_prompt::Reset};

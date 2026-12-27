@@ -60,8 +60,12 @@ bool Active()
 void Reset()
 {
   auto old = std::exchange(current, {});
-  if (old.mounted && ModDialogMounted())
-    UnmountModDialog();
+  if (old.mounted) {
+    if (!ModSessionSuspended() && ModDialogMounted())
+      UnmountModDialog();
+    else
+      ForgetModDialog(old.context.Get<MessageBoxContext>());
+  }
   if (old.capture)
     Shortcut::ReleaseCapture(old.capture);
 }
@@ -84,6 +88,7 @@ bool Open(std::string title, std::string message, std::vector<ModDialogButton> b
   current.contents.title   = std::move(title);
   current.contents.text    = std::move(message);
   current.contents.buttons = std::move(buttons);
+  current.contents.block_backdrop = true;
   current.contents.click   = [token, action = std::move(action)](std::string_view id) { Click(id, token, action); };
   if (dialog::Show(current.context.Get<MessageBoxContext>()) == dialog::ShowResult::Submitted)
     return true;
@@ -116,6 +121,13 @@ void Frame()
     return;
   }
   if (!ModDialogMounted() || !dialog::Visible(current.view.Get<dialog::View>(), context)) {
+    Reset();
+    return;
+  }
+  const bool focused = unity::Application::isFocused();
+  if (!focused)
+    Shortcut::PauseCapture(current.capture);
+  if (!PauseModDialogPointer(!focused || !Shortcut::CaptureReady(current.capture))) {
     Reset();
     return;
   }
