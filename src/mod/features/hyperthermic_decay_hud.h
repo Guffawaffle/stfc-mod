@@ -19,16 +19,13 @@
 
 namespace hyperthermic_decay_hud
 {
-using BuffRoots = std::array<il2cpp::GcHandle, system_buffs::kSlots>;
+using BuffRoots = std::vector<il2cpp::GcHandle>;
 
 // Own the mount, cloned native widgets and change-only labels. The game owns
 // the countdown rings and click tooltip. All work stays on the main thread.
 class Hud
 {
 public:
-  unity::RectTransform* ActivePanel(unity::Transform* parent) const
-  { return navigation_hud::ActivePanel(root_, rect_, parent); }
-
   bool Prepare()
   {
     const auto now   = Clock::now();
@@ -40,9 +37,9 @@ public:
     return true;
   }
 
-  bool Show(const system_buffs::Display& rows, const BuffRoots& sources, bool anomaly_timer)
+  bool Show(const system_buffs::Display& rows, const BuffRoots& sources)
   {
-    std::array<bool, system_buffs::kSlots> wanted{};
+    std::vector<bool>                      wanted(rows.entries.size());
     size_t                                 count = 0;
     for (size_t index = 0; index < rows.entries.size(); ++index) {
       wanted[index] = rows.entries[index].has_value();
@@ -56,11 +53,13 @@ public:
       Hide();
       return false;
     }
+    if (dots_.size() < wanted.size())
+      dots_.resize(wanted.size());
     auto* font           = AcquireFont();
-    bool  layout_changed = !layout_valid_ || wanted != shown_ || anomaly_timer != anomaly_timer_;
+    bool  layout_changed = !layout_valid_ || wanted != shown_;
     for (size_t index = 0; index < dots_.size(); ++index) {
       auto& dot = dots_[index];
-      if (!wanted[index]) {
+      if (index >= wanted.size() || !wanted[index]) {
         dot.Release();
         continue;
       }
@@ -117,10 +116,11 @@ public:
           {1, 0}, {1, 0}, {1, 1},
           {static_cast<float>(cols) * dot_width_ + static_cast<float>(cols - 1) * gap,
            static_cast<float>(lines) * height + static_cast<float>(lines - 1) * gap},
-          {-4, anomaly_timer ? -84.0f : -40.0f});
+          // Reserve the tracker's 342-unit width and its inset, even while folded.
+          {-424, -40});
       size_t position = 0;
       for (size_t index = 0; index < dots_.size(); ++index) {
-        if (!wanted[index])
+        if (index >= wanted.size() || !wanted[index])
           continue;
         dots_[index].rect.Get<unity::RectTransform>()->Place(
             {0, 1}, {0, 1}, {0, 1}, {dot_width_, dot_width_},
@@ -129,11 +129,10 @@ public:
         ++position;
       }
       shown_         = wanted;
-      anomaly_timer_ = anomaly_timer;
       layout_valid_  = true;
     }
     for (size_t index = 0; index < dots_.size(); ++index)
-      if (wanted[index] && !dots_[index].visible) {
+      if (index < wanted.size() && wanted[index] && !dots_[index].visible) {
         dots_[index].object.Get<unity::GameObject>()->SetActive(true);
         dots_[index].visible = true;
       }
@@ -265,6 +264,19 @@ private:
       auto* detail  = detail_label.Get<unity::TextMeshProUGUI>();
       // A fleet label can arrive after the first buff sample. Keep a readable
       // fallback until it does, then leave the caption alone for the timer's life.
+      // Other Manage Ship effects retain their native icon, ring and tooltip.
+      if (slot >= system_buffs::kSlots) {
+        if (!decorated)
+          caption_object.Get<unity::GameObject>()->SetActive(false);
+        if (!decorated || shown_seconds != buff.remainingSeconds) {
+          if (buff.remainingSeconds)
+            detail->SetText(system_buffs::Countdown(*buff.remainingSeconds));
+          detail_object.Get<unity::GameObject>()->SetActive(buff.remainingSeconds.has_value());
+          shown_seconds = buff.remainingSeconds;
+        }
+        decorated = true;
+        return true;
+      }
       const bool acquired = slot >= system_buffs::kAmplifiers && !hostile_font && UseHostileFont(caption);
       if (acquired)
         hostile_font = true;
@@ -456,10 +468,10 @@ private:
   }
 
   il2cpp::GcHandle navigation_, drawer_, promotion_, chest_, parent_, parent_object_, prefab_, root_, rect_, font_;
-  std::array<Dot, system_buffs::kSlots>  dots_{};
-  std::array<bool, system_buffs::kSlots> shown_{};
+  std::vector<Dot>  dots_;
+  std::vector<bool> shown_;
   Clock::time_point                      next_registry_check_{};
   float                                  dot_width_    = 48;
-  bool                                   layout_valid_ = false, anomaly_timer_ = false, visible_ = false;
+  bool                                   layout_valid_ = false, visible_ = false;
 };
 } // namespace hyperthermic_decay_hud

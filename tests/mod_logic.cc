@@ -11,11 +11,13 @@
 #include "features/private_message_audio.h"
 #include "features/ship_shortcut_hint.h"
 #include "features/system_buffs.h"
+#include "features/system_timer_schedule.h"
 #include "features/toast_text.h"
 #include "game/app.h"
 #include "hook_activity.h"
 #include "reload.h"
 #include "shortcuts.h"
+#include "system_alerts.h"
 #include "text.h"
 
 #include <spdlog/sinks/callback_sink.h>
@@ -2286,8 +2288,49 @@ static void HookActivity()
         "the next sampled hit restores timing");
 }
 
+static void SystemHudAlerts()
+{
+  using namespace std::chrono_literals;
+  system_alerts::Depletions       notice;
+  const auto                      now = system_alerts::Depletions::Clock::time_point{};
+  const system_alerts::Occupation first{4, 20};
+  Check(notice.Accept(42, first, now) && !notice.Accept(42, first, now + 4s),
+        "a delayed replay for one visit cannot send another notification");
+  Check(notice.Accept(42, system_alerts::Occupation{4, 21}, now + 4100ms) && notice.Accept(43, first, now + 4100ms),
+        "a different occupation and a different fleet each notify");
+  Check(notice.Accept(44, {}, now) && !notice.Accept(44, {}, now + 1s) && notice.Accept(44, {}, now + 3s),
+        "unknown mining visit retains the short native callback guard");
+  system_alerts::WaveStarts waves;
+  Check(!waves.Accept(0, 0) && !waves.Accept(14, 4) && waves.Accept(15, 0) && !waves.Accept(15, 1)
+            && waves.Accept(16, 1) && !waves.Accept(15, 1),
+        "one start per challenge, no later-wave replays");
+  system_buffs::Display buffs;
+  Check(buffs.AddShipBuff({777, 0.2, false, 25}) && !buffs.AddShipBuff({777, 0.2, false, 25})
+            && !buffs.AddShipBuff({3592496735, 0.2, false, 25}) && !buffs.AddShipBuff({203039085, 1., false, 10})
+            && !buffs.AddShipBuff({778, 0., true, {}}) && buffs.AddShipBuff({779, 0., false, {}}),
+        "Manage Ship keeps native effects, excludes expired entries and dedicated tracker duplicates");
+  Check(system_timer::Delay(25'000'000, true, true) == 500ms && system_timer::Delay(10'000'000, true, true) == 1s
+            && system_timer::Delay(1, true, true) == 16ms && system_timer::Delay(0, false, false) == 1s,
+        "countdown refreshes at second boundaries and uses a fallback on missing signals");
+  for (bool mirror : {false, true}) {
+    int checks = 0;
+    for (auto t = 0ms; t < 60s; t += system_timer::Delay(0, mirror, true))
+      ++checks;
+    Check(checks == (mirror ? 60 : 12), "idle checks over a minute, down from 240");
+  }
+  toml::table effective;
+  const auto  settings = Config::Parse(
+      toml::parse(
+          "[ui]\nnotify_wave_defense_start=true\nship_buff_tracker=false\n[audio]\nalert_wave_defense_start='alarm'"),
+      effective, false);
+  Check(settings->ui.notify_wave_defense_start && !settings->ui.ship_buff_tracker
+            && settings->audio.alert_wave_defense_start.sound == NotificationSound::kAlarm,
+        "Wave and Manage Ship settings");
+}
+
 int main()
 {
+  SystemHudAlerts();
   HookActivity();
   OfficerPreviewGestures();
   OfficerPreviewControlsSettings();

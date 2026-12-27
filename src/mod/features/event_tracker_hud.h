@@ -1029,10 +1029,7 @@ private:
     if (!anchor)
       return {};
     float y = -40;
-    for (auto lookup : {navigation_hud::AnomalyPanel, navigation_hud::SystemBuffPanel}) {
-      auto* panel = lookup(parent);
-      if (!panel)
-        continue;
+    if (auto* panel = navigation_hud::AnomalyPanel(parent)) {
       const auto top    = panel->TryCall<"get_anchoredPosition", unity::Vector2>();
       const auto height = panel->rect().height;
       if (!top || !std::isfinite(top.value.y) || !std::isfinite(height) || height <= 0)

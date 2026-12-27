@@ -248,6 +248,7 @@ constexpr const Feature* kFeatures[] = {
     // fleet_notifications.cc: independent polling and depletion-hook availability.
     &kFleetNotifications,
     &kFleetNodeDepletion,
+    &kWaveDefenseStart,
     // mining_preview.cc
     &kMiningPreview,
 #if defined(STFC_DEVELOPMENT_PACKAGE) && STFC_DEVELOPMENT_PACKAGE

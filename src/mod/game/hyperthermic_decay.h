@@ -312,8 +312,16 @@ struct Manager : unity::Behaviour {
                                               : il2cpp::CallResult<Service*>{};
   }
 
-  // GetActiveAutoBuffs builds a filtered list. Apply its fleet condition to the
-  // three known Actian effects while traversing the existing player list instead.
+  // ShipManagementViewController.UpdateAutoBuffs uses this fleet-filtered list.
+  il2cpp::GcHandle ShipBuffs(FleetPlayerData* fleet)
+  {
+    const auto list = TryCall<"GetActiveAutoBuffs", settings_binding::ReferenceObject*(FleetPlayerData*)>(fleet);
+    if (!list || !list.value || !BuffListClass(*list.value))
+      return {};
+    return il2cpp::GcHandle::Strong(list.value);
+  }
+
+  // The three known Actian effects are controlled independently of Manage Ship.
   bool AppliesTo(BuffData* buff, FleetPlayerData* fleet)
   {
     auto* data     = buff->As<IBuffData>();

@@ -73,7 +73,6 @@ inline unity::RectTransform* ActivePanel(const il2cpp::GcHandle& root, const il2
 }
 
 unity::RectTransform* AnomalyPanel(unity::Transform* parent);
-unity::RectTransform* SystemBuffPanel(unity::Transform* parent);
 
 struct DrawerAnchor {
   il2cpp::GcHandle promotion;

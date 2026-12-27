@@ -326,6 +326,9 @@ void RefreshGeneralAccountIds()
   streamer_at_refresh = Config::Get().ui.streamer_mode;
 }
 } // namespace streamer_mode
+bool WaveStartAvailable()
+{ return true; }
+
 bool IncomingPlayerAttackAvailable()
 { return false; }
 bool PrivateMessageAudioAvailable()
@@ -900,7 +903,7 @@ int main()
   Enable("Hotkeys");
   Enable("UiScale");
   Enable("HyperthermicDecay");
-  for (const char* key : {"ui.hyperthermic_decay_tracker", "ui.mantis_buff_tracker"}) {
+  for (const char* key : {"ui.hyperthermic_decay_tracker", "ui.mantis_buff_tracker", "ui.ship_buff_tracker"}) {
     auto* tracker = Find<BooleanSetting>(catalog, key);
     features.back().frame_ready = false;
     Check(tracker && !tracker->Observe().state.known(), "System trackers require frame delivery");

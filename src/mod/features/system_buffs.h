@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace system_buffs
 {
@@ -65,7 +66,19 @@ inline std::string Countdown(int64_t seconds)
 // Each sample starts empty. Losing fleet eligibility cannot leave timers
 // from another ship or invalidate the player-wide amplifiers.
 struct Display {
-  std::array<std::optional<Observation>, kSlots> entries{};
+  std::vector<std::optional<Observation>> entries = std::vector<std::optional<Observation>>(kSlots);
+
+  // Dedicated timers keep their own switches, even when the native list also contains them.
+  bool AddShipBuff(const Observation& buff)
+  {
+    if (buff.expired || !buff.id || MantisSlot(buff.id) || hyperthermic_decay::FindBuff(buff.id))
+      return false;
+    for (size_t i = kSlots; i < entries.size(); ++i)
+      if (entries[i]->id == buff.id)
+        return false;
+    entries.emplace_back(buff);
+    return true;
+  }
 
   void AddAmplifiers(const hyperthermic_decay::Rows& rows)
   {

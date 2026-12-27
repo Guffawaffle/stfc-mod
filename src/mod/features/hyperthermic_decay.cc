@@ -35,7 +35,7 @@ struct BuffTracker {
   std::string_view                             last_status;
   spdlog::level::level_enum                    trace_level = spdlog::level::off;
   il2cpp::GcHandle                             manager_root;
-  std::optional<int64_t>                       selected_mantis;
+  std::optional<int64_t>                       selected_mantis, selected_ship;
   bool                                         enabled = false, in_system = false;
 
   BuffTracker()
@@ -53,6 +53,9 @@ struct BuffTracker {
     owner = manager_root.Get<decay_binding::Manager>();
     if (!owner)
       return false;
+    // A Manage Ship-only sample already asks the game for a fleet-filtered list.
+    if (!amplifiers && !mantis)
+      return true;
     const auto acquired = owner->TryActiveBuffs();
     auto       root     = il2cpp::GcHandle::Strong(acquired ? acquired.value : nullptr);
     auto*      list     = root.Get<il2cpp::List<decay_binding::BuffData*>>();
@@ -112,6 +115,53 @@ struct BuffTracker {
       sources[*slot] = std::move(element);
     }
     return true;
+  }
+
+  void ReadShipBuffs(FleetPlayerData* selected, system_buffs::Display& display,
+                     hyperthermic_decay_hud::BuffRoots& sources)
+  {
+    auto* manager = manager_root.Get<decay_binding::Manager>();
+    auto  root    = manager && selected ? manager->ShipBuffs(selected) : il2cpp::GcHandle{};
+    auto* list    = root.Get<decay_binding::BuffList>();
+    if (!list)
+      return;
+    const auto count = list->TryCall<"get_Count", int32_t>();
+    if (!count || count.value <= 0)
+      return;
+    const auto now = decay_binding::TryServerTicks();
+    for (int32_t i = 0; i < count.value; ++i) {
+      const auto item    = list->TryCall<"get_Item", decay_binding::BuffData*>(i);
+      auto       element = il2cpp::GcHandle::Strong(item ? item.value : nullptr);
+      auto*      buff    = element.Get<decay_binding::BuffData>();
+      if (!buff)
+        continue;
+      const auto id = buff->TryId();
+      if (!id || system_buffs::MantisSlot(id.value) || hyperthermic_decay::FindBuff(id.value))
+        continue;
+      const auto expired = buff->TryHasExpired();
+      if (!expired || expired.value)
+        continue;
+      const auto                      expiry = buff->TryExpiryTicks();
+      hyperthermic_decay::Observation data{};
+      data.id = id.value;
+      if (expiry && expiry.value) {
+        data.expiryTicks = expiry.value;
+        if (now) {
+          const auto left = *expiry.value - now.value;
+          if (left <= 0)
+            continue;
+          data.remainingSeconds = left / 10'000'000 + (left % 10'000'000 != 0);
+        }
+      }
+      const auto value = buff->TryValue();
+      if (value)
+        data.value = value.value;
+      const auto rank = buff->TryRank();
+      if (rank)
+        data.rank = rank.value;
+      if (display.AddShipBuff(data))
+        sources.emplace_back(std::move(element));
+    }
   }
 
   void Trace(const hyperthermic_decay::Rows& rows, spdlog::level::level_enum level)
@@ -176,7 +226,7 @@ struct BuffTracker {
   void Update()
   {
     const auto& ui = Config::Get().ui;
-    if (!ui.hyperthermic_decay_tracker && !ui.mantis_buff_tracker) {
+    if (!ui.hyperthermic_decay_tracker && !ui.mantis_buff_tracker && !ui.ship_buff_tracker) {
       if (enabled) {
         Clear();
         next_context = {};
@@ -198,12 +248,14 @@ struct BuffTracker {
     }
     in_system = true;
 
-    auto*      fleets   = ui.mantis_buff_tracker ? FleetsManager::Existing() : nullptr;
+    auto*      fleets   = (ui.mantis_buff_tracker || ui.ship_buff_tracker) ? FleetsManager::Existing() : nullptr;
     auto*      selected = fleets ? fleets->GetSelectedFleetData() : nullptr;
+    const auto instance = selected ? selected->ShipInstanceId() : std::nullopt;
     const auto ship =
-        selected && selected->HullId() == system_buffs::kMantisHull ? selected->ShipInstanceId() : std::nullopt;
-    if (now < next_update && ship == selected_mantis)
+        ui.mantis_buff_tracker && instance && selected->HullId() == system_buffs::kMantisHull ? instance : std::nullopt;
+    if (now < next_update && ship == selected_mantis && instance == selected_ship)
       return;
+    selected_ship = instance;
     // Keep the original Beam debug trace. Mantis detail requires the Diagnostics switch.
     const bool logging = Config::Get().diagnostics.system_buffs && spdlog::should_log(spdlog::level::info);
     const bool debug   = ui.hyperthermic_decay_tracker && spdlog::should_log(spdlog::level::debug);
@@ -218,7 +270,7 @@ struct BuffTracker {
     if (!logging || selected_mantis != ship)
       previous_mantis.reset();
     selected_mantis = ship;
-    auto fleet      = il2cpp::GcHandle::Strong(ship ? selected : nullptr);
+    auto fleet      = il2cpp::GcHandle::Strong((ship || (ui.ship_buff_tracker && instance)) ? selected : nullptr);
     // Keep elapsed frame time from accumulating into a skipped countdown second.
     next_update = std::chrono::floor<std::chrono::seconds>(now) + std::chrono::seconds(1);
     if (!ui.hyperthermic_decay_tracker && !fleet) {
@@ -234,11 +286,11 @@ struct BuffTracker {
       return;
     }
     MantisTrace                       sample;
-    hyperthermic_decay_hud::BuffRoots sources;
+    hyperthermic_decay_hud::BuffRoots sources(system_buffs::kSlots);
     system_buffs::Display             display;
     if (!ui.hyperthermic_decay_tracker)
       previous.reset();
-    auto* mantis     = fleet.Get<FleetPlayerData>();
+    auto* mantis     = ship ? fleet.Get<FleetPlayerData>() : nullptr;
     bool  amplifiers = ui.hyperthermic_decay_tracker;
     if (!Read(amplifiers, mantis, sources, sample)) {
       hud.Hide();
@@ -269,8 +321,9 @@ struct BuffTracker {
         previous_mantis = sample;
       }
     }
-    const auto& graphics = Config::Get().graphics;
-    const bool  ready    = hud.Show(display, sources, graphics.galactic_anomaly_timer || graphics.mirror_space_timer);
+    if (ui.ship_buff_tracker && fleet)
+      ReadShipBuffs(fleet.Get<FleetPlayerData>(), display, sources);
+    const bool ready = hud.Show(display, sources);
     Status(!ready ? "widgets_unavailable"
                   : ui.hyperthermic_decay_tracker && !amplifiers ? "amplifiers_unavailable" : "ready");
   }
@@ -283,15 +336,12 @@ BuffTracker* buff_tracker = nullptr;
 void HyperthermicDecayFrame()
 {
   const auto& ui = Config::Get().ui;
-  if (!buff_tracker && !ui.hyperthermic_decay_tracker && !ui.mantis_buff_tracker)
+  if (!buff_tracker && !ui.hyperthermic_decay_tracker && !ui.mantis_buff_tracker && !ui.ship_buff_tracker)
     return;
   if (!buff_tracker)
     buff_tracker = new BuffTracker;
   buff_tracker->Update();
 }
 } // namespace
-
-unity::RectTransform* navigation_hud::SystemBuffPanel(unity::Transform* parent)
-{ return buff_tracker ? buff_tracker->hud.ActivePanel(parent) : nullptr; }
 
 const Feature kHyperthermicDecay{"HyperthermicDecay", nullptr, nullptr, HyperthermicDecayFrame};

@@ -1037,6 +1037,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("travel", ui, hyperthermic_decay_tracker, "Hyperthermic Decay tracker", system_trackers, Live,
        "Show native Beam Amplifier countdown rings with hostile levels and contributions in System view. Click a "
        "ring for the game's buff details.");
+  BOOL("travel", ui, ship_buff_tracker, "Manage Ship buffs", system_trackers, Live,
+       "Show the selected ship's active Manage Ship buffs in System view. Mantis and Beam Amplifier timers have "
+       "separate switches.");
   BOOL("travel", ui, mantis_buff_tracker, "Mantis buff tracker", system_trackers, Live,
        "Show bonus attacks, critical chance and critical damage timers for the selected Mantis in System view. "
        "Click a buff icon for details.");

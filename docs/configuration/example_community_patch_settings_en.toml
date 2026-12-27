@@ -57,6 +57,9 @@ alert_victory = "none"
 # Incoming player-vs-player attacks against your own fleets.
 alert_incoming_player_attack = "none"
 
+# Play a sound when your Wave Defense starts. Joining the queue does not count.
+alert_wave_defense_start = "none"
+
 # Incoming private messages; none disables the alert. Requires Chat Patches.
 # Pending messages arriving together at login share one alert.
 alert_private_message = "none"
@@ -999,6 +1002,9 @@ streamer_compact_player_ship_labels = false
 
 ## Dedicated own-ship incoming-player desktop alerts (station and NPC attacks are excluded).
 notify_incoming_player_attack = false
+
+# Show a desktop notification when your Wave Defense starts.
+notify_wave_defense_start = false
 ## Fleet desktop events, comma-separated; All enables every event. Audio cues are configured separately.
 ## ArrivedInSystem, ArrivedAtDestination, StartedMining, NodeDepleted, Docked, RepairComplete, MinerOPC
 notify_fleet_events = ""
@@ -1016,6 +1022,9 @@ hyperthermic_decay_tracker = true
 # Show Actian buff icons and timers for the selected Mantis in System view.
 # Click an icon for bonus attacks, critical chance or critical damage details.
 mantis_buff_tracker = true
+
+# Show the selected ship’s Manage Ship buffs in System view. Mantis and Beam Amplifiers use the switches above.
+ship_buff_tracker = true
 
 # Native Battle Analysis when built with AAI; applies live, without changing the native Battle Log.
 battle_log_summary_preview = true

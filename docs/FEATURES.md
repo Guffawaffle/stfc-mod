@@ -34,6 +34,7 @@ compatibility limits and the manual-download fallback.
 | Fleet labels | Choose native, expanded, compact, or zoom-threshold detail separately for player and non-player fleets. |
 | Window and cursor | Resize the game window freely on Windows and control whether the game replaces the system cursor. |
 | Anomaly timer | Show the remaining time in a Galactic Anomaly system. Enabled by default. |
+| Manage Ship buffs | In System view, see the selected ship’s active Manage Ship effects to the left of the tracker. Click an icon for details. **Mod Settings → Map & Travel** has separate switches for Manage Ship buffs, Mantis buffs and Hyperthermic Decay. Beam Amplifiers stay visible when you change ships. |
 | Mirror Space timer | Show the earliest active ship countdown in the viewed Mirror system below Help All, Engage and Claim. Enabled by default; change `graphics.mirror_space_timer` in Settings or TOML. A Mirror countdown takes priority over the Anomaly timer in their shared panel. |
 
 The code reads `transition_time`, `system_pan_momentum`, and `borderless_fullscreen`, but does not currently apply them.
@@ -92,6 +93,8 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   **XSLB** and **XALB** are their cross-server equivalents. You can follow each board independently,
   even when the events share a name. **Slim** shows only the place. **Add All** includes leaderboards, while
   **Add All SMS** and **Add All AMS** stay limited to milestones.
+  Group cards show how many events you follow, including those hidden by tracker filters.
+  When space is tight, claims and milestone progress take priority over the tracked count.
   The HUD can show how many points you need to catch #1 before you open the standings.
   It uses the leader's last known score, so the gap can lag as other players score.
   Opening the standings can refresh the gap.
@@ -218,6 +221,8 @@ Other options show the newest Haven help-history entries first, limit ads to the
 - Hide selected banner types or use the experimental global banner switch.
 - Send desktop notifications for selected banners on Windows.
 - Play optional victory, defeat, and Armada sounds on Windows and macOS.
+- Under **Mod Settings → Notifications → Audio Alerts → Wave Defense start**, choose a sound,
+  turn on desktop notifications, or use both. Both start off. Joining the queue alone won't trigger the alert.
 - In the 2.6 preview, selecting an alert sound auditions it once; **Play** repeats the preview. A chosen custom file previews after it loads.
 - Suppress named audio events, or use `All` to block named events that start or resume audio.
 - Log audio event names to help build a suppression list.
