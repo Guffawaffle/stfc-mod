@@ -20,6 +20,7 @@ struct Record {
   bool     present{}, removed{}; // Only an explicit deselection sets removed.
   Change   change{};
   std::string acknowledged;
+  bool        review_required{};
   bool     operator==(const Record&) const = default;
 };
 using History                 = std::map<int64_t, Record>;
@@ -68,6 +69,8 @@ inline std::string EncodeHistory(const Scope& scope, const History& rows, auto c
     out += r.present ? '1' : '0';
     out += r.removed ? '1' : '0';
     out += static_cast<char>('0' + int(r.change));
+    if (r.review_required)
+      out += '?';
     if (!r.acknowledged.empty()) {
       if (!ValidNotice(r.acknowledged))
         return {};
@@ -103,10 +106,18 @@ inline std::optional<History> DecodeHistory(const Scope& scope, std::string_view
     if (rows.size() >= MaxChoices || !Number(take(':'), id) || !Number(take('\t'), r.last))
       return {};
     auto flags = take('\t');
-    if (flags.size() > 3 && ValidNotice(flags.substr(3))) {
-      r.acknowledged = flags.substr(3);
+    if (flags.size() > 3) {
+      auto extra = flags.substr(3);
+      if (extra.starts_with('?')) {
+        r.review_required = true;
+        extra.remove_prefix(1);
+      }
+      if (!extra.empty() && !ValidNotice(extra))
+        return {};
+      r.acknowledged = extra;
       flags          = flags.substr(0, 3);
     }
+
     if (flags.size() != 3 || flags[0] < '0' || flags[0] > '1' || flags[1] < '0' || flags[1] > '1' || flags[2] < '0'
         || flags[2] > '0' + int(Change::Quantity))
       return {};
@@ -203,6 +214,13 @@ inline void Compare(History& rows, const Choices& live, const Choices& before, C
   }
 }
 
+inline bool NeedsReview(const History& history, const Choices& live)
+{
+  return std::ranges::any_of(history, [&](const auto& pair) {
+    return pair.second.review_required && !pair.second.removed && !live.contains(pair.first);
+  });
+}
+
 // The native editor can confirm while the initial load flag is false. Do not
 // interpret a pending ID disappearing during the save as a deliberate edit.
 inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& edited, const Choices& live,
@@ -213,10 +231,13 @@ inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& ed
   for (auto id : removed) {
     auto it = rows.find(id);
     if (live.contains(id) || saved.contains(id) || it == rows.end()) {
+      if (it != rows.end())
+        it->second.review_required = true;
       verified = false;
       continue;
     }
     it->second.present = false;
+    it->second.review_required = false;
     it->second.acknowledged.clear();
     it->second.removed = true;
     it->second.change  = Change::Removed;
@@ -224,9 +245,14 @@ inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& ed
   for (auto [id, q] : edited) {
     if (removed.contains(id) || (before.contains(id) && before.at(id) == q))
       continue;
-    if (!live.contains(id) || live.at(id) != q || !saved.contains(id) || saved.at(id) != q)
+    if (!live.contains(id) || live.at(id) != q || !saved.contains(id) || saved.at(id) != q) {
+      if (auto prior = rows.find(id); prior != rows.end())
+        prior->second.review_required = true;
+      verified = false;
       continue;
+    }
     auto& row = rows[id];
+    row.review_required = false;
     if (row.last != q)
       row.acknowledged.clear();
     row.present = true;

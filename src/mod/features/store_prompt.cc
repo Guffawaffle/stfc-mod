@@ -22,7 +22,7 @@ namespace
     ModDialog              contents;
     Shortcut::CaptureToken capture{};
     Clock::time_point      deadline{};
-    bool                   mounted{}, committed{};
+    bool                   mounted{}, committed{}, exit_requested{};
   };
   auto& current = *new Prompt;
   // Unity owns the view until it detaches. Never destroy a context still
@@ -30,6 +30,7 @@ namespace
   struct Retired {
     il2cpp::GcHandle  context, view;
     Clock::time_point check{};
+    bool              exit_requested{};
   };
   auto& retired = *new Retired;
 
@@ -37,16 +38,27 @@ namespace
   {
     if (!retired.context || ModSessionSuspended())
       return;
-    retired.check      = {};
+    retired.check      = Clock::now() + std::chrono::seconds(1);
     auto*      context = retired.context.Get<MessageBoxContext>();
+    // A submitted stock dialog may bind after the mount deadline. Its
+    // original action has expired. Dismiss only the exact late context.
+    if (!retired.view)
+      retired.view = dialog::FindShowing(context);
+    if (!retired.view)
+      return;
     auto*      view    = retired.view.Get<dialog::View>();
     const auto alive   = unity::TryAlive(view);
     if (!alive)
       return;
     if (alive.value) {
       const auto bound = view->TryContext();
-      if (!bound || bound.value == context)
+      if (!bound)
         return;
+      if (bound.value == context) {
+        if (!retired.exit_requested && dialog::Foreground(view, context))
+          retired.exit_requested = dialog::PressExit(view, context);
+        return;
+      }
     }
     unity::Destroy(context);
     retired = {};
@@ -80,9 +92,11 @@ namespace
       }
     } else if (id != "cancel")
       return;
-    dialog::PressExit(view, context);
-    if (token == current.capture)
+    const bool sent = dialog::PressExit(view, context);
+    if (token == current.capture) {
+      current.exit_requested = sent;
       Reset();
+    }
   }
 } // namespace
 
@@ -100,11 +114,9 @@ void Reset()
   }
   if (ModSessionSuspended())
     retired = {};
-  else if (old.context && old.view) {
-    retired = {std::move(old.context), std::move(old.view)};
+  else if (old.context) {
+    retired = {std::move(old.context), std::move(old.view), {}, old.exit_requested};
     ReleaseDetached();
-    if (retired.context)
-      retired.check = Clock::now() + std::chrono::seconds(1);
   }
   if (old.capture)
     Shortcut::ReleaseCapture(old.capture);
@@ -113,7 +125,7 @@ void Reset()
 bool Install()
 {
   const auto& patches = Config::Get().patches;
-  if (!patches.miscpatches && !patches.chatpatches)
+  if (!patches.miscpatches && !patches.chatpatches && !patches.nativesettingshooks)
     return true;
   if (!PrepareModDialogs())
     return false;
@@ -140,7 +152,8 @@ bool Open(std::string title, std::string message, std::vector<ModDialogButton> b
       editor_installed = feature.state == InstallState::kInstalled;
   }
   ReleaseDetached();
-  if (Active() || !store_input::CanPrompt(ready, editor_installed, mod_settings::NativePreviewAvailable())
+  if (Active() || retired.context
+      || !store_input::CanPrompt(ready, editor_installed, mod_settings::NativePreviewAvailable())
       || mod_settings::TextEntryActive() || Shortcut::CaptureBlocksShortcuts() || ModDialogMounted()
       || !dialog::CanPresentOverlay())
     return false;
@@ -164,6 +177,7 @@ bool Open(std::string title, std::string message, std::vector<ModDialogButton> b
   if (result != dialog::ShowResult::Refused)
     return true; // Even an indeterminate submission may still bind asynchronously.
   unity::Destroy(current.context.Get<MessageBoxContext>());
+  current.context = {};
   Reset();
   return false;
 }
@@ -190,8 +204,6 @@ void Frame()
         return;
     } else if (Clock::now() < current.deadline)
       return;
-    if (view && dialog::Foreground(view, context))
-      dialog::PressExit(view, context);
     spdlog::warn("[StorePrompt] Confirmation could not mount. No action taken.");
     Reset();
     return;

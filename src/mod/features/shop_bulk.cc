@@ -68,7 +68,9 @@ namespace
   {
     std::error_code ec;
     auto            length = fs::file_size(path, ec);
-    if (ec || !length || length > limit)
+    // Decoders reject empty input. Clear must still recognize an empty file
+    // and compare the same bytes before removing it.
+    if (ec || length > limit)
       return {};
     std::ifstream stream(path, std::ios::binary);
     std::string   bytes(length, '\0');
@@ -373,7 +375,9 @@ namespace
         spdlog::warn("[BulkSelections] Could not update the local selection history");
       return false;
     }
-    return verified;
+    if (!verified)
+      spdlog::warn("[BulkSelections] A native edit was not saved as requested. Individual review required.");
+    return true;
   }
 
   // Trace before and after each native operation independently. Loading may
@@ -501,9 +505,33 @@ namespace
   }
 
   bool observing_edits{};
-  bool missed_edit{};
-  bool BatchAllowed()
-  { return observing_edits && !missed_edit; }
+  // A failed observation is scoped to the affected profile, account and store.
+  // Keep an in-memory fallback only if that history could not be written.
+  std::set<fs::path> unavailable_history;
+  bool               BatchAllowed(const State& state, const History& history)
+  {
+    return observing_edits && !unavailable_history.contains(HistoryPath(state.scope))
+           && !NeedsReview(history, state.live);
+  }
+
+  void UnobservedEdit(const Scope& scope)
+  {
+    if (!scope.Valid())
+      return;
+    const auto path = HistoryPath(scope);
+    unavailable_history.insert(path);
+    auto history = ReadHistory(scope);
+    if (!history)
+      return;
+    auto rows = *history;
+    if (auto snap = ReadSnapshot(scope))
+      Remember(rows, snap->entries);
+    for (auto& [id, row] : rows)
+      if (!row.removed)
+        row.review_required = true;
+    if (WriteHistory(scope, *history, rows))
+      unavailable_history.erase(path);
+  }
 
   // Always call the original once, regardless of diagnostic availability.
   void Confirm(auto original, RefineSelectionHeader* header)
@@ -528,7 +556,8 @@ namespace
       std::string why;
       auto        after = Header() == header ? Observe(true, nullptr, nullptr, &why) : std::nullopt;
       if (!before || !after || !RecordChange(*before, *after, Change::Confirmed, removed)) {
-        missed_edit = true;
+        auto scope = before ? before->scope : sample ? sample->scope : after ? after->scope : Scope{};
+        UnobservedEdit(scope);
         spdlog::warn("[BulkSelections] Could not verify a native edit. Review each missing choice individually.");
       }
       RecordOperation("confirmation", sample, SampleSelection(Manager::Existing(), section, after ? &*after : nullptr),
@@ -538,7 +567,8 @@ namespace
           ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
       }
     } catch (...) {
-      missed_edit = true;
+      if (before || sample)
+        unavailable_history.insert(HistoryPath(before ? before->scope : sample->scope));
     }
   }
 
@@ -804,27 +834,30 @@ namespace
     report.can_copy       = state.settled && stored;
     report.selected_count = state.live.size();
     report.can_review     = report.can_copy && complete;
-    report.batch_allowed  = BatchAllowed();
-    report.status         = !BatchAllowed()  ? "Edit history incomplete. Review missing choices individually."
-                            : !stored        ? "History unavailable. Check the local file in Settings."
-                            : !state.settled ? "Selections still resolving or unsaved. Finish editing and refresh."
-                            : !complete      ? "Partial cache. Visit more categories, then refresh."
-                            : snap           ? Receipt(*snap)
-                                             : "No local backup for this client.";
+    report.batch_allowed  = BatchAllowed(state, history);
+    report.status         = !report.batch_allowed ? "Edit history incomplete. Review missing choices individually."
+                            : !stored             ? "History unavailable. Check the local file in Settings."
+                            : !state.settled      ? "Selections still resolving or unsaved. Finish editing and refresh."
+                            : !complete           ? "Partial cache. Visit more categories, then refresh."
+                            : snap                ? Receipt(*snap)
+                                                  : "No local backup for this client.";
     return report;
   }
 
   std::string Restore(const State& state, const Snapshot& snap, const History& history,
                       const review::Items* reviewed = nullptr, const Ids& leave = {})
   {
-    if (!reviewed && !BatchAllowed())
+    if (!reviewed && !BatchAllowed(state, history))
       return "Edit history incomplete. Review each missing choice individually.";
     auto finish = [&](const Choices& expected) -> std::string {
       auto next = history;
       Compare(next, expected, state.live, Change::Restored);
       Compare(next, expected, expected, Change::Confirmed, leave);
+      for (auto id : leave)
+        next.at(id).review_required = false;
       if (reviewed)
         for (auto [id, q] : snap.entries) {
+          next.at(id).review_required = false;
           const auto& item = reviewed->at(id);
           if (item.quantity == q && ValidNotice(item.signature))
             next.at(id).acknowledged = item.signature;
@@ -905,7 +938,7 @@ namespace
   bool OpenRecovery(const State& state, const review::Items& items, const review::Draft& draft)
   {
     auto history = ReadHistory(state.scope);
-    if (!history || !state.settled)
+    if (!history || !state.settled || (ribbon.menu.IsQuickRestore() && !BatchAllowed(state, *history)))
       return false;
     auto plan = review::Decide(items, draft, *history, state.live);
     if (!plan)
@@ -963,9 +996,9 @@ namespace
     std::vector<ModDialogButton> buttons{{"cancel", "CANCEL"}};
     if (!state.live.empty())
       buttons.push_back({"save", "SAVE LOCAL COPY"});
-    if (snap && BatchAllowed())
+    if (snap && BatchAllowed(state, *history))
       buttons.push_back({"restore", "RESTORE LOCAL COPY"});
-    if (!BatchAllowed())
+    if (!BatchAllowed(state, *history))
       message += "\nEdit history incomplete. Use Review to decide each item.";
     return store_prompt::Open(state.scope.key == Factions ? "All Factions" : "Entire Refinery", message,
                               std::move(buttons), [state, snap, history](std::string_view action) -> std::string {
@@ -1097,7 +1130,9 @@ namespace
     if (ribbon.shown && ribbon.findings && ribbon.findings->ready.load(std::memory_order_acquire)) {
       auto ready = std::move(ribbon.findings);
       ribbon.menu.Alert(!ready->review_items.empty());
-      if (ribbon.menu.SetFindings(std::move(ready->lines), std::move(ready->review_items)) && action == Action::None)
+      if (ribbon.menu.SetFindings(std::move(ready->lines), std::move(ready->review_items),
+                                  std::move(ready->comparisons))
+          && action == Action::None)
         action = Action::TabChanged;
     }
     const bool automatic = action == Action::None && ribbon.retry.Due(now);
@@ -1130,8 +1165,7 @@ namespace
         ribbon.menu.Error("Could not save that acknowledgement. Refresh the list and try again.");
     } else if (action == Action::ApplyReview) {
       auto state = Observe();
-      if (!state || state != ribbon.shown || !ribbon.menu.CanReview()
-          || (ribbon.menu.IsQuickRestore() && !BatchAllowed()))
+      if (!state || state != ribbon.shown || !ribbon.menu.CanReview())
         ribbon.menu.Error("Selections changed. Return to the list and refresh.");
       else if (OpenRecovery(*state, ribbon.menu.ItemsToReview(), ribbon.menu.ChoicesToApply()))
         return Close();
@@ -1328,8 +1362,11 @@ void ClearBulkClaimData(bool factions, bool history)
                                || ReadBytes(path, history ? HistoryBytes : MaxBytes) != data)
                              return "The account or local file changed. Nothing was cleared.";
                            std::error_code ec;
-                           if (std::filesystem::remove(path, ec) && !ec)
+                           if (std::filesystem::remove(path, ec) && !ec) {
+                             if (history)
+                               unavailable_history.erase(path);
                              return "Cleared the local file. Your store selections are unchanged.";
+                           }
                          } catch (...) {
                          }
                          return "Could not clear the local file.";

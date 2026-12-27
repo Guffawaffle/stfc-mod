@@ -19,6 +19,7 @@ struct Report {
   size_t                         selected_count{};
   bool                           can_review{};
   bool                           batch_allowed{};
+  std::map<int64_t, std::string> comparisons;
 };
 
 enum class Action {
@@ -124,6 +125,8 @@ class Menu : public DropdownMenu
     bool warning = notice != report_.review_items.end() && !notice->second.warning.empty();
     if (warning)
       note = notice->second.warning;
+    else if (details_ && report_.comparisons.contains(row.id))
+      note = report_.comparisons.at(row.id);
     if (!Text(rect, note, 10, 30, 634, 26, 17, Align::Left,
               row.changed || warning ? kDialogWarningColor : kDialogTextColor))
       return false;
@@ -427,14 +430,16 @@ public:
     review_on_open_ = opening && report.can_review;
     report_         = std::move(report);
   }
-  bool SetFindings(std::map<int64_t, std::string> lines, review::Items items)
+  bool SetFindings(std::map<int64_t, std::string> lines, review::Items items,
+                   std::map<int64_t, std::string> comparisons)
   {
+    report_.comparisons  = std::move(comparisons);
     report_.efficiency   = std::move(lines);
     report_.review_items = std::move(items);
     if (std::exchange(review_on_open_, false)
         && std::ranges::any_of(report_.review_items, [](const auto& row) { return row.second.recoverable; }))
       reviewing_ = true;
-    return !report_.review_items.empty() || (details_ && !report_.efficiency.empty());
+    return !report_.review_items.empty() || (details_ && (!report_.efficiency.empty() || !report_.comparisons.empty()));
   }
   const review::Draft& ChoicesToApply() const
   { return draft_.empty() ? visible_ : draft_; }
@@ -447,7 +452,7 @@ public:
   }
   void Acknowledged()
   {
-    report_.efficiency[notice_id_] = report_.review_items.at(notice_id_).warning;
+    report_.comparisons[notice_id_] = report_.review_items.at(notice_id_).warning;
     report_.review_items.erase(notice_id_);
     notice_id_ = 0;
     review_error_.clear();

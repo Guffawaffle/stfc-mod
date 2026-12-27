@@ -2362,6 +2362,17 @@ static void BulkSelectionHistory()
           "newest selection determines the missing bracket in either direction");
   }
   h.at(1).acknowledged = "123456789abcdef0";
+  for (auto [live, persisted] : std::vector<std::pair<Choices, Choices>>{
+           {{}, {}}, {{{7, 2}}, {}}, {{}, {{7, 2}}}, {{{7, 1}}, {{7, 2}}}, {{{7, 2}}, {{7, 1}}}}) {
+    History edits;
+    Check(!ConfirmEdits(edits, {{7, 1}}, {{7, 2}}, live, persisted, {}) && edits.at(7).last == 1
+              && NeedsReview(edits, {}),
+          "a lost quantity change cannot authorize a stale backup");
+    auto again = DecodeHistory(refinery, EncodeHistory(refinery, edits, checksum), checksum);
+    Check(again && NeedsReview(*again, {}) && !NeedsReview(h, {})
+              && ConfirmEdits(*again, {}, {{7, 2}}, {{7, 2}}, {{7, 2}}, {}) && !NeedsReview(*again, {}),
+          "verification gaps persist only for the affected history until a confirmed edit");
+  }
   const auto bytes = EncodeHistory(refinery, h, checksum);
   Check(!bytes.empty() && DecodeHistory(refinery, bytes, checksum) == h
             && DecodeHistory({"a", "284", "RefineSelection"}, bytes, checksum) == h

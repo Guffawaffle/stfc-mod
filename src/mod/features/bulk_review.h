@@ -211,7 +211,7 @@ inline std::string NoticeVersion(const Json& doc, const std::string& key, const 
       .dump();
 }
 
-inline void ResolveNotices(Items& items, const Json& doc, std::map<int64_t, std::string>& lines, auto checksum)
+inline void ResolveNotices(Items& items, const Json& doc, std::map<int64_t, std::string>& comparisons, auto checksum)
 {
   for (auto it = items.begin(); it != items.end();) {
     auto& item = it->second;
@@ -219,7 +219,7 @@ inline void ResolveNotices(Items& items, const Json& doc, std::map<int64_t, std:
       item.signature = checksum(item.signature);
       auto* row      = Entry(doc, "tracked", std::to_string(item.id));
       if (!item.missing && ValidNotice(item.signature) && row && row->value("acknowledged", "") == item.signature) {
-        lines[item.id] = item.warning;
+        comparisons[item.id] = item.warning;
         it             = items.erase(it);
         continue;
       }

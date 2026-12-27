@@ -30,6 +30,7 @@ inline int64_t Time()
 
 struct Findings {
   std::map<int64_t, std::string> lines;
+  std::map<int64_t, std::string> comparisons;
   review::Items                  review_items;
   std::atomic<bool>              ready{};
 };
@@ -152,7 +153,11 @@ inline Json Compare(Json& doc, Json& prior, Findings& findings)
         auto& b = now.at("details");
         return a.contains(key) && b.contains(key) && a.at(key) != b.at(key);
       };
-      if (quoteChanged("prices") || quoteChanged("rewards"))
+      const auto* tracked = review::Entry(doc, "tracked", id);
+      const auto  bracket = qty ? qty : tracked ? tracked->value("quantity", 0u) : 0u;
+      if (quoteChanged("rewards")
+          || (quoteChanged("prices")
+              && (!bracket || review::Quote(it->at("details"), bracket) != review::Quote(terms, bracket))))
         row["previous_details"] = it->at("details");
       else if (it->contains("previous_details"))
         row["previous_details"] = it->at("previous_details");
@@ -223,7 +228,7 @@ inline bool Write(Job& job)
   auto diff  = Compare(doc, prior, *job.result);
   try {
     job.result->review_items = review::Assess(doc, prior, Previous(path("matches.json")));
-    review::ResolveNotices(job.result->review_items, doc, job.result->lines, [](std::string_view version) {
+    review::ResolveNotices(job.result->review_items, doc, job.result->comparisons, [](std::string_view version) {
       return data_sync::DestinationFingerprint("claim-notice-1", version);
     });
     spdlog::info(
