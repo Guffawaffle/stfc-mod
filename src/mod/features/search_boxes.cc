@@ -5,7 +5,7 @@
 //   The checkbox hides artifacts at their maximum level and keeps its state for the session. The filter runs after
 //   the gallery sorts, by trimming the sorted copy of the artifact list that its tiles show, so the sort dropdown
 //   and the gallery's own refreshes keep it.
-// - [ui] exocomp_search: a search box left of Store and any visible Clear button on the Exocomps screen.
+// - [ui] exocomp_search: a search box beside Info in the Exocomps title bar.
 //   The list is regenerated from a filtered copy each time the game fills it.
 // - [ui] ship_can_build: a "Can build" checkbox beside the ship construction list's search box that hides hulls
 //   without all their blueprints or schematics. The sort receives a shorter input, then applies the stock filters.
@@ -16,12 +16,14 @@
 
 #include "config.h"
 #include "features/checkbox.h"
+#include "features/claim_search.h"
 #include "features/event_store_search.h"
 #include "features/features.h"
 #include "features/idle_search.h"
 #include "features/officer_hide_max.h"
 #include "features/officer_preset_search.h"
 #include "features/search_focus.h"
+#include "features/store_input.h"
 #include "frame.h"
 #include "text.h"
 
@@ -296,19 +298,22 @@ enum class SearchBoxStyle { Default, EventStore };
 // placeholder, in the font of the nearest text. Built rather than copied from a game screen, so it does not depend on
 // which screens have been opened. The caller places it. Null on failure, with `failure` saying why.
 unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*& failure,
-                                       SearchBoxStyle style = SearchBoxStyle::Default)
+                                       SearchBoxStyle style = SearchBoxStyle::Default, il2cpp::Object* font = nullptr)
 {
   failure = nullptr;
   if (auto* existing = FindSearchControl<unity::TMP_InputField>(parent, kSearchBoxName))
     return existing;
 
-  auto* font_source = SearchFontSource(parent);
-  if (!font_source) {
-    failure = "no text nearby to take a font from";
-    return nullptr;
+  float source_size = 20;
+  if (!font) {
+    auto* font_source = SearchFontSource(parent);
+    if (!font_source) {
+      failure = "no text nearby to take a font from";
+      return nullptr;
+    }
+    font        = font_source->font();
+    source_size = font_source->fontSize();
   }
-  auto*       font        = font_source->font();
-  const float source_size = font_source->fontSize();
   // Event Store cards can supply a title font taller than the 40-unit search field's masked text area.
   const bool  event_store    = style == SearchBoxStyle::EventStore;
   const float font_size      = event_store ? std::min(source_size, 24.0f) : source_size;
@@ -426,6 +431,17 @@ unity::Image* AddHideMaxImage(unity::RectTransform* parent, std::string_view nam
 }
 
 } // namespace
+
+unity::TMP_InputField* CreateClaimSearch(unity::RectTransform* parent, il2cpp::Object* font)
+{
+  const char* failure = nullptr;
+  auto*       box     = CreateSearchBox(parent, failure, SearchBoxStyle::EventStore, font);
+  if (box) {
+    box->SetRichText(false);
+    box->TryCall<"set_characterLimit", void(int32_t)>(96);
+  }
+  return box;
+}
 
 // Builds a checkbox under `parent`, out of any layout: a square box with a checkmark, and `label` in `font`, sized for
 // `height`. Clicking either toggles it. The caller places it. Null on failure, with `failure` saying why.
@@ -680,7 +696,7 @@ void ResetArtifactSearch()
 }
 // --- Exocomps ---
 
-// The Exocomps screen's right-hand panel and the box added above its list. Weak: the panel owns the box.
+// The slots panel owns the list. The main title bar owns the search box.
 il2cpp::GcHandle exocomp_observed_panel;
 il2cpp::GcHandle exocomp_panel;
 il2cpp::GcHandle exocomp_controls_parent;
@@ -774,64 +790,60 @@ void ConsumableItemsViewController_UpdateInventoryItemsForSelectedSlotIndex_Hook
     FilterExocomps(panel);
 }
 
-// The Clear button's RectTransform while it shows, for a slot whose exocomp can be removed; null while it is hidden.
-unity::RectTransform* ShownExocompClearButton(ConsumableItemsViewController* panel)
+// The Info button belongs to the fixed EXOCOMPS title, above the per-slot controls.
+il2cpp::GcHandle exocomp_info;
+int              exocomp_title_attempts = 0;
+
+unity::RectTransform* ExocompTitleParent(ConsumableItemsViewController* panel, bool visit)
 {
-  auto* clear = panel->clearSlotButton();
-  if (!unity::Alive(clear) || !unity::ActiveAndEnabled(clear))
-    return nullptr;
-  auto* rect   = SearchRectOf(clear);
-  auto* holder = rect ? rect->parent() : nullptr;
-  auto* object = holder ? holder->gameObject() : nullptr;
-  auto* fade   = object ? object->GetComponent<unity::CanvasGroup>() : nullptr;
-  if (unity::Alive(fade)) {
-    const auto alpha = fade->TryCall<"get_alpha", float()>();
-    if (alpha && alpha.value <= 0.0f)
-      return nullptr;
+  if (visit) {
+    exocomp_info.Reset();
+    exocomp_title_attempts = 30;
   }
-  return rect;
+  auto* info = exocomp_info.Get<GenericButtonWidget>();
+  if (!unity::Alive(info) && exocomp_title_attempts > 0) {
+    --exocomp_title_attempts;
+    auto  context = panel->TryCall<"get_CanvasContext", ExocompTitleContext*>();
+    auto* title   = context && context.value
+                        ? ScreenManager::RegisteredController<ExocompTitle, ExocompTitleContext>(context.value)
+                        : nullptr;
+    info          = title ? title->Info() : nullptr;
+    exocomp_info  = il2cpp::GcHandle::Weak(info);
+  }
+  if (!unity::ActiveAndEnabled(info))
+    return nullptr;
+  auto* known = exocomp_controls_parent.Get<unity::RectTransform>();
+  if (!visit && unity::Alive(known))
+    return known;
+  auto* button = SearchRectOf(info);
+  auto* parent = button ? button->parent() : nullptr;
+  for (int i = 0; i < 4 && parent; ++i, parent = parent->parent()) {
+    auto* rect = parent->As<unity::RectTransform>();
+    if (rect && rect->rect().width >= 360.f)
+      return rect;
+  }
+  return nullptr;
 }
 
-// Puts the box between the header's title and the buttons, at the store button's height, measured where they are
-// drawn: the panel's layout settles after the screen opens, and the title and the Clear button change with the slot.
-void PlaceExocompSearchBox(ConsumableItemsViewController* panel, unity::TMP_InputField* box)
+bool PlaceExocompSearchBox(unity::RectTransform* title, unity::TMP_InputField* box)
 {
-  auto* store       = panel->storeButton();
-  auto* store_rect  = unity::Alive(store) ? SearchRectOf(store) : nullptr;
-  auto* parent      = store_rect ? store_rect->parent() : nullptr;
-  auto* parent_rect = parent ? parent->As<unity::RectTransform>() : nullptr;
-  auto* box_rect    = SearchRectOf(box);
-  if (!parent_rect || !box_rect)
-    return;
-  const auto store_area  = store_rect->rect();
-  const auto parent_area = parent_rect->rect();
-  const auto store_left  = parent_rect->InverseTransformPoint(
-      store_rect->TransformPoint({store_area.x, store_area.y + store_area.height / 2.0f, 0.0f}));
-  const float height = store_area.height;
-  float       right  = store_left.x;
-  if (auto* clear_rect = ShownExocompClearButton(panel)) {
-    const auto clear_area = clear_rect->rect();
-    const auto clear_left = parent_rect->InverseTransformPoint(
-        clear_rect->TransformPoint({clear_area.x, clear_area.y + clear_area.height / 2.0f, 0.0f}));
-    right = std::min(right, clear_left.x);
-  }
-  right -= kArtifactSearchGap;
-  // The title's right edge, from the width its text needs; without one, half the header stays clear.
-  float left   = parent_area.x + parent_area.width / 2.0f;
-  auto* title  = panel->selectedCategoryText();
-  auto* target = title ? title->Target() : nullptr;
-  auto* text   = target ? target->As<unity::TMP_Text>() : nullptr;
-  if (auto* text_rect = text && unity::Alive(text) ? SearchRectOf(text) : nullptr) {
-    const auto text_area = text_rect->rect();
-    const auto text_end  = parent_rect->InverseTransformPoint(text_rect->TransformPoint(
-        {text_area.x + std::min(text->preferredWidth(), text_area.width), text_area.y, 0.0f}));
-    left                 = text_end.x + 2.0f * kArtifactSearchGap;
-  }
-  const float width = std::max(right - left, 2.0f * height);
-  // Anchored at the parent's centre.
-  box_rect->Place(
-      {0.5f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f}, {width, height},
-      {right - (parent_area.x + parent_area.width / 2.0f), store_left.y - (parent_area.y + parent_area.height / 2.0f)});
+  auto* info   = exocomp_info.Get<GenericButtonWidget>();
+  auto* button = unity::Alive(info) ? SearchRectOf(info) : nullptr;
+  auto* field  = SearchRectOf(box);
+  if (!title || !button || !field)
+    return false;
+  auto anchor = unity::RectTransformUtility::OwnBounds(title, button);
+  if (!anchor)
+    return false;
+  const auto  area      = title->rect();
+  const auto  bounds    = anchor.value;
+  const float info_left = bounds.center.x - bounds.extents.x - area.x;
+  auto        size      = store_input::TitleSearch(area.width, info_left, 2.f * bounds.extents.y);
+  if (!size)
+    return false;
+  field->Place({1, .5f}, {1, .5f}, {1, .5f}, {size->width, size->height},
+               {info_left - size->height * .5f - area.width, bounds.center.y - area.y - area.height * .5f});
+  return true;
 }
 
 void ShowExocompSearchBox(bool show)
@@ -876,6 +888,8 @@ void ExocompSearchFrame()
   if (!observed_visible)
     observed = panel && CanvasController::OnScreen(panel) ? panel : nullptr;
   if (!observed) {
+    if (exocomp_on_screen)
+      ShowExocompSearchBox(false);
     exocomp_on_screen = false;
     return;
   }
@@ -888,10 +902,7 @@ void ExocompSearchFrame()
   }
 
   const bool enabled         = Config::Get().ui.exocomp_search;
-  auto*      store           = panel->storeButton();
-  auto*      button          = unity::Alive(store) ? SearchRectOf(store) : nullptr;
-  auto*      parent          = button ? button->parent() : nullptr;
-  auto*      rect            = parent ? parent->As<unity::RectTransform>() : nullptr;
+  auto*      rect            = enabled ? ExocompTitleParent(panel, new_visit || !exocomp_filter_enabled) : nullptr;
   const bool parent_changed  = rect != exocomp_controls_parent.Get<unity::RectTransform>();
   const bool setting_changed = enabled != exocomp_filter_enabled;
   if (parent_changed) {
@@ -920,12 +931,11 @@ void ExocompSearchFrame()
   }
   if (box && (new_visit || parent_changed || box_added))
     box->SetText(new_visit ? std::string_view{} : std::string_view(exocomp_query));
-  if (parent_changed || setting_changed || box_added)
-    ShowExocompSearchBox(enabled);
-  if (enabled && box)
-    PlaceExocompSearchBox(panel, box);
+  const bool visible = enabled && box && PlaceExocompSearchBox(rect, box);
+  if (box && box->gameObject()->activeSelf() != visible)
+    ShowExocompSearchBox(visible);
 
-  auto       text        = enabled && box ? box->text() : std::string();
+  auto       text        = visible ? box->text() : std::string();
   const bool changed     = StripAsciiWhitespace(text) != StripAsciiWhitespace(exocomp_query);
   exocomp_query          = std::move(text);
   exocomp_filter_enabled = enabled;
@@ -944,6 +954,7 @@ void ResetExocompSearch()
 {
   exocomp_observed_panel.Reset();
   exocomp_panel.Reset();
+  exocomp_info.Reset();
   exocomp_controls_parent.Reset();
   exocomp_search_box.Reset();
   exocomp_query.clear();
@@ -1286,19 +1297,7 @@ std::string_view StoreCardName(Bundle* bundle)
   const int64_t id = bundle->BundleId();
   if (auto found = store_names.find(id); found != store_names.end())
     return found->second;
-  std::string name;
-  auto*       settings = BundleDataLocaleSettings::SharedSettings();
-  if (auto* context = settings ? settings->GetNameContext(bundle->BundleType()) : nullptr) {
-    const auto id_text    = std::to_string(id);
-    const auto identifier = context->Identifier();
-    name                  = LocaleUtilities::Localize(identifier, context->Category(),
-                                                      reinterpret_cast<Il2CppObject*>(il2cpp::NewString(id_text)));
-    auto key              = identifier;
-    if (const auto parameter = key.find("{0}"); parameter != std::string::npos)
-      key.replace(parameter, 3, id_text);
-    if (name == key || name == identifier)
-      name.clear();
-  }
+  auto name = bundle->LocalizedName();
   if (name.empty()) {
     static bool warned = false;
     if (!std::exchange(warned, true))

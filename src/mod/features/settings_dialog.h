@@ -43,6 +43,8 @@ bool MountModDialog(settings_native_dialog::View* view, MessageBoxContext* conte
 bool ModDialogMounted();
 bool PauseModDialogPointer(bool paused);
 void UnmountModDialog();
+// Session teardown may drop ownership but cannot touch native controls.
+void ForgetModDialog(MessageBoxContext* owner);
 void ModDialogFrame();
 void SetModDialogHeight(float height);
 void SetModDialogText(std::string_view text);

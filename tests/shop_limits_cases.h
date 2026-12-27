@@ -91,8 +91,17 @@ void ShopLimitsCases()
   auto*         owner        = reinterpret_cast<InventoryUseRowWidget*>(&row);
   auto*         popup        = reinterpret_cast<InventoryForPopup*>(&context);
   int           originals    = 0;
+  static InventoryUseRowWidget* bound{};
+  static int                    callbacks{};
+  callbacks                    = 0;
+  card_details::after_row_bind = [](InventoryUseRowWidget* row) {
+    Require(bound == row, "conversion icon follows the original bind on the same recycled row");
+    bound = nullptr;
+    ++callbacks;
+  };
   auto          original_row = [&](auto* received) {
     Require(received == owner, "native row receives original receiver");
+    bound = received;
     ++originals;
   };
 
@@ -129,6 +138,8 @@ void ShopLimitsCases()
   const auto before_null = originals;
   InventoryUseRowWidget_SetWidgetData_Hook(original_row, owner);
   Require(originals == before_null + 1, "missing context still renders through native original once");
+  Require(originals == callbacks && !bound, "one refresh per native row including a cleared context");
+  card_details::after_row_bind = nullptr;
   row.context = &context.header;
 
 #if _WIN32

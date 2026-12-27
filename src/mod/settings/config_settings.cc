@@ -1288,6 +1288,21 @@ void RegisterConfigSettings(PageCatalog& catalog)
           ACCESS(ui, event_tracker_hide_completed), Owner("EventTracker", true), Timing::Live,
           "Hide an event from the HUD after you claim its final reward. It stays checked for the next round.", {},
           UnavailableReason::Retry, tracker_off);
+  constexpr auto bulk_page = "community_mod.claims.bulk";
+  catalog.AddPage(bulk_page, "Bulk Claim backups", "community_mod.claims");
+  for (bool faction : {false, true}) {
+    for (bool history : {true, false}) {
+      auto row = Keep<ActionSetting>();
+      row->identity =
+          std::string("bulk_claim.") + (faction ? "faction." : "refinery.") + (history ? "history" : "backup");
+      row->label = std::string(faction ? "Faction " : "Refinery ") + (history ? "selection history" : "local backup");
+      row->read  = [label = row->label](size_t) {
+        return ActionSetting::Presentation{label, "Clear...", "This account and profile", NativePreviewAvailable()};
+      };
+      row->invoke = [faction, history](size_t) { ClearBulkClaimData(faction, history); };
+      catalog.AddAction(bulk_page, *row);
+    }
+  }
   BOOL("claims", ui, daily_bulk_claim_toggle_default_on, "Daily bulk claims on by default", Owner("DailyClaimFilter"),
        Restart, "Initial state of the session's faction Claim All toggle.");
   BOOL("claims", ui, always_skip_reveal_sequence, "Skip reward reveal sequences", Owner("SkipRevealSequence"), Live,

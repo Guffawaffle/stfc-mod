@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -144,6 +145,7 @@ void                 ResetCargoDiagnostics();
 
 // chat.cc
 extern const Feature kChat;
+extern const Feature kAllianceBroadcastConfirm;
 extern const Feature kChatAvatarRetention;
 extern const Feature kChatTitles;
 extern const Feature kPrivateMessageAudio;
@@ -256,17 +258,23 @@ extern const Feature kForbiddenTechShipName;
 extern const Feature kGameConfigOverrides;
 
 // haven.cc
+// nullopt falls through to the usual exit policy, false defers to an overlaid native dialog.
+std::optional<bool>  HavenCardEscape();
 extern const Feature kHavenZoom;
 extern const Feature kHavenBuildingName;
 extern const Feature kDockLetters;
 bool                 DockLetterTrackingAvailable();
 extern const Feature kHavenHistory;
+extern const Feature kHavenShards;
+extern const Feature kArtifactConversionIcons;
 
 // haven_orbit.cc shares camera.cc's single native constraint owner.
 extern const Feature kHavenOrbit;
 bool                 EnsureOrbitConstraints();
 
 // hotkeys.cc
+bool                 TryReserveBulkClaim();
+bool                 ShortcutOverlayOpen(bool purchase = false);
 extern const Feature kHotkeys;
 extern const Feature kKeyboardConfirm;
 extern const Feature kSettingsTutorialInput;
@@ -351,8 +359,17 @@ struct ShopListScrollerViewController;
 void StoreSearchRegenerated(ShopListScrollerViewController* store);
 
 // shop.cc
+bool                 RefineryShortcuts();
 extern const Feature kGiftsAutoOpen;
 extern const Feature kShopLimits;
+struct RefineSelectionHeader;
+RefineSelectionHeader* CurrentBulkSelectionHeader();
+bool                   BulkClaimMenuOpen();
+void                   CloseBulkClaimMenu();
+void                   ClearBulkClaimData(bool factions, bool history);
+extern const Feature   kBulkSelectionHistory;
+extern const Feature   kBulkSelections;
+extern const Feature   kStorePrompt;
 #if _WIN32
 extern const Feature kDonationLimit;
 #endif

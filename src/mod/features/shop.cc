@@ -3,6 +3,7 @@
 // only_show_first_popup for ads and offers, and disable_exchange_all on the artifact shards popup.
 
 #include "config.h"
+#include "features/card_details.h"
 #include "features/features.h"
 
 #include "game/fleet.h"
@@ -144,6 +145,8 @@ void InventoryUseRowWidget_SetWidgetData_Hook(auto original, InventoryUseRowWidg
 #endif
   }
   original(_this);
+  if (card_details::after_row_bind)
+    card_details::after_row_bind(_this);
 }
 
 // --- Offers on cooldown ---
@@ -225,7 +228,8 @@ bool InstallShopLimits()
                InventoryUseRowWidget_SetWidgetData_Hook);
   IL2CPP_STAGE(hooks, BundleDataWidget::Class::Method("OnActionButtonPressedCallback"),
                BundleDataWidget_OnActionButtonPressedCallback_Hook);
-  return hooks.Commit();
+  card_details::row_hook_installed = hooks.Commit();
+  return card_details::row_hook_installed;
 }
 
 #if _WIN32

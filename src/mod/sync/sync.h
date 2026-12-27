@@ -5,6 +5,7 @@
 // its session and target settings before leaving that state's lock.
 
 #include "config.h"
+#include "local_files.h"
 #include "sync/diagnostic.h"
 #include "sync/input_health.h"
 #include "sync/input_queue.h"
@@ -275,8 +276,6 @@ private:
 };
 using AckedByTarget = std::map<std::string, AckedBattles>;
 
-// A stable name for a target's URL (FNV-1a, 64 bits as 16 hex digits), so that the URL itself is not stored.
-std::string DestinationFingerprint(std::string_view url, std::string_view token = {});
 // The file format: {"version":1,"targets":{"<name>":{"fingerprint":"...","ids":[...]}}}.
 json          AckedToJson(const AckedByTarget& acked);
 AckedByTarget AckedFromJson(const json& document);
@@ -285,9 +284,6 @@ AckedByTarget AckedFromJson(const json& document);
 AckedByTarget LoadAcked(const std::filesystem::path& file, std::string& problem, bool& newer);
 // Writes through a temporary file and a rename, so a crash leaves the old file or the new one. False with `problem`.
 bool SaveAcked(const std::filesystem::path& file, const AckedByTarget& acked, std::string& problem);
-bool ReplaceFileContents(const std::filesystem::path& file, std::string_view text, std::string& problem,
-                         const std::function<bool()>& still_current = {});
-
 // The battle ids a session has been told about, newest first, kept so that a target that comes on later can have the
 // ones it lacks fetched. Several message sources report the list and none is known to be complete, so reports are
 // merged, never replaced.

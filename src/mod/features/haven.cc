@@ -5,6 +5,7 @@
 #include "config.h"
 #include "features/features.h"
 #include "features/station_camera.h"
+#include "features/store_input.h"
 #include "haven_visuals_policy.h"
 #include "shortcuts.h"
 
@@ -1365,6 +1366,30 @@ bool EnsureCameraBlendZoom()
     return hooks.Commit();
   }();
   return installed;
+}
+
+std::optional<bool> HavenCardEscape()
+{
+  // Both the player's and a visited map use this selection owner. Never clear the map
+  // behind a detail sheet or interrupt the game's place/move/cancel flow.
+  if (ShortcutOverlayOpen())
+    return false;
+  auto* starbase = haven_orbit_binding::Starbase::Existing();
+  if (!unity::Alive(starbase))
+    return std::nullopt;
+  auto placement = starbase->TryCall<"get_HasActivePlacement", bool>();
+  auto selected  = starbase->TryCall<"get_CurrentSelectedBuildingId", int64_t>();
+  if (!placement || !selected)
+    return false;
+  switch (store_input::RouteEscape(false, placement.value, selected.value > 0)) {
+    case store_input::Escape::Native:
+      return false;
+    case store_input::Escape::Exit:
+      return std::nullopt;
+    case store_input::Escape::Selection:
+      return bool(starbase->TryCall<"ClearSelection", void()>());
+  }
+  return std::nullopt;
 }
 
 const Feature kHavenZoom{"HavenZoom", &Config::Patches::havenzoomhooks, InstallHavenZoom, HavenVisualsFrame};

@@ -9,6 +9,18 @@
 
 #include <cstdint>
 
+struct ExocompTitleContext : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Consumable", "ConsumablesSectionContext">;
+};
+struct ExocompTitle : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Consumable", "ConsumablesViewController">;
+  GenericButtonWidget* Info()
+  {
+    return Class::HasField<"_infoButton", GenericButtonWidget*>() ? Field<"_infoButton", GenericButtonWidget*>()
+                                                                  : nullptr;
+  }
+};
+
 struct ConsumableLocaleSettings : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Consumable", "ConsumableLocaleSettings">;
 

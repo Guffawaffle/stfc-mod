@@ -11,6 +11,7 @@
 #include "shortcuts.h"
 
 #include "game/app.h"
+#include "game/search_focus.h"
 #include "game/ui.h"
 
 #include <il2cpp/hook.h>
@@ -38,6 +39,8 @@ struct EscapePress {
 std::optional<EscapePress> escape_first_press;
 // Pair resets do not make an already observed key-down eligible again in the same input frame.
 int32_t escape_down_frame = -1;
+int32_t confirm_frame              = -1;
+bool    keyboard_confirm_installed = false;
 
 // A debug-only scalar sample helps distinguish text ownership, capture and stuck modifiers in intermittent
 // reports. Reuse the dispatcher's focus observation; do not move focus queries ahead of native callbacks.
@@ -398,10 +401,12 @@ void ShortcutsManager_InitializeActions_Hook(auto original, ShortcutsManager* _t
 void KeyboardConfirmHandler_OnConfirmPerformed_Hook(auto original, KeyboardConfirmHandler* _this,
                                                     unity::InputActionCallbackContext context)
 {
-  if (Shortcut::CaptureBlocksShortcuts())
+  const auto frame = unity::Time::frameCount();
+  if (frame < 0 || Shortcut::CaptureBlocksShortcuts() || confirm_frame == frame)
     return;
-  // The original invokes the popup click. A failed focus read cannot authorize it.
-  const auto focus = unity::Key::CheckInputFocus(unity::Time::frameCount());
+  // The original can synchronously dismiss the popup before shortcut dispatch.
+  confirm_frame    = frame;
+  const auto focus = unity::Key::CheckInputFocus(frame);
   if (focus && !focus.value)
     original(_this, context);
 }
@@ -413,7 +418,8 @@ bool InstallKeyboardConfirm()
                   il2cpp::CheckedEntry(KeyboardConfirmHandler::Class::Method<void(unity::InputActionCallbackContext)>(
                       "OnConfirmPerformed")),
                   KeyboardConfirmHandler_OnConfirmPerformed_Hook);
-  return hooks.Commit();
+  keyboard_confirm_installed = hooks.Commit();
+  return keyboard_confirm_installed;
 }
 
 bool InstallHotkeys()
@@ -542,6 +548,38 @@ void ShowSettings()
     RestoreSettingsTutorialInput(request);
 }
 
+// Reserve before pressing the real button. CheckInputFocus also sees a TMP
+// submit after blur, including when the shortcut poll cached no focus.
+bool TryReserveBulkClaim()
+{
+  const auto frame = unity::Time::frameCount();
+  if (!keyboard_confirm_installed || frame < 0 || confirm_frame == frame || Shortcut::CaptureBlocksShortcuts())
+    return false;
+  const auto focus = unity::Key::CheckInputFocus(frame);
+  if (!focus || focus.value)
+    return false;
+  confirm_frame = frame;
+  return true;
+}
+
+bool ShortcutOverlayOpen(bool purchase)
+{
+  // Passive notices do not own navigation. Keep the stricter guard for paid actions.
+  if (purchase) {
+    for (int p = 2; p <= 6; ++p) {
+      auto top = ScreenManager::TryGetTopCanvas(p, true);
+      if (!top || top.value)
+        return true;
+    }
+  } else {
+    auto top = search_focus::BlockingOverlay();
+    if (!top || top.value)
+      return true;
+  }
+  auto open = GameMessageBox::TryCall<"get_IsMessageBoxVisible", bool()>();
+  return !open || open.value;
+}
+
 bool HandleShortcuts()
 {
   // Capture also owns mode toggles, awaited buttons, ship selection and Escape. Let native UI keep its Update.
@@ -636,6 +674,14 @@ bool HandleShortcuts()
     if (ChatChannelShortcuts())
       return true;
   } else if (!typing) {
+    if (unity::Key::Down(unity::KeyCode::Escape) && Hub::CurrentSection() == SectionID::Starbase_Planetary) {
+      if (auto handled = HavenCardEscape()) {
+        RetireEscapeInput();
+        return *handled;
+      }
+    }
+    if (RefineryShortcuts())
+      return true;
     if (FleetShortcuts())
       return true;
     if (EventTrackerShortcut())

@@ -687,6 +687,7 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
     // objects compile with identical flags and come from Clang's cache for the second fixture.
     {
         const module = settingsModule(ctx, libs);
+        deps.nlohmannJson(ctx).includeInto(module);
         module.addCSourceFile(.{
             .file = b.path("tests/mod_logic.cc"),
             .flags = ctx.cxxFlags("c++23", &.{

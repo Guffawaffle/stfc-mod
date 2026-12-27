@@ -276,6 +276,7 @@ constexpr const Feature* kFeatures[] = {
     &kHavenBuildingName,
     &kDockLetters,
     &kHavenHistory,
+    &kHavenShards,
     &kHavenOrbit,
 #if __APPLE__
     // mouse_navigation_mac.mm: registers the producer inside the shared input snapshot, ahead of every reader.
@@ -333,6 +334,11 @@ constexpr const Feature* kFeatures[] = {
     &kAllianceGamesStore,
     &kRewardTooltipProgress,
     &kShopLimits,
+    &kArtifactConversionIcons,
+    &kStorePrompt,
+    &kAllianceBroadcastConfirm,
+    &kBulkSelections,
+    &kBulkSelectionHistory,
 #if _WIN32
     &kDonationLimit,
 #endif
