@@ -1,8 +1,8 @@
 #pragma once
 
 #include "features/checkbox.h"
-#include "features/event_follow.h"
 #include "features/dropdown_controls.h"
+#include "features/event_follow.h"
 
 #include <il2cpp/il2cpp.h>
 #include <spdlog/spdlog.h>
@@ -65,7 +65,7 @@ public:
 
 // The Favors layout on the Events canvas. Only the rows belong to the ScrollRect.
 // The header, bulk actions and status stay put even during a drag.
-class Menu : private DropdownControls
+class Menu : public DropdownMenu
 {
   static constexpr float width = 576, header = 50, list_top = 72, row_height = 88, footer = 44;
   struct Control {
@@ -73,7 +73,7 @@ class Menu : private DropdownControls
     Click            click;
     bool             initial;
   };
-  il2cpp::GcHandle     panel_, opener_, arrow_, content_;
+  il2cpp::GcHandle     content_;
   std::vector<Control> controls_;
 
   bool ButtonAt(unity::RectTransform* panel, Action action, std::string_view label, bool enabled, float x, float y,
@@ -108,10 +108,10 @@ class Menu : private DropdownControls
     auto*            row = Part(content, child, "Event", 2, row_height * static_cast<float>(index), w, h,
                                 checked ? unity::Color{0.07f, 0.33f, 0.37f, 1} : unity::Color{0.11f, 0.18f, 0.22f, 1});
     const bool       milestone = item.track == Track::Milestones;
-    const unity::Color type      = item.track == Track::Leaderboard && item.solo ? unity::Color{0.36f, 0.90f, 0.83f, 1}
-                                   : !milestone                                  ? unity::Color{0.82f, 0.72f, 1, 1}
-                                   : item.solo                                   ? unity::Color{0.49f, 0.87f, 1, 1}
-                                                                                 : unity::Color{1, 0.81f, 0.46f, 1};
+    const unity::Color type    = item.track == Track::Leaderboard && item.solo ? unity::Color{0.36f, 0.90f, 0.83f, 1}
+                                 : !milestone                                  ? unity::Color{0.82f, 0.72f, 1, 1}
+                                 : item.solo                                   ? unity::Color{0.49f, 0.87f, 1, 1}
+                                                                               : unity::Color{1, 0.81f, 0.46f, 1};
     if (!row || !Text(row, item.Label(), 0, 0, 72, h, milestone ? 22 : 18, Align::Center, type)
         || !Text(row, MenuTitle(item), 76, 4, w - 186, 50, 20, Align::Left, {1, 1, 1, 1}, true)
         || !Text(row, item.progress, 76, 54, w - 186, 24, 18, Align::Left,
@@ -181,87 +181,28 @@ class Menu : private DropdownControls
     return true;
   }
 
-  // The chevron is drawn with two strokes so it works with the card font in every locale.
-  bool Chevron(unity::RectTransform* parent)
-  {
-    auto* tab = Part(parent, arrow_, "Chevron", (width - 58) / 2, header - 12, 58, 24, blue);
-    if (!tab)
-      return false;
-    tab->Place({0.5f, 1}, {0.5f, 1}, {0.5f, 0.5f}, {58, 24}, {0, -header});
-    for (float side : {-1.f, 1.f}) {
-      auto* bar       = AddDialogPart(tab, "Stroke", {12, 2}, {side * 5, 0});
-      auto* image     = AddDialogImage(bar, {0.72f, 0.90f, 1, 1});
-      auto* transform = bar ? bar->transform() : nullptr;
-      if (!image || !transform)
-        return false;
-      image->SetRaycastTarget(false);
-      transform->SetLocalEulerAngles({0, 0, side * 32});
-    }
-    arrow_.Get<unity::GameObject>()->SetActive(true);
-    return true;
-  }
-
-  void PointUp(bool up)
-  {
-    if (auto* tab = arrow_.Get<unity::GameObject>(); unity::Alive(tab)) {
-      if (auto* stroke = tab->transform())
-        stroke->SetLocalEulerAngles({0, 0, up ? 180.f : 0.f});
-    }
-  }
-
   static float Top(float canvas_width)
   { return canvas_width >= 1260 + width ? 12.f : 84.f; }
 
 public:
-  bool Exists() const
-  { return unity::Alive(root_.Get()) && unity::Alive(opener_.Get()); }
-  bool Open() const
-  { return static_cast<bool>(panel_); }
-  bool Expanded() const
-  {
-    auto* button = opener_.Get<unity::Toggle>();
-    return unity::Alive(button) && button->isOn();
-  }
-
   void Close()
   {
-    if (auto* button = opener_.Get<unity::Toggle>(); unity::Alive(button))
-      button->SetIsOn(false);
-    PointUp(false);
-    Destroy(panel_);
+    Collapse();
     content_.Reset();
     controls_.clear();
   }
   void Clear()
   {
     Close();
-    Destroy(root_);
-    arrow_.Reset();
-    opener_.Reset();
-    font_.Reset();
+    DestroyOpener();
   }
 
   bool Create(unity::RectTransform* parent, il2cpp::Object* font)
   {
     const auto bounds = parent->rect();
-    if (!(bounds.width >= width + 32 && bounds.height >= 680))
-      return false;
-    font_        = il2cpp::GcHandle::Strong(font);
-    auto* rect   = Part(parent, root_, "CommunityMod_EventFollows", 0, 0, width, header, edge);
-    auto* object = root_.Get<unity::GameObject>();
-    auto* layout = rect ? object->AddComponent<unity::LayoutElement>() : nullptr;
-    if (!font_ || !layout || !layout->ExcludeFromLayout())
-      return false;
-    rect->Place({1, 1}, {1, 1}, {1, 1}, {width, header}, {-16, -Top(bounds.width)});
-    il2cpp::GcHandle fill;
-    auto*            face = Part(rect, fill, "Header", 2, 2, width - 4, header - 4, blue);
-    opener_               = Button(object);
-    if (!opener_ || !face || !Text(face, "FOLLOW EVENTS", 0, -2, width - 4, header - 4, 25, Align::Center)
-        || !Chevron(rect))
-      return false;
-    fill.Get<unity::GameObject>()->SetActive(true);
-    object->SetActive(true);
-    return true;
+    return bounds.width >= width + 32 && bounds.height >= 680
+           && CreateOpener(parent, font, "CommunityMod_EventFollows", "FOLLOW EVENTS", width, header, 1, -16,
+                           Top(bounds.width), 25);
   }
 
   Click Read() const

@@ -61,3 +61,87 @@ protected:
     return state && !state.value ? il2cpp::GcHandle::Strong(toggle) : il2cpp::GcHandle{};
   }
 };
+
+// Both menus live on their screen's own canvas. The opener and list are
+// siblings so that interacting with the list never toggles the opener.
+class DropdownMenu : protected DropdownControls
+{
+protected:
+  il2cpp::GcHandle panel_, opener_, arrow_;
+
+  // The chevron is drawn with two strokes so it works with the card font in every locale.
+  bool Chevron(unity::RectTransform* parent, float width, float header)
+  {
+    auto* tab = Part(parent, arrow_, "Chevron", (width - 58) / 2, header - 12, 58, 24, blue);
+    if (!tab)
+      return false;
+    tab->Place({0.5f, 1}, {0.5f, 1}, {0.5f, 0.5f}, {58, 24}, {0, -header});
+    for (float side : {-1.f, 1.f}) {
+      auto* bar       = AddDialogPart(tab, "Stroke", {12, 2}, {side * 5, 0});
+      auto* image     = AddDialogImage(bar, {0.72f, 0.90f, 1, 1});
+      auto* transform = bar ? bar->transform() : nullptr;
+      if (!image || !transform)
+        return false;
+      image->SetRaycastTarget(false);
+      transform->SetLocalEulerAngles({0, 0, side * 32});
+    }
+    arrow_.Get<unity::GameObject>()->SetActive(true);
+    return true;
+  }
+
+  void PointUp(bool up)
+  {
+    if (auto* tab = arrow_.Get<unity::GameObject>(); unity::Alive(tab)) {
+      if (auto* stroke = tab->transform())
+        stroke->SetLocalEulerAngles({0, 0, up ? 180.f : 0.f});
+    }
+  }
+
+  bool CreateOpener(unity::RectTransform* parent, il2cpp::Object* font, std::string_view name, std::string_view title,
+                    float width, float header, float anchor, float x, float top, float size)
+  {
+    font_        = il2cpp::GcHandle::Strong(font);
+    auto* rect   = Part(parent, root_, name, 0, 0, width, header, edge);
+    auto* object = root_.Get<unity::GameObject>();
+    auto* layout = rect ? object->AddComponent<unity::LayoutElement>() : nullptr;
+    if (!font_ || !layout || !layout->ExcludeFromLayout())
+      return false;
+    rect->Place({anchor, 1}, {anchor, 1}, {anchor, 1}, {width, header}, {x, -top});
+    il2cpp::GcHandle fill;
+    auto*            face = Part(rect, fill, "Header", 2, 2, width - 4, header - 4, blue);
+    opener_               = Button(object);
+    if (!opener_ || !face || !Text(face, title, 0, -2, width - 4, header - 4, size, Align::Center)
+        || !Chevron(rect, width, header))
+      return false;
+    fill.Get<unity::GameObject>()->SetActive(true);
+    object->SetActive(true);
+    return true;
+  }
+
+  void Collapse()
+  {
+    if (auto* button = opener_.Get<unity::Toggle>(); unity::Alive(button))
+      button->SetIsOn(false);
+    PointUp(false);
+    Destroy(panel_);
+  }
+
+  void DestroyOpener()
+  {
+    Destroy(root_);
+    arrow_.Reset();
+    opener_.Reset();
+    font_.Reset();
+  }
+
+public:
+  bool Exists() const
+  { return unity::Alive(root_.Get()) && unity::Alive(opener_.Get()); }
+  bool Open() const
+  { return static_cast<bool>(panel_); }
+  bool Expanded() const
+  {
+    auto* button = opener_.Get<unity::Toggle>();
+    return unity::Alive(button) && button->isOn();
+  }
+};

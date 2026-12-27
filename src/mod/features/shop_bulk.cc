@@ -5,9 +5,7 @@
 #include "frame.h"
 #include "game/shop_choices.h"
 #include "local_files.h"
-#include "settings/native_boolean_callback.h"
 
-#include <cmath>
 #include <fstream>
 #include <il2cpp/hook.h>
 #include <spdlog/fmt/chrono.h>
@@ -32,9 +30,9 @@ namespace
   struct Ribbon {
     Menu                 menu;
     bool                 observed{};
-    Action               pending{};
+    SectionID            section{};
     std::optional<State> shown;
-    il2cpp::GcHandle     header, control, object;
+    il2cpp::GcHandle     header, canvas;
     int                  layout_frames{};
   };
   auto&                  ribbon = *new Ribbon;
@@ -236,6 +234,15 @@ namespace
         if (auto* bundle = after.shop->Find(id, after.scope.key))
           row.label = Describe(bundle);
     }
+    if (source != Change::First && was != after.live) {
+      const auto dropped = std::ranges::count_if(was, [&](auto& e) { return !after.live.contains(e.first); });
+      const auto added   = std::ranges::count_if(after.live, [&](auto& e) { return !was.contains(e.first); });
+      spdlog::info("[BulkSelections] {} {} dropped={} added={} explicit_removals={}", after.scope.key,
+                   source == Change::Purged      ? "cleanup"
+                   : source == Change::Confirmed ? "edit"
+                                                 : "restore",
+                   dropped, added, removed.size());
+    }
     if (!WriteHistory(after.scope, *previous, rows)) {
       static bool warned = false;
       if (!std::exchange(warned, true))
@@ -358,8 +365,14 @@ namespace
       if (!catalog.contains(id))
         if (auto* item = state.shop->Find(id, state.scope.key))
           visit(item);
-    complete        = complete && !failed && !catalog.empty();
-    report.lists    = Inspect(history, catalog, state.live, backup, state.persisted, state.settled, complete);
+    complete          = complete && !failed && !catalog.empty();
+    report.lists      = Inspect(history, catalog, state.live, backup, state.persisted, state.settled, complete);
+    const auto& lists = report.lists;
+    spdlog::info("[BulkSelections] {} selected={} saved={} loaded={} in_list={} changes={} unseen={} "
+                 "duplicate_titles={} selected_together={} unseen_with_name_match={} settled={} complete={}",
+                 state.scope.key, state.live.size(), state.persisted.size(), catalog.size(), lists.available.size(),
+                 lists.changes.size(), lists.unseen.size(), lists.repeated_names, lists.co_selected_names,
+                 lists.unseen_name_matches, state.settled, complete);
     bool stored     = previous && (!state.settled || WriteHistory(state.scope, *previous, history));
     report.can_copy = state.settled && stored;
     report.status   = !observing_edits ? "Edit diagnostics unavailable. Compare selections manually."
@@ -455,41 +468,58 @@ namespace
   {
     ribbon.menu.Close();
     ribbon.shown.reset();
-    ribbon.pending = Action::None;
   }
 
-  void Click(Il2CppObject* receiver, const MethodInfo*)
+  void Forget()
+  { ribbon = {}; }
+
+  void Release()
   {
-    if (ModSessionSuspended() || store_prompt::Active() || ribbon.pending != Action::None)
+    ribbon.menu.Clear();
+    Forget();
+  }
+
+  void UpdateMenu(RefineSelectionHeader* header)
+  {
+    if (!ribbon.menu.Expanded()) {
+      if (ribbon.menu.Open())
+        Close();
       return;
-    if (receiver == ribbon.control.Get() && unity::ActiveAndEnabled(ribbon.control.Get<unity::Button>()))
-      ribbon.pending = ribbon.menu.Open() ? Action::Close : Action::Open;
-    else
-      ribbon.pending = ribbon.menu.Read(receiver);
-  }
-  mod_settings::NativeCallback<void> callback;
+    }
 
-  void UpdateMenu()
-  {
-    auto  action = std::exchange(ribbon.pending, Action::None);
-    auto* header = Header();
-    auto* button = ribbon.control.Get<unity::Button>();
-    if (action == Action::Close || !unity::ActiveAndEnabled(header) || !unity::ActiveAndEnabled(button)
-        || store_prompt::Active() || ModSessionSuspended())
+    const auto action = ribbon.menu.Open() ? ribbon.menu.Read() : Action::Open;
+    if (action == Action::Close || store_prompt::Active() || ModSessionSuspended())
       return Close();
-    if (ribbon.shown
-        && (Hub::CurrentSection() != ribbon.shown->section || CurrentContext(header) != ribbon.shown->context))
+    auto* owner = ribbon.canvas.Get<CanvasController>();
+    if (!unity::Alive(owner) || !owner->Visible() || Hub::CurrentSection() != ribbon.section
+        || (ribbon.shown && CurrentContext(header) != ribbon.shown->context)) {
+      spdlog::debug("[BulkSelections] Closing list after store changed");
       return Close();
+    }
     if (action == Action::None)
       return;
-    if (ShortcutOverlayOpen())
+    // The store's own Toggle received this pointer event. The global keyboard
+    // guard also blocks non-modal canvases and isn't a pointer hit test.
+    auto modal = GameMessageBox::TryCall<"get_IsMessageBoxVisible", bool()>();
+    if (modal && modal.value) {
+      spdlog::debug("[BulkSelections] List blocked by message box");
       return Close();
+    }
     if (action == Action::Open || action == Action::Refresh) {
-      ribbon.shown = Observe(true);
-      if (ribbon.shown)
-        ribbon.menu.Set(Review(*ribbon.shown));
-      else
-        ribbon.menu.Set({{}, "Waiting for the store and account. Reopen the store or refresh.", "Bulk Claim", false});
+      spdlog::info("[BulkSelections] {} claim list", action == Action::Open ? "Opening" : "Refreshing");
+      try {
+        ribbon.shown = Observe(true);
+        if (ribbon.shown)
+          ribbon.menu.Set(Review(*ribbon.shown));
+        else {
+          spdlog::info("[BulkSelections] Waiting for the store and account");
+          ribbon.menu.Set({{}, "Waiting for the store and account. Reopen the store or refresh.", "Bulk Claim", false});
+        }
+      } catch (...) {
+        ribbon.shown.reset();
+        spdlog::warn("[BulkSelections] Could not compare store selections");
+        ribbon.menu.Set({{}, "Could not compare selections. Reopen the store or refresh.", "Bulk Claim", false});
+      }
     } else if (action == Action::Backup) {
       auto state = Observe();
       if (!state || state != ribbon.shown)
@@ -499,78 +529,35 @@ namespace
       else
         ribbon.menu.Error("Cannot open confirmation. Check native settings hooks.");
     }
-    auto* label  = header->StatusText();
-    auto* target = unity::Alive(label) ? label->Target() : nullptr;
-    auto* text   = target ? target->As<unity::TMP_Text>() : nullptr;
-    if (!unity::Alive(text) || !ribbon.menu.Draw(button->transform(), text->font(), callback.method(), action))
+    auto* host = owner->transform();
+    if (!host || !ribbon.menu.Draw(host->As<unity::RectTransform>(), action)) {
+      spdlog::warn("[BulkSelections] Could not draw list on store canvas");
       Close();
+    }
   }
 
-  void Forget()
-  { ribbon = {}; }
-
-  void Release()
+  bool Layout(RefineSelectionHeader* header)
   {
-    Close();
-    if (auto* object = ribbon.object.Get<unity::GameObject>(); unity::Alive(object))
-      unity::Destroy(object);
-    ribbon = {};
-  }
-
-  void Layout(RefineSelectionHeader* header)
-  {
+    if (ribbon.canvas && ribbon.menu.Exists())
+      return true;
+    auto* owner   = CanvasController::Of(header);
+    auto* host    = unity::Alive(owner) ? owner->transform() : nullptr;
+    auto* parent  = host ? host->As<unity::RectTransform>() : nullptr;
     auto* label   = header->StatusText();
     auto* graphic = unity::Alive(label) ? label->Target() : nullptr;
     auto* text    = graphic ? graphic->As<unity::TMP_Text>() : nullptr;
-    auto* parent  = header->transform()->As<unity::RectTransform>();
     if (!parent || !unity::Alive(text) || !text->font())
-      return;
-    const auto area = parent->rect();
-    if (area.width <= 0 || area.height < 30)
-      return;
-    const auto bounds = text->TryCall<"get_textBounds", unity::Bounds()>();
-    auto*      rect   = text->transform()->As<unity::RectTransform>();
-    if (!bounds || !rect)
-      return;
-    const auto x =
-        parent->InverseTransformPoint(rect->TransformPoint({bounds.value.center.x + bounds.value.extents.x, 0, 0})).x;
-    const float left = std::max(area.x + 10, x + 14);
-    if (!std::isfinite(left) || left + 112 > area.x + area.width * 0.72f)
-      return;
-    auto* object = ribbon.object.Get<unity::GameObject>();
-    if (!unity::Alive(object)) {
-      if (!callback.method() && !callback.Initialize(unity::Button::Class::Method<void()>("Press").Info(), Click))
-        return;
-      object        = AddDialogPart(parent, "CommunityMod_BulkBackup", {112, 36}, {});
-      auto* image   = AddDialogImage(object, {0.08f, 0.32f, 0.49f, 0.96f});
-      auto* button  = image ? object->AddComponent<unity::Button>() : nullptr;
-      auto* caption = button ? AddDialogText(object->transform(), "Caption", text->font(), 19, {110, 34}, {},
-                                             unity::TMP_Text::Alignment::Center)
-                             : nullptr;
-      auto action = il2cpp::GcHandle::Strong(button ? unity::UnityAction::New(button, il2cpp::Method(callback.method()))
-                                                    : nullptr);
-      auto* clicks = button ? button->onClick() : nullptr;
-      if (!action || !caption || !clicks || !button->TryCall<"set_targetGraphic">(image)
-          || !clicks->AddListener(action.Get<unity::UnityAction>())) {
-        if (object)
-          unity::Destroy(object);
-        return;
-      }
-      image->SetRaycastTarget(true);
-      caption->SetText("Claims    ");
-      // Draw the chevron with strokes so it works across fonts and locales.
-      for (float side : {-1.f, 1.f}) {
-        auto* line   = AddDialogPart(object->transform(), "Chevron", {10, 2}, {37 + side * 4, 0});
-        auto* stroke = line ? AddDialogImage(line, {.72f, .9f, 1, 1}) : nullptr;
-        if (stroke) {
-          stroke->SetRaycastTarget(false);
-          line->transform()->SetLocalEulerAngles({0, 0, side * 32});
-        }
-      }
-      ribbon.control = il2cpp::GcHandle::Weak(button);
-      ribbon.object  = il2cpp::GcHandle::Weak(object);
+      return false;
+    ribbon.menu.Clear();
+    ribbon.canvas = il2cpp::GcHandle::Strong(owner);
+    if (!ribbon.canvas || !ribbon.menu.Create(parent, text->font())) {
+      ribbon.menu.Clear();
+      ribbon.canvas.Reset();
+      return false;
     }
-    object->GetComponent<unity::RectTransform>()->Place({0, .5f}, {0, .5f}, {0, .5f}, {112, 36}, {left - area.x, 0});
+    const auto bounds = parent->rect();
+    spdlog::debug("[BulkSelections] Claim list ready on {}x{} store canvas", bounds.width, bounds.height);
+    return true;
   }
 
   void Refresh(auto original, RefineSelectionHeader* header)
@@ -581,9 +568,10 @@ namespace
     auto section = Hub::CurrentSection();
     if (!shop_choices::Refinery(section) && section != SectionID::Shop_MainFactions)
       return;
-    if (header != Header()) {
+    if (header != Header() || ribbon.section != section) {
       Release();
-      ribbon.header = il2cpp::GcHandle::Weak(header);
+      ribbon.header  = il2cpp::GcHandle::Weak(header);
+      ribbon.section = section;
     }
     ribbon.layout_frames = 3;
   }
@@ -596,32 +584,38 @@ namespace
 
   void Frame()
   {
-    if (ribbon.menu.Open() || ribbon.pending != Action::None) {
-      try {
-        UpdateMenu();
-      } catch (...) {
-        Close();
-      }
+    if (!ribbon.header)
+      return;
+    auto* header = Header();
+    if (!unity::ActiveAndEnabled(header)) {
+      if (ribbon.layout_frames > 0)
+        --ribbon.layout_frames;
+      else
+        Release();
+      return;
     }
-    if (ribbon.layout_frames > 0) {
-      --ribbon.layout_frames;
-      if (auto* header = Header(); unity::ActiveAndEnabled(header)) {
-        Layout(header);
-        // Seed once per bound header. While pending, retry only on a later
-        // native selection update. No catalog scan or idle frame work.
+    try {
+      if (ribbon.layout_frames > 0) {
+        --ribbon.layout_frames;
+        if (!Layout(header) && !ribbon.layout_frames)
+          spdlog::warn("[BulkSelections] Could not attach claim list to store canvas");
+        // Seed once per binding. Only opening or refreshing visits the catalog.
         if (!ribbon.observed && !ribbon.layout_frames) {
-          try {
-            if (auto state = Observe()) {
-              ribbon.observed = true;
-              if (!state->live.empty())
-                RecordChange(*state, *state, Change::First);
-            }
-          } catch (...) {
+          if (auto state = Observe()) {
+            ribbon.observed = true;
+            if (!state->live.empty())
+              RecordChange(*state, *state, Change::First);
           }
         }
       }
+      if (ribbon.canvas)
+        UpdateMenu(header);
+    } catch (...) {
+      spdlog::warn("[BulkSelections] Could not update claim list");
+      Close();
     }
   }
+
   bool Install()
   {
     il2cpp::HookSet hooks("BulkSelections");

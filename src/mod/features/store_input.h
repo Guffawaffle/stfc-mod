@@ -20,7 +20,27 @@ inline std::optional<SearchSize> TitleSearch(float title_width, float info_left,
   return SearchSize{width, h};
 }
 
+// The two stores put their native bulk controls at opposite ends of the
+// screen. Keep the list in the title strip, clear of the resource counters.
+struct ClaimLayout {
+  static constexpr float panel_width = 674, row_height = 80, top = 72;
+  float                  button_width, center, left;
+  size_t                 rows;
+};
+inline std::optional<ClaimLayout> ClaimList(float width, float height)
+{
+  using L = ClaimLayout;
+  if (!std::isfinite(width) || !std::isfinite(height) || width < L::panel_width + 16
+      || height < L::top + 164 + L::row_height)
+    return {};
+  const float button = width >= 1360 ? 224.f : 140.f;
+  const float center = std::clamp(width - 684 - button / 2, 112 + button / 2, width / 2);
+  const float left   = std::clamp(center - L::panel_width / 2, 8.f, width - L::panel_width - 8);
+  return L{button, center, left, size_t(std::clamp((height - L::top - 164) / L::row_height, 1.f, 7.f))};
+}
+
 enum class Key { None, Up, Down, Claim };
+
 constexpr Key Press(bool up, bool down, bool claim, bool blocked)
 {
   if (blocked || int(up) + int(down) + int(claim) != 1)

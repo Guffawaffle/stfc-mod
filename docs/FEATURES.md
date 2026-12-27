@@ -82,11 +82,13 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ## Rewards and interface
 
-- Open **Claims** in the Refinery or Faction Store. **In store** groups loaded offers by category across that store.
+- Open **Claim List** in the title bar of the Refinery or Faction Store. **In store** groups loaded offers by
+  category across that store.
   **Changes** shows missing selections, quantities that differ from your backup and selections that came back after
   you removed them. **Tracked but not seen** lists previously selected IDs that the game hasn't loaded. Visit the
-  relevant categories and choose **Refresh**. A matching name with a different ID is a clue only.
-- Finish editing and choose **Claims → Backup & restore**. **Save local copy** replaces the backup for this
+  relevant categories and choose **Refresh**. Several IDs with the same name can be selected
+  at once. The list marks a matching ID that is already selected.
+- Finish editing and choose **Claim List → Backup & restore**. **Save local copy** replaces the backup for this
   account, profile and store. **Restore local copy** adds missing eligible IDs and keeps current quantities.
   It skips unavailable items and removals recorded during confirmation. It never claims anything. After a client
   update the old copy is for comparison only. Review your choices before saving a new copy.

@@ -194,6 +194,7 @@ struct ClaimRow {
 };
 struct Comparison {
   std::vector<ClaimRow> available, unseen, changes;
+  size_t                repeated_names{}, co_selected_names{}, unseen_name_matches{};
 };
 
 inline Comparison Inspect(const History& history, const Catalog& catalog, const Choices& live, const Choices& backup,
@@ -204,6 +205,16 @@ inline Comparison Inspect(const History& history, const Catalog& catalog, const 
   for (const auto& [id, offer] : catalog)
     if (!offer.label.name.empty())
       names[NameKey(offer.label.name)].push_back(id);
+
+  for (auto& [name, ids] : names) {
+    if (ids.size() < 2)
+      continue;
+    ++result.repeated_names;
+    // A selected namesake is stronger evidence of coexistence than a lower ID.
+    auto others = std::ranges::stable_partition(ids, [&](auto id) { return live.contains(id); });
+    if (others.begin() - ids.begin() > 1)
+      ++result.co_selected_names;
+  }
 
   auto add = [&](int64_t id, const Label& label, const Offer* offer) {
     auto        h        = history.find(id);
@@ -257,7 +268,11 @@ inline Comparison Inspect(const History& history, const Catalog& catalog, const 
         auto        first = std::find_if(ids.begin(), ids.end(), [&](auto other) { return other != id; });
         if (first != ids.end()) {
           size_t count = ids.size() - (offer && NameKey(offer->label.name) == NameKey(name));
-          auto   note  = "Same name #" + std::to_string(*first);
+          if (!offer)
+            ++result.unseen_name_matches;
+          auto note = "Same name #" + std::to_string(*first);
+          if (live.contains(*first))
+            note += " (selected)";
           if (count > 1)
             note += " +" + std::to_string(count - 1);
           detail = note + (detail.empty() ? "" : "  /  " + detail);

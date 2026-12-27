@@ -2362,6 +2362,16 @@ static void BulkSelectionHistory()
             && by_id(1)->detail.contains("cleanup") && by_id(2) != report.changes.end()
             && by_id(2)->state == "Back after removal" && by_id(2)->detail.contains("cooldown"),
         "ambiguous names stay diagnostic and the confirmed removal is explained");
+  Check(report.repeated_names == 1 && report.co_selected_names == 0 && report.unseen_name_matches == 2,
+        "count repeated titles separately from historical IDs with a name match");
+  const Choices together{{3, 1}, {4, 1}};
+  const auto    twins = Inspect({}, offers, together, {}, together, true, true);
+  Check(twins.co_selected_names == 1 && twins.unseen_name_matches == 0 && twins.changes.empty()
+            && twins.available.front().detail.contains("Same name #4 (selected)"),
+        "coexisting IDs in one category are not a lost selection or a proposed replacement");
+  const auto one = Inspect(h, offers, {{4, 1}}, {}, {{4, 1}}, true, true);
+  Check(std::ranges::any_of(one.unseen, [](auto& r) { return r.id == 1 && r.detail.contains("#4 (selected) +1"); }),
+        "show an already selected namesake first even if another has a lower ID");
   const Snapshot original{100, saved};
   const auto     copy = Encode(refinery, original, checksum);
   Check(HistoricalChoices({"a", "284", "RefineSelection"}, copy, checksum) == saved
@@ -2385,6 +2395,15 @@ static void BulkSelectionHistory()
 static void StoreAndHavenInputs()
 {
   using namespace store_input;
+  const auto wide_list = ClaimList(3440, 1440);
+  const auto compact   = ClaimList(1280, 720);
+  Check(wide_list && wide_list->center == 1720 && wide_list->left == 1383 && wide_list->rows == 7,
+        "both stores open below the same centered title button regardless of native header position");
+  Check(compact && compact->center + compact->button_width / 2 <= 1280 - 684 && compact->rows == 6 && compact->left >= 8
+            && compact->left + ClaimLayout::panel_width <= 1272,
+        "compact claim list leaves the counters clear and fits the available height");
+  Check(!ClaimList(680, 900) && !ClaimList(1100, 300) && ClaimList(690, 316)->rows == 1,
+        "a complete row and the paging controls must fit");
   int  actions = 0, moves = 0, index = 1;
   auto move = [&](int d) {
     auto target = Adjacent(index, 4, d, [](int i) { return i != 2; });
