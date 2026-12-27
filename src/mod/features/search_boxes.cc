@@ -18,6 +18,7 @@
 #include "features/checkbox.h"
 #include "features/event_store_search.h"
 #include "features/features.h"
+#include "features/idle_search.h"
 #include "features/officer_hide_max.h"
 #include "features/officer_preset_search.h"
 #include "features/search_focus.h"
@@ -1902,12 +1903,19 @@ bool IListSorterHelper_AddRangeWithFilter_Hook(auto original, InventorySortList*
 }
 
 // The ship construction list on screen, or null.
+IdleSearch                                   ship_list_probe;
 ShipConstructionInventoryListViewController* ShipConstructionList()
 {
+  const auto now = IdleSearch::Clock::now();
+  if (!ship_list_probe.Due(now))
+    return nullptr;
   for (auto* list : unity::Instances<InventoryListViewController>())
     if (auto* ships = list->As<ShipConstructionInventoryListViewController>();
-        ships && CanvasController::OnScreen(ships))
+        ships && CanvasController::OnScreen(ships)) {
+      ship_list_probe.Wake();
       return ships;
+    }
+  ship_list_probe.Miss(now);
   return nullptr;
 }
 
@@ -2028,6 +2036,7 @@ void CanBuildFilterFrame()
 
 void ResetCanBuildFilter()
 {
+  ship_list_probe.Wake();
   can_build_toggle.Reset();
   can_build_parent.Reset();
   can_build_context.Reset();
@@ -2259,11 +2268,18 @@ bool OfficerIsMaxed(InventoryItem* item)
 }
 
 // The Officers screen's list on screen, or null.
+IdleSearch                   roster_probe;
 OfficerRosterViewController* OfficerRoster()
 {
+  const auto now = IdleSearch::Clock::now();
+  if (!roster_probe.Due(now))
+    return nullptr;
   for (auto* list : unity::Instances<InventoryListViewController>())
-    if (auto* roster = list->As<OfficerRosterViewController>(); roster && CanvasController::OnScreen(roster))
+    if (auto* roster = list->As<OfficerRosterViewController>(); roster && CanvasController::OnScreen(roster)) {
+      roster_probe.Wake();
       return roster;
+    }
+  roster_probe.Miss(now);
   return nullptr;
 }
 
@@ -2330,6 +2346,7 @@ void OfficerHideMaxFrame()
 
 void ResetOfficerHideMax()
 {
+  roster_probe.Wake();
   officer_hide_max_toggle.Reset();
   officer_hide_max_parent.Reset();
   officer_hide_max_context.Reset();

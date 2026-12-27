@@ -704,6 +704,8 @@ void Publish(Stream stream, RecordSet records, uint64_t generation, Update mode)
       return;
     if (stream == Stream::kProfile && !LocalAccount::Owner(state.records).empty())
       state.confirmed_account.store(generation);
+    if (stream == Stream::kProfile || (state.local && state.local->options.account && LocalAccount::Tracks(stream)))
+      state.local_pending.store(true);
   }
   // Wakes the upload threads only when a stream actually changed.
   state.ready.notify_all();

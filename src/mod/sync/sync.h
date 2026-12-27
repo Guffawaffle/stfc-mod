@@ -451,6 +451,8 @@ struct LocalFeed;
 // workers may still run during process exit, after static destructors.
 struct SharedState {
   std::shared_ptr<LocalFeed> local;
+  // Publish signals the game thread after record deduplication, independent of HTTP targets.
+  std::atomic_bool local_pending{false};
   // Inventory can precede the local profile at login. Hold only opted-in, bounded chest observations.
   std::map<int64_t, std::string>                      pending_chests;
   size_t                                              pending_chest_bytes = 0;

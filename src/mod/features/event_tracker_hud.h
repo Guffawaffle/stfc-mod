@@ -234,7 +234,8 @@ public:
     const bool restyle  = style_ != style || skin_ != skin || crest_ != crest || filled_ != filled
                           || (IsGrouped(style) && labels_ != labels)
                           || (IsCardStyle(style) && (strip_ != strip || rounded_ != rounded)) || position_ != position;
-    const bool refresh    = !visible_ || now >= owners_.refresh || restyle || section != owners_.section;
+    // Target visibility changes which bounds to use, not who owns the HUD.
+    const bool refresh    = now >= owners_.refresh || section != owners_.section;
     const bool was_folded = fold_.collapsed;
     bool       advance    = false;
     if (visible_ && !ReadControls(advance))
@@ -242,7 +243,7 @@ public:
     const bool   folded = fold_.collapsed && !animating_;
     bool         layout = restyle || (was_folded && !fold_.collapsed) || (IsCardStyle(style) && progress_ != progress);
     const size_t selected = advance ? page_.Next(count_) : page_.selected;
-    if (!refresh && now < next_layout_) {
+    if (visible_ && !restyle && !refresh && now < next_layout_) {
       if (folded && badge_count_ == rows.size())
         return;
       if (!folded && !layout && count_ == rows.size() && selected == page_.selected && opacity == opacity_
@@ -259,7 +260,7 @@ public:
     if (targeting && !keep_on_target)
       return WaitForSpace(now);
     bool rebuild = restyle || !root_;
-    if (refresh || changed) {
+    if (refresh || !unity::Alive(owners_.host.Get()) || !unity::Alive(owners_.parent.Get())) {
       if (section != owners_.section) {
         owners_.pin     = {};
         owners_.section = section;
@@ -445,8 +446,12 @@ public:
   }
 
   // A shortcut hides Next as well as the labels, but keeps the current page.
-  void Conceal()
+  void Conceal(bool waiting_for_space = false)
   {
+    // A real screen transition can replace the entire HUD. An unavailable
+    // pin only needs another bounds check, even while the panel is hidden.
+    if (!waiting_for_space)
+      owners_.refresh = {};
     if (!visible_)
       return;
     auto* panel = root_.Get<unity::GameObject>();
@@ -634,7 +639,7 @@ private:
 
   void WaitForSpace(Clock::time_point now)
   {
-    Conceal();
+    Conceal(true);
     next_layout_ = now + kLayoutInterval;
   }
 
