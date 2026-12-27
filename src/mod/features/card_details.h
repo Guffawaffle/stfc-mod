@@ -31,11 +31,18 @@ inline std::string Shards(int64_t spec, std::optional<int64_t> amount, int64_t c
   return count + " shards";
 }
 
+inline std::string ResourceArt(int64_t result, int64_t art, std::string_view group)
+{
+  if (result <= 0 || art <= 0 || group.empty())
+    return {};
+  return std::string(group) + "/icon_" + std::to_string(art);
+}
+
 inline std::string ConversionArt(int64_t source, int64_t from, int64_t to, int64_t result, int64_t art,
                                  std::string_view group)
 {
-  if (source <= 0 || source != from || to <= 0 || to != result || source == to || art <= 0 || group.empty())
+  if (source <= 0 || source != from || to <= 0 || to != result || source == to)
     return {};
-  return std::string(group) + "/icon_" + std::to_string(art);
+  return ResourceArt(result, art, group);
 }
 } // namespace card_details

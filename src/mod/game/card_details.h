@@ -55,6 +55,26 @@ struct Conversion : il2cpp::Object {
 using ItemExtensions =
     il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "InventoryItemExtensions">;
 
+inline std::string ResourceIcon(int64_t resourceId, Roots& roots, reward_upgrade_progress::ResourcesService* service)
+{
+  if (!service || resourceId <= 0)
+    return {};
+  auto result = service->TryCall<"GetResourceSpec", ResourceSpec*(int64_t)>(resourceId);
+  if (!result || !roots.Keep(result.value))
+    return {};
+  auto result_id = result.value->TryCall<"get_Id", int64_t>();
+  auto refs      = result.value->TryCall<"get_IdRefs", IdRefs*>();
+  if (!result_id || result_id.value != resourceId || !refs || !roots.Keep(refs.value))
+    return {};
+  auto art = refs.value->TryCall<"get_ArtId", int64_t>();
+  // Same icon signature and resource identifier lookup as InventoryItemInfoWidget.SetImageSelector.
+  using Type = alliance_store_game::RewardType;
+  auto group = ItemExtensions::TryCall<"ToIdLookup", Il2CppString*(Type)>(Type::Resource);
+  if (!art || !group || !roots.Keep(group.value))
+    return {};
+  return ResourceArt(result_id.value, art.value, il2cpp::ToUtf8(group.value));
+}
+
 inline std::string OutputIcon(PopupItem* entry, Roots& roots)
 {
   // Use the same resource ID as the single-artifact conversion details. The Hall's
@@ -81,21 +101,8 @@ inline std::string OutputIcon(PopupItem* entry, Roots& roots)
     return {};
   auto from = spec->TryCall<"get_ResourceId", int64_t>();
   auto to   = spec->TryCall<"get_ConvertResourceId", int64_t>();
-  if (!from || from.value != id.value || !to || to.value <= 0)
+  if (!from || from.value != id.value || !to || to.value <= 0 || id.value == to.value)
     return {};
-  auto result = service->TryCall<"GetResourceSpec", ResourceSpec*(int64_t)>(to.value);
-  if (!result || !roots.Keep(result.value))
-    return {};
-  auto result_id = result.value->TryCall<"get_Id", int64_t>();
-  auto refs      = result.value->TryCall<"get_IdRefs", IdRefs*>();
-  if (!result_id || !refs || !roots.Keep(refs.value))
-    return {};
-  auto art = refs.value->TryCall<"get_ArtId", int64_t>();
-  // Same icon signature and resource identifier lookup as InventoryItemInfoWidget.SetImageSelector.
-  using Type = alliance_store_game::RewardType;
-  auto group = ItemExtensions::TryCall<"ToIdLookup", Il2CppString*(Type)>(Type::Resource);
-  if (!art || !group || !roots.Keep(group.value))
-    return {};
-  return ConversionArt(id.value, from.value, to.value, result_id.value, art.value, il2cpp::ToUtf8(group.value));
+  return ResourceIcon(to.value, roots, service);
 }
 } // namespace card_details

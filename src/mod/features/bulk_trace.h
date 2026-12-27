@@ -32,6 +32,7 @@ struct Findings {
   std::map<int64_t, std::string> lines;
   std::map<int64_t, std::string> comparisons;
   review::Items                  review_items;
+  review::Items                  remembered;
   std::atomic<bool>              ready{};
 };
 using Result = std::shared_ptr<Findings>;
@@ -256,9 +257,10 @@ inline bool Write(Job& job)
   auto diff  = Compare(doc, prior, *job.result);
   try {
     job.result->review_items = review::Assess(doc, prior, Previous(path("matches.json")));
-    review::ResolveNotices(job.result->review_items, doc, job.result->comparisons, [](std::string_view version) {
-      return data_sync::DestinationFingerprint("claim-notice-1", version);
-    });
+    review::ResolveNotices(
+        job.result->review_items, doc, job.result->comparisons,
+        [](std::string_view version) { return data_sync::DestinationFingerprint("claim-notice-1", version); },
+        &job.result->remembered);
     spdlog::info(
         "[BulkSelections] {} review={} restorable={} warnings={}", doc.at("store").get<std::string>(),
         job.result->review_items.size(),

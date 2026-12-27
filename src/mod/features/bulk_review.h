@@ -7,6 +7,16 @@ namespace bulk_copy::review
 {
 using economy::Json;
 
+struct Line {
+  std::string label, previous, current;
+  int64_t     icon{};
+  bool        worse{};
+};
+struct Delta {
+  Line cost, reward;
+  bool alternate{};
+};
+
 // UI drafts own plain data. Suggestions about another ID never become selection targets.
 struct Item {
   int64_t     id{};
@@ -16,6 +26,8 @@ struct Item {
   std::string price, warning, reason;
   Json        terms;
   std::string signature;
+  Delta       delta;
+  bool        selected{}, off{};
 };
 using Items = std::map<int64_t, Item>;
 enum class Decision { Restore, LeaveOff };
@@ -161,6 +173,68 @@ inline std::string Warning(const Json& past, const Json& now, uint32_t q, bool v
     return "Price changed · Was " + Price(a, q);
   return {};
 }
+
+inline std::string Amount(int64_t n)
+{
+  auto text = std::to_string(n);
+  for (auto i = text.size(); i > 3; i -= 3)
+    text.insert(i - 3, 1, ',');
+  return text;
+}
+
+// Only compare numbers in the same units. Unknown and unlisted aren't zero.
+inline Delta CompareTerms(const Json& past, const Json& now, uint32_t q, bool alternate)
+{
+  auto  a = Quote(past, q), b = Quote(now, q);
+  Delta d{{"Cost", "—", "—"}, {"Listed rewards", "—", "—"}, alternate};
+  if (a.is_array() && b.is_array()) {
+    auto    unit = a.size() == 1 ? Unit(a.front()) : std::string{};
+    int64_t id{};
+    if (b.size() == 1 && !unit.empty() && unit == Unit(b.front())
+        && Number(a.front().at("id").get<std::string>(), id)) {
+      const auto x = a.front().at("amount64").get<int64_t>(), y = b.front().at("amount64").get<int64_t>();
+      if (unit.starts_with("common"))
+        unit[0] = 'C';
+      if (unit.starts_with("uncommon"))
+        unit[0] = 'U';
+      d.cost = {unit, Amount(x), Amount(y), id, y > x};
+    } else {
+      d.cost.current = a == b ? "Same" : "Changed";
+      d.cost.worse   = a != b;
+    }
+  }
+  if (past.contains("rewards") && now.contains("rewards") && past.at("rewards").is_object()
+      && now.at("rewards").is_object()) {
+    const auto& old     = past.at("rewards");
+    const auto& current = now.at("rewards");
+    auto        x = Charts(old), y = Charts(current);
+    if (x && y && x != y)
+      d.reward = {"Planetary Charts", Amount(*x), Amount(*y), 242008317, *y < *x};
+    else {
+      d.reward.current = old == current ? "Same" : "Changed";
+      d.reward.worse   = old != current;
+    }
+  }
+  return d;
+}
+
+// A removal may only stage a single known, selected ID. No namesake or
+// backup may ever provide the quantity or identity for this operation.
+inline std::optional<Choices> Without(const Item& item, const Choices& live)
+{
+  auto it = live.find(item.id);
+  if (!item.selected || item.off || item.missing || !item.quantity || !ValidNotice(item.signature) || it == live.end()
+      || it->second != item.quantity || !Quote(item.terms, item.quantity).is_array())
+    return {};
+  auto expected = live;
+  expected.erase(item.id);
+  return expected;
+}
+
+inline bool StagedRemoval(const Choices& before, const Choices& expected, const Choices& live, const Choices& saved,
+                          const Ids& removed, int64_t id)
+{ return saved == before && (live == before || live == expected) && removed.size() == 1 && removed.contains(id); }
+
 inline bool SameCapture(const Json& past, const Json& doc)
 {
   return past.is_object() && past.contains("client") && past.contains("store") && past.value("version", 0) == 2
@@ -211,7 +285,8 @@ inline std::string NoticeVersion(const Json& doc, const std::string& key, const 
       .dump();
 }
 
-inline void ResolveNotices(Items& items, const Json& doc, std::map<int64_t, std::string>& comparisons, auto checksum)
+inline void ResolveNotices(Items& items, const Json& doc, std::map<int64_t, std::string>& comparisons, auto checksum,
+                           Items* remembered = nullptr)
 {
   for (auto it = items.begin(); it != items.end();) {
     auto& item = it->second;
@@ -220,6 +295,8 @@ inline void ResolveNotices(Items& items, const Json& doc, std::map<int64_t, std:
       auto* row      = Entry(doc, "tracked", std::to_string(item.id));
       if (!item.missing && ValidNotice(item.signature) && row && row->value("acknowledged", "") == item.signature) {
         comparisons[item.id] = item.warning;
+        if (remembered)
+          remembered->emplace(item.id, std::move(item));
         it             = items.erase(it);
         continue;
       }
@@ -236,12 +313,15 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
   const bool known = SameCapture(prior, doc), matched = SameCapture(matches, doc);
   for (auto& [key, t] : doc.at("tracked").items()) {
     int64_t id{};
-    if (!Number(key, id) || t.value("removed", false))
+    const bool off = t.value("removed", false);
+    if (!Number(key, id) || (off && !t.value("watch_terms", false)))
       continue;
     const auto q = t.value("quantity", 0u);
     if (!q)
       continue;
     auto     saved = t.value("saved", 0u), live = t.value("live", 0u);
+    if (off && (saved || live))
+      continue; // A returned selection belongs in Changes.
     uint32_t verified = saved;
     if (!verified && known)
       verified = PreviousQuantity(prior, key);
@@ -254,7 +334,8 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
       continue;
     if (row->value("absent", false)) {
       // Warn about the possible replacement, but never put it in the recovery plan.
-      if (!row->contains("possible_id") || !row->at("possible_id").is_string() || row->at("client") != doc.at("client"))
+      if (off || !row->contains("possible_id") || !row->at("possible_id").is_string()
+          || row->at("client") != doc.at("client"))
         continue;
       auto  altKey    = row->at("possible_id").get<std::string>();
       auto* candidate = Entry(doc, "offers", altKey);
@@ -269,6 +350,7 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
         continue;
       notice.price  = "Possible match  ·  " + Price(Quote(candidate->at("details"), q), q);
       notice.signature = NoticeVersion(doc, key, altKey, q, row->at("details"), candidate->at("details"));
+      notice.delta     = CompareTerms(row->at("details"), candidate->at("details"), q, false);
       notice.reason = "Original offer unavailable. Verify this possible match in store.";
       results.emplace(id, std::move(notice));
       continue;
@@ -279,13 +361,17 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     if (!current.is_object())
       continue;
     auto price = Quote(current, q);
-    Item item{id, {row->value("name", ""), row->value("category", "")}, q, !live && !saved};
+    Item item{id, {row->value("name", ""), row->value("category", "")}, q, !off && !live && !saved};
+    item.off      = off;
+    item.selected = live == q && saved == q;
     if (item.label.name.empty() || item.label.category.empty())
       continue;
     if (row->contains("previous_details"))
       item.warning = Warning(row->at("previous_details"), current, q, false);
-    if (!item.warning.empty())
+    if (!item.warning.empty()) {
       item.signature = NoticeVersion(doc, key, key, q, row->at("previous_details"), current);
+      item.delta     = CompareTerms(row->at("previous_details"), current, q, false);
+    }
     // Returning IDs can regain their original rewards. Compare with the
     // actual intervening version even when same-ID terms never changed.
     const Json* source = &prior;
@@ -298,6 +384,7 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
       auto note = Warning(alt->at("details"), current, q, true);
       if (!note.empty() && item.warning.empty()) {
         item.warning = std::move(note);
+        item.delta     = CompareTerms(alt->at("details"), current, q, true);
         item.signature = NoticeVersion(doc, source->at("offers").at(key).at("possible_id").get<std::string>(), key, q,
                                        alt->at("details"), current);
       }
@@ -305,6 +392,8 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     if (!item.missing && item.warning.empty())
       continue;
     item.price = Price(price, q);
+    if (item.selected || item.off)
+      item.terms = current;
     if (item.missing) {
       const bool proven = (verified == q || row->value("backup", 0u) == q);
       item.recoverable  = proven && row->at("bulk_eligible") == true && price.is_array()

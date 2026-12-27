@@ -707,6 +707,8 @@ namespace
           {"removed", r.removed}, {"saved", quantity(state.persisted, id)}, {"live", quantity(state.live, id)}};
       if (!r.acknowledged.empty())
         tracked[std::to_string(id)]["acknowledged"] = r.acknowledged;
+      if (r.removed && r.review_required)
+        tracked[std::to_string(id)]["watch_terms"] = true;
     }
     for (auto& [old, ids] : lists.namesakes) {
       auto row          = tracked.at(std::to_string(old));
@@ -1082,25 +1084,121 @@ namespace
     return true;
   }
 
-  bool AcknowledgeNotice()
+  il2cpp::GcHandle CurrentOffer(const State& state, const review::Item& item)
+  {
+    auto  root   = il2cpp::GcHandle::Strong(state.shop->Find(item.id, state.scope.key));
+    auto* bundle = root.Get<Bundle>();
+    if (!bundle || Describe(bundle) != item.label || probe::Details(bundle) != item.terms)
+      return {};
+    return root;
+  }
+
+  bool KeepNotice()
   {
     const auto* item = ribbon.menu.Notice();
-    if (!item || !ValidNotice(item->signature))
+    if (!item || !ribbon.menu.CanReview() || !ValidNotice(item->signature))
       return false;
-    // This local receipt cannot grant a restore or modify the game's store.
-    std::string why;
-    auto        state = Observe(true, nullptr, nullptr, &why);
-    if (!state || state != ribbon.shown)
+    auto state = Observe();
+    if (!state || state != ribbon.shown || ((item->selected || item->off) && !CurrentOffer(*state, *item)))
       return false;
     auto history = ReadHistory(state->scope);
     if (!history || !history->contains(item->id))
       return false;
     auto  next = *history;
     auto& row  = next.at(item->id);
-    if (row.removed || row.last != item->quantity)
+    if (row.removed != item->off || row.last != item->quantity)
       return false;
-    row.acknowledged = item->signature;
+    row.acknowledged = ribbon.menu.Remember() ? item->signature : std::string{};
     return WriteHistory(state->scope, *history, next);
+  }
+
+  std::string RemoveSelection(const State& state, const History& history, const review::Item& item, bool remember)
+  {
+    auto  expected = review::Without(item, state.live);
+    auto  root     = CurrentOffer(state, item);
+    auto* bundle   = root.Get<Bundle>();
+    auto* context  = state.context;
+    Ids   existing;
+    if (!expected || !bundle || Observe(true, &existing) != state || !existing.empty()
+        || ReadHistory(state.scope) != history || !Manager::Class::Method<void(bool)>("SaveBulkSelectionCollection")
+        || !Context::Class::Method<void()>("ClearBundleSelectionChanges")
+        || !Context::Class::Method<void(Bundle*, uint32_t)>("SetBundleQuantityForBulkSelection"))
+      return "Offer changed or unavailable. Refresh Claim List.";
+    auto next = history;
+    Compare(next, *expected, state.live, Change::Confirmed, {item.id});
+    auto& row = next.at(item.id);
+    // Track future changes to this offer without making a deliberate removal restorable.
+    row.review_required  = true;
+    row.acknowledged     = remember ? item.signature : std::string{};
+    const auto path      = HistoryPath(state.scope);
+    auto       sameStore = [&](const State& other) {
+      return state.scope == other.scope && state.context == other.context && state.shop == other.shop
+             && state.section == other.section;
+    };
+    // Verify the game's own deselection list before committing the staged edit.
+    bool valid = false;
+    try {
+      if (context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle, 0u)) {
+        Ids  removed;
+        auto staged = Observe(true, &removed);
+        valid = staged && sameStore(*staged)
+                && review::StagedRemoval(state.live, *expected, staged->live, staged->persisted, removed, item.id);
+      }
+    } catch (...) {
+    }
+    if (!valid) {
+      context->TryCall<"ClearBundleSelectionChanges", void()>();
+      return "Couldn’t verify removal. Check bulk selections in the store.";
+    }
+    bool guarded = unavailable_history.insert(path).second;
+    auto saved   = state.shop->TryCall<"SaveBulkSelectionCollection", void(bool)>(true);
+    if (auto* header = Header(); CurrentContext(header) == context)
+      header->TryCall<"RefreshDataAndAnimations", void()>();
+    auto after           = Observe(false, nullptr, nullptr, nullptr, &*expected);
+    ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
+    if (!saved || !after || !sameStore(*after) || !WriteHistory(state.scope, history, next)) {
+      spdlog::warn("[BulkSelections] {} removal unverified", state.scope.key);
+      return "Save unverified. Check Claim List before retrying.";
+    }
+    if (guarded)
+      unavailable_history.erase(path);
+    spdlog::info("[BulkSelections] {} removal verified total={} remember={}", state.scope.key, expected->size(),
+                 remember);
+    if (ribbon.menu.Saved(expected->size()))
+      return {};
+    return "Removed from bulk selections.";
+  }
+
+  bool OpenRemoval()
+  {
+    const auto* item  = ribbon.menu.Notice();
+    auto        state = Observe();
+    if (!item || !ribbon.menu.CanReview() || !state || state != ribbon.shown || !review::Without(*item, state->live))
+      return false;
+    auto history = ReadHistory(state->scope);
+    if (!history || !history->contains(item->id))
+      return false;
+    const auto& row = history->at(item->id);
+    if (row.removed || !row.present || row.last != item->quantity || row.label != item->label)
+      return false;
+    const auto title = state->scope.key == Factions ? "Remove from Bulk Claim?" : "Remove from Bulk Refine?";
+    return store_prompt::Open(title,
+                              fmt::format("{}  ×{}\n\n{} selected → {} selected", item->label.name, item->quantity,
+                                          state->live.size(), state->live.size() - 1),
+                              {{"cancel", "CANCEL"}, {"remove", "REMOVE"}},
+                              [before = *state, tab = CurrentTab(*state), history = std::move(*history), item = *item,
+                               remember = ribbon.menu.Remember()](std::string_view action) -> std::string {
+                                try {
+                                  if (action != "remove")
+                                    return {};
+                                  auto now = Observe();
+                                  if (ModSessionSuspended() || !now || *now != before || CurrentTab(*now) != tab)
+                                    return "Selections changed. Refresh Claim List.";
+                                  return RemoveSelection(*now, history, item, remember);
+                                } catch (...) {
+                                  return "Could not verify removal. Check Claim List.";
+                                }
+                              });
   }
 
   void UpdateMenu(RefineSelectionHeader* header)
@@ -1140,7 +1238,7 @@ namespace
       auto ready = std::move(ribbon.findings);
       ribbon.menu.Alert(!ready->review_items.empty());
       if (ribbon.menu.SetFindings(std::move(ready->lines), std::move(ready->review_items),
-                                  std::move(ready->comparisons))
+                                  std::move(ready->comparisons), std::move(ready->remembered))
           && action == Action::None)
         action = Action::TabChanged;
     }
@@ -1167,11 +1265,15 @@ namespace
           spdlog::warn("[BulkSelections] Could not compare store selections");
         ribbon.menu.Set({{}, ribbon.retry.reason, "Bulk Claim", false, true});
       }
-    } else if (action == Action::Acknowledge) {
-      if (AcknowledgeNotice())
-        ribbon.menu.Acknowledged();
+    } else if (action == Action::Keep || action == Action::Later) {
+      if (action == Action::Later || KeepNotice())
+        ribbon.menu.FinishNotice(action == Action::Later);
       else
-        ribbon.menu.Error("Could not save that acknowledgement. Refresh the list and try again.");
+        ribbon.menu.Error("Couldn’t save this choice. Refresh Claim List.");
+    } else if (action == Action::Remove) {
+      if (OpenRemoval())
+        return Close();
+      ribbon.menu.Error("Couldn’t verify this choice. Refresh Claim List.");
     } else if (action == Action::ApplyReview) {
       auto state = Observe();
       if (!state || state != ribbon.shown || !ribbon.menu.CanReview())

@@ -2541,11 +2541,25 @@ static void ClaimRecovery()
   Check(possible.size() == 1 && !possible.at(10).missing && !possible.at(10).recoverable
             && possible.at(10).warning.contains("Now 250"),
         "possible alternate has a warning and no restore action");
+  Check(!possible.at(10).selected && !review::Without(possible.at(10), {{10, 2}}),
+        "no removal from a namesake comparison");
   auto items = review::Assess(now, original, match);
   Check(items.size() == 1 && items.at(10).recoverable && items.at(10).quantity == 2
             && items.at(10).price.contains("2400 common") && items.at(10).warning.contains("Alternate 250")
             && items.at(10).warning.contains("Now 0") && items.at(10).warning.contains("Same price"),
         "missing exact ID with native save and chart loss at the same price");
+  const auto& delta = items.at(10).delta;
+  Check(delta.alternate && delta.reward.icon == 242008317 && delta.reward.previous == "250"
+            && delta.reward.current == "0" && delta.reward.worse && delta.cost.icon == 2091114360
+            && delta.cost.previous == "2,400" && delta.cost.current == "2,400" && !delta.cost.worse,
+        "compare static rewards once and show the selected price");
+  auto unknown = alt;
+  unknown["rewards"].erase("static");
+  unknown["prices"][0]["cost"][0]["id"] = "505277399";
+  auto uncertain                        = review::CompareTerms(alt, unknown, 2, false);
+  Check(uncertain.cost.current == "Changed" && !uncertain.cost.icon && !uncertain.reward.icon
+            && uncertain.reward.current != "0",
+        "no price or chart deltas for incomparable evidence");
   auto next = original;
   Check(review::Assess(next, now, {}).at(10).recoverable, "verified quantity survives drawer refresh");
   auto different      = match;
@@ -2572,6 +2586,24 @@ static void ClaimRecovery()
   std::map<int64_t, std::string> lines;
   review::ResolveNotices(warnings, next, lines, digest);
   next["tracked"]["10"]["acknowledged"] = warnings.at(10).signature;
+  auto          visible                 = review::Assess(next, now, {});
+  review::Items remembered;
+  review::ResolveNotices(visible, next, lines, digest, &remembered);
+  const auto& shown = remembered.at(10);
+  Check(visible.empty() && shown.selected && !shown.delta.alternate && shown.signature == warnings.at(10).signature,
+        "remembered comparisons can be reopened without alerts");
+  const Choices before{{10, 2}, {44, 4}}, remaining{{44, 4}};
+  Check(review::Without(shown, before) == remaining && !review::Without(shown, {{10, 1}})
+            && !review::Without(shown, remaining) && review::Without(shown, {{10, 2}}) == Choices{},
+        "removal only drops the selected ID and quantity");
+  Check(review::StagedRemoval(before, remaining, remaining, before, {10}, 10)
+            && review::StagedRemoval(before, remaining, before, before, {10}, 10)
+            && !review::StagedRemoval(before, remaining, remaining, before, {44}, 10)
+            && !review::StagedRemoval(before, remaining, remaining, before, {10, 44}, 10)
+            && !review::StagedRemoval(before, remaining, {}, before, {10}, 10)
+            && !review::StagedRemoval(before, remaining, remaining, remaining, {10}, 10)
+            && !review::StagedRemoval(before, remaining, before, before, {}, 10),
+        "only stage one verified native deselection");
   auto refresh                          = [&](auto doc) {
     auto notices = review::Assess(doc, now, {});
     review::ResolveNotices(notices, doc, lines, digest);
@@ -2593,12 +2625,28 @@ static void ClaimRecovery()
   revised                          = next;
   revised["tracked"]["10"]["live"] = revised["tracked"]["10"]["saved"] = 0;
   Check(refresh(revised).at(10).missing, "acknowledgement never hides a missing choice");
+  revised["tracked"]["10"]["removed"] = revised["tracked"]["10"]["watch_terms"] = true;
+  Check(refresh(revised).empty(), "remembered removal is quiet");
+  revised["tracked"]["10"].erase("acknowledged");
+  const auto again = refresh(revised).at(10);
+  Check(again.off && !again.missing && !again.selected && !again.recoverable,
+        "unchecked removal resurfaces for comparison only");
+  revised["tracked"]["10"]["acknowledged"]                               = shown.signature;
+  revised["offers"]["10"]["details"]["prices"][0]["cost"][0]["amount64"] = 3000;
+  Check(refresh(revised).at(10).delta.cost.worse && refresh(revised).at(10).off,
+        "new price warns even for opted out offer");
   auto dearer                                = alt;
   dearer["prices"][0]["cost"][0]["amount64"] = 2500;
   Check(review::Warning(alt, dearer, 2, false).contains("Price changed")
             && review::Warning(alt, dearer, 1, false).empty(),
         "compare price for the selected quantity only");
   History history{{10, Record{items.at(10).label, 2, false, false, Change::Missing}}};
+  auto    excluded        = history;
+  excluded.at(10).removed = excluded.at(10).review_required = true;
+  excluded.at(10).acknowledged                              = shown.signature;
+  Check(!AllowsRestore(excluded, 10) && ConfirmEdits(excluded, {}, {{10, 2}}, {{10, 2}}, {{10, 2}}, {})
+            && !excluded.at(10).removed && excluded.at(10).acknowledged.empty(),
+        "manual re-selection retires the remembered removal");
   items[30]    = items.at(10);
   items[30].id = 30;
   history[30]  = history.at(10);
@@ -2830,6 +2878,9 @@ static void RecycledCardDetails()
             && Shards(2, std::nullopt, 2, 12).empty() && Shards(0, 5, 0, 0).empty(),
         "missing, zero and stale shard costs differ");
   auto a = ConversionArt(7, 7, 9, 9, 24, "resource");
+  Check(ResourceArt(242008317, 24, "resource") == "resource/icon_24" && ResourceArt(0, 24, "resource").empty()
+            && ResourceArt(242008317, 0, "resource").empty(),
+        "comparison icons require an identified resource and art");
   auto b = ConversionArt(8, 8, 10, 10, 29, "resource");
   Check(a == "resource/icon_24" && b == "resource/icon_29" && ConversionArt(7, 8, 9, 9, 24, "resource").empty()
             && ConversionArt(7, 7, 9, 6, 24, "resource").empty() && ConversionArt(7, 7, 9, 9, 0, "resource").empty(),

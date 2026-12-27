@@ -103,8 +103,12 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   To decide individually, choose **Restore** or **Leave off** on each row you want to change, then
   **Review choices → Confirm**. Leave off skips the choice in future restores until you select it again
   in game. Cancel discards the draft. Recovery never spends currency, claims rewards or replaces a backup.
-- Choose **Acknowledge** on a price or reward warning to keep the comparison in **Details** and clear that
-  alert. A new price, reward or quantity can alert you again. Missing choices still appear for review.
+- Compare the **Current** offer with **Previous** for the same offer or **Alternate** for a different ID.
+  **Keep ×2** keeps two selected. **Remove** asks before taking that offer off your bulk list. **Later**
+  leaves the warning for your next review. None of these actions claims anything.
+- Leave **Remember my choice** checked to silence this exact comparison. A different price, reward or
+  quantity can alert you again. Uncheck it to see the comparison again on refresh. **Details → Compare**
+  reopens saved comparisons. Removing an offer keeps it out of backup restores until you select it again.
 - Visiting the store or refreshing **Claim List** samples loaded bulk offers, including unselected offers.
   For troubleshooting, `science/claims` beside your settings keeps the latest catalog and bounded logs of
   offer changes, Ops, ship tiers, faction standings, research levels, selection events and available claim

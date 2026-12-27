@@ -253,7 +253,7 @@ inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& ed
     }
     auto& row = rows[id];
     row.review_required = false;
-    if (row.last != q)
+    if (row.removed || row.last != q)
       row.acknowledged.clear();
     row.present = true;
     row.removed = false;
