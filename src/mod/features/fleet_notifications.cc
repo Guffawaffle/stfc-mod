@@ -1,4 +1,4 @@
-// Fleet transition and mining alerts. Scalar observation policies are preserved from PLAY.
+// Fleet transitions, mining depletion and Wave Defense start alerts.
 #include "config.h"
 #include "features/features.h"
 #include "features/fleet_arrival_tracker.h"
@@ -10,6 +10,7 @@
 #include "features/miner_opc_tracker.h"
 #include "features/notification_audio.h"
 #include "features/notifications.h"
+#include "frame.h"
 #include "game/notifications.h"
 #include <array>
 #include <chrono>
@@ -266,32 +267,42 @@ static_assert(!needs_fast_poll(0, FleetState::Warping));
 static_assert(needs_fast_poll(0 | fleet_notification_bit(FleetNotificationKind::ArrivedInSystem), FleetState::Warping));
 static_assert(!needs_fast_poll(fleet_notification_bit(FleetNotificationKind::NodeDepleted), FleetState::Mining));
 
-struct RecentNodeDepletion {
-  uint64_t                              fleet_id = 0;
-  std::chrono::steady_clock::time_point emitted_at{};
-};
+system_alerts::Depletions depletions;
+system_alerts::WaveStarts wave_starts;
+bool                      wave_start_ready = false;
 
-std::array<RecentNodeDepletion, kAlertFleetSlotCount> s_recent_node_depletions{};
-std::size_t                                           s_next_node_depletion = 0;
-
-bool allow_node_depletion(uint64_t fleet_id)
+// The local challenge subscribes to StatusUpdated after joining. Only a transition
+// to OnGoing raises this event. Never infer a start from a view or a join action.
+void WaveStartedHook(auto original, system_alerts::WaveManager* self)
 {
-  constexpr auto duplicate_window = std::chrono::seconds{2};
-  const auto     now              = std::chrono::steady_clock::now();
-  for (const auto& recent : s_recent_node_depletions) {
-    if (recent.emitted_at != std::chrono::steady_clock::time_point{} && recent.fleet_id == fleet_id
-        && now - recent.emitted_at < duplicate_window) {
-      return false;
-    }
-  }
-  s_recent_node_depletions[s_next_node_depletion] = {fleet_id, now};
-  s_next_node_depletion                           = (s_next_node_depletion + 1) % s_recent_node_depletions.size();
-  return true;
+  original(self);
+  if (ModSessionSuspended() || !self)
+    return;
+  const auto& config  = Config::Get();
+  const auto  desktop = config.ui.notify_wave_defense_start;
+  const auto  cue     = config.audio.alert_wave_defense_start;
+  if ((!desktop && !cue.enabled()) || !self->Started(wave_starts))
+    return;
+  if (cue.enabled())
+    PlayNotificationSound(cue);
+  if (desktop)
+    EmitDesktopNotification("Wave Defense", "Your Wave Defense has started.");
+}
+
+bool InstallWaveStart()
+{
+  il2cpp::HookSet hooks("WaveDefenseStart");
+  IL2CPP_STAGE_AT(
+      hooks,
+      il2cpp::CheckedEntry(system_alerts::WaveManager::Class::Method<void()>("OnWaveDefenseStartedEventHandler")),
+      WaveStartedHook);
+  wave_start_ready = hooks.Commit();
+  return wave_start_ready;
 }
 
 FleetPlayerData* find_fleet(uint64_t fleet_id)
 {
-  auto* manager = FleetsManager::Instance();
+  auto* manager = FleetsManager::Existing();
   if (!manager || !manager->HasFleetService()) {
     return nullptr;
   }
@@ -318,17 +329,18 @@ void ToastFleetObserver_HandleMiningDepleted_Hook(auto original, ToastFleetObser
     return;
   if (fleet_id <= 0)
     return;
-  const auto id = static_cast<uint64_t>(fleet_id);
-  if (!allow_node_depletion(id)) {
-    return;
-  }
+  auto       fleet_root = il2cpp::GcHandle::Strong(find_fleet(static_cast<uint64_t>(fleet_id)));
+  auto*      fleet      = fleet_root.Get<FleetPlayerData>();
+  const auto visit      = system_alerts::MiningVisit(fleet, fleet_id);
+  const bool deliver    = depletions.Accept(fleet_id, visit, system_alerts::Depletions::Clock::now());
 #ifdef _MODDBG
-  spdlog::info("[FleetNotificationsProbe] event={} fleet={}",
-               fleet_notification_name(FleetNotificationKind::NodeDepleted), id);
+  spdlog::info("[FleetNodeDepletion] known_visit={} deliver={} desktop={}", visit.has_value(), deliver,
+               notification_enabled(FleetNotificationKind::NodeDepleted));
 #endif
+  if (!deliver)
+    return;
   play_event_audio(FleetNotificationKind::NodeDepleted);
   if (notification_enabled(FleetNotificationKind::NodeDepleted)) {
-    auto* fleet = find_fleet(id);
     EmitDesktopNotification("Node Depleted", fleet ? "Your " + fleet_subject(fleet) + " depleted its node."
                                                    : "A mining fleet depleted its node.");
   }
@@ -387,3 +399,8 @@ void RefreshFleetNotificationAudio()
 const Feature kFleetNotifications{"FleetNotifications", &Config::Patches::fleetnotificationhooks,
                                   InstallFleetNotifications, RefreshFleetAlerts};
 const Feature kFleetNodeDepletion{"FleetNodeDepletion", &Config::Patches::fleetnotificationhooks, InstallNodeDepletion};
+
+bool WaveStartAvailable()
+{ return wave_start_ready; }
+
+const Feature kWaveDefenseStart{"WaveDefenseStart", &Config::Patches::fleetnotificationhooks, InstallWaveStart};

@@ -597,6 +597,9 @@ struct TrackerPin {
   static constexpr float DrawerRight(float observed, float scale)
   { return std::min(observed, -14.f * scale); }
 
+  constexpr float BuffRight() const
+  { return right - (kDrawerInset + kWidth + 22) * scale; }
+
   constexpr bool Matches(const HudViewport& current) const
   { return scale > 0 && viewport == current; }
 

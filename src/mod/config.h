@@ -336,6 +336,7 @@ public:
     NotificationAudioCue     alert_victory;
     NotificationAudioCue     alert_defeat;
     NotificationAudioCue     alert_incoming_player_attack;
+    NotificationAudioCue     alert_wave_defense_start;
     NotificationAudioCue     alert_private_message;
     NotificationAudioCue     alert_armada_created;
     NotificationAudioCue     alert_armada_battle_won;
@@ -412,6 +413,7 @@ public:
     DiplomacyIcons diplomacy_icons = DiplomacyIcons::kAbaldron;
     bool hyperthermic_decay_tracker = true;
     bool mantis_buff_tracker        = true;
+    bool           ship_buff_tracker          = true;
     // The optional private native product reads this live, including teardown.
     bool battle_log_summary_preview = true;
 
@@ -499,6 +501,7 @@ public:
     std::vector<int>      disabled_banner_types;
     std::vector<int>      notify_banner_types;
     bool                  notify_incoming_player_attack = false;
+    bool                  notify_wave_defense_start     = false;
     FleetNotificationMask notify_fleet_events           = 0;
 
     bool check_for_mod_updates = false;

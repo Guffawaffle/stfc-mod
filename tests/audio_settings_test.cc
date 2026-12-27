@@ -86,6 +86,10 @@ AudioCoalescing NotificationAudioCoalescing()
 { return coalescing; }
 void SetNotificationAudioCoalescing(AudioCoalescing value)
 { coalescing = value; }
+static bool wave_ready = true;
+bool        WaveStartAvailable()
+{ return wave_ready; }
+
 bool IncomingPlayerAttackAvailable()
 { return incoming_ready; }
 bool PrivateMessageAudioAvailable()
@@ -151,7 +155,7 @@ int main()
   RegisterAudioAlertPages(catalog);
   Check(config_reads == 0 && registrations == 0 && opens == 0, "registration acquired config/native/file services");
   auto pages = catalog.Build();
-  Check(registered.size() == 16, "audio keys/defaults not registered");
+  Check(registered.size() == 18, "audio keys/defaults not registered");
   Check(saved.empty(), "browsing saved audio");
   const auto dm_page = std::find_if(pages.begin(), pages.end(),
                                     [](const auto& p) { return p.id == "community_mod.audio.alert_private_message"; });
@@ -337,5 +341,35 @@ int main()
   Check(registrations == 1, "each file choice re-registered the shared frame callback");
   Check(previews == before_canceled_previews + 1,
         "a canceled, stale or failed custom selection auditioned sound beyond the explicit built-in selection");
+  const auto wave_page = std::find_if(pages.begin(), pages.end(), [](const auto& page) {
+    return page.id == "community_mod.audio.alert_wave_defense_start";
+  });
+  Check(wave_page != pages.end(), "Wave Defense alert page missing");
+  ChoiceSetting*  wave_sound   = nullptr;
+  BooleanSetting* wave_desktop = nullptr;
+  for (auto& item : wave_page->items) {
+    if (auto p = std::get_if<ChoiceSetting*>(&item))
+      wave_sound = *p;
+    if (auto p = std::get_if<BooleanSetting*>(&item))
+      wave_desktop = *p;
+  }
+  Check(wave_sound && wave_desktop && wave_sound->state().Observe().state.value == int(NotificationSound::kNone)
+            && wave_desktop->Observe().state.value == false,
+        "Wave Defense alerts must start off");
+  wave_ready = false;
+  Check(!wave_sound->state().Observe().state.known() && !wave_desktop->Observe().state.known(),
+        "Wave Defense controls gated on an unavailable start hook");
+  wave_ready = true;
+  Check(wave_desktop->SetFromUser(true, wave_desktop->Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().ui.notify_wave_defense_start && !Config::Get().audio.alert_wave_defense_start.enabled(),
+        "desktop-only Wave Defense alert");
+  auto& sound = wave_sound->state();
+  Check(sound.SetFromUser(int(NotificationSound::kSoftGlass), sound.Observe()).outcome == Outcome::AppliedVerified
+            && Config::Get().audio.alert_wave_defense_start.sound == NotificationSound::kSoftGlass
+            && Config::Get().ui.notify_wave_defense_start,
+        "combined Wave Defense alerts");
+  Check(wave_desktop->SetFromUser(false, wave_desktop->Observe()).outcome == Outcome::AppliedVerified
+            && !Config::Get().ui.notify_wave_defense_start && Config::Get().audio.alert_wave_defense_start.enabled(),
+        "sound-only Wave Defense alert");
   std::cout << "Audio settings passed: built-ins, defaults, save status, asynchronous files and stale reset guards\n";
 }

@@ -6,3 +6,4 @@
 bool FleetNotificationAudioAvailable(FleetNotificationKind kind);
 void RefreshFleetNotificationAudio();
 bool ToastAudioAvailable();
+bool WaveStartAvailable();

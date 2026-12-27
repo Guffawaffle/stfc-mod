@@ -69,6 +69,7 @@ extern const Feature kRuntimeConfig;
 extern const Feature kModState;
 extern const Feature kFleetNotifications;
 extern const Feature kFleetNodeDepletion;
+extern const Feature kWaveDefenseStart;
 
 // Frame work that only needs to run every so often, such as a scan of the UI. Game thread only.
 class Throttle

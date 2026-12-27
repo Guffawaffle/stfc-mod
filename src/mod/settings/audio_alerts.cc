@@ -331,6 +331,33 @@ void RegisterAudioAlertPages(PageCatalog& catalog)
        ApplyTiming::Live},
       false));
   catalog.AddBoolean("community_mod.audio.alert_incoming_player_attack", incoming_notification);
+  Add(
+      catalog, "alert_wave_defense_start", "Wave Defense start",
+      []() -> NotificationAudioCue& { return Config::Get().audio.alert_wave_defense_start; }, WaveStartAvailable,
+      false);
+  static BooleanSetting wave_notification(PersistedDefinition<bool>(
+      {"community_mod.ui.notify_wave_defense_start", "Desktop notification",
+       [] {
+         return WaveStartAvailable() ? ReadResult::Known(Config::Get().ui.notify_wave_defense_start, 1) : ReadResult{};
+       },
+       [](bool value, std::uint64_t generation) {
+         if (generation != 1 || !WaveStartAvailable())
+           return ApplyResult::Rejected;
+#if __APPLE__
+         if (Config::Get().ui.notify_wave_defense_start != value)
+           mac_banners::Invalidate();
+#endif
+         Config::Get().ui.notify_wave_defense_start = value;
+#if __APPLE__
+         if (value)
+           InitializeDesktopNotifications();
+#endif
+         return ApplyResult::Applied;
+       }},
+      {"ui", "notify_wave_defense_start", "Show a desktop notification when your Wave Defense starts.", "",
+       ApplyTiming::Live},
+      false));
+  catalog.AddBoolean("community_mod.audio.alert_wave_defense_start", wave_notification);
   struct ToastEntry {
     const char*          key;
     const char*          label;

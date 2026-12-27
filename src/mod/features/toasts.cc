@@ -494,7 +494,8 @@ bool InstallToasts()
 void ToastNotificationFrame()
 {
   const auto& ui = Config::Get().ui;
-  if (!ui.notify_banner_types.empty() || ui.notify_incoming_player_attack || ui.notify_fleet_events)
+  if (!ui.notify_banner_types.empty() || ui.notify_incoming_player_attack || ui.notify_wave_defense_start
+      || ui.notify_fleet_events)
     InitializeDesktopNotifications();
 }
 } // namespace

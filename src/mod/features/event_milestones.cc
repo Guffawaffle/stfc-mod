@@ -556,7 +556,10 @@ struct TrackedPlacement {
   }
 };
 
+bool GroupEventFollowed(const std::string& id);
+
 struct BucketSummary {
+  int32_t tracked        = 0;
   int32_t claimable      = 0;
   int32_t unfinished     = 0;
   bool    progress_known = true;
@@ -621,6 +624,8 @@ std::optional<BucketSummary> ObserveGroup(TournamentGroup::Events* events, bool 
     EventRead read(event);
     if (tracking)
       UpdateFollow(read, nullptr, false, nullptr, FollowSource::Group);
+    if (summarize && GroupEventFollowed(read.Id()))
+      ++summary.tracked;
     if (summarize)
       summarize =
           read.Schedule() && !read.Id().empty() && seen.insert(read.Id()).second && IncludeInSummary(summary, read);
@@ -903,6 +908,9 @@ struct EventTracker {
   }
 };
 auto&           event_tracker_state = *new EventTracker;
+
+bool GroupEventFollowed(const std::string& id)
+{ return event_tracker_state.Wants(id); }
 std::thread::id milestone_game_thread;
 
 FinalReward TrackerReward(EventModel* event, const milestones::Standing& progress)
@@ -3524,11 +3532,19 @@ void TournamentSelectionCarouselWidget_SetWidgetData_Hook(auto original, Milesto
   if (!config.ui.show_event_bucket_summaries)
     return;
   const auto hint    = summary ? summary->Hint() : std::string{};
-  const bool shown   = !hint.empty() && ShowCardMilestones(_this, hint);
+  // Count saved Follow choices even when a HUD filter or page hides the row.
+  // If both hints do not fit, retain the original claim/progress hint.
+  bool shown = false;
+  if (summary && summary->tracked > 0) {
+    const auto tracked = fmt::format("{} tracked", summary->tracked);
+    shown              = ShowCardMilestones(_this, hint.empty() ? tracked : fmt::format("{}  ·  {}", hint, tracked));
+  }
+  if (!shown && summary && !hint.empty() && (!summary->tracked || ClearCardMilestones(_this)))
+    shown = ShowCardMilestones(_this, hint);
   if (config.diagnostics.event_milestones)
-    spdlog::info("[EventBucketSummaries] count={} claimable={} unfinished={} shown={}", events ? events->Count() : 0,
-                 summary ? summary->claimable : -1, summary && summary->progress_known ? summary->unfinished : -1,
-                 shown);
+    spdlog::info("[EventBucketSummaries] count={} claimable={} unfinished={} tracked={} shown={}",
+                 events ? events->Count() : 0, summary ? summary->claimable : -1,
+                 summary && summary->progress_known ? summary->unfinished : -1, summary ? summary->tracked : -1, shown);
 }
 
 void TournamentSelectionCarouselWidget_OnAboutToReleaseContext_Hook(auto original, MilestoneCard* _this)

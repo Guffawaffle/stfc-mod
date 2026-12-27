@@ -253,6 +253,7 @@ constexpr std::pair<std::string_view, NotificationAudioCue Config::Audio::*> kAu
     {"alert_victory", &Config::Audio::alert_victory},
     {"alert_defeat", &Config::Audio::alert_defeat},
     {"alert_incoming_player_attack", &Config::Audio::alert_incoming_player_attack},
+    {"alert_wave_defense_start", &Config::Audio::alert_wave_defense_start},
     {"alert_private_message", &Config::Audio::alert_private_message},
     {"alert_armada_created", &Config::Audio::alert_armada_created},
     {"alert_armada_battle_won", &Config::Audio::alert_armada_battle_won},
@@ -919,6 +920,7 @@ void Config::Activate(std::unique_ptr<Config> next)
   if (current_config
       && (current_config->ui.notify_banner_types != next->ui.notify_banner_types
           || current_config->ui.notify_incoming_player_attack != next->ui.notify_incoming_player_attack
+          || current_config->ui.notify_wave_defense_start != next->ui.notify_wave_defense_start
           || current_config->ui.notify_fleet_events != next->ui.notify_fleet_events))
     mac_banners::Invalidate();
 #endif
@@ -1317,6 +1319,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Choose("ui", "diplomacy_icons", u.diplomacy_icons, kDiplomacyIcons);
   r.Read("ui", "hyperthermic_decay_tracker", u.hyperthermic_decay_tracker);
   r.Read("ui", "mantis_buff_tracker", u.mantis_buff_tracker);
+  r.Read("ui", "ship_buff_tracker", u.ship_buff_tracker);
   r.Read("ui", "auto_open_bulk_claim_flyout", u.auto_open_bulk_claim_flyout);
   u.daily_bulk_claim_factions = ReadFactions(r);
   r.Read("ui", "daily_bulk_claim_toggle_default_on", u.daily_bulk_claim_toggle_default_on);
@@ -1384,6 +1387,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   u.disabled_banner_types = ReadBannerTypes(r, "disabled_banner_types");
   u.notify_banner_types   = ReadBannerTypes(r, "notify_banner_types");
   r.Read("ui", "notify_incoming_player_attack", u.notify_incoming_player_attack);
+  r.Read("ui", "notify_wave_defense_start", u.notify_wave_defense_start);
   u.notify_fleet_events = ParseFleetNotifications(r.Get<std::string>("ui", "notify_fleet_events", ""));
   r.Record("ui", "notify_fleet_events", FormatFleetNotifications(u.notify_fleet_events));
 

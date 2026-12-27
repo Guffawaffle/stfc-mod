@@ -1,10 +1,13 @@
 // [graphics] galactic_anomaly_timer and mirror_space_timer share a countdown under the HUD's Help All / Engage /
 // Claim drawer. The earliest active Mirror ship countdown in the viewed system takes priority. All Unity work
-// runs on the frame tick; there are no detours of its own.
+// runs on the frame tick. The native HUD setup callback only requests an earlier refresh.
 
 #include "config.h"
 #include "features/features.h"
 #include "features/navigation_hud.h"
+#include "features/system_timer_schedule.h"
+
+#include <il2cpp/hook.h>
 
 #include "game/app.h"
 #include "game/fleet.h"
@@ -98,24 +101,49 @@ public:
   unity::RectTransform* ActivePanel(unity::Transform* parent) const
   { return navigation_hud::ActivePanel(panel_, rect_, parent); }
 
+  void Listen(bool available)
+  { events_ = available; }
+
+  void RequestRefresh()
+  { refresh_ = true; }
+
   void Update(AnomalyClock::time_point now = AnomalyClock::now())
   {
-    if (now < next_update_)
-      return;
-    next_update_               = now + std::chrono::milliseconds(250);
-    const bool anomaly_enabled = Config::Get().graphics.galactic_anomaly_timer;
-    const bool mirror_enabled  = Config::Get().graphics.mirror_space_timer;
+    const auto& graphics        = Config::Get().graphics;
+    const bool  anomaly_enabled = graphics.galactic_anomaly_timer;
+    const bool  mirror_enabled  = graphics.mirror_space_timer;
+    const bool  changed         = anomaly_enabled != anomaly_ || mirror_enabled != mirror_;
+    anomaly_                    = anomaly_enabled;
+    mirror_                     = mirror_enabled;
     if (!anomaly_enabled && !mirror_enabled) {
-      DestroyPanel();
-      navigation_.Reset();
+      if (changed) {
+        DestroyPanel();
+        navigation_.Reset();
+        next_discovery_ = {};
+      }
       return;
     }
-
+    if (!changed && now < next_update_ && (!refresh_ || now < next_wake_))
+      return;
+    if (std::exchange(refresh_, false) || changed)
+      next_discovery_ = {};
+    next_wake_   = now + std::chrono::milliseconds(250);
+    next_update_ = now + std::chrono::seconds(1);
     auto* nav = Navigation(now);
     // Target cards temporarily hide native HUD canvases. Keep the mounted panel's own visibility unchanged so
     // it reappears with its parent, without waiting for the next countdown or owner-discovery tick.
     if (!nav)
       return;
+    // A target preview can hide the drawer independently of the navigation canvas.
+    // Wait for its return without reading fleet effects or writing an invisible label.
+    auto* parent = drawer_parent_.Get<unity::Transform>();
+    if (unity::Alive(parent)) {
+      auto* object = parent->gameObject();
+      if (unity::Alive(object) && !object->activeInHierarchy()) {
+        next_update_ = now + std::chrono::milliseconds(250);
+        return;
+      }
+    }
     int64_t ticks = mirror_enabled ? MirrorRemainingTicks(nav) : 0;
     if (ticks <= 0 && anomaly_enabled && nav->CanShowGalacticAnomaly())
       ticks = RemainingTicks(nav);
@@ -126,6 +154,7 @@ public:
       label = nullptr;
       panel = nullptr;
     }
+    next_update_ = now + system_timer::Delay(ticks, mirror_enabled, events_);
     if (ticks <= 0) {
       if (panel)
         SetPanelActive(panel, false);
@@ -304,7 +333,8 @@ private:
   }
 
   il2cpp::GcHandle         navigation_, drawer_, drawer_parent_, panel_, rect_, label_;
-  AnomalyClock::time_point next_update_{}, next_discovery_{};
+  AnomalyClock::time_point next_update_{}, next_discovery_{}, next_wake_{};
+  bool                     refresh_ = false, events_ = false, anomaly_ = false, mirror_ = false;
   int64_t                  shown_seconds_ = -1;
 };
 
@@ -314,9 +344,24 @@ AnomalyTimer* anomaly_timer = nullptr;
 void AnomalyTimerFrame()
 { anomaly_timer->Update(); }
 
+// This is the substantive HUD method used by the native anomaly change handler.
+// The original still owns all native animation and UI state.
+void AnomalySetupHook(auto original, HudNavigationViewController* nav)
+{
+  original(nav);
+  if (anomaly_timer)
+    anomaly_timer->RequestRefresh();
+}
+
 bool InstallAnomalyTimer()
 {
   anomaly_timer = new AnomalyTimer;
+  il2cpp::HookSet hooks("AnomalyTimer");
+  IL2CPP_STAGE_AT(
+      hooks, il2cpp::CheckedEntry(HudNavigationViewController::Class::Method<void()>("SetupGalacticAnomaliesInfo")),
+      AnomalySetupHook);
+  // Keep the countdown usable on a client without this optional signal.
+  anomaly_timer->Listen(hooks.Commit());
   return true;
 }
 } // namespace
