@@ -37,7 +37,8 @@ template <il2cpp::Name N> Json List(Object* parent, auto read)
 {
   return Child<N>(parent, [&](Object* list) -> Json {
     auto count = list->TryCall<"get_Count", int32_t()>();
-    if (!count || count.value < 0 || count.value > 128)
+    // A bulk request can contain the store's entire selection.
+    if (!count || count.value < 0 || count.value > 512)
       return nullptr;
     auto result = Json::array();
     for (int32_t i = 0; i < count.value; ++i) {

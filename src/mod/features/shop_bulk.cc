@@ -45,6 +45,7 @@ namespace
     std::unique_ptr<CaptureJob>             capture;
     trace::Result                           findings;
     std::optional<Retry::Clock::time_point> first_capture;
+    int                                     capture_retries{};
     Menu                                    menu;
     Retry                                   retry;
     bool                                    observed{};
@@ -444,10 +445,15 @@ namespace
         doc["explicit_removals"] = *removed;
       if (category)
         doc["category"] = *category;
-      if (doc.at("before") != doc.at("after"))
+      if (before && after && doc.at("before") != doc.at("after"))
         spdlog::info("[BulkSelections] {} {} live {} to {} saved {} to {} pending {} to {}", scope.key, event,
                      doc["before"]["live"].size(), doc["after"]["live"].size(), doc["before"]["saved"].size(),
                      doc["after"]["saved"].size(), doc["before"]["pending"].size(), doc["after"]["pending"].size());
+      else if (before && after && (category || std::string_view(event) == "pending_resolution")) {
+        doc["unchanged"] = true;
+        doc.erase("before");
+        doc.erase("after");
+      }
       trace::Event(scope, std::move(doc));
     } catch (...) {
     }
@@ -1070,6 +1076,10 @@ namespace
         std::string reason;
         if (auto state = Observe(true, nullptr, nullptr, &reason))
           Review(*state, true);
+        else if (++ribbon.capture_retries <= 3)
+          ribbon.first_capture = Retry::Clock::now() + std::chrono::seconds(1);
+        else
+          spdlog::info("[BulkSelections] Delayed catalog unavailable, open Claim List to retry ({})", reason);
       }
       try {
         ContinueCapture();

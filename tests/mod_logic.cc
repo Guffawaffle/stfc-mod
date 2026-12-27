@@ -2541,6 +2541,10 @@ static void ClaimEconomy()
   again["offers"]["101"]["details"] = better;
   trace::Compare(again, later, out);
   Check(out.lines.at(101).find("+25.0%") != std::string::npos, "comparison persists on identical refresh");
+  auto gated                                                 = again;
+  gated["offers"]["101"]["details"]["conditions"][0]["type"] = "new_gate";
+  trace::Compare(gated, again, out);
+  Check(out.lines.at(101).find("+25.0%") != std::string::npos, "gate-only changes preserve the last price comparison");
   auto variant      = base;
   row["name"]       = "Level 68-69 - Exchange";
   row["selected"]   = 0;
@@ -2552,6 +2556,27 @@ static void ClaimEconomy()
   out.lines.clear();
   trace::Compare(variant, previous, out);
   Check(out.lines.at(101).find("Possible #102") != std::string::npos, "label candidate for historical level ranges");
+  auto reopened = duplicate;
+  out.lines.clear();
+  trace::Compare(reopened, variant, out);
+  Check(out.lines.at(101).find("+25.0%") != std::string::npos,
+        "opening the drawer preserves a transition from the automatic store sample");
+  auto selected                         = duplicate;
+  selected["offers"]["102"]["selected"] = 2;
+  out.lines.clear();
+  trace::Compare(selected, reopened, out);
+  Check(!out.lines.contains(101), "a new native selection invalidates a possible replacement");
+  auto partial        = duplicate;
+  partial["complete"] = false;
+  previous            = base;
+  out.lines.clear();
+  trace::Compare(partial, previous, out);
+  Check(out.lines.empty(), "never infer an ID transition from a partial store sample");
+  auto coexisted             = base;
+  coexisted["loaded"]["102"] = row;
+  auto stale                 = duplicate;
+  trace::Compare(stale, coexisted, out);
+  Check(out.lines.empty(), "a previously coexisting unselected variant is not a new replacement");
   duplicate["loaded"]["103"] = row;
   out.lines.clear();
   trace::Compare(duplicate, base, out);

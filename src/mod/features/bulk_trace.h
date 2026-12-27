@@ -125,7 +125,8 @@ inline Json Compare(Json& doc, Json& prior, Findings& findings)
   for (auto& [id, row] : loaded.items())
     if (row.value("bulk_eligible", Json(nullptr)) == true)
       current[family(row)].push_back(id);
-  for (auto& [id, row] : old.items())
+  const auto& previousLoaded = prior.contains("loaded") && prior.at("loaded").is_object() ? prior.at("loaded") : old;
+  for (auto& [id, row] : previousLoaded.items())
     if (row.is_object() && row.value("bulk_eligible", Json(nullptr)) == true && !row.value("absent", false))
       ++earlier[family(row)];
   for (auto& [id, row] : offers.items()) {
@@ -143,7 +144,13 @@ inline Json Compare(Json& doc, Json& prior, Findings& findings)
       auto now  = economy::Terms(row);
       if (then != now)
         diff["changed"][id] = {{"before", then}, {"after", now}};
-      if (then.at("details") != now.at("details"))
+      // A change in availability or gating must not erase the last real price comparison.
+      auto quoteChanged = [&](const char* key) {
+        auto& a = then.at("details");
+        auto& b = now.at("details");
+        return a.contains(key) && b.contains(key) && a.at(key) != b.at(key);
+      };
+      if (quoteChanged("prices") || quoteChanged("rewards"))
         row["previous_details"] = it->at("details");
       else if (it->contains("previous_details"))
         row["previous_details"] = it->at("previous_details");
@@ -153,25 +160,35 @@ inline Json Compare(Json& doc, Json& prior, Findings& findings)
     if (qty)
       Annotate(findings, bid, terms, qty, before);
   }
+  for (auto& [id, row] : old.items())
+    if (row.is_object() && !loaded.contains(id) && !row.value("absent", false))
+      diff["absent"].push_back(id);
   // A missing row needs its own exact historical terms. The single current
   // candidate is still a hypothesis, even with a matching category and name.
   for (auto& [id, meta] : doc.at("tracked").items()) {
     if (loaded.contains(id) || !old.contains(id) || !old[id].is_object())
       continue;
-    auto& row = old[id];
-    if (!row.value("absent", false))
-      diff["absent"].push_back(id);
+    auto& row       = old[id];
     row["absent"]   = true;
     auto        key = family(row);
     const auto& ids = current[key];
     int64_t     bid{}, other{};
-    if (!key.second.empty() && ids.size() == 1 && earlier[key] <= 1 && !old.contains(ids.front()) && Number(id, bid)
-        && Number(ids.front(), other) && offers.contains(ids.front()) && row.contains("details")
-        && offers[ids.front()].contains("details") && !meta.value("removed", false)) {
+    // The first snapshot may finish before the drawer opens. Carry
+    // forward the observed transition, never infer one from a refresh.
+    const bool unique = ids.size() == 1 && earlier[key] <= 1 && !key.second.empty();
+    const bool fresh  = unique && !previousLoaded.contains(ids.front()) && !row.contains("possible_id")
+                        && !old.contains(ids.front()) && previousLoaded.contains(id);
+    const bool repeat = unique && !previousLoaded.contains(id) && row.value("possible_id", "") == ids.front();
+    row.erase("possible_id");
+    if ((fresh || repeat) && doc.at("complete") == true && Number(id, bid) && Number(ids.front(), other)
+        && offers.contains(ids.front()) && row.contains("details") && offers[ids.front()].contains("details")
+        && !meta.value("removed", false)) {
       auto& candidate = offers[ids.front()];
-      if (!candidate.value("selected", 0u))
+      if (!candidate.value("selected", 0u)) {
+        row["possible_id"] = ids.front();
         Annotate(findings, bid, candidate.at("details"), meta.at("quantity").get<uint32_t>(), &row.at("details"),
                  other);
+      }
     }
     offers[id] = std::move(row);
   }
@@ -192,7 +209,14 @@ inline bool Write(Job& job)
     p.replace_extension(suffix);
     return p;
   };
-  auto&      doc   = job.data;
+  auto& doc = job.data;
+  if (doc.at("complete") != true) {
+    // Keep a cold store sample separate from the last complete comparison.
+    auto        partial = Bytes(doc);
+    std::string error;
+    spdlog::info("[BulkSelections] Partial catalog, retaining last complete baseline");
+    return partial.size() <= Limit && data_sync::ReplaceFileContents(path("partial.json"), partial, error);
+  }
   auto       prior = Previous(job.path);
   auto       diff  = Compare(doc, prior, *job.result);
   const auto bytes = Bytes(doc);
