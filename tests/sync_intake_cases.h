@@ -2,11 +2,6 @@
 
 // Actual native intake, admission and owned queue. No installer, worker or HTTP body runs.
 #include "../src/mod/sync/sync.cc"
-namespace sync_settings
-{
-bool Follow()
-{ return true; }
-} // namespace sync_settings
 
 namespace
 {
@@ -17,15 +12,9 @@ std::shared_ptr<const Config::Sync> Config::Sync::Get()
 { return sync_intake_settings; }
 namespace data_sync
 {
-void      ObserveBattleHeaders(const Input&) {}
-Processor ProcessorFor(EntityGroup::Kind kind, uint64_t generation)
+Processor ProcessorFor(EntityGroup::Kind kind)
 {
-  if (kind == EntityGroup::Kind::BattleResultHeaders) {
-    if (sync_intake_settings->OptionsFor(generation).battlelogs)
-      return SyncIntakeProcess;
-    return generation && loading_account.load() == generation ? ObserveBattleHeaders : nullptr;
-  }
-  if (kind == EntityGroup::Kind::Resources || kind == EntityGroup::Kind::Json)
+  if (kind == EntityGroup::Kind::Resources)
     return SyncIntakeProcess;
   if (kind == EntityGroup::Kind::AllianceProfiles)
     return CacheAllianceNames;
@@ -36,7 +25,6 @@ Processor ProcessorFor(EntityGroup::Kind kind, uint64_t generation)
 void ProcessRealtimeSlot(const Input&) {}
 void ProcessStoreOffers(const Input&) {}
 void          ProcessStoreBundles(const Input&) {}
-void          FinishStoreReplay(const Input&) {}
 void          ProcessStoreOrder(const Input&) {}
 void          ProcessStoreOrders(const Input&) {}
 void ProcessOwnProfile(const Input&) {}
@@ -386,65 +374,6 @@ void SyncIntakeCases(std::string_view mode)
   Require(OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(), "observed empty collection is healthy");
   list.groups = {&group.header};
   fresh();
-  group.kind = static_cast<int32_t>(EntityGroup::Kind::BattleResultHeaders);
-  startup    = {SessionGeneration()};
-  loading_account.store(SessionGeneration());
-  sync_intake_fault = 5;
-  registry();
-  Require(OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(),
-          "optional header read failure is harmless");
-  sync_intake_fault = 0;
-  registry();
-  group.kind = static_cast<int32_t>(EntityGroup::Kind::Json);
-  registry();
-  group.kind                               = static_cast<int32_t>(EntityGroup::Kind::BattleResultHeaders);
-  sync_intake_settings->options.battlelogs = true;
-  ReplayInitial(SessionGeneration());
-  {
-    auto first = pending_jobs.TryPop();
-    Require(first && first->value.process == ObserveBattleHeaders, "login headers precede JSON deltas");
-  }
-  {
-    auto second = pending_jobs.TryPop();
-    Require(second && second->value.process == SyncIntakeProcess, "the JSON delta follows login headers");
-  }
-  Require(!pending_jobs.TryPop() && startup.held.empty(), "login headers are not replayed after the delta");
-  fresh();
-  startup = {SessionGeneration()};
-  loading_account.store(SessionGeneration());
-  sync_intake_settings->overlay_generation = SessionGeneration() - 1;
-  bytes.length                             = 1;
-  bytes.data[0]                            = 1;
-  registry();
-  Require(startup.held.empty(), "previous account cannot require new battle headers");
-  sync_intake_settings->overlay_generation = 0;
-  bytes.data[0]                            = 2;
-  registry();
-  ReplayInitial(SessionGeneration());
-  auto expect_byte = [&](Processor processor, char value) {
-    auto job = pending_jobs.TryPop();
-    Require(job && job->value.process == processor && job->value.input.bytes == std::string(1, value),
-            "newly enabled observations must be queued in arrival order");
-  };
-  expect_byte(ObserveBattleHeaders, 1);
-  expect_byte(SyncIntakeProcess, 2);
-  Require(!pending_jobs.TryPop(), "a file reload cannot repeat held headers");
-  bytes.length                             = 0;
-  sync_intake_settings->options.battlelogs = false;
-  startup                                  = {SessionGeneration()};
-  loading_account.store(SessionGeneration());
-  registry();
-  {
-    auto prior = pending_jobs.TryPop();
-    fresh();
-    Require(prior && !OrdinarySessionOpen(prior->value.input.generation), "old observations are stale after a switch");
-  }
-  sync_intake_settings->options.battlelogs = true;
-  ReplayInitial(SessionGeneration());
-  Require(!pending_jobs.TryPop(), "prior owner's batch cannot follow a switch");
-  startup = {};
-  loading_account.store(0);
-  sync_intake_settings->options.battlelogs = false;
   group.kind        = static_cast<int32_t>(EntityGroup::Kind::HullSpecs);
   sync_intake_fault = 5;
   const auto reads  = sync_intake_group_reads;
@@ -503,156 +432,6 @@ void SyncIntakeCases(std::string_view mode)
     Require(job && job->value.process == ProcessStoreOffers && job->value.input.bytes.empty(),
             "actual platform registry branch admits observed empty offers payload");
   }
-  fresh();
-  sync_intake_settings->options.store_offers = false;
-  startup                                    = {SessionGeneration()};
-  loading_account.store(SessionGeneration());
-  registry();
-  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::OrdersVirtualGood);
-  registry();
-  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
-  registry();
-  Require(!pending_jobs.TryPop() && startup.held.size() == 3, "store data waits for account confirmation");
-  sync_intake_settings->options.store_orders = true;
-  ReplayInitial(SessionGeneration());
-  InitialInputs limited{SessionGeneration()};
-  limited.size = InitialInputs::limit - 1;
-  Require(!limited.Add(SessionGeneration(), {}, "AB", ProcessStoreBundles)
-              && !limited.Add(SessionGeneration(), {}, "C", ProcessStoreOrder),
-          "a purchase cannot cross a gap in retained prices");
-  auto expect_job = [&](Processor process) {
-    auto job = pending_jobs.TryPop();
-    Require(job && job->value.process == process, "each price snapshot stays in sequence with purchases");
-    return job->value.input.startup_prices;
-  };
-  expect_job(ProcessStoreBundles);
-  expect_job(ProcessStoreOrders);
-  expect_job(ProcessStoreBundles);
-
-  fresh();
-  startup = {SessionGeneration()};
-  loading_account.store(SessionGeneration());
-  sync_intake_settings->options.store_orders = false;
-  bytes.length                               = 1;
-  bytes.data[0]                              = 1;
-  registry();
-  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::OrderVirtualGood);
-  registry();
-  group.kind                                 = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
-  sync_intake_settings->options.store_offers = true;
-  bytes.data[0]                              = 2;
-  registry();
-  expect_byte(ProcessStoreOffers, 1);
-  expect_byte(ProcessStoreOffers, 2);
-  sync_intake_settings->options.store_orders = true;
-  ReplayInitial(SessionGeneration());
-  expect_job(ProcessStoreBundles);
-  expect_job(ProcessStoreOrder);
-  expect_job(ProcessStoreBundles);
-  Require(!pending_jobs.TryPop(), "offer replay retains price order without a second faction snapshot");
-  bytes.length                               = 0;
-  sync_intake_settings->options.store_offers = false;
-
-  fresh();
-  sync_intake_settings->options.store_orders  = false;
-  sync_intake_settings->options.store_bundles = true;
-  startup                                     = {SessionGeneration()};
-  loading_account.store(SessionGeneration());
-  registry();
-  expect_job(ProcessStoreBundles);
-  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::OrdersVirtualGood);
-  registry();
-  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
-  registry();
-  expect_job(ProcessStoreBundles);
-  sync_intake_settings->options.store_orders = true;
-  ReplayInitial(SessionGeneration());
-  auto prices = expect_job(ProcessStoreBundles);
-  Require(prices && expect_job(ProcessStoreOrders) == prices && expect_job(ProcessStoreBundles) == prices,
-          "mixed live bundles and deferred purchases use a separate price history");
-  fresh();
-  startup = {SessionGeneration()};
-  loading_account.store(SessionGeneration());
-  sync_intake_settings->options.store_orders = false;
-  registry();
-  expect_job(ProcessStoreBundles);
-  sync_intake_settings->options.store_bundles = false;
-  registry();
-  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::OrderVirtualGood);
-  registry();
-  sync_intake_settings->options.store_orders = true;
-  ReplayInitial(SessionGeneration());
-  prices = expect_job(ProcessStoreBundles);
-  Require(prices && expect_job(ProcessStoreBundles) == prices && expect_job(ProcessStoreOrder) == prices
-              && expect_job(FinishStoreReplay) == prices,
-          "retiring a live route keeps the newer delayed price");
-
-  fresh();
-  startup = {SessionGeneration()};
-  loading_account.store(SessionGeneration());
-  sync_intake_settings->options.store_orders = false;
-  group.kind                                 = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
-  registry();
-  sync_intake_fault = 5;
-  registry();
-  sync_intake_fault = 0;
-  group.kind        = static_cast<int32_t>(PlatformEntityGroup::Kind::OrderVirtualGood);
-  registry();
-  sync_intake_settings->options.store_orders = true;
-  ReplayInitial(SessionGeneration());
-  Require(expect_job(ProcessStoreBundles) && OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(),
-          "a failed optional price update isolates earlier prices without sealing the session");
-  registry();
-  Require(!expect_job(ProcessStoreOrder), "after replay a purchase cannot use the incomplete history");
-  fresh();
-  startup = {SessionGeneration()};
-  loading_account.store(SessionGeneration());
-  group.kind = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
-  registry();
-  expect_job(ProcessStoreBundles);
-  sync_intake_settings->options.store_orders = false;
-  sync_intake_fault                          = 5;
-  registry();
-  expect_job(InvalidateStorePrices);
-  sync_intake_fault                          = 0;
-  sync_intake_settings->options.store_orders = true;
-  ReplayInitial(SessionGeneration());
-  Require(!pending_jobs.TryPop(), "replay never restores live prices from before a missed update");
-  group.kind                                 = static_cast<int32_t>(PlatformEntityGroup::Kind::OrdersVirtualGood);
-  sync_intake_settings->options.store_orders = false;
-  sync_intake_settings->options.store_offers = true;
-  fresh();
-  startup = {SessionGeneration()};
-  loading_account.store(SessionGeneration());
-  sync_intake_fault = 5;
-  registry();
-  Require(OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(),
-          "unrequested order failure cannot seal offers");
-  sync_intake_settings->options.store_orders = true;
-  sync_intake_settings->overlay_generation   = SessionGeneration() - 1;
-  registry();
-  Require(OrdinarySessionOpen(SessionGeneration()) && !pending_jobs.TryPop(),
-          "account A's store orders cannot seal B before the first frame");
-  sync_intake_settings->file_options.store_orders = true;
-  registry();
-  Require(!OrdinarySessionOpen(SessionGeneration()), "a shared file subscription still requires orders");
-  sync_intake_settings->file_options       = {};
-  sync_intake_settings->overlay_generation = 0;
-  fresh();
-  sync_intake_settings->options.store_offers = false;
-  sync_intake_settings->options.store_orders = false;
-  startup                                    = {SessionGeneration()};
-  loading_account.store(SessionGeneration());
-  registry();
-  fresh();
-  sync_intake_settings->options.store_orders = true;
-  ReplayInitial(SessionGeneration());
-  Require(!pending_jobs.TryPop(), "store order from an earlier account never replays");
-  startup = {};
-  loading_account.store(0);
-  sync_intake_settings->options.store_orders = false;
-  sync_intake_settings->options.store_offers = true;
-  group.kind                                 = static_cast<int32_t>(PlatformEntityGroup::Kind::StoreOffers);
   for (int fault : {1, 2, 3, 4, 5})
     failed(fault);
   for (int fault : {6, 7, 8}) {

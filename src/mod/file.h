@@ -36,7 +36,6 @@ const std::string& ProfileDisplayName();
 std::string        ProfileHeader();
 // Explicit custom routing, independent of the human-readable stem (which can be empty).
 bool HasCustomNames();
-bool HasAdmittedProfile();
 // -debug and -trace set the starting log level; _MODDBG builds start at debug.
 bool Debug();
 bool Trace();

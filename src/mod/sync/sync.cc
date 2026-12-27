@@ -6,7 +6,6 @@
 // HTTP request mid-flight. The shared state is leaked so they never see it destroyed.
 
 #include "sync/sync.h"
-#include "sync/account_store.h"
 #include "sync/input_queue.h"
 #include "sync/local_export.h"
 
@@ -19,7 +18,6 @@
 #include <il2cpp/hook.h>
 #include <il2cpp/il2cpp.h>
 
-#include <algorithm>
 #include <set>
 #include <thread>
 #include <utility>
@@ -65,156 +63,6 @@ namespace
     state.ready.notify_all();
   }
 
-  // Until the protected store answers, keep only a bounded copy of optional startup responses.
-  // The processing worker still owns parsing, and only the selected categories are ever replayed.
-  struct InitialInputs {
-    struct Entry {
-      EntityGroup::Kind kind;
-      std::string       bytes;
-      Processor         deferred;
-      bool              live_bundles;
-      bool              consumed = false;
-    };
-    static constexpr size_t limit      = 16 * 1024 * 1024;
-    uint64_t                generation = 0;
-    size_t                  size       = 0;
-    std::vector<Entry>      held;
-    bool                    complete = true;
-    bool                    price_gap = false;
-    bool                    live_prices = false;
-    void                    MissedPrices()
-    {
-      price_gap = true;
-      if (std::exchange(live_prices, false))
-        Submit(generation, 0, 0, true, [&] { return Job{InvalidateStorePrices, false, {generation}}; });
-    }
-    bool                    Add(uint64_t g, EntityGroup::Kind kind, std::string_view data, Processor deferred = nullptr,
-                                bool live_bundles = false)
-    {
-      if (!g || generation != g || !complete)
-        return false;
-      // Retain a prefix only. A later purchase cannot safely skip a missing price update.
-      complete = false;
-      if (held.size() >= 128 || data.size() > limit - size)
-        return false;
-      held.push_back({kind, std::string(data), deferred, live_bundles});
-      size += data.size();
-      complete = true;
-      return true;
-    }
-  };
-
-  void      ProcessStoreOffersAndBundles(const Input&);
-  Processor PlatformProcessor(PlatformEntityGroup::Kind kind, const SyncConfig& options)
-  {
-    using K = PlatformEntityGroup::Kind;
-    if (kind == K::StoreOffers) {
-      const bool bundles = options.store_bundles || options.store_orders;
-      if (options.store_offers)
-        return bundles ? ProcessStoreOffersAndBundles : ProcessStoreOffers;
-      if (bundles)
-        return ProcessStoreBundles;
-    } else if (options.store_orders) {
-      if (kind == K::OrderVirtualGood)
-        return ProcessStoreOrder;
-      if (kind == K::OrdersVirtualGood)
-        return ProcessStoreOrders;
-    }
-    return nullptr;
-  }
-  Processor Resolve(const InitialInputs::Entry& item, const SyncConfig& options, bool replay_prices,
-                    uint64_t generation)
-  {
-    if (!item.deferred)
-      return ProcessorFor(item.kind, generation);
-    if (item.live_bundles && !replay_prices)
-      return item.deferred == ProcessStoreOffersAndBundles && options.store_offers ? ProcessStoreOffers : nullptr;
-    if (item.deferred == ProcessStoreOffersAndBundles)
-      return PlatformProcessor(PlatformEntityGroup::Kind::StoreOffers, options);
-    if (item.deferred == ProcessStoreBundles)
-      return options.store_bundles || options.store_orders ? item.deferred : nullptr;
-    return options.store_orders ? item.deferred : nullptr;
-  }
-  std::mutex    startup_lock;
-  InitialInputs startup;
-  bool          DeferredKind(EntityGroup::Kind kind)
-  {
-    using K = EntityGroup::Kind;
-    switch (kind) {
-      case K::TerritoryStaticData:
-      case K::TerritoryAllianceSlots:
-      case K::TerritoryAllTakeovers:
-      case K::TerritoryTakeover:
-      case K::MissionSpecs:
-      case K::NodeMissions:
-      case K::AllianceDetails:
-        return true;
-      default:
-        return false;
-    }
-  }
-  // A reload can enable a file category before protected storage answers. Queue its
-  // older observations before allowing newer live input. Keep unselected categories
-  // and price history for the remaining account replay. Caller holds startup_lock.
-  void ReplayPending(uint64_t generation, const SyncConfig& options, bool final)
-  {
-    if (generation != startup.generation || startup.held.empty())
-      return;
-    const bool complete = startup.complete && !startup.price_gap;
-    auto&      batch    = startup.held;
-    // Preserve arrival order. A later offer snapshot can replace the price used to decode an earlier purchase.
-    std::shared_ptr<Snapshot> prices;
-    const bool                delayed_bundles = std::ranges::any_of(batch, [](const auto& item) {
-      return !item.live_bundles
-             && (item.deferred == ProcessStoreBundles || item.deferred == ProcessStoreOffersAndBundles);
-    });
-    const bool                delayed_orders = options.store_orders && std::ranges::any_of(batch, [](const auto& item) {
-                                  return item.deferred == ProcessStoreOrder || item.deferred == ProcessStoreOrders;
-                                               });
-    // A prefix can still resolve purchases made before a gap, but cannot supply live prices afterward.
-    if ((delayed_orders || (delayed_bundles && (options.store_bundles || options.store_orders)))
-        && (!complete || std::ranges::any_of(batch, &InitialInputs::Entry::live_bundles)))
-      prices = std::make_shared<Snapshot>();
-    for (auto& item : batch)
-      if (auto process = Resolve(item, options, prices != nullptr, generation)) {
-        const bool bundles    = process == ProcessStoreBundles || process == ProcessStoreOffersAndBundles;
-        const bool offers     = process == ProcessStoreOffers || process == ProcessStoreOffersAndBundles;
-        const bool historical = bundles || process == ProcessStoreOrder || process == ProcessStoreOrders;
-        // An offer group can also contain prices for a future store order.
-        if (offers)
-          item.deferred = ProcessStoreBundles;
-        if (bundles) {
-          item.live_bundles = true;
-          startup.live_prices |= complete;
-        }
-        item.consumed = !offers && !bundles;
-        if (item.consumed)
-          startup.size -= item.bytes.size();
-        Submit(generation, item.bytes.size(), 0, true, [&] {
-          return Job{process,
-                     false,
-                     {generation,
-                      final || item.consumed ? std::move(item.bytes) : item.bytes,
-                      {},
-                      0,
-                      historical ? prices : nullptr}};
-        });
-      }
-    if (!final)
-      std::erase_if(batch, [](const auto& item) { return item.consumed; });
-    if (complete && prices && delayed_bundles)
-      Submit(generation, 0, 0, true, [&] { return Job{FinishStoreReplay, false, {generation, {}, {}, 0, prices}}; });
-  }
-  void ReplayInitial(uint64_t generation)
-  {
-    std::scoped_lock lock(startup_lock);
-    if (generation != loading_account.load())
-      return;
-    ReplayPending(generation, Config::Sync::Get()->OptionsFor(generation), true);
-    startup = {};
-    loading_account.store(0);
-  }
-
   void HandleEntityGroup(EntityGroup* entity_group) noexcept
   {
     const auto generation = SessionGeneration();
@@ -230,32 +78,11 @@ namespace
         return;
       }
       const auto type        = observed_type.value;
-      auto       process     = ProcessorFor(type, generation);
-      if (process && loading_account.load() == generation && DeferredKind(type)) {
-        std::scoped_lock lock(startup_lock);
-        ReplayPending(generation, Config::Sync::Get()->OptionsFor(generation), false);
-      }
-      if (!process && loading_account.load() == generation && DeferredKind(type)) {
-        // Disabled inputs are optional. A failed observation cannot seal an unrelated session.
-        required         = false;
-        const auto group = entity_group->TryGroup();
-        if (!group || !group.value)
-          return;
-        auto observed = group.value->TryPayload();
-        if (!observed)
-          return;
-        const auto       bytes = observed.value.bytes;
-        std::scoped_lock lock(startup_lock);
-        if (loading_account.load() == generation) {
-          startup.Add(generation, type, {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
-          return;
-        }
-        process = ProcessorFor(type, generation);
-      }
+      const auto process     = ProcessorFor(type);
       const bool own_profile = type == EntityGroup::Kind::UserProfiles;
       if (!process && !own_profile)
         return;
-      required              = !BestEffort(process) || own_profile;
+      required              = (process != CachePlayerNames && process != CacheAllianceNames) || own_profile;
       Il2CppString* user_id = nullptr;
       int32_t       level   = 0;
       if (type == EntityGroup::Kind::PlanetaryMapResponse || own_profile) {
@@ -292,7 +119,7 @@ namespace
         return;
       }
       const auto user_units = user_id ? static_cast<size_t>(user_id->length) : 0;
-      required              = !BestEffort(process) || (own_profile && user_units);
+      required = (process != CachePlayerNames && process != CacheAllianceNames) || (own_profile && user_units);
       // A missing local identity deliberately supplies no owner-qualified map.
       if (type == EntityGroup::Kind::PlanetaryMapResponse && !user_units)
         return;
@@ -358,91 +185,55 @@ namespace
       ProcessStoreBundles(input);
   }
 
-  void HandlePlatformResponse(PlatformServiceResponse* response, const SyncConfig& options,
-                              uint64_t generation) noexcept
+  void HandlePlatformResponse(PlatformServiceResponse* response, const SyncConfig& options) noexcept
   {
+    const auto generation = SessionGeneration();
     if (!OrdinarySessionOpen(generation))
       return;
-    const bool required = options.store_offers || options.store_bundles || options.store_orders;
-    auto       missed   = [&](bool active) {
-      if (active)
-        SealOrdinarySession(generation);
-      else if (loading_account.load() == generation) {
-        std::scoped_lock lock(startup_lock);
-        if (startup.generation == generation)
-          startup.MissedPrices();
-      }
-    };
     try {
       if (!VisitEntityGroups<PlatformEntityGroup>(response, [&](PlatformEntityGroup* entity_group) {
             const auto type = entity_group->TryType();
             if (!type) {
-              missed(required);
+              SealOrdinarySession(generation);
               return;
             }
-            using Kind          = PlatformEntityGroup::Kind;
-            auto       process  = PlatformProcessor(type.value, options);
-            const bool pending  = loading_account.load() == generation;
-            const bool live_bundles =
-                pending && type.value == Kind::StoreOffers && (options.store_bundles || options.store_orders);
-            Processor  deferred = nullptr;
-            if (pending) {
-              if (type.value == Kind::StoreOffers) {
-                deferred = options.store_offers ? ProcessStoreBundles : ProcessStoreOffersAndBundles;
-              } else if (!process) {
-                if (type.value == Kind::OrderVirtualGood)
-                  deferred = ProcessStoreOrder;
-                if (type.value == Kind::OrdersVirtualGood)
-                  deferred = ProcessStoreOrders;
-              }
+            using Kind        = PlatformEntityGroup::Kind;
+            Processor process = nullptr;
+            if (type.value == Kind::StoreOffers) {
+              const bool bundles = options.store_bundles || options.store_orders;
+              if (options.store_offers && bundles)
+                process = ProcessStoreOffersAndBundles;
+              else if (options.store_offers)
+                process = ProcessStoreOffers;
+              else if (bundles)
+                process = ProcessStoreBundles;
+            } else if (options.store_orders) {
+              if (type.value == Kind::OrderVirtualGood)
+                process = ProcessStoreOrder;
+              else if (type.value == Kind::OrdersVirtualGood)
+                process = ProcessStoreOrders;
             }
-            if (!process && !deferred)
+            if (!process)
               return;
             const auto group = entity_group->TryGroup();
             if (!group) {
-              if (process || type.value == Kind::StoreOffers)
-                missed(process != nullptr);
+              SealOrdinarySession(generation);
               return;
             }
             if (!group.value)
               return;
             auto payload = group.value->TryPayload();
             if (!payload) {
-              if (process || type.value == Kind::StoreOffers)
-                missed(process != nullptr);
+              SealOrdinarySession(generation);
               return;
             }
             const auto bytes = payload.value.bytes;
-            if (pending && process) {
-              std::scoped_lock lock(startup_lock);
-              ReplayPending(generation, options, false);
-            }
-            if (deferred) {
-              try {
-                std::scoped_lock lock(startup_lock);
-                if (loading_account.load() == generation) {
-                  startup.live_prices |= live_bundles;
-                  if (type.value == Kind::StoreOffers || !startup.price_gap) {
-                    const bool retained =
-                        startup.Add(generation, {}, {reinterpret_cast<const char*>(bytes.data()), bytes.size()},
-                                    deferred, live_bundles);
-                    if (!retained && type.value == Kind::StoreOffers && !live_bundles)
-                      startup.MissedPrices();
-                  }
-                } else
-                  process = PlatformProcessor(type.value, Config::Sync::Get()->OptionsFor(generation));
-              } catch (...) {
-                if (type.value == Kind::StoreOffers && !live_bundles)
-                  missed(false);
-              }
-            }
-            if (process)
-              Submit(generation, bytes.size(), 0, true,
-                     [&] { return Job{process, false, {generation, {bytes.begin(), bytes.end()}}}; });
+            Submit(generation, bytes.size(), 0, true,
+                   [&] { return Job{process, false, {generation, {bytes.begin(), bytes.end()}}}; });
           }))
-        missed(required);
+        SealOrdinarySession(generation);
     } catch (...) {
-      missed(required);
+      SealOrdinarySession(generation);
     }
   }
 
@@ -492,11 +283,9 @@ namespace
           SealOrdinarySession(generation);
       } else if (OrdinarySessionOpen(generation) && service_response) {
         const auto config = Config::Sync::Get();
-        const auto& options = config->OptionsFor(generation);
-        if (options.store_offers || options.store_bundles || options.store_orders
-            || loading_account.load() == generation)
+        if (config->options.store_offers || config->options.store_bundles || config->options.store_orders)
           if (auto* platform = service_response->As<PlatformServiceResponse>())
-            HandlePlatformResponse(platform, options, generation);
+            HandlePlatformResponse(platform, config->options);
       }
     } catch (...) {
       SealOrdinarySession(generation);
@@ -516,7 +305,6 @@ namespace
           auto id  = il2cpp::ToUtf8(session_id);
           {
             std::scoped_lock lock(state.mutex);
-            state.confirmed_account.store(0);
             state.records.Reset();
             state.local.reset();
             state.pending_chests.clear();
@@ -525,11 +313,6 @@ namespace
             state.session.server_url = std::move(url);
             state.session.session_id = std::move(id);
             state.generation         = state.records.Generation();
-          }
-          {
-            std::scoped_lock lock(startup_lock);
-            startup = {state.generation.load()};
-            loading_account.store(startup.generation);
           }
           ForgetOldBattleRequests(state.generation.load());
         }))
@@ -617,11 +400,12 @@ namespace
   // Known limits, all of which only ever cost a replay: two game processes in one folder overwrite each other's
   // record, the file is renamed into place without a flush to disk, and acknowledgements from the last second or two
   // before the game exits are not written.
-  struct BattleAckFile : InactiveAcks {
+  struct BattleAckFile {
     std::mutex            io;
     bool                  loaded  = false;
     bool                  failing = false;
     bool                  retry   = false;
+    std::set<std::string> removed;
     bool                  read_only = false;
     AckedByTarget         stored;
     Clock::time_point     saved_at{};
@@ -689,21 +473,11 @@ void Publish(Stream stream, RecordSet records, uint64_t generation, Update mode)
   auto& state = State();
   {
     std::scoped_lock lock(state.mutex);
-    if (!OrdinarySessionOpen(generation))
+    if (!OrdinarySessionOpen(generation) || !state.records.Apply(stream, std::move(records), mode))
       return;
-    if (stream == Stream::kProfile && state.confirmed_account.load() == generation) {
-      // Never transfer the current record store to a different owner, even before the next frame.
-      if (records.size() != 1 || records.begin()->first != LocalAccount::Owner(state.records)) {
-        state.confirmed_account.store(0);
-        state.local.reset();
-        SealOrdinarySession(generation);
-        return;
-      }
-    }
-    if (!state.records.Apply(stream, std::move(records), mode))
-      return;
-    if (stream == Stream::kProfile && !LocalAccount::Owner(state.records).empty())
-      state.confirmed_account.store(generation);
+    // Do not wait for the next frame to revoke a folder if the local identity becomes ambiguous.
+    if (stream == Stream::kProfile && state.local && LocalAccount::Owner(state.records).empty())
+      state.local.reset();
     if (stream == Stream::kProfile || (state.local && state.local->options.account && LocalAccount::Tracks(stream)))
       state.local_pending.store(true);
   }
@@ -727,8 +501,8 @@ bool BattleNeeded(uint64_t id, uint64_t generation)
   // If no target has read its acknowledgement file yet, keep the header and decide again after adoption.
   for (const auto& [name, destination] : state.targets) {
     const auto& delivery = destination->delivery;
-    if (!destination->unavailable && AccountCurrent(delivery.Config(), state) && delivery.Config().battlelogs
-        && delivery.AckedAdopted() && !delivery.Acked().Contains(id))
+    if (!destination->unavailable && delivery.Config().battlelogs && delivery.AckedAdopted()
+        && !delivery.Acked().Contains(id))
       return true;
   }
   return false;
@@ -742,11 +516,6 @@ void AdoptBattleAcks(const std::string& name, Delivery& delivery)
     std::scoped_lock io(file.io);
     LoadBattleAcks(file);
     std::scoped_lock   lock(State().mutex);
-    if (auto parked = file.parked.find(name); parked != file.parked.end()) {
-      file.stored.insert_or_assign(name, parked->second);
-      file.parked.erase(parked);
-      file.retry = true;
-    }
     const auto         stored = file.stored.find(name);
     const AckedBattles empty;
     delivery.AdoptAcked(stored != file.stored.end() && !file.removed.contains(name) ? stored->second : empty);
@@ -776,13 +545,7 @@ static void FlushBattleAcks()
     {
       auto&            state = State();
       std::scoped_lock lock(state.mutex);
-      dirty |= !file.removed.empty() || !file.parked.empty();
-      for (auto& [name, acks] : file.parked)
-        file.stored.insert_or_assign(name, acks);
-      file.parked.clear();
-      for (const auto& [name, acks] : file.stored)
-        if (file.Retain(name) && !state.targets.contains(name))
-          snapshot.emplace(name, acks);
+      dirty |= !file.removed.empty();
       for (const auto& [name, target] : state.targets) {
         auto& delivery = target->delivery;
         dirty |= delivery.TakeAckedDirty();
@@ -803,8 +566,8 @@ static void FlushBattleAcks()
     file.saved_at = now;
     if (!SaveAcked(File::Path(File::BattleAcks(), true), snapshot, problem))
       return NoteBattleAckFailure(file, problem.c_str());
-    // Removed file targets start fresh. Protected routes can be dormant for another
-    // login. Reusing an account route ID still requires a matching recipient fingerprint.
+    // What the file holds now. A target removed from the settings is gone from it, so one added again later starts
+    // without a record and is replayed everything.
     file.stored  = std::move(snapshot);
     file.retry   = false;
     file.failing = false;
@@ -854,26 +617,23 @@ void FollowSettings()
   } catch (...) {
     // Reporting must not escape the feature's frame callback.
   }
-  const auto awaiting = loading_account.load();
-  if (sync_settings::Follow() && awaiting && awaiting == SessionGeneration())
-    ReplayInitial(awaiting);
   static std::shared_ptr<const Config::Sync> applied;
   const auto                                 config = Config::Sync::Get();
   FollowLocalExport(config->local);
   if (applied == config)
     return;
-  if (!config->targets.empty() || !config->paused.empty())
+  if (!config->targets.empty())
     StartBattleAckWriter();
   auto& state   = State();
   bool  requeue = false;
   {
     std::scoped_lock lock(state.mutex);
-    AckFile().Follow(*config);
     // Dropping the registry's reference ends the target's thread after its current request (see UploadTarget).
     std::erase_if(state.targets, [&](const auto& entry) {
       if (config->targets.contains(entry.first))
         return false;
-      AckFile().Retire(entry.first, entry.second->delivery);
+      entry.second->delivery.Retire();
+      AckFile().removed.insert(entry.first);
       return true;
     });
     for (const auto& [name, options] : config->targets) {

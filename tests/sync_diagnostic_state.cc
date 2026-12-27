@@ -54,8 +54,11 @@ int main()
     Check(!OrdinarySessionOpen(generation)
               && DiagnosticCurrent(observation->value, generation, *first, state.diagnostics_ready.load()),
           "ordinary evidence loss does not disable independently requested diagnostics");
+    const auto prepared = first->delivery.Revision();
+    Check(CurrentForPost(*first, prepared), "a current destination accepts its prepared request");
     options.token = "synthetic-new-token";
     first->delivery.Configure(options);
+    Check(!CurrentForPost(*first, prepared), "configuration changes invalidate a prepared request");
     Check(!DiagnosticCurrent(observation->value, generation, *first, state.diagnostics_ready.load()),
           "configuration revision rejects stale observation");
     observation.reset();
@@ -66,7 +69,9 @@ int main()
     {
       auto stale = first->diagnostics.TryPop();
       Check(stale.has_value(), "new revision queues new observations");
+      const auto revision = first->delivery.Revision();
       first->delivery.Retire();
+      Check(!CurrentForPost(*first, revision), "retiring a destination invalidates a prepared request");
       Check(!DiagnosticCurrent(stale->value, generation, *first, state.diagnostics_ready.load()),
             "retirement invalidates queued observations");
     }

@@ -1,7 +1,6 @@
 // Production encoders against independent wire fixtures, and delivery against controlled HTTP outcomes and time.
 // Check throws instead of asserting, so one run reports every failing case.
 
-#include "sync/account_store.h"
 #include "sync/journal.h"
 #include "sync/local_export.h"
 #include "sync/proto_json.h"
@@ -37,7 +36,6 @@ namespace
 {
 using namespace data_sync;
 RecordStore       store;
-HeaderList        observed_headers;
 InputHealth       input_health;
 bool              throw_optional_names = false;
 auto              settings             = std::make_shared<Config::Sync>();
@@ -1179,26 +1177,6 @@ void StoreOrders()
   ProcessStoreBundles({store.Generation(), changed.SerializeAsString()});
   order(OrderBytes("order-a", {30, 30}));
   Check(Drain(target).count("store_order") == 0, "a repeated order is not sent again");
-  auto prices = std::make_shared<Snapshot>();
-  ProcessStoreBundles({store.Generation(), OrderSnapshot().SerializeAsString(), {}, 0, prices});
-  ProcessStoreOrder({store.Generation(), OrderBytes("before-price-change", {30, 30}), {}, 0, prices});
-  const auto replay = Drain(target);
-  Check(replay.size() == 1 && replay.at("store_order")[0] == expected,
-        "a delayed order uses its earlier price without republishing old bundles");
-  order(OrderBytes("after-price-change", {30, 30}));
-  Check(Drain(target).at("store_order")[0].at("tier") == 0, "live prices survive delayed orders");
-  ProcessStoreBundles({store.Generation(), changed.SerializeAsString(), {}, 0, prices});
-  ProcessStoreOrder({store.Generation(), OrderBytes("delayed-new-price", {30, 30}), {}, 0, prices});
-  Check(Drain(target).at("store_order")[0].at("tier") == 0, "a later deferred price supersedes a live one");
-  FinishStoreReplay({store.Generation(), {}, {}, 0, prices});
-  Check(Drain(target).empty(), "merging the latest prices does not send the same bundles twice");
-  InvalidateStorePrices({store.Generation()});
-  ProcessStoreBundles({store.Generation(), changed.SerializeAsString(), {}, 0, prices});
-  order(OrderBytes("after-gap", {30, 30}));
-  Check(!Drain(target).contains("store_order"), "incomplete history cannot price an order after replay");
-  ProcessStoreBundles({store.Generation(), OrderSnapshot().SerializeAsString()});
-  order(OrderBytes("after-fresh-snapshot", {30, 30}));
-  Check(Drain(target).at("store_order")[0] == expected, "fresh prices restore purchase processing");
   ProcessStoreBundles({store.Generation(), OrderSnapshot().SerializeAsString()});
   Drain(target);
 
@@ -1797,60 +1775,6 @@ void AckedFile()
   bool        newer = false;
   Check(LoadAcked(file, problem, newer).empty() && problem.empty(), "a missing file is empty without a problem");
 
-  // Exercise the same inactive-history owner used by FollowSettings and FlushBattleAcks.
-  Destination destination;
-  auto&       delivery = destination.delivery;
-  delivery.Configure(Options());
-  delivery.AdoptAcked({});
-  StoreBattle(701);
-  Check(SendBattles(delivery) == Ids{701}, "journal sent once before pause");
-  Config::Sync config;
-  config.paused.emplace("site", delivery.Config());
-  InactiveAcks dormant;
-  dormant.Follow(config);
-  const auto  request = delivery.Revision();
-  SharedState state;
-  Check(CurrentForPost(destination, request, state), "live file target can send");
-  dormant.Retire("site", delivery);
-  Check(!CurrentForPost(destination, request, state), "paused file target cannot post a prepared body");
-  Check(dormant.Retain("site") && dormant.parked.at("site").Contains(701), "pause parks dirty journal receipts");
-  Check(SaveAcked(file, dormant.parked, problem), "paused journal history persists");
-  InactiveAcks restarted;
-  restarted.Follow(config);
-  const auto restored = LoadAcked(file, problem, newer);
-  Check(restarted.Retain("site") && restored.contains("site"),
-        "keep acknowledgements across another flush while paused");
-  for (const auto* records : {&std::as_const(dormant.parked), &restored}) {
-    auto resumed = Target();
-    resumed.AdoptAcked(records->at("site"));
-    StoreBattle(702);
-    Check(SendBattles(resumed) == Ids{702}, "resume skips the acknowledged battle and delivers the new one");
-  }
-  config.paused.clear();
-  restarted.Follow(config);
-  Check(!restarted.Retain("site") && restarted.removed.contains("site"), "removing a paused target drops its history");
-  {
-    const std::string key      = "@account/fixture/1";
-    auto              account  = Options();
-    account.account_generation = 1;
-    Delivery original;
-    original.Configure(account);
-    original.AdoptAcked({});
-    Check(std::ranges::contains(SendBattles(original), 701), "protected route acknowledges the journal");
-    restarted.Retire(key, original);
-    Check(restarted.Retain(key), "an absent account route can be dormant across logins");
-    Delivery again;
-    account.account_generation = 2;
-    again.Configure(account);
-    again.AdoptAcked(restarted.parked.at(key));
-    Check(again.Acked().Contains(701), "same recipient and route can reuse journal history");
-    Delivery other;
-    account.token = "different-test-recipient";
-    other.Configure(account);
-    other.AdoptAcked(restarted.parked.at(key));
-    Check(!other.Acked().Contains(701), "route number alone cannot transfer acknowledgements");
-  }
-
   AckedByTarget saved;
   saved["site"].Restore("00000000000000ff", {7, 8, 18446744073709551615ull});
   saved["other"].Restore("0123456789abcdef", {1});
@@ -1916,37 +1840,6 @@ void AckedReplayTrigger()
   adopting.TakeBattleReplay();
   adopting.AdoptAcked({});
   Check(adopting.TakeBattleReplay(), "adopting a record with battle logs on asks");
-}
-void MixedLoginHeaders()
-{
-  const auto generation        = store.Generation();
-  settings->options.battlelogs = false;
-  loading_account.store(generation);
-  game::BattleResultHeadersResponse older;
-  for (int id = int(kRecentBattles); id > 0; --id)
-    older.add_headers()->set_id(id);
-  const auto headers = ProcessorFor(EntityGroup::Kind::BattleResultHeaders, generation);
-  const auto delta   = ProcessorFor(EntityGroup::Kind::Json, generation);
-  Check(headers && delta && BestEffort(headers), "early headers are optional FIFO observations");
-  ProcessOwnedInput(headers, false, {generation, "\x80"});
-  Check(OrdinarySessionOpen(generation), "malformed optional headers cannot seal unrelated streams");
-  ProcessOwnedInput(headers, false, {generation, older.SerializeAsString()});
-  ProcessOwnedInput(delta, false, {generation, R"({"battle_result_headers":[{"id":301}]})"});
-
-  // The web-only target adopts its acknowledgements after both jobs have run.
-  settings->options.battlelogs = true;
-  loading_account.store(0);
-  auto target = Target();
-  target.AdoptAcked({});
-  Check(target.TakeBattleReplay() && observed_headers.generation == generation
-            && observed_headers.ids.size() == kRecentBattles && observed_headers.ids.front() == 301
-            && observed_headers.ids.back() == 2,
-        "newer JSON headers survive a full protobuf batch before adoption");
-
-  const auto enabled = ProcessorFor(EntityGroup::Kind::BattleResultHeaders, generation);
-  Check(enabled && !BestEffort(enabled), "enabled journal intake is still required");
-  ProcessOwnedInput(enabled, false, {generation, "\x80"});
-  Check(!OrdinarySessionOpen(generation), "required header parse failures still seal input");
 }
 void HeaderListMerge()
 {
@@ -2071,8 +1964,7 @@ void Publish(Stream stream, RecordSet records, uint64_t generation, Update mode)
 }
 std::shared_ptr<const json> LoadRecord(Stream stream, const json& key, uint64_t generation)
 { return OrdinarySessionOpen(generation) ? store.Find(stream, key) : nullptr; }
-void QueueNewBattles(const std::vector<uint64_t>& ids, uint64_t generation)
-{ MergeHeaderList(observed_headers, generation, ids); }
+void QueueNewBattles(const std::vector<uint64_t>&, uint64_t) {}
 void ObserveChest(uint64_t, int64_t, std::string) {}
 void CachePlayerNames(const Input&)
 {
@@ -2096,85 +1988,6 @@ int main()
       ++failures;
     }
   };
-  run("account destinations", [] {
-    using namespace sync_settings;
-    // Validate the actual flags by key, independently of the order of category buttons.
-    const auto defaults_for = [](std::string_view url) {
-      Draft       setup;
-      const auto* row = setup.Add(url);
-      Check(row && !row->enabled && row->target.token.empty(), "preset must require activation");
-      std::string keys;
-      for (const auto& option : SyncOptions)
-        if (row->target.*option.option)
-          keys += std::string(option.key) + " ";
-      return keys;
-    };
-    Check(!GuideFor("https://spocks.club/sync/ingress/") && defaults_for("https://spocks.club/sync/ingress/").empty(),
-          "the retired endpoint is a custom URL without preset defaults");
-    Check(defaults_for("https://next.spocks.club/sync/ingress/")
-              == "buffs buildings haven inventory missions officers research resources ships slots tech traits ",
-          "Next Spock's example");
-    Check(defaults_for("https://sync.stfcdata.de") == "buildings officers research ships ", "STFC Data logbook subset");
-    Check(defaults_for("https://sync.stfcdata.de.example.org").empty(), "no host prefix matches");
-    Draft draft;
-    auto* r = draft.Add(services[0].url);
-    Check(r && draft.SetToken(0, "fake-token-1"), "valid account setting");
-    r->enabled      = true;
-    r->target.ships = true;
-    Check(Invalid(draft.rows).empty(), "valid route");
-    const auto launcher = Binding(true, true, "one", "config.toml", "me");
-    Check(Binding(false, false, "", "/first/config.toml", "me")
-              != Binding(false, false, "", "/second/config.toml", "me"),
-          "same file name in distinct installations has separate account storage");
-    Check(launcher != Binding(false, true, "one", "config.toml", "me")
-              && launcher != Binding(false, false, "", "config.toml", "me")
-              && launcher != Binding(true, true, "two", "config.toml", "me")
-              && launcher != Binding(true, true, "one", "config.toml", "alt"),
-          "admitted profile ID and verified game owner both scope the same path");
-    Check(!draft.SetToken(0, "key\r\nvalue") && !draft.Add("https://user@server.example")
-              && !draft.Add("http://server.example/path") && !draft.Add("https://server.example/?key=oops"),
-          "unsafe credential or URL");
-    Check(draft.Add(services[0].url) && draft.SetToken(1, "fake-token-1") && !Invalid(draft.rows).empty(),
-          "duplicate token and recipient");
-    Check(draft.SetToken(1, "another-token") && Invalid(draft.rows).empty(), "multiple tokens per service");
-    auto  stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    Scope scope{std::filesystem::temp_directory_path() / ("mod-sync-fixture-" + std::to_string(stamp) + ".toml"),
-                "test", "synthetic-profile/main"};
-    auto  stored = Encode(scope, draft.rows);
-    Check(Decode(scope, stored) == draft.rows, "account store round trip");
-    auto other    = scope;
-    other.binding = "synthetic-profile/other";
-    bool rejected = false;
-    try {
-      Decode(other, stored);
-    } catch (...) {
-      rejected = true;
-    }
-    Check(rejected, "copied settings cannot follow another account");
-    auto t               = draft.rows.front().target;
-    t.account_generation = 77;
-    Check(AccountMatches(t, 77, 77) && !AccountMatches(t, 77, 0) && !AccountMatches(t, 78, 78)
-              && !AccountMatches(t, 78, 77),
-          "verified current generation only");
-#if _WIN32
-    Check(Load(scope).empty(), "first login");
-    Save(scope, {}, draft.rows);
-    std::ifstream file(scope.path);
-    std::string   content((std::istreambuf_iterator<char>(file)), {});
-    file.close();
-    Check(content.find("fake-token") == std::string::npos && Load(scope) == draft.rows, "protected on disk");
-    rejected = false;
-    try {
-      Save(scope, {}, {});
-    } catch (...) {
-      rejected = true;
-    }
-    Check(rejected && Load(scope) == draft.rows, "stale save refused");
-    Save(scope, draft.rows, {});
-    Check(Load(scope).empty(), "remove routes");
-    std::filesystem::remove(scope.path);
-#endif
-  });
   run("slots", Slots);
   run("presets", Presets);
   run("slot transports", SlotTransports);
@@ -2217,7 +2030,6 @@ int main()
   run("acknowledged battle bound", AckedBound);
   run("acknowledged battle file", AckedFile);
   run("battle replay trigger", AckedReplayTrigger);
-  run("mixed login headers", MixedLoginHeaders);
   run("battle header merge", HeaderListMerge);
   run("ordinary processing loss", ProcessingLossAndDeliberateFilters);
   run("restart does not infer ACK", RestartDoesNotInferAcknowledgement);

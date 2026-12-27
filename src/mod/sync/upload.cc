@@ -21,10 +21,7 @@ namespace
     http->SetUserAgent("stfc community mod " VER_FILE_VERSION_STR " (libcurl/" LIBCURL_VERSION ")");
     http->SetAcceptEncoding(cpr::AcceptEncoding{});
     http->SetHttpVersion(cpr::HttpVersion{cpr::HttpVersionCode::VERSION_1_1});
-    if (config.account_generation)
-      http->SetRedirect(cpr::Redirect{0, false, false, cpr::PostRedirectFlags::POST_ALL});
-    else
-      http->SetRedirect(cpr::Redirect{3, true, false, cpr::PostRedirectFlags::POST_ALL});
+    http->SetRedirect(cpr::Redirect{3, true, false, cpr::PostRedirectFlags::POST_ALL});
     http->SetConnectTimeout(cpr::ConnectTimeout{3'000});
     http->SetTimeout(cpr::Timeout{10'000});
     if (!config.proxy.empty())
@@ -55,10 +52,6 @@ void UploadTarget(std::weak_ptr<Destination> target, std::string name)
       if (!destination || destination->unavailable)
         return;
       auto& delivery             = destination->delivery;
-      if (!AccountCurrent(delivery.Config(), state)) {
-        state.ready.wait_for(lock, std::chrono::seconds(1));
-        continue;
-      }
       using DiagnosticLease      = sync_queue::BoundedQueue<DiagnosticObservation>::Lease;
       const auto take_diagnostic = [&]() -> std::optional<DiagnosticLease> {
         while (auto observation = destination->diagnostics.TryPop()) {
@@ -126,12 +119,8 @@ void UploadTarget(std::weak_ptr<Destination> target, std::string name)
           const auto records = upload->Records();
           count              = records.size();
           http->SetBody(cpr::Body{records.dump(-1, ' ', false, json::error_handler_t::replace)});
-          if (!OrdinarySessionOpen(upload->generation))
-            continue;
-        }
-        {
           std::scoped_lock current_lock(state.mutex);
-          if (!CurrentForPost(*destination, revision, state))
+          if (!OrdinarySessionOpen(upload->generation) || !CurrentForPost(*destination, revision))
             continue;
         }
         // Authorizing an attempt cannot retract HTTP already issued if its
@@ -148,7 +137,7 @@ void UploadTarget(std::weak_ptr<Destination> target, std::string name)
                       diagnostic ? "best-effort observation dropped" : "kept for retry");
       }
       lock.lock();
-      if (upload && AccountCurrent(config, state) && OrdinarySessionOpen(upload->generation))
+      if (upload && OrdinarySessionOpen(upload->generation))
         delivery.Complete(std::move(*upload), success, state.records.Generation(), Clock::now());
       if (diagnostic && !success)
         state.diagnostic_drops.fetch_add(1);
