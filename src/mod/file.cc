@@ -176,6 +176,8 @@ const std::string& ProfileDisplayName()
 std::string ProfileHeader()
 { return admitted_directory.empty() ? std::string{} : profile_label::Header(profile_display_name, profile); }
 
+bool HasAdmittedProfile()
+{ return !admitted_directory.empty(); }
 bool HasCustomNames()
 { return !profile_path.empty() || !admitted_directory.empty(); }
 

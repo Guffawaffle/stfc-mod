@@ -107,7 +107,7 @@ namespace
   {
     const auto config = Config::Sync::Get();
     return OrdinarySessionOpen(generation)
-           && (config->options.battlelogs || (path == "/journals/get" && config->local.battlelogs));
+           && (config->OptionsFor(generation).battlelogs || (path == "/journals/get" && config->local.battlelogs));
   }
 
   std::shared_ptr<LocalFeed> LocalDestination(uint64_t id, uint64_t generation)

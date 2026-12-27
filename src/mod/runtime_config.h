@@ -31,6 +31,9 @@ void PollShutdown();
 // A deferred UI action must observe the same quit vote when scheduled and when run.
 // Empty off the frame thread, without the quit hooks, or during shutdown.
 std::optional<std::uint64_t> ActiveQuitVote() noexcept;
+// Owner thread only. An admitted Sync write holds normal quit until the worker releases
+// this token. An empty token means the write must not start.
+std::shared_ptr<void> BeginSyncSave();
 // Game/bootstrap thread after runtime initialization. Required frame delivery
 // and quit hooks are distinct from the worker's lazy thread lifetime.
 bool Install();

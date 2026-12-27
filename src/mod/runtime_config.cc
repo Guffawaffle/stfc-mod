@@ -37,6 +37,7 @@ bool                              available = false;
 std::atomic<std::uintptr_t>       owner{0};
 std::atomic_bool                  forcing{false};
 std::mutex                        lifecycle;
+std::weak_ptr<void>               pending_sync_save;
 bool                              draining = false, stopped = false, resume = false;
 std::uint64_t                     vote       = 0;
 thread_local unsigned             quit_depth = 0;
@@ -129,7 +130,7 @@ bool WantsQuit(auto original)
     // Close admission before checking: Submit shares lifecycle, so no later
     // request can race an idle exit. An already-deferred quit still observes
     // native thread exit through Update before resuming.
-    if (!draining && !writer->HasWork() && mod_state::QuitDrained() && resume) {
+    if (!draining && !writer->HasWork() && mod_state::QuitDrained() && pending_sync_save.expired() && resume) {
       stopped = true;
       resume  = false;
       return true;
@@ -172,7 +173,8 @@ void PollQuitDrain()
   bool quit = false;
   {
     std::lock_guard lock(lifecycle);
-    if (!draining || stopped || !writer || !writer->PollStopped() || !mod_state::QuitDrained())
+    if (!draining || stopped || !writer || !writer->PollStopped() || !mod_state::QuitDrained()
+        || !pending_sync_save.expired())
       return;
     quit   = resume;
     resume = false; // Consume before Unity callbacks; never retry a genuine veto.
@@ -230,6 +232,21 @@ std::optional<std::uint64_t> ActiveQuitVote() noexcept
   }
 #endif
   return std::nullopt;
+}
+
+std::shared_ptr<void> BeginSyncSave()
+{
+#if (defined(_WIN32) && defined(_M_X64)) || defined(__APPLE__) || defined(CONFIG_RUNTIME_TEST)
+  if (owner == CurrentThreadToken() && !quit_depth && !forcing && SavingEnabled()) {
+    std::lock_guard lock(lifecycle);
+    if (available && writer && !draining && !stopped && pending_sync_save.expired()) {
+      auto token        = std::make_shared<bool>(true);
+      pending_sync_save = token;
+      return token;
+    }
+  }
+#endif
+  return {};
 }
 
 void PollShutdown()

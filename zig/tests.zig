@@ -553,6 +553,11 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
         @import("mod.zig").embedImages(ctx, module);
         module.addCSourceFile(.{ .file = b.path("src/libs/unity/src/input.cc"), .flags = flags });
         const exe = ctx.executable("il2cpp-bindings-tests", module);
+        inline for (.{ "native", "count", "group", "type", "list-unmanaged", "platform-unmanaged", "list-pointer", "byte-pointer", "byte-shape", "identity", "bytes", "rtc" }) |mode| {
+            const intake = b.addRunArtifact(exe);
+            intake.addArg("sync-intake-" ++ mode);
+            test_il2cpp.dependOn(&intake.step);
+        }
         const error_notices = b.addRunArtifact(exe);
         error_notices.addArg("error-notices");
         b.step("test-error-notices", "Check error notice selection and refresh throttling").dependOn(&error_notices.step);
@@ -764,14 +769,17 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
 
     inline for (.{ false, true }) |development_package| {
         const module = settingsModule(ctx, libs);
+        libs.toml_editor.linkInto(module);
         // The catalog's lazy picker admission uses the shared frame declarations.
         // This remains header-only: synthetic owners supply those functions.
         libs.spud.includeInto(module);
+        deps.nlohmannJson(ctx).linkInto(module);
         module.addCMacro("STFC_SETTINGS_TEXT_ENTRY_FIXTURE", "1");
         module.addCMacro("STFC_DEVELOPMENT_PACKAGE", if (development_package) "1" else "0");
         module.addCSourceFiles(.{
             .files = &.{
                 "tests/config_settings_test.cc",
+                "tests/sync_routes_fixture.cc",
                 "src/mod/settings/config_settings.cc",
                 "src/mod/settings/audio_alerts.cc",
                 "src/mod/settings/mod_pages.cc",
@@ -879,6 +887,11 @@ pub fn add(build_ctx: *const Ctx, libs: Libs) Steps {
             },
             .flags = mod_flags,
         });
+        if (ctx.isWindows()) {
+            module.addCSourceFiles(.{ .files = &.{ "src/mod/sync/account_store_windows.cc", "src/mod/config_save.cc" }, .flags = mod_flags });
+            module.linkSystemLibrary("crypt32", .{});
+            module.linkSystemLibrary("user32", .{});
+        }
         addFixture(ctx, build_tests, test_sync, "sync-logic-tests", module);
     }
 

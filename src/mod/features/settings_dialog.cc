@@ -67,6 +67,23 @@ View* OwnedModDialogView(const ShownModDialog& dialog)
 bool Mounted(const ShownModDialog& dialog)
 { return shown_mod_dialog.get() == &dialog && OwnedModDialogView(dialog) && shown_mod_dialog.get() == &dialog; }
 
+bool RegisterDialogClick(const std::shared_ptr<ShownModDialog>& rendered, unity::Button* button, std::string_view id)
+{
+  auto token   = il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsActionToken>());
+  auto control = il2cpp::GcHandle::Strong(button);
+  if (!control || !token)
+    return false;
+  const auto action = il2cpp::GcHandle::Strong(
+      unity::UnityAction::New(token.Get<il2cpp::Object>(), il2cpp::Method(mod_dialog_click.method())));
+  if (!action || !Mounted(*rendered))
+    return false;
+  auto* event = button->onClick();
+  if (!event || !event->AddListener(action.Get<unity::UnityAction>()) || !Mounted(*rendered))
+    return false;
+  rendered->click_targets.push_back({std::string(id), std::move(token), std::move(control)});
+  return true;
+}
+
 bool ShowModDialogText(ShownModDialog& dialog, TextLocalizer* label, std::string_view value)
 {
   if (!unity::Alive(label))
@@ -600,13 +617,10 @@ GenericButtonWidget* AddDialogButton(unity::Transform* parent, const ModDialogBu
   auto* object = unity::Alive(prefab) ? unity::Instantiate(prefab, parent) : nullptr;
   auto* widget = object ? object->GetComponent<GenericButtonWidget>() : nullptr;
   // The widget itself finds its button only once it is shown.
-  auto*      pressed = widget ? object->GetComponent<unity::Button>() : nullptr;
-  auto*      rect    = object ? object->GetComponent<unity::RectTransform>() : nullptr;
-  auto       token   = il2cpp::GcHandle::Strong(il2cpp::Allocate<SettingsActionToken>());
-  auto       caption = settings_native_dialog::detail::MakeText(button.label);
-  const auto action  = il2cpp::GcHandle::Strong(
-      unity::UnityAction::New(token.Get<il2cpp::Object>(), il2cpp::Method(mod_dialog_click.method())));
-  if (!pressed || !rect || !token || !action || !caption || !Mounted(*rendered)) {
+  auto* pressed = widget ? object->GetComponent<unity::Button>() : nullptr;
+  auto* rect    = object ? object->GetComponent<unity::RectTransform>() : nullptr;
+  auto  caption = settings_native_dialog::detail::MakeText(button.label);
+  if (!pressed || !rect || !caption || !Mounted(*rendered)) {
     if (object)
       unity::Destroy(object);
     return nullptr;
@@ -619,15 +633,30 @@ GenericButtonWidget* AddDialogButton(unity::Transform* parent, const ModDialogBu
   widget->OverrideAppearance(button.primary ? GenericButtonContext::Appearance::Primary
                                             : GenericButtonContext::Appearance::Secondary);
   SetDialogButtonText(widget, button.label);
-  auto* event   = pressed->onClick();
-  auto  control = il2cpp::GcHandle::Strong(pressed);
-  if (!control || !event || !event->AddListener(action.Get<unity::UnityAction>()) || !Mounted(*rendered)) {
+  if (!RegisterDialogClick(rendered, pressed, button.id)) {
     object->SetActive(false);
     unity::Destroy(object);
     return nullptr;
   }
-  rendered->click_targets.push_back({button.id, std::move(token), std::move(control)});
   return widget;
+}
+
+unity::Button* AddDialogFlatButton(unity::Transform* parent, std::string_view id, unity::Vector2 size,
+                                   unity::Vector2 position, unity::Color background)
+{
+  const auto rendered = shown_mod_dialog;
+  if (!rendered || rendered->filled || !parent || !Mounted(*rendered))
+    return nullptr;
+  auto* object = AddDialogPart(parent, id, size, position);
+  auto* image  = AddDialogImage(object, background);
+  auto* button = image ? object->AddComponent<unity::Button>() : nullptr;
+  if (!button || !button->TryCall<"set_targetGraphic">(image) || !RegisterDialogClick(rendered, button, id)) {
+    if (object)
+      unity::Destroy(object);
+    return nullptr;
+  }
+  image->SetRaycastTarget(true);
+  return button;
 }
 
 GenericButtonWidget* ModDialogButtonOf(std::string_view id)
