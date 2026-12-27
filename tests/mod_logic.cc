@@ -2366,8 +2366,12 @@ static void BulkSelectionHistory()
         "count repeated titles separately from historical IDs with a name match");
   const Choices together{{3, 1}, {4, 1}};
   const auto    twins = Inspect({}, offers, together, {}, together, true, true);
+  const auto    namesake = [&](int64_t id, std::string_view detail) {
+    const auto row = std::ranges::find(twins.available, id, &ClaimRow::id);
+    return row != twins.available.end() && row->detail.contains(detail);
+  };
   Check(twins.co_selected_names == 1 && twins.unseen_name_matches == 0 && twins.changes.empty()
-            && twins.available.front().detail.contains("Same name #4 (selected)"),
+            && namesake(3, "Same name #4 (selected)") && namesake(4, "Same name #3 (selected)"),
         "coexisting IDs in one category are not a lost selection or a proposed replacement");
   const auto one = Inspect(h, offers, {{4, 1}}, {}, {{4, 1}}, true, true);
   Check(std::ranges::any_of(one.unseen, [](auto& r) { return r.id == 1 && r.detail.contains("#4 (selected) +1"); }),
