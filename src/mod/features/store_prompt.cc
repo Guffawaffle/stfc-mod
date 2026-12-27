@@ -3,6 +3,7 @@
 #include "settings/text_entry.h"
 #include "shortcuts.h"
 #include <chrono>
+#include <unity/application.h>
 #include <utility>
 
 namespace store_prompt
