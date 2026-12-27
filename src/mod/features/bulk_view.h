@@ -2,9 +2,35 @@
 
 #include "features/bulk_history.h"
 #include "text.h"
+#include <chrono>
 
 namespace bulk_copy
 {
+// Only an open drawer with an incomplete read retries. Back off if the
+// player is editing or the server never resolves an old selection.
+struct Retry {
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point         next{};
+  std::chrono::milliseconds delay{250};
+  std::string               reason;
+  bool                      Due(Clock::time_point now) const
+  { return !reason.empty() && now >= next; }
+  bool Schedule(Clock::time_point now, std::string why)
+  {
+    if (why.empty()) {
+      *this = Retry{};
+      return false;
+    }
+    bool changed = reason != why;
+    if (changed)
+      delay = std::chrono::milliseconds(250);
+    reason = std::move(why);
+    next   = now + delay;
+    delay  = std::min(delay * 2, std::chrono::milliseconds(5000));
+    return changed;
+  }
+};
+
 // Category keys match the existing history format, including when the bundle
 // itself is no longer loaded. The friendly title is never an identity.
 struct StoreTab {
@@ -80,9 +106,45 @@ struct VisibleClaims {
   }
 };
 
+// A shared ID seen on two simultaneously selected offers is a counterexample
+// to treating the ID as a single replaceable selection.
+struct AliasGroups {
+  struct Count {
+    size_t      offers{}, selected{};
+    std::string first_name;
+    bool        different_names{};
+  };
+  std::map<int64_t, Count> counts;
+  size_t                   missing{}, positive{}, shared{}, simultaneous{}, mixed_names{};
+  void                     Add(std::optional<int64_t> id, const ClaimRow& row)
+  {
+    if (!id) {
+      ++missing;
+      return;
+    }
+    if (*id <= 0)
+      return;
+    ++positive;
+    auto& count = counts[*id];
+    if (++count.offers == 2)
+      ++shared;
+    if (row.selected && ++count.selected == 2)
+      ++simultaneous;
+    if (count.offers == 1)
+      count.first_name = NameKey(row.label.name);
+    else if (!count.different_names && count.first_name != NameKey(row.label.name)) {
+      ++mixed_names;
+      count.different_names = true;
+    }
+  }
+};
+
 // Test whether StoreBundleId actually links offers. It cannot authorize a
 // substitution, including when title, category and standing also agree.
 struct OfferGroups {
+  AliasGroups                   native, secondary, memberships;
+  size_t                        native_is_bundle{}, empty_groups{};
+  size_t                        zero{}, negative{}, unavailable{};
   size_t                        with_store_id{}, shared{}, simultaneous{}, differing_standing{}, standing_rules{};
   std::map<std::string, size_t> types;
 
@@ -95,12 +157,29 @@ struct OfferGroups {
     std::map<int64_t, Group> groups;
     for (auto& row : lists.available) {
       auto& facts = row.facts;
+      native.Add(facts.native_id, row);
+      native_is_bundle += facts.native_id == row.id;
+      secondary.Add(facts.secondary, row);
+      if (!facts.groups)
+        ++memberships.missing;
+      else if (facts.groups->empty())
+        ++empty_groups;
+      else
+        for (auto id : *facts.groups)
+          memberships.Add(id, row);
       if (!facts.type.empty())
         ++types[facts.type];
       if (facts.standing)
         ++standing_rules;
-      if (facts.store_id <= 0)
+      if (facts.store_id <= 0) {
+        if (!facts.store_read)
+          ++unavailable;
+        else if (!facts.store_id)
+          ++zero;
+        else
+          ++negative;
         continue;
+      }
       ++with_store_id;
       auto& group = groups[facts.store_id];
       ++group.count;

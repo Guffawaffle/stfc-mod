@@ -15,26 +15,42 @@ struct Category {
 using Strings = il2cpp::List<Il2CppString*>;
 struct Container : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BulkSelectionContainer">;
-  bool Ready()
+  const char* WaitReason()
   {
-    const auto dirty   = TryCall<"HasChanges", bool>();
-    auto       pending = TryCall<"get_PendingBundleQuantityDictionary", il2cpp::Object*>();
-    if (!dirty || dirty.value || !pending)
-      return false;
+    const auto dirty = TryCall<"HasChanges", bool>();
+    if (!dirty)
+      return "Cannot read pending edits.";
+    if (dirty.value)
+      return "Finish editing bulk selections.";
+    auto pending = TryCall<"get_PendingBundleQuantityDictionary", il2cpp::Object*>();
+    if (!pending)
+      return "Cannot read pending bundles.";
     if (!pending.value)
-      return true;
+      return nullptr;
     auto count = pending.value->TryCall<"get_Count", int32_t>();
-    return count && !count.value;
+    if (!count)
+      return "Cannot count pending bundles.";
+    return count.value ? "Some saved bundles are still pending." : nullptr;
   }
+  bool Ready()
+  { return !WaitReason(); }
 };
 struct Context : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "ShopSectionContext">;
-  bool Ready()
+  const char* WaitReason()
   {
     auto editing = TryCall<"get_IsInBulkSelectionMode", bool>();
+    if (!editing)
+      return "Cannot read bulk editing mode.";
+    if (editing.value)
+      return "Finish bulk selection mode.";
     auto loading = TryCall<"get_IsFetchingBundlesInProgress", bool>();
-    return editing && !editing.value && loading && !loading.value;
+    if (!loading)
+      return "Cannot read offer loading status.";
+    return loading.value ? "Store offers are loading." : nullptr;
   }
+  bool Ready()
+  { return !WaitReason(); }
 };
 struct Manager : MonoSingleton<Manager> {
   using Class = ::ShopSceneManager;

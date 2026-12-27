@@ -2443,6 +2443,41 @@ static void ClaimFilters()
   Check(groups.with_store_id == 3 && groups.shared == 1 && groups.simultaneous == 1 && groups.differing_standing == 1
             && groups.standing_rules == 3 && groups.types.at("loot") == 3 && lists.changes.size() == 2,
         "shared store IDs and different standing gates do not combine separate live selections");
+
+  auto variants                     = offers;
+  variants.at(101).facts.store_id   = 0;
+  variants.at(101).facts.store_read = true;
+  variants.at(102).facts.store_id   = -1;
+  variants.at(102).facts.store_read = true;
+  variants.at(101).facts.native_id  = 101;
+  variants.at(101).facts.groups     = std::vector<int64_t>{25, 26};
+  variants.at(102).facts.groups     = std::vector<int64_t>{26};
+  variants.at(104).facts.groups     = std::vector<int64_t>{25};
+  variants[107]                     = {{"K't'inga shards", other}, "No longer bulk eligible", false};
+  history[105].label.name           = "K'T'INGA shards";
+  auto pending                      = Inspect(history, variants, live, saved, saved, false, true);
+  Check(pending.namesakes.size() == 1 && pending.namesakes.at(105) == std::vector<int64_t>{101, 102, 103, 107}
+            && pending.available.size() == 4 && pending.unseen.size() == 2 && !live.contains(105),
+        "preview keeps all matching IDs including ineligible and cross-category offers without substitution");
+  OfferGroups evidence(pending);
+  Check(evidence.zero == 1 && evidence.negative == 1 && evidence.unavailable == 1 && evidence.with_store_id == 1
+            && evidence.native_is_bundle == 1 && evidence.memberships.shared == 2
+            && evidence.memberships.simultaneous == 1 && evidence.memberships.mixed_names == 1,
+        "absent keys, failed reads and counterexamples remain distinct");
+  Retry retry;
+  auto  now = Retry::Clock::time_point{};
+  using namespace std::chrono_literals;
+  Check(!retry.Due(now) && retry.Schedule(now, "binding") && !retry.Due(now + 249ms) && retry.Due(now + 250ms),
+        "waiting starts a delayed retry without polling every frame");
+  now += 250ms;
+  Check(!retry.Schedule(now, "binding") && !retry.Due(now + 499ms) && retry.Due(now + 500ms),
+        "same waiting reason backs off without redrawing");
+  for (int i = 0; i < 10; ++i)
+    retry.Schedule(now, "binding");
+  Check(!retry.Due(now + 4999ms) && retry.Due(now + 5000ms) && retry.Schedule(now, "pending") && retry.Due(now + 250ms),
+        "backoff is bounded and a new gate restarts the short delay");
+  retry.Schedule(now, {});
+  Check(!retry.Due(now + 1h), "successful reads stop retries");
 }
 
 static void StoreAndHavenInputs()

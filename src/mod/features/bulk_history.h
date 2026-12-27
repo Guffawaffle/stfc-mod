@@ -180,9 +180,12 @@ inline void Compare(History& rows, const Choices& live, const Choices& before, C
 }
 
 struct OfferFacts {
-  std::string            type;
-  int64_t                store_id{};
-  std::optional<int64_t> standing;
+  std::string                         type;
+  int64_t                             store_id{};
+  std::optional<int64_t>              standing;
+  bool                                store_read{};
+  std::optional<int64_t>              native_id, secondary;
+  std::optional<std::vector<int64_t>> groups;
 };
 struct Offer {
   Label       label;
@@ -202,7 +205,10 @@ struct ClaimRow {
 };
 struct Comparison {
   std::vector<ClaimRow> available, unseen, changes;
-  size_t                repeated_names{}, co_selected_names{}, unseen_name_matches{};
+  // Keep all candidates for diagnostics, even ineligible ones and across categories.
+  // This is deliberately separate from the exact-ID restore plan.
+  std::map<int64_t, std::vector<int64_t>> namesakes;
+  size_t                                  repeated_names{}, co_selected_names{}, unseen_name_matches{};
 };
 
 inline Comparison Inspect(const History& history, const Catalog& catalog, const Choices& live, const Choices& backup,
@@ -277,8 +283,10 @@ inline Comparison Inspect(const History& history, const Catalog& catalog, const 
         auto        first = std::find_if(ids.begin(), ids.end(), [&](auto other) { return other != id; });
         if (first != ids.end()) {
           size_t count = ids.size() - (offer && NameKey(offer->label.name) == NameKey(name));
-          if (!offer)
+          if (!offer) {
             ++result.unseen_name_matches;
+            result.namesakes.emplace(id, ids);
+          }
           auto note = "Same name #" + std::to_string(*first);
           if (live.contains(*first))
             note += " (selected)";

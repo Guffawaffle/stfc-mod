@@ -12,6 +12,7 @@ struct Report {
   Comparison  lists;
   std::string status, title;
   bool        can_copy{};
+  bool        waiting{};
 };
 
 enum class Action {
@@ -137,8 +138,10 @@ class Menu : public DropdownMenu
       search_ = il2cpp::GcHandle::Strong(field);
     }
     auto* panel = unity::Alive(root) ? root->GetComponent<unity::RectTransform>() : nullptr;
-    if (!panel || !Search())
+    auto* input = Search();
+    if (!panel || !input || !input->gameObject())
       return nullptr;
+    input->gameObject()->SetActive(!report_.waiting);
     panel->Place({0, 1}, {0, 1}, {0, 1}, {width, height}, {left, -Layout::top});
     Destroy(body_);
     auto* body = unity::CreateUiObject("Results", panel, body_);
@@ -198,7 +201,7 @@ public:
     if (!field)
       return Action::Close;
     const auto now   = std::chrono::steady_clock::now();
-    bool       focus = field->isFocused();
+    bool       focus = !report_.waiting && field->isFocused();
     if (focus || focused_) {
       auto text = field->text();
       if (pending_ != text) {
@@ -259,6 +262,19 @@ public:
     const auto layout = store_input::ClaimList(bounds.width, bounds.height, details_);
     if (!layout)
       return false;
+    if (report_.waiting) {
+      auto* panel = Prepare(parent, layout->left, 126);
+      if (!panel || !Text(panel, report_.title, 12, 3, 410, 36, 22, Align::Left)
+          || !Add(panel, Action::Refresh, "Refresh", 454, 5, 106) || !Add(panel, Action::Close, "Close", 566, 5, 98)
+          || !Text(panel, report_.status, 12, 45, width - 24, 35, 19, Align::Left)
+          || !Text(panel, "Checking again automatically. Your backup is unchanged.", 12, 80, width - 24, 32, 17,
+                   Align::Left))
+        return false;
+      body_.Get<unity::GameObject>()->SetActive(true);
+      panel_.Get<unity::GameObject>()->SetActive(true);
+      PointUp(true);
+      return true;
+    }
     const VisibleClaims lists(report_.lists, filter_);
     const auto&         rows     = tab_ == Action::Available ? lists.available
                                    : tab_ == Action::Unseen  ? lists.unseen
