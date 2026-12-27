@@ -3,6 +3,7 @@
 #include "background_task.h"
 #include "features/bulk_economy.h"
 #include "features/bulk_history.h"
+#include "features/bulk_review.h"
 #include "file.h"
 #include "local_files.h"
 #include <atomic>
@@ -29,6 +30,7 @@ inline int64_t Time()
 
 struct Findings {
   std::map<int64_t, std::string> lines;
+  review::Items                  review_items;
   std::atomic<bool>              ready{};
 };
 using Result = std::shared_ptr<Findings>;
@@ -217,8 +219,18 @@ inline bool Write(Job& job)
     spdlog::info("[BulkSelections] Partial catalog, retaining last complete baseline");
     return partial.size() <= Limit && data_sync::ReplaceFileContents(path("partial.json"), partial, error);
   }
-  auto       prior = Previous(job.path);
-  auto       diff  = Compare(doc, prior, *job.result);
+  auto prior = Previous(job.path);
+  auto diff  = Compare(doc, prior, *job.result);
+  try {
+    job.result->review_items = review::Assess(doc, prior, Previous(path("matches.json")));
+    spdlog::info(
+        "[BulkSelections] {} review={} restorable={} warnings={}", doc.at("store").get<std::string>(),
+        job.result->review_items.size(),
+        std::ranges::count_if(job.result->review_items, [](auto& pair) { return pair.second.recoverable; }),
+        std::ranges::count_if(job.result->review_items, [](auto& pair) { return !pair.second.warning.empty(); }));
+  } catch (const Json::exception&) {
+    spdlog::warn("[BulkSelections] Incomplete offer evidence, skipping recovery review");
+  }
   const auto bytes = Bytes(doc);
   if (bytes.size() > Limit)
     return false;

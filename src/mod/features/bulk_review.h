@@ -1,0 +1,264 @@
+#pragma once
+#include "features/bulk_economy.h"
+#include "features/bulk_history.h"
+#include <spdlog/fmt/fmt.h>
+
+namespace bulk_copy::review
+{
+using economy::Json;
+
+// UI drafts own plain data. Suggestions about another ID never become selection targets.
+struct Item {
+  int64_t     id{};
+  Label       label;
+  uint32_t    quantity{};
+  bool        missing{}, recoverable{};
+  std::string price, warning, reason;
+  Json        terms;
+};
+using Items = std::map<int64_t, Item>;
+enum class Decision { Restore, LeaveOff };
+using Draft = std::map<int64_t, Decision>;
+struct Plan {
+  Choices restore;
+  Ids     leave;
+};
+inline std::optional<Plan> Decide(const Items& items, const Draft& choices, const History& history, const Choices& live)
+{
+  if (choices.empty())
+    return {};
+  Plan out;
+  for (auto [id, decision] : choices) {
+    auto item = items.find(id);
+    auto h    = history.find(id);
+    if (item == items.end() || item->second.id != id || !item->second.missing || live.contains(id) || h == history.end()
+        || h->second.removed || h->second.present || !h->second.last || h->second.last != item->second.quantity
+        || h->second.label != item->second.label)
+      return {};
+    if (decision == Decision::LeaveOff)
+      out.leave.insert(id);
+    else if (item->second.recoverable)
+      out.restore.emplace(id, item->second.quantity);
+    else
+      return {};
+  }
+  if (live.size() + out.restore.size() > MaxChoices)
+    return {};
+  return out;
+}
+
+inline Json Quote(const Json& details, uint32_t quantity)
+{
+  if (!details.is_object() || !details.contains("prices") || !details.at("prices").is_array())
+    return nullptr;
+  Json price = nullptr;
+  for (auto& p : details.at("prices")) {
+    if (!p.is_object() || !p.contains("quantity") || !p.contains("cost"))
+      return nullptr;
+    if (p.at("quantity") != quantity)
+      continue;
+    if (!price.is_null() || !p.at("cost").is_array())
+      return nullptr;
+    for (auto& c : p.at("cost")) {
+      if (!c.is_object() || !c.contains("type") || !c.at("type").is_string() || !c.contains("id")
+          || !c.at("id").is_string() || !c.contains("amount64") || !c.at("amount64").is_number_integer()
+          || c.at("amount64").get<int64_t>() < 0)
+        return nullptr;
+    }
+    price = p.at("cost");
+  }
+  return price;
+}
+inline std::string Unit(const Json& res)
+{
+  if (res.value("type", "") == "resource") {
+    auto id = res.value("id", "");
+    if (id == "242008317")
+      return "Planetary Charts";
+    if (id == "505277399")
+      return "uncommon Augment credits";
+    if (id == "2091114360")
+      return "common Augment credits";
+  }
+  return {};
+}
+inline std::string Price(const Json& price, uint32_t q)
+{
+  if (!price.is_array())
+    return fmt::format("x{} price unavailable", q);
+  if (price.empty())
+    return fmt::format("x{} · No listed cost", q);
+  if (price.size() != 1 || !price.front().is_object())
+    return fmt::format("x{} · Check costs in store", q);
+  const auto& c = price.front();
+  if (!c.contains("amount64") || !c.at("amount64").is_number_integer())
+    return "Check cost in store";
+  auto unit = Unit(c);
+  if (unit.empty())
+    unit = "units";
+  return fmt::format("x{} · {} {}", q, c.at("amount64").get<int64_t>(), unit);
+}
+
+// Only static entries are counted. A showcase can repeat the same item and
+// a random roll never establishes the quantity a player will receive.
+inline std::optional<int64_t> Charts(const Json& rewards)
+{
+  if (!rewards.is_object() || !rewards.contains("static") || !rewards.at("static").is_array())
+    return {};
+  int64_t n = 0;
+  for (auto& item : rewards.at("static")) {
+    if (!item.is_object() || !item.contains("id") || !item.at("id").is_string() || !item.contains("type")
+        || !item.at("type").is_string())
+      return {};
+    if (item.at("type") != "resource" || item.at("id") != "242008317")
+      continue;
+    if (!item.contains("quantity") || !item.at("quantity").is_number_integer())
+      return {};
+    auto value = item.at("quantity").get<int64_t>();
+    if (value < 0 || value > INT64_MAX - n)
+      return {};
+    n += value;
+  }
+  return n;
+}
+inline std::string Warning(const Json& past, const Json& now, uint32_t q, bool variant)
+{
+  auto        a = Quote(past, q), b = Quote(now, q);
+  const auto  same    = a.is_array() && a == b;
+  const auto  changed = a.is_array() && b.is_array() && a != b;
+  std::string suffix  = same ? " · Same price" : changed ? " · Price changed" : "";
+  if (past.contains("rewards") && now.contains("rewards") && past.at("rewards").is_object()
+      && now.at("rewards").is_object() && past.at("rewards") != now.at("rewards")) {
+    auto before = Charts(past.at("rewards")), after = Charts(now.at("rewards"));
+    if (before && after && before != after)
+      return fmt::format("Planetary Charts  ·  {} {}  ·  Now {}{}", variant ? "Alternate" : "Previously", *before,
+                         *after, suffix);
+    return std::string(variant ? "Different rewards on alternate offer" : "Listed rewards changed") + suffix;
+  }
+  if (changed)
+    return "Price changed · Was " + Price(a, q);
+  return {};
+}
+inline bool SameCapture(const Json& past, const Json& doc)
+{
+  return past.is_object() && past.contains("client") && past.contains("store") && past.value("version", 0) == 2
+         && past.value("complete", false) && past.at("client") == doc.at("client")
+         && past.at("store") == doc.at("store") && past.contains("tracked") && past.at("tracked").is_object()
+         && past.contains("offers") && past.at("offers").is_object();
+}
+inline const Json* Entry(const Json& doc, const char* key, const std::string& id)
+{
+  if (!doc.is_object() || !doc.contains(key) || !doc.at(key).is_object())
+    return nullptr;
+  auto& rows = doc.at(key);
+  auto  it   = rows.find(id);
+  return it == rows.end() || !it->is_object() ? nullptr : &*it;
+}
+// The native saved quantity is independent of the history label, which can
+// survive client upgrades. Carry it only within this account/store/client.
+inline uint32_t PreviousQuantity(const Json& past, const std::string& key)
+{
+  auto* t = Entry(past, "tracked", key);
+  if (!t || t->value("removed", false))
+    return 0;
+  auto q = t->value("saved", 0u);
+  return q ? q : t->value("verified_quantity", 0u);
+}
+inline const Json* Alternative(const Json& doc, const std::string& id, const Json& current, const Json& loaded)
+{
+  auto* lost = Entry(doc, "offers", id);
+  if (!lost || !lost->value("absent", false) || !lost->contains("possible_id"))
+    return nullptr;
+  const auto key   = lost->at("possible_id").get<std::string>();
+  auto*      other = Entry(doc, "offers", key);
+  if (loaded.contains(key) || !other || other->value("selected", 0u) || !other->contains("details")
+      || other->value("absent", false) || other->at("category") != current.at("category")
+      || lost->at("category") != current.at("category") || other->at("name") != current.at("name")
+      || lost->at("name") != current.at("name") || other->at("type") != current.at("type")
+      || other->at("standing") != current.at("standing"))
+    return nullptr;
+  return other;
+}
+inline Items Assess(Json& doc, const Json& prior, const Json& matches)
+{
+  Items results;
+  if (doc.at("complete") != true)
+    return results;
+  const bool known = SameCapture(prior, doc), matched = SameCapture(matches, doc);
+  for (auto& [key, t] : doc.at("tracked").items()) {
+    int64_t id{};
+    if (!Number(key, id) || t.value("removed", false))
+      continue;
+    const auto q = t.value("quantity", 0u);
+    if (!q)
+      continue;
+    auto     saved = t.value("saved", 0u), live = t.value("live", 0u);
+    uint32_t verified = saved;
+    if (!verified && known)
+      verified = PreviousQuantity(prior, key);
+    if (!verified && matched)
+      verified = PreviousQuantity(matches, key);
+    if (verified == q)
+      t["verified_quantity"] = verified;
+    auto* row = Entry(doc, "offers", key);
+    if (!row || !row->contains("details"))
+      continue;
+    if (row->value("absent", false)) {
+      // Warn about the possible replacement, but never put it in the recovery plan.
+      if (!row->contains("possible_id") || !row->at("possible_id").is_string() || row->at("client") != doc.at("client"))
+        continue;
+      auto  altKey    = row->at("possible_id").get<std::string>();
+      auto* candidate = Entry(doc, "offers", altKey);
+      if (!candidate || !doc.at("loaded").contains(altKey) || candidate->value("selected", 0u)
+          || !candidate->contains("details") || candidate->at("name") != row->at("name")
+          || candidate->at("category") != row->at("category") || candidate->at("type") != row->at("type")
+          || candidate->at("standing") != row->at("standing"))
+        continue;
+      Item notice{id, {row->value("name", ""), row->value("category", "")}, q};
+      notice.warning = Warning(row->at("details"), candidate->at("details"), q, false);
+      if (notice.warning.empty())
+        continue;
+      notice.price  = "Possible match  ·  " + Price(Quote(candidate->at("details"), q), q);
+      notice.reason = "Original offer unavailable. Verify this possible match in store.";
+      results.emplace(id, std::move(notice));
+      continue;
+    }
+    if (!doc.at("loaded").contains(key))
+      continue;
+    auto& current = row->at("details");
+    if (!current.is_object())
+      continue;
+    auto price = Quote(current, q);
+    Item item{id, {row->value("name", ""), row->value("category", "")}, q, !live && !saved};
+    if (item.label.name.empty() || item.label.category.empty())
+      continue;
+    if (row->contains("previous_details"))
+      item.warning = Warning(row->at("previous_details"), current, q, false);
+    // Returning IDs can regain their original rewards. Compare with the
+    // actual intervening version even when same-ID terms never changed.
+    const Json* alt = known ? Alternative(prior, key, *row, doc.at("loaded")) : nullptr;
+    if (!alt && matched)
+      alt = Alternative(matches, key, *row, doc.at("loaded"));
+    if (alt) {
+      auto note = Warning(alt->at("details"), current, q, true);
+      if (!note.empty() && item.warning.empty())
+        item.warning = std::move(note);
+    }
+    if (!item.missing && item.warning.empty())
+      continue;
+    item.price = Price(price, q);
+    if (item.missing) {
+      const bool proven = (verified == q || row->value("backup", 0u) == q);
+      item.recoverable  = proven && row->at("bulk_eligible") == true && price.is_array()
+                          && row->value("availability", "") != "Quantity unavailable"
+                          && row->value("availability", "") != "Loading";
+      if (item.recoverable)
+        item.terms = current;
+      else
+        item.reason = proven ? "Check availability and quantity in store" : "No verified save on this client";
+    }
+    results.emplace(id, std::move(item));
+  }
+  return results;
+}
+} // namespace bulk_copy::review

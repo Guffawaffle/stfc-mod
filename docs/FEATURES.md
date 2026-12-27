@@ -93,6 +93,14 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 - **Details** compares reward per unit spent at the selected quantity when a previous price and guaranteed
   reward are known. A positive percentage means more reward per unit spent. Mixed rewards, random drops and
   changes of currency do not get a percentage. A possible replacement is a suggestion only.
+- An orange **!** on **Claim List** means there are missing choices or changed offers to review. Open
+  **Review** to see the whole store, even when the list is filtered. Compare the listed rewards and the
+  price for your saved quantity. An alternate offer is a possible match only. Listed rewards can differ
+  from what you receive.
+- Choose **Restore** to put the original offer and quantity back, or **Leave off** to skip it in future
+  restores. Restore needs the exact eligible offer and a verified selection or backup on this client.
+  **Review choices** shows the new total. **Confirm** applies only your decisions. Cancel discards them.
+  This never spends currency, claims rewards or replaces the backup. You can select the offer again in game.
 - Visiting the store or refreshing **Claim List** samples loaded bulk offers, including unselected offers.
   For troubleshooting, `science/claims` beside your settings keeps the latest catalog and bounded logs of
   offer changes, Ops, ship tiers, faction standings, research levels, selection events and available claim

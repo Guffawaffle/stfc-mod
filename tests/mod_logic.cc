@@ -2481,6 +2481,86 @@ static void ClaimFilters()
   Check(!retry.Due(now + 1h), "successful reads stop retries");
 }
 
+static void ClaimRecovery()
+{
+  using namespace bulk_copy;
+  using economy::Json;
+  using enum review::Decision;
+  auto now                        = Json::parse(R"({
+    "version":2,"client":"A","store":"Faction","complete":true,
+    "tracked":{"10":{"quantity":2,"live":0,"saved":0}},
+    "loaded":{"10":{}},
+    "offers":{"10":{"name":"Charts","category":"Augment","type":"virtual","standing":4,"client":"A",
+      "bulk_eligible":true,"availability":"On cooldown","details":{
+      "prices":[{"quantity":2,"cost":[{"type":"resource","id":"2091114360","amount64":2400}]}],
+      "rewards":{"static":[],"showcase":[]}}}}})");
+  auto original                   = now;
+  auto match                      = now;
+  match["tracked"]["10"]["saved"] = 2;
+  match["loaded"]                 = Json{{"20", Json::object()}};
+  auto& offers                    = match["offers"];
+  offers["20"]                    = offers.at("10");
+  offers["10"]["absent"]          = true;
+  offers["10"]["possible_id"]     = "20";
+  auto& alt                       = offers["20"]["details"];
+  alt["rewards"]["static"].push_back(Json{{"id", "242008317"}, {"quantity", 250}, {"type", "resource"}});
+  alt["rewards"]["showcase"] = alt["rewards"]["static"];
+  auto possible              = review::Assess(match, {}, {});
+  Check(possible.size() == 1 && !possible.at(10).missing && !possible.at(10).recoverable
+            && possible.at(10).warning.contains("Now 250"),
+        "possible alternate has a warning and no restore action");
+  auto items = review::Assess(now, original, match);
+  Check(items.size() == 1 && items.at(10).recoverable && items.at(10).quantity == 2
+            && items.at(10).price.contains("2400 common") && items.at(10).warning.contains("Alternate 250")
+            && items.at(10).warning.contains("Now 0") && items.at(10).warning.contains("Same price"),
+        "missing exact ID with native save and chart loss at the same price");
+  auto next = original;
+  Check(review::Assess(next, now, {}).at(10).recoverable, "verified quantity survives drawer refresh");
+  auto different      = match;
+  different["client"] = "B";
+  next                = original;
+  Check(!review::Assess(next, {}, different).at(10).recoverable, "old client cannot qualify a restoration");
+  next["complete"] = false;
+  Check(review::Assess(next, now, match).empty(), "no decisions on partial catalog");
+  next                 = original;
+  next["loaded"]["20"] = Json::object();
+  Check(review::Assess(next, now, match).at(10).warning.empty(), "coexisting variants are not replacements");
+  next["tracked"]["10"]["removed"] = true;
+  Check(review::Assess(next, now, match).empty(), "explicit deselection stops recovery");
+  next                                     = original;
+  next["tracked"]["10"]["live"]            = 2;
+  next["tracked"]["10"]["saved"]           = 2;
+  next["offers"]["10"]["previous_details"] = alt;
+  auto warnings                            = review::Assess(next, now, {});
+  Check(!warnings.at(10).missing && warnings.at(10).warning.contains("Previously 250"),
+        "same-ID changes warn on active claims");
+  auto dearer                                = alt;
+  dearer["prices"][0]["cost"][0]["amount64"] = 2500;
+  Check(review::Warning(alt, dearer, 2, false).contains("Price changed")
+            && review::Warning(alt, dearer, 1, false).empty(),
+        "compare price for the selected quantity only");
+  History history{{10, Record{items.at(10).label, 2, false, false, Change::Missing}}};
+  items[30]    = items.at(10);
+  items[30].id = 30;
+  history[30]  = history.at(10);
+  auto plan    = review::Decide(items, {{10, Restore}, {30, LeaveOff}}, history, {{40, 1}});
+  Check(plan && plan->restore == Choices{{10, 2}} && plan->leave == Ids{30},
+        "restore one, leave one off, keep other choices");
+  Check(!review::Decide(items, {}, history, {}) && !review::Decide(items, {{20, Restore}}, history, {})
+            && !review::Decide(items, {{10, Restore}}, history, {{10, 1}}),
+        "no empty, alternative or already live writes");
+  auto stale        = history;
+  stale.at(10).last = 3;
+  Check(!review::Decide(items, {{10, Restore}, {30, LeaveOff}}, stale, {}), "stale quantity rejects the entire draft");
+  Compare(history, plan->restore, {}, Change::Restored);
+  Compare(history, plan->restore, plan->restore, Change::Confirmed, plan->leave);
+  Check(history.at(10).change == Change::Restored && !AllowsRestore(history, 30)
+            && !review::Decide(items, {{30, Restore}}, history, {}),
+        "leave off also blocks a backup restore");
+  Compare(history, {{10, 2}, {30, 1}}, plan->restore, Change::Confirmed);
+  Check(AllowsRestore(history, 30) && history.at(30).last == 1, "native re-selection supersedes leave off");
+}
+
 static void ClaimEconomy()
 {
   using namespace bulk_copy;
@@ -2672,6 +2752,7 @@ int main()
   BulkSelectionCopy();
   BulkSelectionHistory();
   ClaimFilters();
+  ClaimRecovery();
   ClaimEconomy();
   HookActivity();
   OfficerPreviewGestures();
