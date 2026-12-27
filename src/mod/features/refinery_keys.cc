@@ -82,7 +82,15 @@ bool RefineryShortcuts()
 {
   using K = unity::KeyCode;
   using unity::Key::Down;
-  if (!unity::Input::anyKeyDown() || !unity::Application::isFocused())
+  if (BulkClaimMenuOpen()) {
+    if (Down(K::Escape) && !ShortcutOverlayOpen()) {
+      CloseBulkClaimMenu();
+      return true;
+    }
+    return Down(K::Space) || Down(K::Return) || Down(K::KeypadEnter);
+  }
+  if (!(Down(K::UpArrow) || Down(K::DownArrow) || Down(K::Space) || Down(K::Return) || Down(K::KeypadEnter))
+      || !unity::Application::isFocused())
     return false;
   auto key = store_input::Press(Down(K::UpArrow), Down(K::DownArrow),
                                 Down(K::Space) || Down(K::Return) || Down(K::KeypadEnter), unity::Key::IsModified());

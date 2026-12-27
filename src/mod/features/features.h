@@ -364,6 +364,10 @@ extern const Feature kGiftsAutoOpen;
 extern const Feature kShopLimits;
 struct RefineSelectionHeader;
 RefineSelectionHeader* CurrentBulkSelectionHeader();
+bool                   BulkClaimMenuOpen();
+void                   CloseBulkClaimMenu();
+void                   ClearBulkClaimData(bool factions, bool history);
+extern const Feature   kBulkSelectionHistory;
 extern const Feature   kBulkSelections;
 extern const Feature   kStorePrompt;
 #if _WIN32

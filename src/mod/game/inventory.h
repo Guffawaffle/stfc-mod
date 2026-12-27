@@ -146,7 +146,8 @@ struct Bundle : il2cpp::Object {
   struct Type {
     int32_t value;
   };
-  Type BundleType()
+  std::string LocalizedName();
+  Type        BundleType()
   { return Get<"BundleType", Type>(); }
 };
 
@@ -248,6 +249,25 @@ struct BundleDataLocaleSettings : il2cpp::Object {
   LocaleTextContext* GetNameContext(Bundle::Type bundle_type)
   { return Call<"GetNameContext", LocaleTextContext*>(bundle_type); }
 };
+
+inline std::string Bundle::LocalizedName()
+{
+  const auto  id = BundleId();
+  std::string name;
+  auto*       settings = BundleDataLocaleSettings::SharedSettings();
+  if (auto* context = settings ? settings->GetNameContext(BundleType()) : nullptr) {
+    const auto id_text    = std::to_string(id);
+    const auto identifier = context->Identifier();
+    name                  = LocaleUtilities::Localize(identifier, context->Category(),
+                                                      reinterpret_cast<Il2CppObject*>(il2cpp::NewString(id_text)));
+    auto key              = identifier;
+    if (const auto parameter = key.find("{0}"); parameter != std::string::npos)
+      key.replace(parameter, 3, id_text);
+    if (name == key || name == identifier)
+      name.clear();
+  }
+  return name;
+}
 
 // A shop offer.
 struct BundleDataWidget : Widget<Bundle> {

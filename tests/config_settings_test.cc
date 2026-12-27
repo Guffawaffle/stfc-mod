@@ -343,6 +343,7 @@ bool FleetNotificationAudioAvailable(FleetNotificationKind)
 void RefreshFleetNotificationAudio() {}
 void ResetQueueRecoveryTracking()
 { ++queue_resets; }
+void ClearBulkClaimData(bool, bool) {}
 void ResetCargoDiagnostics()
 { ++cargo_log_resets; }
 void RefreshFleetLabelControls()
@@ -1415,6 +1416,15 @@ int main()
           "dragging the opacity slider saves the nearest whole percentage");
     const auto& registered_pages = catalog.RegisteredPages();
     const auto  page             = std::ranges::find(registered_pages, "community_mod.claims", &PageCatalog::Page::id);
+    const auto bulk_settings = std::ranges::find(registered_pages, "community_mod.claims.bulk", &PageCatalog::Page::id);
+    Check(bulk_settings != registered_pages.end() && bulk_settings->parent == "community_mod.claims"
+              && bulk_settings->items.size() == 4
+              && std::ranges::all_of(bulk_settings->items,
+                                     [](const auto& row) {
+                                       const auto* action = std::get_if<ActionSetting*>(&row);
+                                       return action && (*action)->Read(0).button == "Clear...";
+                                     }),
+          "Bulk Claim separates clearing history and backups for each store");
     Check(page != registered_pages.end() && !page->IsVisible(artwork->id()), "the Default skin omits the artwork row");
     Check(skin_view.enabled() && skin_view.selected() == 0 && skin_view.Request(true) == Outcome::AppliedVerified
               && Config::Get().ui.event_tracker_skin == EventTrackerSkin::kMjHat

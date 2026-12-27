@@ -1,7 +1,7 @@
 // Settings parsing and shortcut matching, run against production code with Unity input replaced by a fake.
 #include "config.h"
 #include "features/bookmark_privacy.h"
-#include "features/bulk_copy.h"
+#include "features/bulk_history.h"
 #include "features/card_details.h"
 #include "features/chat_startup.h"
 #include "features/diplomacy_text.h"
@@ -2319,6 +2319,69 @@ static void BulkSelectionCopy()
         "a second restore adds nothing");
 }
 
+static void BulkSelectionHistory()
+{
+  using namespace bulk_copy;
+  const Scope   refinery{"a", "283", "RefineSelection"};
+  auto          checksum = [](std::string_view text) { return std::to_string(std::hash<std::string_view>{}(text)); };
+  const Choices saved{{1, 3}, {2, 1}, {5, 1}};
+  History       h;
+  Remember(h, saved);
+  Compare(h, {{1, 3}, {2, 1}}, {}, Change::First);
+  h[1].label = {Clean("  <b>Warp</b> \t parts "), "Materials"};
+  h[2].label = {"Tokens", "Other"};
+  h[5].label = {"Tokens", "Other"};
+  Check(h[1].label.name == "Warp parts" && h.at(1).present && !h.at(5).present,
+        "backed up IDs persist even if no longer loaded");
+  Compare(h, {{2, 1}}, {{1, 3}, {2, 1}}, Change::Purged);
+  Check(h.at(1).change == Change::Purged && !h.at(1).removed, "cleanup is not an explicit deselection");
+  Compare(h, {}, {{2, 1}}, Change::Confirmed, {2});
+  Compare(h, {{2, 1}}, {}, Change::First);
+  Check(h.at(2).removed && h.at(2).change == Change::Returned && h.at(1).change == Change::Purged,
+        "a reappearing exclusion is different from intentional reselection");
+  const auto bytes = EncodeHistory(refinery, h, checksum);
+  Check(!bytes.empty() && DecodeHistory(refinery, bytes, checksum) == h
+            && DecodeHistory({"a", "284", "RefineSelection"}, bytes, checksum) == h
+            && !DecodeHistory({"a", "283", "FactionSelection"}, bytes, checksum)
+            && !DecodeHistory({"b", "283", "RefineSelection"}, bytes, checksum)
+            && !DecodeHistory(refinery, bytes + "x", checksum),
+        "history survives updates without granting another player or store access");
+  for (auto bad : {"1:1\t101\tx\ty", "1:1\t101\tx\ty\n1:1\t100\tx\tz\n", "1:1\t10x\tx\ty\n", "2:0\t100\tx\ty\n"}) {
+    auto data = HistoryHeader(refinery) + bad;
+    Check(!DecodeHistory(refinery, checksum(data) + "\n" + data, checksum), "bad history is never applied");
+  }
+  const Catalog offers{{2, {{"Tokens", "Other"}, "On cooldown", true}},
+                       {3, {{"Warp parts", "New"}, "", true}},
+                       {4, {{"WARP PARTS", "New"}, "", true}},
+                       {6, {{"No bulk", "Other"}, "", false}}};
+  const auto    report = Inspect(h, offers, {{2, 1}}, saved, {{2, 1}}, true, true);
+  Check(report.available.size() == 3 && report.unseen.size() == 2 && report.changes.size() == 3,
+        "catalog includes unselected offers and separates unobserved IDs");
+  auto by_id = [&](int64_t id) { return std::ranges::find(report.changes, id, &ClaimRow::id); };
+  Check(by_id(1) != report.changes.end() && by_id(1)->detail.contains("Same name #3 +1")
+            && by_id(1)->detail.contains("cleanup") && by_id(2) != report.changes.end()
+            && by_id(2)->state == "Back after removal" && by_id(2)->detail.contains("cooldown"),
+        "ambiguous names stay diagnostic and the confirmed removal is explained");
+  const Snapshot original{100, saved};
+  const auto     copy = Encode(refinery, original, checksum);
+  Check(HistoricalChoices({"a", "284", "RefineSelection"}, copy, checksum) == saved
+            && HistoricalChoices({"a", "284", "FactionSelection"}, copy, checksum).empty()
+            && HistoricalChoices({"b", "284", "RefineSelection"}, copy, checksum).empty()
+            && HistoricalChoices(refinery, copy + "x", checksum).empty()
+            && !Decode({"a", "284", "RefineSelection"}, copy, checksum),
+        "an earlier client copy is evidence only and stays scoped");
+  const auto restored =
+      Reconcile(original, {}, [&](int64_t id, uint32_t) { return AllowsRestore(h, id) && offers.contains(id); });
+  Check(restored.missing.empty() && restored.skipped == 3, "no restore by ambiguous name or after an explicit removal");
+  auto partial = Inspect(h, {}, {}, saved, {{1, 3}}, false, false);
+  Check(partial.unseen.size() == 3 && partial.unseen.front().state == "Unresolved"
+            && partial.unseen.front().detail.contains("incomplete"),
+        "cold caches do not prove a deletion");
+  Compare(h, {}, {{2, 1}}, Change::First);
+  Compare(h, {{2, 2}}, {}, Change::Confirmed);
+  Check(!h.at(2).removed && h.at(2).last == 2, "explicit reselection supersedes a previous exclusion");
+}
+
 static void StoreAndHavenInputs()
 {
   using namespace store_input;
@@ -2395,6 +2458,7 @@ int main()
   StoreAndHavenInputs();
   RecycledCardDetails();
   BulkSelectionCopy();
+  BulkSelectionHistory();
   HookActivity();
   OfficerPreviewGestures();
   OfficerPreviewControlsSettings();

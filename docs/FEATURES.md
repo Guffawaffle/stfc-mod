@@ -82,11 +82,17 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ## Rewards and interface
 
-- In the Refinery or Faction Store, finish editing bulk selections and select **Backup**.
-  **Save local copy** replaces that store’s snapshot for this account and profile. **Restore local copy**
-  fills in missing eligible choices, keeps current quantities and skips unavailable bundles. It never
-  claims anything. Copies live in `bulk-copies` beside the settings file. Save a new copy after a client
-  version change. An empty selection cannot overwrite a backup.
+- Open **Claims** in the Refinery or Faction Store. **In store** groups loaded offers by category across that store.
+  **Changes** shows missing selections, quantities that differ from your backup and selections that came back after
+  you removed them. **Tracked but not seen** lists previously selected IDs that the game hasn't loaded. Visit the
+  relevant categories and choose **Refresh**. A matching name with a different ID is a clue only.
+- Finish editing and choose **Claims → Backup & restore**. **Save local copy** replaces the backup for this
+  account, profile and store. **Restore local copy** adds missing eligible IDs and keeps current quantities.
+  It skips unavailable items and removals recorded during confirmation. It never claims anything. After a client
+  update the old copy is for comparison only. Review your choices before saving a new copy.
+- In **Mod Settings → Claims & Confirmations → Bulk Claim backups**, clear history or a backup separately.
+  Clearing history forgets confirmed removals. Currently selected and backed-up IDs can be listed again.
+  These files live in `bulk-copies` beside the settings file. Clearing them leaves the game's selections alone.
 - The Exocomps search field sits beside **Info** in the title bar, independent of the selected slot.
 - Alliance broadcasts ask for confirmation. **Cancel** leaves the draft intact. Regular chat is unchanged.
 - Haven building cards show owned shards when known, with the next cost when it matches that building.

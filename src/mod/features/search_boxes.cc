@@ -1282,19 +1282,7 @@ std::string_view StoreCardName(Bundle* bundle)
   const int64_t id = bundle->BundleId();
   if (auto found = store_names.find(id); found != store_names.end())
     return found->second;
-  std::string name;
-  auto*       settings = BundleDataLocaleSettings::SharedSettings();
-  if (auto* context = settings ? settings->GetNameContext(bundle->BundleType()) : nullptr) {
-    const auto id_text    = std::to_string(id);
-    const auto identifier = context->Identifier();
-    name                  = LocaleUtilities::Localize(identifier, context->Category(),
-                                                      reinterpret_cast<Il2CppObject*>(il2cpp::NewString(id_text)));
-    auto key              = identifier;
-    if (const auto parameter = key.find("{0}"); parameter != std::string::npos)
-      key.replace(parameter, 3, id_text);
-    if (name == key || name == identifier)
-      name.clear();
-  }
+  auto name = bundle->LocalizedName();
   if (name.empty()) {
     static bool warned = false;
     if (!std::exchange(warned, true))

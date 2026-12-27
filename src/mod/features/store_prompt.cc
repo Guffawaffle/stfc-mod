@@ -20,6 +20,32 @@ namespace
     bool                   mounted{}, committed{};
   };
   auto& current = *new Prompt;
+  // Unity owns the view until it detaches. Never destroy a context still
+  // bound to a pooled view. Keep at most one retired context under observation.
+  struct Retired {
+    il2cpp::GcHandle  context, view;
+    Clock::time_point check{};
+  };
+  auto& retired = *new Retired;
+
+  void ReleaseDetached()
+  {
+    if (!retired.context || ModSessionSuspended())
+      return;
+    retired.check      = {};
+    auto*      context = retired.context.Get<MessageBoxContext>();
+    auto*      view    = retired.view.Get<dialog::View>();
+    const auto alive   = unity::TryAlive(view);
+    if (!alive)
+      return;
+    if (alive.value) {
+      const auto bound = view->TryContext();
+      if (!bound || bound.value == context)
+        return;
+    }
+    unity::Destroy(context);
+    retired = {};
+  }
 
   void Click(std::string_view id, Shortcut::CaptureToken token,
              const std::function<std::string(std::string_view)>& action)
@@ -67,6 +93,14 @@ void Reset()
     else
       ForgetModDialog(old.context.Get<MessageBoxContext>());
   }
+  if (ModSessionSuspended())
+    retired = {};
+  else if (old.context && old.view) {
+    retired = {std::move(old.context), std::move(old.view)};
+    ReleaseDetached();
+    if (retired.context)
+      retired.check = Clock::now() + std::chrono::seconds(1);
+  }
   if (old.capture)
     Shortcut::ReleaseCapture(old.capture);
 }
@@ -74,6 +108,7 @@ void Reset()
 bool Open(std::string title, std::string message, std::vector<ModDialogButton> buttons,
           std::function<std::string(std::string_view)> action)
 {
+  ReleaseDetached();
   if (Active() || ModSessionSuspended() || !mod_settings::NativePreviewAvailable() || Shortcut::CaptureBlocksShortcuts()
       || ModDialogMounted() || !dialog::CanPresentOverlay())
     return false;
@@ -81,26 +116,33 @@ bool Open(std::string title, std::string message, std::vector<ModDialogButton> b
   if (!box)
     return false;
   auto token = Shortcut::ClaimCapture();
-  if (!token)
+  if (!token) {
+    unity::Destroy(box.Get<MessageBoxContext>());
     return false;
-  current.context          = std::move(box);
-  current.capture          = token;
-  current.deadline         = Clock::now() + std::chrono::seconds(5);
-  current.contents.title   = std::move(title);
-  current.contents.text    = std::move(message);
-  current.contents.buttons = std::move(buttons);
+  }
+  current.context                 = std::move(box);
+  current.capture                 = token;
+  current.deadline                = Clock::now() + std::chrono::seconds(5);
+  current.contents.title          = std::move(title);
+  current.contents.text           = std::move(message);
+  current.contents.buttons        = std::move(buttons);
   current.contents.block_backdrop = true;
-  current.contents.click   = [token, action = std::move(action)](std::string_view id) { Click(id, token, action); };
-  if (dialog::Show(current.context.Get<MessageBoxContext>()) == dialog::ShowResult::Submitted)
-    return true;
+  current.contents.click = [token, action = std::move(action)](std::string_view id) { Click(id, token, action); };
+  auto result            = dialog::Show(current.context.Get<MessageBoxContext>());
+  if (result != dialog::ShowResult::Refused)
+    return true; // Even an indeterminate submission may still bind asynchronously.
+  unity::Destroy(current.context.Get<MessageBoxContext>());
   Reset();
   return false;
 }
 
 void Frame()
 {
-  if (!Active())
+  if (!Active()) {
+    if (retired.check != Clock::time_point{} && Clock::now() >= retired.check)
+      ReleaseDetached();
     return;
+  }
   if (ModSessionSuspended() || !Shortcut::CaptureOwnedBy(current.capture)) {
     Reset();
     return;
