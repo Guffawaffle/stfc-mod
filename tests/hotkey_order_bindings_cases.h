@@ -20,6 +20,9 @@ std::span<const FeatureInstallation> HotkeyFixtureInstallations()
 } // namespace
 void HotkeyFixtureAdjustShipLabelScale(bool up);
 void HotkeyFixtureAdjustSideChatScale(bool up);
+// The ordering fixture owns no shop. The real keyboard confirmation gate below is still exercised.
+bool RefineryShortcuts()
+{ return false; }
 #define FeatureInstallations HotkeyFixtureInstallations
 #define AdjustUiShipLabelScale HotkeyFixtureAdjustShipLabelScale
 #define AdjustUiSideChatScale HotkeyFixtureAdjustSideChatScale
@@ -89,6 +92,12 @@ void KeyboardConfirmFocusNativeCases()
   sample();
   KeyboardConfirmHandler_OnConfirmPerformed_Hook(original, receiver, context);
   Require(calls == 2, "ordinary native confirmation remains available with no selected text field");
+  RecordBulkClaimPress();
+  KeyboardConfirmHandler_OnConfirmPerformed_Hook(original, receiver, context);
+  Require(calls == 2, "the key opening Bulk Claim cannot approve its confirmation in the same frame");
+  sample();
+  KeyboardConfirmHandler_OnConfirmPerformed_Hook(original, receiver, context);
+  Require(calls == 3, "later input still reaches the native confirmation");
   std::cout
       << "Native popup keyboard confirmation: text focus, submit ordering, capture and unavailable focus passed\n";
 }

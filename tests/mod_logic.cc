@@ -2,6 +2,7 @@
 #include "config.h"
 #include "features/bookmark_privacy.h"
 #include "features/bulk_copy.h"
+#include "features/card_details.h"
 #include "features/chat_startup.h"
 #include "features/diplomacy_text.h"
 #include "features/event_store_search.h"
@@ -11,6 +12,7 @@
 #include "features/officer_preview_state.h"
 #include "features/private_message_audio.h"
 #include "features/ship_shortcut_hint.h"
+#include "features/store_input.h"
 #include "features/system_buffs.h"
 #include "features/toast_text.h"
 #include "game/app.h"
@@ -2317,8 +2319,81 @@ static void BulkSelectionCopy()
         "a second restore adds nothing");
 }
 
+static void StoreAndHavenInputs()
+{
+  using namespace store_input;
+  int  actions = 0, moves = 0, index = 1;
+  auto move = [&](int d) {
+    auto target = Adjacent(index, 4, d, [](int i) { return i != 2; });
+    if (target < 0)
+      return false;
+    index = target;
+    ++moves;
+    return true;
+  };
+  auto claim = [&] {
+    ++actions;
+    return true;
+  };
+  Check(Dispatch(Press(true, false, false, false), true, move, claim) && index == 0
+            && !Dispatch(Key::Up, true, move, claim) && Dispatch(Key::Down, true, move, claim) && index == 1
+            && Dispatch(Key::Down, true, move, claim) && index == 3 && !Dispatch(Key::Down, true, move, claim)
+            && moves == 3 && actions == 0,
+        "Refinery follows visual order, skips disabled entries and stops at edges");
+  Check(!Dispatch(Press(false, false, true, true), true, move, claim)
+            && !Dispatch(Press(true, false, true, false), true, move, claim)
+            && !Dispatch(Key::Claim, false, move, claim) && actions == 0,
+        "blocked, ambiguous or disabled claims do nothing");
+  Check(Dispatch(Press(false, false, true, false), true, move, claim)
+            && !Dispatch(Press(false, false, false, false), true, move, claim) && actions == 1
+            && !Dispatch(Key::Claim, false, move, claim) && moves == 3 && actions == 1,
+        "one button press, no held-key repeat");
+  int      sent = 0;
+  auto     send = [&] { ++sent; };
+  Decision cancel, stale, accept;
+  Check(!cancel.Commit(false, true, send) && !cancel.Commit(true, true, send) && !stale.Commit(true, false, send)
+            && sent == 0,
+        "canceled or changed broadcast never sends");
+  Check(accept.Commit(true, true,
+                      [&] {
+                        send();
+                        accept.Commit(true, true, send);
+                      })
+            && !accept.Commit(true, true, send) && sent == 1,
+        "confirm only once even during reentry");
+  Check(RouteEscape(true, false, true) == Escape::Native && RouteEscape(false, true, true) == Escape::Native
+            && RouteEscape(false, false, true) == Escape::Selection && RouteEscape(false, false, false) == Escape::Exit,
+        "Haven dialog and placement precede selection, then normal back");
+  const auto wide   = TitleSearch(2200, 2100, 50);
+  const auto narrow = TitleSearch(470, 410, 44);
+  Check(wide && wide->width == 330 && narrow && narrow->width < wide->width && narrow->width >= 125
+            && !TitleSearch(255, 210, 44) && !TitleSearch(800, 0, 0),
+        "Exocomp width depends only on title and Info geometry");
+}
+static void RecycledCardDetails()
+{
+  using namespace card_details;
+  Check(Shards(2, 0, 2, 12) == "0 / 12" && Shards(3, 5, 2, 10) == "5 shards" && Shards(3, 5, 3, 0) == "5 shards"
+            && Shards(2, std::nullopt, 2, 12).empty() && Shards(0, 5, 0, 0).empty(),
+        "missing, zero and stale shard costs differ");
+  auto a = ConversionArt(7, 7, 9, 9, 24, "resource");
+  auto b = ConversionArt(8, 8, 10, 10, 29, "resource");
+  Check(a == "resource/icon_24" && b == "resource/icon_29" && ConversionArt(7, 8, 9, 9, 24, "resource").empty()
+            && ConversionArt(7, 7, 9, 6, 24, "resource").empty() && ConversionArt(7, 7, 9, 9, 0, "resource").empty(),
+        "conversion uses the verified result, no guessing");
+  auto scroll = [](std::string first, std::string second) {
+    Check(Rebind("", false, first) == Change::Replace && Rebind(first, true, first) == Change::Keep
+              && Rebind(first, false, first) == Change::Replace && Rebind(first, true, second) == Change::Replace
+              && Rebind(second, true, "") == Change::Clear,
+          "reuse, recycle and clear an unavailable row");
+  };
+  scroll(a, b);
+  scroll(Shards(3, 9, 3, 15), Shards(6, 0, 0, 0));
+}
 int main()
 {
+  StoreAndHavenInputs();
+  RecycledCardDetails();
   BulkSelectionCopy();
   HookActivity();
   OfficerPreviewGestures();

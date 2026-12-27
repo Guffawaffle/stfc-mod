@@ -50,6 +50,10 @@ F11 does not toggle borderless mode in this build.
 - Use context-sensitive attack, warp, recall, repair, cancel, and cargo actions. The primary action also joins a wave
   defense from its course or viewer card.
 - Clear text focus with Escape and control whether Escape opens the exit prompt, including an optional double press.
+- In the Refinery, press **↑** or **↓** to move between available categories. **Space** and **Enter**
+  press Bulk Claim when the button is available. The game handles costs and any confirmation.
+  Focused text fields and dialogs take priority.
+- In Haven, **Escape** clears the selected building before leaving the map. Dismiss open dialogs first.
 
 Extended shortcuts add controls such as cargo toggles and zoom-preset saving.
 Experimental shortcuts require both extended and experimental controls to be enabled.
@@ -77,6 +81,16 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 | Brief error notices | Errors with only a standard **Confirm** button can appear as brief notices while you keep playing. If Confirm normally refreshes game data, the refresh runs automatically and a second notice reports the result. Retries, costs and other decisions keep their dialogs. Turn off **Show brief error notices** under **Interface & Scale** to restore the original popups. |
 
 ## Rewards and interface
+
+- In the Refinery or Faction Store, finish editing bulk selections and select **Backup**.
+  **Save local copy** replaces that store’s snapshot for this account and profile. **Restore local copy**
+  fills in missing eligible choices, keeps current quantities and skips unavailable bundles. It never
+  claims anything. Copies live in `bulk-copies` beside the settings file. Save a new copy after a client
+  version change. An empty selection cannot overwrite a backup.
+- The Exocomps search field sits beside **Info** in the title bar, independent of the selected slot.
+- Alliance broadcasts ask for confirmation. **Cancel** leaves the draft intact. Regular chat is unchanged.
+- Haven building cards show owned shards when known, with the next cost when it matches that building.
+  In the Artifact Converter, a small icon on the item shows the result when the game has matching artwork.
 
 - **Follow events on the HUD** is on by default under **Mod Settings → Claims & Confirmations**.
   The tracker starts with the **PhD** style, **Green** skin and **Proportional** progress bars.

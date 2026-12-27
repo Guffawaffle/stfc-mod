@@ -119,6 +119,11 @@ windows can make ordinary repeat presses trigger locate or exit; neither setting
 
 ### Screens and chat
 
+With mod hotkeys enabled, use unmodified **↑** and **↓** in the Refinery sidebar. **Space**,
+**Enter** or **Numpad Enter** activates the available Bulk Claim button. Changing categories
+does not claim anything. A focused search box or open dialog takes priority.
+In your own or a visited Haven, **Escape** clears a selected building before normal exit handling.
+
 | Screen or action | Default | Setting |
 | --- | --- | --- |
 | Full-screen chat | `C` | `show_chat` |

@@ -212,6 +212,7 @@ constexpr const Feature* kFeatures[] = {
     &kCargoIndicators,
     // chat.cc
     &kChat,
+    &kAllianceBroadcastConfirm,
     &kChatAvatarRetention,
     &kChatTitles,
     &kPrivateMessageAudio,
@@ -275,6 +276,8 @@ constexpr const Feature* kFeatures[] = {
     &kHavenBuildingName,
     &kDockLetters,
     &kHavenHistory,
+    &kHavenShards,
+    &kArtifactConversionIcons,
     &kHavenOrbit,
 #if __APPLE__
     // mouse_navigation_mac.mm: registers the producer inside the shared input snapshot, ahead of every reader.
