@@ -16,6 +16,7 @@
 
 #include "config.h"
 #include "features/checkbox.h"
+#include "features/claim_search.h"
 #include "features/event_store_search.h"
 #include "features/features.h"
 #include "features/idle_search.h"
@@ -297,19 +298,22 @@ enum class SearchBoxStyle { Default, EventStore };
 // placeholder, in the font of the nearest text. Built rather than copied from a game screen, so it does not depend on
 // which screens have been opened. The caller places it. Null on failure, with `failure` saying why.
 unity::TMP_InputField* CreateSearchBox(unity::RectTransform* parent, const char*& failure,
-                                       SearchBoxStyle style = SearchBoxStyle::Default)
+                                       SearchBoxStyle style = SearchBoxStyle::Default, il2cpp::Object* font = nullptr)
 {
   failure = nullptr;
   if (auto* existing = FindSearchControl<unity::TMP_InputField>(parent, kSearchBoxName))
     return existing;
 
-  auto* font_source = SearchFontSource(parent);
-  if (!font_source) {
-    failure = "no text nearby to take a font from";
-    return nullptr;
+  float source_size = 20;
+  if (!font) {
+    auto* font_source = SearchFontSource(parent);
+    if (!font_source) {
+      failure = "no text nearby to take a font from";
+      return nullptr;
+    }
+    font        = font_source->font();
+    source_size = font_source->fontSize();
   }
-  auto*       font        = font_source->font();
-  const float source_size = font_source->fontSize();
   // Event Store cards can supply a title font taller than the 40-unit search field's masked text area.
   const bool  event_store    = style == SearchBoxStyle::EventStore;
   const float font_size      = event_store ? std::min(source_size, 24.0f) : source_size;
@@ -427,6 +431,17 @@ unity::Image* AddHideMaxImage(unity::RectTransform* parent, std::string_view nam
 }
 
 } // namespace
+
+unity::TMP_InputField* CreateClaimSearch(unity::RectTransform* parent, il2cpp::Object* font)
+{
+  const char* failure = nullptr;
+  auto*       box     = CreateSearchBox(parent, failure, SearchBoxStyle::EventStore, font);
+  if (box) {
+    box->SetRichText(false);
+    box->TryCall<"set_characterLimit", void(int32_t)>(96);
+  }
+  return box;
+}
 
 // Builds a checkbox under `parent`, out of any layout: a square box with a checkmark, and `label` in `font`, sized for
 // `height`. Clicking either toggles it. The caller places it. Null on failure, with `failure` saying why.

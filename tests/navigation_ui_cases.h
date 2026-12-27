@@ -354,6 +354,11 @@ void NavigationSearchCases()
       if (selected == &selected_object)
         bound = false;
     };
+    static bool drawer_open = true;
+    fields.RegisterDrawer([] { return drawer_open; }, [](search_focus::Request&) {});
+    Require(!FocusSearchBox() && bound && activations == 1,
+            "a missing drawer field never redirects focus to store search");
+    drawer_open      = false;
     const bool stale = FocusSearchBox();
     Require(selected == &selected_object && !bound, "selection retires the custom field before activation");
     Require(!stale && activations == 1, "selection rechecks the mod field binding");
@@ -367,6 +372,12 @@ void NavigationSearchCases()
     selected = nullptr;
     bound    = false;
     Require(!FocusSearchBox(), "a retired provider cannot focus its pooled field");
+    fields.RegisterDrawer([] { return drawer_open; }, search_focus::Request::Custom<owner, box>);
+    drawer_open = bound    = true;
+    screen_actions_section = SectionID::Shop_MainFactions;
+    Require(FocusSearchBox() && activations == 4, "the active drawer can own search on another shop tab");
+    drawer_open = bound = false;
+    selected            = nullptr;
   });
   std::cout << "Production inventory/officer/ship search visibility and replacement cases passed\n";
 }

@@ -1,11 +1,13 @@
 #include "features/bulk_menu.h"
 #include "features/features.h"
+#include "features/search_focus.h"
 #include "features/store_prompt.h"
 #include "file.h"
 #include "frame.h"
 #include "game/shop_choices.h"
 #include "local_files.h"
 
+#include <chrono>
 #include <fstream>
 #include <il2cpp/hook.h>
 #include <spdlog/fmt/chrono.h>
@@ -28,12 +30,13 @@ namespace
   };
 
   struct Ribbon {
-    Menu                 menu;
-    bool                 observed{};
-    SectionID            section{};
-    std::optional<State> shown;
-    il2cpp::GcHandle     header, canvas;
-    int                  layout_frames{};
+    Menu                                  menu;
+    bool                                  observed{};
+    SectionID                             section{};
+    std::optional<State>                  shown;
+    il2cpp::GcHandle                      header, canvas;
+    int                                   layout_frames{};
+    std::chrono::steady_clock::time_point next_tab_check{};
   };
   auto&                  ribbon = *new Ribbon;
   RefineSelectionHeader* Header()
@@ -200,18 +203,60 @@ namespace
 
   Label Describe(Bundle* item)
   {
-    Label label;
-    label.name = Clean(item->LocalizedName());
-    auto group = item->TryCall<"get_Category", Il2CppString*>();
-    if (group && group.value)
-      label.category = Clean(il2cpp::ToUtf8(group.value));
-    std::ranges::replace(label.category, '_', ' ');
-    if (label.category.empty())
-      label.category = "Other";
-    auto faction = item->TryCall<"get_FactionsID", int64_t>();
-    if (faction && faction.value > 0)
-      label.category += " #" + std::to_string(faction.value);
-    return label;
+    auto group   = item->TryCall<"get_Category", Il2CppString*()>();
+    auto faction = item->TryCall<"get_FactionsID", int64_t()>();
+    return {Clean(item->LocalizedName()),
+            CategoryKey(group && group.value ? Clean(il2cpp::ToUtf8(group.value)) : "", faction ? faction.value : 0)};
+  }
+
+  StoreTab CurrentTab(const State& state)
+  {
+    auto* context = state.context;
+    if (state.scope.key == Factions) {
+      auto selected = context->TryCall<"get_SelectedFactionData", il2cpp::Object*()>();
+      if (!selected || !selected.value)
+        return {};
+      auto id = selected.value->TryCall<"get_ID", int64_t()>();
+      if (!id || id.value <= 0)
+        return {};
+      auto category = CategoryKey("factions", id.value);
+      auto spec     = selected.value->TryCall<"get_Spec", il2cpp::Object*()>();
+      if (spec && spec.value) {
+        auto name = spec.value->TryCall<"get_Name", Il2CppString*()>();
+        if (name && name.value)
+          if (auto title = Clean(il2cpp::ToUtf8(name.value)); !title.empty())
+            return {category, title};
+      }
+      return {category, CategoryTitle(category)};
+    }
+    auto category = context->TryCall<"get_ShopCategory", Category()>();
+    if (!category)
+      return {};
+    auto name = Category::Class::TryCall<"EnumToKey", Il2CppString*(int32_t)>(category.value.value);
+    if (!name || !name.value)
+      return {};
+    auto key = NameKey(CategoryKey(Clean(il2cpp::ToUtf8(name.value)), 0));
+    if (!key.starts_with("refining "))
+      return {};
+    return {key, CategoryTitle(key)};
+  }
+
+  OfferFacts Facts(Bundle* item)
+  {
+    OfferFacts facts;
+    auto       type = item->TryCall<"get_BundleTypeString", Il2CppString*()>();
+    if (type && type.value)
+      facts.type = Clean(il2cpp::ToUtf8(type.value));
+    auto store = item->TryCall<"get_StoreBundleId", int64_t()>();
+    if (store && store.value > 0)
+      facts.store_id = store.value;
+    auto requirement = item->TryCall<"get_TierRequirement", il2cpp::Object*()>();
+    if (requirement && requirement.value) {
+      auto index = requirement.value->TryCall<"get_RequiredTierIndex", int64_t()>();
+      if (index && index.value >= 0)
+        facts.standing = index.value;
+    }
+    return facts;
   }
 
   // A selection can disappear while the native list is being rebuilt. Record
@@ -344,9 +389,11 @@ namespace
       auto eligible = item->TryCall<"get_IsEligibleForBulkSelection", bool>();
       if (!eligible)
         failed = true;
-      auto& offer       = catalog[key];
-      offer.label       = Describe(item);
-      offer.eligible    = eligible && eligible.value;
+      auto& offer    = catalog[key];
+      offer.label    = Describe(item);
+      offer.eligible = eligible && eligible.value;
+      if (offer.eligible || history.contains(key))
+        offer.facts = Facts(item);
       uint32_t quantity = state.live.contains(key) ? state.live.at(key) : backup.contains(key) ? backup.at(key) : 0;
       if (auto it = history.find(key); it != history.end()) {
         if (!quantity)
@@ -373,6 +420,19 @@ namespace
                  state.scope.key, state.live.size(), state.persisted.size(), catalog.size(), lists.available.size(),
                  lists.changes.size(), lists.unseen.size(), lists.repeated_names, lists.co_selected_names,
                  lists.unseen_name_matches, state.settled, complete);
+    const OfferGroups groups(lists);
+    std::string       types;
+    for (auto& [kind, count] : groups.types) {
+      if (types.size() > 160) {
+        types += " ...";
+        break;
+      }
+      types += fmt::format(" {}={}", kind.substr(0, 32), count);
+    }
+    spdlog::info("[BulkSelections] {} store_ids={} shared_ids={} co_selected_groups={} varying_standing={} "
+                 "standing_rules={} types={}",
+                 state.scope.key, groups.with_store_id, groups.shared, groups.simultaneous, groups.differing_standing,
+                 groups.standing_rules, types);
     bool stored     = previous && (!state.settled || WriteHistory(state.scope, *previous, history));
     report.can_copy = state.settled && stored;
     report.status   = !observing_edits ? "Edit diagnostics unavailable. Compare selections manually."
@@ -437,7 +497,8 @@ namespace
     auto            status = snap                                ? Receipt(*snap)
                              : fs::exists(Path(state.scope), ec) ? "Local copy incompatible or unreadable."
                                                                  : "No local copy for this account.";
-    auto message = fmt::format("{} current selections. {}\n\nSave replaces this store's backup. Restore adds missing "
+    auto message = fmt::format("{} selections across this store. {}\n\nSave replaces the whole store backup, even when "
+                               "filtered. Restore adds missing "
                                "IDs, skips confirmed removals and keeps current quantities. It never claims anything.",
                                state.live.size(), status);
     std::vector<ModDialogButton> buttons{{"cancel", "CANCEL"}};
@@ -447,7 +508,7 @@ namespace
       buttons.push_back({"restore", "RESTORE LOCAL COPY"});
     if (!observing_edits)
       message += "\nEdit tracking unavailable. Review your older selections before restoring.";
-    return store_prompt::Open(state.scope.key == Factions ? "Faction selections" : "Refinery selections", message,
+    return store_prompt::Open(state.scope.key == Factions ? "All Factions" : "Entire Refinery", message,
                               std::move(buttons), [state, snap, history](std::string_view action) -> std::string {
                                 try {
                                   auto now = Observe();
@@ -487,7 +548,7 @@ namespace
       return;
     }
 
-    const auto action = ribbon.menu.Open() ? ribbon.menu.Read() : Action::Open;
+    auto action = ribbon.menu.Open() ? ribbon.menu.Read() : Action::Open;
     if (action == Action::Close || store_prompt::Active() || ModSessionSuspended())
       return Close();
     auto* owner = ribbon.canvas.Get<CanvasController>();
@@ -495,6 +556,14 @@ namespace
         || (ribbon.shown && CurrentContext(header) != ribbon.shown->context)) {
       spdlog::debug("[BulkSelections] Closing list after store changed");
       return Close();
+    }
+    // Only recheck the tab key while the drawer is open. Reuse the same
+    // store-wide comparison while paging, typing or switching tabs.
+    const auto now = std::chrono::steady_clock::now();
+    if (ribbon.shown && (now >= ribbon.next_tab_check || action == Action::Current)) {
+      ribbon.next_tab_check = now + std::chrono::milliseconds(200);
+      if (ribbon.menu.SelectTab(CurrentTab(*ribbon.shown)) && action == Action::None)
+        action = Action::TabChanged;
     }
     if (action == Action::None)
       return;
@@ -509,14 +578,23 @@ namespace
       spdlog::info("[BulkSelections] {} claim list", action == Action::Open ? "Opening" : "Refreshing");
       try {
         ribbon.shown = Observe(true);
-        if (ribbon.shown)
-          ribbon.menu.Set(Review(*ribbon.shown));
-        else {
+        if (ribbon.shown) {
+          auto tab    = CurrentTab(*ribbon.shown);
+          auto report = Review(*ribbon.shown);
+          spdlog::info("[BulkSelections] tab={} in_tab={}", tab.category.empty() ? "unknown" : tab.category,
+                       std::ranges::count_if(report.lists.available,
+                                             [&](auto& row) { return NameKey(row.label.category) == tab.category; }));
+          ribbon.menu.SelectTab(std::move(tab));
+          ribbon.menu.Set(std::move(report));
+          ribbon.next_tab_check = now + std::chrono::milliseconds(200);
+        } else {
+          ribbon.menu.SelectTab({});
           spdlog::info("[BulkSelections] Waiting for the store and account");
           ribbon.menu.Set({{}, "Waiting for the store and account. Reopen the store or refresh.", "Bulk Claim", false});
         }
       } catch (...) {
         ribbon.shown.reset();
+        ribbon.menu.SelectTab({});
         spdlog::warn("[BulkSelections] Could not compare store selections");
         ribbon.menu.Set({{}, "Could not compare selections. Reopen the store or refresh.", "Bulk Claim", false});
       }
@@ -616,6 +694,9 @@ namespace
     }
   }
 
+  unity::TMP_InputField* ClaimField()
+  { return ribbon.menu.Search(); }
+
   bool Install()
   {
     il2cpp::HookSet hooks("BulkSelections");
@@ -623,7 +704,10 @@ namespace
                     Refresh);
     IL2CPP_STAGE_AT(
         hooks, il2cpp::CheckedEntry(RefineSelectionHeader::Class::Method<void()>("OnAboutToReleaseContext")), Unbind);
-    return hooks.Commit();
+    if (!hooks.Commit())
+      return false;
+    search_focus::Fields().RegisterDrawer(BulkClaimMenuOpen, search_focus::Request::Custom<Header, ClaimField>);
+    return true;
   }
 
   bool InstallDiagnostics()

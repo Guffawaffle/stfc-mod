@@ -82,16 +82,21 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ## Rewards and interface
 
-- Open **Claim List** in the title bar of the Refinery or Faction Store. **In store** groups loaded offers by
-  category across that store.
-  **Changes** shows missing selections, quantities that differ from your backup and selections that came back after
+- Open **Claim List** in the title bar of the Refinery or Faction Store. **Selected** shows your picks for the
+  **Current** category or faction. Choose **All** for the whole store. If the game hasn't identified the tab yet,
+  the list opens on **All**. **In store** includes loaded offers you haven't selected.
+- Search by offer name, category, bundle type or bundle ID. The search field belongs to the list and leaves the store
+  grid alone. **Clear** removes the query. **Details** shows IDs, offer type and the faction standing index when known.
+  Several offers with the same name can be selected at once.
+- **Changes** shows missing selections, quantities that differ from your backup and selections that came back after
   you removed them. **Tracked but not seen** lists previously selected IDs that the game hasn't loaded. Visit the
-  relevant categories and choose **Refresh**. Several IDs with the same name can be selected
-  at once. The list marks a matching ID that is already selected.
-- Finish editing and choose **Claim List → Backup & restore**. **Save local copy** replaces the backup for this
-  account, profile and store. **Restore local copy** adds missing eligible IDs and keeps current quantities.
-  It skips unavailable items and removals recorded during confirmation. It never claims anything. After a client
-  update the old copy is for comparison only. Review your choices before saving a new copy.
+  relevant categories and choose **Refresh**. Choose **All** and clear search to include every tracked category.
+- Finish editing and choose **Claim List → Backup & restore**. Both actions cover the **whole store** for this
+  account and profile, even when the list is filtered. **Save local copy** replaces the backup. **Restore local copy**
+  adds missing eligible IDs and keeps current quantities. It skips unavailable items and removals recorded during
+  confirmation. It never claims anything. After a client update the old copy is for comparison only. Review your
+  choices before saving a new copy.
+
 - In **Mod Settings → Claims & Confirmations → Bulk Claim backups**, clear history or a backup separately.
   Clearing history forgets confirmed removals. Currently selected and backed-up IDs can be listed again.
   These files live in `bulk-copies` beside the settings file. Clearing them leaves the game's selections alone.

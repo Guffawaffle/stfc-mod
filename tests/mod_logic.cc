@@ -2,6 +2,7 @@
 #include "config.h"
 #include "features/bookmark_privacy.h"
 #include "features/bulk_history.h"
+#include "features/bulk_view.h"
 #include "features/card_details.h"
 #include "features/chat_startup.h"
 #include "features/diplomacy_text.h"
@@ -2396,8 +2397,57 @@ static void BulkSelectionHistory()
   Check(!h.at(2).removed && h.at(2).last == 2, "explicit reselection supersedes a previous exclusion");
 }
 
+static void ClaimFilters()
+{
+  using namespace bulk_copy;
+  const std::string fed = CategoryKey("factions", 11), other = CategoryKey("factions", 112);
+  const Catalog     offers{
+      {101, {{"K't'inga shards", fed}, "", true, {"loot", 55, 2}}},
+      {102, {{"K't'inga shards", other}, "", true, {"loot", 55, 3}}},
+      {103, {{"K't'inga shards", fed}, "", true, {"loot", 66, 1}}},
+      {104, {{"Other", fed}, "", true}},
+  };
+  History       history;
+  const Choices saved{{101, 1}, {102, 3}, {105, 1}, {106, 1}};
+  const Choices live{{101, 1}, {102, 3}};
+  Remember(history, saved);
+  history[105].label = {"Old shards", fed};
+  history[106].label = {"Old shards", other};
+  Compare(history, live, {}, Change::First);
+  auto          lists = Inspect(history, offers, live, saved, live, true, true);
+  ClaimFilter   filter{{fed, "Federation"}};
+  VisibleClaims here(lists, filter);
+  Check(here.available.size() == 3 && here.selected.size() == 1 && here.selected.front()->id == 101
+            && here.changes.size() == 1 && here.unseen.size() == 1 && here.unseen.front()->id == 105,
+        "current faction filters all views by exact ID including previously seen history");
+  filter.query = "fed kTINGa LOOT 103";
+  VisibleClaims search(lists, filter);
+  Check(search.available.size() == 1 && search.available.front()->id == 103 && search.selected.empty()
+            && search.changes.empty(),
+        "claim search matches multiple terms across name, category, type and ID");
+  filter.query.clear();
+  filter.tab = {other, "Romulan"};
+  Check(VisibleClaims(lists, filter).selected.front()->id == 102, "category changes re-filter the cached comparison");
+  filter.all = true;
+  VisibleClaims all(lists, filter);
+  Check(all.selected.size() == 2 && all.available.size() == 4 && all.changes.size() == 2 && all.unseen.size() == 2,
+        "all restores the full store including hidden changes");
+  filter = {};
+  Check(!filter.Current() && VisibleClaims(lists, filter).selected.size() == 2, "missing tab falls back to all");
+  filter.tab = {CategoryKey("refining_ship_parts", 0), "Ship Parts"};
+  ClaimRow parts{1, {"Parts", "Refining Ship Parts"}};
+  Check(filter.Matches(parts) && !filter.Matches(lists.available.front())
+            && CategoryTitle(filter.tab.category) == "Ship Parts",
+        "refinery category ignores case and converts game underscores consistently with history");
+  OfferGroups groups(lists);
+  Check(groups.with_store_id == 3 && groups.shared == 1 && groups.simultaneous == 1 && groups.differing_standing == 1
+            && groups.standing_rules == 3 && groups.types.at("loot") == 3 && lists.changes.size() == 2,
+        "shared store IDs and different standing gates do not combine separate live selections");
+}
+
 static void StoreAndHavenInputs()
 {
+
   using namespace store_input;
   const auto wide_list = ClaimList(3440, 1440);
   const auto compact   = ClaimList(1280, 720);
@@ -2406,7 +2456,8 @@ static void StoreAndHavenInputs()
   Check(compact && compact->center + compact->button_width / 2 <= 1280 - 684 && compact->rows == 6 && compact->left >= 8
             && compact->left + ClaimLayout::panel_width <= 1272,
         "compact claim list leaves the counters clear and fits the available height");
-  Check(!ClaimList(680, 900) && !ClaimList(1100, 300) && ClaimList(690, 316)->rows == 1,
+  Check(!ClaimList(680, 900) && !ClaimList(1100, 300) && ClaimList(690, 366)->rows == 1
+            && ClaimList(1280, 720, true)->rows == 5,
         "a complete row and the paging controls must fit");
   int  actions = 0, moves = 0, index = 1;
   auto move = [&](int d) {
@@ -2482,6 +2533,7 @@ int main()
   RecycledCardDetails();
   BulkSelectionCopy();
   BulkSelectionHistory();
+  ClaimFilters();
   HookActivity();
   OfficerPreviewGestures();
   OfficerPreviewControlsSettings();

@@ -129,6 +129,14 @@ public:
   template <auto Owner, auto Field> void RegisterCustom(std::initializer_list<SectionID> sections = {})
   { Register<Request::Custom<Owner, Field>>(sections); }
 
+  // An open drawer owns search even when its field is being replaced. The
+  // underlying store must never receive a query meant for the drawer.
+  void RegisterDrawer(bool (*open)(), Provider provider)
+  {
+    drawer_open_ = open;
+    drawer_      = provider;
+  }
+
   bool Focus() const
   {
     if (ModSessionSuspended())
@@ -136,6 +144,11 @@ public:
     const auto section = Hub::CurrentSection();
     if (!Settled(section))
       return false;
+    if (drawer_open_ && drawer_open_()) {
+      Request request(section);
+      drawer_(request);
+      return request.Apply();
+    }
     if (auto it = routes_.find(section); it != routes_.end())
       return it->second && it->second(section);
     Request request(section);
@@ -145,6 +158,8 @@ public:
   }
 
 private:
+  bool (*drawer_open_)()               = nullptr;
+  Provider                     drawer_ = nullptr;
   std::map<SectionID, Handler> routes_;
   std::vector<Provider>        providers_;
 };

@@ -179,10 +179,16 @@ inline void Compare(History& rows, const Choices& live, const Choices& before, C
   }
 }
 
+struct OfferFacts {
+  std::string            type;
+  int64_t                store_id{};
+  std::optional<int64_t> standing;
+};
 struct Offer {
   Label       label;
   std::string reason;
   bool        eligible{};
+  OfferFacts  facts{};
 };
 using Catalog = std::map<int64_t, Offer>;
 
@@ -190,7 +196,9 @@ struct ClaimRow {
   int64_t     id;
   Label       label;
   std::string state, detail;
-  bool        changed{};
+  size_t      name_note_size{};
+  bool        changed{}, selected{};
+  OfferFacts  facts{};
 };
 struct Comparison {
   std::vector<ClaimRow> available, unseen, changes;
@@ -260,7 +268,8 @@ inline Comparison Inspect(const History& history, const Catalog& catalog, const 
       reason("Offer present, cause unknown");
     if (!selected && !excluded && saved == backup.end() && old)
       reason("No backup");
-    const auto& name = old && !old->label.name.empty() ? old->label.name : label.name;
+    const auto  original_length = detail.size();
+    const auto& name            = old && !old->label.name.empty() ? old->label.name : label.name;
     if (!name.empty()) {
       auto found = names.find(NameKey(name));
       if (found != names.end()) {
@@ -279,7 +288,9 @@ inline Comparison Inspect(const History& history, const Catalog& catalog, const 
         }
       }
     }
-    ClaimRow row{id, label, std::move(state), std::move(detail), changed};
+    auto     note_size = detail.size() - original_length;
+    ClaimRow row{id,        label,   std::move(state), std::move(detail),
+                 note_size, changed, selected,         offer ? offer->facts : OfferFacts{}};
     if (changed)
       result.changes.push_back(row);
     (offer ? result.available : result.unseen).push_back(std::move(row));

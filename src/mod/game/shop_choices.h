@@ -9,6 +9,7 @@ namespace shop_choices
 // ShopCategory wraps one int. ShopCategoryMask is eight bytes and is a
 // different overload of GetBundlesFromCache.
 struct Category {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.Prime.Shop", "ShopCategory">;
   int32_t value;
 };
 using Strings = il2cpp::List<Il2CppString*>;
