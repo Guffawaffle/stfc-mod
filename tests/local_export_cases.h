@@ -146,6 +146,23 @@ void LocalExports()
   const auto           copy = LocalAccount::Capture(store, details, {}, {});
   Check(copy && !LocalAccount::Capture(store, details, copy->versions, details), "unchanged snapshot coalesces");
   const auto now = ExportTimestamp();
+  {
+    // The manager can populate Emerald Chain after login without another Publish.
+    auto login    = details;
+    login.emerald = 0;
+    Check(login.RecheckAfter(false, false) == std::chrono::seconds(2)
+              && !LocalAccount::Capture(store, login, copy->versions, login),
+          "recheck a provisional zero without rewriting unchanged data");
+    const auto late = LocalAccount::Capture(store, details, copy->versions, login);
+    Check(late && late->rows.size() == 1 && late->rows.contains(Stream::kEmerald),
+          "a manager-only tier change updates just loyalty");
+    json result;
+    late->UpdateDocument(result, now, now);
+    Check(result["loyalty"][0]["emerald_chain"] == 3
+              && details.RecheckAfter(false, false) == std::chrono::seconds(30)
+              && !LocalAccount::Capture(store, details, late->versions, details),
+          "continue occasional tier checks after recovery without duplicate writes");
+  }
   json       account;
   copy->UpdateDocument(account, now, now);
   auto saved = account;

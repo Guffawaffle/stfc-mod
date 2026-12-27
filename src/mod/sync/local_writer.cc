@@ -121,7 +121,7 @@ void FollowLocalExport(const Config::Sync::Local& options)
   static Clock::time_point   retry   = Clock::time_point::max();
   const bool                 enabled = options.account || options.battlelogs;
   auto&                      state   = State();
-  // Coalesce bursts at the existing cadence. With no changes there is no game lookup or record lock.
+  // Coalesce bursts. Check tiers and unresolved skills even when no new records arrive.
   if (options == applied && (!enabled || (!state.local_pending.load() && retry == Clock::time_point::max())))
     return;
   const auto now = Clock::now();
@@ -182,10 +182,12 @@ void FollowLocalExport(const Config::Sync::Local& options)
         if (details.emerald)
           local->details.emerald = details.emerald;
         local->details.skill_owners.merge(details.skill_owners);
-        local->account_dirty |= changed;
-        if (!details.syndicate || !details.emerald
-            || std::ranges::any_of(missing, [&](auto id) { return !local->details.skill_owners.contains(id); }))
-          retry = changed ? next : now + std::chrono::seconds(30);
+        const bool unresolved = std::ranges::any_of(
+            missing, [&](auto id) { return !local->details.skill_owners.contains(id); });
+        retry = now + details.RecheckAfter(changed, unresolved);
+        if (!changed)
+          return;
+        local->account_dirty = true;
       }
     }
     static const bool started = [] {

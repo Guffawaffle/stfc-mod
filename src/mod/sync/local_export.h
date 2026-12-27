@@ -9,6 +9,14 @@ struct AccountDetails {
   std::optional<int32_t>     syndicate, emerald;
   std::map<int64_t, int64_t> skill_owners; // selectable slot spec -> officer
   bool                       operator==(const AccountDetails&) const = default;
+
+  // The loyalty manager can change independently of Sync. Zero can be provisional during login.
+  std::chrono::seconds RecheckAfter(bool changed, bool missing_skills) const
+  {
+    if (syndicate == 0 || emerald == 0 || (changed && (!syndicate || !emerald || missing_skills)))
+      return std::chrono::seconds(2);
+    return std::chrono::seconds(30);
+  }
 };
 
 struct LocalAccount {
