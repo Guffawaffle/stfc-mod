@@ -1,0 +1,274 @@
+#pragma once
+
+#include "background_task.h"
+#include "features/bulk_economy.h"
+#include "features/bulk_history.h"
+#include "file.h"
+#include "local_files.h"
+#include <atomic>
+#include <chrono>
+#include <deque>
+#include <fstream>
+#include <mutex>
+#include <spdlog/spdlog.h>
+
+namespace bulk_copy::trace
+{
+using economy::Json;
+namespace fs           = std::filesystem;
+constexpr size_t Limit = 16 * 1024 * 1024;
+inline fs::path  ScienceTracePath(std::string_view group, const std::string& name)
+{ return File::Path(File::Config()).parent_path() / "science" / group / name; }
+inline fs::path Path(const Scope& scope, std::string_view suffix)
+{ return ScienceTracePath("claims", scope.owner + "-" + scope.key + "." + std::string(suffix)); }
+inline int64_t Time()
+{
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+struct Findings {
+  std::map<int64_t, std::string> lines;
+  std::atomic<bool>              ready{};
+};
+using Result = std::shared_ptr<Findings>;
+
+// Paths and all observations are copied on the game thread. Neither the worker
+// nor its output queue may own managed handles or call into the game.
+struct Job {
+  fs::path path;
+  Json     data;
+  Result   result;
+};
+inline std::string Bytes(const Json& doc)
+{ return doc.dump(-1, ' ', false, Json::error_handler_t::replace); }
+
+inline bool Append(const fs::path& path, const Json& data)
+{
+  auto bytes = Bytes(data);
+  if (bytes.size() >= Limit)
+    return false;
+  std::error_code ec;
+  if (fs::exists(path, ec) && fs::file_size(path, ec) + bytes.size() + 1 > Limit) {
+    auto old = path;
+    old.replace_extension(".1.jsonl");
+    fs::remove(old, ec);
+    if (ec)
+      return false;
+    fs::rename(path, old, ec);
+    if (ec)
+      return false;
+  }
+  std::ofstream out(path, std::ios::binary | std::ios::app);
+  out << bytes << '\n';
+  return bool(out.flush());
+}
+
+inline Json Previous(const fs::path& path)
+{
+  std::error_code ec;
+  if (!fs::exists(path, ec) || fs::file_size(path, ec) > Limit || ec)
+    return {};
+  std::ifstream in(path, std::ios::binary);
+  if (!in)
+    return {};
+  return Json::parse(in, nullptr, false);
+}
+
+inline void Annotate(Findings& result, int64_t id, const Json& details, uint32_t qty, const Json* before,
+                     int64_t candidate = 0)
+{
+  if (!qty)
+    return;
+  auto        quote = economy::ReadQuote(details, qty);
+  std::string text;
+  if (!quote)
+    text = "Efficiency unavailable";
+  else if (!before)
+    text = fmt::format("Cost {} for x{}  ·  Baseline", quote->cost, qty);
+  else {
+    const auto old    = economy::ReadQuote(*before, qty);
+    auto       change = old ? economy::Efficiency(*old, *quote) : std::nullopt;
+    if (change)
+      text = fmt::format("x{}  ·  Efficiency {:+.1f}%", qty, std::abs(*change) < .05 ? 0. : *change);
+    else
+      text = "Efficiency not comparable";
+  }
+  if (candidate)
+    text = fmt::format("Possible #{}  ·  {}", candidate, text);
+  result.lines[id] = std::move(text);
+}
+
+// Build one change set per observation and retain the last distinct terms
+// across identical reads. No trace ever participates in a restore decision.
+inline Json Compare(Json& doc, Json& prior, Findings& findings)
+{
+  auto&      offers = doc.at("offers");
+  auto&      loaded = doc.at("loaded");
+  const bool valid  = prior.is_object() && prior["store"] == doc.at("store")
+                      && (prior["version"] == 1 || prior["version"] == 2) && prior["offers"].is_object();
+  if (!valid)
+    prior = Json{{"offers", Json::object()}};
+  auto& old  = prior["offers"];
+  Json  diff = {{"at_ms", doc.at("at_ms")},  {"client", doc.at("client")}, {"complete", doc.at("complete")},
+                {"changed", Json::object()}, {"added", Json::array()},     {"absent", Json::array()}};
+  if (prior.contains("progress") && prior["progress"] != doc.at("progress"))
+    diff["previous_progress"] = prior["progress"];
+  if (!prior.contains("progress") || prior["progress"] != doc.at("progress"))
+    diff["progress"] = doc.at("progress");
+  using Key   = std::pair<std::string, std::string>;
+  auto family = [](const Json& row) -> Key {
+    return {row.value("category", ""), economy::Family(row.value("name", ""))};
+  };
+  std::map<Key, std::vector<std::string>> current;
+  std::map<Key, size_t>                   earlier;
+  for (auto& [id, row] : loaded.items())
+    if (row.value("bulk_eligible", Json(nullptr)) == true)
+      current[family(row)].push_back(id);
+  for (auto& [id, row] : old.items())
+    if (row.is_object() && row.value("bulk_eligible", Json(nullptr)) == true && !row.value("absent", false))
+      ++earlier[family(row)];
+  for (auto& [id, row] : offers.items()) {
+    int64_t bid{};
+    if (!Number(id, bid) || !row.contains("details"))
+      continue;
+    auto&       terms  = row["details"];
+    const auto  qty    = row.value("selected", 0u);
+    const Json* before = nullptr;
+    auto        it     = old.find(id);
+    if (it == old.end() || !it->is_object() || !it->contains("details"))
+      diff["added"].push_back(id);
+    else {
+      auto then = economy::Terms(*it);
+      auto now  = economy::Terms(row);
+      if (then != now)
+        diff["changed"][id] = {{"before", then}, {"after", now}};
+      if (then.at("details") != now.at("details"))
+        row["previous_details"] = it->at("details");
+      else if (it->contains("previous_details"))
+        row["previous_details"] = it->at("previous_details");
+      if (row.contains("previous_details"))
+        before = &row.at("previous_details");
+    }
+    if (qty)
+      Annotate(findings, bid, terms, qty, before);
+  }
+  // A missing row needs its own exact historical terms. The single current
+  // candidate is still a hypothesis, even with a matching category and name.
+  for (auto& [id, meta] : doc.at("tracked").items()) {
+    if (loaded.contains(id) || !old.contains(id) || !old[id].is_object())
+      continue;
+    auto& row = old[id];
+    if (!row.value("absent", false))
+      diff["absent"].push_back(id);
+    row["absent"]   = true;
+    auto        key = family(row);
+    const auto& ids = current[key];
+    int64_t     bid{}, other{};
+    if (!key.second.empty() && ids.size() == 1 && earlier[key] <= 1 && !old.contains(ids.front()) && Number(id, bid)
+        && Number(ids.front(), other) && offers.contains(ids.front()) && row.contains("details")
+        && offers[ids.front()].contains("details") && !meta.value("removed", false)) {
+      auto& candidate = offers[ids.front()];
+      if (!candidate.value("selected", 0u))
+        Annotate(findings, bid, candidate.at("details"), meta.at("quantity").get<uint32_t>(), &row.at("details"),
+                 other);
+    }
+    offers[id] = std::move(row);
+  }
+  return diff;
+}
+
+inline bool Write(Job& job)
+{
+  std::error_code ec;
+  fs::create_directories(job.path.parent_path(), ec);
+  if (ec)
+    return false;
+  if (!job.result)
+    return Append(job.path, job.data);
+  auto path = [&](std::string_view suffix) {
+    auto p = job.path;
+    p.replace_extension();
+    p.replace_extension(suffix);
+    return p;
+  };
+  auto&      doc   = job.data;
+  auto       prior = Previous(job.path);
+  auto       diff  = Compare(doc, prior, *job.result);
+  const auto bytes = Bytes(doc);
+  if (bytes.size() > Limit)
+    return false;
+  std::string error;
+  if (!diff["changed"].empty() || !diff["added"].empty() || !diff["absent"].empty() || diff.contains("progress")) {
+    // Include every newly observed version on disk even if the offer disappears next time.
+    Json initial = Json::object();
+    for (auto& id : diff.at("added"))
+      initial[id.get<std::string>()] = economy::Terms(doc.at("offers").at(id.get<std::string>()));
+    diff["first_seen"] = std::move(initial);
+    if (!Append(path("versions.jsonl"), diff))
+      return false;
+  }
+  if (!data_sync::ReplaceFileContents(job.path, bytes, error))
+    return false;
+  if (!doc.at("matches").empty() && !data_sync::ReplaceFileContents(path("matches.json"), bytes, error))
+    return false;
+  spdlog::info("[BulkSelections] {} detailed={} added={} changed={} missing={} progress_changed={}",
+               doc.at("store").get<std::string>(), doc.at("captured").get<size_t>(), diff["added"].size(),
+               diff["changed"].size(), diff["absent"].size(), diff.contains("previous_progress"));
+  return true;
+}
+
+struct Queue {
+  std::mutex      lock;
+  std::deque<Job> pending;
+  bool            active{};
+};
+inline void Drain(Queue& q)
+{
+  for (;;) {
+    Job job;
+    {
+      std::lock_guard guard(q.lock);
+      if (q.pending.empty()) {
+        q.active = false;
+        return;
+      }
+      job = std::move(q.pending.front());
+      q.pending.pop_front();
+    }
+    try {
+      if (Write(job)) {
+        if (job.result)
+          job.result->ready.store(true, std::memory_order_release);
+        continue;
+      }
+    } catch (...) {
+    }
+    spdlog::warn("[BulkSelections] Could not write local diagnostics");
+  }
+}
+
+inline void Submit(Job job)
+{
+  static auto&    q = *new Queue;
+  std::lock_guard guard(q.lock);
+  if (q.pending.size() >= 128
+      || (job.result && std::ranges::count_if(q.pending, [](auto& j) { return bool(j.result); }) >= 3)) {
+    spdlog::warn("[BulkSelections] Local diagnostics queue full");
+    return;
+  }
+  q.pending.emplace_back(std::move(job));
+  if (!q.active) {
+    auto task = mod_tasks::RunBackground([] { Drain(q); });
+    q.active  = true;
+  }
+}
+inline void Event(const Scope& scope, Json doc)
+{
+  if (!scope.Valid())
+    return;
+  doc["at_ms"]  = Time();
+  doc["client"] = scope.client;
+  Submit({Path(scope, "events.jsonl"), std::move(doc), {}});
+}
+} // namespace bulk_copy::trace

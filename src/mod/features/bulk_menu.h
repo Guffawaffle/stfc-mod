@@ -9,10 +9,11 @@
 namespace bulk_copy
 {
 struct Report {
-  Comparison  lists;
-  std::string status, title;
-  bool        can_copy{};
-  bool        waiting{};
+  Comparison                     lists;
+  std::string                    status, title;
+  bool                           can_copy{};
+  bool                           waiting{};
+  std::map<int64_t, std::string> efficiency;
 };
 
 enum class Action {
@@ -105,12 +106,16 @@ class Menu : public DropdownMenu
       return false;
     if (details_) {
       auto line = fmt::format("ID {}", row.id);
-      if (row.facts.store_id > 0)
-        line += fmt::format("   ·   Store ID {}", row.facts.store_id);
-      if (!row.facts.type.empty())
-        line += "   ·   " + row.facts.type;
-      if (row.facts.standing)
-        line += fmt::format("   ·   Standing index {}", *row.facts.standing);
+      if (auto found = report_.efficiency.find(row.id); found != report_.efficiency.end())
+        line += "   ·   " + found->second;
+      else {
+        if (row.facts.store_id > 0)
+          line += fmt::format("   ·   Store ID {}", row.facts.store_id);
+        if (!row.facts.type.empty())
+          line += "   ·   " + row.facts.type;
+        if (row.facts.standing)
+          line += fmt::format("   ·   Standing index {}", *row.facts.standing);
+      }
       if (!Text(rect, line, 10, 56, 634, 25, 16, Align::Left, edge))
         return false;
     }
@@ -227,6 +232,11 @@ public:
 
   void Set(Report report)
   { report_ = std::move(report); }
+  bool SetEfficiency(std::map<int64_t, std::string> lines)
+  {
+    report_.efficiency = std::move(lines);
+    return details_ && !report_.efficiency.empty();
+  }
   void Error(std::string text)
   { report_.status = std::move(text); }
 

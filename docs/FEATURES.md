@@ -90,9 +90,14 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 - Search by offer name, category, bundle type or bundle ID. The search field belongs to the list and leaves the store
   grid alone. **Clear** removes the query. **Details** shows IDs, offer type and the faction standing index when known.
   Several offers with the same name can be selected at once.
-- For local troubleshooting, opening or refreshing the list records offer IDs, prices, advertised rewards and
-  eligibility in `science/claims` beside your settings. The latest observation and last same-name comparison
-  are separate files for each store and account. Keep them private. Matching names never authorize a replacement.
+- **Details** compares reward per unit spent at the selected quantity when a previous price and guaranteed
+  reward are known. A positive percentage means more reward per unit spent. Mixed rewards, random drops and
+  changes of currency do not get a percentage. A possible replacement is a suggestion only.
+- Visiting the store or refreshing **Claim List** samples loaded bulk offers, including unselected offers.
+  For troubleshooting, `science/claims` beside your settings keeps the latest catalog and bounded logs of
+  offer changes, Ops, ship tiers, faction standings, research levels, selection events and available claim
+  receipts. These private files are separate for each store and account. A request cost is a quote. Some
+  claims have no itemized receipt. The diagnostics never select an offer or make a purchase.
 - **Changes** shows missing selections, quantities that differ from your backup and selections that came back after
   you removed them. **Tracked but not seen** lists previously selected IDs that the game hasn't loaded. Visit the
   relevant categories and choose **Refresh**. Choose **All** and clear search to include every tracked category.

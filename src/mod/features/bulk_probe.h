@@ -1,5 +1,6 @@
 #pragma once
 #include "features/bulk_history.h"
+#include "game/reward_upgrade_progress.h"
 #include "game/shop_choices.h"
 #include <nlohmann/json.hpp>
 
@@ -89,6 +90,19 @@ inline Json Items(Object* list)
   });
 }
 
+inline Json Content(Object* content)
+{
+  return {{"static", Child<"get_Static">(content, Items)},
+          {"multiplied", Child<"get_Multiplied">(content, Items)},
+          {"dynamic", List<"get_Dynamic">(content, Items)},
+          {"showcase", Child<"get_Showcase">(content, Items)},
+          {"gifts", Child<"get_Gifts">(content, Items)},
+          {"inviter", Child<"get_Inviter">(content, Items)},
+          {"choices", List<"get_Customized">(content, [](Object* choice) -> Json {
+             return {{"set", Value<"get_SetIdx", uint32_t>(choice)}, {"items", Child<"get_Contents">(choice, Items)}};
+           })}};
+}
+
 inline Json Details(Bundle* item)
 {
   return {{"prices", List<"get_Cost">(item,
@@ -103,17 +117,108 @@ inline Json Details(Bundle* item)
                                           return {{"type", Value<"get_RequirementType", Il2CppString*>(requirement)},
                                                   {"met", Value<"get_IsMet", bool>(requirement)}};
                                         })},
-          {"rewards", Child<"get_Content">(item, [](Object* content) -> Json {
-             return {{"static", Child<"get_Static">(content, Items)},
-                     {"multiplied", Child<"get_Multiplied">(content, Items)},
-                     {"dynamic", List<"get_Dynamic">(content, Items)},
-                     {"showcase", Child<"get_Showcase">(content, Items)},
-                     {"gifts", Child<"get_Gifts">(content, Items)},
-                     {"inviter", Child<"get_Inviter">(content, Items)},
-                     {"choices", List<"get_Customized">(content, [](Object* choice) -> Json {
-                        return {{"set", Value<"get_SetIdx", uint32_t>(choice)},
-                                {"items", Child<"get_Contents">(choice, Items)}};
-                      })}};
-           })}};
+          {"rewards", Child<"get_Content">(item, Content)}};
 }
+
+// Read primitive-key dictionaries using their own key collection. A null
+// result is unavailable, distinct from a successfully observed empty set.
+template <typename T> Json Quantities(Object* dictionary)
+{
+  if (!dictionary)
+    return nullptr;
+  auto keys = dictionary->TryCall<"get_Keys", Object*()>();
+  auto root = il2cpp::GcHandle::Strong(keys ? keys.value : nullptr);
+  if (!root)
+    return nullptr;
+  auto count = keys.value->TryCall<"get_Count", int32_t()>();
+  if (!count || count.value < 0 || count.value > 16384)
+    return nullptr;
+  Json result = Json::object();
+  if (!count.value)
+    return result;
+  auto* type = il2cpp::PrimitiveClass<int64_t>();
+  auto* ids  = type ? il2cpp::Array<int64_t>::New(type, count.value) : nullptr;
+  auto  keep = il2cpp::GcHandle::Strong(ids);
+  if (!keep || !keys.value->TryCall<"CopyTo", void(il2cpp::Array<int64_t>*, int32_t)>(ids, 0))
+    return nullptr;
+  for (auto id : *ids) {
+    T    amount{};
+    auto ok = dictionary->TryCall<"TryGetValue", bool(int64_t, T&)>(id, amount);
+    if (!ok || !ok.value)
+      return nullptr;
+    result[std::to_string(id)] = amount;
+  }
+  return result;
+}
+
+struct Research : Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Services", "ResearchService">;
+};
+struct FactionsManager : MonoSingleton<FactionsManager> {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Factions", "FactionsManager">;
+};
+
+inline Json Progress()
+{
+  Json out     = {{"ops", nullptr}, {"ships", nullptr}, {"factions", nullptr}, {"research", nullptr}};
+  auto profile = UserProfileManager::TryInstance();
+  if (profile && profile.value) {
+    auto user = profile.value->TryLocalUserProfile();
+    if (user && user.value)
+      out["ops"] = Value<"get_Level", int32_t>(user.value);
+  }
+  auto* fleets = FleetsManager::Existing();
+  if (fleets && fleets->HasFleetService()) {
+    auto ships = fleets->TryCall<"GetAllPlayerShips", Object*()>();
+    auto keep  = il2cpp::GcHandle::Strong(ships ? ships.value : nullptr);
+    if (keep) {
+      auto count = ships.value->TryCall<"get_Count", int32_t()>();
+      if (count && count.value >= 0 && count.value <= 4096) {
+        std::map<int64_t, std::vector<int32_t>> tiers;
+        bool                                    ok = true;
+        for (int32_t i = 0; i < count.value; ++i) {
+          auto ship = ships.value->TryCall<"get_Item", Object*(int32_t)>(i);
+          if (!ship || !ship.value) {
+            ok = false;
+            break;
+          }
+          auto hull = ship.value->TryCall<"get_HullId", int64_t()>();
+          auto tier = ship.value->TryCall<"get_Tier", int32_t()>();
+          if (!hull || !tier) {
+            ok = false;
+            break;
+          }
+          tiers[hull.value].push_back(tier.value);
+        }
+        if (ok) {
+          out["ships"] = Json::object();
+          for (auto& [id, values] : tiers) {
+            std::ranges::sort(values);
+            out["ships"][std::to_string(id)] = values;
+          }
+        }
+      }
+    }
+  }
+  if (auto* manager = FactionsManager::Existing()) {
+    out["factions"] = List<"get_PrimaryFactionsData">(manager, [](Object* faction) -> Json {
+      return {{"id", Value<"get_ID", int64_t>(faction)},
+              {"tier", Value<"get_CurrentTierIndex", int32_t>(faction)},
+              {"points", Child<"get_Points">(
+                             faction, [](Object* points) -> Json { return Value<"get_Amount", int64_t>(points); })}};
+    });
+  }
+  alliance_store_game::Roots roots;
+  auto*                      research = reward_upgrade_progress::ExistingService<Research>(roots);
+  if (research && Research::Class::HasField<"_dataContainer", Object*>()) {
+    auto* data = roots.Keep(research->Field<"_dataContainer", Object*>());
+    if (data) {
+      auto levels = data->TryCall<"get_ResearchProjectStates", Object*()>();
+      if (levels && levels.value)
+        out["research"] = Quantities<int32_t>(levels.value);
+    }
+  }
+  return out;
+}
+
 } // namespace bulk_copy::probe

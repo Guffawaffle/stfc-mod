@@ -2,6 +2,7 @@
 #include "config.h"
 #include "features/bookmark_privacy.h"
 #include "features/bulk_history.h"
+#include "features/bulk_trace.h"
 #include "features/bulk_view.h"
 #include "features/card_details.h"
 #include "features/chat_startup.h"
@@ -2480,6 +2481,83 @@ static void ClaimFilters()
   Check(!retry.Due(now + 1h), "successful reads stop retries");
 }
 
+static void ClaimEconomy()
+{
+  using namespace bulk_copy;
+  using economy::Json;
+  auto details = Json::parse(R"({
+    "prices":[{"quantity":1,"cost":[{"type":"resource","id":"ore","amount64":110}]},
+              {"quantity":2,"cost":[{"type":"resource","id":"ore","amount64":815}]}],
+    "rewards":{"static":[{"id":"refined","type":"resource","quantity":100,"level":0}],
+      "dynamic":[],"choices":[],"gifts":[],"multiplied":[],"inviter":[],"showcase":[]},
+    "conditions":[{"type":"before_timer","met":true}]})");
+  auto quote   = economy::ReadQuote(details, 2);
+  Check(quote && quote->cost == 815 && !economy::ReadQuote(details, 3), "exact price bracket for chosen pulls");
+  auto better                                = details;
+  better["rewards"]["static"][0]["quantity"] = 150;
+  better["prices"][1]["cost"][0]["amount64"] = 978;
+  auto price                                 = economy::ReadQuote(better, 2);
+  Check(price && std::abs(economy::Efficiency(*quote, *price).value_or(0) - 25.) < .001,
+        "50% more reward at 20% higher cost is 25% more efficient");
+  Check(!economy::Efficiency(*quote, *economy::ReadQuote(details, 1)), "never compare different pull counts");
+  for (auto key : {"dynamic", "choices", "gifts", "multiplied", "inviter", "showcase", "static"}) {
+    auto ambiguous = details;
+    ambiguous["rewards"][key].push_back(Json::object());
+    Check(!economy::ReadQuote(ambiguous, 2), "no efficiency for unknown or mixed rewards");
+  }
+  auto changed                          = details;
+  changed["prices"][1]["cost"][0]["id"] = "gas";
+  Check(!economy::Efficiency(*quote, *economy::ReadQuote(changed, 2)), "different currency cannot be compared");
+  changed["prices"][1]["cost"][0]["amount64"] = 0;
+  Check(!economy::ReadQuote(changed, 2), "free tier has no price ratio");
+  changed["prices"] = nullptr;
+  Check(!economy::ReadQuote(changed, 2), "no inferred price after read failure");
+  auto row                                                  = Json{{"name", "Level 66-67 - Exchange"},
+                                                                   {"selected", 2},
+                                                                   {"bulk_eligible", true},
+                                                                   {"category", "abc"},
+                                                                   {"details", details}};
+  auto base                                                 = Json{{"store", "RefineSelection"},
+                                                                   {"client", "test"},
+                                                                   {"at_ms", 12},
+                                                                   {"complete", true},
+                                                                   {"version", 2},
+                                                                   {"progress", {{"ops", 67}}},
+                                                                   {"loaded", {{"101", row}}},
+                                                                   {"offers", {{"101", row}}},
+                                                                   {"tracked", Json::object()}};
+  auto later                                                = base;
+  later["offers"]["101"]["details"]["conditions"][0]["met"] = false;
+  trace::Findings out;
+  auto            diff = trace::Compare(later, base, out);
+  Check(diff["changed"].empty() && !diff.contains("progress"), "cooldown and repeated reads do not create versions");
+  later["offers"]["101"]["details"] = better;
+  later["progress"]["ops"]          = 68;
+  diff                              = trace::Compare(later, base, out);
+  Check(diff["changed"].size() == 1 && diff.contains("progress")
+            && out.lines.at(101).find("+25.0%") != std::string::npos,
+        "terms and progression change independently");
+  auto again                        = base;
+  again["offers"]["101"]["details"] = better;
+  trace::Compare(again, later, out);
+  Check(out.lines.at(101).find("+25.0%") != std::string::npos, "comparison persists on identical refresh");
+  auto variant      = base;
+  row["name"]       = "Level 68-69 - Exchange";
+  row["selected"]   = 0;
+  row["details"]    = better;
+  variant["loaded"] = variant["offers"] = Json{{"102", row}};
+  variant["tracked"]["101"]             = {{"quantity", 2}, {"removed", false}};
+  auto duplicate                        = variant;
+  auto previous                         = base;
+  out.lines.clear();
+  trace::Compare(variant, previous, out);
+  Check(out.lines.at(101).find("Possible #102") != std::string::npos, "label candidate for historical level ranges");
+  duplicate["loaded"]["103"] = row;
+  out.lines.clear();
+  trace::Compare(duplicate, base, out);
+  Check(out.lines.empty(), "never suggest a comparison between ambiguous coexisting variants");
+}
+
 static void StoreAndHavenInputs()
 {
 
@@ -2569,6 +2647,7 @@ int main()
   BulkSelectionCopy();
   BulkSelectionHistory();
   ClaimFilters();
+  ClaimEconomy();
   HookActivity();
   OfficerPreviewGestures();
   OfficerPreviewControlsSettings();
