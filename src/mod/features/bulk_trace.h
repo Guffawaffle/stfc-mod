@@ -102,6 +102,45 @@ inline void Annotate(Findings& result, int64_t id, const Json& details, uint32_t
   result.lines[id] = std::move(text);
 }
 
+// Keep each bracket's actual prior terms. Switching the selection must not
+// consume another bracket's comparison or fabricate a price/reward pair.
+inline void RememberTerms(Json& row, const Json& old, uint32_t selected)
+{
+  const auto& before = old.at("details");
+  const auto& now    = row.at("details");
+  const bool  rewards =
+      before.contains("rewards") && now.contains("rewards") && before.at("rewards") != now.at("rewards");
+  row.erase("previous_details");
+  row.erase("previous_by_quantity");
+  const bool prices = before.contains("prices") && now.contains("prices") && before.at("prices") != now.at("prices");
+  if (!rewards && !prices && !old.contains("previous_by_quantity") && !old.contains("previous_details"))
+    return;
+  Json previous = Json::object();
+  auto remember = [&](uint32_t quantity) {
+    const auto key = std::to_string(quantity);
+    auto       a   = prices ? review::Quote(before, quantity) : Json(nullptr);
+    auto       b   = prices ? review::Quote(now, quantity) : Json(nullptr);
+    if (rewards || (a.is_array() && b.is_array() && a != b))
+      previous[key] = before;
+    else if (auto* prior = review::Entry(old, "previous_by_quantity", key))
+      previous[key] = *prior;
+    else if (!old.contains("previous_by_quantity") && old.contains("previous_details"))
+      previous[key] = old.at("previous_details");
+  };
+  if (now.contains("prices") && now.at("prices").is_array())
+    for (const auto& price : now.at("prices"))
+      if (price.is_object() && price.contains("quantity") && price.at("quantity").is_number_integer())
+        if (auto q = price.at("quantity").get<uint32_t>(); q && q != selected)
+          remember(q);
+  if (selected) {
+    remember(selected);
+    if (auto it = previous.find(std::to_string(selected)); it != previous.end())
+      row["previous_details"] = *it;
+  }
+  if (!previous.empty())
+    row["previous_by_quantity"] = std::move(previous);
+}
+
 // Build one change set per observation and retain the last distinct terms
 // across identical reads. No trace ever participates in a restore decision.
 inline Json Compare(Json& doc, Json& prior, Findings& findings)
@@ -147,20 +186,9 @@ inline Json Compare(Json& doc, Json& prior, Findings& findings)
       auto now  = economy::Terms(row);
       if (then != now)
         diff["changed"][id] = {{"before", then}, {"after", now}};
-      // A change in availability or gating must not erase the last real price comparison.
-      auto quoteChanged = [&](const char* key) {
-        auto& a = then.at("details");
-        auto& b = now.at("details");
-        return a.contains(key) && b.contains(key) && a.at(key) != b.at(key);
-      };
       const auto* tracked = review::Entry(doc, "tracked", id);
-      const auto  bracket = qty ? qty : tracked ? tracked->value("quantity", 0u) : 0u;
-      if (quoteChanged("rewards")
-          || (quoteChanged("prices")
-              && (!bracket || review::Quote(it->at("details"), bracket) != review::Quote(terms, bracket))))
-        row["previous_details"] = it->at("details");
-      else if (it->contains("previous_details"))
-        row["previous_details"] = it->at("previous_details");
+      RememberTerms(row, *it, qty ? qty : tracked ? tracked->value("quantity", 0u) : 0u);
+
       if (row.contains("previous_details"))
         before = &row.at("previous_details");
     }

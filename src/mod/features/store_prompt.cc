@@ -4,6 +4,8 @@
 #include "frame.h"
 #include "settings/text_entry.h"
 #include "shortcuts.h"
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <spdlog/spdlog.h>
 #include <thread>
@@ -26,19 +28,20 @@ namespace
   };
   auto& current = *new Prompt;
   // Unity owns the view until it detaches. Never destroy a context still
-  // bound to a pooled view. Keep at most one retired context under observation.
+  // bound to a pooled view. A submission with no view must not block a retry.
   struct Retired {
     il2cpp::GcHandle  context, view;
     Clock::time_point check{};
     bool              exit_requested{};
   };
-  auto& retired = *new Retired;
+  auto&             retired_prompts = *new std::array<Retired, 4>;
+  size_t            next_retired{};
+  Clock::time_point check_retired{};
 
-  void ReleaseDetached()
+  void ReleaseDetached(Retired& retired)
   {
     if (!retired.context || ModSessionSuspended())
       return;
-    retired.check      = Clock::now() + std::chrono::seconds(1);
     auto*      context = retired.context.Get<MessageBoxContext>();
     // A submitted stock dialog may bind after the mount deadline. Its
     // original action has expired. Dismiss only the exact late context.
@@ -62,6 +65,22 @@ namespace
     }
     unity::Destroy(context);
     retired = {};
+  }
+
+  void CheckRetired()
+  {
+    const auto now = Clock::now();
+    check_retired  = {};
+    for (auto& popup : retired_prompts) {
+      if (!popup.context)
+        continue;
+      ReleaseDetached(popup);
+      // Never issue a blind Destroy. Stop retaining a no-show after one minute.
+      if (now >= popup.check)
+        popup = {};
+      if (popup.context)
+        check_retired = now + std::chrono::seconds(1);
+    }
   }
 
   void Click(std::string_view id, Shortcut::CaptureToken token,
@@ -112,11 +131,15 @@ void Reset()
     else
       ForgetModDialog(old.context.Get<MessageBoxContext>());
   }
-  if (ModSessionSuspended())
-    retired = {};
-  else if (old.context) {
-    retired = {std::move(old.context), std::move(old.view), {}, old.exit_requested};
-    ReleaseDetached();
+  if (ModSessionSuspended()) {
+    retired_prompts = {};
+    check_retired   = {};
+  } else if (old.context) {
+    auto slot = std::ranges::find_if(retired_prompts, [](const auto& popup) { return !popup.context; });
+    if (slot == retired_prompts.end())
+      slot = retired_prompts.begin() + next_retired++ % retired_prompts.size();
+    *slot = {std::move(old.context), std::move(old.view), Clock::now() + std::chrono::minutes(1), old.exit_requested};
+    CheckRetired();
   }
   if (old.capture)
     Shortcut::ReleaseCapture(old.capture);
@@ -151,9 +174,7 @@ bool Open(std::string title, std::string message, std::vector<ModDialogButton> b
     if (name == "NativeSettingsTextEntry")
       editor_installed = feature.state == InstallState::kInstalled;
   }
-  ReleaseDetached();
-  if (Active() || retired.context
-      || !store_input::CanPrompt(ready, editor_installed, mod_settings::NativePreviewAvailable())
+  if (Active() || !store_input::CanPrompt(ready, editor_installed, mod_settings::NativePreviewAvailable())
       || mod_settings::TextEntryActive() || Shortcut::CaptureBlocksShortcuts() || ModDialogMounted()
       || !dialog::CanPresentOverlay())
     return false;
@@ -185,8 +206,8 @@ bool Open(std::string title, std::string message, std::vector<ModDialogButton> b
 void Frame()
 {
   if (!Active()) {
-    if (retired.check != Clock::time_point{} && Clock::now() >= retired.check)
-      ReleaseDetached();
+    if (check_retired != Clock::time_point{} && Clock::now() >= check_retired)
+      CheckRetired();
     return;
   }
   if (ModSessionSuspended() || !Shortcut::CaptureOwnedBy(current.capture)) {

@@ -2706,6 +2706,20 @@ static void ClaimEconomy()
   gated["offers"]["101"]["details"]["conditions"][0]["type"] = "new_gate";
   trace::Compare(gated, again, out);
   Check(out.lines.at(101).find("+25.0%") != std::string::npos, "gate-only changes preserve the last price comparison");
+  auto revised                                                            = base;
+  revised["offers"]["101"]["details"]["prices"][1]["cost"][0]["amount64"] = 1000;
+  trace::Compare(revised, base, out);
+  auto singleChanged                                                            = base;
+  singleChanged["offers"]["101"]["details"]["prices"][1]["cost"][0]["amount64"] = 1000;
+  singleChanged["offers"]["101"]["details"]["prices"][0]["cost"][0]["amount64"] = 125;
+  auto switchQuantity                                                           = singleChanged;
+  trace::Compare(singleChanged, revised, out);
+  Check(review::Quote(singleChanged["offers"]["101"]["previous_details"], 2) == review::Quote(details, 2),
+        "changing the single pull keeps the earlier double price");
+  switchQuantity["offers"]["101"]["selected"] = 1;
+  trace::Compare(switchQuantity, singleChanged, out);
+  Check(review::Quote(switchQuantity["offers"]["101"]["previous_details"], 1) == review::Quote(details, 1),
+        "a later bracket switch reveals its earlier quote even when unselected at the change");
   auto variant      = base;
   row["name"]       = "Level 68-69 - Exchange";
   row["selected"]   = 0;

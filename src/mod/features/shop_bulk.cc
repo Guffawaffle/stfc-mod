@@ -508,10 +508,13 @@ namespace
   // A failed observation is scoped to the affected profile, account and store.
   // Keep an in-memory fallback only if that history could not be written.
   std::set<fs::path> unavailable_history;
+  // If even account identity was unavailable, do not guess a history file.
+  // Require individual decisions for that store for the rest of this session.
+  std::set<std::string> unattributed_edits;
   bool               BatchAllowed(const State& state, const History& history)
   {
-    return observing_edits && !unavailable_history.contains(HistoryPath(state.scope))
-           && !NeedsReview(history, state.live);
+    return observing_edits && !unattributed_edits.contains(state.scope.key)
+           && !unavailable_history.contains(HistoryPath(state.scope)) && !NeedsReview(history, state.live);
   }
 
   void UnobservedEdit(const Scope& scope)
@@ -556,8 +559,12 @@ namespace
       std::string why;
       auto        after = Header() == header ? Observe(true, nullptr, nullptr, &why) : std::nullopt;
       if (!before || !after || !RecordChange(*before, *after, Change::Confirmed, removed)) {
-        auto scope = before ? before->scope : sample ? sample->scope : after ? after->scope : Scope{};
-        UnobservedEdit(scope);
+        const auto key   = shop_choices::Refinery(section) ? bulk_copy::Refinery : Factions;
+        auto       scope = before ? before->scope : sample ? sample->scope : Scope{};
+        if (scope.Valid() && scope.key == key)
+          UnobservedEdit(scope);
+        else
+          unattributed_edits.emplace(key);
         spdlog::warn("[BulkSelections] Could not verify a native edit. Review each missing choice individually.");
       }
       RecordOperation("confirmation", sample, SampleSelection(Manager::Existing(), section, after ? &*after : nullptr),
@@ -569,6 +576,8 @@ namespace
     } catch (...) {
       if (before || sample)
         unavailable_history.insert(HistoryPath(before ? before->scope : sample->scope));
+      else if (section == SectionID::Shop_MainFactions || shop_choices::Refinery(section))
+        unattributed_edits.emplace(shop_choices::Refinery(section) ? bulk_copy::Refinery : Factions);
     }
   }
 
