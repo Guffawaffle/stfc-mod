@@ -6,6 +6,7 @@
 #include "game/hyperthermic_decay.h"
 
 #include <il2cpp/il2cpp.h>
+#include <unity/input.h>
 #include <unity/ui.h>
 
 #include <algorithm>
@@ -52,6 +53,18 @@ public:
     if (!CreateRoot() || !AcquireTemplate()) {
       Hide();
       return false;
+    }
+    auto*                            host = host_.Get<unity::RectTransform>();
+    auto                             box  = host->rect();
+    const event_tracker::HudViewport viewport{0, unity::Screen::width(), unity::Screen::height(), box.width,
+                                              box.height};
+    if (!pin_.Matches(viewport)) {
+      auto* drawer = parent_.Get<unity::Transform>()->As<unity::RectTransform>();
+      if (!drawer || !navigation_hud::MeasureAnchor(host, drawer, box, viewport, pin_)) {
+        Hide();
+        return false;
+      }
+      layout_valid_ = false;
     }
     if (dots_.size() < wanted.size())
       dots_.resize(wanted.size());
@@ -113,11 +126,11 @@ public:
       const auto       cols    = std::min(count, columns);
       const auto       lines   = (count + columns - 1) / columns;
       rect_.Get<unity::RectTransform>()->Place(
-          {1, 0}, {1, 0}, {1, 1},
+          {1, 1}, {1, 1}, {1, 1},
           {static_cast<float>(cols) * dot_width_ + static_cast<float>(cols - 1) * gap,
            static_cast<float>(lines) * height + static_cast<float>(lines - 1) * gap},
-          // Reserve the tracker's 342-unit width and its inset, even while folded.
-          {-424, -40});
+          {pin_.BuffRight(), pin_.bottom - 40 * pin_.scale});
+      rect_.Get<unity::RectTransform>()->SetLocalScale({pin_.scale, pin_.scale, 1});
       size_t position = 0;
       for (size_t index = 0; index < dots_.size(); ++index) {
         if (index >= wanted.size() || !wanted[index])
@@ -158,6 +171,8 @@ public:
     font_.Reset();
     prefab_.Reset();
     parent_object_.Reset();
+    host_.Reset();
+    pin_ = {};
     parent_.Reset();
     chest_.Reset();
     promotion_.Reset();
@@ -380,8 +395,8 @@ private:
     auto* chest     = chest_.Get<unity::Transform>();
     auto* parent    = parent_.Get<unity::Transform>();
     auto* object    = parent_object_.Get<unity::GameObject>();
-    return navigation_hud::Active(nav) && unity::Alive(drawer) && unity::Alive(promotion) && unity::Alive(chest)
-           && unity::Alive(parent) && unity::Alive(object) && object->activeInHierarchy()
+    return unity::Alive(host_.Get()) && navigation_hud::Active(nav) && unity::Alive(drawer) && unity::Alive(promotion)
+           && unity::Alive(chest) && unity::Alive(parent) && unity::Alive(object) && object->activeInHierarchy()
            && drawer->chestPromotion() == promotion && promotion->transform() == chest && chest->parent() == parent;
   }
 
@@ -396,7 +411,12 @@ private:
       return false;
     }
     next_registry_check_ = now + std::chrono::seconds(5);
-    if (valid && navigation_.Get() == nav && drawer_.Get() == hud)
+    auto* host           = navigation_hud::TrackerHost(hud);
+    if (!unity::Alive(host)) {
+      Clear();
+      return false;
+    }
+    if (valid && navigation_.Get() == nav && drawer_.Get() == hud && host_.Get() == host)
       return true;
     auto  anchor        = navigation_hud::FindDrawerAnchor(hud);
     auto* transform     = anchor.parent.Get<unity::Transform>();
@@ -406,6 +426,7 @@ private:
       return false;
     }
     Clear();
+    host_                = il2cpp::GcHandle::Strong(host);
     navigation_          = std::move(navigation);
     drawer_              = std::move(drawer);
     promotion_           = std::move(anchor.promotion);
@@ -413,14 +434,14 @@ private:
     parent_              = std::move(anchor.parent);
     parent_object_       = std::move(parent_object);
     next_registry_check_ = now + std::chrono::seconds(5);
-    return true;
+    return static_cast<bool>(host_);
   }
 
   bool CreateRoot()
   {
     if (root_)
       return true;
-    auto* rect = unity::CreateUiObject("CommunityMod_HyperthermicDecay", parent_.Get<unity::Transform>(), root_);
+    auto* rect = unity::CreateUiObject("CommunityMod_HyperthermicDecay", host_.Get<unity::Transform>(), root_);
     rect_      = il2cpp::GcHandle::Strong(rect);
     if (!rect_) {
       ClearDots();
@@ -468,6 +489,8 @@ private:
   }
 
   il2cpp::GcHandle navigation_, drawer_, promotion_, chest_, parent_, parent_object_, prefab_, root_, rect_, font_;
+  il2cpp::GcHandle          host_;
+  event_tracker::TrackerPin pin_;
   std::vector<Dot>  dots_;
   std::vector<bool> shown_;
   Clock::time_point                      next_registry_check_{};

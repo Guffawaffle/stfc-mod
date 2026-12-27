@@ -1,13 +1,57 @@
 #pragma once
 
+#include "features/event_tracker_style.h"
 #include "game/hud.h"
 #include "game/ui.h"
+#include <cmath>
 
 #include <il2cpp/il2cpp.h>
 #include <unity/ui.h>
 
 namespace navigation_hud
 {
+// Stay on a scaled HUD canvas with its own input routing, outside the animated Claim contents.
+inline unity::RectTransform* TrackerHost(HudAllianceAndNewsViewController* drawer)
+{
+  auto* strip  = ScreenManager::RegisteredController<HudResources, HudResourcesContext>();
+  auto* canvas = CanvasController::Of(strip);
+  if (!unity::Alive(canvas))
+    canvas = CanvasController::Of(drawer);
+  auto* host = unity::Alive(canvas) ? canvas->transform() : nullptr;
+  return unity::Alive(host) ? host->As<unity::RectTransform>() : nullptr;
+}
+
+inline bool MeasureAnchor(unity::RectTransform* host, unity::RectTransform* drawer, unity::Rect box,
+                          event_tracker::HudViewport viewport, event_tracker::TrackerPin& pin)
+{
+  // Pin the expanded drawer's bottom right once per viewport. Following it every frame
+  // would slide the tracker off screen as the player closes Claim.
+  if (!pin.Matches(viewport)) {
+    const auto rect    = drawer->rect();
+    auto       convert = [&](float x) -> std::optional<unity::Vector3> {
+      const auto world =
+          drawer->TryCall<"TransformPoint", unity::Vector3(unity::Vector3)>(unity::Vector3{x, rect.y, 0});
+      if (!world)
+        return {};
+      const auto local = host->TryCall<"InverseTransformPoint", unity::Vector3(unity::Vector3)>(world.value);
+      if (!local)
+        return {};
+      return local.value;
+    };
+    const auto left = convert(rect.x);
+    const auto edge = convert(rect.x + rect.width);
+    if (!left || !edge || !(rect.width > 0 && box.width > 0 && box.height > 0))
+      return {};
+    const float scale  = (edge->x - left->x) / rect.width;
+    const float right  = edge->x - (box.x + box.width);
+    const float bottom = edge->y - (box.y + box.height);
+    if (!(scale > 0) || !std::isfinite(scale) || !std::isfinite(right) || !std::isfinite(bottom))
+      return {};
+    pin = {viewport, event_tracker::TrackerPin::DrawerRight(right, scale), bottom, scale, {}};
+  }
+  return true;
+}
+
 // The rounded key-hint background next to the native anomaly button, reused for the panel.
 inline unity::Sprite* NativeBackgroundSprite(HudNavigationViewController* nav)
 {

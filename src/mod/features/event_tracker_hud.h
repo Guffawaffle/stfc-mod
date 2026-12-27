@@ -274,7 +274,7 @@ public:
       } else if (!visible_) {
         return Retry(now);
       }
-      auto* host = TrackerHost(current.Get<HudAllianceAndNewsViewController>());
+      auto* host = navigation_hud::TrackerHost(current.Get<HudAllianceAndNewsViewController>());
       if (!host && !visible_)
         return Retry(now);
       if (host && host != owners_.host.Get()) {
@@ -972,17 +972,6 @@ private:
     return visible && visible.value;
   }
 
-  // Stay on a scaled HUD canvas with its own input routing, outside the animated Claim contents.
-  static unity::RectTransform* TrackerHost(HudAllianceAndNewsViewController* drawer)
-  {
-    auto* strip  = ScreenManager::RegisteredController<HudResources, HudResourcesContext>();
-    auto* canvas = CanvasController::Of(strip);
-    if (!unity::Alive(canvas))
-      canvas = CanvasController::Of(drawer);
-    auto* host = unity::Alive(canvas) ? canvas->transform() : nullptr;
-    return unity::Alive(host) ? host->As<unity::RectTransform>() : nullptr;
-  }
-
   std::optional<HudBounds> MeasurePin(unity::RectTransform* host, unity::Rect box, HudViewport viewport)
   {
     auto& pin    = owners_.pin;
@@ -990,31 +979,8 @@ private:
     auto* drawer = unity::Alive(parent) ? parent->As<unity::RectTransform>() : nullptr;
     if (!drawer)
       return {};
-    // Pin the expanded drawer's bottom right once per viewport. Following it every frame
-    // would slide the tracker off screen as the player closes Claim.
-    if (!pin.Matches(viewport)) {
-      const auto rect    = drawer->rect();
-      auto       convert = [&](float x) -> std::optional<unity::Vector3> {
-        const auto world =
-            drawer->TryCall<"TransformPoint", unity::Vector3(unity::Vector3)>(unity::Vector3{x, rect.y, 0});
-        if (!world)
-          return {};
-        const auto local = host->TryCall<"InverseTransformPoint", unity::Vector3(unity::Vector3)>(world.value);
-        if (!local)
-          return {};
-        return local.value;
-      };
-      const auto left = convert(rect.x);
-      const auto edge = convert(rect.x + rect.width);
-      if (!left || !edge || !(rect.width > 0 && box.width > 0 && box.height > 0))
-        return {};
-      const float scale  = (edge->x - left->x) / rect.width;
-      const float right  = edge->x - (box.x + box.width);
-      const float bottom = edge->y - (box.y + box.height);
-      if (!(scale > 0) || !std::isfinite(scale) || !std::isfinite(right) || !std::isfinite(bottom))
-        return {};
-      pin = {viewport, TrackerPin::DrawerRight(right, scale), bottom, scale, {}};
-    }
+    if (!navigation_hud::MeasureAnchor(host, drawer, box, viewport, pin))
+      return {};
     const auto measured = Measure(parent);
     if (measured && (measured->measured || !pin.bounds || !pin.bounds->measured))
       pin.bounds = measured;
