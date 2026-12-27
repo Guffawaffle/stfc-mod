@@ -23,6 +23,7 @@ struct Report {
   bool                           batch_allowed{};
   std::map<int64_t, std::string> comparisons;
   review::Items                  remembered;
+  std::string                    error;
 };
 
 enum class Action {
@@ -578,7 +579,7 @@ public:
     if (reviewing_)
       review_error_ = std::move(text);
     else
-      report_.status = std::move(text);
+      report_.error = std::move(text);
   }
 
   bool Draw(unity::RectTransform* parent, Action action)
@@ -678,7 +679,10 @@ public:
     if (reviewable && report_.can_review)
       status = fmt::format("{}-{} of {}  ·  Review missing choices and reward changes across this store.",
                            rows.empty() ? 0 : first + 1, end, rows.size());
-    if (!Text(panel, status, 12, bottom, 646, 24, 16, Align::Left, reviewable ? kDialogWarningColor : kDialogTextColor)
+    if (!report_.error.empty())
+      status = report_.error;
+    if (!Text(panel, status, 12, bottom, 646, 24, 16, Align::Left,
+              reviewable || !report_.error.empty() ? kDialogWarningColor : kDialogTextColor)
         || !Add(panel, Action::Backup, "Backup & restore", 10, bottom + 25, 212, report_.can_copy)
         || !(details_ && !report_.remembered.empty()
                  ? Add(panel, Action::Compare, fmt::format("Compare ({})", report_.remembered.size()), 228, bottom + 25,
