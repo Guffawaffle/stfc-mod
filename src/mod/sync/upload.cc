@@ -119,7 +119,8 @@ void UploadTarget(std::weak_ptr<Destination> target, std::string name)
           const auto records = upload->Records();
           count              = records.size();
           http->SetBody(cpr::Body{records.dump(-1, ' ', false, json::error_handler_t::replace)});
-          if (!OrdinarySessionOpen(upload->generation))
+          std::scoped_lock current_lock(state.mutex);
+          if (!OrdinarySessionOpen(upload->generation) || !CurrentForPost(*destination, revision))
             continue;
         }
         // Authorizing an attempt cannot retract HTTP already issued if its

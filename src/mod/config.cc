@@ -280,14 +280,6 @@ std::string Raw(toml::node_view<const toml::node> node)
   return out.str();
 }
 
-// Tokens are shown with their first 9 and last 12 characters, enough to tell two apart in a log.
-std::string MaskToken(std::string token)
-{
-  if (token.size() > 21)
-    std::ranges::replace_if(token.begin() + 9, token.end() - 12, [](char c) { return c != '-'; }, '*');
-  return token;
-}
-
 // Reads settings from the user's file and records every value used in `effective`, which is written out as the
 // runtime vars file so users can see what the mod actually used. A missing or rejected value falls back to the
 // default, which is the member's current value; every rejection logs one warning.
@@ -481,6 +473,17 @@ std::vector<int> ReadBannerTypes(Reader& reader, std::string_view key)
   return types;
 }
 
+// Omission preserves existing active targets. An explicit invalid pause must never resume uploads.
+bool SyncPaused(toml::node_view<const toml::node> node)
+{
+  if (!node)
+    return false;
+  if (auto paused = node.value_exact<bool>())
+    return *paused;
+  spdlog::warn("[Sync] Invalid paused setting. Uploads to this destination are paused. Use true or false.");
+  return true;
+}
+
 // [sync.targets.<name>] tables. Each target takes its proxy, verify_ssl and categories from [sync] unless it sets
 // its own. Unlike [sync], a target's renamed category keys are read without a deprecation warning.
 void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sync_targets, const SyncConfig& defaults)
@@ -497,7 +500,8 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
                })
            .first->second.as_table();
 
-  const auto* targets = reader.Node("sync", "targets").as_table();
+  bool        paused_default = false;
+  const auto* targets        = reader.Node("sync", "targets").as_table();
   if (targets)
     for (const auto& [name, node] : *targets) {
       const auto* values = node.as_table();
@@ -515,6 +519,12 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
       if (url->empty() || token->empty())
         continue;
 
+      // A paused explicit default still takes precedence over the legacy pair below.
+      if (SyncPaused((*values)["paused"])) {
+        if (name.str() == "default")
+          paused_default = true;
+        continue;
+      }
       SyncTargetConfig target{defaults, *url, *token};
       target.proxy      = (*values)["proxy"].value<std::string>().value_or(target.proxy);
       target.verify_ssl = (*values)["verify_ssl"].value<bool>().value_or(target.verify_ssl);
@@ -529,8 +539,7 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
 
       // TOML table keys are unique, so every target is new here.
       effective_targets.insert_or_assign(name.str(), std::move(effective));
-      spdlog::debug("config {} = url {}, token {}, proxy '{}', verify_ssl {}", section, target.url,
-                    MaskToken(target.token), target.proxy, target.verify_ssl);
+      spdlog::debug("config {} = configured, verify_ssl {}", section, target.verify_ssl);
       sync_targets.emplace(name.str(), std::move(target));
     }
 
@@ -538,9 +547,16 @@ void ReadSyncTargets(Reader& reader, std::map<std::string, SyncTargetConfig>& sy
   // TOML. A valid explicit default target wins; examples/invalid targets do not.
   const auto legacy_url   = reader.Node("sync", "url").value<std::string>();
   const auto legacy_token = reader.Node("sync", "token").value<std::string>();
-  if (legacy_url && legacy_token && !legacy_url->empty() && !legacy_token->empty()) {
+  if (!paused_default && legacy_url && legacy_token && !legacy_url->empty() && !legacy_token->empty()) {
     SyncTargetConfig target{defaults, *legacy_url, *legacy_token};
-    if (sync_targets.emplace("default", target).second) {
+    if (!sync_targets.contains("default")) {
+      // Respect restrictions saved by builds with the destination editor.
+      const auto local = reader.Node("sync", "legacy");
+      if ((local && !local.is_table()) || SyncPaused(local["paused"]))
+        return;
+      for (const auto& option : SyncOptions)
+        target.*option.option = local[option.key].value_exact<bool>().value_or(target.*option.option);
+      sync_targets.emplace("default", target);
       toml::table effective{
           {"url", target.url}, {"token", target.token}, {"proxy", target.proxy}, {"verify_ssl", target.verify_ssl}};
       for (const auto& [key, member, old_name] : SyncOptions)
@@ -673,6 +689,11 @@ bool SaveRuntimeVars(const toml::table& effective, bool startup)
   try {
     const auto diagnostics = keyboard_layout::ReadDiagnostics();
     auto       vars        = effective;
+    // Credentials belong to the primary file, never the generated diagnostic copy.
+    if (auto* targets = vars["sync"]["targets"].as_table())
+      for (auto& [name, entry] : *targets)
+        if (auto* table = entry.as_table())
+          table->insert_or_assign("token", "");
     vars.insert_or_assign("keyboard_mapping", toml::table{{"layout", diagnostics.layout},
                                                           {"status", diagnostics.status},
                                                           {"reason", diagnostics.reason},

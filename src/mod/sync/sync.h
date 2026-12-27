@@ -400,11 +400,15 @@ struct Destination {
   bool unavailable = false; // Protected by SharedState::mutex; no silent worker respawn.
 };
 
+// Under the state lock, reject requests prepared before a destination changed or was retired.
+inline bool CurrentForPost(const Destination& destination, uint64_t revision) noexcept
+{ return !destination.unavailable && destination.delivery.Revision() == revision; }
+
 inline bool DiagnosticCurrent(const DiagnosticObservation& observation, uint64_t generation,
                               const Destination& destination, bool context_ready) noexcept
 {
-  return context_ready && !destination.unavailable && destination.delivery.Config().diagnostics
-         && observation.generation == generation && observation.revision == destination.delivery.Revision();
+  return context_ready && CurrentForPost(destination, observation.revision) && destination.delivery.Config().diagnostics
+         && observation.generation == generation;
 }
 
 // --- Session and shared state ---

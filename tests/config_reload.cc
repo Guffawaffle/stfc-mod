@@ -646,6 +646,34 @@ int main(int argc, char** argv)
     Write("[control]\nqueue_enabled = true\nkirshara_fixes = true\n");
     Check(Config::Reload() && runtime_config_fixture::QueueResetCount() == queue_resets + 4,
           "accepted protection re-enable retires correlations");
+
+    // Reload real TOML in the disposable fixture, without an uploader or a game account.
+    const auto activate = [&](std::string_view extra) {
+      Write(std::string("[sync]\nurl='https://legacy.invalid'\ntoken='legacy-secret'\nofficers=true\n") +
+            std::string(extra));
+      const auto saved = read_primary();
+      Check(Config::Reload() && read_primary() == saved, "reading destination restrictions leaves the source unchanged");
+      return Config::Sync::Get();
+    };
+    for (const auto value : {"true", "'false'", "0"}) {
+      const auto paused = activate(std::string("[sync.targets.second]\nurl='https://second.invalid'\ntoken='other'\n"
+                                               "[sync.targets.default]\nurl='https://paused.invalid'\ntoken='short'\npaused=")
+                                   + value);
+      Check(paused->targets.size() == 1 && paused->targets.contains("second"),
+            "a paused or malformed default blocks legacy fallback without pausing other destinations");
+      Check(activate(std::string("[sync.legacy]\npaused=") + value)->targets.empty(),
+            "a legacy pause or malformed pause stays closed");
+    }
+    Check(activate("legacy=42")->targets.empty(), "a malformed legacy section cannot enable uploads");
+    const auto limited = activate("[sync.legacy]\npaused=false\nofficers=false\nmissions=true");
+    Check(!limited->options.officers && limited->options.missions && limited->targets.contains("default"),
+          "legacy category restrictions override shared defaults");
+    const auto active = activate("[sync.legacy]\npaused=true\n[sync.targets.default]\nurl='https://explicit.invalid'\n"
+                                 "token='explicit'\npaused=false");
+    Check(active->targets.at("default").token == "explicit", "an active explicit default still wins");
+    const auto redacted = toml::parse_file((directory / vars_name).string());
+    Check(redacted["sync"]["targets"]["default"]["token"].value<std::string>() == "",
+          "generated settings do not contain destination tokens");
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     result = 1;
