@@ -70,7 +70,7 @@ bool Claim()
   if (!unity::ActiveAndEnabled(widget) || !widget->Interactable())
     return false;
   auto* button = widget->UnityButton();
-  if (!Ready(button) || ShortcutOverlayOpen() || shop_choices::CurrentContext(header) != owner)
+  if (!Ready(button) || ShortcutOverlayOpen(true) || shop_choices::CurrentContext(header) != owner)
     return false;
   auto* sections = Hub::Sections();
   auto  changing = sections ? sections->TryIsSectionChangeInProgress() : il2cpp::CallResult<bool>{};
@@ -101,7 +101,8 @@ bool RefineryShortcuts()
     return false;
   auto key = store_input::Press(Down(K::UpArrow), Down(K::DownArrow),
                                 Down(K::Space) || Down(K::Return) || Down(K::KeypadEnter), unity::Key::IsModified());
-  if (key == store_input::Key::None || !shop_choices::Refinery(Hub::CurrentSection()) || ShortcutOverlayOpen())
+  if (key == store_input::Key::None || !shop_choices::Refinery(Hub::CurrentSection())
+      || ShortcutOverlayOpen(key == store_input::Key::Claim))
     return false;
   return store_input::Dispatch(key, true, refinery_keys::Move, refinery_keys::Claim);
 }

@@ -11,6 +11,7 @@
 #include "shortcuts.h"
 
 #include "game/app.h"
+#include "game/search_focus.h"
 #include "game/ui.h"
 
 #include <il2cpp/hook.h>
@@ -561,10 +562,17 @@ bool TryReserveBulkClaim()
   return true;
 }
 
-bool ShortcutOverlayOpen()
+bool ShortcutOverlayOpen(bool purchase)
 {
-  for (int p = 2; p <= 6; ++p) {
-    auto top = ScreenManager::TryGetTopCanvas(p, true);
+  // Passive notices do not own navigation. Keep the stricter guard for paid actions.
+  if (purchase) {
+    for (int p = 2; p <= 6; ++p) {
+      auto top = ScreenManager::TryGetTopCanvas(p, true);
+      if (!top || top.value)
+        return true;
+    }
+  } else {
+    auto top = search_focus::BlockingOverlay();
     if (!top || top.value)
       return true;
   }

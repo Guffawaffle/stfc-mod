@@ -34,6 +34,12 @@ struct Findings {
   review::Items                  review_items;
   review::Items                  remembered;
   std::atomic<bool>              ready{};
+  bool                           failed{};
+  void                           Finish(bool success)
+  {
+    failed = !success;
+    ready.store(true, std::memory_order_release);
+  }
 };
 using Result = std::shared_ptr<Findings>;
 
@@ -268,6 +274,7 @@ inline bool Write(Job& job)
         std::ranges::count_if(job.result->review_items, [](auto& pair) { return !pair.second.warning.empty(); }));
   } catch (const Json::exception&) {
     spdlog::warn("[BulkSelections] Incomplete offer evidence, skipping recovery review");
+    return false;
   }
   const auto bytes = Bytes(doc);
   if (bytes.size() > Limit)
@@ -313,11 +320,13 @@ inline void Drain(Queue& q)
     try {
       if (Write(job)) {
         if (job.result)
-          job.result->ready.store(true, std::memory_order_release);
+          job.result->Finish(true);
         continue;
       }
     } catch (...) {
     }
+    if (job.result)
+      job.result->Finish(false);
     spdlog::warn("[BulkSelections] Could not write local diagnostics");
   }
 }
@@ -329,12 +338,19 @@ inline void Submit(Job job)
   if (q.pending.size() >= 128
       || (job.result && std::ranges::count_if(q.pending, [](auto& j) { return bool(j.result); }) >= 3)) {
     spdlog::warn("[BulkSelections] Local diagnostics queue full");
+    if (job.result)
+      job.result->Finish(false);
     return;
   }
   q.pending.emplace_back(std::move(job));
   if (!q.active) {
-    auto task = mod_tasks::RunBackground([] { Drain(q); });
-    q.active  = true;
+    try {
+      auto task = mod_tasks::RunBackground([] { Drain(q); });
+      q.active  = true;
+    } catch (...) {
+      q.pending.pop_back();
+      throw;
+    }
   }
 }
 inline void Event(const Scope& scope, Json doc)

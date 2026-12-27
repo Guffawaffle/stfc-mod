@@ -638,6 +638,7 @@ namespace
     const auto start = Retry::Clock::now();
     if (Hub::CurrentSection() != ribbon.section || CurrentContext(Header()) != work.context
         || CurrentScope(work.scope.key) != work.scope) {
+      work.result->Finish(false);
       ribbon.capture.reset();
       return;
     }
@@ -667,6 +668,7 @@ namespace
     work.doc["capture_us"] = work.elapsed_us;
     work.doc["captured"]   = work.captured;
     if (work.captured != work.doc.at("offers").size()) {
+      work.result->Finish(false);
       spdlog::warn("[BulkSelections] Incomplete offer capture {}/{}; prior evidence retained", work.captured,
                    work.doc.at("offers").size());
       return;
@@ -1136,13 +1138,18 @@ namespace
              && state.section == other.section;
     };
     // Verify the game's own deselection list before committing the staged edit.
+    auto pending                        = history;
+    pending.at(item.id).review_required = true;
     bool valid = false;
     try {
       if (context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle, 0u)) {
         Ids  removed;
         auto staged = Observe(true, &removed);
-        valid = staged && sameStore(*staged)
-                && review::StagedRemoval(state.live, *expected, staged->live, staged->persisted, removed, item.id);
+        valid       = staged && sameStore(*staged)
+                      && review::StagedRemoval(state.live, *expected, staged->live, staged->persisted, removed, item.id)
+                      // If native save succeeds but verification is interrupted, even after restart this ID
+                // must be reviewed individually before it can be included in a restore.
+                && WriteHistory(state.scope, history, pending) && ReadHistory(state.scope) == pending;
       }
     } catch (...) {
     }
@@ -1156,7 +1163,7 @@ namespace
       header->TryCall<"RefreshDataAndAnimations", void()>();
     auto after           = Observe(false, nullptr, nullptr, nullptr, &*expected);
     ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
-    if (!saved || !after || !sameStore(*after) || !WriteHistory(state.scope, history, next)) {
+    if (!saved || !after || !sameStore(*after) || !WriteHistory(state.scope, pending, next)) {
       spdlog::warn("[BulkSelections] {} removal unverified", state.scope.key);
       return "Save unverified. Check Claim List before retrying.";
     }
@@ -1206,7 +1213,7 @@ namespace
     ribbon.menu.ExpireReceipt();
     if (!ribbon.menu.Expanded()) {
       if (ribbon.findings && ribbon.findings->ready.load(std::memory_order_acquire)) {
-        ribbon.menu.Alert(!ribbon.findings->review_items.empty());
+        ribbon.menu.Alert(!ribbon.findings->failed && !ribbon.findings->review_items.empty());
         ribbon.findings.reset();
       }
       if (ribbon.menu.Open())
@@ -1236,10 +1243,14 @@ namespace
     }
     if (ribbon.shown && ribbon.findings && ribbon.findings->ready.load(std::memory_order_acquire)) {
       auto ready = std::move(ribbon.findings);
-      ribbon.menu.Alert(!ready->review_items.empty());
-      if (ribbon.menu.SetFindings(std::move(ready->lines), std::move(ready->review_items),
-                                  std::move(ready->comparisons), std::move(ready->remembered))
-          && action == Action::None)
+      ribbon.menu.Alert(!ready->failed && !ready->review_items.empty());
+      if (ready->failed) {
+        ribbon.menu.Error("Claim Diagnostics unavailable. Choose Refresh to retry.");
+        if (action == Action::None)
+          action = Action::TabChanged;
+      } else if (ribbon.menu.SetFindings(std::move(ready->lines), std::move(ready->review_items),
+                                         std::move(ready->comparisons), std::move(ready->remembered))
+                 && action == Action::None)
         action = Action::TabChanged;
     }
     const bool automatic = action == Action::None && ribbon.retry.Due(now);
@@ -1384,9 +1395,13 @@ namespace
         else
           spdlog::info("[BulkSelections] Delayed catalog unavailable, open Claim List to retry ({})", reason);
       }
+      auto pending = ribbon.capture ? ribbon.capture->result : nullptr;
       try {
-        ContinueCapture();
+        if (pending)
+          ContinueCapture();
       } catch (...) {
+        if (pending)
+          pending->Finish(false);
         ribbon.capture.reset();
         spdlog::warn("[BulkSelections] Skipped unreadable catalog sample");
       }

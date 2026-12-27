@@ -274,7 +274,7 @@ class Menu : public DropdownMenu
   {
     auto&           items       = comparing_ ? comparisons_ : report_.review_items;
     auto            lost        = std::ranges::count_if(items, [](auto& pair) { return pair.second.missing; });
-    const bool      showSummary = lost || !report_.can_review;
+    const bool      showSummary = (lost || !report_.can_review) && height >= Layout::top + 88 + 148 + 74 + 8;
     const float     top = showSummary ? 88 : 50, step = size_t(lost) == items.size() ? 132 : 148;
     const float     footer   = lost ? 74 : 48;
     const size_t    capacity = size_t(std::clamp((height - Layout::top - top - footer - 8) / step, 1.f, 4.f));
@@ -290,7 +290,10 @@ class Menu : public DropdownMenu
     const bool   paging  = first != 0 || end < items.size();
     auto*        panel   = Prepare(parent, left, bottom + (lost || paging || !review_error_.empty() ? footer : 6));
     auto count = std::ranges::count_if(draft_, [](auto& pair) { return pair.second == review::Decision::Restore; });
-    const auto   title   = fmt::format("{}  ·  {}", report_.title, comparing_ ? "Compare" : "Review");
+    const auto   title   = fmt::format("{}  ·  {}", report_.title,
+                                       !report_.can_review ? "Preview only"
+                                       : comparing_        ? "Compare"
+                                                           : "Review");
     const auto summary = !report_.can_review ? "Preview only. Let the store finish loading, then refresh."
                          : draft_.empty() ? fmt::format("{} missing  ·  {} selected now", lost, report_.selected_count)
                                           : fmt::format("{} missing  ·  {} selected now  ·  {} after review", lost,

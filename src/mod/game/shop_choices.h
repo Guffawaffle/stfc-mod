@@ -79,6 +79,9 @@ struct Manager : MonoSingleton<Manager> {
     auto* item = Find(id, key);
     if (!item)
       return nullptr;
+    auto loading = item->TryCall<"get_IsLoading", bool>();
+    if (!loading || loading.value)
+      return nullptr;
     const auto allowed = item->TryCall<"get_IsEligibleForBulkSelection", bool>();
     return allowed && allowed.value && Supports(item, quantity) ? item : nullptr;
   }

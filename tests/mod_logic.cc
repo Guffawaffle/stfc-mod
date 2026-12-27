@@ -2641,7 +2641,18 @@ static void ClaimRecovery()
             && review::Warning(alt, dearer, 1, false).empty(),
         "compare price for the selected quantity only");
   History history{{10, Record{items.at(10).label, 2, false, false, Change::Missing}}};
-  auto    excluded        = history;
+  auto    pendingRemoval                = history;
+  pendingRemoval.at(10).present         = true;
+  pendingRemoval.at(10).review_required = true;
+  const Scope removalScope{"a", "283", "FactionSelection"};
+  auto        restarted = DecodeHistory(removalScope, EncodeHistory(removalScope, pendingRemoval, digest), digest);
+  Check(restarted.has_value(), "pending removal survives a restart");
+  if (restarted) {
+    Compare(*restarted, {}, {}, Change::First);
+    Check(NeedsReview(*restarted, {}) && !NeedsReview(*restarted, {{10, 2}}),
+          "unverified native removal blocks batch restore after restart");
+  }
+  auto excluded           = history;
   excluded.at(10).removed = excluded.at(10).review_required = true;
   excluded.at(10).acknowledged                              = shown.signature;
   Check(!AllowsRestore(excluded, 10) && ConfirmEdits(excluded, {}, {{10, 2}}, {{10, 2}}, {{10, 2}}, {})

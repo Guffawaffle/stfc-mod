@@ -273,7 +273,7 @@ bool                 EnsureOrbitConstraints();
 
 // hotkeys.cc
 bool                 TryReserveBulkClaim();
-bool                 ShortcutOverlayOpen();
+bool                 ShortcutOverlayOpen(bool purchase = false);
 extern const Feature kHotkeys;
 extern const Feature kKeyboardConfirm;
 extern const Feature kSettingsTutorialInput;

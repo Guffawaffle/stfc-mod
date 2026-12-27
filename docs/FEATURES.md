@@ -82,13 +82,19 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ## Rewards and interface
 
+### Claim Diagnostics (preview)
+
+If a bulk selection disappears, use **Claim List** to see what changed before you restore it.
+This is an early preview. We plan to make the list easier to scan and the recovery steps more intuitive.
+
 - Open **Claim List** in the title bar of the Refinery or Faction Store. **Selected** shows your picks for the
   **Current** category or faction. Choose **All** for the whole store. If the game hasn't identified the tab yet,
   the list opens on **All**. **In store** includes loaded offers you haven't selected.
 - If the store is still loading, leave the list open. It explains what is pending and checks again automatically.
   **Preview only** means the game has not confirmed a stable selection yet. Finish any edits before making a backup.
 - Search by offer name, category, bundle type or bundle ID. The search field belongs to the list and leaves the store
-  grid alone. **Clear** removes the query. **Details** shows IDs, offer type and the faction standing index when known.
+  grid alone. **Clear** removes the query. **Details** shows the offer ID and either a comparison or available
+  store information such as the offer type and faction standing index.
   Several offers with the same name can be selected at once.
 - **Details** compares reward per unit spent at the selected quantity when a previous price and guaranteed
   reward are known. A positive percentage means more reward per unit spent. Mixed rewards, random drops and
@@ -127,6 +133,9 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 - In **Mod Settings → Claims & Confirmations → Bulk Claim backups**, clear history or a backup separately.
   Clearing history forgets confirmed removals. Currently selected and backed-up IDs can be listed again.
   These files live in `bulk-copies` beside the settings file. Clearing them leaves the game's selections alone.
+
+### Other rewards and interface controls
+
 - The Exocomps search field sits beside **Info** in the title bar, independent of the selected slot.
 - Alliance broadcasts ask for confirmation. **Cancel** leaves the draft intact. Regular chat is unchanged.
 - Haven building cards show owned shards when known, with the next cost when it matches that building.
