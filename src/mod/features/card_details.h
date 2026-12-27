@@ -5,8 +5,13 @@
 #include <string>
 #include <string_view>
 
+struct InventoryUseRowWidget;
+
 namespace card_details
 {
+inline bool row_hook_installed{};
+inline void (*after_row_bind)(InventoryUseRowWidget*){};
+
 enum class Change { Keep, Clear, Replace };
 constexpr Change Rebind(std::string_view old_key, bool alive, std::string_view next)
 {

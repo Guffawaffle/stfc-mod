@@ -5,6 +5,9 @@
 
 namespace store_input
 {
+constexpr bool CanPrompt(bool frame_ready, bool editor_installed, bool editor_available)
+{ return frame_ready && (!editor_installed || editor_available); }
+
 struct SearchSize {
   float width, height;
 };

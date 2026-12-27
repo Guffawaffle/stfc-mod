@@ -2341,6 +2341,27 @@ static void BulkSelectionHistory()
   Compare(h, {{2, 1}}, {}, Change::First);
   Check(h.at(2).removed && h.at(2).change == Change::Returned && h.at(1).change == Change::Purged,
         "a reappearing exclusion is different from intentional reselection");
+  auto native = h;
+  Check(ConfirmEdits(native, saved, {{5, 2}}, {{5, 2}}, {{5, 2}}, {1}) && !AllowsRestore(native, 1)
+            && !AllowsRestore(native, 2) && native.at(5).last == 2,
+        "a native confirmation records explicit removals and changed quantities even before initial load");
+  Check(ConfirmEdits(native, {{5, 2}}, {{1, 1}}, {{1, 1}}, {{1, 1}}, {}) && AllowsRestore(native, 1)
+            && AllowsRestore(native, 5),
+        "an intentional reselect cancels exclusion while unrelated losses are never deselections");
+  Check(!ConfirmEdits(native, {{1, 1}}, {}, {}, {{1, 1}}, {1}) && AllowsRestore(native, 1),
+        "unverified native deselection blocks the batch without inventing a confirmed removal");
+  for (uint32_t last : {1u, 2u}) {
+    const uint32_t older = 3 - last;
+    History        prior;
+    Remember(prior, {{1, last}});
+    Remember(prior, {{1, older}});
+    auto display = Inspect(prior, {}, {}, {{1, older}}, {}, true, true);
+    Check(SelectionQuantity({}, prior, 1) == last && SelectionQuantity({{1, older}}, prior, 1) == older
+              && display.changes.size() == 1 && display.changes.front().state == "Missing x" + std::to_string(last)
+              && display.changes.front().detail.contains("Backup x" + std::to_string(older)),
+          "newest selection determines the missing bracket in either direction");
+  }
+  h.at(1).acknowledged = "123456789abcdef0";
   const auto bytes = EncodeHistory(refinery, h, checksum);
   Check(!bytes.empty() && DecodeHistory(refinery, bytes, checksum) == h
             && DecodeHistory({"a", "284", "RefineSelection"}, bytes, checksum) == h
@@ -2534,6 +2555,33 @@ static void ClaimRecovery()
   auto warnings                            = review::Assess(next, now, {});
   Check(!warnings.at(10).missing && warnings.at(10).warning.contains("Previously 250"),
         "same-ID changes warn on active claims");
+  const auto digest = [](std::string_view value) {
+    return fmt::format("{:016x}", std::hash<std::string_view>{}(value));
+  };
+  std::map<int64_t, std::string> lines;
+  review::ResolveNotices(warnings, next, lines, digest);
+  next["tracked"]["10"]["acknowledged"] = warnings.at(10).signature;
+  auto refresh                          = [&](auto doc) {
+    auto notices = review::Assess(doc, now, {});
+    review::ResolveNotices(notices, doc, lines, digest);
+    return notices;
+  };
+  Check(refresh(next).empty() && refresh(next).empty() && lines.at(10).contains("Previously 250"),
+        "acknowledgement silences only the matching notice and keeps Details");
+  auto revised                            = next;
+  revised["offers"]["10"]["availability"] = "Available";
+  Check(refresh(revised).empty(), "cooldown does not change the reviewed terms");
+  revised["offers"]["10"]["details"]["prices"][0]["cost"][0]["amount64"] = 4500;
+  Check(refresh(revised).contains(10), "new price reopens review");
+  revised                                                 = next;
+  revised["offers"]["10"]["details"]["rewards"]["static"] = Json::array({Json{{"id", "21"}}});
+  Check(refresh(revised).contains(10), "changed listed rewards reopen review");
+  revised                              = next;
+  revised["tracked"]["10"]["quantity"] = 1;
+  Check(refresh(revised).contains(10), "different quantity reopens review");
+  revised                          = next;
+  revised["tracked"]["10"]["live"] = revised["tracked"]["10"]["saved"] = 0;
+  Check(refresh(revised).at(10).missing, "acknowledgement never hides a missing choice");
   auto dearer                                = alt;
   dearer["prices"][0]["cost"][0]["amount64"] = 2500;
   Check(review::Warning(alt, dearer, 2, false).contains("Price changed")
@@ -2728,6 +2776,9 @@ static void StoreAndHavenInputs()
   int      sent = 0;
   auto     send = [&] { ++sent; };
   Decision cancel, stale, accept;
+  Check(CanPrompt(true, false, false) && CanPrompt(true, true, true) && !CanPrompt(false, false, false)
+            && !CanPrompt(true, true, false),
+        "broadcast prompt has its own frame and respects an installed editor's busy state");
   Check(!cancel.Commit(false, true, send) && !cancel.Commit(true, true, send) && !stale.Commit(true, false, send)
             && sent == 0,
         "canceled or changed broadcast never sends");

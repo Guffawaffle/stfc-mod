@@ -19,6 +19,7 @@ struct Record {
   uint32_t last{};               // Last positive quantity, even after a loss.
   bool     present{}, removed{}; // Only an explicit deselection sets removed.
   Change   change{};
+  std::string acknowledged;
   bool     operator==(const Record&) const = default;
 };
 using History                 = std::map<int64_t, Record>;
@@ -52,6 +53,9 @@ inline std::string NameKey(std::string text)
 inline std::string HistoryHeader(const Scope& s)
 { return "STFC-BULK-HISTORY-1\n" + s.owner + "\n" + s.key + "\n"; }
 
+inline bool ValidNotice(std::string_view value)
+{ return value.size() == 16 && value.find_first_not_of("0123456789abcdef") == value.npos; }
+
 inline std::string EncodeHistory(const Scope& scope, const History& rows, auto checksum)
 {
   if (!scope.Valid() || rows.empty() || rows.size() > MaxChoices)
@@ -64,6 +68,11 @@ inline std::string EncodeHistory(const Scope& scope, const History& rows, auto c
     out += r.present ? '1' : '0';
     out += r.removed ? '1' : '0';
     out += static_cast<char>('0' + int(r.change));
+    if (!r.acknowledged.empty()) {
+      if (!ValidNotice(r.acknowledged))
+        return {};
+      out += r.acknowledged;
+    }
     out += '\t' + r.label.category + '\t' + r.label.name + '\n';
   }
   auto bytes = checksum(out) + '\n' + out;
@@ -94,6 +103,10 @@ inline std::optional<History> DecodeHistory(const Scope& scope, std::string_view
     if (rows.size() >= MaxChoices || !Number(take(':'), id) || !Number(take('\t'), r.last))
       return {};
     auto flags = take('\t');
+    if (flags.size() > 3 && ValidNotice(flags.substr(3))) {
+      r.acknowledged = flags.substr(3);
+      flags          = flags.substr(0, 3);
+    }
     if (flags.size() != 3 || flags[0] < '0' || flags[0] > '1' || flags[1] < '0' || flags[1] > '1' || flags[2] < '0'
         || flags[2] > '0' + int(Change::Quantity))
       return {};
@@ -141,6 +154,15 @@ inline bool AllowsRestore(const History& rows, int64_t id)
   return it == rows.end() || !it->second.removed;
 }
 
+// Remember seeds any backup-only rows. A newer positive selection wins over that copy.
+inline uint32_t SelectionQuantity(const Choices& live, const History& rows, int64_t id)
+{
+  if (auto it = live.find(id); it != live.end())
+    return it->second;
+  auto old = rows.find(id);
+  return old == rows.end() ? 0 : old->second.last;
+}
+
 inline void Remember(History& rows, const Choices& choices)
 {
   for (auto [id, q] : choices)
@@ -156,6 +178,8 @@ inline void Compare(History& rows, const Choices& live, const Choices& before, C
   for (auto& [id, r] : rows) {
     auto current = live.find(id);
     bool seen    = current != live.end();
+    if ((seen && r.last != current->second) || removed.contains(id))
+      r.acknowledged.clear();
     if (source == Change::Confirmed && removed.contains(id) && !seen) {
       r.removed = true;
       r.change  = Change::Removed;
@@ -177,6 +201,40 @@ inline void Compare(History& rows, const Choices& live, const Choices& before, C
       r.last = current->second;
     r.present = seen;
   }
+}
+
+// The native editor can confirm while the initial load flag is false. Do not
+// interpret a pending ID disappearing during the save as a deliberate edit.
+inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& edited, const Choices& live,
+                         const Choices& saved, const Ids& removed)
+{
+  Remember(rows, before);
+  bool verified = true;
+  for (auto id : removed) {
+    auto it = rows.find(id);
+    if (live.contains(id) || saved.contains(id) || it == rows.end()) {
+      verified = false;
+      continue;
+    }
+    it->second.present = false;
+    it->second.acknowledged.clear();
+    it->second.removed = true;
+    it->second.change  = Change::Removed;
+  }
+  for (auto [id, q] : edited) {
+    if (removed.contains(id) || (before.contains(id) && before.at(id) == q))
+      continue;
+    if (!live.contains(id) || live.at(id) != q || !saved.contains(id) || saved.at(id) != q)
+      continue;
+    auto& row = rows[id];
+    if (row.last != q)
+      row.acknowledged.clear();
+    row.present = true;
+    row.removed = false;
+    row.last    = q;
+    row.change  = Change::Confirmed;
+  }
+  return verified;
 }
 
 struct OfferFacts {
@@ -250,7 +308,9 @@ inline Comparison Inspect(const History& history, const Catalog& catalog, const 
     else if (excluded && !selected)
       state = "Removed by you";
     else if (!selected && old) {
-      state   = "Missing x" + std::to_string(saved != backup.end() ? saved->second : old->last);
+      state = "Missing x" + std::to_string(SelectionQuantity(live, history, id));
+      if (saved != backup.end() && saved->second != old->last)
+        reason("Backup x" + std::to_string(saved->second));
       changed = true;
     } else if (selected && saved != backup.end() && saved->second != current->second) {
       reason("Backup x" + std::to_string(saved->second));

@@ -98,10 +98,13 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   whole store. Check the price for your saved quantity and any reward changes. An alternate offer is
   a possible match only. Listed rewards can differ from what you receive.
 - To restore every choice on the visible page, choose **Restore shown → Confirm**. This shortcut appears
-  only when every row has the original eligible offer and a verified quantity on this client.
+  only when every row has the original eligible offer and a verified quantity on this client. If the mod
+  could not verify an edit, review each choice individually.
   To decide individually, choose **Restore** or **Leave off** on each row you want to change, then
   **Review choices → Confirm**. Leave off skips the choice in future restores until you select it again
   in game. Cancel discards the draft. Recovery never spends currency, claims rewards or replaces a backup.
+- Choose **Acknowledge** on a price or reward warning to keep the comparison in **Details** and clear that
+  alert. A new price, reward or quantity can alert you again. Missing choices still appear for review.
 - Visiting the store or refreshing **Claim List** samples loaded bulk offers, including unselected offers.
   For troubleshooting, `science/claims` beside your settings keeps the latest catalog and bounded logs of
   offer changes, Ops, ship tiers, faction standings, research levels, selection events and available claim
@@ -112,7 +115,8 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
   relevant categories and choose **Refresh**. Choose **All** and clear search to include every tracked category.
 - Finish editing and choose **Claim List → Backup & restore**. Both actions cover the **whole store** for this
   account and profile, even when the list is filtered. **Save local copy** replaces the backup. **Restore local copy**
-  adds missing eligible IDs and keeps current quantities. It skips unavailable items and removals recorded during
+  adds missing eligible IDs and keeps current quantities. When the backup and your latest quantity differ, use
+  **Review** for the latest selection. Backup restore skips unavailable items, quantity conflicts and removals recorded during
   confirmation. It never claims anything. After a client update the old copy is for comparison only. Review your
   choices before saving a new copy.
 

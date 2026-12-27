@@ -3,8 +3,10 @@
 #include "features/store_prompt.h"
 #include "frame.h"
 #include "game/chat.h"
+#include <chrono>
 #include <il2cpp/hook.h>
 #include <memory>
+#include <spdlog/spdlog.h>
 #include <unity/tracker.h>
 
 namespace broadcast_confirm
@@ -37,6 +39,38 @@ struct Draft {
 };
 
 std::weak_ptr<Draft> confirming;
+using Clock              = std::chrono::steady_clock;
+auto&             notice = *new il2cpp::GcHandle;
+Clock::time_point expires;
+
+void Frame()
+{
+  if (!notice || ModSessionSuspended() || Clock::now() < expires)
+    return;
+  if (auto* object = notice.Get<unity::GameObject>(); unity::Alive(object))
+    unity::Destroy(object);
+  notice = {};
+}
+
+void PromptFailed(unity::TMP_InputField* input)
+{
+  confirming.reset();
+  spdlog::warn("[AllianceBroadcastConfirm] Could not open confirmation. Draft left unsent.");
+  if (notice || ModSessionSuspended() || !unity::Alive(input))
+    return;
+  auto label = input->TryCall<"get_textComponent", unity::TMP_Text*>();
+  if (!label || !unity::Alive(label.value) || !label.value->font())
+    return;
+  if (auto* line = AddDialogText(input->transform(), "Broadcast unavailable", label.value->font(), 19.f, {480.f, 32.f},
+                                 {0.f, 58.f}, unity::TMP_Text::Alignment::Center)) {
+    line->SetText("Broadcast not sent. Retry when the dialog is available.");
+    notice  = il2cpp::GcHandle::Strong(line->gameObject());
+    expires = Clock::now() + std::chrono::seconds(4);
+    if (!notice)
+      unity::Destroy(line->gameObject());
+  }
+}
+
 void                 Send(auto original, Messages* self, bool broadcast)
 {
   if (!broadcast) {
@@ -70,19 +104,20 @@ void                 Send(auto original, Messages* self, bool broadcast)
   if (!draft->Matches(self))
     return;
   confirming = draft;
-  store_prompt::Open("Alliance Broadcast", "Send this broadcast to the entire alliance?",
-                     {{"cancel", "CANCEL"}, {"send", "SEND", true}},
-                     [draft, original](std::string_view id) -> std::string {
-                       auto* list = draft->receiver.Get<Messages>();
-                       if (!draft->decision.Commit(id == "send", draft->Matches(list), [&] { original(list, true); }))
-                         return "The draft or channel changed. Review the message and try again.";
-                       return {};
-                     });
+  if (!store_prompt::Open(
+          "Alliance Broadcast", "Send this broadcast to the entire alliance?",
+          {{"cancel", "CANCEL"}, {"send", "SEND", true}}, [draft, original](std::string_view id) -> std::string {
+            auto* list = draft->receiver.Get<Messages>();
+            if (!draft->decision.Commit(id == "send", draft->Matches(list), [&] { original(list, true); }))
+              return "The draft or channel changed. Review the message and try again.";
+            return {};
+          }))
+    PromptFailed(input);
 }
 
 bool Install()
 {
-  if (!ChatSectionContext::Class::HasField<"BroadcastChannelID", Il2CppString*>()
+  if (!store_prompt::Installed() || !ChatSectionContext::Class::HasField<"BroadcastChannelID", Il2CppString*>()
       || !Messages::Class::Method<bool()>("get_IsBroadcastAvailable"))
     return false;
   il2cpp::HookSet hooks("AllianceBroadcastConfirm");
@@ -91,5 +126,12 @@ bool Install()
 }
 } // namespace broadcast_confirm
 
-const Feature kAllianceBroadcastConfirm{"AllianceBroadcastConfirm", &Config::Patches::chatpatches,
-                                        broadcast_confirm::Install};
+const Feature kAllianceBroadcastConfirm{"AllianceBroadcastConfirm",
+                                        &Config::Patches::chatpatches,
+                                        broadcast_confirm::Install,
+                                        broadcast_confirm::Frame,
+                                        InstallRequirement::kOptional,
+                                        [] {
+                                          broadcast_confirm::notice = {};
+                                          broadcast_confirm::confirming.reset();
+                                        }};

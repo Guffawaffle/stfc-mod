@@ -382,6 +382,9 @@ void ModDialogClick(Il2CppObject* token, const MethodInfo*)
 
 bool PrepareModDialogs()
 {
+  // The optional settings editor and the store/chat confirmations share one release hook.
+  if (dialog_thread != std::thread::id{})
+    return dialog_thread == std::this_thread::get_id();
   const auto release = View::Class::Method<void()>("OnAboutToReleaseCanvasContext");
   if (!release || release.Info()->klass != View::Class::Raw()
       || !mod_dialog_click.Initialize(SettingsActionToken::Class::Method<void()>(".ctor").Info(), ModDialogClick))

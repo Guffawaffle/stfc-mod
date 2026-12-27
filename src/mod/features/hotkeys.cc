@@ -38,7 +38,8 @@ struct EscapePress {
 std::optional<EscapePress> escape_first_press;
 // Pair resets do not make an already observed key-down eligible again in the same input frame.
 int32_t escape_down_frame = -1;
-int32_t claim_frame       = -1;
+int32_t confirm_frame              = -1;
+bool    keyboard_confirm_installed = false;
 
 // A debug-only scalar sample helps distinguish text ownership, capture and stuck modifiers in intermittent
 // reports. Reuse the dispatcher's focus observation; do not move focus queries ahead of native callbacks.
@@ -399,10 +400,12 @@ void ShortcutsManager_InitializeActions_Hook(auto original, ShortcutsManager* _t
 void KeyboardConfirmHandler_OnConfirmPerformed_Hook(auto original, KeyboardConfirmHandler* _this,
                                                     unity::InputActionCallbackContext context)
 {
-  if (Shortcut::CaptureBlocksShortcuts() || BulkClaimOwnsConfirm())
+  const auto frame = unity::Time::frameCount();
+  if (frame < 0 || Shortcut::CaptureBlocksShortcuts() || confirm_frame == frame)
     return;
-  // The original invokes the popup click. A failed focus read cannot authorize it.
-  const auto focus = unity::Key::CheckInputFocus(unity::Time::frameCount());
+  // The original can synchronously dismiss the popup before shortcut dispatch.
+  confirm_frame    = frame;
+  const auto focus = unity::Key::CheckInputFocus(frame);
   if (focus && !focus.value)
     original(_this, context);
 }
@@ -414,7 +417,8 @@ bool InstallKeyboardConfirm()
                   il2cpp::CheckedEntry(KeyboardConfirmHandler::Class::Method<void(unity::InputActionCallbackContext)>(
                       "OnConfirmPerformed")),
                   KeyboardConfirmHandler_OnConfirmPerformed_Hook);
-  return hooks.Commit();
+  keyboard_confirm_installed = hooks.Commit();
+  return keyboard_confirm_installed;
 }
 
 bool InstallHotkeys()
@@ -543,11 +547,19 @@ void ShowSettings()
     RestoreSettingsTutorialInput(request);
 }
 
-// A fresh confirmation popup must never receive the press that just opened it.
-void RecordBulkClaimPress()
-{ claim_frame = unity::Time::frameCount(); }
-bool BulkClaimOwnsConfirm()
-{ return claim_frame >= 0 && claim_frame == unity::Time::frameCount(); }
+// Reserve before pressing the real button. CheckInputFocus also sees a TMP
+// submit after blur, including when the shortcut poll cached no focus.
+bool TryReserveBulkClaim()
+{
+  const auto frame = unity::Time::frameCount();
+  if (!keyboard_confirm_installed || frame < 0 || confirm_frame == frame || Shortcut::CaptureBlocksShortcuts())
+    return false;
+  const auto focus = unity::Key::CheckInputFocus(frame);
+  if (!focus || focus.value)
+    return false;
+  confirm_frame = frame;
+  return true;
+}
 
 bool ShortcutOverlayOpen()
 {

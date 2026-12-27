@@ -15,6 +15,7 @@ struct Item {
   bool        missing{}, recoverable{};
   std::string price, warning, reason;
   Json        terms;
+  std::string signature;
 };
 using Items = std::map<int64_t, Item>;
 enum class Decision { Restore, LeaveOff };
@@ -200,6 +201,33 @@ inline const Json* Alternative(const Json& doc, const std::string& id, const Jso
     return nullptr;
   return other;
 }
+// Identity is scoped by the history file's account and store. Include both
+// sides of the displayed comparison, excluding cooldown and unlock progress.
+inline std::string NoticeVersion(const Json& doc, const std::string& key, const std::string& target, uint32_t q,
+                                 const Json& past, const Json& now)
+{
+  return Json::array({doc.at("client"), doc.at("store"), key, target, q, Quote(past, q),
+                      past.value("rewards", Json(nullptr)), Quote(now, q), now.value("rewards", Json(nullptr))})
+      .dump();
+}
+
+inline void ResolveNotices(Items& items, const Json& doc, std::map<int64_t, std::string>& lines, auto checksum)
+{
+  for (auto it = items.begin(); it != items.end();) {
+    auto& item = it->second;
+    if (!item.signature.empty()) {
+      item.signature = checksum(item.signature);
+      auto* row      = Entry(doc, "tracked", std::to_string(item.id));
+      if (!item.missing && ValidNotice(item.signature) && row && row->value("acknowledged", "") == item.signature) {
+        lines[item.id] = item.warning;
+        it             = items.erase(it);
+        continue;
+      }
+    }
+    ++it;
+  }
+}
+
 inline Items Assess(Json& doc, const Json& prior, const Json& matches)
 {
   Items results;
@@ -240,6 +268,7 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
       if (notice.warning.empty())
         continue;
       notice.price  = "Possible match  ·  " + Price(Quote(candidate->at("details"), q), q);
+      notice.signature = NoticeVersion(doc, key, altKey, q, row->at("details"), candidate->at("details"));
       notice.reason = "Original offer unavailable. Verify this possible match in store.";
       results.emplace(id, std::move(notice));
       continue;
@@ -255,15 +284,23 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
       continue;
     if (row->contains("previous_details"))
       item.warning = Warning(row->at("previous_details"), current, q, false);
+    if (!item.warning.empty())
+      item.signature = NoticeVersion(doc, key, key, q, row->at("previous_details"), current);
     // Returning IDs can regain their original rewards. Compare with the
     // actual intervening version even when same-ID terms never changed.
+    const Json* source = &prior;
     const Json* alt = known ? Alternative(prior, key, *row, doc.at("loaded")) : nullptr;
-    if (!alt && matched)
+    if (!alt && matched) {
+      source = &matches;
       alt = Alternative(matches, key, *row, doc.at("loaded"));
+    }
     if (alt) {
       auto note = Warning(alt->at("details"), current, q, true);
-      if (!note.empty() && item.warning.empty())
+      if (!note.empty() && item.warning.empty()) {
         item.warning = std::move(note);
+        item.signature = NoticeVersion(doc, source->at("offers").at(key).at("possible_id").get<std::string>(), key, q,
+                                       alt->at("details"), current);
+      }
     }
     if (!item.missing && item.warning.empty())
       continue;

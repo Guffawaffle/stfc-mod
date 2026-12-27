@@ -223,6 +223,9 @@ inline bool Write(Job& job)
   auto diff  = Compare(doc, prior, *job.result);
   try {
     job.result->review_items = review::Assess(doc, prior, Previous(path("matches.json")));
+    review::ResolveNotices(job.result->review_items, doc, job.result->lines, [](std::string_view version) {
+      return data_sync::DestinationFingerprint("claim-notice-1", version);
+    });
     spdlog::info(
         "[BulkSelections] {} review={} restorable={} warnings={}", doc.at("store").get<std::string>(),
         job.result->review_items.size(),

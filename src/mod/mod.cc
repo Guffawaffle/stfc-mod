@@ -212,7 +212,6 @@ constexpr const Feature* kFeatures[] = {
     &kCargoIndicators,
     // chat.cc
     &kChat,
-    &kAllianceBroadcastConfirm,
     &kChatAvatarRetention,
     &kChatTitles,
     &kPrivateMessageAudio,
@@ -277,7 +276,6 @@ constexpr const Feature* kFeatures[] = {
     &kDockLetters,
     &kHavenHistory,
     &kHavenShards,
-    &kArtifactConversionIcons,
     &kHavenOrbit,
 #if __APPLE__
     // mouse_navigation_mac.mm: registers the producer inside the shared input snapshot, ahead of every reader.
@@ -335,7 +333,9 @@ constexpr const Feature* kFeatures[] = {
     &kAllianceGamesStore,
     &kRewardTooltipProgress,
     &kShopLimits,
+    &kArtifactConversionIcons,
     &kStorePrompt,
+    &kAllianceBroadcastConfirm,
     &kBulkSelections,
     &kBulkSelectionHistory,
 #if _WIN32

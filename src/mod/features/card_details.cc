@@ -141,9 +141,8 @@ namespace
     return object;
   }
 
-  void RowData(auto original, Row* row)
+  void RowData(Row* row)
   {
-    original(row);
     if (ModSessionSuspended())
       return;
     const auto context = row->TryCall<"get_Context", PopupItem*>();
@@ -179,13 +178,15 @@ namespace
   }
   bool InstallResults()
   {
-    if (!Row::Class::HasField<"_inventoryWidget", il2cpp::Object*>()
+    if (!row_hook_installed || !Row::Class::HasField<"_inventoryWidget", il2cpp::Object*>()
         || !PopupItem::Class::Method<bool()>("get_IsArtifactShardsConversion"))
       return false;
     il2cpp::HookSet hooks("ArtifactConversionIcons");
-    IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Row::Class::Method<void()>("SetWidgetData")), RowData);
     IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Row::Class::Method<void()>("OnAboutToReleaseContext")), RowRelease);
-    return hooks.Commit();
+    if (!hooks.Commit())
+      return false;
+    after_row_bind = RowData;
+    return true;
   }
 } // namespace
 } // namespace card_details

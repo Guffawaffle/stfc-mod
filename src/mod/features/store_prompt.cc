@@ -1,8 +1,12 @@
 #include "features/store_prompt.h"
+#include "features/features.h"
+#include "features/store_input.h"
 #include "frame.h"
 #include "settings/text_entry.h"
 #include "shortcuts.h"
 #include <chrono>
+#include <spdlog/spdlog.h>
+#include <thread>
 #include <unity/application.h>
 #include <utility>
 
@@ -12,6 +16,7 @@ namespace
 {
   namespace dialog = settings_native_dialog;
   using Clock      = std::chrono::steady_clock;
+  std::thread::id prompt_thread;
   struct Prompt {
     il2cpp::GcHandle       context, view;
     ModDialog              contents;
@@ -105,12 +110,39 @@ void Reset()
     Shortcut::ReleaseCapture(old.capture);
 }
 
+bool Install()
+{
+  const auto& patches = Config::Get().patches;
+  if (!patches.miscpatches && !patches.chatpatches)
+    return true;
+  if (!PrepareModDialogs())
+    return false;
+  prompt_thread = std::this_thread::get_id();
+  return true;
+}
+
+bool Installed()
+{ return prompt_thread == std::this_thread::get_id(); }
+
 bool Open(std::string title, std::string message, std::vector<ModDialogButton> buttons,
           std::function<std::string(std::string_view)> action)
 {
+  if (!Installed() || ModSessionSuspended())
+    return false;
+  bool ready = false, editor_installed = false;
+  for (const auto& feature : FeatureInstallations()) {
+    if (!feature.name)
+      continue;
+    const std::string_view name(feature.name);
+    if (name == "StorePrompt")
+      ready = feature.frame_ready;
+    if (name == "NativeSettingsTextEntry")
+      editor_installed = feature.state == InstallState::kInstalled;
+  }
   ReleaseDetached();
-  if (Active() || ModSessionSuspended() || !mod_settings::NativePreviewAvailable() || Shortcut::CaptureBlocksShortcuts()
-      || ModDialogMounted() || !dialog::CanPresentOverlay())
+  if (Active() || !store_input::CanPrompt(ready, editor_installed, mod_settings::NativePreviewAvailable())
+      || mod_settings::TextEntryActive() || Shortcut::CaptureBlocksShortcuts() || ModDialogMounted()
+      || !dialog::CanPresentOverlay())
     return false;
   auto box = dialog::MakeContext(title, message);
   if (!box)
@@ -160,6 +192,7 @@ void Frame()
       return;
     if (view && dialog::Foreground(view, context))
       dialog::PressExit(view, context);
+    spdlog::warn("[StorePrompt] Confirmation could not mount. No action taken.");
     Reset();
     return;
   }

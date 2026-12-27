@@ -18,6 +18,7 @@ struct Report {
   review::Items                  review_items;
   size_t                         selected_count{};
   bool                           can_review{};
+  bool                           batch_allowed{};
 };
 
 enum class Action {
@@ -41,6 +42,7 @@ enum class Action {
   ExitReview,
   RestoreChoice,
   LeaveChoice,
+  Acknowledge,
   ApplyReview,
   TabChanged
 };
@@ -66,6 +68,7 @@ class Menu : public DropdownMenu
   size_t                                review_page_{};
   bool                                  reviewing_{}, review_on_open_{}, customized_{};
   review::Draft                         draft_, visible_;
+  int64_t                               notice_id_{};
   il2cpp::GcHandle                      alert_, receipt_;
   std::chrono::steady_clock::time_point expires_{};
   using Layout                 = store_input::ClaimLayout;
@@ -186,6 +189,7 @@ class Menu : public DropdownMenu
     reviewing_   = false;
     review_page_ = 0;
     draft_.clear();
+    notice_id_ = 0;
   }
 
   // Keep the same dropdown canvas and shortcut ownership. Only the visible
@@ -253,12 +257,17 @@ class Menu : public DropdownMenu
             || !Text(rect, item.reason.empty() ? fmt::format("Offer #{}", item.id) : item.reason, 332, 84, 308, 36, 16,
                      Align::Right, kDialogTextColor))
           return false;
-      } else if (!Text(rect, item.reason.empty() ? "Check the offer in store before claiming." : item.reason, 12, 84,
-                       630, 36, 17, Align::Left, edge))
+      } else if (!Add(rect, Action::Acknowledge, "Acknowledge", 12, 84, 166, ValidNotice(item.signature), item.id)
+                 || !Text(rect,
+                          item.reason.empty() ? "Keep this comparison in Details."
+                                              : "Possible match only. Check the store.",
+                          188, 84, 452, 36, 17, Align::Left, edge))
         return false;
       part.Get<unity::GameObject>()->SetActive(true);
     }
-    visible_ = customized_ || !report_.can_review ? review::Draft{} : review::VisibleRestores(order, first, end);
+    visible_         = customized_ || !report_.can_review || !report_.batch_allowed
+                           ? review::Draft{}
+                           : review::VisibleRestores(order, first, end);
     const bool quick = draft_.empty() && !visible_.empty();
     auto note  = quick ? fmt::format("{}-{} of {}  ·  {} selected after restore  ·  Nothing claimed.", first + 1, end,
                                      items.size(), report_.selected_count + visible_.size())
@@ -393,6 +402,8 @@ public:
         return Action::Close;
       if (state.value) {
         review_on_open_ = false;
+        if (reviewing_ && c.action == Action::Acknowledge)
+          notice_id_ = c.id;
         if (c.id && reviewing_ && (c.action == Action::RestoreChoice || c.action == Action::LeaveChoice)) {
           review_error_.clear();
           customized_   = true;
@@ -429,6 +440,24 @@ public:
   { return draft_.empty() ? visible_ : draft_; }
   const review::Items& ItemsToReview() const
   { return report_.review_items; }
+  const review::Item* Notice() const
+  {
+    const auto it = report_.review_items.find(notice_id_);
+    return reviewing_ && it != report_.review_items.end() && !it->second.missing ? &it->second : nullptr;
+  }
+  void Acknowledged()
+  {
+    report_.efficiency[notice_id_] = report_.review_items.at(notice_id_).warning;
+    report_.review_items.erase(notice_id_);
+    notice_id_ = 0;
+    review_error_.clear();
+    if (report_.review_items.empty()) {
+      Alert(false);
+      ResetReview();
+    }
+  }
+  bool IsQuickRestore() const
+  { return draft_.empty(); }
   bool CanReview() const
   { return reviewing_ && report_.can_review; }
   void Error(std::string text)

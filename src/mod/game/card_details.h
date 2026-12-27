@@ -2,6 +2,7 @@
 
 #include "features/card_details.h"
 #include "game/haven.h"
+#include "game/inventory.h"
 #include "game/reward_upgrade_progress.h"
 
 namespace card_details
@@ -45,12 +46,8 @@ inline std::string Count(PlanetaryBaseBuildingData* building, Roots& roots)
   return Shards(id.value, owned, 0, 0);
 }
 
-struct PopupItem : il2cpp::Object {
-  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Inventories", "InventoryForPopup">;
-};
-struct Row : Widget<PopupItem> {
-  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Inventories", "InventoryUseRowWidget">;
-};
+using PopupItem = InventoryForPopup;
+using Row       = InventoryUseRowWidget;
 struct Conversion : il2cpp::Object {
   using Class =
       il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "ArtifactShardsAutoConvertSpec">;

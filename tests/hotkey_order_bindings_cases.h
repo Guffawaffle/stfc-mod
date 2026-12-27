@@ -92,12 +92,22 @@ void KeyboardConfirmFocusNativeCases()
   sample();
   KeyboardConfirmHandler_OnConfirmPerformed_Hook(original, receiver, context);
   Require(calls == 2, "ordinary native confirmation remains available with no selected text field");
-  RecordBulkClaimPress();
+  const auto installed_before = std::exchange(keyboard_confirm_installed, true);
+  Require(!TryReserveBulkClaim(), "a popup dismissed first cannot also press the store button");
+  sample();
+  unity::Key::TextInputSubmitted(true);
+  Require(!TryReserveBulkClaim(), "a submitted chat line still owns Enter after blur");
+  sample();
+  Require(TryReserveBulkClaim() && !TryReserveBulkClaim(), "only one bulk press per eligible frame");
   KeyboardConfirmHandler_OnConfirmPerformed_Hook(original, receiver, context);
   Require(calls == 2, "the key opening Bulk Claim cannot approve its confirmation in the same frame");
   sample();
   KeyboardConfirmHandler_OnConfirmPerformed_Hook(original, receiver, context);
   Require(calls == 3, "later input still reaches the native confirmation");
+  keyboard_confirm_installed = false;
+  sample();
+  Require(!TryReserveBulkClaim(), "no keyboard purchase when the popup hook failed");
+  keyboard_confirm_installed = installed_before;
   std::cout
       << "Native popup keyboard confirmation: text focus, submit ordering, capture and unavailable focus passed\n";
 }

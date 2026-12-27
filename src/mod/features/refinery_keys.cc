@@ -1,5 +1,6 @@
 #include "features/features.h"
 #include "features/store_input.h"
+#include "game/search_focus.h"
 #include "game/shop_choices.h"
 #include <unity/input.h>
 
@@ -71,8 +72,14 @@ bool Claim()
   auto* button = widget->UnityButton();
   if (!Ready(button) || ShortcutOverlayOpen() || shop_choices::CurrentContext(header) != owner)
     return false;
+  auto* sections = Hub::Sections();
+  auto  changing = sections ? sections->TryIsSectionChangeInProgress() : il2cpp::CallResult<bool>{};
+  auto  canvas   = CanvasController::TryOf(header);
+  auto  top      = ScreenManager::TryGetTopCanvas(0, true);
+  if (!changing || changing.value || !shop_choices::Refinery(sections->CurrentSection()) || !canvas || !top
+      || canvas.value != top.value || !search_focus::Ready(canvas.value) || !TryReserveBulkClaim())
+    return false;
   // One press of the real button. Its cooldown, costs, semaphore and any confirmation remain native.
-  RecordBulkClaimPress();
   button->Press();
   return true;
 }
@@ -96,5 +103,5 @@ bool RefineryShortcuts()
                                 Down(K::Space) || Down(K::Return) || Down(K::KeypadEnter), unity::Key::IsModified());
   if (key == store_input::Key::None || !shop_choices::Refinery(Hub::CurrentSection()) || ShortcutOverlayOpen())
     return false;
-  return store_input::Dispatch(key, !BulkClaimOwnsConfirm(), refinery_keys::Move, refinery_keys::Claim);
+  return store_input::Dispatch(key, true, refinery_keys::Move, refinery_keys::Claim);
 }

@@ -272,8 +272,7 @@ extern const Feature kHavenOrbit;
 bool                 EnsureOrbitConstraints();
 
 // hotkeys.cc
-bool                 BulkClaimOwnsConfirm();
-void                 RecordBulkClaimPress();
+bool                 TryReserveBulkClaim();
 bool                 ShortcutOverlayOpen();
 extern const Feature kHotkeys;
 extern const Feature kKeyboardConfirm;
