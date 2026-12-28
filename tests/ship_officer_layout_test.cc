@@ -25,6 +25,20 @@ void TickToSample(ShipOfficerLayout& layout)
 
 int main()
 {
+  // Bridge hit area stays on the portraits even for a hull with no lower
+  // seats. The lower row can be narrower or wider, but shares the same center.
+  constexpr ShipOfficerLayout::Cover bridge{-190, 100, 340, 110};
+  for (std::size_t count : {0, 1, 7, 9}) {
+    const auto area = ShipOfficerLayout::OfficerCover(bridge, count, 45, 45, 4, 20);
+    Check(area.left + area.width / 2 == bridge.left + bridge.width / 2);
+    if (count == 0) {
+      Check(area.width == bridge.width && area.top == bridge.top && area.height == bridge.height);
+    } else {
+      Check(area.width == 49 * count - 4 && area.height == 45);
+      Check(area.top + 20 == bridge.top - bridge.height);
+    }
+  }
+
   Check(ShipOfficerLayout::InActionRow(95, 100, 40));
   Check(!ShipOfficerLayout::InActionRow(59, 100, 40));
   ShipOfficerLayout::ActionVisibility hidden;
@@ -51,6 +65,16 @@ int main()
   Check(!ShipOfficerLayout::FitsCanvas(577, 961, 0, std::numeric_limits<float>::quiet_NaN()));
 
   ShipOfficerLayout layout;
+  // Leaving Details can hide a single action before the whole screen fades.
+  // A real change persists, while a hidden view or a new ship resets the sample.
+  Check(!layout.ConfirmActionChange(departed.Changed()));
+  Check(!layout.ConfirmActionChange(hidden.Changed()));
+  Check(!layout.ConfirmActionChange(docked.Changed()));
+  Check(layout.ConfirmActionChange(docked.Changed()));
+  Check(!layout.ConfirmActionChange(departed.Changed()));
+  layout.Begin();
+  Check(!layout.ConfirmActionChange(departed.Changed()));
+
   // A swap can show only Assign Officers until the frame after the first measurement.
   layout.Begin();
   TickToSample(layout);
@@ -59,8 +83,8 @@ int main()
   layout.Begin();
   TickToSample(layout);
   Check(layout.Measure(-63.5f) == Decision::Wait);
-  Check(layout.Due() && layout.Measure(144) == Decision::Wait);
-  Check(layout.Due() && layout.Measure(144) == Decision::Center);
+  Check(layout.Due() && layout.Measure(144.0f) == Decision::Wait);
+  Check(layout.Due() && layout.Measure(144.0f) == Decision::Center);
   Check(!layout.Pending());
 
   // A canvas can finish its transition without another widget bind.
@@ -70,8 +94,8 @@ int main()
       if (layout.Due())
         layout.WaitForScreen();
     TickToSample(layout);
-    Check(layout.Measure(144) == Decision::Wait);
-    Check(layout.Due() && layout.Measure(144) == Decision::Center);
+    Check(layout.Measure(144.0f) == Decision::Wait);
+    Check(layout.Due() && layout.Measure(144.0f) == Decision::Center);
   }
 
   // The last retry can produce the first good sample. It still needs confirmation.
@@ -81,8 +105,8 @@ int main()
     Check(layout.Measure(std::nullopt) == Decision::Wait);
   }
   TickToSample(layout);
-  Check(layout.Measure(144) == Decision::Wait);
-  Check(layout.Due() && layout.Measure(144) == Decision::Center);
+  Check(layout.Measure(144.0f) == Decision::Wait);
+  Check(layout.Due() && layout.Measure(144.0f) == Decision::Center);
 
   // Do not keep scanning a visible view that has no usable anchor.
   for (bool missing : {true, false}) {

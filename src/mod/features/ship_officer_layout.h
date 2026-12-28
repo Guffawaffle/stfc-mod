@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 #include <optional>
 
 // Recenter when the crew or the visible ship actions change. Waiting for the screen costs no geometry samples.
@@ -8,6 +9,20 @@ class ShipOfficerLayout
 {
 public:
   enum class Decision { Wait, Center, KeepNative };
+
+  // The lower row and the bridge share one button, with a separate hit
+  // rectangle for each. A hull with no lower seats needs only the bridge.
+  struct Cover {
+    float left, top, width, height;
+  };
+  static Cover OfficerCover(Cover bridge, std::size_t count, float tile_width, float tile_height, float gap_x,
+                            float gap_y)
+  {
+    if (!count)
+      return bridge;
+    const float width = static_cast<float>(count) * (tile_width + gap_x) - gap_x;
+    return {bridge.left + (bridge.width - width) / 2, bridge.top - bridge.height - gap_y, width, tile_height};
+  }
 
   struct ActionVisibility {
     bool any = false, changed = false;
@@ -35,6 +50,15 @@ public:
   { return frames_ > 0; }
   bool Due()
   { return Pending() && --frames_ == 0; }
+
+  // Controls can start disappearing just before the screen reports a transition.
+  // Require two consecutive changed samples at the existing action-check cadence.
+  bool ConfirmActionChange(bool changed)
+  {
+    const bool confirmed = changed && changing_;
+    changing_            = changed && !confirmed;
+    return confirmed;
+  }
 
   void Begin()
   {
@@ -78,5 +102,6 @@ private:
   int                  frames_     = 0;
   int                  missing_    = 0;
   int                  moving_     = 0;
+  bool                 changing_   = false;
   std::optional<float> previous_;
 };
