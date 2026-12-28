@@ -29,13 +29,14 @@ public:
   struct BridgeInput {
     std::optional<bool> intercept;
 
+    static bool Assign(std::optional<bool> deployed)
+    { return deployed && !*deployed; }
+
     void Refresh(std::optional<bool> deployed, const auto& set_target)
     {
-      const bool next = deployed && !*deployed;
-      if (intercept != next) {
-        set_target(next);
-        intercept = next;
-      }
+      const bool next = Assign(deployed);
+      if (intercept != next)
+        intercept = set_target(next) ? std::optional{next} : std::nullopt;
     }
   };
 
@@ -59,8 +60,8 @@ public:
     }
   };
 
-  // The lower row and the bridge share one button, with a separate hit
-  // rectangle for each. A hull with no lower seats needs only the bridge.
+  // The lower row and the bridge have separate hit rectangles. A hull
+  // with no lower seats needs only the bridge.
   struct Cover {
     float left, top, width, height;
   };

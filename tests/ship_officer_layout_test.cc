@@ -50,6 +50,7 @@ int main()
   auto                           target    = [&](bool value) {
     intercept = value;
     ++writes;
+    return true;
   };
   bridge_input.Refresh(true, target);
   Check(!intercept && writes == 1);
@@ -62,6 +63,18 @@ int main()
   bridge_input.Refresh(false, target);
   bridge_input.Refresh(std::nullopt, target);
   Check(!intercept && writes == 5);
+
+  // Rebinding can beat the next action-bar sample. Click dispatch must
+  // also reject a deployment that happened after the last raycast.
+  bridge_input.Refresh(false, target);
+  Check(intercept && !ShipOfficerLayout::BridgeInput::Assign(true));
+  Check(!ShipOfficerLayout::BridgeInput::Assign(std::nullopt));
+  bridge_input.Refresh(true, [](bool) { return false; });
+  Check(!bridge_input.intercept.has_value());
+  bridge_input.Refresh(true, target);
+  Check(!intercept && writes == 7);
+  bridge_input.Refresh(false, target);
+  Check(intercept && ShipOfficerLayout::BridgeInput::Assign(false));
 
   // Give a new copy its Start, then show it one tick after binding. Superseded
   // crews must lose their scheduled show, even if the next row is static.

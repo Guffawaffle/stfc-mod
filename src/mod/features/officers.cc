@@ -784,6 +784,7 @@ struct FleetBelowDeckRow {
   il2cpp::GcHandle                      source;
   il2cpp::GcHandle                      owner;
   il2cpp::GcHandle                      cover_button;
+  il2cpp::GcHandle                      bridge_button;
   il2cpp::GcHandle                      bridge_hit;
   ShipOfficerLayout::BridgeInput        bridge_input;
   ShipOfficerLayout::TileReveal         reveal;
@@ -808,21 +809,23 @@ struct FleetBelowDeckRow {
   // Shows `seats` of `fleet_data`, or is about to.
   bool Shows(FleetPlayerData* fleet_data, std::optional<int64_t> ship, const std::vector<BelowDeckSeat>& now) const
   { return (placed || layout.Pending()) && SameShip(fleet_data, ship) && seats == now; }
-  // Keep the lower cover over the copied tiles. Only the bridge graphic
-  // yields to native portraits when the ship goes out.
-  void RefreshBridgeInput()
+  // IsDeployed() returns false on a failed read. Only a known docked ship
+  // should override the native portrait handlers.
+  static std::optional<bool> Deployment(FleetPlayerData* current)
+  {
+    if (current)
+      if (const auto state = current->TryCall<"get_IsDeployed", bool()>())
+        return state.value;
+    return std::nullopt;
+  }
+  void RefreshBridgeInput(FleetPlayerData* current)
   {
     auto* hit = bridge_hit.Get<unity::Image>();
     if (!unity::Alive(hit))
       return;
-    auto*               current = fleet.Get<FleetPlayerData>();
-    auto*               view    = Widget();
-    std::optional<bool> deployed;
-    if (current && view && ship_id && view->Context() == current) {
-      if (const auto state = current->TryCall<"get_IsDeployed", bool()>())
-        deployed = state.value;
-    }
-    bridge_input.Refresh(deployed, [hit](bool intercept) { hit->SetRaycastTarget(intercept); });
+    const auto deployed = ship_id && current == fleet.Get() ? Deployment(current) : std::nullopt;
+    bridge_input.Refresh(
+        deployed, [hit](bool intercept) { return hit->TryCall<"set_raycastTarget", void(bool)>(intercept).succeeded; });
   }
   // Docking, warping and mining can change the action bar without a crew update. Check cached buttons
   // at most four times a second. Hidden screens keep their layout until they return.
@@ -834,9 +837,12 @@ struct FleetBelowDeckRow {
     if (now < next_check)
       return false;
     next_check = now + std::chrono::milliseconds(250);
-    if (!FleetBelowDeckDetailsReady() || !unity::ActiveAndEnabled(Widget()))
+    auto* view = Widget();
+    if (!FleetBelowDeckDetailsReady() || !unity::ActiveAndEnabled(view))
       return layout.ConfirmActionChange(false);
-    RefreshBridgeInput();
+    RefreshBridgeInput(view->Context());
+    if (layout.Pending())
+      return false;
     ShipOfficerLayout::ActionVisibility visibility;
     for (const auto& action : actions) {
       auto* object = action.object.Get<unity::GameObject>();
@@ -855,6 +861,7 @@ struct FleetBelowDeckRow {
   void ClearOfficers()
   {
     cover_button.Reset();
+    bridge_button.Reset();
     bridge_hit.Reset();
     bridge_input = {};
     reveal       = {};
@@ -885,9 +892,9 @@ struct FleetBelowDeckRow {
     const bool reuse  = ShipOfficerLayout::ReuseRow(placed, current && ship.has_value(), tiles.size(), crew.size())
                         && unity::Alive(view) && unity::ActiveAndEnabled(view) && FleetBelowDeckDetailsReady()
                         && unity::Alive(group) && unity::Alive(screen) && lower_decks::Ready(screen)
-                        && screen->fleetOfficersWidget() == view
-                        && unity::Alive(source.Get()) && view->leftOfficerTile() == source.Get()
-                        && unity::Alive(cover_button.Get()) && unity::Alive(bridge_hit.Get()) && group->SetAlpha(0);
+                        && screen->fleetOfficersWidget() == view && unity::Alive(source.Get())
+                        && view->leftOfficerTile() == source.Get() && unity::Alive(cover_button.Get())
+                        && unity::Alive(bridge_button.Get()) && unity::Alive(bridge_hit.Get()) && group->SetAlpha(0);
     if (!reuse)
       ClearOfficers();
     fleet   = il2cpp::GcHandle::Weak(current);
@@ -899,7 +906,7 @@ struct FleetBelowDeckRow {
       refresh = true;
       reveal  = {};
       layout  = {};
-      RefreshBridgeInput();
+      RefreshBridgeInput(current);
     } else
       layout.Begin();
   }
@@ -943,13 +950,16 @@ void OpenBelowDeckOfficers(Il2CppObject* receiver, const MethodInfo*)
 {
   if (!receiver || !Config::Get().ui.lower_decks || !FleetBelowDeckDetailsReady())
     return;
-  auto bound = [receiver](const FleetBelowDeckRow& row) { return row.placed && row.cover_button.Get() == receiver; };
+  auto bound = [receiver](const FleetBelowDeckRow& row) {
+    return row.placed && (row.cover_button.Get() == receiver || row.bridge_button.Get() == receiver);
+  };
   auto row   = std::ranges::find_if(fleet_below_deck_rows, bound);
   if (row == fleet_below_deck_rows.end() || !row->ship_id)
     return;
   // Native getters can rebind the screen. Snapshot the identities before calling
   // the game and look up the cover again immediately before pressing the button.
   const auto ship   = row->ship_id;
+  const bool bridge = row->bridge_button.Get() == receiver;
   auto       widget = il2cpp::GcHandle::Strong(row->Widget());
   auto       fleet  = il2cpp::GcHandle::Strong(row->fleet.Get());
   auto*      view   = widget.Get<FleetOfficersWidget>();
@@ -965,12 +975,16 @@ void OpenBelowDeckOfficers(Il2CppObject* receiver, const MethodInfo*)
            && owner->Context() == context && owner->fleetOfficersWidget() == view
            && context->CurrentFleet() == fleet.Get() && view->Context() == fleet.Get()
            && fleet.Get<FleetPlayerData>()->ShipInstanceId() == ship && Config::Get().ui.lower_decks
+           && (!bridge
+               || ShipOfficerLayout::BridgeInput::Assign(FleetBelowDeckRow::Deployment(fleet.Get<FleetPlayerData>())))
            && FleetBelowDeckDetailsReady() && std::ranges::any_of(fleet_below_deck_rows, bound);
   });
 }
 
-void BindBelowDeckButton(FleetBelowDeckRow& row, unity::GameObject* cover, unity::Image* image)
+void BindBelowDeckButton(il2cpp::GcHandle& binding, unity::GameObject* cover, unity::Image* image)
 {
+  if (!cover || !image)
+    return;
   static mod_settings::NativeCallback<void> callback;
   if (!callback.method()
       && !callback.Initialize(unity::Button::Class::Method<void()>("Press").Info(), OpenBelowDeckOfficers))
@@ -983,7 +997,7 @@ void BindBelowDeckButton(FleetBelowDeckRow& row, unity::GameObject* cover, unity
   auto listener = il2cpp::GcHandle::Strong(unity::UnityAction::New(button, il2cpp::Method(callback.method())));
   auto event    = il2cpp::GcHandle::Strong(button->onClick());
   if (listener && event && event.Get<unity::ButtonClickedEvent>()->AddListener(listener.Get<unity::UnityAction>()))
-    row.cover_button = il2cpp::GcHandle::Weak(button);
+    binding = il2cpp::GcHandle::Weak(button);
 }
 
 // A rect's corners in `space`: lower left and upper right.
@@ -1130,8 +1144,9 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
   if (bar && !button_components)
     return "the ship screen's action buttons could not be read";
   auto* cover_button = row.cover_button.Get();
+  auto* bridge_button = row.bridge_button.Get();
   for (auto* component : il2cpp::Items(button_components.Get<il2cpp::Array<il2cpp::Object*>>())) {
-    if (component == cover_button)
+    if (component == cover_button || component == bridge_button)
       continue;
     auto* button = component ? component->As<unity::Button>() : nullptr;
     auto* rect   = unity::Alive(button) ? BelowDeckRectOf(button) : nullptr;
@@ -1317,27 +1332,28 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
     return "the copied officer tiles could not be made non-interactive";
   cover_rect->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {0, 0}, {0, 0});
   image->SetColor({0, 0, 0, 0});
-  image->SetRaycastTarget(!seats.empty());
-  BindBelowDeckButton(row, cover.Get<unity::GameObject>(), image);
-  if (!row.cover_button)
-    return "the officer assignment button could not be bound";
+  auto*            hit = image;
+  il2cpp::GcHandle target;
   if (!seats.empty()) {
-    // Native bridge art can move independently of its original hit area.
-    // A second graphic routes to the same button, exactly over the three
-    // portraits, leaving the tech icons and the gap between rows untouched.
-    il2cpp::GcHandle target;
-    auto*            bridge_rect = unity::CreateUiObject("ModBridgeOfficersCover", cover_rect, target);
-    auto*            hit = bridge_rect ? target.Get<unity::GameObject>()->AddComponent<unity::Image>() : nullptr;
+    BindBelowDeckButton(row.cover_button, cover.Get<unity::GameObject>(), image);
+    if (!row.cover_button || !image->TryCall<"set_raycastTarget", void(bool)>(true))
+      return "the officer assignment button could not be bound";
+    // Give the bridge its own receiver so a late deployment can veto its
+    // click without changing the lower row's assignment action.
+    auto* bridge_rect = unity::CreateUiObject("ModBridgeOfficersCover", holder, target);
+    hit               = bridge_rect ? target.Get<unity::GameObject>()->AddComponent<unity::Image>() : nullptr;
     if (!hit)
       return "the bridge click area could not be created";
     bridge_rect->Place({.5f, 1}, {.5f, 1}, {.5f, 0}, {portraits.width, portraits.height}, {0, row_gap});
     hit->SetColor({0, 0, 0, 0});
-    hit->SetRaycastTarget(false);
-    row.bridge_hit = il2cpp::GcHandle::Weak(hit);
+  }
+  row.bridge_hit = il2cpp::GcHandle::Weak(hit);
+  BindBelowDeckButton(row.bridge_button, (target ? target : cover).Get<unity::GameObject>(), hit);
+  if (!row.bridge_button || !row.bridge_hit || !hit->TryCall<"set_raycastTarget", void(bool)>(false))
+    return "the bridge officer button could not be bound";
+  row.RefreshBridgeInput(fleet);
+  if (target)
     target.Get<unity::GameObject>()->SetActive(true);
-  } else
-    row.bridge_hit = il2cpp::GcHandle::Weak(image);
-  row.RefreshBridgeInput();
   cover.Get<unity::GameObject>()->SetActive(true);
   holder->gameObject()->SetActive(true);
   return nullptr;
@@ -1434,11 +1450,13 @@ bool RefreshFleetSeats(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
     slot.portrait = il2cpp::GcHandle::Weak(copy);
     rect->gameObject()->SetActive(true);
   }
+  // Show static vacancies now, but still check the roster after Start.
+  // The first occupied seat may arrive without another widget callback.
+  row.reveal.Prepared();
   if (!occupied) {
     auto* group = row.opacity.Get<unity::CanvasGroup>();
     return unity::Alive(group) && group->SetAlpha(1);
   }
-  row.reveal.Prepared();
   return true;
 }
 
@@ -1463,6 +1481,7 @@ bool BindFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
   auto* source = widget->leftOfficerTile();
   if (!unity::Alive(source) || source != row.source.Get())
     return false;
+  WidgetDataProvider* provider = nullptr;
   size_t bound = 0;
   for (size_t i = 0; i < row.tiles.size(); ++i) {
     if (!seats[i].officer)
@@ -1471,11 +1490,17 @@ bool BindFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
     if (!unity::Alive(tile))
       return false;
     if (tile->Context() != seats[i].officer || tile->DataProvider() != widget) {
-      tile->BindDataContext(widget, seats[i].officer);
-      tile->RefreshAppearance();
+      auto* receiver = tile->As<UntypedWidget>();
+      if (!provider)
+        provider = widget->As<WidgetDataProvider>();
+      if (!receiver || !provider || !receiver->TryBindContext(provider, seats[i].officer)
+          || !tile->TryCall<"RefreshAppearance", void()>())
+        return false;
     }
     ++bound;
   }
+  if (!bound)
+    return true;
   row.reveal.Bound();
   static bool reported = false;
   if (!row.tiles.empty() && !std::exchange(reported, true))
@@ -1497,6 +1522,15 @@ bool RevealFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget
     row.StartLayout(fleet, ship, seats);
     return true;
   }
+  // A reused tile can still hold the previous ship's officer even if the
+  // roster was correct. Verify the actual bindings before revealing the row.
+  for (size_t i = 0; i < seats.size(); ++i) {
+    if (!seats[i].officer)
+      continue;
+    auto* tile = row.tiles[i].portrait.Get<OfficerWidget>();
+    if (!unity::Alive(tile) || tile->Context() != seats[i].officer || tile->DataProvider() != widget)
+      return false;
+  }
   auto* group = row.opacity.Get<unity::CanvasGroup>();
   if (!unity::Alive(group) || !group->SetAlpha(1))
     return false;
@@ -1511,7 +1545,7 @@ void FleetBelowDecksFrame(bool enabled)
   std::erase_if(fleet_below_deck_rows, [](const FleetBelowDeckRow& row) { return !unity::Alive(row.Widget()); });
   for (auto& row : fleet_below_deck_rows) {
     auto* widget = row.Widget();
-    if (row.placed && !row.layout.Pending() && row.ActionsChanged())
+    if (row.placed && row.ActionsChanged())
       row.layout.Begin();
     if (row.layout.Due()) {
       if (const char* failure = AddFleetBelowDeckRow(row, widget)) {
@@ -1557,8 +1591,13 @@ void FleetOfficersWidget_SetWidgetData_Hook(auto original, FleetOfficersWidget* 
   const auto seats = FleetBelowDeckSeats(fleet);
   if (!row->Shows(fleet, ship, seats))
     row->StartLayout(fleet, ship, seats);
-  else if (ship)
-    row->ship_id = ship;
+  else {
+    if (ship)
+      row->ship_id = ship;
+    // Same crew can deploy or dock before the next action-bar sample.
+    if (row->placed)
+      row->RefreshBridgeInput(fleet);
+  }
 }
 
 void LowerDecksFrame()
