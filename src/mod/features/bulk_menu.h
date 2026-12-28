@@ -630,8 +630,7 @@ public:
       if (!panel || !Text(panel, report_.title, 12, 3, 410, 36, 22, Align::Left)
           || !Add(panel, Action::Refresh, "Refresh", 454, 5, 106) || !Add(panel, Action::Close, "Close", 566, 5, 98)
           || !Text(panel, report_.status, 12, 45, width - 24, 35, 19, Align::Left)
-          || !Text(panel, "Checking again automatically. Your backup is unchanged.", 12, 80, width - 24, 32, 17,
-                   Align::Left))
+          || !Text(panel, "Your backup is unchanged.", 12, 80, width - 24, 32, 17, Align::Left))
         return false;
       body_.Get<unity::GameObject>()->SetActive(true);
       panel_.Get<unity::GameObject>()->SetActive(true);

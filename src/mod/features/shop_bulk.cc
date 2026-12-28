@@ -126,7 +126,8 @@ namespace
   {
     if (rows == before)
       return !verify_unchanged || ReadHistory(scope) == rows;
-    ++ribbon.revision;
+    if (receipts::game_thread)
+      ++ribbon.revision;
     auto            bytes = EncodeHistory(scope, rows, Checksum);
     auto            path  = HistoryPath(scope);
     std::error_code ec;
@@ -290,6 +291,7 @@ namespace
     fs::create_directories(path.parent_path(), ec);
     if (ec || bytes.empty() || !data_sync::ReplaceFileContents(path, bytes, error) || ReadSnapshot(state.scope) != snap)
       return "Could not verify a local copy. Check the settings folder permissions.";
+    ++ribbon.revision;
     return Receipt(snap);
   }
 
@@ -619,6 +621,8 @@ namespace
     }
     auto sample = SampleSelection(shop, section, before ? &*before : nullptr);
     original(shop, category, available);
+    if (receipts::game_thread && ribbon.section == section)
+      ++ribbon.revision;
     try {
       if (ModSessionSuspended())
         return;
@@ -782,7 +786,10 @@ namespace
     doc["capture_us"]   = state.elapsed_us;
     doc["max_slice_us"] = state.max_slice_us;
     doc["slices"]       = state.slices;
-    state.assembled     = true;
+    // Release the raw catalog on the worker after building the display rows.
+    state.catalog.clear();
+    state.tracked_names.clear();
+    state.assembled = true;
     spdlog::info("[BulkSelections] {} offers={} ops={} ship_hulls={} factions={} research={} capture_us={} "
                  "max_slice_us={} slices={}",
                  state.scope.key, offers.size(), doc["progress"]["ops"].dump(), doc["progress"]["ships"].size(),
@@ -937,6 +944,9 @@ namespace
       }
       data.complete = work.cursor.valid && !work.failed && !data.catalog.empty() && !data.offers.empty();
       data.progress = std::move(work.progress.data);
+      // The closed drawer may retain a comparison, never native lists.
+      work.cursor          = {};
+      work.progress.levels = {};
       FinishSlice(data, start);
       trace::Submit(
           {trace::Path(state.scope, "observed.json"), {}, work.result, [sample = work.sample](trace::Job& job) {
@@ -1331,9 +1341,14 @@ namespace
     if (!ribbon.menu.Expanded()) {
       if (auto& work = ribbon.capture; work && !work->alerted && work->result->ready.load(std::memory_order_acquire)) {
         work->alerted = true;
-        ribbon.menu.Alert(!work->result->failed && work->revision == ribbon.revision
-                          && CurrentScope(work->state.scope.key) == work->state.scope
-                          && !work->result->review_items.empty());
+        std::string reason;
+        bool current = work->revision == ribbon.revision && Observe(true, nullptr, nullptr, &reason) == work->state;
+        ribbon.menu.Alert(current && !work->result->failed && !work->result->review_items.empty());
+        if (!current || work->result->failed) {
+          ribbon.capture.reset();
+          if (!current && ++ribbon.capture_retries <= 3)
+            ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
+        }
       }
       if (ribbon.menu.Open())
         Close();
@@ -1626,6 +1641,7 @@ void ClearBulkClaimData(bool factions, bool history)
                              return "The account or local file changed. Nothing was cleared.";
                            std::error_code ec;
                            if (std::filesystem::remove(path, ec) && !ec) {
+                             ++ribbon.revision;
                              if (history)
                                unavailable_history.erase(path);
                              return "Cleared the local file. Your store selections are unchanged.";
