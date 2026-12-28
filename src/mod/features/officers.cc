@@ -638,9 +638,9 @@ unity::Sprite* BelowDeckLockSprite(const auto& slots)
 
 // A seat the ship's level has yet to unlock, as the game marks one: dimmed, with `lock`, the padlock, and the level
 // that unlocks it. Without a padlock, the level alone.
-void MarkBelowDeckSeatLocked(OfficerWidget* tile, il2cpp::Object* screen, unity::Sprite* lock, int32_t unlock_level)
+void MarkBelowDeckSeatLocked(unity::RectTransform* tile_rect, il2cpp::Object* screen, unity::Sprite* lock,
+                             int32_t unlock_level)
 {
-  auto* tile_rect = BelowDeckRectOf(tile);
   if (!tile_rect || tile_rect->Find("ModLockedSeat"))
     return;
   il2cpp::GcHandle shade;
@@ -704,7 +704,7 @@ void BindBelowDeckRow(BelowDeckRow& row, TargetInfoWidget* side)
     tile->BindDataContext(provider, officers[i].officer);
     tile->RefreshAppearance();
     if (officers[i].locked)
-      MarkBelowDeckSeatLocked(tile, side, lock, officers[i].unlock_level);
+      MarkBelowDeckSeatLocked(BelowDeckRectOf(tile), side, lock, officers[i].unlock_level);
     bound += officers[i].officer != nullptr;
   }
   static bool reported = false;
@@ -770,16 +770,27 @@ struct FleetBelowDeckRow {
     bool             shown;
   };
 
+  // Keep each slot below the click cover, even when the visual inside changes.
+  struct Slot {
+    il2cpp::GcHandle        root;
+    il2cpp::GcHandle        visual;
+    il2cpp::GcHandle        portrait;
+    ShipOfficerLayout::Seat kind{};
+  };
+
   il2cpp::GcHandle                      widget;
   il2cpp::GcHandle                      holder;
-  il2cpp::GcHandle                      staging;
+  il2cpp::GcHandle                      opacity;
+  il2cpp::GcHandle                      source;
+  il2cpp::GcHandle                      owner;
   il2cpp::GcHandle                      cover_button;
   il2cpp::GcHandle                      bridge_hit;
   ShipOfficerLayout::BridgeInput        bridge_input;
   ShipOfficerLayout::TileReveal         reveal;
   std::vector<ActionButton>             actions;
   std::chrono::steady_clock::time_point next_check{};
-  std::vector<il2cpp::GcHandle>         tiles;
+  std::vector<Slot>                     tiles;
+  bool                                  refresh = false;
   std::vector<Moved>                    moved;
   // A dock can keep the same fleet object and crew when the ship changes.
   il2cpp::GcHandle           fleet;
@@ -848,7 +859,10 @@ struct FleetBelowDeckRow {
     bridge_hit.Reset();
     bridge_input = {};
     reveal       = {};
-    staging.Reset();
+    opacity.Reset();
+    source.Reset();
+    owner.Reset();
+    refresh = false;
     if (auto* object = holder.Get<unity::GameObject>(); unity::Alive(object))
       object->SetActive(false);
     DestroyBelowDeckObject(holder.Get<unity::GameObject>());
@@ -865,11 +879,32 @@ struct FleetBelowDeckRow {
   }
   void StartLayout(FleetPlayerData* current, std::optional<int64_t> ship, const std::vector<BelowDeckSeat>& crew)
   {
-    ClearOfficers();
+    // A dock change usually retains the same widget, action bar and slot
+    // geometry. Invalidate its old display immediately, before the next draw.
+    auto*      group  = opacity.Get<unity::CanvasGroup>();
+    auto*      screen = owner.Get<ShipManagementViewController>();
+    auto*      view   = Widget();
+    const bool reuse  = ShipOfficerLayout::ReuseRow(placed, current && ship.has_value(), tiles.size(), crew.size())
+                        && unity::Alive(view) && unity::ActiveAndEnabled(view) && FleetBelowDeckDetailsReady()
+                        && unity::Alive(group) && unity::Alive(screen) && lower_decks::Ready(screen)
+                        && screen->fleetOfficersWidget() == view
+                        && unity::Alive(source.Get()) && view->leftOfficerTile() == source.Get()
+                        && unity::Alive(cover_button.Get()) && unity::Alive(bridge_hit.Get()) && group->SetAlpha(0);
+    if (!reuse)
+      ClearOfficers();
     fleet   = il2cpp::GcHandle::Weak(current);
     ship_id = ship;
     seats   = crew;
-    layout.Begin();
+    if (reuse) {
+      // Invalidate even a half-built previous crew. The next frame reads
+      // the latest roster and only replaces slots that changed visual type.
+      refresh      = true;
+      start_frames = 0;
+      reveal       = {};
+      layout       = {};
+      RefreshBridgeInput();
+    } else
+      layout.Begin();
   }
   // Measure at native positions. Reapply the last layout between samples without rereading the restore points.
   void SetPositions(bool shifted) const
@@ -1013,7 +1048,7 @@ struct FleetBelowDeckArea {
   }
 };
 
-// Lays the screen out again and adds the row with a copy of a bridge officer's tile for each below decks seat.
+// Lay out the screen and create one persistent container per lower seat.
 // Everything is measured in the officers widget's own space, since the tiles may be scaled on the way to it. The
 // copies are bound once they have started. Null on success or while waiting for another measurement.
 const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
@@ -1049,7 +1084,7 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
     return nullptr;
   }
 
-  // A new crew needs native measurements. An existing row just needs the
+  // A new row needs native measurements. An existing row just needs the
   // horizontal difference from its current position, without moving to sample.
   if (!row.placed)
     row.SetPositions(false);
@@ -1252,19 +1287,21 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
   if (!seats.empty()) {
     // Copies must be active for Unity Start. Only hide the visuals, so the
     // transparent covers still catch clicks while the copies settle.
-    row.staging = il2cpp::GcHandle::Strong(holder->gameObject()->AddComponent<unity::CanvasGroup>());
-    if (!row.staging || !row.staging.Get<unity::CanvasGroup>()->SetAlpha(0))
+    row.owner   = il2cpp::GcHandle::Weak(screen);
+    row.source  = il2cpp::GcHandle::Weak(source);
+    row.opacity = il2cpp::GcHandle::Strong(holder->gameObject()->AddComponent<unity::CanvasGroup>());
+    if (!row.opacity || !row.opacity.Get<unity::CanvasGroup>()->SetAlpha(0))
       return "the below decks row could not be staged";
+    row.refresh = true;
   }
   for (size_t i = 0; i < seats.size(); ++i) {
-    auto* copy = unity::Instantiate(source, holder);
-    auto* spot = unity::Alive(copy) ? BelowDeckRectOf(copy) : nullptr;
+    auto& slot = row.tiles.emplace_back();
+    auto* spot = unity::CreateUiObject("ModCrewSeat", holder, slot.root);
     if (!spot)
-      return "a below decks officer tile could not be created";
+      return "a below decks seat could not be created";
     spot->Place({0, 0}, {0, 0}, {0, 0}, source_size, {static_cast<float>(i) * step, 0});
     spot->SetLocalScale({scale, scale, 1.0f});
     spot->gameObject()->SetActive(true);
-    row.tiles.push_back(il2cpp::GcHandle::Weak(copy));
   }
   // A clear cover takes the copies' clicks, which would act on the bridge seat they were copied from.
   il2cpp::GcHandle cover;
@@ -1300,8 +1337,107 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
   return nullptr;
 }
 
-// Binds the row's tiles to the fleet's below decks seats, read again in case the fleet changed meanwhile. An empty
-// seat's tile is bound to no officer, as the game's own empty seats are.
+// Empty slots must never run an OfficerWidget's delayed rarity animation.
+// A thin rim, inset and two strokes use the same non-interactive UI images
+// as the lock overlay. The cover above the slots owns all clicks.
+bool FleetSeatImage(unity::GameObject* object, unity::Color color)
+{
+  auto* image = object->AddComponent<unity::Image>();
+  if (!image)
+    return false;
+  image->SetColor(color);
+  image->SetRaycastTarget(false);
+  return true;
+}
+
+bool MakeFleetVacancy(FleetBelowDeckRow::Slot& slot, unity::RectTransform* root, ShipManagementViewController* screen,
+                      unity::Sprite* lock)
+{
+  auto* tile = unity::CreateUiObject("ModVacantSeat", root, slot.visual);
+  if (!tile || !FleetSeatImage(tile->gameObject(), {0.38f, 0.49f, 0.52f, 1}))
+    return false;
+  tile->Place({0, 0}, {0, 0}, {0, 0}, root->sizeDelta(), {0, 0});
+  const auto part = [tile](const char* name, unity::Vector2 lo, unity::Vector2 hi, unity::Color color) {
+    il2cpp::GcHandle child;
+    auto*            rect = unity::CreateUiObject(name, tile, child);
+    if (!rect || !FleetSeatImage(rect->gameObject(), color))
+      return false;
+    rect->Place(lo, hi, {.5f, .5f}, {}, {});
+    rect->gameObject()->SetActive(true);
+    return true;
+  };
+  if (!part("Inset", {.035f, .035f}, {.965f, .965f}, {.055f, .105f, .14f, 1}))
+    return false;
+  constexpr unity::Color ink{.74f, .8f, .81f, 1};
+  if (slot.kind.level)
+    MarkBelowDeckSeatLocked(tile, screen, lock, slot.kind.level);
+  else if (!part("Horizontal", {.32f, .47f}, {.68f, .53f}, ink) || !part("Vertical", {.47f, .32f}, {.53f, .68f}, ink))
+    return false;
+  tile->gameObject()->SetActive(true);
+  return true;
+}
+
+bool RefreshFleetSeats(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
+{
+  auto* screen = row.owner.Get<ShipManagementViewController>();
+  auto* source = widget->leftOfficerTile();
+  auto* fleet  = widget->Context();
+  if (!unity::Alive(screen) || screen->fleetOfficersWidget() != widget || !unity::Alive(source)
+      || source != row.source.Get() || !fleet || !row.SameShip(fleet, fleet->ShipInstanceId()))
+    return false;
+  const auto seats = FleetBelowDeckSeats(fleet);
+  if (seats.size() != row.tiles.size()) {
+    row.StartLayout(fleet, fleet->ShipInstanceId(), seats);
+    return true;
+  }
+  row.seats      = seats;
+  row.refresh    = false;
+  auto  slots    = [screen] { return std::array{screen->forbiddenTechSlot(), screen->chaosTechSlot()}; };
+  auto* lock     = std::ranges::any_of(seats, &BelowDeckSeat::locked) ? BelowDeckLockSprite(slots) : nullptr;
+  bool  occupied = false;
+  for (size_t i = 0; i < seats.size(); ++i) {
+    auto&       slot = row.tiles[i];
+    const auto& seat = seats[i];
+    const auto  kind = ShipOfficerLayout::Seat::For(seat.officer != nullptr, seat.locked, seat.unlock_level);
+    occupied |= kind.portrait;
+    auto* current = slot.visual.Get<unity::GameObject>();
+    if (slot.kind == kind && unity::Alive(current) && (!kind.portrait || unity::Alive(slot.portrait.Get())))
+      continue;
+    if (unity::Alive(current)) {
+      current->SetActive(false);
+      DestroyBelowDeckObject(current);
+    }
+    slot.portrait.Reset();
+    slot.kind    = kind;
+    auto* object = slot.root.Get<unity::GameObject>();
+    auto* root   = unity::Alive(object) ? object->GetComponent<unity::RectTransform>() : nullptr;
+    if (!root)
+      return false;
+    if (!kind.portrait) {
+      if (!MakeFleetVacancy(slot, root, screen, lock))
+        return false;
+      continue;
+    }
+    auto* copy = unity::Instantiate(source, root);
+    auto* rect = unity::Alive(copy) ? BelowDeckRectOf(copy) : nullptr;
+    if (!rect)
+      return false;
+    rect->Place({0, 0}, {0, 0}, {0, 0}, root->sizeDelta(), {0, 0});
+    rect->SetLocalScale({1, 1, 1});
+    slot.visual   = il2cpp::GcHandle::Strong(rect->gameObject());
+    slot.portrait = il2cpp::GcHandle::Weak(copy);
+    rect->gameObject()->SetActive(true);
+  }
+  if (!occupied) {
+    auto* group = row.opacity.Get<unity::CanvasGroup>();
+    return unity::Alive(group) && group->SetAlpha(1);
+  }
+  row.start_frames = kBelowDeckStartFrames;
+  return true;
+}
+
+// Unity Start may have resolved a late hull or crew. Never bind a portrait
+// into a slot which is now empty, or show an old crew during a rapid swap.
 bool BindFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
 {
   auto*      fleet = widget->Context();
@@ -1312,29 +1448,26 @@ bool BindFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
     row.ship_id = ship;
   // The game can finish loading the crew during Start.
   const auto seats = FleetBelowDeckSeats(fleet);
-  if (seats.size() != row.tiles.size()) {
-    // A late hull changes the number of seats. Rebuild for the real shape
-    // without exposing the staged copies or resetting the native positions.
+  if (seats != row.seats) {
     row.StartLayout(fleet, ship, seats);
     return true;
   }
-  row.seats           = seats;
-  auto*      source   = widget->leftOfficerTile();
-  auto*      provider = unity::Alive(source) ? source->DataProvider() : nullptr;
-  auto*      screen   = FleetBelowDeckScreen(widget);
-  const bool locked   = screen && std::ranges::any_of(seats, &BelowDeckSeat::locked);
-  auto       slots    = [screen] { return std::array{screen->forbiddenTechSlot(), screen->chaosTechSlot()}; };
-  auto*      lock     = locked ? BelowDeckLockSprite(slots) : nullptr;
-  size_t     bound    = 0;
+  auto* source   = widget->leftOfficerTile();
+  auto* provider = unity::Alive(source) ? source->DataProvider() : nullptr;
+  if (!provider || source != row.source.Get())
+    return false;
+  size_t bound = 0;
   for (size_t i = 0; i < row.tiles.size(); ++i) {
-    auto* tile = row.tiles[i].Get<OfficerWidget>();
+    if (!seats[i].officer)
+      continue;
+    auto* tile = row.tiles[i].portrait.Get<OfficerWidget>();
     if (!unity::Alive(tile))
       return false;
-    tile->BindDataContext(provider, seats[i].officer);
-    tile->RefreshAppearance();
-    if (seats[i].locked && screen)
-      MarkBelowDeckSeatLocked(tile, screen, lock, seats[i].unlock_level);
-    bound += seats[i].officer != nullptr;
+    if (tile->Context() != seats[i].officer || tile->DataProvider() != provider) {
+      tile->BindDataContext(provider, seats[i].officer);
+      tile->RefreshAppearance();
+    }
+    ++bound;
   }
   row.reveal.Bound();
   static bool reported = false;
@@ -1346,17 +1479,16 @@ bool BindFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
 
 bool RevealFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
 {
-  const auto changing = [](const il2cpp::GcHandle& handle) {
-    auto* tile = handle.Get<OfficerWidget>();
+  const auto changing = [](const FleetBelowDeckRow::Slot& slot) {
+    auto* tile = slot.portrait.Get<OfficerWidget>();
     return unity::Alive(tile) && tile->AppearanceChanging();
   };
   if (!row.reveal.Ready([&] { return std::ranges::any_of(row.tiles, changing); }))
     return true;
   auto* fleet = widget->Context();
-  auto* group = row.staging.Get<unity::CanvasGroup>();
+  auto* group = row.opacity.Get<unity::CanvasGroup>();
   if (!fleet || !row.SameShip(fleet, fleet->ShipInstanceId()) || !unity::Alive(group) || !group->SetAlpha(1))
     return false;
-  row.staging.Reset();
   return true;
 }
 
@@ -1381,16 +1513,18 @@ void FleetBelowDecksFrame(bool enabled)
           spdlog::warn("[LowerDecks] ship screen layout skipped: {}", failure);
       } else if (!row.placed && !row.layout.Pending()) {
         row.placed = true;
-        if (!row.tiles.empty())
-          row.start_frames = kBelowDeckStartFrames;
       }
+    }
+    if (row.refresh && !RefreshFleetSeats(row, widget)) {
+      row.Clear();
+      continue;
     }
     if (row.start_frames > 0) {
       if (--row.start_frames == 0 && !BindFleetBelowDeckRow(row, widget))
         row.Clear();
       continue;
     }
-    if (row.staging && !RevealFleetBelowDeckRow(row, widget))
+    if (row.reveal.remaining && !RevealFleetBelowDeckRow(row, widget))
       row.Clear();
   }
 }

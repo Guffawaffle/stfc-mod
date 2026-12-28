@@ -25,6 +25,22 @@ void TickToSample(ShipOfficerLayout& layout)
 
 int main()
 {
+  using Seat = ShipOfficerLayout::Seat;
+  // Seven empty slots on D, one officer on B, mixed locks on C. A stale
+  // officer in a locked seat must never resurrect a portrait or its rarity.
+  const auto empty  = Seat::For(false, false, 45);
+  const auto filled = Seat::For(true, false, 45);
+  const auto locked = Seat::For(true, true, 45);
+  Check(!empty.portrait && !empty.level && empty == Seat::For(false, false, 55));
+  Check(filled.portrait && !filled.level && filled != empty);
+  Check(!locked.portrait && locked.level == 45 && locked != empty);
+  Check(locked == Seat::For(false, true, 45) && locked != Seat::For(false, true, 55));
+  Check(ShipOfficerLayout::ReuseRow(true, true, 7, 7));
+  Check(!ShipOfficerLayout::ReuseRow(false, true, 7, 7));
+  Check(!ShipOfficerLayout::ReuseRow(true, false, 7, 7));
+  Check(!ShipOfficerLayout::ReuseRow(true, true, 7, 4));
+  Check(!ShipOfficerLayout::ReuseRow(true, true, 0, 0));
+
   // A dock can change deployment state without rebinding the crew. Leave
   // deployed and unknown ships to the game's individual portrait handlers.
   ShipOfficerLayout::BridgeInput bridge_input;

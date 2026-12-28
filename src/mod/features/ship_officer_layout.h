@@ -10,6 +10,20 @@ class ShipOfficerLayout
 public:
   enum class Decision { Wait, Center, KeepNative };
 
+  // A locked seat can still carry an old officer after a ship swap.
+  // Only an occupied, unlocked seat gets an animated portrait.
+  struct Seat {
+    bool portrait;
+    int  level;
+
+    static Seat For(bool occupied, bool locked, int unlock)
+    { return {occupied && !locked, locked ? unlock : 0}; }
+    bool operator==(const Seat&) const = default;
+  };
+
+  static bool ReuseRow(bool placed, bool current, std::size_t slots, std::size_t next)
+  { return placed && current && slots != 0 && slots == next; }
+
   // A deployed ship owns its portrait clicks (including Officer Locked).
   // An unreadable deployment state must also leave input with the game.
   struct BridgeInput {
