@@ -38,11 +38,9 @@ inline std::string ResourceArt(int64_t result, int64_t art, std::string_view gro
   return std::string(group) + "/icon_" + std::to_string(art);
 }
 
-inline std::string ConversionArt(int64_t source, int64_t from, int64_t to, int64_t result, int64_t art,
-                                 std::string_view group)
-{
-  if (source <= 0 || source != from || to <= 0 || to != result || source == to)
-    return {};
-  return ResourceArt(result, art, group);
-}
+inline bool ValidConversion(int64_t source, int64_t from, int64_t to)
+{ return source > 0 && source == from && to > 0 && source != to; }
+
+inline bool MatchesResource(int64_t expected, int64_t result)
+{ return expected > 0 && expected == result; }
 } // namespace card_details

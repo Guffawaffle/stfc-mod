@@ -1,4 +1,5 @@
 #pragma once
+#include "native_datetime.h"
 
 #include "fleet.h"
 #include "system_alerts.h"
@@ -40,9 +41,7 @@ inline std::optional<Occupation> MiningVisit(FleetPlayerData* fleet, int64_t id)
   const auto known = slot->TryCall<"get_HasOccupyTime", bool>();
   if (!owner || owner.value != id || !key || key.value <= 0 || !known || !known.value)
     return {};
-  struct UtcDate {
-    uint64_t data;
-  };
+  using UtcDate = game_time::DateTime;
   static const auto* getter =
       il2cpp::detail::MethodCall<UtcDate()>::Resolve(MiningSlot::Class::Raw(), "get_OccupyTimeUtc", false);
   using DateTime = il2cpp::Class<"mscorlib", "System", "DateTime">;
@@ -51,7 +50,7 @@ inline std::optional<Occupation> MiningVisit(FleetPlayerData* fleet, int64_t id)
   const auto date = slot->TryCall<"get_OccupyTimeUtc", UtcDate>();
   if (!date)
     return {};
-  const auto since = static_cast<int64_t>(date.value.data & UINT64_C(0x3fffffffffffffff));
+  const auto since = date.value.Ticks();
   return since ? std::optional<Occupation>{{key.value, since}} : std::nullopt;
 }
 

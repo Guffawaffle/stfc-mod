@@ -213,13 +213,13 @@ private:
       return true;
     }
 
-    bool LabelsValid() const
+    bool LabelsValid(bool caption) const
     {
-      return unity::Alive(caption_object.Get()) && unity::Alive(caption_label.Get())
+      return (!caption || (unity::Alive(caption_object.Get()) && unity::Alive(caption_label.Get())))
              && unity::Alive(detail_object.Get()) && unity::Alive(detail_label.Get());
     }
 
-    bool CreateLabels(il2cpp::Object* native_font, float width)
+    bool CreateLabels(il2cpp::Object* native_font, float width, bool caption)
     {
       DestroyLabels();
       font              = il2cpp::GcHandle::Strong(native_font);
@@ -245,7 +245,7 @@ private:
         text->SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
         return true;
       };
-      if (!font || !create("BuffCaption", caption_object, caption_label, true)
+      if (!font || (caption && !create("BuffCaption", caption_object, caption_label, true))
           || !create("BuffDetail", detail_object, detail_label, false)) {
         DestroyLabels();
         return false;
@@ -273,20 +273,24 @@ private:
     bool Decorate(il2cpp::Object* native_font, size_t slot, const hyperthermic_decay::Observation& buff, float width,
                   bool rebound)
     {
-      if ((!LabelsValid() || font.Get() != native_font) && !CreateLabels(native_font, width))
+      const bool generic = slot >= system_buffs::kSlots;
+      if (generic && !buff.remainingSeconds) {
+        if (shown_seconds && unity::Alive(detail_object.Get()))
+          detail_object.Get<unity::GameObject>()->SetActive(false);
+        shown_seconds.reset();
+        return true;
+      }
+      if ((!LabelsValid(!generic) || font.Get() != native_font) && !CreateLabels(native_font, width, !generic))
         return false;
       auto* caption = caption_label.Get<unity::TextMeshProUGUI>();
       auto* detail  = detail_label.Get<unity::TextMeshProUGUI>();
       // A fleet label can arrive after the first buff sample. Keep a readable
       // fallback until it does, then leave the caption alone for the timer's life.
       // Other Manage Ship effects retain their native icon, ring and tooltip.
-      if (slot >= system_buffs::kSlots) {
-        if (!decorated)
-          caption_object.Get<unity::GameObject>()->SetActive(false);
+      if (generic) {
         if (!decorated || shown_seconds != buff.remainingSeconds) {
-          if (buff.remainingSeconds)
-            detail->SetText(system_buffs::Countdown(*buff.remainingSeconds));
-          detail_object.Get<unity::GameObject>()->SetActive(buff.remainingSeconds.has_value());
+          detail->SetText(system_buffs::Countdown(*buff.remainingSeconds));
+          detail_object.Get<unity::GameObject>()->SetActive(true);
           shown_seconds = buff.remainingSeconds;
         }
         decorated = true;

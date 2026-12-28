@@ -15,6 +15,7 @@
 #include "features/private_message_audio.h"
 #include "features/ship_shortcut_hint.h"
 #include "features/store_input.h"
+#include "game/native_datetime.h"
 #include "features/system_buffs.h"
 #include "features/system_timer_schedule.h"
 #include "features/toast_text.h"
@@ -2791,6 +2792,39 @@ static void StoreAndHavenInputs()
   Check(RouteEscape(true, false, true) == Escape::Native && RouteEscape(false, true, true) == Escape::Native
             && RouteEscape(false, false, true) == Escape::Selection && RouteEscape(false, false, false) == Escape::Exit,
         "Haven dialog and placement precede selection, then normal back");
+  static_assert(game_time::DateTime{UINT64_C(0xc0000000000000ff)}.Ticks() == 255);
+  SearchDraft draft;
+  Check(draft.Update(false, true, " mining ") && draft.Query() == "mining", "apply visible Exocomp query");
+  Check(draft.Update(false, false, {}) && draft.Query().empty() && draft.text == " mining "
+            && !draft.Update(false, false, {}),
+        "a missing title suspends the filter once and retains the draft");
+  Check(draft.Update(false, true, draft.text) && draft.Query() == "mining",
+        "returning title restores the same visit's filter");
+  Check(draft.Update(true, true, "stale") && draft.Query().empty() && draft.text.empty(),
+        "a new visit clears both the draft and active query");
+  draft.Update(false, true, "mining");
+  draft.Update(false, false, {});
+  Check(!draft.Update(true, false, {}) && draft.text.empty(), "disable clears even a hidden draft");
+  SearchLayout layout;
+  auto t = SearchLayout::Clock::time_point{};
+  unsigned measures = 0, writes = 0;
+  float x = 10;
+  auto measure = [&] {
+    ++measures;
+    if (layout.Changed(120, 50, x, 0))
+      ++writes;
+    return true;
+  };
+  for (int i = 0; i < 60; ++i)
+    Check(layout.Update(t, false, measure), "valid title layout stays visible");
+  Check(writes == 1 && measures == 4, "stable layout skips measurements and repeated writes");
+  x += 50;
+  t += std::chrono::milliseconds(250);
+  Check(layout.Update(t, false, measure) && writes == 2, "late native movement repositions search");
+  Check(!layout.Update(t, true, [] { return false; }) && !layout.Update(t, false, measure),
+        "failed rebind hides the old placement");
+  Check(layout.Update(t + std::chrono::milliseconds(100), false, measure) && writes == 3,
+        "recovery reapplies even identical geometry");
   const auto wide   = TitleSearch(2200, 2100, 50);
   const auto narrow = TitleSearch(470, 410, 44);
   Check(wide && wide->width == 330 && narrow && narrow->width < wide->width && narrow->width >= 125
@@ -2803,13 +2837,14 @@ static void RecycledCardDetails()
   Check(Shards(2, 0, 2, 12) == "0 / 12" && Shards(3, 5, 2, 10) == "5 shards" && Shards(3, 5, 3, 0) == "5 shards"
             && Shards(2, std::nullopt, 2, 12).empty() && Shards(0, 5, 0, 0).empty(),
         "missing, zero and stale shard costs differ");
-  auto a = ConversionArt(7, 7, 9, 9, 24, "resource");
+  auto a = ResourceArt(9, 24, "resource");
   Check(ResourceArt(242008317, 24, "resource") == "resource/icon_24" && ResourceArt(0, 24, "resource").empty()
             && ResourceArt(242008317, 0, "resource").empty(),
         "comparison icons require an identified resource and art");
-  auto b = ConversionArt(8, 8, 10, 10, 29, "resource");
-  Check(a == "resource/icon_24" && b == "resource/icon_29" && ConversionArt(7, 8, 9, 9, 24, "resource").empty()
-            && ConversionArt(7, 7, 9, 6, 24, "resource").empty() && ConversionArt(7, 7, 9, 9, 0, "resource").empty(),
+  auto b = ResourceArt(10, 29, "resource");
+  Check(a == "resource/icon_24" && b == "resource/icon_29" && ValidConversion(7, 7, 9)
+            && !ValidConversion(7, 8, 9) && !ValidConversion(7, 7, 7) && !ValidConversion(0, 0, 7)
+            && MatchesResource(9, 9) && !MatchesResource(9, 6) && ResourceArt(9, 0, "resource").empty(),
         "conversion uses the verified result, no guessing");
   auto scroll = [](std::string first, std::string second) {
     Check(Rebind("", false, first) == Change::Replace && Rebind(first, true, first) == Change::Keep

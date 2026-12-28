@@ -1,5 +1,8 @@
 #pragma once
+#include "text.h"
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <optional>
 
@@ -7,6 +10,65 @@ namespace store_input
 {
 constexpr bool CanPrompt(bool frame_ready, bool editor_installed, bool editor_available)
 { return frame_ready && (!editor_installed || editor_available); }
+
+// A temporary loss of the title bar suspends filtering without ending the visit.
+struct SearchDraft {
+  std::string text;
+  bool        visible{};
+
+  std::string_view Query() const
+  { return visible ? StripAsciiWhitespace(text) : std::string_view{}; }
+
+  bool Update(bool reset, bool shown, std::string value)
+  {
+    const bool changed = Query() != (shown && !reset ? StripAsciiWhitespace(value) : std::string_view{});
+    visible            = shown;
+    if (reset)
+      text.clear();
+    else if (shown)
+      text = std::move(value);
+    return changed;
+  }
+};
+
+// Measure through opening animations, then check occasionally for native
+// layout changes such as resizing, text updates or a new canvas scale.
+struct SearchLayout {
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point                   next{};
+  std::optional<std::array<float, 4>> previous;
+  unsigned                            stable{};
+  bool                                visible{};
+
+  bool Changed(float width, float height, float x, float y)
+  {
+    const std::array<float, 4> value{width, height, x, y};
+    if (previous == value)
+      return false;
+    previous = value;
+    stable   = 0;
+    return true;
+  }
+
+  bool Update(Clock::time_point now, bool reset, auto measure)
+  {
+    using namespace std::chrono_literals;
+    if (reset)
+      *this = {};
+    if (now < next)
+      return visible;
+    visible = measure();
+    if (!visible) {
+      previous.reset();
+      stable = 0;
+      next   = now + 100ms;
+    } else if (stable < 3)
+      ++stable;
+    else
+      next = now + 250ms;
+    return visible;
+  }
+};
 
 struct SearchSize {
   float width, height;
