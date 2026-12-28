@@ -13,6 +13,7 @@
 #include "features/notification_audio.h"
 #include "features/officer_preview_state.h"
 #include "features/private_message_audio.h"
+#include "features/refinery_pulls.h"
 #include "features/ship_shortcut_hint.h"
 #include "features/store_input.h"
 #include "game/native_datetime.h"
@@ -2207,6 +2208,37 @@ void EventStoreOfferSearch()
   Check(search.Take(root, true, false).empty() && !search, "A selected bucket clears the draft before field placement");
 }
 
+static void RefineryPulls()
+{
+  using namespace refinery_pulls;
+  const std::array<std::optional<uint32_t>, 5> tiers{2, 3, 4, 2, std::nullopt};
+  auto read = [&](int32_t index) { return tiers[index]; };
+  Check(Tier(2, 3, read) == 0 && Tier(3, 3, read) == 1 && Tier(4, 3, read) == 2,
+        "a selection preview follows the price for the new quantity");
+  Check(!Tier(0, 3, read) && !Tier(1, 3, read) && !Tier(2, 4, read) && !Tier(3, 5, read),
+        "unselected, missing, duplicate and unreadable tiers stay blank");
+  constexpr int64_t gas = 2002611017;
+  auto pulls = [](int64_t amount, int64_t price) {
+    return Count({gas, static_cast<uint64_t>(price)}, {gas, price}, {gas, amount});
+  };
+  Check(pulls(8000000, 180000) == 44 && pulls(8000000, 450000) == 17 && pulls(8000000, 1800000) == 4,
+        "G6 Gas uses each whole tier price, including the next funded pull");
+  Check(pulls(179999, 180000) == 0 && pulls(180000, 180000) == 1 && pulls(0, 180000) == 0,
+        "the count rounds down at exact inventory boundaries");
+  Check(pulls(INT64_MAX, 1) == INT64_MAX && !pulls(-1, 1) && !pulls(1, 0) && !pulls(1, -1),
+        "balances keep all 64 bits and invalid or free prices stay unknown");
+  Check(!Count({gas, 450000}, {gas, 180000}, {gas, 8000000})
+            && !Count({gas, 1}, {gas, 1}, {gas + 1, 1}) && !Count({gas, 1}, {gas + 1, 1}, {gas + 1, 1}),
+        "an outdated tier or an unrelated inventory cannot fund a card");
+  Check(Label(0) == "0 pulls" && Label(1) == "1 pull" && Label(44) == "44 pulls", "plain text pull counts");
+  Check(NeedsRefresh(64) && NeedsRefresh(16384) && !NeedsRefresh(64 | 8192) && !NeedsRefresh(1),
+        "resource and selection updates refresh once, while unrelated events do no work");
+  toml::table effective;
+  Check(Config::Parse(toml::table{}, effective, false)->ui.show_refinery_pulls
+            && !Config::Parse(toml::parse("[ui]\nshow_refinery_pulls=false"), effective, false)->ui.show_refinery_pulls,
+        "the Refinery count is visible by default and can be disabled");
+}
+
 static void BulkSelectionCopy()
 {
   using namespace bulk_copy;
@@ -3080,6 +3112,7 @@ int main()
   StoreAndHavenInputs();
   RecycledCardDetails();
   BulkSelectionCopy();
+  RefineryPulls();
   BulkSelectionHistory();
   ClaimFilters();
   ClaimRecovery();

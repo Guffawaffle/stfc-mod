@@ -52,6 +52,19 @@ struct Context : il2cpp::Object {
   bool Ready()
   { return !WaitReason(); }
 };
+struct QuantityWidget : Widget<Bundle> {
+  using Class =
+      il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop.RefineSelection", "BundleQuantitySelectionWidget">;
+
+  shop_choices::Context* shopSectionContext()
+  { return Field<"_shopSectionContext", shop_choices::Context*>(); }
+
+  TextLocalizer* QuantityLabel(bool editing)
+  {
+    return editing ? Field<"_quantityTextLocalizer", TextLocalizer*>()
+                   : Field<"_infoQuantityTextLocalizer", TextLocalizer*>();
+  }
+};
 struct Manager : MonoSingleton<Manager> {
   using Class = ::ShopSceneManager;
   bool InStore(Bundle* item, std::string_view key)

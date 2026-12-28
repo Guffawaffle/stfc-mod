@@ -418,6 +418,7 @@ public:
     bool battle_log_summary_preview = true;
 
     bool                     auto_open_bulk_claim_flyout = false;
+    bool                     show_refinery_pulls = true;
     std::vector<std::string> daily_bulk_claim_factions{"federation", "klingon", "romulan"};
     bool                     daily_bulk_claim_toggle_default_on = false;
 
