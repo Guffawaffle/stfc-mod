@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 #include <optional>
 
 // Recenter when the crew or the visible ship actions change. Waiting for the screen costs no geometry samples.
@@ -8,6 +9,70 @@ class ShipOfficerLayout
 {
 public:
   enum class Decision { Wait, Center, KeepNative };
+
+  // A locked seat can still carry an old officer after a ship swap.
+  // Only an occupied, unlocked seat gets an animated portrait.
+  struct Seat {
+    bool portrait;
+    int  level;
+
+    static Seat For(bool occupied, bool locked, int unlock)
+    { return {occupied && !locked, locked ? unlock : 0}; }
+    bool operator==(const Seat&) const = default;
+  };
+
+  static bool ReuseRow(bool placed, bool current, std::size_t slots, std::size_t next)
+  { return placed && current && slots != 0 && slots == next; }
+
+  // A deployed ship owns its portrait clicks (including Officer Locked).
+  // An unreadable deployment state must also leave input with the game.
+  struct BridgeInput {
+    std::optional<bool> intercept;
+
+    static bool Assign(std::optional<bool> deployed)
+    { return deployed && !*deployed; }
+
+    void Refresh(std::optional<bool> deployed, const auto& set_target)
+    {
+      const bool next = Assign(deployed);
+      if (intercept != next)
+        intercept = set_target(next) ? std::optional{next} : std::nullopt;
+    }
+  };
+
+  // Let Unity run Start before binding, then give the portraits one update
+  // before showing the row. Their ongoing rarity animations can play in view.
+  struct TileReveal {
+    enum class Step { Idle, Start, Bind, Show };
+    Step next = Step::Idle;
+
+    void Prepared()
+    { next = Step::Start; }
+    void Bound()
+    { next = Step::Show; }
+    Step Tick()
+    {
+      if (next == Step::Idle)
+        return Step::Idle;
+      const auto current = next;
+      next               = current == Step::Start ? Step::Bind : Step::Idle;
+      return current;
+    }
+  };
+
+  // The lower row and the bridge have separate hit rectangles. A hull
+  // with no lower seats needs only the bridge.
+  struct Cover {
+    float left, top, width, height;
+  };
+  static Cover OfficerCover(Cover bridge, std::size_t count, float tile_width, float tile_height, float gap_x,
+                            float gap_y)
+  {
+    if (!count)
+      return bridge;
+    const float width = static_cast<float>(count) * (tile_width + gap_x) - gap_x;
+    return {bridge.left + (bridge.width - width) / 2, bridge.top - bridge.height - gap_y, width, tile_height};
+  }
 
   struct ActionVisibility {
     bool any = false, changed = false;
@@ -35,6 +100,15 @@ public:
   { return frames_ > 0; }
   bool Due()
   { return Pending() && --frames_ == 0; }
+
+  // Controls can start disappearing just before the screen reports a transition.
+  // Require two consecutive changed samples at the existing action-check cadence.
+  bool ConfirmActionChange(bool changed)
+  {
+    const bool confirmed = changed && changing_;
+    changing_            = changed && !confirmed;
+    return confirmed;
+  }
 
   void Begin()
   {
@@ -78,5 +152,6 @@ private:
   int                  frames_     = 0;
   int                  missing_    = 0;
   int                  moving_     = 0;
+  bool                 changing_   = false;
   std::optional<float> previous_;
 };

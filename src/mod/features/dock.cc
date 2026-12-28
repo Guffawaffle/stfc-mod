@@ -11,6 +11,7 @@
 #include "checked_ship_order.h"
 #include "config.h"
 #include "features/dock_assignment_input.h"
+#include "features/dock_selection.h"
 #include "features/features.h"
 #include "features/ship_pin_input.h"
 #include "frame.h"
@@ -491,10 +492,14 @@ FleetPlayerData* ManagedDockFleet()
   return dock_fleet && dock_fleet->Id() == fleet->Id() ? fleet : nullptr;
 }
 
-int64_t last_managed_fleet_id = 0;
+DockSelectionRetry dock_selection;
+il2cpp::GcHandle   managed_bar;
 
 void ResetDockSelection()
-{ last_managed_fleet_id = 0; }
+{
+  dock_selection = {};
+  managed_bar.Reset();
+}
 
 void DockSelectionFrame()
 {
@@ -504,22 +509,30 @@ void DockSelectionFrame()
     return;
   auto* fleet = ManagedDockFleet();
   if (!fleet) {
-    last_managed_fleet_id = 0;
+    ResetDockSelection();
     return;
   }
-  const auto id  = fleet->Id();
-  auto*      bar = unity::Newest<FleetBarViewController>();
-  if (id == last_managed_fleet_id || !bar)
+  auto* bar = unity::Newest<FleetBarViewController>();
+  if (!bar)
     return;
-  if (const auto index = fleet->Index(); !bar->IsIndexSelected(index)) {
+  if (bar != managed_bar.Get()) {
+    managed_bar    = il2cpp::GcHandle::Weak(bar);
+    dock_selection = {};
+    if (!managed_bar)
+      return;
+  }
+  const auto id    = fleet->Id();
+  const auto index = fleet->Index();
+  if (!dock_selection.Due(id, index, DockSelectionRetry::Clock::now(), [bar] { return unity::ActiveAndEnabled(bar); }))
+    return;
+  if (!bar->IsIndexSelected(index)) {
     // The bar's own selection flow updates both the highlight and the fleet panel.
     bar->RequestSelect(index);
-    // Blocked by the game: try again next time.
     if (!bar->IsIndexSelected(index))
       return;
     spdlog::debug("[DockSelection] selected dock slot {} for fleet {}", index + 1, id);
   }
-  last_managed_fleet_id = id;
+  dock_selection.Confirm();
 }
 
 // --- Installation ---
