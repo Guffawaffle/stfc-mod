@@ -1,4 +1,5 @@
 #pragma once
+#include "text.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -9,6 +10,26 @@ namespace store_input
 {
 constexpr bool CanPrompt(bool frame_ready, bool editor_installed, bool editor_available)
 { return frame_ready && (!editor_installed || editor_available); }
+
+// A temporary loss of the title bar suspends filtering without ending the visit.
+struct SearchDraft {
+  std::string text;
+  bool        visible{};
+
+  std::string_view Query() const
+  { return visible ? StripAsciiWhitespace(text) : std::string_view{}; }
+
+  bool Update(bool reset, bool shown, std::string value)
+  {
+    const bool changed = Query() != (shown && !reset ? StripAsciiWhitespace(value) : std::string_view{});
+    visible            = shown;
+    if (reset)
+      text.clear();
+    else if (shown)
+      text = std::move(value);
+    return changed;
+  }
+};
 
 // Measure through opening animations, then check occasionally for native
 // layout changes such as resizing, text updates or a new canvas scale.

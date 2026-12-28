@@ -2793,6 +2793,18 @@ static void StoreAndHavenInputs()
             && RouteEscape(false, false, true) == Escape::Selection && RouteEscape(false, false, false) == Escape::Exit,
         "Haven dialog and placement precede selection, then normal back");
   static_assert(game_time::DateTime{UINT64_C(0xc0000000000000ff)}.Ticks() == 255);
+  SearchDraft draft;
+  Check(draft.Update(false, true, " mining ") && draft.Query() == "mining", "apply visible Exocomp query");
+  Check(draft.Update(false, false, {}) && draft.Query().empty() && draft.text == " mining "
+            && !draft.Update(false, false, {}),
+        "a missing title suspends the filter once and retains the draft");
+  Check(draft.Update(false, true, draft.text) && draft.Query() == "mining",
+        "returning title restores the same visit's filter");
+  Check(draft.Update(true, true, "stale") && draft.Query().empty() && draft.text.empty(),
+        "a new visit clears both the draft and active query");
+  draft.Update(false, true, "mining");
+  draft.Update(false, false, {});
+  Check(!draft.Update(true, false, {}) && draft.text.empty(), "disable clears even a hidden draft");
   SearchLayout layout;
   auto t = SearchLayout::Clock::time_point{};
   unsigned measures = 0, writes = 0;

@@ -701,8 +701,7 @@ il2cpp::GcHandle exocomp_observed_panel;
 il2cpp::GcHandle exocomp_panel;
 il2cpp::GcHandle exocomp_controls_parent;
 il2cpp::GcHandle exocomp_search_box;
-// The search the owned exocomp list is filtered by; empty for none.
-std::string exocomp_query;
+store_input::SearchDraft exocomp_search;
 // The exocomp_search setting as the list was last filtered.
 bool exocomp_filter_enabled = true;
 bool exocomp_on_screen      = false;
@@ -745,7 +744,7 @@ std::string ExocompName(InventoryItem* item, std::string_view identifier, std::s
 // own list is left whole.
 void FilterExocomps(ConsumableItemsViewController* panel)
 {
-  const std::string query(StripAsciiWhitespace(exocomp_query));
+  const std::string query(exocomp_search.Query());
   if (query.empty() || !Config::Get().ui.exocomp_search)
     return;
   auto*         list  = panel->inventoryItemList();
@@ -768,7 +767,7 @@ void FilterExocomps(ConsumableItemsViewController* panel)
   }
   if (kept->Count() != count && !ModSessionSuspended() && ExocompPanel() == panel && panel->inventoryItemList() == list
       && unity::Alive(list) && list->data() == shown && Config::Get().ui.exocomp_search
-      && query == StripAsciiWhitespace(exocomp_query)) {
+      && query == exocomp_search.Query()) {
     if (list->ClearAndGenerateContents(panel, kept) && !ModSessionSuspended())
       filtered_exocomp_lists.push_back(il2cpp::GcHandle::Weak(list));
   }
@@ -937,8 +936,9 @@ void ExocompSearchFrame()
         spdlog::warn("[ExocompSearch] no search box: {}", failure);
     }
   }
-  if (box && (new_visit || parent_changed || box_added))
-    box->SetText(new_visit ? std::string_view{} : std::string_view(exocomp_query));
+  const bool reset = new_visit || setting_changed;
+  if (box && (reset || parent_changed || box_added))
+    box->SetText(reset ? std::string_view{} : std::string_view(exocomp_search.text));
   const bool visible =
       enabled && rect && box
       && exocomp_layout.Update(SearchClock::now(), new_visit || parent_changed || box_added || setting_changed,
@@ -946,9 +946,7 @@ void ExocompSearchFrame()
   if (box && box->gameObject()->activeSelf() != visible)
     ShowExocompSearchBox(visible);
 
-  auto       text        = visible ? box->text() : std::string();
-  const bool changed     = StripAsciiWhitespace(text) != StripAsciiWhitespace(exocomp_query);
-  exocomp_query          = std::move(text);
+  const bool changed     = exocomp_search.Update(reset, visible, visible && !reset ? box->text() : std::string{});
   exocomp_filter_enabled = enabled;
   // The game fills the list again, which runs the filter.
   const auto retained_filter = [&] {
@@ -968,7 +966,7 @@ void ResetExocompSearch()
   exocomp_info.Reset();
   exocomp_controls_parent.Reset();
   exocomp_search_box.Reset();
-  exocomp_query.clear();
+  exocomp_search = {};
   exocomp_filter_enabled = true;
   exocomp_on_screen      = false;
   exocomp_bind_pending   = false;
