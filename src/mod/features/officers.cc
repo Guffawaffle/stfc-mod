@@ -1452,9 +1452,10 @@ bool BindFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
     row.StartLayout(fleet, ship, seats);
     return true;
   }
-  auto* source   = widget->leftOfficerTile();
-  auto* provider = unity::Alive(source) ? source->DataProvider() : nullptr;
-  if (!provider || source != row.source.Get())
+  // The left tile supplies geometry only. An empty bridge seat releases its
+  // provider. Bind from the fleet widget just as it binds its own portraits.
+  auto* source = widget->leftOfficerTile();
+  if (!unity::Alive(source) || source != row.source.Get())
     return false;
   size_t bound = 0;
   for (size_t i = 0; i < row.tiles.size(); ++i) {
@@ -1463,8 +1464,8 @@ bool BindFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
     auto* tile = row.tiles[i].portrait.Get<OfficerWidget>();
     if (!unity::Alive(tile))
       return false;
-    if (tile->Context() != seats[i].officer || tile->DataProvider() != provider) {
-      tile->BindDataContext(provider, seats[i].officer);
+    if (tile->Context() != seats[i].officer || tile->DataProvider() != widget) {
+      tile->BindDataContext(widget, seats[i].officer);
       tile->RefreshAppearance();
     }
     ++bound;
