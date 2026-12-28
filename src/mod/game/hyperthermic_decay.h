@@ -1,4 +1,5 @@
 #pragma once
+#include "native_datetime.h"
 
 // Read the game's current automatic buffs. No service creation,
 // scene discovery, network requests, or combat-history reconstruction.
@@ -19,13 +20,7 @@ struct BuffData;
 using BuffList = il2cpp::List<BuffData*>;
 
 using DateTimeClass = il2cpp::Class<"mscorlib", "System", "DateTime">;
-struct NativeDateTime {
-  uint64_t date_data = 0;
-
-  int64_t Ticks() const
-  { return static_cast<int64_t>(date_data & uint64_t{0x3fffffffffffffff}); }
-};
-static_assert(sizeof(NativeDateTime) == 8);
+using NativeDateTime = game_time::DateTime;
 
 struct DateTimeUtils {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.Networking.Core", "DateTimeUtils">;

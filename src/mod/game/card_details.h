@@ -64,7 +64,7 @@ inline std::string ResourceIcon(int64_t resourceId, Roots& roots, reward_upgrade
     return {};
   auto result_id = result.value->TryCall<"get_Id", int64_t>();
   auto refs      = result.value->TryCall<"get_IdRefs", IdRefs*>();
-  if (!result_id || result_id.value != resourceId || !refs || !roots.Keep(refs.value))
+  if (!result_id || !MatchesResource(resourceId, result_id.value) || !refs || !roots.Keep(refs.value))
     return {};
   auto art = refs.value->TryCall<"get_ArtId", int64_t>();
   // Same icon signature and resource identifier lookup as InventoryItemInfoWidget.SetImageSelector.
@@ -101,7 +101,7 @@ inline std::string OutputIcon(PopupItem* entry, Roots& roots)
     return {};
   auto from = spec->TryCall<"get_ResourceId", int64_t>();
   auto to   = spec->TryCall<"get_ConvertResourceId", int64_t>();
-  if (!from || from.value != id.value || !to || to.value <= 0 || id.value == to.value)
+  if (!from || !to || !ValidConversion(id.value, from.value, to.value))
     return {};
   return ResourceIcon(to.value, roots, service);
 }

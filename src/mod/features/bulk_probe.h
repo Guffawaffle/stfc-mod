@@ -2,6 +2,7 @@
 #include "features/bulk_history.h"
 #include "game/reward_upgrade_progress.h"
 #include "game/shop_choices.h"
+#include <chrono>
 #include <nlohmann/json.hpp>
 
 // Local, read-only offer evidence. Never serialize a Bundle or player object.
@@ -33,6 +34,35 @@ template <il2cpp::Name N> Json Child(Object* item, auto read)
   return root ? read(value.value) : Json(nullptr);
 }
 
+// Nested orders and reward lists share one allowance. A failed budget read
+// is represented by null, never by a valid-looking truncated reward.
+struct ReadLimit {
+  static inline thread_local ReadLimit* current{};
+  size_t                                remaining;
+  bool                                  truncated{};
+  std::chrono::steady_clock::time_point deadline;
+  ReadLimit*                            previous;
+  explicit ReadLimit(size_t                                count,
+                     std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max())
+      : remaining(count)
+      , deadline(until)
+      , previous(std::exchange(current, this))
+  {
+  }
+  ~ReadLimit()
+  { current = previous; }
+  bool Take()
+  {
+    if (truncated || !remaining
+        || (deadline != std::chrono::steady_clock::time_point::max() && std::chrono::steady_clock::now() >= deadline)) {
+      truncated = true;
+      return false;
+    }
+    --remaining;
+    return true;
+  }
+};
+
 template <il2cpp::Name N> Json List(Object* parent, auto read)
 {
   return Child<N>(parent, [&](Object* list) -> Json {
@@ -42,6 +72,8 @@ template <il2cpp::Name N> Json List(Object* parent, auto read)
       return nullptr;
     auto result = Json::array();
     for (int32_t i = 0; i < count.value; ++i) {
+      if (ReadLimit::current && !ReadLimit::current->Take())
+        return nullptr;
       auto child = list->TryCall<"get_Item", Object*(int32_t)>(i);
       if (!child || !child.value)
         result.push_back(nullptr);
@@ -123,32 +155,53 @@ inline Json Details(Bundle* item)
 
 // Read primitive-key dictionaries using their own key collection. A null
 // result is unavailable, distinct from a successfully observed empty set.
+struct DictionaryRead {
+  il2cpp::GcHandle dictionary, keys;
+  size_t           index{};
+  bool             Begin(Object* source, Json& out)
+  {
+    if (!source || !(dictionary = il2cpp::GcHandle::Strong(source)))
+      return false;
+    auto all  = source->TryCall<"get_Keys", Object*()>();
+    auto root = il2cpp::GcHandle::Strong(all ? all.value : nullptr);
+    if (!root)
+      return false;
+    auto count = all.value->TryCall<"get_Count", int32_t()>();
+    if (!count || count.value < 0 || count.value > 16384)
+      return false;
+    if (count.value == 0) {
+      out = Json::object();
+      return false;
+    }
+    auto* type = il2cpp::PrimitiveClass<int64_t>();
+    auto* ids  = type ? il2cpp::Array<int64_t>::New(type, count.value) : nullptr;
+    keys       = il2cpp::GcHandle::Strong(ids);
+    if (!keys || !all.value->TryCall<"CopyTo", void(il2cpp::Array<int64_t>*, int32_t)>(ids, 0))
+      return false;
+    out = Json::object();
+    return true;
+  }
+  template <typename T> bool Next(Json& out)
+  {
+    auto* ids = keys.Get<il2cpp::Array<int64_t>>();
+    auto  id  = (*ids)[index++];
+    T     amount{};
+    auto  ok = dictionary.Get<Object>()->TryCall<"TryGetValue", bool(int64_t, T&)>(id, amount);
+    if (!ok || !ok.value) {
+      out = nullptr;
+      return false;
+    }
+    out[std::to_string(id)] = amount;
+    return index < ids->size();
+  }
+};
+
 template <typename T> Json Quantities(Object* dictionary)
 {
-  if (!dictionary)
-    return nullptr;
-  auto keys = dictionary->TryCall<"get_Keys", Object*()>();
-  auto root = il2cpp::GcHandle::Strong(keys ? keys.value : nullptr);
-  if (!root)
-    return nullptr;
-  auto count = keys.value->TryCall<"get_Count", int32_t()>();
-  if (!count || count.value < 0 || count.value > 16384)
-    return nullptr;
-  Json result = Json::object();
-  if (!count.value)
-    return result;
-  auto* type = il2cpp::PrimitiveClass<int64_t>();
-  auto* ids  = type ? il2cpp::Array<int64_t>::New(type, count.value) : nullptr;
-  auto  keep = il2cpp::GcHandle::Strong(ids);
-  if (!keep || !keys.value->TryCall<"CopyTo", void(il2cpp::Array<int64_t>*, int32_t)>(ids, 0))
-    return nullptr;
-  for (auto id : *ids) {
-    T    amount{};
-    auto ok = dictionary->TryCall<"TryGetValue", bool(int64_t, T&)>(id, amount);
-    if (!ok || !ok.value)
-      return nullptr;
-    result[std::to_string(id)] = amount;
-  }
+  Json           result;
+  DictionaryRead reader;
+  if (reader.Begin(dictionary, result))
+    while (reader.Next<T>(result)) {}
   return result;
 }
 
@@ -159,67 +212,121 @@ struct FactionsManager : MonoSingleton<FactionsManager> {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Factions", "FactionsManager">;
 };
 
-inline Json Progress()
-{
-  Json out     = {{"ops", nullptr}, {"ships", nullptr}, {"factions", nullptr}, {"research", nullptr}};
-  auto profile = UserProfileManager::TryInstance();
-  if (profile && profile.value) {
-    auto user = profile.value->TryLocalUserProfile();
-    if (user && user.value)
-      out["ops"] = Value<"get_Level", int32_t>(user.value);
+// One native list entry or dictionary lookup per step. Missing components
+// remain unknown and do not prevent collecting unrelated progress.
+struct Progress {
+  enum class Stage { Profile, Ships, Factions, Research, Levels, Done };
+  Stage            stage{};
+  Json             data = {{"ops", nullptr}, {"ships", nullptr}, {"factions", nullptr}, {"research", nullptr}};
+  il2cpp::GcHandle list;
+  DictionaryRead   levels;
+  int32_t          index{}, count{};
+  bool             Start(Object* items, int32_t limit)
+  {
+    index = 0;
+    list  = il2cpp::GcHandle::Strong(items);
+    if (!list)
+      return false;
+    auto n = items->TryCall<"get_Count", int32_t()>();
+    if (!n || n.value < 0 || n.value > limit) {
+      list = {};
+      return false;
+    }
+    count = n.value;
+    return true;
   }
-  auto* fleets = FleetsManager::Existing();
-  if (fleets && fleets->HasFleetService()) {
-    auto ships = fleets->TryCall<"GetAllPlayerShips", Object*()>();
-    auto keep  = il2cpp::GcHandle::Strong(ships ? ships.value : nullptr);
-    if (keep) {
-      auto count = ships.value->TryCall<"get_Count", int32_t()>();
-      if (count && count.value >= 0 && count.value <= 4096) {
-        std::map<int64_t, std::vector<int32_t>> tiers;
-        bool                                    ok = true;
-        for (int32_t i = 0; i < count.value; ++i) {
-          auto ship = ships.value->TryCall<"get_Item", Object*(int32_t)>(i);
-          if (!ship || !ship.value) {
-            ok = false;
-            break;
-          }
-          auto hull = ship.value->TryCall<"get_HullId", int64_t()>();
-          auto tier = ship.value->TryCall<"get_Tier", int32_t()>();
-          if (!hull || !tier) {
-            ok = false;
-            break;
-          }
-          tiers[hull.value].push_back(tier.value);
+
+  bool Step()
+  {
+    switch (stage) {
+      case Stage::Profile: {
+        auto profile = UserProfileManager::TryInstance();
+        if (profile && profile.value) {
+          auto user = profile.value->TryLocalUserProfile();
+          if (user && user.value)
+            data["ops"] = Value<"get_Level", int32_t>(user.value);
         }
-        if (ok) {
-          out["ships"] = Json::object();
-          for (auto& [id, values] : tiers) {
-            std::ranges::sort(values);
-            out["ships"][std::to_string(id)] = values;
-          }
-        }
+        stage = Stage::Ships;
+        break;
       }
+      case Stage::Ships: {
+        stage = Stage::Factions;
+        if (!list) {
+          auto* fleets = FleetsManager::Existing();
+          if (!fleets || !fleets->HasFleetService())
+            break;
+          auto ships = fleets->TryCall<"GetAllPlayerShips", Object*()>();
+          if (!ships || !Start(ships.value, 4096))
+            break;
+          data["ships"] = Json::object();
+        }
+        if (index < count) {
+          auto ship = list.Get<Object>()->TryCall<"get_Item", Object*(int32_t)>(index++);
+          if (ship && ship.value) {
+            auto hull = ship.value->TryCall<"get_HullId", int64_t()>();
+            auto tier = ship.value->TryCall<"get_Tier", int32_t()>();
+            if (hull && tier) {
+              data["ships"][std::to_string(hull.value)].push_back(tier.value);
+              stage = Stage::Ships;
+              break;
+            }
+          }
+          data["ships"] = nullptr;
+        }
+        list = {};
+        break;
+      }
+      case Stage::Factions: {
+        stage = Stage::Research;
+        if (!list) {
+          auto* manager = FactionsManager::Existing();
+          if (!manager)
+            break;
+          auto items = manager->TryCall<"get_PrimaryFactionsData", Object*()>();
+          if (!items || !Start(items.value, 512))
+            break;
+          data["factions"] = Json::array();
+        }
+        if (index < count) {
+          auto entry = list.Get<Object>()->TryCall<"get_Item", Object*(int32_t)>(index++);
+          if (entry && entry.value) {
+            auto* faction = entry.value;
+            data["factions"].push_back(Json{{"id", Value<"get_ID", int64_t>(faction)},
+                                            {"tier", Value<"get_CurrentTierIndex", int32_t>(faction)},
+                                            {"points", Child<"get_Points">(faction, [](Object* points) -> Json {
+                                               return Value<"get_Amount", int64_t>(points);
+                                             })}});
+            stage = Stage::Factions;
+            break;
+          }
+          data["factions"] = nullptr;
+        }
+        list = {};
+        break;
+      }
+      case Stage::Research: {
+        stage = Stage::Done;
+        alliance_store_game::Roots roots;
+        auto*                      research = reward_upgrade_progress::ExistingService<Research>(roots);
+        if (research && Research::Class::HasField<"_dataContainer", Object*>()) {
+          auto* container = roots.Keep(research->Field<"_dataContainer", Object*>());
+          if (container) {
+            auto states = container->TryCall<"get_ResearchProjectStates", Object*()>();
+            if (states && levels.Begin(states.value, data["research"]))
+              stage = Stage::Levels;
+          }
+        }
+        break;
+      }
+      case Stage::Levels:
+        if (!levels.Next<int32_t>(data["research"]))
+          stage = Stage::Done;
+        break;
+      case Stage::Done:
+        break;
     }
+    return stage == Stage::Done;
   }
-  if (auto* manager = FactionsManager::Existing()) {
-    out["factions"] = List<"get_PrimaryFactionsData">(manager, [](Object* faction) -> Json {
-      return {{"id", Value<"get_ID", int64_t>(faction)},
-              {"tier", Value<"get_CurrentTierIndex", int32_t>(faction)},
-              {"points", Child<"get_Points">(
-                             faction, [](Object* points) -> Json { return Value<"get_Amount", int64_t>(points); })}};
-    });
-  }
-  alliance_store_game::Roots roots;
-  auto*                      research = reward_upgrade_progress::ExistingService<Research>(roots);
-  if (research && Research::Class::HasField<"_dataContainer", Object*>()) {
-    auto* data = roots.Keep(research->Field<"_dataContainer", Object*>());
-    if (data) {
-      auto levels = data->TryCall<"get_ResearchProjectStates", Object*()>();
-      if (levels && levels.value)
-        out["research"] = Quantities<int32_t>(levels.value);
-    }
-  }
-  return out;
-}
+};
 
 } // namespace bulk_copy::probe

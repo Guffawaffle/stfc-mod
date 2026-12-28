@@ -88,43 +88,65 @@ struct Manager : MonoSingleton<Manager> {
 
   // Read the native cache, independent of the currently selected tab, search
   // filter, scroll position and recycled cards. Never request a network fetch.
-  bool VisitCache(Context* context, bool refinery, auto visit)
+  struct CacheCursor {
+    il2cpp::GcHandle keys, list;
+    int32_t          category{}, categories{}, index{}, count{};
+    bool             valid{true};
+  };
+
+  // Each call advances at most one binding, category or offer. Keep only
+  // the current native list rooted. A changed list cannot certify absence.
+  bool VisitNext(Context* context, bool refinery, CacheCursor& cursor, auto visit)
   {
-    auto category = [&](Category key) {
-      auto list = TryCall<"GetBundlesFromCache", il2cpp::Object*(Category)>(key);
-      auto root = il2cpp::GcHandle::Strong(list ? list.value : nullptr);
-      if (!root)
-        return false;
-      auto count = list.value->TryCall<"get_Count", int32_t>();
-      if (!count || count.value < 0)
-        return false;
-      for (int32_t i = 0; i < count.value; ++i) {
-        auto item = list.value->TryCall<"get_Item", Bundle*(int32_t)>(i);
+    using Object = il2cpp::Object;
+    if (cursor.list) {
+      auto* list = cursor.list.Get<Object>();
+      if (cursor.index < cursor.count) {
+        auto item = list->TryCall<"get_Item", Bundle*(int32_t)>(cursor.index++);
         if (!item || !item.value)
-          return false;
-        visit(item.value);
+          cursor.valid = false;
+        else
+          visit(item.value);
+        return true;
       }
-      return true;
-    };
-    if (!refinery) {
-      // All factions share the context's Factions category. Use the cached
-      // category, not the selected faction's filtered grid.
-      auto key = context->TryCall<"get_ShopCategory", Category()>();
-      return key && category(key.value);
+      auto n = list->TryCall<"get_Count", int32_t()>();
+      if (!n || n.value != cursor.count)
+        cursor.valid = false;
+      cursor.list = {};
     }
-    auto keys = TryCall<"get_RefineryShopCategories", il2cpp::Object*>();
-    if (!keys || !keys.value)
-      return false;
-    auto n = keys.value->TryCall<"get_Count", int32_t>();
-    if (!n || n.value <= 0)
-      return false;
-    bool complete = true;
-    for (int32_t i = 0; i < n.value; ++i) {
-      auto key = keys.value->TryCall<"get_Item", Category(int32_t)>(i);
-      if (!key || !category(key.value))
-        complete = false;
+    if (!cursor.categories) {
+      cursor.categories = 1;
+      if (refinery) {
+        auto keys   = TryCall<"get_RefineryShopCategories", Object*()>();
+        cursor.keys = il2cpp::GcHandle::Strong(keys ? keys.value : nullptr);
+        if (!cursor.keys)
+          return cursor.valid = false;
+        auto n = keys.value->TryCall<"get_Count", int32_t()>();
+        if (!n || n.value <= 0 || n.value > 1024)
+          return cursor.valid = false;
+        cursor.categories = n.value;
+      }
     }
-    return complete;
+    if (cursor.category >= cursor.categories)
+      return false;
+    const auto i   = cursor.category++;
+    auto       key = refinery ? cursor.keys.Get<Object>()->TryCall<"get_Item", Category(int32_t)>(i)
+                              : context->TryCall<"get_ShopCategory", Category()>();
+    if (key) {
+      auto list   = TryCall<"GetBundlesFromCache", Object*(Category)>(key.value);
+      cursor.list = il2cpp::GcHandle::Strong(list ? list.value : nullptr);
+      if (cursor.list) {
+        auto n = list.value->TryCall<"get_Count", int32_t()>();
+        if (n && n.value >= 0 && n.value <= 65536) {
+          cursor.index = 0;
+          cursor.count = n.value;
+          return true;
+        }
+        cursor.list = {};
+      }
+    }
+    cursor.valid = false;
+    return true;
   }
 };
 struct Preferences : MonoSingleton<Preferences> {

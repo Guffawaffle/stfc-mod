@@ -147,8 +147,16 @@ inline void ObserveResult(Claim* claim, bool finished)
   doc["request_state"]     = state;
   doc["acquisition_state"] = grant;
   doc["rewarded_orders"]   = probe::Value<"get_RewardedOrderCount", int32_t>(claim);
-  if (state == int(Request::Succeeded))
+  // Preserve the early request outcome, but collect the nested grants once
+  // at settlement, when both the order and acquisition state are final.
+  if (finished && state == int(Request::Succeeded)) {
+    probe::ReadLimit budget(4096, std::chrono::steady_clock::now() + std::chrono::milliseconds(2));
     doc["orders"] = Orders(claim);
+    if (budget.truncated) {
+      doc["orders"]           = nullptr;
+      doc["orders_truncated"] = true;
+    }
+  }
   spdlog::info("[BulkSelections] {} {} items={} request={} acquisition={}", it->scope.key,
                finished ? "finish" : "result", doc.at("items").size(), state.dump(), grant.dump());
   trace::Event(it->scope, std::move(doc));

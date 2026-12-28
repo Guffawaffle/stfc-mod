@@ -6,10 +6,11 @@
 #include "features/bulk_review.h"
 #include "file.h"
 #include "local_files.h"
+#include "sync/input_queue.h"
 #include <atomic>
 #include <chrono>
-#include <deque>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <spdlog/spdlog.h>
 
@@ -46,9 +47,10 @@ using Result = std::shared_ptr<Findings>;
 // Paths and all observations are copied on the game thread. Neither the worker
 // nor its output queue may own managed handles or call into the game.
 struct Job {
-  fs::path path;
-  Json     data;
-  Result   result;
+  fs::path                  path;
+  Json                      data;
+  Result                    result;
+  std::function<void(Job&)> prepare;
 };
 inline std::string Bytes(const Json& doc)
 { return doc.dump(-1, ' ', false, Json::error_handler_t::replace); }
@@ -109,43 +111,76 @@ inline void Annotate(Findings& result, int64_t id, const Json& details, uint32_t
   result.lines[id] = std::move(text);
 }
 
-// Keep each bracket's actual prior terms. Switching the selection must not
-// consume another bracket's comparison or fabricate a price/reward pair.
+using review::CompleteTerms;
+
+using Prices = std::map<uint32_t, const Json*>;
+inline Prices IndexPrices(const Json& terms)
+{
+  Prices result;
+  if (terms.contains("prices") && terms.at("prices").is_array())
+    for (const auto& price : terms.at("prices"))
+      if (price.contains("quantity") && price.at("quantity").is_number_integer()) {
+        auto q = price.at("quantity").get<uint32_t>();
+        if (q && !result.emplace(q, &price).second)
+          result[q] = nullptr; // Ambiguous brackets have no comparable quote.
+      }
+  return result;
+}
+
+// Store just one prior price per quantity. Several brackets can share a reward
+// version, but changing one price must never advance another bracket's baseline.
 inline void RememberTerms(Json& row, const Json& old, uint32_t selected)
 {
   const auto& before = old.at("details");
   const auto& now    = row.at("details");
-  const bool  rewards =
-      before.contains("rewards") && now.contains("rewards") && before.at("rewards") != now.at("rewards");
   row.erase("previous_details");
   row.erase("previous_by_quantity");
-  const bool prices = before.contains("prices") && now.contains("prices") && before.at("prices") != now.at("prices");
-  if (!rewards && !prices && !old.contains("previous_by_quantity") && !old.contains("previous_details"))
+  row.erase("previous_rewards");
+  if (!before.contains("rewards") || !now.contains("rewards"))
     return;
-  Json previous = Json::object();
-  auto remember = [&](uint32_t quantity) {
-    const auto key = std::to_string(quantity);
-    auto       a   = prices ? review::Quote(before, quantity) : Json(nullptr);
-    auto       b   = prices ? review::Quote(now, quantity) : Json(nullptr);
-    if (rewards || (a.is_array() && b.is_array() && a != b))
-      previous[key] = before;
-    else if (auto* prior = review::Entry(old, "previous_by_quantity", key))
-      previous[key] = *prior;
-    else if (!old.contains("previous_by_quantity") && old.contains("previous_details"))
-      previous[key] = old.at("previous_details");
-  };
-  if (now.contains("prices") && now.at("prices").is_array())
-    for (const auto& price : now.at("prices"))
-      if (price.is_object() && price.contains("quantity") && price.at("quantity").is_number_integer())
-        if (auto q = price.at("quantity").get<uint32_t>(); q && q != selected)
-          remember(q);
-  if (selected) {
-    remember(selected);
-    if (auto it = previous.find(std::to_string(selected)); it != previous.end())
-      row["previous_details"] = *it;
+  const bool rewards = before.at("rewards") != now.at("rewards");
+  auto       prices  = IndexPrices(now);
+  auto       past    = IndexPrices(before);
+  if (selected)
+    prices.try_emplace(selected, nullptr);
+  Json versions = Json::array(), previous = Json::object();
+  for (auto [quantity, price] : prices) {
+    auto        key    = std::to_string(quantity);
+    auto*       prior  = past[quantity];
+    const Json* reward = &before.at("rewards");
+    if (!rewards && !(price && prior && *price != *prior)) {
+      auto* saved = review::Entry(old, "previous_by_quantity", key);
+      if (!saved && !old.contains("previous_by_quantity") && old.contains("previous_details"))
+        saved = &old.at("previous_details");
+      if (!saved || !saved->is_object())
+        continue;
+      if (saved->contains("rewards")) {
+        reward          = &saved->at("rewards"); // RC.1 stored full terms per bracket.
+        const auto cost = review::Quote(*saved, quantity);
+        if (!reward->is_object() || !review::CompleteValue(*reward) || !cost.is_array() || !review::CompleteValue(cost))
+          continue;
+      } else {
+        auto index = saved->value("reward_ref", SIZE_MAX);
+        if (!old.contains("previous_rewards") || !old.at("previous_rewards").is_array()
+            || index >= old.at("previous_rewards").size())
+          continue;
+        reward = &old.at("previous_rewards").at(index);
+      }
+      prior = IndexPrices(*saved)[quantity];
+    }
+    auto   found = std::find(versions.begin(), versions.end(), *reward);
+    size_t index = size_t(found - versions.begin());
+    if (found == versions.end())
+      versions.push_back(*reward);
+    Json bracket  = prior ? Json::array({*prior}) : Json::array();
+    previous[key] = {{"prices", bracket}, {"reward_ref", index}};
+    if (quantity == selected)
+      row["previous_details"] = {{"prices", std::move(bracket)}, {"rewards", *reward}};
   }
-  if (!previous.empty())
+  if (!previous.empty()) {
+    row["previous_rewards"]     = std::move(versions);
     row["previous_by_quantity"] = std::move(previous);
+  }
 }
 
 // Build one change set per observation and retain the last distinct terms
@@ -178,15 +213,32 @@ inline Json Compare(Json& doc, Json& prior, Findings& findings)
   for (auto& [id, row] : previousLoaded.items())
     if (row.is_object() && row.value("bulk_eligible", Json(nullptr)) == true && !row.value("absent", false))
       ++earlier[family(row)];
+  // The original may have been loading immediately before its replacement
+  // arrived. Use its last verified terms for both returning and missing IDs.
+  for (auto& row : old)
+    if (row.contains("last_verified")) {
+      auto saved = std::move(row.at("last_verified"));
+      row        = std::move(saved);
+    }
   for (auto& [id, row] : offers.items()) {
     int64_t bid{};
     if (!Number(id, bid) || !row.contains("details"))
       continue;
+    auto priorRow = old.find(id);
+    if (!CompleteTerms(row)) {
+      // No current details means neither recovery nor alternate matching can
+      // consume the retained evidence. A later good sample can still compare.
+      row["incomplete_details"] = std::move(row.at("details"));
+      row.erase("details");
+      if (priorRow != old.end() && CompleteTerms(*priorRow))
+        row["last_verified"] = *priorRow;
+      continue;
+    }
     auto&       terms  = row["details"];
     const auto  qty    = row.value("selected", 0u);
     const Json* before = nullptr;
     auto        it     = old.find(id);
-    if (it == old.end() || !it->is_object() || !it->contains("details"))
+    if (it == old.end() || !it->is_object() || !CompleteTerms(*it))
       diff["added"].push_back(id);
     else {
       auto then = economy::Terms(*it);
@@ -220,13 +272,17 @@ inline Json Compare(Json& doc, Json& prior, Findings& findings)
     const bool unique = ids.size() == 1 && earlier[key] <= 1 && !key.second.empty();
     const bool fresh  = unique && !previousLoaded.contains(ids.front()) && !row.contains("possible_id")
                         && !old.contains(ids.front()) && previousLoaded.contains(id);
-    const bool repeat = unique && !previousLoaded.contains(id) && row.value("possible_id", "") == ids.front();
+    const bool repeat = unique && !previousLoaded.contains(id)
+                        && (row.value("possible_id", "") == ids.front() || row.value("pending_id", "") == ids.front());
     row.erase("possible_id");
+    row.erase("pending_id");
     if ((fresh || repeat) && doc.at("complete") == true && Number(id, bid) && Number(ids.front(), other)
-        && offers.contains(ids.front()) && row.contains("details") && offers[ids.front()].contains("details")
-        && !meta.value("removed", false)) {
+        && offers.contains(ids.front()) && CompleteTerms(row) && !meta.value("removed", false)) {
       auto& candidate = offers[ids.front()];
-      if (!candidate.value("selected", 0u)) {
+      // Retain only the identity while the candidate loads. Review cannot use it yet.
+      if (!candidate.value("selected", 0u) && !candidate.contains("details"))
+        row["pending_id"] = ids.front();
+      else if (!candidate.value("selected", 0u)) {
         row["possible_id"] = ids.front();
         Annotate(findings, bid, candidate.at("details"), meta.at("quantity").get<uint32_t>(), &row.at("details"),
                  other);
@@ -299,56 +355,85 @@ inline bool Write(Job& job)
   return true;
 }
 
+// Estimates include JSON nodes, keys and strings without serializing on the
+// game thread. Stop counting at the admission limit for oversized events.
+inline size_t Charge(const Json& value, size_t remaining = Limit)
+{
+  size_t bytes = 96;
+  if (value.is_string())
+    bytes += value.get_ref<const std::string&>().size();
+  else if (value.is_structured())
+    for (auto it = value.begin(); it != value.end(); ++it) {
+      if (value.is_object())
+        bytes += it.key().size();
+      if (bytes > remaining)
+        break;
+      bytes += Charge(*it, remaining - bytes);
+    }
+  return bytes;
+}
+
+// Keep the local evidence queue independent of network Sync. A catalog
+// reserves a full file budget while its worker builds the JSON. Both count
+// and byte reservations cover the active lease, including failed writes.
 struct Queue {
-  std::mutex      lock;
-  std::deque<Job> pending;
-  bool            active{};
+  std::mutex                    lock;
+  sync_queue::BoundedQueue<Job> pending{{128, 4 * Limit, Limit}};
+  size_t                        catalogs{};
+  bool                          active{};
 };
 inline void Drain(Queue& q)
 {
   for (;;) {
-    Job job;
-    {
-      std::lock_guard guard(q.lock);
-      if (q.pending.empty()) {
-        q.active = false;
-        return;
-      }
-      job = std::move(q.pending.front());
-      q.pending.pop_front();
+    std::unique_lock guard(q.lock);
+    auto             lease = q.pending.TryPop();
+    if (!lease) {
+      q.active = false;
+      return;
     }
+    guard.unlock();
+    auto& job     = lease->value;
+    bool  success = false;
     try {
-      if (Write(job)) {
-        if (job.result)
-          job.result->Finish(true);
-        continue;
-      }
+      if (job.prepare)
+        job.prepare(job);
+      success = job.path.empty() || Write(job);
     } catch (...) {
     }
-    if (job.result)
-      job.result->Finish(false);
-    spdlog::warn("[BulkSelections] Could not write local diagnostics");
+    if (job.result) {
+      job.result->Finish(success);
+      std::lock_guard finished(q.lock);
+      --q.catalogs;
+    }
+    if (!success)
+      spdlog::warn("[BulkSelections] Could not write local diagnostics");
   }
 }
-
 inline void Submit(Job job)
 {
-  static auto&    q = *new Queue;
+  static auto&    q      = *new Queue;
+  auto            result = job.result;
+  auto            charge = result ? Limit : Charge(job.data);
   std::lock_guard guard(q.lock);
-  if (q.pending.size() >= 128
-      || (job.result && std::ranges::count_if(q.pending, [](auto& j) { return bool(j.result); }) >= 3)) {
+  if ((result && q.catalogs >= 3)
+      || q.pending.TryEmplace(charge, [&]() noexcept { return std::move(job); }) != sync_queue::Admission::accepted) {
     spdlog::warn("[BulkSelections] Local diagnostics queue full");
-    if (job.result)
-      job.result->Finish(false);
+    if (result)
+      result->Finish(false);
     return;
   }
-  q.pending.emplace_back(std::move(job));
+  if (result)
+    ++q.catalogs;
   if (!q.active) {
     try {
       auto task = mod_tasks::RunBackground([] { Drain(q); });
       q.active  = true;
     } catch (...) {
-      q.pending.pop_back();
+      if (result) {
+        --q.catalogs;
+        result->Finish(false);
+      }
+      q.pending.TryPop();
       throw;
     }
   }

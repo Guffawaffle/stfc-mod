@@ -32,18 +32,40 @@ namespace
     bool      operator==(const State&) const = default;
   };
 
+  // Only these value types may cross the diagnostic queue. Publication of
+  // each phase uses Findings::ready (release/acquire).
+  struct Observation {
+    Scope                   scope;
+    Choices                 live, persisted, backup;
+    bool                    settled{}, complete{}, assembled{}, oversized{};
+    std::optional<Snapshot> snapshot;
+    std::optional<History>  previous;
+    History                 history;
+    std::set<std::string>   tracked_names;
+    Catalog                 catalog;
+    Report                  report;
+    probe::Json             offers = probe::Json::object();
+    probe::Json             progress;
+    uint64_t                elapsed_us{}, max_slice_us{};
+    size_t                  slices{};
+  };
   struct CaptureJob {
-    Scope                               scope;
-    Context*                            context{};
-    probe::Json                         doc;
-    std::map<int64_t, il2cpp::GcHandle> remaining;
-    trace::Result                       result;
-    size_t                              captured{};
-    uint64_t                            elapsed_us{};
+    State                        state;
+    std::shared_ptr<Observation> sample;
+    trace::Result                loading, result;
+    Manager::CacheCursor         cursor;
+    probe::Progress              progress;
+    std::optional<int64_t>       last;
+    enum class Phase { Cache, Historical, Progress, Submitted };
+    Phase    phase{};
+    bool     failed{}, alerted{}, opening{};
+    size_t   charge{};
+    uint64_t revision{};
+    uint64_t setup_us{};
   };
   struct Ribbon {
     std::unique_ptr<CaptureJob>             capture;
-    trace::Result                           findings;
+    uint64_t                                revision{};
     std::optional<Retry::Clock::time_point> first_capture;
     int                                     capture_retries{};
     Menu                                    menu;
@@ -88,20 +110,24 @@ namespace
   fs::path HistoryPath(const Scope& scope)
   { return Path(scope).replace_extension(".history"); }
 
-  std::optional<History> ReadHistory(const Scope& scope)
+  std::optional<History> ReadHistoryFile(const Scope& scope, const fs::path& path)
   {
     std::error_code ec;
-    const auto      path = HistoryPath(scope);
     if (!fs::exists(path, ec) && !ec)
       return History{};
     auto bytes = ReadBytes(path, HistoryBytes);
     return bytes ? DecodeHistory(scope, *bytes, Checksum) : std::nullopt;
   }
 
-  bool WriteHistory(const Scope& scope, const History& before, const History& rows)
+  std::optional<History> ReadHistory(const Scope& scope)
+  { return ReadHistoryFile(scope, HistoryPath(scope)); }
+
+  bool WriteHistory(const Scope& scope, const History& before, const History& rows, bool verify_unchanged = false)
   {
     if (rows == before)
-      return true;
+      return !verify_unchanged || ReadHistory(scope) == rows;
+    if (receipts::game_thread)
+      ++ribbon.revision;
     auto            bytes = EncodeHistory(scope, rows, Checksum);
     auto            path  = HistoryPath(scope);
     std::error_code ec;
@@ -265,6 +291,7 @@ namespace
     fs::create_directories(path.parent_path(), ec);
     if (ec || bytes.empty() || !data_sync::ReplaceFileContents(path, bytes, error) || ReadSnapshot(state.scope) != snap)
       return "Could not verify a local copy. Check the settings folder permissions.";
+    ++ribbon.revision;
     return Receipt(snap);
   }
 
@@ -347,7 +374,7 @@ namespace
     auto previous = ReadHistory(after.scope);
     if (!previous)
       return false;
-    History rows = *previous;
+    History rows     = *previous;
     bool    verified = true;
     if (source == Change::Confirmed) {
       if (auto snap = ReadSnapshot(after.scope))
@@ -493,6 +520,8 @@ namespace
   }
   void Load(auto original, Manager* shop, SectionID section)
   {
+    if (receipts::game_thread && ribbon.section == section)
+      ++ribbon.revision;
     Operation("load", shop, section, [&] { original(shop, section); });
   }
   void Resolve(auto original, Manager* shop)
@@ -511,7 +540,7 @@ namespace
   // If even account identity was unavailable, do not guess a history file.
   // Require individual decisions for that store for the rest of this session.
   std::set<std::string> unattributed_edits;
-  bool               BatchAllowed(const State& state, const History& history)
+  bool                  BatchAllowed(const State& state, const History& history)
   {
     return observing_edits && !unattributed_edits.contains(state.scope.key)
            && !unavailable_history.contains(HistoryPath(state.scope)) && !NeedsReview(history, state.live);
@@ -592,6 +621,8 @@ namespace
     }
     auto sample = SampleSelection(shop, section, before ? &*before : nullptr);
     original(shop, category, available);
+    if (receipts::game_thread && ribbon.section == section)
+      ++ribbon.revision;
     try {
       if (ModSessionSuspended())
         return;
@@ -607,7 +638,7 @@ namespace
   std::string Availability(Manager* shop, Bundle* item, uint32_t q)
   {
     auto loading = item->TryCall<"get_IsLoading", bool>();
-    if (loading && loading.value)
+    if (!loading || loading.value)
       return "Loading";
     if (q && !shop->Supports(item, q))
       return "Quantity unavailable";
@@ -628,185 +659,52 @@ namespace
     return {};
   }
 
-  // Capture native data in small slices while the same store is bound.
-  // The worker receives only plain data. Never publish an interrupted pass.
-  void ContinueCapture()
+  void Prepare(Observation& state, const fs::path& snapshot, const fs::path& path)
   {
-    if (!ribbon.capture)
-      return;
-    auto&      work  = *ribbon.capture;
-    const auto start = Retry::Clock::now();
-    if (Hub::CurrentSection() != ribbon.section || CurrentContext(Header()) != work.context
-        || CurrentScope(work.scope.key) != work.scope) {
-      work.result->Finish(false);
-      ribbon.capture.reset();
-      return;
-    }
-    if (!work.doc.contains("progress")) {
-      work.doc["progress"] = probe::Progress();
-    }
-    size_t read = 0;
-    while (!work.remaining.empty() && read++ < 64 && Retry::Clock::now() - start < std::chrono::milliseconds(2)) {
-      auto  entry = work.remaining.extract(work.remaining.begin());
-      auto* item  = entry.mapped().Get<Bundle>();
-      auto& row   = work.doc.at("offers").at(std::to_string(entry.key()));
-      if (item) {
-        auto id = item->TryCall<"get_BundleId", int64_t()>();
-        if (id && id.value == entry.key()) {
-          row["details"]   = probe::Details(item);
-          row["remaining"] = probe::Value<"get_PurchasesRemaining", int32_t>(item);
-          row["limited"]   = probe::Value<"get_IsLimitedPurchase", bool>(item);
-          row["cooldown"]  = probe::Value<"get_HasActiveCooldown", bool>(item);
-          ++work.captured;
-        }
-      }
-    }
-    work.elapsed_us += std::chrono::duration_cast<std::chrono::microseconds>(Retry::Clock::now() - start).count();
-    if (!work.remaining.empty())
-      return;
-    auto done              = std::move(ribbon.capture);
-    work.doc["capture_us"] = work.elapsed_us;
-    work.doc["captured"]   = work.captured;
-    if (work.captured != work.doc.at("offers").size()) {
-      work.result->Finish(false);
-      spdlog::warn("[BulkSelections] Incomplete offer capture {}/{}; prior evidence retained", work.captured,
-                   work.doc.at("offers").size());
-      return;
-    }
-    spdlog::info("[BulkSelections] {} offers={} ops={} ship_hulls={} factions={} research={} capture_us={}",
-                 work.scope.key, work.captured, work.doc["progress"]["ops"].dump(),
-                 work.doc["progress"]["ships"].size(), work.doc["progress"]["factions"].size(),
-                 work.doc["progress"]["research"].size(), work.elapsed_us);
-    trace::Submit({trace::Path(work.scope, "observed.json"), std::move(work.doc), std::move(work.result)});
-  }
-
-  void Capture(const State& state, const Comparison& lists, const History& history, const Choices& backup,
-               const Catalog& catalog, std::map<int64_t, il2cpp::GcHandle> retained, bool complete)
-  {
-    using probe::Json;
-    if (retained.empty())
-      return;
-    auto job       = std::make_unique<CaptureJob>();
-    job->scope     = state.scope;
-    job->context   = state.context;
-    job->remaining = std::move(retained);
-    auto& doc      = job->doc;
-    doc            = {{"version", 2},
-                      {"store", state.scope.key},
-                      {"client", state.scope.client},
-                      {"observed_at", std::time(nullptr)},
-                      {"at_ms", trace::Time()},
-                      {"settled", state.settled},
-                      {"complete", complete}};
-    auto& loaded = doc["loaded"] = Json::object();
-    auto& offers = doc["offers"] = Json::object();
-    auto& tracked = doc["tracked"] = Json::object();
-    auto& matches = doc["matches"] = Json::array();
-    auto  quantity                 = [](const Choices& map, int64_t id) { return map.contains(id) ? map.at(id) : 0u; };
-    for (auto& [id, r] : history) {
-      tracked[std::to_string(id)] = {
-          {"name", r.label.name}, {"category", r.label.category},           {"quantity", r.last},
-          {"removed", r.removed}, {"saved", quantity(state.persisted, id)}, {"live", quantity(state.live, id)}};
-      if (!r.acknowledged.empty())
-        tracked[std::to_string(id)]["acknowledged"] = r.acknowledged;
-      if (r.removed && r.review_required)
-        tracked[std::to_string(id)]["watch_terms"] = true;
-    }
-    for (auto& [old, ids] : lists.namesakes) {
-      auto row          = tracked.at(std::to_string(old));
-      row["missing"]    = old;
-      row["candidates"] = ids;
-      matches.push_back(std::move(row));
-    }
-    for (auto& [id, offer] : catalog) {
-      auto key    = std::to_string(id);
-      loaded[key] = {{"name", offer.label.name},
-                     {"category", offer.label.category},
-                     {"bulk_eligible", offer.reason == "Eligibility unknown" ? Json(nullptr) : Json(offer.eligible)}};
-      if (!job->remaining.contains(id))
-        continue;
-      auto& f   = offer.facts;
-      auto& row = offers[key] = loaded[key];
-      row.update({{"at", doc.at("observed_at")},
-                  {"client", state.scope.client},
-                  {"availability", offer.reason},
-                  {"selected", quantity(state.live, id)},
-                  {"saved", quantity(state.persisted, id)},
-                  {"backup", quantity(backup, id)},
-                  {"type", f.type},
-                  {"store_id", f.store_read ? Json(f.store_id) : Json(nullptr)},
-                  {"id", f.native_id ? Json(*f.native_id) : Json(nullptr)},
-                  {"secondary", f.secondary ? Json(*f.secondary) : Json(nullptr)},
-                  {"store_groups", f.groups ? Json(*f.groups) : Json(nullptr)},
-                  {"standing", f.standing ? Json(*f.standing) : Json(nullptr)}});
-    }
-    ribbon.findings = job->result = std::make_shared<trace::Findings>();
-    ribbon.capture                = std::move(job);
-  }
-
-  Report Review(const State& state, bool automatic_capture = false)
-  {
-    Report report;
-    report.title           = state.scope.key == Factions ? "Faction claims" : "Refinery claims";
-    auto          snap     = ReadSnapshot(state.scope);
-    const Choices backup   = snap ? snap->entries : Choices{};
-    auto          previous = ReadHistory(state.scope);
-    History       history  = previous.value_or(History{});
+    auto  bytes = ReadBytes(snapshot, MaxBytes);
+    auto& snap  = state.snapshot;
+    if (bytes)
+      snap = Decode(state.scope, *bytes, Checksum);
+    if (snap)
+      state.backup = snap->entries;
+    const auto& backup = state.backup;
+    state.previous     = ReadHistoryFile(state.scope, path);
+    state.history      = state.previous.value_or(History{});
+    auto& history      = state.history;
     if (snap)
       Remember(history, backup);
-    else if (auto bytes = ReadBytes(Path(state.scope), MaxBytes))
+    else if (bytes)
       Remember(history, HistoricalChoices(state.scope, *bytes, Checksum));
     Remember(history, state.persisted);
     if (state.settled)
       Compare(history, state.live, {}, Change::First);
     else
       Remember(history, state.live);
-    std::set<std::string> tracked_names;
+    auto& tracked_names = state.tracked_names;
     for (auto& [id, prior] : history)
       if (!prior.label.name.empty())
         tracked_names.insert(NameKey(prior.label.name));
-    std::map<int64_t, il2cpp::GcHandle> retained;
-    Catalog                             catalog;
-    bool                                failed = false;
-    auto                                visit  = [&](Bundle* item) {
-      auto id = item->TryCall<"get_BundleId", int64_t>();
-      if (!id || id.value <= 0) {
-        failed = true;
-        return;
-      }
-      auto key = id.value;
-      if (catalog.contains(key) || !state.shop->InStore(item, state.scope.key))
-        return;
-      auto eligible = item->TryCall<"get_IsEligibleForBulkSelection", bool>();
-      if (!eligible)
-        failed = true;
-      auto& offer    = catalog[key];
-      offer.label    = Describe(item);
-      offer.eligible = eligible && eligible.value;
-      bool relevant =
-          history.contains(key) || (!offer.label.name.empty() && tracked_names.contains(NameKey(offer.label.name)));
-      if (offer.eligible || relevant)
-        retained.emplace(key, il2cpp::GcHandle::Strong(item));
-      if (offer.eligible || relevant)
-        offer.facts = Facts(item);
-      const auto quantity = SelectionQuantity(state.live, history, key);
-      if (auto it = history.find(key); it != history.end()) {
-        if (!offer.label.name.empty() || it->second.label.name.empty())
-          it->second.label = offer.label;
-      }
-      offer.reason = !eligible         ? "Eligibility unknown"
-                     : !eligible.value ? "No longer bulk eligible"
-                                       : Availability(state.shop, item, quantity);
-    };
-    bool complete = state.shop->VisitCache(state.context, state.scope.key == bulk_copy::Refinery, visit);
-    // A category may be cold. Check each historical ID individually before
-    // calling it unseen. A matching title is never a substitute for the ID.
-    for (const auto& [id, record] : history)
-      if (!catalog.contains(id))
-        if (auto* item = state.shop->Find(id, state.scope.key))
-          visit(item);
-    complete          = complete && !failed && !catalog.empty();
-    report.lists      = Inspect(history, catalog, state.live, backup, state.persisted, state.settled, complete);
+  }
+
+  // Both the closed badge and the open list consume this one comparison.
+  // Files, sorting, diagnostic grouping and document assembly run on the worker.
+  void Assemble(Observation& state, trace::Job& job)
+  {
+    using probe::Json;
+    auto&       doc      = job.data;
+    auto&       report   = state.report;
+    const auto& catalog  = state.catalog;
+    const auto& history  = state.history;
+    const auto& backup   = state.backup;
+    const bool  complete = state.complete;
+    report.lists         = Inspect(history, catalog, state.live, backup, state.persisted, state.settled, complete);
+    state.assembled      = true;
+    if (state.oversized) {
+      spdlog::warn("[BulkSelections] Catalog exceeds diagnostic budget. Showing claim list only.");
+      state.catalog.clear();
+      state.offers.clear();
+      return;
+    }
     const auto& lists = report.lists;
     spdlog::info("[BulkSelections] {} selected={} saved={} loaded={} in_list={} changes={} unseen={} "
                  "duplicate_titles={} selected_together={} unseen_with_name_match={} settled={} complete={}",
@@ -836,13 +734,247 @@ namespace
     aliases("StoreGroupIds", groups.memberships);
     spdlog::info("[BulkSelections] {} id_equals_bundle={} empty_store_groups={}", state.scope.key,
                  groups.native_is_bundle, groups.empty_groups);
-    try {
-      Capture(state, lists, history, backup, catalog, std::move(retained), complete);
-    } catch (...) {
-      spdlog::warn("[BulkSelections] Could not inspect variants");
+    doc          = {{"version", 2},
+                    {"store", state.scope.key},
+                    {"client", state.scope.client},
+                    {"observed_at", std::time(nullptr)},
+                    {"at_ms", trace::Time()},
+                    {"settled", state.settled},
+                    {"complete", complete}};
+    auto& loaded = doc["loaded"] = Json::object();
+    auto& offers = doc["offers"] = std::move(state.offers);
+    auto& tracked = doc["tracked"] = Json::object();
+    auto& matches = doc["matches"] = Json::array();
+    auto  quantity                 = [](const Choices& map, int64_t id) { return map.contains(id) ? map.at(id) : 0u; };
+    for (auto& [id, r] : history) {
+      tracked[std::to_string(id)] = {
+          {"name", r.label.name}, {"category", r.label.category},           {"quantity", r.last},
+          {"removed", r.removed}, {"saved", quantity(state.persisted, id)}, {"live", quantity(state.live, id)}};
+      if (!r.acknowledged.empty())
+        tracked[std::to_string(id)]["acknowledged"] = r.acknowledged;
+      if (r.removed && r.review_required)
+        tracked[std::to_string(id)]["watch_terms"] = true;
     }
-    if (automatic_capture)
-      return report;
+    for (auto& [old, ids] : lists.namesakes) {
+      auto row          = tracked.at(std::to_string(old));
+      row["missing"]    = old;
+      row["candidates"] = ids;
+      matches.push_back(std::move(row));
+    }
+    for (auto& [id, offer] : catalog) {
+      auto key    = std::to_string(id);
+      loaded[key] = {{"name", offer.label.name},
+                     {"category", offer.label.category},
+                     {"bulk_eligible", offer.reason == "Eligibility unknown" ? Json(nullptr) : Json(offer.eligible)}};
+      if (!offers.contains(key))
+        continue;
+      auto& f   = offer.facts;
+      auto& row = offers[key];
+      row.update(loaded[key]);
+      row.update({{"at", doc.at("observed_at")},
+                  {"client", state.scope.client},
+                  {"availability", offer.reason},
+                  {"selected", quantity(state.live, id)},
+                  {"saved", quantity(state.persisted, id)},
+                  {"backup", quantity(backup, id)},
+                  {"type", f.type},
+                  {"store_id", f.store_read ? Json(f.store_id) : Json(nullptr)},
+                  {"id", f.native_id ? Json(*f.native_id) : Json(nullptr)},
+                  {"secondary", f.secondary ? Json(*f.secondary) : Json(nullptr)},
+                  {"store_groups", f.groups ? Json(*f.groups) : Json(nullptr)},
+                  {"standing", f.standing ? Json(*f.standing) : Json(nullptr)}});
+    }
+
+    if (state.progress.at("ships").is_object())
+      for (auto& tiers : state.progress["ships"])
+        std::sort(tiers.begin(), tiers.end());
+    doc["progress"]     = std::move(state.progress);
+    doc["captured"]     = offers.size();
+    doc["capture_us"]   = state.elapsed_us;
+    doc["max_slice_us"] = state.max_slice_us;
+    doc["slices"]       = state.slices;
+    // Release the raw catalog on the worker after building the display rows.
+    state.catalog.clear();
+    state.tracked_names.clear();
+    spdlog::info("[BulkSelections] {} offers={} ops={} ship_hulls={} factions={} research={} capture_us={} "
+                 "max_slice_us={} slices={}",
+                 state.scope.key, offers.size(), doc["progress"]["ops"].dump(), doc["progress"]["ships"].size(),
+                 doc["progress"]["factions"].size(), doc["progress"]["research"].size(), state.elapsed_us,
+                 state.max_slice_us, state.slices);
+  }
+
+  void BeginCapture(const State& state, bool opening, Retry::Clock::time_point start)
+  {
+    auto job      = std::make_unique<CaptureJob>();
+    job->state    = state;
+    job->opening  = opening;
+    job->revision = ribbon.revision;
+
+    auto data = job->sample = std::make_shared<Observation>();
+    data->scope             = state.scope;
+    data->settled           = state.settled;
+    data->live              = state.live;
+    data->persisted         = state.persisted;
+    job->loading            = std::make_shared<trace::Findings>();
+    job->result             = std::make_shared<trace::Findings>();
+    trace::Submit(
+        {{}, {}, job->loading, [data, file = Path(state.scope), path = HistoryPath(state.scope)](trace::Job&) {
+           Prepare(*data, file, path);
+         }});
+    job->setup_us  = std::chrono::duration_cast<std::chrono::microseconds>(Retry::Clock::now() - start).count();
+    ribbon.capture = std::move(job);
+  }
+
+  void VisitOffer(CaptureJob& work, Bundle* item)
+  {
+    auto& state   = work.state;
+    auto& data    = *work.sample;
+    auto& history = data.history;
+    auto& catalog = data.catalog;
+    auto  id      = item->TryCall<"get_BundleId", int64_t>();
+    if (!id || id.value <= 0) {
+      work.failed = true;
+      return;
+    }
+    auto key = id.value;
+    if (catalog.contains(key) || !state.shop->InStore(item, state.scope.key))
+      return;
+    auto eligible = item->TryCall<"get_IsEligibleForBulkSelection", bool>();
+    if (!eligible)
+      work.failed = true;
+    auto& offer    = catalog[key];
+    offer.label    = Describe(item);
+    offer.eligible = eligible && eligible.value;
+    bool relevant =
+        history.contains(key) || (!offer.label.name.empty() && data.tracked_names.contains(NameKey(offer.label.name)));
+    if (offer.eligible || relevant)
+      offer.facts = Facts(item);
+    const auto quantity = SelectionQuantity(state.live, history, key);
+    if (auto it = history.find(key); it != history.end()) {
+      if (!offer.label.name.empty() || it->second.label.name.empty())
+        it->second.label = offer.label;
+    }
+    offer.reason = !eligible         ? "Eligibility unknown"
+                   : !eligible.value ? "No longer bulk eligible"
+                                     : Availability(state.shop, item, quantity);
+
+    if (data.oversized || (!offer.eligible && !relevant))
+      return;
+    probe::ReadLimit limit(4096);
+    auto&            row = data.offers[std::to_string(key)];
+    row["details"]       = probe::Details(item);
+    row["remaining"]     = probe::Value<"get_PurchasesRemaining", int32_t>(item);
+    row["limited"]       = probe::Value<"get_IsLimitedPurchase", bool>(item);
+    row["cooldown"]      = probe::Value<"get_HasActiveCooldown", bool>(item);
+    work.charge += trace::Charge(row);
+    data.oversized = work.charge > trace::Limit;
+  }
+
+  bool Advance(CaptureJob& work)
+  {
+    auto& state = work.state;
+    auto& data  = *work.sample;
+    switch (work.phase) {
+      case CaptureJob::Phase::Cache:
+        if (!state.shop->VisitNext(state.context, state.scope.key == bulk_copy::Refinery, work.cursor,
+                                   [&](Bundle* item) { VisitOffer(work, item); }))
+          work.phase = CaptureJob::Phase::Historical;
+        break;
+      case CaptureJob::Phase::Historical: {
+        auto next = work.last ? data.history.upper_bound(*work.last) : data.history.begin();
+        if (next == data.history.end()) {
+          work.phase = CaptureJob::Phase::Progress;
+          break;
+        }
+        work.last = next->first;
+        if (!data.catalog.contains(next->first))
+          if (auto* item = state.shop->Find(next->first, state.scope.key))
+            VisitOffer(work, item);
+        break;
+      }
+      case CaptureJob::Phase::Progress:
+        return data.oversized || work.progress.Step();
+      case CaptureJob::Phase::Submitted:
+        return true;
+    }
+    return false;
+  }
+
+  void FinishSlice(Observation& data, Retry::Clock::time_point start)
+  {
+    auto used = std::chrono::duration_cast<std::chrono::microseconds>(Retry::Clock::now() - start).count();
+    data.elapsed_us += used;
+    data.max_slice_us = std::max<uint64_t>(data.max_slice_us, used);
+    ++data.slices;
+  }
+
+  void ContinueCapture()
+  {
+    auto& work = *ribbon.capture;
+    if (work.phase == CaptureJob::Phase::Submitted)
+      return;
+    auto start = Retry::Clock::now();
+    if (work.loading) {
+      if (!work.loading->ready.load(std::memory_order_acquire))
+        return;
+      if (work.loading->failed) {
+        work.result->Finish(false);
+        work.phase = CaptureJob::Phase::Submitted;
+        return;
+      }
+      work.loading.reset();
+      work.sample->elapsed_us = work.sample->max_slice_us = work.setup_us;
+    }
+    auto& state = work.state;
+    auto& data  = *work.sample;
+    if (state.section != Hub::CurrentSection() || CurrentContext(Header()) != state.context
+        || state.shop != Manager::Existing() || CurrentScope(state.scope.key) != state.scope
+        || work.revision != ribbon.revision) {
+      work.result->Finish(false);
+      work.phase = CaptureJob::Phase::Submitted;
+      return;
+    }
+    size_t steps = 0;
+    while (steps++ < 128 && Retry::Clock::now() - start < std::chrono::milliseconds(2)) {
+      if (data.catalog.size() > 16384) {
+        work.result->Finish(false);
+        work.phase = CaptureJob::Phase::Submitted;
+        return;
+      }
+      if (!Advance(work))
+        continue;
+      work.phase = CaptureJob::Phase::Submitted;
+      std::string reason;
+      if (Observe(true, nullptr, nullptr, &reason) != state) {
+        work.result->Finish(false);
+        return;
+      }
+      data.complete =
+          !data.oversized && work.cursor.valid && !work.failed && !data.catalog.empty() && !data.offers.empty();
+      data.progress = std::move(work.progress.data);
+      // The closed drawer may retain a comparison, never native lists.
+      work.cursor          = {};
+      work.progress.levels = {};
+      FinishSlice(data, start);
+      trace::Submit({data.oversized ? fs::path{} : trace::Path(state.scope, "observed.json"),
+                     {},
+                     work.result,
+                     [sample = work.sample](trace::Job& job) { Assemble(*sample, job); }});
+      return;
+    }
+    FinishSlice(data, start);
+  }
+
+  Report Present(CaptureJob& work)
+  {
+    const auto& state     = work.state;
+    auto&       data      = *work.sample;
+    auto&       history   = data.history;
+    auto&       previous  = data.previous;
+    auto&       snap      = data.snapshot;
+    auto&       report    = data.report;
+    bool        complete  = data.complete;
+    report.title          = state.scope.key == Factions ? "Faction claims" : "Refinery claims";
     bool stored           = previous && (!state.settled || WriteHistory(state.scope, *previous, history));
     report.can_copy       = state.settled && stored;
     report.selected_count = state.live.size();
@@ -854,7 +986,7 @@ namespace
                             : !complete           ? "Partial cache. Visit more categories, then refresh."
                             : snap                ? Receipt(*snap)
                                                   : "No local backup for this client.";
-    return report;
+    return std::move(report);
   }
 
   std::string Restore(const State& state, const Snapshot& snap, const History& history,
@@ -871,7 +1003,7 @@ namespace
       if (reviewed)
         for (auto [id, q] : snap.entries) {
           next.at(id).review_required = false;
-          const auto& item = reviewed->at(id);
+          const auto& item            = reviewed->at(id);
           if (item.quantity == q && ValidNotice(item.signature))
             next.at(id).acknowledged = item.signature;
         }
@@ -991,16 +1123,16 @@ namespace
         });
   }
 
-  bool OpenCopy(const State& state)
+  bool OpenCopy(const State& state, bool save_only)
   {
     auto history = ReadHistory(state.scope);
     if (!history || !state.settled)
       return false;
     auto            snap = ReadSnapshot(state.scope);
     std::error_code ec;
-    auto            status = snap                                ? Receipt(*snap)
-                             : fs::exists(Path(state.scope), ec) ? "Local copy incompatible or unreadable."
-                                                                 : "No local copy for this account.";
+    auto            status  = snap                                ? Receipt(*snap)
+                              : fs::exists(Path(state.scope), ec) ? "Local copy incompatible or unreadable."
+                                                                  : "No local copy for this account.";
     auto            message = fmt::format(
         "{} selections across this store. {}\n\nSave replaces the whole store backup, even when "
         "filtered. Restore adds missing "
@@ -1009,25 +1141,29 @@ namespace
     std::vector<ModDialogButton> buttons{{"cancel", "CANCEL"}};
     if (!state.live.empty())
       buttons.push_back({"save", "SAVE LOCAL COPY"});
-    if (snap && BatchAllowed(state, *history))
+    if (save_only)
+      message = fmt::format("{} selections across this store. {}\n\nSave replaces the whole store backup. "
+                            "Refresh the claim list before restoring.",
+                            state.live.size(), status);
+    else if (snap && BatchAllowed(state, *history))
       buttons.push_back({"restore", "RESTORE LOCAL COPY"});
-    if (!BatchAllowed(state, *history))
+    if (!save_only && !BatchAllowed(state, *history))
       message += "\nEdit history incomplete. Use Review to decide each item.";
-    return store_prompt::Open(state.scope.key == Factions ? "All Factions" : "Entire Refinery", message,
-                              std::move(buttons), [state, snap, history](std::string_view action) -> std::string {
-                                try {
-                                  auto now = Observe();
-                                  if (!now || *now != state || ReadSnapshot(state.scope) != snap
-                                      || ReadHistory(state.scope) != history)
-                                    return "Selections changed. Reopen the menu and review them again.";
-                                  if (action == "save")
-                                    return Save(*now);
-                                  if (action == "restore" && snap)
-                                    return Restore(*now, *snap, *history);
-                                } catch (...) {
-                                }
-                                return "Local selections unavailable.";
-                              });
+    return store_prompt::Open(
+        state.scope.key == Factions ? "All Factions" : "Entire Refinery", message, std::move(buttons),
+        [state, snap, history, save_only](std::string_view action) -> std::string {
+          try {
+            auto now = Observe();
+            if (!now || *now != state || ReadSnapshot(state.scope) != snap || ReadHistory(state.scope) != history)
+              return "Selections changed. Reopen the menu and review them again.";
+            if (action == "save")
+              return Save(*now);
+            if (action == "restore" && snap && !save_only)
+              return Restore(*now, *snap, *history);
+          } catch (...) {
+          }
+          return "Local selections unavailable.";
+        });
   }
 
   void Close()
@@ -1059,11 +1195,11 @@ namespace
                    state ? "preview" : "waiting", why);
     // On a persistent difference never walk the catalog or touch files
     // again just because a timer expired.
-    if (automatic && !changed && state == ribbon.shown)
+    if (automatic && !changed && !recovered && state == ribbon.shown)
       return false;
     if (!state) {
       ribbon.shown.reset();
-      ribbon.findings.reset();
+      ribbon.capture.reset();
       ribbon.menu.SelectTab({});
       ribbon.menu.Set(
           {{}, why, shop_choices::Refinery(ribbon.section) ? "Refinery claims" : "Faction claims", false, true});
@@ -1071,17 +1207,20 @@ namespace
     }
     auto tab = CurrentTab(*state);
     ribbon.first_capture.reset();
-    ribbon.findings.reset();
-    auto report = Review(*state);
-    if (!why.empty())
-      report.status = "Preview only. " + why + " Checking again.";
-    spdlog::info("[BulkSelections] tab={} in_tab={} recovered={}", tab.category.empty() ? "unknown" : tab.category,
-                 std::ranges::count_if(report.lists.available,
-                                       [&](auto& row) { return NameKey(row.label.category) == tab.category; }),
-                 recovered);
+    bool reuse = opening && ribbon.capture && ribbon.capture->state == *state
+                 && ribbon.capture->revision == ribbon.revision
+                 && (!ribbon.capture->result->ready.load(std::memory_order_acquire) || !ribbon.capture->result->failed);
+    if (!reuse)
+      BeginCapture(*state, opening, now);
+    else
+      ribbon.capture->opening = true;
     ribbon.shown = std::move(state);
     ribbon.menu.SelectTab(std::move(tab));
-    ribbon.menu.Set(std::move(report), opening);
+    ribbon.menu.Set({{},
+                     "Checking choices…",
+                     ribbon.shown->scope.key == Factions ? "Faction claims" : "Refinery claims",
+                     false,
+                     true});
     ribbon.next_tab_check = now + std::chrono::milliseconds(200);
     return true;
   }
@@ -1140,7 +1279,7 @@ namespace
     // Verify the game's own deselection list before committing the staged edit.
     auto pending                        = history;
     pending.at(item.id).review_required = true;
-    bool valid = false;
+    bool valid                          = false;
     try {
       if (context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle, 0u)) {
         Ids  removed;
@@ -1148,8 +1287,8 @@ namespace
         valid       = staged && sameStore(*staged)
                       && review::StagedRemoval(state.live, *expected, staged->live, staged->persisted, removed, item.id)
                       // If native save succeeds but verification is interrupted, even after restart this ID
-                // must be reviewed individually before it can be included in a restore.
-                && WriteHistory(state.scope, history, pending) && ReadHistory(state.scope) == pending;
+                      // must be reviewed individually before it can be included in a restore.
+                      && WriteHistory(state.scope, history, pending, true);
       }
     } catch (...) {
     }
@@ -1212,9 +1351,16 @@ namespace
   {
     ribbon.menu.ExpireReceipt();
     if (!ribbon.menu.Expanded()) {
-      if (ribbon.findings && ribbon.findings->ready.load(std::memory_order_acquire)) {
-        ribbon.menu.Alert(!ribbon.findings->failed && !ribbon.findings->review_items.empty());
-        ribbon.findings.reset();
+      if (auto& work = ribbon.capture; work && !work->alerted && work->result->ready.load(std::memory_order_acquire)) {
+        work->alerted = true;
+        std::string reason;
+        bool current = work->revision == ribbon.revision && Observe(true, nullptr, nullptr, &reason) == work->state;
+        ribbon.menu.Alert(current && !work->result->failed && !work->result->review_items.empty());
+        if (!current || work->result->failed) {
+          ribbon.capture.reset();
+          if (!current && ++ribbon.capture_retries <= 3)
+            ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
+        }
       }
       if (ribbon.menu.Open())
         Close();
@@ -1241,17 +1387,41 @@ namespace
       if (ribbon.menu.SelectTab(CurrentTab(*ribbon.shown)) && action == Action::None)
         action = Action::TabChanged;
     }
-    if (ribbon.shown && ribbon.findings && ribbon.findings->ready.load(std::memory_order_acquire)) {
-      auto ready = std::move(ribbon.findings);
-      ribbon.menu.Alert(!ready->failed && !ready->review_items.empty());
-      if (ready->failed) {
-        ribbon.menu.Error("Claim Diagnostics unavailable. Choose Refresh to retry.");
+    if (ribbon.shown && ribbon.capture && ribbon.capture->result->ready.load(std::memory_order_acquire)) {
+      auto        work  = std::move(ribbon.capture);
+      auto&       ready = work->result;
+      std::string why;
+      auto        current = Observe(true, nullptr, nullptr, &why);
+      if (work->revision != ribbon.revision || current != work->state || current != ribbon.shown) {
+        action = Action::Refresh;
+      } else {
+        ribbon.menu.Alert(!ready->failed && !ready->review_items.empty());
+        Report report;
+        if (work->sample->assembled)
+          report = Present(*work);
+        else {
+          report.title          = current->scope.key == Factions ? "Faction claims" : "Refinery claims";
+          report.lists          = SelectedOnly(current->live, work->sample->catalog);
+          report.selected_count = current->live.size();
+          report.can_copy       = current->settled && !current->live.empty();
+        }
+        const bool unavailable = ready->failed || work->sample->oversized || !work->sample->assembled;
+        if (unavailable) {
+          // A failed diagnostic write does not invalidate the independent
+          // history, snapshot and native checks in OpenCopy and Restore.
+          report.save_only  = !work->sample->assembled;
+          report.can_review = false;
+          report.error      = "Claim Diagnostics unavailable. Refresh to retry.";
+        }
+        if (!why.empty())
+          report.status = "Preview only. " + why + " Checking again.";
+        ribbon.menu.Set(std::move(report), work->opening);
+        if (!unavailable)
+          ribbon.menu.SetFindings(std::move(ready->lines), std::move(ready->review_items),
+                                  std::move(ready->comparisons), std::move(ready->remembered));
         if (action == Action::None)
           action = Action::TabChanged;
-      } else if (ribbon.menu.SetFindings(std::move(ready->lines), std::move(ready->review_items),
-                                         std::move(ready->comparisons), std::move(ready->remembered))
-                 && action == Action::None)
-        action = Action::TabChanged;
+      }
     }
     const bool automatic = action == Action::None && ribbon.retry.Due(now);
     if (action == Action::None && !automatic)
@@ -1297,7 +1467,7 @@ namespace
       auto state = Observe();
       if (!state || state != ribbon.shown)
         ribbon.menu.Error("Selections changed. Finish editing and refresh first.");
-      else if (OpenCopy(*state))
+      else if (OpenCopy(*state, ribbon.menu.SaveOnly()))
         return Close();
       else
         ribbon.menu.Error("Cannot open confirmation. Close other dialogs and try again.");
@@ -1341,6 +1511,8 @@ namespace
     auto section = Hub::CurrentSection();
     if (!shop_choices::Refinery(section) && section != SectionID::Shop_MainFactions)
       return;
+    if (header == Header() && ribbon.capture && ribbon.capture->phase == CaptureJob::Phase::Submitted)
+      ++ribbon.revision;
     if (header != Header() || ribbon.section != section) {
       Release();
       ribbon.header        = il2cpp::GcHandle::Weak(header);
@@ -1388,8 +1560,9 @@ namespace
       if (ribbon.first_capture && Retry::Clock::now() >= *ribbon.first_capture && !ribbon.menu.Expanded()) {
         ribbon.first_capture.reset();
         std::string reason;
+        auto        start = Retry::Clock::now();
         if (auto state = Observe(true, nullptr, nullptr, &reason))
-          Review(*state, true);
+          BeginCapture(*state, false, start);
         else if (++ribbon.capture_retries <= 3)
           ribbon.first_capture = Retry::Clock::now() + std::chrono::seconds(1);
         else
@@ -1402,7 +1575,8 @@ namespace
       } catch (...) {
         if (pending)
           pending->Finish(false);
-        ribbon.capture.reset();
+        if (ribbon.capture)
+          ribbon.capture->phase = CaptureJob::Phase::Submitted;
         spdlog::warn("[BulkSelections] Skipped unreadable catalog sample");
       }
     } catch (...) {
@@ -1489,6 +1663,7 @@ void ClearBulkClaimData(bool factions, bool history)
                              return "The account or local file changed. Nothing was cleared.";
                            std::error_code ec;
                            if (std::filesystem::remove(path, ec) && !ec) {
+                             ++ribbon.revision;
                              if (history)
                                unavailable_history.erase(path);
                              return "Cleared the local file. Your store selections are unchanged.";
