@@ -796,9 +796,8 @@ struct FleetBelowDeckRow {
   il2cpp::GcHandle           fleet;
   std::vector<BelowDeckSeat> seats;
   // Laid out for them, with or without a row: a hull with no below decks seats has none.
-  bool                   placed       = false;
-  float                  lift         = 0;
-  int32_t                start_frames = 0;
+  bool                   placed = false;
+  float                  lift   = 0;
   ShipOfficerLayout      layout;
   std::optional<int64_t> ship_id;
 
@@ -869,10 +868,9 @@ struct FleetBelowDeckRow {
     holder.Reset();
     tiles.clear();
     actions.clear();
-    layout       = {};
-    placed       = false;
-    lift         = 0;
-    start_frames = 0;
+    layout = {};
+    placed = false;
+    lift   = 0;
     fleet.Reset();
     seats.clear();
     ship_id.reset();
@@ -898,10 +896,9 @@ struct FleetBelowDeckRow {
     if (reuse) {
       // Invalidate even a half-built previous crew. The next frame reads
       // the latest roster and only replaces slots that changed visual type.
-      refresh      = true;
-      start_frames = 0;
-      reveal       = {};
-      layout       = {};
+      refresh = true;
+      reveal  = {};
+      layout  = {};
       RefreshBridgeInput();
     } else
       layout.Begin();
@@ -1432,7 +1429,7 @@ bool RefreshFleetSeats(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
     auto* group = row.opacity.Get<unity::CanvasGroup>();
     return unity::Alive(group) && group->SetAlpha(1);
   }
-  row.start_frames = kBelowDeckStartFrames;
+  row.reveal.Prepared();
   return true;
 }
 
@@ -1480,15 +1477,19 @@ bool BindFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
 
 bool RevealFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
 {
-  const auto changing = [](const FleetBelowDeckRow::Slot& slot) {
-    auto* tile = slot.portrait.Get<OfficerWidget>();
-    return unity::Alive(tile) && tile->AppearanceChanging();
-  };
-  if (!row.reveal.Ready([&] { return std::ranges::any_of(row.tiles, changing); }))
+  auto*      fleet  = widget->Context();
+  const auto ship   = fleet ? fleet->ShipInstanceId() : std::nullopt;
+  auto*      source = widget->leftOfficerTile();
+  if (!row.SameShip(fleet, ship) || !unity::Alive(source) || source != row.source.Get())
+    return false;
+  // A crew change can arrive between binding and the first visible frame.
+  const auto seats = FleetBelowDeckSeats(fleet);
+  if (seats != row.seats) {
+    row.StartLayout(fleet, ship, seats);
     return true;
-  auto* fleet = widget->Context();
+  }
   auto* group = row.opacity.Get<unity::CanvasGroup>();
-  if (!fleet || !row.SameShip(fleet, fleet->ShipInstanceId()) || !unity::Alive(group) || !group->SetAlpha(1))
+  if (!unity::Alive(group) || !group->SetAlpha(1))
     return false;
   return true;
 }
@@ -1520,12 +1521,10 @@ void FleetBelowDecksFrame(bool enabled)
       row.Clear();
       continue;
     }
-    if (row.start_frames > 0) {
-      if (--row.start_frames == 0 && !BindFleetBelowDeckRow(row, widget))
-        row.Clear();
-      continue;
-    }
-    if (row.reveal.remaining && !RevealFleetBelowDeckRow(row, widget))
+    using Step      = ShipOfficerLayout::TileReveal::Step;
+    const auto step = row.reveal.Tick();
+    if ((step == Step::Bind && !BindFleetBelowDeckRow(row, widget))
+        || (step == Step::Show && !RevealFleetBelowDeckRow(row, widget)))
       row.Clear();
   }
 }

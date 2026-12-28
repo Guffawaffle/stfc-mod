@@ -39,20 +39,23 @@ public:
     }
   };
 
-  // Bind after Unity Start, then give the native tile animator a full update
-  // before showing the copies. Never wait indefinitely for a looping animation.
+  // Let Unity run Start before binding, then give the portraits one update
+  // before showing the row. Their ongoing rarity animations can play in view.
   struct TileReveal {
-    static constexpr int max_wait  = 6;
-    int                  remaining = 0;
+    enum class Step { Idle, Start, Bind, Show };
+    Step next = Step::Idle;
 
+    void Prepared()
+    { next = Step::Start; }
     void Bound()
-    { remaining = max_wait; }
-    bool Ready(const auto& transitioning)
+    { next = Step::Show; }
+    Step Tick()
     {
-      if (!remaining || (--remaining && transitioning()))
-        return false;
-      remaining = 0;
-      return true;
+      if (next == Step::Idle)
+        return Step::Idle;
+      const auto current = next;
+      next               = current == Step::Start ? Step::Bind : Step::Idle;
+      return current;
     }
   };
 

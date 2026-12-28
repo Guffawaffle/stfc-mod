@@ -1,4 +1,5 @@
 // Local fixture. Compile with C++23 and -Isrc/mod.
+#include "features/dock_selection.h"
 #include "features/ship_officer_layout.h"
 
 #include <cstdlib>
@@ -62,26 +63,59 @@ int main()
   bridge_input.Refresh(std::nullopt, target);
   Check(!intercept && writes == 5);
 
-  // A newly bound tile gets its first animation pass before the first probe.
-  // Once revealed there is no more animation work, even if the row stays open.
+  // Give a new copy its Start, then show it one tick after binding. Superseded
+  // crews must lose their scheduled show, even if the next row is static.
+  using Step = ShipOfficerLayout::TileReveal::Step;
   ShipOfficerLayout::TileReveal reveal;
-  int                           probes        = 0;
-  auto                          transitioning = [&] { return ++probes < 3; };
-  Check(!reveal.Ready(transitioning) && probes == 0);
+  Check(reveal.Tick() == Step::Idle);
+  reveal.Prepared();
+  Check(reveal.Tick() == Step::Start);
+  Check(reveal.Tick() == Step::Bind);
   reveal.Bound();
-  Check(!reveal.Ready(transitioning));
-  Check(!reveal.Ready(transitioning));
-  Check(reveal.Ready(transitioning));
-  Check(!reveal.Ready(transitioning) && probes == 3);
+  Check(reveal.Tick() == Step::Show && reveal.Tick() == Step::Idle);
   reveal.Bound();
-  Check(reveal.Ready([] { return false; }));
-  reveal.Bound();
-  for (int i = 1; i < ShipOfficerLayout::TileReveal::max_wait; ++i)
-    Check(!reveal.Ready([] { return true; }));
-  Check(reveal.Ready([] { return true; }));
+  reveal.Prepared();
+  Check(reveal.Tick() == Step::Start && reveal.Tick() == Step::Bind);
+  Check(reveal.Tick() == Step::Idle);
   reveal.Bound();
   reveal = {};
-  Check(!reveal.Ready(transitioning) && probes == 3);
+  Check(reveal.Tick() == Step::Idle);
+
+  // A bar which keeps refusing F for 150 seconds gets three attempts.
+  using namespace std::chrono_literals;
+  DockSelectionRetry                    retry;
+  DockSelectionRetry::Clock::time_point now{};
+  bool                                  active = true;
+  int                                   probes = 0;
+  auto                                  due    = [&](int64_t fleet = 6, int32_t slot = 5) {
+    return retry.Due(fleet, slot, now, [&] {
+      ++probes;
+      return active;
+    });
+  };
+  for (int tick = 0; tick < 1500; ++tick, now += 100ms)
+    Check(due() == (tick == 0 || tick == 3 || tick == 12));
+  Check(probes == 1);
+  Check(due(7, 6));
+  retry.Confirm();
+  now += 5s;
+  Check(!due(7, 6));
+  Check(due(7, 5));
+  Check(due());
+  retry  = {};
+  active = false;
+  Check(due());
+  now += 300ms;
+  Check(due());
+  now += 900ms;
+  Check(due());
+  now += 10s;
+  Check(!due());
+  active = true;
+  now += 500ms;
+  Check(due());
+  now += 10s;
+  Check(!due());
 
   // Bridge hit area stays on the portraits even for a hull with no lower
   // seats. The lower row can be narrower or wider, but shares the same center.
