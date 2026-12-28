@@ -792,23 +792,27 @@ void ConsumableItemsViewController_UpdateInventoryItemsForSelectedSlotIndex_Hook
 
 // The Info button belongs to the fixed EXOCOMPS title, above the per-slot controls.
 il2cpp::GcHandle exocomp_info;
-int              exocomp_title_attempts = 0;
+using SearchClock = store_input::SearchLayout::Clock;
+store_input::SearchLayout exocomp_layout, refinery_layout;
+SearchClock::time_point   exocomp_retry{};
 
 unity::RectTransform* ExocompTitleParent(ConsumableItemsViewController* panel, bool visit)
 {
-  if (visit) {
-    exocomp_info.Reset();
-    exocomp_title_attempts = 30;
-  }
+  const auto now  = SearchClock::now();
   auto* info = exocomp_info.Get<GenericButtonWidget>();
-  if (!unity::Alive(info) && exocomp_title_attempts > 0) {
-    --exocomp_title_attempts;
+  if (visit || now >= exocomp_retry) {
+    auto* previous = info;
     auto  context = panel->TryCall<"get_CanvasContext", ExocompTitleContext*>();
     auto* title   = context && context.value
                         ? ScreenManager::RegisteredController<ExocompTitle, ExocompTitleContext>(context.value)
                         : nullptr;
     info          = title ? title->Info() : nullptr;
-    exocomp_info  = il2cpp::GcHandle::Weak(info);
+    if (previous != info || visit) {
+      exocomp_info   = il2cpp::GcHandle::Weak(info);
+      exocomp_layout = {};
+    }
+    exocomp_retry = now + std::chrono::milliseconds(unity::Alive(info) ? 1000 : 100);
+    visit         = true;
   }
   if (!unity::ActiveAndEnabled(info))
     return nullptr;
@@ -841,8 +845,12 @@ bool PlaceExocompSearchBox(unity::RectTransform* title, unity::TMP_InputField* b
   auto        size      = store_input::TitleSearch(area.width, info_left, 2.f * bounds.extents.y);
   if (!size)
     return false;
-  field->Place({1, .5f}, {1, .5f}, {1, .5f}, {size->width, size->height},
-               {info_left - size->height * .5f - area.width, bounds.center.y - area.y - area.height * .5f});
+  const float x = info_left - size->height * .5f - area.width;
+  const float y = bounds.center.y - area.y - area.height * .5f;
+  if (!std::isfinite(x) || !std::isfinite(y))
+    return false;
+  if (exocomp_layout.Changed(size->width, size->height, x, y))
+    field->Place({1, .5f}, {1, .5f}, {1, .5f}, {size->width, size->height}, {x, y});
   return true;
 }
 
@@ -931,7 +939,10 @@ void ExocompSearchFrame()
   }
   if (box && (new_visit || parent_changed || box_added))
     box->SetText(new_visit ? std::string_view{} : std::string_view(exocomp_query));
-  const bool visible = enabled && box && PlaceExocompSearchBox(rect, box);
+  const bool visible =
+      enabled && rect && box
+      && exocomp_layout.Update(SearchClock::now(), new_visit || parent_changed || box_added || setting_changed,
+                               [&] { return PlaceExocompSearchBox(rect, box); });
   if (box && box->gameObject()->activeSelf() != visible)
     ShowExocompSearchBox(visible);
 
@@ -1571,7 +1582,10 @@ bool PlaceRefinerySearchInHeader(RefineSelectionHeader* header, unity::RectTrans
   if (width < kStoreSearchMinWidth || height <= 0)
     return false;
   y = std::clamp(y, area.y + height / 2.0f, area.y + area.height - height / 2.0f);
-  PlaceStoreField(box, area, {1.0f, 0.5f}, {width, height}, {right, y});
+  if (!std::isfinite(width) || !std::isfinite(height) || !std::isfinite(right) || !std::isfinite(y))
+    return false;
+  if (refinery_layout.Changed(width, height, right - center_x, y - (area.y + area.height / 2.f)))
+    PlaceStoreField(box, area, {1.0f, 0.5f}, {width, height}, {right, y});
   return true;
 }
 
@@ -1788,7 +1802,8 @@ void StoreSearchFrame()
         spdlog::warn("[StoreSearch] no search box: {}", failure);
     }
   }
-  const bool placed = box && parent && PlaceStoreSearchBox(store, header, parent, box);
+  auto       place  = [&] { return PlaceStoreSearchBox(store, header, parent, box); };
+  const bool placed = box && parent && (header ? refinery_layout.Update(SearchClock::now(), adopted, place) : place());
   if (store_offer_return.PendingIn(store_section) && IsCurrentStoreList(store)) {
     // Seed the field only when the list and its search control are ready to take over the draft.
     auto*      tournament = store->TournamentShop();
@@ -1819,6 +1834,7 @@ void ResetStoreSearch()
   store_lists.clear();
   store_canvas.Reset();
   store_screen.Reset();
+  refinery_layout = {};
   store_search_parent.Reset();
   store_search_box.Reset();
   store_search_text.clear();

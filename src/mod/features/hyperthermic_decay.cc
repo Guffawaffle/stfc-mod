@@ -21,6 +21,34 @@ namespace
 namespace decay_binding = hyperthermic_decay_binding;
 using DecayClock        = std::chrono::steady_clock;
 
+// A tick sample belongs to one display update, including failed clock reads.
+struct BuffClock {
+  std::optional<il2cpp::CallResult<int64_t>> now;
+
+  bool Populate(decay_binding::BuffData* buff, hyperthermic_decay::Observation& data)
+  {
+    auto expiry = buff->TryExpiryTicks();
+    if (expiry && !expiry.value)
+      return true;
+    if (expiry) {
+      data.expiryTicks = expiry.value;
+      if (!now)
+        now = decay_binding::TryServerTicks();
+      if (*now) {
+        const auto ticks      = *expiry.value - now->value;
+        data.expired          = ticks <= 0;
+        data.remainingSeconds = ticks / 10'000'000 + (ticks > 0 && ticks % 10'000'000 != 0);
+        return true;
+      }
+    }
+    auto expired = buff->TryHasExpired();
+    if (!expired)
+      return false;
+    data.expired = expired.value;
+    return true;
+  }
+};
+
 struct BuffTracker {
   struct MantisTrace {
     int                                                      seen{}, eligible{};
@@ -41,7 +69,8 @@ struct BuffTracker {
   BuffTracker()
   { observations.reserve(system_buffs::kSlots); }
 
-  bool Read(bool& amplifiers, FleetPlayerData* mantis, hyperthermic_decay_hud::BuffRoots& sources, MantisTrace& sample)
+  bool Read(bool& amplifiers, FleetPlayerData* mantis, hyperthermic_decay_hud::BuffRoots& sources, MantisTrace& sample,
+            BuffClock& clock)
   {
     observations.clear();
     const auto current = decay_binding::TryCurrentManager();
@@ -64,8 +93,6 @@ struct BuffTracker {
     const auto count = list->TryCall<"get_Count", int32_t>();
     if (!count || count.value < 0)
       return false;
-    il2cpp::CallResult<int64_t> server_time;
-    bool                        sampled_time = false;
     for (int32_t index = 0; index < count.value; ++index) {
       const auto item    = list->TryCall<"get_Item", decay_binding::BuffData*>(index);
       auto       element = il2cpp::GcHandle::Strong(item ? item.value : nullptr);
@@ -84,41 +111,28 @@ struct BuffTracker {
       });
       if (!slot)
         continue;
-      const auto value  = buff->TryValue();
-      const auto expiry = buff->TryExpiryTicks();
-      if (!sampled_time && expiry && expiry.value) {
-        server_time  = decay_binding::TryServerTicks();
-        sampled_time = true;
-      }
-      // A readable nullable field can prove no expiry. Otherwise retain the
-      // native fallback; unavailable expiry is never treated as permanent.
-      const auto expired = expiry && (!expiry.value || server_time)
-                               ? il2cpp::CallResult<bool>{true, expiry.value && *expiry.value <= server_time.value}
-                               : buff->TryHasExpired();
-      if (!value || !expired) {
+      const auto                      value = buff->TryValue();
+      hyperthermic_decay::Observation data{};
+      if (!value || !clock.Populate(buff, data)) {
         // Never show a partial Beam total. Once we know the ID, a bad
         // amplifier cannot invalidate the selected ship's Actian effects.
         if (*slot < system_buffs::kAmplifiers)
           amplifiers = false;
         continue;
       }
-      // Rank participates in native context refresh even when diagnostics are off.
-      const auto             rank = buff->TryRank();
-      std::optional<int64_t> seconds;
-      if (server_time && expiry && expiry.value) {
-        const auto ticks = *expiry.value - server_time.value;
-        seconds          = ticks / 10'000'000 + (ticks > 0 && ticks % 10'000'000 != 0);
-      }
-      observations.push_back({id.value, value.value, expired.value, seconds,
-                              rank ? std::optional<int32_t>{rank.value} : std::nullopt,
-                              expiry ? expiry.value : std::nullopt});
+      const auto rank = buff->TryRank();
+      data.id         = id.value;
+      data.value      = value.value;
+      if (rank)
+        data.rank = rank.value;
+      observations.push_back(data);
       sources[*slot] = std::move(element);
     }
     return true;
   }
 
   void ReadShipBuffs(FleetPlayerData* selected, system_buffs::Display& display,
-                     hyperthermic_decay_hud::BuffRoots& sources)
+                     hyperthermic_decay_hud::BuffRoots& sources, BuffClock& clock)
   {
     auto* manager = manager_root.Get<decay_binding::Manager>();
     auto  root    = manager && selected ? manager->ShipBuffs(selected) : il2cpp::GcHandle{};
@@ -128,7 +142,6 @@ struct BuffTracker {
     const auto count = list->TryCall<"get_Count", int32_t>();
     if (!count || count.value <= 0)
       return;
-    const auto now = decay_binding::TryServerTicks();
     for (int32_t i = 0; i < count.value; ++i) {
       const auto item    = list->TryCall<"get_Item", decay_binding::BuffData*>(i);
       auto       element = il2cpp::GcHandle::Strong(item ? item.value : nullptr);
@@ -138,21 +151,10 @@ struct BuffTracker {
       const auto id = buff->TryId();
       if (!id || system_buffs::MantisSlot(id.value) || hyperthermic_decay::FindBuff(id.value))
         continue;
-      const auto expired = buff->TryHasExpired();
-      if (!expired || expired.value)
-        continue;
-      const auto                      expiry = buff->TryExpiryTicks();
       hyperthermic_decay::Observation data{};
       data.id = id.value;
-      if (expiry && expiry.value) {
-        data.expiryTicks = expiry.value;
-        if (now) {
-          const auto left = *expiry.value - now.value;
-          if (left <= 0)
-            continue;
-          data.remainingSeconds = left / 10'000'000 + (left % 10'000'000 != 0);
-        }
-      }
+      if (!clock.Populate(buff, data) || data.expired)
+        continue;
       const auto value = buff->TryValue();
       if (value)
         data.value = value.value;
@@ -250,12 +252,13 @@ struct BuffTracker {
 
     auto*      fleets   = (ui.mantis_buff_tracker || ui.ship_buff_tracker) ? FleetsManager::Existing() : nullptr;
     auto*      selected = fleets ? fleets->GetSelectedFleetData() : nullptr;
-    const auto instance = selected ? selected->ShipInstanceId() : std::nullopt;
-    const auto ship =
-        ui.mantis_buff_tracker && instance && selected->HullId() == system_buffs::kMantisHull ? instance : std::nullopt;
-    if (now < next_update && ship == selected_mantis && instance == selected_ship)
+    const bool is_mantis = ui.mantis_buff_tracker && selected && selected->HullId() == system_buffs::kMantisHull;
+    auto       instance  = selected && (is_mantis || ui.ship_buff_tracker) ? selected->ShipInstanceId() : std::nullopt;
+    auto       ship      = is_mantis ? instance : std::nullopt;
+    auto       tracked   = ui.ship_buff_tracker ? instance : std::nullopt;
+    if (now < next_update && ship == selected_mantis && tracked == selected_ship)
       return;
-    selected_ship = instance;
+    selected_ship = tracked;
     // Keep the original Beam debug trace. Mantis detail requires the Diagnostics switch.
     const bool logging = Config::Get().diagnostics.system_buffs && spdlog::should_log(spdlog::level::info);
     const bool debug   = ui.hyperthermic_decay_tracker && spdlog::should_log(spdlog::level::debug);
@@ -292,7 +295,8 @@ struct BuffTracker {
       previous.reset();
     auto* mantis     = ship ? fleet.Get<FleetPlayerData>() : nullptr;
     bool  amplifiers = ui.hyperthermic_decay_tracker;
-    if (!Read(amplifiers, mantis, sources, sample)) {
+    BuffClock clock;
+    if (!Read(amplifiers, mantis, sources, sample, clock)) {
       hud.Hide();
       Status("buff_list_unavailable");
       previous.reset();
@@ -322,7 +326,7 @@ struct BuffTracker {
       }
     }
     if (ui.ship_buff_tracker && fleet)
-      ReadShipBuffs(fleet.Get<FleetPlayerData>(), display, sources);
+      ReadShipBuffs(fleet.Get<FleetPlayerData>(), display, sources, clock);
     const bool ready = hud.Show(display, sources);
     Status(!ready ? "widgets_unavailable"
                   : ui.hyperthermic_decay_tracker && !amplifiers ? "amplifiers_unavailable" : "ready");

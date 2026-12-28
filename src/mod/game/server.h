@@ -1,4 +1,5 @@
 #pragma once
+#include "native_datetime.h"
 
 // The game server (Digit.PrimeServer): its sessions, the entity groups and realtime messages it sends, and the
 // server models and services the mod reads, such as battle results, hull specs, buffs and events.
@@ -692,11 +693,7 @@ struct EventSchedule : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Models", "EventSchedule">;
 
   // System.DateTime's ticks and kind identify the round for diagnostic comparisons.
-  struct DateTime {
-    uint64_t data;
-    int64_t Ticks() const
-    { return static_cast<int64_t>(data & 0x3fffffffffffffffULL); }
-  };
+  using DateTime = game_time::DateTime;
   il2cpp::CallResult<DateTime> TryStartTime()
   { return TryCall<"get_StartTime", DateTime()>(); }
   il2cpp::CallResult<DateTime> TryEndTime()
