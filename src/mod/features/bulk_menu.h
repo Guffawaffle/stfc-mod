@@ -24,6 +24,7 @@ struct Report {
   std::map<int64_t, std::string> comparisons;
   review::Items                  remembered;
   std::string                    error;
+  bool                           save_only{};
 };
 
 enum class Action {
@@ -523,6 +524,10 @@ public:
   void Set(Report report, bool opening = false)
   {
     ResetReview();
+    if (report.save_only) {
+      filter_.all = true;
+      tab_        = Action::Selected;
+    }
     review_on_open_ = opening && report.can_review;
     report_         = std::move(report);
   }
@@ -574,6 +579,8 @@ public:
   { return draft_.empty(); }
   bool CanReview() const
   { return reviewing_ && report_.can_review; }
+  bool SaveOnly() const
+  { return report_.save_only; }
   void Error(std::string text)
   {
     if (reviewing_)

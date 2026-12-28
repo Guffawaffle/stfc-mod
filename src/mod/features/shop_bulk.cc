@@ -37,7 +37,7 @@ namespace
   struct Observation {
     Scope                   scope;
     Choices                 live, persisted, backup;
-    bool                    settled{}, complete{}, assembled{};
+    bool                    settled{}, complete{}, assembled{}, oversized{};
     std::optional<Snapshot> snapshot;
     std::optional<History>  previous;
     History                 history;
@@ -698,7 +698,14 @@ namespace
     const auto& backup   = state.backup;
     const bool  complete = state.complete;
     report.lists         = Inspect(history, catalog, state.live, backup, state.persisted, state.settled, complete);
-    const auto& lists    = report.lists;
+    state.assembled      = true;
+    if (state.oversized) {
+      spdlog::warn("[BulkSelections] Catalog exceeds diagnostic budget. Showing claim list only.");
+      state.catalog.clear();
+      state.offers.clear();
+      return;
+    }
+    const auto& lists = report.lists;
     spdlog::info("[BulkSelections] {} selected={} saved={} loaded={} in_list={} changes={} unseen={} "
                  "duplicate_titles={} selected_together={} unseen_with_name_match={} settled={} complete={}",
                  state.scope.key, state.live.size(), state.persisted.size(), catalog.size(), lists.available.size(),
@@ -789,7 +796,6 @@ namespace
     // Release the raw catalog on the worker after building the display rows.
     state.catalog.clear();
     state.tracked_names.clear();
-    state.assembled = true;
     spdlog::info("[BulkSelections] {} offers={} ops={} ship_hulls={} factions={} research={} capture_us={} "
                  "max_slice_us={} slices={}",
                  state.scope.key, offers.size(), doc["progress"]["ops"].dump(), doc["progress"]["ships"].size(),
@@ -852,7 +858,7 @@ namespace
                    : !eligible.value ? "No longer bulk eligible"
                                      : Availability(state.shop, item, quantity);
 
-    if (!offer.eligible && !relevant)
+    if (data.oversized || (!offer.eligible && !relevant))
       return;
     probe::ReadLimit limit(4096);
     auto&            row = data.offers[std::to_string(key)];
@@ -861,6 +867,7 @@ namespace
     row["limited"]       = probe::Value<"get_IsLimitedPurchase", bool>(item);
     row["cooldown"]      = probe::Value<"get_HasActiveCooldown", bool>(item);
     work.charge += trace::Charge(row);
+    data.oversized = work.charge > trace::Limit;
   }
 
   bool Advance(CaptureJob& work)
@@ -886,7 +893,7 @@ namespace
         break;
       }
       case CaptureJob::Phase::Progress:
-        return work.progress.Step();
+        return data.oversized || work.progress.Step();
       case CaptureJob::Phase::Submitted:
         return true;
     }
@@ -929,7 +936,7 @@ namespace
     }
     size_t steps = 0;
     while (steps++ < 128 && Retry::Clock::now() - start < std::chrono::milliseconds(2)) {
-      if (work.charge > trace::Limit || data.catalog.size() > 16384) {
+      if (data.catalog.size() > 16384) {
         work.result->Finish(false);
         work.phase = CaptureJob::Phase::Submitted;
         return;
@@ -942,16 +949,17 @@ namespace
         work.result->Finish(false);
         return;
       }
-      data.complete = work.cursor.valid && !work.failed && !data.catalog.empty() && !data.offers.empty();
+      data.complete =
+          !data.oversized && work.cursor.valid && !work.failed && !data.catalog.empty() && !data.offers.empty();
       data.progress = std::move(work.progress.data);
       // The closed drawer may retain a comparison, never native lists.
       work.cursor          = {};
       work.progress.levels = {};
       FinishSlice(data, start);
-      trace::Submit(
-          {trace::Path(state.scope, "observed.json"), {}, work.result, [sample = work.sample](trace::Job& job) {
-             Assemble(*sample, job);
-           }});
+      trace::Submit({data.oversized ? fs::path{} : trace::Path(state.scope, "observed.json"),
+                     {},
+                     work.result,
+                     [sample = work.sample](trace::Job& job) { Assemble(*sample, job); }});
       return;
     }
     FinishSlice(data, start);
@@ -1115,7 +1123,7 @@ namespace
         });
   }
 
-  bool OpenCopy(const State& state)
+  bool OpenCopy(const State& state, bool save_only)
   {
     auto history = ReadHistory(state.scope);
     if (!history || !state.settled)
@@ -1133,25 +1141,29 @@ namespace
     std::vector<ModDialogButton> buttons{{"cancel", "CANCEL"}};
     if (!state.live.empty())
       buttons.push_back({"save", "SAVE LOCAL COPY"});
-    if (snap && BatchAllowed(state, *history))
+    if (save_only)
+      message = fmt::format("{} selections across this store. {}\n\nSave replaces the whole store backup. "
+                            "Refresh the claim list before restoring.",
+                            state.live.size(), status);
+    else if (snap && BatchAllowed(state, *history))
       buttons.push_back({"restore", "RESTORE LOCAL COPY"});
-    if (!BatchAllowed(state, *history))
+    if (!save_only && !BatchAllowed(state, *history))
       message += "\nEdit history incomplete. Use Review to decide each item.";
-    return store_prompt::Open(state.scope.key == Factions ? "All Factions" : "Entire Refinery", message,
-                              std::move(buttons), [state, snap, history](std::string_view action) -> std::string {
-                                try {
-                                  auto now = Observe();
-                                  if (!now || *now != state || ReadSnapshot(state.scope) != snap
-                                      || ReadHistory(state.scope) != history)
-                                    return "Selections changed. Reopen the menu and review them again.";
-                                  if (action == "save")
-                                    return Save(*now);
-                                  if (action == "restore" && snap)
-                                    return Restore(*now, *snap, *history);
-                                } catch (...) {
-                                }
-                                return "Local selections unavailable.";
-                              });
+    return store_prompt::Open(
+        state.scope.key == Factions ? "All Factions" : "Entire Refinery", message, std::move(buttons),
+        [state, snap, history, save_only](std::string_view action) -> std::string {
+          try {
+            auto now = Observe();
+            if (!now || *now != state || ReadSnapshot(state.scope) != snap || ReadHistory(state.scope) != history)
+              return "Selections changed. Reopen the menu and review them again.";
+            if (action == "save")
+              return Save(*now);
+            if (action == "restore" && snap && !save_only)
+              return Restore(*now, *snap, *history);
+          } catch (...) {
+          }
+          return "Local selections unavailable.";
+        });
   }
 
   void Close()
@@ -1384,19 +1396,27 @@ namespace
         action = Action::Refresh;
       } else {
         ribbon.menu.Alert(!ready->failed && !ready->review_items.empty());
-        if (!work->sample->assembled) {
-          ribbon.menu.Set({{}, "Claim Diagnostics unavailable. Choose Refresh to retry.", "Bulk Claim", false, true});
-        } else {
-          auto report = Present(*work);
-          if (!why.empty())
-            report.status = "Preview only. " + why + " Checking again.";
-          ribbon.menu.Set(std::move(report), work->opening);
-          if (ready->failed)
-            ribbon.menu.Error("Claim Diagnostics unavailable. Choose Refresh to retry.");
-          else
-            ribbon.menu.SetFindings(std::move(ready->lines), std::move(ready->review_items),
-                                    std::move(ready->comparisons), std::move(ready->remembered));
+        Report report;
+        if (work->sample->assembled)
+          report = Present(*work);
+        else {
+          report.title          = current->scope.key == Factions ? "Faction claims" : "Refinery claims";
+          report.lists          = SelectedOnly(current->live, work->sample->catalog);
+          report.selected_count = current->live.size();
+          report.can_copy       = current->settled && !current->live.empty();
         }
+        const bool unavailable = ready->failed || work->sample->oversized || !work->sample->assembled;
+        if (unavailable) {
+          report.save_only  = true;
+          report.can_review = false;
+          report.error      = "Claim Diagnostics unavailable. Refresh to retry.";
+        }
+        if (!why.empty())
+          report.status = "Preview only. " + why + " Checking again.";
+        ribbon.menu.Set(std::move(report), work->opening);
+        if (!unavailable)
+          ribbon.menu.SetFindings(std::move(ready->lines), std::move(ready->review_items),
+                                  std::move(ready->comparisons), std::move(ready->remembered));
         if (action == Action::None)
           action = Action::TabChanged;
       }
@@ -1445,7 +1465,7 @@ namespace
       auto state = Observe();
       if (!state || state != ribbon.shown)
         ribbon.menu.Error("Selections changed. Finish editing and refresh first.");
-      else if (OpenCopy(*state))
+      else if (OpenCopy(*state, ribbon.menu.SaveOnly()))
         return Close();
       else
         ribbon.menu.Error("Cannot open confirmation. Close other dialogs and try again.");

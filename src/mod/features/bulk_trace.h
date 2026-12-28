@@ -112,17 +112,16 @@ inline void Annotate(Findings& result, int64_t id, const Json& details, uint32_t
 }
 
 // A failed native read is not a new price or reward. Preserve genuine empty collections.
+inline bool CompleteValue(const Json& value)
+{ return !value.is_null() && (!value.is_structured() || std::ranges::all_of(value, CompleteValue)); }
+
 inline bool CompleteTerms(const Json& row)
 {
   if (row.value("availability", "") == "Loading" || !row.contains("details"))
     return false;
-  const auto& terms    = row.at("details");
-  auto        complete = [](const auto& self, const Json& value) -> bool {
-    return !value.is_null()
-           && (!value.is_structured() || std::ranges::all_of(value, [&](const Json& v) { return self(self, v); }));
-  };
-  return terms.contains("prices") && terms.at("prices").is_array() && complete(complete, terms.at("prices"))
-         && terms.contains("rewards") && terms.at("rewards").is_object() && complete(complete, terms.at("rewards"));
+  const auto& terms = row.at("details");
+  return terms.contains("prices") && terms.at("prices").is_array() && CompleteValue(terms.at("prices"))
+         && terms.contains("rewards") && terms.at("rewards").is_object() && CompleteValue(terms.at("rewards"));
 }
 
 using Prices = std::map<uint32_t, const Json*>;
@@ -164,11 +163,13 @@ inline void RememberTerms(Json& row, const Json& old, uint32_t selected)
       auto* saved = review::Entry(old, "previous_by_quantity", key);
       if (!saved && !old.contains("previous_by_quantity") && old.contains("previous_details"))
         saved = &old.at("previous_details");
-      if (!saved)
+      if (!saved || !saved->is_object())
         continue;
-      if (saved->contains("rewards"))
+      if (saved->contains("rewards")) {
         reward = &saved->at("rewards"); // RC.1 stored full terms per bracket.
-      else {
+        if (!reward->is_object() || !CompleteValue(*reward) || !review::Quote(*saved, quantity).is_array())
+          continue;
+      } else {
         auto index = saved->value("reward_ref", SIZE_MAX);
         if (!old.contains("previous_rewards") || !old.at("previous_rewards").is_array()
             || index >= old.at("previous_rewards").size())
@@ -278,13 +279,17 @@ inline Json Compare(Json& doc, Json& prior, Findings& findings)
     const bool unique = ids.size() == 1 && earlier[key] <= 1 && !key.second.empty();
     const bool fresh  = unique && !previousLoaded.contains(ids.front()) && !row.contains("possible_id")
                         && !old.contains(ids.front()) && previousLoaded.contains(id);
-    const bool repeat = unique && !previousLoaded.contains(id) && row.value("possible_id", "") == ids.front();
+    const bool repeat = unique && !previousLoaded.contains(id)
+                        && (row.value("possible_id", "") == ids.front() || row.value("pending_id", "") == ids.front());
     row.erase("possible_id");
+    row.erase("pending_id");
     if ((fresh || repeat) && doc.at("complete") == true && Number(id, bid) && Number(ids.front(), other)
-        && offers.contains(ids.front()) && row.contains("details") && offers[ids.front()].contains("details")
-        && !meta.value("removed", false)) {
+        && offers.contains(ids.front()) && CompleteTerms(row) && !meta.value("removed", false)) {
       auto& candidate = offers[ids.front()];
-      if (!candidate.value("selected", 0u)) {
+      // Retain only the identity while the candidate loads. Review cannot use it yet.
+      if (!candidate.value("selected", 0u) && !candidate.contains("details"))
+        row["pending_id"] = ids.front();
+      else if (!candidate.value("selected", 0u)) {
         row["possible_id"] = ids.front();
         Annotate(findings, bid, candidate.at("details"), meta.at("quantity").get<uint32_t>(), &row.at("details"),
                  other);

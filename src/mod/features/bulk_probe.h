@@ -169,13 +169,17 @@ struct DictionaryRead {
     auto count = all.value->TryCall<"get_Count", int32_t()>();
     if (!count || count.value < 0 || count.value > 16384)
       return false;
+    if (count.value == 0) {
+      out = Json::object();
+      return false;
+    }
     auto* type = il2cpp::PrimitiveClass<int64_t>();
     auto* ids  = type ? il2cpp::Array<int64_t>::New(type, count.value) : nullptr;
     keys       = il2cpp::GcHandle::Strong(ids);
     if (!keys || !all.value->TryCall<"CopyTo", void(il2cpp::Array<int64_t>*, int32_t)>(ids, 0))
       return false;
     out = Json::object();
-    return count.value > 0;
+    return true;
   }
   template <typename T> bool Next(Json& out)
   {

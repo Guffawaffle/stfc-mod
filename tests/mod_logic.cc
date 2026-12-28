@@ -2697,7 +2697,24 @@ static void ClaimEconomy()
 
   auto observed              = base;
   observed["tracked"]["101"] = {{"quantity", 2}, {"live", 2}, {"saved", 2}};
-  auto reduced               = observed;
+  for (bool per_quantity : {false, true}) {
+    for (bool bad_price : {false, true}) {
+      auto legacy = observed, next = observed, invalid = details;
+      if (bad_price)
+        invalid["prices"][1]["cost"][0] = nullptr;
+      else
+        invalid["rewards"]["static"][0] = nullptr;
+      auto& old = legacy["offers"]["101"];
+      if (per_quantity)
+        old["previous_by_quantity"]["2"] = invalid;
+      else
+        old["previous_details"] = invalid;
+      trace::Compare(next, legacy, out);
+      Check(!next["offers"]["101"].contains("previous_details") && review::Assess(next, legacy, {}).empty(),
+            "unreadable prior terms from RC.1 do not turn into change warnings");
+    }
+  }
+  auto reduced                                                            = observed;
   reduced["offers"]["101"]["details"]["rewards"]["static"][0]["quantity"] = 80;
   for (auto field : {"rewards", "prices", "loading", "nested"}) {
     auto  unknown = observed;
@@ -2757,6 +2774,22 @@ static void ClaimEconomy()
   trace::Compare(reopened, variant, out);
   Check(out.lines.at(101).find("+25.0%") != std::string::npos,
         "opening the drawer preserves a transition from the automatic store sample");
+  for (bool already_seen : {false, true}) {
+    auto prior   = already_seen ? reopened : base;
+    auto loading = duplicate, recovered = duplicate;
+    loading["offers"]["102"]["availability"] = "Loading";
+    out.lines.clear();
+    trace::Compare(loading, prior, out);
+    Check(!out.lines.contains(101) && !loading["offers"]["101"].contains("possible_id"),
+          "unreadable replacement does not publish a candidate");
+    trace::Compare(recovered, loading, out);
+    Check(out.lines.at(101).find("Possible #102") != std::string::npos,
+          "recover the observed replacement after a transient read failure");
+  }
+  const auto fallback = SelectedOnly({{101, 2}, {102, 1}}, {{101, {{"Exchange", "abc"}}}});
+  Check(fallback.available.size() == 2 && fallback.available[0].selected && fallback.available[1].selected
+            && fallback.available[0].label.name == "Exchange" && fallback.changes.empty() && fallback.unseen.empty(),
+        "a rejected catalog job still shows live choices without inferring any missing items");
   auto selected                         = duplicate;
   selected["offers"]["102"]["selected"] = 2;
   out.lines.clear();
