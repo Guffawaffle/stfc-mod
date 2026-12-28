@@ -1035,6 +1035,10 @@ auto_confirm_discovery = true
 # Open the bulk gift claim flyout automatically
 auto_open_bulk_claim_flyout = false
 
+# Show how many full pulls your stock covers at each selected Bulk Refine quantity.
+# Each card counts the same stock independently. Cooldowns still apply. Reopen the Refinery after changing this.
+show_refinery_pulls = true
+
 # Check for Community Mod updates in the background on published downstream builds.
 # Stable checks run daily. Include pre-release changes the interval to one hour.
 # Settings → Mod Settings → Updates can also check on demand.

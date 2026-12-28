@@ -1088,6 +1088,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
 
   BOOL("claims", ui, auto_open_bulk_claim_flyout, "Automatically open bulk claims", Owner("GiftsAutoOpen"), Live,
        "Open the bulk-claim drawer on supported screens.");
+  BOOL("claims", ui, show_refinery_pulls, "Show pulls left in the Refinery", Owner("RefineryPulls"), ReopenView,
+       "See how many times you can afford each selected Bulk Refine quantity, even during cooldown. "
+       "Each card counts your full stock independently.");
   BOOL("claims", ui, show_alliance_games_research, "Show View Research in stores", Owner("AllianceGamesStore"), Live,
        "Check research materials in Alliance Games, Faction, Holodeck, Alliance Chests, shop lists and shop search. "
        "Materials with no visible projects show No Available Research. Alliance Games currency fixes stay active.");

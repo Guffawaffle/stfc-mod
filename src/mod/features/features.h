@@ -369,6 +369,7 @@ void                   CloseBulkClaimMenu();
 void                   ClearBulkClaimData(bool factions, bool history);
 extern const Feature   kBulkSelectionHistory;
 extern const Feature   kBulkSelections;
+extern const Feature   kRefineryPulls;
 extern const Feature   kStorePrompt;
 #if _WIN32
 extern const Feature kDonationLimit;
