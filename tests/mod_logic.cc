@@ -2694,6 +2694,53 @@ static void ClaimEconomy()
   trace::Compare(switchQuantity, singleChanged, out);
   Check(review::Quote(switchQuantity["offers"]["101"]["previous_details"], 1) == review::Quote(details, 1),
         "a later bracket switch reveals its earlier quote even when unselected at the change");
+
+  auto observed              = base;
+  observed["tracked"]["101"] = {{"quantity", 2}, {"live", 2}, {"saved", 2}};
+  auto reduced               = observed;
+  reduced["offers"]["101"]["details"]["rewards"]["static"][0]["quantity"] = 80;
+  for (auto field : {"rewards", "prices", "loading", "nested"}) {
+    auto  unknown = observed;
+    auto& offer   = unknown["offers"]["101"];
+    if (std::string_view(field) == "loading")
+      offer["availability"] = "Loading";
+    else if (std::string_view(field) == "nested")
+      offer["details"]["rewards"]["static"][0] = nullptr;
+    else
+      offer["details"][field] = nullptr;
+    trace::Compare(unknown, observed, out);
+    Check(review::Assess(unknown, observed, {}).empty(), "no recovery on incomplete offer");
+    auto unchanged = observed, decreased = reduced;
+    trace::Compare(unchanged, unknown, out);
+    Check(review::Assess(unchanged, unknown, {}).empty(), "same terms after unreadable sample stay quiet");
+    trace::Compare(decreased, unknown, out);
+    Check(!review::Assess(decreased, unknown, {}).at(101).warning.empty(),
+          "keep confirmed baseline through read failure");
+  }
+  auto  many     = observed;
+  auto& brackets = many["offers"]["101"]["details"]["prices"];
+  for (int n = 3; n <= 64; ++n) {
+    auto bracket        = brackets.front();
+    bracket["quantity"] = n;
+    brackets.push_back(std::move(bracket));
+  }
+  auto lowered                                                            = many;
+  lowered["offers"]["101"]["details"]["rewards"]["static"][0]["quantity"] = 80;
+  trace::Compare(lowered, many, out);
+  auto& compact = lowered["offers"]["101"];
+  Check(compact.at("previous_rewards").size() == 1 && compact.at("previous_by_quantity").size() == 64
+            && trace::Bytes(compact.at("previous_by_quantity")).size() < 16000,
+        "brackets share the old reward version");
+  auto mixed                                                            = lowered;
+  mixed["offers"]["101"]["details"]["prices"][0]["cost"][0]["amount64"] = 175;
+  trace::Compare(mixed, lowered, out);
+  Check(mixed["offers"]["101"]["previous_details"]["rewards"] == details.at("rewards"),
+        "price change on another bracket preserves the original reward");
+  auto changedBracket                         = mixed;
+  changedBracket["offers"]["101"]["selected"] = 1;
+  trace::Compare(changedBracket, mixed, out);
+  Check(changedBracket["offers"]["101"]["previous_details"]["rewards"] == compact["details"]["rewards"],
+        "changed price compares against its intervening reward");
   auto variant      = base;
   row["name"]       = "Level 68-69 - Exchange";
   row["selected"]   = 0;
