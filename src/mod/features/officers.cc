@@ -1226,16 +1226,25 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
   row.lift               = up;
   const float tech_x     = tech.Empty() ? 0 : bridge.right + bridge_x + width * kFleetTechGap - tech.left;
 
-  // What moves: the officers widget, the tech slots, and whatever else the screen draws within the bridge's or the
-  // tech's area and not under a button, such as the captain's marker under the captain's tile and the officers'
-  // huge button. A background reaching past an area stays. Each moves once: not inside another that moves.
-  std::vector<std::pair<unity::RectTransform*, unity::Vector2>> group{{space, {bridge_x, up}}};
+  const unity::Vector2                                          bridge_delta{bridge_x, up};
+  std::vector<std::pair<unity::RectTransform*, unity::Vector2>> group{{space, bridge_delta}};
   for (auto* slot : {screen->forbiddenTechSlot(), screen->chaosTechSlot()})
     if (auto* rect = unity::Alive(slot) ? BelowDeckRectOf(slot) : nullptr)
       group.push_back({rect, {tech_x, up}});
-  const size_t named    = group.size();
-  const float  margin_x = width * 0.1f, margin_y = height * 0.25f;
-  auto         rect_components = BelowDeckComponents(root->gameObject(), unity::RectTransform::Class::TypeObject());
+  const size_t named = group.size();
+  // The captain badge is a sibling of the officers widget. The shared Swap Ship
+  // canvas excludes it from the area search below. Client 283 spells it CapatinIcon.
+  if (auto* parent = space->parent(); unity::Alive(parent)) {
+    auto* badge = parent->Find("CapatinIcon");
+    if (!badge)
+      badge = parent->Find("CaptainIcon");
+    if (auto* rect = unity::Alive(badge) ? badge->As<unity::RectTransform>() : nullptr)
+      group.push_back({rect, bridge_delta});
+  }
+
+  // Move other decorations within the bridge or tech bounds only once, excluding button children.
+  const float margin_x = width * 0.1f, margin_y = height * 0.25f;
+  auto        rect_components = BelowDeckComponents(root->gameObject(), unity::RectTransform::Class::TypeObject());
   if (!rect_components)
     return "the ship screen's layout could not be read";
   for (auto* component : il2cpp::Items(rect_components.Get<il2cpp::Array<il2cpp::Object*>>())) {
