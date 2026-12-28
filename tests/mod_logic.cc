@@ -2458,6 +2458,10 @@ static void ClaimRecovery()
         "possible alternate has a warning and no restore action");
   Check(!possible.at(10).selected && !review::Without(possible.at(10), {{10, 2}}),
         "no removal from a namesake comparison");
+  auto legacy_match = match, returning = original;
+  legacy_match["offers"]["20"]["details"]["rewards"]["static"][0] = nullptr;
+  auto unchecked = review::Assess(returning, original, legacy_match);
+  Check(unchecked.at(10).warning.empty(), "unreadable legacy alternate cannot cause a change warning");
   auto items = review::Assess(now, original, match);
   Check(items.size() == 1 && items.at(10).recoverable && items.at(10).quantity == 2
             && items.at(10).price.contains("2400 common") && items.at(10).warning.contains("Alternate 250")
@@ -2698,10 +2702,12 @@ static void ClaimEconomy()
   auto observed              = base;
   observed["tracked"]["101"] = {{"quantity", 2}, {"live", 2}, {"saved", 2}};
   for (bool per_quantity : {false, true}) {
-    for (bool bad_price : {false, true}) {
+    for (std::string_view failure : {"cost", "amount", "reward"}) {
       auto legacy = observed, next = observed, invalid = details;
-      if (bad_price)
+      if (failure == "cost")
         invalid["prices"][1]["cost"][0] = nullptr;
+      else if (failure == "amount")
+        invalid["prices"][1]["cost"][0]["amount"] = nullptr;
       else
         invalid["rewards"]["static"][0] = nullptr;
       auto& old = legacy["offers"]["101"];
@@ -2786,6 +2792,13 @@ static void ClaimEconomy()
     Check(out.lines.at(101).find("Possible #102") != std::string::npos,
           "recover the observed replacement after a transient read failure");
   }
+  auto missing = duplicate, original_loading = base, original_good = base;
+  original_loading["offers"]["101"]["availability"] = "Loading";
+  out.lines.clear();
+  trace::Compare(original_loading, original_good, out);
+  trace::Compare(missing, original_loading, out);
+  Check(out.lines.contains(101) && out.lines.at(101).find("Possible #102") != std::string::npos,
+        "the verified original can still be compared when its last read was loading");
   const auto fallback = SelectedOnly({{101, 2}, {102, 1}}, {{101, {{"Exchange", "abc"}}}});
   Check(fallback.available.size() == 2 && fallback.available[0].selected && fallback.available[1].selected
             && fallback.available[0].label.name == "Exchange" && fallback.changes.empty() && fallback.unseen.empty(),

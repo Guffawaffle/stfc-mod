@@ -662,15 +662,18 @@ public:
         || !Add(panel, Action::ClearSearch, "Clear", 444, 48, 96, !filter_.query.empty())
         || !Add(panel, Action::Details, "Details", 546, 48, 118)
         || !Add(panel, Action::Selected, fmt::format("Selected ({})", lists.selected.size()), 10, 91, 138)
-        || !Add(panel, Action::Available, fmt::format("In store ({})", lists.available.size()), 154, 91, 132)
-        || !Add(panel, Action::Changes, fmt::format("Changes ({})", lists.changes.size()), 292, 91, 134)
-        || !Add(panel, Action::Unseen, fmt::format("Tracked but not seen ({})", lists.unseen.size()), 432, 91, 232))
+        || (!report_.save_only
+            && (!Add(panel, Action::Available, fmt::format("In store ({})", lists.available.size()), 154, 91, 132)
+                || !Add(panel, Action::Changes, fmt::format("Changes ({})", lists.changes.size()), 292, 91, 134)
+                || !Add(panel, Action::Unseen, fmt::format("Tracked but not seen ({})", lists.unseen.size()), 432, 91,
+                        232))))
       return false;
     for (auto i = first; i < end; ++i)
       if (!Row(panel, *rows[i], Layout::list_top + float(i - first) * layout->row_height, layout->row_height))
         return false;
     if (rows.empty()) {
-      auto message = !filter_.query.empty()      ? "No matches in this list. Try In store or clear the search."
+      auto message = report_.save_only           ? "No matching selections. Clear the search or refresh."
+                     : !filter_.query.empty()    ? "No matches in this list. Try In store or clear the search."
                      : tab_ == Action::Selected  ? "Nothing selected here. See In store for available claims."
                      : tab_ == Action::Available ? "No offers loaded. Visit a category and refresh."
                                                  : "No entries in this list.";
@@ -689,7 +692,8 @@ public:
       status = report_.error;
     if (!Text(panel, status, 12, bottom, 646, 24, 16, Align::Left,
               reviewable || !report_.error.empty() ? kDialogWarningColor : kDialogTextColor)
-        || !Add(panel, Action::Backup, "Backup & restore", 10, bottom + 25, 212, report_.can_copy)
+        || !Add(panel, Action::Backup, report_.save_only ? "Save local copy" : "Backup & restore", 10, bottom + 25, 212,
+                report_.can_copy)
         || !(details_ && !report_.remembered.empty()
                  ? Add(panel, Action::Compare, fmt::format("Compare ({})", report_.remembered.size()), 228, bottom + 25,
                        208)

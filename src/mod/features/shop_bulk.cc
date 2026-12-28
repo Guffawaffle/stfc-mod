@@ -1407,7 +1407,9 @@ namespace
         }
         const bool unavailable = ready->failed || work->sample->oversized || !work->sample->assembled;
         if (unavailable) {
-          report.save_only  = true;
+          // A failed diagnostic write does not invalidate the independent
+          // history, snapshot and native checks in OpenCopy and Restore.
+          report.save_only  = !work->sample->assembled;
           report.can_review = false;
           report.error      = "Claim Diagnostics unavailable. Refresh to retry.";
         }

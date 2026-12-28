@@ -111,18 +111,7 @@ inline void Annotate(Findings& result, int64_t id, const Json& details, uint32_t
   result.lines[id] = std::move(text);
 }
 
-// A failed native read is not a new price or reward. Preserve genuine empty collections.
-inline bool CompleteValue(const Json& value)
-{ return !value.is_null() && (!value.is_structured() || std::ranges::all_of(value, CompleteValue)); }
-
-inline bool CompleteTerms(const Json& row)
-{
-  if (row.value("availability", "") == "Loading" || !row.contains("details"))
-    return false;
-  const auto& terms = row.at("details");
-  return terms.contains("prices") && terms.at("prices").is_array() && CompleteValue(terms.at("prices"))
-         && terms.contains("rewards") && terms.at("rewards").is_object() && CompleteValue(terms.at("rewards"));
-}
+using review::CompleteTerms;
 
 using Prices = std::map<uint32_t, const Json*>;
 inline Prices IndexPrices(const Json& terms)
@@ -166,8 +155,9 @@ inline void RememberTerms(Json& row, const Json& old, uint32_t selected)
       if (!saved || !saved->is_object())
         continue;
       if (saved->contains("rewards")) {
-        reward = &saved->at("rewards"); // RC.1 stored full terms per bracket.
-        if (!reward->is_object() || !CompleteValue(*reward) || !review::Quote(*saved, quantity).is_array())
+        reward          = &saved->at("rewards"); // RC.1 stored full terms per bracket.
+        const auto cost = review::Quote(*saved, quantity);
+        if (!reward->is_object() || !review::CompleteValue(*reward) || !cost.is_array() || !review::CompleteValue(cost))
           continue;
       } else {
         auto index = saved->value("reward_ref", SIZE_MAX);
@@ -223,15 +213,18 @@ inline Json Compare(Json& doc, Json& prior, Findings& findings)
   for (auto& [id, row] : previousLoaded.items())
     if (row.is_object() && row.value("bulk_eligible", Json(nullptr)) == true && !row.value("absent", false))
       ++earlier[family(row)];
+  // The original may have been loading immediately before its replacement
+  // arrived. Use its last verified terms for both returning and missing IDs.
+  for (auto& row : old)
+    if (row.contains("last_verified")) {
+      auto saved = std::move(row.at("last_verified"));
+      row        = std::move(saved);
+    }
   for (auto& [id, row] : offers.items()) {
     int64_t bid{};
     if (!Number(id, bid) || !row.contains("details"))
       continue;
     auto priorRow = old.find(id);
-    if (priorRow != old.end() && priorRow->contains("last_verified")) {
-      auto saved = std::move(priorRow->at("last_verified"));
-      *priorRow  = std::move(saved);
-    }
     if (!CompleteTerms(row)) {
       // No current details means neither recovery nor alternate matching can
       // consume the retained evidence. A later good sample can still compare.
