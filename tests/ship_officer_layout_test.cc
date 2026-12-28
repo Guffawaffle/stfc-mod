@@ -25,6 +25,48 @@ void TickToSample(ShipOfficerLayout& layout)
 
 int main()
 {
+  // A dock can change deployment state without rebinding the crew. Leave
+  // deployed and unknown ships to the game's individual portrait handlers.
+  ShipOfficerLayout::BridgeInput bridge_input;
+  int                            writes    = 0;
+  bool                           intercept = true;
+  auto                           target    = [&](bool value) {
+    intercept = value;
+    ++writes;
+  };
+  bridge_input.Refresh(true, target);
+  Check(!intercept && writes == 1);
+  bridge_input.Refresh(true, target);
+  Check(!intercept && writes == 1);
+  bridge_input.Refresh(false, target);
+  Check(intercept && writes == 2);
+  bridge_input.Refresh(true, target);
+  Check(!intercept && writes == 3);
+  bridge_input.Refresh(false, target);
+  bridge_input.Refresh(std::nullopt, target);
+  Check(!intercept && writes == 5);
+
+  // A newly bound tile gets its first animation pass before the first probe.
+  // Once revealed there is no more animation work, even if the row stays open.
+  ShipOfficerLayout::TileReveal reveal;
+  int                           probes        = 0;
+  auto                          transitioning = [&] { return ++probes < 3; };
+  Check(!reveal.Ready(transitioning) && probes == 0);
+  reveal.Bound();
+  Check(!reveal.Ready(transitioning));
+  Check(!reveal.Ready(transitioning));
+  Check(reveal.Ready(transitioning));
+  Check(!reveal.Ready(transitioning) && probes == 3);
+  reveal.Bound();
+  Check(reveal.Ready([] { return false; }));
+  reveal.Bound();
+  for (int i = 1; i < ShipOfficerLayout::TileReveal::max_wait; ++i)
+    Check(!reveal.Ready([] { return true; }));
+  Check(reveal.Ready([] { return true; }));
+  reveal.Bound();
+  reveal = {};
+  Check(!reveal.Ready(transitioning) && probes == 3);
+
   // Bridge hit area stays on the portraits even for a hull with no lower
   // seats. The lower row can be narrower or wider, but shares the same center.
   constexpr ShipOfficerLayout::Cover bridge{-190, 100, 340, 110};

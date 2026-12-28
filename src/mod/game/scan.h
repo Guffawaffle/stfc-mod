@@ -98,6 +98,29 @@ struct OfficerWidget : Widget<Officer> {
   { Call<"BindDataContext", void(il2cpp::Object*, il2cpp::Object*)>(provider, officer); }
   void RefreshAppearance()
   { Call<"RefreshAppearance">(); }
+
+  // Rarity and empty-seat visuals run on different layers of the copied
+  // tile's animator. Observe only the initial transition, never force a state.
+  bool AppearanceChanging()
+  {
+    auto* animator = Field<"_animator", il2cpp::Object*>();
+    if (!unity::Alive(animator) || !unity::ActiveAndEnabled(animator))
+      return false;
+    const auto initialized = animator->TryCall<"get_isInitialized", bool()>();
+    if (!initialized)
+      return false;
+    if (!initialized.value)
+      return true;
+    const auto layers = animator->TryCall<"get_layerCount", int32_t()>();
+    if (!layers)
+      return false;
+    for (int32_t i = 0; i < layers.value; ++i) {
+      const auto changing = animator->TryCall<"IsInTransition", bool(int32_t)>(i);
+      if (changing && changing.value)
+        return true;
+    }
+    return false;
+  }
 };
 
 // The ship screen's captain and bridge officer tiles, bound to the ship's fleet.

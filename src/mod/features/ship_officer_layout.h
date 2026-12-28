@@ -10,6 +10,38 @@ class ShipOfficerLayout
 public:
   enum class Decision { Wait, Center, KeepNative };
 
+  // A deployed ship owns its portrait clicks (including Officer Locked).
+  // An unreadable deployment state must also leave input with the game.
+  struct BridgeInput {
+    std::optional<bool> intercept;
+
+    void Refresh(std::optional<bool> deployed, const auto& set_target)
+    {
+      const bool next = deployed && !*deployed;
+      if (intercept != next) {
+        set_target(next);
+        intercept = next;
+      }
+    }
+  };
+
+  // Bind after Unity Start, then give the native tile animator a full update
+  // before showing the copies. Never wait indefinitely for a looping animation.
+  struct TileReveal {
+    static constexpr int max_wait  = 6;
+    int                  remaining = 0;
+
+    void Bound()
+    { remaining = max_wait; }
+    bool Ready(const auto& transitioning)
+    {
+      if (!remaining || (--remaining && transitioning()))
+        return false;
+      remaining = 0;
+      return true;
+    }
+  };
+
   // The lower row and the bridge share one button, with a separate hit
   // rectangle for each. A hull with no lower seats needs only the bridge.
   struct Cover {

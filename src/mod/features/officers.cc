@@ -774,6 +774,9 @@ struct FleetBelowDeckRow {
   il2cpp::GcHandle                      holder;
   il2cpp::GcHandle                      staging;
   il2cpp::GcHandle                      cover_button;
+  il2cpp::GcHandle                      bridge_hit;
+  ShipOfficerLayout::BridgeInput        bridge_input;
+  ShipOfficerLayout::TileReveal         reveal;
   std::vector<ActionButton>             actions;
   std::chrono::steady_clock::time_point next_check{};
   std::vector<il2cpp::GcHandle>         tiles;
@@ -795,11 +798,27 @@ struct FleetBelowDeckRow {
   // Shows `seats` of `fleet_data`, or is about to.
   bool Shows(FleetPlayerData* fleet_data, std::optional<int64_t> ship, const std::vector<BelowDeckSeat>& now) const
   { return (placed || layout.Pending()) && SameShip(fleet_data, ship) && seats == now; }
+  // Keep the lower cover over the copied tiles. Only the bridge graphic
+  // yields to native portraits when the ship goes out.
+  void RefreshBridgeInput()
+  {
+    auto* hit = bridge_hit.Get<unity::Image>();
+    if (!unity::Alive(hit))
+      return;
+    auto*               current = fleet.Get<FleetPlayerData>();
+    auto*               view    = Widget();
+    std::optional<bool> deployed;
+    if (current && view && ship_id && view->Context() == current) {
+      if (const auto state = current->TryCall<"get_IsDeployed", bool()>())
+        deployed = state.value;
+    }
+    bridge_input.Refresh(deployed, [hit](bool intercept) { hit->SetRaycastTarget(intercept); });
+  }
   // Docking, warping and mining can change the action bar without a crew update. Check cached buttons
   // at most four times a second. Hidden screens keep their layout until they return.
   bool ActionsChanged()
   {
-    if (actions.empty())
+    if (actions.empty() && !bridge_hit)
       return false;
     const auto now = std::chrono::steady_clock::now();
     if (now < next_check)
@@ -807,6 +826,7 @@ struct FleetBelowDeckRow {
     next_check = now + std::chrono::milliseconds(250);
     if (!FleetBelowDeckDetailsReady() || !unity::ActiveAndEnabled(Widget()))
       return layout.ConfirmActionChange(false);
+    RefreshBridgeInput();
     ShipOfficerLayout::ActionVisibility visibility;
     for (const auto& action : actions) {
       auto* object = action.object.Get<unity::GameObject>();
@@ -825,6 +845,9 @@ struct FleetBelowDeckRow {
   void ClearOfficers()
   {
     cover_button.Reset();
+    bridge_hit.Reset();
+    bridge_input = {};
+    reveal       = {};
     staging.Reset();
     if (auto* object = holder.Get<unity::GameObject>(); unity::Alive(object))
       object->SetActive(false);
@@ -1227,10 +1250,10 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
   const auto pivot = space->pivot();
   holder->Place(pivot, pivot, {0, 1}, {area.width, area.height}, {area.left, area.top});
   if (!seats.empty()) {
-    // Copies must be active for Unity Start. Keep them invisible and out of
-    // hit testing until their own portraits and locks have been bound.
+    // Copies must be active for Unity Start. Only hide the visuals, so the
+    // transparent covers still catch clicks while the copies settle.
     row.staging = il2cpp::GcHandle::Strong(holder->gameObject()->AddComponent<unity::CanvasGroup>());
-    if (!row.staging || !row.staging.Get<unity::CanvasGroup>()->SetHidden(true))
+    if (!row.staging || !row.staging.Get<unity::CanvasGroup>()->SetAlpha(0))
       return "the below decks row could not be staged";
   }
   for (size_t i = 0; i < seats.size(); ++i) {
@@ -1251,7 +1274,7 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
     return "the copied officer tiles could not be made non-interactive";
   cover_rect->Place({0, 0}, {1, 1}, {0.5f, 0.5f}, {0, 0}, {0, 0});
   image->SetColor({0, 0, 0, 0});
-  image->SetRaycastTarget(true);
+  image->SetRaycastTarget(!seats.empty());
   BindBelowDeckButton(row, cover.Get<unity::GameObject>(), image);
   if (!row.cover_button)
     return "the officer assignment button could not be bound";
@@ -1266,9 +1289,12 @@ const char* AddFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* wi
       return "the bridge click area could not be created";
     bridge_rect->Place({.5f, 1}, {.5f, 1}, {.5f, 0}, {portraits.width, portraits.height}, {0, row_gap});
     hit->SetColor({0, 0, 0, 0});
-    hit->SetRaycastTarget(true);
+    hit->SetRaycastTarget(false);
+    row.bridge_hit = il2cpp::GcHandle::Weak(hit);
     target.Get<unity::GameObject>()->SetActive(true);
-  }
+  } else
+    row.bridge_hit = il2cpp::GcHandle::Weak(image);
+  row.RefreshBridgeInput();
   cover.Get<unity::GameObject>()->SetActive(true);
   holder->gameObject()->SetActive(true);
   return nullptr;
@@ -1310,14 +1336,27 @@ bool BindFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
       MarkBelowDeckSeatLocked(tile, screen, lock, seats[i].unlock_level);
     bound += seats[i].officer != nullptr;
   }
-  auto* group = row.staging.Get<unity::CanvasGroup>();
-  if (!unity::Alive(group) || !group->SetHidden(false))
-    return false;
-  row.staging.Reset();
+  row.reveal.Bound();
   static bool reported = false;
   if (!row.tiles.empty() && !std::exchange(reported, true))
-    spdlog::info("[LowerDecks] showing {} below decks seats, {} with officers, on the ship screen", row.tiles.size(),
+    spdlog::info("[LowerDecks] bound {} below decks seats, {} with officers, on the ship screen", row.tiles.size(),
                  bound);
+  return true;
+}
+
+bool RevealFleetBelowDeckRow(FleetBelowDeckRow& row, FleetOfficersWidget* widget)
+{
+  const auto changing = [](const il2cpp::GcHandle& handle) {
+    auto* tile = handle.Get<OfficerWidget>();
+    return unity::Alive(tile) && tile->AppearanceChanging();
+  };
+  if (!row.reveal.Ready([&] { return std::ranges::any_of(row.tiles, changing); }))
+    return true;
+  auto* fleet = widget->Context();
+  auto* group = row.staging.Get<unity::CanvasGroup>();
+  if (!fleet || !row.SameShip(fleet, fleet->ShipInstanceId()) || !unity::Alive(group) || !group->SetAlpha(1))
+    return false;
+  row.staging.Reset();
   return true;
 }
 
@@ -1346,7 +1385,12 @@ void FleetBelowDecksFrame(bool enabled)
           row.start_frames = kBelowDeckStartFrames;
       }
     }
-    if (row.start_frames > 0 && --row.start_frames == 0 && !BindFleetBelowDeckRow(row, widget))
+    if (row.start_frames > 0) {
+      if (--row.start_frames == 0 && !BindFleetBelowDeckRow(row, widget))
+        row.Clear();
+      continue;
+    }
+    if (row.staging && !RevealFleetBelowDeckRow(row, widget))
       row.Clear();
   }
 }
