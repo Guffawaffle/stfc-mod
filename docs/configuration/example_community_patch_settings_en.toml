@@ -1036,7 +1036,7 @@ auto_confirm_discovery = true
 auto_open_bulk_claim_flyout = false
 
 # Show how many full pulls your stock covers at each selected Bulk Refine quantity.
-# Each card counts the same stock independently. Cooldowns still apply. Reopen the Refinery after changing this.
+# Each card uses your full stock. Cooldowns and purchase limits still apply. Reopen the Refinery after changing this.
 show_refinery_pulls = true
 
 # Check for Community Mod updates in the background on published downstream builds.

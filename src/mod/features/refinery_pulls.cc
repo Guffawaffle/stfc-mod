@@ -67,8 +67,9 @@ namespace
 
   std::optional<int64_t> Funded(Bundle* bundle, uint32_t quantity)
   {
-    auto limited = bundle->TryCall<"get_IsLimitedPurchase", bool()>();
-    if (!quantity || !limited || limited.value || !bundle->Call<"get_IsEligibleForBulkSelection", bool>())
+    // Even repeatable material refines can have one purchase left this cycle.
+    // Count what the inventory funds independently of the current purchase limit.
+    if (!quantity || !bundle->Call<"get_IsEligibleForBulkSelection", bool>())
       return {};
     const auto price = SelectedPrice(bundle, quantity);
     auto*      quote = price ? bundle->Call<"GetCostForQuantity", ResourceCostData*>(quantity) : nullptr;
