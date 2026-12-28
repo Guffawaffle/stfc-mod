@@ -260,6 +260,19 @@ inline uint32_t PreviousQuantity(const Json& past, const std::string& key)
   auto q = t->value("saved", 0u);
   return q ? q : t->value("verified_quantity", 0u);
 }
+// A failed native read is not a new price or reward. Preserve genuine empty collections.
+inline bool CompleteValue(const Json& value)
+{ return !value.is_null() && (!value.is_structured() || std::ranges::all_of(value, CompleteValue)); }
+
+inline bool CompleteTerms(const Json& row)
+{
+  if (!row.is_object() || row.value("availability", "") == "Loading" || !row.contains("details"))
+    return false;
+  const auto& terms = row.at("details");
+  return terms.contains("prices") && terms.at("prices").is_array() && CompleteValue(terms.at("prices"))
+         && terms.contains("rewards") && terms.at("rewards").is_object() && CompleteValue(terms.at("rewards"));
+}
+
 inline const Json* Alternative(const Json& doc, const std::string& id, const Json& current, const Json& loaded)
 {
   auto* lost = Entry(doc, "offers", id);
@@ -267,7 +280,7 @@ inline const Json* Alternative(const Json& doc, const std::string& id, const Jso
     return nullptr;
   const auto key   = lost->at("possible_id").get<std::string>();
   auto*      other = Entry(doc, "offers", key);
-  if (loaded.contains(key) || !other || other->value("selected", 0u) || !other->contains("details")
+  if (loaded.contains(key) || !other || !CompleteTerms(*other) || other->value("selected", 0u)
       || other->value("absent", false) || other->at("category") != current.at("category")
       || lost->at("category") != current.at("category") || other->at("name") != current.at("name")
       || lost->at("name") != current.at("name") || other->at("type") != current.at("type")

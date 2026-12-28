@@ -2459,6 +2459,10 @@ static void ClaimRecovery()
         "possible alternate has a warning and no restore action");
   Check(!possible.at(10).selected && !review::Without(possible.at(10), {{10, 2}}),
         "no removal from a namesake comparison");
+  auto legacy_match = match, returning = original;
+  legacy_match["offers"]["20"]["details"]["rewards"]["static"][0] = nullptr;
+  auto unchecked = review::Assess(returning, original, legacy_match);
+  Check(unchecked.at(10).warning.empty(), "unreadable legacy alternate cannot cause a change warning");
   auto items = review::Assess(now, original, match);
   Check(items.size() == 1 && items.at(10).recoverable && items.at(10).quantity == 2
             && items.at(10).price.contains("2400 common") && items.at(10).warning.contains("Alternate 250")
@@ -2695,6 +2699,72 @@ static void ClaimEconomy()
   trace::Compare(switchQuantity, singleChanged, out);
   Check(review::Quote(switchQuantity["offers"]["101"]["previous_details"], 1) == review::Quote(details, 1),
         "a later bracket switch reveals its earlier quote even when unselected at the change");
+
+  auto observed              = base;
+  observed["tracked"]["101"] = {{"quantity", 2}, {"live", 2}, {"saved", 2}};
+  for (bool per_quantity : {false, true}) {
+    for (std::string_view failure : {"cost", "amount", "reward"}) {
+      auto legacy = observed, next = observed, invalid = details;
+      if (failure == "cost")
+        invalid["prices"][1]["cost"][0] = nullptr;
+      else if (failure == "amount")
+        invalid["prices"][1]["cost"][0]["amount"] = nullptr;
+      else
+        invalid["rewards"]["static"][0] = nullptr;
+      auto& old = legacy["offers"]["101"];
+      if (per_quantity)
+        old["previous_by_quantity"]["2"] = invalid;
+      else
+        old["previous_details"] = invalid;
+      trace::Compare(next, legacy, out);
+      Check(!next["offers"]["101"].contains("previous_details") && review::Assess(next, legacy, {}).empty(),
+            "unreadable prior terms from RC.1 do not turn into change warnings");
+    }
+  }
+  auto reduced                                                            = observed;
+  reduced["offers"]["101"]["details"]["rewards"]["static"][0]["quantity"] = 80;
+  for (auto field : {"rewards", "prices", "loading", "nested"}) {
+    auto  unknown = observed;
+    auto& offer   = unknown["offers"]["101"];
+    if (std::string_view(field) == "loading")
+      offer["availability"] = "Loading";
+    else if (std::string_view(field) == "nested")
+      offer["details"]["rewards"]["static"][0] = nullptr;
+    else
+      offer["details"][field] = nullptr;
+    trace::Compare(unknown, observed, out);
+    Check(review::Assess(unknown, observed, {}).empty(), "no recovery on incomplete offer");
+    auto unchanged = observed, decreased = reduced;
+    trace::Compare(unchanged, unknown, out);
+    Check(review::Assess(unchanged, unknown, {}).empty(), "same terms after unreadable sample stay quiet");
+    trace::Compare(decreased, unknown, out);
+    Check(!review::Assess(decreased, unknown, {}).at(101).warning.empty(),
+          "keep confirmed baseline through read failure");
+  }
+  auto  many     = observed;
+  auto& brackets = many["offers"]["101"]["details"]["prices"];
+  for (int n = 3; n <= 64; ++n) {
+    auto bracket        = brackets.front();
+    bracket["quantity"] = n;
+    brackets.push_back(std::move(bracket));
+  }
+  auto lowered                                                            = many;
+  lowered["offers"]["101"]["details"]["rewards"]["static"][0]["quantity"] = 80;
+  trace::Compare(lowered, many, out);
+  auto& compact = lowered["offers"]["101"];
+  Check(compact.at("previous_rewards").size() == 1 && compact.at("previous_by_quantity").size() == 64
+            && trace::Bytes(compact.at("previous_by_quantity")).size() < 16000,
+        "brackets share the old reward version");
+  auto mixed                                                            = lowered;
+  mixed["offers"]["101"]["details"]["prices"][0]["cost"][0]["amount64"] = 175;
+  trace::Compare(mixed, lowered, out);
+  Check(mixed["offers"]["101"]["previous_details"]["rewards"] == details.at("rewards"),
+        "price change on another bracket preserves the original reward");
+  auto changedBracket                         = mixed;
+  changedBracket["offers"]["101"]["selected"] = 1;
+  trace::Compare(changedBracket, mixed, out);
+  Check(changedBracket["offers"]["101"]["previous_details"]["rewards"] == compact["details"]["rewards"],
+        "changed price compares against its intervening reward");
   auto variant      = base;
   row["name"]       = "Level 68-69 - Exchange";
   row["selected"]   = 0;
@@ -2711,6 +2781,29 @@ static void ClaimEconomy()
   trace::Compare(reopened, variant, out);
   Check(out.lines.at(101).find("+25.0%") != std::string::npos,
         "opening the drawer preserves a transition from the automatic store sample");
+  for (bool already_seen : {false, true}) {
+    auto prior   = already_seen ? reopened : base;
+    auto loading = duplicate, recovered = duplicate;
+    loading["offers"]["102"]["availability"] = "Loading";
+    out.lines.clear();
+    trace::Compare(loading, prior, out);
+    Check(!out.lines.contains(101) && !loading["offers"]["101"].contains("possible_id"),
+          "unreadable replacement does not publish a candidate");
+    trace::Compare(recovered, loading, out);
+    Check(out.lines.at(101).find("Possible #102") != std::string::npos,
+          "recover the observed replacement after a transient read failure");
+  }
+  auto missing = duplicate, original_loading = base, original_good = base;
+  original_loading["offers"]["101"]["availability"] = "Loading";
+  out.lines.clear();
+  trace::Compare(original_loading, original_good, out);
+  trace::Compare(missing, original_loading, out);
+  Check(out.lines.contains(101) && out.lines.at(101).find("Possible #102") != std::string::npos,
+        "the verified original can still be compared when its last read was loading");
+  const auto fallback = SelectedOnly({{101, 2}, {102, 1}}, {{101, {{"Exchange", "abc"}}}});
+  Check(fallback.available.size() == 2 && fallback.available[0].selected && fallback.available[1].selected
+            && fallback.available[0].label.name == "Exchange" && fallback.changes.empty() && fallback.unseen.empty(),
+        "a rejected catalog job still shows live choices without inferring any missing items");
   auto selected                         = duplicate;
   selected["offers"]["102"]["selected"] = 2;
   out.lines.clear();

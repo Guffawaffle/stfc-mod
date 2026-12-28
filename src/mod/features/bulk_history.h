@@ -406,4 +406,22 @@ inline Comparison Inspect(const History& history, const Catalog& catalog, const 
     });
   return result;
 }
+// If the worker cannot take a sample, show current selections without
+// treating an unread catalog as evidence that anything has disappeared.
+inline Comparison SelectedOnly(const Choices& live, const Catalog& catalog)
+{
+  Comparison result;
+  for (auto [id, quantity] : live) {
+    auto it = catalog.find(id);
+    result.available.push_back({id,
+                                it == catalog.end() ? Label{} : it->second.label,
+                                "Selected x" + std::to_string(quantity),
+                                {},
+                                0,
+                                false,
+                                true,
+                                {}});
+  }
+  return result;
+}
 } // namespace bulk_copy
