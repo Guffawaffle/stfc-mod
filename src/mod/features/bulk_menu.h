@@ -19,6 +19,7 @@ struct Report {
   std::map<int64_t, std::string> efficiency;
   review::Items                  review_items;
   size_t                         selected_count{};
+  size_t                         waiting_for_offer{};
   bool                           can_review{};
   bool                           batch_allowed{};
   std::map<int64_t, std::string> comparisons;
@@ -296,10 +297,13 @@ class Menu : public DropdownMenu
                                        !report_.can_review ? "Preview only"
                                        : comparing_        ? "Compare"
                                                            : "Review");
-    const auto summary = !report_.can_review ? "Preview only. Let the store finish loading, then refresh."
-                         : draft_.empty() ? fmt::format("{} missing  ·  {} selected now", lost, report_.selected_count)
-                                          : fmt::format("{} missing  ·  {} selected now  ·  {} after review", lost,
-                                                        report_.selected_count, report_.selected_count + count);
+    const auto   summary =
+        !report_.can_review ? "Preview only. Let the store finish loading, then refresh."
+        : !draft_.empty()
+            ? fmt::format("{} selected now  ·  {} after review", report_.selected_count, report_.selected_count + count)
+        : report_.waiting_for_offer
+            ? fmt::format("{} missing here  ·  {} waiting for offers to return", lost, report_.waiting_for_offer)
+            : fmt::format("{} missing  ·  {} selected now", lost, report_.selected_count);
     if (!panel || !Text(panel, title, 14, 4, 414, 38, 23, Align::Left)
         || !Add(panel, Action::ExitReview, "Back to list", 438, 6, 126)
         || !Add(panel, Action::Close, "Close", 570, 6, 94)
@@ -382,7 +386,7 @@ class Menu : public DropdownMenu
 public:
   // A verified save gets a short receipt on the existing opener. Leave
   // errors in the dialog so the player can read them at their own pace.
-  bool Saved(size_t selected)
+  bool Saved(const std::string& message)
   {
     if (!Exists())
       return false;
@@ -392,7 +396,7 @@ public:
     Destroy(receipt_);
     const auto w    = parent->rect().width - 4;
     auto*      mark = Part(parent, receipt_, "SelectionSaved", 2, 2, w, 40, {.04f, .33f, .31f, 1});
-    if (!mark || !Text(mark, fmt::format("Saved · {}", selected), 0, 0, w, 40, 19, Align::Center)) {
+    if (!mark || !Text(mark, message, 0, 0, w, 40, 19, Align::Center)) {
       Destroy(receipt_);
       return false;
     }
@@ -579,8 +583,6 @@ public:
   { return draft_.empty(); }
   bool CanReview() const
   { return reviewing_ && report_.can_review; }
-  bool SaveOnly() const
-  { return report_.save_only; }
   void Error(std::string text)
   {
     if (reviewing_)
@@ -685,15 +687,16 @@ public:
       status = fmt::format("{} changes across this store. Choose All and clear search to review.",
                            report_.lists.changes.size());
     bool reviewable = !report_.review_items.empty();
-    if (reviewable && report_.can_review)
-      status = fmt::format("{}-{} of {}  ·  Review missing choices and reward changes across this store.",
-                           rows.empty() ? 0 : first + 1, end, rows.size());
+    if (reviewable && report_.can_review && report_.batch_allowed) {
+      auto ready = std::ranges::count_if(report_.review_items, [](auto& row) { return row.second.recoverable; });
+      status     = fmt::format("{} ready to restore  ·  {} waiting for offers  ·  All categories", ready,
+                               report_.waiting_for_offer);
+    }
     if (!report_.error.empty())
       status = report_.error;
     if (!Text(panel, status, 12, bottom, 646, 24, 16, Align::Left,
               reviewable || !report_.error.empty() ? kDialogWarningColor : kDialogTextColor)
-        || !Add(panel, Action::Backup, report_.save_only ? "Save local copy" : "Backup & restore", 10, bottom + 25, 212,
-                report_.can_copy)
+        || !Add(panel, Action::Backup, "Save local copy", 10, bottom + 25, 212, report_.can_copy)
         || !(details_ && !report_.remembered.empty()
                  ? Add(panel, Action::Compare, fmt::format("Compare ({})", report_.remembered.size()), 228, bottom + 25,
                        208)

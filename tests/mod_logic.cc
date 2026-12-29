@@ -2290,13 +2290,13 @@ static void BulkSelectionHistory()
   Check(h.at(2).removed && h.at(2).change == Change::Returned && h.at(1).change == Change::Purged,
         "a reappearing exclusion is different from intentional reselection");
   auto native = h;
-  Check(ConfirmEdits(native, saved, {{5, 2}}, {{5, 2}}, {{5, 2}}, {1}) && !AllowsRestore(native, 1)
+  Check(ConfirmEdits(native, saved, {{5, 2}}, {{5, 2}}, {{5, 2}}, {1}, "283") && !AllowsRestore(native, 1)
             && !AllowsRestore(native, 2) && native.at(5).last == 2,
         "a native confirmation records explicit removals and changed quantities even before initial load");
-  Check(ConfirmEdits(native, {{5, 2}}, {{1, 1}}, {{1, 1}}, {{1, 1}}, {}) && AllowsRestore(native, 1)
+  Check(ConfirmEdits(native, {{5, 2}}, {{1, 1}}, {{1, 1}}, {{1, 1}}, {}, "283") && AllowsRestore(native, 1)
             && AllowsRestore(native, 5),
         "an intentional reselect cancels exclusion while unrelated losses are never deselections");
-  Check(!ConfirmEdits(native, {{1, 1}}, {}, {}, {{1, 1}}, {1}) && AllowsRestore(native, 1),
+  Check(!ConfirmEdits(native, {{1, 1}}, {}, {}, {{1, 1}}, {1}, "283") && AllowsRestore(native, 1),
         "unverified native deselection blocks the batch without inventing a confirmed removal");
   for (uint32_t last : {1u, 2u}) {
     const uint32_t older = 3 - last;
@@ -2313,12 +2313,12 @@ static void BulkSelectionHistory()
   for (auto [live, persisted] : std::vector<std::pair<Choices, Choices>>{
            {{}, {}}, {{{7, 2}}, {}}, {{}, {{7, 2}}}, {{{7, 1}}, {{7, 2}}}, {{{7, 2}}, {{7, 1}}}}) {
     History edits;
-    Check(!ConfirmEdits(edits, {{7, 1}}, {{7, 2}}, live, persisted, {}) && edits.at(7).last == 1
+    Check(!ConfirmEdits(edits, {{7, 1}}, {{7, 2}}, live, persisted, {}, "283") && edits.at(7).last == 1
               && NeedsReview(edits, {}),
           "a lost quantity change cannot authorize a stale backup");
     auto again = DecodeHistory(refinery, EncodeHistory(refinery, edits, checksum), checksum);
     Check(again && NeedsReview(*again, {}) && !NeedsReview(h, {})
-              && ConfirmEdits(*again, {}, {{7, 2}}, {{7, 2}}, {{7, 2}}, {}) && !NeedsReview(*again, {}),
+              && ConfirmEdits(*again, {}, {{7, 2}}, {{7, 2}}, {{7, 2}}, {}, "283") && !NeedsReview(*again, {}),
           "verification gaps persist only for the affected history until a confirmed edit");
   }
   const auto bytes = EncodeHistory(refinery, h, checksum);
@@ -2461,6 +2461,67 @@ static void ClaimFilters()
   Check(!retry.Due(now + 1h), "successful reads stop retries");
 }
 
+static void ClaimMemory()
+{
+  using namespace bulk_copy;
+  const Scope scope{"player", "1.000.53831", "RefineSelection"};
+  const auto& version  = scope.client;
+  auto        checksum = [](std::string_view s) { return std::to_string(std::hash<std::string_view>{}(s)); };
+  auto        picks    = [](int n) {
+    Choices result;
+    for (int i = 1; i <= n; ++i)
+      result.emplace(i, 3);
+    return result;
+  };
+  History    rows;
+  const auto before = picks(165), resolved = picks(133);
+  auto       after = resolved;
+  after.insert({{166, 1}, {167, 2}, {168, 5}});
+  Compare(rows, resolved, {}, Change::First);
+  Check(!CountMemory(rows, resolved, version).total, "passive observations never establish confirmed choices");
+  Check(ConfirmEdits(rows, before, resolved, after, after, {}, version)
+            && CountMemory(rows, after, version).total == 168 && CountMemory(rows, after, version).missing == 32
+            && rows.at(134).confirmed == 3 && !rows.at(134).present && rows.at(168).confirmed == 5,
+        "Refinery confirms three additions without losing 32 pending saved choices");
+  rows.at(134).acknowledged = "123456789abcdef0";
+  const auto bytes          = EncodeHistory(scope, rows, checksum);
+  Check(!bytes.empty() && DecodeHistory(scope, bytes, checksum) == rows
+            && !DecodeHistory({"other", version, scope.key}, bytes, checksum)
+            && !DecodeHistory({scope.owner, version, "FactionSelection"}, bytes, checksum)
+            && !CountMemory(rows, after, "new-client").total,
+        "memory survives reload and respects owner, store and client");
+  auto damaged                   = bytes.substr(bytes.find('\n') + 1);
+  damaged[damaged.find('@') + 1] = '0';
+  Check(!DecodeHistory(scope, checksum(damaged) + '\n' + damaged, checksum),
+        "invalid confirmation quantity fails even with an intact checksum");
+  Check(ConfirmEdits(rows, after, after, after, after, {}, version) && CountMemory(rows, after, version).missing == 32,
+        "later confirms retain unresolved choices");
+  auto changed = after;
+  changed[168] = 1;
+  Check(!ConfirmEdits(rows, after, after, changed, after, {}, version) && rows.at(168).confirmed == 5,
+        "mismatched save never updates confirmed quantity");
+  Check(ConfirmEdits(rows, after, after, changed, changed, {}, version) && rows.at(168).confirmed == 1,
+        "a quantity applied during the native confirm replaces the previous choice");
+  Compare(rows, after, changed, Change::First);
+  Check(rows.at(168).confirmed == 1, "observations cannot replace a confirmed quantity");
+  Compare(rows, after, after, Change::Confirmed, {134});
+  Check(rows.at(134).removed && !rows.at(134).confirmed && CountMemory(rows, after, version).missing == 31,
+        "leave off clears remembered choice without losing other pending choices");
+
+  rows.clear();
+  auto active = picks(69), reduced = picks(68);
+  Check(ConfirmEdits(rows, picks(76), active, reduced, reduced, {69}, version) && rows.at(69).removed
+            && !rows.at(69).confirmed && CountMemory(rows, reduced, version).total == 75
+            && CountMemory(rows, reduced, version).missing == 7,
+        "Faction confirm distinguishes seven drops from one removal");
+  Check(ConfirmEdits(rows, active, active, active, active, {}, version) && rows.at(69).removed,
+        "game reappearance before an unrelated edit does not undo a removal");
+  Check(!ConfirmEdits(rows, reduced, active, active, reduced, {}, version) && rows.at(69).removed,
+        "failed reselect keeps the deliberate removal");
+  Check(ConfirmEdits(rows, reduced, reduced, active, active, {}, version) && rows.at(69).Remembered(version),
+        "reselection applied during confirmation restores intent");
+}
+
 static void ClaimRecovery()
 {
   using namespace bulk_copy;
@@ -2474,6 +2535,24 @@ static void ClaimRecovery()
       "bulk_eligible":true,"availability":"On cooldown","details":{
       "prices":[{"quantity":2,"cost":[{"type":"resource","id":"2091114360","amount64":2400}]}],
       "rewards":{"static":[],"showcase":[]}}}}})");
+  {
+    auto doc                          = now;
+    doc["tracked"]["10"]["confirmed"] = 2;
+    auto    remembered                = review::Assess(doc, {}, {});
+    History history;
+    ConfirmEdits(history, {{10, 2}}, {}, {}, {}, {}, "A");
+    history.at(10).label = {"Charts", "Augment"};
+    auto plan            = review::Decide(remembered, {{10, Restore}}, history, {});
+    Check(remembered.at(10).recoverable && !review::Decide(remembered, {}, history, {}) && plan
+              && plan->restore == Choices{{10, 2}},
+          "verified memory works without a manual copy or diagnostics and requires a decision");
+    history.at(10).confirmed_client = "B";
+    Check(!review::Decide(remembered, {{10, Restore}}, history, {}), "stale confirmation cannot restore");
+    doc["tracked"]["10"]["confirmed"] = 1;
+    doc["offers"]["10"]["backup"]     = 2;
+    Check(!review::Assess(doc, {}, {}).at(10).recoverable,
+          "an older backup cannot override a different confirmed amount");
+  }
   auto original                   = now;
   auto match                      = now;
   match["tracked"]["10"]["saved"] = 2;
@@ -2607,7 +2686,7 @@ static void ClaimRecovery()
   auto excluded           = history;
   excluded.at(10).removed = excluded.at(10).review_required = true;
   excluded.at(10).acknowledged                              = shown.signature;
-  Check(!AllowsRestore(excluded, 10) && ConfirmEdits(excluded, {}, {{10, 2}}, {{10, 2}}, {{10, 2}}, {})
+  Check(!AllowsRestore(excluded, 10) && ConfirmEdits(excluded, {}, {{10, 2}}, {{10, 2}}, {{10, 2}}, {}, "A")
             && !excluded.at(10).removed && excluded.at(10).acknowledged.empty(),
         "manual re-selection retires the remembered removal");
   items[30]    = items.at(10);
@@ -3114,6 +3193,7 @@ int main()
   BulkSelectionCopy();
   RefineryPulls();
   BulkSelectionHistory();
+  ClaimMemory();
   ClaimFilters();
   ClaimRecovery();
   ClaimEconomy();

@@ -28,6 +28,7 @@ struct Item {
   std::string signature;
   Delta       delta;
   bool        selected{}, off{};
+  std::string confirmed_client;
 };
 using Items = std::map<int64_t, Item>;
 enum class Decision { Restore, LeaveOff };
@@ -71,7 +72,10 @@ inline std::optional<Plan> Decide(const Items& items, const Draft& choices, cons
       return {};
     if (decision == Decision::LeaveOff)
       out.leave.insert(id);
-    else if (item->second.recoverable)
+    else if (item->second.recoverable
+             && (item->second.confirmed_client.empty()
+                 || (h->second.Remembered(item->second.confirmed_client) && h->second.confirmed == item->second.quantity
+                     && !h->second.review_required)))
       out.restore.emplace(id, item->second.quantity);
     else
       return {};
@@ -408,7 +412,12 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     if (item.selected || item.off)
       item.terms = current;
     if (item.missing) {
-      const bool proven = (verified == q || row->value("backup", 0u) == q);
+      // Use only the current in-memory capture for the confirmation record.
+      // Old diagnostics must not turn a conflicting observation into intent.
+      const bool confirmed = t.value("confirmed", 0u) == q;
+      if (confirmed)
+        item.confirmed_client = doc.at("client").get<std::string>();
+      const bool proven = t.contains("confirmed") ? confirmed : (verified == q || row->value("backup", 0u) == q);
       item.recoverable  = proven && row->at("bulk_eligible") == true && price.is_array()
                           && row->value("availability", "") != "Quantity unavailable"
                           && row->value("availability", "") != "Loading";

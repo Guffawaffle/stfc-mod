@@ -21,6 +21,19 @@ struct Record {
   Change   change{};
   std::string acknowledged;
   bool        review_required{};
+  // Only a verified native confirmation or a reviewed restoration sets these.
+  // A passive store refresh can update last, but must never change this pair.
+  uint32_t    confirmed{};
+  std::string confirmed_client;
+
+  bool Remembered(std::string_view client) const
+  { return confirmed && !removed && confirmed_client == client; }
+  void ForgetChoice()
+  {
+    confirmed = 0;
+    confirmed_client.clear();
+    removed = true;
+  }
   bool     operator==(const Record&) const = default;
 };
 using History                 = std::map<int64_t, Record>;
@@ -49,13 +62,19 @@ inline std::string NameKey(std::string text)
   return text;
 }
 
-// Diagnostic names may survive a client update. Only the client-bound snapshot
-// can be used for restoration. Never read quantities for a write from this file.
+// Labels can span client updates. Confirmed choices are individually client-bound
+// so a new confirmation cannot silently qualify an older, still missing choice.
 inline std::string HistoryHeader(const Scope& s)
 { return "STFC-BULK-HISTORY-1\n" + s.owner + "\n" + s.key + "\n"; }
 
 inline bool ValidNotice(std::string_view value)
 { return value.size() == 16 && value.find_first_not_of("0123456789abcdef") == value.npos; }
+
+inline bool ValidClient(std::string_view value)
+{
+  return !value.empty() && value.size() <= 80
+         && value.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-+") == value.npos;
+}
 
 inline std::string EncodeHistory(const Scope& scope, const History& rows, auto checksum)
 {
@@ -75,6 +94,11 @@ inline std::string EncodeHistory(const Scope& scope, const History& rows, auto c
       if (!ValidNotice(r.acknowledged))
         return {};
       out += r.acknowledged;
+    }
+    if (r.confirmed || !r.confirmed_client.empty()) {
+      if (!r.confirmed || r.removed || !ValidClient(r.confirmed_client))
+        return {};
+      out += '@' + std::to_string(r.confirmed) + ':' + r.confirmed_client;
     }
     out += '\t' + r.label.category + '\t' + r.label.name + '\n';
   }
@@ -106,6 +130,15 @@ inline std::optional<History> DecodeHistory(const Scope& scope, std::string_view
     if (rows.size() >= MaxChoices || !Number(take(':'), id) || !Number(take('\t'), r.last))
       return {};
     auto flags = take('\t');
+    if (auto mark = flags.find('@'); mark != flags.npos) {
+      auto choice = flags.substr(mark + 1);
+      auto colon  = choice.find(':');
+      if (colon == choice.npos || !Number(choice.substr(0, colon), r.confirmed)
+          || !ValidClient(choice.substr(colon + 1)))
+        return {};
+      r.confirmed_client = choice.substr(colon + 1);
+      flags              = flags.substr(0, mark);
+    }
     if (flags.size() > 3) {
       auto extra = flags.substr(3);
       if (extra.starts_with('?')) {
@@ -123,6 +156,8 @@ inline std::optional<History> DecodeHistory(const Scope& scope, std::string_view
       return {};
     r.present = flags[0] == '1';
     r.removed = flags[1] == '1';
+    if (r.removed && r.confirmed)
+      return {};
     r.change  = Change(flags[2] - '0');
     if (bytes.find('\n') == bytes.npos || bytes.find('\t') >= bytes.find('\n'))
       return {};
@@ -192,7 +227,7 @@ inline void Compare(History& rows, const Choices& live, const Choices& before, C
     if ((seen && r.last != current->second) || removed.contains(id))
       r.acknowledged.clear();
     if (source == Change::Confirmed && removed.contains(id) && !seen) {
-      r.removed = true;
+      r.ForgetChoice();
       r.change  = Change::Removed;
     } else if (seen && source == Change::Confirmed && (!before.contains(id) || before.at(id) != current->second)) {
       r.removed = false;
@@ -224,10 +259,10 @@ inline bool NeedsReview(const History& history, const Choices& live)
 // The native editor can confirm while the initial load flag is false. Do not
 // interpret a pending ID disappearing during the save as a deliberate edit.
 inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& edited, const Choices& live,
-                         const Choices& saved, const Ids& removed)
+                         const Choices& saved, const Ids& removed, std::string_view client)
 {
   Remember(rows, before);
-  bool verified = true;
+  bool verified = live == saved && ValidClient(client);
   for (auto id : removed) {
     auto it = rows.find(id);
     if (live.contains(id) || saved.contains(id) || it == rows.end()) {
@@ -239,7 +274,7 @@ inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& ed
     it->second.present = false;
     it->second.review_required = false;
     it->second.acknowledged.clear();
-    it->second.removed = true;
+    it->second.ForgetChoice();
     it->second.change  = Change::Removed;
   }
   for (auto [id, q] : edited) {
@@ -251,16 +286,52 @@ inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& ed
       verified = false;
       continue;
     }
-    auto& row = rows[id];
-    row.review_required = false;
-    if (row.removed || row.last != q)
-      row.acknowledged.clear();
-    row.present = true;
-    row.removed = false;
-    row.last    = q;
-    row.change  = Change::Confirmed;
   }
-  return verified;
+  if (!verified)
+    return false;
+
+  // The game can resolve additions only inside Confirm. It can also drop
+  // unresolved saved IDs in that very same write. Preserve the previous saved
+  // quantity for those IDs, never infer an explicit removal from absence.
+  for (auto [id, q] : before) {
+    auto& r = rows.at(id);
+    if (live.contains(id) || r.removed)
+      continue;
+    r.present = false;
+    r.change  = Change::Missing;
+    if (!r.confirmed && !r.review_required) {
+      r.last = r.confirmed = q;
+      r.confirmed_client   = client;
+    }
+  }
+  for (auto [id, q] : live) {
+    auto& r = rows[id];
+    if (r.removed && before.contains(id) && before.at(id) == q)
+      continue; // A previously removed pick returned before this edit.
+    if (r.last != q || r.removed)
+      r.acknowledged.clear();
+    r.present = true;
+    r.removed = r.review_required = false;
+    r.last = r.confirmed = q;
+    r.confirmed_client   = client;
+    r.change             = Change::Confirmed;
+  }
+  return true;
+}
+
+struct MemoryCounts {
+  size_t total{}, missing{};
+};
+inline MemoryCounts CountMemory(const History& rows, const Choices& live, std::string_view client)
+{
+  MemoryCounts counts;
+  for (auto& [id, r] : rows)
+    if (r.Remembered(client)) {
+      ++counts.total;
+      if (!live.contains(id))
+        ++counts.missing;
+    }
+  return counts;
 }
 
 struct OfferFacts {
@@ -358,8 +429,8 @@ inline Comparison Inspect(const History& history, const Catalog& catalog, const 
       reason(offer->reason);
     if (detail.empty() && !selected && old && !excluded)
       reason("Offer present, cause unknown");
-    if (!selected && !excluded && saved == backup.end() && old)
-      reason("No backup");
+    if (!selected && !excluded && old && old->confirmed)
+      reason("Remembered x" + std::to_string(old->confirmed));
     const auto  original_length = detail.size();
     const auto& name            = old && !old->label.name.empty() ? old->label.name : label.name;
     if (!name.empty()) {
