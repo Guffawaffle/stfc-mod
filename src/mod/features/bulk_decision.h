@@ -1,0 +1,109 @@
+#pragma once
+#include "features/bulk_review.h"
+
+namespace bulk_copy::review
+{
+enum class Pick { Once, Always, Leave, Automatic };
+
+// A pending selection has an exact saved quantity but no live entry. Only
+// tolerate this difference when the game independently identifies every one.
+inline std::optional<Choices> Pending(const Choices& live, const Choices& saved, auto check)
+{
+  if (live.size() > saved.size() || saved.size() > MaxChoices)
+    return {};
+  for (auto [id, q] : live)
+    if (!saved.contains(id) || saved.at(id) != q)
+      return {};
+  Choices waiting;
+  for (auto [id, q] : saved) {
+    if (live.contains(id))
+      continue;
+    if (!check(id, q))
+      return {};
+    waiting.emplace(id, q);
+  }
+  return waiting;
+}
+
+inline std::string Approval(const Json& terms, uint32_t quantity, auto checksum)
+{
+  if (!CompatibleTerms(terms, terms, quantity))
+    return {};
+  return checksum(Json::array({quantity, Quote(terms, quantity), terms.at("requires"), terms.at("rewards")}).dump());
+}
+inline bool Approved(const Record& row, const Item& item, std::string_view client, auto checksum)
+{
+  if (!item.Individual() || !ValidNotice(row.automatic) || !row.Remembered(client) || row.review_required
+      || row.confirmed != item.quantity || row.label != item.label || row.last != item.quantity)
+    return false;
+  if (row.automatic == Approval(item.terms, item.quantity, checksum))
+    return true;
+  return item.replacement && row.automatic == Approval(item.prior_terms, item.quantity, checksum)
+         && CompatibleTerms(item.prior_terms, item.terms, item.quantity);
+}
+
+struct Edit {
+  Choices live, saved;
+  History history;
+};
+inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scope, const History& history,
+                                  const Choices& live, const Choices& saved, auto checksum)
+{
+  const auto from = item.id, to = Tile(item);
+  const auto q = item.quantity;
+  if (!scope.Valid() || !item.Individual() || !q || from <= 0 || to <= 0 || !history.contains(from)
+      || live.contains(from) || live.contains(to) || saved.contains(to)
+      || (saved.contains(from) && saved.at(from) != q))
+    return {};
+  const auto& old = history.at(from);
+  if (old.removed || old.last != q || old.label != item.label || (old.confirmed && old.confirmed != q))
+    return {};
+  if (item.replacement) {
+    if (from == to || (!saved.contains(from) && !old.Remembered(scope.client))
+        || !CompatibleTerms(item.prior_terms, item.terms, q))
+      return {};
+    if (auto it = history.find(to); it != history.end()
+                                    && (it->second.removed || it->second.confirmed || it->second.review_required
+                                        || it->second.present || it->second.label != item.label))
+      return {};
+  } else if (from != to || !item.recoverable || !item.missing
+             || (!item.confirmed_client.empty()
+                 && (item.confirmed_client != scope.client || !old.Remembered(scope.client) || old.review_required))
+             || (old.present && !old.Remembered(scope.client)))
+    return {};
+  if (pick == Pick::Automatic && !Approved(old, item, scope.client, checksum))
+    return {};
+  Edit plan{live, saved, history};
+  if (from != to || pick == Pick::Leave) {
+    auto& prior = plan.history.at(from);
+    prior.ForgetChoice();
+    prior.present = prior.review_required = false;
+    prior.acknowledged.clear();
+    prior.change = Change::Removed;
+    plan.saved.erase(from);
+  }
+  if (pick != Pick::Leave) {
+    if (plan.saved.size() >= MaxChoices || !Quote(item.terms, q).is_array())
+      return {};
+    plan.live.emplace(to, q);
+    plan.saved.emplace(to, q);
+    auto& row = plan.history[to];
+    row.label = item.label;
+    row.last = row.confirmed = q;
+    row.confirmed_client     = scope.client;
+    row.removed = row.review_required = false;
+    row.present                       = true;
+    row.change                        = Change::Restored;
+    row.acknowledged                  = ValidNotice(item.signature) ? item.signature : std::string{};
+    row.automatic.clear();
+    if (pick == Pick::Always || pick == Pick::Automatic) {
+      row.automatic = Approval(item.terms, q, checksum);
+      if (!ValidNotice(row.automatic))
+        return {};
+    }
+  }
+  if (EncodeHistory(scope, plan.history, checksum).empty())
+    return {};
+  return plan;
+}
+} // namespace bulk_copy::review

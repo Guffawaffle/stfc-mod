@@ -26,10 +26,13 @@ struct Record {
   uint32_t    confirmed{};
   std::string confirmed_client;
 
+  // Approved price, reward and requirement fingerprint for this confirmed quantity.
+  std::string automatic;
   bool Remembered(std::string_view client) const
   { return confirmed && !removed && confirmed_client == client; }
   void ForgetChoice()
   {
+    automatic.clear();
     confirmed = 0;
     confirmed_client.clear();
     removed = true;
@@ -95,6 +98,11 @@ inline std::string EncodeHistory(const Scope& scope, const History& rows, auto c
         return {};
       out += r.acknowledged;
     }
+    if (!r.automatic.empty()) {
+      if (r.review_required || !ValidNotice(r.automatic) || !r.confirmed || r.last != r.confirmed)
+        return {};
+      out += '!' + r.automatic;
+    }
     if (r.confirmed || !r.confirmed_client.empty()) {
       if (!r.confirmed || r.removed || !ValidClient(r.confirmed_client))
         return {};
@@ -139,6 +147,13 @@ inline std::optional<History> DecodeHistory(const Scope& scope, std::string_view
       r.confirmed_client = choice.substr(colon + 1);
       flags              = flags.substr(0, mark);
     }
+    if (auto mark = flags.find('!'); mark != flags.npos) {
+      auto code = flags.substr(mark + 1);
+      if (!ValidNotice(code) || !r.confirmed || r.confirmed != r.last)
+        return {};
+      r.automatic = code;
+      flags       = flags.substr(0, mark);
+    }
     if (flags.size() > 3) {
       auto extra = flags.substr(3);
       if (extra.starts_with('?')) {
@@ -156,6 +171,8 @@ inline std::optional<History> DecodeHistory(const Scope& scope, std::string_view
       return {};
     r.present = flags[0] == '1';
     r.removed = flags[1] == '1';
+    if (r.review_required && !r.automatic.empty())
+      return {};
     if (r.removed && r.confirmed)
       return {};
     r.change  = Change(flags[2] - '0');
@@ -224,8 +241,10 @@ inline void Compare(History& rows, const Choices& live, const Choices& before, C
   for (auto& [id, r] : rows) {
     auto current = live.find(id);
     bool seen    = current != live.end();
-    if ((seen && r.last != current->second) || removed.contains(id))
+    if ((seen && r.last != current->second) || removed.contains(id)) {
       r.acknowledged.clear();
+      r.automatic.clear();
+    }
     if (source == Change::Confirmed && removed.contains(id) && !seen) {
       r.ForgetChoice();
       r.change  = Change::Removed;
@@ -266,8 +285,10 @@ inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& ed
   for (auto id : removed) {
     auto it = rows.find(id);
     if (live.contains(id) || saved.contains(id) || it == rows.end()) {
-      if (it != rows.end())
+      if (it != rows.end()) {
+        it->second.automatic.clear();
         it->second.review_required = true;
+      }
       verified = false;
       continue;
     }
@@ -281,8 +302,10 @@ inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& ed
     if (removed.contains(id) || (before.contains(id) && before.at(id) == q))
       continue;
     if (!live.contains(id) || live.at(id) != q || !saved.contains(id) || saved.at(id) != q) {
-      if (auto prior = rows.find(id); prior != rows.end())
+      if (auto prior = rows.find(id); prior != rows.end()) {
+        prior->second.automatic.clear();
         prior->second.review_required = true;
+      }
       verified = false;
       continue;
     }
@@ -308,8 +331,10 @@ inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& ed
     auto& r = rows[id];
     if (r.removed && before.contains(id) && before.at(id) == q)
       continue; // A previously removed pick returned before this edit.
-    if (r.last != q || r.removed)
+    if (r.last != q || r.removed || r.confirmed_client != client || r.review_required) {
       r.acknowledged.clear();
+      r.automatic.clear();
+    }
     r.present = true;
     r.removed = r.review_required = false;
     r.last = r.confirmed = q;

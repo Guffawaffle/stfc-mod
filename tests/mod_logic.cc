@@ -1,6 +1,7 @@
 // Settings parsing and shortcut matching, run against production code with Unity input replaced by a fake.
 #include "config.h"
 #include "features/bookmark_privacy.h"
+#include "features/bulk_decision.h"
 #include "features/bulk_history.h"
 #include "features/bulk_trace.h"
 #include "features/bulk_view.h"
@@ -16,11 +17,11 @@
 #include "features/refinery_pulls.h"
 #include "features/ship_shortcut_hint.h"
 #include "features/store_input.h"
-#include "game/native_datetime.h"
 #include "features/system_buffs.h"
 #include "features/system_timer_schedule.h"
 #include "features/toast_text.h"
 #include "game/app.h"
+#include "game/native_datetime.h"
 #include "hook_activity.h"
 #include "reload.h"
 #include "shortcuts.h"
@@ -2598,6 +2599,80 @@ static void ClaimRecovery()
     Check(flags.categories.at("augment") == 2 && flags.categories.at("refining materials") == 1
               && flags.offers.at(20).saved == 0 && flags.count == 3,
           "ambiguous tile goes to store review");
+  }
+  {
+    using enum review::Pick;
+    auto checksum = [](std::string_view bytes) { return fmt::format("{:016x}", std::hash<std::string_view>{}(bytes)); };
+    const Scope scope{"main", "A", std::string(Refinery)};
+    auto        sample = match;
+    for (auto key : {"10", "20"}) {
+      auto& terms                  = sample["offers"][key]["details"];
+      terms["requires"]            = Json::array();
+      terms["rewards"]["showcase"] = Json::array();
+      terms["rewards"]["static"] =
+          Json::array({Json{{"id", "42"}, {"quantity", key == std::string("10") ? 10 : 14}, {"type", "resource"}}});
+    }
+    auto result = review::Assess(sample, {}, {});
+    Check(result.contains(10) && result.at(10).replacement, "matched replacement preserves price and improves yields");
+    auto          item = result.at(10);
+    History       h;
+    const Choices live{{30, 3}}, saved{{10, 2}, {30, 3}, {40, 1}};
+    Remember(h, saved);
+    h.at(10).label   = item.label;
+    h.at(10).present = true;
+    auto pending =
+        review::Pending(live, saved, [](auto id, auto q) { return (id == 10 && q == 2) || (id == 40 && q == 1); });
+    Check(pending && *pending == Choices{{10, 2}, {40, 1}}
+              && !review::Pending(live, saved, [](auto id, auto) { return id == 10; })
+              && !review::Pending({{30, 4}}, saved, [](auto, auto) { return true; }),
+          "every saved difference requires native pending evidence");
+    auto once   = review::Select(item, Once, scope, h, live, saved, checksum);
+    auto always = review::Select(item, Always, scope, h, live, saved, checksum);
+    auto leave  = review::Select(item, Leave, scope, h, live, saved, checksum);
+    Check(once && always && leave && once->live == Choices{{20, 2}, {30, 3}}
+              && once->saved == Choices{{20, 2}, {30, 3}, {40, 1}} && once->history.at(10).removed
+              && once->history.at(20).automatic.empty() && leave->history.at(10).removed && leave->live == live
+              && leave->saved == Choices{{30, 3}, {40, 1}} && !leave->history.contains(20),
+          "restore and leave affect only the selected pair and preserve other unresolved choices");
+    Check(!review::Select(item, Automatic, scope, h, live, saved, checksum)
+              && !review::Select(item, Once, scope, leave->history, live, saved, checksum),
+          "a replacement requires permission and respects a deliberate removal");
+    auto encoded  = EncodeHistory(scope, always->history, checksum);
+    auto recalled = DecodeHistory(scope, encoded, checksum);
+    Check(recalled == always->history && !DecodeHistory({"other", "A", std::string(Refinery)}, encoded, checksum)
+              && !DecodeHistory({"main", "A", std::string(Factions)}, encoded, checksum),
+          "always restore stays in the account and store");
+    auto lost    = item;
+    lost.id      = 20;
+    lost.missing = lost.recoverable = true;
+    lost.possible_offer             = 0;
+    lost.replacement                = false;
+    auto& record                    = recalled->at(20);
+    // On the first closed-drawer capture, disk still records the previous presence.
+    Check(record.present && review::Select(lost, Automatic, scope, *recalled, live, leave->saved, checksum).has_value(),
+          "the first verified disappearance can recover before a manual review opens");
+    record.present = false;
+    Check(review::Approved(record, lost, "A", checksum) && !review::Approved(record, lost, "B", checksum)
+              && review::Select(lost, Automatic, scope, *recalled, live, leave->saved, checksum).has_value(),
+          "always restores the exact confirmed selection after reload");
+    auto changed                                      = lost;
+    changed.terms["prices"][0]["cost"][0]["amount64"] = 2500;
+    Check(!review::Approved(record, changed, "A", checksum), "a higher price requires a new decision");
+    changed                                           = lost;
+    changed.terms["rewards"]["static"][0]["quantity"] = 7;
+    Check(!review::Approved(record, changed, "A", checksum), "lower rewards need a new decision");
+    auto shifted                                      = item;
+    shifted.id                                        = 20;
+    shifted.possible_offer                            = 50;
+    shifted.prior_terms                               = lost.terms;
+    shifted.terms["rewards"]["static"][0]["quantity"] = 16;
+    Check(review::Approved(record, shifted, "A", checksum),
+          "another proven improvement can follow a remembered choice");
+    shifted.terms["rewards"]["static"][0]["id"] = "13";
+    Check(!review::Approved(record, shifted, "A", checksum), "a different reward is not an improvement");
+    ConfirmEdits(*recalled, always->live, live, live, live, {20}, "A");
+    Check(record.automatic.empty() && record.removed && !review::Approved(record, lost, "A", checksum),
+          "manual deselection cancels automatic recovery");
   }
   auto legacy_match = match, returning = original;
   legacy_match["offers"]["20"]["details"]["rewards"]["static"][0] = nullptr;

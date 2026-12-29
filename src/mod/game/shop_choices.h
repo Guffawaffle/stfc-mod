@@ -15,7 +15,7 @@ struct Category {
 using Strings = il2cpp::List<Il2CppString*>;
 struct Container : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BulkSelectionContainer">;
-  const char* WaitReason()
+  const char* WaitReason(bool* waiting = nullptr)
   {
     const auto dirty = TryCall<"HasChanges", bool>();
     if (!dirty)
@@ -30,6 +30,8 @@ struct Container : il2cpp::Object {
     auto count = pending.value->TryCall<"get_Count", int32_t>();
     if (!count)
       return "Cannot count pending bundles.";
+    if (waiting)
+      *waiting = count.value > 0;
     return count.value ? "Some saved bundles are still pending." : nullptr;
   }
   bool Ready()
@@ -76,13 +78,18 @@ inline std::string CategoryName(Category category)
 }
 
 // Only use the list for this visible shop. Rows can be hidden or reordered.
-inline SelectableList* SidebarList(unity::GameObject* root, bool factions)
+inline SelectableList* SidebarList(unity::GameObject* root, Context* context, bool factions)
 {
   if (!factions) {
-    auto* panel = root->GetComponentInChildren<CategorySidebar>();
+    // The selection header and the left rail can belong to different canvases.
+    auto* panel = ScreenManager::RegisteredController<CategorySidebar, Context>(context);
+    if (!panel)
+      panel = root->GetComponentInChildren<CategorySidebar>();
     return unity::Alive(panel) ? panel->Field<"_categoryList", SelectableList*>() : nullptr;
   }
-  auto* panel = root->GetComponentInChildren<FactionSidebar>();
+  auto* panel = ScreenManager::RegisteredController<FactionSidebar, Context>(context);
+  if (!panel)
+    panel = root->GetComponentInChildren<FactionSidebar>();
   auto* owner = unity::Alive(panel) ? panel->Field<"_factionsTabController", TabBarViewController*>() : nullptr;
   return unity::Alive(owner) ? owner->tabBar() : nullptr;
 }

@@ -26,6 +26,7 @@ struct Report {
   review::Items                  remembered;
   std::string                    error;
   bool                           save_only{};
+  bool                           can_choose{};
 };
 
 enum class Action {
@@ -53,6 +54,9 @@ enum class Action {
   Keep,
   Remove,
   Later,
+  Once,
+  Always,
+  Leave,
   ApplyReview,
   TabChanged
 };
@@ -283,11 +287,32 @@ class Menu : public DropdownMenu
 
   // Keep the same dropdown canvas and shortcut ownership. Only the visible
   // page owns buttons. No in-game setting is touched by these choices.
+  bool ChoiceRow(unity::RectTransform* rect, const review::Item& item)
+  {
+    const auto target = report_.title == "Faction claims" ? "Bulk Claim" : "Bulk Refine";
+    auto       status = fmt::format("Missing from {}  ·  ×{}", target, item.quantity);
+    auto       detail = item.replacement       ? (item.delta.rewards_changed ? "Replacement · Same cost, higher rewards"
+                                                                             : "Replacement · Same cost and rewards")
+                        : item.warning.empty() ? "Restore your saved quantity"
+                                               : item.warning;
+    bool       allow  = report_.can_choose && draft_.empty();
+    if (!allow)
+      detail = draft_.empty() ? "Finish editing or refresh the store to continue." : "Finish your other choices first.";
+    return rect && Text(rect, item.label.name, 12, 2, 630, 31, 21, Align::Left)
+           && Text(rect, status, 12, 32, 630, 29, 19, Align::Left, kDialogWarningColor)
+           && Text(rect, detail, 12, 61, 630, 28, 18, Align::Left, kDialogTextColor)
+           && Add(rect, Action::Once, fmt::format("Restore ×{}", item.quantity), 12, 96, 186, allow, item.id)
+           && Add(rect, Action::Always, "Always Restore", 206, 96, 226,
+                  allow && review::CompatibleTerms(item.terms, item.terms, item.quantity), item.id)
+           && Add(rect, Action::Leave, "Leave off", 440, 96, 202, allow, item.id);
+  }
   bool DrawReview(unity::RectTransform* parent, float left, float height, Action action)
   {
     auto&           items       = comparing_ ? comparisons_ : report_.review_items;
-    auto            lost        = std::ranges::count_if(items, [](auto& pair) { return pair.second.missing; });
-    const bool      showSummary = (lost || !report_.can_review) && height >= panel_top_ + 88 + 148 + 74 + 8;
+    const bool      choices = !comparing_ && !items.empty()
+                              && std::ranges::all_of(items, [](const auto& pair) { return pair.second.Individual(); });
+    auto            lost = choices ? 0 : std::ranges::count_if(items, [](auto& pair) { return pair.second.missing; });
+    const bool      showSummary = (choices || lost || !report_.can_review) && height >= panel_top_ + 88 + 148 + 74 + 8;
     const float     top = showSummary ? 88 : 50, step = size_t(lost) == items.size() ? 132 : 148;
     const float     footer   = lost ? 74 : 48;
     const size_t    capacity = size_t(std::clamp((height - panel_top_ - top - footer - 8) / step, 1.f, 4.f));
@@ -309,11 +334,13 @@ class Menu : public DropdownMenu
       heading              = NameKey(category) == filter_.tab.category ? filter_.tab.title : CategoryTitle(category);
     }
     const auto title = fmt::format("{}  ·  {}", heading,
-                                   !report_.can_review ? "Preview only"
-                                   : comparing_        ? "Compare"
-                                                       : "Review");
+                                   choices               ? "Missing selections"
+                                   : !report_.can_review ? "Preview only"
+                                   : comparing_          ? "Compare"
+                                                         : "Review");
     const auto summary =
-        !report_.can_review ? "Some choices are still loading. You can compare offers now."
+        choices               ? "Always Restore adds it back next time. Nothing is claimed."
+        : !report_.can_review ? "Some choices are still loading. You can compare offers now."
         : !draft_.empty()
             ? fmt::format("{} selected now  ·  {} after review", report_.selected_count, report_.selected_count + count)
         : report_.waiting_for_offer
@@ -333,6 +360,12 @@ class Menu : public DropdownMenu
       const float      y    = top + float(i - first) * step;
       il2cpp::GcHandle part;
       auto*            rect    = Part(panel, part, "ReviewChoice", 10, y, width - 20, step - 5, {.085f, .17f, .22f, 1});
+      if (choices || (!comparing_ && item.replacement)) {
+        if (!ChoiceRow(rect, item))
+          return false;
+        part.Get<unity::GameObject>()->SetActive(true);
+        continue;
+      }
       if (!item.missing) {
         if (!rect || !ComparisonRow(rect, item))
           return false;
@@ -438,11 +471,13 @@ public:
     if (Exists())
       opener_.Get<unity::Toggle>()->SetIsOn(true);
   }
-  void Alert(size_t count)
+  std::string alert_category_;
+  void        Alert(size_t count, std::string category = {})
   {
-    if (alerts_ == count)
+    if (alerts_ == count && category == alert_category_)
       return;
     alerts_ = 0;
+    alert_category_ = std::move(category);
     Destroy(alert_);
     if (!count || !Exists())
       return;
@@ -451,7 +486,10 @@ public:
       return;
     auto  w    = parent->rect().width - 4;
     auto* mark = Part(parent, alert_, "ReviewNotice", 2, 2, w, 40, {.18f, .15f, .10f, 1});
-    if (!mark || !Text(mark, fmt::format("REVIEW {}", count), 0, 0, w, 40, 21, Align::Center, {1, .71f, .24f, 1}))
+    auto  caption = fmt::format("REVIEW {}", count);
+    if (!alert_category_.empty() && alert_category_.size() <= 10 && w >= 200)
+      caption = fmt::format("{}  ·  {}", alert_category_, caption);
+    if (!mark || !Text(mark, caption, 0, 0, w, 40, caption.size() > 10 ? 17 : 21, Align::Center, {1, .71f, .24f, 1}))
       return Destroy(alert_);
     alerts_ = count;
     alert_.Get<unity::GameObject>()->SetActive(!receipt_);
@@ -540,6 +578,10 @@ public:
             return Action::Close;
           remember_[id] = checked.value;
         }
+        if (reviewing_ && (c.action == Action::Once || c.action == Action::Always || c.action == Action::Leave)) {
+          notice_id_ = c.id;
+          review_error_.clear();
+        }
         if (reviewing_ && (c.action == Action::Keep || c.action == Action::Remove || c.action == Action::Later))
           notice_id_ = c.id;
         if (c.id && reviewing_ && (c.action == Action::RestoreChoice || c.action == Action::LeaveChoice)) {
@@ -589,7 +631,7 @@ public:
       // The opener's count and its contents agree even during a partial read.
       auto& rows = report_.review_items;
       for (auto it = rows.begin(); it != rows.end();) {
-        if (review::Indicators::Show(it->second, report_.can_review))
+        if (review::Indicators::Show(it->second, report_.can_choose))
           ++it;
         else
           deferred_.insert(rows.extract(it++));
@@ -612,6 +654,14 @@ public:
     auto result = report_.review_items;
     result.insert(deferred_.begin(), deferred_.end());
     return result;
+  }
+  const review::Item* Choice() const
+  {
+    auto it = report_.review_items.find(notice_id_);
+    return reviewing_ && !comparing_ && report_.can_choose && draft_.empty() && it != report_.review_items.end()
+                   && it->second.Individual()
+               ? &it->second
+               : nullptr;
   }
   const review::Item* Notice() const
   {

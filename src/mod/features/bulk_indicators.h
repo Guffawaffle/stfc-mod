@@ -22,6 +22,7 @@ class OfferIndicators : protected DropdownControls
   std::vector<il2cpp::GcHandle> tabs_;
   review::Indicators            index_;
   bool                          editing_{};
+  std::string                   tab_status_;
 
   static unity::RectTransform* Overlay(unity::Transform* parent, il2cpp::GcHandle& handle)
   {
@@ -102,6 +103,7 @@ public:
   void Clear()
   {
     index_ = {};
+    tab_status_.clear();
     ClearTabs();
     for (auto& card : cards_)
       Destroy(card.root);
@@ -146,6 +148,7 @@ public:
     if (!parent || !card.widget || !Decorate(card, parent, found->second.caption))
       return Destroy(card.root);
     cards_.push_back(std::move(card));
+    spdlog::debug("[BulkSelections] Bound marked offer, visible={}", cards_.size());
   }
 
   void Tabs(unity::GameObject* host, shop_choices::Context* context, bool factions)
@@ -155,37 +158,82 @@ public:
     ClearTabs();
     if (!Active() || !context || !unity::Alive(host))
       return;
-    auto* list = SidebarList(host, factions);
-    if (!unity::Alive(list))
-      return;
-    auto* rows  = list->Get<"Instances", il2cpp::List<il2cpp::Object*>*>();
-    int   count = rows ? rows->Count() : 0;
+    auto* list   = SidebarList(host, context, factions);
+    auto* rows   = unity::Alive(list) ? list->Get<"Instances", il2cpp::List<il2cpp::Object*>*>() : nullptr;
+    auto  count  = rows ? rows->Get<"Count", int32_t>() : 0;
+    auto  report = [&](int identified, int fallback) {
+      auto status = fmt::format("{} sidebar={} rows={} identified={} labels={} tab_marks={}/{}",
+                                factions ? "Factions" : "Refinery", unity::Alive(list), count, identified, fallback,
+                                tabs_.size(), index_.categories.size());
+      if (status != tab_status_)
+        spdlog::info("[BulkSelections] {}", tab_status_ = std::move(status));
+    };
     if (count < 1 || count > 512)
-      return;
-    auto* faction_rows = factions ? FactionTabs(context, list, count) : nullptr;
+      return report(0, 0);
+    auto*                                    faction_rows = factions ? FactionTabs(context, list, count) : nullptr;
+    auto                                     selected     = list->TryCall<"get_SelectedIndex", int32_t()>();
+    int                                      identified{}, fallback{};
+    std::map<std::string, unity::Transform*> targets;
+    // Some skins bind the row receiver to a button context. Prefer the
+    // managed category property on the boxed struct, then the active tab.
     for (int i = 0; i < count; ++i) {
-      auto* row       = il2cpp::At(rows, i);
+      auto  entry     = rows->TryCall<"get_Item", il2cpp::Object*(int32_t)>(i);
+      auto* row       = entry ? entry.value : nullptr;
       auto* component = row ? row->As<unity::Component>() : nullptr;
       auto* obj       = unity::Alive(component) ? component->gameObject() : nullptr;
-      auto* element   = obj ? obj->GetComponent<CategoryRow>() : nullptr;
-      auto* data      = unity::Alive(element) ? element->Get<"Context", il2cpp::Object*>() : nullptr;
-      if (!data || !obj)
+      if (!obj)
         continue;
+      auto* element = row->As<CategoryRow>();
+      if (!element)
+        element = obj->GetComponent<CategoryRow>();
+      auto*       data = unity::Alive(element) ? element->Get<"Context", il2cpp::Object*>() : nullptr;
       std::string key;
       if (factions) {
-        auto* faction = data->As<FactionRowData>();
-        if (!faction && faction_rows && list->DataItem(i) == data)
+        auto* faction = data ? data->As<FactionRowData>() : nullptr;
+        if (!faction && faction_rows && data && list->DataItem(i) == data)
           faction = il2cpp::At(faction_rows, i);
+        if (!faction && selected && selected.value == i)
+          faction = context->Get<"SelectedFactionData", FactionRowData*>();
         auto id = faction ? faction->Get<"ID", int64_t>() : 0;
         if (id > 0)
           key = CategoryKey("factions", id);
-      } else if (auto* group = data->As<BoxedGroup>(); group && BoxedGroup::Class::HasField<"_category", Category>()) {
-        key = NameKey(CategoryKey(CategoryName(group->Field<"_category", Category>()), 0));
+      } else {
+        auto* group = data ? data->As<BoxedGroup>() : nullptr;
+        auto  value = group ? group->TryCall<"get_Category", Category()>() : il2cpp::CallResult<Category>{};
+        if (!value && selected && selected.value == i)
+          value = context->TryCall<"get_ShopCategory", Category()>();
+        if (value)
+          key = NameKey(CategoryKey(Clean(CategoryName(value.value)), 0));
+        if (!key.starts_with("refining "))
+          key.clear();
       }
-      auto found = index_.categories.find(key);
-      if (found != index_.categories.end() && component->transform())
-        Tab(component->transform(), found->second);
+      if (!key.empty())
+        ++identified;
+      else if (!factions) {
+        // Display-only fallback for localized/custom button contexts. Reject
+        // duplicates and never infer a selection target from visible text.
+        for (auto* text : il2cpp::Items(obj->GetComponentsInChildren<unity::TMP_Text>(false))) {
+          auto value = text->TryCall<"get_text", Il2CppString*()>();
+          if (!value || !value.value)
+            continue;
+          auto label = NameKey(Clean(il2cpp::ToUtf8(value.value)));
+          for (const auto& [category, _] : index_.categories)
+            if (!label.empty() && NameKey(CategoryTitle(category)) == label)
+              key = category;
+        }
+        if (!key.empty())
+          ++fallback;
+      }
+      if (index_.categories.contains(key)) {
+        auto [it, unique] = targets.emplace(key, component->transform());
+        if (!unique)
+          it->second = nullptr;
+      }
     }
+    for (auto& [key, anchor] : targets)
+      if (anchor)
+        Tab(anchor, index_.categories.at(key));
+    report(identified, fallback);
   }
 
   void Set(review::Indicators index, CanvasController* canvas, shop_choices::Context* context, il2cpp::Object* font,

@@ -18,7 +18,7 @@ struct Delta {
   bool rewards_changed{};
 };
 
-// UI drafts own plain data. Suggestions about another ID never become selection targets.
+// Review rows own plain data. Only an individually verified replacement can change IDs.
 struct Item {
   int64_t     id{};
   Label       label;
@@ -30,8 +30,12 @@ struct Item {
   Delta       delta;
   bool        selected{}, off{};
   std::string confirmed_client;
-  // Presentation only. A possible match must never become a restore target.
+  // Namesakes stay out of the batch and snapshot restoration paths.
   int64_t possible_offer{};
+  bool    replacement{};
+  Json    prior_terms;
+  bool    Individual() const
+  { return replacement || (missing && recoverable && !possible_offer); }
 };
 using Items = std::map<int64_t, Item>;
 inline int64_t Tile(const Item& item)
@@ -49,6 +53,8 @@ inline bool FocusOffer(Items& items, Items& other, int64_t saved, int64_t offer)
 
 inline std::string_view TileCaption(const Item& item)
 {
+  if (item.replacement)
+    return "Review replacement";
   if (item.missing)
     return "Missing choice";
   return item.delta.rewards_changed ? "Rewards changed" : "Price changed";
@@ -374,6 +380,31 @@ inline bool CompleteTerms(const Json& row)
          && terms.contains("rewards") && terms.at("rewards").is_object() && CompleteValue(terms.at("rewards"));
 }
 
+// Price identity and non-fixed rewards must match exactly. Require the same
+// fixed reward identities in the same order and no smaller quantity.
+inline bool CompatibleTerms(const Json& before, const Json& now, uint32_t q)
+{
+  auto price = Quote(before, q);
+  if (!price.is_array() || !CompleteValue(price) || price != Quote(now, q) || !before.contains("requires")
+      || !before.at("requires").is_array() || !CompleteValue(before.at("requires")) || !now.contains("requires")
+      || before.at("requires") != now.at("requires") || !before.contains("rewards") || !now.contains("rewards"))
+    return false;
+  auto a = before.at("rewards"), b = now.at("rewards");
+  if (!a.is_object() || !b.is_object() || !CompleteValue(a) || !CompleteValue(b) || !a.contains("static")
+      || !b.contains("static") || !a["static"].is_array() || a["static"].empty() || !b["static"].is_array()
+      || a["static"].size() != b["static"].size())
+    return false;
+  for (size_t i = 0; i < a["static"].size(); ++i) {
+    auto& x = a["static"][i];
+    auto& y = b["static"][i];
+    if (!x.is_object() || !y.is_object() || !x["type"].is_string() || !x["id"].is_string() || x["type"] == ""
+        || x["id"] == "" || !x["quantity"].is_number_integer() || !y["quantity"].is_number_integer()
+        || x["quantity"] <= 0 || y["quantity"] < x["quantity"])
+      return false;
+    x["quantity"] = y["quantity"];
+  }
+  return a == b;
+}
 inline const Json* Alternative(const Json& doc, const std::string& id, const Json& current, const Json& loaded)
 {
   auto* lost = Entry(doc, "offers", id);
@@ -447,7 +478,7 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     if (!row || !row->contains("details"))
       continue;
     if (row->value("absent", false)) {
-      // Warn about the possible replacement, but never put it in the recovery plan.
+      // The observed transition is evidence for a single decision, never a batch restore.
       if (off || !row->contains("possible_id") || !row->at("possible_id").is_string()
           || row->at("client") != doc.at("client"))
         continue;
@@ -461,7 +492,24 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
       Item notice{id, {row->value("name", ""), row->value("category", "")}, q};
       if (!Number(altKey, notice.possible_offer) || notice.possible_offer <= 0 || notice.possible_offer == id)
         continue;
-      notice.warning = Warning(row->at("details"), candidate->at("details"), q, false);
+      const auto& past  = row->at("details");
+      const auto& now   = candidate->at("details");
+      notice.warning    = Warning(past, now, q, false);
+      const auto* other = Entry(doc, "tracked", altKey);
+      if (!live && (!saved || saved == q) && (saved == q || t.value("confirmed", 0u) == q)
+          && !doc.at("loaded").contains(key) && !candidate->value("absent", false) && !candidate->value("saved", 0u)
+          && (!other
+              || (!other->value("removed", false) && !other->value("saved", 0u) && !other->value("live", 0u)
+                  && !other->value("confirmed", 0u)))
+          && candidate->contains("bulk_eligible") && candidate->at("bulk_eligible") == true && CompleteTerms(*candidate)
+          && CompleteTerms(*row) && candidate->value("availability", "") != "Quantity unavailable"
+          && !notice.label.category.empty() && !notice.label.name.empty() && CompatibleTerms(past, now, q)) {
+        notice.replacement = true;
+        notice.terms       = now;
+        notice.prior_terms = past;
+        if (notice.warning.empty())
+          notice.warning = "Same price and rewards";
+      }
       if (notice.warning.empty())
         continue;
       notice.price  = "Possible match  ·  " + Price(Quote(candidate->at("details"), q), q);
@@ -520,13 +568,22 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
       item.recoverable  = proven && row->at("bulk_eligible") == true && price.is_array()
                           && row->value("availability", "") != "Quantity unavailable"
                           && row->value("availability", "") != "Loading";
-      if (item.recoverable)
+      if (item.recoverable) {
         item.terms = current;
-      else
+        if (row->contains("previous_details"))
+          item.prior_terms = row->at("previous_details");
+      } else
         item.reason = proven ? "Check availability and quantity in store" : "No verified save on this client";
     }
     results.emplace(id, std::move(item));
   }
+  // Competing saved IDs must never adopt the same replacement.
+  std::map<int64_t, size_t> targets;
+  for (const auto& [id, i] : results)
+    ++targets[Tile(i)];
+  for (auto& [id, i] : results)
+    if (i.replacement && targets[Tile(i)] != 1)
+      i.replacement = false;
   return results;
 }
 } // namespace bulk_copy::review
