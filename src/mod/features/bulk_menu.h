@@ -339,7 +339,7 @@ class Menu : public DropdownMenu
                                    : comparing_          ? "Compare"
                                                          : "Review");
     const auto summary =
-        choices               ? "Always Restore adds it back next time. Nothing is claimed."
+        choices               ? "Always Restore adds it now and if lost again. Nothing is claimed."
         : !report_.can_review ? "Some choices are still loading. You can compare offers now."
         : !draft_.empty()
             ? fmt::format("{} selected now  ·  {} after review", report_.selected_count, report_.selected_count + count)

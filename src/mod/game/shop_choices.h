@@ -15,6 +15,38 @@ struct Category {
 using Strings = il2cpp::List<Il2CppString*>;
 struct Container : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BulkSelectionContainer">;
+  // The context quantity accessor follows the *visible* faction and reads
+  // committed values outside edit mode. Check the offer's own bucket instead.
+  bool StagedAddition(Bundle* bundle, bool faction, int64_t id, uint32_t quantity)
+  {
+    int64_t key{};
+    if (faction) {
+      auto owner = bundle->TryCall<"get_FactionsID", int64_t()>();
+      if (!owner || owner.value <= 0)
+        return false;
+      key = owner.value;
+    } else {
+      auto name = bundle->TryCall<"get_Category", Il2CppString*()>();
+      if (!name || !name.value)
+        return false;
+      auto index = Category::Class::TryCall<"KeyToEnum", int32_t(Il2CppString*)>(name.value);
+      if (!index || index.value <= 0)
+        return false;
+      key = index.value;
+    }
+    auto selected = TryCall<"GetOrAddBulkSelectionBundlesForKey", il2cpp::Object*(int64_t)>(key);
+    auto staged   = TryCall<"GetOrAddVolatileBulkSelectionBundlesForKey", il2cpp::Object*(int64_t)>(key);
+    if (!selected || !selected.value || !staged || !staged.value || staged.value == selected.value)
+      return false;
+    auto     before = selected.value->TryCall<"get_Count", int32_t()>();
+    auto     after  = staged.value->TryCall<"get_Count", int32_t()>();
+    uint32_t value{};
+    auto     prior = selected.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, value);
+    auto     added = staged.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, value);
+    return before && after && before.value >= 0 && after.value > 0 && after.value - 1 == before.value && prior
+           && !prior.value && added && added.value && value == quantity;
+  }
+
   const char* WaitReason(bool* waiting = nullptr)
   {
     const auto dirty = TryCall<"HasChanges", bool>();
@@ -67,6 +99,30 @@ struct CategoryRow : unity::Behaviour {
 struct BoxedGroup : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BundleGroupConfig">;
 };
+// ShopCategoryViewController binds each display element from the filtered
+// IList. Its indexer boxes BundleGroupConfig even for a List<BundleGroupConfig>.
+// Calling the typed get_Item as an object would use the wrong return ABI.
+struct SidebarData : il2cpp::Object {
+  using Class = il2cpp::Class<"mscorlib", "System.Collections", "IList">;
+  il2cpp::CallResult<Category> Group(int32_t index)
+  {
+    auto  entry = TryCall<"get_Item", il2cpp::Object*(int32_t)>(index);
+    auto* group = entry && entry.value ? entry.value->As<BoxedGroup>() : nullptr;
+    return group ? group->TryCall<"get_Category", Category()>() : il2cpp::CallResult<Category>{};
+  }
+};
+inline SidebarData* RefineryTabs(Context* context, SelectableList* list, int count, int index)
+{
+  if (index < 0 || index >= count)
+    return nullptr;
+  auto* data  = list->Get<"Data", il2cpp::Object*>();
+  auto* items = data ? data->As<SidebarData>() : nullptr;
+  if (!items || data->Get<"Count", int32_t>() != count)
+    return nullptr;
+  auto current  = context->TryCall<"get_ShopCategory", Category()>();
+  auto selected = items->Group(index);
+  return current && selected && selected.value.value == current.value.value ? items : nullptr;
+}
 struct FactionRowData : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "FactionsData">;
 };

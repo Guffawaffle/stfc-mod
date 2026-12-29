@@ -46,6 +46,24 @@ struct Edit {
   Choices live, saved;
   History history;
 };
+// GetBulkSelectionStringList serializes the committed selection until
+// ApplyChanges. Build the exact supplement for that list, including the
+// verified addition and all unrelated pending choices, without duplicating IDs.
+inline std::optional<Choices> Supplement(const Choices& committed, const Choices& saved, const Edit& plan, int64_t from,
+                                         int64_t to, uint32_t quantity, bool add)
+{
+  auto live     = committed;
+  auto expected = saved;
+  expected.erase(from);
+  if (add && (!live.emplace(to, quantity).second || !expected.emplace(to, quantity).second))
+    return {};
+  if (live != plan.live || expected != plan.saved)
+    return {};
+  return Pending(committed, expected, [&](int64_t id, uint32_t q) {
+    return (add && id == to && q == quantity) || (saved.contains(id) && saved.at(id) == q);
+  });
+}
+
 inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scope, const History& history,
                                   const Choices& live, const Choices& saved, auto checksum)
 {

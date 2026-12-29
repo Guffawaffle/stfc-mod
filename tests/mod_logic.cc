@@ -2634,6 +2634,19 @@ static void ClaimRecovery()
               && once->history.at(20).automatic.empty() && leave->history.at(10).removed && leave->live == live
               && leave->saved == Choices{{30, 3}, {40, 1}} && !leave->history.contains(20),
           "restore and leave affect only the selected pair and preserve other unresolved choices");
+    // The store serializer still reports 30:3 while the volatile edit adds 20:2.
+    const Choices additions{{20, 2}, {40, 1}};
+    Check(review::Supplement(live, saved, *once, 10, 20, 2, true) == additions
+              && review::Supplement(live, saved, *always, 10, 20, 2, true) == additions
+              && review::Supplement(live, saved, *leave, 10, 20, 2, false) == Choices{{40, 1}},
+          "a committed-only serializer needs the staged offer and every unrelated pending entry");
+    Check(!review::Supplement(once->live, saved, *once, 10, 20, 2, true)
+              && !review::Supplement(live, saved, *once, 10, 20, 1, true)
+              && !review::Supplement(live, saved, *once, 10, 25, 2, true)
+              && !review::Supplement(live, saved, *once, 40, 20, 2, true)
+              && !review::Supplement(live, {{10, 2}, {30, 3}}, *once, 10, 20, 2, true)
+              && !review::Supplement({{30, 4}}, saved, *once, 10, 20, 2, true),
+          "no duplicates, unexpected store edits, quantity substitutions or missing pending choices");
     Check(!review::Select(item, Automatic, scope, h, live, saved, checksum)
               && !review::Select(item, Once, scope, leave->history, live, saved, checksum),
           "a replacement requires permission and respects a deliberate removal");

@@ -161,10 +161,13 @@ public:
     auto* list   = SidebarList(host, context, factions);
     auto* rows   = unity::Alive(list) ? list->Get<"Instances", il2cpp::List<il2cpp::Object*>*>() : nullptr;
     auto  count  = rows ? rows->Get<"Count", int32_t>() : 0;
-    auto  report = [&](int identified, int fallback) {
-      auto status = fmt::format("{} sidebar={} rows={} identified={} labels={} tab_marks={}/{}",
-                                factions ? "Factions" : "Refinery", unity::Alive(list), count, identified, fallback,
-                                tabs_.size(), index_.categories.size());
+    int         groups{};
+    std::string receiver, binding;
+    auto        report = [&](int identified, int fallback) {
+      auto status =
+          fmt::format("{} sidebar={} rows={} identified={} labels={} tab_marks={}/{} model={} receiver={} context={}",
+                      factions ? "Factions" : "Refinery", unity::Alive(list), count, identified, fallback, tabs_.size(),
+                      index_.categories.size(), groups, receiver, binding);
       if (status != tab_status_)
         spdlog::info("[BulkSelections] {}", tab_status_ = std::move(status));
     };
@@ -172,6 +175,7 @@ public:
       return report(0, 0);
     auto*                                    faction_rows = factions ? FactionTabs(context, list, count) : nullptr;
     auto                                     selected     = list->TryCall<"get_SelectedIndex", int32_t()>();
+    auto* categories = !factions && selected ? RefineryTabs(context, list, count, selected.value) : nullptr;
     int                                      identified{}, fallback{};
     std::map<std::string, unity::Transform*> targets;
     // Some skins bind the row receiver to a button context. Prefer the
@@ -186,7 +190,13 @@ public:
       auto* element = row->As<CategoryRow>();
       if (!element)
         element = obj->GetComponent<CategoryRow>();
-      auto*       data = unity::Alive(element) ? element->Get<"Context", il2cpp::Object*>() : nullptr;
+      if (!element)
+        element = obj->GetComponentInChildren<CategoryRow>();
+      auto* data = unity::Alive(element) ? element->Get<"Context", il2cpp::Object*>() : nullptr;
+      if (receiver.empty()) {
+        receiver = il2cpp::ClassName(row->klass);
+        binding  = data ? il2cpp::ClassName(data->klass) : "none";
+      }
       std::string key;
       if (factions) {
         auto* faction = data ? data->As<FactionRowData>() : nullptr;
@@ -200,6 +210,11 @@ public:
       } else {
         auto* group = data ? data->As<BoxedGroup>() : nullptr;
         auto  value = group ? group->TryCall<"get_Category", Category()>() : il2cpp::CallResult<Category>{};
+        if (!value && categories) {
+          value = categories->Group(i);
+          if (value)
+            ++groups;
+        }
         if (!value && selected && selected.value == i)
           value = context->TryCall<"get_ShopCategory", Category()>();
         if (value)

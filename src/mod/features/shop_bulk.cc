@@ -1391,8 +1391,10 @@ namespace
   // While native bulk preferences contain unresolved offers, use the game's
   // filtered serializer and keep each other pending entry in this store.
   // A normal global save serializes only the resolved part of the selection.
-  bool CommitPending(const State& state, Container* container, const review::Item& item, const review::Edit& plan)
+  bool CommitPending(const State& state, Container* container, const review::Item& item, const review::Edit& plan,
+                     const Choices& supplement, const char*& step)
   {
+    step          = "pending bindings";
     auto* prefs   = Preferences::Existing();
     auto  key     = state.shop->TryCall<"GetPersistentPrefsKey", Il2CppString*(SectionID)>(state.section);
     auto  pending = container->TryCall<"get_PendingBundleQuantityDictionary", il2cpp::Object*()>();
@@ -1406,19 +1408,11 @@ namespace
       return false;
     auto temp = container->TryCall<"GetBulkSelectionStringList", Strings*(il2cpp::Object*)>(filter);
     auto root = il2cpp::GcHandle::Strong(temp ? temp.value : nullptr);
-    if (!root || ReadList(temp.value, "Staged", nullptr) != plan.live)
+    step      = "committed snapshot";
+    if (!root || ReadList(temp.value, "Committed", nullptr) != state.live
+        || !VerifyPending(container, state.live, state.persisted))
       return false;
-    for (auto [id, q] : plan.saved) {
-      if (plan.live.contains(id))
-        continue;
-      auto* text = il2cpp::NewString(fmt::format("{}:{}", id, q));
-      if (!text || !temp.value->TryCall<"Add", void(Il2CppString*)>(text))
-        return false;
-    }
-    if (ReadList(temp.value, "Merged", nullptr) != plan.saved || CurrentScope(state.scope.key) != state.scope
-        || CurrentContext(Header()) != state.context || state.shop != Manager::Existing()
-        || prefs != Preferences::Existing())
-      return false;
+    step        = "preference snapshot";
     auto before = prefs->TryCall<"GetStringList", Strings*(Il2CppString*, bool)>(key.value, false);
     if (!before || !before.value || before.value == temp.value
         || ReadList(before.value, "Saved", nullptr) != state.persisted)
@@ -1426,6 +1420,18 @@ namespace
     auto preserve = il2cpp::GcHandle::Strong(before.value);
     if (!preserve)
       return false;
+    step = "append selection";
+    for (auto [id, q] : supplement) {
+      auto* text = il2cpp::NewString(fmt::format("{}:{}", id, q));
+      if (!text || !temp.value->TryCall<"Add", void(Il2CppString*)>(text))
+        return false;
+    }
+    step = "merged snapshot";
+    if (ReadList(temp.value, "Merged", nullptr) != plan.saved || CurrentScope(state.scope.key) != state.scope
+        || CurrentContext(Header()) != state.context || state.shop != Manager::Existing()
+        || prefs != Preferences::Existing())
+      return false;
+    step        = "retire pending";
     bool retire = state.persisted.contains(item.id);
     if (retire) {
       auto removed = pending.value->TryCall<"Remove", bool(int64_t)>(item.id);
@@ -1435,20 +1441,26 @@ namespace
     auto write = [&](Strings* list) {
       return prefs->TryCall<"SetStringList", void(Il2CppString*, Strings*, bool)>(key.value, list, true).succeeded;
     };
+    step       = "preference write";
     bool saved = write(temp.value);
     if (saved) {
+      step       = "preference readback";
       auto check = prefs->TryCall<"GetStringList", Strings*(Il2CppString*, bool)>(key.value, false);
       saved      = check && check.value && ReadList(check.value, "Saved", nullptr) == plan.saved;
     }
-    if (saved && (plan.live == state.live || container->TryCall<"ApplyChanges", void()>()))
-      return true;
-    if (retire)
-      pending.value->TryCall<"set_Item", void(int64_t, uint32_t)>(item.id, item.quantity);
-    write(before.value);
+    if (saved) {
+      step = "apply selection";
+      if (plan.live == state.live || container->TryCall<"ApplyChanges", void()>())
+        return true;
+    }
+    bool restored = !retire || pending.value->TryCall<"set_Item", void(int64_t, uint32_t)>(item.id, item.quantity);
+    if (!write(before.value) || !restored)
+      spdlog::error("[BulkSelections] {} could not roll back pending selection", state.scope.key);
     return false;
   }
 
-  bool ApplyChoice(State state, review::Item item, review::Pick pick, const History& history)
+  bool ApplyChoice(State state, review::Item item, review::Pick pick, const History& history,
+                   std::string* feedback = nullptr)
   {
     const auto to        = review::Tile(item);
     const auto path      = HistoryPath(state.scope);
@@ -1471,31 +1483,55 @@ namespace
       return false;
     bool add    = pick != review::Pick::Leave;
     bool change = plan->saved != state.persisted;
+    const char* action = !add                           ? "leave off"
+                         : automatic                    ? "auto restore"
+                         : pick == review::Pick::Always ? "always restore"
+                                                        : "restore";
     if (change) {
       if (!Context::Class::Method<void()>("ClearBundleSelectionChanges")
           || !Context::Class::Method<void(Bundle*, uint32_t)>("SetBundleQuantityForBulkSelection")
           || !Manager::Class::Method<void(bool)>("SaveBulkSelectionCollection"))
         return false;
+      if (feedback)
+        *feedback = "Couldn’t update this selection. Nothing was saved.";
       bool committed = false;
+      const char* step      = "stage quantity";
+      auto        commit    = [&]() {
+        if (add
+            && !state.context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle,
+                                                                                                     item.quantity))
+          return false;
+        // Client 283 keeps the edit in VolatileBundleQuantityDictionary.
+        // Its serializer still returns the previous selection at this point.
+        step = "staged quantity";
+        if (add && !container->StagedAddition(bundle, state.scope.key == Factions, to, item.quantity))
+          return false;
+        step = "staged snapshot";
+        Ids  removed;
+        auto staged = Observe(true, &removed);
+        if (!staged || staged->scope != state.scope || staged->context != state.context || staged->shop != state.shop
+            || staged->section != state.section || staged->live != state.live || staged->persisted != state.persisted
+            || !removed.empty() || ReadHistory(state.scope) != history)
+          return false;
+        step            = "selection delta";
+        auto supplement = review::Supplement(staged->live, staged->persisted, *plan, item.id, to, item.quantity, add);
+        if (!supplement)
+          return false;
+        if (feedback)
+          *feedback = "Save unverified. Check your bulk selections before retrying.";
+        step = "store save";
+        return state.settled ? state.shop->TryCall<"SaveBulkSelectionCollection", void(bool)>(true).succeeded
+                             : CommitPending(state, container, item, *plan, *supplement, step);
+      };
       try {
-        if (!add
-            || state.context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle,
-                                                                                                    item.quantity)) {
-          Ids  removed;
-          auto staged = Observe(true, &removed);
-          if (staged && staged->scope == state.scope && staged->context == state.context && staged->shop == state.shop
-              && staged->section == state.section && staged->live == plan->live && staged->persisted == state.persisted
-              && removed.empty() && ReadHistory(state.scope) == history)
-            committed = state.settled ? state.shop->TryCall<"SaveBulkSelectionCollection", void(bool)>(true).succeeded
-                                      : CommitPending(state, container, item, *plan);
-        }
+        committed = commit();
       } catch (...) {
       }
       if (!committed) {
         if (add && CurrentContext(Header()) == state.context)
           state.context->TryCall<"ClearBundleSelectionChanges", void()>();
-        spdlog::warn("[BulkSelections] {} decision aborted before verification, pending={}", state.scope.key,
-                     !state.settled);
+        spdlog::warn("[BulkSelections] {} {} stopped at {} pending={} from={} to={} quantity={}", state.scope.key,
+                     action, step, !state.settled, item.id, to, item.quantity);
         return false;
       }
       if (auto* header = Header(); CurrentContext(header) == state.context)
@@ -1506,19 +1542,21 @@ namespace
           || state.context != after->context || state.section != after->section || state.shop != after->shop
           || after->live != plan->live || after->persisted != plan->saved) {
         unavailable_history.insert(path);
-        spdlog::warn("[BulkSelections] {} decision readback failed: {}", state.scope.key, why);
+        spdlog::warn("[BulkSelections] {} {} readback failed: {} live={}/{} saved={}/{}", state.scope.key, action, why,
+                     after ? after->live.size() : 0, plan->live.size(), after ? after->persisted.size() : 0,
+                     plan->saved.size());
         return false;
       }
     }
     if (!WriteHistory(state.scope, history, plan->history, true)) {
+      if (feedback)
+        *feedback = change ? "Selection updated. Couldn’t remember it on this PC."
+                           : "Couldn’t remember this choice on this PC.";
+      spdlog::warn("[BulkSelections] {} {} history write failed", state.scope.key, action);
       unavailable_history.insert(path);
       return false;
     }
-    spdlog::info("[BulkSelections] {} {} verified quantity={} replacement={} pending_kept={}", state.scope.key,
-                 !add                           ? "leave off"
-                 : automatic                    ? "auto restore"
-                 : pick == review::Pick::Always ? "always restore"
-                                                : "restore",
+    spdlog::info("[BulkSelections] {} {} verified quantity={} replacement={} pending_kept={}", state.scope.key, action,
                  item.quantity, item.replacement, plan->saved.size() - plan->live.size());
     ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
     ribbon.menu.Saved(!add ? "Left off"
@@ -1701,12 +1739,13 @@ namespace
       std::string why;
       auto        state   = Observe(true, nullptr, nullptr, &why);
       auto        history = state ? ReadHistory(state->scope) : std::nullopt;
-      if (item && state && state == ribbon.shown && history && ApplyChoice(*state, *item, pick, *history)) {
+      std::string feedback = "Store changed. Reopen Claim List to review this offer.";
+      if (item && state && state == ribbon.shown && history && ApplyChoice(*state, *item, pick, *history, &feedback)) {
         MarkOffers({}, false);
         ribbon.capture.reset();
         return Close();
       }
-      ribbon.menu.Error("Couldn’t verify this choice. Reopen the store to check it.");
+      ribbon.menu.Error(std::move(feedback));
     } else if (action == Action::Keep || action == Action::Later) {
       if (action == Action::Later || KeepNotice()) {
         const bool direct = ribbon.menu.Single();
