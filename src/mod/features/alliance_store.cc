@@ -588,6 +588,7 @@ void ShopListScrollerViewController_RegenerateSortedBundles_Hook(auto original, 
 
 void BundleDataWidget_OnAboutToReleaseContext_Hook(auto original, BundleDataWidget* self)
 {
+  BulkOfferBinding(self, false);
   ForgetShopResearchCard(self);
   auto* tooltip = store_game::Members().bundle_tooltip.Read(self);
   if (auto entry = OwnedTooltip(tooltip))
@@ -597,6 +598,7 @@ void BundleDataWidget_OnAboutToReleaseContext_Hook(auto original, BundleDataWidg
 
 void QueueStoreCard(BundleDataWidget* self)
 {
+  BulkOfferBinding(self, true);
   // Native OnDidBindContext sets this AFTER SetupTooltip. Never use the
   // RefreshBundle argument or a pre-bind owner as current-card identity.
   auto* owner = store_game::Members().bundle_owner.Read(self);

@@ -15,6 +15,7 @@ struct Line {
 struct Delta {
   Line cost, reward;
   bool alternate{};
+  bool rewards_changed{};
 };
 
 // UI drafts own plain data. Suggestions about another ID never become selection targets.
@@ -29,8 +30,67 @@ struct Item {
   Delta       delta;
   bool        selected{}, off{};
   std::string confirmed_client;
+  // Presentation only. A possible match must never become a restore target.
+  int64_t possible_offer{};
 };
 using Items = std::map<int64_t, Item>;
+inline int64_t Tile(const Item& item)
+{ return item.possible_offer ? item.possible_offer : item.id; }
+
+inline bool FocusOffer(Items& items, Items& other, int64_t saved, int64_t offer)
+{
+  auto it = items.find(saved);
+  if (!other.empty() || it == items.end() || it->second.id != saved || Tile(it->second) != offer)
+    return false;
+  other.swap(items);
+  items.insert(other.extract(saved));
+  return true;
+}
+
+inline std::string_view TileCaption(const Item& item)
+{
+  if (item.missing)
+    return "Missing choice";
+  return item.delta.rewards_changed ? "Rewards changed" : "Price changed";
+}
+
+// Store-wide, independent of the diagnostic drawer's search and category.
+// In preview a concrete price/reward comparison is still worth looking at.
+// An unresolved selection by itself is never a call to action.
+struct Indicators {
+  struct Marker {
+    int64_t          saved{};
+    std::string      category;
+    std::string_view caption;
+    bool             operator==(const Marker&) const = default;
+  };
+  std::map<int64_t, Marker>     offers;
+  std::map<std::string, size_t> categories;
+  size_t                        count{};
+  bool                          operator==(const Indicators&) const = default;
+
+  static bool Show(const Item& item, bool settled)
+  { return item.missing ? settled && item.recoverable : !item.warning.empty(); }
+
+  static Indicators From(const Items& items, bool settled)
+  {
+    Indicators result;
+    for (const auto& [id, item] : items) {
+      if (!Show(item, settled))
+        continue;
+      auto category = NameKey(item.label.category);
+      if (category.empty() || item.id != id || Tile(item) <= 0)
+        continue;
+      ++result.categories[category];
+      ++result.count;
+      // More than one old ID can point to one new tile. Never pick one arbitrarily.
+      auto [it, unique] = result.offers.try_emplace(Tile(item), Marker{id, category, TileCaption(item)});
+      if (!unique)
+        it->second = {0, category, "Review changes"};
+    }
+    return result;
+  }
+};
 enum class Decision { Restore, LeaveOff };
 using Draft = std::map<int64_t, Decision>;
 
@@ -47,7 +107,7 @@ inline Draft VisibleRestores(const std::vector<const Item*>& rows, size_t first,
     return {};
   for (auto i = first; i < end; ++i) {
     auto& item = *rows[i];
-    if (!item.missing || !item.recoverable)
+    if (!item.missing || !item.recoverable || item.possible_offer)
       return {};
     choices.emplace(item.id, Decision::Restore);
   }
@@ -66,9 +126,9 @@ inline std::optional<Plan> Decide(const Items& items, const Draft& choices, cons
   for (auto [id, decision] : choices) {
     auto item = items.find(id);
     auto h    = history.find(id);
-    if (item == items.end() || item->second.id != id || !item->second.missing || live.contains(id) || h == history.end()
-        || h->second.removed || h->second.present || !h->second.last || h->second.last != item->second.quantity
-        || h->second.label != item->second.label)
+    if (item == items.end() || item->second.id != id || item->second.possible_offer || !item->second.missing
+        || live.contains(id) || h == history.end() || h->second.removed || h->second.present || !h->second.last
+        || h->second.last != item->second.quantity || h->second.label != item->second.label)
       return {};
     if (decision == Decision::LeaveOff)
       out.leave.insert(id);
@@ -186,6 +246,38 @@ inline std::string Amount(int64_t n)
   return text;
 }
 
+// Summarize fixed lines only when their identities still agree. Never
+// count an extra type, a reroll or a duplicate as a quantity increase.
+inline std::string FixedChanges(const Json& past, const Json& now, bool& worse)
+{
+  if (!past.contains("static") || !now.contains("static"))
+    return {};
+  auto& a = past.at("static");
+  auto& b = now.at("static");
+  if (!a.is_array() || !b.is_array() || a.size() != b.size())
+    return {};
+  size_t up{}, down{};
+  for (size_t i = 0; i < a.size(); ++i) {
+    auto x = a[i], y = b[i];
+    if (!x.is_object() || !y.is_object() || !x.contains("id") || !x.contains("type") || !x.contains("quantity")
+        || !y.contains("quantity") || !x["quantity"].is_number_integer() || !y["quantity"].is_number_integer())
+      return {};
+    up += y["quantity"] > x["quantity"];
+    down += y["quantity"] < x["quantity"];
+    x.erase("quantity");
+    y.erase("quantity");
+    if (x != y)
+      return {};
+  }
+  if (up && !down)
+    return fmt::format("{} higher", up);
+  if (down && !up) {
+    worse = true;
+    return fmt::format("{} lower", down);
+  }
+  return {};
+}
+
 // Only compare numbers in the same units. Unknown and unlisted aren't zero.
 inline Delta CompareTerms(const Json& past, const Json& now, uint32_t q, bool alternate)
 {
@@ -211,10 +303,15 @@ inline Delta CompareTerms(const Json& past, const Json& now, uint32_t q, bool al
       && now.at("rewards").is_object()) {
     const auto& old     = past.at("rewards");
     const auto& current = now.at("rewards");
+    d.rewards_changed   = old != current;
     auto        x = Charts(old), y = Charts(current);
     if (x && y && x != y)
       d.reward = {"Planetary Charts", Amount(*x), Amount(*y), 242008317, *y < *x};
-    else {
+    else if (auto summary = FixedChanges(old, current, d.reward.worse); !summary.empty()) {
+      d.reward.label    = "Fixed rewards";
+      d.reward.previous = fmt::format("{} items", old.at("static").size());
+      d.reward.current  = std::move(summary);
+    } else {
       d.reward.current = old == current ? "Same" : "Changed";
       d.reward.worse   = old != current;
     }
@@ -362,6 +459,8 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
           || candidate->at("standing") != row->at("standing"))
         continue;
       Item notice{id, {row->value("name", ""), row->value("category", "")}, q};
+      if (!Number(altKey, notice.possible_offer) || notice.possible_offer <= 0 || notice.possible_offer == id)
+        continue;
       notice.warning = Warning(row->at("details"), candidate->at("details"), q, false);
       if (notice.warning.empty())
         continue;

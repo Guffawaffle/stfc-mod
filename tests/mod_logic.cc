@@ -2539,6 +2539,10 @@ static void ClaimRecovery()
     auto doc                          = now;
     doc["tracked"]["10"]["confirmed"] = 2;
     auto    remembered                = review::Assess(doc, {}, {});
+    auto    flags                     = review::Indicators::From(remembered, true);
+    Check(flags.count == 1 && flags.categories.at("augment") == 1 && flags.offers.at(10).caption == "Missing choice"
+              && !review::Indicators::From(remembered, false).count,
+          "only settled, verified missing choices flag a restore");
     History history;
     ConfirmEdits(history, {{10, 2}}, {}, {}, {}, {}, "A");
     history.at(10).label = {"Charts", "Augment"};
@@ -2570,6 +2574,31 @@ static void ClaimRecovery()
         "possible alternate has a warning and no restore action");
   Check(!possible.at(10).selected && !review::Without(possible.at(10), {{10, 2}}),
         "no removal from a namesake comparison");
+  {
+    auto flags = review::Indicators::From(possible, false);
+    Check(flags.count == 1 && flags.offers.at(20).saved == 10 && !flags.offers.contains(10)
+              && flags.offers.at(20).caption == "Rewards changed",
+          "preview points to the actual new tile");
+    auto  choices  = possible;
+    auto& other    = choices[30];
+    other.id       = 30;
+    other.label    = {"Ore", "refining materials"};
+    other.quantity = 2;
+    other.missing = other.recoverable = true;
+    review::Items hidden;
+    Check(!review::FocusOffer(choices, hidden, 10, 21) && choices.size() == 2 && hidden.empty(),
+          "a recycled tile cannot open an unrelated decision");
+    Check(review::FocusOffer(choices, hidden, 10, 20) && choices.size() == 1 && hidden.contains(30)
+              && review::VisibleRestores({&choices.at(10)}, 0, 1).empty(),
+          "opening a comparison never restores a different missing choice");
+    choices.merge(hidden);
+    choices[40]       = choices[10];
+    choices.at(40).id = 40;
+    flags             = review::Indicators::From(choices, true);
+    Check(flags.categories.at("augment") == 2 && flags.categories.at("refining materials") == 1
+              && flags.offers.at(20).saved == 0 && flags.count == 3,
+          "ambiguous tile goes to store review");
+  }
   auto legacy_match = match, returning = original;
   legacy_match["offers"]["20"]["details"]["rewards"]["static"][0] = nullptr;
   auto unchecked = review::Assess(returning, original, legacy_match);
@@ -2746,6 +2775,13 @@ static void ClaimEconomy()
   Check(quote && quote->cost == 815 && !economy::ReadQuote(details, 3), "exact price bracket for chosen pulls");
   auto better                                = details;
   better["rewards"]["static"][0]["quantity"] = 150;
+  auto increased                             = review::CompareTerms(details, better, 1, false);
+  Check(increased.reward.current == "1 higher" && !increased.reward.worse && increased.rewards_changed,
+        "matching fixed rewards can show the direction of the change");
+  auto otherReward                          = better;
+  otherReward["rewards"]["static"][0]["id"] = "other";
+  Check(review::CompareTerms(details, otherReward, 1, false).reward.current == "Changed",
+        "a new reward identity cannot be called an increase");
   better["prices"][1]["cost"][0]["amount64"] = 978;
   auto price                                 = economy::ReadQuote(better, 2);
   Check(price && std::abs(economy::Efficiency(*quote, *price).value_or(0) - 25.) < .001,

@@ -50,6 +50,8 @@ inline std::string CategoryKey(std::string category, int64_t faction)
 
 inline std::string CategoryTitle(std::string category)
 {
+  if (category == "refining nx01 resources")
+    return "NX-01";
   if (category.starts_with("refining "))
     category.erase(0, 9);
   bool start = true;

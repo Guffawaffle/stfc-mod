@@ -52,6 +52,55 @@ struct Context : il2cpp::Object {
   bool Ready()
   { return !WaitReason(); }
 };
+
+struct CategorySidebar : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "ShopCategoryViewController">;
+};
+struct FactionSidebar : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Factions", "FactionsStoreViewController">;
+};
+struct CategoryRow : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "SelectableDisplayElement">;
+};
+struct BoxedGroup : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BundleGroupConfig">;
+};
+struct FactionRowData : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "FactionsData">;
+};
+
+inline std::string CategoryName(Category category)
+{
+  auto name = Category::Class::TryCall<"EnumToKey", Il2CppString*(int32_t)>(category.value);
+  return name && name.value ? il2cpp::ToUtf8(name.value) : std::string{};
+}
+
+// Only use the list for this visible shop. Rows can be hidden or reordered.
+inline SelectableList* SidebarList(unity::GameObject* root, bool factions)
+{
+  if (!factions) {
+    auto* panel = root->GetComponentInChildren<CategorySidebar>();
+    return unity::Alive(panel) ? panel->Field<"_categoryList", SelectableList*>() : nullptr;
+  }
+  auto* panel = root->GetComponentInChildren<FactionSidebar>();
+  auto* owner = unity::Alive(panel) ? panel->Field<"_factionsTabController", TabBarViewController*>() : nullptr;
+  return unity::Alive(owner) ? owner->tabBar() : nullptr;
+}
+
+using FactionRows = il2cpp::List<FactionRowData*>;
+inline FactionRows* FactionTabs(Context* context, SelectableList* list, int count)
+{
+  // A tab can carry a button context instead of FactionsData. Only use the
+  // parallel store list if both its size and the selected identity agree.
+  auto* ext      = context->Get<"Extensions", il2cpp::Object*>();
+  auto* rows     = ext ? ext->Field<"Factions", FactionRows*>() : nullptr;
+  auto  index    = list->TryCall<"get_SelectedIndex", int32_t()>();
+  auto  selected = context->TryCall<"get_SelectedFactionData", FactionRowData*()>();
+  if (!rows || rows->Get<"Count", int32_t>() != count || !index || index.value < 0 || index.value >= count || !selected
+      || !selected.value || il2cpp::At(rows, index.value) != selected.value)
+    return nullptr;
+  return rows;
+}
 struct QuantityWidget : Widget<Bundle> {
   using Class =
       il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop.RefineSelection", "BundleQuantitySelectionWidget">;

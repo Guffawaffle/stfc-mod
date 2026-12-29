@@ -1,3 +1,4 @@
+#include "features/bulk_indicators.h"
 #include "features/bulk_menu.h"
 #include "features/bulk_probe.h"
 #include "features/bulk_receipts.h"
@@ -69,6 +70,9 @@ namespace
     std::optional<Retry::Clock::time_point> first_capture;
     int                                     capture_retries{};
     Menu                                    menu;
+    OfferIndicators                         indicators;
+    OfferIndicators::Pick                   pick;
+    bool                                    direct{};
     Retry                                   retry;
     bool                                    observed{};
     SectionID                               section{};
@@ -326,10 +330,7 @@ namespace
     auto category = context->TryCall<"get_ShopCategory", Category()>();
     if (!category)
       return {};
-    auto name = Category::Class::TryCall<"EnumToKey", Il2CppString*(int32_t)>(category.value.value);
-    if (!name || !name.value)
-      return {};
-    auto key = NameKey(CategoryKey(Clean(il2cpp::ToUtf8(name.value)), 0));
+    auto key = NameKey(CategoryKey(Clean(CategoryName(category.value)), 0));
     if (!key.starts_with("refining "))
       return {};
     return {key, CategoryTitle(key)};
@@ -1164,6 +1165,8 @@ namespace
 
   void Close()
   {
+    ribbon.pick   = {};
+    ribbon.direct = false;
     ribbon.menu.Close();
     ribbon.shown.reset();
     ribbon.retry = {};
@@ -1174,6 +1177,7 @@ namespace
 
   void Release()
   {
+    ribbon.indicators.Clear();
     ribbon.menu.Clear();
     Forget();
   }
@@ -1343,15 +1347,52 @@ namespace
                               });
   }
 
+  void MarkOffers(const review::Items& items, bool settled)
+  {
+    auto marks = review::Indicators::From(items, settled);
+    // A recycled card must never keep its last offer's badge. If the shared
+    // bind/release hooks are unavailable, retain only the tab and store cues.
+    if (!marks.offers.empty() && !std::ranges::any_of(FeatureInstallations(), [](const FeatureInstallation& feature) {
+          return feature.frame_ready && feature.name && std::string_view(feature.name) == kAllianceGamesStore.name;
+        }))
+      marks.offers.clear();
+    ribbon.menu.Alert(marks.count);
+    ribbon.indicators.Set(std::move(marks), ribbon.canvas.Get<CanvasController>(), CurrentContext(Header()),
+                          ribbon.menu.Font(), ribbon.section == SectionID::Shop_MainFactions);
+  }
+
   void UpdateMenu(RefineSelectionHeader* header)
   {
     ribbon.menu.ExpireReceipt();
+    auto* owner = ribbon.canvas.Get<CanvasController>();
+    if (ribbon.indicators.Active()) {
+      auto pick = ribbon.indicators.Clicked(owner);
+      if (pick && !store_prompt::Active() && !ModSessionSuspended() && unity::Alive(owner) && owner->Visible()
+          && Hub::CurrentSection() == ribbon.section) {
+        auto* context = CurrentContext(header);
+        if (context && context->Ready()) {
+          if (ribbon.menu.Open()) {
+            if (!ribbon.menu.IsQuickRestore()) {
+              ribbon.menu.Saved("Finish review first");
+              return;
+            }
+            Close();
+          }
+          ribbon.pick = *pick;
+          ribbon.menu.Expand();
+        }
+      }
+    }
     if (!ribbon.menu.Expanded()) {
       if (auto& work = ribbon.capture; work && !work->alerted && work->result->ready.load(std::memory_order_acquire)) {
         work->alerted = true;
         std::string reason;
         bool current = work->revision == ribbon.revision && Observe(true, nullptr, nullptr, &reason) == work->state;
-        ribbon.menu.Alert(current && !work->result->failed && !work->result->review_items.empty());
+        if (current && !work->result->failed && work->sample->assembled && !work->sample->oversized)
+          MarkOffers(work->result->review_items,
+                     work->state.settled && work->sample->complete && work->sample->previous.has_value());
+        else
+          MarkOffers({}, false);
         if (!current || work->result->failed) {
           ribbon.capture.reset();
           if (!current && ++ribbon.capture_retries <= 3)
@@ -1366,7 +1407,8 @@ namespace
     auto action = ribbon.menu.Open() ? ribbon.menu.Read() : Action::Open;
     if (action == Action::Close || store_prompt::Active() || ModSessionSuspended())
       return Close();
-    auto* owner = ribbon.canvas.Get<CanvasController>();
+    if (action == Action::Open)
+      ribbon.direct = ribbon.menu.HasAlerts();
     if (!unity::Alive(owner) || !owner->Visible() || Hub::CurrentSection() != ribbon.section) {
       spdlog::debug("[BulkSelections] Closing list after store changed");
       return Close();
@@ -1391,7 +1433,6 @@ namespace
       if (work->revision != ribbon.revision || current != work->state || current != ribbon.shown) {
         action = Action::Refresh;
       } else {
-        ribbon.menu.Alert(!ready->failed && !ready->review_items.empty());
         Report report;
         if (work->sample->assembled)
           report = Present(*work);
@@ -1410,10 +1451,17 @@ namespace
         }
         if (!why.empty())
           report.status = "Preview only. " + why + " Checking again.";
+        if (unavailable)
+          MarkOffers({}, false);
+        else
+          MarkOffers(ready->review_items, report.can_review);
         ribbon.menu.Set(std::move(report), work->opening);
         if (!unavailable)
           ribbon.menu.SetFindings(std::move(ready->lines), std::move(ready->review_items),
-                                  std::move(ready->comparisons), std::move(ready->remembered));
+                                  std::move(ready->comparisons), std::move(ready->remembered), ribbon.pick.saved,
+                                  ribbon.pick.offer, ribbon.direct);
+        ribbon.pick   = {};
+        ribbon.direct = false;
         if (action == Action::None)
           action = Action::TabChanged;
       }
@@ -1442,9 +1490,14 @@ namespace
         ribbon.menu.Set({{}, ribbon.retry.reason, "Bulk Claim", false, true});
       }
     } else if (action == Action::Keep || action == Action::Later) {
-      if (action == Action::Later || KeepNotice())
+      if (action == Action::Later || KeepNotice()) {
+        const bool direct = ribbon.menu.Single();
         ribbon.menu.FinishNotice(action == Action::Later);
-      else
+        if (action == Action::Keep)
+          MarkOffers(ribbon.menu.AllNotices(), true);
+        if (direct)
+          return Close();
+      } else
         ribbon.menu.Error("Couldn’t save this choice. Refresh Claim List.");
     } else if (action == Action::Remove) {
       if (OpenRemoval())
@@ -1541,6 +1594,14 @@ namespace
         --ribbon.layout_frames;
         if (!Layout(header) && !ribbon.layout_frames)
           spdlog::warn("[BulkSelections] Could not attach claim list to store canvas");
+        if (ribbon.layout_frames == 2 && ribbon.indicators.Active())
+          ribbon.indicators.Editing(CurrentContext(header));
+        if (!ribbon.layout_frames && ribbon.indicators.Active()) {
+          auto* owner = ribbon.canvas.Get<CanvasController>();
+          if (unity::Alive(owner))
+            ribbon.indicators.Tabs(owner->gameObject(), CurrentContext(header),
+                                   ribbon.section == SectionID::Shop_MainFactions);
+        }
         // Seed selection history once per binding, independent of trace capture.
         if (!ribbon.observed && !ribbon.layout_frames) {
           if (auto state = Observe()) {
@@ -1576,6 +1637,8 @@ namespace
       }
     } catch (...) {
       spdlog::warn("[BulkSelections] Could not update claim list");
+      ribbon.indicators.Clear();
+      ribbon.menu.Alert(0);
       ribbon.capture.reset();
       Close();
     }
@@ -1624,6 +1687,18 @@ namespace
   }
 } // namespace
 } // namespace bulk_copy
+
+void BulkOfferBinding(BundleDataWidget* card, bool bound)
+{
+  auto& ui = bulk_copy::ribbon;
+  if (!ui.indicators.Active())
+    return;
+  try {
+    ui.indicators.Bind(card, bound, ui.canvas.Get<CanvasController>());
+  } catch (...) {
+    ui.indicators.Clear();
+  }
+}
 
 // Called from Settings. Resolve the active profile again on confirmation.
 // Only a single local file is affected, never native game preferences.
