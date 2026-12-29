@@ -128,12 +128,13 @@ namespace
     }
     if (!object)
       return;
-    if (!text || !text->TryCall<"set_raycastTarget">(false)) {
+    auto* value = il2cpp::NewString(Label(*count));
+    if (!text || !value || !text->TryCall<"set_raycastTarget">(false)
+        || !text->TryCall<"set_text", void(Il2CppString*)>(value)) {
       object->SetActive(false);
       unity::Destroy(object);
       return;
     }
-    text->SetText(Label(*count));
     object->SetActive(true);
   }
 
@@ -188,12 +189,16 @@ namespace
   bool InstallRefineryPulls()
   {
     using Class = QuantityWidget::Class;
+    // An inherited method also runs for widgets without the quantity fields.
+    auto entry = [](const il2cpp::Method& method) {
+      return method && method.Info()->klass == Class::Raw() ? il2cpp::CheckedEntry(method) : nullptr;
+    };
     il2cpp::HookSet hooks("RefineryPulls");
-    IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Class::Method<void(uint32_t)>("SetQuantityTextAndButtons")),
+    IL2CPP_STAGE_AT(hooks, entry(Class::Method<void(uint32_t)>("SetQuantityTextAndButtons")),
                     BundleQuantitySelectionWidget_SetQuantityTextAndButtons_Hook);
-    IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Class::Method<void(int32_t)>("OnRefineryDirtyFlagsChanged")),
+    IL2CPP_STAGE_AT(hooks, entry(Class::Method<void(int32_t)>("OnRefineryDirtyFlagsChanged")),
                     BundleQuantitySelectionWidget_OnRefineryDirtyFlagsChanged_Hook);
-    IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Class::Method<void()>("OnAboutToReleaseContext")),
+    IL2CPP_STAGE_AT(hooks, entry(Class::Method<void()>("OnAboutToReleaseContext")),
                     BundleQuantitySelectionWidget_OnAboutToReleaseContext_Hook);
     return hooks.Commit();
   }
