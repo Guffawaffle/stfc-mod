@@ -4,13 +4,15 @@
 // default_chat_width, which open alliance side chat and set its starting width once per login.
 // Chat portrait retention keeps downloaded avatars available when chat rows are reused.
 // Streamer Mode independently masks chat names and alliance tags, including the selected personal protections.
-// [audio] alert_private_message plays a cue for new, unmuted incoming direct messages.
+// [audio] alert_private_message and [ui] notify_private_message independently alert on unmuted incoming messages.
+// [ui] private_message_hide_sender and private_message_hide_message control desktop previews outside Streamer Mode.
 
 #include "config.h"
 #include "features/bookmark_privacy.h"
 #include "features/chat_startup.h"
 #include "features/features.h"
 #include "features/notification_audio.h"
+#include "features/notifications.h"
 #include "features/private_message_audio.h"
 #include "features/streamer_mode.h"
 #include "features/streamer_surface_cover.h"
@@ -41,14 +43,27 @@
 
 namespace
 {
-// --- Private message audio ---
+// --- Private message alerts ---
 
-private_message_audio::Inbox private_message_inbox;
-private_message_audio::Gate  private_message_gate;
+struct PrivateMessageDelivery {
+  private_message_audio::Message message;
+  private_message_audio::Preview preview;
+  il2cpp::GcHandle               source;
+};
+
+private_message_audio::Inbox<PrivateMessageDelivery> private_message_inbox;
+private_message_audio::Gate                          private_message_gate;
+
+private_message_audio::Preview PrivateMessagePreview()
+{
+  const auto& ui = Config::Get().ui;
+  return private_message_audio::VisibleFields(ui.notify_private_message, ui.streamer_mode,
+                                              ui.private_message_hide_sender, ui.private_message_hide_message);
+}
 
 void ChatService_HandleMessageReceived_Hook(auto original, ChatService* _this, ChatMessage* message)
 {
-  const auto epoch = private_message_inbox.Epoch();
+  const auto ticket = private_message_inbox.Capture();
   auto       owner = il2cpp::GcHandle::Strong(message);
   // Capture the receiving service before native dispatch can swap accounts.
   auto account = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(_this->CachedLocalUserId()));
@@ -68,20 +83,51 @@ void ChatService_HandleMessageReceived_Hook(auto original, ChatService* _this, C
   auto       id_owner     = il2cpp::GcHandle::Strong(id ? reinterpret_cast<Il2CppObject*>(id.value) : nullptr);
   if (!muted || !sender_owner || !id_owner)
     return;
-  private_message_inbox.Push(epoch, {il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(id_owner.Get())),
-                                     il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(sender_owner.Get())),
-                                     il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(account.Get())), muted.value});
+  private_message_audio::Message metadata{il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(id_owner.Get())),
+                                          il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(sender_owner.Get())),
+                                          il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(account.Get())), muted.value};
+  il2cpp::GcHandle               source;
+  if ((ticket.preview.sender || ticket.preview.text) && !metadata.muted
+      && metadata.sender != metadata.receiving_account)
+    source = il2cpp::GcHandle::Weak(received);
+  private_message_inbox.Push(ticket.epoch, {std::move(metadata), ticket.preview, std::move(source)});
+}
+
+void NotifyPrivateMessage(const PrivateMessageDelivery& delivery)
+{
+  auto       preview = PrivateMessagePreview();
+  auto       source  = il2cpp::GcHandle::Strong(delivery.source.Get());
+  auto*      model   = source.Get<ChatMessage>();
+  const auto read    = [](il2cpp::CallResult<Il2CppString*> result) {
+    return result && result.value ? il2cpp::ToUtf8(result.value) : std::string{};
+  };
+  // A collected or reused message can still trigger a generic notification.
+  if (!model || read(model->TryMessageId()) != delivery.message.id
+      || read(model->TrySenderId()) != delivery.message.sender)
+    preview = {};
+  private_message_audio::Notify(
+      delivery.message, delivery.preview, preview, [&] { return read(model->TrySenderName()); },
+      [&] { return read(model->TryText()); },
+      [](const auto& title, const auto& body) {
+        if (!ModSessionSuspended())
+          EmitDesktopNotification(title, body);
+      });
 }
 
 void PrivateMessageAudioFrame()
 {
+#if __APPLE__
+  // Ask before the first message, even when the player has disabled the toast hooks.
+  if (Config::Get().ui.notify_private_message)
+    InitializeDesktopNotifications();
+#endif
   // Start the window even on quiet logins so the first conversation later in the session is unaffected.
   if (private_message_gate.WaitingForChat()) {
     auto chat = il2cpp::GcHandle::Strong(ChatManager::Existing());
     if (chat && chat.Get<ChatManager>()->isContextInitialised())
       private_message_gate.ChatReady(private_message_audio::Gate::Clock::now());
   }
-  auto messages = private_message_inbox.Take();
+  auto messages = private_message_inbox.Take(PrivateMessagePreview());
   if (messages.empty())
     return;
   const auto found   = UserProfileManager::TryInstance();
@@ -96,12 +142,21 @@ void PrivateMessageAudioFrame()
   auto       id       = il2cpp::GcHandle::Strong(found_id ? reinterpret_cast<Il2CppObject*>(found_id.value) : nullptr);
   if (!id)
     return;
-  const auto  local_user = il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(id.Get()));
-  const auto& cue        = Config::Get().audio.alert_private_message;
-  const auto  now        = private_message_audio::Gate::Clock::now();
-  for (const auto& message : messages)
-    if (private_message_gate.Observe(message, local_user, cue.enabled(), now))
+  const auto local_user = il2cpp::ToUtf8(reinterpret_cast<Il2CppString*>(id.Get()));
+  const auto now        = private_message_audio::Gate::Clock::now();
+  for (const auto& delivery : messages) {
+    if (ModSessionSuspended())
+      return;
+    const auto& config  = Config::Get();
+    const auto& cue     = config.audio.alert_private_message;
+    const bool  desktop = config.ui.notify_private_message;
+    if (!private_message_gate.Observe(delivery.message, local_user, desktop || cue.enabled(), now))
+      continue;
+    if (cue.enabled())
       PlayNotificationSound(cue);
+    if (desktop)
+      NotifyPrivateMessage(delivery);
+  }
 }
 
 void ResetPrivateMessageAudio()
@@ -112,6 +167,7 @@ void ResetPrivateMessageAudio()
 
 bool InstallPrivateMessageAudio()
 {
+  private_message_inbox.Reset(PrivateMessagePreview());
   il2cpp::HookSet hooks("PrivateMessageAudio");
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(ChatService::Class::Method<void(ChatMessage*)>("HandleMessageReceived")),
                   ChatService_HandleMessageReceived_Hook);

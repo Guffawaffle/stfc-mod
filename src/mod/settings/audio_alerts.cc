@@ -170,7 +170,7 @@ namespace
   }
 
   void Add(PageCatalog& catalog, std::string key, std::string label, std::function<NotificationAudioCue&()> cue,
-           std::function<bool()> available, bool fleet)
+           std::function<bool()> available, bool fleet, bool Config::Ui::* desktop = nullptr)
   {
     auto  owner     = std::make_unique<Alert>();
     auto& alert     = *owner;
@@ -256,10 +256,12 @@ namespace
     catalog.AddPage(page, alert.label, "community_mod.audio");
     // Open the whole cue from search so the picker, file status and preview stay with the sound.
     catalog.SetMetadata(page, alert.choice->state().metadata());
-    catalog.SetSummary(page, [&alert] {
+    catalog.SetSummary(page, [&alert, desktop] {
       if (!alert.available())
         return std::string("Unavailable");
       const auto builtin = NotificationSoundFromName(alert.cue().source);
+      if (builtin == NotificationSound::kNone && desktop && Config::Get().ui.*desktop)
+        return std::string("Desktop");
       return builtin ? (*builtin == NotificationSound::kNone ? std::string("Off")
                                                              : std::string(NotificationSoundName(*builtin)))
                      : std::string("Custom file");
@@ -270,27 +272,29 @@ namespace
     s_alerts.push_back(std::move(owner));
   }
   ValueDefinition<bool> DesktopAlert(const std::string& key, const char* description, bool Config::Ui::* member,
-                                     bool (*available)())
+                                     bool (*available)(), const char* label = "Desktop notification")
   {
     return PersistedDefinition<bool>(
-        {"community_mod.ui." + key, "Desktop notification",
+        {"community_mod.ui." + key, label,
          [member, available] { return available() ? ReadResult::Known(Config::Get().ui.*member, 1) : ReadResult{}; },
          [member, available](bool value, std::uint64_t generation) {
            if (generation != 1 || !available())
              return ApplyResult::Rejected;
            auto& option = Config::Get().ui.*member;
 #if __APPLE__
-           if (option != value)
+           const bool privacy = member == &Config::Ui::private_message_hide_sender
+                                || member == &Config::Ui::private_message_hide_message;
+           if (option != value && (!privacy || Config::Get().ui.notify_private_message))
              mac_banners::Invalidate();
 #endif
            option = value;
 #if __APPLE__
-           if (value)
+           if (value && !privacy)
              InitializeDesktopNotifications();
 #endif
            return ApplyResult::Applied;
          }},
-        {"ui", key, description, "", ApplyTiming::Live}, false);
+        {"ui", key, description, "", ApplyTiming::Live}, Config::Ui{}.*member);
   }
 } // namespace
 
@@ -325,7 +329,19 @@ void RegisterAudioAlertPages(PageCatalog& catalog)
   Add(
       catalog, "alert_private_message", "Private message",
       []() -> NotificationAudioCue& { return Config::Get().audio.alert_private_message; }, PrivateMessageAudioAvailable,
-      false);
+      false, &Config::Ui::notify_private_message);
+  static BooleanSetting private_message_notification(
+      DesktopAlert("notify_private_message", "Show a desktop notification for private messages from unmuted players.",
+                   &Config::Ui::notify_private_message, PrivateMessageAudioAvailable));
+  static BooleanSetting hide_sender(DesktopAlert(
+      "private_message_hide_sender", "Hide the sender's name in desktop notifications. Streamer Mode always hides it.",
+      &Config::Ui::private_message_hide_sender, PrivateMessageAudioAvailable, "Hide Sender"));
+  static BooleanSetting hide_message(DesktopAlert(
+      "private_message_hide_message", "Hide the message text in desktop notifications. Streamer Mode always hides it.",
+      &Config::Ui::private_message_hide_message, PrivateMessageAudioAvailable, "Hide Message"));
+  catalog.AddBoolean("community_mod.audio.alert_private_message", private_message_notification);
+  catalog.AddBoolean("community_mod.audio.alert_private_message", hide_sender);
+  catalog.AddBoolean("community_mod.audio.alert_private_message", hide_message);
   Add(
       catalog, "alert_incoming_player_attack", "Incoming player attack (ships)",
       []() -> NotificationAudioCue& { return Config::Get().audio.alert_incoming_player_attack; },

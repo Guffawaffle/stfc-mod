@@ -919,6 +919,11 @@ void Config::Activate(std::unique_ptr<Config> next)
 #if __APPLE__
   if (current_config
       && (current_config->ui.notify_banner_types != next->ui.notify_banner_types
+          || current_config->ui.notify_private_message != next->ui.notify_private_message
+          || ((current_config->ui.notify_private_message || next->ui.notify_private_message)
+              && (current_config->ui.private_message_hide_sender != next->ui.private_message_hide_sender
+                  || current_config->ui.private_message_hide_message != next->ui.private_message_hide_message
+                  || current_config->ui.streamer_mode != next->ui.streamer_mode))
           || current_config->ui.notify_incoming_player_attack != next->ui.notify_incoming_player_attack
           || current_config->ui.notify_wave_defense_start != next->ui.notify_wave_defense_start
           || current_config->ui.notify_fleet_events != next->ui.notify_fleet_events))
@@ -1387,6 +1392,9 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Choose("ui", "hud_missions", u.hud_missions, kHudVisibility);
   u.disabled_banner_types = ReadBannerTypes(r, "disabled_banner_types");
   u.notify_banner_types   = ReadBannerTypes(r, "notify_banner_types");
+  r.Read("ui", "notify_private_message", u.notify_private_message);
+  r.Read("ui", "private_message_hide_sender", u.private_message_hide_sender);
+  r.Read("ui", "private_message_hide_message", u.private_message_hide_message);
   r.Read("ui", "notify_incoming_player_attack", u.notify_incoming_player_attack);
   r.Read("ui", "notify_wave_defense_start", u.notify_wave_defense_start);
   u.notify_fleet_events = ParseFleetNotifications(r.Get<std::string>("ui", "notify_fleet_events", ""));

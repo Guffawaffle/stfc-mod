@@ -284,6 +284,12 @@ Other options show the newest Haven help-history entries first, limit ads to the
 - Hide selected banner types or use the experimental global banner switch.
 - Send desktop notifications for selected banners on Windows.
 - Play optional victory, defeat, and Armada sounds on Windows and macOS.
+- Under **Mod Settings → Notifications → Audio Alerts → Private message**, turn on **Desktop notification**,
+  choose a sound, or use both. Both start off. Messages from muted players are skipped. Messages that arrive
+  together at login share one alert.
+- **Hide Sender** and **Hide Message** start on. Turn either off to show that detail on Windows or Mac.
+  Previews can appear on your lock screen and in notification history. Streamer Mode hides both details in
+  new notifications without changing your choices.
 - Under **Mod Settings → Notifications → Audio Alerts → Wave Defense start**, choose a sound,
   turn on desktop notifications, or use both. Both start off. Joining the queue alone won't trigger the alert.
 - In the 2.6 preview, selecting an alert sound auditions it once; **Play** repeats the preview. A chosen custom file previews after it loads.
