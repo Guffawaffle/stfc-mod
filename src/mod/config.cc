@@ -1321,6 +1321,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "mantis_buff_tracker", u.mantis_buff_tracker);
   r.Read("ui", "ship_buff_tracker", u.ship_buff_tracker);
   r.Read("ui", "auto_open_bulk_claim_flyout", u.auto_open_bulk_claim_flyout);
+  r.Read("ui", "show_refinery_pulls", u.show_refinery_pulls);
   u.daily_bulk_claim_factions = ReadFactions(r);
   r.Read("ui", "daily_bulk_claim_toggle_default_on", u.daily_bulk_claim_toggle_default_on);
   r.Choose("ui", "auto_confirm_instant_warp", u.auto_confirm_instant_warp, kInstantWarpConfirmation);
