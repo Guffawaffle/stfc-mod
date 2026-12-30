@@ -34,7 +34,7 @@ protected:
   }
 
   bool Text(unity::RectTransform* parent, std::string_view value, float x, float y, float w, float h, float size,
-            Align align, unity::Color color = {1, 1, 1, 1}, bool wrap = false)
+            Align align, unity::Color color = {1, 1, 1, 1}, bool wrap = false, il2cpp::GcHandle* label = nullptr)
   {
     const auto bounds = parent->rect();
     auto*      text   = AddDialogText(parent, "Label", font_.Get<il2cpp::Object>(), size, {w, h},
@@ -46,7 +46,9 @@ protected:
     text->SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
     text->SetColor(color);
     text->SetText(value);
-    return true;
+    if (label)
+      *label = il2cpp::GcHandle::Strong(text);
+    return !label || *label;
   }
 
   static il2cpp::GcHandle Button(unity::GameObject* object)
@@ -62,12 +64,48 @@ protected:
   }
 };
 
+// Borrow only artwork. The native widget and its callbacks stay with its owner.
+struct DropdownArt {
+  unity::Sprite *face{}, *tab{}, *icon{};
+  explicit       operator bool() const
+  { return unity::Alive(face) && unity::Alive(tab) && unity::Alive(icon); }
+};
+
 // Both menus live on their screen's own canvas. The opener and list are
 // siblings so that interacting with the list never toggles the opener.
 class DropdownMenu : protected DropdownControls
 {
 protected:
   il2cpp::GcHandle panel_, opener_, arrow_;
+
+  bool native_arrow_{};
+
+  static bool Paint(unity::RectTransform* rect, unity::Sprite* sprite, bool sliced = false, bool raycast = true)
+  {
+    auto* object = rect ? rect->gameObject() : nullptr;
+    auto* image  = object ? object->GetComponent<unity::Image>() : nullptr;
+    if (!image)
+      return false;
+    image->SetRaycastTarget(raycast);
+    image->SetSprite(sprite);
+    image->SetType(sliced ? unity::Image::Type::Sliced : unity::Image::Type::Simple);
+    return true;
+  }
+
+  bool NativeChevron(unity::RectTransform* parent, float width, float header, const DropdownArt& art)
+  {
+    il2cpp::GcHandle handle;
+    auto*            tab = Part(parent, handle, "Tab", (width - 78) / 2, header - 25, 78, 43, {1, 1, 1, 1});
+    if (!Paint(tab, art.tab))
+      return false;
+    auto* icon = Part(tab, arrow_, "Chevron", 33.75f, 12, 10.5f, 19, {.63f, .83f, .90f, 1});
+    if (!Paint(icon, art.icon, false, false))
+      return false;
+    PointUp(false);
+    arrow_.Get<unity::GameObject>()->SetActive(true);
+    handle.Get<unity::GameObject>()->SetActive(true);
+    return true;
+  }
 
   // The chevron is drawn with two strokes so it works with the card font in every locale.
   bool Chevron(unity::RectTransform* parent, float width, float header)
@@ -93,27 +131,35 @@ protected:
   {
     if (auto* tab = arrow_.Get<unity::GameObject>(); unity::Alive(tab)) {
       if (auto* stroke = tab->transform())
-        stroke->SetLocalEulerAngles({0, 0, up ? 180.f : 0.f});
+        stroke->SetLocalEulerAngles({0, 0, native_arrow_ ? (up ? -90.f : 90.f) : (up ? 180.f : 0.f)});
     }
   }
 
   bool CreateOpener(unity::RectTransform* parent, il2cpp::Object* font, std::string_view name, std::string_view title,
-                    float width, float header, float anchor, float x, float top, float size)
+                    float width, float header, float anchor, float x, float top, float size, DropdownArt art = {},
+                    il2cpp::GcHandle* label = nullptr)
   {
+    native_arrow_ = static_cast<bool>(art);
     font_        = il2cpp::GcHandle::Strong(font);
-    auto* rect   = Part(parent, root_, name, 0, 0, width, header, edge);
+    auto* rect    = Part(parent, root_, name, 0, 0, width, header, native_arrow_ ? unity::Color{1, 1, 1, 1} : edge);
     auto* object = root_.Get<unity::GameObject>();
     auto* layout = rect ? object->AddComponent<unity::LayoutElement>() : nullptr;
     if (!font_ || !layout || !layout->ExcludeFromLayout())
       return false;
     rect->Place({anchor, 1}, {anchor, 1}, {anchor, 1}, {width, header}, {x, -top});
-    il2cpp::GcHandle fill;
-    auto*            face = Part(rect, fill, "Header", 2, 2, width - 4, header - 4, blue);
-    opener_               = Button(object);
-    if (!opener_ || !face || !Text(face, title, 0, -2, width - 4, header - 4, size, Align::Center)
-        || !Chevron(rect, width, header))
+    opener_ = Button(object);
+    if (!opener_)
       return false;
-    fill.Get<unity::GameObject>()->SetActive(true);
+    il2cpp::GcHandle fill;
+    auto*            face = native_arrow_ ? rect : Part(rect, fill, "Header", 2, 2, width - 4, header - 4, blue);
+    if (!face || (native_arrow_ && !Paint(face, art.face, true))
+        || !Text(face, title, native_arrow_ ? 2.f : 0.f, native_arrow_ ? 0.f : -2.f, width - 4, header - 4, size,
+                 Align::Center, {1, 1, 1, 1}, false, label))
+      return false;
+    if (!(native_arrow_ ? NativeChevron(rect, width, header, art) : Chevron(rect, width, header)))
+      return false;
+    if (fill)
+      fill.Get<unity::GameObject>()->SetActive(true);
     object->SetActive(true);
     return true;
   }

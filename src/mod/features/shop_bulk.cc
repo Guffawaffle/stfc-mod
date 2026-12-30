@@ -1278,8 +1278,14 @@ namespace
     auto& row  = next.at(item->id);
     if (row.removed != item->off || row.last != item->quantity)
       return false;
-    row.acknowledged = ribbon.menu.Remember() ? item->signature : std::string{};
-    return WriteHistory(state->scope, *history, next);
+    const bool remember = ribbon.menu.Remember();
+    row.acknowledged    = remember ? item->signature : std::string{};
+    if (!WriteHistory(state->scope, *history, next))
+      return false;
+    spdlog::info("[BulkSelections] {} kept offer={} quantity={} remember={}", state->scope.key, item->id,
+                 item->quantity, remember);
+    ribbon.menu.Saved(remember ? "Choice saved" : "Kept for now");
+    return true;
   }
 
   std::string RemoveSelection(const State& state, const History& history, const review::Item& item, bool remember)
@@ -1781,6 +1787,33 @@ namespace
     }
   }
 
+  DropdownArt ClaimArt(unity::GameObject* root, RefineSelectionHeader* header)
+  {
+    // Refinery can reuse loaded sprites without keeping a Faction screen alive.
+    static il2cpp::GcHandle face, tab, icon;
+    if (ribbon.section == SectionID::Shop_MainFactions) {
+      auto* panel  = FactionPanel(root, CurrentContext(header));
+      auto* list   = unity::Alive(panel) ? panel->Field<"_factionBuffListController", FactionBuffList*>() : nullptr;
+      auto* button = unity::Alive(list) ? list->Field<"_collapseButtonWidget", GenericButtonWidget*>() : nullptr;
+      auto* arrow  = unity::Alive(button) ? button->transform() : nullptr;
+      if (unity::Alive(arrow)) {
+        auto sprite = [](unity::Transform* node) -> unity::Sprite* {
+          auto* object = unity::Alive(node) ? node->gameObject() : nullptr;
+          auto* image  = unity::Alive(object) ? object->GetComponent<unity::Image>() : nullptr;
+          return unity::Alive(image) ? image->sprite() : nullptr;
+        };
+        DropdownArt art{sprite(arrow->parent()), sprite(arrow), sprite(arrow->Find("ActionIcon"))};
+        if (art) {
+          face = il2cpp::GcHandle::Weak(art.face);
+          tab  = il2cpp::GcHandle::Weak(art.tab);
+          icon = il2cpp::GcHandle::Weak(art.icon);
+          return art;
+        }
+      }
+    }
+    return {face.Get<unity::Sprite>(), tab.Get<unity::Sprite>(), icon.Get<unity::Sprite>()};
+  }
+
   bool Layout(RefineSelectionHeader* header)
   {
     if (ribbon.canvas && ribbon.menu.Exists())
@@ -1795,13 +1828,15 @@ namespace
       return false;
     ribbon.menu.Clear();
     ribbon.canvas = il2cpp::GcHandle::Strong(owner);
-    if (!ribbon.canvas || !ribbon.menu.Create(parent, text->font())) {
+    const auto art = ClaimArt(owner->gameObject(), header);
+    if (!ribbon.canvas || !ribbon.menu.Create(parent, text->font(), art)) {
       ribbon.menu.Clear();
       ribbon.canvas.Reset();
       return false;
     }
     const auto bounds = parent->rect();
-    spdlog::debug("[BulkSelections] Claim list ready on {}x{} store canvas", bounds.width, bounds.height);
+    spdlog::debug("[BulkSelections] Claim list ready on {}x{} store canvas favors_art={}", bounds.width, bounds.height,
+                  static_cast<bool>(art));
     return true;
   }
 

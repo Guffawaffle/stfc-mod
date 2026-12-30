@@ -62,7 +62,8 @@ class Menu : public DropdownMenu
   bool                                  single_{};
   size_t                                alerts_{};
   float                                 panel_top_{};
-  il2cpp::GcHandle                      alert_, receipt_;
+  il2cpp::GcHandle                      caption_;
+  float                                 button_width_{};
   std::chrono::steady_clock::time_point expires_{};
   using Layout                 = store_input::ClaimLayout;
   static constexpr float width = Layout::panel_width;
@@ -293,32 +294,42 @@ class Menu : public DropdownMenu
   std::string review_error_;
 
 public:
-  // A verified save gets a short receipt on the existing opener. Leave
-  // errors in the dialog so the player can read them at their own pace.
+  bool Caption(std::string_view text, float size, unity::Color color)
+  {
+    auto* label = caption_.Get<unity::TMP_Text>();
+    if (!unity::Alive(label))
+      return false;
+    label->SetFontSize(size);
+    label->SetColor(color);
+    label->SetText(text);
+    return true;
+  }
+
+  void ShowTitle()
+  {
+    if (!alerts_) {
+      Caption("CLAIMS", button_width_ < 200 ? 20.f : 24.f, {1, 1, 1, 1});
+      return;
+    }
+    auto caption = fmt::format("REVIEW {}", alerts_);
+    if (!alert_category_.empty() && alert_category_.size() <= 10 && button_width_ >= 200)
+      caption = fmt::format("{}  ·  {}", alert_category_, caption);
+    Caption(caption, caption.size() > 10 ? 17.f : 21.f, {1, .88f, .56f, 1});
+  }
+
+  // Preserve the face and chevron while a receipt temporarily replaces the title.
   bool Saved(const std::string& message)
   {
-    if (!Exists())
+    if (!Exists() || !Caption(message, button_width_ < 180 && message.size() > 12 ? 16.f : 19.f, {.78f, 1, .89f, 1}))
       return false;
-    auto* parent = root_.Get<unity::GameObject>()->GetComponent<unity::RectTransform>();
-    if (!parent)
-      return false;
-    Destroy(receipt_);
-    const auto w    = parent->rect().width - 4;
-    auto*      mark = Part(parent, receipt_, "SelectionSaved", 2, 2, w, 40, {.04f, .33f, .31f, 1});
-    if (!mark || !Text(mark, message, 0, 0, w, 40, w < 180 && message.size() > 12 ? 16 : 19, Align::Center)) {
-      Destroy(receipt_);
-      return false;
-    }
-    receipt_.Get<unity::GameObject>()->SetActive(true);
     expires_ = std::chrono::steady_clock::now() + std::chrono::seconds(4);
     return true;
   }
   void ExpireReceipt()
   {
-    if (receipt_ && std::chrono::steady_clock::now() >= expires_) {
-      Destroy(receipt_);
-      if (auto* mark = alert_.Get<unity::GameObject>(); unity::Alive(mark))
-        mark->SetActive(true);
+    if (expires_ != decltype(expires_){} && std::chrono::steady_clock::now() >= expires_) {
+      expires_ = {};
+      ShowTitle();
     }
   }
 
@@ -336,31 +347,21 @@ public:
   {
     if (alerts_ == count && category == alert_category_)
       return;
-    alerts_ = 0;
-    alert_category_ = std::move(category);
-    Destroy(alert_);
-    if (!count || !Exists())
-      return;
-    auto* parent = root_.Get<unity::GameObject>()->GetComponent<unity::RectTransform>();
-    if (!parent)
-      return;
-    auto  w    = parent->rect().width - 4;
-    auto* mark = Part(parent, alert_, "ReviewNotice", 2, 2, w, 40, {.18f, .15f, .10f, 1});
-    auto  caption = fmt::format("REVIEW {}", count);
-    if (!alert_category_.empty() && alert_category_.size() <= 10 && w >= 200)
-      caption = fmt::format("{}  ·  {}", alert_category_, caption);
-    if (!mark || !Text(mark, caption, 0, 0, w, 40, caption.size() > 10 ? 17 : 21, Align::Center, {1, .71f, .24f, 1}))
-      return Destroy(alert_);
     alerts_ = count;
-    alert_.Get<unity::GameObject>()->SetActive(!receipt_);
+    alert_category_ = std::move(category);
+    if (expires_ == decltype(expires_){})
+      ShowTitle();
   }
-  bool Create(unity::RectTransform* parent, il2cpp::Object* font)
+  bool Create(unity::RectTransform* parent, il2cpp::Object* font, DropdownArt art)
   {
     const auto bounds = parent->rect();
     auto       layout = store_input::ClaimList(bounds.width, bounds.height);
-    return layout
-           && CreateOpener(parent, font, "CommunityMod_ClaimList", "CLAIMS", layout->button_width, 48, .5f,
-                           layout->center - bounds.width / 2, 8, layout->button_width < 200 ? 20.f : 24.f);
+    if (!layout)
+      return false;
+    button_width_ = layout->button_width;
+    return CreateOpener(parent, font, "CommunityMod_ClaimList", "CLAIMS", button_width_, art ? 56.f : 48.f, .5f,
+                        layout->center - bounds.width / 2, art ? 3.f : 8.f, button_width_ < 200 ? 20.f : 24.f, art,
+                        &caption_);
   }
 
   void Close()
@@ -377,8 +378,9 @@ public:
   {
     Close();
     alerts_ = 0;
-    alert_.Reset();
-    receipt_.Reset();
+    alert_category_.clear();
+    caption_.Reset();
+    expires_ = {};
     DestroyOpener();
   }
 

@@ -93,6 +93,9 @@ struct CategorySidebar : unity::Behaviour {
 struct FactionSidebar : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Factions", "FactionsStoreViewController">;
 };
+struct FactionBuffList : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Factions", "FactionBuffListViewController">;
+};
 struct CategoryRow : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "SelectableDisplayElement">;
 };
@@ -133,6 +136,12 @@ inline std::string CategoryName(Category category)
   return name && name.value ? il2cpp::ToUtf8(name.value) : std::string{};
 }
 
+inline FactionSidebar* FactionPanel(unity::GameObject* root, Context* context)
+{
+  auto* panel = ScreenManager::RegisteredController<FactionSidebar, Context>(context);
+  return panel || !unity::Alive(root) ? panel : root->GetComponentInChildren<FactionSidebar>();
+}
+
 // Only use the list for this visible shop. Rows can be hidden or reordered.
 inline SelectableList* SidebarList(unity::GameObject* root, Context* context, bool factions)
 {
@@ -143,9 +152,7 @@ inline SelectableList* SidebarList(unity::GameObject* root, Context* context, bo
       panel = root->GetComponentInChildren<CategorySidebar>();
     return unity::Alive(panel) ? panel->Field<"_categoryList", SelectableList*>() : nullptr;
   }
-  auto* panel = ScreenManager::RegisteredController<FactionSidebar, Context>(context);
-  if (!panel)
-    panel = root->GetComponentInChildren<FactionSidebar>();
+  auto* panel = FactionPanel(root, context);
   auto* owner = unity::Alive(panel) ? panel->Field<"_factionsTabController", TabBarViewController*>() : nullptr;
   return unity::Alive(owner) ? owner->tabBar() : nullptr;
 }

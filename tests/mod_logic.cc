@@ -3210,11 +3210,15 @@ static void StoreAndHavenInputs()
   using namespace store_input;
   const auto wide_list = ClaimList(3440, 1440);
   const auto compact   = ClaimList(1280, 720);
-  Check(wide_list && wide_list->center == 1720 && wide_list->left == 1383 && wide_list->rows == 4
-            && wide_list->top == 174,
-        "both stores open below the same centered title button regardless of native header position");
-  Check(compact && compact->center + compact->button_width / 2 <= 1280 - 684 && compact->rows == 2 && compact->left >= 8
-            && compact->left + ClaimLayout::panel_width <= 1272,
+  const auto chat_list = ClaimList(2738, 1440);
+  for (const auto& [layout, canvas] : {std::pair{wide_list, 3440.f}, std::pair{chat_list, 2738.f}}) {
+    Check(layout && layout->center == layout->left + ClaimLayout::panel_width / 2 && layout->rows == 4
+              && layout->top == 78 && layout->left >= 280
+              && layout->left + ClaimLayout::panel_width <= canvas / 2 - 390,
+          "the list sits just below Review, between the sidebar and the banner with chat open or closed");
+  }
+  Check(compact && compact->top == 174 && compact->center + compact->button_width / 2 <= 1280 - 684
+            && compact->rows == 2 && compact->left >= 8 && compact->left + ClaimLayout::panel_width <= 1272,
         "compact claim list leaves the counters clear and fits the available height");
   Check(!ClaimList(680, 900) && !ClaimList(1100, 300) && ClaimList(690, 366)->rows == 1
             && ClaimList(690, 366)->top == 72 && !ClaimList(690, 325),

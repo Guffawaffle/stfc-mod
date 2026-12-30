@@ -95,14 +95,17 @@ struct ClaimLayout {
 inline std::optional<ClaimLayout> ClaimList(float width, float height)
 {
   using L = ClaimLayout;
-  // Place cards below combat banners where there is room. Keep one
-  // complete choice and its controls accessible on shorter screens.
-  const float top   = height >= 520 ? 174.f : 72.f;
+  // Keep the opener and panel together to the left of the centered banner
+  // when the full panel fits between it and the category rail.
+  constexpr float banner_half = 390, rail = 280;
+  const bool      beside = width / 2 >= rail + L::panel_width + banner_half;
+  const float     top    = beside ? 78.f : height >= 520 ? 174.f : 72.f;
   const float space = height - top - L::header - L::footer - 8;
   if (!std::isfinite(width) || !std::isfinite(height) || width < L::panel_width + 16 || space < L::card)
     return {};
   const float button = width >= 1360 ? 224.f : 140.f;
-  const float center = std::clamp(width - 684 - button / 2, 112 + button / 2, width / 2);
+  const float center = beside ? width / 2 - banner_half - L::panel_width / 2
+                              : std::clamp(width - 684 - button / 2, 112 + button / 2, width / 2);
   const float left   = std::clamp(center - L::panel_width / 2, 8.f, width - L::panel_width - 8);
   return L{button, center, left, top, size_t(std::clamp(space / L::card, 1.f, 4.f))};
 }
