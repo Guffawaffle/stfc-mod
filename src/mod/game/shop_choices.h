@@ -18,8 +18,8 @@ struct Container : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BulkSelectionContainer">;
   // The context quantity accessor follows the *visible* faction and reads
   // committed values outside edit mode. Check the offer's own bucket instead.
-  bool StagedAddition(Bundle* bundle, bool faction, int64_t id, uint32_t quantity,
-                      std::map<int64_t, int32_t>* additions = nullptr)
+  bool StagedQuantity(Bundle* bundle, bool faction, int64_t id, uint32_t quantity,
+                      std::map<int64_t, int32_t>* additions = nullptr, uint32_t previous = 0)
   {
     int64_t key{};
     if (faction) {
@@ -42,13 +42,14 @@ struct Container : il2cpp::Object {
       return false;
     auto     before = selected.value->TryCall<"get_Count", int32_t()>();
     auto     after  = staged.value->TryCall<"get_Count", int32_t()>();
-    uint32_t value{};
-    auto     prior = selected.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, value);
+    uint32_t value{}, original{};
+    auto     prior = selected.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, original);
     auto     added = staged.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, value);
     // Several choices on different pages can belong to the same native bucket.
-    const auto count = additions ? ++(*additions)[key] : 1;
+    const auto count = additions ? ((*additions)[key] += previous ? 0 : 1) : 1;
     return before && after && before.value >= 0 && after.value > 0 && after.value - count == before.value && prior
-           && !prior.value && added && added.value && value == quantity;
+           && prior.value == (previous != 0) && (!previous || original == previous) && added && added.value
+           && value == quantity;
   }
 
   const char* WaitReason(bool* waiting = nullptr)

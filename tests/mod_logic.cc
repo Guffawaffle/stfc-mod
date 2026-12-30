@@ -3,6 +3,7 @@
 #include "features/bookmark_privacy.h"
 #include "features/bulk_decision.h"
 #include "features/bulk_history.h"
+#include "features/bulk_mirror.h"
 #include "features/bulk_trace.h"
 #include "features/bulk_view.h"
 #include "features/card_details.h"
@@ -2525,6 +2526,61 @@ static void ClaimMemory()
         "reselection applied during confirmation restores intent");
 }
 
+static void ClaimMirror()
+{
+  using namespace bulk_copy;
+  using economy::Json;
+  const Scope scope{"one", "1.0", std::string(Refinery)};
+  auto checksum = [](std::string_view value) { return fmt::format("{:016x}", std::hash<std::string_view>{}(value)); };
+  const Choices  live{{1, 2}, {2, 4}, {3, 1}};
+  const Snapshot source{1234, {{2, 7}, {3, 1}, {4, 2}}};
+  const auto     bytes = Encode(scope, source, checksum);
+  Check(Decode(scope, bytes, checksum) == source && !Decode({"two", "1.0", scope.key}, bytes, checksum)
+            && !Decode({"one", "1.1", scope.key}, bytes, checksum)
+            && !Decode({"one", "1.0", std::string(Factions)}, bytes, checksum)
+            && !Decode(scope, bytes + "9:1\n", checksum),
+        "incoming snapshot is scoped by player, client and store and rejects corruption");
+  auto preview = mirror::Compare(live, source);
+  Check(preview.rows.size() == 3 && preview.rows.front().id == 1 && preview.removed == Ids{1} && preview.changed == 1
+            && preview.added == 1 && mirror::Compare(source.entries, source).rows.empty(),
+        "mirror compares exact IDs and quantities and lists removals first");
+  History history;
+  ConfirmEdits(history, {}, live, live, live, {}, scope.client);
+  for (auto& [id, r] : history) {
+    r.label     = {std::to_string(id), "store"};
+    r.automatic = checksum("old");
+  }
+  for (auto& row : preview.rows) {
+    row.label           = {std::to_string(row.id), "store"};
+    row.terms["prices"] = Json::array({Json{{"quantity", row.after}, {"cost", Json::array()}}});
+  }
+  auto records = mirror::Prepare(scope, live, history, preview, checksum);
+  Check(
+      records && records->confirmed.at(1).removed && !records->confirmed.at(1).confirmed
+          && records->confirmed.at(2).confirmed == 7 && records->confirmed.at(4).confirmed == 2
+          && records->confirmed.at(2).automatic.empty() && records->confirmed.at(3) == history.at(3)
+          && records->guard.at(1).review_required && records->guard.at(2).automatic.empty()
+          && DecodeHistory(scope, EncodeHistory(scope, records->confirmed, checksum), checksum) == records->confirmed,
+      "mirror confirms additions, changed quantities and removals together, retaining untouched choices and approvals");
+  Check(mirror::Staged(live, live, {1}, {1}) && mirror::Staged(live, {{2, 4}, {3, 1}}, {1}, {1})
+            && !mirror::Staged(live, live, {1}, {}) && !mirror::Staged(live, live, {1}, {1, 3})
+            && !mirror::Staged(live, {{2, 8}, {3, 1}}, {1}, {1}),
+        "staging proves all removals and rejects unrelated changes");
+  auto changed = live;
+  changed[2]   = 3;
+  Check(!mirror::Prepare(scope, changed, history, preview, checksum),
+        "an intervening local edit invalidates the preview");
+  auto stale              = preview;
+  stale.source.entries[4] = 3;
+  Check(!mirror::Prepare(scope, live, history, stale, checksum), "a replaced source invalidates the preview");
+  stale                   = preview;
+  stale.rows.back().terms = Json{};
+  Check(!mirror::Prepare(scope, live, history, stale, checksum), "no partial mirror if a new quantity is unavailable");
+  preview.rows.pop_back();
+  Check(!mirror::Prepare(scope, live, history, preview, checksum),
+        "every proposed change must be visible in the preview");
+}
+
 static void ClaimRecovery()
 {
   using namespace bulk_copy;
@@ -3739,6 +3795,7 @@ int main()
   ClaimMemory();
   ClaimCatalog();
   ClaimRecovery();
+  ClaimMirror();
   ClaimEconomy();
   OfficerPreviewGestures();
   OfficerPreviewControlsSettings();

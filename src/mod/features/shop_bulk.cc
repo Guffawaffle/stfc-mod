@@ -121,6 +121,15 @@ namespace
   fs::path HistoryPath(const Scope& scope)
   { return Path(scope).replace_extension(".history"); }
 
+  fs::path IncomingPath(const Scope& scope)
+  { return Path(scope).parent_path() / "incoming" / Path(scope).filename(); }
+
+  std::optional<Snapshot> ReadIncoming(const Scope& scope)
+  {
+    auto bytes = ReadBytes(IncomingPath(scope), MaxBytes);
+    return bytes ? Decode(scope, *bytes, Checksum) : std::nullopt;
+  }
+
   std::optional<History> ReadHistoryFile(const Scope& scope, const fs::path& path)
   {
     std::error_code ec;
@@ -1070,6 +1079,183 @@ namespace
     return std::move(report);
   }
 
+  using SelectionRoots = std::map<int64_t, il2cpp::GcHandle>;
+  std::string SaveSelections(const State& state, const History& history, const std::optional<History>& guard,
+                             const Choices& expected, const SelectionRoots& items, const Ids& removals,
+                             const Snapshot* source = nullptr)
+  {
+    auto* context   = state.context;
+    auto* container = context->Get<"BulkSelectionContainer", Container*>();
+    if (!container || Observe() != state || ReadHistory(state.scope) != history
+        || !Manager::Class::Method<void(bool)>("SaveBulkSelectionCollection")
+        || !Context::Class::Method<void()>("ClearBundleSelectionChanges")
+        || !Context::Class::Method<void(Bundle*, uint32_t)>("SetBundleQuantityForBulkSelection"))
+      return "The store changed or is unavailable. Reopen the store and try again.";
+    bool staged = false;
+    try {
+      std::map<int64_t, int32_t> additions;
+      // Change quantities and add offers first, so that group sizes remain testable until the removal pass.
+      auto ready = std::ranges::all_of(items, [&](const auto& entry) {
+        const auto id = entry.first;
+        if (removals.contains(id))
+          return true;
+        auto*      bundle = entry.second.template Get<Bundle>();
+        const auto q      = expected.at(id);
+        const auto prior  = state.live.contains(id) ? state.live.at(id) : 0u;
+        return bundle && context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle, q)
+               && container->StagedQuantity(bundle, state.scope.key == Factions, id, q, &additions, prior);
+      });
+      if (ready)
+        ready = std::ranges::all_of(removals, [&](int64_t id) {
+          auto* bundle = items.at(id).Get<Bundle>();
+          return bundle
+                 && context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle, 0u)
+                        .succeeded;
+        });
+      Ids  removed;
+      auto before = ready ? Observe(true, &removed) : std::nullopt;
+      staged      = before && before->scope == state.scope && before->context == context && before->shop == state.shop
+                    && before->section == state.section && mirror::Staged(state.live, before->live, removals, removed)
+                    && before->persisted == state.persisted && ReadHistory(state.scope) == history
+                    && (!source || ReadIncoming(state.scope) == *source)
+                    && (!guard || WriteHistory(state.scope, history, *guard, true));
+    } catch (...) {
+    }
+    auto clear = [&] {
+      if (CurrentContext(Header()) == context && context->Get<"BulkSelectionContainer", Container*>() == container)
+        context->TryCall<"ClearBundleSelectionChanges", void()>();
+    };
+    const bool saved = review::SaveStaged(
+        staged, [&] { return state.shop->TryCall<"SaveBulkSelectionCollection", void(bool)>(true).succeeded; }, clear);
+    if (!staged)
+      return "Could not verify the queued selections. Reopen the store before retrying.";
+    if (auto* header = Header(); CurrentContext(header) == context)
+      header->TryCall<"RefreshDataAndAnimations", void()>();
+    std::string reason;
+    auto        after = Observe(false, nullptr, nullptr, &reason, &expected);
+    if (!saved || !after || after->scope != state.scope || after->context != state.context || after->shop != state.shop
+        || after->section != state.section) {
+      spdlog::warn("[BulkSelections] {} restore readback failed expected={} reason={}", state.scope.key,
+                   expected.size(),
+                   !saved           ? "save failed"
+                   : reason.empty() ? "binding changed"
+                                    : reason);
+      return "Save unverified. Check Claim Guard before retrying. Your backup is unchanged.";
+    }
+    spdlog::info("[BulkSelections] {} verified edits={} total={} loaded={}", state.scope.key, items.size(),
+                 expected.size(), after->settled);
+    return {};
+  }
+
+  // Imported copies are never merged into local history during observation. Only the explicit mirror action reads one.
+  bool CheckMirror(const State& state, mirror::Preview& preview, SelectionRoots* roots)
+  {
+    for (auto& row : preview.rows) {
+      const auto quantity = row.after ? row.after : row.before;
+      auto       root     = il2cpp::GcHandle::Strong(state.shop->Compatible(row.id, quantity, state.scope.key));
+      auto*      bundle   = root.Get<Bundle>();
+      if (!bundle)
+        return false;
+      auto label = Describe(bundle);
+      auto terms = probe::Details(bundle);
+      if (label.name.empty() || label.category.empty() || !review::Quote(terms, quantity).is_array())
+        return false;
+      if (roots) {
+        if (row.label != label || row.terms != terms)
+          return false;
+        roots->emplace(row.id, std::move(root));
+      } else {
+        row.label = std::move(label);
+        row.terms = std::move(terms);
+      }
+    }
+    return true;
+  }
+
+  void PreviewIncoming(const State& state)
+  {
+    auto source = ReadIncoming(state.scope);
+    if (!source || source->saved > std::time(nullptr)) {
+      ribbon.menu.Error("Check the incoming copy, account and game version.");
+      return;
+    }
+    auto preview = mirror::Compare(state.live, std::move(*source));
+    if (preview.rows.empty()) {
+      ribbon.menu.Error("The incoming selections already match.");
+      return;
+    }
+    if (!CheckMirror(state, preview, nullptr) || Observe() != state) {
+      ribbon.menu.Error("Offer or quantity unavailable. Check the store.");
+      return;
+    }
+    ribbon.menu.PreviewMirror(std::move(preview));
+  }
+
+  bool BackUpMirror(const State& state)
+  {
+    if (state.live.empty())
+      return true;
+    Snapshot        saved{std::time(nullptr), state.live};
+    auto            bytes  = Encode(state.scope, saved, Checksum);
+    auto            file   = Path(state.scope);
+    auto            folder = file.parent_path() / "before-mirror" / std::to_string(saved.saved);
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    auto        backup = folder / file.filename();
+    std::string error;
+    if (ec || bytes.empty() || fs::exists(backup, ec) || ec || !data_sync::ReplaceFileContents(backup, bytes, error))
+      return false;
+    auto read = ReadBytes(backup, MaxBytes);
+    return read && Decode(state.scope, *read, Checksum) == saved;
+  }
+
+  std::string ApplyMirror(const State& state, const History& history, mirror::Preview& preview)
+  {
+    SelectionRoots items;
+    if (!CheckMirror(state, preview, &items))
+      return "An offer or quantity changed. Nothing was applied. Preview the copy again.";
+    auto records = mirror::Prepare(state.scope, state.live, history, preview, Checksum);
+    if (!records || !BackUpMirror(state))
+      return "Could not prepare the changes or verify a backup. Nothing was applied.";
+    const auto& desired = preview.source.entries;
+    auto error = SaveSelections(state, history, records->guard, desired, items, preview.removed, &preview.source);
+    ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
+    if (!error.empty())
+      return error;
+    if (!WriteHistory(state.scope, records->guard, records->confirmed, true))
+      return "Selections matched, but local history could not be verified. Check Claim Guard.";
+    return fmt::format("Verified {} selections. Nothing was claimed.", desired.size());
+  }
+
+  bool ConfirmMirror(const State& state, const History& history, const mirror::Preview& preview)
+  {
+    if (preview.rows.empty() || ReadIncoming(state.scope) != preview.source)
+      return false;
+    auto message =
+        fmt::format("{}\n\n{} selected now, {} after mirroring.\nAdd {}. Change quantities for {}. Remove {}.\n\n"
+                    "This replaces this store’s selections. A backup of your current list is kept separately. Nothing "
+                    "will be claimed.",
+                    Receipt(preview.source), state.live.size(), preview.source.entries.size(), preview.added,
+                    preview.changed, preview.removed.size());
+    return store_prompt::Open(
+        state.scope.key == Factions ? "Mirror Faction selections?" : "Mirror Refinery selections?", message,
+        {{"cancel", "CANCEL"}, {"mirror", "MIRROR"}},
+        [state, history, preview = preview, tab = CurrentTab(state)](std::string_view action) mutable -> std::string {
+          if (action != "mirror")
+            return {};
+          try {
+            auto now = Observe();
+            if (!now || *now != state || ModSessionSuspended() || CurrentTab(*now) != tab
+                || !BatchAllowed(state, history) || ReadHistory(state.scope) != history
+                || ReadIncoming(state.scope) != preview.source)
+              return "The store or copy changed. Nothing was applied. Preview it again.";
+            return ApplyMirror(*now, history, preview);
+          } catch (...) {
+            return "Could not verify the mirror. Check the store before retrying.";
+          }
+        });
+  }
+
   std::string Restore(const State& state, const review::Plan& batch, const History& history,
                       const review::Items& reviewed)
   {
@@ -1087,8 +1273,7 @@ namespace
       return fmt::format("Added {}. Left off {}. {} selected in the store. Nothing was claimed.",
                          expected.size() - state.live.size(), leave.size(), expected.size());
     };
-    auto*                               context = state.context;
-    std::map<int64_t, il2cpp::GcHandle> items;
+    SelectionRoots items;
     auto plan = Reconcile(Snapshot{std::time(nullptr), batch.restore}, state.live, [&](int64_t id, uint32_t q) {
       if (!AllowsRestore(history, id) || (history.contains(id) && history.at(id).last != q))
         return false;
@@ -1115,58 +1300,15 @@ namespace
     // Leaving a missing choice off is a local decision. Never issue an empty native save.
     if (plan.missing.empty())
       return finish(state.live);
-    auto* container = context->Get<"BulkSelectionContainer", Container*>();
-    if (!container || Observe() != state || ReadHistory(state.scope) != history
-        || !Manager::Class::Method<void(bool)>("SaveBulkSelectionCollection")
-        || !Context::Class::Method<void()>("ClearBundleSelectionChanges")
-        || !Context::Class::Method<void(Bundle*, uint32_t)>("SetBundleQuantityForBulkSelection"))
-      return "The store changed or is unavailable. Reopen the store and try again.";
     Choices expected = state.live;
     expected.insert(plan.missing.begin(), plan.missing.end());
     Ids affected = leave;
     for (auto [id, q] : plan.missing)
       affected.insert(id);
     guard = review::GuardApprovals(history, affected, review::Pick::Once);
-    bool staged = false;
-    try {
-      std::map<int64_t, int32_t> additions;
-      auto                       ready = std::ranges::all_of(plan.missing, [&](const auto& entry) {
-        auto [id, q] = entry;
-        auto* bundle = items.at(id).template Get<Bundle>();
-        return bundle && context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle, q)
-               && container->StagedAddition(bundle, state.scope.key == Factions, id, q, &additions);
-      });
-      Ids                        removed;
-      auto                       before = ready ? Observe(true, &removed) : std::nullopt;
-      staged = before && removed.empty() && before->scope == state.scope && before->context == context
-               && before->shop == state.shop && before->section == state.section && before->live == state.live
-               && before->persisted == state.persisted && ReadHistory(state.scope) == history
-               && (!guard || WriteHistory(state.scope, history, *guard, true));
-    } catch (...) {
-    }
-    auto clear = [&] {
-      if (CurrentContext(Header()) == context && context->Get<"BulkSelectionContainer", Container*>() == container)
-        context->TryCall<"ClearBundleSelectionChanges", void()>();
-    };
-    const bool saved = review::SaveStaged(
-        staged, [&] { return state.shop->TryCall<"SaveBulkSelectionCollection", void(bool)>(true).succeeded; }, clear);
-    if (!staged)
-      return "Could not verify the queued selections. Reopen the store before retrying.";
-    if (auto* header = Header(); CurrentContext(header) == context)
-      header->TryCall<"RefreshDataAndAnimations", void()>();
-    std::string reason;
-    auto        after = Observe(false, nullptr, nullptr, &reason, &expected);
-    if (!saved || !after || after->scope != state.scope || after->context != state.context || after->shop != state.shop
-        || after->section != state.section) {
-      spdlog::warn("[BulkSelections] {} restore readback failed expected={} reason={}", state.scope.key,
-                   expected.size(),
-                   !saved           ? "save failed"
-                   : reason.empty() ? "binding changed"
-                                    : reason);
-      return "Save unverified. Check Claim Guard before retrying. Your backup is unchanged.";
-    }
-    spdlog::info("[BulkSelections] {} restore verified added={} total={} loaded={}", state.scope.key,
-                 plan.missing.size(), expected.size(), after->settled);
+    auto error = SaveSelections(state, history, guard, expected, items, {});
+    if (!error.empty())
+      return error;
     return finish(expected);
   }
 
@@ -1571,7 +1713,7 @@ namespace
         // Client 283 keeps the edit in VolatileBundleQuantityDictionary.
         // Its serializer still returns the previous selection at this point.
         step = "staged quantity";
-        if (add && !container->StagedAddition(bundle, state.scope.key == Factions, to, item.quantity))
+        if (add && !container->StagedQuantity(bundle, state.scope.key == Factions, to, item.quantity))
           return false;
         step = "staged snapshot";
         Ids  removed;
@@ -1749,6 +1891,10 @@ namespace
           report.can_review = report.can_choose = false;
           report.error                          = "Claim Guard unavailable. Refresh to retry.";
         }
+        if (!unavailable && report.batch_history) {
+          std::error_code ec;
+          report.incoming = fs::is_regular_file(IncomingPath(current->scope), ec);
+        }
         if (!why.empty())
           report.status = ReviewWait(why);
         if (unavailable)
@@ -1790,6 +1936,19 @@ namespace
           spdlog::warn("[BulkSelections] Could not compare store selections");
         ribbon.menu.Set({ribbon.retry.reason, "Bulk Claim"});
       }
+    } else if (action == Action::Mirror || action == Action::ReviewMirror) {
+      const auto& history = ribbon.menu.BatchHistory();
+      const auto& preview = ribbon.menu.Mirror();
+      auto        state   = Observe();
+      if (!state || state != ribbon.shown || !history || ReadHistory(state->scope) != history
+          || !BatchAllowed(*state, *history))
+        ribbon.menu.Error("Selections changed. Reopen Claim Guard.");
+      else if (action == Action::Mirror)
+        PreviewIncoming(*state);
+      else if (preview && ConfirmMirror(*state, *history, *preview))
+        return Close();
+      else
+        ribbon.menu.Error("Copy changed. Cancel and preview again.");
     } else if (action == Action::SelectShown || action == Action::SelectAll || action == Action::ClearDraft
                || ((action == Action::Once || action == Action::Always || action == Action::Leave)
                    && ribbon.menu.BatchHistory() && ribbon.menu.Choice() && review::Original(*ribbon.menu.Choice()))) {

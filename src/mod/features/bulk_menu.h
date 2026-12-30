@@ -1,4 +1,5 @@
 #pragma once
+#include "features/bulk_mirror.h"
 #include "features/bulk_review.h"
 #include "features/bulk_view.h"
 #include "features/checkbox.h"
@@ -20,6 +21,7 @@ struct Report {
   std::string                    error;
   bool                           can_choose{};
   std::optional<History>         batch_history;
+  bool                           incoming{};
 };
 
 enum class Action {
@@ -30,6 +32,8 @@ enum class Action {
   Next,
   Refresh,
   Backup,
+  Mirror,
+  ReviewMirror,
   Keep,
   Remove,
   Later,
@@ -59,6 +63,7 @@ class Menu : public DropdownMenu
   size_t                                review_page_{};
   review::Draft                         visible_, draft_;
   review::Items                         deferred_;
+  std::optional<mirror::Preview>        mirror_;
   std::map<int64_t, bool>               remember_;
   std::map<int64_t, il2cpp::GcHandle>   boxes_;
   int64_t                               notice_id_{};
@@ -142,6 +147,7 @@ class Menu : public DropdownMenu
     review_error_.clear();
     visible_.clear();
     draft_.clear();
+    mirror_.reset();
     review_page_ = 0;
     notice_id_ = 0;
   }
@@ -266,6 +272,51 @@ class Menu : public DropdownMenu
            && button(Action::Leave, review::Decision::LeaveOff, "Leave off", 440, 202);
   }
 
+  bool DrawMirror(unity::RectTransform* parent, Action action)
+  {
+    const auto& changes = *mirror_;
+    const auto& rows    = changes.rows;
+    const auto  count   = layout_.rows * 2;
+    if (action == Action::Back && review_page_)
+      --review_page_;
+    if (action == Action::Next)
+      ++review_page_;
+    review_page_      = std::min(review_page_, (rows.size() - 1) / count);
+    auto        first = review_page_ * count, end = std::min(rows.size(), first + count);
+    const float step = Layout::card / 2, y = Layout::header + float(end - first) * step;
+    auto*       panel = Prepare(parent, layout_.left, y + Layout::footer);
+    auto        title = fmt::format("Mirror   ·   {} additions   ·   {} changes   ·   {} removals", changes.added,
+                                    changes.changed, changes.removed.size());
+    if (!panel || !Text(panel, title, 12, 5, 540, 36, 18, Align::Left)
+        || !Add(panel, Action::Close, "Cancel", 558, 5, 106))
+      return false;
+    for (size_t i = first; i < end; ++i) {
+      const auto& row    = rows[i];
+      float       top    = Layout::header + float(i - first) * step;
+      auto        change = !row.after    ? fmt::format("Remove ×{}", row.before)
+                           : !row.before ? fmt::format("Add ×{}", row.after)
+                                         : fmt::format("×{} → ×{}", row.before, row.after);
+      auto        detail = fmt::format("{}   ·   #{}", CategoryTitle(row.label.category), row.id);
+      if (!Text(panel, row.label.name, 12, top, 460, 34, 19, Align::Left)
+          || !Text(panel, detail, 12, top + 33, 460, 27, 16, Align::Left, kDialogTextColor)
+          || !Text(panel, change, 478, top, 176, 48, 20, Align::Right, row.after ? edge : kDialogWarningColor))
+        return false;
+    }
+    if (!review_error_.empty()) {
+      if (!Text(panel, review_error_, 12, y, 650, 40, 17, Align::Left, kDialogWarningColor))
+        return false;
+    } else if (!Add(panel, Action::ReviewMirror, "Review mirror", 10, y + 2, 179)
+               || !Text(panel, fmt::format("{}–{} of {}", first + 1, end, rows.size()), 196, y, 230, 40, 18,
+                        Align::Center)
+               || !Add(panel, Action::Back, "Previous", 442, y + 2, 114, first != 0)
+               || !Add(panel, Action::Next, "Next", 562, y + 2, 102, end < rows.size()))
+      return false;
+    body_.Get<unity::GameObject>()->SetActive(true);
+    panel_.Get<unity::GameObject>()->SetActive(true);
+    PointUp(true);
+    return true;
+  }
+
   bool DrawReview(unity::RectTransform* parent, const Layout& layout, Action action)
   {
     const auto&     items = report_.review_items;
@@ -281,7 +332,11 @@ class Menu : public DropdownMenu
     const bool  paging = first || end < items.size();
     auto*       panel  = Prepare(parent, layout.left, bottom + footer);
     auto        title  = fmt::format("{}  ·  {}–{} of {}", report_.title, first + 1, end, items.size());
-    if (!panel || !Text(panel, title, 14, 4, 287, 38, 19, Align::Left))
+    bool        incoming = report_.incoming && draft_.empty();
+    if (incoming)
+      title = report_.title;
+    if (!panel || !Text(panel, title, 14, 4, incoming ? 176 : 287, 38, 19, Align::Left)
+        || (incoming && !Add(panel, Action::Mirror, "Mirror", 194, 6, 106)))
       return false;
     if (!draft_.empty()) {
       if (!Add(panel, Action::ClearDraft, "Clear", 304, 6, 90)
@@ -528,7 +583,14 @@ public:
       report_.batch_history = after;
   }
   bool Queued() const
-  { return !draft_.empty(); }
+  { return !draft_.empty() || mirror_.has_value(); }
+  const std::optional<mirror::Preview>& Mirror() const
+  { return mirror_; }
+  void PreviewMirror(mirror::Preview preview)
+  {
+    review_page_ = 0;
+    mirror_      = std::move(preview);
+  }
   void Stage(Action action)
   {
     if (!report_.batch_history)
@@ -581,7 +643,7 @@ public:
   }
   void Error(std::string text)
   {
-    if (report_.review_items.empty())
+    if (!mirror_ && report_.review_items.empty())
       report_.error = std::move(text);
     else
       review_error_ = std::move(text);
@@ -600,11 +662,14 @@ public:
       return false;
     if (!Position(layout->Relative(bounds.width)))
       return false;
+    if (mirror_)
+      return DrawMirror(parent, action);
     if (!report_.review_items.empty())
       return DrawReview(parent, layout_, action);
     auto*      panel  = Prepare(parent, layout_.left, 98);
     const auto& status = report_.error.empty() ? report_.status : report_.error;
-    if (!panel || !Text(panel, report_.title, 12, 3, 280, 38, 22, Align::Left)
+    if (!panel || !Text(panel, report_.title, 12, 3, 166, 38, 19, Align::Left)
+        || (report_.incoming && !Add(panel, Action::Mirror, "Mirror", 180, 5, 98))
         || (report_.can_copy && !Add(panel, Action::Backup, "Save local copy", 286, 5, 162))
         || !Add(panel, Action::Refresh, "Refresh", 454, 5, 106) || !Add(panel, Action::Close, "Close", 566, 5, 98)
         || !Text(panel, status, 12, 46, width - 24, 42, 18, Align::Left,

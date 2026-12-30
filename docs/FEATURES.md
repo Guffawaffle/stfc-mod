@@ -113,6 +113,21 @@ Recovery changes selections only. You still decide when to claim.
 - For troubleshooting, `science/claims` beside your settings keeps the latest catalog, offer changes and
   available claim receipts by account and store. A quoted price does not establish what was spent.
 
+#### Mirror a store on a second installation
+
+1. On the source installation, open Claim Guard and choose **Save copy** in the store you want to copy.
+2. Copy the resulting `.snapshot` from `bulk-copies` beside the settings file into `bulk-copies/incoming` on
+   the other installation. Keep the filename. The receiving game must use the same account and client version.
+3. In the same store on the receiving installation, open Claim Guard and choose **Mirror**. Check the offer
+   names, IDs and quantities. Removals come first. **Cancel** leaves the selections alone.
+4. Choose **Review mirror** and check the source date and totals before pressing **Mirror** to replace this
+   store's selections. Repeat separately for the other store. No items are claimed.
+
+The incoming copy stays separate from history and the manual backup. A nonempty destination list is backed up
+in `bulk-copies/before-mirror` before replacement. To reverse a mirror, put that snapshot in `incoming` and
+preview it again. Changes to offers or unavailable quantities can prevent a mirror. Automatic approvals do
+not transfer. The copy stays available until you replace or remove the incoming file.
+
 ### Other rewards and interface controls
 
 - The Exocomps search field sits beside **Info** in the title bar, independent of the selected slot.
