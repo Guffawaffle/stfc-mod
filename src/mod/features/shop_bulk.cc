@@ -733,9 +733,19 @@ namespace
     auto&       doc      = job.data;
     auto&       report   = state.report;
     const auto& catalog  = state.catalog;
-    const auto& history  = state.history;
+    auto&       history  = state.history;
     const auto& backup   = state.backup;
     const bool  complete = state.complete;
+    // Compare only changed labels, using the terms already captured for this ID.
+    // Keep approval checks and serialization off the game thread.
+    for (auto& [id, row] : history) {
+      auto it = catalog.find(id);
+      if (it == catalog.end() || it->second.label == row.label)
+        continue;
+      auto offer = state.offers.find(std::to_string(id));
+      if (offer != state.offers.end())
+        review::ObserveLabel(row, it->second.label, offer->at("details"), state.scope, Checksum);
+    }
     const auto  lists        = Inspect(history, catalog, state.live, backup, state.persisted, state.settled, complete);
     report.waiting_for_offer = std::ranges::count_if(lists.unseen, [&](const auto& row) {
       return !row.selected && history.at(row.id).Remembered(state.scope.client);
@@ -793,6 +803,11 @@ namespace
           {"removed", r.removed}, {"saved", quantity(state.persisted, id)}, {"live", quantity(state.live, id)}};
       if (!r.acknowledged.empty())
         tracked[std::to_string(id)]["acknowledged"] = r.acknowledged;
+      if (state.previous) {
+        auto saved = state.previous->find(id);
+        tracked[std::to_string(id)]["always_select_on_disk"] =
+            saved != state.previous->end() && !saved->second.automatic.empty();
+      }
       if (r.Remembered(state.scope.client) && !r.review_required)
         tracked[std::to_string(id)]["confirmed"] = r.confirmed;
       if (r.removed && r.review_required)
@@ -893,8 +908,6 @@ namespace
     if (offer.eligible || relevant)
       offer.facts = Facts(item);
     const auto quantity = SelectionQuantity(state.live, history, key);
-    if (auto it = history.find(key); it != history.end())
-      it->second.ObserveLabel(offer.label);
     offer.reason = !eligible         ? "Eligibility unknown"
                    : !eligible.value ? "No longer bulk eligible"
                                      : Availability(state.shop, item, quantity);
@@ -1580,8 +1593,9 @@ namespace
       unavailable_history.insert(path);
       return false;
     }
-    spdlog::info("[BulkSelections] {} {} verified quantity={} replacement={} pending_kept={}", state.scope.key, action,
-                 item.quantity, item.replacement, plan->saved.size() - plan->live.size());
+    spdlog::info("[BulkSelections] {} {} verified quantity={} replacement={} pending_kept={} offer={} always_select={}",
+                 state.scope.key, action, item.quantity, item.replacement, plan->saved.size() - plan->live.size(), to,
+                 add && !plan->history.at(to).automatic.empty());
     ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
     ribbon.menu.Saved(!add ? "Left off"
                       : pick == review::Pick::Always
@@ -1598,7 +1612,7 @@ namespace
       return false;
     for (const auto& [id, item] : work.result->review_items) {
       auto old = data.previous->find(id);
-      if (old == data.previous->end() || !review::Approved(old->second, item, work.state.scope.client, Checksum))
+      if (old == data.previous->end() || !review::Approved(old->second, item, work.state.scope, Checksum))
         continue;
       auto* owner = ribbon.canvas.Get<CanvasController>();
       auto  top   = ScreenManager::TryGetTopCanvas(0, true);

@@ -498,6 +498,31 @@ inline std::pair<std::string_view, uint32_t> TierName(std::string_view name)
 inline std::string_view TierCategory(std::string_view category)
 { return category.starts_with("refining ") ? category.substr(0, category.find(" #")) : category; }
 
+// The Refinery may report its faction suffix only after the tab loads.
+// Require one unambiguous standing rule for that exact ID.
+inline bool RefinerySuffix(std::string_view bare, std::string_view full, const Json& requirements)
+{
+  if (!bare.starts_with("refining ") || bare == "refining " || bare == full || bare != TierCategory(full)
+      || !requirements.is_array())
+    return false;
+  const auto id = full.substr(bare.size() + 2);
+  int64_t    faction{};
+  if (!Number(id, faction))
+    return false;
+  bool found = false;
+  for (const auto& rule : requirements) {
+    if (!rule.is_object() || !rule.contains("type") || !rule.at("type").is_string())
+      return false;
+    if (rule.at("type") != "faction_standing")
+      continue;
+    auto key = rule.find("id");
+    if (found || key == rule.end() || !key->is_string() || key->get_ref<const std::string&>() != id)
+      return false;
+    found = true;
+  }
+  return found;
+}
+
 inline std::optional<TierChange> CompareTier(const Label& old, const Label& next, uint32_t q, const Json& prior,
                                              const Json& current)
 {
@@ -508,19 +533,8 @@ inline std::optional<TierChange> CompareTier(const Label& old, const Label& next
       || !current.contains("requires") || !prior.at("requires").is_array() || !CompleteValue(prior.at("requires"))
       || prior.at("requires") != current.at("requires"))
     return {};
-  // Some older captures lacked the faction suffix. Only bridge that
-  // difference when both records independently require that exact faction.
-  if (old.category != next.category) {
-    if (old.category != TierCategory(next.category) || !old.category.starts_with("refining "))
-      return {};
-    auto        owner        = next.category.substr(old.category.size() + 2);
-    const auto& requirements = prior.at("requires");
-    if (owner.empty() || std::ranges::count_if(requirements, [&](const Json& r) {
-                           return r.is_object() && r.value("type", "") == "faction_standing"
-                                  && r.value("id", "") == owner;
-                         }) != 1)
-      return {};
-  }
+  if (old.category != next.category && !RefinerySuffix(old.category, next.category, prior.at("requires")))
+    return {};
   auto a = Quote(prior, q), b = Quote(current, q);
   if (!a.is_array() || !b.is_array() || a.size() != 1 || b.size() != 1 || !prior.contains("rewards")
       || !current.contains("rewards"))

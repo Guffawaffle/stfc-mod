@@ -2674,9 +2674,51 @@ static void ClaimRecovery()
       Check(plan && repeat && skip && plan->saved == Choices{{20, 2}, {30, 3}} && plan->history.at(10).removed
                 && plan->history.at(20).label == change.Target() && plan->history.at(20).automatic.empty()
                 && repeat->history.at(20).automatic == rec.automatic && skip->saved == live
-                && skip->history.at(10).removed && !review::Approved(rec, change, scope.client, checksum)
+                && skip->history.at(10).removed && !review::Approved(rec, change, scope, checksum)
                 && !review::Select(change, Automatic, scope, history, live, live, checksum),
             "explicit choice required for every tier switch");
+      // NX-01 reports the same offer with and without the faction ID while loading.
+      auto restart = DecodeHistory(scope, EncodeHistory(scope, repeat->history, checksum), checksum);
+      Check(restart.has_value(), "load the approved tier from disk");
+      review::Item missing{20, change.Target(), 2, true, true};
+      missing.terms          = change.terms;
+      missing.label.category = change.label.category;
+      auto observed          = *restart;
+      review::ObserveLabel(observed.at(20), missing.label, missing.terms, scope, checksum);
+      Check(observed.at(20).automatic == rec.automatic && observed.at(20).label == missing.label,
+            "reopening NX-01 with no faction suffix keeps Always Select");
+      Check(review::Select(missing, Automatic, scope, *restart, live, live, checksum).has_value(),
+            "the first capture can recover a dropped offer even before the drawer opens");
+      auto again    = DecodeHistory(scope, EncodeHistory(scope, observed, checksum), checksum);
+      missing.label = change.Target();
+      Check(again && review::Select(missing, Automatic, scope, *again, live, live, checksum),
+            "returning faction suffix after restart still permits the approved quantity");
+      review::ObserveLabel(observed.at(20), missing.label, missing.terms, scope, checksum);
+      Check(observed == *restart, "visiting NX-01 restores the full label without changing permissions");
+      auto reject = [&](const auto& alter, const Scope& context) {
+        auto different = missing;
+        alter(different);
+        auto copy = again->at(20);
+        review::ObserveLabel(copy, different.label, different.terms, context, checksum);
+        return copy.automatic.empty() && !review::Select(different, Automatic, context, *again, live, live, checksum);
+      };
+      Check(reject([](auto& i) { i.label.name = "Scrap Trade - Tier 10"; }, scope)
+                && reject([](auto& i) { i.label.category = "refining materials #123"; }, scope)
+                && reject([](auto& i) { i.label.category = "refining nx01 resources #456"; }, scope)
+                && reject([](auto& i) { i.terms["requires"] = Json::array(); }, scope)
+                && reject([](auto& i) { i.terms["requires"][0]["id"] = "456"; }, scope)
+                && reject([](auto& i) { i.terms["prices"][0]["cost"][0]["amount64"] = 3001; }, scope)
+                && reject([](auto& i) { i.terms["rewards"]["static"][0]["quantity"] = 9; }, scope)
+                && reject([](auto&) {}, {"main", "A", std::string(Factions)})
+                && reject([](auto&) {}, {"main", "B", std::string(Refinery)}),
+            "only matching Refinery terms authorize an optional faction suffix");
+      auto duplicate = missing.terms.at("requires");
+      duplicate.push_back(Json{{"type", "faction_standing"}, {"id", "456"}});
+      Check(!review::RefinerySuffix(change.label.category, missing.label.category, duplicate),
+            "ambiguous faction evidence cannot authorize a label change");
+      auto onceOnly = plan->history.at(20);
+      review::ObserveLabel(onceOnly, {missing.label.name, change.label.category}, change.terms, scope, checksum);
+      Check(onceOnly.automatic.empty(), "an observation cannot promote a one-time choice to Always Select");
       rec.confirmed_client = "B";
       Check(!review::Select(change, Always, scope, history, live, live, checksum),
             "cannot carry a tier approval across clients");
@@ -2748,32 +2790,34 @@ static void ClaimRecovery()
     Check(record.present && review::Select(lost, Automatic, scope, *recalled, live, leave->saved, checksum).has_value(),
           "the first verified disappearance can recover before a manual review opens");
     record.present = false;
-    Check(review::Approved(record, lost, "A", checksum) && !review::Approved(record, lost, "B", checksum)
+    Check(review::Approved(record, lost, scope, checksum)
+              && !review::Approved(record, lost, {"main", "B", std::string(Refinery)}, checksum)
               && review::Select(lost, Automatic, scope, *recalled, live, leave->saved, checksum).has_value(),
           "always restores the exact confirmed selection after reload");
     auto changed                                      = lost;
     changed.terms["prices"][0]["cost"][0]["amount64"] = 2500;
-    Check(!review::Approved(record, changed, "A", checksum), "a higher price requires a new decision");
+    Check(!review::Approved(record, changed, scope, checksum), "a higher price requires a new decision");
     changed                                           = lost;
     changed.terms["rewards"]["static"][0]["quantity"] = 7;
-    Check(!review::Approved(record, changed, "A", checksum), "lower rewards need a new decision");
+    Check(!review::Approved(record, changed, scope, checksum), "lower rewards need a new decision");
     auto shifted                                      = item;
     shifted.id                                        = 20;
     shifted.possible_offer                            = 50;
     shifted.prior_terms                               = lost.terms;
     shifted.terms["rewards"]["static"][0]["quantity"] = 16;
-    Check(review::Approved(record, shifted, "A", checksum),
+    Check(review::Approved(record, shifted, scope, checksum),
           "another proven improvement can follow a remembered choice");
     {
       auto renamed = record;
-      renamed.ObserveLabel(record.label);
+      review::ObserveLabel(renamed, record.label, lost.terms, scope, checksum);
       Check(renamed.automatic == record.automatic, "unchanged labels retain permission");
-      renamed.ObserveLabel({record.label.name + " Tier 9", record.label.category});
+      review::ObserveLabel(renamed, {record.label.name + " Tier 9", record.label.category}, lost.terms, scope,
+                           checksum);
       Check(renamed.automatic.empty(), "a new tier under the same ID cannot inherit automatic approval");
       for (auto pick : {Leave, Once, Always}) {
         auto guard   = review::GuardApprovals(*recalled, {20}, pick);
         auto restart = guard ? DecodeHistory(scope, EncodeHistory(scope, *guard, checksum), checksum) : std::nullopt;
-        Check(restart && NeedsReview(*restart, live) && !review::Approved(restart->at(20), shifted, "A", checksum)
+        Check(restart && NeedsReview(*restart, live) && !review::Approved(restart->at(20), shifted, scope, checksum)
                   && !review::Select(shifted, Automatic, scope, *restart, live, leave->saved, checksum),
               "interruption after a manual decision cannot revive automatic substitution on restart");
       }
@@ -2807,9 +2851,9 @@ static void ClaimRecovery()
             "a second approved loss can recover after the first reload settles");
     }
     shifted.terms["rewards"]["static"][0]["id"] = "13";
-    Check(!review::Approved(record, shifted, "A", checksum), "a different reward is not an improvement");
+    Check(!review::Approved(record, shifted, scope, checksum), "a different reward is not an improvement");
     ConfirmEdits(*recalled, always->live, live, live, live, {20}, "A");
-    Check(record.automatic.empty() && record.removed && !review::Approved(record, lost, "A", checksum),
+    Check(record.automatic.empty() && record.removed && !review::Approved(record, lost, scope, checksum),
           "manual deselection cancels automatic recovery");
   }
   auto legacy_match = match, returning = original;

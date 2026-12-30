@@ -30,14 +30,6 @@ struct Record {
   std::string automatic;
   bool Remembered(std::string_view client) const
   { return confirmed && !removed && confirmed_client == client; }
-  void ObserveLabel(const Label& current)
-  {
-    if (current.name.empty() && !label.name.empty())
-      return;
-    if (current != label)
-      automatic.clear();
-    label = current;
-  }
   void ForgetChoice()
   {
     automatic.clear();

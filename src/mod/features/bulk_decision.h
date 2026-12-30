@@ -31,11 +31,39 @@ inline std::string Approval(const Json& terms, uint32_t quantity, auto checksum)
     return {};
   return checksum(Json::array({quantity, Quote(terms, quantity), terms.at("requires"), terms.at("rewards")}).dump());
 }
-inline bool Approved(const Record& row, const Item& item, std::string_view client, auto checksum)
+
+// Only for a single bundle ID. A changing suffix is harmless only if the
+// faction, price, requirements and rewards still match the player's approval.
+inline bool SameRefineryApproval(const Record& row, const Label& current, const Json& terms, const Scope& scope,
+                                 auto checksum)
 {
-  if (item.tier || !item.Individual() || !ValidNotice(row.automatic) || !row.Remembered(client) || row.review_required
-      || row.confirmed != item.quantity || row.label != item.label || row.last != item.quantity)
+  if (scope.key != Refinery || !row.Remembered(scope.client) || row.review_required || !ValidNotice(row.automatic)
+      || row.last != row.confirmed || row.label.name.empty() || row.label.name != current.name
+      || !terms.contains("requires"))
     return false;
+  const auto& rules = terms.at("requires");
+  return (RefinerySuffix(row.label.category, current.category, rules)
+          || RefinerySuffix(current.category, row.label.category, rules))
+         && row.automatic == Approval(terms, row.confirmed, checksum);
+}
+
+inline void ObserveLabel(Record& row, const Label& current, const Json& terms, const Scope& scope, auto checksum)
+{
+  if (row.label == current || (current.name.empty() && !row.label.name.empty()))
+    return;
+  if (!row.automatic.empty() && !SameRefineryApproval(row, current, terms, scope, checksum))
+    row.automatic.clear();
+  row.label = current;
+}
+
+inline bool Approved(const Record& row, const Item& item, const Scope& scope, auto checksum)
+{
+  if (item.tier || !item.Individual() || !ValidNotice(row.automatic) || !row.Remembered(scope.client)
+      || row.review_required || row.confirmed != item.quantity || row.last != item.quantity)
+    return false;
+  // A closed drawer compares against disk before the observed label is saved.
+  if (row.label != item.label)
+    return !item.replacement && SameRefineryApproval(row, item.label, item.terms, scope, checksum);
   if (row.automatic == Approval(item.terms, item.quantity, checksum))
     return true;
   return item.replacement && row.automatic == Approval(item.prior_terms, item.quantity, checksum)
@@ -102,7 +130,9 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
       || (saved.contains(from) && saved.at(from) != q))
     return {};
   const auto& old = history.at(from);
-  if (old.removed || old.last != q || old.label != item.label || (old.confirmed && old.confirmed != q))
+  if (old.removed || old.last != q || (old.confirmed && old.confirmed != q))
+    return {};
+  if (pick == Pick::Automatic ? !Approved(old, item, scope, checksum) : old.label != item.label)
     return {};
   // Even a matching price is not permission to move to a different tier.
   if (item.tier
@@ -122,8 +152,6 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
              || (!item.confirmed_client.empty()
                  && (item.confirmed_client != scope.client || !old.Remembered(scope.client) || old.review_required))
              || (old.present && !old.Remembered(scope.client)))
-    return {};
-  if (pick == Pick::Automatic && !Approved(old, item, scope.client, checksum))
     return {};
   Edit plan{live, saved, history};
   if (from != to || pick == Pick::Leave) {
