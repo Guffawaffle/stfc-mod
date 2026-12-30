@@ -2379,7 +2379,7 @@ static void BulkSelectionHistory()
   Check(!h.at(2).removed && h.at(2).last == 2, "explicit reselection supersedes a previous exclusion");
 }
 
-static void ClaimFilters()
+static void ClaimCatalog()
 {
   using namespace bulk_copy;
   const std::string fed = CategoryKey("factions", 11), other = CategoryKey("factions", 112);
@@ -2397,30 +2397,9 @@ static void ClaimFilters()
   history[106].label = {"Old shards", other};
   Compare(history, live, {}, Change::First);
   auto          lists = Inspect(history, offers, live, saved, live, true, true);
-  ClaimFilter   filter{{fed, "Federation"}};
-  VisibleClaims here(lists, filter);
-  Check(here.available.size() == 3 && here.selected.size() == 1 && here.selected.front()->id == 101
-            && here.changes.size() == 1 && here.unseen.size() == 1 && here.unseen.front()->id == 105,
-        "current faction filters all views by exact ID including previously seen history");
-  filter.query = "fed kTINGa LOOT 103";
-  VisibleClaims search(lists, filter);
-  Check(search.available.size() == 1 && search.available.front()->id == 103 && search.selected.empty()
-            && search.changes.empty(),
-        "claim search matches multiple terms across name, category, type and ID");
-  filter.query.clear();
-  filter.tab = {other, "Romulan"};
-  Check(VisibleClaims(lists, filter).selected.front()->id == 102, "category changes re-filter the cached comparison");
-  filter.all = true;
-  VisibleClaims all(lists, filter);
-  Check(all.selected.size() == 2 && all.available.size() == 4 && all.changes.size() == 2 && all.unseen.size() == 2,
-        "all restores the full store including hidden changes");
-  filter = {};
-  Check(!filter.Current() && VisibleClaims(lists, filter).selected.size() == 2, "missing tab falls back to all");
-  filter.tab = {CategoryKey("refining_ship_parts", 0), "Ship Parts"};
-  ClaimRow parts{1, {"Parts", "Refining Ship Parts"}};
-  Check(filter.Matches(parts) && !filter.Matches(lists.available.front())
-            && CategoryTitle(filter.tab.category) == "Ship Parts",
-        "refinery category ignores case and converts game underscores consistently with history");
+  Check(lists.available.size() == 4 && lists.changes.size() == 2 && lists.unseen.size() == 2,
+        "full diagnostic catalog kept separately from the review");
+  Check(CategoryTitle(CategoryKey("refining_ship_parts", 0)) == "Ship Parts", "refinery label from game category");
   OfferGroups groups(lists);
   Check(groups.with_store_id == 3 && groups.shared == 1 && groups.simultaneous == 1 && groups.differing_standing == 1
             && groups.standing_rules == 3 && groups.types.at("loot") == 3 && lists.changes.size() == 2,
@@ -2626,6 +2605,82 @@ static void ClaimRecovery()
               && !review::Pending(live, saved, [](auto id, auto) { return id == 10; })
               && !review::Pending({{30, 4}}, saved, [](auto, auto) { return true; }),
           "every saved difference requires native pending evidence");
+    {
+      auto  doc            = sample;
+      auto& tracked        = doc["tracked"]["10"];
+      tracked["confirmed"] = 2;
+      tracked["saved"]     = 0;
+      auto& old            = doc["offers"]["10"];
+      auto& next           = doc["offers"]["20"];
+      old.erase("possible_id");
+      old["name"] = tracked["name"] = "Scrap Trade - Tier 8";
+      old["category"] = tracked["category"] = "refining nx01 resources";
+      next["name"]                          = "Scrap Trade - Tier 9";
+      next["category"]                      = "refining nx01 resources #123";
+      for (auto* row : {&old, &next}) {
+        auto& terms                 = (*row)["details"];
+        terms["requires"]           = Json::array({Json{{"type", "faction_standing"}, {"id", "123"}}});
+        terms["rewards"]["dynamic"] = Json::array();
+      }
+      next["details"]["prices"][0]["cost"][0]["amount64"] = 3000;
+      doc["loaded"]["20"]                                 = next;
+      auto choices                                        = review::Assess(doc, {}, {});
+      Check(choices.size() == 1 && choices.contains(10) && choices.at(10).tier.has_value(),
+            "unique verified adjacent tier");
+      auto change = choices.at(10);
+      auto marks  = review::Indicators::From(choices, true);
+      Check(marks.count == 1 && marks.categories.at("refining nx01 resources") == 1 && marks.offers.at(20).saved == 10
+                && marks.offers.at(20).caption == "Tier changed" && change.tier->previous == 2400
+                && change.tier->current == 3000 && change.tier->returns.contains("+12.0%")
+                && review::VisibleRestores({&change}, 0, 1).empty(),
+            "tier cost and efficiency at remembered quantity, no batch");
+      History history      = h;
+      auto&   rec          = history.at(10);
+      rec.label            = change.label;
+      rec.confirmed        = 2;
+      rec.confirmed_client = scope.client;
+      rec.automatic        = review::Approval(change.terms, 2, checksum);
+      auto plan            = review::Select(change, Once, scope, history, live, live, checksum);
+      auto repeat          = review::Select(change, Always, scope, history, live, live, checksum);
+      auto skip            = review::Select(change, Leave, scope, history, live, live, checksum);
+      Check(plan && repeat && skip && plan->saved == Choices{{20, 2}, {30, 3}} && plan->history.at(10).removed
+                && plan->history.at(20).label == change.Target() && plan->history.at(20).automatic.empty()
+                && repeat->history.at(20).automatic == rec.automatic && skip->saved == live
+                && skip->history.at(10).removed && !review::Approved(rec, change, scope.client, checksum)
+                && !review::Select(change, Automatic, scope, history, live, live, checksum),
+            "explicit choice required for every tier switch");
+      rec.confirmed_client = "B";
+      Check(!review::Select(change, Always, scope, history, live, live, checksum),
+            "cannot carry a tier approval across clients");
+      rec.confirmed_client                             = scope.client;
+      change.terms["prices"][0]["cost"][0]["amount64"] = 3001;
+      Check(!review::Select(change, Once, scope, history, live, live, checksum), "reject a stale quote");
+      auto refused = [&](auto edit) {
+        auto copy = doc;
+        edit(copy);
+        return review::Assess(copy, {}, {}).empty();
+      };
+      Check(refused([](Json& d) { d["tracked"]["10"]["removed"] = true; })
+                && refused([](Json& d) { d["offers"]["20"]["client"] = "B"; })
+                && refused([](Json& d) { d["offers"]["20"]["details"]["requires"][0]["id"] = "456"; })
+                && refused([](Json& d) { d["loaded"]["30"] = d["loaded"]["20"]; })
+                && refused([](Json& d) { d["offers"]["20"]["details"]["rewards"]["static"][0]["id"] = "24"; })
+                && refused([](Json& d) { d["offers"]["20"]["details"]["prices"][0]["cost"][0]["id"] = "33"; })
+                && refused([](Json& d) { d["offers"]["20"]["name"] = "Scrap Trade - Tier 10"; })
+                && refused([](Json& d) { d["offers"]["20"]["selected"] = 2; }),
+            "no guessing when identity, availability or terms conflict");
+      tracked["live"] = tracked["saved"] = 1;
+      doc["loaded"]["10"]                = old;
+      review::Items issues;
+      review::AddSelectionDifferences(issues, doc);
+      Check(issues.size() == 1 && !issues.at(10).Individual() && !issues.at(10).guidance.empty(),
+            "quantity change is advisory");
+      issues.clear();
+      tracked["removed"] = true;
+      review::AddSelectionDifferences(issues, doc);
+      Check(issues.size() == 1 && !issues.at(10).Individual() && issues.at(10).warning.contains("Back on"),
+            "re-added choice is advisory");
+    }
     auto once   = review::Select(item, Once, scope, h, live, saved, checksum);
     auto always = review::Select(item, Always, scope, h, live, saved, checksum);
     auto leave  = review::Select(item, Leave, scope, h, live, saved, checksum);
@@ -3067,13 +3122,14 @@ static void StoreAndHavenInputs()
   using namespace store_input;
   const auto wide_list = ClaimList(3440, 1440);
   const auto compact   = ClaimList(1280, 720);
-  Check(wide_list && wide_list->center == 1720 && wide_list->left == 1383 && wide_list->rows == 7,
+  Check(wide_list && wide_list->center == 1720 && wide_list->left == 1383 && wide_list->rows == 4
+            && wide_list->top == 174,
         "both stores open below the same centered title button regardless of native header position");
-  Check(compact && compact->center + compact->button_width / 2 <= 1280 - 684 && compact->rows == 6 && compact->left >= 8
+  Check(compact && compact->center + compact->button_width / 2 <= 1280 - 684 && compact->rows == 2 && compact->left >= 8
             && compact->left + ClaimLayout::panel_width <= 1272,
         "compact claim list leaves the counters clear and fits the available height");
   Check(!ClaimList(680, 900) && !ClaimList(1100, 300) && ClaimList(690, 366)->rows == 1
-            && ClaimList(1280, 720, true)->rows == 5,
+            && ClaimList(690, 366)->top == 72 && !ClaimList(690, 325),
         "a complete row and the paging controls must fit");
   int  actions = 0, moves = 0, index = 1;
   auto move = [&](int d) {
@@ -3318,7 +3374,7 @@ int main()
   RefineryPulls();
   BulkSelectionHistory();
   ClaimMemory();
-  ClaimFilters();
+  ClaimCatalog();
   ClaimRecovery();
   ClaimEconomy();
   OfficerPreviewGestures();

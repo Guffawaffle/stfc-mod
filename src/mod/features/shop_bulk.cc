@@ -61,7 +61,7 @@ namespace
     std::optional<int64_t>       last;
     enum class Phase { Cache, Historical, Progress, Submitted };
     Phase    phase{};
-    bool     failed{}, alerted{}, opening{};
+    bool     failed{}, alerted{};
     size_t   charge{};
     uint64_t revision{};
     uint64_t setup_us{};
@@ -74,7 +74,6 @@ namespace
     Menu                                    menu;
     OfferIndicators                         indicators;
     OfferIndicators::Pick                   pick;
-    bool                                    direct{};
     Retry                                   retry;
     bool                                    observed{};
     SectionID                               section{};
@@ -628,7 +627,7 @@ namespace
           unattributed_edits.emplace(key);
         spdlog::warn("[BulkSelections] Could not verify a native edit. Review each missing choice individually.");
         if (Header() == header)
-          ribbon.menu.Saved("Check Claim List");
+          ribbon.menu.Saved("Check Claims");
       }
       RecordOperation("confirmation", sample, SampleSelection(Manager::Existing(), section, after ? &*after : nullptr),
                       before ? &removed : nullptr);
@@ -731,18 +730,17 @@ namespace
     const auto& history  = state.history;
     const auto& backup   = state.backup;
     const bool  complete = state.complete;
-    report.lists         = Inspect(history, catalog, state.live, backup, state.persisted, state.settled, complete);
-    report.waiting_for_offer = std::ranges::count_if(report.lists.unseen, [&](const auto& row) {
+    const auto  lists        = Inspect(history, catalog, state.live, backup, state.persisted, state.settled, complete);
+    report.waiting_for_offer = std::ranges::count_if(lists.unseen, [&](const auto& row) {
       return !row.selected && history.at(row.id).Remembered(state.scope.client);
     });
     state.assembled      = true;
     if (state.oversized) {
-      spdlog::warn("[BulkSelections] Catalog exceeds diagnostic budget. Showing claim list only.");
+      spdlog::warn("[BulkSelections] Catalog exceeds diagnostic budget. Skipping claim review.");
       state.catalog.clear();
       state.offers.clear();
       return;
     }
-    const auto& lists = report.lists;
     spdlog::info("[BulkSelections] {} selected={} saved={} loaded={} in_list={} changes={} unseen={} "
                  "duplicate_titles={} selected_together={} unseen_with_name_match={} settled={} complete={}",
                  state.scope.key, state.live.size(), state.persisted.size(), catalog.size(), lists.available.size(),
@@ -842,11 +840,10 @@ namespace
                  state.max_slice_us, state.slices);
   }
 
-  void BeginCapture(const State& state, bool opening, Retry::Clock::time_point start)
+  void BeginCapture(const State& state, Retry::Clock::time_point start)
   {
     auto job      = std::make_unique<CaptureJob>();
     job->state    = state;
-    job->opening  = opening;
     job->revision = ribbon.revision;
 
     auto data = job->sample = std::make_shared<Observation>();
@@ -1015,9 +1012,8 @@ namespace
     bool        complete  = data.complete;
     report.title          = state.scope.key == Factions ? "Faction claims" : "Refinery claims";
     bool stored           = previous && (!state.settled || WriteHistory(state.scope, *previous, history));
-    report.can_copy       = state.settled && stored;
-    report.selected_count = state.live.size();
-    report.can_review     = report.can_copy && complete;
+    report.can_copy       = state.settled && stored && !state.live.empty();
+    report.can_review     = state.settled && stored && complete;
     report.can_choose     = stored && complete && state.selective && observing_edits;
     report.batch_allowed  = BatchAllowed(state, history);
     const auto memory     = CountMemory(history, state.live, state.scope.client);
@@ -1106,7 +1102,7 @@ namespace
                    !saved           ? "save failed"
                    : reason.empty() ? "binding changed"
                                     : reason);
-      return "Save unverified. Check Claim List before retrying. Your backup is unchanged.";
+      return "Save unverified. Check Claims before retrying. Your backup is unchanged.";
     }
     spdlog::info("[BulkSelections] {} restore verified added={} total={} loaded={}", state.scope.key,
                  plan.missing.size(), expected.size(), after->settled);
@@ -1116,7 +1112,7 @@ namespace
   bool OpenRecovery(const State& state, const review::Items& items, const review::Draft& draft)
   {
     auto history = ReadHistory(state.scope);
-    if (!history || !state.settled || (ribbon.menu.IsQuickRestore() && !BatchAllowed(state, *history)))
+    if (!history || !state.settled || !BatchAllowed(state, *history))
       return false;
     auto plan = review::Decide(items, draft, *history, state.live);
     if (!plan)
@@ -1168,7 +1164,7 @@ namespace
                                                                   : "No local copy for this account.";
     auto            message =
         fmt::format("{} selections across this store. {}\n\nSave replaces your manual copy for the whole store. "
-                    "Use Review in Claim List to restore missing choices.",
+                    "Open Claims to restore missing choices.",
                     state.live.size(), status);
     std::vector<ModDialogButton> buttons{{"cancel", "CANCEL"}};
     if (!state.live.empty())
@@ -1191,7 +1187,6 @@ namespace
   void Close()
   {
     ribbon.pick   = {};
-    ribbon.direct = false;
     ribbon.menu.Close();
     ribbon.shown.reset();
     ribbon.retry = {};
@@ -1227,7 +1222,7 @@ namespace
       ribbon.capture.reset();
       ribbon.menu.SelectTab({});
       ribbon.menu.Set(
-          {{}, why, shop_choices::Refinery(ribbon.section) ? "Refinery claims" : "Faction claims", false, true});
+          {why, shop_choices::Refinery(ribbon.section) ? "Refinery claims" : "Faction claims", false, true});
       return true;
     }
     auto tab = CurrentTab(*state);
@@ -1236,16 +1231,11 @@ namespace
                  && ribbon.capture->revision == ribbon.revision
                  && (!ribbon.capture->result->ready.load(std::memory_order_acquire) || !ribbon.capture->result->failed);
     if (!reuse)
-      BeginCapture(*state, opening, now);
-    else
-      ribbon.capture->opening = true;
+      BeginCapture(*state, now);
     ribbon.shown = std::move(state);
     ribbon.menu.SelectTab(std::move(tab));
-    ribbon.menu.Set({{},
-                     "Checking choices…",
-                     ribbon.shown->scope.key == Factions ? "Faction claims" : "Refinery claims",
-                     false,
-                     true});
+    ribbon.menu.Set(
+        {"Checking choices…", ribbon.shown->scope.key == Factions ? "Faction claims" : "Refinery claims", false, true});
     ribbon.next_tab_check = now + std::chrono::milliseconds(200);
     return true;
   }
@@ -1289,7 +1279,7 @@ namespace
         || ReadHistory(state.scope) != history || !Manager::Class::Method<void(bool)>("SaveBulkSelectionCollection")
         || !Context::Class::Method<void()>("ClearBundleSelectionChanges")
         || !Context::Class::Method<void(Bundle*, uint32_t)>("SetBundleQuantityForBulkSelection"))
-      return "Offer changed or unavailable. Refresh Claim List.";
+      return "Offer changed or unavailable. Refresh Claims.";
     auto next = history;
     Compare(next, *expected, state.live, Change::Confirmed, {item.id});
     auto& row = next.at(item.id);
@@ -1330,7 +1320,7 @@ namespace
     ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
     if (!saved || !after || !sameStore(*after) || !WriteHistory(state.scope, pending, next)) {
       spdlog::warn("[BulkSelections] {} removal unverified", state.scope.key);
-      return "Save unverified. Check Claim List before retrying.";
+      return "Save unverified. Check Claims before retrying.";
     }
     if (guarded)
       unavailable_history.erase(path);
@@ -1365,10 +1355,10 @@ namespace
                                     return {};
                                   auto now = Observe();
                                   if (ModSessionSuspended() || !now || *now != before || CurrentTab(*now) != tab)
-                                    return "Selections changed. Refresh Claim List.";
+                                    return "Selections changed. Refresh Claims.";
                                   return RemoveSelection(*now, history, item, remember);
                                 } catch (...) {
-                                  return "Could not verify removal. Check Claim List.";
+                                  return "Could not verify removal. Check Claims.";
                                 }
                               });
   }
@@ -1474,7 +1464,7 @@ namespace
       return false;
     auto  root   = il2cpp::GcHandle::Strong(state.shop->Compatible(to, item.quantity, state.scope.key));
     auto* bundle = root.Get<Bundle>();
-    if (!bundle || Describe(bundle) != item.label || probe::Details(bundle) != item.terms
+    if (!bundle || Describe(bundle) != item.Target() || probe::Details(bundle) != item.terms
         || (item.replacement && state.shop->Find(item.id, state.scope.key)))
       return false;
     auto*       container = state.context->Get<"BulkSelectionContainer", Container*>();
@@ -1602,13 +1592,8 @@ namespace
           && Hub::CurrentSection() == ribbon.section) {
         auto* context = CurrentContext(header);
         if (context && context->Ready()) {
-          if (ribbon.menu.Open()) {
-            if (!ribbon.menu.IsQuickRestore()) {
-              ribbon.menu.Saved("Finish review first");
-              return;
-            }
+          if (ribbon.menu.Open())
             Close();
-          }
           ribbon.pick = *pick;
           ribbon.menu.Expand();
         }
@@ -1627,8 +1612,8 @@ namespace
           }
           if (!work)
             return;
-          MarkOffers(work->result->review_items,
-                     work->state.selective && work->sample->complete && work->sample->previous.has_value());
+          MarkOffers(work->result->review_items, work->state.selective && work->sample->complete
+                                                     && work->sample->previous.has_value() && observing_edits);
         } else
           MarkOffers({}, false);
         if (!current || work->result->failed) {
@@ -1645,8 +1630,6 @@ namespace
     auto action = ribbon.menu.Open() ? ribbon.menu.Read() : Action::Open;
     if (action == Action::Close || store_prompt::Active() || ModSessionSuspended())
       return Close();
-    if (action == Action::Open)
-      ribbon.direct = ribbon.menu.HasAlerts();
     if (!unity::Alive(owner) || !owner->Visible() || Hub::CurrentSection() != ribbon.section) {
       spdlog::debug("[BulkSelections] Closing list after store changed");
       return Close();
@@ -1658,7 +1641,7 @@ namespace
       ribbon.shown.reset();
       action = Action::Refresh;
     }
-    if (ribbon.shown && (now >= ribbon.next_tab_check || action == Action::Current)) {
+    if (ribbon.shown && now >= ribbon.next_tab_check) {
       ribbon.next_tab_check = now + std::chrono::milliseconds(200);
       if (ribbon.menu.SelectTab(CurrentTab(*ribbon.shown)) && action == Action::None)
         action = Action::TabChanged;
@@ -1676,14 +1659,11 @@ namespace
           report = Present(*work);
         else {
           report.title          = current->scope.key == Factions ? "Faction claims" : "Refinery claims";
-          report.lists          = SelectedOnly(current->live, work->sample->catalog);
-          report.selected_count = current->live.size();
           report.can_copy       = current->settled && !current->live.empty();
         }
         const bool unavailable = ready->failed || work->sample->oversized || !work->sample->assembled;
         if (unavailable) {
           // Manual copies remain independent. No recovery without a review.
-          report.save_only  = !work->sample->assembled;
           report.can_review = report.can_choose = false;
           report.error      = "Claim Diagnostics unavailable. Refresh to retry.";
         }
@@ -1697,13 +1677,10 @@ namespace
           spdlog::info("[BulkSelections] {} individual={} pending={} actionable={}", current->scope.key,
                        report.can_choose, !current->settled,
                        std::ranges::count_if(ready->review_items, [](const auto& p) { return p.second.Individual(); }));
-        ribbon.menu.Set(std::move(report), work->opening);
+        ribbon.menu.Set(std::move(report));
         if (!unavailable)
-          ribbon.menu.SetFindings(std::move(ready->lines), std::move(ready->review_items),
-                                  std::move(ready->comparisons), std::move(ready->remembered), ribbon.pick.saved,
-                                  ribbon.pick.offer, ribbon.direct);
+          ribbon.menu.SetFindings(std::move(ready->review_items), ribbon.pick.saved, ribbon.pick.offer);
         ribbon.pick   = {};
-        ribbon.direct = false;
         if (action == Action::None)
           action = Action::TabChanged;
       }
@@ -1729,7 +1706,7 @@ namespace
         ribbon.menu.SelectTab({});
         if (ribbon.retry.Schedule(now, "Selection comparison failed."))
           spdlog::warn("[BulkSelections] Could not compare store selections");
-        ribbon.menu.Set({{}, ribbon.retry.reason, "Bulk Claim", false, true});
+        ribbon.menu.Set({ribbon.retry.reason, "Bulk Claim", false, true});
       }
     } else if (action == Action::Once || action == Action::Always || action == Action::Leave) {
       auto*       item = ribbon.menu.Choice();
@@ -1739,7 +1716,7 @@ namespace
       std::string why;
       auto        state   = Observe(true, nullptr, nullptr, &why);
       auto        history = state ? ReadHistory(state->scope) : std::nullopt;
-      std::string feedback = "Store changed. Reopen Claim List to review this offer.";
+      std::string feedback = "Store changed. Reopen Claims to review this offer.";
       if (item && state && state == ribbon.shown && history && ApplyChoice(*state, *item, pick, *history, &feedback)) {
         MarkOffers({}, false);
         ribbon.capture.reset();
@@ -1755,19 +1732,19 @@ namespace
         if (direct)
           return Close();
       } else
-        ribbon.menu.Error("Couldn’t save this choice. Refresh Claim List.");
+        ribbon.menu.Error("Couldn’t save this choice. Refresh Claims.");
     } else if (action == Action::Remove) {
       if (OpenRemoval())
         return Close();
-      ribbon.menu.Error("Couldn’t verify this choice. Refresh Claim List.");
+      ribbon.menu.Error("Couldn’t verify this choice. Refresh Claims.");
     } else if (action == Action::ApplyReview) {
       auto state = Observe();
       if (!state || state != ribbon.shown || !ribbon.menu.CanReview())
-        ribbon.menu.Error("Selections changed. Return to the list and refresh.");
+        ribbon.menu.Error("Selections changed. Refresh to try again.");
       else if (OpenRecovery(*state, ribbon.menu.ItemsToReview(), ribbon.menu.ChoicesToApply()))
         return Close();
       else
-        ribbon.menu.Error("Could not confirm these choices. Return to the list and refresh.");
+        ribbon.menu.Error("Could not confirm these choices. Refresh to try again.");
     } else if (action == Action::Backup) {
       auto state = Observe();
       if (!state || state != ribbon.shown)
@@ -1875,11 +1852,11 @@ namespace
         std::string reason;
         auto        start = Retry::Clock::now();
         if (auto state = Observe(true, nullptr, nullptr, &reason))
-          BeginCapture(*state, false, start);
+          BeginCapture(*state, start);
         else if (++ribbon.capture_retries <= 3)
           ribbon.first_capture = Retry::Clock::now() + std::chrono::seconds(1);
         else
-          spdlog::info("[BulkSelections] Delayed catalog unavailable, open Claim List to retry ({})", reason);
+          spdlog::info("[BulkSelections] Delayed catalog unavailable, open Claims to retry ({})", reason);
       }
       auto pending = ribbon.capture ? ribbon.capture->result : nullptr;
       try {
@@ -1901,9 +1878,6 @@ namespace
     }
   }
 
-  unity::TMP_InputField* ClaimField()
-  { return ribbon.menu.Search(); }
-
   bool Install()
   {
     il2cpp::HookSet hooks("BulkSelections");
@@ -1913,7 +1887,8 @@ namespace
         hooks, il2cpp::CheckedEntry(RefineSelectionHeader::Class::Method<void()>("OnAboutToReleaseContext")), Unbind);
     if (!hooks.Commit())
       return false;
-    search_focus::Fields().RegisterDrawer(BulkClaimMenuOpen, search_focus::Request::Custom<Header, ClaimField>);
+    // Keep the store underneath the open review from stealing keyboard focus.
+    search_focus::Fields().RegisterDrawer(BulkClaimMenuOpen, [](search_focus::Request&) {});
     return true;
   }
 

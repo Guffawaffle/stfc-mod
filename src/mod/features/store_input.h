@@ -88,21 +88,23 @@ inline std::optional<SearchSize> TitleSearch(float title_width, float info_left,
 // The two stores put their native bulk controls at opposite ends of the
 // screen. Keep the list in the title strip, clear of the resource counters.
 struct ClaimLayout {
-  static constexpr float panel_width = 674, top = 72, list_top = 134, footer = 66, normal = 64, expanded = 86;
-  float                  button_width, center, left, row_height;
+  static constexpr float panel_width = 674, header = 50, card = 148, footer = 48;
+  float                  button_width, center, left, top;
   size_t                 rows;
 };
-inline std::optional<ClaimLayout> ClaimList(float width, float height, bool details = false)
+inline std::optional<ClaimLayout> ClaimList(float width, float height)
 {
-  using L           = ClaimLayout;
-  const float space = height - L::top - L::list_top - L::footer - 8;
-  const float row   = details ? L::expanded : L::normal;
-  if (!std::isfinite(width) || !std::isfinite(height) || width < L::panel_width + 16 || space < L::expanded)
+  using L = ClaimLayout;
+  // Place cards below combat banners where there is room. Keep one
+  // complete choice and its controls accessible on shorter screens.
+  const float top   = height >= 520 ? 174.f : 72.f;
+  const float space = height - top - L::header - L::footer - 8;
+  if (!std::isfinite(width) || !std::isfinite(height) || width < L::panel_width + 16 || space < L::card)
     return {};
   const float button = width >= 1360 ? 224.f : 140.f;
   const float center = std::clamp(width - 684 - button / 2, 112 + button / 2, width / 2);
   const float left   = std::clamp(center - L::panel_width / 2, 8.f, width - L::panel_width - 8);
-  return L{button, center, left, row, size_t(std::clamp(space / row, 1.f, 7.f))};
+  return L{button, center, left, top, size_t(std::clamp(space / L::card, 1.f, 4.f))};
 }
 
 enum class Key { None, Up, Down, Claim };

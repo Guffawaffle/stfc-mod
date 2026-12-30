@@ -323,6 +323,7 @@ inline bool Write(Job& job)
         job.result->review_items, doc, job.result->comparisons,
         [](std::string_view version) { return data_sync::DestinationFingerprint("claim-notice-1", version); },
         &job.result->remembered);
+    review::AddSelectionDifferences(job.result->review_items, doc);
     spdlog::info(
         "[BulkSelections] {} review={} restorable={} warnings={}", doc.at("store").get<std::string>(),
         job.result->review_items.size(),

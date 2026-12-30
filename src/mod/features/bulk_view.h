@@ -1,7 +1,6 @@
 #pragma once
 
 #include "features/bulk_history.h"
-#include "text.h"
 #include <chrono>
 
 namespace bulk_copy
@@ -62,51 +61,6 @@ inline std::string CategoryTitle(std::string category)
   }
   return category.empty() ? "Category unknown" : category;
 }
-
-struct ClaimFilter {
-  StoreTab    tab;
-  bool        all{};
-  std::string query;
-
-  bool Current() const
-  { return !all && !tab.category.empty(); }
-
-  bool Matches(const ClaimRow& row) const
-  {
-    const bool here = !tab.category.empty() && NameKey(row.label.category) == tab.category;
-    if (Current() && !here)
-      return false;
-    if (query.empty())
-      return true;
-    return SearchMatches(row.label.name + " " + row.label.category + " " + (here ? tab.title : "") + " "
-                             + row.facts.type + " " + std::to_string(row.id),
-                         query);
-  }
-};
-
-// References live only for one draw. Filtering never changes the store-wide
-// comparison, backup or restore plan. A pending selection can also be unseen.
-struct VisibleClaims {
-  using Rows = std::vector<const ClaimRow*>;
-  Rows selected, available, changes, unseen;
-
-  VisibleClaims(const Comparison& lists, const ClaimFilter& filter)
-  {
-    auto collect = [&](const auto& from, Rows& into) {
-      for (auto& row : from)
-        if (filter.Matches(row)) {
-          into.push_back(&row);
-          if (row.selected)
-            selected.push_back(&row);
-        }
-    };
-    collect(lists.available, available);
-    collect(lists.unseen, unseen);
-    for (const auto& row : lists.changes)
-      if (filter.Matches(row))
-        changes.push_back(&row);
-  }
-};
 
 // A shared ID seen on two simultaneously selected offers is a counterexample
 // to treating the ID as a single replaceable selection.

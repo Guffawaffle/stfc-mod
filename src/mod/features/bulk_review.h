@@ -19,6 +19,14 @@ struct Delta {
 };
 
 // Review rows own plain data. Only an individually verified replacement can change IDs.
+struct TierChange {
+  Label       target;
+  uint32_t    from{}, to{};
+  int64_t     resource{}, previous{}, current{};
+  std::string returns;
+  bool        operator==(const TierChange&) const = default;
+};
+
 struct Item {
   int64_t     id{};
   Label       label;
@@ -34,6 +42,10 @@ struct Item {
   int64_t possible_offer{};
   bool    replacement{};
   Json    prior_terms;
+  std::optional<TierChange> tier;
+  std::string               guidance; // Informational discrepancies have no direct write path.
+  const Label&              Target() const
+  { return tier ? tier->target : label; }
   bool    Individual() const
   { return replacement || (missing && recoverable && !possible_offer); }
 };
@@ -53,6 +65,10 @@ inline bool FocusOffer(Items& items, Items& other, int64_t saved, int64_t offer)
 
 inline std::string_view TileCaption(const Item& item)
 {
+  if (item.tier)
+    return "Tier changed";
+  if (!item.guidance.empty())
+    return "Check selection";
   if (item.replacement)
     return "Review replacement";
   if (item.missing)
@@ -60,7 +76,7 @@ inline std::string_view TileCaption(const Item& item)
   return item.delta.rewards_changed ? "Rewards changed" : "Price changed";
 }
 
-// Store-wide, independent of the diagnostic drawer's search and category.
+// The store button, affected categories and review use one eligibility rule.
 // In preview a concrete price/reward comparison is still worth looking at.
 // An unresolved selection by itself is never a call to action.
 struct Indicators {
@@ -75,18 +91,22 @@ struct Indicators {
   size_t                        count{};
   bool                          operator==(const Indicators&) const = default;
 
-  static bool Show(const Item& item, bool settled)
-  { return item.missing ? settled && item.recoverable : !item.warning.empty(); }
+  static bool Show(int64_t id, const Item& item, bool canChoose)
+  {
+    if (item.id != id || Tile(item) <= 0 || NameKey(item.Target().category).empty())
+      return false;
+    return item.missing ? canChoose && item.recoverable : !item.warning.empty();
+  }
 
-  static Indicators From(const Items& items, bool settled)
+  static Indicators From(const Items& items, bool canChoose)
   {
     Indicators result;
     for (const auto& [id, item] : items) {
-      if (!Show(item, settled))
+      if (!Show(id, item, canChoose))
         continue;
-      auto category = NameKey(item.label.category);
-      if (category.empty() || item.id != id || Tile(item) <= 0)
-        continue;
+      auto category = NameKey(item.Target().category);
+      if (category.starts_with("refining "))
+        category = category.substr(0, category.find(" #"));
       ++result.categories[category];
       ++result.count;
       // More than one old ID can point to one new tile. Never pick one arbitrarily.
@@ -450,6 +470,194 @@ inline void ResolveNotices(Items& items, const Json& doc, std::map<int64_t, std:
   }
 }
 
+// Strict terminal tier suffix only. Preserve the actual offer name and
+// category for revalidation, including any faction requirement.
+inline std::pair<std::string_view, uint32_t> TierName(std::string_view name)
+{
+  auto     i = name.rfind(" - Tier ");
+  uint32_t tier{};
+  if (!i || i == name.npos || !Number(name.substr(i + 8), tier))
+    return {};
+  return {name.substr(0, i), tier};
+}
+
+inline std::string_view TierCategory(std::string_view category)
+{ return category.starts_with("refining ") ? category.substr(0, category.find(" #")) : category; }
+
+inline std::optional<TierChange> CompareTier(const Label& old, const Label& next, uint32_t q, const Json& prior,
+                                             const Json& current)
+{
+  auto [name, from] = TierName(old.name);
+  auto [title, to]  = TierName(next.name);
+  if (!from || !to || to != from + 1 || title != name || old.category.empty()
+      || TierCategory(old.category) != TierCategory(next.category) || !prior.contains("requires")
+      || !current.contains("requires") || !prior.at("requires").is_array() || !CompleteValue(prior.at("requires"))
+      || prior.at("requires") != current.at("requires"))
+    return {};
+  // Some older captures lacked the faction suffix. Only bridge that
+  // difference when both records independently require that exact faction.
+  if (old.category != next.category) {
+    if (old.category != TierCategory(next.category) || !old.category.starts_with("refining "))
+      return {};
+    auto        owner        = next.category.substr(old.category.size() + 2);
+    const auto& requirements = prior.at("requires");
+    if (owner.empty() || std::ranges::count_if(requirements, [&](const Json& r) {
+                           return r.is_object() && r.value("type", "") == "faction_standing"
+                                  && r.value("id", "") == owner;
+                         }) != 1)
+      return {};
+  }
+  auto a = Quote(prior, q), b = Quote(current, q);
+  if (!a.is_array() || !b.is_array() || a.size() != 1 || b.size() != 1 || !prior.contains("rewards")
+      || !current.contains("rewards"))
+    return {};
+  TierChange result{next, from, to};
+  auto&      price = a.front();
+  if (price.value("type", "") != "resource" || !Number(price.value("id", ""), result.resource))
+    return {};
+  result.previous = price.at("amount64").get<int64_t>();
+  result.current  = b.front().at("amount64").get<int64_t>();
+  if (result.previous <= 0 || result.current <= 0)
+    return {};
+  price["amount64"] = result.current;
+  price.erase("amount");
+  b.front().erase("amount");
+  if (a != b)
+    return {};
+
+  // Match identities, levels, ordering and random reward groups. A pool
+  // without probabilities cannot support a total efficiency estimate.
+  auto        rewards = prior.at("rewards");
+  const auto& now     = current.at("rewards");
+  if (!rewards.is_object() || !now.is_object() || !CompleteValue(rewards) || !CompleteValue(now)
+      || !rewards.contains("static") || !rewards.contains("dynamic") || !rewards["static"].is_array()
+      || !rewards["dynamic"].is_array() || rewards["static"].empty())
+    return {};
+  double low{}, high{};
+  auto   match = [&](Json& x, const Json& y, bool fixed) {
+    if (!x.is_array() || !y.is_array() || x.size() != y.size() || x.empty())
+      return false;
+    for (size_t i = 0; i < x.size(); ++i) {
+      auto& line  = x[i];
+      auto& other = y[i];
+      if (!line.is_object() || !other.is_object() || line.value("id", "").empty() || line.value("type", "").empty()
+          || !line.contains("quantity") || !other.contains("quantity") || !line["quantity"].is_number_integer()
+          || !other["quantity"].is_number_integer())
+        return false;
+      auto before = line["quantity"].get<int64_t>(), after = other["quantity"].get<int64_t>();
+      if (before <= 0 || after <= 0)
+        return false;
+      if (fixed) {
+        const auto rate = 100.0 * (double(after) / before * result.previous / result.current - 1);
+        low             = i ? std::min(low, rate) : rate;
+        high            = i ? std::max(high, rate) : rate;
+      }
+      line["quantity"] = after;
+    }
+    return x == y;
+  };
+  if (!now.contains("static") || !now.contains("dynamic") || !match(rewards["static"], now["static"], true)
+      || !now["dynamic"].is_array() || rewards["dynamic"].size() != now["dynamic"].size())
+    return {};
+  for (size_t i = 0; i < rewards["dynamic"].size(); ++i)
+    if (!match(rewards["dynamic"][i], now["dynamic"][i], false))
+      return {};
+  if (rewards != now)
+    return {};
+  result.returns = !rewards["dynamic"].empty() ? "Random rewards · Return per unit unknown"
+                   : low == high               ? fmt::format("Reward per unit spent  {:+.1f}%", low)
+                                               : fmt::format("Rewards per unit spent  {:+.1f}% to {:+.1f}%", low, high);
+  return result;
+}
+
+// Compare only previously confirmed missing choices against a unique
+// adjacent tier in the same store. Never guess between coexisting offers.
+inline void AddTierChanges(Items& items, const Json& doc)
+{
+  if (!doc.contains("loaded") || !doc["loaded"].is_object() || doc.value("client", "").empty())
+    return;
+  using Family = std::pair<std::string_view, std::string_view>;
+  auto family  = [](const Json& r) -> Family {
+    if (!r.contains("name") || !r["name"].is_string() || !r.contains("category") || !r["category"].is_string())
+      return {};
+    return {TierCategory(r["category"].get_ref<const std::string&>()),
+            TierName(r["name"].get_ref<const std::string&>()).first};
+  };
+  std::map<Family, std::string> current;
+  for (auto& [key, row] : doc.at("loaded").items()) {
+    auto group = family(row);
+    if (group.second.empty())
+      continue;
+    auto [it, unique] = current.emplace(group, key);
+    if (!unique)
+      it->second.clear();
+  }
+  for (auto& [key, t] : doc.at("tracked").items()) {
+    int64_t id{}, target{};
+    auto    q = t.value("confirmed", 0u);
+    if (!q || !Number(key, id) || items.contains(id) || t.value("removed", false) || t.value("live", 0u)
+        || t.value("quantity", 0u) != q || (t.value("saved", 0u) && t.at("saved") != q)
+        || doc.at("loaded").contains(key))
+      continue;
+    auto* old = Entry(doc, "offers", key);
+    if (!old || !old->value("absent", false) || !CompleteTerms(*old)
+        || old->value("client", "") != doc.value("client", "") || old->value("name", "") != t.value("name", "")
+        || old->value("category", "") != t.value("category", ""))
+      continue;
+    auto match = current.find(family(*old));
+    if (match == current.end() || !Number(match->second, target) || target == id)
+      continue;
+    auto* next = Entry(doc, "offers", match->second);
+    if (!next || !CompleteTerms(*next) || next->value("absent", false)
+        || next->value("client", "") != doc.value("client", "") || next->value("bulk_eligible", Json(nullptr)) != true
+        || next->value("selected", 0u) || next->value("saved", 0u)
+        || next->value("availability", "") == "Quantity unavailable" || next->value("type", "") != "virtual"
+        || old->value("type", "") != next->value("type", "") || doc.at("tracked").contains(match->second))
+      continue;
+    const auto& live = doc.at("loaded").at(match->second);
+    if (live.value("name", "") != next->value("name", "") || live.value("category", "") != next->value("category", "")
+        || live.value("bulk_eligible", Json(nullptr)) != true)
+      continue;
+    const auto was = old->value("standing", Json(nullptr)), now = next->value("standing", Json(nullptr));
+    if (was != now && !(was.is_null() && now == 0 && old->at("category") != next->at("category")))
+      continue;
+    Item item{id, {old->at("name"), old->at("category")}, q};
+    item.tier =
+        CompareTier(item.label, {next->at("name"), next->at("category")}, q, old->at("details"), next->at("details"));
+    if (!item.tier)
+      continue;
+    item.possible_offer = target;
+    item.replacement    = true;
+    item.warning        = "Tier changed";
+    item.prior_terms    = old->at("details");
+    item.terms          = next->at("details");
+    items.emplace(id, std::move(item));
+  }
+}
+
+// A deliberate removal that came back or an unexpected quantity can
+// be corrected in the native editor. Never rewrite either on observation.
+inline void AddSelectionDifferences(Items& items, const Json& doc)
+{
+  if (!doc.value("complete", false))
+    return;
+  for (const auto& [key, row] : doc.at("tracked").items()) {
+    int64_t id{};
+    auto    selected = row.value("live", 0u), wanted = row.value("confirmed", 0u);
+    if (!Number(key, id) || items.contains(id) || !selected || row.value("saved", 0u) != selected
+        || (!row.value("removed", false) && (!wanted || selected == wanted)))
+      continue;
+    const auto* offer = Entry(doc, "loaded", key);
+    if (!offer || offer->value("name", "").empty() || offer->value("category", "").empty())
+      continue;
+    Item notice{id, {offer->at("name"), offer->at("category")}, selected};
+    notice.warning  = row.value("removed", false) ? fmt::format("Back on your list  ·  ×{}", selected)
+                                                  : fmt::format("Remembered ×{}  ·  Selected ×{}", wanted, selected);
+    notice.guidance = "Edit your bulk selection in the store, then Confirm.";
+    items.emplace(id, std::move(notice));
+  }
+}
+
 inline Items Assess(Json& doc, const Json& prior, const Json& matches)
 {
   Items results;
@@ -577,10 +785,12 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     }
     results.emplace(id, std::move(item));
   }
+  AddTierChanges(results, doc);
   // Competing saved IDs must never adopt the same replacement.
   std::map<int64_t, size_t> targets;
   for (const auto& [id, i] : results)
     ++targets[Tile(i)];
+  std::erase_if(results, [&](const auto& pair) { return pair.second.tier && targets[Tile(pair.second)] != 1; });
   for (auto& [id, i] : results)
     if (i.replacement && targets[Tile(i)] != 1)
       i.replacement = false;

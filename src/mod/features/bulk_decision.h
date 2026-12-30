@@ -33,7 +33,7 @@ inline std::string Approval(const Json& terms, uint32_t quantity, auto checksum)
 }
 inline bool Approved(const Record& row, const Item& item, std::string_view client, auto checksum)
 {
-  if (!item.Individual() || !ValidNotice(row.automatic) || !row.Remembered(client) || row.review_required
+  if (item.tier || !item.Individual() || !ValidNotice(row.automatic) || !row.Remembered(client) || row.review_required
       || row.confirmed != item.quantity || row.label != item.label || row.last != item.quantity)
     return false;
   if (row.automatic == Approval(item.terms, item.quantity, checksum))
@@ -76,9 +76,15 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
   const auto& old = history.at(from);
   if (old.removed || old.last != q || old.label != item.label || (old.confirmed && old.confirmed != q))
     return {};
+  // Even a matching price is not permission to move to a different tier.
+  if (item.tier
+      && (!item.replacement || pick == Pick::Automatic || !old.Remembered(scope.client) || old.confirmed != q
+          || old.review_required || history.contains(to)
+          || CompareTier(old.label, item.Target(), q, item.prior_terms, item.terms) != item.tier))
+    return {};
   if (item.replacement) {
     if (from == to || (!saved.contains(from) && !old.Remembered(scope.client))
-        || !CompatibleTerms(item.prior_terms, item.terms, q))
+        || (!item.tier && !CompatibleTerms(item.prior_terms, item.terms, q)))
       return {};
     if (auto it = history.find(to); it != history.end()
                                     && (it->second.removed || it->second.confirmed || it->second.review_required
@@ -106,7 +112,7 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
     plan.live.emplace(to, q);
     plan.saved.emplace(to, q);
     auto& row = plan.history[to];
-    row.label = item.label;
+    row.label = item.Target();
     row.last = row.confirmed = q;
     row.confirmed_client     = scope.client;
     row.removed = row.review_required = false;

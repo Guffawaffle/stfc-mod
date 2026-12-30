@@ -85,55 +85,29 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ### Claim Diagnostics (preview)
 
-If a bulk selection disappears, use **Claim List** to see what changed before you restore it.
-This is an early preview. We plan to make the list easier to scan and the recovery steps more intuitive.
+Choose your offers and quantities in the Refinery or Faction Store, then press the game's **Confirm**.
+The mod remembers those choices for that account and store on this PC. Opening the store checks for differences.
+Recovery changes selections only. You still decide when to claim.
 
-- Open **Claim List** in the title bar of the Refinery or Faction Store. **Selected** shows your picks for the
-  **Current** category or faction. Choose **All** for the whole store. If the game hasn't identified the tab yet,
-  the list opens on **All**. **In store** includes loaded offers you haven't selected.
-- If the store is still loading, leave the list open. It explains what is pending and checks again automatically.
-  **Preview only** means the game has not confirmed a stable selection yet. Finish any edits before making a backup.
-- Search by offer name, category, bundle type or bundle ID. The search field belongs to the list and leaves the store
-  grid alone. **Clear** removes the query. **Details** shows the offer ID and either a comparison or available
-  store information such as the offer type and faction standing index.
-  Several offers with the same name can be selected at once.
-- **Details** compares reward per unit spent at the selected quantity when a previous price and guaranteed
-  reward are known. A positive percentage means more reward per unit spent. Mixed rewards, random drops and
-  changes of currency do not get a percentage. A possible replacement is a suggestion only.
-- An orange **!** on **Claim List** marks missing choices or changed offers. When a missing choice is ready
-  to restore, the list opens to **Review**. You can also open **Review** from the footer. It covers the
-  whole store. Check the price for your saved quantity and any reward changes. An alternate offer is
-  a possible match only. Listed rewards can differ from what you receive.
-- To restore every choice on the visible page, choose **Restore shown → Confirm**. This shortcut appears
-  only when every row has the original eligible offer and a verified quantity on this client. If the mod
-  could not verify an edit, review each choice individually.
-  To decide individually, choose **Restore** or **Leave off** on each row you want to change, then
-  **Review choices → Confirm**. Leave off skips the choice in future restores until you select it again
-  in game. Cancel discards the draft. Recovery never spends currency, claims rewards or replaces a backup.
-- Compare the **Current** offer with **Previous** for the same offer or **Alternate** for a different ID.
-  **Keep ×2** keeps two selected. **Remove** asks before taking that offer off your bulk list. **Later**
-  leaves the warning for your next review. None of these actions claims anything.
-- Leave **Remember my choice** checked to silence this exact comparison. A different price, reward or
-  quantity can alert you again. Uncheck it to see the comparison again on refresh. **Details → Compare**
-  reopens saved comparisons. Removing an offer keeps it out of backup restores until you select it again.
-- Visiting the store or refreshing **Claim List** samples loaded bulk offers, including unselected offers.
-  For troubleshooting, `science/claims` beside your settings keeps the latest catalog and bounded logs of
-  offer changes, Ops, ship tiers, faction standings, research levels, selection events and available claim
-  receipts. These private files are separate for each store and account. A request cost is a quote. Some
-  claims have no itemized receipt. The diagnostics never select an offer or make a purchase.
-- **Changes** shows missing selections, quantities that differ from your backup and selections that came back after
-  you removed them. **Tracked but not seen** lists previously selected IDs that the game hasn't loaded. Visit the
-  relevant categories and choose **Refresh**. Choose **All** and clear search to include every tracked category.
-- Finish editing and choose **Claim List → Backup & restore**. Both actions cover the **whole store** for this
-  account and profile, even when the list is filtered. **Save local copy** replaces the backup. **Restore local copy**
-  adds missing eligible IDs and keeps current quantities. When the backup and your latest quantity differ, use
-  **Review** for the latest selection. Backup restore skips unavailable items, quantity conflicts and removals recorded during
-  confirmation. It never claims anything. After a client update the old copy is for comparison only. Review your
-  choices before saving a new copy.
-
-- In **Mod Settings → Claims & Confirmations → Bulk Claim backups**, clear history or a backup separately.
-  Clearing history forgets confirmed removals. Currently selected and backed-up IDs can be listed again.
-  These files live in `bulk-copies` beside the settings file. Clearing them leaves the game's selections alone.
+- Open **Claims** for a store-wide review. **Review 2** means two differences need attention, even when you
+  are on another tab. A marker on an offer opens just that choice. Use **Refresh** after editing or if the
+  store is still loading. The full catalog stays in the local diagnostics.
+- **Restore ×2** puts two back on your list. **Always Restore** also remembers permission to restore that
+  choice if it disappears again under the approved terms. **Leave off** drops the remembered choice until
+  you select it again in the game. **Restore shown** asks for confirmation and covers only verified original
+  offers on that page.
+- If a verified higher tier replaces a missing choice, compare the old and new costs at your saved quantity.
+  The percentage range shows how each fixed reward changed per unit spent. Random rewards have no estimate.
+  **Use Tier 9 ×2** selects two at the new price. **Always Restore T9** also permits future recovery at those
+  terms. Moving up another tier needs a fresh decision.
+- For an offer that changed, **Keep** leaves the selection as shown. **Remove** asks before taking it off
+  the list. **Remember my choice** silences that exact comparison. **Later** leaves it for another review.
+  If a quantity changed or a removed choice came back, edit the selection in the game and press **Confirm**.
+- **Save local copy** or **Save copy** asks before replacing the manual backup for the whole store. In
+  **Mod Settings → Claims & Confirmations → Bulk Claim backups**, clear history or a backup separately.
+  Clearing history forgets confirmed removals. These files live in `bulk-copies` beside the settings file.
+- For troubleshooting, `science/claims` beside your settings keeps the latest catalog, offer changes and
+  available claim receipts by account and store. A quoted price does not establish what was spent.
 
 ### Other rewards and interface controls
 
