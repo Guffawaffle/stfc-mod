@@ -7,10 +7,25 @@
 #include "features/store_input.h"
 #include "game/card_details.h"
 #include <chrono>
+#include <ctime>
+#include <spdlog/fmt/chrono.h>
 #include <spdlog/fmt/fmt.h>
 
 namespace bulk_copy
 {
+inline std::tm ClaimTime(int64_t saved)
+{
+  auto    time = static_cast<std::time_t>(saved);
+  std::tm local{};
+#if _WIN32
+  if (::localtime_s(&local, &time) == 0)
+#else
+  if (::localtime_r(&time, &local))
+#endif
+    return local;
+  return fmt::gmtime(time);
+}
+
 struct Report {
   std::string                    status, title;
   bool                           can_copy{};
@@ -21,7 +36,9 @@ struct Report {
   std::string                    error;
   bool                           can_choose{};
   std::optional<History>         batch_history;
-  bool                           incoming{};
+  bool                           overview{}, invalid_import{};
+  size_t                         selected{};
+  std::optional<mirror::Preview> incoming;
 };
 
 enum class Action {
@@ -32,8 +49,17 @@ enum class Action {
   Next,
   Refresh,
   Backup,
-  Mirror,
-  ReviewMirror,
+  Home,
+  Alerts,
+  ReviewMissing,
+  Compare,
+  ReviewChanges,
+  FilterAll,
+  FilterRemove,
+  FilterQuantity,
+  FilterAdd,
+  Import,
+  Export,
   Keep,
   Remove,
   Later,
@@ -64,6 +90,9 @@ class Menu : public DropdownMenu
   review::Draft                         visible_, draft_;
   review::Items                         deferred_;
   std::optional<mirror::Preview>        mirror_;
+  mirror::Preview::Filter               filter_{};
+  bool                                  home_{}, busy_{};
+  std::string                           message_;
   std::map<int64_t, bool>               remember_;
   std::map<int64_t, il2cpp::GcHandle>   boxes_;
   int64_t                               notice_id_{};
@@ -148,6 +177,8 @@ class Menu : public DropdownMenu
     visible_.clear();
     draft_.clear();
     mirror_.reset();
+    home_ = busy_ = false;
+    message_.clear();
     review_page_ = 0;
     notice_id_ = 0;
   }
@@ -272,49 +303,139 @@ class Menu : public DropdownMenu
            && button(Action::Leave, review::Decision::LeaveOff, "Leave off", 440, 202);
   }
 
-  bool DrawMirror(unity::RectTransform* parent, Action action)
+  bool ShowBody()
   {
+    body_.Get<unity::GameObject>()->SetActive(true);
+    panel_.Get<unity::GameObject>()->SetActive(true);
+    PointUp(true);
+    return true;
+  }
+
+  bool DrawHome(unity::RectTransform* parent, const Layout& layout)
+  {
+    // Fit even the one-card layout. Imported differences never participate in local alert counts.
+    auto* panel = Prepare(parent, layout.left, 244);
+    if (!panel
+        || !Text(panel, fmt::format("{}   ·   {} selected here", report_.title, report_.selected), 12, 4, 302, 36, 18,
+                 Align::Left)
+        || !Add(panel, Action::Backup, "Local backup", 318, 5, 136, report_.can_copy && !busy_)
+        || !Add(panel, Action::Refresh, "Refresh", 460, 5, 102, !busy_)
+        || !Add(panel, Action::Close, "Close", 568, 5, 96))
+      return false;
+    if (busy_) {
+      if (!Text(panel, message_, 12, 64, 650, 58, 19, Align::Center, edge))
+        return false;
+      return ShowBody();
+    }
+    auto&       imported  = report_.incoming;
+    const bool  different = imported && !imported->rows.empty();
+    std::string title = "Imported list", detail = "Choose Import to compare a list from another installation.";
+    if (imported) {
+      auto n = imported->source.entries.size();
+      title += fmt::format("   ·   {:%b %d, %Y  %H:%M}", ClaimTime(imported->source.saved));
+      detail = different
+                   ? fmt::format("{} imported   ·   {} differences from your current list", n, imported->rows.size())
+                   : fmt::format("All {} selections and quantities match.", n);
+      if (different && !report_.batch_history)
+        detail = "Comparison unavailable. Check local alerts first.";
+    } else if (report_.invalid_import)
+      detail = "Cannot read this list. Import a file for this account and game version.";
+    const auto alerts = report_.review_items.size();
+    const auto missing =
+        report_.batch_history
+            ? std::ranges::count_if(report_.review_items,
+                                    [](const auto& item) { return review::VerifiedMissing(item.second); })
+            : 0;
+    auto local   = alerts ? fmt::format("Local alerts   ·   {}", alerts) : "Local alerts";
+    auto summary = missing  ? fmt::format("{} verified missing   ·   {} other alerts", missing, alerts - missing)
+                   : alerts ? std::string("Check changes to your saved choices.")
+                            : report_.status;
+    if (!Text(panel, title, 12, 48, 495, 30, 19, Align::Left, edge)
+        || !Text(panel, detail, 12, 79, different ? 488 : 650, 29, 17, Align::Left)
+        || (different && !Add(panel, Action::Compare, "Compare", 514, 59, 150, report_.batch_history.has_value()))
+        || !Text(panel, local, 12, 119, 308, 30, 19, Align::Left, edge)
+        || !Text(panel, summary, 12, 150,
+                 missing  ? 306
+                 : alerts ? 485
+                          : 650,
+                 30, 17, Align::Left)
+        || (alerts && !Add(panel, Action::Alerts, "Review alerts", 514, 131, 150))
+        || (missing && !Add(panel, Action::ReviewMissing, fmt::format("Review {} missing", missing), 326, 131, 182))
+        || !Add(panel, Action::Import, "Import", 10, 196, 103, report_.batch_history.has_value())
+        || !Add(panel, Action::Export, "Export", 120, 196, 103, report_.can_copy))
+      return false;
+    const auto hint = !report_.error.empty()   ? report_.error
+                      : !message_.empty()      ? message_
+                      : !report_.batch_history ? report_.status
+                                               : "Import only compares. Export saves a file.";
+    if (!Text(panel, hint, 233, 187, 431, 54, 16, Align::Left,
+              report_.error.empty() ? kDialogTextColor : kDialogWarningColor, true))
+      return false;
+    return ShowBody();
+  }
+
+  bool DrawComparison(unity::RectTransform* parent, Action action)
+  {
+    using Filter        = mirror::Preview::Filter;
     const auto& changes = *mirror_;
     const auto& rows    = changes.rows;
-    const auto  count   = layout_.rows * 2;
+    if (action == Action::FilterAll || action == Action::FilterRemove || action == Action::FilterQuantity
+        || action == Action::FilterAdd) {
+      filter_      = action == Action::FilterRemove     ? Filter::Remove
+                     : action == Action::FilterQuantity ? Filter::Quantity
+                     : action == Action::FilterAdd      ? Filter::Add
+                                                        : Filter::All;
+      review_page_ = 0;
+    }
+    auto [begin, limit] = changes.Range(filter_);
+    if (begin >= limit)
+      return false;
+    // A second header row displaces half of a regular card.
+    const auto count = layout_.rows * 2 - 1;
     if (action == Action::Back && review_page_)
       --review_page_;
     if (action == Action::Next)
       ++review_page_;
-    review_page_      = std::min(review_page_, (rows.size() - 1) / count);
-    auto        first = review_page_ * count, end = std::min(rows.size(), first + count);
-    const float step = Layout::card / 2, y = Layout::header + float(end - first) * step;
-    auto*       panel = Prepare(parent, layout_.left, y + Layout::footer);
-    auto        title = fmt::format("Mirror   ·   {} additions   ·   {} changes   ·   {} removals", changes.added,
-                                    changes.changed, changes.removed.size());
-    if (!panel || !Text(panel, title, 12, 5, 540, 36, 18, Align::Left)
-        || !Add(panel, Action::Close, "Cancel", 558, 5, 106))
+    review_page_          = std::min(review_page_, (limit - begin - 1) / count);
+    const auto      first = begin + review_page_ * count, end = std::min(limit, first + count);
+    constexpr float step = Layout::card / 2, top = 100;
+    const float     y     = top + float(end - first) * step;
+    auto*           panel = Prepare(parent, layout_.left, y + Layout::footer);
+    auto            title =
+        fmt::format("{}    ·    {} here → {} imported", report_.title, report_.selected, changes.source.entries.size());
+    auto tab = [&](Action key, Filter filter, std::string_view name, size_t n, float x, float width) {
+      return Add(panel, key, fmt::format("{} ({})", name, n), x, 51, width, n != 0, 0, filter == filter_);
+    };
+    if (!panel || !Text(panel, title, 12, 5, 535, 36, 19, Align::Left) || !Add(panel, Action::Home, "Back", 558, 5, 106)
+        || !tab(Action::FilterAll, Filter::All, "All", rows.size(), 10, 118)
+        || !tab(Action::FilterRemove, Filter::Remove, "Remove", changes.removed.size(), 134, 164)
+        || !tab(Action::FilterQuantity, Filter::Quantity, "Quantities", changes.changed, 304, 201)
+        || !tab(Action::FilterAdd, Filter::Add, "Add", changes.added, 511, 153))
       return false;
     for (size_t i = first; i < end; ++i) {
       const auto& row    = rows[i];
-      float       top    = Layout::header + float(i - first) * step;
+      float       line   = top + float(i - first) * step;
       auto        change = !row.after    ? fmt::format("Remove ×{}", row.before)
                            : !row.before ? fmt::format("Add ×{}", row.after)
                                          : fmt::format("×{} → ×{}", row.before, row.after);
-      auto        detail = fmt::format("{}   ·   #{}", CategoryTitle(row.label.category), row.id);
-      if (!Text(panel, row.label.name, 12, top, 460, 34, 19, Align::Left)
-          || !Text(panel, detail, 12, top + 33, 460, 27, 16, Align::Left, kDialogTextColor)
-          || !Text(panel, change, 478, top, 176, 48, 20, Align::Right, row.after ? edge : kDialogWarningColor))
+      auto        detail = fmt::format("Offer {}   ·   {}", row.id, CategoryTitle(row.label.category));
+      if (!Text(panel, row.label.name, 12, line, 460, 34, 19, Align::Left)
+          || !Text(panel, detail, 12, line + 33, 460, 27, 16, Align::Left, kDialogTextColor)
+          || !Text(panel, change, 478, line, 176, 48, 20, Align::Right, row.after ? edge : kDialogWarningColor))
         return false;
     }
     if (!review_error_.empty()) {
       if (!Text(panel, review_error_, 12, y, 650, 40, 17, Align::Left, kDialogWarningColor))
         return false;
-    } else if (!Add(panel, Action::ReviewMirror, "Review mirror", 10, y + 2, 179)
-               || !Text(panel, fmt::format("{}–{} of {}", first + 1, end, rows.size()), 196, y, 230, 40, 18,
-                        Align::Center)
-               || !Add(panel, Action::Back, "Previous", 442, y + 2, 114, first != 0)
-               || !Add(panel, Action::Next, "Next", 562, y + 2, 102, end < rows.size()))
+    } else if (!Add(panel, Action::ReviewChanges,
+                    filter_ == Filter::All ? "Review changes" : fmt::format("Review all {}", rows.size()), 10, y + 2,
+                    197)
+               || !Text(panel, fmt::format("{}–{} of {}", first - begin + 1, end - begin, limit - begin), 212, y, 220,
+                        40, 18, Align::Center)
+               || !Add(panel, Action::Back, "Previous", 442, y + 2, 114, first != begin)
+               || !Add(panel, Action::Next, "Next", 562, y + 2, 102, end < limit))
       return false;
-    body_.Get<unity::GameObject>()->SetActive(true);
-    panel_.Get<unity::GameObject>()->SetActive(true);
-    PointUp(true);
-    return true;
+    return ShowBody();
   }
 
   bool DrawReview(unity::RectTransform* parent, const Layout& layout, Action action)
@@ -332,18 +453,14 @@ class Menu : public DropdownMenu
     const bool  paging = first || end < items.size();
     auto*       panel  = Prepare(parent, layout.left, bottom + footer);
     auto        title  = fmt::format("{}  ·  {}–{} of {}", report_.title, first + 1, end, items.size());
-    bool        incoming = report_.incoming && draft_.empty();
-    if (incoming)
-      title = report_.title;
-    if (!panel || !Text(panel, title, 14, 4, incoming ? 176 : 287, 38, 19, Align::Left)
-        || (incoming && !Add(panel, Action::Mirror, "Mirror", 194, 6, 106)))
+    if (!panel || !Text(panel, title, 14, 4, 287, 38, 19, Align::Left))
       return false;
     if (!draft_.empty()) {
       if (!Add(panel, Action::ClearDraft, "Clear", 304, 6, 90)
           || !Add(panel, Action::ApplyReview, fmt::format("Review ({})", draft_.size()), 400, 6, 150)
           || !Add(panel, Action::Close, "Discard", 556, 6, 108))
         return false;
-    } else if ((report_.can_copy && !Add(panel, Action::Backup, "Save copy", 308, 6, 124))
+    } else if ((report_.overview && !Add(panel, Action::Home, "Back", 308, 6, 124))
                || !Add(panel, Action::Refresh, "Refresh", 438, 6, 126)
                || !Add(panel, Action::Close, "Close", 570, 6, 94))
       return false;
@@ -560,12 +677,15 @@ public:
   void Set(Report report)
   {
     ResetReview();
+    home_   = report.overview;
     report_ = std::move(report);
   }
   void SetFindings(review::Items items, int64_t target, int64_t offer)
   {
     std::erase_if(
         items, [&](const auto& row) { return !review::Indicators::Show(row.first, row.second, report_.can_choose); });
+    if (target)
+      home_ = false;
     if (target && !review::FocusOffer(items, deferred_, target, offer)) {
       report_.error = "This offer changed again. Refresh to check the store.";
       return;
@@ -583,11 +703,25 @@ public:
       report_.batch_history = after;
   }
   bool Queued() const
-  { return !draft_.empty() || mirror_.has_value(); }
+  { return busy_ || !draft_.empty() || mirror_.has_value(); }
   const std::optional<mirror::Preview>& Mirror() const
   { return mirror_; }
+  const auto& Incoming() const
+  { return report_.incoming; }
+  void Imported(mirror::Preview value)
+  {
+    report_.incoming       = std::move(value);
+    report_.invalid_import = false;
+  }
+  void FileStatus(std::string text, bool busy = false)
+  {
+    busy_ = busy;
+    report_.error.clear();
+    message_ = std::move(text);
+  }
   void PreviewMirror(mirror::Preview preview)
   {
+    filter_      = mirror::Preview::Filter::All;
     review_page_ = 0;
     mirror_      = std::move(preview);
   }
@@ -643,7 +777,7 @@ public:
   }
   void Error(std::string text)
   {
-    if (!mirror_ && report_.review_items.empty())
+    if (!mirror_ && (home_ || report_.review_items.empty()))
       report_.error = std::move(text);
     else
       review_error_ = std::move(text);
@@ -662,14 +796,24 @@ public:
       return false;
     if (!Position(layout->Relative(bounds.width)))
       return false;
+    if (action == Action::Home || action == Action::Alerts || action == Action::ReviewMissing) {
+      home_        = action == Action::Home;
+      review_page_ = 0;
+      mirror_.reset();
+      report_.error.clear();
+      message_.clear();
+      if (action == Action::ReviewMissing)
+        Stage(Action::SelectAll);
+    }
     if (mirror_)
-      return DrawMirror(parent, action);
+      return DrawComparison(parent, action);
+    if (home_)
+      return DrawHome(parent, layout_);
     if (!report_.review_items.empty())
       return DrawReview(parent, layout_, action);
     auto*      panel  = Prepare(parent, layout_.left, 98);
     const auto& status = report_.error.empty() ? report_.status : report_.error;
     if (!panel || !Text(panel, report_.title, 12, 3, 166, 38, 19, Align::Left)
-        || (report_.incoming && !Add(panel, Action::Mirror, "Mirror", 180, 5, 98))
         || (report_.can_copy && !Add(panel, Action::Backup, "Save local copy", 286, 5, 162))
         || !Add(panel, Action::Refresh, "Refresh", 454, 5, 106) || !Add(panel, Action::Close, "Close", 566, 5, 98)
         || !Text(panel, status, 12, 46, width - 24, 42, 18, Align::Left,

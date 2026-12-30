@@ -5,6 +5,7 @@
 #include "features/bulk_history.h"
 #include "features/bulk_mirror.h"
 #include "features/bulk_trace.h"
+#include "features/bulk_transfer.h"
 #include "features/bulk_view.h"
 #include "features/card_details.h"
 #include "features/chat_startup.h"
@@ -2428,7 +2429,7 @@ static void ClaimCatalog()
         "absent keys, failed reads and counterexamples remain distinct");
   Check(SelectCaption(1) == "Select ×1" && SelectCaption(2, true) == "Always Select ×2",
         "both selection actions display their actual quantity");
-  Check(ReviewSummary({4, 0}, 0) == "No changes to review." && ReviewSummary({4, 2}, 1).contains("1 unavailable")
+  Check(ReviewSummary({4, 0}, 0) == "No local alerts." && ReviewSummary({4, 2}, 1).contains("1 unavailable")
             && ReviewSummary({4, 1}, 0).contains("bulk editor"),
         "the empty review still reports missing choices without a replacement");
   Check(ReviewWait(kSavedSelectionWait) == "Reloading selections… Buttons return automatically."
@@ -2540,10 +2541,56 @@ static void ClaimMirror()
             && !Decode({"one", "1.0", std::string(Factions)}, bytes, checksum)
             && !Decode(scope, bytes + "9:1\n", checksum),
         "incoming snapshot is scoped by player, client and store and rejects corruption");
+  namespace fs    = std::filesystem;
+  const auto temp = fs::temp_directory_path()
+                    / ("stfc-transfer-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  if (!fs::create_directory(temp)) {
+    Check(false, "create isolated transfer folder");
+    return;
+  }
+  const auto file = temp / "store.snapshot", incoming = temp / "incoming" / "store.snapshot";
+  auto       write = [](const auto& path, const auto& text, auto unchanged) {
+    if (!unchanged())
+      return false;
+    std::ofstream stream(path, std::ios::binary);
+    stream << text;
+    stream.close();
+    return bool(stream);
+  };
+  Check(transfer::WriteNew(file, bytes) && !transfer::WriteNew(file, "overwrite")
+            && transfer::ReadList(scope, file, 1234, checksum) == source
+            && !transfer::ReadList(scope, file, 1233, checksum)
+            && !transfer::ReadList({"two", "1.0", scope.key}, file, 1234, checksum)
+            && !transfer::ReadList(scope, temp, 1234, checksum),
+        "exports never overwrite files and imports reject future dates, wrong accounts and directories");
+  const Snapshot second{1235, live};
+  Check(!transfer::Stage(incoming, scope, source, 1233, checksum, write) && !fs::exists(incoming)
+            && transfer::Stage(incoming, scope, source, 1234, checksum, write)
+            && transfer::Stage(incoming, scope, second, 1235, checksum, write)
+            && transfer::ReadList(scope, incoming, 1235, checksum) == second
+            && transfer::ReadList(scope, temp / "previous-import/1235/store.snapshot", 1235, checksum) == source
+            && transfer::Stage(incoming, scope, second, 1235, checksum, write)
+            && !transfer::Stage(incoming, scope, source, 1235, checksum, write)
+            && transfer::ReadList(scope, incoming, 1235, checksum) == second,
+        "staging preserves the previous import, is idempotent and fails closed if the backup path is taken");
+  fs::remove_all(temp);
   auto preview = mirror::Compare(live, source);
   Check(preview.rows.size() == 3 && preview.rows.front().id == 1 && preview.removed == Ids{1} && preview.changed == 1
             && preview.added == 1 && mirror::Compare(source.entries, source).rows.empty(),
         "mirror compares exact IDs and quantities and lists removals first");
+  using Filter = mirror::Preview::Filter;
+  Check(preview.Range(Filter::All) == std::pair<size_t, size_t>{0, 3}
+            && preview.Range(Filter::Remove) == std::pair<size_t, size_t>{0, 1}
+            && preview.Range(Filter::Quantity) == std::pair<size_t, size_t>{1, 2}
+            && preview.Range(Filter::Add) == std::pair<size_t, size_t>{2, 3} && preview.rows.at(1).id == 2
+            && preview.rows.at(2).id == 4,
+        "comparison tabs partition all changes without filtering the replacement");
+  auto added = live;
+  added.emplace(4, 2);
+  const auto remaining = mirror::Compare(added, source);
+  Check(remaining.Range(Filter::Add) == std::pair<size_t, size_t>{2, 2} && remaining.removed.size() == 1
+            && remaining.changed == 1,
+        "adding missing choices leaves quantity edits and removals visible");
   History history;
   ConfirmEdits(history, {}, live, live, live, {}, scope.client);
   for (auto& [id, r] : history) {

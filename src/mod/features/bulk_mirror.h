@@ -15,6 +15,23 @@ struct Preview {
   std::vector<Row> rows;
   Ids              removed;
   size_t           added{}, changed{};
+
+  // Compare groups removals, quantity edits and additions in that order.
+  enum class Filter { All, Remove, Quantity, Add };
+  std::pair<size_t, size_t> Range(Filter filter) const
+  {
+    const auto first_edit = removed.size(), first_add = first_edit + changed;
+    switch (filter) {
+      case Filter::Remove:
+        return {0, first_edit};
+      case Filter::Quantity:
+        return {first_edit, first_add};
+      case Filter::Add:
+        return {first_add, rows.size()};
+      default:
+        return {0, rows.size()};
+    }
+  }
 };
 
 inline Preview Compare(const Choices& live, Snapshot source)

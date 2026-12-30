@@ -1,9 +1,12 @@
+#include "background_task.h"
+#include "claim_file_picker.h"
 #include "features/bulk_decision.h"
 #include "features/bulk_indicators.h"
 #include "features/bulk_menu.h"
 #include "features/bulk_probe.h"
 #include "features/bulk_receipts.h"
 #include "features/bulk_trace.h"
+#include "features/bulk_transfer.h"
 #include "features/features.h"
 #include "features/search_focus.h"
 #include "features/store_prompt.h"
@@ -13,7 +16,7 @@
 #include "local_files.h"
 
 #include <chrono>
-#include <fstream>
+#include <future>
 #include <il2cpp/hook.h>
 #include <spdlog/fmt/chrono.h>
 #include <spdlog/spdlog.h>
@@ -66,7 +69,14 @@ namespace
     uint64_t revision{};
     uint64_t setup_us{};
   };
+  struct FileTransfer {
+    std::future<std::string>             picker;
+    std::future<std::optional<Snapshot>> io;
+    bool                                 exporting{};
+    std::string                          name;
+  };
   struct Ribbon {
+    FileTransfer                            transfer;
     std::unique_ptr<CaptureJob>             capture;
     uint64_t                                revision{};
     std::optional<Retry::Clock::time_point> first_capture;
@@ -97,20 +107,7 @@ namespace
   fs::path Path(const Scope& scope)
   { return File::Path(File::Config()).parent_path() / "bulk-copies" / (scope.owner + "-" + scope.key + ".snapshot"); }
 
-  std::optional<std::string> ReadBytes(const fs::path& path, size_t limit)
-  {
-    std::error_code ec;
-    auto            length = fs::file_size(path, ec);
-    // Decoders reject empty input. Clear must still recognize an empty file
-    // and compare the same bytes before removing it.
-    if (ec || length > limit)
-      return {};
-    std::ifstream stream(path, std::ios::binary);
-    std::string   bytes(length, '\0');
-    if (!stream.read(bytes.data(), static_cast<std::streamsize>(bytes.size())) || stream.peek() != EOF)
-      return {};
-    return bytes;
-  }
+  using transfer::ReadBytes;
 
   std::optional<Snapshot> ReadSnapshot(const Scope& scope)
   {
@@ -125,10 +122,7 @@ namespace
   { return Path(scope).parent_path() / "incoming" / Path(scope).filename(); }
 
   std::optional<Snapshot> ReadIncoming(const Scope& scope)
-  {
-    auto bytes = ReadBytes(IncomingPath(scope), MaxBytes);
-    return bytes ? Decode(scope, *bytes, Checksum) : std::nullopt;
-  }
+  { return transfer::ReadList(scope, IncomingPath(scope), std::time(nullptr), Checksum); }
 
   std::optional<History> ReadHistoryFile(const Scope& scope, const fs::path& path)
   {
@@ -1147,7 +1141,7 @@ namespace
     return {};
   }
 
-  // Imported copies are never merged into local history during observation. Only the explicit mirror action reads one.
+  // The overview only counts differences. Check every affected offer before showing and applying the comparison.
   bool CheckMirror(const State& state, mirror::Preview& preview, SelectionRoots* roots)
   {
     for (auto& row : preview.rows) {
@@ -1175,13 +1169,13 @@ namespace
   void PreviewIncoming(const State& state)
   {
     auto source = ReadIncoming(state.scope);
-    if (!source || source->saved > std::time(nullptr)) {
-      ribbon.menu.Error("Check the incoming copy, account and game version.");
+    if (!source || !ribbon.menu.Incoming() || *source != ribbon.menu.Incoming()->source) {
+      ribbon.menu.Error("Imported list changed. Refresh to compare again.");
       return;
     }
     auto preview = mirror::Compare(state.live, std::move(*source));
     if (preview.rows.empty()) {
-      ribbon.menu.Error("The incoming selections already match.");
+      ribbon.menu.Error("All selections already match.");
       return;
     }
     if (!CheckMirror(state, preview, nullptr) || Observe() != state) {
@@ -1224,24 +1218,25 @@ namespace
       return error;
     if (!WriteHistory(state.scope, records->guard, records->confirmed, true))
       return "Selections matched, but local history could not be verified. Check Claim Guard.";
-    return fmt::format("Verified {} selections. Nothing was claimed.", desired.size());
+    return fmt::format("All {} selections and quantities match the imported list.{} Nothing was claimed.",
+                       desired.size(), state.live.empty() ? "" : " Your previous list is backed up.");
   }
 
   bool ConfirmMirror(const State& state, const History& history, const mirror::Preview& preview)
   {
     if (preview.rows.empty() || ReadIncoming(state.scope) != preview.source)
       return false;
-    auto message =
-        fmt::format("{}\n\n{} selected now, {} after mirroring.\nAdd {}. Change quantities for {}. Remove {}.\n\n"
-                    "This replaces this store’s selections. A backup of your current list is kept separately. Nothing "
-                    "will be claimed.",
-                    Receipt(preview.source), state.live.size(), preview.source.entries.size(), preview.added,
-                    preview.changed, preview.removed.size());
+    auto message = fmt::format(
+        "This installation will go from {} to {} selections.\nImported list saved {:%b %d, %Y at %H:%M}.\n\n"
+        "Remove {}. Change {} quantities. Add {}.{}\nNothing will be claimed.",
+        state.live.size(), preview.source.entries.size(),
+        ClaimTime(preview.source.saved), preview.removed.size(), preview.changed,
+        preview.added, state.live.empty() ? "" : "\n\nYour current list will be backed up first.");
     return store_prompt::Open(
-        state.scope.key == Factions ? "Mirror Faction selections?" : "Mirror Refinery selections?", message,
-        {{"cancel", "CANCEL"}, {"mirror", "MIRROR"}},
+        state.scope.key == Factions ? "Replace your Faction list?" : "Replace your Refinery list?", message,
+        {{"cancel", "CANCEL"}, {"replace", "REPLACE LIST"}},
         [state, history, preview = preview, tab = CurrentTab(state)](std::string_view action) mutable -> std::string {
-          if (action != "mirror")
+          if (action != "replace")
             return {};
           try {
             auto now = Observe();
@@ -1251,7 +1246,7 @@ namespace
               return "The store or copy changed. Nothing was applied. Preview it again.";
             return ApplyMirror(*now, history, preview);
           } catch (...) {
-            return "Could not verify the mirror. Check the store before retrying.";
+            return "Could not verify the new list. Check the store before retrying.";
           }
         });
   }
@@ -1268,8 +1263,10 @@ namespace
       ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
       if (!WriteHistory(state.scope, guard ? *guard : history, *next, true))
         return "Could not update local history. Check the store before retrying. Nothing was claimed.";
-      if (leave.empty() && ribbon.menu.Saved(fmt::format("Selected · {}", batch.restore.size())))
-        return {};
+      if (leave.empty())
+        return fmt::format("Added {} missing selections. You now have {} selected. Existing quantities were kept. "
+                           "Nothing was claimed.",
+                           batch.restore.size(), expected.size());
       return fmt::format("Added {}. Left off {}. {} selected in the store. Nothing was claimed.",
                          expected.size() - state.live.size(), leave.size(), expected.size());
     };
@@ -1339,7 +1336,7 @@ namespace
                              plan->restore.size() - plan->always.size(), plan->always.size(), plan->leave.size());
     if (!plan->leave.empty())
       message += "\nLeave off also skips those choices in future backup restores.";
-    message += "\n\nOnly your selections change. Nothing will be claimed.";
+    message += "\n\nExisting selections and quantities stay the same. Nothing will be claimed.";
     return store_prompt::Open(
         state.scope.key == Factions ? "Review Faction choices" : "Review Refinery choices", message,
         {{"cancel", "CANCEL"}, {"apply", "CONFIRM"}},
@@ -1391,8 +1388,95 @@ namespace
                               });
   }
 
+  // A picker belongs to this open drawer. Never carry its result to another player or store.
+  void StartTransfer(bool exporting)
+  {
+    auto  state = Observe();
+    auto& menu  = ribbon.menu;
+    if (!state || state != ribbon.shown || (exporting ? state->live.empty() : !menu.BatchHistory())) {
+      menu.Error("Selections changed. Refresh before trying again.");
+      return;
+    }
+    try {
+      auto& task     = ribbon.transfer;
+      task.exporting = exporting;
+      task.picker    = OpenClaimPicker(exporting ? ClaimPicker::ExportFolder : ClaimPicker::ImportList);
+      menu.FileStatus(exporting ? "Choose a folder for your list." : "Choose a .snapshot file for this store.", true);
+    } catch (...) {
+      ribbon.transfer = {};
+      menu.Error("Could not open the file picker.");
+    }
+  }
+
+  // External folders can be slow. Only copied data crosses the worker boundary.
+  bool PollTransfer()
+  {
+    auto& task = ribbon.transfer;
+    auto& menu = ribbon.menu;
+    auto  fail = [&](std::string reason) {
+      task = {};
+      menu.FileStatus({});
+      menu.Error(std::move(reason));
+      return true;
+    };
+    auto ready = [](auto& future) {
+      return future.valid() && future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    };
+    if (!ready(task.picker) && !ready(task.io))
+      return false;
+    try {
+      auto state = Observe();
+      if (!state || state != ribbon.shown || !state->settled || !menu.Open() || ModSessionSuspended())
+        return fail("Store changed. Refresh to try again.");
+      if (task.picker.valid()) {
+        auto chosen = task.picker.get();
+        if (chosen.empty()) {
+          menu.FileStatus({});
+          return true;
+        }
+        auto path = File::FromUtf8(chosen);
+        if (task.exporting) {
+          Snapshot saved{std::time(nullptr), state->live};
+          auto     name =
+              fmt::format("STFC-{}-{:%Y%m%d-%H%M%S}.snapshot", state->scope.key == Factions ? "Factions" : "Refinery",
+                          ClaimTime(saved.saved));
+          task.name = name;
+          task.io   = mod_tasks::RunBackground([file = path / name, scope = state->scope, saved = std::move(saved)] {
+            return transfer::WriteNew(file, Encode(scope, saved, Checksum)) ? std::optional{saved} : std::nullopt;
+          });
+        } else {
+          task.io = mod_tasks::RunBackground(
+              [path, scope = state->scope] { return transfer::ReadList(scope, path, std::time(nullptr), Checksum); });
+        }
+        menu.FileStatus(task.exporting ? "Saving your list…" : "Checking the file…", true);
+        return true;
+      }
+      auto copy = task.io.get();
+      if (task.exporting) {
+        if (!copy)
+          return fail("Export failed. Choose a writable folder and retry.");
+        menu.FileStatus("Exported " + task.name);
+        return true;
+      }
+      if (!copy)
+        return fail("Check the file, account, store and game version.");
+      if (!transfer::Stage(IncomingPath(state->scope), state->scope, *copy, std::time(nullptr), Checksum,
+                           [](const auto& file, const auto& bytes, auto unchanged) {
+                             std::string error;
+                             return data_sync::ReplaceFileContents(file, bytes, error, unchanged);
+                           }))
+        return fail("Could not save the comparison copy. Refresh and retry.");
+      menu.Imported(mirror::Compare(state->live, std::move(*copy)));
+      menu.FileStatus("Imported for comparison. Selections unchanged.");
+      return true;
+    } catch (...) {
+      return fail("File unavailable. Check permissions and retry.");
+    }
+  }
+
   void Close()
   {
+    ribbon.transfer = {};
     if (ribbon.menu.Open())
       drawer_input.closed = unity::Time::frameCount();
     ribbon.pick   = {};
@@ -1862,6 +1946,7 @@ namespace
     // store-wide comparison while paging, typing or switching tabs.
     const auto now = std::chrono::steady_clock::now();
     if (ribbon.shown && CurrentContext(header) != ribbon.shown->context) {
+      ribbon.transfer = {};
       ribbon.shown.reset();
       action = Action::Refresh;
     }
@@ -1891,9 +1976,14 @@ namespace
           report.can_review = report.can_choose = false;
           report.error                          = "Claim Guard unavailable. Refresh to retry.";
         }
-        if (!unavailable && report.batch_history) {
+        if (!unavailable && current->settled && report.can_review) {
+          report.overview = true;
+          report.selected = current->live.size();
           std::error_code ec;
-          report.incoming = fs::is_regular_file(IncomingPath(current->scope), ec);
+          if (auto source = ReadIncoming(current->scope))
+            report.incoming = mirror::Compare(current->live, std::move(*source));
+          else
+            report.invalid_import = fs::exists(IncomingPath(current->scope), ec) || ec;
         }
         if (!why.empty())
           report.status = ReviewWait(why);
@@ -1913,6 +2003,8 @@ namespace
           action = Action::TabChanged;
       }
     }
+    if (action == Action::None && PollTransfer())
+      action = Action::TabChanged;
     const bool automatic = action == Action::None && ribbon.retry.Due(now);
     if (action == Action::None && !automatic)
       return;
@@ -1936,19 +2028,21 @@ namespace
           spdlog::warn("[BulkSelections] Could not compare store selections");
         ribbon.menu.Set({ribbon.retry.reason, "Bulk Claim"});
       }
-    } else if (action == Action::Mirror || action == Action::ReviewMirror) {
+    } else if (action == Action::Import || action == Action::Export) {
+      StartTransfer(action == Action::Export);
+    } else if (action == Action::Compare || action == Action::ReviewChanges) {
       const auto& history = ribbon.menu.BatchHistory();
       const auto& preview = ribbon.menu.Mirror();
       auto        state   = Observe();
       if (!state || state != ribbon.shown || !history || ReadHistory(state->scope) != history
           || !BatchAllowed(*state, *history))
         ribbon.menu.Error("Selections changed. Reopen Claim Guard.");
-      else if (action == Action::Mirror)
+      else if (action == Action::Compare)
         PreviewIncoming(*state);
       else if (preview && ConfirmMirror(*state, *history, *preview))
         return Close();
       else
-        ribbon.menu.Error("Copy changed. Cancel and preview again.");
+        ribbon.menu.Error("List changed. Go back and refresh.");
     } else if (action == Action::SelectShown || action == Action::SelectAll || action == Action::ClearDraft
                || ((action == Action::Once || action == Action::Always || action == Action::Leave)
                    && ribbon.menu.BatchHistory() && ribbon.menu.Choice() && review::Original(*ribbon.menu.Choice()))) {

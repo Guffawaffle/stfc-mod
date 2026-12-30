@@ -22,7 +22,7 @@ inline std::string    ReviewWait(std::string_view reason)
 inline std::string ReviewSummary(MemoryCounts memory, size_t unavailable)
 {
   if (!memory.missing)
-    return "No changes to review.";
+    return "No local alerts.";
   if (unavailable)
     return fmt::format("{} missing · {} unavailable in this store. Check again later.", memory.missing, unavailable);
   return fmt::format("{} missing. Check the offers in the bulk editor.", memory.missing);

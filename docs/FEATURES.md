@@ -89,9 +89,12 @@ Choose your offers and quantities in the Refinery or Faction Store, then press t
 The mod remembers those choices for that account and store on this PC. Opening the store checks for differences.
 Recovery changes selections only. You still decide when to claim.
 
-- Open **Claim Guard** for a store-wide review. **Review 2** means two differences need attention, even when you
-  are on another tab. A marker on an offer opens just that choice. If selections are reloading, the buttons
-  return automatically.
+- Open **Claim Guard** for the whole store. **Local alerts** compares the game with your remembered choices
+  on this installation. **Review alerts** opens individual offers. **Review 48 missing**, for example, queues
+  those 48 choices for review. A marker on an offer opens just that choice. If selections are reloading,
+  the buttons return automatically.
+- **Imported list** compares your current selection with a file from another installation. It can show
+  differences even when there are no local alerts.
 - Queue missing choices across pages. **Select ×2** adds two to your list. **Always Select ×2** also puts them
   back if the game drops that choice under the approved terms. **Leave off** stops tracking that choice until
   you select it again in the game. Press a queued choice again to undo it.
@@ -107,26 +110,29 @@ Recovery changes selections only. You still decide when to claim.
 - For an offer that changed, **Keep** leaves the selection as shown. **Remove** asks before taking it off
   the list. **Remember my choice** silences that exact comparison. **Later** leaves it for another review.
   If a quantity changed or a removed choice came back, edit the selection in the game and press **Confirm**.
-- **Save local copy** or **Save copy** asks before replacing the manual backup for the whole store. In
+- **Local backup** asks before replacing the manual backup for the whole store. In
   **Mod Settings → Claims & Confirmations → Claim Guard**, clear history or a backup separately.
   Clearing history forgets confirmed removals. These files live in `bulk-copies` beside the settings file.
 - For troubleshooting, `science/claims` beside your settings keeps the latest catalog, offer changes and
   available claim receipts by account and store. A quoted price does not establish what was spent.
 
-#### Mirror a store on a second installation
+#### Copy selections between installations
 
-1. On the source installation, open Claim Guard and choose **Save copy** in the store you want to copy.
-2. Copy the resulting `.snapshot` from `bulk-copies` beside the settings file into `bulk-copies/incoming` on
-   the other installation. Keep the filename. The receiving game must use the same account and client version.
-3. In the same store on the receiving installation, open Claim Guard and choose **Mirror**. Check the offer
-   names, IDs and quantities. Removals come first. **Cancel** leaves the selections alone.
-4. Choose **Review mirror** and check the source date and totals before pressing **Mirror** to replace this
-   store's selections. Repeat separately for the other store. No items are claimed.
+1. On the source installation, open **Claim Guard** in the Refinery or Faction Store and choose **Export**.
+   Choose a folder that both installations can access, or copy the dated `.snapshot` file to the other device.
+2. Open **Claim Guard** in the same store on the other installation. Choose **Import** and select that file.
+   Both games must use the same in-game account and client version. Import saves a comparison copy only.
+3. Under **Imported list**, choose **Compare** to review additions, removals and quantity changes. The filters
+   change which offers you see. The confirmation always covers the whole store.
+4. Choose **Review changes** (or **Review all** in a filtered view). Check the date and totals. **Replace list**
+   applies every difference after backing up your current nonempty list. **Cancel** leaves it alone.
+   No items are claimed. If the lists already match, Claim Guard says so.
+5. Repeat for the other store. Export again to share later changes. Automatic approvals stay on each installation.
 
-The incoming copy stays separate from history and the manual backup. A nonempty destination list is backed up
-in `bulk-copies/before-mirror` before replacement. To reverse a mirror, put that snapshot in `incoming` and
-preview it again. Changes to offers or unavailable quantities can prevent a mirror. Automatic approvals do
-not transfer. The copy stays available until you replace or remove the incoming file.
+Each export contains the account key, client version, store, time, offer IDs and quantities. Keep it private.
+The mod keeps the comparison copy in `bulk-copies/incoming` and saves older imports in `bulk-copies/previous-import`.
+To undo a replacement, import the dated backup from `bulk-copies/before-mirror` and review it the same way.
+If an offer or quantity becomes unavailable, the replacement stops so you can check again later.
 
 ### Other rewards and interface controls
 
