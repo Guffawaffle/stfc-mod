@@ -2425,6 +2425,11 @@ static void ClaimCatalog()
             && evidence.native_is_bundle == 1 && evidence.memberships.shared == 2
             && evidence.memberships.simultaneous == 1 && evidence.memberships.mixed_names == 1,
         "absent keys, failed reads and counterexamples remain distinct");
+  Check(SelectCaption(1) == "Select ×1" && SelectCaption(2, true) == "Always Select ×2",
+        "both selection actions display their actual quantity");
+  Check(ReviewWait(kSavedSelectionWait) == "Reloading selections… Buttons return automatically."
+            && ReviewWait("Finish editing bulk selections.") == "Finish editing bulk selections.",
+        "post-save reload is not a request to edit or manually refresh");
   Retry retry;
   auto  now = Retry::Clock::time_point{};
   using namespace std::chrono_literals;

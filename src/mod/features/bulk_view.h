@@ -5,6 +5,19 @@
 
 namespace bulk_copy
 {
+inline std::string SelectCaption(uint32_t quantity, bool always = false)
+{ return (always ? "Always Select ×" : "Select ×") + std::to_string(quantity); }
+
+// Saving a selection can reset the same flag used at startup. Keep the
+// technical reason in the log and let the open review retry in either case.
+inline constexpr char kSavedSelectionWait[] = "Waiting for the saved selection load flag.";
+inline std::string    ReviewWait(std::string_view reason)
+{
+  if (reason == kSavedSelectionWait)
+    return "Reloading selections… Buttons return automatically.";
+  return std::string(reason);
+}
+
 // Only an open drawer with an incomplete read retries. Back off if the
 // player is editing or the server never resolves an old selection.
 struct Retry {

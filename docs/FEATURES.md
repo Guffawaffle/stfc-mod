@@ -90,16 +90,14 @@ The mod remembers those choices for that account and store on this PC. Opening t
 Recovery changes selections only. You still decide when to claim.
 
 - Open **Claims** for a store-wide review. **Review 2** means two differences need attention, even when you
-  are on another tab. A marker on an offer opens just that choice. Use **Refresh** after editing or if the
-  store is still loading. The full catalog stays in the local diagnostics.
-- **Restore ×2** puts two back on your list. **Always Restore** also remembers permission to restore that
-  choice if it disappears again under the approved terms. **Leave off** drops the remembered choice until
-  you select it again in the game. **Restore shown** asks for confirmation and covers only verified original
-  offers on that page.
+  are on another tab. A marker on an offer opens just that choice. After you select an offer, the game may
+  reload your selections. Leave the review open and the buttons return automatically.
+- **Select ×2** adds two to your bulk list. **Always Select ×2** also puts them back if the game drops
+  that choice under the approved terms. **Leave off** drops the remembered choice until you select it again
+  in the game. **Select shown** asks for confirmation and covers only verified original offers on that page.
 - If a verified higher tier replaces a missing choice, compare the old and new costs at your saved quantity.
   The percentage range shows how each fixed reward changed per unit spent. Random rewards have no estimate.
-  **Use Tier 9 ×2** selects two at the new price. **Always Restore T9** also permits future recovery at those
-  terms. Moving up another tier needs a fresh decision.
+  Both selection buttons apply to the new tier at the price shown. Another tier change needs a fresh decision.
 - For an offer that changed, **Keep** leaves the selection as shown. **Remove** asks before taking it off
   the list. **Remember my choice** silences that exact comparison. **Later** leaves it for another review.
   If a quantity changed or a removed choice came back, edit the selection in the game and press **Confirm**.

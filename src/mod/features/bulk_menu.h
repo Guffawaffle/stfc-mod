@@ -162,10 +162,8 @@ class Menu : public DropdownMenu
       return false;
     const bool  enabled = report_.can_review && ValidNotice(item.signature);
     if (!enabled)
-      return Text(rect,
-                  possible ? "To switch, select this offer in the store and press Confirm."
-                           : "Still loading. Your selections are unchanged.",
-                  12, 98, 504, 36, 17, Align::Left, kDialogTextColor)
+      return Text(rect, possible ? "To switch, select this offer in the store and press Confirm." : report_.status, 12,
+                  98, 504, 36, 17, Align::Left, kDialogTextColor)
              && Add(rect, Action::Later, "Later", 522, 98, 120, true, item.id);
     const char* error{};
     auto        on = remember_.try_emplace(item.id, true).first->second;
@@ -202,8 +200,6 @@ class Menu : public DropdownMenu
                              ? (item.delta.rewards_changed ? "Same cost, higher rewards" : "Same cost and rewards")
                          : item.warning.empty() ? item.price
                                                 : item.warning;
-    auto        use    = fmt::format("Restore ×{}", item.quantity);
-    std::string always = "Always Restore";
     if (item.tier) {
       const auto& change = *item.tier;
       title = fmt::format("{}  ·  Tier {} → {}  ·  ×{}", review::TierName(title).first, change.from, change.to,
@@ -212,8 +208,6 @@ class Menu : public DropdownMenu
       status = fmt::format("Cost   {} → {}    ({:+.1f}%)", review::Amount(change.previous),
                            review::Amount(change.current), 100.0 * (double(change.current) / change.previous - 1));
       detail = change.returns;
-      use    = fmt::format("Use Tier {} ×{}", change.to, item.quantity);
-      always = fmt::format("Always Restore T{}", change.to);
     }
     const float x = item.tier ? 48.f : 12.f;
     if (!Text(rect, title, 12, 2, 478, 30, 20, Align::Left)
@@ -222,11 +216,12 @@ class Menu : public DropdownMenu
         || !Text(rect, detail, 12, 61, 630, 28, 18, Align::Left, kDialogTextColor))
       return false;
     if (!report_.can_choose)
-      return Text(rect, "Finish editing and refresh to choose.", 12, 96, 492, 36, 18, Align::Left)
+      return Text(rect, report_.status, 12, 96, 492, 36, 18, Align::Left)
              && Add(rect, Action::Later, "Later", 522, 96, 120, true, item.id);
     const bool canRemember = review::CompatibleTerms(item.terms, item.terms, item.quantity);
-    return Add(rect, Action::Once, use, 12, 96, canRemember ? 196 : 420, true, item.id)
-           && (!canRemember || Add(rect, Action::Always, always, 216, 96, 216, true, item.id))
+    return Add(rect, Action::Once, SelectCaption(item.quantity), 12, 96, canRemember ? 196 : 420, true, item.id)
+           && (!canRemember
+               || Add(rect, Action::Always, SelectCaption(item.quantity, true), 216, 96, 216, true, item.id))
            && Add(rect, Action::Leave, "Leave off", 440, 96, 202, true, item.id);
   }
 
@@ -280,7 +275,7 @@ class Menu : public DropdownMenu
             || !Add(panel, Action::Next, "Next", 562, bottom + 2, 102, end < items.size())))
       return false;
     if (!visible_.empty()) {
-      if (!Add(panel, Action::ApplyReview, fmt::format("Restore shown ({})", visible_.size()), 10, bottom + 2, 220))
+      if (!Add(panel, Action::ApplyReview, fmt::format("Select shown ({})", visible_.size()), 10, bottom + 2, 220))
         return false;
     } else {
       auto hint = review_error_.empty()
@@ -311,7 +306,7 @@ public:
     Destroy(receipt_);
     const auto w    = parent->rect().width - 4;
     auto*      mark = Part(parent, receipt_, "SelectionSaved", 2, 2, w, 40, {.04f, .33f, .31f, 1});
-    if (!mark || !Text(mark, message, 0, 0, w, 40, 19, Align::Center)) {
+    if (!mark || !Text(mark, message, 0, 0, w, 40, w < 180 && message.size() > 12 ? 16 : 19, Align::Center)) {
       Destroy(receipt_);
       return false;
     }

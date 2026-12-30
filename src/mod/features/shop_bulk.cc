@@ -278,7 +278,7 @@ namespace
         removed->insert(id.value);
       }
     }
-    const char* reason = !loaded && !readback ? "Waiting for the saved selection load flag."
+    const char* reason = !loaded && !readback ? kSavedSelectionWait
                          : context != main    ? "Waiting for the main store binding."
                                               : context->WaitReason();
     bool        waiting{};
@@ -1017,10 +1017,11 @@ namespace
     report.can_choose     = stored && complete && state.selective && observing_edits;
     report.batch_allowed  = BatchAllowed(state, history);
     const auto memory     = CountMemory(history, state.live, state.scope.client);
-    report.status = !report.batch_allowed ? "Edit history incomplete. Review missing choices individually."
-                    : !stored             ? "History unavailable. Check the local file in Settings."
-                    : !state.settled      ? "Selections still resolving or unsaved. Finish editing and refresh."
-                    : !complete           ? "Partial cache. Visit more categories, then refresh."
+    report.status = !stored                 ? "History unavailable. Check the local file in Settings."
+                    : !state.settled        ? "Checking saved selections…"
+                    : !complete             ? "Partial cache. Visit more categories, then refresh."
+                    : !observing_edits      ? "Use the bulk editor in the store to select offers."
+                    : !report.batch_allowed ? "Edit history incomplete. Review missing choices individually."
                     : memory.total ? fmt::format("{} remembered · {} missing · {} offers not loaded", memory.total,
                                                  memory.missing, report.waiting_for_offer)
                     : snap         ? Receipt(*snap)
@@ -1050,9 +1051,9 @@ namespace
       ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
       if (!WriteHistory(state.scope, history, next))
         return "Could not update local history. Check the store before retrying. Nothing was claimed.";
-      if (leave.empty() && ribbon.menu.Saved(fmt::format("Restored · {}", snap.entries.size())))
+      if (leave.empty() && ribbon.menu.Saved(fmt::format("Selected · {}", snap.entries.size())))
         return {};
-      return fmt::format("Restored {}. Left off {}. {} selected in the store. Nothing was claimed.",
+      return fmt::format("Added {}. Left off {}. {} selected in the store. Nothing was claimed.",
                          expected.size() - state.live.size(), leave.size(), expected.size());
     };
     auto*                               context = state.context;
@@ -1125,11 +1126,11 @@ namespace
       auto& item = items.at(id);
       chosen.emplace(id, item);
       if (draft.size() <= 3)
-        message += fmt::format("\n{} x{}  ·  {}", decision == review::Decision::Restore ? "Restore" : "Leave off",
+        message += fmt::format("\n{} ×{}  ·  {}", decision == review::Decision::Restore ? "Select" : "Leave off",
                                item.quantity, item.label.name);
     }
     if (draft.size() > 3)
-      message += fmt::format("\nRestore {}. Leave off {}.", plan->restore.size(), plan->leave.size());
+      message += fmt::format("\nSelect {}. Leave off {}.", plan->restore.size(), plan->leave.size());
     if (!plan->leave.empty())
       message += "\nLeave off also skips those choices in future backup restores.";
     message += "\n\nOnly your selections change. Nothing will be claimed.";
@@ -1550,11 +1551,9 @@ namespace
                  item.quantity, item.replacement, plan->saved.size() - plan->live.size());
     ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
     ribbon.menu.Saved(!add ? "Left off"
-                           : fmt::format("{} ×{}",
-                                         automatic                      ? "Auto-restored"
-                                         : pick == review::Pick::Always ? "Always restore"
-                                                                        : "Restored",
-                                         item.quantity));
+                      : pick == review::Pick::Always
+                          ? SelectCaption(item.quantity, true)
+                          : fmt::format("{} ×{}", automatic ? "Auto-selected" : "Selected", item.quantity));
     return true;
   }
 
@@ -1668,7 +1667,7 @@ namespace
           report.error      = "Claim Diagnostics unavailable. Refresh to retry.";
         }
         if (!why.empty())
-          report.status = "Preview only. " + why + " Checking again.";
+          report.status = ReviewWait(why);
         if (unavailable)
           MarkOffers({}, false);
         else
