@@ -61,7 +61,9 @@ class Menu : public DropdownMenu
   int64_t                               notice_id_{};
   bool                                  single_{};
   size_t                                alerts_{};
-  float                                 panel_top_{};
+  store_input::ClaimLayout              layout_{};
+  il2cpp::GcHandle                      host_;
+  std::chrono::steady_clock::time_point measure_{};
   il2cpp::GcHandle                      caption_;
   float                                 button_width_{};
   std::chrono::steady_clock::time_point expires_{};
@@ -93,7 +95,7 @@ class Menu : public DropdownMenu
     auto* root = panel_.Get<unity::GameObject>();
     if (!panel_) {
       auto* panel =
-          Part(host, panel_, "CommunityMod_BulkClaims", left, panel_top_, width, height, {.045f, .105f, .14f, 1});
+          Part(host, panel_, "CommunityMod_BulkClaims", left, layout_.top, width, height, {.045f, .105f, .14f, 1});
       root         = panel_.Get<unity::GameObject>();
       auto* layout = panel ? root->AddComponent<unity::LayoutElement>() : nullptr;
       if (!layout || !layout->ExcludeFromLayout())
@@ -102,7 +104,7 @@ class Menu : public DropdownMenu
     auto* panel = unity::Alive(root) ? root->GetComponent<unity::RectTransform>() : nullptr;
     if (!panel)
       return nullptr;
-    panel->Place({0, 1}, {0, 1}, {0, 1}, {width, height}, {left, -panel_top_});
+    panel->Place({.5f, 1}, {.5f, 1}, {0, 1}, {width, height}, {left, -layout_.top});
     Destroy(body_);
     auto* body = unity::CreateUiObject("Results", panel, body_);
     if (body)
@@ -358,10 +360,48 @@ public:
     auto       layout = store_input::ClaimList(bounds.width, bounds.height);
     if (!layout)
       return false;
-    button_width_ = layout->button_width;
-    return CreateOpener(parent, font, "CommunityMod_ClaimList", "CLAIMS", button_width_, art ? 56.f : 48.f, .5f,
-                        layout->center - bounds.width / 2, art ? 3.f : 8.f, button_width_ < 200 ? 20.f : 24.f, art,
-                        &caption_);
+    host_         = il2cpp::GcHandle::Strong(parent);
+    layout_       = layout->Relative(bounds.width);
+    button_width_ = layout_.button_width;
+    return host_
+           && CreateOpener(parent, font, "CommunityMod_ClaimList", "CLAIMS", button_width_, art ? 56.f : 48.f, .5f,
+                           layout_.center, art ? 3.f : 8.f, button_width_ < 200 ? 20.f : 24.f, art, &caption_);
+  }
+
+  bool Position(const Layout& layout)
+  {
+    if (layout == layout_)
+      return true;
+    auto* root = root_.Get<unity::GameObject>();
+    auto* rect = unity::Alive(root) ? root->GetComponent<unity::RectTransform>() : nullptr;
+    if (!rect)
+      return false;
+    layout_       = layout;
+    button_width_ = layout.button_width;
+    rect->SetSizeDelta({button_width_, native_arrow_ ? 56.f : 48.f});
+    rect->SetAnchoredPosition({layout.center, native_arrow_ ? -3.f : -8.f});
+    if (expires_ == decltype(expires_){})
+      ShowTitle();
+    return true;
+  }
+
+  bool Reflow()
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < measure_)
+      return true;
+    measure_     = now + std::chrono::milliseconds(400);
+    auto* parent = host_.Get<unity::RectTransform>();
+    if (!unity::Alive(parent))
+      return false;
+    const auto bounds = parent->rect();
+    auto       layout = store_input::ClaimList(bounds.width, bounds.height);
+    if (!layout)
+      return false;
+    const auto next = layout->Relative(bounds.width);
+    if (next == layout_)
+      return true;
+    return Open() ? Draw(parent, Action::None) : Position(next);
   }
 
   void Close()
@@ -380,6 +420,7 @@ public:
     alerts_ = 0;
     alert_category_.clear();
     caption_.Reset();
+    host_.Reset();
     expires_ = {};
     DestroyOpener();
   }
@@ -491,10 +532,11 @@ public:
     auto       layout = store_input::ClaimList(bounds.width, bounds.height);
     if (!layout)
       return false;
-    panel_top_ = layout->top;
+    if (!Position(layout->Relative(bounds.width)))
+      return false;
     if (!report_.review_items.empty())
-      return DrawReview(parent, *layout, action);
-    auto*      panel  = Prepare(parent, layout->left, 98);
+      return DrawReview(parent, layout_, action);
+    auto*      panel  = Prepare(parent, layout_.left, 98);
     const auto status = !report_.error.empty()                                            ? report_.error
                         : report_.waiting || (!report_.can_choose && !report_.can_review) ? report_.status
                                                                                           : "No changes to review.";

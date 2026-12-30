@@ -83,6 +83,11 @@ namespace
     std::chrono::steady_clock::time_point   next_tab_check{};
   };
   auto&                  ribbon = *new Ribbon;
+  struct Artwork {
+    il2cpp::GcHandle face, tab, icon;
+  };
+  // Like the ribbon, never free IL2CPP handles from a native static destructor.
+  auto&                    artwork = *new Artwork;
   store_input::DrawerInput drawer_input;
   RefineSelectionHeader* Header()
   { return ribbon.header.Get<RefineSelectionHeader>(); }
@@ -1207,13 +1212,16 @@ namespace
   }
 
   void Forget()
-  { ribbon = {}; }
+  {
+    ribbon  = {};
+    artwork = {};
+  }
 
   void Release()
   {
     ribbon.indicators.Clear();
     ribbon.menu.Clear();
-    Forget();
+    ribbon = {};
   }
 
   bool ReadDrawer(bool automatic, bool opening)
@@ -1790,12 +1798,13 @@ namespace
   DropdownArt ClaimArt(unity::GameObject* root, RefineSelectionHeader* header)
   {
     // Refinery can reuse loaded sprites without keeping a Faction screen alive.
-    static il2cpp::GcHandle face, tab, icon;
+    auto& [face, tab, icon] = artwork;
     if (ribbon.section == SectionID::Shop_MainFactions) {
       auto* panel  = FactionPanel(root, CurrentContext(header));
       auto* list   = unity::Alive(panel) ? panel->Field<"_factionBuffListController", FactionBuffList*>() : nullptr;
       auto* button = unity::Alive(list) ? list->Field<"_collapseButtonWidget", GenericButtonWidget*>() : nullptr;
-      auto* arrow  = unity::Alive(button) ? button->transform() : nullptr;
+      auto* component = unity::Alive(button) ? button->As<unity::Component>() : nullptr;
+      auto* arrow     = component ? component->transform() : nullptr;
       if (unity::Alive(arrow)) {
         auto sprite = [](unity::Transform* node) -> unity::Sprite* {
           auto* object = unity::Alive(node) ? node->gameObject() : nullptr;
@@ -1900,8 +1909,11 @@ namespace
           }
         }
       }
-      if (ribbon.canvas)
+      if (ribbon.canvas) {
         UpdateMenu(header);
+        if (!ribbon.menu.Reflow())
+          Close();
+      }
       if (!ribbon.reload.reason.empty() && !ribbon.menu.Open() && ribbon.reload.Reloaded(Retry::Clock::now(), [] {
             auto* shop = Manager::Existing();
             return shop && shop->Field<"_hasLoadedPersistedRefineSelection", bool>();

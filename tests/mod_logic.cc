@@ -3217,6 +3217,10 @@ static void StoreAndHavenInputs()
               && layout->left + ClaimLayout::panel_width <= canvas / 2 - 390,
           "the list sits just below Review, between the sidebar and the banner with chat open or closed");
   }
+  Check(wide_list && chat_list && compact && wide_list->Relative(3440) == chat_list->Relative(2738)
+            && wide_list->Relative(3440) != compact->Relative(1280)
+            && ClaimList(2688, 900)->Relative(2688) != ClaimList(2687, 900)->Relative(2687),
+        "centered anchors track chat offset and a breakpoint crossing requests reflow");
   Check(compact && compact->top == 174 && compact->center + compact->button_width / 2 <= 1280 - 684
             && compact->rows == 2 && compact->left >= 8 && compact->left + ClaimLayout::panel_width <= 1272,
         "compact claim list leaves the counters clear and fits the available height");

@@ -46,8 +46,14 @@ protected:
     text->SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
     text->SetColor(color);
     text->SetText(value);
-    if (label)
+    if (label) {
+      auto* transform = text->transform();
+      auto* rect      = transform ? transform->As<unity::RectTransform>() : nullptr;
+      if (!rect)
+        return false;
+      rect->Place({0, .5f}, {1, .5f}, {.5f, .5f}, {w - bounds.width, h}, {0, (bounds.height - h) / 2 - y});
       *label = il2cpp::GcHandle::Strong(text);
+    }
     return !label || *label;
   }
 
@@ -101,6 +107,8 @@ protected:
     auto* icon = Part(tab, arrow_, "Chevron", 33.75f, 12, 10.5f, 19, {.63f, .83f, .90f, 1});
     if (!Paint(icon, art.icon, false, false))
       return false;
+    icon->Place({.5f, .5f}, {.5f, .5f}, {.5f, .5f}, {10.5f, 19}, {});
+    tab->Place({.5f, 1}, {.5f, 1}, {.5f, .5f}, {78, 43}, {0, 3.5f - header});
     PointUp(false);
     arrow_.Get<unity::GameObject>()->SetActive(true);
     handle.Get<unity::GameObject>()->SetActive(true);
@@ -156,6 +164,8 @@ protected:
         || !Text(face, title, native_arrow_ ? 2.f : 0.f, native_arrow_ ? 0.f : -2.f, width - 4, header - 4, size,
                  Align::Center, {1, 1, 1, 1}, false, label))
       return false;
+    if (label && !native_arrow_)
+      face->Place({0, 0}, {1, 1}, {.5f, .5f}, {-4, -4}, {});
     if (!(native_arrow_ ? NativeChevron(rect, width, header, art) : Chevron(rect, width, header)))
       return false;
     if (fill)

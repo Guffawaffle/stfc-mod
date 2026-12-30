@@ -91,6 +91,10 @@ struct ClaimLayout {
   static constexpr float panel_width = 674, header = 50, card = 148, footer = 48;
   float                  button_width, center, left, top;
   size_t                 rows;
+  // Both transforms use centered anchors, so opening chat usually needs no redraw.
+  ClaimLayout Relative(float canvas) const
+  { return {button_width, center - canvas / 2, left - canvas / 2, top, rows}; }
+  bool operator==(const ClaimLayout&) const = default;
 };
 inline std::optional<ClaimLayout> ClaimList(float width, float height)
 {
