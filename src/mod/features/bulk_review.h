@@ -47,9 +47,21 @@ struct Item {
   const Label&              Target() const
   { return level ? level->target : label; }
   bool    Individual() const
-  { return replacement || (missing && recoverable && !possible_offer); }
+  { return guidance.empty() && (replacement || (missing && recoverable && !possible_offer)); }
 };
 using Items = std::map<int64_t, Item>;
+
+// A backup can supply a preview before the first settled history write.
+// Never offer a decision that cannot be verified against the saved record.
+inline void PendingChoices(Items& items, const History& saved)
+{
+  for (auto& [id, item] : items) {
+    if (!item.Individual() || saved.contains(id))
+      continue;
+    item.warning  = fmt::format("Saved choice · ×{}", item.quantity);
+    item.guidance = "Wait for selections to load or use the bulk editor and press Confirm.";
+  }
+}
 inline int64_t Tile(const Item& item)
 { return item.possible_offer ? item.possible_offer : item.id; }
 

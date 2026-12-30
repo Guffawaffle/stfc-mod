@@ -616,6 +616,18 @@ namespace
         sample = SampleSelection(Manager::Existing(), section, before ? &*before : nullptr);
     } catch (...) {
     }
+    try {
+      // Retire only explicit deselections before the native save. A crash
+      // between that save and RecordChange must not revive an old approval.
+      if (before && !removed.empty()) {
+        if (auto rows = ReadHistory(before->scope)) {
+          auto guard = review::GuardApprovals(*rows, removed, review::Pick::Leave);
+          if (guard && !WriteHistory(before->scope, *rows, *guard, true))
+            spdlog::warn("[BulkSelections] Could not retire automatic choices before Confirm");
+        }
+      }
+    } catch (...) {
+    }
     original(header);
     try {
       if (ModSessionSuspended() || section == SectionID::AppInit)
@@ -1029,7 +1041,6 @@ namespace
     auto&       data      = *work.sample;
     auto&       history   = data.history;
     auto&       previous  = data.previous;
-    auto&       snap      = data.snapshot;
     auto&       report    = data.report;
     bool        complete  = data.complete;
     report.title          = state.scope.key == Factions ? "Faction claims" : "Refinery claims";
@@ -1038,16 +1049,15 @@ namespace
     report.can_review     = state.settled && stored && complete;
     report.can_choose     = stored && complete && state.selective && observing_edits;
     report.batch_allowed  = BatchAllowed(state, history);
+    if (report.can_choose && !state.settled && previous)
+      review::PendingChoices(work.result->review_items, *previous);
     const auto memory     = CountMemory(history, state.live, state.scope.client);
-    report.status = !stored                 ? "History unavailable. Check the local file in Settings."
-                    : !state.settled        ? "Checking saved selections…"
-                    : !complete             ? "Partial cache. Visit more categories, then refresh."
-                    : !observing_edits      ? "Use the bulk editor in the store to select offers."
-                    : !report.batch_allowed ? "Edit history incomplete. Review missing choices individually."
-                    : memory.total ? fmt::format("{} remembered · {} missing · {} offers not loaded", memory.total,
-                                                 memory.missing, report.waiting_for_offer)
-                    : snap         ? Receipt(*snap)
-                                   : "Confirm choices in the store to remember them.";
+    report.status         = !stored                 ? "History unavailable. Check the local file in Settings."
+                            : !state.settled        ? "Checking saved selections…"
+                            : !complete             ? "Partial cache. Visit more categories, then refresh."
+                            : !observing_edits      ? "Use the bulk editor in the store to select offers."
+                            : !report.batch_allowed ? "Edit history incomplete. Review missing choices individually."
+                                                    : ReviewSummary(memory, report.waiting_for_offer);
     return std::move(report);
   }
 
@@ -1256,8 +1266,7 @@ namespace
       ribbon.shown.reset();
       ribbon.capture.reset();
       ribbon.menu.SelectTab({});
-      ribbon.menu.Set(
-          {why, shop_choices::Refinery(ribbon.section) ? "Refinery claims" : "Faction claims", false, true});
+      ribbon.menu.Set({why, shop_choices::Refinery(ribbon.section) ? "Refinery claims" : "Faction claims"});
       return true;
     }
     auto tab = CurrentTab(*state);
@@ -1269,8 +1278,7 @@ namespace
       BeginCapture(*state, now);
     ribbon.shown = std::move(state);
     ribbon.menu.SelectTab(std::move(tab));
-    ribbon.menu.Set(
-        {"Checking choices…", ribbon.shown->scope.key == Factions ? "Faction claims" : "Refinery claims", false, true});
+    ribbon.menu.Set({"Checking choices…", ribbon.shown->scope.key == Factions ? "Faction claims" : "Refinery claims"});
     ribbon.next_tab_check = now + std::chrono::milliseconds(200);
     return true;
   }
@@ -1754,7 +1762,7 @@ namespace
         ribbon.menu.SelectTab({});
         if (ribbon.retry.Schedule(now, "Selection comparison failed."))
           spdlog::warn("[BulkSelections] Could not compare store selections");
-        ribbon.menu.Set({ribbon.retry.reason, "Bulk Claim", false, true});
+        ribbon.menu.Set({ribbon.retry.reason, "Bulk Claim"});
       }
     } else if (action == Action::Once || action == Action::Always || action == Action::Leave) {
       auto*       item = ribbon.menu.Choice();

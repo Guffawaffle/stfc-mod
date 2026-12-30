@@ -2427,6 +2427,9 @@ static void ClaimCatalog()
         "absent keys, failed reads and counterexamples remain distinct");
   Check(SelectCaption(1) == "Select ×1" && SelectCaption(2, true) == "Always Select ×2",
         "both selection actions display their actual quantity");
+  Check(ReviewSummary({4, 0}, 0) == "No changes to review." && ReviewSummary({4, 2}, 1).contains("1 unavailable")
+            && ReviewSummary({4, 1}, 0).contains("bulk editor"),
+        "the empty review still reports missing choices without a replacement");
   Check(ReviewWait(kSavedSelectionWait) == "Reloading selections… Buttons return automatically."
             && ReviewWait("Finish editing bulk selections.") == "Finish editing bulk selections.",
         "post-save reload is not a request to edit or manually refresh");
@@ -2731,6 +2734,35 @@ static void ClaimRecovery()
       review::Item missing{20, change.Target(), 2, true, true};
       missing.terms          = change.terms;
       missing.label.category = change.label.category;
+      {
+        const Choices pending{{30, 3}, {40, 1}};
+        auto          manual   = plan->history;
+        auto          offer    = missing;
+        offer.confirmed_client = scope.client;
+        for (int direction = 0; direction < 2; ++direction) {
+          auto once   = review::Select(offer, Once, scope, manual, live, pending, checksum);
+          auto always = review::Select(offer, Always, scope, manual, live, pending, checksum);
+          auto leave  = review::Select(offer, Leave, scope, manual, live, pending, checksum);
+          Check(once && always && leave && once->saved == Choices{{20, 2}, {30, 3}, {40, 1}}
+                    && once->history.at(20).automatic.empty() && always->saved == once->saved
+                    && always->history.at(20).automatic == rec.automatic && leave->saved == pending
+                    && leave->history.at(20).removed
+                    && !review::Select(offer, Automatic, scope, manual, live, pending, checksum),
+                "manual decisions allow the verified NX-01 suffix in either direction with pending choices");
+          std::swap(offer.label, manual.at(20).label);
+        }
+        offer.terms["requires"][0]["id"] = "456";
+        Check(!review::Select(offer, Once, scope, manual, live, pending, checksum)
+                  && !review::Select(offer, Always, scope, manual, live, pending, checksum)
+                  && !review::Select(offer, Leave, scope, manual, live, pending, checksum),
+              "a conflicting standing rule cannot authorize a manual label change");
+        review::Items preview{{20, missing}};
+        review::PendingChoices(preview, manual);
+        Check(preview.at(20).Individual(), "known records remain actionable while loading");
+        review::PendingChoices(preview, {});
+        Check(!preview.at(20).Individual() && !preview.at(20).guidance.empty(),
+              "backup-only rows direct players to Confirm until history is available");
+      }
       auto observed          = *restart;
       review::ObserveLabel(observed.at(20), missing.label, missing.terms, scope, checksum);
       Check(observed.at(20).automatic == rec.automatic && observed.at(20).label == missing.label,
@@ -2877,6 +2909,13 @@ static void ClaimRecovery()
                 && interrupted->at(21) == record && interrupted->at(30) == approvals.at(30)
                 && !review::GuardApprovals(approvals, {20}, Automatic),
             "interrupted batch revokes affected grants only and leaves unrelated approval intact");
+      auto removing = review::GuardApprovals(approvals, {20, 999}, Leave);
+      auto disk = removing ? DecodeHistory(scope, EncodeHistory(scope, *removing, checksum), checksum) : std::nullopt;
+      Check(disk && !review::Select(lost, Automatic, scope, *disk, live, leave->saved, checksum)
+                && disk->at(21).automatic == record.automatic && !disk->contains(999)
+                && ConfirmEdits(*disk, {{20, 2}}, {}, {}, {}, {20}, scope.client) && disk->at(20).removed
+                && !disk->at(20).review_required,
+            "an interrupted native deselection cannot auto-select on restart and a verified edit retires the row");
       auto both = review::GuardApprovals(approvals, {20, 21}, Once);
       Check(both && both->at(20).automatic.empty() && both->at(21).automatic.empty(),
             "one batch guard retires both grants before the native save");

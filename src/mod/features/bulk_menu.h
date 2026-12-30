@@ -13,7 +13,6 @@ namespace bulk_copy
 struct Report {
   std::string                    status, title;
   bool                           can_copy{};
-  bool                           waiting{};
   review::Items                  review_items;
   size_t                         waiting_for_offer{};
   bool                           can_review{};
@@ -552,9 +551,7 @@ public:
     if (!report_.review_items.empty())
       return DrawReview(parent, layout_, action);
     auto*      panel  = Prepare(parent, layout_.left, 98);
-    const auto status = !report_.error.empty()                                            ? report_.error
-                        : report_.waiting || (!report_.can_choose && !report_.can_review) ? report_.status
-                                                                                          : "No changes to review.";
+    const auto& status = report_.error.empty() ? report_.status : report_.error;
     if (!panel || !Text(panel, report_.title, 12, 3, 280, 38, 22, Align::Left)
         || (report_.can_copy && !Add(panel, Action::Backup, "Save local copy", 286, 5, 162))
         || !Add(panel, Action::Refresh, "Refresh", 454, 5, 106) || !Add(panel, Action::Close, "Close", 566, 5, 98)

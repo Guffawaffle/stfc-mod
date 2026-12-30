@@ -32,18 +32,22 @@ inline std::string Approval(const Json& terms, uint32_t quantity, auto checksum)
   return checksum(Json::array({quantity, Quote(terms, quantity), terms.at("requires"), terms.at("rewards")}).dump());
 }
 
-// Only for a single bundle ID. A changing suffix is harmless only if the
-// faction, price, requirements and rewards still match the player's approval.
+// A pending store can show the same ID before and after the faction
+// suffix loads. Require a matching standing rule in either direction.
+inline bool SameRefineryLabel(const Record& row, const Label& current, const Json& terms, const Scope& scope)
+{
+  if (scope.key != Refinery || !row.Remembered(scope.client) || row.review_required || row.last != row.confirmed
+      || row.label.name.empty() || row.label.name != current.name || !terms.contains("requires"))
+    return false;
+  const auto& rules = terms.at("requires");
+  return RefinerySuffix(row.label.category, current.category, rules)
+         || RefinerySuffix(current.category, row.label.category, rules);
+}
+
 inline bool SameRefineryApproval(const Record& row, const Label& current, const Json& terms, const Scope& scope,
                                  auto checksum)
 {
-  if (scope.key != Refinery || !row.Remembered(scope.client) || row.review_required || !ValidNotice(row.automatic)
-      || row.last != row.confirmed || row.label.name.empty() || row.label.name != current.name
-      || !terms.contains("requires"))
-    return false;
-  const auto& rules = terms.at("requires");
-  return (RefinerySuffix(row.label.category, current.category, rules)
-          || RefinerySuffix(current.category, row.label.category, rules))
+  return ValidNotice(row.automatic) && SameRefineryLabel(row, current, terms, scope)
          && row.automatic == Approval(terms, row.confirmed, checksum);
 }
 
@@ -78,7 +82,8 @@ inline std::optional<History> GuardApprovals(const History& history, const Ids& 
   if (pick == Pick::Automatic)
     return guard;
   for (auto id : ids) {
-    if (history.at(id).automatic.empty())
+    auto it = history.find(id);
+    if (it == history.end() || it->second.automatic.empty())
       continue;
     if (!guard)
       guard = history;
@@ -132,7 +137,11 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
   const auto& old = history.at(from);
   if (old.removed || old.last != q || (old.confirmed && old.confirmed != q))
     return {};
-  if (pick == Pick::Automatic ? !Approved(old, item, scope, checksum) : old.label != item.label)
+  if (pick == Pick::Automatic) {
+    if (!Approved(old, item, scope, checksum))
+      return {};
+  } else if (old.label != item.label
+             && (from != to || item.replacement || !SameRefineryLabel(old, item.label, item.terms, scope)))
     return {};
   // Even a matching price is not permission to move to a different tier or research level.
   if (item.level
