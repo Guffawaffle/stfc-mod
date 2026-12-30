@@ -74,7 +74,7 @@ namespace
     Menu                                    menu;
     OfferIndicators                         indicators;
     OfferIndicators::Pick                   pick;
-    Retry                                   retry;
+    Retry                                   retry, reload;
     bool                                    observed{};
     SectionID                               section{};
     std::optional<State>                    shown;
@@ -83,6 +83,7 @@ namespace
     std::chrono::steady_clock::time_point   next_tab_check{};
   };
   auto&                  ribbon = *new Ribbon;
+  store_input::DrawerInput drawer_input;
   RefineSelectionHeader* Header()
   { return ribbon.header.Get<RefineSelectionHeader>(); }
 
@@ -842,6 +843,7 @@ namespace
 
   void BeginCapture(const State& state, Retry::Clock::time_point start)
   {
+    ribbon.reload = {};
     auto job      = std::make_unique<CaptureJob>();
     job->state    = state;
     job->revision = ribbon.revision;
@@ -886,10 +888,8 @@ namespace
     if (offer.eligible || relevant)
       offer.facts = Facts(item);
     const auto quantity = SelectionQuantity(state.live, history, key);
-    if (auto it = history.find(key); it != history.end()) {
-      if (!offer.label.name.empty() || it->second.label.name.empty())
-        it->second.label = offer.label;
-    }
+    if (auto it = history.find(key); it != history.end())
+      it->second.ObserveLabel(offer.label);
     offer.reason = !eligible         ? "Eligibility unknown"
                    : !eligible.value ? "No longer bulk eligible"
                                      : Availability(state.shop, item, quantity);
@@ -923,9 +923,13 @@ namespace
           break;
         }
         work.last = next->first;
-        if (!data.catalog.contains(next->first))
-          if (auto* item = state.shop->Find(next->first, state.scope.key))
-            VisitOffer(work, item);
+        if (!data.catalog.contains(next->first)) {
+          auto lookup = state.shop->Lookup(next->first, state.scope.key);
+          if (!lookup)
+            work.failed = true;
+          else if (lookup.value)
+            VisitOffer(work, lookup.value);
+        }
         break;
       }
       case CaptureJob::Phase::Progress:
@@ -1187,6 +1191,8 @@ namespace
 
   void Close()
   {
+    if (ribbon.menu.Open())
+      drawer_input.closed = unity::Time::frameCount();
     ribbon.pick   = {};
     ribbon.menu.Close();
     ribbon.shown.reset();
@@ -1253,7 +1259,7 @@ namespace
   bool KeepNotice()
   {
     const auto* item = ribbon.menu.Notice();
-    if (!item || !ribbon.menu.CanReview() || !ValidNotice(item->signature))
+    if (!item)
       return false;
     auto state = Observe();
     if (!state || state != ribbon.shown || ((item->selected || item->off) && !CurrentOffer(*state, *item)))
@@ -1336,7 +1342,7 @@ namespace
   {
     const auto* item  = ribbon.menu.Notice();
     auto        state = Observe();
-    if (!item || !ribbon.menu.CanReview() || !state || state != ribbon.shown || !review::Without(*item, state->live))
+    if (!item || !state || state != ribbon.shown || !review::Without(*item, state->live))
       return false;
     auto history = ReadHistory(state->scope);
     if (!history || !history->contains(item->id))
@@ -1465,8 +1471,9 @@ namespace
       return false;
     auto  root   = il2cpp::GcHandle::Strong(state.shop->Compatible(to, item.quantity, state.scope.key));
     auto* bundle = root.Get<Bundle>();
-    if (!bundle || Describe(bundle) != item.Target() || probe::Details(bundle) != item.terms
-        || (item.replacement && state.shop->Find(item.id, state.scope.key)))
+    if (!bundle || Describe(bundle) != item.Target() || probe::Details(bundle) != item.terms)
+      return false;
+    if (!review::CanSubstitute(item, [&](int64_t id) { return state.shop->Lookup(id, state.scope.key); }))
       return false;
     auto*       container = state.context->Get<"BulkSelectionContainer", Container*>();
     std::string why;
@@ -1474,6 +1481,7 @@ namespace
       return false;
     bool add    = pick != review::Pick::Leave;
     bool change = plan->saved != state.persisted;
+    std::optional<History> guard;
     const char* action = !add                           ? "leave off"
                          : automatic                    ? "auto restore"
                          : pick == review::Pick::Always ? "always restore"
@@ -1510,6 +1518,10 @@ namespace
           return false;
         if (feedback)
           *feedback = "Save unverified. Check your bulk selections before retrying.";
+        step  = "revoke approval";
+        guard = review::GuardApproval(history, item.id, pick);
+        if (guard && !WriteHistory(state.scope, history, *guard, true))
+          return false;
         step = "store save";
         return state.settled ? state.shop->TryCall<"SaveBulkSelectionCollection", void(bool)>(true).succeeded
                              : CommitPending(state, container, item, *plan, *supplement, step);
@@ -1539,7 +1551,7 @@ namespace
         return false;
       }
     }
-    if (!WriteHistory(state.scope, history, plan->history, true)) {
+    if (!WriteHistory(state.scope, guard ? *guard : history, plan->history, true)) {
       if (feedback)
         *feedback = change ? "Selection updated. Couldn’t remember it on this PC."
                            : "Couldn’t remember this choice on this PC.";
@@ -1604,6 +1616,8 @@ namespace
         std::string reason;
         bool current = work->revision == ribbon.revision && Observe(true, nullptr, nullptr, &reason) == work->state;
         if (current && !work->result->failed && work->sample->assembled && !work->sample->oversized) {
+          if (reason == kSavedSelectionWait)
+            ribbon.reload.Schedule(Retry::Clock::now(), reason);
           if (TryAutomatic(*work)) {
             MarkOffers({}, false);
             ribbon.capture.reset();
@@ -1738,7 +1752,7 @@ namespace
       ribbon.menu.Error("Couldn’t verify this choice. Refresh Claims.");
     } else if (action == Action::ApplyReview) {
       auto state = Observe();
-      if (!state || state != ribbon.shown || !ribbon.menu.CanReview())
+      if (!state || state != ribbon.shown || !ribbon.menu.CanApplyBatch())
         ribbon.menu.Error("Selections changed. Refresh to try again.");
       else if (OpenRecovery(*state, ribbon.menu.ItemsToReview(), ribbon.menu.ChoicesToApply()))
         return Close();
@@ -1846,6 +1860,13 @@ namespace
       }
       if (ribbon.canvas)
         UpdateMenu(header);
+      if (!ribbon.reload.reason.empty() && !ribbon.menu.Open() && ribbon.reload.Reloaded(Retry::Clock::now(), [] {
+            auto* shop = Manager::Existing();
+            return shop && shop->Field<"_hasLoadedPersistedRefineSelection", bool>();
+          })) {
+        ribbon.capture_retries = 0;
+        ribbon.first_capture   = Retry::Clock::now();
+      }
       if (ribbon.first_capture && Retry::Clock::now() >= *ribbon.first_capture && !ribbon.menu.Expanded()) {
         ribbon.first_capture.reset();
         std::string reason;
@@ -1980,7 +2001,9 @@ void ClearBulkClaimData(bool factions, bool history)
 RefineSelectionHeader* CurrentBulkSelectionHeader()
 { return bulk_copy::Header(); }
 bool BulkClaimMenuOpen()
-{ return bulk_copy::ribbon.menu.Open(); }
+{
+  return bulk_copy::drawer_input.Owns(bulk_copy::ribbon.menu.Open(), [] { return unity::Time::frameCount(); });
+}
 void CloseBulkClaimMenu()
 { bulk_copy::Close(); }
 const Feature kBulkSelectionHistory{"BulkSelectionHistory", &Config::Patches::miscpatches,

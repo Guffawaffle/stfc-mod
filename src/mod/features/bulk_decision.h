@@ -42,6 +42,28 @@ inline bool Approved(const Record& row, const Item& item, std::string_view clien
          && CompatibleTerms(item.prior_terms, item.terms, item.quantity);
 }
 
+// Retire an existing grant before changing native preferences. If the write
+// is interrupted, the next session must ask again even for a matching offer.
+inline std::optional<History> GuardApproval(const History& history, int64_t id, Pick pick)
+{
+  if (pick == Pick::Automatic || history.at(id).automatic.empty())
+    return {};
+  auto  guard = history;
+  auto& row   = guard.at(id);
+  row.automatic.clear();
+  row.review_required = true;
+  return guard;
+}
+
+// Recheck the old ID only when we are about to substitute a different one.
+inline bool CanSubstitute(const Item& item, auto lookup)
+{
+  if (!item.replacement)
+    return true;
+  auto original = lookup(item.id);
+  return original.succeeded && original.value == nullptr;
+}
+
 struct Edit {
   Choices live, saved;
   History history;

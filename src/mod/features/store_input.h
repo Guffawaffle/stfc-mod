@@ -107,6 +107,22 @@ inline std::optional<ClaimLayout> ClaimList(float width, float height)
   return L{button, center, left, top, size_t(std::clamp(space / L::card, 1.f, 4.f))};
 }
 
+// The UI may consume a toggle and collapse before shortcut dispatch.
+struct DrawerInput {
+  std::optional<int> closed;
+  bool               Owns(bool open, auto frame)
+  {
+    if (open)
+      return true;
+    if (!closed)
+      return false;
+    if (*closed == frame())
+      return true;
+    closed.reset();
+    return false;
+  }
+};
+
 enum class Key { None, Up, Down, Claim };
 
 constexpr Key Press(bool up, bool down, bool claim, bool blocked)

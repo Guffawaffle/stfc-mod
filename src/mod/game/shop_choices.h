@@ -190,15 +190,23 @@ struct Manager : MonoSingleton<Manager> {
     auto index = TryCall<"IndexOfQuantity", int32_t(Bundle*, uint32_t)>(item, quantity);
     return first && index && (quantity == first.value || index.value >= 0);
   }
-  Bundle* Find(int64_t id, std::string_view key)
+  // A successful null is the only proof of absence. A failed lookup, a
+  // different identity or an unreadable partition cannot authorize a swap.
+  il2cpp::CallResult<Bundle*> Lookup(int64_t id, std::string_view key)
   {
     Bundle* item  = nullptr;
     auto    found = TryCall<"TryGetBundle", bool(int64_t, Bundle*&)>(id, item);
-    if (!found || !found.value || !item)
-      return nullptr;
+    if (!found || found.value != (item != nullptr))
+      return {};
+    if (!item)
+      return {true, nullptr};
     auto match = item->TryCall<"get_BundleId", int64_t>();
-    return match && match.value == id && InStore(item, key) ? item : nullptr;
+    if (!match || match.value != id || !InStore(item, key))
+      return {};
+    return {true, item};
   }
+  Bundle* Find(int64_t id, std::string_view key)
+  { return Lookup(id, key).value; }
   Bundle* Compatible(int64_t id, uint32_t quantity, std::string_view key)
   {
     auto* item = Find(id, key);

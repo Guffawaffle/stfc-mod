@@ -2444,6 +2444,21 @@ static void ClaimCatalog()
         "backoff is bounded and a new gate restarts the short delay");
   retry.Schedule(now, {});
   Check(!retry.Due(now + 1h), "successful reads stop retries");
+  int probes = 0;
+  retry.Schedule(now, kSavedSelectionWait);
+  for (int s = 0; s < 34; ++s)
+    Check(!retry.Reloaded(now + std::chrono::seconds(s),
+                          [&] {
+                            ++probes;
+                            return false;
+                          }),
+          "a closed preview must not rescan while the load flag is false");
+  Check(probes > 0 && probes < 12
+            && retry.Reloaded(
+                now + 39s, [] { return true; })
+            && !retry.Reloaded(
+                now + 1h, [] { return true; }),
+        "a slow store reload rearms exactly one comparison");
 }
 
 static void ClaimMemory()
@@ -2599,6 +2614,14 @@ static void ClaimRecovery()
     auto result = review::Assess(sample, {}, {});
     Check(result.contains(10) && result.at(10).replacement, "matched replacement preserves price and improves yields");
     auto          item = result.at(10);
+    struct Lookup {
+      bool  succeeded;
+      void* value;
+    };
+    Check(review::CanSubstitute(item, [](auto id) { return Lookup{id == 10, nullptr}; })
+              && !review::CanSubstitute(item, [](auto) { return Lookup{false, nullptr}; })
+              && !review::CanSubstitute(item, [&](auto) { return Lookup{true, &item}; }),
+          "substitution requires an explicit successful miss for the previous ID");
     History       h;
     const Choices live{{30, 3}}, saved{{10, 2}, {30, 3}, {40, 1}};
     Remember(h, saved);
@@ -2741,6 +2764,32 @@ static void ClaimRecovery()
     shifted.terms["rewards"]["static"][0]["quantity"] = 16;
     Check(review::Approved(record, shifted, "A", checksum),
           "another proven improvement can follow a remembered choice");
+    {
+      auto renamed = record;
+      renamed.ObserveLabel(record.label);
+      Check(renamed.automatic == record.automatic, "unchanged labels retain permission");
+      renamed.ObserveLabel({record.label.name + " Tier 9", record.label.category});
+      Check(renamed.automatic.empty(), "a new tier under the same ID cannot inherit automatic approval");
+      for (auto pick : {Leave, Once, Always}) {
+        auto guard   = review::GuardApproval(*recalled, 20, pick);
+        auto restart = guard ? DecodeHistory(scope, EncodeHistory(scope, *guard, checksum), checksum) : std::nullopt;
+        Check(restart && NeedsReview(*restart, live) && !review::Approved(restart->at(20), shifted, "A", checksum)
+                  && !review::Select(shifted, Automatic, scope, *restart, live, leave->saved, checksum),
+              "interruption after a manual decision cannot revive automatic substitution on restart");
+      }
+      auto approvals = *recalled;
+      approvals[21]  = record;
+      auto second    = lost;
+      second.id      = 21;
+      auto  first    = review::Select(lost, Automatic, scope, approvals, live, leave->saved, checksum);
+      Retry reload;
+      auto  start = Retry::Clock::time_point{};
+      reload.Schedule(start, kSavedSelectionWait);
+      Check(first && !reload.Reloaded(start + std::chrono::seconds(1), [] { return false; })
+                && reload.Reloaded(start + std::chrono::seconds(35), [] { return true; })
+                && review::Select(second, Automatic, scope, first->history, first->live, first->saved, checksum),
+            "a second approved loss can recover after the first reload settles");
+    }
     shifted.terms["rewards"]["static"][0]["id"] = "13";
     Check(!review::Approved(record, shifted, "A", checksum), "a different reward is not an improvement");
     ConfirmEdits(*recalled, always->live, live, live, live, {20}, "A");
@@ -2800,6 +2849,11 @@ static void ClaimRecovery()
   const auto& shown = remembered.at(10);
   Check(visible.empty() && shown.selected && !shown.delta.alternate && shown.signature == warnings.at(10).signature,
         "remembered comparisons can be reopened without alerts");
+  Check(review::CanRespond(shown, true) && !review::CanRespond(shown, false)
+            && review::VisibleRestores({&shown}, 0, 1).empty()
+            && review::VisibleRestores({&shown, &items.at(10)}, 0, 2).empty()
+            && !review::CanRespond(items.at(10), true),
+        "a settled signed notice allows Keep and Remove independently of batch actions");
   const Choices before{{10, 2}, {44, 4}}, remaining{{44, 4}};
   Check(review::Without(shown, before) == remaining && !review::Without(shown, {{10, 1}})
             && !review::Without(shown, remaining) && review::Without(shown, {{10, 2}}) == Choices{},
@@ -2833,6 +2887,19 @@ static void ClaimRecovery()
   revised                          = next;
   revised["tracked"]["10"]["live"] = revised["tracked"]["10"]["saved"] = 0;
   Check(refresh(revised).at(10).missing, "acknowledgement never hides a missing choice");
+  {
+    auto  higher                                         = revised;
+    auto& offer                                          = higher["offers"]["10"];
+    offer["details"]["prices"][0]["cost"][0]["amount64"] = 3000;
+    for (bool rewards : {true, false}) {
+      if (!rewards)
+        offer["details"]["rewards"] = offer["previous_details"]["rewards"];
+      auto choice = refresh(higher).at(10);
+      Check(choice.Individual() && review::MissingStatus(choice, "Bulk Claim").contains("2,400 → 3,000")
+                && choice.warning.contains("Price changed") && choice.delta.rewards_changed == rewards,
+            "both Select actions show the old and current cost even if rewards also changed");
+    }
+  }
   revised["tracked"]["10"]["removed"] = revised["tracked"]["10"]["watch_terms"] = true;
   Check(refresh(revised).empty(), "remembered removal is quiet");
   revised["tracked"]["10"].erase("acknowledged");
@@ -3162,6 +3229,22 @@ static void StoreAndHavenInputs()
             && !Dispatch(Press(false, false, false, false), true, move, claim) && actions == 1
             && !Dispatch(Key::Claim, false, move, claim) && moves == 3 && actions == 1,
         "one button press, no held-key repeat");
+  for (bool closeFirst : {true, false}) {
+    DrawerInput input;
+    int         frame = 30, pressed = 0;
+    auto        poll = [&](bool open) {
+      return Dispatch(Press(false, false, true, input.Owns(open, [&] { return frame; })), true, move, [&] {
+        ++pressed;
+        return true;
+      });
+    };
+    if (!closeFirst)
+      Check(!poll(true), "the open review consumes the key before toggle delivery");
+    input.closed = frame;
+    Check(!poll(false) && !poll(false) && pressed == 0, "closing the review cannot claim in either dispatch order");
+    ++frame;
+    Check(poll(false) && pressed == 1, "a new key press can claim on the following frame");
+  }
   int      sent = 0;
   auto     send = [&] { ++sent; };
   Decision cancel, stale, accept;

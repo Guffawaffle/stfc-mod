@@ -90,8 +90,8 @@ The mod remembers those choices for that account and store on this PC. Opening t
 Recovery changes selections only. You still decide when to claim.
 
 - Open **Claims** for a store-wide review. **Review 2** means two differences need attention, even when you
-  are on another tab. A marker on an offer opens just that choice. After you select an offer, the game may
-  reload your selections. Leave the review open and the buttons return automatically.
+  are on another tab. A marker on an offer opens just that choice. Selecting an offer closes the review.
+  Reopen **Claims** for other changes. If selections are reloading, the buttons return automatically.
 - **Select ×2** adds two to your bulk list. **Always Select ×2** also puts them back if the game drops
   that choice under the approved terms. **Leave off** drops the remembered choice until you select it again
   in the game. **Select shown** asks for confirmation and covers only verified original offers on that page.

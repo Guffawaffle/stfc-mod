@@ -53,6 +53,20 @@ using Items = std::map<int64_t, Item>;
 inline int64_t Tile(const Item& item)
 { return item.possible_offer ? item.possible_offer : item.id; }
 
+inline bool CanRespond(const Item& item, bool can_review)
+{ return can_review && !item.missing && !item.Individual() && item.guidance.empty() && ValidNotice(item.signature); }
+
+inline std::string MissingStatus(const Item& item, std::string_view store)
+{
+  if (!item.replacement && !item.warning.empty()) {
+    const auto& cost = item.delta.cost;
+    if (cost.icon && cost.previous != cost.current)
+      return fmt::format("Missing ×{}  ·  {}   {} → {}", item.quantity, cost.label, cost.previous, cost.current);
+    return fmt::format("Missing  ·  Now {}", item.price);
+  }
+  return fmt::format("Missing from {}  ·  ×{}", store, item.quantity);
+}
+
 inline bool FocusOffer(Items& items, Items& other, int64_t saved, int64_t offer)
 {
   auto it = items.find(saved);

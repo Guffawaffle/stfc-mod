@@ -18,8 +18,7 @@ inline std::string    ReviewWait(std::string_view reason)
   return std::string(reason);
 }
 
-// Only an open drawer with an incomplete read retries. Back off if the
-// player is editing or the server never resolves an old selection.
+// Back off while the player is editing or the store is reloading.
 struct Retry {
   using Clock = std::chrono::steady_clock;
   Clock::time_point         next{};
@@ -27,6 +26,19 @@ struct Retry {
   std::string               reason;
   bool                      Due(Clock::time_point now) const
   { return !reason.empty() && now >= next; }
+  // A closed review checks only the native flag, then requests one new
+  // comparison. Never recapture the catalog just because time elapsed.
+  bool Reloaded(Clock::time_point now, auto loaded)
+  {
+    if (!Due(now))
+      return false;
+    if (!loaded()) {
+      Schedule(now, kSavedSelectionWait);
+      return false;
+    }
+    *this = {};
+    return true;
+  }
   bool Schedule(Clock::time_point now, std::string why)
   {
     if (why.empty()) {

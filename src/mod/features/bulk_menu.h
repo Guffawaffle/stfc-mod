@@ -160,7 +160,7 @@ class Menu : public DropdownMenu
         || !Text(rect, possible ? "Possible match" : "Current", 514, 2, 128, 30, 17, Align::Center, edge)
         || !line(delta.cost, 34) || !line(delta.reward, 64))
       return false;
-    const bool  enabled = report_.can_review && ValidNotice(item.signature);
+    const bool enabled = review::CanRespond(item, report_.can_review);
     if (!enabled)
       return Text(rect, possible ? "To switch, select this offer in the store and press Confirm." : report_.status, 12,
                   98, 504, 36, 17, Align::Left, kDialogTextColor)
@@ -194,8 +194,7 @@ class Menu : public DropdownMenu
   bool ChoiceRow(unity::RectTransform* rect, const review::Item& item)
   {
     auto        title  = item.label.name;
-    auto        status = fmt::format("Missing from {}  ·  ×{}",
-                                     report_.title == "Faction claims" ? "Bulk Claim" : "Bulk Refine", item.quantity);
+    auto        status = review::MissingStatus(item, report_.title == "Faction claims" ? "Bulk Claim" : "Bulk Refine");
     auto        detail = item.replacement
                              ? (item.delta.rewards_changed ? "Same cost, higher rewards" : "Same cost and rewards")
                          : item.warning.empty() ? item.price
@@ -454,9 +453,7 @@ public:
   {
     const auto& items = report_.review_items;
     auto        it    = items.find(notice_id_);
-    return it != items.end() && !it->second.missing && !it->second.Individual() && it->second.guidance.empty()
-               ? &it->second
-               : nullptr;
+    return it != items.end() && review::CanRespond(it->second, report_.can_review) ? &it->second : nullptr;
   }
   bool Remember() const
   { return remember_.contains(notice_id_) && remember_.at(notice_id_); }
@@ -473,7 +470,7 @@ public:
     review_error_.clear();
     single_ = items.size() <= 1;
   }
-  bool CanReview() const
+  bool CanApplyBatch() const
   { return report_.can_review && !visible_.empty(); }
   void Error(std::string text)
   {
