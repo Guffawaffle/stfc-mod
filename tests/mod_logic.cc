@@ -2739,7 +2739,13 @@ static void ClaimRecovery()
         auto          manual   = plan->history;
         auto          offer    = missing;
         offer.confirmed_client = scope.client;
+        auto preview           = [&](const review::Item& row, const History& disk) {
+          review::Items items{{20, row}};
+          review::PendingChoices(items, scope, disk, live, pending);
+          return items.at(20);
+        };
         for (int direction = 0; direction < 2; ++direction) {
+          Check(preview(offer, manual).Individual(), "verified suffix remains actionable while loading");
           auto once   = review::Select(offer, Once, scope, manual, live, pending, checksum);
           auto always = review::Select(offer, Always, scope, manual, live, pending, checksum);
           auto leave  = review::Select(offer, Leave, scope, manual, live, pending, checksum);
@@ -2756,12 +2762,15 @@ static void ClaimRecovery()
                   && !review::Select(offer, Always, scope, manual, live, pending, checksum)
                   && !review::Select(offer, Leave, scope, manual, live, pending, checksum),
               "a conflicting standing rule cannot authorize a manual label change");
-        review::Items preview{{20, missing}};
-        review::PendingChoices(preview, manual);
-        Check(preview.at(20).Individual(), "known records remain actionable while loading");
-        review::PendingChoices(preview, {});
-        Check(!preview.at(20).Individual() && !preview.at(20).guidance.empty(),
+        Check(!preview(offer, manual).Individual() && !preview(offer, manual).guidance.empty(),
+              "a conflicting standing rule shows guidance instead of unusable buttons");
+        Check(!preview(missing, {}).Individual() && !preview(missing, {}).guidance.empty(),
               "backup-only rows direct players to Confirm until history is available");
+        manual.at(20).label = {};
+        auto unresolved     = preview(missing, manual);
+        Check(!unresolved.Individual() && !unresolved.guidance.empty()
+                  && !review::Select(missing, Once, scope, manual, live, pending, checksum),
+              "an unloaded label on disk cannot offer a decision that will be rejected");
       }
       auto observed          = *restart;
       review::ObserveLabel(observed.at(20), missing.label, missing.terms, scope, checksum);

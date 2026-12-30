@@ -1050,7 +1050,7 @@ namespace
     report.can_choose     = stored && complete && state.selective && observing_edits;
     report.batch_allowed  = BatchAllowed(state, history);
     if (report.can_choose && !state.settled && previous)
-      review::PendingChoices(work.result->review_items, *previous);
+      review::PendingChoices(work.result->review_items, state.scope, *previous, state.live, state.persisted);
     const auto memory     = CountMemory(history, state.live, state.scope.client);
     report.status         = !stored                 ? "History unavailable. Check the local file in Settings."
                             : !state.settled        ? "Checking saved selections…"

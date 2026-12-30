@@ -125,42 +125,63 @@ inline std::optional<Choices> Supplement(const Choices& committed, const Choices
   });
 }
 
-inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scope, const History& history,
-                                  const Choices& live, const Choices& saved, auto checksum)
+inline bool CanChoose(const Item& item, const Scope& scope, const History& history, const Choices& live,
+                      const Choices& saved)
 {
   const auto from = item.id, to = Tile(item);
   const auto q = item.quantity;
   if (!scope.Valid() || !item.Individual() || !q || from <= 0 || to <= 0 || !history.contains(from)
       || live.contains(from) || live.contains(to) || saved.contains(to)
       || (saved.contains(from) && saved.at(from) != q))
-    return {};
+    return false;
   const auto& old = history.at(from);
   if (old.removed || old.last != q || (old.confirmed && old.confirmed != q))
-    return {};
-  if (pick == Pick::Automatic) {
-    if (!Approved(old, item, scope, checksum))
-      return {};
-  } else if (old.label != item.label
-             && (from != to || item.replacement || !SameRefineryLabel(old, item.label, item.terms, scope)))
-    return {};
+    return false;
+  if (old.label != item.label
+      && (from != to || item.replacement || !SameRefineryLabel(old, item.label, item.terms, scope)))
+    return false;
   // Even a matching price is not permission to move to a different tier or research level.
   if (item.level
-      && (!item.replacement || pick == Pick::Automatic || !old.Remembered(scope.client) || old.confirmed != q
-          || old.review_required || history.contains(to)
+      && (!item.replacement || !old.Remembered(scope.client) || old.confirmed != q || old.review_required
+          || history.contains(to)
           || CompareLevel(old.label, item.Target(), q, item.prior_terms, item.terms) != item.level))
-    return {};
+    return false;
   if (item.replacement) {
     if (from == to || (!saved.contains(from) && !old.Remembered(scope.client))
         || (!item.level && !CompatibleTerms(item.prior_terms, item.terms, q)))
-      return {};
+      return false;
     if (auto it = history.find(to); it != history.end()
                                     && (it->second.removed || it->second.confirmed || it->second.review_required
                                         || it->second.present || it->second.label != item.label))
-      return {};
+      return false;
   } else if (from != to || !item.recoverable || !item.missing
              || (!item.confirmed_client.empty()
                  && (item.confirmed_client != scope.client || !old.Remembered(scope.client) || old.review_required))
              || (old.present && !old.Remembered(scope.client)))
+    return false;
+  return true;
+}
+
+// The worker may have filled in a label or a backup-only record that has
+// not reached disk yet. Offer the same decisions the click can verify.
+inline void PendingChoices(Items& items, const Scope& scope, const History& history, const Choices& live,
+                           const Choices& saved)
+{
+  for (auto& [id, item] : items) {
+    if (!item.Individual() || (item.id == id && CanChoose(item, scope, history, live, saved)))
+      continue;
+    item.warning  = fmt::format("Saved choice · ×{}", item.quantity);
+    item.guidance = "Wait for selections to load or use the bulk editor and press Confirm.";
+  }
+}
+
+inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scope, const History& history,
+                                  const Choices& live, const Choices& saved, auto checksum)
+{
+  const auto from = item.id, to = Tile(item);
+  const auto q = item.quantity;
+  if (!CanChoose(item, scope, history, live, saved)
+      || (pick == Pick::Automatic && !Approved(history.at(from), item, scope, checksum)))
     return {};
   Edit plan{live, saved, history};
   if (from != to || pick == Pick::Leave) {
