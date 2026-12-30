@@ -817,6 +817,13 @@ namespace
         tracked[std::to_string(id)]["acknowledged"] = r.acknowledged;
       if (state.previous) {
         auto saved = state.previous->find(id);
+        if (saved != state.previous->end() && !state.live.contains(id) && !state.persisted.contains(id)
+            && saved->second.Remembered(state.scope.client) && saved->second.label != r.label) {
+          auto row = offers.find(std::to_string(id));
+          if (row == offers.end()
+              || !review::SameRefineryLabel(saved->second, r.label, row->at("details"), state.scope))
+            tracked[std::to_string(id)]["review_individually"] = true;
+        }
         tracked[std::to_string(id)]["always_select_on_disk"] =
             saved != state.previous->end() && !saved->second.automatic.empty();
       }
@@ -1125,7 +1132,7 @@ namespace
       std::map<int64_t, int32_t> additions;
       auto                       ready = std::ranges::all_of(plan.missing, [&](const auto& entry) {
         auto [id, q] = entry;
-        auto* bundle = items.at(id).Get<Bundle>();
+        auto* bundle = items.at(id).template Get<Bundle>();
         return bundle && context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle, q)
                && container->StagedAddition(bundle, state.scope.key == Factions, id, q, &additions);
       });
@@ -1137,12 +1144,14 @@ namespace
                && (!guard || WriteHistory(state.scope, history, *guard, true));
     } catch (...) {
     }
-    if (!staged) {
-      if (CurrentContext(Header()) == context)
+    auto clear = [&] {
+      if (CurrentContext(Header()) == context && context->Get<"BulkSelectionContainer", Container*>() == container)
         context->TryCall<"ClearBundleSelectionChanges", void()>();
+    };
+    const bool saved = review::SaveStaged(
+        staged, [&] { return state.shop->TryCall<"SaveBulkSelectionCollection", void(bool)>(true).succeeded; }, clear);
+    if (!staged)
       return "Could not verify the queued selections. Reopen the store before retrying.";
-    }
-    auto saved = state.shop->TryCall<"SaveBulkSelectionCollection", void(bool)>(true);
     if (auto* header = Header(); CurrentContext(header) == context)
       header->TryCall<"RefreshDataAndAnimations", void()>();
     std::string reason;
@@ -1659,8 +1668,8 @@ namespace
     auto* owner = ribbon.canvas.Get<CanvasController>();
     if (ribbon.indicators.Active()) {
       auto pick = ribbon.indicators.Clicked(owner);
-      if (pick && !store_prompt::Active() && !ModSessionSuspended() && unity::Alive(owner) && owner->Visible()
-          && Hub::CurrentSection() == ribbon.section) {
+      if (pick && !ribbon.menu.Queued() && !store_prompt::Active() && !ModSessionSuspended() && unity::Alive(owner)
+          && owner->Visible() && Hub::CurrentSection() == ribbon.section) {
         auto* context = CurrentContext(header);
         if (context && context->Ready()) {
           if (ribbon.menu.Open())

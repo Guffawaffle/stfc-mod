@@ -5,6 +5,16 @@ namespace bulk_copy::review
 {
 enum class Pick { Once, Always, Leave, Automatic };
 
+// A failed save can leave volatile choices for a later native Confirm. A successful save with an
+// unexpected readback is different: the client may already have committed it.
+inline bool SaveStaged(bool ready, auto save, auto clear)
+{
+  if (ready && save())
+    return true;
+  clear();
+  return false;
+}
+
 // A pending selection has an exact saved quantity but no live entry. Only
 // tolerate this difference when the game independently identifies every one.
 inline std::optional<Choices> Pending(const Choices& live, const Choices& saved, auto check)

@@ -44,6 +44,7 @@ struct Item {
   Json    prior_terms;
   std::optional<LevelChange> level;
   std::string               guidance; // Informational discrepancies have no direct write path.
+  bool                       changed_offer{};
   const Label&              Target() const
   { return level ? level->target : label; }
   bool    Individual() const
@@ -143,7 +144,7 @@ inline bool Original(const Item& item)
 
 // Store-wide selection must not accept a changed offer, a name match or a quantity inferred from an old capture.
 inline bool VerifiedMissing(const Item& item)
-{ return Original(item) && !item.confirmed_client.empty() && item.warning.empty(); }
+{ return Original(item) && !item.confirmed_client.empty() && item.warning.empty() && !item.changed_offer; }
 
 inline void SelectVerified(Draft& draft, const Items& items)
 {
@@ -176,7 +177,7 @@ inline Draft VisibleRestores(const std::vector<const Item*>& rows, size_t first,
     return {};
   for (auto i = first; i < end; ++i) {
     auto& item = *rows[i];
-    if (!Original(item))
+    if (!Original(item) || item.changed_offer)
       return {};
     choices.emplace(item.id, Decision::Restore);
   }
@@ -736,6 +737,28 @@ inline void AddSelectionDifferences(Items& items, const Json& doc)
   }
 }
 
+// A different tier can reuse the same ID and price. Carry this exclusion across captures while the choice
+// remains missing, even after the observed label and requirements have become the new comparison baseline.
+inline bool ChangedOffer(const Json& prior, const std::string& key, const Json& row, uint32_t q, bool refinery)
+{
+  auto* old = Entry(prior, "offers", key);
+  if (!old)
+    return false;
+  if (!CompleteTerms(*old) || !CompleteTerms(row) || old->value("name", "") != row.value("name", ""))
+    return true;
+  const auto& previous = old->at("details");
+  const auto& now      = row.at("details");
+  if (Quote(previous, q) != Quote(now, q) || previous.at("rewards") != now.at("rewards")
+      || previous.contains("requires") != now.contains("requires"))
+    return true;
+  auto a = old->value("category", ""), b = row.value("category", "");
+  if (!now.contains("requires"))
+    return a != b;
+  const auto& rules = now.at("requires");
+  return rules != previous.at("requires") || !rules.is_array() || !CompleteValue(rules)
+         || (a != b && !(refinery && (RefinerySuffix(a, b, rules) || RefinerySuffix(b, a, rules))));
+}
+
 inline Items Assess(Json& doc, const Json& prior, const Json& matches)
 {
   Items results;
@@ -751,6 +774,13 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     if (!q)
       continue;
     auto     saved = t.value("saved", 0u), live = t.value("live", 0u);
+    if (!off && !saved && !live && known) {
+      auto* current  = Entry(doc, "offers", key);
+      auto* priorRow = Entry(prior, "tracked", key);
+      if ((priorRow && priorRow->value("review_individually", false))
+          || (current && ChangedOffer(prior, key, *current, q, doc.value("store", "") == Refinery)))
+        t["review_individually"] = true;
+    }
     if (off && (saved || live))
       continue; // A returned selection belongs in Changes.
     uint32_t verified = saved;
@@ -845,6 +875,7 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     if (item.selected || item.off)
       item.terms = current;
     if (item.missing) {
+      item.changed_offer = t.value("review_individually", false);
       // Use only the current in-memory capture for the confirmation record.
       // Old diagnostics must not turn a conflicting observation into intent.
       const bool confirmed = t.value("confirmed", 0u) == q;

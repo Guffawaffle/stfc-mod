@@ -2553,6 +2553,24 @@ static void ClaimRecovery()
     Check(remembered.at(10).recoverable && !review::Decide(remembered, {}, history, {}) && plan
               && plan->restore == Choices{{10, 2}},
           "verified memory works without a manual copy or diagnostics and requires a decision");
+    for (bool rename : {true, false}) {
+      auto prior                                   = doc;
+      prior["offers"]["10"]["details"]["requires"] = Json::array();
+      auto current                                 = prior;
+      if (rename)
+        current["offers"]["10"]["name"] = "Charts [Tier 9]";
+      else
+        current["offers"]["10"]["details"]["requires"].push_back(Json{{"type", "level"}, {"amount", 9}});
+      for (int pass = 0; pass < 2; ++pass) {
+        auto          seen = current;
+        auto          rows = review::Assess(seen, prior, {});
+        review::Draft all;
+        review::SelectVerified(all, rows);
+        Check(all.empty() && rows.at(10).Individual() && rows.at(10).changed_offer,
+              "same-ID name or requirement changes stay out of select all after reopening");
+        prior = std::move(seen);
+      }
+    }
     {
       auto checksum = [](std::string_view bytes) {
         return fmt::format("{:016x}", std::hash<std::string_view>{}(bytes));
@@ -2602,6 +2620,37 @@ static void ClaimRecovery()
             "one verified batch persists only requested approvals, preserves live choices and isolates the original "
             "history");
       saved[10].review_required = true;
+      Choices staged{{10, 2}, {12, 2}};
+      int     saves = 0;
+      auto    clear = [&] { staged.clear(); };
+      Check(!review::SaveStaged(
+                true,
+                [&] {
+                  ++saves;
+                  return false;
+                },
+                clear)
+                && staged.empty() && saves == 1,
+            "a failed save clears every staged choice before an unrelated confirmation");
+      staged.emplace(22, 3);
+      Check(review::SaveStaged(
+                true,
+                [&] {
+                  ++saves;
+                  return true;
+                },
+                clear)
+                && staged == Choices{{22, 3}} && saves == 2,
+            "a later native save sees only the new choice");
+      Check(!review::SaveStaged(
+                false,
+                [&] {
+                  ++saves;
+                  return true;
+                },
+                clear)
+                && staged.empty() && saves == 2,
+            "staging failure clears the draft without issuing a save");
       Check(!review::Decide(rows, queue, saved, live) && !review::Decide(rows, {{15, Restore}}, saved, live),
             "an interrupted approval or a replacement cannot enter a queued save");
     }

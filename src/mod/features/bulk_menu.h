@@ -223,10 +223,11 @@ class Menu : public DropdownMenu
   {
     auto        title  = item.label.name;
     auto        status = review::MissingStatus(item, report_.title == "Faction claims" ? "Bulk Claim" : "Bulk Refine");
-    auto        detail = item.replacement
-                             ? (item.delta.rewards_changed ? "Same cost, higher rewards" : "Same cost and rewards")
-                         : item.warning.empty() ? item.price
-                                                : item.warning;
+    auto detail = item.replacement
+                      ? (item.delta.rewards_changed ? "Same cost, higher rewards" : "Same cost and rewards")
+                  : item.changed_offer && item.warning.empty() ? "Offer changed. Review this choice individually."
+                  : item.warning.empty()                       ? item.price
+                                                               : item.warning;
     if (item.level) {
       const auto& change = *item.level;
       const auto  name   = review::ParseLevel(title).name;
