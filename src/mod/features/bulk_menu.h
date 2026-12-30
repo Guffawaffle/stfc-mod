@@ -201,7 +201,7 @@ class Menu : public DropdownMenu
 
   std::string Category(const review::Item& item) const
   {
-    auto category = review::TierCategory(item.Target().category);
+    auto category = review::LevelCategory(item.Target().category);
     if (NameKey(std::string(category)) == tab_.category && !tab_.title.empty())
       return tab_.title;
     if (category == "factions #2113010081")
@@ -217,16 +217,22 @@ class Menu : public DropdownMenu
                              ? (item.delta.rewards_changed ? "Same cost, higher rewards" : "Same cost and rewards")
                          : item.warning.empty() ? item.price
                                                 : item.warning;
-    if (item.tier) {
-      const auto& change = *item.tier;
-      title = fmt::format("{}  ·  Tier {} → {}  ·  ×{}", review::TierName(title).first, change.from, change.to,
-                          item.quantity);
+    if (item.level) {
+      const auto& change = *item.level;
+      const auto  name   = review::ParseLevel(title).name;
+      if (change.research_max) {
+        title  = fmt::format("{}  ·  ×{}", name, item.quantity);
+        detail = fmt::format("Research {}/{} → {}/{}  ·  {}", change.from, change.research_max, change.to,
+                             change.research_max, change.returns);
+      } else {
+        title  = fmt::format("{}  ·  Tier {} → {}  ·  ×{}", name, change.from, change.to, item.quantity);
+        detail = change.returns;
+      }
       Icon(rect, change.resource, 32);
       status = fmt::format("Cost   {} → {}    ({:+.1f}%)", review::Amount(change.previous),
                            review::Amount(change.current), 100.0 * (double(change.current) / change.previous - 1));
-      detail = change.returns;
     }
-    const float x = item.tier ? 48.f : 12.f;
+    const float x = item.level ? 48.f : 12.f;
     if (!Text(rect, title, 12, 2, 478, 30, 20, Align::Left)
         || !Text(rect, Category(item), 494, 2, 148, 30, 17, Align::Right, edge)
         || !Text(rect, status, x, 32, 642 - x, 28, 19, Align::Left, kDialogWarningColor)
@@ -325,7 +331,7 @@ public:
   void ShowTitle()
   {
     if (!alerts_) {
-      Caption("CLAIMS", button_width_ < 200 ? 20.f : 24.f, {1, 1, 1, 1});
+      Caption("CLAIM GUARD", button_width_ < 200 ? 20.f : 24.f, {1, 1, 1, 1});
       return;
     }
     auto caption = fmt::format("REVIEW {}", alerts_);
@@ -379,7 +385,7 @@ public:
     layout_       = layout->Relative(bounds.width);
     button_width_ = layout_.button_width;
     return host_
-           && CreateOpener(parent, font, "CommunityMod_ClaimList", "CLAIMS", button_width_, art ? 56.f : 48.f, .5f,
+           && CreateOpener(parent, font, "CommunityMod_ClaimList", "CLAIM GUARD", button_width_, art ? 56.f : 48.f, .5f,
                            layout_.center, art ? 3.f : 8.f, button_width_ < 200 ? 20.f : 24.f, art, &caption_);
   }
 

@@ -633,7 +633,7 @@ namespace
           unattributed_edits.emplace(key);
         spdlog::warn("[BulkSelections] Could not verify a native edit. Review each missing choice individually.");
         if (Header() == header)
-          ribbon.menu.Saved("Check Claims");
+          ribbon.menu.Saved("Check Claim Guard");
       }
       RecordOperation("confirmation", sample, SampleSelection(Manager::Existing(), section, after ? &*after : nullptr),
                       before ? &removed : nullptr);
@@ -1112,7 +1112,7 @@ namespace
       affected.insert(id);
     guard = review::GuardApprovals(history, affected, review::Pick::Once);
     if (guard && !WriteHistory(state.scope, history, *guard, true))
-      return "Could not update automatic choices. Check Claims before retrying.";
+      return "Could not update automatic choices. Check Claim Guard before retrying.";
     for (auto [id, q] : plan.missing) {
       auto* bundle = items.at(id).Get<Bundle>();
       if (!context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle, q)) {
@@ -1132,7 +1132,7 @@ namespace
                    !saved           ? "save failed"
                    : reason.empty() ? "binding changed"
                                     : reason);
-      return "Save unverified. Check Claims before retrying. Your backup is unchanged.";
+      return "Save unverified. Check Claim Guard before retrying. Your backup is unchanged.";
     }
     spdlog::info("[BulkSelections] {} restore verified added={} total={} loaded={}", state.scope.key,
                  plan.missing.size(), expected.size(), after->settled);
@@ -1194,7 +1194,7 @@ namespace
                                                                   : "No local copy for this account.";
     auto            message =
         fmt::format("{} selections across this store. {}\n\nSave replaces your manual copy for the whole store. "
-                    "Open Claims to restore missing choices.",
+                    "Open Claim Guard to restore missing choices.",
                     state.live.size(), status);
     std::vector<ModDialogButton> buttons{{"cancel", "CANCEL"}};
     if (!state.live.empty())
@@ -1320,7 +1320,7 @@ namespace
         || ReadHistory(state.scope) != history || !Manager::Class::Method<void(bool)>("SaveBulkSelectionCollection")
         || !Context::Class::Method<void()>("ClearBundleSelectionChanges")
         || !Context::Class::Method<void(Bundle*, uint32_t)>("SetBundleQuantityForBulkSelection"))
-      return "Offer changed or unavailable. Refresh Claims.";
+      return "Offer changed or unavailable. Refresh Claim Guard.";
     auto next = history;
     Compare(next, *expected, state.live, Change::Confirmed, {item.id});
     auto& row = next.at(item.id);
@@ -1361,7 +1361,7 @@ namespace
     ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
     if (!saved || !after || !sameStore(*after) || !WriteHistory(state.scope, pending, next)) {
       spdlog::warn("[BulkSelections] {} removal unverified", state.scope.key);
-      return "Save unverified. Check Claims before retrying.";
+      return "Save unverified. Check Claim Guard before retrying.";
     }
     if (guarded)
       unavailable_history.erase(path);
@@ -1396,10 +1396,10 @@ namespace
                                     return {};
                                   auto now = Observe();
                                   if (ModSessionSuspended() || !now || *now != before || CurrentTab(*now) != tab)
-                                    return "Selections changed. Refresh Claims.";
+                                    return "Selections changed. Refresh Claim Guard.";
                                   return RemoveSelection(*now, history, item, remember);
                                 } catch (...) {
-                                  return "Could not verify removal. Check Claims.";
+                                  return "Could not verify removal. Check Claim Guard.";
                                 }
                               });
   }
@@ -1713,7 +1713,7 @@ namespace
         if (unavailable) {
           // Manual copies remain independent. No recovery without a review.
           report.can_review = report.can_choose = false;
-          report.error      = "Claim Diagnostics unavailable. Refresh to retry.";
+          report.error                          = "Claim Guard unavailable. Refresh to retry.";
         }
         if (!why.empty())
           report.status = ReviewWait(why);
@@ -1745,7 +1745,7 @@ namespace
     }
     if (automatic || action == Action::Open || action == Action::Refresh) {
       if (!automatic)
-        spdlog::info("[BulkSelections] {} claim list", action == Action::Open ? "Opening" : "Refreshing");
+        spdlog::info("[BulkSelections] {} Claim Guard", action == Action::Open ? "Opening" : "Refreshing");
       try {
         if (!ReadDrawer(automatic, action == Action::Open))
           return;
@@ -1764,7 +1764,7 @@ namespace
       std::string why;
       auto        state   = Observe(true, nullptr, nullptr, &why);
       auto        history = state ? ReadHistory(state->scope) : std::nullopt;
-      std::string feedback = "Store changed. Reopen Claims to review this offer.";
+      std::string feedback = "Store changed. Reopen Claim Guard to review this offer.";
       if (item && state && state == ribbon.shown && history && ApplyChoice(*state, *item, pick, *history, &feedback)) {
         MarkOffers({}, false);
         ribbon.capture.reset();
@@ -1780,11 +1780,11 @@ namespace
         if (direct)
           return Close();
       } else
-        ribbon.menu.Error("Couldn’t save this choice. Refresh Claims.");
+        ribbon.menu.Error("Couldn’t save this choice. Refresh Claim Guard.");
     } else if (action == Action::Remove) {
       if (OpenRemoval())
         return Close();
-      ribbon.menu.Error("Couldn’t verify this choice. Refresh Claims.");
+      ribbon.menu.Error("Couldn’t verify this choice. Refresh Claim Guard.");
     } else if (action == Action::ApplyReview) {
       auto state = Observe();
       if (!state || state != ribbon.shown || !ribbon.menu.CanApplyBatch())
@@ -1858,7 +1858,7 @@ namespace
       return false;
     }
     const auto bounds = parent->rect();
-    spdlog::debug("[BulkSelections] Claim list ready on {}x{} store canvas favors_art={}", bounds.width, bounds.height,
+    spdlog::debug("[BulkSelections] Claim Guard ready on {}x{} store canvas favors_art={}", bounds.width, bounds.height,
                   static_cast<bool>(art));
     return true;
   }
@@ -1905,7 +1905,7 @@ namespace
       if (ribbon.layout_frames > 0) {
         --ribbon.layout_frames;
         if (!Layout(header) && !ribbon.layout_frames)
-          spdlog::warn("[BulkSelections] Could not attach claim list to store canvas");
+          spdlog::warn("[BulkSelections] Could not attach Claim Guard to store canvas");
         if (ribbon.layout_frames == 2 && ribbon.indicators.Active())
           ribbon.indicators.Editing(CurrentContext(header));
         if (!ribbon.layout_frames && ribbon.indicators.Active()) {
@@ -1944,7 +1944,7 @@ namespace
         else if (++ribbon.capture_retries <= 3)
           ribbon.first_capture = Retry::Clock::now() + std::chrono::seconds(1);
         else
-          spdlog::info("[BulkSelections] Delayed catalog unavailable, open Claims to retry ({})", reason);
+          spdlog::info("[BulkSelections] Delayed catalog unavailable, open Claim Guard to retry ({})", reason);
       }
       auto pending = ribbon.capture ? ribbon.capture->result : nullptr;
       try {
@@ -1958,7 +1958,7 @@ namespace
         spdlog::warn("[BulkSelections] Skipped unreadable catalog sample");
       }
     } catch (...) {
-      spdlog::warn("[BulkSelections] Could not update claim list");
+      spdlog::warn("[BulkSelections] Could not update Claim Guard");
       ribbon.indicators.Clear();
       ribbon.menu.Alert(0);
       ribbon.capture.reset();

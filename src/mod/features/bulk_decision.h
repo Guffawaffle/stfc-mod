@@ -58,7 +58,7 @@ inline void ObserveLabel(Record& row, const Label& current, const Json& terms, c
 
 inline bool Approved(const Record& row, const Item& item, const Scope& scope, auto checksum)
 {
-  if (item.tier || !item.Individual() || !ValidNotice(row.automatic) || !row.Remembered(scope.client)
+  if (item.level || !item.Individual() || !ValidNotice(row.automatic) || !row.Remembered(scope.client)
       || row.review_required || row.confirmed != item.quantity || row.last != item.quantity)
     return false;
   // A closed drawer compares against disk before the observed label is saved.
@@ -134,15 +134,15 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
     return {};
   if (pick == Pick::Automatic ? !Approved(old, item, scope, checksum) : old.label != item.label)
     return {};
-  // Even a matching price is not permission to move to a different tier.
-  if (item.tier
+  // Even a matching price is not permission to move to a different tier or research level.
+  if (item.level
       && (!item.replacement || pick == Pick::Automatic || !old.Remembered(scope.client) || old.confirmed != q
           || old.review_required || history.contains(to)
-          || CompareTier(old.label, item.Target(), q, item.prior_terms, item.terms) != item.tier))
+          || CompareLevel(old.label, item.Target(), q, item.prior_terms, item.terms) != item.level))
     return {};
   if (item.replacement) {
     if (from == to || (!saved.contains(from) && !old.Remembered(scope.client))
-        || (!item.tier && !CompatibleTerms(item.prior_terms, item.terms, q)))
+        || (!item.level && !CompatibleTerms(item.prior_terms, item.terms, q)))
       return {};
     if (auto it = history.find(to); it != history.end()
                                     && (it->second.removed || it->second.confirmed || it->second.review_required

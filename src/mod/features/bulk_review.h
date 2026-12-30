@@ -19,12 +19,12 @@ struct Delta {
 };
 
 // Review rows own plain data. Only an individually verified replacement can change IDs.
-struct TierChange {
+struct LevelChange {
   Label       target;
-  uint32_t    from{}, to{};
+  uint32_t    from{}, to{}, research_max{}; // Ship tiers have no research scale.
   int64_t     resource{}, previous{}, current{};
   std::string returns;
-  bool        operator==(const TierChange&) const = default;
+  bool        operator==(const LevelChange&) const = default;
 };
 
 struct Item {
@@ -42,10 +42,10 @@ struct Item {
   int64_t possible_offer{};
   bool    replacement{};
   Json    prior_terms;
-  std::optional<TierChange> tier;
+  std::optional<LevelChange> level;
   std::string               guidance; // Informational discrepancies have no direct write path.
   const Label&              Target() const
-  { return tier ? tier->target : label; }
+  { return level ? level->target : label; }
   bool    Individual() const
   { return replacement || (missing && recoverable && !possible_offer); }
 };
@@ -79,8 +79,8 @@ inline bool FocusOffer(Items& items, Items& other, int64_t saved, int64_t offer)
 
 inline std::string_view TileCaption(const Item& item)
 {
-  if (item.tier)
-    return "Tier changed";
+  if (item.level)
+    return item.level->research_max ? "Research changed" : "Tier changed";
   if (!item.guidance.empty())
     return "Check selection";
   if (item.replacement)
@@ -484,25 +484,44 @@ inline void ResolveNotices(Items& items, const Json& doc, std::map<int64_t, std:
   }
 }
 
-// Strict terminal tier suffix only. Preserve the actual offer name and
-// category for revalidation, including any faction requirement.
-inline std::pair<std::string_view, uint32_t> TierName(std::string_view name)
+// Only explicit, terminal progress labels identify a level. Keep the full
+// labels on the review so selecting can verify both offers again.
+struct OfferLevel {
+  std::string_view name;
+  uint32_t         value{}, research_max{};
+};
+
+inline OfferLevel ParseLevel(std::string_view name)
 {
-  auto     i = name.rfind(" - Tier ");
-  uint32_t tier{};
-  if (!i || i == name.npos || !Number(name.substr(i + 8), tier))
+  constexpr std::string_view tier = " - Tier ", research = " - [Research ";
+  const auto                 split = name.rfind(" - ");
+  if (!split || split == name.npos)
     return {};
-  return {name.substr(0, i), tier};
+  const auto stem   = name.substr(0, split);
+  auto       suffix = name.substr(split);
+  uint32_t   value{}, maximum{};
+  if (suffix.starts_with(tier) && Number(suffix.substr(tier.size()), value))
+    return {stem, value};
+  if (!suffix.starts_with(research) || !suffix.ends_with(']'))
+    return {};
+  suffix.remove_prefix(research.size());
+  suffix.remove_suffix(1);
+  const auto slash = suffix.find('/');
+  // Unresearched offers really do start at [Research 0/N].
+  if (slash == suffix.npos || (suffix.substr(0, slash) != "0" && !Number(suffix.substr(0, slash), value))
+      || !Number(suffix.substr(slash + 1), maximum) || value > maximum)
+    return {};
+  return {stem, value, maximum};
 }
 
-inline std::string_view TierCategory(std::string_view category)
+inline std::string_view LevelCategory(std::string_view category)
 { return category.starts_with("refining ") ? category.substr(0, category.find(" #")) : category; }
 
 // The Refinery may report its faction suffix only after the tab loads.
 // Require one unambiguous standing rule for that exact ID.
 inline bool RefinerySuffix(std::string_view bare, std::string_view full, const Json& requirements)
 {
-  if (!bare.starts_with("refining ") || bare == "refining " || bare == full || bare != TierCategory(full)
+  if (!bare.starts_with("refining ") || bare == "refining " || bare == full || bare != LevelCategory(full)
       || !requirements.is_array())
     return false;
   const auto id = full.substr(bare.size() + 2);
@@ -523,13 +542,13 @@ inline bool RefinerySuffix(std::string_view bare, std::string_view full, const J
   return found;
 }
 
-inline std::optional<TierChange> CompareTier(const Label& old, const Label& next, uint32_t q, const Json& prior,
-                                             const Json& current)
+inline std::optional<LevelChange> CompareLevel(const Label& old, const Label& next, uint32_t q, const Json& prior,
+                                               const Json& current)
 {
-  auto [name, from] = TierName(old.name);
-  auto [title, to]  = TierName(next.name);
-  if (!from || !to || to != from + 1 || title != name || old.category.empty()
-      || TierCategory(old.category) != TierCategory(next.category) || !prior.contains("requires")
+  auto [name, from, maximum] = ParseLevel(old.name);
+  auto [title, to, next_max] = ParseLevel(next.name);
+  if (name.empty() || title != name || maximum != next_max || to <= from || to - from != 1 || old.category.empty()
+      || LevelCategory(old.category) != LevelCategory(next.category) || !prior.contains("requires")
       || !current.contains("requires") || !prior.at("requires").is_array() || !CompleteValue(prior.at("requires"))
       || prior.at("requires") != current.at("requires"))
     return {};
@@ -539,7 +558,7 @@ inline std::optional<TierChange> CompareTier(const Label& old, const Label& next
   if (!a.is_array() || !b.is_array() || a.size() != 1 || b.size() != 1 || !prior.contains("rewards")
       || !current.contains("rewards"))
     return {};
-  TierChange result{next, from, to};
+  LevelChange result{next, from, to, maximum};
   auto&      price = a.front();
   if (price.value("type", "") != "resource" || !Number(price.value("id", ""), result.resource))
     return {};
@@ -599,8 +618,8 @@ inline std::optional<TierChange> CompareTier(const Label& old, const Label& next
 }
 
 // Compare only previously confirmed missing choices against a unique
-// adjacent tier in the same store. Never guess between coexisting offers.
-inline void AddTierChanges(Items& items, const Json& doc)
+// next level in the same store. Never guess between coexisting offers.
+inline void AddLevelChanges(Items& items, const Json& doc)
 {
   if (!doc.contains("loaded") || !doc["loaded"].is_object() || doc.value("client", "").empty())
     return;
@@ -608,8 +627,8 @@ inline void AddTierChanges(Items& items, const Json& doc)
   auto family  = [](const Json& r) -> Family {
     if (!r.contains("name") || !r["name"].is_string() || !r.contains("category") || !r["category"].is_string())
       return {};
-    return {TierCategory(r["category"].get_ref<const std::string&>()),
-            TierName(r["name"].get_ref<const std::string&>()).first};
+    return {LevelCategory(r["category"].get_ref<const std::string&>()),
+            ParseLevel(r["name"].get_ref<const std::string&>()).name};
   };
   std::map<Family, std::string> current;
   for (auto& [key, row] : doc.at("loaded").items()) {
@@ -650,13 +669,13 @@ inline void AddTierChanges(Items& items, const Json& doc)
     if (was != now && !(was.is_null() && now == 0 && old->at("category") != next->at("category")))
       continue;
     Item item{id, {old->at("name"), old->at("category")}, q};
-    item.tier =
-        CompareTier(item.label, {next->at("name"), next->at("category")}, q, old->at("details"), next->at("details"));
-    if (!item.tier)
+    item.level =
+        CompareLevel(item.label, {next->at("name"), next->at("category")}, q, old->at("details"), next->at("details"));
+    if (!item.level)
       continue;
     item.possible_offer = target;
     item.replacement    = true;
-    item.warning        = "Tier changed";
+    item.warning        = TileCaption(item);
     item.prior_terms    = old->at("details");
     item.terms          = next->at("details");
     items.emplace(id, std::move(item));
@@ -813,12 +832,12 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     }
     results.emplace(id, std::move(item));
   }
-  AddTierChanges(results, doc);
+  AddLevelChanges(results, doc);
   // Competing saved IDs must never adopt the same replacement.
   std::map<int64_t, size_t> targets;
   for (const auto& [id, i] : results)
     ++targets[Tile(i)];
-  std::erase_if(results, [&](const auto& pair) { return pair.second.tier && targets[Tile(pair.second)] != 1; });
+  std::erase_if(results, [&](const auto& pair) { return pair.second.level && targets[Tile(pair.second)] != 1; });
   for (auto& [id, i] : results)
     if (i.replacement && targets[Tile(i)] != 1)
       i.replacement = false;

@@ -2653,13 +2653,13 @@ static void ClaimRecovery()
       next["details"]["prices"][0]["cost"][0]["amount64"] = 3000;
       doc["loaded"]["20"]                                 = next;
       auto choices                                        = review::Assess(doc, {}, {});
-      Check(choices.size() == 1 && choices.contains(10) && choices.at(10).tier.has_value(),
+      Check(choices.size() == 1 && choices.contains(10) && choices.at(10).level.has_value(),
             "unique verified adjacent tier");
       auto change = choices.at(10);
       auto marks  = review::Indicators::From(choices, true);
       Check(marks.count == 1 && marks.categories.at("refining nx01 resources") == 1 && marks.offers.at(20).saved == 10
-                && marks.offers.at(20).caption == "Tier changed" && change.tier->previous == 2400
-                && change.tier->current == 3000 && change.tier->returns.contains("+12.0%")
+                && marks.offers.at(20).caption == "Tier changed" && change.level->previous == 2400
+                && change.level->current == 3000 && change.level->returns.contains("+12.0%")
                 && review::VisibleRestores({&change}, 0, 1).empty(),
             "tier cost and efficiency at remembered quantity, no batch");
       History history      = h;
@@ -2677,6 +2677,54 @@ static void ClaimRecovery()
                 && skip->history.at(10).removed && !review::Approved(rec, change, scope, checksum)
                 && !review::Select(change, Automatic, scope, history, live, live, checksum),
             "explicit choice required for every tier switch");
+      {
+        auto  research    = doc;
+        auto& remembered  = research["tracked"]["10"];
+        auto& prior       = research["offers"]["10"];
+        auto& replacement = research["offers"]["20"];
+        prior["name"] = remembered["name"] = "Outbreak Federation Refinery - [Research 1/5]";
+        replacement["name"]                = "Outbreak Federation Refinery - [Research 2/5]";
+        prior["category"] = replacement["category"] = remembered["category"] = "refining season 1";
+        prior["details"]["requires"] = replacement["details"]["requires"] = Json::array();
+        remembered["saved"]                                               = 2;
+        research["loaded"]["20"]                                          = replacement;
+        auto found                                                        = review::Assess(research, {}, {});
+        auto flags                                                        = review::Indicators::From(found, true);
+        Check(found.size() == 1 && flags.offers.at(20).caption == "Research changed"
+                  && CategoryTitle(flags.offers.at(20).category) == "Outbreak",
+              "research review marks the replacement in its store tab");
+        auto upgrade = found.at(10);
+        Check(upgrade.level && upgrade.level->from == 1 && upgrade.level->to == 2 && upgrade.level->research_max == 5
+                  && upgrade.level->returns.contains("+12.0%") && review::VisibleRestores({&upgrade}, 0, 1).empty(),
+              "research changes compare the confirmed quantity and require individual review");
+        auto past             = history;
+        past.at(10).label     = upgrade.label;
+        past.at(10).automatic = review::Approval(upgrade.terms, 2, checksum);
+        auto choose           = [&](review::Pick pick) {
+          return review::Select(upgrade, pick, scope, past, live, saved, checksum);
+        };
+        auto use = choose(Always), leave = choose(Leave);
+        Check(!choose(Automatic) && use && use->saved == Choices{{20, 2}, {30, 3}, {40, 1}}
+                  && use->history.at(20).label == upgrade.Target() && use->history.at(10).removed && leave
+                  && leave->saved == Choices{{30, 3}, {40, 1}},
+              "previous approval cannot silently select a new research level or change other pending choices");
+        upgrade.level->research_max = 6;
+        Check(!choose(Once), "recheck the research scale before selecting");
+        auto match = [&](const char* before, const char* after) {
+          auto copy                     = research;
+          copy["tracked"]["10"]["name"] = copy["offers"]["10"]["name"] = std::string("Offer - ") + before;
+          copy["loaded"]["20"]["name"] = copy["offers"]["20"]["name"] = std::string("Offer - ") + after;
+          return review::Assess(copy, {}, {}).contains(10);
+        };
+        Check(match("[Research 0/3]", "[Research 1/3]") && match("[Research 4/5]", "[Research 5/5]")
+                  && !match("[Research 1/3]", "[Research 2/5]") && !match("[Research 1/5]", "[Research 3/5]")
+                  && !match("[Research 1/5]", "Tier 2") && !match("Tier 1", "[Research 2/5]")
+                  && !match("[Research 5/5]", "[Research 6/5]") && !match("[Research 01/5]", "[Research 2/5]")
+                  && !match("[Research 1/5]", "[Research 2/5] bonus") && !match("[Research 1/5]", "[Research 2/5/5]"),
+              "only adjacent research levels on the same scale including level zero");
+        research["loaded"]["30"] = replacement;
+        Check(review::Assess(research, {}, {}).empty(), "ambiguous research replacements stay unselected");
+      }
       // NX-01 reports the same offer with and without the faction ID while loading.
       auto restart = DecodeHistory(scope, EncodeHistory(scope, repeat->history, checksum), checksum);
       Check(restart.has_value(), "load the approved tier from disk");

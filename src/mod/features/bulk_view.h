@@ -80,6 +80,8 @@ inline std::string CategoryKey(std::string category, int64_t faction)
 
 inline std::string CategoryTitle(std::string category)
 {
+  if (category == "refining season 1")
+    return "Outbreak";
   if (category == "refining nx01 resources")
     return "NX-01";
   if (category.starts_with("refining "))

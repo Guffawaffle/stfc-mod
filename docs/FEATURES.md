@@ -83,26 +83,27 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ## Rewards and interface
 
-### Claim Diagnostics (preview)
+### Claim Guard (preview)
 
 Choose your offers and quantities in the Refinery or Faction Store, then press the game's **Confirm**.
 The mod remembers those choices for that account and store on this PC. Opening the store checks for differences.
 Recovery changes selections only. You still decide when to claim.
 
-- Open **Claims** for a store-wide review. **Review 2** means two differences need attention, even when you
+- Open **Claim Guard** for a store-wide review. **Review 2** means two differences need attention, even when you
   are on another tab. A marker on an offer opens just that choice. Selecting an offer closes the review.
-  Reopen **Claims** for other changes. If selections are reloading, the buttons return automatically.
+  Reopen **Claim Guard** for other changes. If selections are reloading, the buttons return automatically.
 - **Select ×2** adds two to your bulk list. **Always Select ×2** also puts them back if the game drops
   that choice under the approved terms. **Leave off** drops the remembered choice until you select it again
   in the game. **Select shown** asks for confirmation and covers only verified original offers on that page.
-- If a verified higher tier replaces a missing choice, compare the old and new costs at your saved quantity.
+- When a ship tier or research level goes up by one, Claim Guard can match a missing choice to a unique
+  replacement. Compare the old and new costs at your saved quantity.
   The percentage range shows how each fixed reward changed per unit spent. Random rewards have no estimate.
-  Both selection buttons apply to the new tier at the price shown. Another tier change needs a fresh decision.
+  Each new tier or research level needs your approval, even if you previously chose **Always Select**.
 - For an offer that changed, **Keep** leaves the selection as shown. **Remove** asks before taking it off
   the list. **Remember my choice** silences that exact comparison. **Later** leaves it for another review.
   If a quantity changed or a removed choice came back, edit the selection in the game and press **Confirm**.
 - **Save local copy** or **Save copy** asks before replacing the manual backup for the whole store. In
-  **Mod Settings → Claims & Confirmations → Bulk Claim backups**, clear history or a backup separately.
+  **Mod Settings → Claims & Confirmations → Claim Guard**, clear history or a backup separately.
   Clearing history forgets confirmed removals. These files live in `bulk-copies` beside the settings file.
 - For troubleshooting, `science/claims` beside your settings keeps the latest catalog, offer changes and
   available claim receipts by account and store. A quoted price does not establish what was spent.
