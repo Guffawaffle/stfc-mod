@@ -817,8 +817,8 @@ namespace
         tracked[std::to_string(id)]["acknowledged"] = r.acknowledged;
       if (state.previous) {
         auto saved = state.previous->find(id);
-        if (saved != state.previous->end() && !state.live.contains(id) && !state.persisted.contains(id)
-            && saved->second.Remembered(state.scope.client) && saved->second.label != r.label) {
+        if (saved != state.previous->end() && saved->second.Remembered(state.scope.client)
+            && saved->second.label != r.label) {
           auto row = offers.find(std::to_string(id));
           if (row == offers.end()
               || !review::SameRefineryLabel(saved->second, r.label, row->at("details"), state.scope))

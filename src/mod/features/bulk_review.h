@@ -737,8 +737,7 @@ inline void AddSelectionDifferences(Items& items, const Json& doc)
   }
 }
 
-// A different tier can reuse the same ID and price. Carry this exclusion across captures while the choice
-// remains missing, even after the observed label and requirements have become the new comparison baseline.
+// A different tier can reuse the same ID and price. A passive capture must not accept new terms.
 inline bool ChangedOffer(const Json& prior, const std::string& key, const Json& row, uint32_t q, bool refinery)
 {
   auto* old = Entry(prior, "offers", key);
@@ -774,11 +773,17 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     if (!q)
       continue;
     auto     saved = t.value("saved", 0u), live = t.value("live", 0u);
-    if (!off && !saved && !live && known) {
+    // The game can drop the choice *after* a changed offer became visible, even during a subsequent save.
+    // Keep the exclusion through selected and pending states until retirement or a new confirmed quantity.
+    if (!off && known) {
       auto* current  = Entry(doc, "offers", key);
       auto* priorRow = Entry(prior, "tracked", key);
-      if ((priorRow && priorRow->value("review_individually", false))
-          || (current && ChangedOffer(prior, key, *current, q, doc.value("store", "") == Refinery)))
+      const auto approved = t.value("confirmed", 0u);
+      const bool revised = approved && approved == live && live == saved && priorRow && priorRow->value("confirmed", 0u)
+                           && approved != priorRow->value("confirmed", 0u);
+      if (!revised
+          && ((priorRow && priorRow->value("review_individually", false))
+              || (current && ChangedOffer(prior, key, *current, q, doc.value("store", "") == Refinery))))
         t["review_individually"] = true;
     }
     if (off && (saved || live))

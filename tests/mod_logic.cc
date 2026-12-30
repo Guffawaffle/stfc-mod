@@ -2561,6 +2561,16 @@ static void ClaimRecovery()
         current["offers"]["10"]["name"] = "Charts [Tier 9]";
       else
         current["offers"]["10"]["details"]["requires"].push_back(Json{{"type", "level"}, {"amount", 9}});
+      for (bool selected : {false, true}) {
+        auto during                      = current;
+        during["tracked"]["10"]["saved"] = 2;
+        during["tracked"]["10"]["live"]  = selected ? 2 : 0;
+        review::Assess(during, prior, {});
+        auto lost    = current;
+        auto dropped = review::Assess(lost, during, {});
+        Check(dropped.at(10).Individual() && !review::VerifiedMissing(dropped.at(10)),
+              "a change first seen while selected or pending still needs review after the game drops the offer");
+      }
       for (int pass = 0; pass < 2; ++pass) {
         auto          seen = current;
         auto          rows = review::Assess(seen, prior, {});
