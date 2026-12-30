@@ -112,6 +112,21 @@ class Menu : public DropdownMenu
     return body;
   }
 
+  // Capture edits before a decision or a passive redraw replaces the checkboxes.
+  bool SampleRemember()
+  {
+    for (auto& [id, handle] : boxes_) {
+      auto* box = handle.Get<unity::Toggle>();
+      if (!unity::Alive(box))
+        return false;
+      auto checked = box->TryCall<"get_isOn", bool()>();
+      if (!checked)
+        return false;
+      remember_[id] = checked.value;
+    }
+    return true;
+  }
+
   void ResetReview()
   {
     single_ = false;
@@ -443,16 +458,8 @@ public:
       if (!state)
         return Action::Close;
       if (state.value) {
-        // Sample the native checkboxes only when an action is taken, including paging.
-        for (auto& [id, handle] : boxes_) {
-          auto* box = handle.Get<unity::Toggle>();
-          if (!unity::Alive(box))
-            return Action::Close;
-          auto checked = box->TryCall<"get_isOn", bool()>();
-          if (!checked)
-            return Action::Close;
-          remember_[id] = checked.value;
-        }
+        if (!SampleRemember())
+          return Action::Close;
         notice_id_ = c.id;
         review_error_.clear();
         return c.action;
@@ -524,6 +531,8 @@ public:
   }
   bool Draw(unity::RectTransform* parent, Action action)
   {
+    if ((action == Action::None || action == Action::TabChanged) && !SampleRemember())
+      return false;
     controls_.clear();
     boxes_.clear();
     if (!parent || !unity::Alive(font_.Get()))
