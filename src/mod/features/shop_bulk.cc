@@ -1036,6 +1036,7 @@ namespace
   std::string Restore(const State& state, const Snapshot& snap, const History& history, const review::Items& reviewed,
                       const Ids& leave)
   {
+    std::optional<History> guard;
     auto finish = [&](const Choices& expected) -> std::string {
       auto next = history;
       Compare(next, expected, state.live, Change::Restored);
@@ -1053,7 +1054,7 @@ namespace
           row.acknowledged = item.signature;
       }
       ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
-      if (!WriteHistory(state.scope, history, next))
+      if (!WriteHistory(state.scope, guard ? *guard : history, next))
         return "Could not update local history. Check the store before retrying. Nothing was claimed.";
       if (leave.empty() && ribbon.menu.Saved(fmt::format("Selected · {}", snap.entries.size())))
         return {};
@@ -1088,6 +1089,12 @@ namespace
       return "The store changed or is unavailable. Reopen the store and try again.";
     Choices expected = state.live;
     expected.insert(plan.missing.begin(), plan.missing.end());
+    Ids affected = leave;
+    for (auto [id, q] : plan.missing)
+      affected.insert(id);
+    guard = review::GuardApprovals(history, affected, review::Pick::Once);
+    if (guard && !WriteHistory(state.scope, history, *guard, true))
+      return "Could not update automatic choices. Check Claims before retrying.";
     for (auto [id, q] : plan.missing) {
       auto* bundle = items.at(id).Get<Bundle>();
       if (!context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle, q)) {
@@ -1196,7 +1203,7 @@ namespace
     ribbon.pick   = {};
     ribbon.menu.Close();
     ribbon.shown.reset();
-    ribbon.retry = {};
+    ribbon.retry.CloseInto(ribbon.reload);
   }
 
   void Forget()
@@ -1519,7 +1526,7 @@ namespace
         if (feedback)
           *feedback = "Save unverified. Check your bulk selections before retrying.";
         step  = "revoke approval";
-        guard = review::GuardApproval(history, item.id, pick);
+        guard = review::GuardApprovals(history, {item.id}, pick);
         if (guard && !WriteHistory(state.scope, history, *guard, true))
           return false;
         step = "store save";

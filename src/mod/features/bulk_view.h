@@ -26,6 +26,12 @@ struct Retry {
   std::string               reason;
   bool                      Due(Clock::time_point now) const
   { return !reason.empty() && now >= next; }
+  void CloseInto(Retry& closed)
+  {
+    if (reason == kSavedSelectionWait)
+      closed = std::move(*this);
+    *this = {};
+  }
   // A closed review checks only the native flag, then requests one new
   // comparison. Never recapture the catalog just because time elapsed.
   bool Reloaded(Clock::time_point now, auto loaded)

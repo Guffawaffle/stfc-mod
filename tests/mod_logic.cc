@@ -2771,7 +2771,7 @@ static void ClaimRecovery()
       renamed.ObserveLabel({record.label.name + " Tier 9", record.label.category});
       Check(renamed.automatic.empty(), "a new tier under the same ID cannot inherit automatic approval");
       for (auto pick : {Leave, Once, Always}) {
-        auto guard   = review::GuardApproval(*recalled, 20, pick);
+        auto guard   = review::GuardApprovals(*recalled, {20}, pick);
         auto restart = guard ? DecodeHistory(scope, EncodeHistory(scope, *guard, checksum), checksum) : std::nullopt;
         Check(restart && NeedsReview(*restart, live) && !review::Approved(restart->at(20), shifted, "A", checksum)
                   && !review::Select(shifted, Automatic, scope, *restart, live, leave->saved, checksum),
@@ -2779,12 +2779,28 @@ static void ClaimRecovery()
       }
       auto approvals = *recalled;
       approvals[21]  = record;
+      auto guard       = review::GuardApprovals(approvals, {20, 30}, Once);
+      auto interrupted = guard ? DecodeHistory(scope, EncodeHistory(scope, *guard, checksum), checksum) : std::nullopt;
+      Check(interrupted && interrupted->at(20).automatic.empty() && interrupted->at(20).review_required
+                && interrupted->at(21) == record && interrupted->at(30) == approvals.at(30)
+                && !review::GuardApprovals(approvals, {20}, Automatic),
+            "interrupted batch revokes affected grants only and leaves unrelated approval intact");
+      auto both = review::GuardApprovals(approvals, {20, 21}, Once);
+      Check(both && both->at(20).automatic.empty() && both->at(21).automatic.empty(),
+            "one batch guard retires both grants before the native save");
       auto second    = lost;
       second.id      = 21;
       auto  first    = review::Select(lost, Automatic, scope, approvals, live, leave->saved, checksum);
       Retry reload;
       auto  start = Retry::Clock::time_point{};
-      reload.Schedule(start, kSavedSelectionWait);
+      Retry drawer;
+      drawer.Schedule(start, "editing");
+      drawer.CloseInto(reload);
+      Check(reload.reason.empty(), "editing never starts a closed review timer");
+      drawer.Schedule(start, kSavedSelectionWait);
+      drawer.CloseInto(reload);
+      Check(drawer.reason.empty() && reload.reason == kSavedSelectionWait,
+            "opening then closing a pending preview hands off the reload wait");
       Check(first && !reload.Reloaded(start + std::chrono::seconds(1), [] { return false; })
                 && reload.Reloaded(start + std::chrono::seconds(35), [] { return true; })
                 && review::Select(second, Automatic, scope, first->history, first->live, first->saved, checksum),

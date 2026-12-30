@@ -44,14 +44,20 @@ inline bool Approved(const Record& row, const Item& item, std::string_view clien
 
 // Retire an existing grant before changing native preferences. If the write
 // is interrupted, the next session must ask again even for a matching offer.
-inline std::optional<History> GuardApproval(const History& history, int64_t id, Pick pick)
+inline std::optional<History> GuardApprovals(const History& history, const Ids& ids, Pick pick)
 {
-  if (pick == Pick::Automatic || history.at(id).automatic.empty())
-    return {};
-  auto  guard = history;
-  auto& row   = guard.at(id);
-  row.automatic.clear();
-  row.review_required = true;
+  std::optional<History> guard;
+  if (pick == Pick::Automatic)
+    return guard;
+  for (auto id : ids) {
+    if (history.at(id).automatic.empty())
+      continue;
+    if (!guard)
+      guard = history;
+    auto& row = guard->at(id);
+    row.automatic.clear();
+    row.review_required = true;
+  }
   return guard;
 }
 
