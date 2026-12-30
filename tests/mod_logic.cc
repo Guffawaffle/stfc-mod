@@ -3452,6 +3452,18 @@ static void SystemHudAlerts()
   Check(!waves.Accept(0, 0) && !waves.Accept(14, 4) && waves.Accept(15, 0) && !waves.Accept(15, 1)
             && waves.Accept(16, 1) && !waves.Accept(15, 1),
         "one start per challenge, no later-wave replays");
+  int        temporary_reads = 0;
+  const auto temporary       = [&] {
+    ++temporary_reads;
+    return 21'000'000LL;
+  };
+  Check(system_buffs::HuntTimer(659LL * 10'000'000, temporary) == system_buffs::Hunt{659, false}
+            && system_buffs::Countdown(659) == "10:59" && temporary_reads == 0,
+        "Seek and Destroy displays the active duration and prefers the regular status");
+  Check(system_buffs::HuntTimer(0, temporary) == system_buffs::Hunt{3, true} && temporary_reads == 1
+            && system_buffs::HuntTimer(1, temporary).seconds == 1
+            && system_buffs::HuntTimer(0, [] { return -1; }) == system_buffs::Hunt{},
+        "temporary hunt rounds up and disappears at expiry or after a switch to an inactive fleet");
   system_buffs::Display buffs;
   Check(buffs.AddShipBuff({777, 0.2, false, 25}) && !buffs.AddShipBuff({777, 0.2, false, 25})
             && !buffs.AddShipBuff({3592496735, 0.2, false, 25}) && !buffs.AddShipBuff({203039085, 1., false, 10})

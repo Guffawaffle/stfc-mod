@@ -2105,6 +2105,7 @@ struct MirrorFleetFixture {
   MirrorEffectFixture* effect;
   bool                 mirror = true;
 };
+StatusEffectType expected_status      = StatusEffectType::MirrorUniverseTimer;
 bool mirror_fixture_found = true, mirror_fixture_lookup_throws = false, mirror_fixture_time_throws = false;
 int  mirror_fixture_lookups = 0, mirror_fixture_times = 0;
 
@@ -2116,7 +2117,7 @@ bool MirrorFixtureInUniverse(MirrorFleetFixture* fleet, const MethodInfo*)
 bool MirrorFixtureLookup(MirrorFleetFixture* fleet, StatusEffectType type, StatusEffect** effect, const MethodInfo*)
 {
   ++mirror_fixture_lookups;
-  Require(RepairRooted(&fleet->header) && type == StatusEffectType::MirrorUniverseTimer && effect && !*effect,
+  Require(RepairRooted(&fleet->header) && type == expected_status && effect && !*effect,
           "Mirror lookup keeps its owner, passes the int32 enum and initializes the managed out-reference");
   *effect = reinterpret_cast<StatusEffect*>(fleet->effect);
   if (mirror_fixture_lookup_throws)
@@ -2205,6 +2206,25 @@ void MirrorTimerBindingObservations(std::string_view mode)
         mirror_fixture_time_throws = true;
         Require(!status->TryRemainingTimespan(), "throwing clock read remains unavailable rather than observed zero");
         mirror_fixture_time_throws = false;
+        for (auto type : {StatusEffectType::MirrorUniverseTimer, StatusEffectType::AutoHuntingActivated,
+                          StatusEffectType::TempAutoHuntingActivated}) {
+          expected_status     = type;
+          native_effect.ticks = 6'590'000'000LL;
+          auto ticks          = fleet->TryActiveStatusTicks(type);
+          Require(ticks && ticks.value == native_effect.ticks, "selected status preserves a 10:59 timer");
+          native_effect.active = false;
+          const int reads      = mirror_fixture_times;
+          ticks                = fleet->TryActiveStatusTicks(type);
+          Require(ticks && !ticks.value && mirror_fixture_times == reads, "inactive status ignores a stale clock");
+          native_effect.active = true;
+          native_effect.ticks  = -1;
+          ticks                = fleet->TryActiveStatusTicks(type);
+          Require(ticks && !ticks.value, "expired status clears the old countdown");
+          mirror_fixture_time_throws = true;
+          Require(!fleet->TryActiveStatusTicks(type), "failed clock is unavailable");
+          mirror_fixture_time_throws = false;
+        }
+        expected_status = StatusEffectType::MirrorUniverseTimer;
       }
       mirror_fixture_found = false;
       effect               = reinterpret_cast<StatusEffect*>(&native_effect);

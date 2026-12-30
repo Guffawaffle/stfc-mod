@@ -370,6 +370,31 @@ struct FleetPlayerData : il2cpp::Object {
     return result;
   }
 
+  // The caller holds this fleet for the sample. Never retain its status object
+  // across fleet switches, expiration or a refresh of the underlying timer.
+  il2cpp::CallResult<int64_t> TryActiveStatusTicks(StatusEffectType type)
+  {
+    StatusEffect* effect = nullptr;
+    const auto    found  = TryGetStatusEffectData(type, effect);
+    if (!found)
+      return {};
+    if (!found.value)
+      return {true, 0};
+    auto  root   = il2cpp::GcHandle::Strong(effect);
+    auto* status = root.Get<StatusEffect>();
+    if (!status)
+      return {};
+    const auto active = status->TryIsStatusActive();
+    if (!active)
+      return {};
+    if (!active.value)
+      return {true, 0};
+    const auto time = status->TryRemainingTimespan();
+    if (!time)
+      return {};
+    return {true, time.value.ticks > 0 ? time.value.ticks : 0};
+  }
+
   int32_t Index()
   { return Get<"Index", int32_t>(); }
   HullSpec* Hull()

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "features/navigation_hud.h"
+#include "features/settings_dialog.h"
 #include "features/system_buffs.h"
 
 #include "game/hyperthermic_decay.h"
@@ -38,6 +39,57 @@ public:
     return true;
   }
 
+  // This timer belongs to the selected fleet. It can appear before Manage Ship
+  // has loaded the icon prefab, and while the player-wide buff list is unavailable.
+  bool ShowHunt(system_buffs::Hunt sample)
+  {
+    if (!sample.seconds) {
+      ClearHunt();
+      return true;
+    }
+    if (!Measure()) {
+      ClearHunt();
+      return false;
+    }
+    if (!unity::Alive(hunt_.Get()) || !unity::Alive(hunt_label_.Get()) || !unity::Alive(hunt_rect_.Get())) {
+      ClearHunt();
+      auto* font = AcquireFont();
+      if (!font)
+        return false;
+      auto* mount   = unity::CreateUiObject("CommunityMod_HuntTimer", host_.Get<unity::Transform>(), hunt_);
+      hunt_rect_    = il2cpp::GcHandle::Strong(mount);
+      auto* panel   = hunt_.Get<unity::GameObject>();
+      auto* rounded = navigation_hud::NativeBackgroundSprite(navigation_.Get<HudNavigationViewController>());
+      if (!hunt_rect_ || !panel || !navigation_hud::AddPanelImage(panel, {.12f, .10f, .05f, .92f}, rounded)) {
+        ClearHunt();
+        return false;
+      }
+      auto* label = AddDialogText(mount, "HuntCountdown", font, 18, {228, 30}, {}, unity::TMP_Text::Alignment::Center);
+      hunt_label_ = il2cpp::GcHandle::Strong(label);
+      if (!hunt_label_) {
+        ClearHunt();
+        return false;
+      }
+      label->SetColor({1, .86f, .51f, 1});
+      label->SetEnableWordWrapping(false);
+    }
+    if (!hunt_placed_) {
+      auto* rect = hunt_rect_.Get<unity::RectTransform>();
+      rect->Place({1, 1}, {1, 1}, {1, 1}, {236, 32}, {pin_.BuffRight(), pin_.bottom - 4 * pin_.scale});
+      rect->SetLocalScale({pin_.scale, pin_.scale, 1});
+      hunt_placed_ = true;
+    }
+    if (sample != hunt_shown_) {
+      const auto title = sample.temporary ? "AUTO HUNT" : "SEEK AND DESTROY";
+      hunt_label_.Get<unity::TMP_Text>()->SetText(
+          std::format("{}   {}", title, system_buffs::Countdown(sample.seconds)));
+      if (!hunt_shown_.seconds)
+        hunt_.Get<unity::GameObject>()->SetActive(true);
+      hunt_shown_ = sample;
+    }
+    return true;
+  }
+
   bool Show(const system_buffs::Display& rows, const BuffRoots& sources)
   {
     std::vector<bool>                      wanted(rows.entries.size());
@@ -54,17 +106,9 @@ public:
       Hide();
       return false;
     }
-    auto*                            host = host_.Get<unity::RectTransform>();
-    auto                             box  = host->rect();
-    const event_tracker::HudViewport viewport{0, unity::Screen::width(), unity::Screen::height(), box.width,
-                                              box.height};
-    if (!pin_.Matches(viewport)) {
-      auto* drawer = parent_.Get<unity::Transform>()->As<unity::RectTransform>();
-      if (!drawer || !navigation_hud::MeasureAnchor(host, drawer, box, viewport, pin_)) {
-        Hide();
-        return false;
-      }
-      layout_valid_ = false;
+    if (!Measure()) {
+      Hide();
+      return false;
     }
     if (dots_.size() < wanted.size())
       dots_.resize(wanted.size());
@@ -167,6 +211,7 @@ public:
 
   void Clear()
   {
+    ClearHunt();
     ClearDots();
     font_.Reset();
     prefab_.Reset();
@@ -378,6 +423,34 @@ private:
     visible_ = false;
   }
 
+  void ClearHunt()
+  {
+    if (!hunt_)
+      return;
+    if (auto* panel = hunt_.Get<unity::GameObject>(); unity::Alive(panel)) {
+      panel->SetActive(false);
+      unity::Destroy(panel);
+    }
+    hunt_label_.Reset();
+    hunt_rect_.Reset();
+    hunt_.Reset();
+    hunt_shown_  = {};
+    hunt_placed_ = false;
+  }
+
+  bool Measure()
+  {
+    auto*                            host = host_.Get<unity::RectTransform>();
+    const auto                       box  = host->rect();
+    const event_tracker::HudViewport viewport{0, unity::Screen::width(), unity::Screen::height(), box.width,
+                                              box.height};
+    if (pin_.Matches(viewport))
+      return true;
+    auto* drawer  = parent_.Get<unity::Transform>()->As<unity::RectTransform>();
+    layout_valid_ = hunt_placed_ = false;
+    return drawer && navigation_hud::MeasureAnchor(host, drawer, box, viewport, pin_);
+  }
+
   void ClearDots()
   {
     Deactivate();
@@ -494,6 +567,9 @@ private:
 
   il2cpp::GcHandle navigation_, drawer_, promotion_, chest_, parent_, parent_object_, prefab_, root_, rect_, font_;
   il2cpp::GcHandle          host_;
+  il2cpp::GcHandle          hunt_, hunt_rect_, hunt_label_;
+  system_buffs::Hunt        hunt_shown_;
+  bool                      hunt_placed_{};
   event_tracker::TrackerPin pin_;
   std::vector<Dot>  dots_;
   std::vector<bool> shown_;

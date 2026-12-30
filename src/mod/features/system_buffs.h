@@ -63,6 +63,24 @@ inline std::string Caption(size_t slot, bool hostile_font)
 inline std::string Countdown(int64_t seconds)
 { return std::format("{}:{:02}", seconds / 60, seconds % 60); }
 
+// Manage Ship shows active ability timers separately from its automatic buffs.
+// Prefer the regular effect when the game reports both variants during a transition.
+struct Hunt {
+  int64_t seconds{};
+  bool    temporary{};
+  bool    operator==(const Hunt&) const = default;
+};
+
+inline Hunt HuntTimer(int64_t ticks, auto temporaryTicks)
+{
+  const bool temporary = ticks <= 0;
+  if (temporary)
+    ticks = temporaryTicks();
+  if (ticks <= 0)
+    return {};
+  return {1 + (ticks - 1) / 10'000'000, temporary};
+}
+
 // Each sample starts empty. Losing fleet eligibility cannot leave timers
 // from another ship or invalidate the player-wide amplifiers.
 struct Display {
