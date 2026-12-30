@@ -2141,6 +2141,9 @@ void PrivateMessageAudio()
 void PrivateMessagePreviews()
 {
   using namespace private_message_audio;
+  Check(PlainText("Hit <b>ships</b> < 20,<br>avoid ships > 30") == "Hit ships < 20, avoid ships > 30"
+            && PlainText("<Alex> 1<2 and 3>2") == "<Alex> 1<2 and 3>2",
+        "remove chat markup without swallowing comparisons or bracketed names");
   const Message message{"msg", "sender-id", "local-id"};
   for (bool desktop : {false, true})
     for (bool streaming : {false, true})

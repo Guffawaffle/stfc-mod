@@ -51,8 +51,10 @@ struct PrivateMessageDelivery {
   il2cpp::GcHandle               source;
 };
 
-private_message_audio::Inbox<PrivateMessageDelivery> private_message_inbox;
-private_message_audio::Gate                          private_message_gate;
+// Frames and live resets release weak handles. A message queued after the last frame must not
+// free its handle during Windows static teardown, when the game runtime may already be gone.
+auto&                       private_message_inbox = *new private_message_audio::Inbox<PrivateMessageDelivery>;
+private_message_audio::Gate private_message_gate;
 
 private_message_audio::Preview PrivateMessagePreview()
 {
@@ -64,7 +66,7 @@ private_message_audio::Preview PrivateMessagePreview()
 void ChatService_HandleMessageReceived_Hook(auto original, ChatService* _this, ChatMessage* message)
 {
   const auto ticket = private_message_inbox.Capture();
-  auto       owner = il2cpp::GcHandle::Strong(message);
+  auto       owner  = il2cpp::GcHandle::Strong(message);
   // Capture the receiving service before native dispatch can swap accounts.
   auto account = il2cpp::GcHandle::Strong(reinterpret_cast<Il2CppObject*>(_this->CachedLocalUserId()));
   original(_this, message);

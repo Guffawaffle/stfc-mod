@@ -2,8 +2,6 @@
 
 // Realtime chat queues owned IDs and an optional weak reference. No message text is stored in the inbox.
 
-#include "toast_text.h"
-
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -31,8 +29,29 @@ inline Preview VisibleFields(bool desktop, bool streaming, bool hide_sender, boo
 
 inline std::string PlainText(std::string_view value)
 {
-  std::string result;
-  for (unsigned char c : toast_text::StripRichText(value)) {
+  // Chat can contain literal comparisons and names in angle brackets. Strip only recognized markup.
+  constexpr std::string_view tags[]{"b", "i", "u", "s", "color", "size", "link", "sprite", "font", "mark", "style"};
+  std::string                result;
+  while (!value.empty()) {
+    unsigned char c = value.front();
+    value.remove_prefix(1);
+    if (c == '<') {
+      const auto end = value.find_first_of("<>");
+      if (end != value.npos && value[end] == '>') {
+        auto tag = value.substr(0, end);
+        if (tag.starts_with('/'))
+          tag.remove_prefix(1);
+        const auto name  = tag.substr(0, tag.find_first_of(" =/"));
+        const bool color = name.starts_with('#') && name.size() > 1
+                           && name.find_first_not_of("0123456789abcdefABCDEF", 1) == name.npos;
+        if (name == "br" || color || std::ranges::contains(tags, name)) {
+          value.remove_prefix(end + 1);
+          if (name != "br")
+            continue;
+          c = ' ';
+        }
+      }
+    }
     if (c <= 32 || c == 127) {
       if (!result.empty() && result.back() != ' ')
         result += ' ';
