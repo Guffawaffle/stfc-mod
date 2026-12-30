@@ -2553,6 +2553,58 @@ static void ClaimRecovery()
     Check(remembered.at(10).recoverable && !review::Decide(remembered, {}, history, {}) && plan
               && plan->restore == Choices{{10, 2}},
           "verified memory works without a manual copy or diagnostics and requires a decision");
+    {
+      auto checksum = [](std::string_view bytes) {
+        return fmt::format("{:016x}", std::hash<std::string_view>{}(bytes));
+      };
+      const Scope scope{"main", "A", std::string(Factions)};
+      auto        rows  = remembered;
+      auto        saved = history;
+      for (int id = 11; id <= 19; ++id) {
+        rows[id]    = rows.at(10);
+        rows[id].id = id;
+        saved[id]   = history.at(10);
+      }
+      rows[13].warning = "Price changed";
+      rows[14].confirmed_client.clear();
+      rows[15].possible_offer = 42;
+      rows[16].guidance       = "Pending";
+      rows[17].recoverable    = false;
+      rows[18].replacement    = true;
+      rows[19].selected       = true;
+      review::Draft queue;
+      review::ToggleDecision(queue, 10, Restore);
+      review::ToggleDecision(queue, 10, Always);
+      review::ToggleDecision(queue, 11, LeaveOff);
+      review::SelectVerified(queue, rows);
+      review::SelectVerified(queue, rows);
+      Check(queue == review::Draft{{10, Always}, {11, LeaveOff}, {12, Restore}},
+            "select all skips warnings, replacements and incomplete evidence across pages, preserving explicit "
+            "decisions");
+      review::ToggleDecision(queue, 12, Restore);
+      Check(queue.size() == 2 && !queue.contains(12), "pressing a queued action again undoes only that choice");
+      auto page = review::VisibleRestores({&rows.at(11), &rows.at(12)}, 0, 2);
+      queue.insert(page.begin(), page.end());
+      const Choices live{{50, 3}};
+      auto          mixed = review::Decide(rows, queue, saved, live);
+      Check(mixed && mixed->always == Ids{10} && mixed->leave == Ids{11} && mixed->restore == Choices{{10, 2}, {12, 2}},
+            "select shown fills unqueued rows without overwriting another decision");
+      Check(!review::BatchHistory(scope, saved, live, rows, *mixed, checksum),
+            "a failed Always Select check stops the full batch before staging");
+      auto& terms                = rows.at(10).terms;
+      terms["requires"]          = Json::array();
+      terms["rewards"]["static"] = Json::array({Json{{"id", "42"}, {"type", "resource"}, {"quantity", 10}}});
+      auto prepared              = review::BatchHistory(scope, saved, live, rows, *mixed, checksum);
+      Check(prepared && prepared->at(11).removed && !prepared->at(11).confirmed && prepared->at(10).present
+                && prepared->at(10).automatic == review::Approval(terms, 2, checksum)
+                && !prepared->at(10).automatic.empty() && prepared->at(12).automatic.empty() && prepared->at(12).present
+                && prepared->at(50).last == 3 && !saved.at(11).removed,
+            "one verified batch persists only requested approvals, preserves live choices and isolates the original "
+            "history");
+      saved[10].review_required = true;
+      Check(!review::Decide(rows, queue, saved, live) && !review::Decide(rows, {{15, Restore}}, saved, live),
+            "an interrupted approval or a replacement cannot enter a queued save");
+    }
     history.at(10).confirmed_client = "B";
     Check(!review::Decide(remembered, {{10, Restore}}, history, {}), "stale confirmation cannot restore");
     doc["tracked"]["10"]["confirmed"] = 1;

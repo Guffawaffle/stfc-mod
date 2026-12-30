@@ -2,6 +2,7 @@
 #include "game/app.h"
 #include "game/inventory.h"
 #include "game/server.h"
+#include <map>
 #include <unity/application.h>
 
 namespace shop_choices
@@ -17,7 +18,8 @@ struct Container : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BulkSelectionContainer">;
   // The context quantity accessor follows the *visible* faction and reads
   // committed values outside edit mode. Check the offer's own bucket instead.
-  bool StagedAddition(Bundle* bundle, bool faction, int64_t id, uint32_t quantity)
+  bool StagedAddition(Bundle* bundle, bool faction, int64_t id, uint32_t quantity,
+                      std::map<int64_t, int32_t>* additions = nullptr)
   {
     int64_t key{};
     if (faction) {
@@ -43,7 +45,9 @@ struct Container : il2cpp::Object {
     uint32_t value{};
     auto     prior = selected.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, value);
     auto     added = staged.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, value);
-    return before && after && before.value >= 0 && after.value > 0 && after.value - 1 == before.value && prior
+    // Several choices on different pages can belong to the same native bucket.
+    const auto count = additions ? ++(*additions)[key] : 1;
+    return before && after && before.value >= 0 && after.value > 0 && after.value - count == before.value && prior
            && !prior.value && added && added.value && value == quantity;
   }
 

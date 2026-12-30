@@ -132,8 +132,36 @@ struct Indicators {
     return result;
   }
 };
-enum class Decision { Restore, LeaveOff };
+enum class Decision { Restore, Always, LeaveOff };
 using Draft = std::map<int64_t, Decision>;
+
+inline bool Original(const Item& item)
+{
+  return item.id > 0 && item.quantity && item.missing && item.recoverable && !item.possible_offer && !item.replacement
+         && !item.level && item.guidance.empty() && !item.off && !item.selected;
+}
+
+// Store-wide selection must not accept a changed offer, a name match or a quantity inferred from an old capture.
+inline bool VerifiedMissing(const Item& item)
+{ return Original(item) && !item.confirmed_client.empty() && item.warning.empty(); }
+
+inline void SelectVerified(Draft& draft, const Items& items)
+{
+  for (auto& [id, item] : items)
+    if (id == item.id && VerifiedMissing(item))
+      draft.try_emplace(id, Decision::Restore);
+}
+
+inline void ToggleDecision(Draft& draft, int64_t id, Decision decision)
+{
+  auto [it, added] = draft.try_emplace(id, decision);
+  if (!added) {
+    if (it->second == decision)
+      draft.erase(it);
+    else
+      it->second = decision;
+  }
+}
 
 // A forced save can reset the game's initial-load flag. Only a post-save
 // readback with the exact expected ID/quantity map may ignore that flag.
@@ -148,7 +176,7 @@ inline Draft VisibleRestores(const std::vector<const Item*>& rows, size_t first,
     return {};
   for (auto i = first; i < end; ++i) {
     auto& item = *rows[i];
-    if (!item.missing || !item.recoverable || item.possible_offer)
+    if (!Original(item))
       return {};
     choices.emplace(item.id, Decision::Restore);
   }
@@ -157,7 +185,7 @@ inline Draft VisibleRestores(const std::vector<const Item*>& rows, size_t first,
 
 struct Plan {
   Choices restore;
-  Ids     leave;
+  Ids     leave, always;
 };
 inline std::optional<Plan> Decide(const Items& items, const Draft& choices, const History& history, const Choices& live)
 {
@@ -167,19 +195,21 @@ inline std::optional<Plan> Decide(const Items& items, const Draft& choices, cons
   for (auto [id, decision] : choices) {
     auto item = items.find(id);
     auto h    = history.find(id);
-    if (item == items.end() || item->second.id != id || item->second.possible_offer || !item->second.missing
-        || live.contains(id) || h == history.end() || h->second.removed || h->second.present || !h->second.last
+    if (item == items.end() || item->second.id != id || !Original(item->second) || live.contains(id)
+        || h == history.end() || h->second.removed || h->second.present || !h->second.last
         || h->second.last != item->second.quantity || h->second.label != item->second.label)
+      return {};
+    if (h->second.review_required || (h->second.confirmed && h->second.confirmed != item->second.quantity)
+        || (!item->second.confirmed_client.empty()
+            && (!h->second.Remembered(item->second.confirmed_client) || h->second.confirmed != item->second.quantity)))
       return {};
     if (decision == Decision::LeaveOff)
       out.leave.insert(id);
-    else if (item->second.recoverable
-             && (item->second.confirmed_client.empty()
-                 || (h->second.Remembered(item->second.confirmed_client) && h->second.confirmed == item->second.quantity
-                     && !h->second.review_required)))
+    else {
       out.restore.emplace(id, item->second.quantity);
-    else
-      return {};
+      if (decision == Decision::Always)
+        out.always.insert(id);
+    }
   }
   if (live.size() + out.restore.size() > MaxChoices)
     return {};

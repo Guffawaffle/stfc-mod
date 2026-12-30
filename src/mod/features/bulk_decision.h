@@ -32,6 +32,35 @@ inline std::string Approval(const Json& terms, uint32_t quantity, auto checksum)
   return checksum(Json::array({quantity, Quote(terms, quantity), terms.at("requires"), terms.at("rewards")}).dump());
 }
 
+// Prepare a single history update before staging any native edits. The caller publishes it only after readback.
+inline std::optional<History> BatchHistory(const Scope& scope, const History& history, const Choices& live,
+                                           const Items& items, const Plan& plan, auto checksum)
+{
+  auto expected = live;
+  expected.insert(plan.restore.begin(), plan.restore.end());
+  auto next = history;
+  Compare(next, expected, live, Change::Restored);
+  Compare(next, expected, expected, Change::Confirmed, plan.leave);
+  for (auto id : plan.leave)
+    next.at(id).review_required = false;
+  for (auto [id, q] : plan.restore) {
+    auto&       row  = next.at(id);
+    const auto& item = items.at(id);
+    if (!Quote(item.terms, q).is_array() || (!item.confirmed_client.empty() && item.confirmed_client != scope.client))
+      return {};
+    row.review_required  = false;
+    row.confirmed        = q;
+    row.confirmed_client = scope.client;
+    row.acknowledged     = ValidNotice(item.signature) ? item.signature : std::string{};
+    row.automatic        = plan.always.contains(id) ? Approval(item.terms, q, checksum) : std::string{};
+    if (plan.always.contains(id) && !ValidNotice(row.automatic))
+      return {};
+  }
+  if (EncodeHistory(scope, next, checksum).empty())
+    return {};
+  return next;
+}
+
 // A pending store can show the same ID before and after the faction
 // suffix loads. Require a matching standing rule in either direction.
 inline bool SameRefineryLabel(const Record& row, const Label& current, const Json& terms, const Scope& scope)

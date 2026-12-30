@@ -19,6 +19,7 @@ struct Report {
   bool                           batch_allowed{};
   std::string                    error;
   bool                           can_choose{};
+  std::optional<History>         batch_history;
 };
 
 enum class Action {
@@ -35,6 +36,9 @@ enum class Action {
   Once,
   Always,
   Leave,
+  SelectShown,
+  SelectAll,
+  ClearDraft,
   ApplyReview,
   TabChanged
 };
@@ -53,7 +57,7 @@ class Menu : public DropdownMenu
   il2cpp::GcHandle                      body_;
   StoreTab                              tab_;
   size_t                                review_page_{};
-  review::Draft                         visible_;
+  review::Draft                         visible_, draft_;
   review::Items                         deferred_;
   std::map<int64_t, bool>               remember_;
   std::map<int64_t, il2cpp::GcHandle>   boxes_;
@@ -70,10 +74,13 @@ class Menu : public DropdownMenu
   static constexpr float width = Layout::panel_width;
 
   bool Add(unity::RectTransform* panel, Action action, std::string_view caption, float x, float y, float w,
-           bool enabled = true, int64_t id = 0)
+           bool enabled = true, int64_t id = 0, bool queued = false)
   {
     il2cpp::GcHandle part;
-    auto* rect = Part(panel, part, "Action", x, y, w, 36, enabled ? blue : unity::Color{.12f, .19f, .23f, 1});
+    auto*            rect = Part(panel, part, "Action", x, y, w, 36,
+                                 queued    ? unity::Color{.05f, .39f, .29f, 1}
+                                 : enabled ? blue
+                                           : unity::Color{.12f, .19f, .23f, 1});
     if (!rect
         || !Text(rect, caption, 0, 0, w, 36, 18, Align::Center, enabled ? unity::Color{1, 1, 1, 1} : kDialogTextColor))
       return false;
@@ -134,6 +141,7 @@ class Menu : public DropdownMenu
     remember_.clear();
     review_error_.clear();
     visible_.clear();
+    draft_.clear();
     review_page_ = 0;
     notice_id_ = 0;
   }
@@ -177,10 +185,13 @@ class Menu : public DropdownMenu
         || !Text(rect, possible ? "Possible match" : "Current", 514, 2, 128, 30, 17, Align::Center, edge)
         || !line(delta.cost, 34) || !line(delta.reward, 64))
       return false;
-    const bool enabled = review::CanRespond(item, report_.can_review);
+    const bool enabled = draft_.empty() && review::CanRespond(item, report_.can_review);
     if (!enabled)
-      return Text(rect, possible ? "To switch, select this offer in the store and press Confirm." : report_.status, 12,
-                  98, 504, 36, 17, Align::Left, kDialogTextColor)
+      return Text(rect,
+                  !draft_.empty() ? "Finish the queued choices first."
+                  : possible      ? "To switch, select this offer in the store and press Confirm."
+                                  : report_.status,
+                  12, 98, 504, 36, 17, Align::Left, kDialogTextColor)
              && Add(rect, Action::Later, "Later", 522, 98, 120, true, item.id);
     const char* error{};
     auto        on = remember_.try_emplace(item.id, true).first->second;
@@ -237,14 +248,21 @@ class Menu : public DropdownMenu
         || !Text(rect, status, x, 32, 642 - x, 28, 19, Align::Left, kDialogWarningColor)
         || !Text(rect, detail, 12, 61, 630, 28, 18, Align::Left, kDialogTextColor))
       return false;
-    if (!report_.can_choose)
-      return Text(rect, report_.status, 12, 96, 492, 36, 18, Align::Left)
+    if (!report_.can_choose || (!draft_.empty() && !review::Original(item)))
+      return Text(rect, draft_.empty() ? report_.status : "Finish the queued choices first.", 12, 96, 492, 36, 18,
+                  Align::Left)
              && Add(rect, Action::Later, "Later", 522, 96, 120, true, item.id);
     const bool canRemember = review::CompatibleTerms(item.terms, item.terms, item.quantity);
-    return Add(rect, Action::Once, SelectCaption(item.quantity), 12, 96, canRemember ? 196 : 420, true, item.id)
+    auto       button      = [&](Action action, review::Decision choice, std::string label, float x, float w) {
+      const bool queued = draft_.contains(item.id) && draft_.at(item.id) == choice;
+      if (queued)
+        label = choice == review::Decision::Always ? fmt::format("Undo Always ×{}", item.quantity) : "Undo " + label;
+      return Add(rect, action, label, x, 96, w, true, item.id, queued);
+    };
+    return button(Action::Once, review::Decision::Restore, SelectCaption(item.quantity), 12, canRemember ? 196 : 420)
            && (!canRemember
-               || Add(rect, Action::Always, SelectCaption(item.quantity, true), 216, 96, 216, true, item.id))
-           && Add(rect, Action::Leave, "Leave off", 440, 96, 202, true, item.id);
+               || button(Action::Always, review::Decision::Always, SelectCaption(item.quantity, true), 216, 216))
+           && button(Action::Leave, review::Decision::LeaveOff, "Leave off", 440, 202);
   }
 
   bool DrawReview(unity::RectTransform* parent, const Layout& layout, Action action)
@@ -261,10 +279,17 @@ class Menu : public DropdownMenu
     const float bottom = top + step * float(end - first);
     const bool  paging = first || end < items.size();
     auto*       panel  = Prepare(parent, layout.left, bottom + footer);
-    auto        title  = fmt::format("{}  ·  {} to review", report_.title, items.size());
-    if (!panel || !Text(panel, title, 14, 4, report_.can_copy ? 287 : 410, 38, 21, Align::Left)
-        || (report_.can_copy && !Add(panel, Action::Backup, "Save copy", 308, 6, 124))
-        || !Add(panel, Action::Refresh, "Refresh", 438, 6, 126) || !Add(panel, Action::Close, "Close", 570, 6, 94))
+    auto        title  = fmt::format("{}  ·  {}–{} of {}", report_.title, first + 1, end, items.size());
+    if (!panel || !Text(panel, title, 14, 4, 287, 38, 19, Align::Left))
+      return false;
+    if (!draft_.empty()) {
+      if (!Add(panel, Action::ClearDraft, "Clear", 304, 6, 90)
+          || !Add(panel, Action::ApplyReview, fmt::format("Review ({})", draft_.size()), 400, 6, 150)
+          || !Add(panel, Action::Close, "Discard", 556, 6, 108))
+        return false;
+    } else if ((report_.can_copy && !Add(panel, Action::Backup, "Save copy", 308, 6, 124))
+               || !Add(panel, Action::Refresh, "Refresh", 438, 6, 126)
+               || !Add(panel, Action::Close, "Close", 570, 6, 94))
       return false;
     std::vector<const review::Item*> order;
     for (bool choice : {true, false})
@@ -289,15 +314,18 @@ class Menu : public DropdownMenu
         return false;
       part.Get<unity::GameObject>()->SetActive(true);
     }
-    visible_ = report_.can_review && report_.batch_allowed && end - first > 1 && review_error_.empty()
-                   ? review::VisibleRestores(order, first, end)
-                   : review::Draft{};
+    const bool batch = report_.batch_history.has_value() && review_error_.empty();
+    visible_         = batch && end - first > 1 ? review::VisibleRestores(order, first, end) : review::Draft{};
     if (paging
         && (!Add(panel, Action::Back, "Previous", 442, bottom + 2, 114, first != 0)
             || !Add(panel, Action::Next, "Next", 562, bottom + 2, 102, end < items.size())))
       return false;
-    if (!visible_.empty()) {
-      if (!Add(panel, Action::ApplyReview, fmt::format("Select shown ({})", visible_.size()), 10, bottom + 2, 220))
+    const bool all = batch && std::ranges::any_of(items, [&](const auto& entry) {
+                       return !draft_.contains(entry.first) && review::VerifiedMissing(entry.second);
+                     });
+    if (all || !visible_.empty()) {
+      if ((all && !Add(panel, Action::SelectAll, "Select all verified missing", 10, bottom + 2, 254))
+          || (!visible_.empty() && !Add(panel, Action::SelectShown, "Select shown", 270, bottom + 2, 164)))
         return false;
     } else {
       auto hint = review_error_.empty()
@@ -490,7 +518,32 @@ public:
     report_.review_items = std::move(items);
   }
   const review::Draft& ChoicesToApply() const
-  { return visible_; }
+  { return draft_; }
+  const std::optional<History>& BatchHistory() const
+  { return report_.batch_history; }
+  void NoticeSaved(const History& before, const History& after)
+  {
+    if (report_.batch_history && *report_.batch_history == before)
+      report_.batch_history = after;
+  }
+  bool Queued() const
+  { return !draft_.empty(); }
+  void Stage(Action action)
+  {
+    if (!report_.batch_history)
+      return;
+    if (action == Action::ClearDraft)
+      draft_.clear();
+    else if (action == Action::SelectAll)
+      review::SelectVerified(draft_, report_.review_items);
+    else if (action == Action::SelectShown)
+      draft_.insert(visible_.begin(), visible_.end());
+    else if (auto* item = Choice(); item && review::Original(*item))
+      review::ToggleDecision(draft_, item->id,
+                             action == Action::Once     ? review::Decision::Restore
+                             : action == Action::Always ? review::Decision::Always
+                                                        : review::Decision::LeaveOff);
+  }
   const review::Items& ItemsToReview() const
   { return report_.review_items; }
   review::Items AllNotices() const
@@ -525,8 +578,6 @@ public:
     review_error_.clear();
     single_ = items.size() <= 1;
   }
-  bool CanApplyBatch() const
-  { return report_.can_review && !visible_.empty(); }
   void Error(std::string text)
   {
     if (report_.review_items.empty())

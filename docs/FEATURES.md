@@ -90,11 +90,16 @@ The mod remembers those choices for that account and store on this PC. Opening t
 Recovery changes selections only. You still decide when to claim.
 
 - Open **Claim Guard** for a store-wide review. **Review 2** means two differences need attention, even when you
-  are on another tab. A marker on an offer opens just that choice. Selecting an offer closes the review.
-  Reopen **Claim Guard** for other changes. If selections are reloading, the buttons return automatically.
-- **Select ×2** adds two to your bulk list. **Always Select ×2** also puts them back if the game drops
-  that choice under the approved terms. **Leave off** drops the remembered choice until you select it again
-  in the game. **Select shown** asks for confirmation and covers only verified original offers on that page.
+  are on another tab. A marker on an offer opens just that choice. If selections are reloading, the buttons
+  return automatically.
+- Queue missing choices across pages. **Select ×2** adds two to your list. **Always Select ×2** also puts them
+  back if the game drops that choice under the approved terms. **Leave off** stops tracking that choice until
+  you select it again in the game. Press a queued choice again to undo it.
+- **Select all verified missing** queues confirmed original offers across the review. It skips changed offers
+  and replacements. **Select shown** covers eligible original offers on the current page. Both keep decisions
+  you already queued and never enable Always Select. Use **Review** and **Confirm** to save the batch once.
+  **Clear** resets the queue. **Discard** closes it without saving. Replacements and individual decisions
+  while other entries are still loading are handled separately.
 - When a ship tier or research level goes up by one, Claim Guard can match a missing choice to a unique
   replacement. Compare the old and new costs at your saved quantity.
   The percentage range shows how each fixed reward changed per unit spent. Random rewards have no estimate.
