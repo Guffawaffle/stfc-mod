@@ -220,17 +220,49 @@ inline float BreakdownHeight(std::string_view body, float preferred)
   return std::max(rows * 25.f, preferred) + 24.f;
 }
 
+inline constexpr std::string_view kChestAtlas = "STFC_PULLS_CHEST";
+
+// Leave four units clear on either side of the 148-unit Faction Store strip.
+inline bool FitsFactionStrip(float width)
+{ return width > 0 && width <= 140; }
+
+// Faction cards have about 148 canvas units for both counters. Keep the
+// selected tier independent of the localized label and the reward amount.
+inline std::string FactionStrip(uint32_t quantity, int64_t count)
+{
+  auto tier  = std::to_string(quantity);
+  auto pulls = std::to_string(count);
+  if (pulls.size() > 4) {
+    auto compact = Amount(count);
+    if (compact.size() < pulls.size())
+      pulls = compact;
+  }
+  const auto  digits = tier.size() + pulls.size();
+  std::string result = digits <= 5 ? "<size=20>" : "<size=16>";
+  result += "<sprite=\"";
+  result += kChestAtlas;
+  result += "\" index=0 tint=0> " + tier + " | " + pulls;
+  result += digits <= 5 ? " <size=15>" : " <size=13>";
+  result += "<color=#B8EBFF>";
+  result += count == 1 ? "PULL" : "PULLS";
+  return result + "</color></size></size>";
+}
+
 // Only restore a label if it still contains our own rendering. A pooled card
 // or a localization pass may have already replaced the text.
 struct Strip {
   std::string native, rendered;
-  std::string Update(std::string_view current, std::optional<int64_t> count)
+  std::string Update(std::string_view current, std::optional<int64_t> count, uint32_t faction_quantity = 0)
   {
     if (current != rendered)
       native = current;
     rendered = native;
-    if (!native.empty() && count)
-      rendered += "  |  " + Label(*count);
+    if (!native.empty() && count) {
+      if (faction_quantity)
+        rendered = FactionStrip(faction_quantity, *count);
+      else
+        rendered += "  |  " + Label(*count);
+    }
     return rendered;
   }
 };

@@ -2243,6 +2243,21 @@ static void RefineryPulls()
   Check(strip.Update("3 TRUHEN", 0) == "3 TRUHEN  |  0 PULLS" && strip.Update("5 TRUHEN", {}) == "5 TRUHEN"
             && strip.Update("", 4).empty(),
         "recycled and empty localizations take priority");
+  const auto emblem = strip.Update("2 CHESTS", 40, 2);
+  Check(emblem.contains(kChestAtlas) && emblem.contains("> 2 | 40 ") && emblem.contains("PULLS")
+            && !emblem.contains("CHESTS") && strip.Update(emblem, 40, 2) == emblem,
+        "Faction Store combines one chest icon with the selected quantity and funded pulls");
+  const auto enaran = strip.Update("1 TRUHE", 200, 1);
+  Check(enaran.contains("> 1 | 200 ") && !enaran.contains("TRUHE") && strip.Update(enaran, {}) == "1 TRUHE",
+        "a recycled Faction card restores its latest localized quantity");
+  const auto empty = strip.Update("2 CHESTS", 0, 2);
+  Check(empty.contains("> 2 | 0 ") && strip.Update(empty, 1, 2).contains(">PULL<")
+            && strip.Update(strip.rendered, 84) == "2 CHESTS  |  84 PULLS" && strip.Update("", 40, 2).empty(),
+        "zero, singular, switching to Refinery and hidden Faction labels");
+  Check(FactionStrip(1, 1234).contains("> 1 | 1234 ") && FactionStrip(2, 15200000).contains("> 2 | 15.2M ")
+            && FactionStrip(1, 179999).contains("> 1 | 179999 ") && FitsFactionStrip(140) && !FitsFactionStrip(140.5f)
+            && !FitsFactionStrip(0),
+        "preserve exact large counts and reject missing or oversized width measurements");
 
   auto shared = [&](int ready) {
     Selection choices;

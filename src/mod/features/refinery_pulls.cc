@@ -9,9 +9,11 @@
 #include "game/shop_choices.h"
 
 #include <il2cpp/hook.h>
+#include <unity/inline_sprites.h>
 #include <unity/ui.h>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <iterator>
@@ -102,6 +104,35 @@ namespace
     return quote ? std::optional{quote->count} : std::nullopt;
   }
 
+  // Register one small outlined chest for all Faction Store cards. TMP keeps
+  // the atlas across scenes, so scrolling and rebinding never rebuild it.
+  bool ChestIcon()
+  {
+    static const auto atlas = [] {
+      constexpr int                        side = 24;
+      std::array<uint8_t, side * side * 4> pixels{};
+      for (int y = 3; y <= 20; ++y) {
+        for (int x = 1; x <= 22; ++x) {
+          const int  edge   = std::min(x - 1, 22 - x);
+          const bool rim    = edge < 2 || y < 5 || y >= 19 || y == 12 || y == 13;
+          const bool straps = edge == 4 || edge == 5;
+          const bool latch  = x >= 10 && x <= 13 && y >= 9 && y <= 14;
+          if (edge < y - 17 || !(rim || straps || latch))
+            continue;
+          const auto i  = (y * side + x) * 4;
+          pixels[i]     = 184;
+          pixels[i + 1] = 235;
+          pixels[i + 2] = pixels[i + 3] = 255;
+        }
+      }
+      auto texture = il2cpp::GcHandle::Strong(unity::Texture2D::FromRgba32(side, side, pixels));
+      constexpr unity::inline_sprites::GlyphRect tile[] = {{0, 0, side, side}};
+      return unity::inline_sprites::RegisterAtlas(il2cpp::NewString(kChestAtlas), texture.Get<unity::Texture2D>(), tile,
+                                                  {1.15f, .82f});
+    }();
+    return unity::Alive(atlas.Get());
+  }
+
   // OnDidBindContext writes the localized chest text after the quantity
   // setter returns. Coalesce changes until the frame tick. Unbinding cancels
   // a pending write and restores only our own rendering.
@@ -109,19 +140,29 @@ namespace
     il2cpp::GcHandle       label;
     Strip                  strip;
     std::optional<int64_t> pending;
+    uint32_t               faction_quantity{};
 
     void Render(unity::TMP_Text* text, std::optional<int64_t> count)
     {
       auto value = text->TryCall<"get_text", Il2CppString*()>();
       if (!value || !value.value)
         return;
+      if (count && faction_quantity && (!text->Get<"richText", bool>() || !ChestIcon()))
+        count.reset();
       const auto current = il2cpp::ToUtf8(value.value);
       auto       next    = strip;
-      const auto result  = next.Update(current, count);
+      const auto result  = next.Update(current, count, faction_quantity);
       if (result != current) {
         auto* rendered = il2cpp::NewString(result);
         if (!rendered || !text->TryCall<"set_text", void(Il2CppString*)>(rendered))
           return;
+        // Check the actual font on change only. A long exact count must
+        // never run into another offer or be truncated to a different value.
+        if (count && faction_quantity && !FitsFactionStrip(text->preferredWidth())) {
+          auto* original = il2cpp::NewString(next.native);
+          if (original && text->TryCall<"set_text", void(Il2CppString*)>(original))
+            next.rendered = next.native;
+        }
       }
       strip = std::move(next);
     }
@@ -129,7 +170,7 @@ namespace
   auto& captions = *new std::vector<Caption>;
   bool  pending_strips{};
 
-  void ChestStrip(TextLocalizer* anchor, std::optional<int64_t> count)
+  void ChestStrip(TextLocalizer* anchor, std::optional<int64_t> count, uint32_t faction_quantity = 0)
   {
     auto* target = unity::Alive(anchor) ? anchor->Target() : nullptr;
     auto* label  = unity::Alive(target) ? target->As<unity::TMP_Text>() : nullptr;
@@ -148,9 +189,10 @@ namespace
       auto weak = il2cpp::GcHandle::Weak(label);
       if (!weak)
         return;
-      captions.push_back({std::move(weak), {}, count});
+      captions.push_back({std::move(weak), {}, count, faction_quantity});
     } else {
-      pos->pending = count;
+      pos->pending          = count;
+      pos->faction_quantity = faction_quantity;
     }
     pending_strips = true;
   }
@@ -622,7 +664,8 @@ namespace
     // The +/- handlers pass the preview straight to the setter before Confirm.
     const auto quantity = preview ? *preview : context->Call<"GetBulkSelectionBundleQuantity", uint32_t>(bundle);
     const auto count    = Funded(bundle, quantity);
-    ChestStrip(widget->QuantityLabel(false), editing.value ? std::nullopt : count);
+    ChestStrip(widget->QuantityLabel(false), editing.value ? std::nullopt : count,
+               section == SectionID::Shop_MainFactions ? quantity : 0u);
     if (shop_choices::Refinery(section))
       Preview(widget->QuantityLabel(true), editing.value ? count : std::nullopt);
   }
