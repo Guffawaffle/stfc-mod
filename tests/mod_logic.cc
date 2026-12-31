@@ -2755,10 +2755,30 @@ static void ClaimRecovery()
       const Scope scope{"main", "A", std::string(Factions)};
       auto plan = review::PrepareRecovery(scope, saved, {{120, 5}}, group, all, true, checksum);
       Check(plan && plan->expected.size() == 112 && plan->expected.at(120) == 5 && plan->targets.size() == 111
-                && plan->history.at(111).automatic.empty(), "restore 111 once, preserving existing quantities");
+                && plan->history.at(111).automatic
+                       == review::PriceApproval(group.at(111).terms, group.at(111).quantity, checksum),
+            "group keep remembers the selected price while preserving existing quantities");
+      if (plan) {
+        auto rules            = plan->history;
+        rules.at(2).automatic = "always";
+        auto second           = review::PrepareRecovery(scope, rules, {}, group, all, false, checksum, true);
+        Check(second && second->expected.size() == 111 && second->history.at(2).automatic == "always"
+                  && second->history.at(1).automatic == rules.at(1).automatic,
+              "a repeated loss can restore all previously authorized offers without rewriting their policies");
+        rules.at(3).automatic.clear();
+        Check(!review::PrepareRecovery(scope, rules, {}, group, all, false, checksum, true),
+              "a missing permission invalidates an automatic batch before staging");
+      }
       group[1].warning = "Higher cost";
       group[15].changed_offer = true;
       group[105].recoverable = false;
+      review::Draft unchanged;
+      review::SelectVerified(unchanged, group);
+      auto mixed = review::PrepareRecovery(scope, saved, {}, group, unchanged, true, checksum);
+      Check(mixed && mixed->expected.size() == 108 && !mixed->expected.contains(105)
+                && mixed->history.at(1) == saved.at(1) && mixed->history.at(15) == saved.at(15)
+                && mixed->history.at(105) == saved.at(105) && mixed->history.at(2).automatic.starts_with('p'),
+            "108 unchanged, two changed and one unavailable are separate decisions");
       Check(!review::PrepareRecovery(scope, saved, {}, group, all, true, checksum),
             "a stale restore-all fails as a unit");
       all.clear();
@@ -3008,7 +3028,21 @@ static void ClaimRecovery()
                 && repeat->history.at(20).automatic == rec.automatic && skip->saved == live
                 && skip->history.at(10).removed && !review::Approved(rec, change, scope, checksum)
                 && !review::Select(change, Automatic, scope, history, live, live, checksum),
-            "explicit choice required for every tier switch");
+            "legacy approval cannot silently change tiers");
+      {
+        auto prior             = history;
+        prior.at(10).automatic = review::PriceApproval(change.prior_terms, 2, checksum);
+        Check(!review::Select(change, Automatic, scope, prior, live, live, checksum),
+              "price-bound approval stops at a higher tier price");
+        prior.at(10).automatic = "always";
+        auto follow            = review::Select(change, Automatic, scope, prior, live, live, checksum);
+        Check(follow && follow->history.at(20).automatic == "always" && follow->history.at(10).removed,
+              "always follows a verified adjacent tier and retires the old offer");
+        prior.at(10).automatic = review::PriceApproval(change.terms, 2, checksum);
+        auto same              = review::Select(change, Automatic, scope, prior, live, live, checksum);
+        Check(same && same->history.at(20).automatic == prior.at(10).automatic,
+              "a new tier at the approved price keeps its rule");
+      }
       Check(!review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, false, checksum),
             "pending history cannot join a batch");
       rec.present = false;
@@ -3047,7 +3081,12 @@ static void ClaimRecovery()
                   && use->history.at(20).label == upgrade.Target() && use->history.at(10).removed && leave
                   && leave->saved == Choices{{30, 3}, {40, 1}},
               "previous approval cannot silently select a new research level or change other pending choices");
+        past.at(10).automatic = review::PriceApproval(upgrade.terms, 2, checksum);
+        Check(choose(Automatic).has_value(), "research follows the approved price");
+        past.at(10).automatic = "always";
+        Check(choose(Automatic).has_value(), "always keep follows research");
         upgrade.level->research_max = 6;
+        Check(!choose(Automatic), "even always keep requires a verified research match");
         Check(!choose(Once), "recheck the research scale before selecting");
         auto match = [&](const char* before, const char* after) {
           auto copy                     = research;
@@ -3211,6 +3250,52 @@ static void ClaimRecovery()
     lost.possible_offer             = 0;
     lost.replacement                = false;
     auto& record                    = recalled->at(20);
+    for (auto pick : {review::Pick::Price, review::Pick::Forever}) {
+      auto first = review::Select(lost, pick, scope, *recalled, live, leave->saved, checksum);
+      Check(first.has_value(), "both keep buttons save an explicit rule");
+      if (!first)
+        continue;
+      auto disk = DecodeHistory(scope, EncodeHistory(scope, first->history, checksum), checksum);
+      Check(disk && *disk == first->history, "keep preference round-trips");
+      if (!disk)
+        continue;
+      auto again                                      = lost;
+      again.terms["rewards"]["static"][0]["quantity"] = 99;
+      auto repeat = review::Select(again, Automatic, scope, *disk, live, leave->saved, checksum);
+      Check(repeat && repeat->history.at(20).automatic == disk->at(20).automatic
+                && review::Select(again, Automatic, scope, repeat->history, live, leave->saved, checksum),
+            "reward changes and repeated losses preserve the approved price");
+      auto active    = again;
+      active.missing = active.recoverable = false;
+      active.selected                     = true;
+      Check(review::CoversSelected(disk->at(20), active, scope, checksum),
+            "an approved reward change on a selected offer needs no second decision");
+      auto& cost = again.terms["prices"][0]["cost"][0];
+      cost["id"] = "different";
+      Check(review::Approved(disk->at(20), again, scope, checksum) == (pick == review::Pick::Forever),
+            "a currency change is a price change");
+      again                                           = lost;
+      again.terms["prices"][0]["cost"][0]["amount64"] = 999999;
+      Check(review::Approved(disk->at(20), again, scope, checksum) == (pick == review::Pick::Forever),
+            "only always keep allows a price increase");
+      active.terms = again.terms;
+      Check(review::CoversSelected(disk->at(20), active, scope, checksum) == (pick == review::Pick::Forever),
+            "price increases on a selected offer still require price approval");
+      auto renamed       = disk->at(20);
+      renamed.label.name = "Scrap Trade - Tier 8";
+      auto label         = renamed.label;
+      label.name         = "Scrap Trade - Tier 9";
+      review::ObserveLabel(renamed, label, lost.terms, scope, checksum);
+      Check(renamed.automatic == disk->at(20).automatic, "same bundle can advance a tier in place");
+      label.name = "Different Trade - Tier 10";
+      review::ObserveLabel(renamed, label, lost.terms, scope, checksum);
+      Check(renamed.automatic.empty(), "unrelated name cannot inherit a keep rule");
+      again.quantity++;
+      Check(!review::Approved(disk->at(20), again, scope, checksum), "quantity belongs to the player");
+      Check(ConfirmEdits(*disk, first->saved, first->live, live, live, {20}, scope.client) && disk->at(20).removed
+                && disk->at(20).automatic.empty(),
+            "native Confirm removal overrides both Keep policies");
+    }
     // On the first closed-drawer capture, disk still records the previous presence.
     Check(record.present && review::Select(lost, Automatic, scope, *recalled, live, leave->saved, checksum).has_value(),
           "the first verified disappearance can recover before a manual review opens");

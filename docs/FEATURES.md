@@ -85,51 +85,41 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ### Claim Guard (preview)
 
-Claim Guard remembers your bulk selections for each account and store on this PC.
-Recovery only changes the list. You still choose when to claim.
+Choose your offers in the game's bulk editor. **Confirm** saves your choices for this account and store on this PC.
+You still choose when to claim.
 
-- **First visit**. If you already have selections, open **Claim Guard !** and choose **Save Selections**.
-  **Later** hides the reminder for that store until you restart. Opening a store alone does not save your choices.
-  If your list is empty, pick offers and quantities in the game's bulk editor and press **Confirm**.
-  Confirm saves your edits automatically. Repeat for the other store.
-- **Missing offer**. Open the alert on an offer or open Claim Guard for the whole store.
-  **Accept** adds it back once at the saved quantity. **Always Accept** also restores it next time
-  under the approved terms. **Discard** forgets that choice. Close the panel to decide later.
-- **Many missing offers**. **Restore 108 unchanged**, for example, adds back those 108 selections once.
-  This requires a match on the offer, quantity, cost and rewards. Unavailable choices stay saved for later.
-  For changed offers, use **Select** on each one you want, even across pages, then **Accept 2 selected**
-  to add those two once. **Undo** drops one pick. **Clear** cancels the group.
-- **New tier or research level**. Claim Guard can match a missing choice to a unique replacement one
-  level higher. Compare the costs at your saved quantity. The percentage range shows how each fixed reward
-  changed per unit spent. Random rewards have no estimate. Each new level needs your approval, even if
-  you previously chose **Always Accept**.
-- **Changed rewards on a selected offer**. **Keep** leaves it selected. **Remove** asks before taking it off
-  the list. **Remember my choice** silences that exact comparison. **Later** leaves it for another review.
-  If a quantity changed or a removed choice came back, edit your list in the game and press **Confirm**.
-- **Save again**. Choose **List** if alerts are open. Resolve missing or changed choices first, then
-  use **Save Selections** to save the current list. **Mod Settings → Claims & Confirmations → Claim Guard**
-  lets you clear saved selections or an older local backup separately. Clearing saved selections also
-  forgets confirmed removals. These files live in `bulk-copies` beside the settings file.
+- If you already have selections, open **Claim Guard** and choose **Keep My Selections**. **Later** skips
+  setup for this store until you restart. Opening a store alone leaves your saved choices alone.
+- A check means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.
+- If the game forgets a choice, open the marked offer or **Claim Guard**. **Keep Selection** adds it back
+  and remembers its price. For a changed offer, compare the costs and choose **Keep at This Price** for
+  the same protection. Both keep your chosen quantity whenever the price and currency match, even if
+  rewards, tier or research level change.
+- **Always Keep** follows that offer even if its price changes. Both rules require a clear match.
+  **Remove Selection** forgets the saved choice after you confirm. Close the panel to decide later.
+  Removing an offer or changing its quantity in the game's editor overrides either rule.
+- **Keep 108** adds back just those 108 unchanged offers and remembers each price. **Review 2** lets
+  you check two other offers separately. Unavailable choices stay saved for later.
+- For an alert on an offer already selected, **Keep** leaves it selected. **Remember my choice** hides
+  that same warning. Check unexpected quantities in the game's bulk editor.
+- **Manage Backup** lets you save the game's current choices again. Resolve differences first so a missing
+  offer can't be erased by mistake. **Mod Settings → Claims & Confirmations → Claim Guard** lets you clear
+  saved selections or an older local backup separately. Clearing saved selections also forgets prior removals.
+  These files live in `bulk-copies` beside the settings file.
 - For troubleshooting, `science/claims` beside your settings keeps the latest catalog, offer changes and
   available claim receipts by account and store. A quoted price does not establish what was spent.
 
 #### Copy selections between installations
 
-1. On the source installation, open **Claim Guard** in the Refinery or Faction Store and choose **Export**.
-   Choose a folder that both installations can access, or copy the dated `.snapshot` file to the other device.
-2. Open **Claim Guard** in the same store on the other installation. Choose **Import** and select that file.
-   Both games must use the same in-game account and client version. Profile names and folders can differ.
-   Your selections stay the same unless you choose **Replace list**.
-3. The comparison opens automatically. If everything matches, choose **Done**. If all 110 choices in a file
-   are selected and you have two more here, choose **Keep my 112** to keep both extras.
-   Closing the comparison dismisses it. Choose **Import** again to compare another time.
-4. To use the file exactly, review the differences under **Here** and **In file**. A dash means the offer
-   is absent from that list. Choose **Review 2 removals** in the example above, or **Review all** for mixed
-   changes. Filters only change what you see. Check the store, date and totals before choosing **Replace list**.
-   This applies every change after backing up your current nonempty list. **Cancel** leaves it alone.
-   No items are claimed.
-5. Repeat for the other store. Export again to share later changes. Automatic approvals stay on each installation.
-   A local **Always Accept** rule can still restore a missing offer later.
+1. In the Refinery or Faction Store, open **Claim Guard → Manage Backup → Export**.
+   Choose a folder accessible to both installations or copy the dated .snapshot file.
+2. In the same store on the other installation, open **Claim Guard → Manage Backup → Import**.
+   Both games must use the same in-game account and client version. Windows profiles can differ.
+3. Compare **Here** and **In file**. A dash means the offer is absent from that list. Filters only
+   change what you see. Choose **Cancel** to leave the list alone, or **Done** if the lists match.
+4. Choose **Replace Saved List** and confirm **Replace List** to apply every change. Claim Guard backs
+   up the current nonempty list first. Repeat for the other store. Keep rules stay local to each
+   installation. Removed choices and changed quantities lose their old rules.
 
 Each export contains the account key, client version, store, time, offer IDs and quantities. Keep it private.
 The comparison uses the selections from the moment you opened the file. It ends when you leave Claim Guard.

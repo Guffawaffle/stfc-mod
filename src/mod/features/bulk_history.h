@@ -26,7 +26,7 @@ struct Record {
   uint32_t    confirmed{};
   std::string confirmed_client;
 
-  // Approved price, reward and requirement fingerprint for this confirmed quantity.
+  // Local rule for this quantity. Untagged digests still require the original terms.
   std::string automatic;
   bool Remembered(std::string_view client) const
   { return confirmed && !removed && confirmed_client == client; }
@@ -73,6 +73,10 @@ inline std::string HistoryHeader(const Scope& s)
 inline bool ValidNotice(std::string_view value)
 { return value.size() == 16 && value.find_first_not_of("0123456789abcdef") == value.npos; }
 
+// Untagged digests are legacy, exact-terms permissions. Never upgrade them on read.
+inline bool ValidApproval(std::string_view value)
+{ return value == "always" || (value.starts_with('p') ? ValidNotice(value.substr(1)) : ValidNotice(value)); }
+
 inline bool ValidClient(std::string_view value)
 {
   return !value.empty() && value.size() <= 80
@@ -99,7 +103,7 @@ inline std::string EncodeHistory(const Scope& scope, const History& rows, auto c
       out += r.acknowledged;
     }
     if (!r.automatic.empty()) {
-      if (r.review_required || !ValidNotice(r.automatic) || !r.confirmed || r.last != r.confirmed)
+      if (r.review_required || !ValidApproval(r.automatic) || !r.confirmed || r.last != r.confirmed)
         return {};
       out += '!' + r.automatic;
     }
@@ -149,7 +153,7 @@ inline std::optional<History> DecodeHistory(const Scope& scope, std::string_view
     }
     if (auto mark = flags.find('!'); mark != flags.npos) {
       auto code = flags.substr(mark + 1);
-      if (!ValidNotice(code) || !r.confirmed || r.confirmed != r.last)
+      if (!ValidApproval(code) || !r.confirmed || r.confirmed != r.last)
         return {};
       r.automatic = code;
       flags       = flags.substr(0, mark);

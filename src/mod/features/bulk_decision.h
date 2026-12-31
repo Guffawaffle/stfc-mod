@@ -3,7 +3,7 @@
 
 namespace bulk_copy::review
 {
-enum class Pick { Once, Always, Leave, Automatic };
+enum class Pick { Once, Always, Leave, Automatic, Price, Forever };
 
 // A failed save can leave volatile choices for a later native Confirm. A successful save with an
 // unexpected readback is different: the client may already have committed it.
@@ -41,6 +41,26 @@ inline std::string Approval(const Json& terms, uint32_t quantity, auto checksum)
     return {};
   return checksum(Json::array({quantity, Quote(terms, quantity), terms.at("requires"), terms.at("rewards")}).dump());
 }
+
+// Bind the price to the actual pull option, including every currency. Ignore
+// display values, ordering and reward changes. An empty cost array means free.
+inline std::string PriceApproval(const Json& terms, uint32_t quantity, auto checksum)
+{
+  auto quote = Quote(terms, quantity);
+  if (!quantity || !quote.is_array())
+    return {};
+  std::vector<std::string> costs;
+  for (const auto& cost : quote) {
+    if (cost.at("type").get_ref<const std::string&>().empty() || cost.at("id").get_ref<const std::string&>().empty())
+      return {};
+    costs.push_back(Json::array({cost.at("type"), cost.at("id"), cost.at("amount64")}).dump());
+  }
+  std::ranges::sort(costs);
+  return "p" + checksum(Json::array({quantity, costs}).dump());
+}
+
+inline bool KeepRule(std::string_view code)
+{ return code == "always" || (code.starts_with('p') && ValidApproval(code)); }
 
 // Prepare a single history update before staging any native edits. The caller publishes it only after readback.
 inline std::optional<History> BatchHistory(const Scope& scope, const History& history, const Choices& live,
@@ -83,6 +103,18 @@ inline bool SameRefineryLabel(const Record& row, const Label& current, const Jso
          || RefinerySuffix(current.category, row.label.category, rules);
 }
 
+// For the same bundle ID a level suffix can also advance in place.
+// A different family, category, progress scale or unrecognized rename still stops recovery.
+inline bool SameKeptLabel(const Record& row, const Label& next, const Json& terms, const Scope& scope)
+{
+  if (SameRefineryLabel(row, next, terms, scope))
+    return true;
+  if (!KeepRule(row.automatic) || row.label.category.empty() || row.label.category != next.category)
+    return false;
+  auto old = ParseLevel(row.label.name), now = ParseLevel(next.name);
+  return !old.name.empty() && old.name == now.name && now.research_max == old.research_max && now.value > old.value;
+}
+
 inline bool SameRefineryApproval(const Record& row, const Label& current, const Json& terms, const Scope& scope,
                                  auto checksum)
 {
@@ -94,15 +126,35 @@ inline void ObserveLabel(Record& row, const Label& current, const Json& terms, c
 {
   if (row.label == current || (current.name.empty() && !row.label.name.empty()))
     return;
-  if (!row.automatic.empty() && !SameRefineryApproval(row, current, terms, scope, checksum))
+  if (!row.automatic.empty() && !(KeepRule(row.automatic) && SameKeptLabel(row, current, terms, scope))
+      && !SameRefineryApproval(row, current, terms, scope, checksum))
     row.automatic.clear();
   row.label = current;
 }
 
+// A selected offer can also generate a price or reward alert. Only skip that
+// comparison for a current Keep rule, never for a removed or mismatched quantity.
+inline bool CoversSelected(const Record& row, const Item& item, const Scope& scope, auto checksum)
+{
+  return item.selected && !item.off && !item.missing && !item.possible_offer && item.guidance.empty()
+         && row.Remembered(scope.client) && !row.review_required && row.confirmed == item.quantity
+         && row.last == item.quantity && row.label == item.label && KeepRule(row.automatic)
+         && Quote(item.terms, item.quantity).is_array()
+         && (row.automatic == "always" || row.automatic == PriceApproval(item.terms, item.quantity, checksum));
+}
+
 inline bool Approved(const Record& row, const Item& item, const Scope& scope, auto checksum)
 {
-  if (item.level || !item.Individual() || !ValidNotice(row.automatic) || !row.Remembered(scope.client)
-      || row.review_required || row.confirmed != item.quantity || row.last != item.quantity)
+  if (!item.Individual() || !ValidApproval(row.automatic) || !row.Remembered(scope.client) || row.review_required
+      || row.confirmed != item.quantity || row.last != item.quantity)
+    return false;
+  // CanChoose separately proves the replacement belongs to this offer.
+  if (KeepRule(row.automatic)) {
+    if (row.label != item.label && (item.replacement || !SameKeptLabel(row, item.label, item.terms, scope)))
+      return false;
+    return row.automatic == "always" || row.automatic == PriceApproval(item.terms, item.quantity, checksum);
+  }
+  if (item.level)
     return false;
   // A closed drawer compares against disk before the observed label is saved.
   if (row.label != item.label)
@@ -176,10 +228,9 @@ inline bool CanChoose(const Item& item, const Scope& scope, const History& histo
   const auto& old = history.at(from);
   if (old.removed || old.last != q || (old.confirmed && old.confirmed != q))
     return false;
-  if (old.label != item.label
-      && (from != to || item.replacement || !SameRefineryLabel(old, item.label, item.terms, scope)))
+  if (old.label != item.label && (from != to || item.replacement || !SameKeptLabel(old, item.label, item.terms, scope)))
     return false;
-  // Even a matching price is not permission to move to a different tier or research level.
+  // Check the exact old and new level evidence even for an unconditional Keep.
   if (item.level
       && (!item.replacement || !old.Remembered(scope.client) || old.confirmed != q || old.review_required
           || history.contains(to)
@@ -256,10 +307,18 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
       return {};
     plan.live.emplace(to, q);
     plan.saved.emplace(to, q);
-    if (pick == Pick::Always || pick == Pick::Automatic) {
+    if (pick != Pick::Once) {
       auto& row = plan.history.at(to);
-      row.automatic = Approval(item.terms, q, checksum);
-      if (!ValidNotice(row.automatic))
+      const auto& prior = history.at(from).automatic;
+      if (pick == Pick::Automatic && KeepRule(prior))
+        row.automatic = prior;
+      else if (pick == Pick::Price)
+        row.automatic = PriceApproval(item.terms, q, checksum);
+      else if (pick == Pick::Forever)
+        row.automatic = "always";
+      else
+        row.automatic = Approval(item.terms, q, checksum);
+      if (!ValidApproval(row.automatic))
         return {};
     }
   }
@@ -268,7 +327,7 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
   return plan;
 }
 
-// Both batch commands are additive, one-time decisions. A replacement can only enter
+// Group Keep is additive and price-bound. A replacement can only enter
 // through an explicit row selection, and the original must have disappeared.
 struct Recovery {
   History history;
@@ -278,7 +337,8 @@ struct Recovery {
 };
 
 inline std::optional<Recovery> PrepareRecovery(const Scope& scope, const History& history, const Choices& live,
-                                               const Items& items, const Draft& draft, bool unchanged, auto checksum)
+                                               const Items& items, const Draft& draft, bool unchanged, auto checksum,
+                                               bool automatic = false)
 {
   if (draft.empty() || live.size() + draft.size() > MaxChoices)
     return {};
@@ -290,12 +350,23 @@ inline std::optional<Recovery> PrepareRecovery(const Scope& scope, const History
     const auto& item = it->second;
     auto to = Tile(item);
     if ((unchanged && !VerifiedMissing(item)) || !CanChoose(item, scope, history, live, live)
-        || history.at(id).review_required || history.at(id).present
+        || history.at(id).review_required || (!automatic && history.at(id).present)
+        || (automatic
+            && (!Original(item) || !KeepRule(history.at(id).automatic)
+                || !Approved(history.at(id), item, scope, checksum)))
         || !Quote(item.terms, item.quantity).is_array() || !plan.targets.emplace(to, id).second
         || (id != to && draft.contains(to)) || !plan.expected.emplace(to, item.quantity).second)
       return {};
     plan.affected.insert(id);
     RecordChoice(plan.history, scope, item, true);
+    if (automatic)
+      plan.history.at(to).automatic = history.at(id).automatic;
+    else if (unchanged) {
+      auto& rule = plan.history.at(to).automatic;
+      rule       = PriceApproval(item.terms, item.quantity, checksum);
+      if (!ValidApproval(rule))
+        return {};
+    }
   }
   if (EncodeHistory(scope, plan.history, checksum).empty())
     return {};
