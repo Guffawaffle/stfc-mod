@@ -1035,8 +1035,9 @@ auto_confirm_discovery = true
 # Open the bulk gift claim flyout automatically
 auto_open_bulk_claim_flyout = false
 
-# Show how many full pulls your stock covers at each selected Bulk Refine quantity.
-# Each card uses your full stock. Cooldowns and purchase limits still apply. Reopen the Refinery after changing this.
+# Show funded pulls on selected chest strips in the Refinery and Faction Store.
+# Each card uses your full stock. Shared materials show full sets and the next bulk cost.
+# Cooldowns and purchase limits still apply. Reopen the store after changing this.
 show_refinery_pulls = true
 
 # Check for Community Mod updates in the background on published downstream builds.

@@ -2231,6 +2231,67 @@ static void RefineryPulls()
             && !Count({gas, 1}, {gas, 1}, {gas + 1, 1}) && !Count({gas, 1}, {gas + 1, 1}, {gas + 1, 1}),
         "an outdated tier or an unrelated inventory cannot fund a card");
   Check(Label(0) == "0 pulls" && Label(1) == "1 pull" && Label(44) == "44 pulls", "plain text pull counts");
+  Check(Amount(0) == "0" && Amount(2900) == "2.9K" && Amount(14750000) == "14.75M"
+            && Amount(6600000000000LL) == "6.6T" && Amount(179999) == "179999"
+            && Amount(INT64_MAX) == "9223372036854775807",
+        "shorten costs without rounding a shortfall into a funded pull");
+  Strip strip;
+  Check(strip.Update("2 CHESTS", 84) == "2 CHESTS  |  84 pulls"
+            && strip.Update("2 CHESTS  |  84 pulls", 1) == "2 CHESTS  |  1 pull"
+            && strip.Update("2 CHESTS  |  1 pull", {}) == "2 CHESTS",
+        "refresh replaces our suffix and release restores the quantity");
+  Check(strip.Update("3 TRUHEN", 0) == "3 TRUHEN  |  0 pulls" && strip.Update("5 TRUHEN", {}) == "5 TRUHEN"
+            && strip.Update("", 4).empty(),
+        "recycled and empty localizations take priority");
+
+  auto shared = [&](int ready) {
+    Selection choices;
+    int64_t   id = 1;
+    for (uint64_t cost : {180000, 120000, 90000, 60000}) {
+      Check(choices.Add(id, 2, id <= ready ? 2 : 0, {gas, cost}, {gas, 15200000}), "valid tier in batch");
+      ++id;
+    }
+    Check(choices.Add(5, 1, 0, {gas + 1, 50}, {gas + 1, 100}) && choices.Add(6, 1, 1, {gas, 0}, {}),
+          "single and free offers");
+    return std::move(choices).Finish(6, ready + 1);
+  };
+  for (int ready : {0, 2, 4}) {
+    auto        totals = shared(ready);
+    const auto& m      = totals.at(gas);
+    Check(totals.size() == 1 && m.offers.size() == 4 && m.per_set == 450000 && m.Sets() == 33
+              && m.spend
+                     == (ready == 4   ? 450000
+                         : ready == 2 ? 300000
+                                      : 0)
+              && m.SetsAfter() == (ready == 4 ? 32 : 33),
+          "one pool per resource, separate full selection and first batch");
+    if (ready == 2)
+      Check(Summary(m) == "33 full sets  |  300K cost now" && m.After() == 14900000
+                && Breakdown(totals).find("Not this claim") != std::string::npos,
+            "cooldown includes only ready offers in cost now");
+  }
+  Selection mixed;
+  Check(mixed.Add(1, 1, 1, {gas, 25}, {gas, 3450}) && mixed.Add(2, 1, 1, {gas, 25}, {gas, 3450})
+            && mixed.Add(3, 1, 1, {gas, 175}, {gas, 3450}) && mixed.Add(4, 1, 1, {gas, 175}, {gas, 3450})
+            && mixed.Add(5, 1, 0, {gas + 1, 15}, {gas + 1, 29}) && mixed.Add(6, 1, 1, {gas + 1, 15}, {gas + 1, 29}),
+        "separate shared balances");
+  auto groups = std::move(mixed).Finish(6, 5);
+  Check(groups.size() == 2 && groups.at(gas).Sets() == 8 && groups.at(gas).After() == 3050
+            && groups.at(gas + 1).Sets() == 0 && groups.at(gas + 1).After() == 14,
+        "competing offers do not double-spend");
+  auto first = [&] {
+    Selection one;
+    Check(one.Add(1, 2, 2, {gas, 100}, {gas, 180}), "first tier");
+    return one;
+  };
+  Check(!first().Add(1, 2, 0, {gas, 100}, {gas, 180}) && !first().Add(2, 2, 0, {gas, 100}, {gas, 181})
+            && !first().Add(2, 2, 2, {gas, 81}, {gas, 180}) && !first().Add(2, 2, 1, {gas, 60}, {gas, 180})
+            && !first().Add(2, 2, 0, {gas, INT64_MAX}, {gas, 180}),
+        "reject duplicate, mixed snapshots, overspend, tier drift and overflow");
+  auto missing = first(), incomplete = first();
+  Check(missing.Add(2, 2, 0, {gas, 80}, {gas, 180}) && incomplete.Add(2, 2, 0, {gas, 80}, {gas, 180})
+            && std::move(missing).Finish(3, 1).empty() && std::move(incomplete).Finish(2, 2).empty(),
+        "incomplete tab and incomplete batch cannot report a subtotal");
   Check(NeedsRefresh(64) && NeedsRefresh(16384) && !NeedsRefresh(64 | 8192) && !NeedsRefresh(1),
         "resource and selection updates refresh once, while unrelated events do no work");
   toml::table effective;

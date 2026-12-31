@@ -1520,6 +1520,7 @@ namespace
       ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
     }
     ribbon.layout_frames = 3;
+    PullsAheadSelectionChanged();
   }
   void Unbind(auto original, RefineSelectionHeader* header)
   {

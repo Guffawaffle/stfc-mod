@@ -214,7 +214,8 @@ class Menu : public DropdownMenu
     notice_id_ = 0;
   }
 
-  // Resolve art only for the visible page. The label always stands on its own.
+public:
+  // The claim list and shared material summary both work without art.
   static void Icon(unity::RectTransform* parent, int64_t id, float y)
   {
     if (id <= 0)
@@ -238,6 +239,7 @@ class Menu : public DropdownMenu
       Destroy(part);
   }
 
+private:
   bool ComparisonRow(unity::RectTransform* rect, const review::Item& item)
   {
     const auto& delta    = item.delta;

@@ -1,8 +1,9 @@
 // [ui] show_refinery_pulls. Each card shows what its own selected tier can buy.
 #include "features/refinery_pulls.h"
 #include "config.h"
+#include "features/bulk_menu.h"
 #include "features/features.h"
-#include "features/settings_dialog.h"
+#include "features/store_prompt.h"
 #include "frame.h"
 #include "game/reward_upgrade_progress.h"
 #include "game/shop_choices.h"
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <utility>
 
 namespace refinery_pulls
 {
@@ -51,7 +53,10 @@ namespace
     auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), key);
     if (ec != std::errc{} || end != text.data() + text.size())
       return {};
-    return Price{key, resource->Call<"get_AmountUlong", uint64_t>()};
+    auto amount = resource->TryCall<"get_AmountUlong", uint64_t()>();
+    if (!amount || key <= 0)
+      return {};
+    return Price{key, amount.value};
   }
 
   std::optional<Balance> ReadBalance(ResourceData* resource)
@@ -65,26 +70,104 @@ namespace
     return Balance{id.value, amount.value};
   }
 
+  struct Quote {
+    Balance       owned;
+    ResourceData* resource;
+    int64_t       count;
+  };
+
+  std::optional<Quote> ReadQuote(Bundle* bundle, uint32_t quantity, Price price)
+  {
+    auto* quote = bundle->Call<"GetCostForQuantity", ResourceCostData*>(quantity);
+    if (!quote)
+      return {};
+    auto* resource = quote->Call<"get_Cost", ResourceData*>();
+    auto  cost     = ReadBalance(resource);
+    auto  owned    = ReadBalance(quote->Call<"get_Owned", ResourceData*>());
+    auto  count    = cost && owned ? Count(price, *cost, *owned) : std::nullopt;
+    if (!count)
+      return {};
+    return Quote{*owned, resource, *count};
+  }
+
   std::optional<int64_t> Funded(Bundle* bundle, uint32_t quantity)
   {
-    // Even repeatable material refines can have one purchase left this cycle.
-    // Count what the inventory funds independently of the current purchase limit.
+    // Purchase limits affect the next batch, not the number the inventory funds.
     if (!quantity || !bundle->Call<"get_IsEligibleForBulkSelection", bool>())
       return {};
     const auto price = SelectedPrice(bundle, quantity);
-    auto*      quote = price ? bundle->Call<"GetCostForQuantity", ResourceCostData*>(quantity) : nullptr;
-    if (!quote)
-      return {};
-    const auto cost  = ReadBalance(quote->Call<"get_Cost", ResourceData*>());
-    const auto owned = ReadBalance(quote->Call<"get_Owned", ResourceData*>());
-    return cost && owned ? Count(*price, *cost, *owned) : std::nullopt;
+    const auto quote = price && price->amount ? ReadQuote(bundle, quantity, *price) : std::nullopt;
+    return quote ? std::optional{quote->count} : std::nullopt;
   }
 
-  // The card owns the badge. Never rewrite the game's localized text or keep
-  // card pointers across recycling. Both native labels can outlive a binding.
+  // OnDidBindContext writes the localized chest text after the quantity
+  // setter returns. Coalesce changes until the frame tick. Unbinding cancels
+  // a pending write and restores only our own rendering.
+  struct Caption {
+    il2cpp::GcHandle       label;
+    Strip                  strip;
+    std::optional<int64_t> pending;
+
+    void Render(unity::TMP_Text* text, std::optional<int64_t> count)
+    {
+      auto value = text->TryCall<"get_text", Il2CppString*()>();
+      if (!value || !value.value)
+        return;
+      const auto current = il2cpp::ToUtf8(value.value);
+      auto       next    = strip;
+      const auto result  = next.Update(current, count);
+      if (result != current) {
+        auto* rendered = il2cpp::NewString(result);
+        if (!rendered || !text->TryCall<"set_text", void(Il2CppString*)>(rendered))
+          return;
+      }
+      strip = std::move(next);
+    }
+  };
+  auto& captions = *new std::vector<Caption>;
+  bool  pending_strips{};
+
+  void ChestStrip(TextLocalizer* anchor, std::optional<int64_t> count)
+  {
+    auto* target = unity::Alive(anchor) ? anchor->Target() : nullptr;
+    auto* label  = unity::Alive(target) ? target->As<unity::TMP_Text>() : nullptr;
+    if (!label)
+      return;
+    auto pos =
+        std::find_if(captions.begin(), captions.end(), [label](const Caption& c) { return c.label.Get() == label; });
+    if (!count) {
+      if (pos != captions.end()) {
+        pos->Render(label, {});
+        captions.erase(pos);
+      }
+      return;
+    }
+    if (pos == captions.end()) {
+      auto weak = il2cpp::GcHandle::Weak(label);
+      if (!weak)
+        return;
+      captions.push_back({std::move(weak), {}, count});
+    } else {
+      pos->pending = count;
+    }
+    pending_strips = true;
+  }
+
+  void FlushStrips()
+  {
+    pending_strips = false;
+    std::erase_if(captions, [](const Caption& c) { return !unity::Alive(c.label.Get()); });
+    for (auto& c : captions) {
+      if (c.pending)
+        c.Render(c.label.Get<unity::TMP_Text>(), std::exchange(c.pending, std::nullopt));
+    }
+  }
+
+  // In selection mode the chest strip is replaced by +/- controls. Keep
+  // the existing preview separate so their native quantity stays numeric.
   constexpr std::string_view kBadge = "CommunityMod_RefineryPulls";
 
-  void Display(TextLocalizer* anchor, bool editing, std::optional<int64_t> count)
+  void Preview(TextLocalizer* anchor, std::optional<int64_t> count)
   {
     auto* target = unity::Alive(anchor) ? anchor->Target() : nullptr;
     auto* label  = unity::Alive(target) ? target->As<unity::TMP_Text>() : nullptr;
@@ -118,7 +201,7 @@ namespace
       if (bg && bg->TryCall<"set_raycastTarget">(false)) {
         constexpr unity::Vector2 size{142, 30};
         // Leave room for the game's warning triangle and the edit-mode caption.
-        rect->Place({.5f, 1}, {.5f, 1}, {.5f, 0}, size, {0, editing ? 40.f : 24.f});
+        rect->Place({.5f, 1}, {.5f, 1}, {.5f, 0}, size, {0, 40.f});
         text = AddDialogText(rect, "Count", font, 21, size, {0, 0}, unity::TMP_Text::Alignment::Center);
         if (text) {
           text->SetEnableWordWrapping(false);
@@ -138,15 +221,241 @@ namespace
     object->SetActive(true);
   }
 
+  // --- Stock shared by multiple selected offers in the current tab ---
+
+  std::string Plain(std::string text, std::string_view kind, int64_t id)
+  {
+    text = bulk_copy::Clean(text);
+    if (text.empty() || text.find('<') != std::string::npos)
+      return std::string(kind) + " " + std::to_string(id);
+    return text;
+  }
+
+  Shared ReadShared(RefineSelectionHeader* header)
+  {
+    auto* shop    = shop_choices::Manager::Existing();
+    auto* context = shop_choices::CurrentContext(header);
+    auto  tab     = shop_choices::BulkTab::Read(shop, context);
+    if (!tab)
+      return {};
+
+    // Resolve the entire selection against the native cache, independent
+    // of the search filter and pooled card widgets. Don't request a batch
+    // or localize names on the usual tab with no shared inputs.
+    struct Entry {
+      int32_t  index;
+      uint32_t quantity;
+      Price    price;
+    };
+    std::map<int64_t, Entry> entries;
+    std::set<int64_t>        inputs;
+    bool                     shared = false;
+    for (int32_t i = 0; i < tab->count; ++i) {
+      auto* item = tab->At(i);
+      if (!item)
+        return {};
+      const auto id = item->BundleId();
+      auto       q  = tab->Quantity(id);
+      if (!q || id <= 0)
+        return {};
+      if (!*q)
+        continue;
+      if (!item->Call<"get_IsEligibleForBulkSelection", bool>())
+        return {};
+      auto price = SelectedPrice(item, *q);
+      if (!price || !entries.emplace(id, Entry{i, *q, *price}).second)
+        return {};
+      if (price->amount && !inputs.insert(price->resource).second)
+        shared = true;
+    }
+    if (!shared || entries.size() != static_cast<size_t>(tab->selected))
+      return {};
+
+    auto* batch = tab->FirstBatch(shop);
+    if (!batch)
+      return {};
+    auto size = batch->TryCall<"get_Count", int32_t()>();
+    if (!size)
+      return {};
+    Selection                      selection;
+    std::map<int64_t, std::string> names;
+    for (const auto& [id, e] : entries) {
+      auto* item = tab->At(e.index);
+      if (!item || item->BundleId() != id)
+        return {};
+      uint32_t next{};
+      auto     found = batch->TryCall<"TryGetValue", bool(Bundle*, uint32_t&)>(item, next);
+      if (!found || (found.value && !next))
+        return {};
+      Balance balance{};
+      if (e.price.amount) {
+        auto quote = ReadQuote(item, e.quantity, e.price);
+        if (!quote)
+          return {};
+        balance = quote->owned;
+        if (!names.contains(balance.resource)) {
+          auto* spec = quote->resource->Call<"get_Spec", ResourceSpec*>();
+          names.emplace(balance.resource, Plain(shop_choices::MaterialName(spec), "Resource", balance.resource));
+        }
+      }
+      if (!selection.Add(id, e.quantity, found.value ? next : 0u, e.price, balance))
+        return {};
+    }
+    auto groups = std::move(selection).Finish(tab->selected, size.value);
+    for (auto& [key, m] : groups) {
+      m.name = names.at(key);
+      for (auto& row : m.offers) {
+        auto* item = tab->At(entries.at(row.id).index);
+        if (!item || item->BundleId() != row.id)
+          return {};
+        row.name = Plain(item->LocalizedName(), "Offer", row.id);
+      }
+    }
+    return groups;
+  }
+
+  class CostLine : private DropdownControls
+  {
+    il2cpp::GcHandle toggle_, header_;
+    Shared           groups_;
+
+  public:
+    bool Visible() const
+    { return static_cast<bool>(root_); }
+
+    void Clear()
+    {
+      Destroy(root_);
+      *this = {};
+    }
+
+    bool Attached(RefineSelectionHeader* header) const
+    { return header && header_.Get() == header && unity::Alive(root_.Get()) && unity::Alive(toggle_.Get()); }
+
+    bool Draw(RefineSelectionHeader* header, Shared groups, bool faction)
+    {
+      if (!groups.empty() && Attached(header) && groups == groups_)
+        return true;
+      Clear();
+      if (groups.empty())
+        return true;
+      auto* status    = header->StatusText();
+      auto* target    = unity::Alive(status) ? status->Target() : nullptr;
+      auto* label     = unity::Alive(target) ? target->As<unity::TMP_Text>() : nullptr;
+      auto* transform = header->transform();
+      auto* parent    = transform ? transform->As<unity::RectTransform>() : nullptr;
+      if (!parent || !label || !label->font())
+        return false;
+      const float available = parent->rect().width;
+      // The Refinery header is at the top. The faction footer is at the
+      // bottom, so use the free space to the right of its centered button.
+      const float width = std::min(548.f, faction ? available * .5f - 184.f : available - 32.f);
+      if (!(width >= 330.f))
+        return false;
+      header_               = il2cpp::GcHandle::Weak(header);
+      font_                 = il2cpp::GcHandle::Strong(label->font());
+      constexpr float h     = 40;
+      auto*           rect  = Part(parent, root_, "CommunityMod_SharedCost", 0, 0, width, h, {.045f, .13f, .18f, .97f});
+      auto*           owner = root_.Get<unity::GameObject>();
+      auto*           layout = rect ? owner->AddComponent<unity::LayoutElement>() : nullptr;
+      if (!layout || !layout->ExcludeFromLayout() || !header_ || !font_)
+        return false;
+      if (faction)
+        rect->Place({1, 0}, {1, 0}, {1, 0}, {width, h}, {-12, 9});
+      else
+        rect->Place({1, 0}, {1, 0}, {1, 1}, {width, h}, {-20, -5});
+      auto&       material = groups.begin()->second;
+      auto        suffix   = groups.size() > 1 ? "+" + std::to_string(groups.size() - 1) + "  >" : ">";
+      const float tail     = groups.size() > 1 ? 64.f : 30.f;
+      const float cost     = width >= 460 ? 252.f : 197.f;
+      const float size     = width >= 460 ? 20.f : 16.f;
+      const bool  icon     = width >= 480;
+      if (icon)
+        bulk_copy::Menu::Icon(rect, groups.begin()->first, 6);
+      const float left = icon ? 48.f : 12.f;
+      if (!Text(rect, material.name, left, 0, width - cost - tail - left - 4, h, size, Align::Left)
+          || !Text(rect, Summary(material), width - cost - tail, 0, cost, h, size, Align::Center)
+          || !Text(rect, suffix, width - tail, 0, tail, h, size, Align::Center, edge))
+        return false;
+      toggle_ = Button(owner);
+      if (!toggle_)
+        return false;
+      groups_ = std::move(groups);
+      owner->SetActive(true);
+      return true;
+    }
+
+    bool Clicked()
+    {
+      auto* button = toggle_.Get<unity::Toggle>();
+      if (!unity::Alive(button) || !button->isOn())
+        return false;
+      button->SetIsOn(false);
+      return !BulkClaimMenuOpen() && !store_prompt::Active();
+    }
+
+    void Details() const
+    {
+      if (!groups_.empty())
+        store_prompt::Open("Shared materials", Breakdown(groups_), {{"cancel", "CLOSE"}}, {});
+    }
+  };
+
+  auto& line = *new CostLine;
+  bool  dirty{};
+
+  void Frame()
+  {
+    if (ModSessionSuspended())
+      return;
+    if (pending_strips)
+      FlushStrips();
+    if (!dirty && !line.Visible())
+      return;
+    auto* header = CurrentBulkSelectionHeader();
+    if (!Config::Get().ui.show_refinery_pulls || !unity::ActiveAndEnabled(header)) {
+      dirty = header && Config::Get().ui.show_refinery_pulls;
+      if (line.Visible())
+        line.Clear();
+      return;
+    }
+    if (line.Visible() && !line.Attached(header)) {
+      line.Clear();
+      dirty = true;
+    }
+    const bool clicked = line.Visible() && line.Clicked();
+    if (std::exchange(dirty, false) || clicked) {
+      auto       section = Hub::CurrentSection();
+      const bool faction = section == SectionID::Shop_MainFactions;
+      if ((!faction && !shop_choices::Refinery(section)) || !line.Draw(header, ReadShared(header), faction)) {
+        line.Clear();
+        return;
+      }
+    }
+    if (clicked)
+      line.Details();
+  }
+
+  void Forget()
+  {
+    dirty          = false;
+    line           = {};
+    pending_strips = false;
+    captions.clear();
+  }
+
   void Hide(QuantityWidget* widget)
   {
-    Display(widget->QuantityLabel(false), false, {});
-    Display(widget->QuantityLabel(true), true, {});
+    ChestStrip(widget->QuantityLabel(false), {});
+    Preview(widget->QuantityLabel(true), {});
   }
 
   void Refresh(QuantityWidget* widget, std::optional<uint32_t> preview)
   {
-    if (ModSessionSuspended() || !shop_choices::Refinery(Hub::CurrentSection()))
+    if (ModSessionSuspended())
+      return;
+    auto section = Hub::CurrentSection();
+    if (!shop_choices::Refinery(section) && section != SectionID::Shop_MainFactions)
       return;
     auto* context = widget->shopSectionContext();
     auto* bundle  = widget->Context();
@@ -162,8 +471,9 @@ namespace
     // The +/- handlers pass the preview straight to the setter before Confirm.
     const auto quantity = preview ? *preview : context->Call<"GetBulkSelectionBundleQuantity", uint32_t>(bundle);
     const auto count    = Funded(bundle, quantity);
-    Display(widget->QuantityLabel(!editing.value), !editing.value, {});
-    Display(widget->QuantityLabel(editing.value), editing.value, count);
+    ChestStrip(widget->QuantityLabel(false), editing.value ? std::nullopt : count);
+    if (shop_choices::Refinery(section))
+      Preview(widget->QuantityLabel(true), editing.value ? count : std::nullopt);
   }
 
   void BundleQuantitySelectionWidget_SetQuantityTextAndButtons_Hook(auto original, QuantityWidget* _this, uint32_t q)
@@ -176,8 +486,10 @@ namespace
                                                                       int32_t flags)
   {
     original(_this, flags);
-    if (NeedsRefresh(flags))
+    if (NeedsRefresh(flags)) {
+      dirty = true;
       Refresh(_this, {});
+    }
   }
 
   void BundleQuantitySelectionWidget_OnAboutToReleaseContext_Hook(auto original, QuantityWidget* _this)
@@ -205,5 +517,8 @@ namespace
 } // namespace
 } // namespace refinery_pulls
 
-const Feature kRefineryPulls{"RefineryPulls", &Config::Patches::miscpatches, refinery_pulls::InstallRefineryPulls,
-                             nullptr, InstallRequirement::kOptional};
+void PullsAheadSelectionChanged()
+{ refinery_pulls::dirty = true; }
+
+const Feature kRefineryPulls{"RefineryPulls",       &Config::Patches::miscpatches, refinery_pulls::InstallRefineryPulls,
+                             refinery_pulls::Frame, InstallRequirement::kOptional, refinery_pulls::Forget};

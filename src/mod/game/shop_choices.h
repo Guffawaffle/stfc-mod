@@ -3,6 +3,7 @@
 #include "game/inventory.h"
 #include "game/server.h"
 #include <unity/application.h>
+#include <optional>
 
 namespace shop_choices
 {
@@ -162,6 +163,70 @@ struct Manager : MonoSingleton<Manager> {
     return true;
   }
 };
+// The header and BulkClaimSelectionByCategory both ask for the first batch.
+// This is a preview. Never invoke the button, purchase, or selection setters.
+struct BulkTab {
+  il2cpp::Object* offers;
+  il2cpp::Object* quantities;
+  Category        category;
+  int32_t         count, selected;
+
+  static std::optional<BulkTab> Read(Manager* shop, Context* context)
+  {
+    if (!shop || !context || shop->Field<"_mainContext", Context*>() != context || !context->Ready())
+      return {};
+    auto key = context->TryCall<"get_ShopCategory", Category()>();
+    if (!key)
+      return {};
+    // Read the same category (and selected faction) the header just bound.
+    auto* choices = context->Call<"GetOrAddBulkSelectionBundlesInCategory", il2cpp::Object*>(key.value);
+    auto* list    = shop->Call<"GetBundlesFromCache", il2cpp::Object*>(key.value);
+    if (!choices || !list)
+      return {};
+    auto n        = list->TryCall<"get_Count", int32_t()>();
+    auto selected = choices->TryCall<"get_Count", int32_t()>();
+    if (!n || !selected || selected.value < 2 || n.value < selected.value)
+      return {};
+    return BulkTab{list, choices, key.value, n.value, selected.value};
+  }
+
+  Bundle* At(int32_t i) const
+  { return offers->Call<"get_Item", Bundle*>(i); }
+
+  std::optional<uint32_t> Quantity(int64_t id) const
+  {
+    uint32_t q{};
+    auto     found = quantities->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, q);
+    if (!found)
+      return {};
+    return found.value ? q : 0u;
+  }
+
+  il2cpp::Object* FirstBatch(Manager* shop) const
+  { return shop->Call<"GetFirstBatchForCategory", il2cpp::Object*>(category); }
+};
+
+inline std::string MaterialName(ResourceSpec* spec)
+{
+  if (!spec)
+    return {};
+  auto* refs     = spec->Call<"get_IdRefs", IdRefs*>();
+  auto* settings = InventoryItemLocaleSettings::SharedSettings();
+  auto* name     = settings ? settings->Call<"get_ResourceNameLocale", LocaleTextContext*>() : nullptr;
+  if (refs && name && refs->locaId() > 0) {
+    auto       id  = std::to_string(refs->locaId());
+    auto       key = name->Identifier();
+    const auto pos = key.find("{0}");
+    if (pos != std::string::npos) {
+      auto label =
+          LocaleUtilities::Localize(key, name->Category(), reinterpret_cast<Il2CppObject*>(il2cpp::NewString(id)));
+      if (!label.empty() && label != key && label != key.replace(pos, 3, id))
+        return label;
+    }
+  }
+  return il2cpp::ToUtf8(spec->Call<"get_Name", Il2CppString*>());
+}
+
 struct Preferences : MonoSingleton<Preferences> {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.PersistentPrefs", "PersistentPrefsManager">;
 };

@@ -1,8 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace refinery_pulls
 {
@@ -48,6 +53,129 @@ inline std::optional<int64_t> Count(Price listed, Balance cost, Balance owned)
 
 inline std::string Label(int64_t count)
 { return std::to_string(count) + (count == 1 ? " pull" : " pulls"); }
+
+// A saved set includes all the selected tiers that draw on one resource in
+// the current tab. Only the game's first batch contributes to this click.
+struct Offer {
+  int64_t     id;
+  int64_t     cost;
+  bool        next;
+  std::string name;
+  bool        operator==(const Offer&) const = default;
+};
+
+struct Material {
+  int64_t            stock{}, per_set{}, spend{};
+  std::string        name;
+  std::vector<Offer> offers;
+
+  bool    operator==(const Material&) const = default;
+  int64_t Sets() const
+  { return stock / per_set; }
+  int64_t After() const
+  { return stock - spend; }
+  int64_t SetsAfter() const
+  { return After() / per_set; }
+};
+
+using Shared = std::map<int64_t, Material>;
+
+// Never show a subtotal as a complete set. Require one observation of each
+// selection and exact agreement with the game's next-batch quantities.
+class Selection
+{
+  std::set<int64_t> seen_;
+  int32_t           ready_{};
+  Shared            materials_;
+
+public:
+  bool Add(int64_t id, uint32_t quantity, uint32_t next, Price price, Balance owned)
+  {
+    if (id <= 0 || !quantity || (next && next != quantity) || !seen_.insert(id).second)
+      return false;
+    if (next)
+      ++ready_;
+    if (!price.amount)
+      return true; // Verified zero-cost tier, e.g. free converter.
+    if (price.resource <= 0 || price.resource != owned.resource || owned.amount < 0 || price.amount > INT64_MAX)
+      return false;
+    auto& m = materials_[price.resource];
+    if (m.offers.empty())
+      m.stock = owned.amount;
+    const auto amount = static_cast<int64_t>(price.amount);
+    if (m.stock != owned.amount || amount > INT64_MAX - m.per_set || (next && amount > m.stock - m.spend))
+      return false;
+    m.per_set += amount;
+    if (next)
+      m.spend += amount;
+    m.offers.push_back({id, amount, next != 0, {}});
+    return true;
+  }
+
+  Shared Finish(int32_t selected, int32_t batch) &&
+  {
+    if (selected < 2 || seen_.size() != static_cast<size_t>(selected) || batch != ready_)
+      return {};
+    std::erase_if(materials_, [](const auto& entry) { return entry.second.offers.size() < 2; });
+    return std::move(materials_);
+  }
+};
+
+inline std::string SetsLabel(int64_t n)
+{ return std::to_string(n) + (n == 1 ? " full set" : " full sets"); }
+
+// Use exact abbreviations only. A rounded balance can change a pull count.
+inline std::string Amount(int64_t n)
+{
+  constexpr std::string_view units  = "KMBT";
+  auto                       digits = std::to_string(n);
+  if (n < 1000)
+    return digits;
+  const auto unit  = std::min(units.size(), (digits.size() - 1) / 3);
+  const auto point = digits.size() - unit * 3;
+  const auto end   = digits.find_last_not_of('0') + 1;
+  if (end > point + 2)
+    return digits;
+  auto value = digits.substr(0, point);
+  if (end > point)
+    value += "." + digits.substr(point, end - point);
+  return value + units[unit - 1];
+}
+
+inline std::string Summary(const Material& m)
+{ return SetsLabel(m.Sets()) + "  |  " + Amount(m.spend) + " cost now"; }
+
+inline std::string Breakdown(const Shared& materials)
+{
+  std::string body;
+  for (const auto& [id, m] : materials) {
+    if (!body.empty())
+      body += "\n\n";
+    body +=
+        m.name + "  ·  " + Amount(m.stock) + " in stock\n" + Amount(m.per_set) + " per set  ·  " + SetsLabel(m.Sets());
+    for (const auto& offer : m.offers)
+      body +=
+          "\n" + offer.name + "  ·  " + Amount(offer.cost) + (offer.next ? "  ·  This claim" : "  ·  Not this claim");
+    body += "\nCost now  " + Amount(m.spend) + "\nAfter this claim  " + Amount(m.After()) + "  ·  "
+            + SetsLabel(m.SetsAfter());
+  }
+  return body;
+}
+
+// Only restore a label if it still contains our own rendering. A pooled card
+// or a localization pass may have already replaced the text.
+struct Strip {
+  std::string native, rendered;
+  std::string Update(std::string_view current, std::optional<int64_t> count)
+  {
+    if (current != rendered)
+      native = current;
+    rendered = native;
+    if (!native.empty() && count)
+      rendered += "  |  " + Label(*count);
+    return rendered;
+  }
+};
 
 // A mode change already runs the native quantity setter. Other store updates
 // can change the balance or selection without rebinding the visible card.
