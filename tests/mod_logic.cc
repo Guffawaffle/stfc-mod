@@ -2578,6 +2578,27 @@ static void ClaimMirror()
   Check(preview.rows.size() == 3 && preview.rows.front().id == 1 && preview.removed == Ids{1} && preview.changed == 1
             && preview.added == 1 && mirror::Compare(source.entries, source).rows.empty(),
         "mirror compares exact IDs and quantities and lists removals first");
+  const auto exact = DescribeImport(mirror::Compare(source.entries, source));
+  Check(exact.review == "Done" && exact.headline == "All 3 selections and quantities match.",
+        "an exact import ends at Done");
+  Choices more = source.entries;
+  more.emplace(5, 1);
+  more.emplace(6, 1);
+  auto extra               = mirror::Compare(more, source);
+  extra.rows[0].label.name = "Exclusive Periphery Intel";
+  extra.rows[1].label.name = "Maverick Credits";
+  const auto outcome       = DescribeImport(extra);
+  Check(outcome.headline == "All 3 choices in the file are already selected." && outcome.review == "Review 2 removals"
+            && !outcome.mixed
+            && ImportImpact(extra) == "Remove Exclusive Periphery Intel ×1\nRemove Maverick Credits ×1\n",
+        "all file choices can match while replacement would remove two local selections");
+  more.at(2) = 1;
+  Check(DescribeImport(mirror::Compare(more, source)).mixed && DescribeImport(preview).review == "Review all 3"
+            && ImportImpact(preview) == "Remove 1\nChange 1 quantity\nAdd 1\n",
+        "matching offer IDs with a different quantity must never read as already selected");
+  Check(DescribeImport(mirror::Compare({}, source)).review == "Review 3 additions"
+            && DescribeImport(mirror::Compare({{2, 1}, {3, 1}, {4, 2}}, source)).review == "Review 1 quantity",
+        "single-kind import actions describe their effect");
   using Filter = mirror::Preview::Filter;
   Check(preview.Range(Filter::All) == std::pair<size_t, size_t>{0, 3}
             && preview.Range(Filter::Remove) == std::pair<size_t, size_t>{0, 1}

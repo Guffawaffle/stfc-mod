@@ -122,11 +122,14 @@ Recovery changes selections only. You still decide when to claim.
    Choose a folder that both installations can access, or copy the dated `.snapshot` file to the other device.
 2. Open **Claim Guard** in the same store on the other installation. Choose **Import** and select that file.
    Both games must use the same in-game account and client version. Import saves a comparison copy only.
-3. Under **Imported list**, choose **Compare** to review additions, removals and quantity changes. The filters
-   change which offers you see. The confirmation always covers the whole store.
-4. Choose **Review changes** (or **Review all** in a filtered view). Check the date and totals. **Replace list**
-   applies every difference after backing up your current nonempty list. **Cancel** leaves it alone.
-   No items are claimed. If the lists already match, Claim Guard says so.
+3. The comparison opens automatically. If everything matches, choose **Done**. If all 110 choices in a file
+   are selected and you have two more here, choose **Keep my 112** to keep both extras. You can reopen
+   the comparison later under **Imported list → Compare** while differences remain.
+4. To use the file exactly, review the differences under **Here** and **In file**. A dash means the offer
+   is absent from that list. Choose **Review 2 removals** in the example above, or **Review all** for mixed
+   changes. Filters only change what you see. Check the store, date and totals before choosing **Replace list**.
+   This applies every change after backing up your current nonempty list. **Cancel** leaves it alone.
+   No items are claimed.
 5. Repeat for the other store. Export again to share later changes. Automatic approvals stay on each installation.
 
 Each export contains the account key, client version, store, time, offer IDs and quantities. Keep it private.

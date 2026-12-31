@@ -1174,10 +1174,6 @@ namespace
       return;
     }
     auto preview = mirror::Compare(state.live, std::move(*source));
-    if (preview.rows.empty()) {
-      ribbon.menu.Error("All selections already match.");
-      return;
-    }
     if (!CheckMirror(state, preview, nullptr) || Observe() != state) {
       ribbon.menu.Error("Offer or quantity unavailable. Check the store.");
       return;
@@ -1218,23 +1214,25 @@ namespace
       return error;
     if (!WriteHistory(state.scope, records->guard, records->confirmed, true))
       return "Selections matched, but local history could not be verified. Check Claim Guard.";
-    return fmt::format("All {} selections and quantities match the imported list.{} Nothing was claimed.",
-                       desired.size(), state.live.empty() ? "" : " Your previous list is backed up.");
+    return fmt::format("{} selected. Quantities match the file. Nothing was claimed.{}", desired.size(),
+                       state.live.empty() ? "" : "\n\nTo undo, import the dated backup in bulk-copies/before-mirror.");
   }
 
   bool ConfirmMirror(const State& state, const History& history, const mirror::Preview& preview)
   {
     if (preview.rows.empty() || ReadIncoming(state.scope) != preview.source)
       return false;
-    auto message = fmt::format(
-        "This installation will go from {} to {} selections.\nImported list saved {:%b %d, %Y at %H:%M}.\n\n"
-        "Remove {}. Change {} quantities. Add {}.{}\nNothing will be claimed.",
-        state.live.size(), preview.source.entries.size(),
-        ClaimTime(preview.source.saved), preview.removed.size(), preview.changed,
-        preview.added, state.live.empty() ? "" : "\n\nYour current list will be backed up first.");
+    const auto here = state.live.size(), incoming = preview.source.entries.size();
+    auto       title = here == incoming ? "Replace your selections?"
+                       : !here ? "Use the imported list?"
+                               : fmt::format("Replace {} selection{} with {}?", here, here == 1 ? "" : "s", incoming);
+    auto       message =
+        fmt::format("{}   ·   {:%b %d, %Y  %H:%M}   ·   {} in file\n\n{}"
+                    "{}Nothing will be claimed.",
+                    state.scope.key == Factions ? "Factions" : "Refinery", ClaimTime(preview.source.saved), incoming,
+                    ImportImpact(preview), here ? "\nYour current list will be backed up first.\n" : "\n");
     return store_prompt::Open(
-        state.scope.key == Factions ? "Replace your Faction list?" : "Replace your Refinery list?", message,
-        {{"cancel", "CANCEL"}, {"replace", "REPLACE LIST"}},
+        title, message, {{"cancel", "CANCEL"}, {"replace", "REPLACE LIST"}},
         [state, history, preview = preview, tab = CurrentTab(state)](std::string_view action) mutable -> std::string {
           if (action != "replace")
             return {};
@@ -1409,7 +1407,7 @@ namespace
   }
 
   // External folders can be slow. Only copied data crosses the worker boundary.
-  bool PollTransfer()
+  Action PollTransfer()
   {
     auto& task = ribbon.transfer;
     auto& menu = ribbon.menu;
@@ -1417,13 +1415,13 @@ namespace
       task = {};
       menu.FileStatus({});
       menu.Error(std::move(reason));
-      return true;
+      return Action::TabChanged;
     };
     auto ready = [](auto& future) {
       return future.valid() && future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     };
     if (!ready(task.picker) && !ready(task.io))
-      return false;
+      return Action::None;
     try {
       auto state = Observe();
       if (!state || state != ribbon.shown || !state->settled || !menu.Open() || ModSessionSuspended())
@@ -1432,7 +1430,7 @@ namespace
         auto chosen = task.picker.get();
         if (chosen.empty()) {
           menu.FileStatus({});
-          return true;
+          return Action::TabChanged;
         }
         auto path = File::FromUtf8(chosen);
         if (task.exporting) {
@@ -1449,14 +1447,14 @@ namespace
               [path, scope = state->scope] { return transfer::ReadList(scope, path, std::time(nullptr), Checksum); });
         }
         menu.FileStatus(task.exporting ? "Saving your list…" : "Checking the file…", true);
-        return true;
+        return Action::TabChanged;
       }
       auto copy = task.io.get();
       if (task.exporting) {
         if (!copy)
           return fail("Export failed. Choose a writable folder and retry.");
         menu.FileStatus("Exported " + task.name);
-        return true;
+        return Action::TabChanged;
       }
       if (!copy)
         return fail("Check the file, account, store and game version.");
@@ -1467,8 +1465,9 @@ namespace
                            }))
         return fail("Could not save the comparison copy. Refresh and retry.");
       menu.Imported(mirror::Compare(state->live, std::move(*copy)));
-      menu.FileStatus("Imported for comparison. Selections unchanged.");
-      return true;
+      menu.FileStatus({});
+      // Go through the same store, history and offer checks as reopening a saved comparison.
+      return Action::Compare;
     } catch (...) {
       return fail("File unavailable. Check permissions and retry.");
     }
@@ -2003,8 +2002,8 @@ namespace
           action = Action::TabChanged;
       }
     }
-    if (action == Action::None && PollTransfer())
-      action = Action::TabChanged;
+    if (action == Action::None)
+      action = PollTransfer();
     const bool automatic = action == Action::None && ribbon.retry.Due(now);
     if (action == Action::None && !automatic)
       return;
@@ -2030,6 +2029,9 @@ namespace
       }
     } else if (action == Action::Import || action == Action::Export) {
       StartTransfer(action == Action::Export);
+    } else if (action == Action::KeepList) {
+      ribbon.menu.Saved("List unchanged");
+      return Close();
     } else if (action == Action::Compare || action == Action::ReviewChanges) {
       const auto& history = ribbon.menu.BatchHistory();
       const auto& preview = ribbon.menu.Mirror();

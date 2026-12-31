@@ -53,6 +53,7 @@ enum class Action {
   Alerts,
   ReviewMissing,
   Compare,
+  KeepList,
   ReviewChanges,
   FilterAll,
   FilterRemove,
@@ -246,9 +247,9 @@ class Menu : public DropdownMenu
            && Add(rect, Action::Later, "Later", 522, 98, 120, true, item.id);
   }
 
-  std::string Category(const review::Item& item) const
+  std::string Category(std::string_view key) const
   {
-    auto category = review::LevelCategory(item.Target().category);
+    auto category = review::LevelCategory(key);
     if (NameKey(std::string(category)) == tab_.category && !tab_.title.empty())
       return tab_.title;
     if (category == "factions #2113010081")
@@ -282,7 +283,7 @@ class Menu : public DropdownMenu
     }
     const float x = item.level ? 48.f : 12.f;
     if (!Text(rect, title, 12, 2, 478, 30, 20, Align::Left)
-        || !Text(rect, Category(item), 494, 2, 148, 30, 17, Align::Right, edge)
+        || !Text(rect, Category(item.Target().category), 494, 2, 148, 30, 17, Align::Right, edge)
         || !Text(rect, status, x, 32, 642 - x, 28, 19, Align::Left, kDialogWarningColor)
         || !Text(rect, detail, 12, 61, 630, 28, 18, Align::Left, kDialogTextColor))
       return false;
@@ -333,9 +334,9 @@ class Menu : public DropdownMenu
     if (imported) {
       auto n = imported->source.entries.size();
       title += fmt::format("   ·   {:%b %d, %Y  %H:%M}", ClaimTime(imported->source.saved));
-      detail = different
-                   ? fmt::format("{} imported   ·   {} differences from your current list", n, imported->rows.size())
-                   : fmt::format("All {} selections and quantities match.", n);
+      detail = different && imported->removed.size() == imported->rows.size()
+                   ? fmt::format("{} in file, all selected   ·   {} extra here", n, imported->removed.size())
+                   : DescribeImport(*imported).headline;
       if (different && !report_.batch_history)
         detail = "Comparison unavailable. Check local alerts first.";
     } else if (report_.invalid_import)
@@ -387,54 +388,70 @@ class Menu : public DropdownMenu
                                                         : Filter::All;
       review_page_ = 0;
     }
-    auto [begin, limit] = changes.Range(filter_);
-    if (begin >= limit)
-      return false;
-    // A second header row displaces half of a regular card.
-    const auto count = layout_.rows * 2 - 1;
+    const auto outcome        = DescribeImport(changes);
+    const auto [begin, limit] = changes.Range(filter_);
+    // Fit one row and the full decision even at the smallest supported height.
+    constexpr float top = 130, step = 64;
+    const auto      count = size_t((Layout::header + layout_.rows * Layout::card - top) / step);
     if (action == Action::Back && review_page_)
       --review_page_;
     if (action == Action::Next)
       ++review_page_;
-    review_page_          = std::min(review_page_, (limit - begin - 1) / count);
-    const auto      first = begin + review_page_ * count, end = std::min(limit, first + count);
-    constexpr float step = Layout::card / 2, top = 100;
-    const float     y     = top + float(end - first) * step;
-    auto*           panel = Prepare(parent, layout_.left, y + Layout::footer);
-    auto            title =
-        fmt::format("{}    ·    {} here → {} imported", report_.title, report_.selected, changes.source.entries.size());
-    auto tab = [&](Action key, Filter filter, std::string_view name, size_t n, float x, float width) {
-      return Add(panel, key, fmt::format("{} ({})", name, n), x, 51, width, n != 0, 0, filter == filter_);
-    };
-    if (!panel || !Text(panel, title, 12, 5, 535, 36, 19, Align::Left) || !Add(panel, Action::Home, "Back", 558, 5, 106)
-        || !tab(Action::FilterAll, Filter::All, "All", rows.size(), 10, 118)
-        || !tab(Action::FilterRemove, Filter::Remove, "Remove", changes.removed.size(), 134, 164)
-        || !tab(Action::FilterQuantity, Filter::Quantity, "Quantities", changes.changed, 304, 201)
-        || !tab(Action::FilterAdd, Filter::Add, "Add", changes.added, 511, 153))
+    const auto total  = limit - begin;
+    review_page_      = std::min(review_page_, total ? (total - 1) / count : 0);
+    const auto  first = begin + review_page_ * count, end = std::min(limit, first + count);
+    const float y     = rows.empty() ? 110 : top + float(std::min(count, total)) * step;
+    auto*       panel = Prepare(parent, layout_.left, y + Layout::footer);
+    auto        title = fmt::format("{}   ·   {} here   ·   {} in file", report_.title, report_.selected,
+                                    changes.source.entries.size());
+    auto        date  = fmt::format("Imported file   ·   {:%b %d, %Y  %H:%M}", ClaimTime(changes.source.saved));
+    if (!panel || !Text(panel, title, 12, 4, 360, 28, 17, Align::Left, edge)
+        || !Text(panel, date, 374, 4, 288, 28, 16, Align::Right, kDialogTextColor)
+        || !Text(panel, outcome.headline, 12, 32, 650, 32, 22, Align::Left))
       return false;
+    if (outcome.mixed) {
+      auto tab = [&](Action key, Filter filter, std::string_view name, size_t n, float x, float w) {
+        return Add(panel, key, fmt::format("{} ({})", name, n), x, 66, w, n != 0, 0, filter == filter_);
+      };
+      if (!tab(Action::FilterAll, Filter::All, "All", rows.size(), 10, 118)
+          || !tab(Action::FilterRemove, Filter::Remove, "Remove", changes.removed.size(), 134, 164)
+          || !tab(Action::FilterQuantity, Filter::Quantity, "Quantities", changes.changed, 304, 201)
+          || !tab(Action::FilterAdd, Filter::Add, "Add", changes.added, 511, 153))
+        return false;
+    } else if (!Text(panel, outcome.detail, 12, 66, 650, 34, 18, Align::Left, kDialogTextColor))
+      return false;
+    if (rows.empty())
+      return Add(panel, Action::Close, outcome.review, 468, y, 196) && ShowBody();
+    if (!Text(panel, "Here", 430, 103, 110, 26, 16, Align::Right, kDialogTextColor)
+        || !Text(panel, "In file", 548, 103, 110, 26, 16, Align::Right, kDialogTextColor))
+      return false;
+    auto quantity = [](uint32_t q) { return q ? fmt::format("×{}", q) : std::string("—"); };
     for (size_t i = first; i < end; ++i) {
-      const auto& row    = rows[i];
-      float       line   = top + float(i - first) * step;
-      auto        change = !row.after    ? fmt::format("Remove ×{}", row.before)
-                           : !row.before ? fmt::format("Add ×{}", row.after)
-                                         : fmt::format("×{} → ×{}", row.before, row.after);
-      auto        detail = fmt::format("Offer {}   ·   {}", row.id, CategoryTitle(row.label.category));
-      if (!Text(panel, row.label.name, 12, line, 460, 34, 19, Align::Left)
-          || !Text(panel, detail, 12, line + 33, 460, 27, 16, Align::Left, kDialogTextColor)
-          || !Text(panel, change, 478, line, 176, 48, 20, Align::Right, row.after ? edge : kDialogWarningColor))
+      const auto& row  = rows[i];
+      float       line = top + float(i - first) * step;
+      if (!Text(panel, row.label.name, 12, line, 412, 33, 19, Align::Left)
+          || !Text(panel, Category(row.label.category), 12, line + 33, 412, 27, 16, Align::Left, kDialogTextColor)
+          || !Text(panel, quantity(row.before), 430, line, 110, 33, 19, Align::Right)
+          || !Text(panel, quantity(row.after), 548, line, 110, 33, 19, Align::Right,
+                   row.after ? edge : kDialogWarningColor))
         return false;
     }
     if (!review_error_.empty()) {
-      if (!Text(panel, review_error_, 12, y, 650, 40, 17, Align::Left, kDialogWarningColor))
+      if (!Text(panel, review_error_, 12, y, 530, 40, 17, Align::Left, kDialogWarningColor, true)
+          || !Add(panel, Action::Home, "Back", 558, y + 2, 106))
         return false;
-    } else if (!Add(panel, Action::ReviewChanges,
-                    filter_ == Filter::All ? "Review changes" : fmt::format("Review all {}", rows.size()), 10, y + 2,
-                    197)
-               || !Text(panel, fmt::format("{}–{} of {}", first - begin + 1, end - begin, limit - begin), 212, y, 220,
-                        40, 18, Align::Center)
-               || !Add(panel, Action::Back, "Previous", 442, y + 2, 114, first != begin)
-               || !Add(panel, Action::Next, "Next", 562, y + 2, 102, end < limit))
-      return false;
+    } else {
+      const auto keep = report_.selected ? fmt::format("Keep my {}", report_.selected) : "Keep empty list";
+      if (!Add(panel, Action::KeepList, keep, 10, y + 2, 152)
+          || !Add(panel, Action::ReviewChanges, outcome.review, 170, y + 2, 214))
+        return false;
+      if (total > count
+          && (!Add(panel, Action::Back, "Previous", 394, y + 2, 96, first != begin)
+              || !Text(panel, fmt::format("{} / {}", review_page_ + 1, (total + count - 1) / count), 492, y, 92, 40, 16,
+                       Align::Center)
+              || !Add(panel, Action::Next, "Next", 586, y + 2, 78, end < limit)))
+        return false;
+    }
     return ShowBody();
   }
 
@@ -478,7 +495,7 @@ class Menu : public DropdownMenu
         return false;
       if (!item.guidance.empty()) {
         if (!Text(rect, item.label.name, 12, 2, 478, 30, 20, Align::Left)
-            || !Text(rect, Category(item), 494, 2, 148, 30, 17, Align::Right, edge)
+            || !Text(rect, Category(item.Target().category), 494, 2, 148, 30, 17, Align::Right, edge)
             || !Text(rect, item.warning, 12, 34, 630, 30, 19, Align::Left, kDialogWarningColor)
             || !Text(rect, item.guidance, 12, 83, 494, 44, 18, Align::Left)
             || !Add(rect, Action::Later, "Later", 522, 86, 120, true, item.id))
