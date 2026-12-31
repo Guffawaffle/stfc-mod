@@ -212,6 +212,14 @@ inline std::string Breakdown(const Material& m)
   return body;
 }
 
+// At 20 point type, reserve at least one line per explicit row even if TMP
+// still reports a single line on first open. Keep extra height for wrapping.
+inline float BreakdownHeight(std::string_view body, float preferred)
+{
+  const float rows = 1.f + static_cast<float>(std::count(body.begin(), body.end(), '\n'));
+  return std::max(rows * 25.f, preferred) + 24.f;
+}
+
 // Only restore a label if it still contains our own rendering. A pooled card
 // or a localization pass may have already replaced the text.
 struct Strip {

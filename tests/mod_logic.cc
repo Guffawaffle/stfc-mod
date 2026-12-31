@@ -2312,11 +2312,14 @@ static void RefineryPulls()
   const auto idle = Breakdown(waiting.at(selected.resource));
   Check(idle.contains("Gas") && !idle.contains("Ore") && idle.contains("None ready"),
         "the first dropdown shows only its own offers");
+  Check(BreakdownHeight(idle, 26) >= 6 * 25 && BreakdownHeight(idle, 210) > 210,
+        "a stale first measurement cannot hide offers, and wrapped lines keep their preferred height");
   selected.Toggle(gas + 1);
   const auto active = Breakdown(waiting.at(selected.resource));
   Check(active.contains("Ore") && !active.contains("Gas") && active.contains("Cost now")
             && !active.contains("None ready"),
         "switching resources replaces the open breakdown");
+  Check(BreakdownHeight(active, 0) >= 8 * 25, "partial claims leave room for both group headings");
   selected.Toggle(gas + 1);
   Check(!selected.resource && SetsLabel(1) == "1 full set" && SetsLabel(0) == "0 full sets",
         "repeat click collapses and counts have the correct label");

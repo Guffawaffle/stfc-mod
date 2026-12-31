@@ -425,15 +425,20 @@ namespace
       label->SetRichText(true);
       label->SetEnableAutoSizing(false);
       label->SetEnableWordWrapping(true);
-      label->SetText(Breakdown(material));
-      const float full = label->GetPreferredValues(w, 10000).y + 28;
-      if (!std::isfinite(full) || full <= 28)
+      const auto body = Breakdown(material);
+      label->SetText(body);
+      // Let TMP initialize the font and parse the text before sizing the mask.
+      object->SetActive(true);
+      const auto  preferred = label->TryCall<"get_preferredHeight", float()>();
+      const float full      = BreakdownHeight(body, preferred ? preferred.value : 0.f);
+      if (!std::isfinite(full))
         return false;
       const float visible = std::min({full, space, 450.f});
       const float anchor  = faction_ ? 1.f : 0.f;
       view->Place({1, anchor}, {1, anchor}, {1, 1 - anchor}, {width_, visible}, {});
       text->Place({.5f, 1}, {.5f, 1}, {.5f, 1}, {w, full}, {});
       if (visible < full) {
+        object->SetActive(false);
         auto* scroll = object->AddComponent<unity::ScrollRect>();
         if (!scroll || !scroll->TryCall<"set_viewport", void(unity::RectTransform*)>(view)
             || !scroll->TryCall<"set_content", void(unity::RectTransform*)>(text)
@@ -442,8 +447,8 @@ namespace
             || !scroll->TryCall<"set_movementType", void(int32_t)>(2)
             || !scroll->TryCall<"set_scrollSensitivity", void(float)>(1.f))
           return false;
+        object->SetActive(true);
       }
-      object->SetActive(true);
       return true;
     }
 
