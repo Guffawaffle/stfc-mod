@@ -109,7 +109,7 @@ class Menu : public DropdownMenu
   store_input::ClaimLayout              layout_{};
   il2cpp::GcHandle                      host_;
   std::chrono::steady_clock::time_point measure_{};
-  il2cpp::GcHandle                      caption_;
+  il2cpp::GcHandle                      caption_, verified_mark_;
   float                                 button_width_{};
   std::chrono::steady_clock::time_point expires_{};
   using Layout                 = store_input::ClaimLayout;
@@ -273,13 +273,39 @@ class Menu : public DropdownMenu
     return CategoryTitle(std::string(category));
   }
 
-  bool Header(unity::RectTransform* panel, float w, std::string_view title, bool back = false)
+  // The store font doesn't always include a checkmark. Draw one without adding a click target.
+  static bool CreateCheck(unity::RectTransform* parent, il2cpp::GcHandle& mark, float anchor, unity::Vector2 offset)
   {
-    il2cpp::GcHandle band;
-    if (!panel || !Part(panel, band, "Title", 0, 0, w, 46, {.095f, .225f, .29f, 1}))
+    auto* rect   = unity::CreateUiObject("Verified", parent, mark);
+    auto  stroke = [rect](unity::Vector2 center, float length, float angle) {
+      auto* bar       = AddDialogPart(rect, "Stroke", {length, 2.6f}, center);
+      auto* image     = AddDialogImage(bar, {.65f, 1, .83f, 1});
+      auto* transform = bar ? bar->transform() : nullptr;
+      if (!image || !transform || !transform->TrySetLocalEulerAngles({0, 0, angle}))
+        return false;
+      image->SetRaycastTarget(false);
+      return true;
+    };
+    if (!rect || !mark || !stroke({-4, -1.25f}, 8, -45) || !stroke({2.5f, .25f}, 13, 45)) {
+      Destroy(mark);
       return false;
+    }
+    rect->Place({anchor, .5f}, {anchor, .5f}, {.5f, .5f}, {18, 16}, offset);
+    return true;
+  }
+
+  bool Header(unity::RectTransform* panel, float w, std::string_view title, bool back = false, bool verified = false)
+  {
+    il2cpp::GcHandle band, mark;
+    auto*            strip = panel ? Part(panel, band, "Title", 0, 0, w, 46, {.095f, .225f, .29f, 1}) : nullptr;
+    if (!strip)
+      return false;
+    const bool show = verified && CreateCheck(strip, mark, 0, {22, 0});
+    if (show)
+      mark.Get<unity::GameObject>()->SetActive(true);
     band.Get<unity::GameObject>()->SetActive(true);
-    return Text(panel, title, 14, 6, w - (back ? 150 : 70), 36, 21, Align::Left)
+    const float inset = show ? 24.f : 0.f;
+    return Text(panel, title, 14 + inset, 6, w - (back ? 150 : 70) - inset, 36, 21, Align::Left)
            && (!back || Add(panel, Action::Summary, "Back", w - 130, 6, 76))
            && Add(panel, Action::Close, "×", w - 46, 6, 36);
   }
@@ -424,7 +450,7 @@ class Menu : public DropdownMenu
       title  = "Save your selections";
       detail = "Choose Manage Backup to save your current list.";
     } else if (healthy) {
-      title  = fmt::format("✓  {} selection{} saved", report_.selected, report_.selected == 1 ? "" : "s");
+      title  = fmt::format("{} selection{} saved", report_.selected, report_.selected == 1 ? "" : "s");
       detail = "Your saved selections match the game.";
     } else if (waiting) {
       title  = waiting == 1 && !report_.waiting_name.empty()
@@ -436,7 +462,7 @@ class Menu : public DropdownMenu
       detail = "Check your choices in the game and confirm any changes.";
     }
     auto* panel = Prepare(parent, layout.left, 159, w);
-    return Header(panel, w, title)
+    return Header(panel, w, title, false, healthy)
            && (detail.empty()
                || Text(panel, detail, 14, 44, w - 28, 56, 18, Align::Left, healthy ? edge : kDialogTextColor, true))
            && (healthy && !message_.empty() ? Text(panel, message_, 14, 110, 174, 36, 16, Align::Left, kDialogTextColor)
@@ -600,11 +626,13 @@ class Menu : public DropdownMenu
   std::string review_error_;
 
 public:
-  bool Caption(std::string_view text, float size, unity::Color color)
+  bool Caption(std::string_view text, float size, unity::Color color, bool verified = false)
   {
     auto* label = caption_.Get<unity::TMP_Text>();
     if (!unity::Alive(label))
       return false;
+    if (auto* mark = verified_mark_.Get<unity::GameObject>(); unity::Alive(mark))
+      mark->SetActive(verified);
     label->SetFontSize(size);
     label->SetColor(color);
     label->SetText(text);
@@ -624,7 +652,7 @@ public:
                                         : fmt::format("CLAIM GUARD · {} TO REVIEW", alerts_);
       Caption(title, small ? 15.f : alerts_ < 10 ? 16.f : 14.f, {1, .88f, .56f, 1});
     } else if (status_ == Status::Verified)
-      Caption("✓ CLAIM GUARD", small ? 16.f : 22.f, {.78f, 1, .89f, 1});
+      Caption("CLAIM GUARD", small ? 14.f : 22.f, {.78f, 1, .89f, 1}, true);
     else
       Caption("CLAIM GUARD", small ? 18.f : 23.f, {1, 1, 1, 1});
   }
@@ -690,6 +718,8 @@ public:
         || !CreateOpener(parent, font, "CommunityMod_ClaimList", "CLAIM GUARD", button_width_, art ? 56.f : 48.f, .5f,
                          layout_.center, art ? 3.f : 8.f, button_width_ < 200 ? 20.f : 24.f, art, &caption_))
       return false;
+    if (auto* rect = root_.Get<unity::GameObject>()->GetComponent<unity::RectTransform>())
+      CreateCheck(rect, verified_mark_, .1f, {0, 2});
     ShowTitle();
     return true;
   }
@@ -745,6 +775,7 @@ public:
     Close();
     alerts_ = 0;
     status_ = Status::Checking;
+    verified_mark_.Reset();
     caption_.Reset();
     host_.Reset();
     expires_ = {};
