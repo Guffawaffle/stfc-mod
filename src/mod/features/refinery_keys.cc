@@ -89,9 +89,12 @@ bool RefineryShortcuts()
 {
   using K = unity::KeyCode;
   using unity::Key::Down;
-  if (BulkClaimMenuOpen()) {
+  if (BulkClaimMenuOpen() || PullsAheadDetailsOpen()) {
     if (Down(K::Escape) && !ShortcutOverlayOpen()) {
-      CloseBulkClaimMenu();
+      if (PullsAheadDetailsOpen())
+        ClosePullsAheadDetails();
+      else
+        CloseBulkClaimMenu();
       return true;
     }
     return Down(K::Space) || Down(K::Return) || Down(K::KeypadEnter);

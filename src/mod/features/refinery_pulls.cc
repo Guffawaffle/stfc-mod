@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
+#include <iterator>
 #include <utility>
 
 namespace refinery_pulls
@@ -314,14 +316,151 @@ namespace
     return groups;
   }
 
+  // Each material is its own opener. The details are a sibling of the
+  // buttons, so scrolling or clicking the text cannot toggle another row.
+  struct MaterialButton : DropdownMenu {
+    int64_t id;
+
+    bool Create(unity::RectTransform* bar, il2cpp::Object* font, int64_t key, const Material& m, float x, float w,
+                float h, bool faction)
+    {
+      id         = key;
+      font_      = il2cpp::GcHandle::Strong(font);
+      auto* cell = Part(bar, root_, "Material", x, 2, w, h, {.06f, .17f, .24f, 1});
+      if (!font_ || !cell)
+        return false;
+      const float half = h * .5f;
+      if (!Text(cell, m.name, 56, 0, w - 104, half, 18, Align::Left, kDialogTextColor)
+          || !Text(cell, SetsLabel(m.Sets()), 56, half, w - 104, half, 20, Align::Left) || !Chevron(cell, w, h))
+        return false;
+      bulk_copy::Menu::Icon(cell, id, half - 18, 36);
+      auto* tab = arrow_.Get<unity::GameObject>()->GetComponent<unity::RectTransform>();
+      if (!tab)
+        return false;
+      // The chevron rotates 180 degrees around its pivot on expansion.
+      tab->Place({1, .5f}, {1, .5f}, {.5f, .5f}, {44, h}, {-22, 0});
+      PointUp(faction);
+      auto* object = root_.Get<unity::GameObject>();
+      opener_      = Button(object);
+      if (!opener_)
+        return false;
+      object->SetActive(true);
+      return true;
+    }
+
+    bool Pressed()
+    {
+      if (!Expanded())
+        return false;
+      opener_.Get<unity::Toggle>()->SetIsOn(false);
+      return true;
+    }
+
+    void Indicate(bool selected, bool faction)
+    { PointUp(selected != faction); }
+  };
+
   class CostLine : private DropdownControls
   {
-    il2cpp::GcHandle toggle_, header_;
-    Shared           groups_;
+    il2cpp::GcHandle            header_, panel_, pager_;
+    std::vector<MaterialButton> buttons_;
+    Shared                      groups_;
+    Expansion                   expanded_;
+    bool                        faction_{};
+    float                       width_{}, height_{};
+
+    bool Bar()
+    {
+      auto*      owner = root_.Get<unity::GameObject>();
+      auto*      rect  = owner->GetComponent<unity::RectTransform>();
+      const auto page  = BarPage::For(width_, groups_.size(), expanded_.page);
+      if (!rect || !page.count)
+        return false;
+      auto entry = std::next(groups_.begin(), page.first);
+      for (size_t i = 0; i < page.count; ++i, ++entry) {
+        if (!buttons_.emplace_back().Create(rect, font_.Get<il2cpp::Object>(), entry->first, entry->second,
+                                            2 + float(i) * page.cell, page.cell - 2, height_ - 4, faction_))
+          return false;
+      }
+      if (page.pages > 1) {
+        il2cpp::GcHandle part;
+        auto* next  = Part(rect, part, "MoreMaterials", width_ - page.pager, 2, page.pager - 2, height_ - 4, blue);
+        auto  label = std::to_string(expanded_.page + 1) + "/" + std::to_string(page.pages) + " >";
+        if (!next || !Text(next, label, 0, 0, page.pager - 2, height_ - 4, 18, Align::Center))
+          return false;
+        auto* button = part.Get<unity::GameObject>();
+        pager_       = Button(button);
+        if (!pager_)
+          return false;
+        button->SetActive(true);
+      }
+      owner->SetActive(true);
+      return true;
+    }
+
+    // Measure in the bar's own units. Refinery opens down from the title,
+    // Faction Store opens up from the footer. Keep long lists scrollable.
+    bool Details(RefineSelectionHeader* header, const Material& material)
+    {
+      auto* canvas = CanvasController::Of(header);
+      auto* host   = unity::Alive(canvas) ? canvas->transform() : nullptr;
+      auto* bar    = root_.Get<unity::GameObject>()->GetComponent<unity::RectTransform>();
+      auto  bounds = unity::RectTransformUtility::OwnBounds(bar, host ? host->As<unity::RectTransform>() : nullptr);
+      if (!bounds || !bar)
+        return false;
+      const auto& box   = bounds.value;
+      const float space = box.extents.y + (faction_ ? box.center.y : -box.center.y) - height_ - 16;
+      if (!(space >= 100))
+        return false;
+      auto* view   = Part(bar, panel_, "MaterialDetails", 0, 0, width_, 100, {.035f, .095f, .14f, 1});
+      auto* object = panel_.Get<unity::GameObject>();
+      if (!view || !object->AddComponent<unity::RectMask2D>())
+        return false;
+      const float w         = width_ - 32;
+      auto*       label     = AddDialogText(view, "Costs", font_.Get<il2cpp::Object>(), 20, {w, 100}, {}, Align::Left);
+      auto*       transform = label ? label->transform() : nullptr;
+      auto*       text      = transform ? transform->As<unity::RectTransform>() : nullptr;
+      if (!text)
+        return false;
+      label->SetRichText(true);
+      label->SetEnableAutoSizing(false);
+      label->SetEnableWordWrapping(true);
+      label->SetText(Breakdown(material));
+      const float full = label->GetPreferredValues(w, 10000).y + 28;
+      if (!std::isfinite(full) || full <= 28)
+        return false;
+      const float visible = std::min({full, space, 450.f});
+      const float anchor  = faction_ ? 1.f : 0.f;
+      view->Place({1, anchor}, {1, anchor}, {1, 1 - anchor}, {width_, visible}, {});
+      text->Place({.5f, 1}, {.5f, 1}, {.5f, 1}, {w, full}, {});
+      if (visible < full) {
+        auto* scroll = object->AddComponent<unity::ScrollRect>();
+        if (!scroll || !scroll->TryCall<"set_viewport", void(unity::RectTransform*)>(view)
+            || !scroll->TryCall<"set_content", void(unity::RectTransform*)>(text)
+            || !scroll->TryCall<"set_horizontal", void(bool)>(false)
+            || !scroll->TryCall<"set_vertical", void(bool)>(true)
+            || !scroll->TryCall<"set_movementType", void(int32_t)>(2)
+            || !scroll->TryCall<"set_scrollSensitivity", void(float)>(1.f))
+          return false;
+      }
+      object->SetActive(true);
+      return true;
+    }
 
   public:
     bool Visible() const
     { return static_cast<bool>(root_); }
+
+    bool Open() const
+    { return static_cast<bool>(panel_); }
+
+    void Close()
+    {
+      Destroy(panel_);
+      expanded_.resource = 0;
+      for (auto& button : buttons_)
+        button.Indicate(false, faction_);
+    }
 
     void Clear()
     {
@@ -330,88 +469,83 @@ namespace
     }
 
     bool Attached(RefineSelectionHeader* header) const
-    { return header && header_.Get() == header && unity::Alive(root_.Get()) && unity::Alive(toggle_.Get()); }
+    { return header && header_.Get() == header && unity::Alive(root_.Get()); }
 
-    bool Draw(RefineSelectionHeader* header, Shared groups, bool faction)
+    // Resource zero is reserved for the next page. Ignore input while the
+    // Claim List or another store prompt owns the controls.
+    std::optional<int64_t> Clicked()
     {
-      if (!groups.empty() && Attached(header) && groups == groups_)
+      std::optional<int64_t> click;
+      for (auto& button : buttons_)
+        if (button.Pressed())
+          click = button.id;
+      if (auto* more = pager_.Get<unity::Toggle>(); unity::Alive(more) && more->isOn()) {
+        more->SetIsOn(false);
+        click = 0;
+      }
+      if ((click || Open()) && (BulkClaimMenuOpen() || store_prompt::Active())) {
+        Close();
+        return {};
+      }
+      return click;
+    }
+
+    bool Draw(RefineSelectionHeader* header, Shared groups, bool faction, std::optional<int64_t> click)
+    {
+      if (groups.empty()) {
+        Clear();
         return true;
-      Clear();
-      if (groups.empty())
-        return true;
-      auto* status    = header->StatusText();
-      auto* target    = unity::Alive(status) ? status->Target() : nullptr;
-      auto* label     = unity::Alive(target) ? target->As<unity::TMP_Text>() : nullptr;
+      }
       auto* transform = header->transform();
       auto* parent    = transform ? transform->As<unity::RectTransform>() : nullptr;
-      if (!parent || !label || !label->font())
+      if (!parent)
         return false;
       const float available = parent->rect().width;
-      // The Refinery header is at the top. The faction footer is at the
-      // bottom, so use the free space to the right of its centered button.
-      const float width = std::min(704.f, faction ? available * .5f - 184.f : available - 32.f);
+      const float width     = std::min(704.f, faction ? available * .5f - 184.f : available - 32.f);
       if (!(width >= 330.f))
         return false;
-      header_            = il2cpp::GcHandle::Weak(header);
-      font_              = il2cpp::GcHandle::Strong(label->font());
-      const float h      = faction ? 46.f : 50.f;
-      auto*       rect   = Part(parent, root_, "CommunityMod_SharedCost", 0, 0, width, h, edge);
-      auto*       owner  = root_.Get<unity::GameObject>();
-      auto*       layout = rect ? owner->AddComponent<unity::LayoutElement>() : nullptr;
+
+      // A rebind wins over an input from the previous tab, even when its
+      // material happened to be at the same screen position.
+      size_t page = 0;
+      if (Attached(header) && groups == groups_ && faction == faction_ && width == width_) {
+        if (!click)
+          return true;
+        if (*click) {
+          Destroy(panel_);
+          expanded_.Toggle(*click);
+          for (auto& button : buttons_)
+            button.Indicate(button.id == expanded_.resource, faction);
+          if (expanded_.resource && !Details(header, groups_.at(expanded_.resource)))
+            Close();
+          return true;
+        }
+        expanded_.Advance(BarPage::For(width, groups.size(), expanded_.page).pages);
+        page = expanded_.page;
+      }
+      Clear();
+      auto* status = header->StatusText();
+      auto* target = unity::Alive(status) ? status->Target() : nullptr;
+      auto* label  = unity::Alive(target) ? target->As<unity::TMP_Text>() : nullptr;
+      if (!label || !label->font())
+        return false;
+      header_        = il2cpp::GcHandle::Weak(header);
+      font_          = il2cpp::GcHandle::Strong(label->font());
+      width_         = width;
+      height_        = faction ? 46.f : 56.f;
+      faction_       = faction;
+      groups_        = std::move(groups);
+      expanded_.page = page;
+      auto* rect     = Part(parent, root_, "CommunityMod_SharedCost", 0, 0, width_, height_, edge);
+      auto* owner    = root_.Get<unity::GameObject>();
+      auto* layout   = rect ? owner->AddComponent<unity::LayoutElement>() : nullptr;
       if (!layout || !layout->ExcludeFromLayout() || !header_ || !font_)
         return false;
       if (faction)
-        rect->Place({1, 0}, {1, 0}, {1, 0}, {width, h}, {-12, 6});
+        rect->Place({1, 0}, {1, 0}, {1, 0}, {width_, height_}, {-12, 6});
       else
-        rect->Place({1, 0}, {1, 0}, {1, 1}, {width, h}, {-20, -5});
-      // One toggle owns the entire row. Keep the details label separate
-      // from the native claim button, including on narrow faction footers.
-      const auto& [id, material] = *Featured(groups);
-      const bool       compact   = width < 634.f;
-      const float      tail      = compact ? 96.f : 156.f;
-      const float      inner     = h - 4;
-      const float      content   = width - tail - 4;
-      il2cpp::GcHandle background, details;
-      auto*            face = Part(rect, background, "Material", 2, 2, content, inner, {.06f, .17f, .24f, 1});
-      auto*            link = Part(rect, details, "Details", content + 2, 2, tail, inner, blue);
-      if (!face || !link
-          || !Text(link, DetailsLabel(groups.size(), compact), 0, 0, tail, inner, compact ? 17.f : 19.f, Align::Center))
-        return false;
-      if (compact) {
-        const float half = inner * .5f;
-        if (!Text(face, material.name, 10, 0, content - 20, half, 18, Align::Left)
-            || !Text(face, Summary(material), 10, half, content - 20, half, 17, Align::Left, kDialogTextColor))
-          return false;
-      } else {
-        bulk_copy::Menu::Icon(face, id, (inner - 28) * .5f);
-        constexpr float cost = 266;
-        if (!Text(face, material.name, 48, 0, content - cost - 52, inner, 21, Align::Left)
-            || !Text(face, Summary(material), content - cost, 0, cost - 8, inner, 21, Align::Center))
-          return false;
-      }
-      toggle_ = Button(owner);
-      if (!toggle_)
-        return false;
-      background.Get<unity::GameObject>()->SetActive(true);
-      details.Get<unity::GameObject>()->SetActive(true);
-      groups_ = std::move(groups);
-      owner->SetActive(true);
-      return true;
-    }
-
-    bool Clicked()
-    {
-      auto* button = toggle_.Get<unity::Toggle>();
-      if (!unity::Alive(button) || !button->isOn())
-        return false;
-      button->SetIsOn(false);
-      return !BulkClaimMenuOpen() && !store_prompt::Active();
-    }
-
-    void Details() const
-    {
-      if (!groups_.empty())
-        store_prompt::Open("Shared materials", Breakdown(groups_), {{"cancel", "CLOSE"}}, {});
+        rect->Place({1, 0}, {1, 0}, {1, 1}, {width_, height_}, {-20, -5});
+      return Bar();
     }
   };
 
@@ -437,17 +571,15 @@ namespace
       line.Clear();
       dirty = true;
     }
-    const bool clicked = line.Visible() && line.Clicked();
+    const auto clicked = line.Visible() ? line.Clicked() : std::nullopt;
     if (std::exchange(dirty, false) || clicked) {
       auto       section = Hub::CurrentSection();
       const bool faction = section == SectionID::Shop_MainFactions;
-      if ((!faction && !shop_choices::Refinery(section)) || !line.Draw(header, ReadShared(header), faction)) {
+      if ((!faction && !shop_choices::Refinery(section)) || !line.Draw(header, ReadShared(header), faction, clicked)) {
         line.Clear();
         return;
       }
     }
-    if (clicked)
-      line.Details();
   }
 
   void Forget()
@@ -533,6 +665,12 @@ namespace
 
 void PullsAheadSelectionChanged()
 { refinery_pulls::dirty = true; }
+
+bool PullsAheadDetailsOpen()
+{ return refinery_pulls::line.Open(); }
+
+void ClosePullsAheadDetails()
+{ refinery_pulls::line.Close(); }
 
 const Feature kRefineryPulls{"RefineryPulls",       &Config::Patches::miscpatches, refinery_pulls::InstallRefineryPulls,
                              refinery_pulls::Frame, InstallRequirement::kOptional, refinery_pulls::Forget};

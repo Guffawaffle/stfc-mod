@@ -216,7 +216,7 @@ class Menu : public DropdownMenu
 
 public:
   // The claim list and shared material summary both work without art.
-  static void Icon(unity::RectTransform* parent, int64_t id, float y)
+  static void Icon(unity::RectTransform* parent, int64_t id, float y, float size = 28)
   {
     if (id <= 0)
       return;
@@ -226,7 +226,7 @@ public:
     if (key.empty())
       return;
     il2cpp::GcHandle part;
-    auto*            rect     = Part(parent, part, "Resource", 12, y, 28, 28, {1, 1, 1, 1});
+    auto*            rect     = Part(parent, part, "Resource", 12, y, size, size, {1, 1, 1, 1});
     auto*            object   = part.Get<unity::GameObject>();
     auto*            image    = rect ? object->GetComponent<unity::Image>() : nullptr;
     auto*            selector = image ? object->AddComponent<ImageSelector>() : nullptr;

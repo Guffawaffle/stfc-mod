@@ -142,23 +142,6 @@ inline std::string Amount(int64_t n)
   return value + units[unit - 1];
 }
 
-inline std::string Summary(const Material& m)
-{ return SetsLabel(m.Sets()) + "  |  " + (m.spend ? "Cost now " + Amount(m.spend) : "None ready"); }
-
-// Prefer a material in the next claim. Its neighbours can still be on cooldown.
-inline auto Featured(const Shared& materials)
-{
-  auto ready = std::ranges::find_if(materials, [](const auto& pair) { return pair.second.spend > 0; });
-  return ready == materials.end() ? materials.begin() : ready;
-}
-
-inline std::string DetailsLabel(size_t count, bool compact)
-{
-  if (count <= 1)
-    return "DETAILS  >";
-  return compact ? "+" + std::to_string(count - 1) + " MORE" : std::to_string(count) + " MATERIALS  >";
-}
-
 inline std::string Stock(int64_t n)
 {
   auto digits = std::to_string(n);
@@ -167,44 +150,64 @@ inline std::string Stock(int64_t n)
   return digits;
 }
 
-inline std::string Breakdown(const Shared& materials)
+// Keep the visible resources in a stable order as cooldowns expire. On a
+// narrow footer or a tab with more resources, page just the material bar.
+struct BarPage {
+  size_t                 first, count, pages;
+  float                  cell;
+  static constexpr float pager = 76;
+
+  static BarPage For(float width, size_t total, size_t page)
+  {
+    if (!total || !(width >= 330))
+      return {};
+    const size_t columns = width >= 600 + (total > 2 ? pager : 0) ? 2 : 1;
+    const size_t pages   = 1 + (total - 1) / columns;
+    const auto   first   = (page % pages) * columns;
+    const auto   count   = std::min(columns, total - first);
+    const auto   cell    = (width - 2 - (pages > 1 ? pager : 0)) / static_cast<float>(count);
+    return {first, count, pages, cell};
+  }
+};
+
+// One dropdown at a time. Selections are resource IDs, never screen positions.
+struct Expansion {
+  int64_t resource{};
+  size_t  page{};
+
+  void Toggle(int64_t id)
+  { resource = id == resource ? 0 : id; }
+  void Advance(size_t pages)
+  {
+    resource = 0;
+    page     = pages ? (page + 1) % pages : 0;
+  }
+};
+
+inline std::string Breakdown(const Material& m)
 {
-  if (materials.empty())
-    return {};
-  const bool  any_ready = Featured(materials)->second.spend > 0;
-  std::string body;
-  if (!any_ready)
-    body = "None ready. A full set includes each selected offer once.";
+  std::string body = "<b><color=#A6E4FF>" + m.name + "</color></b>  ·  " + Stock(m.stock) + " in stock  ·  "
+                     + Stock(m.per_set) + " per set";
+  if (m.spend)
+    body += "\n<b>Cost now " + Stock(m.spend) + "</b>  ·  After claim " + Stock(m.After()) + " ("
+            + SetsLabel(m.SetsAfter()) + ")";
+  else
+    body += "\nNone ready";
 
-  // Keep the game's scrollable text viewport. Only the price column uses
-  // fixed-width spacing, so long localized names can wrap naturally.
   size_t column = 0;
-  for (const auto& [id, m] : materials)
-    for (const auto& offer : m.offers)
-      column = std::max(column, Amount(offer.cost).size());
+  for (const auto& offer : m.offers)
+    column = std::max(column, Amount(offer.cost).size());
 
-  for (const auto& [id, m] : materials) {
-    if (!body.empty())
-      body += "\n\n";
-    body += "<size=110%><b><color=#A6E4FF>" + m.name + "</color>  ·  " + SetsLabel(m.Sets()) + "</b></size>";
-    body += "\n" + Stock(m.stock) + " in stock  ·  " + Stock(m.per_set) + " per set";
-    if (any_ready && !m.spend)
-      body += "  ·  None in this claim";
-
-    const bool partial = m.spend && m.spend < m.per_set;
-    for (bool next : {true, false}) {
-      if (partial)
-        body += next ? "\n<b>This claim</b>" : "\n<b>Other selected offers</b>";
-      for (const auto& offer : m.offers) {
-        if (offer.next != next)
-          continue;
-        auto cost = Amount(offer.cost);
-        body += "\n<mspace=0.62em>" + std::string(column - cost.size(), ' ') + cost + "</mspace>    " + offer.name;
-      }
+  const bool partial = m.spend && m.spend < m.per_set;
+  for (bool next : {true, false}) {
+    if (partial)
+      body += next ? "\n<b>This claim</b>" : "\n<b>Other selected offers</b>";
+    for (const auto& offer : m.offers) {
+      if (offer.next != next)
+        continue;
+      const auto cost = Amount(offer.cost);
+      body += "\n<mspace=0.62em>" + std::string(column - cost.size(), ' ') + cost + "</mspace>    " + offer.name;
     }
-    if (m.spend)
-      body += "\n<b>Cost now " + Stock(m.spend) + "</b>  ·  After claim " + Stock(m.After()) + " ("
-              + SetsLabel(m.SetsAfter()) + ")";
   }
   return body;
 }

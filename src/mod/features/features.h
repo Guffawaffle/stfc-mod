@@ -371,6 +371,8 @@ extern const Feature   kBulkSelectionHistory;
 extern const Feature   kBulkSelections;
 extern const Feature   kRefineryPulls;
 void                   PullsAheadSelectionChanged();
+bool                   PullsAheadDetailsOpen();
+void                   ClosePullsAheadDetails();
 extern const Feature   kStorePrompt;
 #if _WIN32
 extern const Feature kDonationLimit;
