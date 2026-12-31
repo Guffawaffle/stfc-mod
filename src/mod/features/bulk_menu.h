@@ -612,11 +612,13 @@ class Menu : public DropdownMenu
     if (!rect)
       return false;
     if (!item.guidance.empty()) {
-      if (!Text(rect, item.label.name, 12, 2, 478, 30, 20, Align::Left)
+      const auto title = item.label.name.empty() ? fmt::format("Offer {}", item.id) : item.label.name;
+      if (!Text(rect, title, 12, 2, 478, 30, 20, Align::Left)
           || !Text(rect, Category(item.Target().category), 494, 2, 148, 30, 17, Align::Right, edge)
           || !Text(rect, item.warning, 12, 34, 630, 30, 19, Align::Left, kDialogWarningColor)
           || !Text(rect, item.guidance, 12, 83, 494, 44, 18, Align::Left)
-          || !Add(rect, Action::Later, "Later", 522, 86, 120, true, item.id))
+          || !Add(rect, item.interrupted ? Action::Remove : Action::Later, item.interrupted ? "Forget" : "Later", 522,
+                  86, 120, true, item.id))
         return false;
     } else if (!ComparisonRow(rect, item))
       return false;
@@ -893,10 +895,12 @@ public:
     auto it = report_.review_items.find(notice_id_);
     return report_.can_choose && it != report_.review_items.end() && it->second.Individual() ? &it->second : nullptr;
   }
-  const review::Item* Notice() const
+  const review::Item* Notice(bool removing = false) const
   {
     const auto& items = report_.review_items;
     auto        it    = items.find(notice_id_);
+    if (removing && report_.can_review && it != items.end() && it->second.interrupted)
+      return &it->second;
     return it != items.end() && review::CanRespond(it->second, report_.can_review) ? &it->second : nullptr;
   }
   bool Remember() const

@@ -64,7 +64,7 @@ namespace
     std::optional<int64_t>       last;
     enum class Phase { Cache, Historical, Progress, Submitted };
     Phase    phase{};
-    bool     failed{}, alerted{};
+    bool     failed{}, alerted{}, deferred_keep{};
     size_t   charge{};
     uint64_t revision{};
     uint64_t setup_us{};
@@ -317,8 +317,9 @@ namespace
   {
     auto group   = item->TryCall<"get_Category", Il2CppString*()>();
     auto faction = item->TryCall<"get_FactionsID", int64_t()>();
-    return {Clean(item->LocalizedName()),
-            CategoryKey(group && group.value ? Clean(il2cpp::ToUtf8(group.value)) : "", faction ? faction.value : 0)};
+    if (!group || !group.value || !faction)
+      return {};
+    return {Clean(item->LocalizedName()), CategoryKey(Clean(il2cpp::ToUtf8(group.value)), faction.value)};
   }
 
   StoreTab CurrentTab(const State& state)
@@ -910,13 +911,21 @@ namespace
       return;
     }
     auto key = id.value;
-    if (catalog.contains(key) || !state.shop->InStore(item, state.scope.key))
+    if (catalog.contains(key))
+      return;
+    // A skipped competitor could make a replacement look unique. Only skip a known other store.
+    auto partition = state.shop->CheckStore(item, state.scope.key);
+    if (!partition)
+      work.failed = true;
+    if (!partition.value)
       return;
     auto eligible = item->TryCall<"get_IsEligibleForBulkSelection", bool>();
     if (!eligible)
       work.failed = true;
     auto& offer    = catalog[key];
     offer.label    = Describe(item);
+    if (offer.label.name.empty() || offer.label.category.empty())
+      work.failed = true;
     offer.eligible = eligible && eligible.value;
     bool relevant =
         history.contains(key) || (!offer.label.name.empty() && data.tracked_names.contains(NameKey(offer.label.name)));
@@ -1065,15 +1074,15 @@ namespace
     if (memory.missing) {
       size_t actionable = 0;
       for (const auto& [id, item] : work.result->review_items)
-        if (item.Individual() && history.contains(id) && history.at(id).Remembered(state.scope.client)
-            && !state.live.contains(id))
+        if ((item.Individual() || item.interrupted) && history.contains(id)
+            && history.at(id).Remembered(state.scope.client) && !state.live.contains(id))
           ++actionable;
       report.waiting_for_offer = memory.missing - std::min(memory.missing, actionable);
       if (report.waiting_for_offer == 1) {
         for (const auto& [id, row] : history) {
           auto it = work.result->review_items.find(id);
           if (row.Remembered(state.scope.client) && !state.live.contains(id) && !row.label.name.empty()
-              && (it == work.result->review_items.end() || !it->second.Individual())) {
+              && (it == work.result->review_items.end() || (!it->second.Individual() && !it->second.interrupted))) {
             report.waiting_name = fmt::format("{} ×{}", row.label.name, row.confirmed);
             break;
           }
@@ -1268,10 +1277,13 @@ namespace
   // Recheck each bundle before staging anything. Never replace the whole store.
   bool Recover(const State& state, const review::Draft& draft, std::string& feedback, const CaptureJob* work = nullptr)
   {
-    const auto& baseline = work ? work->sample->previous : ribbon.menu.BatchHistory();
-    if (!baseline || !state.settled || !BatchAllowed(state, *baseline) || ModSessionSuspended()
-        || !state.context->Ready() || CurrentContext(Header()) != state.context || store_prompt::Active()
-        || ReadHistory(state.scope) != baseline
+    if (!state.settled || ModSessionSuspended() || !state.context->Ready() || CurrentContext(Header()) != state.context
+        || store_prompt::Active())
+      return false;
+    // The native save can close the drawer and release its report. Own the verified disk read across it.
+    const auto baseline = ReadHistory(state.scope);
+    if (!baseline || baseline != (work ? work->sample->previous : ribbon.menu.BatchHistory())
+        || !BatchAllowed(state, *baseline)
         || ReadSnapshot(state.scope) != (work ? work->sample->snapshot : ribbon.menu.ManualCopy()))
       return false;
     const auto& reviewed = work ? work->result->review_items : ribbon.menu.ItemsToReview();
@@ -1581,13 +1593,35 @@ namespace
 
   bool OpenRemoval()
   {
-    const auto* item  = ribbon.menu.Notice();
+    const auto* item  = ribbon.menu.Notice(true);
     auto        state = Observe();
-    if (!item || !state || state != ribbon.shown || !review::Without(*item, state->live))
+    if (!item || !state || state != ribbon.shown || (!item->interrupted && !review::Without(*item, state->live)))
       return false;
     auto history = ReadHistory(state->scope);
     if (!history || !history->contains(item->id))
       return false;
+    if (item->interrupted) {
+      auto next = *history;
+      if (!review::ForgetInterrupted(next, *item, state->live))
+        return false;
+      const auto message = fmt::format("{}  ×{}  ·  Offer {}\n\nClaim Guard will stop watching for this choice.",
+                                       item->label.name, item->quantity, item->id);
+      return store_prompt::Open("Forget this choice?", message, {{"cancel", "CANCEL"}, {"forget", "FORGET"}},
+                                [before = *state, prior = std::move(*history),
+                                 next = std::move(next)](std::string_view action) -> std::string {
+                                  if (action != "forget")
+                                    return {};
+                                  try {
+                                    if (!ModSessionSuspended() && Observe() == before
+                                        && WriteHistory(before.scope, prior, next, true)) {
+                                      ribbon.first_capture = Retry::Clock::now();
+                                      return "Choice forgotten.";
+                                    }
+                                  } catch (...) {
+                                  }
+                                  return "Could not forget this choice. Check Claim Guard.";
+                                });
+    }
     const auto& row = history->at(item->id);
     if (row.removed || !row.present || row.last != item->quantity || row.label != item->label)
       return false;
@@ -1759,7 +1793,7 @@ namespace
         if (feedback)
           *feedback = "Save unverified. Check your bulk selections before retrying.";
         step  = "revoke approval";
-        guard = review::GuardApprovals(history, {item.id}, pick);
+        guard = review::GuardApprovals(history, {item.id}, pick, item.id != to);
         if (guard && !WriteHistory(state.scope, history, *guard, true))
           return false;
         step = "store save";
@@ -1816,6 +1850,7 @@ namespace
       return ribbon.menu.Checked(false, true);
     if (!state.settled)
       return ribbon.menu.Checking();
+    review::AddInterrupted(work.result->review_items, data.history, state.live);
     std::erase_if(work.result->review_items, [&](const auto& entry) {
       auto prior = data.history.find(entry.first);
       return prior != data.history.end() && review::CoversSelected(prior->second, entry.second, state.scope, Checksum);
@@ -1825,12 +1860,12 @@ namespace
                         && SavedList(data.history, state.live, state.scope.client) == ListState::Saved);
   }
 
-  bool TryAutomatic(const CaptureJob& work)
+  bool TryAutomatic(CaptureJob& work)
   {
     auto        sample = work.sample; // Native saves may rebind the header and retire the original capture.
     const auto& data   = *sample;
-    if (!work.state.selective || !data.complete || !data.previous || !observing_edits || store_prompt::Active()
-        || ModSessionSuspended() || !BatchAllowed(work.state, *data.previous))
+    if (!work.state.selective || !data.complete || !data.previous || !observing_edits || ModSessionSuspended()
+        || !BatchAllowed(work.state, *data.previous))
       return false;
     // An unchanged ID with its own Keep rule can share one verified native save.
     // Never mix substitutions or an unsettled store into that batch.
@@ -1849,8 +1884,12 @@ namespace
       return false;
     auto* owner = ribbon.canvas.Get<CanvasController>();
     auto  top   = ScreenManager::TryGetTopCanvas(0, true);
-    if (!unity::Alive(owner) || !owner->Visible() || !top || top.value != owner || ShortcutOverlayOpen(true))
+    // A cached comparison can outlive an overlay. Retry on open only if no write was attempted.
+    if (store_prompt::Active() || !unity::Alive(owner) || !owner->Visible() || !top || top.value != owner
+        || ShortcutOverlayOpen(true)) {
+      work.deferred_keep = true;
       return false;
+    }
     std::string feedback;
     if (batch.size() > 1) {
       const auto state = work.state;
@@ -1959,8 +1998,8 @@ namespace
       auto        current = Observe(true, nullptr, nullptr, &why);
       if (work->revision != ribbon.revision || current != work->state || current != ribbon.shown) {
         action = Action::Refresh;
-      } else if (!work->alerted && !ready->failed && work->sample->assembled && !work->sample->oversized
-                 && TryAutomatic(*work)) {
+      } else if ((!work->alerted || work->deferred_keep) && !ready->failed && work->sample->assembled
+                 && !work->sample->oversized && TryAutomatic(*work)) {
         ribbon.pick = {};
         MarkOffers({}, false);
         action = Action::Refresh;

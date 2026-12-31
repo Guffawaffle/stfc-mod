@@ -46,12 +46,42 @@ struct Item {
   std::string               guidance; // Informational discrepancies have no direct write path.
   bool                       changed_offer{};
   bool                       same_terms{};
+  bool                       interrupted{};
   const Label&              Target() const
   { return level ? level->target : label; }
   bool    Individual() const
   { return guidance.empty() && (replacement || (missing && recoverable && !possible_offer)); }
 };
 using Items = std::map<int64_t, Item>;
+
+// A save may have removed this choice before its history was finalized.
+// Never replay it blindly, even if an older snapshot is available.
+inline void AddInterrupted(Items& items, const History& history, const Choices& live)
+{
+  for (const auto& [id, row] : history) {
+    if (!Interrupted(id, row, live))
+      continue;
+    Item item{id, row.label, row.last};
+    item.interrupted = true;
+    item.warning     = fmt::format("Missing ×{}  ·  The last save was interrupted.", row.last);
+    item.guidance    = "Select it again in the game or forget this choice.";
+    items.insert_or_assign(id, std::move(item));
+  }
+}
+
+inline bool ForgetInterrupted(History& history, const Item& item, const Choices& live)
+{
+  auto it = history.find(item.id);
+  if (!item.interrupted || it == history.end() || !Interrupted(item.id, it->second, live)
+      || it->second.last != item.quantity || it->second.label != item.label)
+    return false;
+  auto& row = it->second;
+  row.ForgetChoice();
+  row.acknowledged.clear();
+  row.review_required = row.present = false;
+  row.change                        = Change::Removed;
+  return true;
+}
 
 inline int64_t Tile(const Item& item)
 { return item.possible_offer ? item.possible_offer : item.id; }
@@ -110,6 +140,8 @@ struct Indicators {
 
   static bool Show(int64_t id, const Item& item, bool canChoose)
   {
+    if (item.interrupted)
+      return canChoose && id > 0 && item.id == id;
     if (item.id != id || Tile(item) <= 0 || NameKey(item.Target().category).empty())
       return false;
     return item.missing ? canChoose && item.recoverable : !item.warning.empty();

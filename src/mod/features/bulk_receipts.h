@@ -96,7 +96,8 @@ inline void Start(Claim* claim)
   auto items = probe::List<"get_ClaimItems">(claim, [&](Object* item) -> Json {
     auto bundle   = item->TryCall<"get_Bundle", Bundle*()>();
     auto quantity = item->TryCall<"get_Quantity", uint32_t()>();
-    if (!bundle || !bundle.value || !quantity || !quantity.value || !manager->InStore(bundle.value, scope.key)) {
+    if (!bundle || !bundle.value || !quantity || !quantity.value
+        || !manager->CheckStore(bundle.value, scope.key).value) {
       valid = false;
       return nullptr;
     }

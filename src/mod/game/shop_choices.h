@@ -191,10 +191,12 @@ struct QuantityWidget : Widget<Bundle> {
 };
 struct Manager : MonoSingleton<Manager> {
   using Class = ::ShopSceneManager;
-  bool InStore(Bundle* item, std::string_view key)
+  il2cpp::CallResult<bool> CheckStore(Bundle* item, std::string_view key)
   {
     auto partition = TryCall<"GetExpectedSelectionPrefsKey", Il2CppString*(Bundle*)>(item);
-    return partition && partition.value && il2cpp::Equals(partition.value, key);
+    if (!partition || !partition.value)
+      return {};
+    return {true, il2cpp::Equals(partition.value, key)};
   }
   bool Supports(Bundle* item, uint32_t quantity)
   {
@@ -213,7 +215,7 @@ struct Manager : MonoSingleton<Manager> {
     if (!item)
       return {true, nullptr};
     auto match = item->TryCall<"get_BundleId", int64_t>();
-    if (!match || match.value != id || !InStore(item, key))
+    if (!match || match.value != id || !CheckStore(item, key).value)
       return {};
     return {true, item};
   }

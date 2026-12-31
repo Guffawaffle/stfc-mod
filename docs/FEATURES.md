@@ -89,7 +89,7 @@ Choose your offers in the game's bulk editor. **Confirm** saves your choices for
 You still choose when to claim.
 
 - If you already have selections, open **Claim Guard** and choose **Keep My Selections**. **Later** skips
-  setup for this store until you restart. Opening a store alone leaves your saved choices alone.
+  setup for this store until you restart. Opening a store for the first time won’t save a list for you.
 - A check means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.
 - If the game forgets a choice, open the marked offer or **Claim Guard**. **Keep Selection** adds it back
   and remembers its price. For a changed offer, compare the costs and choose **Keep at This Price** for
@@ -102,6 +102,8 @@ You still choose when to claim.
   you check two other offers separately. Unavailable choices stay saved for later.
 - For an alert on an offer already selected, **Keep** leaves it selected. **Remember my choice** hides
   that same warning. Check unexpected quantities in the game's bulk editor.
+- If a save was interrupted, Claim Guard may ask about a missing choice. To keep it, select it in the
+  game and press **Confirm**. To stop tracking it, choose **Forget** and confirm. Your other choices stay saved.
 - **Manage Backup** lets you save the game's current choices again. Resolve differences first so a missing
   offer can't be erased by mistake. **Mod Settings → Claims & Confirmations → Claim Guard** lets you clear
   saved selections or an older local backup separately. Clearing saved selections also forgets prior removals.
@@ -118,7 +120,8 @@ You still choose when to claim.
 3. Compare **Here** and **In file**. A dash means the offer is absent from that list. Filters only
    change what you see. Choose **Cancel** to leave the list alone, or **Done** if the lists match.
 4. Choose **Replace Saved List** and confirm **Replace List** to apply every change. Claim Guard backs
-   up the current nonempty list first. Repeat for the other store. Keep rules stay local to each
+   up the current nonempty list first. The saved list includes offers you already had selected.
+   Repeat for the other store. Keep rules stay local to each
    installation. Removed choices and changed quantities lose their old rules.
 
 Each export contains the account key, client version, store, time, offer IDs and quantities. Keep it private.

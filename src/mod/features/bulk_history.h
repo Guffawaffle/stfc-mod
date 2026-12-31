@@ -272,11 +272,12 @@ inline void Compare(History& rows, const Choices& live, const Choices& before, C
   }
 }
 
+inline bool Interrupted(int64_t id, const Record& row, const Choices& live)
+{ return row.review_required && !row.removed && !live.contains(id); }
+
 inline bool NeedsReview(const History& history, const Choices& live)
 {
-  return std::ranges::any_of(history, [&](const auto& pair) {
-    return pair.second.review_required && !pair.second.removed && !live.contains(pair.first);
-  });
+  return std::ranges::any_of(history, [&](const auto& pair) { return Interrupted(pair.first, pair.second, live); });
 }
 
 // The native editor can confirm while the initial load flag is false. Do not
@@ -377,7 +378,8 @@ inline ListState SavedList(const History& history, const Choices& live, std::str
         return ListState::Review;
       continue;
     }
-    if (row.review_required || (row.confirmed && (current == live.end() || current->second != row.confirmed)))
+    // History survives client updates, but a prior client's confirmation cannot be reviewed or restored here.
+    if (row.review_required || (row.Remembered(client) && (current == live.end() || current->second != row.confirmed)))
       return ListState::Review;
     if (current != live.end() && row.Remembered(client))
       ++confirmed;

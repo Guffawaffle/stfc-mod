@@ -2499,6 +2499,14 @@ static void ClaimMemory()
     ++changed.at(2);
     Check(!SaveCurrent(scope, again, missing, missing) && !SaveCurrent(scope, again, changed, changed),
           "save cannot overwrite a dropped offer or changed quantity");
+    Scope updated{scope.owner, "next-client", scope.key};
+    auto  migrated = SaveCurrent(updated, again, missing, missing);
+    Check(SavedList(again, missing, updated.client) == ListState::First && migrated
+              && SavedList(*migrated, missing, updated.client) == ListState::Saved && migrated->at(1) == again.at(1)
+              && !migrated->at(1).Remembered(updated.client)
+              && CountMemory(*migrated, missing, updated.client).missing == 0
+              && SaveCurrent(updated, again, changed, changed),
+          "a retired offer from an older client cannot block a new list or authorize a restore");
     again.at(1).ForgetChoice();
     Check(!SaveCurrent(scope, again, resolved, resolved), "save never revives a deliberate removal");
   }
@@ -2672,6 +2680,13 @@ static void ClaimMirror()
             && initial->confirmed.at(2).confirmed == 7
             && DecodeHistory(scope, EncodeHistory(scope, initial->confirmed, checksum), checksum) == initial->confirmed,
         "a first import can initialize an empty store with no previous history or approvals");
+  History passive;
+  Compare(passive, live, {}, Change::First);
+  auto overlap = mirror::Prepare(scope, live, passive, preview, checksum);
+  Check(overlap && SavedList(overlap->confirmed, source.entries, scope.client) == ListState::Saved
+            && overlap->confirmed.at(3).Remembered(scope.client)
+            && CountMemory(overlap->confirmed, {{2, 7}, {4, 2}}, scope.client).missing == 1,
+        "replacing a list protects matching offers too, even on the first visit");
   auto records = mirror::Prepare(scope, live, history, preview, checksum);
   Check(
       records && records->confirmed.at(1).removed && !records->confirmed.at(1).confirmed
@@ -2680,6 +2695,24 @@ static void ClaimMirror()
           && records->guard.at(1).review_required && records->guard.at(2).automatic.empty()
           && DecodeHistory(scope, EncodeHistory(scope, records->confirmed, checksum), checksum) == records->confirmed,
       "mirror confirms additions, changed quantities and removals together, retaining untouched choices and approvals");
+  if (records) {
+    // Simulate a restart after the store committed the removal but before local confirmation.
+    auto          interrupted = DecodeHistory(scope, EncodeHistory(scope, records->guard, checksum), checksum);
+    review::Items notices;
+    Check(interrupted.has_value(), "interrupted import retains its guard on disk");
+    if (interrupted) {
+      Compare(*interrupted, source.entries, {}, Change::First);
+      review::AddInterrupted(notices, *interrupted, source.entries);
+      Check(notices.size() == 1 && notices.contains(1) && notices.at(1).interrupted && !notices.at(1).Individual()
+                && !review::VerifiedMissing(notices.at(1)) && review::Indicators::From(notices, true).count == 1
+                && !review::ForgetInterrupted(*interrupted, notices.at(1), live)
+                && review::ForgetInterrupted(*interrupted, notices.at(1), source.entries) && interrupted->at(1).removed
+                && !interrupted->at(1).confirmed
+                && !review::ForgetInterrupted(*interrupted, notices.at(1), source.entries)
+                && !NeedsReview(*interrupted, source.entries) && interrupted->at(2).review_required,
+            "only a still-missing interrupted edit may be forgotten, and only once");
+    }
+  }
   Check(mirror::Staged(live, live, {1}, {1}) && mirror::Staged(live, {{2, 4}, {3, 1}}, {1}, {1})
             && !mirror::Staged(live, live, {1}, {}) && !mirror::Staged(live, live, {1}, {1, 3})
             && !mirror::Staged(live, {{2, 8}, {3, 1}}, {1}, {1}),
@@ -3035,6 +3068,11 @@ static void ClaimRecovery()
         Check(!review::Select(change, Automatic, scope, prior, live, live, checksum),
               "price-bound approval stops at a higher tier price");
         prior.at(10).automatic = "always";
+        auto guard             = review::GuardApprovals(prior, {10}, Automatic, change.replacement);
+        auto stored = guard ? DecodeHistory(scope, EncodeHistory(scope, *guard, checksum), checksum) : std::nullopt;
+        Check(stored && stored->at(10).automatic.empty() && stored->at(10).review_required
+                  && !review::Approved(stored->at(10), change, scope, checksum),
+              "a restart during an automatic transfer cannot reuse the old approval");
         auto follow            = review::Select(change, Automatic, scope, prior, live, live, checksum);
         Check(follow && follow->history.at(20).automatic == "always" && follow->history.at(10).removed,
               "always follows a verified adjacent tier and retires the old offer");
@@ -3146,6 +3184,23 @@ static void ClaimRecovery()
         Check(!unresolved.Individual() && !unresolved.guidance.empty()
                   && !review::Select(missing, Once, scope, manual, live, pending, checksum),
               "an unloaded label on disk cannot offer a decision that will be rejected");
+      }
+      for (bool full : {false, true}) {
+        auto              before = restart->at(20);
+        const std::string bare = "refining nx01 resources", suffix = bare + " #123";
+        before.label = {"Scrap Trade - Tier 9", full ? suffix : bare};
+        auto after   = missing;
+        after.label  = {"Scrap Trade - Tier 10", full ? bare : suffix};
+        for (auto rule : {std::string("always"), review::PriceApproval(after.terms, after.quantity, checksum)}) {
+          before.automatic = rule;
+          auto updated     = before;
+          review::ObserveLabel(updated, after.label, after.terms, scope, checksum);
+          Check(updated.automatic == rule && review::Approved(before, after, scope, checksum),
+                "advancing a level and loading or dropping the verified faction suffix preserves Keep");
+          auto bad                 = after.terms;
+          bad["requires"][0]["id"] = "456";
+          Check(!review::SameKeptLabel(before, after.label, bad, scope), "conflicting faction cannot inherit Keep");
+        }
       }
       auto observed          = *restart;
       review::ObserveLabel(observed.at(20), missing.label, missing.terms, scope, checksum);

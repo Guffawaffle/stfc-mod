@@ -110,26 +110,23 @@ inline std::optional<Records> Prepare(const Scope& scope, const Choices& live, c
     target.label = row.label;
     target.automatic.clear();
     target.acknowledged.clear();
-    target.review_required = false;
-    target.present         = row.after != 0;
     if (row.after) {
       if (!review::Quote(row.terms, row.after).is_array())
         return {};
-      target.removed = false;
-      target.last = target.confirmed = row.after;
-      target.confirmed_client        = scope.client;
-      target.change                  = Change::Confirmed;
-      expected[row.id]               = row.after;
+      expected[row.id] = row.after;
     } else {
-      target.ForgetChoice();
-      target.change = Change::Removed;
       expected.erase(row.id);
       removed.insert(row.id);
     }
   }
-  // A first import has no prior approvals to suspend. WriteHistory still verifies the unchanged empty history.
+  // Confirm the entire reviewed list, including unchanged choices on a first import.
+  // Only the verified readback may publish these records.
   if (expected != desired || removed != preview.removed
-      || (!result.guard.empty() && EncodeHistory(scope, result.guard, checksum).empty())
+      || !ConfirmEdits(result.confirmed, live, desired, desired, desired, removed, scope.client)
+      || SavedList(result.confirmed, desired, scope.client) != ListState::Saved)
+    return {};
+  // A first import has no prior approvals to suspend. WriteHistory still verifies the unchanged empty history.
+  if ((!result.guard.empty() && EncodeHistory(scope, result.guard, checksum).empty())
       || EncodeHistory(scope, result.confirmed, checksum).empty())
     return {};
   return result;

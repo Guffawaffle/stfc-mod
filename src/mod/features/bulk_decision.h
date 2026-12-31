@@ -93,23 +93,27 @@ inline std::optional<History> BatchHistory(const Scope& scope, const History& hi
 
 // A pending store can show the same ID before and after the faction
 // suffix loads. Require a matching standing rule in either direction.
-inline bool SameRefineryLabel(const Record& row, const Label& current, const Json& terms, const Scope& scope)
+inline bool SameRefineryCategory(const Record& row, const Label& current, const Json& terms, const Scope& scope)
 {
   if (scope.key != Refinery || !row.Remembered(scope.client) || row.review_required || row.last != row.confirmed
-      || row.label.name.empty() || row.label.name != current.name || !terms.contains("requires"))
+      || row.label.name.empty() || !terms.contains("requires"))
     return false;
   const auto& rules = terms.at("requires");
   return RefinerySuffix(row.label.category, current.category, rules)
          || RefinerySuffix(current.category, row.label.category, rules);
 }
 
+inline bool SameRefineryLabel(const Record& row, const Label& current, const Json& terms, const Scope& scope)
+{ return row.label.name == current.name && SameRefineryCategory(row, current, terms, scope); }
+
 // For the same bundle ID a level suffix can also advance in place.
 // A different family, category, progress scale or unrecognized rename still stops recovery.
 inline bool SameKeptLabel(const Record& row, const Label& next, const Json& terms, const Scope& scope)
 {
-  if (SameRefineryLabel(row, next, terms, scope))
+  const bool sameSuffix = SameRefineryCategory(row, next, terms, scope);
+  if (sameSuffix && row.label.name == next.name)
     return true;
-  if (!KeepRule(row.automatic) || row.label.category.empty() || row.label.category != next.category)
+  if (!KeepRule(row.automatic) || row.label.category.empty() || (row.label.category != next.category && !sameSuffix))
     return false;
   auto old = ParseLevel(row.label.name), now = ParseLevel(next.name);
   return !old.name.empty() && old.name == now.name && now.research_max == old.research_max && now.value > old.value;
@@ -167,10 +171,12 @@ inline bool Approved(const Record& row, const Item& item, const Scope& scope, au
 
 // Retire an existing grant before changing native preferences. If the write
 // is interrupted, the next session must ask again even for a matching offer.
-inline std::optional<History> GuardApprovals(const History& history, const Ids& ids, Pick pick)
+inline std::optional<History> GuardApprovals(const History& history, const Ids& ids, Pick pick,
+                                             bool replacement = false)
 {
   std::optional<History> guard;
-  if (pick == Pick::Automatic)
+  // Even an automatic transfer must retire the old ID before the new ID can be committed.
+  if (pick == Pick::Automatic && !replacement)
     return guard;
   for (auto id : ids) {
     auto it = history.find(id);
