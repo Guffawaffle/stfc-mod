@@ -330,7 +330,7 @@ class Menu : public DropdownMenu
     }
     auto&       imported  = report_.incoming;
     const bool  different = imported && !imported->rows.empty();
-    std::string title = "Imported list", detail = "Choose Import to compare a list from another installation.";
+    std::string title = "Imported list", detail = "Your selections stay the same unless you choose “Replace list”.";
     if (imported) {
       auto n = imported->source.entries.size();
       title += fmt::format("   ·   {:%b %d, %Y  %H:%M}", ClaimTime(imported->source.saved));
@@ -365,10 +365,11 @@ class Menu : public DropdownMenu
         || !Add(panel, Action::Import, "Import", 10, 196, 103, report_.batch_history.has_value())
         || !Add(panel, Action::Export, "Export", 120, 196, 103, report_.can_copy))
       return false;
-    const auto hint = !report_.error.empty()   ? report_.error
-                      : !message_.empty()      ? message_
-                      : !report_.batch_history ? report_.status
-                                               : "Import only compares. Export saves a file.";
+    constexpr auto help = "Import a list to see what would change.\nExport a copy of your current list.";
+    const auto     hint = !report_.error.empty()   ? report_.error
+                          : !message_.empty()      ? message_
+                          : !report_.batch_history ? report_.status
+                                                   : help;
     if (!Text(panel, hint, 233, 187, 431, 54, 16, Align::Left,
               report_.error.empty() ? kDialogTextColor : kDialogWarningColor, true))
       return false;
