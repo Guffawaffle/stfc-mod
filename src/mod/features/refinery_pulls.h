@@ -42,7 +42,7 @@ inline std::optional<int32_t> Tier(uint32_t quantity, int32_t length, auto read_
 }
 
 // Match the selected tier before using the game's current cost and owned amounts.
-// Never turn an unknown price, a different resource or a failed read into "0 pulls".
+// Never turn an unknown price, a different resource or a failed read into "0 PULLS".
 inline std::optional<int64_t> Count(Price listed, Balance cost, Balance owned)
 {
   if (listed.resource <= 0 || listed.resource != cost.resource || cost.resource != owned.resource || cost.amount <= 0
@@ -52,7 +52,7 @@ inline std::optional<int64_t> Count(Price listed, Balance cost, Balance owned)
 }
 
 inline std::string Label(int64_t count)
-{ return std::to_string(count) + (count == 1 ? " pull" : " pulls"); }
+{ return std::to_string(count) + (count == 1 ? " PULL" : " PULLS"); }
 
 // A saved set includes all the selected tiers that draw on one resource in
 // the current tab. Only the game's first batch contributes to this click.

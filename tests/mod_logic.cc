@@ -2230,17 +2230,17 @@ static void RefineryPulls()
   Check(!Count({gas, 450000}, {gas, 180000}, {gas, 8000000})
             && !Count({gas, 1}, {gas, 1}, {gas + 1, 1}) && !Count({gas, 1}, {gas + 1, 1}, {gas + 1, 1}),
         "an outdated tier or an unrelated inventory cannot fund a card");
-  Check(Label(0) == "0 pulls" && Label(1) == "1 pull" && Label(44) == "44 pulls", "plain text pull counts");
+  Check(Label(0) == "0 PULLS" && Label(1) == "1 PULL" && Label(44) == "44 PULLS", "pull counts match chest casing");
   Check(Amount(0) == "0" && Amount(2900) == "2.9K" && Amount(14750000) == "14.75M"
             && Amount(6600000000000LL) == "6.6T" && Amount(179999) == "179999"
             && Amount(INT64_MAX) == "9223372036854775807",
         "shorten costs without rounding a shortfall into a funded pull");
   Strip strip;
-  Check(strip.Update("2 CHESTS", 84) == "2 CHESTS  |  84 pulls"
-            && strip.Update("2 CHESTS  |  84 pulls", 1) == "2 CHESTS  |  1 pull"
-            && strip.Update("2 CHESTS  |  1 pull", {}) == "2 CHESTS",
+  Check(strip.Update("2 CHESTS", 84) == "2 CHESTS  |  84 PULLS"
+            && strip.Update("2 CHESTS  |  84 PULLS", 1) == "2 CHESTS  |  1 PULL"
+            && strip.Update("2 CHESTS  |  1 PULL", {}) == "2 CHESTS",
         "refresh replaces our suffix and release restores the quantity");
-  Check(strip.Update("3 TRUHEN", 0) == "3 TRUHEN  |  0 pulls" && strip.Update("5 TRUHEN", {}) == "5 TRUHEN"
+  Check(strip.Update("3 TRUHEN", 0) == "3 TRUHEN  |  0 PULLS" && strip.Update("5 TRUHEN", {}) == "5 TRUHEN"
             && strip.Update("", 4).empty(),
         "recycled and empty localizations take priority");
 
