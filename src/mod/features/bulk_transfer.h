@@ -65,38 +65,4 @@ inline bool WriteNew(const fs::path& path, std::string_view bytes)
   const bool wrote = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
   return std::fclose(file) == 0 && wrote && ReadBytes(path, MaxBytes) == bytes;
 }
-
-// Import changes only the comparison copy. Protect the previous copy before replacing it.
-inline bool Stage(const fs::path& path, const Scope& scope, const Snapshot& source, int64_t now, auto checksum,
-                  auto replace)
-{
-  auto bytes = Encode(scope, source, checksum);
-  if (source.saved > now || bytes.empty() || bytes.size() > MaxBytes)
-    return false;
-  std::error_code ec;
-  fs::create_directories(path.parent_path(), ec);
-  if (ec)
-    return false;
-  const bool exists = fs::exists(path, ec);
-  if (ec)
-    return false;
-  auto before = ReadBytes(path, MaxBytes);
-  if (exists) {
-    if (!before)
-      return false;
-    if (*before == bytes)
-      return true;
-    if (!before->empty()) {
-      auto folder = path.parent_path().parent_path() / "previous-import" / std::to_string(now);
-      fs::create_directories(folder, ec);
-      if (ec || !WriteNew(folder / path.filename(), *before))
-        return false;
-    }
-  }
-  auto unchanged = [&] {
-    std::error_code error;
-    return exists ? ReadBytes(path, MaxBytes) == before : !fs::exists(path, error) && !error;
-  };
-  return replace(path, bytes, unchanged) && ReadList(scope, path, now, checksum) == source;
-}
 } // namespace bulk_copy::transfer

@@ -2548,15 +2548,7 @@ static void ClaimMirror()
     Check(false, "create isolated transfer folder");
     return;
   }
-  const auto file = temp / "store.snapshot", incoming = temp / "incoming" / "store.snapshot";
-  auto       write = [](const auto& path, const auto& text, auto unchanged) {
-    if (!unchanged())
-      return false;
-    std::ofstream stream(path, std::ios::binary);
-    stream << text;
-    stream.close();
-    return bool(stream);
-  };
+  const auto file = temp / "store.snapshot";
   Check(transfer::WriteNew(file, bytes) && !transfer::WriteNew(file, "overwrite")
             && transfer::ReadList(scope, file, 1234, checksum) == source
             && !transfer::ReadList(scope, file, 1233, checksum)
@@ -2589,20 +2581,17 @@ static void ClaimMirror()
             && transfer::ReadList(right, undo, 1235, checksum, portable.owner) == second
             && !transfer::ReadList(left, undo, 1235, checksum, portable.owner),
         "picker accepts the local undo copy and a concurrent writer cannot replace it");
-  Check(!transfer::Stage(incoming, scope, source, 1233, checksum, write) && !fs::exists(incoming)
-            && transfer::Stage(incoming, scope, source, 1234, checksum, write)
-            && transfer::Stage(incoming, scope, second, 1235, checksum, write)
-            && transfer::ReadList(scope, incoming, 1235, checksum) == second
-            && transfer::ReadList(scope, temp / "previous-import/1235/store.snapshot", 1235, checksum) == source
-            && transfer::Stage(incoming, scope, second, 1235, checksum, write)
-            && !transfer::Stage(incoming, scope, source, 1235, checksum, write)
-            && transfer::ReadList(scope, incoming, 1235, checksum) == second,
-        "staging preserves the previous import, is idempotent and fails closed if the backup path is taken");
-  const auto empty = temp / "incoming" / "empty.snapshot";
-  std::ofstream(empty, std::ios::binary).close();
-  Check(transfer::Stage(empty, scope, source, 1235, checksum, write)
-            && transfer::ReadList(scope, empty, 1235, checksum) == source,
-        "a zero-byte comparison left by a failed write does not block a valid import");
+  auto chosen = transfer::ReadList(scope, file, 1234, checksum);
+  Check(chosen.has_value(), "the picker can read the list without creating an incoming copy");
+  if (chosen) {
+    auto displayed = mirror::Compare(live, std::move(*chosen));
+    auto confirmed = displayed;
+    displayed      = {};
+    Check(fs::remove(file) && transfer::WriteNew(file, Encode(scope, second, checksum)) && confirmed.source == source
+              && confirmed.rows.size() == 3 && transfer::ReadList(scope, file, 1235, checksum) == second
+              && !fs::exists(temp / "incoming"),
+          "a confirmation owns the reviewed choices even if the drawer closes and the file is replaced");
+  }
   fs::remove_all(temp);
   auto preview = mirror::Compare(live, source);
   Check(preview.rows.size() == 3 && preview.rows.front().id == 1 && preview.removed == Ids{1} && preview.changed == 1

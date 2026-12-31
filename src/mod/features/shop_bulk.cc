@@ -75,7 +75,17 @@ namespace
     bool                                 exporting{};
     std::string                          name;
   };
+  // Measures the observed toggle through UI construction. The GPU presents the frame later.
+  struct OpenTiming {
+    Retry::Clock::time_point start;
+    const char*              capture{"waiting"};
+    int64_t                  first_draw_us{-1}, preview_us{-1};
+    bool                     waited_for_save{};
+    int64_t                  Elapsed(Retry::Clock::time_point now) const
+    { return std::chrono::duration_cast<std::chrono::microseconds>(now - start).count(); }
+  };
   struct Ribbon {
+    std::optional<OpenTiming>               opening;
     FileTransfer                            transfer;
     std::unique_ptr<CaptureJob>             capture;
     uint64_t                                revision{};
@@ -117,12 +127,6 @@ namespace
 
   fs::path HistoryPath(const Scope& scope)
   { return Path(scope).replace_extension(".history"); }
-
-  fs::path IncomingPath(const Scope& scope)
-  { return Path(scope).parent_path() / "incoming" / Path(scope).filename(); }
-
-  std::optional<Snapshot> ReadIncoming(const Scope& scope)
-  { return transfer::ReadList(scope, IncomingPath(scope), std::time(nullptr), Checksum); }
 
   std::optional<History> ReadHistoryFile(const Scope& scope, const fs::path& path)
   {
@@ -1075,8 +1079,7 @@ namespace
 
   using SelectionRoots = std::map<int64_t, il2cpp::GcHandle>;
   std::string SaveSelections(const State& state, const History& history, const std::optional<History>& guard,
-                             const Choices& expected, const SelectionRoots& items, const Ids& removals,
-                             const Snapshot* source = nullptr)
+                             const Choices& expected, const SelectionRoots& items, const Ids& removals)
   {
     auto* context   = state.context;
     auto* container = context->Get<"BulkSelectionContainer", Container*>();
@@ -1111,7 +1114,6 @@ namespace
       staged      = before && before->scope == state.scope && before->context == context && before->shop == state.shop
                     && before->section == state.section && mirror::Staged(state.live, before->live, removals, removed)
                     && before->persisted == state.persisted && ReadHistory(state.scope) == history
-                    && (!source || ReadIncoming(state.scope) == *source)
                     && (!guard || WriteHistory(state.scope, history, *guard, true));
     } catch (...) {
     }
@@ -1141,7 +1143,7 @@ namespace
     return {};
   }
 
-  // The overview only counts differences. Check every affected offer before showing and applying the comparison.
+  // Check every affected offer before showing the comparison and again before applying it.
   bool CheckMirror(const State& state, mirror::Preview& preview, SelectionRoots* roots)
   {
     for (auto& row : preview.rows) {
@@ -1166,21 +1168,6 @@ namespace
     return true;
   }
 
-  void PreviewIncoming(const State& state)
-  {
-    auto source = ReadIncoming(state.scope);
-    if (!source || !ribbon.menu.Incoming() || *source != ribbon.menu.Incoming()->source) {
-      ribbon.menu.Error("Imported list changed. Refresh to compare again.");
-      return;
-    }
-    auto preview = mirror::Compare(state.live, std::move(*source));
-    if (!CheckMirror(state, preview, nullptr) || Observe() != state) {
-      ribbon.menu.Error("Offer or quantity unavailable. Check the store.");
-      return;
-    }
-    ribbon.menu.PreviewMirror(std::move(preview));
-  }
-
   bool BackUpMirror(const State& state)
   {
     if (state.live.empty())
@@ -1203,7 +1190,7 @@ namespace
     if (!records || !BackUpMirror(state))
       return "Could not prepare the changes or verify a backup. Nothing was applied.";
     const auto& desired = preview.source.entries;
-    auto error = SaveSelections(state, history, records->guard, desired, items, preview.removed, &preview.source);
+    auto        error    = SaveSelections(state, history, records->guard, desired, items, preview.removed);
     ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
     if (!error.empty())
       return error;
@@ -1215,7 +1202,7 @@ namespace
 
   bool ConfirmMirror(const State& state, const History& history, const mirror::Preview& preview)
   {
-    if (preview.rows.empty() || ReadIncoming(state.scope) != preview.source)
+    if (preview.rows.empty())
       return false;
     const auto here = state.live.size(), incoming = preview.source.entries.size();
     auto       title = here == incoming ? "Replace your selections?"
@@ -1234,9 +1221,8 @@ namespace
           try {
             auto now = Observe();
             if (!now || *now != state || ModSessionSuspended() || CurrentTab(*now) != tab
-                || !BatchAllowed(state, history) || ReadHistory(state.scope) != history
-                || ReadIncoming(state.scope) != preview.source)
-              return "The store or copy changed. Nothing was applied. Preview it again.";
+                || !BatchAllowed(state, history) || ReadHistory(state.scope) != history)
+              return "Selections changed. Nothing was applied. Import the file again.";
             return ApplyMirror(*now, history, preview);
           } catch (...) {
             return "Could not verify the new list. Check the store before retrying.";
@@ -1458,23 +1444,37 @@ namespace
       }
       if (!copy)
         return fail("Check the file, account, store and game version.");
-      if (!transfer::Stage(IncomingPath(state->scope), state->scope, *copy, std::time(nullptr), Checksum,
-                           [](const auto& file, const auto& bytes, auto unchanged) {
-                             std::string error;
-                             return data_sync::ReplaceFileContents(file, bytes, error, unchanged);
-                           }))
-        return fail("Could not save the comparison copy. Refresh and retry.");
-      menu.Imported(mirror::Compare(state->live, std::move(*copy)));
+      // The picker result belongs to this drawer. Confirmation captures the exact preview by value.
+      const auto& history = menu.BatchHistory();
+      if (!history || !BatchAllowed(*state, *history) || ReadHistory(state->scope) != history)
+        return fail("Selections changed. Refresh before importing again.");
+      auto preview = mirror::Compare(state->live, std::move(*copy));
+      if (!CheckMirror(*state, preview, nullptr) || Observe() != state)
+        return fail("Offer or quantity unavailable. Check the store.");
       menu.FileStatus({});
-      // Go through the same store, history and offer checks as reopening a saved comparison.
-      return Action::Compare;
+      menu.PreviewMirror(std::move(preview));
+      return Action::TabChanged;
     } catch (...) {
       return fail("File unavailable. Check permissions and retry.");
     }
   }
 
+  void FinishOpening(const char* result, int64_t result_us = -1, int64_t draw_us = -1)
+  {
+    if (!ribbon.opening)
+      return;
+    auto timing = *ribbon.opening;
+    ribbon.opening.reset();
+    spdlog::info("[BulkSelections] {} open result={} capture={} waited_for_save={} first_draw_us={} "
+                 "preview_us={} result_seen_us={} draw_us={} total_us={}",
+                 shop_choices::Refinery(ribbon.section) ? "Refinery" : "Factions", result, timing.capture,
+                 timing.waited_for_save, timing.first_draw_us, timing.preview_us, result_us, draw_us,
+                 timing.Elapsed(Retry::Clock::now()));
+  }
+
   void Close()
   {
+    FinishOpening("closed");
     ribbon.transfer = {};
     if (ribbon.menu.Open())
       drawer_input.closed = unity::Time::frameCount();
@@ -1492,6 +1492,7 @@ namespace
 
   void Release()
   {
+    FinishOpening("unbound");
     ribbon.indicators.Clear();
     ribbon.menu.Clear();
     ribbon = {};
@@ -1505,6 +1506,8 @@ namespace
     auto&       retry     = ribbon.retry;
     const bool  recovered = !retry.reason.empty() && why.empty();
     const bool  changed   = retry.Schedule(now, why);
+    if (ribbon.opening && why == kSavedSelectionWait)
+      ribbon.opening->waited_for_save = true;
     if (changed || (!automatic && !why.empty()))
       spdlog::info("[BulkSelections] {} {} reason={}", shop_choices::Refinery(ribbon.section) ? "Refinery" : "Factions",
                    state ? "preview" : "waiting", why);
@@ -1521,9 +1524,12 @@ namespace
     }
     auto tab = CurrentTab(*state);
     ribbon.first_capture.reset();
-    bool reuse = opening && ribbon.capture && ribbon.capture->state == *state
-                 && ribbon.capture->revision == ribbon.revision
-                 && (!ribbon.capture->result->ready.load(std::memory_order_acquire) || !ribbon.capture->result->failed);
+    const bool matching =
+        opening && ribbon.capture && ribbon.capture->state == *state && ribbon.capture->revision == ribbon.revision;
+    const bool ready = matching && ribbon.capture->result->ready.load(std::memory_order_acquire);
+    const bool reuse = matching && (!ready || !ribbon.capture->result->failed);
+    if (ribbon.opening)
+      ribbon.opening->capture = !reuse ? "new" : ready ? "cached" : "in_flight";
     if (!reuse)
       BeginCapture(*state, now);
     ribbon.shown = std::move(state);
@@ -1935,6 +1941,10 @@ namespace
     }
 
     auto action = ribbon.menu.Open() ? ribbon.menu.Read() : Action::Open;
+    if (action == Action::Open)
+      ribbon.opening.emplace(OpenTiming{Retry::Clock::now()});
+    else if (action == Action::Refresh)
+      FinishOpening("refreshed");
     if (action == Action::Close || store_prompt::Active() || ModSessionSuspended())
       return Close();
     if (!unity::Alive(owner) || !owner->Visible() || Hub::CurrentSection() != ribbon.section) {
@@ -1954,6 +1964,7 @@ namespace
       if (ribbon.menu.SelectTab(CurrentTab(*ribbon.shown)) && action == Action::None)
         action = Action::TabChanged;
     }
+    const char* result = nullptr;
     if (ribbon.shown && ribbon.capture && ribbon.capture->result->ready.load(std::memory_order_acquire)) {
       auto        work  = std::move(ribbon.capture);
       auto&       ready = work->result;
@@ -1978,11 +1989,6 @@ namespace
         if (!unavailable && current->settled && report.can_review) {
           report.overview = true;
           report.selected = current->live.size();
-          std::error_code ec;
-          if (auto source = ReadIncoming(current->scope))
-            report.incoming = mirror::Compare(current->live, std::move(*source));
-          else
-            report.invalid_import = fs::exists(IncomingPath(current->scope), ec) || ec;
         }
         if (!why.empty())
           report.status = ReviewWait(why);
@@ -1994,6 +2000,7 @@ namespace
           spdlog::info("[BulkSelections] {} individual={} pending={} actionable={}", current->scope.key,
                        report.can_choose, !current->settled,
                        std::ranges::count_if(ready->review_items, [](const auto& p) { return p.second.Individual(); }));
+        result = unavailable ? "unavailable" : report.overview ? "ready" : "preview";
         ribbon.menu.Set(std::move(report));
         if (!unavailable)
           ribbon.menu.SetFindings(std::move(ready->review_items), ribbon.pick.saved, ribbon.pick.offer);
@@ -2015,6 +2022,7 @@ namespace
       return Close();
     }
     if (automatic || action == Action::Open || action == Action::Refresh) {
+      result = nullptr;
       if (!automatic)
         spdlog::info("[BulkSelections] {} Claim Guard", action == Action::Open ? "Opening" : "Refreshing");
       try {
@@ -2032,15 +2040,13 @@ namespace
     } else if (action == Action::KeepList) {
       ribbon.menu.Saved("List unchanged");
       return Close();
-    } else if (action == Action::Compare || action == Action::ReviewChanges) {
+    } else if (action == Action::ReviewChanges) {
       const auto& history = ribbon.menu.BatchHistory();
       const auto& preview = ribbon.menu.Mirror();
       auto        state   = Observe();
       if (!state || state != ribbon.shown || !history || ReadHistory(state->scope) != history
           || !BatchAllowed(*state, *history))
         ribbon.menu.Error("Selections changed. Reopen Claim Guard.");
-      else if (action == Action::Compare)
-        PreviewIncoming(*state);
       else if (preview && ConfirmMirror(*state, *history, *preview))
         return Close();
       else
@@ -2096,10 +2102,21 @@ namespace
       else
         ribbon.menu.Error("Cannot open confirmation. Close other dialogs and try again.");
     }
-    auto* host = owner->transform();
+    const auto draw = ribbon.opening ? Retry::Clock::now() : Retry::Clock::time_point{};
+    auto*      host = owner->transform();
     if (!host || !ribbon.menu.Draw(host->As<unity::RectTransform>(), action)) {
+      FinishOpening("draw_failed");
       spdlog::warn("[BulkSelections] Could not draw list on store canvas");
       Close();
+    } else if (auto& timing = ribbon.opening) {
+      const auto end = Retry::Clock::now();
+      if (timing->first_draw_us < 0)
+        timing->first_draw_us = timing->Elapsed(end);
+      if (result && ribbon.retry.reason == kSavedSelectionWait) {
+        if (timing->preview_us < 0)
+          timing->preview_us = timing->Elapsed(end);
+      } else if (result)
+        FinishOpening(result, timing->Elapsed(now), timing->Elapsed(end) - timing->Elapsed(draw));
     }
   }
 

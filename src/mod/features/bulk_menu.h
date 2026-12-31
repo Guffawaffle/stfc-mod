@@ -36,9 +36,8 @@ struct Report {
   std::string                    error;
   bool                           can_choose{};
   std::optional<History>         batch_history;
-  bool                           overview{}, invalid_import{};
+  bool                           overview{};
   size_t                         selected{};
-  std::optional<mirror::Preview> incoming;
 };
 
 enum class Action {
@@ -52,7 +51,6 @@ enum class Action {
   Home,
   Alerts,
   ReviewMissing,
-  Compare,
   KeepList,
   ReviewChanges,
   FilterAll,
@@ -315,8 +313,9 @@ class Menu : public DropdownMenu
 
   bool DrawHome(unity::RectTransform* parent, const Layout& layout)
   {
-    // Fit even the one-card layout. Imported differences never participate in local alert counts.
-    auto* panel = Prepare(parent, layout.left, 244);
+    const auto  alerts = report_.review_items.size();
+    const float footer = busy_ ? 64.f : alerts ? 112.f : 86.f;
+    auto*       panel  = Prepare(parent, layout.left, footer + 60);
     if (!panel
         || !Text(panel, fmt::format("{}   ·   {} selected here", report_.title, report_.selected), 12, 4, 302, 36, 18,
                  Align::Left)
@@ -325,53 +324,34 @@ class Menu : public DropdownMenu
         || !Add(panel, Action::Close, "Close", 568, 5, 96))
       return false;
     if (busy_) {
-      if (!Text(panel, message_, 12, 64, 650, 58, 19, Align::Center, edge))
+      if (!Text(panel, message_, 12, 50, 650, 58, 19, Align::Center, edge))
         return false;
       return ShowBody();
     }
-    auto&       imported  = report_.incoming;
-    const bool  different = imported && !imported->rows.empty();
-    std::string title = "Imported list", detail = "Your selections stay the same unless you choose “Replace list”.";
-    if (imported) {
-      auto n = imported->source.entries.size();
-      title += fmt::format("   ·   {:%b %d, %Y  %H:%M}", ClaimTime(imported->source.saved));
-      detail = different && imported->removed.size() == imported->rows.size()
-                   ? fmt::format("{} in file, all selected   ·   {} extra here", n, imported->removed.size())
-                   : DescribeImport(*imported).headline;
-      if (different && !report_.batch_history)
-        detail = "Comparison unavailable. Check local alerts first.";
-    } else if (report_.invalid_import)
-      detail = "Cannot read this list. Import a file for this account and game version.";
-    const auto alerts = report_.review_items.size();
     const auto missing =
         report_.batch_history
             ? std::ranges::count_if(report_.review_items,
                                     [](const auto& item) { return review::VerifiedMissing(item.second); })
             : 0;
-    auto local   = alerts ? fmt::format("Local alerts   ·   {}", alerts) : "Local alerts";
-    auto summary = missing  ? fmt::format("{} verified missing   ·   {} other alerts", missing, alerts - missing)
-                   : alerts ? std::string("Check changes to your saved choices.")
-                            : report_.status;
-    if (!Text(panel, title, 12, 48, 495, 30, 19, Align::Left, edge)
-        || !Text(panel, detail, 12, 79, different ? 488 : 650, 29, 17, Align::Left)
-        || (different && !Add(panel, Action::Compare, "Compare", 514, 59, 150, report_.batch_history.has_value()))
-        || !Text(panel, local, 12, 119, 308, 30, 19, Align::Left, edge)
-        || !Text(panel, summary, 12, 150,
-                 missing  ? 306
-                 : alerts ? 485
-                          : 650,
-                 30, 17, Align::Left)
-        || (alerts && !Add(panel, Action::Alerts, "Review alerts", 514, 131, 150))
-        || (missing && !Add(panel, Action::ReviewMissing, fmt::format("Review {} missing", missing), 326, 131, 182))
-        || !Add(panel, Action::Import, "Import", 10, 196, 103, report_.batch_history.has_value())
-        || !Add(panel, Action::Export, "Export", 120, 196, 103, report_.can_copy))
+    if (alerts) {
+      auto summary = missing ? fmt::format("{} verified missing   ·   {} other alerts", missing, alerts - missing)
+                             : std::string("Check changes to your saved choices.");
+      if (!Text(panel, fmt::format("Local alerts   ·   {}", alerts), 12, 47, 308, 30, 19, Align::Left, edge)
+          || !Text(panel, summary, 12, 78, missing ? 306 : 485, 30, 17, Align::Left)
+          || !Add(panel, Action::Alerts, "Review alerts", 514, 59, 150)
+          || (missing && !Add(panel, Action::ReviewMissing, fmt::format("Review {} missing", missing), 326, 59, 182)))
+        return false;
+    } else if (!Text(panel, report_.status, 12, 46, 650, 36, 18, Align::Left))
+      return false;
+    if (!Add(panel, Action::Import, "Import", 10, footer + 9, 103, report_.batch_history.has_value())
+        || !Add(panel, Action::Export, "Export", 120, footer + 9, 103, report_.can_copy))
       return false;
     constexpr auto help = "Import a list to see what would change.\nExport a copy of your current list.";
-    const auto     hint = !report_.error.empty()   ? report_.error
-                          : !message_.empty()      ? message_
-                          : !report_.batch_history ? report_.status
-                                                   : help;
-    if (!Text(panel, hint, 233, 187, 431, 54, 16, Align::Left,
+    const auto     hint = !report_.error.empty()             ? report_.error
+                          : !message_.empty()                ? message_
+                          : !report_.batch_history && alerts ? report_.status
+                                                             : help;
+    if (!Text(panel, hint, 233, footer, 431, 54, 16, Align::Left,
               report_.error.empty() ? kDialogTextColor : kDialogWarningColor, true))
       return false;
     return ShowBody();
@@ -728,13 +708,6 @@ public:
   { return busy_ || !draft_.empty() || mirror_.has_value(); }
   const std::optional<mirror::Preview>& Mirror() const
   { return mirror_; }
-  const auto& Incoming() const
-  { return report_.incoming; }
-  void Imported(mirror::Preview value)
-  {
-    report_.incoming       = std::move(value);
-    report_.invalid_import = false;
-  }
   void FileStatus(std::string text, bool busy = false)
   {
     busy_ = busy;

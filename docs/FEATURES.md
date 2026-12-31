@@ -93,8 +93,6 @@ Recovery changes selections only. You still decide when to claim.
   on this installation. **Review alerts** opens individual offers. **Review 48 missing**, for example, queues
   those 48 choices for review. A marker on an offer opens just that choice. If selections are reloading,
   the buttons return automatically.
-- **Imported list** compares your current selection with a file from another installation. It can show
-  differences even when there are no local alerts.
 - Queue missing choices across pages. **Select ×2** adds two to your list. **Always Select ×2** also puts them
   back if the game drops that choice under the approved terms. **Leave off** stops tracking that choice until
   you select it again in the game. Press a queued choice again to undo it.
@@ -122,10 +120,10 @@ Recovery changes selections only. You still decide when to claim.
    Choose a folder that both installations can access, or copy the dated `.snapshot` file to the other device.
 2. Open **Claim Guard** in the same store on the other installation. Choose **Import** and select that file.
    Both games must use the same in-game account and client version. Profile names and folders can differ.
-   Import saves a comparison copy. Your selections stay the same unless you choose **Replace list**.
+   Your selections stay the same unless you choose **Replace list**.
 3. The comparison opens automatically. If everything matches, choose **Done**. If all 110 choices in a file
-   are selected and you have two more here, choose **Keep my 112** to keep both extras. You can reopen
-   the comparison later under **Imported list → Compare** while differences remain.
+   are selected and you have two more here, choose **Keep my 112** to keep both extras.
+   Closing the comparison dismisses it. Choose **Import** again to compare another time.
 4. To use the file exactly, review the differences under **Here** and **In file**. A dash means the offer
    is absent from that list. Choose **Review 2 removals** in the example above, or **Review all** for mixed
    changes. Filters only change what you see. Check the store, date and totals before choosing **Replace list**.
@@ -135,7 +133,7 @@ Recovery changes selections only. You still decide when to claim.
    A local **Always Select** rule can still restore a missing offer later.
 
 Each export contains the account key, client version, store, time, offer IDs and quantities. Keep it private.
-The mod keeps the comparison copy in `bulk-copies/incoming` and saves older imports in `bulk-copies/previous-import`.
+The comparison uses the selections from the moment you opened the file. It ends when you leave Claim Guard.
 To undo a replacement, import the dated backup from `bulk-copies/before-mirror` in the same profile and review it the same way.
 If an offer or quantity becomes unavailable, the replacement stops so you can check again later.
 
