@@ -349,37 +349,51 @@ namespace
       const float available = parent->rect().width;
       // The Refinery header is at the top. The faction footer is at the
       // bottom, so use the free space to the right of its centered button.
-      const float width = std::min(548.f, faction ? available * .5f - 184.f : available - 32.f);
+      const float width = std::min(704.f, faction ? available * .5f - 184.f : available - 32.f);
       if (!(width >= 330.f))
         return false;
-      header_               = il2cpp::GcHandle::Weak(header);
-      font_                 = il2cpp::GcHandle::Strong(label->font());
-      constexpr float h     = 40;
-      auto*           rect  = Part(parent, root_, "CommunityMod_SharedCost", 0, 0, width, h, {.045f, .13f, .18f, .97f});
-      auto*           owner = root_.Get<unity::GameObject>();
-      auto*           layout = rect ? owner->AddComponent<unity::LayoutElement>() : nullptr;
+      header_            = il2cpp::GcHandle::Weak(header);
+      font_              = il2cpp::GcHandle::Strong(label->font());
+      const float h      = faction ? 46.f : 50.f;
+      auto*       rect   = Part(parent, root_, "CommunityMod_SharedCost", 0, 0, width, h, edge);
+      auto*       owner  = root_.Get<unity::GameObject>();
+      auto*       layout = rect ? owner->AddComponent<unity::LayoutElement>() : nullptr;
       if (!layout || !layout->ExcludeFromLayout() || !header_ || !font_)
         return false;
       if (faction)
-        rect->Place({1, 0}, {1, 0}, {1, 0}, {width, h}, {-12, 9});
+        rect->Place({1, 0}, {1, 0}, {1, 0}, {width, h}, {-12, 6});
       else
         rect->Place({1, 0}, {1, 0}, {1, 1}, {width, h}, {-20, -5});
-      auto&       material = groups.begin()->second;
-      auto        suffix   = groups.size() > 1 ? "+" + std::to_string(groups.size() - 1) + "  >" : ">";
-      const float tail     = groups.size() > 1 ? 64.f : 30.f;
-      const float cost     = width >= 460 ? 252.f : 197.f;
-      const float size     = width >= 460 ? 20.f : 16.f;
-      const bool  icon     = width >= 480;
-      if (icon)
-        bulk_copy::Menu::Icon(rect, groups.begin()->first, 6);
-      const float left = icon ? 48.f : 12.f;
-      if (!Text(rect, material.name, left, 0, width - cost - tail - left - 4, h, size, Align::Left)
-          || !Text(rect, Summary(material), width - cost - tail, 0, cost, h, size, Align::Center)
-          || !Text(rect, suffix, width - tail, 0, tail, h, size, Align::Center, edge))
+      // One toggle owns the entire row. Keep the details label separate
+      // from the native claim button, including on narrow faction footers.
+      const auto& [id, material] = *Featured(groups);
+      const bool       compact   = width < 634.f;
+      const float      tail      = compact ? 96.f : 156.f;
+      const float      inner     = h - 4;
+      const float      content   = width - tail - 4;
+      il2cpp::GcHandle background, details;
+      auto*            face = Part(rect, background, "Material", 2, 2, content, inner, {.06f, .17f, .24f, 1});
+      auto*            link = Part(rect, details, "Details", content + 2, 2, tail, inner, blue);
+      if (!face || !link
+          || !Text(link, DetailsLabel(groups.size(), compact), 0, 0, tail, inner, compact ? 17.f : 19.f, Align::Center))
         return false;
+      if (compact) {
+        const float half = inner * .5f;
+        if (!Text(face, material.name, 10, 0, content - 20, half, 18, Align::Left)
+            || !Text(face, Summary(material), 10, half, content - 20, half, 17, Align::Left, kDialogTextColor))
+          return false;
+      } else {
+        bulk_copy::Menu::Icon(face, id, (inner - 28) * .5f);
+        constexpr float cost = 266;
+        if (!Text(face, material.name, 48, 0, content - cost - 52, inner, 21, Align::Left)
+            || !Text(face, Summary(material), content - cost, 0, cost - 8, inner, 21, Align::Center))
+          return false;
+      }
       toggle_ = Button(owner);
       if (!toggle_)
         return false;
+      background.Get<unity::GameObject>()->SetActive(true);
+      details.Get<unity::GameObject>()->SetActive(true);
       groups_ = std::move(groups);
       owner->SetActive(true);
       return true;

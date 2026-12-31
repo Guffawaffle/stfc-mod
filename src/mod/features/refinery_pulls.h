@@ -143,21 +143,68 @@ inline std::string Amount(int64_t n)
 }
 
 inline std::string Summary(const Material& m)
-{ return SetsLabel(m.Sets()) + "  |  " + Amount(m.spend) + " cost now"; }
+{ return SetsLabel(m.Sets()) + "  |  " + (m.spend ? "Cost now " + Amount(m.spend) : "None ready"); }
+
+// Prefer a material in the next claim. Its neighbours can still be on cooldown.
+inline auto Featured(const Shared& materials)
+{
+  auto ready = std::ranges::find_if(materials, [](const auto& pair) { return pair.second.spend > 0; });
+  return ready == materials.end() ? materials.begin() : ready;
+}
+
+inline std::string DetailsLabel(size_t count, bool compact)
+{
+  if (count <= 1)
+    return "DETAILS  >";
+  return compact ? "+" + std::to_string(count - 1) + " MORE" : std::to_string(count) + " MATERIALS  >";
+}
+
+inline std::string Stock(int64_t n)
+{
+  auto digits = std::to_string(n);
+  for (auto i = digits.size(); i > 3; i -= 3)
+    digits.insert(i - 3, 1, ',');
+  return digits;
+}
 
 inline std::string Breakdown(const Shared& materials)
 {
+  if (materials.empty())
+    return {};
+  const bool  any_ready = Featured(materials)->second.spend > 0;
   std::string body;
+  if (!any_ready)
+    body = "None ready. A full set includes each selected offer once.";
+
+  // Keep the game's scrollable text viewport. Only the price column uses
+  // fixed-width spacing, so long localized names can wrap naturally.
+  size_t column = 0;
+  for (const auto& [id, m] : materials)
+    for (const auto& offer : m.offers)
+      column = std::max(column, Amount(offer.cost).size());
+
   for (const auto& [id, m] : materials) {
     if (!body.empty())
       body += "\n\n";
-    body +=
-        m.name + "  ·  " + Amount(m.stock) + " in stock\n" + Amount(m.per_set) + " per set  ·  " + SetsLabel(m.Sets());
-    for (const auto& offer : m.offers)
-      body +=
-          "\n" + offer.name + "  ·  " + Amount(offer.cost) + (offer.next ? "  ·  This claim" : "  ·  Not this claim");
-    body += "\nCost now  " + Amount(m.spend) + "\nAfter this claim  " + Amount(m.After()) + "  ·  "
-            + SetsLabel(m.SetsAfter());
+    body += "<size=110%><b><color=#A6E4FF>" + m.name + "</color>  ·  " + SetsLabel(m.Sets()) + "</b></size>";
+    body += "\n" + Stock(m.stock) + " in stock  ·  " + Stock(m.per_set) + " per set";
+    if (any_ready && !m.spend)
+      body += "  ·  None in this claim";
+
+    const bool partial = m.spend && m.spend < m.per_set;
+    for (bool next : {true, false}) {
+      if (partial)
+        body += next ? "\n<b>This claim</b>" : "\n<b>Other selected offers</b>";
+      for (const auto& offer : m.offers) {
+        if (offer.next != next)
+          continue;
+        auto cost = Amount(offer.cost);
+        body += "\n<mspace=0.62em>" + std::string(column - cost.size(), ' ') + cost + "</mspace>    " + offer.name;
+      }
+    }
+    if (m.spend)
+      body += "\n<b>Cost now " + Stock(m.spend) + "</b>  ·  After claim " + Stock(m.After()) + " ("
+              + SetsLabel(m.SetsAfter()) + ")";
   }
   return body;
 }

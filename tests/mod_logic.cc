@@ -2265,11 +2265,38 @@ static void RefineryPulls()
                                       : 0)
               && m.SetsAfter() == (ready == 4 ? 32 : 33),
           "one pool per resource, separate full selection and first batch");
+    auto body = Breakdown(totals);
+    Check(!body.contains("Not this claim") && body.contains("15,200,000 in stock  ·  450,000 per set"),
+          "show exact balances without a status on every offer");
+    if (ready == 0)
+      Check(Summary(m) == "33 full sets  |  None ready" && body.starts_with("None ready") && !body.contains("Cost now")
+                && !body.contains("After claim"),
+            "a cooldown is not a free claim");
     if (ready == 2)
-      Check(Summary(m) == "33 full sets  |  300K cost now" && m.After() == 14900000
-                && Breakdown(totals).find("Not this claim") != std::string::npos,
-            "cooldown includes only ready offers in cost now");
+      Check(Summary(m) == "33 full sets  |  Cost now 300K" && m.After() == 14900000
+                && body.find("This claim") < body.find("180K") && body.find("120K") < body.find("Other selected offers")
+                && body.find("Other selected offers") < body.find("90K") && body.contains("After claim 14,900,000"),
+            "split the current claim from the other offers and show the projected balance");
+    if (ready == 4)
+      Check(!body.contains("Other selected offers") && !body.contains("None ready") && body.contains("Cost now 450,000")
+                && body.contains("14,750,000 (32 full sets)"),
+            "a full claim needs only one breakdown");
   }
+  Check(DetailsLabel(1, false) == "DETAILS  >" && DetailsLabel(2, false) == "2 MATERIALS  >"
+            && DetailsLabel(3, true) == "+2 MORE" && Breakdown({}).empty(),
+        "show the total material count or the number of other groups in a narrow footer");
+  Check(Stock(0) == "0" && Stock(1000) == "1,000" && Stock(INT64_MAX) == "9,223,372,036,854,775,807",
+        "group exact balances without rounding");
+  auto waiting                                                 = shared(0);
+  waiting.at(gas).name                                         = "Gas";
+  waiting.emplace(gas + 1, waiting.at(gas)).first->second.name = "Ore";
+  const auto idle                                              = Breakdown(waiting);
+  Check(idle.find("None ready") == 0 && idle.rfind("None ready") == 0 && idle.contains("Gas") && idle.contains("Ore"),
+        "one cooldown notice covers multiple resources");
+  waiting.at(gas + 1) = shared(2).at(gas);
+  Check(Featured(waiting)->first == gas + 1 && !Breakdown(waiting).contains("None ready")
+            && Breakdown(waiting).contains("None in this claim"),
+        "a waiting material cannot hide a second material in the current claim");
   Selection mixed;
   Check(mixed.Add(1, 1, 1, {gas, 25}, {gas, 3450}) && mixed.Add(2, 1, 1, {gas, 25}, {gas, 3450})
             && mixed.Add(3, 1, 1, {gas, 175}, {gas, 3450}) && mixed.Add(4, 1, 1, {gas, 175}, {gas, 3450})
