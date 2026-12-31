@@ -363,6 +363,8 @@ bool                 RefineryShortcuts();
 extern const Feature kGiftsAutoOpen;
 extern const Feature kShopLimits;
 struct RefineSelectionHeader;
+struct BundleDataWidget;
+void                   BulkOfferBinding(BundleDataWidget* card, bool bound);
 RefineSelectionHeader* CurrentBulkSelectionHeader();
 bool                   BulkClaimMenuOpen();
 void                   CloseBulkClaimMenu();

@@ -1,8 +1,11 @@
 // Settings parsing and shortcut matching, run against production code with Unity input replaced by a fake.
 #include "config.h"
 #include "features/bookmark_privacy.h"
+#include "features/bulk_decision.h"
 #include "features/bulk_history.h"
+#include "features/bulk_mirror.h"
 #include "features/bulk_trace.h"
+#include "features/bulk_transfer.h"
 #include "features/bulk_view.h"
 #include "features/card_details.h"
 #include "features/chat_startup.h"
@@ -16,11 +19,11 @@
 #include "features/refinery_pulls.h"
 #include "features/ship_shortcut_hint.h"
 #include "features/store_input.h"
-#include "game/native_datetime.h"
 #include "features/system_buffs.h"
 #include "features/system_timer_schedule.h"
 #include "features/toast_text.h"
 #include "game/app.h"
+#include "game/native_datetime.h"
 #include "hook_activity.h"
 #include "reload.h"
 #include "shortcuts.h"
@@ -2420,13 +2423,13 @@ static void BulkSelectionHistory()
   Check(h.at(2).removed && h.at(2).change == Change::Returned && h.at(1).change == Change::Purged,
         "a reappearing exclusion is different from intentional reselection");
   auto native = h;
-  Check(ConfirmEdits(native, saved, {{5, 2}}, {{5, 2}}, {{5, 2}}, {1}) && !AllowsRestore(native, 1)
+  Check(ConfirmEdits(native, saved, {{5, 2}}, {{5, 2}}, {{5, 2}}, {1}, "283") && !AllowsRestore(native, 1)
             && !AllowsRestore(native, 2) && native.at(5).last == 2,
         "a native confirmation records explicit removals and changed quantities even before initial load");
-  Check(ConfirmEdits(native, {{5, 2}}, {{1, 1}}, {{1, 1}}, {{1, 1}}, {}) && AllowsRestore(native, 1)
+  Check(ConfirmEdits(native, {{5, 2}}, {{1, 1}}, {{1, 1}}, {{1, 1}}, {}, "283") && AllowsRestore(native, 1)
             && AllowsRestore(native, 5),
         "an intentional reselect cancels exclusion while unrelated losses are never deselections");
-  Check(!ConfirmEdits(native, {{1, 1}}, {}, {}, {{1, 1}}, {1}) && AllowsRestore(native, 1),
+  Check(!ConfirmEdits(native, {{1, 1}}, {}, {}, {{1, 1}}, {1}, "283") && AllowsRestore(native, 1),
         "unverified native deselection blocks the batch without inventing a confirmed removal");
   for (uint32_t last : {1u, 2u}) {
     const uint32_t older = 3 - last;
@@ -2443,12 +2446,12 @@ static void BulkSelectionHistory()
   for (auto [live, persisted] : std::vector<std::pair<Choices, Choices>>{
            {{}, {}}, {{{7, 2}}, {}}, {{}, {{7, 2}}}, {{{7, 1}}, {{7, 2}}}, {{{7, 2}}, {{7, 1}}}}) {
     History edits;
-    Check(!ConfirmEdits(edits, {{7, 1}}, {{7, 2}}, live, persisted, {}) && edits.at(7).last == 1
+    Check(!ConfirmEdits(edits, {{7, 1}}, {{7, 2}}, live, persisted, {}, "283") && edits.at(7).last == 1
               && NeedsReview(edits, {}),
           "a lost quantity change cannot authorize a stale backup");
     auto again = DecodeHistory(refinery, EncodeHistory(refinery, edits, checksum), checksum);
     Check(again && NeedsReview(*again, {}) && !NeedsReview(h, {})
-              && ConfirmEdits(*again, {}, {{7, 2}}, {{7, 2}}, {{7, 2}}, {}) && !NeedsReview(*again, {}),
+              && ConfirmEdits(*again, {}, {{7, 2}}, {{7, 2}}, {{7, 2}}, {}, "283") && !NeedsReview(*again, {}),
           "verification gaps persist only for the affected history until a confirmed edit");
   }
   const auto bytes = EncodeHistory(refinery, h, checksum);
@@ -2508,7 +2511,7 @@ static void BulkSelectionHistory()
   Check(!h.at(2).removed && h.at(2).last == 2, "explicit reselection supersedes a previous exclusion");
 }
 
-static void ClaimFilters()
+static void ClaimCatalog()
 {
   using namespace bulk_copy;
   const std::string fed = CategoryKey("factions", 11), other = CategoryKey("factions", 112);
@@ -2526,30 +2529,9 @@ static void ClaimFilters()
   history[106].label = {"Old shards", other};
   Compare(history, live, {}, Change::First);
   auto          lists = Inspect(history, offers, live, saved, live, true, true);
-  ClaimFilter   filter{{fed, "Federation"}};
-  VisibleClaims here(lists, filter);
-  Check(here.available.size() == 3 && here.selected.size() == 1 && here.selected.front()->id == 101
-            && here.changes.size() == 1 && here.unseen.size() == 1 && here.unseen.front()->id == 105,
-        "current faction filters all views by exact ID including previously seen history");
-  filter.query = "fed kTINGa LOOT 103";
-  VisibleClaims search(lists, filter);
-  Check(search.available.size() == 1 && search.available.front()->id == 103 && search.selected.empty()
-            && search.changes.empty(),
-        "claim search matches multiple terms across name, category, type and ID");
-  filter.query.clear();
-  filter.tab = {other, "Romulan"};
-  Check(VisibleClaims(lists, filter).selected.front()->id == 102, "category changes re-filter the cached comparison");
-  filter.all = true;
-  VisibleClaims all(lists, filter);
-  Check(all.selected.size() == 2 && all.available.size() == 4 && all.changes.size() == 2 && all.unseen.size() == 2,
-        "all restores the full store including hidden changes");
-  filter = {};
-  Check(!filter.Current() && VisibleClaims(lists, filter).selected.size() == 2, "missing tab falls back to all");
-  filter.tab = {CategoryKey("refining_ship_parts", 0), "Ship Parts"};
-  ClaimRow parts{1, {"Parts", "Refining Ship Parts"}};
-  Check(filter.Matches(parts) && !filter.Matches(lists.available.front())
-            && CategoryTitle(filter.tab.category) == "Ship Parts",
-        "refinery category ignores case and converts game underscores consistently with history");
+  Check(lists.available.size() == 4 && lists.changes.size() == 2 && lists.unseen.size() == 2,
+        "full diagnostic catalog kept separately from the review");
+  Check(CategoryTitle(CategoryKey("refining_ship_parts", 0)) == "Ship Parts", "refinery label from game category");
   OfferGroups groups(lists);
   Check(groups.with_store_id == 3 && groups.shared == 1 && groups.simultaneous == 1 && groups.differing_standing == 1
             && groups.standing_rules == 3 && groups.types.at("loot") == 3 && lists.changes.size() == 2,
@@ -2575,6 +2557,12 @@ static void ClaimFilters()
             && evidence.native_is_bundle == 1 && evidence.memberships.shared == 2
             && evidence.memberships.simultaneous == 1 && evidence.memberships.mixed_names == 1,
         "absent keys, failed reads and counterexamples remain distinct");
+  Check(ReviewSummary({4, 0}, 0) == "No local alerts." && ReviewSummary({4, 2}, 1).contains("1 unavailable")
+            && ReviewSummary({4, 1}, 0).contains("bulk editor"),
+        "the empty review still reports missing choices without a replacement");
+  Check(ReviewWait(kSavedSelectionWait) == "Reloading selections… Buttons return automatically."
+            && ReviewWait("Finish editing bulk selections.") == "Finish editing bulk selections.",
+        "post-save reload is not a request to edit or manually refresh");
   Retry retry;
   auto  now = Retry::Clock::time_point{};
   using namespace std::chrono_literals;
@@ -2589,6 +2577,289 @@ static void ClaimFilters()
         "backoff is bounded and a new gate restarts the short delay");
   retry.Schedule(now, {});
   Check(!retry.Due(now + 1h), "successful reads stop retries");
+  int probes = 0;
+  retry.Schedule(now, kSavedSelectionWait);
+  for (int s = 0; s < 34; ++s)
+    Check(!retry.Reloaded(now + std::chrono::seconds(s),
+                          [&] {
+                            ++probes;
+                            return false;
+                          }),
+          "a closed preview must not rescan while the load flag is false");
+  Check(probes > 0 && probes < 12
+            && retry.Reloaded(
+                now + 39s, [] { return true; })
+            && !retry.Reloaded(
+                now + 1h, [] { return true; }),
+        "a slow store reload rearms exactly one comparison");
+}
+
+static void ClaimMemory()
+{
+  using namespace bulk_copy;
+  const Scope scope{"player", "1.000.53831", "RefineSelection"};
+  const auto& version  = scope.client;
+  auto        checksum = [](std::string_view s) { return std::to_string(std::hash<std::string_view>{}(s)); };
+  auto        picks    = [](int n) {
+    Choices result;
+    for (int i = 1; i <= n; ++i)
+      result.emplace(i, 3);
+    return result;
+  };
+  History    rows;
+  const auto before = picks(165), resolved = picks(133);
+  auto       after = resolved;
+  after.insert({{166, 1}, {167, 2}, {168, 5}});
+  Compare(rows, resolved, {}, Change::First);
+  Check(!CountMemory(rows, resolved, version).total, "passive observations never establish confirmed choices");
+  {
+    auto saved = SaveCurrent(scope, rows, resolved, resolved);
+    Check(SavedList({}, {}, version) == ListState::Empty && SavedList(rows, resolved, version) == ListState::First
+              && !SaveCurrent(scope, {}, {}, {}) && !SaveCurrent(scope, rows, resolved, before)
+              && saved && SavedList(*saved, resolved, version) == ListState::Saved
+              && DecodeHistory(scope, EncodeHistory(scope, *saved, checksum), checksum) == saved
+              && SavedList(*saved, before, version) == ListState::Partial,
+          "save only a complete nonempty list and remember the first save after restart");
+    auto again = *saved;
+    again.at(1).automatic = "123456789abcdef0";
+    Check(SaveCurrent(scope, again, resolved, resolved) == again, "saving again preserves explicit approvals");
+    auto missing = resolved;
+    missing.erase(1);
+    auto changed = resolved;
+    ++changed.at(2);
+    Check(!SaveCurrent(scope, again, missing, missing) && !SaveCurrent(scope, again, changed, changed),
+          "save cannot overwrite a dropped offer or changed quantity");
+    Scope updated{scope.owner, "next-client", scope.key};
+    auto  migrated = SaveCurrent(updated, again, missing, missing);
+    Check(SavedList(again, missing, updated.client) == ListState::First && migrated
+              && SavedList(*migrated, missing, updated.client) == ListState::Saved && migrated->at(1) == again.at(1)
+              && !migrated->at(1).Remembered(updated.client)
+              && CountMemory(*migrated, missing, updated.client).missing == 0
+              && SaveCurrent(updated, again, changed, changed),
+          "a retired offer from an older client cannot block a new list or authorize a restore");
+    again.at(1).ForgetChoice();
+    Check(!SaveCurrent(scope, again, resolved, resolved), "save never revives a deliberate removal");
+  }
+  Check(ConfirmEdits(rows, before, resolved, after, after, {}, version)
+            && CountMemory(rows, after, version).total == 168 && CountMemory(rows, after, version).missing == 32
+            && rows.at(134).confirmed == 3 && !rows.at(134).present && rows.at(168).confirmed == 5,
+        "Refinery confirms three additions without losing 32 pending saved choices");
+  rows.at(134).acknowledged = "123456789abcdef0";
+  const auto bytes          = EncodeHistory(scope, rows, checksum);
+  Check(!bytes.empty() && DecodeHistory(scope, bytes, checksum) == rows
+            && !DecodeHistory({"other", version, scope.key}, bytes, checksum)
+            && !DecodeHistory({scope.owner, version, "FactionSelection"}, bytes, checksum)
+            && !CountMemory(rows, after, "new-client").total,
+        "memory survives reload and respects owner, store and client");
+  auto damaged                   = bytes.substr(bytes.find('\n') + 1);
+  damaged[damaged.find('@') + 1] = '0';
+  Check(!DecodeHistory(scope, checksum(damaged) + '\n' + damaged, checksum),
+        "invalid confirmation quantity fails even with an intact checksum");
+  Check(ConfirmEdits(rows, after, after, after, after, {}, version) && CountMemory(rows, after, version).missing == 32,
+        "later confirms retain unresolved choices");
+  auto changed = after;
+  changed[168] = 1;
+  Check(!ConfirmEdits(rows, after, after, changed, after, {}, version) && rows.at(168).confirmed == 5,
+        "mismatched save never updates confirmed quantity");
+  Check(ConfirmEdits(rows, after, after, changed, changed, {}, version) && rows.at(168).confirmed == 1,
+        "a quantity applied during the native confirm replaces the previous choice");
+  Compare(rows, after, changed, Change::First);
+  Check(rows.at(168).confirmed == 1, "observations cannot replace a confirmed quantity");
+  Compare(rows, after, after, Change::Confirmed, {134});
+  Check(rows.at(134).removed && !rows.at(134).confirmed && CountMemory(rows, after, version).missing == 31,
+        "leave off clears remembered choice without losing other pending choices");
+
+  rows.clear();
+  auto active = picks(69), reduced = picks(68);
+  Check(ConfirmEdits(rows, picks(76), active, reduced, reduced, {69}, version) && rows.at(69).removed
+            && !rows.at(69).confirmed && CountMemory(rows, reduced, version).total == 75
+            && CountMemory(rows, reduced, version).missing == 7,
+        "Faction confirm distinguishes seven drops from one removal");
+  Check(ConfirmEdits(rows, active, active, active, active, {}, version) && rows.at(69).removed,
+        "game reappearance before an unrelated edit does not undo a removal");
+  Check(!ConfirmEdits(rows, reduced, active, active, reduced, {}, version) && rows.at(69).removed,
+        "failed reselect keeps the deliberate removal");
+  Check(ConfirmEdits(rows, reduced, reduced, active, active, {}, version) && rows.at(69).Remembered(version),
+        "reselection applied during confirmation restores intent");
+}
+
+static void ClaimMirror()
+{
+  using namespace bulk_copy;
+  using economy::Json;
+  const Scope scope{"one", "1.0", std::string(Refinery)};
+  auto checksum = [](std::string_view value) { return fmt::format("{:016x}", std::hash<std::string_view>{}(value)); };
+  const Choices  live{{1, 2}, {2, 4}, {3, 1}};
+  const Snapshot source{1234, {{2, 7}, {3, 1}, {4, 2}}};
+  const auto     bytes = Encode(scope, source, checksum);
+  Check(Decode(scope, bytes, checksum) == source && !Decode({"two", "1.0", scope.key}, bytes, checksum)
+            && !Decode({"one", "1.1", scope.key}, bytes, checksum)
+            && !Decode({"one", "1.0", std::string(Factions)}, bytes, checksum)
+            && !Decode(scope, bytes + "9:1\n", checksum),
+        "incoming snapshot is scoped by player, client and store and rejects corruption");
+  namespace fs    = std::filesystem;
+  const auto temp = fs::temp_directory_path()
+                    / ("stfc-transfer-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  if (!fs::create_directory(temp)) {
+    Check(false, "create isolated transfer folder");
+    return;
+  }
+  const auto file = temp / "store.snapshot";
+  Check(transfer::WriteNew(file, bytes) && !transfer::WriteNew(file, "overwrite")
+            && transfer::ReadList(scope, file, 1234, checksum) == source
+            && !transfer::ReadList(scope, file, 1233, checksum)
+            && !transfer::ReadList({"two", "1.0", scope.key}, file, 1234, checksum)
+            && !transfer::ReadList(scope, temp, 1234, checksum),
+        "exports never overwrite files and imports reject future dates, wrong accounts and directories");
+  const Snapshot second{1235, live};
+  const auto     owner = [&](std::string_view config, std::string_view user) {
+    return checksum(std::string(config) + "/" + std::string(user));
+  };
+  auto profile = [&](std::string_view config, std::string_view user) {
+    return Scope{owner(config, user), scope.client, scope.key};
+  };
+  auto exported = [&](const Scope& local, std::string_view config, std::string_view user) {
+    return transfer::ExportScope(local, config, "default", [&] { return user; }, owner);
+  };
+  auto left = profile("left/config.toml", "A"), right = profile("right.toml", "A"), wrong = profile("right.toml", "B");
+  const auto portable      = exported(left, "left/config.toml", "A");
+  const auto portable_file = temp / "portable.snapshot";
+  Check(portable == profile("default", "A") && portable == exported(right, "right.toml", "A")
+            && !exported(left, "left/config.toml", "B").Valid()
+            && transfer::WriteNew(portable_file, Encode(portable, source, checksum))
+            && transfer::ReadList(right, portable_file, 1235, checksum, portable.owner) == source
+            && !transfer::ReadList(wrong, portable_file, 1235, checksum, exported(wrong, "right.toml", "B").owner)
+            && !transfer::ReadList(right, portable_file, 1235, checksum),
+        "exports follow the same account across profiles without broadening local reads");
+  const auto undo = temp / "undo.snapshot";
+  Check(transfer::WriteNew(undo, Encode(right, second, checksum))
+            && !transfer::WriteNew(undo, Encode(right, source, checksum))
+            && transfer::ReadList(right, undo, 1235, checksum, portable.owner) == second
+            && !transfer::ReadList(left, undo, 1235, checksum, portable.owner),
+        "picker accepts the local undo copy and a concurrent writer cannot replace it");
+  auto chosen = transfer::ReadList(scope, file, 1234, checksum);
+  Check(chosen.has_value(), "the picker can read the list without creating an incoming copy");
+  if (chosen) {
+    auto displayed = mirror::Compare(live, std::move(*chosen));
+    auto confirmed = displayed;
+    displayed      = {};
+    Check(fs::remove(file) && transfer::WriteNew(file, Encode(scope, second, checksum)) && confirmed.source == source
+              && confirmed.rows.size() == 3 && transfer::ReadList(scope, file, 1235, checksum) == second
+              && !fs::exists(temp / "incoming"),
+          "a confirmation owns the reviewed choices even if the drawer closes and the file is replaced");
+  }
+  fs::remove_all(temp);
+  auto preview = mirror::Compare(live, source);
+  Check(preview.rows.size() == 3 && preview.rows.front().id == 1 && preview.removed == Ids{1} && preview.changed == 1
+            && preview.added == 1 && mirror::Compare(source.entries, source).rows.empty(),
+        "mirror compares exact IDs and quantities and lists removals first");
+  const auto exact = DescribeImport(mirror::Compare(source.entries, source));
+  Check(exact.review == "Done" && exact.headline == "All 3 selections and quantities match.",
+        "an exact import ends at Done");
+  Choices more = source.entries;
+  more.emplace(5, 1);
+  more.emplace(6, 1);
+  auto extra               = mirror::Compare(more, source);
+  extra.rows[0].label.name = "Exclusive Periphery Intel";
+  extra.rows[1].label.name = "Maverick Credits";
+  const auto outcome       = DescribeImport(extra);
+  Check(outcome.headline == "All 3 choices in the file are already selected." && outcome.review == "Review 2 removals"
+            && !outcome.mixed
+            && ImportImpact(extra) == "Remove Exclusive Periphery Intel ×1\nRemove Maverick Credits ×1\n",
+        "all file choices can match while replacement would remove two local selections");
+  more.at(2) = 1;
+  Check(DescribeImport(mirror::Compare(more, source)).mixed && DescribeImport(preview).review == "Review all 3"
+            && ImportImpact(preview) == "Remove 1\nChange 1 quantity\nAdd 1\n",
+        "matching offer IDs with a different quantity must never read as already selected");
+  Check(DescribeImport(mirror::Compare({}, source)).review == "Review 3 additions"
+            && DescribeImport(mirror::Compare({{2, 1}, {3, 1}, {4, 2}}, source)).review == "Review 1 quantity",
+        "single-kind import actions describe their effect");
+  using Filter = mirror::Preview::Filter;
+  Check(preview.Range(Filter::All) == std::pair<size_t, size_t>{0, 3}
+            && preview.Range(Filter::Remove) == std::pair<size_t, size_t>{0, 1}
+            && preview.Range(Filter::Quantity) == std::pair<size_t, size_t>{1, 2}
+            && preview.Range(Filter::Add) == std::pair<size_t, size_t>{2, 3} && preview.rows.at(1).id == 2
+            && preview.rows.at(2).id == 4,
+        "comparison tabs partition all changes without filtering the replacement");
+  auto added = live;
+  added.emplace(4, 2);
+  const auto remaining = mirror::Compare(added, source);
+  Check(remaining.Range(Filter::Add) == std::pair<size_t, size_t>{2, 2} && remaining.removed.size() == 1
+            && remaining.changed == 1,
+        "adding missing choices leaves quantity edits and removals visible");
+  History history;
+  ConfirmEdits(history, {}, live, live, live, {}, scope.client);
+  for (auto& [id, r] : history) {
+    r.label     = {std::to_string(id), "store"};
+    r.automatic = checksum("old");
+  }
+  for (auto& row : preview.rows) {
+    row.label           = {std::to_string(row.id), "store"};
+    row.terms["prices"] = Json::array({Json{{"quantity", row.after}, {"cost", Json::array()}}});
+  }
+  auto fresh = mirror::Compare({}, source);
+  for (auto& row : fresh.rows) {
+    row.label           = {row.id == 3 ? "Unique" : "Same name", "store"};
+    row.terms["prices"] = Json::array({Json{{"quantity", row.after}, {"cost", Json::array()}}});
+  }
+  fresh.MarkNamesakes();
+  Check(fresh.rows.front().namesake && fresh.rows.back().namesake && !fresh.rows.at(1).namesake,
+        "only duplicate titles need offer IDs in the comparison");
+  auto initial = mirror::Prepare(scope, {}, {}, fresh, checksum);
+  Check(initial && initial->guard.empty() && initial->confirmed.size() == source.entries.size()
+            && initial->confirmed.at(2).confirmed == 7
+            && DecodeHistory(scope, EncodeHistory(scope, initial->confirmed, checksum), checksum) == initial->confirmed,
+        "a first import can initialize an empty store with no previous history or approvals");
+  History passive;
+  Compare(passive, live, {}, Change::First);
+  auto overlap = mirror::Prepare(scope, live, passive, preview, checksum);
+  Check(overlap && SavedList(overlap->confirmed, source.entries, scope.client) == ListState::Saved
+            && overlap->confirmed.at(3).Remembered(scope.client)
+            && CountMemory(overlap->confirmed, {{2, 7}, {4, 2}}, scope.client).missing == 1,
+        "replacing a list protects matching offers too, even on the first visit");
+  auto records = mirror::Prepare(scope, live, history, preview, checksum);
+  Check(
+      records && records->confirmed.at(1).removed && !records->confirmed.at(1).confirmed
+          && records->confirmed.at(2).confirmed == 7 && records->confirmed.at(4).confirmed == 2
+          && records->confirmed.at(2).automatic.empty() && records->confirmed.at(3) == history.at(3)
+          && records->guard.at(1).review_required && records->guard.at(2).automatic.empty()
+          && DecodeHistory(scope, EncodeHistory(scope, records->confirmed, checksum), checksum) == records->confirmed,
+      "mirror confirms additions, changed quantities and removals together, retaining untouched choices and approvals");
+  if (records) {
+    // Simulate a restart after the store committed the removal but before local confirmation.
+    auto          interrupted = DecodeHistory(scope, EncodeHistory(scope, records->guard, checksum), checksum);
+    review::Items notices;
+    Check(interrupted.has_value(), "interrupted import retains its guard on disk");
+    if (interrupted) {
+      Compare(*interrupted, source.entries, {}, Change::First);
+      review::AddInterrupted(notices, *interrupted, source.entries);
+      Check(notices.size() == 1 && notices.contains(1) && notices.at(1).interrupted && !notices.at(1).Individual()
+                && !review::VerifiedMissing(notices.at(1)) && review::Indicators::From(notices, true).count == 1
+                && !review::ForgetInterrupted(*interrupted, notices.at(1), live)
+                && review::ForgetInterrupted(*interrupted, notices.at(1), source.entries) && interrupted->at(1).removed
+                && !interrupted->at(1).confirmed
+                && !review::ForgetInterrupted(*interrupted, notices.at(1), source.entries)
+                && !NeedsReview(*interrupted, source.entries) && interrupted->at(2).review_required,
+            "only a still-missing interrupted edit may be forgotten, and only once");
+    }
+  }
+  Check(mirror::Staged(live, live, {1}, {1}) && mirror::Staged(live, {{2, 4}, {3, 1}}, {1}, {1})
+            && !mirror::Staged(live, live, {1}, {}) && !mirror::Staged(live, live, {1}, {1, 3})
+            && !mirror::Staged(live, {{2, 8}, {3, 1}}, {1}, {1}),
+        "staging proves all removals and rejects unrelated changes");
+  auto changed = live;
+  changed[2]   = 3;
+  Check(!mirror::Prepare(scope, changed, history, preview, checksum),
+        "an intervening local edit invalidates the preview");
+  auto stale              = preview;
+  stale.source.entries[4] = 3;
+  Check(!mirror::Prepare(scope, live, history, stale, checksum), "a replaced source invalidates the preview");
+  stale                   = preview;
+  stale.rows.back().terms = Json{};
+  Check(!mirror::Prepare(scope, live, history, stale, checksum), "no partial mirror if a new quantity is unavailable");
+  preview.rows.pop_back();
+  Check(!mirror::Prepare(scope, live, history, preview, checksum),
+        "every proposed change must be visible in the preview");
 }
 
 static void ClaimRecovery()
@@ -2604,6 +2875,203 @@ static void ClaimRecovery()
       "bulk_eligible":true,"availability":"On cooldown","details":{
       "prices":[{"quantity":2,"cost":[{"type":"resource","id":"2091114360","amount64":2400}]}],
       "rewards":{"static":[],"showcase":[]}}}}})");
+  {
+    auto doc                          = now;
+    doc["tracked"]["10"]["confirmed"] = 2;
+    auto    remembered                = review::Assess(doc, {}, {});
+    auto    flags                     = review::Indicators::From(remembered, true);
+    Check(flags.count == 1 && flags.categories.at("augment") == 1 && flags.offers.at(10).caption == "Missing choice"
+              && !review::Indicators::From(remembered, false).count,
+          "only settled, verified missing choices flag a restore");
+    History history;
+    ConfirmEdits(history, {{10, 2}}, {}, {}, {}, {}, "A");
+    history.at(10).label = {"Charts", "Augment"};
+    auto plan            = review::Decide(remembered, {{10, Restore}}, history, {});
+    Check(remembered.at(10).recoverable && !review::Decide(remembered, {}, history, {}) && plan
+              && plan->restore == Choices{{10, 2}},
+          "verified memory works without a manual copy or diagnostics and requires a decision");
+    {
+      auto current = doc;
+      current["offers"]["10"]["details"]["requires"] = Json::array();
+      auto prior = current;
+      prior["tracked"]["10"]["saved"] = 2;
+      prior["tracked"]["10"]["live"] = 2;
+      auto restored = review::Assess(current, prior, {});
+      auto repeated = doc;
+      repeated["offers"]["10"]["details"]["requires"] = Json::array();
+      Check(review::VerifiedMissing(restored.at(10))
+                && review::VerifiedMissing(review::Assess(repeated, current, {}).at(10)),
+            "matching terms persist across repeated missing observations");
+      auto unseen = current;
+      unseen["tracked"]["10"]["observed_only"] = true;
+      Check(review::Assess(unseen, prior, {}).empty(), "passive first visits do not offer to restore choices");
+      review::Items group;
+      History saved;
+      for (int id = 1; id <= 111; ++id) {
+        group[id] = restored.at(10);
+        group[id].id = id;
+        saved[id] = history.at(10);
+      }
+      auto checksum = [](std::string_view bytes) { return fmt::format("{:016x}", std::hash<std::string_view>{}(bytes)); };
+      review::Draft all;
+      review::SelectVerified(all, group);
+      const Scope scope{"main", "A", std::string(Factions)};
+      auto plan = review::PrepareRecovery(scope, saved, {{120, 5}}, group, all, true, checksum);
+      Check(plan && plan->expected.size() == 112 && plan->expected.at(120) == 5 && plan->targets.size() == 111
+                && plan->history.at(111).automatic
+                       == review::PriceApproval(group.at(111).terms, group.at(111).quantity, checksum),
+            "group keep remembers the selected price while preserving existing quantities");
+      if (plan) {
+        auto rules            = plan->history;
+        rules.at(2).automatic = "always";
+        auto second           = review::PrepareRecovery(scope, rules, {}, group, all, false, checksum, true);
+        Check(second && second->expected.size() == 111 && second->history.at(2).automatic == "always"
+                  && second->history.at(1).automatic == rules.at(1).automatic,
+              "a repeated loss can restore all previously authorized offers without rewriting their policies");
+        rules.at(3).automatic.clear();
+        Check(!review::PrepareRecovery(scope, rules, {}, group, all, false, checksum, true),
+              "a missing permission invalidates an automatic batch before staging");
+      }
+      group[1].warning = "Higher cost";
+      group[15].changed_offer = true;
+      group[105].recoverable = false;
+      review::Draft unchanged;
+      review::SelectVerified(unchanged, group);
+      auto mixed = review::PrepareRecovery(scope, saved, {}, group, unchanged, true, checksum);
+      Check(mixed && mixed->expected.size() == 108 && !mixed->expected.contains(105)
+                && mixed->history.at(1) == saved.at(1) && mixed->history.at(15) == saved.at(15)
+                && mixed->history.at(105) == saved.at(105) && mixed->history.at(2).automatic.starts_with('p'),
+            "108 unchanged, two changed and one unavailable are separate decisions");
+      Check(!review::PrepareRecovery(scope, saved, {}, group, all, true, checksum),
+            "a stale restore-all fails as a unit");
+      all.clear();
+      review::SelectVerified(all, group);
+      Check(all.size() == 108 && !all.contains(1) && !all.contains(15) && !all.contains(105)
+                && review::PrepareRecovery(scope, saved, {}, group, {{1, Restore}, {15, Restore}}, false, checksum)
+                && !review::PrepareRecovery(scope, saved, {}, group, {{15, Always}}, false, checksum)
+                && !review::PrepareRecovery(scope, saved, {}, group, {{105, Restore}}, false, checksum),
+            "explicit cross-page choices allow a changed price, never blanket approval or an unavailable offer");
+    }
+    for (bool rename : {true, false}) {
+      auto prior                                   = doc;
+      prior["offers"]["10"]["details"]["requires"] = Json::array();
+      auto current                                 = prior;
+      if (rename)
+        current["offers"]["10"]["name"] = "Charts [Tier 9]";
+      else
+        current["offers"]["10"]["details"]["requires"].push_back(Json{{"type", "level"}, {"amount", 9}});
+      for (bool selected : {false, true}) {
+        auto during                      = current;
+        during["tracked"]["10"]["saved"] = 2;
+        during["tracked"]["10"]["live"]  = selected ? 2 : 0;
+        review::Assess(during, prior, {});
+        auto lost    = current;
+        auto dropped = review::Assess(lost, during, {});
+        Check(dropped.at(10).Individual() && !review::VerifiedMissing(dropped.at(10)),
+              "a change first seen while selected or pending still needs review after the game drops the offer");
+      }
+      for (int pass = 0; pass < 2; ++pass) {
+        auto          seen = current;
+        auto          rows = review::Assess(seen, prior, {});
+        review::Draft all;
+        review::SelectVerified(all, rows);
+        Check(all.empty() && rows.at(10).Individual() && rows.at(10).changed_offer,
+              "same-ID name or requirement changes stay out of select all after reopening");
+        prior = std::move(seen);
+      }
+    }
+    {
+      auto checksum = [](std::string_view bytes) {
+        return fmt::format("{:016x}", std::hash<std::string_view>{}(bytes));
+      };
+      const Scope scope{"main", "A", std::string(Factions)};
+      auto        rows  = remembered;
+      auto        saved = history;
+      Check(!review::VerifiedMissing(rows.at(10)), "no observed price evidence means no bulk restoration");
+      rows.at(10).same_terms = true;
+      for (int id = 11; id <= 19; ++id) {
+        rows[id]    = rows.at(10);
+        rows[id].id = id;
+        saved[id]   = history.at(10);
+      }
+      rows[13].warning = "Price changed";
+      rows[14].confirmed_client.clear();
+      rows[15].possible_offer = 42;
+      rows[16].guidance       = "Pending";
+      rows[17].recoverable    = false;
+      rows[18].replacement    = true;
+      rows[19].selected       = true;
+      review::Draft queue;
+      review::ToggleDecision(queue, 10, Restore);
+      review::ToggleDecision(queue, 10, Always);
+      review::ToggleDecision(queue, 11, LeaveOff);
+      review::SelectVerified(queue, rows);
+      review::SelectVerified(queue, rows);
+      Check(queue == review::Draft{{10, Always}, {11, LeaveOff}, {12, Restore}},
+            "select all skips warnings, replacements and incomplete evidence across pages, preserving explicit "
+            "decisions");
+      review::ToggleDecision(queue, 12, Restore);
+      Check(queue.size() == 2 && !queue.contains(12), "pressing a queued action again undoes only that choice");
+      auto page = review::VisibleRestores({&rows.at(11), &rows.at(12)}, 0, 2);
+      queue.insert(page.begin(), page.end());
+      const Choices live{{50, 3}};
+      auto          mixed = review::Decide(rows, queue, saved, live);
+      Check(mixed && mixed->always == Ids{10} && mixed->leave == Ids{11} && mixed->restore == Choices{{10, 2}, {12, 2}},
+            "select shown fills unqueued rows without overwriting another decision");
+      Check(!review::BatchHistory(scope, saved, live, rows, *mixed, checksum),
+            "a failed Always Select check stops the full batch before staging");
+      auto& terms                = rows.at(10).terms;
+      terms["requires"]          = Json::array();
+      terms["rewards"]["static"] = Json::array({Json{{"id", "42"}, {"type", "resource"}, {"quantity", 10}}});
+      auto prepared              = review::BatchHistory(scope, saved, live, rows, *mixed, checksum);
+      Check(prepared && prepared->at(11).removed && !prepared->at(11).confirmed && prepared->at(10).present
+                && prepared->at(10).automatic == review::Approval(terms, 2, checksum)
+                && !prepared->at(10).automatic.empty() && prepared->at(12).automatic.empty() && prepared->at(12).present
+                && prepared->at(50).last == 3 && !saved.at(11).removed,
+            "one verified batch persists only requested approvals, preserves live choices and isolates the original "
+            "history");
+      saved[10].review_required = true;
+      Choices staged{{10, 2}, {12, 2}};
+      int     saves = 0;
+      auto    clear = [&] { staged.clear(); };
+      Check(!review::SaveStaged(
+                true,
+                [&] {
+                  ++saves;
+                  return false;
+                },
+                clear)
+                && staged.empty() && saves == 1,
+            "a failed save clears every staged choice before an unrelated confirmation");
+      staged.emplace(22, 3);
+      Check(review::SaveStaged(
+                true,
+                [&] {
+                  ++saves;
+                  return true;
+                },
+                clear)
+                && staged == Choices{{22, 3}} && saves == 2,
+            "a later native save sees only the new choice");
+      Check(!review::SaveStaged(
+                false,
+                [&] {
+                  ++saves;
+                  return true;
+                },
+                clear)
+                && staged.empty() && saves == 2,
+            "staging failure clears the draft without issuing a save");
+      Check(!review::Decide(rows, queue, saved, live) && !review::Decide(rows, {{15, Restore}}, saved, live),
+            "an interrupted approval or a replacement cannot enter a queued save");
+    }
+    history.at(10).confirmed_client = "B";
+    Check(!review::Decide(remembered, {{10, Restore}}, history, {}), "stale confirmation cannot restore");
+    doc["tracked"]["10"]["confirmed"] = 1;
+    doc["offers"]["10"]["backup"]     = 2;
+    Check(!review::Assess(doc, {}, {}).at(10).recoverable,
+          "an older backup cannot override a different confirmed amount");
+  }
   auto original                   = now;
   auto match                      = now;
   match["tracked"]["10"]["saved"] = 2;
@@ -2621,6 +3089,475 @@ static void ClaimRecovery()
         "possible alternate has a warning and no restore action");
   Check(!possible.at(10).selected && !review::Without(possible.at(10), {{10, 2}}),
         "no removal from a namesake comparison");
+  {
+    auto flags = review::Indicators::From(possible, false);
+    Check(flags.count == 1 && flags.offers.at(20).saved == 10 && !flags.offers.contains(10)
+              && flags.offers.at(20).caption == "Rewards changed",
+          "preview points to the actual new tile");
+    auto  choices  = possible;
+    auto& other    = choices[30];
+    other.id       = 30;
+    other.label    = {"Ore", "refining materials"};
+    other.quantity = 2;
+    other.missing = other.recoverable = true;
+    review::Items hidden;
+    Check(!review::FocusOffer(choices, hidden, 10, 21) && choices.size() == 2 && hidden.empty(),
+          "a recycled tile cannot open an unrelated decision");
+    Check(review::FocusOffer(choices, hidden, 10, 20) && choices.size() == 1 && hidden.contains(30)
+              && review::VisibleRestores({&choices.at(10)}, 0, 1).empty(),
+          "opening a comparison never restores a different missing choice");
+    choices.merge(hidden);
+    choices[40]       = choices[10];
+    choices.at(40).id = 40;
+    flags             = review::Indicators::From(choices, true);
+    Check(flags.categories.at("augment") == 2 && flags.categories.at("refining materials") == 1
+              && flags.offers.at(20).saved == 0 && flags.count == 3,
+          "ambiguous tile goes to store review");
+  }
+  {
+    using enum review::Pick;
+    auto checksum = [](std::string_view bytes) { return fmt::format("{:016x}", std::hash<std::string_view>{}(bytes)); };
+    const Scope scope{"main", "A", std::string(Refinery)};
+    auto        sample = match;
+    for (auto key : {"10", "20"}) {
+      auto& terms                  = sample["offers"][key]["details"];
+      terms["requires"]            = Json::array();
+      terms["rewards"]["showcase"] = Json::array();
+      terms["rewards"]["static"] =
+          Json::array({Json{{"id", "42"}, {"quantity", key == std::string("10") ? 10 : 14}, {"type", "resource"}}});
+    }
+    auto result = review::Assess(sample, {}, {});
+    Check(result.contains(10) && result.at(10).replacement, "matched replacement preserves price and improves yields");
+    auto          item = result.at(10);
+    struct Lookup {
+      bool  succeeded;
+      void* value;
+    };
+    Check(review::CanSubstitute(item, [](auto id) { return Lookup{id == 10, nullptr}; })
+              && !review::CanSubstitute(item, [](auto) { return Lookup{false, nullptr}; })
+              && !review::CanSubstitute(item, [&](auto) { return Lookup{true, &item}; }),
+          "substitution requires an explicit successful miss for the previous ID");
+    History       h;
+    const Choices live{{30, 3}}, saved{{10, 2}, {30, 3}, {40, 1}};
+    Remember(h, saved);
+    h.at(10).label   = item.label;
+    h.at(10).present = true;
+    auto pending =
+        review::Pending(live, saved, [](auto id, auto q) { return (id == 10 && q == 2) || (id == 40 && q == 1); });
+    Check(pending && *pending == Choices{{10, 2}, {40, 1}}
+              && !review::Pending(live, saved, [](auto id, auto) { return id == 10; })
+              && !review::Pending({{30, 4}}, saved, [](auto, auto) { return true; }),
+          "every saved difference requires native pending evidence");
+    {
+      auto  doc            = sample;
+      auto& tracked        = doc["tracked"]["10"];
+      tracked["confirmed"] = 2;
+      tracked["saved"]     = 0;
+      auto& old            = doc["offers"]["10"];
+      auto& next           = doc["offers"]["20"];
+      old.erase("possible_id");
+      old["name"] = tracked["name"] = "Scrap Trade - Tier 8";
+      old["category"] = tracked["category"] = "refining nx01 resources";
+      next["name"]                          = "Scrap Trade - Tier 9";
+      next["category"]                      = "refining nx01 resources #123";
+      for (auto* row : {&old, &next}) {
+        auto& terms                 = (*row)["details"];
+        terms["requires"]           = Json::array({Json{{"type", "faction_standing"}, {"id", "123"}}});
+        terms["rewards"]["dynamic"] = Json::array();
+      }
+      next["details"]["prices"][0]["cost"][0]["amount64"] = 3000;
+      doc["loaded"]["20"]                                 = next;
+      auto choices                                        = review::Assess(doc, {}, {});
+      Check(choices.size() == 1 && choices.contains(10) && choices.at(10).level.has_value(),
+            "unique verified adjacent tier");
+      auto change = choices.at(10);
+      auto marks  = review::Indicators::From(choices, true);
+      Check(marks.count == 1 && marks.categories.at("refining nx01 resources") == 1 && marks.offers.at(20).saved == 10
+                && marks.offers.at(20).caption == "Tier changed" && change.level->previous == 2400
+                && change.level->current == 3000 && change.level->returns.contains("+12.0%")
+                && review::VisibleRestores({&change}, 0, 1).empty(),
+            "tier cost and efficiency at remembered quantity, no blanket restore");
+      History history      = h;
+      auto&   rec          = history.at(10);
+      rec.label            = change.label;
+      rec.confirmed        = 2;
+      rec.confirmed_client = scope.client;
+      rec.automatic        = review::Approval(change.terms, 2, checksum);
+      auto plan            = review::Select(change, Once, scope, history, live, live, checksum);
+      auto repeat          = review::Select(change, Always, scope, history, live, live, checksum);
+      auto skip            = review::Select(change, Leave, scope, history, live, live, checksum);
+      Check(plan && repeat && skip && plan->saved == Choices{{20, 2}, {30, 3}} && plan->history.at(10).removed
+                && plan->history.at(20).label == change.Target() && plan->history.at(20).automatic.empty()
+                && repeat->history.at(20).automatic == rec.automatic && skip->saved == live
+                && skip->history.at(10).removed && !review::Approved(rec, change, scope, checksum)
+                && !review::Select(change, Automatic, scope, history, live, live, checksum),
+            "legacy approval cannot silently change tiers");
+      {
+        auto prior             = history;
+        prior.at(10).automatic = review::PriceApproval(change.prior_terms, 2, checksum);
+        Check(!review::Select(change, Automatic, scope, prior, live, live, checksum),
+              "price-bound approval stops at a higher tier price");
+        prior.at(10).automatic = "always";
+        auto guard             = review::GuardApprovals(prior, {10}, Automatic, change.replacement);
+        auto stored = guard ? DecodeHistory(scope, EncodeHistory(scope, *guard, checksum), checksum) : std::nullopt;
+        Check(stored && stored->at(10).automatic.empty() && stored->at(10).review_required
+                  && !review::Approved(stored->at(10), change, scope, checksum),
+              "a restart during an automatic transfer cannot reuse the old approval");
+        auto follow            = review::Select(change, Automatic, scope, prior, live, live, checksum);
+        Check(follow && follow->history.at(20).automatic == "always" && follow->history.at(10).removed,
+              "always follows a verified adjacent tier and retires the old offer");
+        prior.at(10).automatic = review::PriceApproval(change.terms, 2, checksum);
+        auto same              = review::Select(change, Automatic, scope, prior, live, live, checksum);
+        Check(same && same->history.at(20).automatic == prior.at(10).automatic,
+              "a new tier at the approved price keeps its rule");
+      }
+      Check(!review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, false, checksum),
+            "pending history cannot join a batch");
+      rec.present = false;
+      auto selected = review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, false, checksum);
+      Check(selected && plan && selected->expected == plan->saved && selected->history == plan->history
+                && !review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, true, checksum),
+            "grouped tier replacement requires explicit selection and matches accepting just that offer");
+      {
+        auto  research    = doc;
+        auto& remembered  = research["tracked"]["10"];
+        auto& prior       = research["offers"]["10"];
+        auto& replacement = research["offers"]["20"];
+        prior["name"] = remembered["name"] = "Outbreak Federation Refinery - [Research 1/5]";
+        replacement["name"]                = "Outbreak Federation Refinery - [Research 2/5]";
+        prior["category"] = replacement["category"] = remembered["category"] = "refining season 1";
+        prior["details"]["requires"] = replacement["details"]["requires"] = Json::array();
+        remembered["saved"]                                               = 2;
+        research["loaded"]["20"]                                          = replacement;
+        auto found                                                        = review::Assess(research, {}, {});
+        auto flags                                                        = review::Indicators::From(found, true);
+        Check(found.size() == 1 && flags.offers.at(20).caption == "Research changed"
+                  && CategoryTitle(flags.offers.at(20).category) == "Outbreak",
+              "research review marks the replacement in its store tab");
+        auto upgrade = found.at(10);
+        Check(upgrade.level && upgrade.level->from == 1 && upgrade.level->to == 2 && upgrade.level->research_max == 5
+                  && upgrade.level->returns.contains("+12.0%") && review::VisibleRestores({&upgrade}, 0, 1).empty(),
+              "research changes compare the confirmed quantity and require individual review");
+        auto past             = history;
+        past.at(10).label     = upgrade.label;
+        past.at(10).automatic = review::Approval(upgrade.terms, 2, checksum);
+        auto choose           = [&](review::Pick pick) {
+          return review::Select(upgrade, pick, scope, past, live, saved, checksum);
+        };
+        auto use = choose(Always), leave = choose(Leave);
+        Check(!choose(Automatic) && use && use->saved == Choices{{20, 2}, {30, 3}, {40, 1}}
+                  && use->history.at(20).label == upgrade.Target() && use->history.at(10).removed && leave
+                  && leave->saved == Choices{{30, 3}, {40, 1}},
+              "previous approval cannot silently select a new research level or change other pending choices");
+        past.at(10).automatic = review::PriceApproval(upgrade.terms, 2, checksum);
+        Check(choose(Automatic).has_value(), "research follows the approved price");
+        past.at(10).automatic = "always";
+        Check(choose(Automatic).has_value(), "always keep follows research");
+        upgrade.level->research_max = 6;
+        Check(!choose(Automatic), "even always keep requires a verified research match");
+        Check(!choose(Once), "recheck the research scale before selecting");
+        auto match = [&](const char* before, const char* after) {
+          auto copy                     = research;
+          copy["tracked"]["10"]["name"] = copy["offers"]["10"]["name"] = std::string("Offer - ") + before;
+          copy["loaded"]["20"]["name"] = copy["offers"]["20"]["name"] = std::string("Offer - ") + after;
+          return review::Assess(copy, {}, {}).contains(10);
+        };
+        Check(match("[Research 0/3]", "[Research 1/3]") && match("[Research 4/5]", "[Research 5/5]")
+                  && !match("[Research 1/3]", "[Research 2/5]") && !match("[Research 1/5]", "[Research 3/5]")
+                  && !match("[Research 1/5]", "Tier 2") && !match("Tier 1", "[Research 2/5]")
+                  && !match("[Research 5/5]", "[Research 6/5]") && !match("[Research 01/5]", "[Research 2/5]")
+                  && !match("[Research 1/5]", "[Research 2/5] bonus") && !match("[Research 1/5]", "[Research 2/5/5]"),
+              "only adjacent research levels on the same scale including level zero");
+        research["loaded"]["30"] = replacement;
+        Check(review::Assess(research, {}, {}).empty(), "ambiguous research replacements stay unselected");
+      }
+      // NX-01 reports the same offer with and without the faction ID while loading.
+      auto restart = DecodeHistory(scope, EncodeHistory(scope, repeat->history, checksum), checksum);
+      Check(restart.has_value(), "load the approved tier from disk");
+      review::Item missing{20, change.Target(), 2, true, true};
+      missing.terms          = change.terms;
+      missing.label.category = change.label.category;
+      {
+        const Choices pending{{30, 3}, {40, 1}};
+        auto          manual   = plan->history;
+        auto          offer    = missing;
+        offer.confirmed_client = scope.client;
+        auto preview           = [&](const review::Item& row, const History& disk) {
+          review::Items items{{20, row}};
+          review::PendingChoices(items, scope, disk, live, pending);
+          return items.at(20);
+        };
+        for (int direction = 0; direction < 2; ++direction) {
+          Check(preview(offer, manual).Individual(), "verified suffix remains actionable while loading");
+          auto once   = review::Select(offer, Once, scope, manual, live, pending, checksum);
+          auto always = review::Select(offer, Always, scope, manual, live, pending, checksum);
+          auto leave  = review::Select(offer, Leave, scope, manual, live, pending, checksum);
+          Check(once && always && leave && once->saved == Choices{{20, 2}, {30, 3}, {40, 1}}
+                    && once->history.at(20).automatic.empty() && always->saved == once->saved
+                    && always->history.at(20).automatic == rec.automatic && leave->saved == pending
+                    && leave->history.at(20).removed
+                    && !review::Select(offer, Automatic, scope, manual, live, pending, checksum),
+                "manual decisions allow the verified NX-01 suffix in either direction with pending choices");
+          std::swap(offer.label, manual.at(20).label);
+        }
+        offer.terms["requires"][0]["id"] = "456";
+        Check(!review::Select(offer, Once, scope, manual, live, pending, checksum)
+                  && !review::Select(offer, Always, scope, manual, live, pending, checksum)
+                  && !review::Select(offer, Leave, scope, manual, live, pending, checksum),
+              "a conflicting standing rule cannot authorize a manual label change");
+        Check(!preview(offer, manual).Individual() && !preview(offer, manual).guidance.empty(),
+              "a conflicting standing rule shows guidance instead of unusable buttons");
+        Check(!preview(missing, {}).Individual() && !preview(missing, {}).guidance.empty(),
+              "backup-only rows direct players to Confirm until history is available");
+        manual.at(20).label = {};
+        auto unresolved     = preview(missing, manual);
+        Check(!unresolved.Individual() && !unresolved.guidance.empty()
+                  && !review::Select(missing, Once, scope, manual, live, pending, checksum),
+              "an unloaded label on disk cannot offer a decision that will be rejected");
+      }
+      for (bool full : {false, true}) {
+        auto              before = restart->at(20);
+        const std::string bare = "refining nx01 resources", suffix = bare + " #123";
+        before.label = {"Scrap Trade - Tier 9", full ? suffix : bare};
+        auto after   = missing;
+        after.label  = {"Scrap Trade - Tier 10", full ? bare : suffix};
+        for (auto rule : {std::string("always"), review::PriceApproval(after.terms, after.quantity, checksum)}) {
+          before.automatic = rule;
+          auto updated     = before;
+          review::ObserveLabel(updated, after.label, after.terms, scope, checksum);
+          Check(updated.automatic == rule && review::Approved(before, after, scope, checksum),
+                "advancing a level and loading or dropping the verified faction suffix preserves Keep");
+          auto bad                 = after.terms;
+          bad["requires"][0]["id"] = "456";
+          Check(!review::SameKeptLabel(before, after.label, bad, scope), "conflicting faction cannot inherit Keep");
+        }
+      }
+      auto observed          = *restart;
+      review::ObserveLabel(observed.at(20), missing.label, missing.terms, scope, checksum);
+      Check(observed.at(20).automatic == rec.automatic && observed.at(20).label == missing.label,
+            "reopening NX-01 with no faction suffix keeps Always Select");
+      Check(review::Select(missing, Automatic, scope, *restart, live, live, checksum).has_value(),
+            "the first capture can recover a dropped offer even before the drawer opens");
+      auto again    = DecodeHistory(scope, EncodeHistory(scope, observed, checksum), checksum);
+      missing.label = change.Target();
+      Check(again && review::Select(missing, Automatic, scope, *again, live, live, checksum),
+            "returning faction suffix after restart still permits the approved quantity");
+      review::ObserveLabel(observed.at(20), missing.label, missing.terms, scope, checksum);
+      Check(observed == *restart, "visiting NX-01 restores the full label without changing permissions");
+      auto reject = [&](const auto& alter, const Scope& context) {
+        auto different = missing;
+        alter(different);
+        auto copy = again->at(20);
+        review::ObserveLabel(copy, different.label, different.terms, context, checksum);
+        return copy.automatic.empty() && !review::Select(different, Automatic, context, *again, live, live, checksum);
+      };
+      Check(reject([](auto& i) { i.label.name = "Scrap Trade - Tier 10"; }, scope)
+                && reject([](auto& i) { i.label.category = "refining materials #123"; }, scope)
+                && reject([](auto& i) { i.label.category = "refining nx01 resources #456"; }, scope)
+                && reject([](auto& i) { i.terms["requires"] = Json::array(); }, scope)
+                && reject([](auto& i) { i.terms["requires"][0]["id"] = "456"; }, scope)
+                && reject([](auto& i) { i.terms["prices"][0]["cost"][0]["amount64"] = 3001; }, scope)
+                && reject([](auto& i) { i.terms["rewards"]["static"][0]["quantity"] = 9; }, scope)
+                && reject([](auto&) {}, {"main", "A", std::string(Factions)})
+                && reject([](auto&) {}, {"main", "B", std::string(Refinery)}),
+            "only matching Refinery terms authorize an optional faction suffix");
+      auto duplicate = missing.terms.at("requires");
+      duplicate.push_back(Json{{"type", "faction_standing"}, {"id", "456"}});
+      Check(!review::RefinerySuffix(change.label.category, missing.label.category, duplicate),
+            "ambiguous faction evidence cannot authorize a label change");
+      auto onceOnly = plan->history.at(20);
+      review::ObserveLabel(onceOnly, {missing.label.name, change.label.category}, change.terms, scope, checksum);
+      Check(onceOnly.automatic.empty(), "an observation cannot promote a one-time choice to Always Select");
+      rec.confirmed_client = "B";
+      Check(!review::Select(change, Always, scope, history, live, live, checksum),
+            "cannot carry a tier approval across clients");
+      rec.confirmed_client                             = scope.client;
+      change.terms["prices"][0]["cost"][0]["amount64"] = 3001;
+      Check(!review::Select(change, Once, scope, history, live, live, checksum), "reject a stale quote");
+      auto refused = [&](auto edit) {
+        auto copy = doc;
+        edit(copy);
+        return review::Assess(copy, {}, {}).empty();
+      };
+      Check(refused([](Json& d) { d["tracked"]["10"]["removed"] = true; })
+                && refused([](Json& d) { d["offers"]["20"]["client"] = "B"; })
+                && refused([](Json& d) { d["offers"]["20"]["details"]["requires"][0]["id"] = "456"; })
+                && refused([](Json& d) { d["loaded"]["30"] = d["loaded"]["20"]; })
+                && refused([](Json& d) { d["offers"]["20"]["details"]["rewards"]["static"][0]["id"] = "24"; })
+                && refused([](Json& d) { d["offers"]["20"]["details"]["prices"][0]["cost"][0]["id"] = "33"; })
+                && refused([](Json& d) { d["offers"]["20"]["name"] = "Scrap Trade - Tier 10"; })
+                && refused([](Json& d) { d["offers"]["20"]["selected"] = 2; }),
+            "no guessing when identity, availability or terms conflict");
+      tracked["live"] = tracked["saved"] = 1;
+      doc["loaded"]["10"]                = old;
+      review::Items issues;
+      review::AddSelectionDifferences(issues, doc);
+      Check(issues.size() == 1 && !issues.at(10).Individual() && !issues.at(10).guidance.empty(),
+            "quantity change is advisory");
+      issues.clear();
+      tracked["removed"] = true;
+      review::AddSelectionDifferences(issues, doc);
+      Check(issues.size() == 1 && !issues.at(10).Individual() && issues.at(10).warning.contains("Back on"),
+            "re-added choice is advisory");
+    }
+    auto once   = review::Select(item, Once, scope, h, live, saved, checksum);
+    auto always = review::Select(item, Always, scope, h, live, saved, checksum);
+    auto leave  = review::Select(item, Leave, scope, h, live, saved, checksum);
+    Check(once && always && leave && once->live == Choices{{20, 2}, {30, 3}}
+              && once->saved == Choices{{20, 2}, {30, 3}, {40, 1}} && once->history.at(10).removed
+              && once->history.at(20).automatic.empty() && leave->history.at(10).removed && leave->live == live
+              && leave->saved == Choices{{30, 3}, {40, 1}} && !leave->history.contains(20),
+          "restore and leave affect only the selected pair and preserve other unresolved choices");
+    // The store serializer still reports 30:3 while the volatile edit adds 20:2.
+    const Choices additions{{20, 2}, {40, 1}};
+    Check(review::Supplement(live, saved, *once, 10, 20, 2, true) == additions
+              && review::Supplement(live, saved, *always, 10, 20, 2, true) == additions
+              && review::Supplement(live, saved, *leave, 10, 20, 2, false) == Choices{{40, 1}},
+          "a committed-only serializer needs the staged offer and every unrelated pending entry");
+    Check(!review::Supplement(once->live, saved, *once, 10, 20, 2, true)
+              && !review::Supplement(live, saved, *once, 10, 20, 1, true)
+              && !review::Supplement(live, saved, *once, 10, 25, 2, true)
+              && !review::Supplement(live, saved, *once, 40, 20, 2, true)
+              && !review::Supplement(live, {{10, 2}, {30, 3}}, *once, 10, 20, 2, true)
+              && !review::Supplement({{30, 4}}, saved, *once, 10, 20, 2, true),
+          "no duplicates, unexpected store edits, quantity substitutions or missing pending choices");
+    Check(!review::Select(item, Automatic, scope, h, live, saved, checksum)
+              && !review::Select(item, Once, scope, leave->history, live, saved, checksum),
+          "a replacement requires permission and respects a deliberate removal");
+    auto encoded  = EncodeHistory(scope, always->history, checksum);
+    auto recalled = DecodeHistory(scope, encoded, checksum);
+    Check(recalled == always->history && !DecodeHistory({"other", "A", std::string(Refinery)}, encoded, checksum)
+              && !DecodeHistory({"main", "A", std::string(Factions)}, encoded, checksum),
+          "always restore stays in the account and store");
+    auto lost    = item;
+    lost.id      = 20;
+    lost.missing = lost.recoverable = true;
+    lost.possible_offer             = 0;
+    lost.replacement                = false;
+    auto& record                    = recalled->at(20);
+    for (auto pick : {review::Pick::Price, review::Pick::Forever}) {
+      auto first = review::Select(lost, pick, scope, *recalled, live, leave->saved, checksum);
+      Check(first.has_value(), "both keep buttons save an explicit rule");
+      if (!first)
+        continue;
+      auto disk = DecodeHistory(scope, EncodeHistory(scope, first->history, checksum), checksum);
+      Check(disk && *disk == first->history, "keep preference round-trips");
+      if (!disk)
+        continue;
+      auto again                                      = lost;
+      again.terms["rewards"]["static"][0]["quantity"] = 99;
+      auto repeat = review::Select(again, Automatic, scope, *disk, live, leave->saved, checksum);
+      Check(repeat && repeat->history.at(20).automatic == disk->at(20).automatic
+                && review::Select(again, Automatic, scope, repeat->history, live, leave->saved, checksum),
+            "reward changes and repeated losses preserve the approved price");
+      auto active    = again;
+      active.missing = active.recoverable = false;
+      active.selected                     = true;
+      Check(review::CoversSelected(disk->at(20), active, scope, checksum),
+            "an approved reward change on a selected offer needs no second decision");
+      auto& cost = again.terms["prices"][0]["cost"][0];
+      cost["id"] = "different";
+      Check(review::Approved(disk->at(20), again, scope, checksum) == (pick == review::Pick::Forever),
+            "a currency change is a price change");
+      again                                           = lost;
+      again.terms["prices"][0]["cost"][0]["amount64"] = 999999;
+      Check(review::Approved(disk->at(20), again, scope, checksum) == (pick == review::Pick::Forever),
+            "only always keep allows a price increase");
+      active.terms = again.terms;
+      Check(review::CoversSelected(disk->at(20), active, scope, checksum) == (pick == review::Pick::Forever),
+            "price increases on a selected offer still require price approval");
+      auto renamed       = disk->at(20);
+      renamed.label.name = "Scrap Trade - Tier 8";
+      auto label         = renamed.label;
+      label.name         = "Scrap Trade - Tier 9";
+      review::ObserveLabel(renamed, label, lost.terms, scope, checksum);
+      Check(renamed.automatic == disk->at(20).automatic, "same bundle can advance a tier in place");
+      label.name = "Different Trade - Tier 10";
+      review::ObserveLabel(renamed, label, lost.terms, scope, checksum);
+      Check(renamed.automatic.empty(), "unrelated name cannot inherit a keep rule");
+      again.quantity++;
+      Check(!review::Approved(disk->at(20), again, scope, checksum), "quantity belongs to the player");
+      Check(ConfirmEdits(*disk, first->saved, first->live, live, live, {20}, scope.client) && disk->at(20).removed
+                && disk->at(20).automatic.empty(),
+            "native Confirm removal overrides both Keep policies");
+    }
+    // On the first closed-drawer capture, disk still records the previous presence.
+    Check(record.present && review::Select(lost, Automatic, scope, *recalled, live, leave->saved, checksum).has_value(),
+          "the first verified disappearance can recover before a manual review opens");
+    record.present = false;
+    Check(review::Approved(record, lost, scope, checksum)
+              && !review::Approved(record, lost, {"main", "B", std::string(Refinery)}, checksum)
+              && review::Select(lost, Automatic, scope, *recalled, live, leave->saved, checksum).has_value(),
+          "always restores the exact confirmed selection after reload");
+    auto changed                                      = lost;
+    changed.terms["prices"][0]["cost"][0]["amount64"] = 2500;
+    Check(!review::Approved(record, changed, scope, checksum), "a higher price requires a new decision");
+    changed                                           = lost;
+    changed.terms["rewards"]["static"][0]["quantity"] = 7;
+    Check(!review::Approved(record, changed, scope, checksum), "lower rewards need a new decision");
+    auto shifted                                      = item;
+    shifted.id                                        = 20;
+    shifted.possible_offer                            = 50;
+    shifted.prior_terms                               = lost.terms;
+    shifted.terms["rewards"]["static"][0]["quantity"] = 16;
+    Check(review::Approved(record, shifted, scope, checksum),
+          "another proven improvement can follow a remembered choice");
+    {
+      auto renamed = record;
+      review::ObserveLabel(renamed, record.label, lost.terms, scope, checksum);
+      Check(renamed.automatic == record.automatic, "unchanged labels retain permission");
+      review::ObserveLabel(renamed, {record.label.name + " Tier 9", record.label.category}, lost.terms, scope,
+                           checksum);
+      Check(renamed.automatic.empty(), "a new tier under the same ID cannot inherit automatic approval");
+      for (auto pick : {Leave, Once, Always}) {
+        auto guard   = review::GuardApprovals(*recalled, {20}, pick);
+        auto restart = guard ? DecodeHistory(scope, EncodeHistory(scope, *guard, checksum), checksum) : std::nullopt;
+        Check(restart && NeedsReview(*restart, live) && !review::Approved(restart->at(20), shifted, scope, checksum)
+                  && !review::Select(shifted, Automatic, scope, *restart, live, leave->saved, checksum),
+              "interruption after a manual decision cannot revive automatic substitution on restart");
+      }
+      auto approvals = *recalled;
+      approvals[21]  = record;
+      auto guard       = review::GuardApprovals(approvals, {20, 30}, Once);
+      auto interrupted = guard ? DecodeHistory(scope, EncodeHistory(scope, *guard, checksum), checksum) : std::nullopt;
+      Check(interrupted && interrupted->at(20).automatic.empty() && interrupted->at(20).review_required
+                && interrupted->at(21) == record && interrupted->at(30) == approvals.at(30)
+                && !review::GuardApprovals(approvals, {20}, Automatic),
+            "interrupted batch revokes affected grants only and leaves unrelated approval intact");
+      auto removing = review::GuardApprovals(approvals, {20, 999}, Leave);
+      auto disk = removing ? DecodeHistory(scope, EncodeHistory(scope, *removing, checksum), checksum) : std::nullopt;
+      Check(disk && !review::Select(lost, Automatic, scope, *disk, live, leave->saved, checksum)
+                && disk->at(21).automatic == record.automatic && !disk->contains(999)
+                && ConfirmEdits(*disk, {{20, 2}}, {}, {}, {}, {20}, scope.client) && disk->at(20).removed
+                && !disk->at(20).review_required,
+            "an interrupted native deselection cannot auto-select on restart and a verified edit retires the row");
+      auto both = review::GuardApprovals(approvals, {20, 21}, Once);
+      Check(both && both->at(20).automatic.empty() && both->at(21).automatic.empty(),
+            "one batch guard retires both grants before the native save");
+      auto second    = lost;
+      second.id      = 21;
+      auto  first    = review::Select(lost, Automatic, scope, approvals, live, leave->saved, checksum);
+      Retry reload;
+      auto  start = Retry::Clock::time_point{};
+      Retry drawer;
+      drawer.Schedule(start, "editing");
+      drawer.CloseInto(reload);
+      Check(reload.reason.empty(), "editing never starts a closed review timer");
+      drawer.Schedule(start, kSavedSelectionWait);
+      drawer.CloseInto(reload);
+      Check(drawer.reason.empty() && reload.reason == kSavedSelectionWait,
+            "opening then closing a pending preview hands off the reload wait");
+      Check(first && !reload.Reloaded(start + std::chrono::seconds(1), [] { return false; })
+                && reload.Reloaded(start + std::chrono::seconds(35), [] { return true; })
+                && review::Select(second, Automatic, scope, first->history, first->live, first->saved, checksum),
+            "a second approved loss can recover after the first reload settles");
+    }
+    shifted.terms["rewards"]["static"][0]["id"] = "13";
+    Check(!review::Approved(record, shifted, scope, checksum), "a different reward is not an improvement");
+    ConfirmEdits(*recalled, always->live, live, live, live, {20}, "A");
+    Check(record.automatic.empty() && record.removed && !review::Approved(record, lost, scope, checksum),
+          "manual deselection cancels automatic recovery");
+  }
   auto legacy_match = match, returning = original;
   legacy_match["offers"]["20"]["details"]["rewards"]["static"][0] = nullptr;
   auto unchecked = review::Assess(returning, original, legacy_match);
@@ -2674,6 +3611,11 @@ static void ClaimRecovery()
   const auto& shown = remembered.at(10);
   Check(visible.empty() && shown.selected && !shown.delta.alternate && shown.signature == warnings.at(10).signature,
         "remembered comparisons can be reopened without alerts");
+  Check(review::CanRespond(shown, true) && !review::CanRespond(shown, false)
+            && review::VisibleRestores({&shown}, 0, 1).empty()
+            && review::VisibleRestores({&shown, &items.at(10)}, 0, 2).empty()
+            && !review::CanRespond(items.at(10), true),
+        "a settled signed notice allows Keep and Remove independently of batch actions");
   const Choices before{{10, 2}, {44, 4}}, remaining{{44, 4}};
   Check(review::Without(shown, before) == remaining && !review::Without(shown, {{10, 1}})
             && !review::Without(shown, remaining) && review::Without(shown, {{10, 2}}) == Choices{},
@@ -2707,6 +3649,19 @@ static void ClaimRecovery()
   revised                          = next;
   revised["tracked"]["10"]["live"] = revised["tracked"]["10"]["saved"] = 0;
   Check(refresh(revised).at(10).missing, "acknowledgement never hides a missing choice");
+  {
+    auto  higher                                         = revised;
+    auto& offer                                          = higher["offers"]["10"];
+    offer["details"]["prices"][0]["cost"][0]["amount64"] = 3000;
+    for (bool rewards : {true, false}) {
+      if (!rewards)
+        offer["details"]["rewards"] = offer["previous_details"]["rewards"];
+      auto choice = refresh(higher).at(10);
+      Check(choice.Individual() && review::MissingStatus(choice, "Bulk Claim").contains("2,400 → 3,000")
+                && choice.warning.contains("Price changed") && choice.delta.rewards_changed == rewards,
+            "both Select actions show the old and current cost even if rewards also changed");
+    }
+  }
   revised["tracked"]["10"]["removed"] = revised["tracked"]["10"]["watch_terms"] = true;
   Check(refresh(revised).empty(), "remembered removal is quiet");
   revised["tracked"]["10"].erase("acknowledged");
@@ -2737,7 +3692,7 @@ static void ClaimRecovery()
   auto excluded           = history;
   excluded.at(10).removed = excluded.at(10).review_required = true;
   excluded.at(10).acknowledged                              = shown.signature;
-  Check(!AllowsRestore(excluded, 10) && ConfirmEdits(excluded, {}, {{10, 2}}, {{10, 2}}, {{10, 2}}, {})
+  Check(!AllowsRestore(excluded, 10) && ConfirmEdits(excluded, {}, {{10, 2}}, {{10, 2}}, {{10, 2}}, {}, "A")
             && !excluded.at(10).removed && excluded.at(10).acknowledged.empty(),
         "manual re-selection retires the remembered removal");
   items[30]    = items.at(10);
@@ -2797,6 +3752,13 @@ static void ClaimEconomy()
   Check(quote && quote->cost == 815 && !economy::ReadQuote(details, 3), "exact price bracket for chosen pulls");
   auto better                                = details;
   better["rewards"]["static"][0]["quantity"] = 150;
+  auto increased                             = review::CompareTerms(details, better, 1, false);
+  Check(increased.reward.current == "1 higher" && !increased.reward.worse && increased.rewards_changed,
+        "matching fixed rewards can show the direction of the change");
+  auto otherReward                          = better;
+  otherReward["rewards"]["static"][0]["id"] = "other";
+  Check(review::CompareTerms(details, otherReward, 1, false).reward.current == "Changed",
+        "a new reward identity cannot be called an increase");
   better["prices"][1]["cost"][0]["amount64"] = 978;
   auto price                                 = economy::ReadQuote(better, 2);
   Check(price && std::abs(economy::Efficiency(*quote, *price).value_or(0) - 25.) < .001,
@@ -2994,13 +3956,22 @@ static void StoreAndHavenInputs()
   using namespace store_input;
   const auto wide_list = ClaimList(3440, 1440);
   const auto compact   = ClaimList(1280, 720);
-  Check(wide_list && wide_list->center == 1720 && wide_list->left == 1383 && wide_list->rows == 7,
-        "both stores open below the same centered title button regardless of native header position");
-  Check(compact && compact->center + compact->button_width / 2 <= 1280 - 684 && compact->rows == 6 && compact->left >= 8
-            && compact->left + ClaimLayout::panel_width <= 1272,
+  const auto chat_list = ClaimList(2738, 1440);
+  for (const auto& [layout, canvas] : {std::pair{wide_list, 3440.f}, std::pair{chat_list, 2738.f}}) {
+    Check(layout && layout->center == layout->left + ClaimLayout::panel_width / 2 && layout->rows == 4
+              && layout->top == 78 && layout->left >= 280
+              && layout->left + ClaimLayout::panel_width <= canvas / 2 - 390,
+          "the list sits just below Review, between the sidebar and the banner with chat open or closed");
+  }
+  Check(wide_list && chat_list && compact && wide_list->Relative(3440) == chat_list->Relative(2738)
+            && wide_list->Relative(3440) != compact->Relative(1280)
+            && ClaimList(2688, 900)->Relative(2688) != ClaimList(2687, 900)->Relative(2687),
+        "centered anchors track chat offset and a breakpoint crossing requests reflow");
+  Check(compact && compact->top == 174 && compact->center + compact->button_width / 2 <= 1280 - 684
+            && compact->rows == 2 && compact->left >= 8 && compact->left + ClaimLayout::panel_width <= 1272,
         "compact claim list leaves the counters clear and fits the available height");
   Check(!ClaimList(680, 900) && !ClaimList(1100, 300) && ClaimList(690, 366)->rows == 1
-            && ClaimList(1280, 720, true)->rows == 5,
+            && ClaimList(690, 366)->top == 72 && !ClaimList(690, 325),
         "a complete row and the paging controls must fit");
   int  actions = 0, moves = 0, index = 1;
   auto move = [&](int d) {
@@ -3028,6 +3999,22 @@ static void StoreAndHavenInputs()
             && !Dispatch(Press(false, false, false, false), true, move, claim) && actions == 1
             && !Dispatch(Key::Claim, false, move, claim) && moves == 3 && actions == 1,
         "one button press, no held-key repeat");
+  for (bool closeFirst : {true, false}) {
+    DrawerInput input;
+    int         frame = 30, pressed = 0;
+    auto        poll = [&](bool open) {
+      return Dispatch(Press(false, false, true, input.Owns(open, [&] { return frame; })), true, move, [&] {
+        ++pressed;
+        return true;
+      });
+    };
+    if (!closeFirst)
+      Check(!poll(true), "the open review consumes the key before toggle delivery");
+    input.closed = frame;
+    Check(!poll(false) && !poll(false) && pressed == 0, "closing the review cannot claim in either dispatch order");
+    ++frame;
+    Check(poll(false) && pressed == 1, "a new key press can claim on the following frame");
+  }
   int      sent = 0;
   auto     send = [&] { ++sent; };
   Decision cancel, stale, accept;
@@ -3244,8 +4231,10 @@ int main()
   BulkSelectionCopy();
   RefineryPulls();
   BulkSelectionHistory();
-  ClaimFilters();
+  ClaimMemory();
+  ClaimCatalog();
   ClaimRecovery();
+  ClaimMirror();
   ClaimEconomy();
   OfficerPreviewGestures();
   OfficerPreviewControlsSettings();

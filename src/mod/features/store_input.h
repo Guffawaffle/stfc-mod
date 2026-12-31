@@ -88,22 +88,47 @@ inline std::optional<SearchSize> TitleSearch(float title_width, float info_left,
 // The two stores put their native bulk controls at opposite ends of the
 // screen. Keep the list in the title strip, clear of the resource counters.
 struct ClaimLayout {
-  static constexpr float panel_width = 674, top = 72, list_top = 134, footer = 66, normal = 64, expanded = 86;
-  float                  button_width, center, left, row_height;
+  static constexpr float panel_width = 674, header = 50, card = 148, footer = 48;
+  float                  button_width, center, left, top;
   size_t                 rows;
+  // Both transforms use centered anchors, so opening chat usually needs no redraw.
+  ClaimLayout Relative(float canvas) const
+  { return {button_width, center - canvas / 2, left - canvas / 2, top, rows}; }
+  bool operator==(const ClaimLayout&) const = default;
 };
-inline std::optional<ClaimLayout> ClaimList(float width, float height, bool details = false)
+inline std::optional<ClaimLayout> ClaimList(float width, float height)
 {
-  using L           = ClaimLayout;
-  const float space = height - L::top - L::list_top - L::footer - 8;
-  const float row   = details ? L::expanded : L::normal;
-  if (!std::isfinite(width) || !std::isfinite(height) || width < L::panel_width + 16 || space < L::expanded)
+  using L = ClaimLayout;
+  // Keep the opener and panel together to the left of the centered banner
+  // when the full panel fits between it and the category rail.
+  constexpr float banner_half = 390, rail = 280;
+  const bool      beside = width / 2 >= rail + L::panel_width + banner_half;
+  const float     top    = beside ? 78.f : height >= 520 ? 174.f : 72.f;
+  const float space = height - top - L::header - L::footer - 8;
+  if (!std::isfinite(width) || !std::isfinite(height) || width < L::panel_width + 16 || space < L::card)
     return {};
   const float button = width >= 1360 ? 224.f : 140.f;
-  const float center = std::clamp(width - 684 - button / 2, 112 + button / 2, width / 2);
+  const float center = beside ? width / 2 - banner_half - L::panel_width / 2
+                              : std::clamp(width - 684 - button / 2, 112 + button / 2, width / 2);
   const float left   = std::clamp(center - L::panel_width / 2, 8.f, width - L::panel_width - 8);
-  return L{button, center, left, row, size_t(std::clamp(space / row, 1.f, 7.f))};
+  return L{button, center, left, top, size_t(std::clamp(space / L::card, 1.f, 4.f))};
 }
+
+// The UI may consume a toggle and collapse before shortcut dispatch.
+struct DrawerInput {
+  std::optional<int> closed;
+  bool               Owns(bool open, auto frame)
+  {
+    if (open)
+      return true;
+    if (!closed)
+      return false;
+    if (*closed == frame())
+      return true;
+    closed.reset();
+    return false;
+  }
+};
 
 enum class Key { None, Up, Down, Claim };
 

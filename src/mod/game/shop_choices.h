@@ -2,6 +2,7 @@
 #include "game/app.h"
 #include "game/inventory.h"
 #include "game/server.h"
+#include <map>
 #include <unity/application.h>
 #include <optional>
 
@@ -16,7 +17,43 @@ struct Category {
 using Strings = il2cpp::List<Il2CppString*>;
 struct Container : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BulkSelectionContainer">;
-  const char* WaitReason()
+  // The context quantity accessor follows the *visible* faction and reads
+  // committed values outside edit mode. Check the offer's own bucket instead.
+  bool StagedQuantity(Bundle* bundle, bool faction, int64_t id, uint32_t quantity,
+                      std::map<int64_t, int32_t>* additions = nullptr, uint32_t previous = 0)
+  {
+    int64_t key{};
+    if (faction) {
+      auto owner = bundle->TryCall<"get_FactionsID", int64_t()>();
+      if (!owner || owner.value <= 0)
+        return false;
+      key = owner.value;
+    } else {
+      auto name = bundle->TryCall<"get_Category", Il2CppString*()>();
+      if (!name || !name.value)
+        return false;
+      auto index = Category::Class::TryCall<"KeyToEnum", int32_t(Il2CppString*)>(name.value);
+      if (!index || index.value <= 0)
+        return false;
+      key = index.value;
+    }
+    auto selected = TryCall<"GetOrAddBulkSelectionBundlesForKey", il2cpp::Object*(int64_t)>(key);
+    auto staged   = TryCall<"GetOrAddVolatileBulkSelectionBundlesForKey", il2cpp::Object*(int64_t)>(key);
+    if (!selected || !selected.value || !staged || !staged.value || staged.value == selected.value)
+      return false;
+    auto     before = selected.value->TryCall<"get_Count", int32_t()>();
+    auto     after  = staged.value->TryCall<"get_Count", int32_t()>();
+    uint32_t value{}, original{};
+    auto     prior = selected.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, original);
+    auto     added = staged.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, value);
+    // Several choices on different pages can belong to the same native bucket.
+    const auto count = additions ? ((*additions)[key] += previous ? 0 : 1) : 1;
+    return before && after && before.value >= 0 && after.value > 0 && after.value - count == before.value && prior
+           && prior.value == (previous != 0) && (!previous || original == previous) && added && added.value
+           && value == quantity;
+  }
+
+  const char* WaitReason(bool* waiting = nullptr)
   {
     const auto dirty = TryCall<"HasChanges", bool>();
     if (!dirty)
@@ -31,6 +68,8 @@ struct Container : il2cpp::Object {
     auto count = pending.value->TryCall<"get_Count", int32_t>();
     if (!count)
       return "Cannot count pending bundles.";
+    if (waiting)
+      *waiting = count.value > 0;
     return count.value ? "Some saved bundles are still pending." : nullptr;
   }
   bool Ready()
@@ -53,6 +92,91 @@ struct Context : il2cpp::Object {
   bool Ready()
   { return !WaitReason(); }
 };
+
+struct CategorySidebar : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "ShopCategoryViewController">;
+};
+struct FactionSidebar : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Factions", "FactionsStoreViewController">;
+};
+struct FactionBuffList : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Factions", "FactionBuffListViewController">;
+};
+struct CategoryRow : unity::Behaviour {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "SelectableDisplayElement">;
+};
+struct BoxedGroup : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BundleGroupConfig">;
+};
+// ShopCategoryViewController binds each display element from the filtered
+// IList. Its indexer boxes BundleGroupConfig even for a List<BundleGroupConfig>.
+// Calling the typed get_Item as an object would use the wrong return ABI.
+struct SidebarData : il2cpp::Object {
+  using Class = il2cpp::Class<"mscorlib", "System.Collections", "IList">;
+  il2cpp::CallResult<Category> Group(int32_t index)
+  {
+    auto  entry = TryCall<"get_Item", il2cpp::Object*(int32_t)>(index);
+    auto* group = entry && entry.value ? entry.value->As<BoxedGroup>() : nullptr;
+    return group ? group->TryCall<"get_Category", Category()>() : il2cpp::CallResult<Category>{};
+  }
+};
+inline SidebarData* RefineryTabs(Context* context, SelectableList* list, int count, int index)
+{
+  if (index < 0 || index >= count)
+    return nullptr;
+  auto* data  = list->Get<"Data", il2cpp::Object*>();
+  auto* items = data ? data->As<SidebarData>() : nullptr;
+  if (!items || data->Get<"Count", int32_t>() != count)
+    return nullptr;
+  auto current  = context->TryCall<"get_ShopCategory", Category()>();
+  auto selected = items->Group(index);
+  return current && selected && selected.value.value == current.value.value ? items : nullptr;
+}
+struct FactionRowData : il2cpp::Object {
+  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Models", "FactionsData">;
+};
+
+inline std::string CategoryName(Category category)
+{
+  auto name = Category::Class::TryCall<"EnumToKey", Il2CppString*(int32_t)>(category.value);
+  return name && name.value ? il2cpp::ToUtf8(name.value) : std::string{};
+}
+
+inline FactionSidebar* FactionPanel(unity::GameObject* root, Context* context)
+{
+  auto* panel = ScreenManager::RegisteredController<FactionSidebar, Context>(context);
+  return panel || !unity::Alive(root) ? panel : root->GetComponentInChildren<FactionSidebar>();
+}
+
+// Only use the list for this visible shop. Rows can be hidden or reordered.
+inline SelectableList* SidebarList(unity::GameObject* root, Context* context, bool factions)
+{
+  if (!factions) {
+    // The selection header and the left rail can belong to different canvases.
+    auto* panel = ScreenManager::RegisteredController<CategorySidebar, Context>(context);
+    if (!panel)
+      panel = root->GetComponentInChildren<CategorySidebar>();
+    return unity::Alive(panel) ? panel->Field<"_categoryList", SelectableList*>() : nullptr;
+  }
+  auto* panel = FactionPanel(root, context);
+  auto* owner = unity::Alive(panel) ? panel->Field<"_factionsTabController", TabBarViewController*>() : nullptr;
+  return unity::Alive(owner) ? owner->tabBar() : nullptr;
+}
+
+using FactionRows = il2cpp::List<FactionRowData*>;
+inline FactionRows* FactionTabs(Context* context, SelectableList* list, int count)
+{
+  // A tab can carry a button context instead of FactionsData. Only use the
+  // parallel store list if both its size and the selected identity agree.
+  auto* ext      = context->Get<"Extensions", il2cpp::Object*>();
+  auto* rows     = ext ? ext->Field<"Factions", FactionRows*>() : nullptr;
+  auto  index    = list->TryCall<"get_SelectedIndex", int32_t()>();
+  auto  selected = context->TryCall<"get_SelectedFactionData", FactionRowData*()>();
+  if (!rows || rows->Get<"Count", int32_t>() != count || !index || index.value < 0 || index.value >= count || !selected
+      || !selected.value || il2cpp::At(rows, index.value) != selected.value)
+    return nullptr;
+  return rows;
+}
 struct QuantityWidget : Widget<Bundle> {
   using Class =
       il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop.RefineSelection", "BundleQuantitySelectionWidget">;
@@ -68,10 +192,12 @@ struct QuantityWidget : Widget<Bundle> {
 };
 struct Manager : MonoSingleton<Manager> {
   using Class = ::ShopSceneManager;
-  bool InStore(Bundle* item, std::string_view key)
+  il2cpp::CallResult<bool> CheckStore(Bundle* item, std::string_view key)
   {
     auto partition = TryCall<"GetExpectedSelectionPrefsKey", Il2CppString*(Bundle*)>(item);
-    return partition && partition.value && il2cpp::Equals(partition.value, key);
+    if (!partition || !partition.value)
+      return {};
+    return {true, il2cpp::Equals(partition.value, key)};
   }
   bool Supports(Bundle* item, uint32_t quantity)
   {
@@ -79,15 +205,23 @@ struct Manager : MonoSingleton<Manager> {
     auto index = TryCall<"IndexOfQuantity", int32_t(Bundle*, uint32_t)>(item, quantity);
     return first && index && (quantity == first.value || index.value >= 0);
   }
-  Bundle* Find(int64_t id, std::string_view key)
+  // A successful null is the only proof of absence. A failed lookup, a
+  // different identity or an unreadable partition cannot authorize a swap.
+  il2cpp::CallResult<Bundle*> Lookup(int64_t id, std::string_view key)
   {
     Bundle* item  = nullptr;
     auto    found = TryCall<"TryGetBundle", bool(int64_t, Bundle*&)>(id, item);
-    if (!found || !found.value || !item)
-      return nullptr;
+    if (!found || found.value != (item != nullptr))
+      return {};
+    if (!item)
+      return {true, nullptr};
     auto match = item->TryCall<"get_BundleId", int64_t>();
-    return match && match.value == id && InStore(item, key) ? item : nullptr;
+    if (!match || match.value != id || !CheckStore(item, key).value)
+      return {};
+    return {true, item};
   }
+  Bundle* Find(int64_t id, std::string_view key)
+  { return Lookup(id, key).value; }
   Bundle* Compatible(int64_t id, uint32_t quantity, std::string_view key)
   {
     auto* item = Find(id, key);
