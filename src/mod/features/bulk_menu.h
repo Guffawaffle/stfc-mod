@@ -641,22 +641,20 @@ public:
     return true;
   }
 
+  float TitleSize() const
+  { return button_width_ < 200 ? 14.f : 22.f; }
+
   void ShowTitle()
   {
-    const bool small = button_width_ < 200;
-    if (status_ == Status::Failed)
+    if (status_ == Status::Failed) {
+      const bool small = button_width_ < 200;
       Caption(small ? "GUARD ERROR" : "CLAIM GUARD · ERROR", small ? 15.f : 17.f, kDialogWarningColor);
-    else if (status_ == Status::Checking)
-      Caption(small ? "CHECKING…" : "CLAIM GUARD · CHECKING", small ? 16.f : 15.f, {1, 1, 1, 1});
-    else if (alerts_) {
-      const auto title = small          ? fmt::format("{} TO REVIEW", alerts_)
-                         : alerts_ == 1 ? "CLAIM GUARD · REVIEW"
-                                        : fmt::format("CLAIM GUARD · {} TO REVIEW", alerts_);
-      Caption(title, small ? 15.f : alerts_ < 10 ? 16.f : 14.f, {1, .88f, .56f, 1});
+    } else if (alerts_ && status_ != Status::Checking) {
+      Caption(fmt::format("CLAIM GUARD ({})", alerts_), TitleSize(), {1, .88f, .56f, 1});
     } else if (status_ == Status::Verified)
-      Caption("CLAIM GUARD", small ? 14.f : 22.f, {.78f, 1, .89f, 1}, true);
+      Caption("CLAIM GUARD", TitleSize(), {.78f, 1, .89f, 1}, true);
     else
-      Caption("CLAIM GUARD", small ? 18.f : 23.f, {1, 1, 1, 1});
+      Caption("CLAIM GUARD", TitleSize(), {1, 1, 1, 1});
   }
 
   void Checking()
@@ -718,7 +716,7 @@ public:
     button_width_ = layout_.button_width;
     if (!host_
         || !CreateOpener(parent, font, "CommunityMod_ClaimList", "CLAIM GUARD", button_width_, art ? 56.f : 48.f, .5f,
-                         layout_.center, art ? 3.f : 8.f, button_width_ < 200 ? 20.f : 24.f, art, &caption_))
+                         layout_.center, art ? 3.f : 8.f, TitleSize(), art, &caption_))
       return false;
     if (auto* rect = root_.Get<unity::GameObject>()->GetComponent<unity::RectTransform>())
       CreateCheck(rect, verified_mark_, .1f, {0, 2});
