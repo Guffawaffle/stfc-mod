@@ -89,7 +89,7 @@ class Menu : public DropdownMenu
   StoreTab                              tab_;
   size_t                                review_page_{};
   review::Draft                         visible_, draft_;
-  review::Items                         deferred_;
+  review::Items                         deferred_, hidden_;
   std::optional<mirror::Preview>        mirror_;
   mirror::Preview::Filter               filter_{};
   bool                                  home_{}, busy_{};
@@ -172,6 +172,7 @@ class Menu : public DropdownMenu
   {
     single_ = false;
     deferred_.clear();
+    hidden_.clear();
     boxes_.clear();
     remember_.clear();
     review_error_.clear();
@@ -430,8 +431,11 @@ class Menu : public DropdownMenu
     for (size_t i = first; i < end; ++i) {
       const auto& row  = rows[i];
       float       line = top + float(i - first) * step;
+      auto        detail = Category(row.label.category);
+      if (row.namesake)
+        detail = fmt::format("Offer {}   ·   {}", row.id, detail);
       if (!Text(panel, row.label.name, 12, line, 412, 33, 19, Align::Left)
-          || !Text(panel, Category(row.label.category), 12, line + 33, 412, 27, 16, Align::Left, kDialogTextColor)
+          || !Text(panel, detail, 12, line + 33, 412, 27, 16, Align::Left, kDialogTextColor)
           || !Text(panel, quantity(row.before), 430, line, 110, 33, 19, Align::Right)
           || !Text(panel, quantity(row.after), 548, line, 110, 33, 19, Align::Right,
                    row.after ? edge : kDialogWarningColor))
@@ -704,7 +708,7 @@ public:
         items, [&](const auto& row) { return !review::Indicators::Show(row.first, row.second, report_.can_choose); });
     if (target)
       home_ = false;
-    if (target && !review::FocusOffer(items, deferred_, target, offer)) {
+    if (target && !review::FocusOffer(items, hidden_, target, offer)) {
       report_.error = "This offer changed again. Refresh to check the store.";
       return;
     }
@@ -739,6 +743,7 @@ public:
   }
   void PreviewMirror(mirror::Preview preview)
   {
+    preview.MarkNamesakes();
     filter_      = mirror::Preview::Filter::All;
     review_page_ = 0;
     mirror_      = std::move(preview);
@@ -765,6 +770,7 @@ public:
   {
     auto result = report_.review_items;
     result.insert(deferred_.begin(), deferred_.end());
+    result.insert(hidden_.begin(), hidden_.end());
     return result;
   }
   const review::Item* Choice() const
@@ -816,6 +822,11 @@ public:
       return false;
     if (action == Action::Home || action == Action::Alerts || action == Action::ReviewMissing) {
       home_        = action == Action::Home;
+      if (home_ && !hidden_.empty()) {
+        // Back from one offer restores its siblings. Explicit Later choices stay deferred.
+        report_.review_items.merge(hidden_);
+        single_ = report_.review_items.size() == 1;
+      }
       review_page_ = 0;
       mirror_.reset();
       report_.error.clear();

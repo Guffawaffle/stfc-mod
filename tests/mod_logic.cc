@@ -2564,6 +2564,31 @@ static void ClaimMirror()
             && !transfer::ReadList(scope, temp, 1234, checksum),
         "exports never overwrite files and imports reject future dates, wrong accounts and directories");
   const Snapshot second{1235, live};
+  const auto     owner = [&](std::string_view config, std::string_view user) {
+    return checksum(std::string(config) + "/" + std::string(user));
+  };
+  auto profile = [&](std::string_view config, std::string_view user) {
+    return Scope{owner(config, user), scope.client, scope.key};
+  };
+  auto exported = [&](const Scope& local, std::string_view config, std::string_view user) {
+    return transfer::ExportScope(local, config, "default", [&] { return user; }, owner);
+  };
+  auto left = profile("left/config.toml", "A"), right = profile("right.toml", "A"), wrong = profile("right.toml", "B");
+  const auto portable      = exported(left, "left/config.toml", "A");
+  const auto portable_file = temp / "portable.snapshot";
+  Check(portable == profile("default", "A") && portable == exported(right, "right.toml", "A")
+            && !exported(left, "left/config.toml", "B").Valid()
+            && transfer::WriteNew(portable_file, Encode(portable, source, checksum))
+            && transfer::ReadList(right, portable_file, 1235, checksum, portable.owner) == source
+            && !transfer::ReadList(wrong, portable_file, 1235, checksum, exported(wrong, "right.toml", "B").owner)
+            && !transfer::ReadList(right, portable_file, 1235, checksum),
+        "exports follow the same account across profiles without broadening local reads");
+  const auto undo = temp / "undo.snapshot";
+  Check(transfer::WriteNew(undo, Encode(right, second, checksum))
+            && !transfer::WriteNew(undo, Encode(right, source, checksum))
+            && transfer::ReadList(right, undo, 1235, checksum, portable.owner) == second
+            && !transfer::ReadList(left, undo, 1235, checksum, portable.owner),
+        "picker accepts the local undo copy and a concurrent writer cannot replace it");
   Check(!transfer::Stage(incoming, scope, source, 1233, checksum, write) && !fs::exists(incoming)
             && transfer::Stage(incoming, scope, source, 1234, checksum, write)
             && transfer::Stage(incoming, scope, second, 1235, checksum, write)
@@ -2573,6 +2598,11 @@ static void ClaimMirror()
             && !transfer::Stage(incoming, scope, source, 1235, checksum, write)
             && transfer::ReadList(scope, incoming, 1235, checksum) == second,
         "staging preserves the previous import, is idempotent and fails closed if the backup path is taken");
+  const auto empty = temp / "incoming" / "empty.snapshot";
+  std::ofstream(empty, std::ios::binary).close();
+  Check(transfer::Stage(empty, scope, source, 1235, checksum, write)
+            && transfer::ReadList(scope, empty, 1235, checksum) == source,
+        "a zero-byte comparison left by a failed write does not block a valid import");
   fs::remove_all(temp);
   auto preview = mirror::Compare(live, source);
   Check(preview.rows.size() == 3 && preview.rows.front().id == 1 && preview.removed == Ids{1} && preview.changed == 1
@@ -2622,6 +2652,19 @@ static void ClaimMirror()
     row.label           = {std::to_string(row.id), "store"};
     row.terms["prices"] = Json::array({Json{{"quantity", row.after}, {"cost", Json::array()}}});
   }
+  auto fresh = mirror::Compare({}, source);
+  for (auto& row : fresh.rows) {
+    row.label           = {row.id == 3 ? "Unique" : "Same name", "store"};
+    row.terms["prices"] = Json::array({Json{{"quantity", row.after}, {"cost", Json::array()}}});
+  }
+  fresh.MarkNamesakes();
+  Check(fresh.rows.front().namesake && fresh.rows.back().namesake && !fresh.rows.at(1).namesake,
+        "only duplicate titles need offer IDs in the comparison");
+  auto initial = mirror::Prepare(scope, {}, {}, fresh, checksum);
+  Check(initial && initial->guard.empty() && initial->confirmed.size() == source.entries.size()
+            && initial->confirmed.at(2).confirmed == 7
+            && DecodeHistory(scope, EncodeHistory(scope, initial->confirmed, checksum), checksum) == initial->confirmed,
+        "a first import can initialize an empty store with no previous history or approvals");
   auto records = mirror::Prepare(scope, live, history, preview, checksum);
   Check(
       records && records->confirmed.at(1).removed && !records->confirmed.at(1).confirmed

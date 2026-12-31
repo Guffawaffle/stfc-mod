@@ -23,10 +23,27 @@ inline std::optional<std::string> ReadBytes(const fs::path& path, size_t limit)
   return bytes;
 }
 
-inline std::optional<Snapshot> ReadList(const Scope& scope, const fs::path& path, int64_t now, auto checksum)
+// Use the ordinary install's stable owner key for exports even when a named profile moves directories.
+// Keep the account and active profile bound to the same observation. No extra account read on ordinary launches.
+inline Scope ExportScope(Scope local, std::string_view config, std::string_view ordinary, auto user, auto fingerprint)
+{
+  if (config != ordinary) {
+    auto account = user();
+    if (account.empty() || fingerprint(config, account) != local.owner)
+      return {};
+    local.owner = fingerprint(ordinary, account);
+  }
+  return local;
+}
+
+inline std::optional<Snapshot> ReadList(const Scope& scope, const fs::path& path, int64_t now, auto checksum,
+                                        std::string_view export_owner = {})
 {
   auto bytes = ReadBytes(path, MaxBytes);
   auto list  = bytes ? Decode(scope, *bytes, checksum) : std::nullopt;
+  // Only the explicit file picker accepts portable exports alongside this profile's own undo files.
+  if (bytes && !list && !export_owner.empty() && export_owner != scope.owner)
+    list = Decode(Scope{std::string(export_owner), scope.client, scope.key}, *bytes, checksum);
   if (!list || list->saved > now)
     return {};
   return list;
@@ -69,10 +86,12 @@ inline bool Stage(const fs::path& path, const Scope& scope, const Snapshot& sour
       return false;
     if (*before == bytes)
       return true;
-    auto folder = path.parent_path().parent_path() / "previous-import" / std::to_string(now);
-    fs::create_directories(folder, ec);
-    if (ec || !WriteNew(folder / path.filename(), *before))
-      return false;
+    if (!before->empty()) {
+      auto folder = path.parent_path().parent_path() / "previous-import" / std::to_string(now);
+      fs::create_directories(folder, ec);
+      if (ec || !WriteNew(folder / path.filename(), *before))
+        return false;
+    }
   }
   auto unchanged = [&] {
     std::error_code error;

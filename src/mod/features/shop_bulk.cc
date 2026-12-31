@@ -1191,12 +1191,7 @@ namespace
     auto            folder = file.parent_path() / "before-mirror" / std::to_string(saved.saved);
     std::error_code ec;
     fs::create_directories(folder, ec);
-    auto        backup = folder / file.filename();
-    std::string error;
-    if (ec || bytes.empty() || fs::exists(backup, ec) || ec || !data_sync::ReplaceFileContents(backup, bytes, error))
-      return false;
-    auto read = ReadBytes(backup, MaxBytes);
-    return read && Decode(state.scope, *read, Checksum) == saved;
+    return !ec && transfer::WriteNew(folder / file.filename(), bytes) && Decode(state.scope, bytes, Checksum) == saved;
   }
 
   std::string ApplyMirror(const State& state, const History& history, mirror::Preview& preview)
@@ -1433,18 +1428,23 @@ namespace
           return Action::TabChanged;
         }
         auto path = File::FromUtf8(chosen);
+        auto portable = transfer::ExportScope(state->scope, File::Config(), File::DefaultConfig(), shop_choices::User,
+                                              data_sync::DestinationFingerprint);
+        if (!portable.Valid())
+          return fail("Account changed. Reopen Claim Guard.");
         if (task.exporting) {
           Snapshot saved{std::time(nullptr), state->live};
           auto     name =
               fmt::format("STFC-{}-{:%Y%m%d-%H%M%S}.snapshot", state->scope.key == Factions ? "Factions" : "Refinery",
                           ClaimTime(saved.saved));
           task.name = name;
-          task.io   = mod_tasks::RunBackground([file = path / name, scope = state->scope, saved = std::move(saved)] {
-            return transfer::WriteNew(file, Encode(scope, saved, Checksum)) ? std::optional{saved} : std::nullopt;
+          task.io   = mod_tasks::RunBackground([file = path / name, portable, saved = std::move(saved)] {
+            return transfer::WriteNew(file, Encode(portable, saved, Checksum)) ? std::optional{saved} : std::nullopt;
           });
         } else {
-          task.io = mod_tasks::RunBackground(
-              [path, scope = state->scope] { return transfer::ReadList(scope, path, std::time(nullptr), Checksum); });
+          task.io = mod_tasks::RunBackground([path, scope = state->scope, owner = portable.owner] {
+            return transfer::ReadList(scope, path, std::time(nullptr), Checksum, owner);
+          });
         }
         menu.FileStatus(task.exporting ? "Saving your list…" : "Checking the file…", true);
         return Action::TabChanged;

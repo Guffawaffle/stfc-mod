@@ -121,7 +121,8 @@ Recovery changes selections only. You still decide when to claim.
 1. On the source installation, open **Claim Guard** in the Refinery or Faction Store and choose **Export**.
    Choose a folder that both installations can access, or copy the dated `.snapshot` file to the other device.
 2. Open **Claim Guard** in the same store on the other installation. Choose **Import** and select that file.
-   Both games must use the same in-game account and client version. Import saves a comparison copy only.
+   Both games must use the same in-game account and client version. Profile names and folders can differ.
+   Import saves a comparison copy. Your selections stay the same unless you choose **Replace list**.
 3. The comparison opens automatically. If everything matches, choose **Done**. If all 110 choices in a file
    are selected and you have two more here, choose **Keep my 112** to keep both extras. You can reopen
    the comparison later under **Imported list → Compare** while differences remain.
@@ -131,10 +132,11 @@ Recovery changes selections only. You still decide when to claim.
    This applies every change after backing up your current nonempty list. **Cancel** leaves it alone.
    No items are claimed.
 5. Repeat for the other store. Export again to share later changes. Automatic approvals stay on each installation.
+   A local **Always Select** rule can still restore a missing offer later.
 
 Each export contains the account key, client version, store, time, offer IDs and quantities. Keep it private.
 The mod keeps the comparison copy in `bulk-copies/incoming` and saves older imports in `bulk-copies/previous-import`.
-To undo a replacement, import the dated backup from `bulk-copies/before-mirror` and review it the same way.
+To undo a replacement, import the dated backup from `bulk-copies/before-mirror` in the same profile and review it the same way.
 If an offer or quantity becomes unavailable, the replacement stops so you can check again later.
 
 ### Other rewards and interface controls

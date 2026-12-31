@@ -9,12 +9,24 @@ struct Row {
   uint32_t     before, after;
   Label        label;
   review::Json terms;
+  bool         namesake{};
 };
 struct Preview {
   Snapshot         source;
   std::vector<Row> rows;
   Ids              removed;
   size_t           added{}, changed{};
+
+  // A replacement can remove one ID and add a different one with the very same title.
+  void MarkNamesakes()
+  {
+    std::map<std::string_view, Row*> first;
+    for (auto& row : rows) {
+      auto [it, unique] = first.emplace(row.label.name, &row);
+      if (!unique)
+        it->second->namesake = row.namesake = true;
+    }
+  }
 
   // Compare groups removals, quantity edits and additions in that order.
   enum class Filter { All, Remove, Quantity, Add };
@@ -115,7 +127,9 @@ inline std::optional<Records> Prepare(const Scope& scope, const Choices& live, c
       removed.insert(row.id);
     }
   }
-  if (expected != desired || removed != preview.removed || EncodeHistory(scope, result.guard, checksum).empty()
+  // A first import has no prior approvals to suspend. WriteHistory still verifies the unchanged empty history.
+  if (expected != desired || removed != preview.removed
+      || (!result.guard.empty() && EncodeHistory(scope, result.guard, checksum).empty())
       || EncodeHistory(scope, result.confirmed, checksum).empty())
     return {};
   return result;
