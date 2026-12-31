@@ -2427,8 +2427,6 @@ static void ClaimCatalog()
             && evidence.native_is_bundle == 1 && evidence.memberships.shared == 2
             && evidence.memberships.simultaneous == 1 && evidence.memberships.mixed_names == 1,
         "absent keys, failed reads and counterexamples remain distinct");
-  Check(SelectCaption(1) == "Select ×1" && SelectCaption(2, true) == "Always Select ×2",
-        "both selection actions display their actual quantity");
   Check(ReviewSummary({4, 0}, 0) == "No local alerts." && ReviewSummary({4, 2}, 1).contains("1 unavailable")
             && ReviewSummary({4, 1}, 0).contains("bulk editor"),
         "the empty review still reports missing choices without a replacement");
@@ -2484,6 +2482,26 @@ static void ClaimMemory()
   after.insert({{166, 1}, {167, 2}, {168, 5}});
   Compare(rows, resolved, {}, Change::First);
   Check(!CountMemory(rows, resolved, version).total, "passive observations never establish confirmed choices");
+  {
+    auto saved = SaveCurrent(scope, rows, resolved, resolved);
+    Check(SavedList({}, {}, version) == ListState::Empty && SavedList(rows, resolved, version) == ListState::First
+              && !SaveCurrent(scope, {}, {}, {}) && !SaveCurrent(scope, rows, resolved, before)
+              && saved && SavedList(*saved, resolved, version) == ListState::Saved
+              && DecodeHistory(scope, EncodeHistory(scope, *saved, checksum), checksum) == saved
+              && SavedList(*saved, before, version) == ListState::Partial,
+          "save only a complete nonempty list and remember the first save after restart");
+    auto again = *saved;
+    again.at(1).automatic = "123456789abcdef0";
+    Check(SaveCurrent(scope, again, resolved, resolved) == again, "saving again preserves explicit approvals");
+    auto missing = resolved;
+    missing.erase(1);
+    auto changed = resolved;
+    ++changed.at(2);
+    Check(!SaveCurrent(scope, again, missing, missing) && !SaveCurrent(scope, again, changed, changed),
+          "save cannot overwrite a dropped offer or changed quantity");
+    again.at(1).ForgetChoice();
+    Check(!SaveCurrent(scope, again, resolved, resolved), "save never revives a deliberate removal");
+  }
   Check(ConfirmEdits(rows, before, resolved, after, after, {}, version)
             && CountMemory(rows, after, version).total == 168 && CountMemory(rows, after, version).missing == 32
             && rows.at(134).confirmed == 3 && !rows.at(134).present && rows.at(168).confirmed == 5,
@@ -2709,6 +2727,48 @@ static void ClaimRecovery()
     Check(remembered.at(10).recoverable && !review::Decide(remembered, {}, history, {}) && plan
               && plan->restore == Choices{{10, 2}},
           "verified memory works without a manual copy or diagnostics and requires a decision");
+    {
+      auto current = doc;
+      current["offers"]["10"]["details"]["requires"] = Json::array();
+      auto prior = current;
+      prior["tracked"]["10"]["saved"] = 2;
+      prior["tracked"]["10"]["live"] = 2;
+      auto restored = review::Assess(current, prior, {});
+      auto repeated = doc;
+      repeated["offers"]["10"]["details"]["requires"] = Json::array();
+      Check(review::VerifiedMissing(restored.at(10))
+                && review::VerifiedMissing(review::Assess(repeated, current, {}).at(10)),
+            "matching terms persist across repeated missing observations");
+      auto unseen = current;
+      unseen["tracked"]["10"]["observed_only"] = true;
+      Check(review::Assess(unseen, prior, {}).empty(), "passive first visits do not offer to restore choices");
+      review::Items group;
+      History saved;
+      for (int id = 1; id <= 111; ++id) {
+        group[id] = restored.at(10);
+        group[id].id = id;
+        saved[id] = history.at(10);
+      }
+      auto checksum = [](std::string_view bytes) { return fmt::format("{:016x}", std::hash<std::string_view>{}(bytes)); };
+      review::Draft all;
+      review::SelectVerified(all, group);
+      const Scope scope{"main", "A", std::string(Factions)};
+      auto plan = review::PrepareRecovery(scope, saved, {{120, 5}}, group, all, true, checksum);
+      Check(plan && plan->expected.size() == 112 && plan->expected.at(120) == 5 && plan->targets.size() == 111
+                && plan->history.at(111).automatic.empty(), "restore 111 once, preserving existing quantities");
+      group[1].warning = "Higher cost";
+      group[15].changed_offer = true;
+      group[105].recoverable = false;
+      Check(!review::PrepareRecovery(scope, saved, {}, group, all, true, checksum),
+            "a stale restore-all fails as a unit");
+      all.clear();
+      review::SelectVerified(all, group);
+      Check(all.size() == 108 && !all.contains(1) && !all.contains(15) && !all.contains(105)
+                && review::PrepareRecovery(scope, saved, {}, group, {{1, Restore}, {15, Restore}}, false, checksum)
+                && !review::PrepareRecovery(scope, saved, {}, group, {{15, Always}}, false, checksum)
+                && !review::PrepareRecovery(scope, saved, {}, group, {{105, Restore}}, false, checksum),
+            "explicit cross-page choices allow a changed price, never blanket approval or an unavailable offer");
+    }
     for (bool rename : {true, false}) {
       auto prior                                   = doc;
       prior["offers"]["10"]["details"]["requires"] = Json::array();
@@ -2744,6 +2804,8 @@ static void ClaimRecovery()
       const Scope scope{"main", "A", std::string(Factions)};
       auto        rows  = remembered;
       auto        saved = history;
+      Check(!review::VerifiedMissing(rows.at(10)), "no observed price evidence means no bulk restoration");
+      rows.at(10).same_terms = true;
       for (int id = 11; id <= 19; ++id) {
         rows[id]    = rows.at(10);
         rows[id].id = id;
@@ -2931,7 +2993,7 @@ static void ClaimRecovery()
                 && marks.offers.at(20).caption == "Tier changed" && change.level->previous == 2400
                 && change.level->current == 3000 && change.level->returns.contains("+12.0%")
                 && review::VisibleRestores({&change}, 0, 1).empty(),
-            "tier cost and efficiency at remembered quantity, no batch");
+            "tier cost and efficiency at remembered quantity, no blanket restore");
       History history      = h;
       auto&   rec          = history.at(10);
       rec.label            = change.label;
@@ -2947,6 +3009,13 @@ static void ClaimRecovery()
                 && skip->history.at(10).removed && !review::Approved(rec, change, scope, checksum)
                 && !review::Select(change, Automatic, scope, history, live, live, checksum),
             "explicit choice required for every tier switch");
+      Check(!review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, false, checksum),
+            "pending history cannot join a batch");
+      rec.present = false;
+      auto selected = review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, false, checksum);
+      Check(selected && plan && selected->expected == plan->saved && selected->history == plan->history
+                && !review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, true, checksum),
+            "grouped tier replacement requires explicit selection and matches accepting just that offer");
       {
         auto  research    = doc;
         auto& remembered  = research["tracked"]["10"];

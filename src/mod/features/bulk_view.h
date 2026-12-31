@@ -7,9 +7,6 @@
 
 namespace bulk_copy
 {
-inline std::string SelectCaption(uint32_t quantity, bool always = false)
-{ return (always ? "Always Select ×" : "Select ×") + std::to_string(quantity); }
-
 // Summarize the whole file. A filtered page must never imply a partial replacement.
 struct ImportOutcome {
   std::string headline, detail, review;

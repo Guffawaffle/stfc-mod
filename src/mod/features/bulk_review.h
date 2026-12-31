@@ -45,6 +45,7 @@ struct Item {
   std::optional<LevelChange> level;
   std::string               guidance; // Informational discrepancies have no direct write path.
   bool                       changed_offer{};
+  bool                       same_terms{};
   const Label&              Target() const
   { return level ? level->target : label; }
   bool    Individual() const
@@ -144,7 +145,10 @@ inline bool Original(const Item& item)
 
 // Store-wide selection must not accept a changed offer, a name match or a quantity inferred from an old capture.
 inline bool VerifiedMissing(const Item& item)
-{ return Original(item) && !item.confirmed_client.empty() && item.warning.empty() && !item.changed_offer; }
+{
+  return Original(item) && item.same_terms && !item.confirmed_client.empty() && item.warning.empty()
+         && !item.changed_offer;
+}
 
 inline void SelectVerified(Draft& draft, const Items& items)
 {
@@ -767,7 +771,7 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
   for (auto& [key, t] : doc.at("tracked").items()) {
     int64_t id{};
     const bool off = t.value("removed", false);
-    if (!Number(key, id) || (off && !t.value("watch_terms", false)))
+    if (!Number(key, id) || t.value("observed_only", false) || (off && !t.value("watch_terms", false)))
       continue;
     const auto q = t.value("quantity", 0u);
     if (!q)
@@ -881,6 +885,18 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
       item.terms = current;
     if (item.missing) {
       item.changed_offer = t.value("review_individually", false);
+      // A missing price history is not evidence of an unchanged price. Carry proof
+      // across repeated scans only while this same offer and quantity still match.
+      const auto* old = known ? Entry(prior, "offers", key) : nullptr;
+      const auto* savedRow = known ? Entry(prior, "tracked", key) : nullptr;
+      if (old && savedRow && !old->value("absent", false) && !item.changed_offer
+          && savedRow->value("quantity", 0u) == q && !savedRow->value("removed", false)
+          && (savedRow->value("saved", 0u) == q || savedRow->value("same_terms", false))
+          && CompleteTerms(*old) && CompleteTerms(*row) && current.contains("requires")
+          && price.is_array() && !ChangedOffer(prior, key, *row, q, doc.value("store", "") == Refinery)) {
+        item.same_terms = true;
+        t["same_terms"] = true;
+      }
       // Use only the current in-memory capture for the confirmation record.
       // Old diagnostics must not turn a conflicting observation into intent.
       const bool confirmed = t.value("confirmed", 0u) == q;

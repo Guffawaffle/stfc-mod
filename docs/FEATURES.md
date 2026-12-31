@@ -85,32 +85,31 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ### Claim Guard (preview)
 
-Choose your offers and quantities in the Refinery or Faction Store, then press the game's **Confirm**.
-The mod remembers those choices for that account and store on this PC. Opening the store checks for differences.
-Recovery changes selections only. You still decide when to claim.
+Claim Guard remembers your bulk selections for each account and store on this PC.
+Recovery only changes the list. You still choose when to claim.
 
-- Open **Claim Guard** for the whole store. **Local alerts** compares the game with your remembered choices
-  on this installation. **Review alerts** opens individual offers. **Review 48 missing**, for example, queues
-  those 48 choices for review. A marker on an offer opens just that choice. If selections are reloading,
-  the buttons return automatically.
-- Queue missing choices across pages. **Select ×2** adds two to your list. **Always Select ×2** also puts them
-  back if the game drops that choice under the approved terms. **Leave off** stops tracking that choice until
-  you select it again in the game. Press a queued choice again to undo it.
-- **Select all verified missing** queues confirmed original offers across the review. It skips changed offers
-  and replacements. **Select shown** covers eligible original offers on the current page. Both keep decisions
-  you already queued and never enable Always Select. Use **Review** and **Confirm** to save the batch once.
-  **Clear** resets the queue. **Discard** closes it without saving. Replacements and individual decisions
-  while other entries are still loading are handled separately.
-- When a ship tier or research level goes up by one, Claim Guard can match a missing choice to a unique
-  replacement. Compare the old and new costs at your saved quantity.
-  The percentage range shows how each fixed reward changed per unit spent. Random rewards have no estimate.
-  Each new tier or research level needs your approval, even if you previously chose **Always Select**.
-- For an offer that changed, **Keep** leaves the selection as shown. **Remove** asks before taking it off
+- **First visit**. If you already have selections, open **Claim Guard !** and choose **Save Selections**.
+  **Later** hides the reminder for that store until you restart. Opening a store alone does not save your choices.
+  If your list is empty, pick offers and quantities in the game's bulk editor and press **Confirm**.
+  Confirm saves your edits automatically. Repeat for the other store.
+- **Missing offer**. Open the alert on an offer or open Claim Guard for the whole store.
+  **Accept** adds it back once at the saved quantity. **Always Accept** also restores it next time
+  under the approved terms. **Discard** forgets that choice. Close the panel to decide later.
+- **Many missing offers**. **Restore 108 unchanged**, for example, adds back those 108 selections once.
+  This requires a match on the offer, quantity, cost and rewards. Unavailable choices stay saved for later.
+  For changed offers, use **Select** on each one you want, even across pages, then **Accept 2 selected**
+  to add those two once. **Undo** drops one pick. **Clear** cancels the group.
+- **New tier or research level**. Claim Guard can match a missing choice to a unique replacement one
+  level higher. Compare the costs at your saved quantity. The percentage range shows how each fixed reward
+  changed per unit spent. Random rewards have no estimate. Each new level needs your approval, even if
+  you previously chose **Always Accept**.
+- **Changed rewards on a selected offer**. **Keep** leaves it selected. **Remove** asks before taking it off
   the list. **Remember my choice** silences that exact comparison. **Later** leaves it for another review.
-  If a quantity changed or a removed choice came back, edit the selection in the game and press **Confirm**.
-- **Local backup** asks before replacing the manual backup for the whole store. In
-  **Mod Settings → Claims & Confirmations → Claim Guard**, clear history or a backup separately.
-  Clearing history forgets confirmed removals. These files live in `bulk-copies` beside the settings file.
+  If a quantity changed or a removed choice came back, edit your list in the game and press **Confirm**.
+- **Save again**. Choose **List** if alerts are open. Resolve missing or changed choices first, then
+  use **Save Selections** to save the current list. **Mod Settings → Claims & Confirmations → Claim Guard**
+  lets you clear saved selections or an older local backup separately. Clearing saved selections also
+  forgets confirmed removals. These files live in `bulk-copies` beside the settings file.
 - For troubleshooting, `science/claims` beside your settings keeps the latest catalog, offer changes and
   available claim receipts by account and store. A quoted price does not establish what was spent.
 
@@ -130,7 +129,7 @@ Recovery changes selections only. You still decide when to claim.
    This applies every change after backing up your current nonempty list. **Cancel** leaves it alone.
    No items are claimed.
 5. Repeat for the other store. Export again to share later changes. Automatic approvals stay on each installation.
-   A local **Always Select** rule can still restore a missing offer later.
+   A local **Always Accept** rule can still restore a missing offer later.
 
 Each export contains the account key, client version, store, time, offer IDs and quantities. Keep it private.
 The comparison uses the selections from the moment you opened the file. It ends when you leave Claim Guard.

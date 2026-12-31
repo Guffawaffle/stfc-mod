@@ -21,7 +21,7 @@ struct Record {
   Change   change{};
   std::string acknowledged;
   bool        review_required{};
-  // Only a verified native confirmation or a reviewed restoration sets these.
+  // A verified Confirm, Save Selections or an explicit recovery sets these.
   // A passive store refresh can update last, but must never change this pair.
   uint32_t    confirmed{};
   std::string confirmed_client;
@@ -357,6 +357,44 @@ inline MemoryCounts CountMemory(const History& rows, const Choices& live, std::s
         ++counts.missing;
     }
   return counts;
+}
+
+// Passive observations populate history but never signal a saved list. Saving the current
+// list must not erase missing IDs, change a remembered quantity or revive a removed offer.
+enum class ListState { Empty, First, Partial, Saved, Review };
+
+inline ListState SavedList(const History& history, const Choices& live, std::string_view client)
+{
+  size_t confirmed = 0;
+  for (const auto& [id, row] : history) {
+    auto current = live.find(id);
+    if (row.removed) {
+      if (current != live.end())
+        return ListState::Review;
+      continue;
+    }
+    if (row.review_required || (row.confirmed && (current == live.end() || current->second != row.confirmed)))
+      return ListState::Review;
+    if (current != live.end() && row.Remembered(client))
+      ++confirmed;
+  }
+  if (live.empty())
+    return ListState::Empty;
+  if (confirmed == live.size())
+    return ListState::Saved;
+  return confirmed ? ListState::Partial : ListState::First;
+}
+
+inline std::optional<History> SaveCurrent(const Scope& scope, const History& before, const Choices& live,
+                                          const Choices& persisted)
+{
+  if (!scope.Valid() || live.empty() || live != persisted || SavedList(before, live, scope.client) == ListState::Review)
+    return {};
+  History next = before;
+  if (!ConfirmEdits(next, persisted, live, live, persisted, {}, scope.client)
+      || SavedList(next, live, scope.client) != ListState::Saved)
+    return {};
+  return next;
 }
 
 struct OfferFacts {

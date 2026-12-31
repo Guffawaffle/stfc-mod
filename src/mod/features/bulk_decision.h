@@ -214,6 +214,31 @@ inline void PendingChoices(Items& items, const Scope& scope, const History& hist
   }
 }
 
+// Single choices and the whole batch use the same history transitions. The caller
+// verifies the complete game list before publishing the new history.
+inline void RecordChoice(History& history, const Scope& scope, const Item& item, bool add)
+{
+  const auto from = item.id, to = Tile(item);
+  if (from != to || !add) {
+    auto& prior = history.at(from);
+    prior.ForgetChoice();
+    prior.present = prior.review_required = false;
+    prior.acknowledged.clear();
+    prior.change = Change::Removed;
+  }
+  if (!add)
+    return;
+  auto& row = history[to];
+  row.label = item.Target();
+  row.last = row.confirmed = item.quantity;
+  row.confirmed_client = scope.client;
+  row.removed = row.review_required = false;
+  row.present = true;
+  row.change = Change::Restored;
+  row.acknowledged = ValidNotice(item.signature) ? item.signature : std::string{};
+  row.automatic.clear();
+}
+
 inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scope, const History& history,
                                   const Choices& live, const Choices& saved, auto checksum)
 {
@@ -223,33 +248,54 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
       || (pick == Pick::Automatic && !Approved(history.at(from), item, scope, checksum)))
     return {};
   Edit plan{live, saved, history};
-  if (from != to || pick == Pick::Leave) {
-    auto& prior = plan.history.at(from);
-    prior.ForgetChoice();
-    prior.present = prior.review_required = false;
-    prior.acknowledged.clear();
-    prior.change = Change::Removed;
+  RecordChoice(plan.history, scope, item, pick != Pick::Leave);
+  if (from != to || pick == Pick::Leave)
     plan.saved.erase(from);
-  }
   if (pick != Pick::Leave) {
     if (plan.saved.size() >= MaxChoices || !Quote(item.terms, q).is_array())
       return {};
     plan.live.emplace(to, q);
     plan.saved.emplace(to, q);
-    auto& row = plan.history[to];
-    row.label = item.Target();
-    row.last = row.confirmed = q;
-    row.confirmed_client     = scope.client;
-    row.removed = row.review_required = false;
-    row.present                       = true;
-    row.change                        = Change::Restored;
-    row.acknowledged                  = ValidNotice(item.signature) ? item.signature : std::string{};
-    row.automatic.clear();
     if (pick == Pick::Always || pick == Pick::Automatic) {
+      auto& row = plan.history.at(to);
       row.automatic = Approval(item.terms, q, checksum);
       if (!ValidNotice(row.automatic))
         return {};
     }
+  }
+  if (EncodeHistory(scope, plan.history, checksum).empty())
+    return {};
+  return plan;
+}
+
+// Both batch commands are additive, one-time decisions. A replacement can only enter
+// through an explicit row selection, and the original must have disappeared.
+struct Recovery {
+  History history;
+  Choices expected;
+  std::map<int64_t, int64_t> targets; // New ID -> reviewed ID
+  Ids affected;
+};
+
+inline std::optional<Recovery> PrepareRecovery(const Scope& scope, const History& history, const Choices& live,
+                                               const Items& items, const Draft& draft, bool unchanged, auto checksum)
+{
+  if (draft.empty() || live.size() + draft.size() > MaxChoices)
+    return {};
+  Recovery plan{history, live};
+  for (auto [id, decision] : draft) {
+    auto it = items.find(id);
+    if (decision != Decision::Restore || it == items.end() || it->second.id != id)
+      return {};
+    const auto& item = it->second;
+    auto to = Tile(item);
+    if ((unchanged && !VerifiedMissing(item)) || !CanChoose(item, scope, history, live, live)
+        || history.at(id).review_required || history.at(id).present
+        || !Quote(item.terms, item.quantity).is_array() || !plan.targets.emplace(to, id).second
+        || (id != to && draft.contains(to)) || !plan.expected.emplace(to, item.quantity).second)
+      return {};
+    plan.affected.insert(id);
+    RecordChoice(plan.history, scope, item, true);
   }
   if (EncodeHistory(scope, plan.history, checksum).empty())
     return {};

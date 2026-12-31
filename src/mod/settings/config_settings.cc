@@ -1298,7 +1298,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
       auto row = Keep<ActionSetting>();
       row->identity =
           std::string("bulk_claim.") + (faction ? "faction." : "refinery.") + (history ? "history" : "backup");
-      row->label = std::string(faction ? "Faction " : "Refinery ") + (history ? "selection history" : "local backup");
+      row->label = std::string(faction ? "Faction " : "Refinery ") + (history ? "saved selections" : "older local backup");
       row->read  = [label = row->label](size_t) {
         return ActionSetting::Presentation{label, "Clear...", "This account and profile", NativePreviewAvailable()};
       };

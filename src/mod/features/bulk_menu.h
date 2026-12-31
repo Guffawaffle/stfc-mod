@@ -38,6 +38,8 @@ struct Report {
   std::optional<History>         batch_history;
   bool                           overview{};
   size_t                         selected{};
+  ListState                      list{ListState::Empty};
+  std::optional<Snapshot>        snapshot;
 };
 
 enum class Action {
@@ -47,10 +49,11 @@ enum class Action {
   Back,
   Next,
   Refresh,
-  Backup,
+  SaveList,
+  NotNow,
   Home,
   Alerts,
-  ReviewMissing,
+  RestoreMatches,
   KeepList,
   ReviewChanges,
   FilterAll,
@@ -65,8 +68,7 @@ enum class Action {
   Once,
   Always,
   Leave,
-  SelectShown,
-  SelectAll,
+  TogglePick,
   ClearDraft,
   ApplyReview,
   TabChanged
@@ -86,7 +88,7 @@ class Menu : public DropdownMenu
   il2cpp::GcHandle                      body_;
   StoreTab                              tab_;
   size_t                                review_page_{};
-  review::Draft                         visible_, draft_;
+  review::Draft                         draft_;
   review::Items                         deferred_, hidden_;
   std::optional<mirror::Preview>        mirror_;
   mirror::Preview::Filter               filter_{};
@@ -95,7 +97,7 @@ class Menu : public DropdownMenu
   std::map<int64_t, bool>               remember_;
   std::map<int64_t, il2cpp::GcHandle>   boxes_;
   int64_t                               notice_id_{};
-  bool                                  single_{};
+  bool                                  single_{}, reminder_{};
   size_t                                alerts_{};
   store_input::ClaimLayout              layout_{};
   il2cpp::GcHandle                      host_;
@@ -174,7 +176,6 @@ class Menu : public DropdownMenu
     boxes_.clear();
     remember_.clear();
     review_error_.clear();
-    visible_.clear();
     draft_.clear();
     mirror_.reset();
     home_ = busy_ = false;
@@ -262,7 +263,8 @@ class Menu : public DropdownMenu
     auto        status = review::MissingStatus(item, report_.title == "Faction claims" ? "Bulk Claim" : "Bulk Refine");
     auto detail = item.replacement
                       ? (item.delta.rewards_changed ? "Same cost, higher rewards" : "Same cost and rewards")
-                  : item.changed_offer && item.warning.empty() ? "Offer changed. Review this choice individually."
+                  : item.changed_offer && item.warning.empty() ? "Offer changed. Check it in the store first."
+                  : item.same_terms && item.warning.empty()     ? "Same cost and rewards."
                   : item.warning.empty()                       ? item.price
                                                                : item.warning;
     if (item.level) {
@@ -286,21 +288,23 @@ class Menu : public DropdownMenu
         || !Text(rect, status, x, 32, 642 - x, 28, 19, Align::Left, kDialogWarningColor)
         || !Text(rect, detail, 12, 61, 630, 28, 18, Align::Left, kDialogTextColor))
       return false;
-    if (!report_.can_choose || (!draft_.empty() && !review::Original(item)))
-      return Text(rect, draft_.empty() ? report_.status : "Finish the queued choices first.", 12, 96, 492, 36, 18,
-                  Align::Left)
-             && Add(rect, Action::Later, "Later", 522, 96, 120, true, item.id);
+    if (!report_.can_choose)
+      return Text(rect, report_.status, 12, 96, 630, 36, 18, Align::Left);
+    const bool multi = report_.batch_history && (!single_ || !draft_.empty()) && !item.off;
+    const bool picked = draft_.contains(item.id);
     const bool canRemember = review::CompatibleTerms(item.terms, item.terms, item.quantity);
-    auto       button      = [&](Action action, review::Decision choice, std::string label, float x, float w) {
-      const bool queued = draft_.contains(item.id) && draft_.at(item.id) == choice;
-      if (queued)
-        label = choice == review::Decision::Always ? fmt::format("Undo Always ×{}", item.quantity) : "Undo " + label;
-      return Add(rect, action, label, x, 96, w, true, item.id, queued);
-    };
-    return button(Action::Once, review::Decision::Restore, SelectCaption(item.quantity), 12, canRemember ? 196 : 420)
-           && (!canRemember
-               || button(Action::Always, review::Decision::Always, SelectCaption(item.quantity, true), 216, 216))
-           && button(Action::Leave, review::Decision::LeaveOff, "Leave off", 440, 202);
+    const float offset = multi ? 118.f : 0.f;
+    const float end = 642.f;
+    const float start = 12 + offset;
+    const float step = (end - start + 8) / (canRemember ? 3 : 2);
+    if (multi && !Add(rect, Action::TogglePick, picked ? "Undo" : "Select", 12, 96, 110, true, item.id, picked))
+      return false;
+    if (!draft_.empty())
+      return Text(rect, picked ? "Selected for this restore" : "Select more offers or finish your choices.", start,
+                  96, end - start, 36, 18, Align::Left, edge);
+    return Add(rect, Action::Once, "Accept", start, 96, step - 8, true, item.id)
+           && (!canRemember || Add(rect, Action::Always, "Always Accept", start + step, 96, step - 8, true, item.id))
+           && Add(rect, Action::Leave, "Discard", end - step + 8, 96, step - 8, true, item.id);
   }
 
   bool ShowBody()
@@ -313,36 +317,42 @@ class Menu : public DropdownMenu
 
   bool DrawHome(unity::RectTransform* parent, const Layout& layout)
   {
-    const auto  alerts = report_.review_items.size();
-    const float footer = busy_ ? 64.f : alerts ? 112.f : 86.f;
-    auto*       panel  = Prepare(parent, layout.left, footer + 60);
-    if (!panel
-        || !Text(panel, fmt::format("{}   ·   {} selected here", report_.title, report_.selected), 12, 4, 302, 36, 18,
-                 Align::Left)
-        || !Add(panel, Action::Backup, "Local backup", 318, 5, 136, report_.can_copy && !busy_)
+    const auto alerts = report_.review_items.size();
+    const bool first = report_.list == ListState::First && !alerts;
+    const bool blocked = alerts || !hidden_.empty() || !deferred_.empty() || report_.list == ListState::Review;
+    const bool save = !blocked && report_.can_copy && report_.batch_history.has_value();
+    const float footer = busy_ ? 64.f : first ? 155.f : alerts ? 102.f : 88.f;
+    auto* panel = Prepare(parent, layout.left, footer + 60);
+    if (!panel || !Text(panel, fmt::format("{}  ·  {} selected", report_.title, report_.selected), 12, 4, 300, 36,
+                        19, Align::Left)
         || !Add(panel, Action::Refresh, "Refresh", 460, 5, 102, !busy_)
         || !Add(panel, Action::Close, "Close", 568, 5, 96))
       return false;
-    if (busy_) {
-      if (!Text(panel, message_, 12, 50, 650, 58, 19, Align::Center, edge))
+    if (busy_)
+      return Text(panel, message_, 12, 50, 650, 58, 19, Align::Center, edge) && ShowBody();
+    if (first && save) {
+      auto title = fmt::format("Save {} selection{} on this PC?", report_.selected, report_.selected == 1 ? "" : "s");
+      if (!Text(panel, title, 12, 45, 408, 30, 21, Align::Left, edge)
+          || !Text(panel, "If the game drops one, Claim Guard can help\nyou get it back.", 12, 75, 419, 50, 18,
+                   Align::Left, kDialogTextColor, true)
+          || !Text(panel, "Or edit your list and press Confirm to save it.", 12, 125, 430, 26, 17, Align::Left)
+          || !Add(panel, Action::SaveList, "Save Selections", 448, 55, 216)
+          || !Add(panel, Action::NotNow, "Later", 448, 99, 216))
         return false;
-      return ShowBody();
+    } else if (alerts) {
+      if (!Text(panel, "Check missing or changed offers first.", 12, 52, 416, 36, 18, Align::Left)
+          || !Add(panel, Action::Alerts, fmt::format("Show {} alert{}", alerts, alerts == 1 ? "" : "s"), 452, 52, 212))
+        return false;
+    } else {
+      auto status = !report_.batch_history ? report_.status
+                    : blocked ? report_.status
+                    : report_.list == ListState::Empty ? std::string("Pick offers in the store and press Confirm to save them.")
+                    : report_.list == ListState::Saved ? std::string("Saved on this PC. Confirm saves your edits.")
+                                                       : std::string("Save your new selections on this PC.");
+      if (!Text(panel, status, 12, 46, save ? 446 : 650, 36, 18, Align::Left, edge)
+          || (save && !Add(panel, Action::SaveList, "Save Selections", 464, 46, 200)))
+        return false;
     }
-    const auto missing =
-        report_.batch_history
-            ? std::ranges::count_if(report_.review_items,
-                                    [](const auto& item) { return review::VerifiedMissing(item.second); })
-            : 0;
-    if (alerts) {
-      auto summary = missing ? fmt::format("{} verified missing   ·   {} other alerts", missing, alerts - missing)
-                             : std::string("Check changes to your saved choices.");
-      if (!Text(panel, fmt::format("Local alerts   ·   {}", alerts), 12, 47, 308, 30, 19, Align::Left, edge)
-          || !Text(panel, summary, 12, 78, missing ? 306 : 485, 30, 17, Align::Left)
-          || !Add(panel, Action::Alerts, "Review alerts", 514, 59, 150)
-          || (missing && !Add(panel, Action::ReviewMissing, fmt::format("Review {} missing", missing), 326, 59, 182)))
-        return false;
-    } else if (!Text(panel, report_.status, 12, 46, 650, 36, 18, Align::Left))
-      return false;
     if (!Add(panel, Action::Import, "Import", 10, footer + 9, 103, report_.batch_history.has_value())
         || !Add(panel, Action::Export, "Export", 120, footer + 9, 103, report_.can_copy))
       return false;
@@ -442,35 +452,48 @@ class Menu : public DropdownMenu
 
   bool DrawReview(unity::RectTransform* parent, const Layout& layout, Action action)
   {
-    const auto&     items = report_.review_items;
-    constexpr float top = Layout::header, step = Layout::card, footer = Layout::footer;
-    const auto      capacity = layout.rows;
+    const auto& items = report_.review_items;
+    const auto matches = Matches();
+    std::vector<const review::Item*> order;
+    for (bool choice : {true, false})
+      for (const auto& [id, item] : items)
+        if (item.Individual() == choice && !matches.contains(id))
+          order.push_back(&item);
+    constexpr float step = Layout::card;
+    const auto capacity = layout.rows;
     if (action == Action::Back && review_page_)
       --review_page_;
     if (action == Action::Next)
       ++review_page_;
-    review_page_      = std::min(review_page_, (items.size() - 1) / capacity);
-    const auto  first = review_page_ * capacity, end = std::min(items.size(), first + capacity);
-    const float bottom = top + step * float(end - first);
-    const bool  paging = first || end < items.size();
-    auto*       panel  = Prepare(parent, layout.left, bottom + footer);
-    auto        title  = fmt::format("{}  ·  {}–{} of {}", report_.title, first + 1, end, items.size());
-    if (!panel || !Text(panel, title, 14, 4, 287, 38, 19, Align::Left))
+    review_page_ = order.empty() ? 0 : std::min(review_page_, (order.size() - 1) / capacity);
+    const auto first = review_page_ * capacity, end = std::min(order.size(), first + capacity);
+    const bool paging = first || end < order.size();
+    const float top = Layout::header;
+    const float bottom = top + (order.empty() ? 62.f : step * float(end - first));
+    auto* panel = Prepare(parent, layout.left, bottom + Layout::footer);
+    const auto title = paging ? fmt::format("{}  ·  {}–{} of {}", report_.title, first + 1, end, order.size())
+                              : report_.title;
+    if (!panel || !Text(panel, title, 12, 4, 258, 38, 18, Align::Left))
       return false;
     if (!draft_.empty()) {
-      if (!Add(panel, Action::ClearDraft, "Clear", 304, 6, 90)
-          || !Add(panel, Action::ApplyReview, fmt::format("Review ({})", draft_.size()), 400, 6, 150)
-          || !Add(panel, Action::Close, "Discard", 556, 6, 108))
+      if (!Add(panel, Action::ClearDraft, "Clear", 278, 6, 93)
+          || !Add(panel, Action::ApplyReview, fmt::format("Accept {} selected", draft_.size()), 378, 6, 190)
+          || !Add(panel, Action::Close, "Close", 574, 6, 90))
         return false;
-    } else if ((report_.overview && !Add(panel, Action::Home, "Back", 308, 6, 124))
-               || !Add(panel, Action::Refresh, "Refresh", 438, 6, 126)
-               || !Add(panel, Action::Close, "Close", 570, 6, 94))
+    } else {
+      if (!matches.empty()) {
+        if (!Add(panel, Action::RestoreMatches, fmt::format("Restore {} unchanged", matches.size()), 274, 6, 206))
+          return false;
+      } else if (!Add(panel, Action::Refresh, "Refresh", 353, 6, 127))
+        return false;
+      if ((report_.overview && !Add(panel, Action::Home, "List", 486, 6, 80))
+          || !Add(panel, Action::Close, "Close", 572, 6, 92))
+        return false;
+    }
+    if (order.empty()
+        && !Text(panel, "Same offers, quantities, costs and rewards. Add them back once.", 12, top, 650, 54, 18,
+                 Align::Left, edge))
       return false;
-    std::vector<const review::Item*> order;
-    for (bool choice : {true, false})
-      for (const auto& [id, item] : items)
-        if (item.Individual() == choice)
-          order.push_back(&item);
     for (size_t i = first; i < end; ++i) {
       const auto&      item = *order[i];
       il2cpp::GcHandle part;
@@ -489,32 +512,21 @@ class Menu : public DropdownMenu
         return false;
       part.Get<unity::GameObject>()->SetActive(true);
     }
-    const bool batch = report_.batch_history.has_value() && review_error_.empty();
-    visible_         = batch && end - first > 1 ? review::VisibleRestores(order, first, end) : review::Draft{};
     if (paging
         && (!Add(panel, Action::Back, "Previous", 442, bottom + 2, 114, first != 0)
-            || !Add(panel, Action::Next, "Next", 562, bottom + 2, 102, end < items.size())))
+            || !Add(panel, Action::Next, "Next", 562, bottom + 2, 102, end < order.size())))
       return false;
-    const bool all = batch && std::ranges::any_of(items, [&](const auto& entry) {
-                       return !draft_.contains(entry.first) && review::VerifiedMissing(entry.second);
-                     });
-    if (all || !visible_.empty()) {
-      if ((all && !Add(panel, Action::SelectAll, "Select all verified missing", 10, bottom + 2, 254))
-          || (!visible_.empty() && !Add(panel, Action::SelectShown, "Select shown", 270, bottom + 2, 164)))
-        return false;
-    } else {
-      auto hint = review_error_.empty()
-                      ? paging ? fmt::format("{}–{} of {}  ·  Nothing will be claimed.", first + 1, end, items.size())
-                               : "Only selections change. Nothing will be claimed."
-                      : review_error_;
-      if (!Text(panel, hint, 12, bottom, paging ? 420 : 642, 40, 17, Align::Left,
-                review_error_.empty() ? kDialogTextColor : kDialogWarningColor))
-        return false;
-    }
-    body_.Get<unity::GameObject>()->SetActive(true);
-    panel_.Get<unity::GameObject>()->SetActive(true);
-    PointUp(true);
-    return true;
+    std::string hint = "Only your list changes. Nothing is claimed.";
+    if (!order.empty() && order.front()->Individual())
+      hint = "Accept adds it back. Discard forgets it. Nothing is claimed.";
+    if (report_.waiting_for_offer)
+      hint = fmt::format("{} unavailable. We’ll check again. Nothing is claimed.", report_.waiting_for_offer);
+    if (!draft_.empty())
+      hint = "Selections carry over to the next page.";
+    if (!review_error_.empty())
+      hint = review_error_;
+    return Text(panel, hint, 12, bottom, paging ? 420 : 650, 44, 16, Align::Left,
+                review_error_.empty() ? kDialogTextColor : kDialogWarningColor, true) && ShowBody();
   }
   std::string review_error_;
 
@@ -533,13 +545,22 @@ public:
   void ShowTitle()
   {
     if (!alerts_) {
-      Caption("CLAIM GUARD", button_width_ < 200 ? 20.f : 24.f, {1, 1, 1, 1});
+      if (reminder_)
+        Caption("CLAIM GUARD  !", button_width_ < 200 ? 16.f : 21.f, {1, .85f, .46f, 1});
+      else
+        Caption("CLAIM GUARD", button_width_ < 200 ? 20.f : 24.f, {1, 1, 1, 1});
       return;
     }
     auto caption = fmt::format("REVIEW {}", alerts_);
     if (!alert_category_.empty() && alert_category_.size() <= 10 && button_width_ >= 200)
       caption = fmt::format("{}  ·  {}", alert_category_, caption);
     Caption(caption, caption.size() > 10 ? 17.f : 21.f, {1, .88f, .56f, 1});
+  }
+
+  void Reminder(bool show)
+  {
+    if (std::exchange(reminder_, show) != show && expires_ == decltype(expires_){})
+      ShowTitle();
   }
 
   // Preserve the face and chevron while a receipt temporarily replaces the title.
@@ -686,7 +707,7 @@ public:
   {
     std::erase_if(
         items, [&](const auto& row) { return !review::Indicators::Show(row.first, row.second, report_.can_choose); });
-    if (target)
+    if (target || !items.empty())
       home_ = false;
     if (target && !review::FocusOffer(items, hidden_, target, offer)) {
       report_.error = "This offer changed again. Refresh to check the store.";
@@ -721,21 +742,30 @@ public:
     review_page_ = 0;
     mirror_      = std::move(preview);
   }
+  void ListSaved(History history)
+  {
+    report_.list = ListState::Saved;
+    report_.batch_history = std::move(history);
+    FileStatus(fmt::format("{} saved just now. Nothing was claimed.", report_.selected));
+    Saved(fmt::format("Saved · {}", report_.selected));
+  }
+  const std::optional<Snapshot>& ManualCopy() const
+  { return report_.snapshot; }
+  review::Draft Matches() const
+  {
+    review::Draft matches;
+    if (report_.batch_history && report_.can_choose && !single_)
+      review::SelectVerified(matches, report_.review_items);
+    return matches;
+  }
   void Stage(Action action)
   {
     if (!report_.batch_history)
       return;
     if (action == Action::ClearDraft)
       draft_.clear();
-    else if (action == Action::SelectAll)
-      review::SelectVerified(draft_, report_.review_items);
-    else if (action == Action::SelectShown)
-      draft_.insert(visible_.begin(), visible_.end());
-    else if (auto* item = Choice(); item && review::Original(*item))
-      review::ToggleDecision(draft_, item->id,
-                             action == Action::Once     ? review::Decision::Restore
-                             : action == Action::Always ? review::Decision::Always
-                                                        : review::Decision::LeaveOff);
+    else if (auto* item = Choice())
+      review::ToggleDecision(draft_, item->id, review::Decision::Restore);
   }
   const review::Items& ItemsToReview() const
   { return report_.review_items; }
@@ -793,7 +823,7 @@ public:
       return false;
     if (!Position(layout->Relative(bounds.width)))
       return false;
-    if (action == Action::Home || action == Action::Alerts || action == Action::ReviewMissing) {
+    if (action == Action::Home || action == Action::Alerts) {
       home_        = action == Action::Home;
       if (home_ && !hidden_.empty()) {
         // Back from one offer restores its siblings. Explicit Later choices stay deferred.
@@ -804,8 +834,6 @@ public:
       mirror_.reset();
       report_.error.clear();
       message_.clear();
-      if (action == Action::ReviewMissing)
-        Stage(Action::SelectAll);
     }
     if (mirror_)
       return DrawComparison(parent, action);
@@ -816,7 +844,6 @@ public:
     auto*      panel  = Prepare(parent, layout_.left, 98);
     const auto& status = report_.error.empty() ? report_.status : report_.error;
     if (!panel || !Text(panel, report_.title, 12, 3, 166, 38, 19, Align::Left)
-        || (report_.can_copy && !Add(panel, Action::Backup, "Save local copy", 286, 5, 162))
         || !Add(panel, Action::Refresh, "Refresh", 454, 5, 106) || !Add(panel, Action::Close, "Close", 566, 5, 98)
         || !Text(panel, status, 12, 46, width - 24, 42, 18, Align::Left,
                  report_.error.empty() ? kDialogTextColor : kDialogWarningColor))
