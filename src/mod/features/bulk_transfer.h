@@ -23,6 +23,20 @@ inline std::optional<std::string> ReadBytes(const fs::path& path, size_t limit)
   return bytes;
 }
 
+// A local display preference must never be accepted as an import or a backup.
+inline Scope LaterScope(Scope scope)
+{
+  scope.owner.insert(0, "later-");
+  return scope;
+}
+
+inline Choices ReadLater(const Scope& scope, const fs::path& path, auto checksum)
+{
+  auto bytes = ReadBytes(path, MaxBytes);
+  auto saved = bytes ? Decode(LaterScope(scope), *bytes, checksum) : std::nullopt;
+  return saved ? std::move(saved->entries) : Choices{};
+}
+
 // Use the ordinary install's stable owner key for exports even when a named profile moves directories.
 // Keep the account and active profile bound to the same observation. No extra account read on ordinary launches.
 inline Scope ExportScope(Scope local, std::string_view config, std::string_view ordinary, auto user, auto fingerprint)

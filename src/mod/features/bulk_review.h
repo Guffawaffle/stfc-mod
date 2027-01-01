@@ -47,12 +47,68 @@ struct Item {
   bool                       changed_offer{};
   bool                       same_terms{};
   bool                       interrupted{};
+  bool                       unavailable{}; // Only in the open list, never a tile, alert or recovery candidate.
   const Label&              Target() const
   { return level ? level->target : label; }
   bool    Individual() const
-  { return guidance.empty() && (replacement || (missing && recoverable && !possible_offer)); }
+  { return !unavailable && guidance.empty() && (replacement || (missing && recoverable && !possible_offer)); }
 };
 using Items = std::map<int64_t, Item>;
+
+// Only a complete, settled store can report an absence. A verified replacement,
+// comparison or interrupted edit already using this ID always takes precedence.
+inline bool SavedAway(const Record& row, std::string_view client)
+{ return row.Remembered(client) && !row.present && !row.review_required && row.last == row.confirmed; }
+
+inline void AddUnavailable(Items& items, const History& history, const Ids& absent, std::string_view client)
+{
+  for (auto id : absent) {
+    auto it = history.find(id);
+    if (it == history.end() || !SavedAway(it->second, client) || items.contains(id))
+      continue;
+    Item item{id, it->second.label, it->second.confirmed};
+    item.unavailable = true;
+    items.emplace(id, std::move(item));
+  }
+}
+
+// Only call after a complete, settled scan of this store, including historical IDs.
+// A returned offer expires the preference even if the player hasn't selected it.
+inline void PruneLater(Choices& later, const History& history, const Ids& absent, std::string_view client)
+{
+  std::erase_if(later, [&](const auto& entry) {
+    auto it = history.find(entry.first);
+    return !absent.contains(entry.first) || it == history.end() || !SavedAway(it->second, client)
+           || it->second.confirmed != entry.second;
+  });
+}
+
+inline void DeferUnavailable(Items& items, Items& deferred, const Choices& later)
+{
+  for (auto [id, quantity] : later) {
+    auto it = items.find(id);
+    if (it != items.end() && it->second.unavailable && it->second.quantity == quantity)
+      deferred.insert(items.extract(it));
+  }
+}
+
+inline bool StillUnavailable(const History& history, const Scope& scope, const Item& item, const Choices& live)
+{
+  auto it = history.find(item.id);
+  return item.unavailable && it != history.end() && !live.contains(item.id) && SavedAway(it->second, scope.client)
+         && it->second.confirmed == item.quantity && it->second.label == item.label;
+}
+
+inline bool ForgetUnavailable(History& history, const Scope& scope, const Item& item, const Choices& live)
+{
+  if (!StillUnavailable(history, scope, item, live))
+    return false;
+  auto& row = history.at(item.id);
+  row.ForgetChoice();
+  row.acknowledged.clear();
+  row.change = Change::Removed;
+  return true;
+}
 
 // A save may have removed this choice before its history was finalized.
 // Never replay it blindly, even if an older snapshot is available.
@@ -87,7 +143,10 @@ inline int64_t Tile(const Item& item)
 { return item.possible_offer ? item.possible_offer : item.id; }
 
 inline bool CanRespond(const Item& item, bool can_review)
-{ return can_review && !item.missing && !item.Individual() && item.guidance.empty() && ValidNotice(item.signature); }
+{
+  return can_review && !item.unavailable && !item.missing && !item.Individual() && item.guidance.empty()
+         && ValidNotice(item.signature);
+}
 
 inline std::string MissingStatus(const Item& item, std::string_view store)
 {
@@ -140,6 +199,8 @@ struct Indicators {
 
   static bool Show(int64_t id, const Item& item, bool canChoose)
   {
+    if (item.unavailable)
+      return false;
     if (item.interrupted)
       return canChoose && id > 0 && item.id == id;
     if (item.id != id || Tile(item) <= 0 || NameKey(item.Target().category).empty())
@@ -171,8 +232,8 @@ using Draft = std::map<int64_t, Decision>;
 
 inline bool Original(const Item& item)
 {
-  return item.id > 0 && item.quantity && item.missing && item.recoverable && !item.possible_offer && !item.replacement
-         && !item.level && item.guidance.empty() && !item.off && !item.selected;
+  return !item.unavailable && item.id > 0 && item.quantity && item.missing && item.recoverable && !item.possible_offer
+         && !item.replacement && !item.level && item.guidance.empty() && !item.off && !item.selected;
 }
 
 // Store-wide selection must not accept a changed offer, a name match or a quantity inferred from an old capture.

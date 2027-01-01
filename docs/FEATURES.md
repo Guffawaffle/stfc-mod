@@ -91,18 +91,18 @@ You still choose when to claim.
 - If you already have selections, open **Claim Guard** and choose **Keep My Selections**. **Later** skips
   setup for this store until you restart. Opening a store for the first time won’t save a list for you.
 - A check means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.
-- If the game forgets a choice, open the marked offer or **Claim Guard**. **Keep Selection** adds it back
-  and remembers its price. For a changed offer, compare the costs and choose **Keep at This Price** for
-  the same protection. Both keep your chosen quantity whenever the price and currency match, even if
-  rewards, tier or research level change.
-- **Always Keep** follows that offer even if its price changes. Both rules require a clear match.
-  **Remove Selection** forgets the saved choice after you confirm. Close the panel to decide later.
-  Removing an offer or changing its quantity in the game's editor overrides either rule.
-- **Keep 108** adds back just those 108 unchanged offers and remembers each price. **Review 2** lets
-  you check two other offers separately.
-- If an offer leaves the store, it stays saved without adding to the review count. A replacement may
-  still need your approval. If the original returns on the same game version, Claim Guard checks it
-  against your saved quantity and any Keep rule.
+- Open **Claim Guard** or a marked offer to see what changed. **Always Keep** adds the selection back
+  and keeps that quantity on future visits, even if the price changes. It only follows a clear match.
+- Open the arrow beside **Always Keep** for two other choices. **At This Price** adds it back and keeps
+  it while price and currency match, even if the rewards, tier or research level change.
+  **Add Back Once** adds it back this time without setting a rule.
+- **Always Keep 108** applies to those 108 unchanged selections. The arrow offers the same alternatives
+  for the group. **Details** lets you decide one at a time. Changed offers stay separate.
+- **Not in store** means your choice stays saved. **Keep for Later** hides it on this PC until the
+  offer returns, even after you restart the game. You can check **saved for later** any time without
+  bringing the reminder back. Claim Guard still shows replacements that need your approval.
+- **Remove** asks you to confirm before forgetting the choice. **Undo** reverses the last verified
+  change while the panel is open and the list still matches. Edits you confirm in the game take priority.
 - For an alert on an offer already selected, **Keep** leaves it selected. **Remember my choice** hides
   that same warning. Check unexpected quantities in the game's bulk editor.
 - If a save was interrupted, Claim Guard may ask about a missing choice. To keep it, select it in the
@@ -123,7 +123,8 @@ You still choose when to claim.
 3. Compare **Here** and **In file**. A dash means the offer is absent from that list. Filters only
    change what you see. Choose **Cancel** to leave the list alone, or **Done** if the lists match.
 4. Choose **Replace Saved List** and confirm **Replace List** to apply every change. Claim Guard backs
-   up the current nonempty list first. The saved list includes offers you already had selected.
+   up the current nonempty list first. The file covers the current in-game selections.
+   Offers saved for later on this PC stay saved here.
    Repeat for the other store. Keep rules stay local to each
    installation. Removed choices and changed quantities lose their old rules.
 

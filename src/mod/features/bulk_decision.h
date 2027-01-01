@@ -333,7 +333,7 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
   return plan;
 }
 
-// Group Keep is additive and price-bound. A replacement can only enter
+// Group Keep is additive. A replacement can only enter
 // through an explicit row selection, and the original must have disappeared.
 struct Recovery {
   History history;
@@ -344,9 +344,12 @@ struct Recovery {
 
 inline std::optional<Recovery> PrepareRecovery(const Scope& scope, const History& history, const Choices& live,
                                                const Items& items, const Draft& draft, bool unchanged, auto checksum,
-                                               bool automatic = false)
+                                               Pick pick)
 {
-  if (draft.empty() || live.size() + draft.size() > MaxChoices)
+  const bool automatic = pick == Pick::Automatic;
+  if (draft.empty() || live.size() + draft.size() > MaxChoices
+      || (!automatic && pick != Pick::Once && pick != Pick::Price && pick != Pick::Forever)
+      || (!unchanged && (pick == Pick::Forever || pick == Pick::Price)))
     return {};
   Recovery plan{history, live};
   for (auto [id, decision] : draft) {
@@ -367,9 +370,9 @@ inline std::optional<Recovery> PrepareRecovery(const Scope& scope, const History
     RecordChoice(plan.history, scope, item, true);
     if (automatic)
       plan.history.at(to).automatic = history.at(id).automatic;
-    else if (unchanged) {
+    else if (unchanged && pick != Pick::Once) {
       auto& rule = plan.history.at(to).automatic;
-      rule       = PriceApproval(item.terms, item.quantity, checksum);
+      rule       = pick == Pick::Forever ? "always" : PriceApproval(item.terms, item.quantity, checksum);
       if (!ValidApproval(rule))
         return {};
     }

@@ -10,6 +10,7 @@
 #include "features/card_details.h"
 #include "features/chat_startup.h"
 #include "features/diplomacy_text.h"
+#include "features/dropdown_style.h"
 #include "features/event_store_search.h"
 #include "features/hyperthermic_decay_state.h"
 #include "features/mouse_navigation.h"
@@ -2585,6 +2586,15 @@ static void ClaimMirror()
             && !transfer::ReadList({"two", "1.0", scope.key}, file, 1234, checksum)
             && !transfer::ReadList(scope, temp, 1234, checksum),
         "exports never overwrite files and imports reject future dates, wrong accounts and directories");
+  const auto later_file = temp / "store.later";
+  Check(transfer::WriteNew(later_file, Encode(transfer::LaterScope(scope), source, checksum))
+            && transfer::ReadLater(scope, later_file, checksum) == source.entries
+            && !transfer::ReadList(scope, later_file, 1234, checksum)
+            && transfer::ReadLater(scope, file, checksum).empty()
+            && transfer::ReadLater({"two", scope.client, scope.key}, later_file, checksum).empty()
+            && transfer::ReadLater({scope.owner, "1.1", scope.key}, later_file, checksum).empty()
+            && transfer::ReadLater({scope.owner, scope.client, std::string(Factions)}, later_file, checksum).empty(),
+        "later choices survive a file reload, reject other players, clients and stores, and cannot be imported");
   const Snapshot second{1235, live};
   const auto     owner = [&](std::string_view config, std::string_view user) {
     return checksum(std::string(config) + "/" + std::string(user));
@@ -2692,6 +2702,57 @@ static void ClaimMirror()
             && CountMemory(overlap->confirmed, {{2, 7}, {4, 2}}, scope.client).missing == 1,
         "replacing a list protects matching offers too, even on the first visit");
   auto records = mirror::Prepare(scope, live, history, preview, checksum);
+  {
+    History mixed = history;
+    auto&   away = mixed[99] = history.at(3);
+    away.present             = false;
+    away.change              = Change::Missing;
+    auto kept                = mirror::Prepare(scope, live, mixed, preview, checksum, {99});
+    Check(kept && kept->confirmed.at(99) == away && !mirror::Prepare(scope, live, mixed, preview, checksum)
+              && !mirror::Prepare(scope, live, mixed, preview, checksum, {3, 99}),
+          "an import preserves only verified out-of-store selections, never an unknown or active ID");
+    review::Items rows;
+    review::AddUnavailable(rows, mixed, {3, 99, 100}, scope.client);
+    Check(rows.size() == 1 && rows.contains(99) && rows.at(99).unavailable && !rows.at(99).Individual()
+              && !review::Indicators::From(rows, true).count && !review::VerifiedMissing(rows.at(99)),
+          "only a saved absent offer gets a quiet row, without a badge or an add action");
+    if (rows.contains(99)) {
+      const auto    item      = rows.at(99);
+      const auto    unchanged = mixed;
+      Choices       later{{99, item.quantity}};
+      review::Items deferred;
+      review::DeferUnavailable(rows, deferred, {{99, item.quantity + 1}});
+      Check(rows.contains(99) && deferred.empty(), "a saved-for-later preference cannot hide a changed quantity");
+      for (int open = 0; open < 2; ++open) {
+        review::PruneLater(later, mixed, {99}, scope.client);
+        review::DeferUnavailable(rows, deferred, later);
+        Check(rows.empty() && deferred.contains(99) && mixed == unchanged,
+              "opening the saved-for-later list leaves the unavailable choice tucked away on the next open");
+        rows.merge(deferred);
+      }
+      rows.at(99).unavailable = false;
+      rows.at(99).replacement = true;
+      review::AddUnavailable(rows, mixed, {99}, scope.client);
+      review::DeferUnavailable(rows, deferred, later);
+      Check(rows.contains(99) && deferred.empty(), "a saved-for-later choice cannot hide a replacement");
+      auto returned = mixed;
+      returned[100] = away;
+      later[100]    = item.quantity;
+      review::PruneLater(later, returned, {100}, scope.client);
+      review::PruneLater(later, returned, {99, 100}, scope.client);
+      Check(later == Choices{{100, item.quantity}},
+            "an unselected offer returning and leaving again expires just its own preference");
+      returned[100].ForgetChoice();
+      review::PruneLater(later, returned, {99, 100}, scope.client);
+      Check(later.empty(), "forgetting a saved choice also retires its display preference");
+      Check(rows.at(99).replacement && !rows.at(99).unavailable
+                && !review::ForgetUnavailable(mixed, scope, item, {{99, item.quantity}})
+                && !review::ForgetUnavailable(mixed, scope, rows.at(99), live)
+                && review::ForgetUnavailable(mixed, scope, item, live) && away.removed && !away.confirmed
+                && away.automatic.empty() && !review::ForgetUnavailable(mixed, scope, item, live),
+            "a replacement takes priority and a stale removal cannot clear an active or already removed choice");
+    }
+  }
   Check(
       records && records->confirmed.at(1).removed && !records->confirmed.at(1).confirmed
           && records->confirmed.at(2).confirmed == 7 && records->confirmed.at(4).confirmed == 2
@@ -2799,7 +2860,7 @@ static void ClaimRecovery()
       review::Draft all;
       review::SelectVerified(all, group);
       const Scope scope{"main", "A", std::string(Factions)};
-      auto plan = review::PrepareRecovery(scope, saved, {{120, 5}}, group, all, true, checksum);
+      auto plan = review::PrepareRecovery(scope, saved, {{120, 5}}, group, all, true, checksum, review::Pick::Price);
       Check(plan && plan->expected.size() == 112 && plan->expected.at(120) == 5 && plan->targets.size() == 111
                 && plan->history.at(111).automatic
                        == review::PriceApproval(group.at(111).terms, group.at(111).quantity, checksum),
@@ -2807,33 +2868,47 @@ static void ClaimRecovery()
       if (plan) {
         auto rules            = plan->history;
         rules.at(2).automatic = "always";
-        auto second           = review::PrepareRecovery(scope, rules, {}, group, all, false, checksum, true);
+        auto second = review::PrepareRecovery(scope, rules, {}, group, all, false, checksum, review::Pick::Automatic);
         Check(second && second->expected.size() == 111 && second->history.at(2).automatic == "always"
                   && second->history.at(1).automatic == rules.at(1).automatic,
               "a repeated loss can restore all previously authorized offers without rewriting their policies");
         rules.at(3).automatic.clear();
-        Check(!review::PrepareRecovery(scope, rules, {}, group, all, false, checksum, true),
+        Check(!review::PrepareRecovery(scope, rules, {}, group, all, false, checksum, review::Pick::Automatic),
               "a missing permission invalidates an automatic batch before staging");
       }
+      auto forever    = review::PrepareRecovery(scope, saved, {}, group, all, true, checksum, review::Pick::Forever);
+      auto priorRules = saved;
+      priorRules.at(1).automatic = "always";
+      auto once = review::PrepareRecovery(scope, priorRules, {}, group, all, true, checksum, review::Pick::Once);
+      Check(forever && once && forever->expected == once->expected && forever->expected.size() == 111
+                && std::ranges::all_of(forever->history, [](auto& p) { return p.second.automatic == "always"; })
+                && std::ranges::all_of(once->history, [](auto& p) { return p.second.automatic.empty(); })
+                && !review::PrepareRecovery(scope, saved, {}, group, all, true, checksum, review::Pick::Leave),
+            "the same 111 choices support Always Keep or Add Back Once, never a group removal");
       group[1].warning = "Higher cost";
       group[15].changed_offer = true;
       group[105].recoverable = false;
       review::Draft unchanged;
       review::SelectVerified(unchanged, group);
-      auto mixed = review::PrepareRecovery(scope, saved, {}, group, unchanged, true, checksum);
+      auto mixed = review::PrepareRecovery(scope, saved, {}, group, unchanged, true, checksum, review::Pick::Price);
       Check(mixed && mixed->expected.size() == 108 && !mixed->expected.contains(105)
                 && mixed->history.at(1) == saved.at(1) && mixed->history.at(15) == saved.at(15)
                 && mixed->history.at(105) == saved.at(105) && mixed->history.at(2).automatic.starts_with('p'),
             "108 unchanged, two changed and one unavailable are separate decisions");
-      Check(!review::PrepareRecovery(scope, saved, {}, group, all, true, checksum),
+      Check(!review::PrepareRecovery(scope, saved, {}, group, all, true, checksum, review::Pick::Price)
+                && !review::PrepareRecovery(scope, saved, {}, group, all, true, checksum, review::Pick::Forever)
+                && !review::PrepareRecovery(scope, saved, {}, group, all, true, checksum, review::Pick::Once),
             "a stale restore-all fails as a unit");
       all.clear();
       review::SelectVerified(all, group);
-      Check(all.size() == 108 && !all.contains(1) && !all.contains(15) && !all.contains(105)
-                && review::PrepareRecovery(scope, saved, {}, group, {{1, Restore}, {15, Restore}}, false, checksum)
-                && !review::PrepareRecovery(scope, saved, {}, group, {{15, Always}}, false, checksum)
-                && !review::PrepareRecovery(scope, saved, {}, group, {{105, Restore}}, false, checksum),
-            "explicit cross-page choices allow a changed price, never blanket approval or an unavailable offer");
+      Check(
+          all.size() == 108 && !all.contains(1) && !all.contains(15) && !all.contains(105)
+              && review::PrepareRecovery(scope, saved, {}, group, {{1, Restore}, {15, Restore}}, false, checksum,
+                                         review::Pick::Once)
+              && !review::PrepareRecovery(scope, saved, {}, group, {{15, Always}}, false, checksum, review::Pick::Once)
+              && !review::PrepareRecovery(scope, saved, {}, group, {{105, Restore}}, false, checksum,
+                                          review::Pick::Once),
+          "explicit cross-page choices allow a changed price, never blanket approval or an unavailable offer");
     }
     for (bool rename : {true, false}) {
       auto prior                                   = doc;
@@ -3094,12 +3169,15 @@ static void ClaimRecovery()
         Check(same && same->history.at(20).automatic == prior.at(10).automatic,
               "a new tier at the approved price keeps its rule");
       }
-      Check(!review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, false, checksum),
-            "pending history cannot join a batch");
+      Check(
+          !review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, false, checksum, review::Pick::Once),
+          "pending history cannot join a batch");
       rec.present = false;
-      auto selected = review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, false, checksum);
+      auto selected =
+          review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, false, checksum, review::Pick::Once);
       Check(selected && plan && selected->expected == plan->saved && selected->history == plan->history
-                && !review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, true, checksum),
+                && !review::PrepareRecovery(scope, history, live, choices, {{10, Restore}}, true, checksum,
+                                            review::Pick::Price),
             "grouped tier replacement requires explicit selection and matches accepting just that offer");
       {
         auto  research    = doc;
@@ -3840,6 +3918,23 @@ static void StoreAndHavenInputs()
   const auto wide_list = ClaimList(3440, 1440);
   const auto compact   = ClaimList(1280, 720);
   const auto chat_list = ClaimList(2738, 1440);
+  Check(wide_list && compact && wide_list->button_width == dropdown_style::wide.width
+            && compact->button_width == dropdown_style::compact.width
+            && dropdown_style::wide.height == dropdown_style::compact.height
+            && dropdown_style::top + dropdown_style::wide.height + dropdown_style::drop < 72,
+        "both store breakpoints have a matching button and keep the tab above the shortest drawer");
+  for (auto shape : {dropdown_style::compact, dropdown_style::wide, dropdown_style::tab}) {
+    const auto pixels         = dropdown_style::Pixels(shape);
+    const auto [w, h, radius] = shape;
+    auto pixel                = [&](int x, int y) { return pixels.data() + (y * w + x) * 4; };
+    bool symmetric            = true;
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w / 2; ++x)
+        symmetric &= std::equal(pixel(x, y), pixel(x, y) + 4, pixel(w - x - 1, y));
+    Check(pixels.size() == size_t(w * h * 4) && symmetric && pixel(0, 0)[3] == 0 && pixel(0, h - 1)[3] == 0
+              && pixel(radius, h / 2)[3] == 255 && pixel(w / 2, h - 4)[1] > pixel(w / 2, 3)[1],
+          "the blue face and tab have transparent corners and the highlight is at Unity's upper edge");
+  }
   for (const auto& [layout, canvas] : {std::pair{wide_list, 3440.f}, std::pair{chat_list, 2738.f}}) {
     Check(layout && layout->center == layout->left + ClaimLayout::panel_width / 2 && layout->rows == 4
               && layout->top == 78 && layout->left >= 280

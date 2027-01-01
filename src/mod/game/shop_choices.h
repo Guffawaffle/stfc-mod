@@ -98,9 +98,6 @@ struct CategorySidebar : unity::Behaviour {
 struct FactionSidebar : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Factions", "FactionsStoreViewController">;
 };
-struct FactionBuffList : unity::Behaviour {
-  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Factions", "FactionBuffListViewController">;
-};
 struct CategoryRow : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "SelectableDisplayElement">;
 };
