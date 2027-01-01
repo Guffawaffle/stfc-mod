@@ -61,13 +61,43 @@ inline Access SelectionAccess(const Choices& live, const Choices& saved, const C
 inline bool KnownPending(const Choices& pending, const Choices& saved, const History& history, std::string_view client)
 {
   for (const auto& [id, q] : pending) {
-    if (saved.contains(id))
+    if (auto it = saved.find(id); it != saved.end()) {
+      if (it->second != q)
+        return false;
       continue;
+    }
     const auto row = history.find(id);
-    if (row == history.end() || !row->second.Remembered(client) || row->second.confirmed != q)
+    if (row == history.end() || !row->second.Remembered(client) || row->second.confirmed != q
+        || row->second.review_required || row->second.last != q)
       return false;
   }
   return true;
+}
+
+// Only a clean post-Confirm binding can establish a native edit. A saved
+// difference must be both pending now and independently known before Confirm.
+inline bool ConfirmNative(History& rows, const Choices& before, const Choices& edited, const Choices& live,
+                          const Choices& saved, const Ids& removed, std::string_view client, const Choices& pending,
+                          Access access)
+{
+  if (access == Access::Complete)
+    return pending.empty() && ConfirmEdits(rows, before, edited, live, saved, removed, client);
+  if (access != Access::Individual || SelectionAccess(live, saved, pending) != Access::Individual
+      || !KnownPending(pending, before, rows, client))
+    return false;
+  auto resolved = saved;
+  for (const auto& [id, q] : pending) {
+    if (removed.contains(id) || edited.contains(id))
+      return false;
+    if (auto row = rows.find(id); row != rows.end()) {
+      const auto& old = row->second;
+      if (old.removed || old.review_required || old.last != q
+          || (old.confirmed && (!old.Remembered(client) || old.confirmed != q)))
+        return false;
+    }
+    resolved.erase(id);
+  }
+  return ConfirmEdits(rows, before, edited, live, resolved, removed, client);
 }
 
 inline std::string Approval(const Json& terms, uint32_t quantity, auto checksum)
@@ -189,6 +219,9 @@ inline bool Approved(const Record& row, const Item& item, const Scope& scope, au
   if (item.renamed_exchange || !item.Individual() || !ValidApproval(row.automatic) || !row.Remembered(scope.client)
       || row.review_required || row.confirmed != item.quantity || row.last != item.quantity)
     return false;
+  if ((item.upgrade || (item.level && item.level->current > item.level->previous))
+      && !SameConditionTypes(item.prior_terms, item.terms))
+    return false;
   // CanChoose separately proves the replacement belongs to this offer.
   if (KeepRule(row.automatic)) {
     if (row.label != item.label && (item.replacement || !SameKeptLabel(row, item.label, item.terms, scope)))
@@ -212,8 +245,9 @@ inline std::optional<History> GuardApprovals(const History& history, const Ids& 
                                              bool replacement = false)
 {
   std::optional<History> guard;
-  // Even an automatic transfer must retire the old ID before the new ID can be committed.
-  if (pick == Pick::Automatic && !replacement)
+  // A one-time substitute leaves the original rule in force even if the
+  // native save is interrupted. A transfer must retire the original first.
+  if ((pick == Pick::Automatic && !replacement) || (pick == Pick::Once && replacement))
     return guard;
   for (auto id : ids) {
     auto it = history.find(id);
@@ -319,17 +353,23 @@ inline void PendingChoices(Items& items, const Scope& scope, const History& hist
 
 // Single choices and the whole batch use the same history transitions. The caller
 // verifies the complete game list before publishing the new history.
-inline void RecordChoice(History& history, const Scope& scope, const Item& item, bool add)
+inline void RecordChoice(History& history, const Scope& scope, const Item& item, Pick pick)
 {
   const auto from = item.id, to = Tile(item);
-  if (from != to || !add) {
+  if (from != to && pick == Pick::Once) {
+    // The native list takes the substitute. Keep the original's exact
+    // local intent so the two IDs can return independently.
+    auto& prior   = history.at(from);
+    prior.present = false;
+    prior.change  = Change::Missing;
+  } else if (from != to || pick == Pick::Leave) {
     auto& prior = history.at(from);
     prior.ForgetChoice();
     prior.present = prior.review_required = false;
     prior.acknowledged.clear();
     prior.change = Change::Removed;
   }
-  if (!add)
+  if (pick == Pick::Leave)
     return;
   auto& row = history[to];
   row.label = item.Target();
@@ -351,7 +391,7 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
       || (pick == Pick::Automatic && !Approved(history.at(from), item, scope, checksum)))
     return {};
   Edit plan{live, saved, history};
-  RecordChoice(plan.history, scope, item, pick != Pick::Leave);
+  RecordChoice(plan.history, scope, item, pick);
   if (from != to || pick == Pick::Leave)
     plan.saved.erase(from);
   if (pick != Pick::Leave) {
@@ -413,7 +453,7 @@ inline std::optional<Recovery> PrepareRecovery(const Scope& scope, const History
         || (id != to && draft.contains(to)) || !plan.expected.emplace(to, item.quantity).second)
       return {};
     plan.affected.insert(id);
-    RecordChoice(plan.history, scope, item, true);
+    RecordChoice(plan.history, scope, item, pick);
     if (automatic)
       plan.history.at(to).automatic = history.at(id).automatic;
     else if (unchanged && pick != Pick::Once) {

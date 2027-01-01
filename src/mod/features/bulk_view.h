@@ -138,6 +138,49 @@ struct Retry {
   }
 };
 
+// A header redraw can change the tab and the selection on the same tick.
+// Only a checked read can consume the request. A newer catalog also makes
+// the previous decisions stale, even when the quantities are identical.
+struct StoreRefresh {
+  using Clock = Retry::Clock;
+  std::optional<Clock::time_point> next;
+  uint64_t                         revision{}, displayed{};
+
+  void Request(Clock::time_point now)
+  {
+    if (!next)
+      next = now + std::chrono::milliseconds(100);
+  }
+  bool Due(Clock::time_point now, bool capturing) const
+  { return !capturing && next && now >= *next; }
+  bool NeedAssessment(bool reason_changed, bool same_selection) const
+  { return reason_changed || !same_selection || !Current(); }
+  bool Current() const
+  { return revision == displayed; }
+  void Presented()
+  { displayed = revision; }
+};
+
+// A native file dialog can complete after a new comparison has taken its
+// place. Preserve the original account, binding and exact selection maps.
+template <class State> struct TransferOrigin {
+  State    initial;
+  uint64_t revision;
+  bool     backup_only;
+  bool     Matches(const State& current, uint64_t now, bool read_only) const
+  { return revision == now && backup_only == read_only && initial == current; }
+};
+
+// Approval is specific to both sides of a substitution. A second candidate
+// can invalidate the pairing while the original target itself is unchanged.
+inline bool SameReplacement(const review::Item& expected, const review::Items& reassessed)
+{
+  const auto* item = review::OfferFor(reassessed, expected.id, review::Tile(expected));
+  return expected.replacement && item && item->replacement && item->Individual() && expected.quantity == item->quantity
+         && expected.label == item->label && expected.Target() == item->Target() && expected.terms == item->terms
+         && expected.prior_terms == item->prior_terms && expected.confirmed_client == item->confirmed_client;
+}
+
 // Category keys match the existing history format, including when the bundle
 // itself is no longer loaded. The friendly title is never an identity.
 struct StoreTab {

@@ -248,9 +248,9 @@ inline bool FitsFactionStrip(float width)
 inline uint32_t DisplayQuantity(uint32_t quantity, bool faction, bool editing, auto read_offer)
 { return quantity || !faction || editing ? quantity : read_offer(); }
 
-// The setter runs before the game localizes the visible strip. Capture its
-// final quantity only for this synchronous bind, even if a second card binds
-// inside it. Never queue a label write across a frame or a recycled card.
+// The outer callback owns the caption until the game finishes localizing it.
+// Other cards can nest independently. A new bind or release on the same
+// widget retires the previous owner, even inside a standalone setter.
 template <typename Widget> struct QuantityBind {
   static inline thread_local QuantityBind* current{};
   Widget*                                  widget;
@@ -280,6 +280,27 @@ template <typename Widget> struct QuantityBind {
   {
     if (auto* bind = Find(owner))
       bind->widget = nullptr;
+  }
+
+  // Dirty callbacks may call the setter themselves. Keep the last explicit
+  // quantity (including a zero preview), reading live only if none was set.
+  static void Update(Widget* owner, std::optional<uint32_t> setter, auto original, auto refresh)
+  {
+    if (auto* active = Find(owner)) {
+      if (setter)
+        active->quantity = setter;
+      original();
+      return;
+    }
+    {
+      QuantityBind update(owner);
+      update.quantity = setter;
+      original();
+      if (!update.widget)
+        return;
+      setter = update.quantity;
+    }
+    refresh(owner, setter);
   }
 };
 

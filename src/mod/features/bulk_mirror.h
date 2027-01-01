@@ -3,7 +3,7 @@
 
 namespace bulk_copy::mirror
 {
-// Compare one imported snapshot with one settled store. Zero is only the display value for an absent ID.
+// Compare one imported snapshot with the active list. Zero is only the display value for an absent ID.
 struct Row {
   int64_t      id;
   uint32_t     before, after;
@@ -16,13 +16,37 @@ struct Preview {
   std::vector<Row> rows;
   Ids              removed;
   size_t           added{}, changed{};
+  Ids              unverified;
+  bool             checked{};
 
-  // The game saves the whole list, even though only changed rows are staged.
-  bool CheckUnchanged(const Choices& live, auto compatible) const
+  bool CanReplace() const
+  { return checked && unverified.empty() && !rows.empty(); }
+
+  // Keep every difference in a comparison. The game saves the whole list,
+  // so even an unchanged entry that fails its check needs a visible row.
+  // Applying a reviewed file must fail on the first mismatch, without
+  // changing the preview or promoting a previous failure to an approval.
+  bool CheckOffers(const Choices& live, bool applying, auto check_change, auto compatible)
   {
-    for (auto [id, q] : source.entries)
-      if (auto it = live.find(id); it != live.end() && it->second == q && !compatible(id, q))
+    if (applying ? !CanReplace() : checked)
+      return false;
+    for (auto& row : rows) {
+      if (check_change(row))
+        continue;
+      if (applying)
         return false;
+      unverified.insert(row.id);
+    }
+    for (auto [id, q] : source.entries) {
+      auto it = live.find(id);
+      if (it == live.end() || it->second != q || compatible(id, q))
+        continue;
+      if (applying)
+        return false;
+      unverified.insert(id);
+      rows.push_back({id, q, q});
+    }
+    checked = true;
     return true;
   }
 
@@ -48,7 +72,7 @@ struct Preview {
       case Filter::Quantity:
         return {first_edit, first_add};
       case Filter::Add:
-        return {first_add, rows.size()};
+        return {first_add, first_add + added};
       default:
         return {0, rows.size()};
     }
@@ -98,7 +122,7 @@ inline std::optional<Records> Prepare(const Scope& scope, const Choices& live, c
                                       const Preview& preview, auto checksum, const Ids& absent = {})
 {
   const auto& desired = preview.source.entries;
-  if (preview.rows.empty() || !scope.Valid() || Encode(scope, preview.source, checksum).empty())
+  if (!preview.CanReplace() || !scope.Valid() || Encode(scope, preview.source, checksum).empty())
     return {};
   auto    expected = live;
   Ids     removed, seen;

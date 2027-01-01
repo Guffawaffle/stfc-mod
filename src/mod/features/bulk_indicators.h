@@ -116,11 +116,72 @@ public:
       auto* parent = host ? host->As<unity::RectTransform>() : nullptr;
       if (!rect || !parent)
         return {};
-      auto r = rect->rect(), bounds = parent->rect();
-      auto a = parent->InverseTransformPoint(rect->TransformPoint({r.x, r.y + r.height, 0}));
-      auto b = parent->InverseTransformPoint(rect->TransformPoint({r.x + r.width, r.y, 0}));
-      return store_input::OfferBounds{a.x - bounds.x, bounds.y + bounds.height - a.y, b.x - bounds.x,
-                                      bounds.y + bounds.height - b.y};
+      const auto canvas_rect = parent->rect();
+      auto       measure     = [&](unity::RectTransform* target) -> std::optional<store_input::OfferBounds> {
+        if (!target)
+          return {};
+        auto corner = [&](unity::Vector3 point) -> il2cpp::CallResult<unity::Vector3> {
+          const auto world = target->TryCall<"TransformPoint", unity::Vector3(unity::Vector3)>(point);
+          if (!world)
+            return {};
+          return parent->TryCall<"InverseTransformPoint", unity::Vector3(unity::Vector3)>(world.value);
+        };
+        const auto r = target->rect();
+        const auto a = corner({r.x, r.y + r.height, 0}), b = corner({r.x + r.width, r.y, 0});
+        if (!a || !b)
+          return {};
+        const float top = canvas_rect.y + canvas_rect.height;
+        return store_input::OfferBounds{a.value.x - canvas_rect.x, top - a.value.y, b.value.x - canvas_rect.x,
+                                        top - b.value.y};
+      };
+      const auto card = measure(rect);
+      if (!card || !card->ChipInside({0, 0, canvas_rect.width, canvas_rect.height}))
+        return {};
+
+      // A live tile can scroll behind the sidebar without being recycled.
+      // Ask only about this pick's ancestors at layout cadence and on input.
+      auto* mask_type   = unity::RectMask2D::Class::TypeObject();
+      auto* scroll_type = unity::ScrollRect::Class::TypeObject();
+      if (!mask_type || !scroll_type)
+        return {};
+      auto ancestor = [&](Il2CppReflectionType* type) {
+        return rect->TryCall<"GetComponentInParent", unity::Component*(Il2CppReflectionType*, bool)>(type, false);
+      };
+      const auto mask   = ancestor(mask_type);
+      const auto scroll = ancestor(scroll_type);
+      if (!mask || !scroll)
+        return {};
+      auto visible = [&](unity::Transform* clip) {
+        auto bounds = unity::Alive(clip) ? measure(clip->As<unity::RectTransform>()) : std::nullopt;
+        return bounds && card->ChipInside(*bounds);
+      };
+      unity::Transform* checked = nullptr;
+      if (mask.value) {
+        auto* component = mask.value->As<unity::RectMask2D>();
+        if (!component)
+          return {};
+        const auto active = unity::TryActiveAndEnabled(component);
+        if (!active)
+          return {};
+        if (active.value) {
+          checked = mask.value->transform();
+          if (!visible(checked))
+            return {};
+        }
+      }
+      if (scroll.value) {
+        auto* component = scroll.value->As<unity::ScrollRect>();
+        if (!component)
+          return {};
+        const auto viewport = component->TryCall<"get_viewport", unity::RectTransform*()>();
+        if (!viewport)
+          return {};
+        // Unity uses the ScrollRect's own transform when its viewport is unset.
+        auto* clip = viewport.value ? viewport.value : scroll.value->transform();
+        if (!clip || (clip != checked && !visible(clip)))
+          return {};
+      }
+      return card;
     }
   };
 

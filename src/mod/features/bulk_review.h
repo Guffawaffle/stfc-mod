@@ -62,12 +62,18 @@ struct Item {
   bool                       unsupported{}; // The store withdrew bulk selection or the chosen quantity.
   bool                       namesake{};
   std::optional<Label>       renamed_exchange;
+  bool                       pending_check{}; // Saved locally, still waiting for the store to verify availability.
+  bool                       ListOnly() const
+  { return unavailable || pending_check; }
   bool                       LocalOnly() const
   { return unavailable || unsupported; }
   const Label&              Target() const
   { return level ? level->target : renamed_exchange ? *renamed_exchange : label; }
-  bool    Individual() const
-  { return !LocalOnly() && guidance.empty() && (replacement || (missing && recoverable && !possible_offer)); }
+  bool Individual() const
+  {
+    return !pending_check && !LocalOnly() && guidance.empty()
+           && (replacement || (missing && recoverable && !possible_offer));
+  }
 };
 using Items = std::map<int64_t, Item>;
 using AwayNotes = std::map<int64_t, std::string>;
@@ -113,6 +119,22 @@ inline void AddUnavailable(Items& items, const History& history, const Ids& abse
   }
 }
 
+// A completed catalog scan can identify unlisted IDs while the native selection
+// is still resolving. Display only the player's saved quantity, without a decision.
+inline Items PendingItems(const History& history, const Ids& unlisted, std::string_view client)
+{
+  Items items;
+  for (auto id : unlisted) {
+    auto it = history.find(id);
+    if (it == history.end() || !it->second.Remembered(client))
+      continue;
+    Item item{id, it->second.label, it->second.confirmed};
+    item.pending_check = true;
+    items.emplace(id, std::move(item));
+  }
+  return items;
+}
+
 // Only call after a complete, settled scan of this store, including historical IDs.
 // A returned offer expires the preference even if the player hasn't selected it.
 inline void PruneLater(Choices& later, const History& history, const Ids& absent, std::string_view client)
@@ -128,7 +150,7 @@ inline void DeferUnavailable(Items& items, Items& deferred, const Choices& later
 {
   for (auto [id, quantity] : later) {
     auto it = items.find(id);
-    if (it != items.end() && it->second.unavailable && it->second.quantity == quantity)
+    if (it != items.end() && it->second.ListOnly() && it->second.quantity == quantity)
       deferred.insert(items.extract(it));
   }
 }
@@ -204,7 +226,7 @@ inline int64_t Tile(const Item& item)
 
 inline bool CanRespond(const Item& item, bool can_review)
 {
-  return can_review && !item.unavailable && !item.missing && !item.Individual() && item.guidance.empty()
+  return can_review && !item.ListOnly() && !item.missing && !item.Individual() && item.guidance.empty()
          && ValidNotice(item.signature);
 }
 
@@ -224,11 +246,11 @@ inline std::string MissingStatus(const Item& item, std::string_view store)
 inline const Item* OfferFor(const Items& items, int64_t saved, int64_t offer)
 {
   auto it = items.find(saved);
-  if (saved <= 0 || offer <= 0 || it == items.end() || it->second.id != saved || it->second.unavailable
+  if (saved <= 0 || offer <= 0 || it == items.end() || it->second.id != saved || it->second.ListOnly()
       || Tile(it->second) != offer)
     return nullptr;
   for (const auto& [id, other] : items)
-    if (id != saved && !other.unavailable && Tile(other) == offer)
+    if (id != saved && !other.ListOnly() && Tile(other) == offer)
       return nullptr;
   return &it->second;
 }
@@ -271,7 +293,7 @@ struct Indicators {
 
   static bool Show(int64_t id, const Item& item, bool canChoose)
   {
-    if (item.unavailable)
+    if (item.ListOnly())
       return false;
     if (item.forget_only)
       return canChoose && id > 0 && item.id == id;
@@ -297,12 +319,21 @@ struct Indicators {
     return result;
   }
 };
+
+// Use the same eligibility check for the visible cards and the toolbar. The
+// latter can also show a pending row if that saved ID has no visible decision.
+inline void PrepareRows(Items& items, bool can_choose, Items pending)
+{
+  std::erase_if(items, [&](const auto& row) { return !Indicators::Show(row.first, row.second, can_choose); });
+  items.merge(pending);
+}
+
 enum class Decision { Restore, Always, LeaveOff };
 using Draft = std::map<int64_t, Decision>;
 
 inline bool Original(const Item& item)
 {
-  return !item.unavailable && item.id > 0 && item.quantity && item.missing && item.recoverable && !item.possible_offer
+  return !item.ListOnly() && item.id > 0 && item.quantity && item.missing && item.recoverable && !item.possible_offer
          && !item.replacement && !item.level && !item.upgrade && item.guidance.empty() && !item.off && !item.selected;
 }
 
@@ -685,6 +716,21 @@ inline std::optional<Upgrade> CompareUpgrade(const Json& before, const Json& now
     return {};
   return Upgrade{*price, *higher};
 }
+
+// A timer can change whether a condition is met. A new or unreadable
+// condition type, however, needs a player decision before a costlier swap.
+inline bool SameConditionTypes(const Json& before, const Json& now)
+{
+  const auto a = before.find("conditions"), b = now.find("conditions");
+  if (a == before.end() || b == now.end() || !a->is_array() || !b->is_array())
+    return false;
+  return std::ranges::equal(*a, *b, [](const Json& old, const Json& next) {
+    auto type = old.find("type");
+    return type != old.end() && type->is_string() && !type->get_ref<const std::string&>().empty()
+           && next.contains("type") && next.at("type") == *type;
+  });
+}
+
 // A removed ID can still have a counterpart on the same tab. Explain the
 // current listing without making it a recovery target or changing history.
 inline AwayNotes ExplainAway(const Json& doc)
@@ -732,12 +778,12 @@ inline AwayNotes ExplainAway(const Json& doc)
     auto eligible = next->value("bulk_eligible", Json(nullptr));
     if (eligible == true && next->value("selected", 0u) == q && next->value("saved", 0u) == q
         && Quote(now, q).is_array() && Quote(before, q) == Quote(now, q))
-      notes[id] = fmt::format("New version already selected ×{}", q);
+      notes[id] = fmt::format("Similar offer already selected ×{}", q);
     else if (eligible == false && now.at("prices").empty() && !next->value("selected", 0u) && !next->value("saved", 0u)
              && !before.at("prices").empty()) {
       // A capped reward can have an unpriced, non-bulk version. The
       // eligibility flag alone cannot tell us the player's balance.
-      notes[id] = "Unavailable in bulk right now. Check the item limit.";
+      notes[id] = "Similar offer unavailable in bulk. Check the item limit.";
     }
   }
   return notes;

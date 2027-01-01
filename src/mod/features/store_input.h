@@ -123,13 +123,21 @@ struct OfferBounds {
   struct Position {
     float x, y;
   };
+  Position Chip() const
+  { return {(left + right) / 2, top + (bottom - top) * .46f}; }
+  bool ChipInside(const OfferBounds& clip) const
+  {
+    const auto [x, y] = Chip();
+    return left < right && top < bottom && std::isfinite(clip.left) && std::isfinite(clip.right)
+           && std::isfinite(clip.top) && std::isfinite(clip.bottom) && clip.left < clip.right && clip.top < clip.bottom
+           && x >= clip.left && x <= clip.right && y >= clip.top && y <= clip.bottom;
+  }
   std::optional<Position> Place(float width, float height, float w, float h) const
   {
     constexpr float gap = 8;
-    const float     x = (left + right) / 2, y = top + (bottom - top) * .46f;
-    if (!std::isfinite(width) || !std::isfinite(height) || !std::isfinite(x) || !std::isfinite(y) || left >= right
-        || top >= bottom || width < w + gap * 2 || height < h + gap * 2 || x < 0 || x > width || y < 0 || y > height)
+    if (!ChipInside({0, 0, width, height}) || width < w + gap * 2 || height < h + gap * 2)
       return {};
+    const auto [x, y]    = Chip();
     const float centered = std::clamp(x - w / 2, gap, width - w - gap);
     const float beside   = std::clamp(y - h / 2, gap, height - h - gap);
     if (top >= h + gap * 2)

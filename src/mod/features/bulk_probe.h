@@ -156,13 +156,14 @@ inline Json Details(Bundle* item)
           {"rewards", Child<"get_Content">(item, Content)}};
 }
 
-// Read primitive-key dictionaries using their own key collection. A null
-// result is unavailable, distinct from a successfully observed empty set.
+// Selection checks and diagnostics share the typed lookup. An empty key
+// collection succeeds, while a failed copy or value read invalidates the scan.
 struct DictionaryRead {
   il2cpp::GcHandle dictionary, keys;
-  size_t           index{};
-  bool             Begin(Object* source, Json& out)
+  size_t           index{}, size{};
+  bool             Begin(Object* source)
   {
+    index = size = 0;
     if (!source || !(dictionary = il2cpp::GcHandle::Strong(source)))
       return false;
     auto all  = source->TryCall<"get_Keys", Object*()>();
@@ -172,30 +173,46 @@ struct DictionaryRead {
     auto count = all.value->TryCall<"get_Count", int32_t()>();
     if (!count || count.value < 0 || count.value > 16384)
       return false;
-    if (count.value == 0) {
-      out = Json::object();
-      return false;
-    }
+    if (count.value == 0)
+      return true;
     auto* type = il2cpp::PrimitiveClass<int64_t>();
     auto* ids  = type ? il2cpp::Array<int64_t>::New(type, count.value) : nullptr;
     keys       = il2cpp::GcHandle::Strong(ids);
-    if (!keys || !all.value->TryCall<"CopyTo", void(il2cpp::Array<int64_t>*, int32_t)>(ids, 0))
+    if (!keys || ids->size() != size_t(count.value)
+        || !all.value->TryCall<"CopyTo", void(il2cpp::Array<int64_t>*, int32_t)>(ids, 0))
       return false;
-    out = Json::object();
+    size = ids->size();
     return true;
   }
-  template <typename T> bool Next(Json& out)
+  template <typename T> bool ReadPair(int64_t& id, T& amount)
   {
-    auto* ids = keys.Get<il2cpp::Array<int64_t>>();
-    auto  id  = (*ids)[index++];
-    T     amount{};
-    auto  ok = dictionary.Get<Object>()->TryCall<"TryGetValue", bool(int64_t, T&)>(id, amount);
-    if (!ok || !ok.value) {
+    if (index >= size)
+      return false;
+    id      = (*keys.Get<il2cpp::Array<int64_t>>())[index++];
+    auto ok = dictionary.Get<Object>()->TryCall<"TryGetValue", bool(int64_t, T&)>(id, amount);
+    return ok && ok.value;
+  }
+
+  // Only diagnostics need string keys. The return value indicates more work.
+  bool BeginJson(Object* source, Json& out)
+  {
+    if (!Begin(source)) {
+      out = nullptr;
+      return false;
+    }
+    out = Json::object();
+    return size != 0;
+  }
+  template <typename T> bool NextJson(Json& out)
+  {
+    int64_t id{};
+    T       amount{};
+    if (!ReadPair(id, amount)) {
       out = nullptr;
       return false;
     }
     out[std::to_string(id)] = amount;
-    return index < ids->size();
+    return index < size;
   }
 };
 
@@ -203,8 +220,8 @@ template <typename T> Json Quantities(Object* dictionary)
 {
   Json           result;
   DictionaryRead reader;
-  if (reader.Begin(dictionary, result))
-    while (reader.Next<T>(result)) {}
+  if (reader.BeginJson(dictionary, result))
+    while (reader.NextJson<T>(result)) {}
   return result;
 }
 
@@ -315,14 +332,14 @@ struct Progress {
           auto* container = roots.Keep(research->Field<"_dataContainer", Object*>());
           if (container) {
             auto states = container->TryCall<"get_ResearchProjectStates", Object*()>();
-            if (states && levels.Begin(states.value, data["research"]))
+            if (states && levels.BeginJson(states.value, data["research"]))
               stage = Stage::Levels;
           }
         }
         break;
       }
       case Stage::Levels:
-        if (!levels.Next<int32_t>(data["research"]))
+        if (!levels.NextJson<int32_t>(data["research"]))
           stage = Stage::Done;
         break;
       case Stage::Done:

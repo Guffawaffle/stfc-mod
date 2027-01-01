@@ -47,6 +47,9 @@ struct Report {
   std::optional<SelectionPreview> preview;
   bool                            backup_only{};
   review::AwayNotes               away_notes;
+  review::Items                   pending_items;
+  bool                            WithoutUndo(const review::Item& item) const
+  { return can_choose && !batch_history && item.Individual(); }
 };
 
 enum class Action {
@@ -383,11 +386,11 @@ private:
   {
     RowText row{fmt::format("{} ×{}", ReviewName(item), item.quantity)};
     if (removing_ == item.id)
-      row.reason = item.unavailable ? "Remove the old saved selection?" : "Remove from saved list?";
+      row.reason = item.unavailable ? "Remove this saved choice?" : "Remove from saved list?";
     else if (item.unsupported)
       row.reason = item.reason;
     else if (item.unavailable) {
-      row.reason = item.reason.empty() ? "Not in store" : item.reason;
+      row.reason = item.reason.empty() ? "Not in store" : "Not in store · " + item.reason;
       row.quiet  = true;
     } else if (item.level) {
       const auto& level = *item.level;
@@ -432,29 +435,36 @@ private:
         item ? DescribeChoice(*item) : RowText{fmt::format("{} missing selections", matches), "Same price and rewards"};
     // With a single card of headroom, place the two alternatives side by side
     // so expanding the arrow never covers the reason or the next row.
-    const bool  compact = menu && h < 174;
+    const bool  renamed = item && item->renamed_exchange;
+    const bool  compact = menu && h < (renamed ? 190 : 174);
     const float y       = compact ? h - 82 : menu ? h - 118 : h - 44;
     const auto  icon    = item && removing_ != id ? (item->level ? item->level->resource : item->delta.cost.icon) : 0;
     if (icon)
       Icon(rect, icon, (y - 28) / 2);
     const float inset = icon ? 48 : 14;
-    if (!Text(rect, row.reason, inset, 27, w - inset - 14, y - 28, 17, Align::Left,
-              row.quiet ? kDialogTextColor : kDialogWarningColor, true))
+    // Keep both names visible without letting a long saved name displace the cost.
+    const float reason = !renamed ? 27 : compact ? 43 : 48;
+    if (renamed
+        && !Text(rect, fmt::format("Saved as {}", item->label.name), inset, 25, w - inset - 14, reason - 25,
+                 compact ? 15 : 17, Align::Left, kDialogTextColor))
+      return false;
+    if (!Text(rect, row.reason, inset, reason, w - inset - 14, y - reason - 1, renamed && compact ? 15 : 17,
+              Align::Left, row.quiet ? kDialogTextColor : kDialogWarningColor, true))
       return false;
     if (item ? !OfferHeading(rect, *item, row.claim, w, inset)
              : !Text(rect, row.claim, inset, 1, w - inset - 14, 28, 19, Align::Left))
       return false;
     const float left = (w - 36) * .58f, right = w - 36 - left;
     if (removing_ == id)
-      return Add(rect, Action::Leave, "Remove Selection", 14, y, left, true, id)
+      return Add(rect, Action::Leave, item && item->unavailable ? "Remove saved choice" : "Remove Selection", 14, y,
+                 left, true, id)
              && Add(rect, Action::CancelRemove, "Cancel", 22 + left, y, right, true, id);
     if (item && item->unavailable)
       return Add(rect, Action::Park, "Keep for Later", 14, y, left, true, id)
-             && Add(rect, Action::AskRemove, item->reason.empty() ? "Remove" : "Remove Old", 22 + left, y, right, true,
-                    id);
+             && Add(rect, Action::AskRemove, "Remove saved choice", 22 + left, y, right, true, id);
     if (item && item->unsupported)
       return Add(rect, Action::Refresh, "Check Again", 14, y, left, true, id)
-             && Add(rect, Action::AskRemove, "Remove", 22 + left, y, right, report_.batch_history.has_value(), id);
+             && (!report_.batch_history || Add(rect, Action::AskRemove, "Remove", 22 + left, y, right, true, id));
     if (!report_.can_choose)
       return Text(rect, report_.status, 14, y, w - 172, 36, 17, Align::Left, kDialogTextColor)
              && Add(rect, Action::Refresh, "Check Again", w - 150, y, 136);
@@ -491,9 +501,11 @@ private:
     const bool      clear =
         (report_.backup_only || report_.batch_history) && report_.review_items.empty() && deferred_.empty();
     const bool safe   = clear && (report_.backup_only || report_.list != ListState::Review);
-    const bool save   = safe && report_.can_copy;
+    const bool save   = safe && report_.can_copy && !report_.backup_only;
     if (backup_) {
-      auto* panel = Prepare(parent, layout.left, report_.backup_only ? 146 : 216, w);
+      const bool compare = CanImport();
+      const bool both    = compare && report_.can_copy;
+      auto*      panel   = Prepare(parent, layout.left, save ? 216 : 146, w);
       if (!Header(panel, w, "Manage Backup", true))
         return false;
       auto info = message_;
@@ -504,11 +516,11 @@ private:
       if (!Text(panel, info, 14, 46, w - 28, 43, 18, Align::Left, edge, true))
         return false;
       if (!busy_
-          && (!Add(panel, Action::Export, "Export", 14, 94, 180, report_.can_copy)
-              || !Add(panel, Action::Import, "Import", 202, 94, 180, CanImport())
-              || (!report_.backup_only
+          && ((report_.can_copy && !Add(panel, Action::Export, "Export", 14, 94, both ? 180 : w - 28))
+              || (compare && !Add(panel, Action::Import, "Import", both ? 202 : 14, 94, both ? 180 : w - 28))
+              || (save
                   && !Add(panel, Action::SaveList, report_.saved ? "Replace Saved Selections" : "Keep My Selections",
-                          14, 142, w - 28, save))))
+                          14, 142, w - 28))))
         return false;
       return ShowBody();
     }
@@ -565,7 +577,11 @@ private:
                                                         : Filter::All;
       review_page_ = 0;
     }
-    const auto outcome        = DescribeImport(changes);
+    const auto missing = changes.unverified.size();
+    const auto outcome =
+        missing ? ImportOutcome{fmt::format("Couldn’t verify {} offer{}.", missing, missing == 1 ? "" : "s"),
+                                "Check the marked offers in the store, then import the file again."}
+                : DescribeImport(changes);
     const auto [begin, limit] = changes.Range(filter_);
     // Fit one row and the full decision even at the smallest supported height.
     constexpr float top = 130, step = 64;
@@ -604,13 +620,16 @@ private:
       return false;
     auto quantity = [](uint32_t q) { return q ? fmt::format("×{}", q) : std::string("—"); };
     for (size_t i = first; i < end; ++i) {
-      const auto& row  = rows[i];
-      float       line = top + float(i - first) * step;
-      auto        detail = Category(row.label.category);
-      if (row.namesake)
+      const auto& row        = rows[i];
+      float       line       = top + float(i - first) * step;
+      const bool  unverified = changes.unverified.contains(row.id);
+      const auto  name       = row.label.name.empty() ? fmt::format("Offer {}", row.id) : row.label.name;
+      auto        detail = unverified ? std::string("Couldn’t verify offer or quantity") : Category(row.label.category);
+      if (!row.label.name.empty() && (row.namesake || unverified))
         detail = fmt::format("Offer {}   ·   {}", row.id, detail);
-      if (!Text(panel, row.label.name, 12, line, 412, 33, 19, Align::Left)
-          || !Text(panel, detail, 12, line + 33, 412, 27, 16, Align::Left, kDialogTextColor)
+      if (!Text(panel, name, 12, line, 412, 33, 19, Align::Left)
+          || !Text(panel, detail, 12, line + 33, 412, 27, 16, Align::Left,
+                   unverified ? kDialogWarningColor : kDialogTextColor)
           || !Text(panel, quantity(row.before), 430, line, 110, 33, 19, Align::Right)
           || !Text(panel, quantity(row.after), 548, line, 110, 33, 19, Align::Right,
                    row.after ? edge : kDialogWarningColor))
@@ -623,9 +642,9 @@ private:
     } else {
       if (!Add(panel, Action::KeepList, "Cancel", 10, y + 2, 152))
         return false;
-      if (report_.backup_only) {
-        if (!Text(panel, "Compare only while the store updates.", 170, y, 214, 40, 16, Align::Center, kDialogTextColor,
-                  true))
+      if (report_.backup_only || !changes.CanReplace()) {
+        const auto reason = missing ? "Compare only" : "Compare only while the store updates.";
+        if (!Text(panel, reason, 170, y, 214, 40, 16, Align::Center, kDialogTextColor, true))
           return false;
       } else if (!Add(panel, Action::ReviewChanges, "Replace Saved List", 170, y + 2, 214))
         return false;
@@ -640,10 +659,17 @@ private:
   }
 
   static bool Basic(const review::Item* item)
-  { return !item || item->LocalOnly() || item->Individual(); }
+  { return !item || item->pending_check || item->LocalOnly() || item->Individual(); }
+
+  static bool Wide(const review::Item* item)
+  { return !Basic(item) || (item && item->renamed_exchange); }
 
   bool DrawItem(unity::RectTransform* rect, const review::Item* item, size_t matches, float w, float h)
   {
+    if (item && item->pending_check)
+      return OfferHeading(rect, *item, fmt::format("×{} · {}", item->quantity, ReviewName(*item)), w, 14)
+             && Text(rect, "Saved on this PC. The store hasn’t confirmed this offer yet.", 14, 28, w - 28, h - 30, 17,
+                     Align::Left, kDialogTextColor, true);
     if (Basic(item))
       return ChoiceRow(rect, item, matches, w, h);
     if (item->guidance.empty())
@@ -666,10 +692,13 @@ private:
              && ShowBody();
     }
     const auto& item  = report_.review_items.begin()->second;
-    const float w     = Basic(&item) ? 540.f : width;
+    const float w     = Wide(&item) ? width : 540.f;
     const float h     = !Basic(&item) ? Layout::card : options_ == item.id ? 196.f : 120.f;
     auto*       panel = Prepare(parent, 0, Layout::header + h, w);
-    if (!Header(panel, w, review::TileCaption(item)))
+    auto        title = std::string(review::TileCaption(item));
+    if (report_.WithoutUndo(item))
+      title += " · No Undo";
+    if (!Header(panel, w, title))
       return false;
     il2cpp::GcHandle row;
     auto* rect = Part(panel, row, "OfferChoice", 10, Layout::header, w - 20, h - 4, {.075f, .165f, .215f, 1});
@@ -694,13 +723,15 @@ private:
     const size_t pages = std::max<size_t>(1, (rows.size() + layout.rows - 1) / layout.rows);
     review_page_       = action == Action::Next ? (review_page_ + 1) % pages : std::min(review_page_, pages - 1);
     const size_t begin = review_page_ * layout.rows, end = std::min(rows.size(), begin + layout.rows);
-    const bool   wide    = std::any_of(rows.begin() + begin, rows.begin() + end, [](auto* i) { return !Basic(i); });
+    const bool   wide    = std::any_of(rows.begin() + begin, rows.begin() + end, Wide);
     const float  w       = wide ? width : 540;
     const size_t waiting = deferred_.size();
     const float  footer  = Layout::footer;
     const float  budget  = layout.rows * Layout::card;
     // Leave room for a store heading and a two-line explanation.
     auto height = [&](const review::Item* item) {
+      if (item && item->pending_check)
+        return 80.f;
       if (!Basic(item))
         return Layout::card;
       return options_ == (item ? item->id : 0) ? 196.f : 120.f;
@@ -733,14 +764,19 @@ private:
         return false;
       y += receipt;
     }
+    const bool no_undo = std::any_of(rows.begin() + begin, rows.begin() + end,
+                                     [&](auto* item) { return item && report_.WithoutUndo(*item); });
     const auto selected =
-        fmt::format("{} in {}", report_.selected, report_.title == "Refinery" ? "Bulk Refine" : "Bulk Claim");
+        no_undo ? "No Undo available"
+                : fmt::format("{} in {}", report_.selected, report_.title == "Refinery" ? "Bulk Refine" : "Bulk Claim");
     const bool shortUndo = !receipt && !report_.undo.empty();
     return (shortUndo ? Add(panel, Action::Undo, "Undo", 14, y + 4, 110)
                       : Text(panel, selected, 14, y, w - 370, 44, 16, Align::Left, kDialogTextColor))
            && (!waiting
                || Add(panel, Action::ShowLater, fmt::format("{} saved for later  ›", waiting), w - 356, y + 4, 164))
-           && Add(panel, Action::Backup, "Manage Backup  ›", w - 188, y + 4, 178) && ShowBody();
+           && (report_.can_copy || CanImport() ? Add(panel, Action::Backup, "Manage Backup  ›", w - 188, y + 4, 178)
+                                               : Add(panel, Action::Refresh, "Check Again", w - 188, y + 4, 178))
+           && ShowBody();
   }
 
   std::string review_error_;
@@ -965,8 +1001,7 @@ public:
   }
   void SetFindings(review::Items items, int64_t target, int64_t offer, const Scope& scope, auto resolve)
   {
-    std::erase_if(
-        items, [&](const auto& row) { return !review::Indicators::Show(row.first, row.second, report_.can_choose); });
+    review::PrepareRows(items, report_.can_choose, anchor_ ? review::Items{} : std::move(report_.pending_items));
     if (anchor_) {
       auto* item = review::OfferFor(items, target, offer);
       if (!item) {
@@ -985,8 +1020,7 @@ public:
       ++tabs[review::TabKey(item.Target())];
     titles_ = tabs.empty() ? TabTitles{} : resolve(tabs);
     review::MarkNamesakes(items);
-    if (report_.batch_history)
-      review::DeferUnavailable(items, deferred_, report_.parked);
+    review::DeferUnavailable(items, deferred_, report_.parked);
     if (!items.empty() || !deferred_.empty())
       home_ = false;
     single_              = items.size() == 1;
@@ -1027,6 +1061,12 @@ public:
   }
   void PreviewMirror(mirror::Preview preview)
   {
+    // A saved name helps identify an unavailable ID. It never proves compatibility.
+    if (report_.batch_history && !preview.unverified.empty())
+      for (auto& row : preview.rows)
+        if (row.label.name.empty() && preview.unverified.contains(row.id))
+          if (auto it = report_.batch_history->find(row.id); it != report_.batch_history->end())
+            row.label = it->second.label;
     preview.MarkNamesakes();
     filter_      = mirror::Preview::Filter::All;
     review_page_ = 0;

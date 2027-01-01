@@ -737,23 +737,16 @@ namespace
 
   void BundleQuantitySelectionWidget_SetQuantityTextAndButtons_Hook(auto original, QuantityWidget* _this, uint32_t q)
   {
-    auto* bind = CardBind::Find(_this);
-    if (bind)
-      bind->quantity = q;
-    original(_this, q);
-    if (!bind)
-      Refresh(_this, q);
+    CardBind::Update(_this, q, [&] { original(_this, q); }, Refresh);
   }
 
   void BundleQuantitySelectionWidget_OnRefineryDirtyFlagsChanged_Hook(auto original, QuantityWidget* _this,
                                                                       int32_t flags)
   {
-    original(_this, flags);
-    if (NeedsRefresh(flags)) {
-      dirty = true;
-      if (!CardBind::Find(_this))
-        Refresh(_this, {});
-    }
+    if (!NeedsRefresh(flags))
+      return original(_this, flags);
+    CardBind::Update(_this, {}, [&] { original(_this, flags); }, Refresh);
+    dirty = true;
   }
 
   void BundleQuantitySelectionWidget_OnAboutToReleaseContext_Hook(auto original, QuantityWidget* _this)
