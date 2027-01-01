@@ -2220,6 +2220,10 @@ static void PullCooldowns()
   Check(Millis(order / 1000, 123456789) == order + 123 && !Millis(0, 0) && !Millis(1, -1) && !Millis(1, 1000000000)
             && !Millis(INT64_MAX, 0),
         "cooldown timestamps validate both fields");
+  constexpr auto ticks = 621355968000000000ULL + order * 10000ULL;
+  Check(UtcMillis(ticks | (1ULL << 62)) == order && !UtcMillis(ticks) && !UtcMillis(ticks | (2ULL << 62))
+            && !UtcMillis(ticks | (3ULL << 62)) && !UtcMillis(1ULL << 62) && !UtcMillis((2ULL << 62) - 1),
+        "only an absolute UTC timer can stand in for a missing deadline");
   Check(Window{true, false, 1, 0}.Ready(order) && !Window{true, true, 1, 0}.Ready(order)
             && !Window{true, false, 2, 0}.Ready(order) && !Window{true, false, 1, order + 1}.Ready(order)
             && !Window{false, false, 1, 0}.Ready(order),
@@ -2636,9 +2640,25 @@ static void ClaimCatalog()
   Check(ReviewWait(kSavedSelectionWait) == "Reloading selections… Buttons return automatically."
             && ReviewWait("Finish editing bulk selections.") == "Finish editing bulk selections.",
         "post-save reload is not a request to edit or manually refresh");
+  const Choices after_pull{{11, 2}, {12, 3}};
+  auto preview = DescribeReload(after_pull, after_pull, 3);
+  Check(preview.title == "2 selected in game" && preview.detail.starts_with("3 saved on this PC"),
+        "a post-purchase preview distinguishes persisted game choices from local history");
+  Check(DescribeReload(after_pull, {{11, 1}, {12, 3}}, 2).title == "Checking selections…"
+            && DescribeReload({}, {}, 2).title == "Checking selections…"
+            && !review::MatchesSelection(false, after_pull, after_pull),
+        "an empty, different or still loading list never authorizes a save");
   Retry retry;
   auto  now = Retry::Clock::time_point{};
   using namespace std::chrono_literals;
+  Retry resolved;
+  resolved.Schedule(now, "editing");
+  resolved.Resolved();
+  Check(!resolved.Due(now), "an unrelated resolution cannot disturb the editing backoff");
+  resolved.Schedule(now, kSavedSelectionWait);
+  resolved.Resolved();
+  Check(resolved.Due(now) && !resolved.Reloaded(now, [] { return false; }) && !resolved.Due(now),
+        "a pending-resolution callback wakes a checked read, not a save");
   Check(!retry.Due(now) && retry.Schedule(now, "binding") && !retry.Due(now + 249ms) && retry.Due(now + 250ms),
         "waiting starts a delayed retry without polling every frame");
   now += 250ms;

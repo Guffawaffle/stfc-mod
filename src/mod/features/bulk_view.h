@@ -61,6 +61,20 @@ inline std::string ImportImpact(const mirror::Preview& preview)
 // Saving a selection can reset the same flag used at startup. Keep the
 // technical reason in the log and let the open review retry in either case.
 inline constexpr char kSavedSelectionWait[] = "Waiting for the saved selection load flag.";
+
+// A purchase can leave the native load flag down until the next tab change.
+// Report only what we could read. Equal counts alone never prove a match.
+struct SelectionPreview {
+  std::string title, detail;
+};
+inline SelectionPreview DescribeReload(const Choices& live, const Choices& persisted, size_t saved)
+{
+  if (live.empty() || live != persisted)
+    return {"Checking selections…", "Switch store tabs to finish checking."};
+  return {fmt::format("{} selected in game", live.size()),
+          fmt::format("{} saved on this PC. Switch store tabs for backup options.", saved)};
+}
+
 inline std::string    ReviewWait(std::string_view reason)
 {
   if (reason == kSavedSelectionWait)
@@ -76,6 +90,11 @@ struct Retry {
   std::string               reason;
   bool                      Due(Clock::time_point now) const
   { return !reason.empty() && now >= next; }
+  void Resolved()
+  {
+    if (reason == kSavedSelectionWait)
+      next = Clock::time_point::min();
+  }
   void CloseInto(Retry& closed)
   {
     if (reason == kSavedSelectionWait)

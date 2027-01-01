@@ -3,6 +3,7 @@
 #include "features/bulk_probe.h"
 #include "features/bulk_trace.h"
 #include "features/pull_cooldowns.h"
+#include "game/native_datetime.h"
 
 namespace bulk_copy::cooldowns
 {
@@ -59,6 +60,15 @@ inline Json Price(Bundle* bundle, uint32_t quantity)
   if (prices.empty())
     return quantity == 1 ? Json::array() : Json(nullptr);
   return review::Quote({{"prices", std::move(prices)}}, quantity);
+}
+
+inline std::optional<int64_t> TimerDeadline(Bundle* bundle)
+{
+  auto timer = bundle->TryCall<"get_CooldownTimerData", Object*()>();
+  if (!timer || !timer.value)
+    return {};
+  auto due = timer.value->TryCall<"get_DueTime", game_time::DateTime()>();
+  return due ? pull_cooldowns::UtcMillis(due.value.data) : std::nullopt;
 }
 
 struct Watch {
@@ -142,6 +152,56 @@ struct Capture {
   }
 };
 
+// Accept either the lookup result or the actual category entry. The two
+// can be refreshed at different times. Both have passed ID and store checks.
+inline bool ObserveDeadline(const Watch& watch, Bundle* item, std::string_view source, bool diagnose)
+{
+  const auto& p      = watch.purchase;
+  auto        window = item ? ReadWindow(item) : std::nullopt;
+  auto        reason = item ? "window" : "lookup";
+  if (window && window->configured && window->active && !window->count) {
+    // A timer may already be running before the offer's timestamp changes.
+    // Never infer a deadline from the remaining text or a local clock.
+    if (window->opens <= std::max(p.award.created, p.offer.previous)) {
+      if (auto due = TimerDeadline(item)) {
+        window->opens = *due;
+        source        = "timer";
+      }
+    }
+    const auto price = Price(item, p.offer.quantity);
+    const auto at    = trace::Time();
+    if (auto duration = Interval(p, *window, price)) {
+      Write(watch, "observed", at, window->opens);
+      spdlog::info("[PullCooldown] {} bundle={} quantity={} interval_ms={} seen_after_ms={} source={}", watch.scope.key,
+                   p.id, p.offer.quantity, *duration, at - p.finished, source);
+      return true;
+    }
+    if (price.is_array() && price != p.offer.price) {
+      Write(watch, "price_changed", at);
+      return true;
+    }
+    reason = price.is_array() ? "deadline" : "price";
+  }
+  if (diagnose)
+    spdlog::info("[PullCooldown] {} bundle={} waiting_for={} source={} active={} count={} opens_ms={}", watch.scope.key,
+                 p.id, reason, source, window && window->active, window ? window->count : -1, window ? window->opens : 0);
+  return false;
+}
+
+// Piggyback on the existing, scoped catalog walk. No extra walk, retained
+// bundle or per-frame scan of the store while a receipt is outstanding.
+inline void OnOffer(const Scope& scope, int64_t id, Bundle* item)
+{
+  auto& pending = Queue();
+  if (pending.empty() || !Config::Get().ui.show_refinery_pulls)
+    return;
+  auto it = std::ranges::find_if(pending, [&](const auto& entry) {
+    return entry.second.purchase.id == id && entry.second.scope == scope;
+  });
+  if (it != pending.end() && Clock::now() < it->second.expires && ObserveDeadline(it->second, item, "category", false))
+    pending.erase(it);
+}
+
 // The store may publish the new deadline before or after settlement. Only
 // revisit the awarded IDs, with bounded work and no retained managed objects.
 inline void Tick(auto current_scope)
@@ -162,31 +222,19 @@ inline void Tick(auto current_scope)
     auto        entry = pending.extract(pending.begin());
     auto&       watch = entry.mapped();
     const auto& p     = watch.purchase;
-    if (current_scope(watch.scope.key) != watch.scope)
+    if (current_scope(watch.scope.key) != watch.scope) {
+      spdlog::info("[PullCooldown] {} bundle={} skipped=scope_changed", watch.scope.key, p.id);
       continue;
-    const auto at = trace::Time();
+    }
     if (now >= watch.expires) {
-      Write(watch, "expired", at);
+      Write(watch, "expired", trace::Time());
       spdlog::info("[PullCooldown] {} bundle={} no verified deadline", watch.scope.key, p.id);
       continue;
     }
     if (shop
         && (watch.scope.key == Factions ? section == SectionID::Shop_MainFactions : shop_choices::Refinery(section))) {
-      auto* item   = shop->Find(p.id, watch.scope.key);
-      auto  window = item ? ReadWindow(item) : std::nullopt;
-      if (window && window->active && window->opens > 0 && !window->count) {
-        const auto price = Price(item, p.offer.quantity);
-        if (auto duration = Interval(p, *window, price)) {
-          Write(watch, "observed", at, window->opens);
-          spdlog::info("[PullCooldown] {} bundle={} quantity={} interval_ms={} seen_after_ms={}", watch.scope.key, p.id,
-                       p.offer.quantity, *duration, at - p.finished);
-          continue;
-        }
-        if (price.is_array() && price != p.offer.price) {
-          Write(watch, "price_changed", at);
-          continue;
-        }
-      }
+      if (ObserveDeadline(watch, shop->Find(p.id, watch.scope.key), "lookup", watch.tries == 4 || watch.tries == 11))
+        continue;
     }
     auto delay = watch.tries < 4 ? 250 : watch.tries < 12 ? 2000 : 15000;
     ++watch.tries;

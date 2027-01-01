@@ -29,6 +29,17 @@ struct Window {
   { return configured && !active && count == 1 && opens >= 0 && opens <= now; }
 };
 
+// Only an explicitly UTC System.DateTime is comparable to a server order.
+// Local, ambiguous and unspecified values must not depend on the PC's zone.
+inline std::optional<int64_t> UtcMillis(uint64_t data)
+{
+  constexpr uint64_t epoch = 621355968000000000ULL;
+  const auto ticks = data & 0x3fffffffffffffffULL;
+  if ((data >> 62) != 1 || ticks < epoch + 10000 || ticks > 3155378975999999999ULL)
+    return {};
+  return static_cast<int64_t>((ticks - epoch) / 10000);
+}
+
 // No persistent object references, player identifiers, order IDs or reward contents.
 struct Offer {
   uint32_t quantity{};

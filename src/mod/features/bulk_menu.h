@@ -44,6 +44,7 @@ struct Report {
   bool                           cleared{}, postponed{};
   ListState                      list{ListState::Empty};
   std::optional<Snapshot>        snapshot;
+  std::optional<SelectionPreview> preview;
 };
 
 enum class Action {
@@ -429,7 +430,8 @@ private:
       return Add(rect, Action::Refresh, "Check Again", 14, y, left, true, id)
              && Add(rect, Action::AskRemove, "Remove", 22 + left, y, right, report_.batch_history.has_value(), id);
     if (!report_.can_choose)
-      return Text(rect, "Waiting for the store…", 14, y, w - 28, 36, 18, Align::Left);
+      return Text(rect, report_.preview ? "Switch store tabs to review." : "Waiting for the store…", 14, y, w - 28,
+                  36, 18, Align::Left);
     if (!Add(rect, Action::Forever, group ? fmt::format("Always Keep {}", matches) : "Always Keep", 14, y, left - 46,
              true, id)
         || !Add(rect, Action::Options, "", 14 + left - 44, y, 44, true, id)
@@ -1059,6 +1061,12 @@ public:
       return DrawHome(parent, layout_);
     if (!report_.review_items.empty() || !deferred_.empty() || !hidden_.empty())
       return DrawReview(parent, layout_, action);
+    if (report_.preview) {
+      auto* panel = Prepare(parent, layout_.left, 116, 396);
+      return Header(panel, 396, report_.preview->title)
+             && Text(panel, report_.preview->detail, 14, 48, 368, 60, 18, Align::Left, kDialogTextColor, true)
+             && ShowBody();
+    }
     auto*      panel    = Prepare(parent, layout_.left, 106, 396);
     const bool checking = report_.status == "Checking selections…";
     return Header(panel, 396, "Claim Guard")
