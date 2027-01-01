@@ -34,7 +34,7 @@ compatibility limits and the manual-download fallback.
 | Fleet labels | Choose native, expanded, compact, or zoom-threshold detail separately for player and non-player fleets. |
 | Window and cursor | Resize the game window freely on Windows and control whether the game replaces the system cursor. |
 | Anomaly timer | Show the remaining time in a Galactic Anomaly system. Enabled by default. |
-| Manage Ship buffs | In System view, see the selected ship’s active Manage Ship effects to the left of the tracker. Click an icon for details. **Mod Settings → Map & Travel** has separate switches for Manage Ship buffs, Mantis buffs and Hyperthermic Decay. Beam Amplifiers stay visible when you change ships. |
+| Manage Ship buffs | In System view, see the selected ship’s active Manage Ship effects to the left of the tracker. Active abilities such as Seek and Destroy use the game’s timer icons. The Mirror timer stays separate. Click a buff icon for details. **Mod Settings → Map & Travel** has separate switches for Manage Ship buffs, Mantis buffs and Hyperthermic Decay. Beam Amplifiers stay visible when you change ships. |
 | Mirror Space timer | Show the earliest active ship countdown in the viewed Mirror system below Help All, Engage and Claim. Enabled by default; change `graphics.mirror_space_timer` in Settings or TOML. A Mirror countdown takes priority over the Anomaly timer in their shared panel. |
 
 The code reads `transition_time`, `system_pan_momentum`, and `borderless_fullscreen`, but does not currently apply them.

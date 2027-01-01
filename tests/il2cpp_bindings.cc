@@ -7,6 +7,7 @@
 #include "game/chat.h"
 #include "game/fleet.h"
 #include "game/galaxy.h"
+#include "game/hyperthermic_decay.h"
 #include "game/navigation.h"
 #include "game/settings.h"
 #include "settings/native_boolean_callback.h"
@@ -2105,6 +2106,7 @@ struct MirrorFleetFixture {
   MirrorEffectFixture* effect;
   bool                 mirror = true;
 };
+StatusEffectType expected_status      = StatusEffectType::MirrorUniverseTimer;
 bool mirror_fixture_found = true, mirror_fixture_lookup_throws = false, mirror_fixture_time_throws = false;
 int  mirror_fixture_lookups = 0, mirror_fixture_times = 0;
 
@@ -2116,7 +2118,7 @@ bool MirrorFixtureInUniverse(MirrorFleetFixture* fleet, const MethodInfo*)
 bool MirrorFixtureLookup(MirrorFleetFixture* fleet, StatusEffectType type, StatusEffect** effect, const MethodInfo*)
 {
   ++mirror_fixture_lookups;
-  Require(RepairRooted(&fleet->header) && type == StatusEffectType::MirrorUniverseTimer && effect && !*effect,
+  Require(RepairRooted(&fleet->header) && type == expected_status && effect && !*effect,
           "Mirror lookup keeps its owner, passes the int32 enum and initializes the managed out-reference");
   *effect = reinterpret_cast<StatusEffect*>(fleet->effect);
   if (mirror_fixture_lookup_throws)
@@ -2135,6 +2137,120 @@ unity::TimeSpan MirrorFixtureTime(MirrorEffectFixture* effect, const MethodInfo*
   if (mirror_fixture_time_throws)
     throw Il2CppExceptionWrapper(&thrown);
   return {effect->ticks};
+}
+
+// Exercise a new status without a bound panel or a catalog entry in the mod.
+void FleetAbilityObservations(FleetPlayerData* fleet, FakeClass& effect_class, FakeClass& kind, Il2CppObject* effect)
+{
+  using namespace hyperthermic_decay_binding;
+  constexpr auto unknown = static_cast<StatusEffectType>(137001);
+  auto&          array   = Define("Digit.PrimeServer.Models", "StatusEffect[]", IL2CPP_TYPE_SZARRAY, &array_class);
+  array.klass.byval_arg.data.type = T(effect_class);
+  auto& list = Define("System.Collections.Generic", "List`1", IL2CPP_TYPE_GENERICINST, &object_class);
+  AddField(list, "_items", array, sizeof(Il2CppObject));
+  auto& settings   = Define("Digit.Prime.Ships", "ActivatedShipAbilitiesSettings", IL2CPP_TYPE_CLASS, &object_class);
+  auto& style      = Define("Digit.Prime.Ships", "VisualStyleContext", IL2CPP_TYPE_CLASS, &object_class);
+  auto& category   = Define("Digit.Prime.Ships", "AbilityEffectCategory", IL2CPP_TYPE_VALUETYPE, nullptr, 4);
+  category.is_enum = true;
+  AddField(category, "value__", int_class, 0);
+  static Il2CppObject  native_list{&list.klass}, native_style{&style.klass};
+  static Il2CppObject* item  = effect;
+  static bool          found = true;
+  static int32_t       count = 1;
+  AddMethod(fleet_data_class, "TryGetActiveStatusEffects",
+            reinterpret_cast<void*>(+[](Il2CppObject* owner, Il2CppObject** out, const MethodInfo*) {
+              Require(RepairRooted(owner) && out && !*out, "fleet query initializes its list out-reference");
+              *out = &native_list;
+              return found;
+            }),
+            T(bool_class), {Ref(list)});
+  AddMethod(list, "get_Count", reinterpret_cast<void*>(+[](Il2CppObject* owner, const MethodInfo*) {
+              Require(RepairRooted(owner), "fleet status list remains rooted while being read");
+              return count;
+            }),
+            T(int_class), {});
+  AddMethod(list, "get_Item", reinterpret_cast<void*>(+[](Il2CppObject*, int32_t index, const MethodInfo*) {
+              Require(index >= 0 && index < count, "bounded status list access");
+              return item;
+            }),
+            T(effect_class), {T(int_class)});
+  AddMethod(effect_class, "get_EffectType",
+            reinterpret_cast<void*>(+[](Il2CppObject*, const MethodInfo*) { return unknown; }), T(kind), {});
+  AddMethod(settings, "TryGetStyleContextByStatusEffect",
+            reinterpret_cast<void*>(+[](Il2CppObject*, StatusEffectType type, Il2CppObject** out, const MethodInfo*) {
+              Require(out && !*out, "style lookup initializes its out-reference");
+              *out = &native_style;
+              return type == unknown;
+            }),
+            T(bool_class), {T(kind), Ref(style)});
+  AddMethod(style, "get_AbilityEffectCategory", reinterpret_cast<void*>(+[](Il2CppObject* owner, const MethodInfo*) {
+              Require(RepairRooted(owner), "native style is retained for the category read");
+              return AbilityCategory::Debuff;
+            }),
+            T(category), {});
+  Il2CppObject native_settings{&settings.klass};
+  auto*        config = reinterpret_cast<AbilitySettings*>(&native_settings);
+  int          seen   = 0;
+  auto         read   = [&](StatusEffectType type) {
+    ++seen;
+    auto group = config->Category(type);
+    Require(type == unknown && group && group.value == AbilityCategory::Debuff,
+            "an unknown fleet status uses the native style without an action panel");
+  };
+  Require(AbilityTimers::VisitFleet(fleet, read) && seen == 1, "fleet status is discovered");
+  auto missing = config->Category(StatusEffectType::Invalid);
+  Require(missing && !missing.value, "failed style match discards its out value");
+  count = -1;
+  Require(!AbilityTimers::VisitFleet(fleet, read) && seen == 1, "negative list size fails closed");
+  count = 129;
+  seen  = 0;
+  Require(AbilityTimers::VisitFleet(fleet, read) && seen == count, "visit the entire native status list");
+  found = false;
+  Require(AbilityTimers::VisitFleet(fleet, read) && seen == count, "no statuses ignores any stale out value");
+  static bool called = false;
+  AddMethod(effect_class, "get_Timer", reinterpret_cast<void*>(+[](Il2CppObject*, const MethodInfo*) {
+              called = true;
+              return uintptr_t{1};
+            }), T(intptr_class), {});
+  Require(!ActiveEffectWidget::Timer(reinterpret_cast<StatusEffect*>(effect)) && !called,
+          "an opaque timer pointer cannot become a managed handle");
+}
+
+void PlayerBuffObservations()
+{
+  namespace binding = hyperthermic_decay_binding;
+  struct List {
+    Il2CppObject header;
+    int32_t      version;
+  };
+  auto& list  = Define("Fixture", "PlayerBuffList", IL2CPP_TYPE_CLASS, &object_class);
+  auto& wrong = Define("Fixture", "UnverifiedBuffList", IL2CPP_TYPE_CLASS, &object_class);
+  AddField(list, "_version", int_class, offsetof(List, version));
+  AddField(wrong, "_version", unsigned_int_class, offsetof(List, version));
+  List  current{{&list.klass}, 0};
+  auto* buffs = reinterpret_cast<binding::BuffList*>(&current);
+  Require(binding::BuffListRevision(buffs) == 0, "revision zero is a real observation");
+  ++current.version;
+  Require(binding::BuffListRevision(buffs) == 1, "list edits are read on each observation");
+  current.header.klass = &wrong.klass;
+  Require(!binding::BuffListRevision(buffs), "a wrong revision type disables reuse");
+
+  auto&               manager = Define("Digit.Prime.Buffs", "BuffsManager", IL2CPP_TYPE_CLASS, &object_class);
+  auto&               data    = Define("Digit.PrimeServer.Models", "BuffData", IL2CPP_TYPE_CLASS, &object_class);
+  static Il2CppObject value{&data.klass};
+  AddMethod(manager, "TryGetActiveUserBuff",
+            reinterpret_cast<void*>(+[](Il2CppObject*, int64_t id, Il2CppObject** out, const MethodInfo*) {
+              Require(out && !*out, "direct buff comparison starts with an empty reference");
+              *out = id == 0 ? nullptr : &value;
+              return id != 1;
+            }),
+            T(bool_class), {T(long_class), Ref(data)});
+  Il2CppObject obj{&manager.klass};
+  auto*        instance = reinterpret_cast<binding::Manager*>(&obj);
+  auto         hit      = instance->TryUserBuff(3592496735);
+  auto         miss     = instance->TryUserBuff(1);
+  Require(hit && hit.value == &value && miss && !miss.value && !instance->TryUserBuff(0),
+          "direct lookup distinguishes a buff, stale out-reference on miss and broken success");
 }
 
 void MirrorTimerBindingObservations(std::string_view mode)
@@ -2172,6 +2288,8 @@ void MirrorTimerBindingObservations(std::string_view mode)
     auto  fleet_root = il2cpp::GcHandle::Strong(&native_fleet.header);
     auto* fleet      = fleet_root.Get<FleetPlayerData>();
     Require(fleet, "Mirror fixture acquires the fleet owner");
+    if (mode == "mirror-bindings-valid")
+      FleetAbilityObservations(fleet, effect_class, kind, &native_effect.header);
     const auto mirror = fleet->TryIsInMirrorUniverse();
     Require(mirror && mirror.value, "production Mirror getter observes true");
     native_fleet.mirror = false;
@@ -2205,6 +2323,28 @@ void MirrorTimerBindingObservations(std::string_view mode)
         mirror_fixture_time_throws = true;
         Require(!status->TryRemainingTimespan(), "throwing clock read remains unavailable rather than observed zero");
         mirror_fixture_time_throws = false;
+        for (auto type : {StatusEffectType::MirrorUniverseTimer, StatusEffectType::AutoHuntingActivated,
+                          StatusEffectType::TempAutoHuntingActivated, static_cast<StatusEffectType>(137001)}) {
+          expected_status     = type;
+          native_effect.ticks = 6'590'000'000LL;
+          il2cpp::GcHandle bound;
+          auto             ticks = fleet->TryActiveStatusTicks(type, &bound);
+          Require(bound.Get<StatusEffect>() == status, "the display receives the verified native status");
+          Require(ticks && ticks.value == native_effect.ticks, "selected status preserves a 10:59 timer");
+          native_effect.active = false;
+          const int reads      = mirror_fixture_times;
+          ticks                = fleet->TryActiveStatusTicks(type, &bound);
+          Require(!bound, "a previous ship's timer is released on an inactive observation");
+          Require(ticks && !ticks.value && mirror_fixture_times == reads, "inactive status ignores a stale clock");
+          native_effect.active = true;
+          native_effect.ticks  = -1;
+          ticks                = fleet->TryActiveStatusTicks(type);
+          Require(ticks && !ticks.value, "expired status clears the old countdown");
+          mirror_fixture_time_throws = true;
+          Require(!fleet->TryActiveStatusTicks(type), "failed clock is unavailable");
+          mirror_fixture_time_throws = false;
+        }
+        expected_status = StatusEffectType::MirrorUniverseTimer;
       }
       mirror_fixture_found = false;
       effect               = reinterpret_cast<StatusEffect*>(&native_effect);
@@ -3230,6 +3370,7 @@ try {
   SettingsValuesBindingObservations();
   OfficerPresetNativeObservations();
   MirrorTimerBindingObservations("mirror-bindings-valid");
+  PlayerBuffObservations();
   std::cout << "IL2CPP binding tests passed\n";
 } catch (const std::exception& error) {
   std::cerr << "IL2CPP binding fixture failed: " << error.what() << '\n';

@@ -2,6 +2,7 @@
 
 #include "features/event_tracker_style.h"
 #include "game/hud.h"
+#include "game/navigation.h"
 #include "game/ui.h"
 #include <cmath>
 
@@ -10,6 +11,18 @@
 
 namespace navigation_hud
 {
+inline bool TargetVisible(int32_t section)
+{
+  if (section != int32_t(SectionID::Navigation_System) && section != int32_t(SectionID::Navigation_Galaxy))
+    return false;
+  auto* navigation = NavigationSectionManager::Instance();
+  auto* manager    = unity::Alive(navigation) ? navigation->NavigationManager() : nullptr;
+  if (!unity::Alive(manager))
+    return false;
+  const auto visible = manager->TryObjectViewerVisible();
+  return visible && visible.value;
+}
+
 // Stay on a scaled HUD canvas with its own input routing, outside the animated Claim contents.
 inline unity::RectTransform* TrackerHost(HudAllianceAndNewsViewController* drawer)
 {

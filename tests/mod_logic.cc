@@ -224,9 +224,88 @@ void HyperthermicDecay()
         "Removing all observed amplifiers is a native-state change rather than another countdown tick");
 }
 
+void PlayerBuffLookup()
+{
+  using namespace std::chrono_literals;
+  using Index = system_buffs::PlayerBuffIndex;
+  Index                  index;
+  const auto             now = Index::Clock::time_point{};
+  std::array<int64_t, 5> ids{777, 203039085, 3592496735, 778, 203039085};
+  int                    calls = 0;
+  const auto             read  = [&](int i) {
+    ++calls;
+    return std::optional{ids[i]};
+  };
+  Check(!index.Current(true, 0, 5, now) && index.Rebuild(0, 5, now, read) && index.matches.size() == 3
+            && index.matches[0].index == 1 && index.matches[1].id == 3592496735 && index.matches[2].index == 4
+            && index.matches[2].id == index.matches[0].id,
+        "cache only relevant positions, preserving duplicate order and Mantis candidates before ship selection");
+  Check(index.Current(true, 0, 5, now + 1s) && calls == 5 && !index.Current(true, 0, 5, now + 5s)
+            && !index.Current(false, 0, 5, now) && !index.Current(true, 1, 5, now) && !index.Current(true, 0, 6, now)
+            && !index.Current(true, std::nullopt, 5, now),
+        "player index expires and never follows another list, revision or size");
+  ids[1] = 778;
+  Check(index.Rebuild(1, 5, now, read) && index.matches.size() == 2 && index.matches[0].index == 2,
+        "a same-size replacement drops the previous match");
+  Check(!index.Rebuild(2, 5, now, [&](int i) { return i == 3 ? std::nullopt : read(i); }) && index.matches.empty()
+            && !index.Current(true, 2, 5, now),
+        "failed list observation cannot cache a partial set");
+  Check(index.Rebuild({}, 5, now, read) && index.matches.size() == 2 && !index.Current(true, {}, 5, now),
+        "a list with no trustworthy revision still enumerates normally");
+  Check(index.Rebuild(3, 0, now, read) && index.matches.empty() && index.Current(true, 3, 0, now),
+        "a known empty player list is reusable until invalidation");
+}
+
+void BuffFrameTimings()
+{
+  using namespace std::chrono_literals;
+  using Window = system_buffs::FrameWindow;
+  Window     window;
+  auto       now     = Window::Clock::time_point{};
+  int        reports = 0;
+  const auto tick    = [&](int frame, auto elapsed) {
+    now += elapsed;
+    window.Tick(frame, now, [&](const Window::Marker& mark, const auto& times) {
+      if (reports == 0)
+        Check(mark.frame == 13 && mark.event == "create" && mark.sample == 1
+                  && times == std::array<int64_t, 6>{10, 11, 12, 75, 14, 15},
+              "Frame time covers the marked update and preserves its neighbors");
+      else
+        Check(mark.frame == 14 && mark.event == "switch" && times[2] == 75 && times[3] == 14,
+              "Adjacent buff transitions have independent frame windows");
+      ++reports;
+    });
+  };
+  tick(10, 0us);
+  tick(11, 10us);
+  tick(12, 11us);
+  tick(13, 12us);
+  window.Mark(1, "create");
+  tick(13, 5us);
+  tick(14, 70us);
+  window.Mark(2, "switch");
+  tick(15, 14us);
+  Check(reports == 0, "Do not log on the frame being timed");
+  tick(16, 15us);
+  tick(17, 16us);
+  window.Mark(3, "refresh");
+  tick(19, 1s);
+  tick(20, 12us);
+  tick(21, 12us);
+  tick(22, 12us);
+  tick(-1, 1s);
+  window.Mark(4, "missing");
+  Check(reports == 2 && window.pending.back().event.empty(), "Skipped or missing frames discard timing windows");
+}
+
 void MantisBuffs()
 {
   using namespace system_buffs;
+  static_assert(MantisBit(kAmplifiers) == 1 && MantisBit(kAmplifiers + 1) == 2 && MantisBit(kAmplifiers + 2) == 4);
+  static_assert(MantisBit(kAmplifiers - 1) == 0 && MantisBit(kSlots) == 0);
+  Check(NeedsMantisFallback(true, -1) && !NeedsMantisFallback(true, 0) && !NeedsMantisFallback(true, 7)
+            && !NeedsMantisFallback(false, -1),
+        "Only a selected Mantis with an unreadable automatic list needs the player fallback");
   toml::table effective;
   Check(Config::Parse({}, effective, false)->ui.mantis_buff_tracker, "Mantis timers default on");
   const auto decay = Config::Parse(toml::parse("[ui]\nmantis_buff_tracker = false"), effective, false);
@@ -240,6 +319,27 @@ void MantisBuffs()
       {3592496735, 1, false, 300, 1, 3000000000},
       {1163357351, 1, false, 70, 1, 700000000},
   }};
+  Display                    native;
+  int32_t                    mask = 0;
+  for (const auto& effect : buffs) {
+    if (auto slot = MantisSlot(effect.id)) {
+      native.SetMantis(*slot, effect);
+      mask |= MantisBit(*slot);
+      Check(mask
+                == (effect.id == 2880415454   ? 4
+                    : effect.id == 3592496735 ? 5
+                                              : 7),
+            "Critical damage, attacks and chance have independent bits in acquisition order");
+    }
+  }
+  Check(mask == 7 && !native.entries[0] && native.entries[kAmplifiers + 2]
+            && native.entries[kAmplifiers + 2]->remainingSeconds == 59,
+        "The ship list preserves timed Mantis positions without importing a Beam entry");
+  auto expired    = buffs[0];
+  expired.expired = true;
+  native.SetMantis(kAmplifiers + 2, expired);
+  Check(!native.entries[kAmplifiers + 2] && native.entries[kAmplifiers] && native.entries[kAmplifiers + 1],
+        "A later expired duplicate removes only its own Mantis timer");
   int                        checks   = 0;
   bool                       eligible = false;
   const auto                 applies  = [&] {
@@ -4500,6 +4600,31 @@ static void SystemHudAlerts()
   Check(!waves.Accept(0, 0) && !waves.Accept(14, 4) && waves.Accept(15, 0) && !waves.Accept(15, 1)
             && waves.Accept(16, 1) && !waves.Accept(15, 1),
         "one start per challenge, no later-wave replays");
+  system_buffs::AbilityTypes<int> abilities;
+  constexpr int                   mirrorClock = 21;
+  // No bound panel, including a status introduced after this build.
+  for (int type : {0, -1, mirrorClock, 83001, 75001, 137001, 137001})
+    abilities.Add(type, mirrorClock);
+  Check(abilities.entries.size() == 3 && abilities.entries[0].type == 83001 && abilities.entries[1].type == 75001
+            && abilities.entries[2].type == 137001 && !abilities.entries[2].debuff.has_value(),
+        "fleet-only statuses include unfamiliar types once and leave the Mirror clock separate");
+  abilities.entries.clear();
+  abilities.Add(2, mirrorClock, false);
+  abilities.Add(3, mirrorClock, true);
+  for (int type : {3, mirrorClock, 2, 96001})
+    abilities.Add(type, mirrorClock);
+  Check(abilities.entries.size() == 3 && abilities.entries[0].type == 2 && abilities.entries[0].debuff == false
+            && abilities.entries[1].type == 3 && abilities.entries[1].debuff == true
+            && abilities.entries[2].type == 96001 && !abilities.entries[2].debuff.has_value(),
+        "matching panel order and debuffs survive overlap with the selected fleet");
+  Check(system_buffs::AbilitySeconds(1) == 1 && system_buffs::AbilitySeconds(-5) == 0
+            && system_buffs::Countdown(system_buffs::AbilitySeconds(6'590'000'000LL)) == "10:59",
+        "native ability countdown rounds up and expires cleanly");
+  system_buffs::AbilityLayout placement;
+  Check(placement.Height() == 0 && placement.Add(48, 70).x == 0 && placement.Add(48, 48).x == 52
+            && placement.Height() == 74 && placement.Add(400, 52).y == 74 && placement.Height() == 130
+            && system_buffs::TimerExtent(0, 80) == 48 && system_buffs::TimerExtent(900, 416) == 416,
+        "empty, adjacent and wide ability timers reserve only their occupied rows above automatic buffs");
   system_buffs::Display buffs;
   Check(buffs.AddShipBuff({777, 0.2, false, 25}) && !buffs.AddShipBuff({777, 0.2, false, 25})
             && !buffs.AddShipBuff({3592496735, 0.2, false, 25}) && !buffs.AddShipBuff({203039085, 1., false, 10})
@@ -4547,6 +4672,8 @@ int main()
   MouseNavigationGestures();
   ShipHints();
   HyperthermicDecay();
+  PlayerBuffLookup();
+  BuffFrameTimings();
   MantisBuffs();
   ChatStartupOptions();
   StringHelpers();

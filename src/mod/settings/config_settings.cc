@@ -1033,8 +1033,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Show native Beam Amplifier countdown rings with hostile levels and contributions in System view. Click a "
        "ring for the game's buff details.");
   BOOL("travel", ui, ship_buff_tracker, "Manage Ship buffs", system_trackers, Live,
-       "Show the selected ship's active Manage Ship buffs in System view. Mantis and Beam Amplifier timers have "
-       "separate switches.");
+       "Show the selected ship's buffs and active ability timers, including Seek and Destroy, in System view. "
+       "Mantis and Beam Amplifier timers have separate switches.");
   BOOL("travel", ui, mantis_buff_tracker, "Mantis buff tracker", system_trackers, Live,
        "Show bonus attacks, critical chance and critical damage timers for the selected Mantis in System view. "
        "Click a buff icon for details.");
@@ -1646,7 +1646,7 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "On Mac, include the GameAssembly build ID. Restart the game to apply.");
   Boolean(catalog, "community_mod.diagnostics", "diagnostics", "system_buffs", "Log System buff trackers",
           ACCESS(diagnostics, system_buffs), system_trackers, Timing::Live,
-          "Record changes to active Beam Amplifiers and Mantis buffs in the mod log while their trackers are enabled.",
+          "Record changes to Beam Amplifiers, Mantis buffs and the selected ship's ability timers.",
           [] { spdlog::info("[Diagnostics] system_buffs={}", Config::Get().diagnostics.system_buffs); });
 
 #undef BOOL

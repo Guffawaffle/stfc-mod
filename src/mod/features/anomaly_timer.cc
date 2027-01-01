@@ -72,23 +72,11 @@ int64_t MirrorRemainingTicks(HudNavigationViewController* nav)
     if (fleet_system.value != system.value)
       continue;
 
-    StatusEffect* effect = nullptr;
-    const auto    found  = player->TryGetStatusEffectData(StatusEffectType::MirrorUniverseTimer, effect);
-    if (!found)
-      return 0;
-    auto status = found.value ? il2cpp::GcHandle::Strong(effect) : il2cpp::GcHandle{};
-    if (!status)
-      continue;
-    const auto active = status.Get<StatusEffect>()->TryIsStatusActive();
-    if (!active)
-      return 0;
-    if (!active.value)
-      continue;
-    const auto time = status.Get<StatusEffect>()->TryRemainingTimespan();
+    const auto time = player->TryActiveStatusTicks(StatusEffectType::MirrorUniverseTimer);
     if (!time)
       return 0;
-    if (time.value.ticks > 0 && (remaining == 0 || time.value.ticks < remaining))
-      remaining = time.value.ticks;
+    if (time.value > 0 && (remaining == 0 || time.value < remaining))
+      remaining = time.value;
   }
   return remaining;
 }

@@ -196,7 +196,7 @@ hook_failures = true
 # Monitor selected callbacks during play. Log suspected gaps and recoveries only.
 # Use Diagnostics > Dump hook activity now to write a snapshot to community_patch.log.
 hook_activity = false
-# Capture changes to the enabled Beam Amplifier and Mantis trackers in System view.
+# Log System buff changes, selected ship abilities and frame timings for enabled trackers.
 system_buffs = false
 
 #  <[===========================================================================================================================]>
@@ -1023,7 +1023,7 @@ hyperthermic_decay_tracker = true
 # Click an icon for bonus attacks, critical chance or critical damage details.
 mantis_buff_tracker = true
 
-# Show the selected ship’s Manage Ship buffs in System view. Mantis and Beam Amplifiers use the switches above.
+# Show Manage Ship buffs and active ability timers in System view. Mantis and Beam Amplifiers use the switches above.
 ship_buff_tracker = true
 
 # Native Battle Analysis when built with AAI; applies live, without changing the native Battle Log.
