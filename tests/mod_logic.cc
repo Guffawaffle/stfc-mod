@@ -2634,6 +2634,14 @@ static void ClaimMirror()
   }
   fs::remove_all(temp);
   auto preview = mirror::Compare(live, source);
+  int  unchanged = 0;
+  Check(preview.CheckUnchanged(live,
+                               [&](int64_t id, uint32_t q) {
+                                 ++unchanged;
+                                 return id == 3 && q == 1;
+                               })
+            && unchanged == 1 && !preview.CheckUnchanged(live, [](int64_t, uint32_t) { return false; }),
+        "an unchanged offer losing quantity support also stops the import without staging it");
   Check(preview.rows.size() == 3 && preview.rows.front().id == 1 && preview.removed == Ids{1} && preview.changed == 1
             && preview.added == 1 && mirror::Compare(source.entries, source).rows.empty(),
         "mirror compares exact IDs and quantities and lists removals first");
@@ -2830,6 +2838,35 @@ static void ClaimRecovery()
     History history;
     ConfirmEdits(history, {{10, 2}}, {}, {}, {}, {}, "A");
     history.at(10).label = {"Charts", "Augment"};
+    for (bool eligible : {true, false}) {
+      auto blocked                             = doc;
+      blocked["offers"]["10"]["bulk_eligible"] = eligible;
+      blocked["offers"]["10"]["availability"]  = eligible ? "Quantity unavailable" : "No longer bulk eligible";
+      auto  rows                               = review::Assess(blocked, {}, {});
+      auto& item                               = rows.at(10);
+      auto  next                               = history;
+      next[11]                                 = history.at(10);
+      next[11].present                         = true;
+      Check(item.unsupported && !item.Individual() && !review::VerifiedMissing(item)
+                && review::Indicators::From(rows, true).count == 1 && !review::Indicators::From(rows, false).count
+                && !review::ForgetUnavailable(next, {"a", "A", "FactionSelection"}, item, {{10, 2}})
+                && review::ForgetUnavailable(next, {"a", "A", "FactionSelection"}, item, {{11, 2}})
+                && next.at(10).removed && next.at(11).Remembered("A"),
+            "an unsupported quantity or bulk offer can be forgotten individually without touching a live choice");
+      blocked["offers"]["10"]["bulk_eligible"] = true;
+      blocked["offers"]["10"]["availability"]  = "Loading";
+      Check(!review::Assess(blocked, {}, {}).at(10).unsupported, "a failed quantity read cannot authorize removal");
+    }
+    {
+      auto  rows      = remembered;
+      auto& duplicate = rows[88] = rows.at(10);
+      duplicate.id               = 88;
+      duplicate.label.category   = "Other";
+      rows[27].label.name        = "Unique";
+      review::MarkNamesakes(rows);
+      Check(rows.at(10).namesake && rows.at(88).namesake && !rows.at(27).namesake,
+            "distinguish duplicate offer names across categories before paging or focusing a row");
+    }
     auto plan            = review::Decide(remembered, {{10, Restore}}, history, {});
     Check(remembered.at(10).recoverable && !review::Decide(remembered, {}, history, {}) && plan
               && plan->restore == Choices{{10, 2}},
@@ -3988,10 +4025,14 @@ static void StoreAndHavenInputs()
     };
     if (!closeFirst)
       Check(!poll(true), "the open review consumes the key before toggle delivery");
-    input.closed = frame;
+    input.blocked_frame = frame;
     Check(!poll(false) && !poll(false) && pressed == 0, "closing the review cannot claim in either dispatch order");
     ++frame;
     Check(poll(false) && pressed == 1, "a new key press can claim on the following frame");
+    input.blocked_frame = ++frame;
+    Check(!poll(false) && pressed == 1, "a closed-drawer automatic edit consumes the old selection's key");
+    ++frame;
+    Check(poll(false) && pressed == 2, "automatic recovery leaves the next frame available");
   }
   int      sent = 0;
   auto     send = [&] { ++sent; };

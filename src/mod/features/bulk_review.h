@@ -48,12 +48,27 @@ struct Item {
   bool                       same_terms{};
   bool                       interrupted{};
   bool                       unavailable{}; // Only in the open list, never a tile, alert or recovery candidate.
+  bool                       unsupported{}; // The store withdrew bulk selection or the chosen quantity.
+  bool                       namesake{};
+  bool                       LocalOnly() const
+  { return unavailable || unsupported; }
   const Label&              Target() const
   { return level ? level->target : label; }
   bool    Individual() const
-  { return !unavailable && guidance.empty() && (replacement || (missing && recoverable && !possible_offer)); }
+  { return !LocalOnly() && guidance.empty() && (replacement || (missing && recoverable && !possible_offer)); }
 };
 using Items = std::map<int64_t, Item>;
+
+// Check the whole review before filtering, paging or opening a single offer.
+inline void MarkNamesakes(Items& items)
+{
+  std::map<std::string_view, Item*> first;
+  for (auto& [id, item] : items) {
+    auto [it, unique] = first.emplace(item.Target().name, &item);
+    if (!unique)
+      it->second->namesake = item.namesake = true;
+  }
+}
 
 // Only a complete, settled store can report an absence. A verified replacement,
 // comparison or interrupted edit already using this ID always takes precedence.
@@ -95,7 +110,7 @@ inline void DeferUnavailable(Items& items, Items& deferred, const Choices& later
 inline bool StillUnavailable(const History& history, const Scope& scope, const Item& item, const Choices& live)
 {
   auto it = history.find(item.id);
-  return item.unavailable && it != history.end() && !live.contains(item.id) && SavedAway(it->second, scope.client)
+  return item.LocalOnly() && it != history.end() && !live.contains(item.id) && SavedAway(it->second, scope.client)
          && it->second.confirmed == item.quantity && it->second.label == item.label;
 }
 
@@ -205,7 +220,7 @@ struct Indicators {
       return canChoose && id > 0 && item.id == id;
     if (item.id != id || Tile(item) <= 0 || NameKey(item.Target().category).empty())
       return false;
-    return item.missing ? canChoose && item.recoverable : !item.warning.empty();
+    return item.missing ? canChoose && (item.recoverable || item.unsupported) : !item.warning.empty();
   }
 
   static Indicators From(const Items& items, bool canChoose)
@@ -1003,6 +1018,10 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
         item.terms = current;
         if (row->contains("previous_details"))
           item.prior_terms = row->at("previous_details");
+      } else if (confirmed
+                 && (row->at("bulk_eligible") == false || row->value("availability", "") == "Quantity unavailable")) {
+        item.unsupported = true;
+        item.reason = row->at("bulk_eligible") == false ? "No longer offered in bulk" : "Quantity no longer offered";
       } else
         item.reason = proven ? "Check availability and quantity in store" : "No verified save on this client";
     }

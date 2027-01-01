@@ -195,11 +195,13 @@ struct Manager : MonoSingleton<Manager> {
       return {};
     return {true, il2cpp::Equals(partition.value, key)};
   }
-  bool Supports(Bundle* item, uint32_t quantity)
+  il2cpp::CallResult<bool> CheckQuantity(Bundle* item, uint32_t quantity)
   {
     auto first = TryCall<"GetBundleNextQuantity", uint32_t(Bundle*, uint32_t)>(item, 0u);
     auto index = TryCall<"IndexOfQuantity", int32_t(Bundle*, uint32_t)>(item, quantity);
-    return first && index && (quantity == first.value || index.value >= 0);
+    if (!first || !index)
+      return {};
+    return {true, quantity == first.value || index.value >= 0};
   }
   // A successful null is the only proof of absence. A failed lookup, a
   // different identity or an unreadable partition cannot authorize a swap.
@@ -227,7 +229,7 @@ struct Manager : MonoSingleton<Manager> {
     if (!loading || loading.value)
       return nullptr;
     const auto allowed = item->TryCall<"get_IsEligibleForBulkSelection", bool>();
-    return allowed && allowed.value && Supports(item, quantity) ? item : nullptr;
+    return allowed && allowed.value && CheckQuantity(item, quantity).value ? item : nullptr;
   }
 
   // Read the native cache, independent of the currently selected tab, search

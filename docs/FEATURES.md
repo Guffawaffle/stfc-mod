@@ -101,6 +101,8 @@ You still choose when to claim.
 - **Not in store** means your choice stays saved. **Keep for Later** hides it on this PC until the
   offer returns, even after you restart the game. You can check **saved for later** any time without
   bringing the reminder back. Claim Guard still shows replacements that need your approval.
+- If the store stops offering a quantity or takes an offer out of bulk selection, **Check Again** looks
+  for it again. **Remove** forgets just that saved choice after you confirm.
 - **Remove** asks you to confirm before forgetting the choice. **Undo** reverses the last verified
   change while the panel is open and the list still matches. Edits you confirm in the game take priority.
 - For an alert on an offer already selected, **Keep** leaves it selected. **Remember my choice** hides

@@ -17,6 +17,15 @@ struct Preview {
   Ids              removed;
   size_t           added{}, changed{};
 
+  // The game saves the whole list, even though only changed rows are staged.
+  bool CheckUnchanged(const Choices& live, auto compatible) const
+  {
+    for (auto [id, q] : source.entries)
+      if (auto it = live.find(id); it != live.end() && it->second == q && !compatible(id, q))
+        return false;
+    return true;
+  }
+
   // A replacement can remove one ID and add a different one with the very same title.
   void MarkNamesakes()
   {

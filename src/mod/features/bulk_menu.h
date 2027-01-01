@@ -242,6 +242,16 @@ class Menu : public DropdownMenu
       Destroy(part);
   }
 
+  std::string ReviewName(const review::Item& item) const
+  {
+    auto name = item.level ? std::string(review::ParseLevel(item.label.name).name) : item.Target().name;
+    if (name.empty())
+      return fmt::format("Offer {}", item.id);
+    if (item.namesake)
+      return fmt::format("#{} · {} · {}", item.id, Category(item.Target().category), name);
+    return name;
+  }
+
   bool ComparisonRow(unity::RectTransform* rect, const review::Item& item)
   {
     const auto& delta    = item.delta;
@@ -252,7 +262,7 @@ class Menu : public DropdownMenu
              && Text(rect, value.previous, 380, y, 124, 28, 20, Align::Center)
              && Text(rect, value.current, 514, y, 128, 28, 20, Align::Center, value.worse ? kDialogWarningColor : edge);
     };
-    if (!Text(rect, fmt::format("{}  ·  ×{}", item.label.name, item.quantity), 12, 2, 364, 30, 20, Align::Left)
+    if (!Text(rect, fmt::format("{}  ·  ×{}", ReviewName(item), item.quantity), 12, 2, 364, 30, 20, Align::Left)
         || !Text(rect, delta.alternate ? "Alternate" : "Previous", 380, 2, 124, 30, 17, Align::Center, kDialogTextColor)
         || !Text(rect, possible ? "Possible match" : "Current", 514, 2, 128, 30, 17, Align::Center, edge)
         || !line(delta.cost, 34) || !line(delta.reward, 64))
@@ -345,12 +355,11 @@ class Menu : public DropdownMenu
 
   RowText DescribeChoice(const review::Item& item) const
   {
-    auto name = item.level ? std::string(review::ParseLevel(item.label.name).name) : item.Target().name;
-    if (name.empty())
-      name = fmt::format("Offer {}", item.id);
-    RowText row{fmt::format("{} ×{}", name, item.quantity)};
+    RowText row{fmt::format("{} ×{}", ReviewName(item), item.quantity)};
     if (removing_ == item.id)
       row.reason = "Remove from saved list?";
+    else if (item.unsupported)
+      row.reason = item.reason;
     else if (item.unavailable) {
       row.reason = "Not in store";
       row.quiet  = true;
@@ -414,6 +423,9 @@ class Menu : public DropdownMenu
     if (item && item->unavailable)
       return Add(rect, Action::Park, "Keep for Later", 14, y, left, true, id)
              && Add(rect, Action::AskRemove, "Remove", 22 + left, y, right, true, id);
+    if (item && item->unsupported)
+      return Add(rect, Action::Refresh, "Check Again", 14, y, left, true, id)
+             && Add(rect, Action::AskRemove, "Remove", 22 + left, y, right, report_.batch_history.has_value(), id);
     if (!report_.can_choose)
       return Text(rect, "Waiting for the store…", 14, y, w - 28, 36, 18, Align::Left);
     if (!Add(rect, Action::Forever, group ? fmt::format("Always Keep {}", matches) : "Always Keep", 14, y, left - 46,
@@ -597,7 +609,7 @@ class Menu : public DropdownMenu
     const size_t pages = std::max<size_t>(1, (rows.size() + layout.rows - 1) / layout.rows);
     review_page_       = action == Action::Next ? (review_page_ + 1) % pages : std::min(review_page_, pages - 1);
     const size_t begin = review_page_ * layout.rows, end = std::min(rows.size(), begin + layout.rows);
-    auto         basic   = [](const review::Item* item) { return !item || item->unavailable || item->Individual(); };
+    auto         basic   = [](const review::Item* item) { return !item || item->LocalOnly() || item->Individual(); };
     const bool   wide    = std::any_of(rows.begin() + begin, rows.begin() + end, [&](auto* i) { return !basic(i); });
     const float  w       = wide ? width : 540;
     const size_t waiting = deferred_.size();
@@ -632,7 +644,7 @@ class Menu : public DropdownMenu
         if (!ChoiceRow(rect, item, matches.size(), w - 20, step - 4))
           return false;
       } else if (!item->guidance.empty()) {
-        const auto name = item->label.name.empty() ? fmt::format("Offer {}", item->id) : item->label.name;
+        const auto name = ReviewName(*item);
         if (!Text(rect, name, 12, 2, 478, 30, 20, Align::Left)
             || !Text(rect, Category(item->Target().category), 494, 2, 148, 30, 17, Align::Right, edge)
             || !Text(rect, item->warning, 12, 34, 630, 30, 19, Align::Left, kDialogWarningColor)
@@ -867,10 +879,11 @@ public:
   {
     std::erase_if(
         items, [&](const auto& row) { return !review::Indicators::Show(row.first, row.second, report_.can_choose); });
-    if (report_.batch_history) {
+    if (report_.batch_history)
       review::AddUnavailable(items, *report_.batch_history, report_.absent, scope.client);
+    review::MarkNamesakes(items);
+    if (report_.batch_history)
       review::DeferUnavailable(items, deferred_, report_.parked);
-    }
     if (target || !items.empty() || !deferred_.empty())
       home_ = false;
     if (target && !review::FocusOffer(items, hidden_, target, offer)) {
@@ -947,7 +960,7 @@ public:
   const review::Item* Choice() const
   {
     auto it = report_.review_items.find(notice_id_);
-    return report_.can_choose && it != report_.review_items.end() && (it->second.Individual() || it->second.unavailable)
+    return report_.can_choose && it != report_.review_items.end() && (it->second.Individual() || it->second.LocalOnly())
                ? &it->second
                : nullptr;
   }
