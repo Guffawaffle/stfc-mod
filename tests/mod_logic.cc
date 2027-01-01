@@ -256,9 +256,56 @@ void PlayerBuffLookup()
         "a known empty player list is reusable until invalidation");
 }
 
+void BuffFrameTimings()
+{
+  using namespace std::chrono_literals;
+  using Window = system_buffs::FrameWindow;
+  Window     window;
+  auto       now     = Window::Clock::time_point{};
+  int        reports = 0;
+  const auto tick    = [&](int frame, auto elapsed) {
+    now += elapsed;
+    window.Tick(frame, now, [&](const Window::Marker& mark, const auto& times) {
+      if (reports == 0)
+        Check(mark.frame == 13 && mark.event == "create" && mark.sample == 1
+                  && times == std::array<int64_t, 6>{10, 11, 12, 75, 14, 15},
+              "Frame time covers the marked update and preserves its neighbors");
+      else
+        Check(mark.frame == 14 && mark.event == "switch" && times[2] == 75 && times[3] == 14,
+              "Adjacent buff transitions have independent frame windows");
+      ++reports;
+    });
+  };
+  tick(10, 0us);
+  tick(11, 10us);
+  tick(12, 11us);
+  tick(13, 12us);
+  window.Mark(1, "create");
+  tick(13, 5us);
+  tick(14, 70us);
+  window.Mark(2, "switch");
+  tick(15, 14us);
+  Check(reports == 0, "Do not log on the frame being timed");
+  tick(16, 15us);
+  tick(17, 16us);
+  window.Mark(3, "refresh");
+  tick(19, 1s);
+  tick(20, 12us);
+  tick(21, 12us);
+  tick(22, 12us);
+  tick(-1, 1s);
+  window.Mark(4, "missing");
+  Check(reports == 2 && window.pending.back().event.empty(), "Skipped or missing frames discard timing windows");
+}
+
 void MantisBuffs()
 {
   using namespace system_buffs;
+  static_assert(MantisBit(kAmplifiers) == 1 && MantisBit(kAmplifiers + 1) == 2 && MantisBit(kAmplifiers + 2) == 4);
+  static_assert(MantisBit(kAmplifiers - 1) == 0 && MantisBit(kSlots) == 0);
+  Check(NeedsMantisFallback(true, -1) && !NeedsMantisFallback(true, 0) && !NeedsMantisFallback(true, 7)
+            && !NeedsMantisFallback(false, -1),
+        "Only a selected Mantis with an unreadable automatic list needs the player fallback");
   toml::table effective;
   Check(Config::Parse({}, effective, false)->ui.mantis_buff_tracker, "Mantis timers default on");
   const auto decay = Config::Parse(toml::parse("[ui]\nmantis_buff_tracker = false"), effective, false);
@@ -272,6 +319,27 @@ void MantisBuffs()
       {3592496735, 1, false, 300, 1, 3000000000},
       {1163357351, 1, false, 70, 1, 700000000},
   }};
+  Display                    native;
+  int32_t                    mask = 0;
+  for (const auto& effect : buffs) {
+    if (auto slot = MantisSlot(effect.id)) {
+      native.SetMantis(*slot, effect);
+      mask |= MantisBit(*slot);
+      Check(mask
+                == (effect.id == 2880415454   ? 4
+                    : effect.id == 3592496735 ? 5
+                                              : 7),
+            "Critical damage, attacks and chance have independent bits in acquisition order");
+    }
+  }
+  Check(mask == 7 && !native.entries[0] && native.entries[kAmplifiers + 2]
+            && native.entries[kAmplifiers + 2]->remainingSeconds == 59,
+        "The ship list preserves timed Mantis positions without importing a Beam entry");
+  auto expired    = buffs[0];
+  expired.expired = true;
+  native.SetMantis(kAmplifiers + 2, expired);
+  Check(!native.entries[kAmplifiers + 2] && native.entries[kAmplifiers] && native.entries[kAmplifiers + 1],
+        "A later expired duplicate removes only its own Mantis timer");
   int                        checks   = 0;
   bool                       eligible = false;
   const auto                 applies  = [&] {
@@ -4605,6 +4673,7 @@ int main()
   ShipHints();
   HyperthermicDecay();
   PlayerBuffLookup();
+  BuffFrameTimings();
   MantisBuffs();
   ChatStartupOptions();
   StringHelpers();

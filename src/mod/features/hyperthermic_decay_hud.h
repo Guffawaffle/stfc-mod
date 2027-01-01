@@ -29,14 +29,26 @@ using BuffRoots = std::vector<il2cpp::GcHandle>;
 class Hud
 {
 public:
-  bool Prepare()
+  bool Prepare(bool targeting)
   {
     const auto now   = Clock::now();
-    const bool valid = OwnersValid();
-    if ((!valid || now >= next_registry_check_) && !RefreshOwners(now, valid))
+    const bool valid = OwnersValid(targeting);
+    if (targeting && !valid) {
+      Clear();
       return false;
-    if (root_ && (!unity::Alive(root_.Get()) || !unity::Alive(rect_.Get())))
+    }
+    if ((!valid || now >= next_registry_check_) && !RefreshOwners(now, valid, targeting))
+      return false;
+    if (root_
+        && (!unity::Alive(root_.Get()) || !unity::Alive(rect_.Get())
+            || rect_.Get<unity::RectTransform>()->parent() != host_.Get()))
       ClearDots();
+    // Capture the drawer position even before the first buff. The target card
+    // can hide the drawer just as an effect is awarded.
+    if (!Measure(targeting)) {
+      Clear();
+      return false;
+    }
     return true;
   }
 
@@ -56,7 +68,7 @@ public:
 
   AbilityResult ShowAbilities(const std::vector<Ability>& items, hyperthermic_decay_binding::AbilityTimers* panel)
   {
-    if (items.empty() || !Measure()) {
+    if (items.empty()) {
       ClearAbilities();
       return {};
     }
@@ -112,31 +124,34 @@ public:
       Hide();
       return false;
     }
-    if (!Measure()) {
-      Hide();
-      return false;
-    }
     if (dots_.size() < wanted.size())
       dots_.resize(wanted.size());
     auto* font           = AcquireFont();
     bool  layout_changed = !layout_valid_ || wanted != shown_;
+    bool  ready          = font != nullptr;
     for (size_t index = 0; index < dots_.size(); ++index) {
       auto& dot = dots_[index];
       if (index >= wanted.size() || !wanted[index]) {
         dot.Release();
         continue;
       }
+      const auto omit = [&] {
+        dot.Release();
+        wanted[index] = false;
+        --count;
+        layout_changed = true;
+        ready          = false;
+      };
       auto* context = sources[index].Get<hyperthermic_decay_binding::BuffData>();
       if (!context) {
-        Hide();
-        return false;
+        omit();
+        continue;
       }
       if (!dot.Valid()) {
-        // Instantiate under an inactive owned parent. The native Update must
-        // never run on a clone before its data context has been bound.
-        Deactivate();
+        // Create the clone inactive without disabling any of its siblings.
         dot.Destroy();
-        auto* copy = unity::Instantiate(prefab_.Get<unity::GameObject>(), rect_.Get<unity::RectTransform>());
+        auto* parent = CreationParent();
+        auto* copy   = parent ? unity::Instantiate(prefab_.Get<unity::GameObject>(), parent) : nullptr;
         dot.object = il2cpp::GcHandle::Strong(copy);
         if (unity::Alive(copy)) {
           copy->SetActive(false);
@@ -144,10 +159,12 @@ public:
           auto* widget = dot.widget.Get<hyperthermic_decay_binding::AutoBuffWidget>();
           dot.rect     = il2cpp::GcHandle::Strong(widget ? widget->Rect() : nullptr);
         }
-        if (!dot.Valid()) {
+        if (dot.Valid() && parent != rect_.Get())
+          dot.rect.Get<unity::RectTransform>()->SetParent(rect_.Get<unity::RectTransform>(), false);
+        if (!dot.Valid() || dot.rect.Get<unity::RectTransform>()->parent() != rect_.Get()) {
           dot.Destroy();
-          Hide();
-          return false;
+          omit();
+          continue;
         }
         ++work.created;
         layout_changed = true;
@@ -156,20 +173,23 @@ public:
       bool        rebound     = false;
       if (dot.context.Get() != context || !dot.observation
           || !hyperthermic_decay::SameNativeObservation(*dot.observation, observation)) {
-        Deactivate();
+        dot.Hide();
         // Native OnDidBindContext caches expiry/duration. Rebind on a refresh,
         // even if the service updated the same BuffData object in place.
         if (!dot.Bind(context, observation)) {
-          Hide();
-          return false;
+          omit();
+          continue;
         }
         ++work.rebound;
         rebound = true;
       }
-      if (font && !dot.Decorate(font, index, observation, dot_width_, rebound)) {
-        Hide();
-        return false;
-      }
+      if (font && !dot.Decorate(font, index, observation, dot_width_, rebound))
+        omit();
+    }
+    if (!count) {
+      Deactivate();
+      layout_valid_ = false;
+      return false;
     }
     if (layout_changed) {
       constexpr size_t columns = 8;
@@ -207,7 +227,7 @@ public:
     }
     // Native rings can render before the map font arrives. Retry labels on
     // the next sample and only report readiness once the captions are present.
-    return font != nullptr;
+    return ready;
   }
 
   void Hide()
@@ -393,11 +413,16 @@ private:
       hostile_font = false;
     }
 
-    void Release()
+    void Hide()
     {
       if (visible && unity::Alive(object.Get()))
         object.Get<unity::GameObject>()->SetActive(false);
       visible = false;
+    }
+
+    void Release()
+    {
+      Hide();
       if (context && unity::Alive(widget.Get())
           && !widget.Get<hyperthermic_decay_binding::AutoBuffWidget>()->TryRelease()) {
         // A failed native unbind is not a reusable pool entry.
@@ -443,7 +468,7 @@ private:
     }
   }
 
-  bool Measure()
+  bool Measure(bool targeting)
   {
     auto*                            host = host_.Get<unity::RectTransform>();
     const auto                       box  = host->rect();
@@ -451,9 +476,24 @@ private:
                                               box.height};
     if (pin_.Matches(viewport))
       return true;
+    if (targeting)
+      return false;
     auto* drawer  = parent_.Get<unity::Transform>()->As<unity::RectTransform>();
     layout_valid_ = false;
     return drawer && navigation_hud::MeasureAnchor(host, drawer, box, viewport, pin_);
+  }
+
+  unity::RectTransform* CreationParent()
+  {
+    auto* row = rect_.Get<unity::RectTransform>();
+    if (!visible_)
+      return row;
+    // One permanently inactive child per live row, allocated only on a later addition.
+    if (!unity::Alive(staging_rect_.Get())) {
+      auto* parent  = unity::CreateUiObject("BuffStaging", row, staging_);
+      staging_rect_ = il2cpp::GcHandle::Strong(parent);
+    }
+    return staging_rect_.Get<unity::RectTransform>();
   }
 
   void ClearDots()
@@ -463,13 +503,15 @@ private:
       dot.Destroy();
     if (unity::Alive(root_.Get()))
       unity::Destroy(root_.Get());
+    staging_rect_.Reset();
+    staging_.Reset();
     rect_.Reset();
     root_.Reset();
     shown_        = {};
     layout_valid_ = false;
   }
 
-  bool OwnersValid() const
+  bool OwnersValid(bool targeting) const
   {
     auto* nav       = navigation_.Get<HudNavigationViewController>();
     auto* drawer    = drawer_.Get<HudAllianceAndNewsViewController>();
@@ -477,22 +519,34 @@ private:
     auto* chest     = chest_.Get<unity::Transform>();
     auto* parent    = parent_.Get<unity::Transform>();
     auto* object    = parent_object_.Get<unity::GameObject>();
-    return unity::Alive(host_.Get()) && navigation_hud::Active(nav) && unity::Alive(drawer) && unity::Alive(promotion)
-           && unity::Alive(chest) && unity::Alive(parent) && unity::Alive(object) && object->activeInHierarchy()
+    auto* host      = host_.Get<unity::RectTransform>();
+    auto* canvas    = unity::Alive(host) ? host->gameObject() : nullptr;
+    return unity::Alive(canvas) && canvas->activeInHierarchy() && unity::Alive(nav) && unity::Alive(drawer)
+           && unity::Alive(promotion) && unity::Alive(chest) && unity::Alive(parent) && unity::Alive(object)
+           && (targeting || (navigation_hud::Active(nav) && object->activeInHierarchy()))
            && drawer->chestPromotion() == promotion && promotion->transform() == chest && chest->parent() == parent;
   }
 
-  bool RefreshOwners(Clock::time_point now, bool valid)
+  bool RefreshOwners(Clock::time_point now, bool valid, bool targeting)
   {
     auto  navigation = navigation_hud::FindNavigation();
     auto  drawer     = navigation_hud::FindAllianceDrawer();
     auto* nav        = navigation.Get<HudNavigationViewController>();
     auto* hud        = drawer.Get<HudAllianceAndNewsViewController>();
+    next_registry_check_ = now + std::chrono::seconds(5);
+    if (targeting) {
+      // Inactive controls can disappear from the registry during targeting.
+      // A replacement controller or canvas still invalidates the old pin.
+      auto* host = navigation_hud::TrackerHost(drawer_.Get<HudAllianceAndNewsViewController>());
+      if ((!nav || nav == navigation_.Get()) && (!hud || hud == drawer_.Get()) && (!host || host == host_.Get()))
+        return true;
+      Clear();
+      return false;
+    }
     if (!nav || !hud) {
       Clear();
       return false;
     }
-    next_registry_check_ = now + std::chrono::seconds(5);
     auto* host           = navigation_hud::TrackerHost(hud);
     if (!unity::Alive(host)) {
       Clear();
@@ -571,7 +625,7 @@ private:
   }
 
   il2cpp::GcHandle navigation_, drawer_, promotion_, chest_, parent_, parent_object_, prefab_, root_, rect_, font_;
-  il2cpp::GcHandle          host_;
+  il2cpp::GcHandle          host_, staging_, staging_rect_;
   il2cpp::GcHandle          management_;
   std::vector<AbilityIcon>  abilities_;
   float                     ability_height_{};

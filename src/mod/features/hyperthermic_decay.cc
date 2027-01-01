@@ -67,6 +67,7 @@ struct BuffWork {
 
 struct BuffTracker {
   struct MantisTrace {
+    std::string_view                                         source;
     int                                                      seen{}, eligible{};
     std::array<int64_t, system_buffs::kMantisEffects.size()> expiry{};
     bool                                                     operator==(const MantisTrace&) const = default;
@@ -82,6 +83,8 @@ struct BuffTracker {
   system_buffs::PlayerBuffIndex                player_index;
   DecayClock::time_point                       next_comparison{};
   uint32_t                                     samples{};
+  system_buffs::FrameWindow                    frames;
+  bool                                         was_targeting{};
   std::optional<int64_t>                       selected_mantis;
   il2cpp::GcHandle                             selected_fleet;
   std::optional<int64_t>                       selected_ship;
@@ -93,10 +96,8 @@ struct BuffTracker {
   BuffTracker()
   { observations.reserve(system_buffs::kSlots); }
 
-  bool Read(bool& amplifiers, FleetPlayerData* mantis, hyperthermic_decay_hud::BuffRoots& sources, MantisTrace& sample,
-            BuffClock& clock, DecayClock::time_point now, BuffWork& work)
+  void ResolveManager()
   {
-    observations.clear();
     const auto current = decay_binding::TryCurrentManager();
     auto*      owner   = current ? current.value : nullptr;
     if (owner != manager_root.Get()) {
@@ -105,12 +106,17 @@ struct BuffTracker {
       player_index.Invalidate();
       manager_root = il2cpp::GcHandle::Strong(owner);
     }
-    owner = manager_root.Get<decay_binding::Manager>();
-    if (!owner)
-      return false;
-    // A Manage Ship-only sample already asks the game for a fleet-filtered list.
+  }
+
+  bool ReadPlayerBuffs(bool& amplifiers, FleetPlayerData* mantis, hyperthermic_decay_hud::BuffRoots& sources,
+                       MantisTrace& sample, BuffClock& clock, DecayClock::time_point now, BuffWork& work)
+  {
+    observations.clear();
     if (!amplifiers && !mantis)
       return true;
+    auto* owner = manager_root.Get<decay_binding::Manager>();
+    if (!owner)
+      return false;
     const auto acquired = owner->TryActiveBuffs();
     auto       root     = il2cpp::GcHandle::Strong(acquired ? acquired.value : nullptr);
     auto*      list     = root.Get<il2cpp::List<decay_binding::BuffData*>>();
@@ -138,6 +144,9 @@ struct BuffTracker {
       player_list = il2cpp::GcHandle::Weak(list);
     }
     for (const auto& match : player_index.matches) {
+      // The selected ship's automatic list normally supplies the Actian entries.
+      if (!mantis && system_buffs::MantisSlot(match.id))
+        continue;
       const auto item    = list->TryCall<"get_Item", decay_binding::BuffData*>(match.index);
       auto       element = il2cpp::GcHandle::Strong(item ? item.value : nullptr);
       auto*      buff    = element.Get<decay_binding::BuffData>();
@@ -177,7 +186,7 @@ struct BuffTracker {
     return !version || decay_binding::BuffListRevision(list) == version;
   }
 
-  void ReadShipBuffs(FleetPlayerData* selected, system_buffs::Display& display,
+  void ReadShipBuffs(FleetPlayerData* selected, bool generic, bool mantis, system_buffs::Display& display,
                      hyperthermic_decay_hud::BuffRoots& sources, BuffClock& clock, BuffWork& work)
   {
     auto* manager = manager_root.Get<decay_binding::Manager>();
@@ -190,6 +199,7 @@ struct BuffTracker {
       return;
     work.ship_count  = count.value;
     work.auto_mantis = 0;
+    const auto version = decay_binding::BuffListRevision(list);
     for (int32_t i = 0; i < count.value; ++i) {
       const auto item    = list->TryCall<"get_Item", decay_binding::BuffData*>(i);
       auto       element = il2cpp::GcHandle::Strong(item ? item.value : nullptr);
@@ -201,22 +211,37 @@ struct BuffTracker {
       }
       if (hyperthermic_decay::FindBuff(id.value))
         continue;
-      if (auto slot = system_buffs::MantisSlot(id.value)) {
-        work.auto_mantis |= 1 << *slot;
+      const auto slot = system_buffs::MantisSlot(id.value);
+      if (slot ? !mantis : !generic)
         continue;
-      }
       hyperthermic_decay::Observation data{};
       data.id = id.value;
-      if (!clock.Populate(buff, data) || data.expired)
+      if (!clock.Populate(buff, data) || (slot && (!data.expiryTicks || !data.remainingSeconds))) {
+        if (slot)
+          work.auto_mantis = -1;
         continue;
+      }
       const auto value = buff->TryValue();
       if (value)
         data.value = value.value;
       const auto rank = buff->TryRank();
       if (rank)
         data.rank = rank.value;
-      if (display.AddShipBuff(data))
+      if (slot) {
+        if (work.auto_mantis >= 0)
+          work.auto_mantis |= system_buffs::MantisBit(*slot);
+        if (sources[*slot])
+          work.duplicate = true;
+        display.SetMantis(*slot, data);
+        sources[*slot] = std::move(element);
+      } else if (display.AddShipBuff(data)) {
         sources.emplace_back(std::move(element));
+      }
+    }
+    if (version && decay_binding::BuffListRevision(list) != version) {
+      work.auto_mantis = -1;
+      display.entries.resize(system_buffs::kSlots);
+      sources.resize(system_buffs::kSlots);
     }
   }
 
@@ -355,13 +380,13 @@ struct BuffTracker {
                       FleetPlayerData* mantis)
   {
     auto* manager = manager_root.Get<decay_binding::Manager>();
-    if (!manager || work.player_count < 0 || (!amplifiers && !mantis))
+    if (!manager || (!amplifiers && !mantis))
       return;
-    size_t     queries{}, expected{}, found{}, differences{}, errors{};
+    size_t     queries{}, expected{}, found{}, differences{}, expiry_differences{}, errors{};
     const auto start = work.Start();
     auto       check = [&](size_t slot, int64_t id, bool actian) {
       ++queries;
-      auto* reference = sources[slot].Get();
+      auto* reference = sources[slot].Get<decay_binding::BuffData>();
       expected += reference != nullptr;
       const auto result = manager->TryUserBuff(id);
       if (!result) {
@@ -378,6 +403,14 @@ struct BuffTracker {
         buff = nullptr;
       found += buff != nullptr;
       differences += reference != buff;
+      if (actian && reference && buff && reference != buff) {
+        const auto a = reference->TryExpiryTicks();
+        const auto b = buff->TryExpiryTicks();
+        if (!a || !b)
+          ++errors;
+        else
+          expiry_differences += a.value != b.value;
+      }
     };
     if (amplifiers)
       for (size_t i = 0; i < system_buffs::kAmplifiers; ++i)
@@ -387,8 +420,9 @@ struct BuffTracker {
         check(system_buffs::kAmplifiers + i, system_buffs::kMantisEffects[i].id, true);
     const auto elapsed = work.Elapsed(start);
     spdlog::info("[SystemBuffs] compare queries={} expected={} found={} different_objects={} errors={} duplicate={} "
-                 "by_id_us={} player_us={} reused={}",
-                 queries, expected, found, differences, errors, work.duplicate, elapsed, work.player_us, work.reused);
+                 "by_id_us={} player_us={} reused={} mantis_expiry_diffs={}",
+                 queries, expected, found, differences, errors, work.duplicate, elapsed, work.player_us, work.reused,
+                 expiry_differences);
   }
 
   void Status(std::string_view state)
@@ -416,8 +450,18 @@ struct BuffTracker {
     player_index.Invalidate();
     next_comparison = {};
     samples         = 0;
+    frames          = {};
+    was_targeting   = false;
     next_update = {};
     in_system   = false;
+  }
+
+  void TraceFrame(DecayClock::time_point now)
+  {
+    frames.Tick(unity::Time::frameCount(), now, [](const auto& mark, const auto& us) {
+      spdlog::info("[SystemBuffs] frames n={} event={} frame={} before_us={},{},{} frame_us={} after_us={},{}",
+                   mark.sample, mark.event, mark.frame, us[0], us[1], us[2], us[3], us[4], us[5]);
+    });
   }
 
   void Update()
@@ -433,6 +477,11 @@ struct BuffTracker {
     }
     enabled        = true;
     const auto now = DecayClock::now();
+    const bool logging = Config::Get().diagnostics.system_buffs && spdlog::should_log(spdlog::level::info);
+    if (logging && in_system)
+      TraceFrame(now);
+    else if (frames.frame >= 0)
+      frames = {};
     // Mod discovery checks scene context four times a second and samples buffs
     // once a second. Each visible native widget owns its normal game Update.
     if (now < next_context && (!in_system || now < next_update))
@@ -443,6 +492,8 @@ struct BuffTracker {
         Clear();
       return;
     }
+    if (logging && !in_system)
+      TraceFrame(now);
     in_system = true;
 
     auto*      fleets   = (ui.mantis_buff_tracker || ui.ship_buff_tracker) ? FleetsManager::Existing() : nullptr;
@@ -463,7 +514,6 @@ struct BuffTracker {
       hud.ShowAbilities({}, nullptr);
     }
     // Keep the original Beam debug trace. Mantis detail requires the Diagnostics switch.
-    const bool logging = Config::Get().diagnostics.system_buffs && spdlog::should_log(spdlog::level::info);
     const bool debug   = ui.hyperthermic_decay_tracker && spdlog::should_log(spdlog::level::debug);
     const auto level   = logging ? spdlog::level::info : debug ? spdlog::level::debug : spdlog::level::off;
     BuffWork   work{logging};
@@ -492,7 +542,12 @@ struct BuffTracker {
       return;
     }
     const auto prepare_start = work.Start();
-    if (!hud.Prepare()) {
+    const bool targeting      = navigation_hud::TargetVisible(int32_t(SectionID::Navigation_System));
+    const bool target_changed = targeting != was_targeting;
+    was_targeting             = targeting;
+    if (!hud.Prepare(targeting)) {
+      if (logging && last_status != "hud_unavailable")
+        frames.Mark(samples, "hud_unavailable");
       previous.reset();
       previous_mantis.reset();
       Status("hud_unavailable");
@@ -510,16 +565,26 @@ struct BuffTracker {
     auto* mantis     = ship ? fleet.Get<FleetPlayerData>() : nullptr;
     bool  amplifiers = ui.hyperthermic_decay_tracker;
     BuffClock clock;
+    ResolveManager();
+    const auto ship_start = work.Start();
+    if (fleet && instance && (tracked || mantis))
+      ReadShipBuffs(fleet.Get<FleetPlayerData>(), tracked != nullptr, mantis != nullptr, display, sources, clock, work);
+    work.ship_us        = work.Elapsed(ship_start);
+    const bool fallback = system_buffs::NeedsMantisFallback(mantis != nullptr, work.auto_mantis);
+    if (fallback) {
+      // Never mix a partial ship list with a second snapshot of the player's effects.
+      for (size_t i = system_buffs::kAmplifiers; i < system_buffs::kSlots; ++i) {
+        display.entries[i].reset();
+        sources[i].Reset();
+      }
+    }
     const auto player_start = work.Start();
-    if (!Read(amplifiers, mantis, sources, sample, clock, now, work)) {
+    const bool player_ready =
+        ReadPlayerBuffs(amplifiers, fallback ? mantis : nullptr, sources, sample, clock, now, work);
+    if (!player_ready) {
       player_index.Invalidate();
       player_list.Reset();
-      // Hide only the automatic-buff icons. The fleet status above is independent.
-      hud.Hide();
-      Status("buff_list_unavailable");
-      previous.reset();
-      previous_mantis.reset();
-      return;
+      amplifiers = false;
     }
     work.player_us = work.Elapsed(player_start);
     if (amplifiers) {
@@ -530,47 +595,59 @@ struct BuffTracker {
     } else {
       previous.reset();
     }
-    if (mantis)
+    if (fallback && player_ready)
       display.AddMantis(observations);
     if (logging && mantis) {
+      sample.source = !fallback ? "ship" : player_ready ? "player" : "unavailable";
       for (size_t i = 0; i < sample.expiry.size(); ++i) {
         const auto& entry = display.entries[system_buffs::kAmplifiers + i];
-        if (entry)
+        if (!fallback && (work.auto_mantis & system_buffs::MantisBit(system_buffs::kAmplifiers + i)))
+          ++sample.seen;
+        if (entry) {
+          if (!fallback)
+            ++sample.eligible;
           sample.expiry[i] = *entry->expiryTicks;
+        }
       }
       if (sample != previous_mantis) {
-        spdlog::info("[Mantis] seen={} eligible={} expiry_ticks attacks={} chance={} damage={}", sample.seen,
-                     sample.eligible, sample.expiry[0], sample.expiry[1], sample.expiry[2]);
+        spdlog::info("[Mantis] seen={} eligible={} expiry_ticks attacks={} chance={} damage={} source={}", sample.seen,
+                     sample.eligible, sample.expiry[0], sample.expiry[1], sample.expiry[2], sample.source);
         previous_mantis = sample;
       }
     }
-    const auto ship_start = work.Start();
-    if (tracked && instance && fleet)
-      ReadShipBuffs(fleet.Get<FleetPlayerData>(), display, sources, clock, work);
-    work.ship_us                                         = work.Elapsed(ship_start);
     const auto                              widget_start = work.Start();
     hyperthermic_decay_hud::Hud::WidgetWork widgets;
     const bool                              ready = hud.Show(display, sources, widgets);
     if (logging) {
       work.widgets_us    = work.Elapsed(widget_start);
       const auto elapsed = work.Elapsed(now);
-      const bool compare = work.player_count >= 0 && (now >= next_comparison || (mantis_changed && mantis));
+      const bool compare = (amplifiers || (mantis && (!fallback || player_ready)))
+                           && (now >= next_comparison || (mantis_changed && mantis));
       // Capture a short burst for warm/cold comparisons, then settle down.
       ++samples;
+      const bool restored = last_status == "hud_unavailable";
       if (samples <= 15 || switched || mantis_changed || compare || samples % 30 == 0 || work.created || widgets.created
-          || widgets.rebound || elapsed >= 2'000) {
+          || widgets.rebound || elapsed >= 2'000 || target_changed || restored) {
         int eligible = 0;
-        for (size_t i = 0; i < system_buffs::kMantisEffects.size(); ++i)
-          if (sources[system_buffs::kAmplifiers + i])
-            eligible |= 1 << i;
+        for (size_t slot = system_buffs::kAmplifiers; slot < system_buffs::kSlots; ++slot)
+          if (display.entries[slot])
+            eligible |= system_buffs::MantisBit(slot);
+        const auto event = restored                          ? "restored"
+                           : switched || mantis_changed      ? "switch"
+                           : work.created || widgets.created ? "create"
+                           : widgets.rebound                 ? "refresh"
+                           : target_changed                  ? (targeting ? "target_on" : "target_off")
+                                                             : "steady";
+        frames.Mark(samples, event);
         spdlog::info(
             "[SystemBuffs] sample n={} switched={} fleet={} panel={} verified={} player={} reuse={} indexed={} "
             "ship={} mantis={} auto_mantis={} icons_created={} rings_created={} rings_bound={} "
-            "prepare_us={} abilities_us={} icons_us={} player_us={} ship_us={} rings_us={} total_us={}",
+            "prepare_us={} abilities_us={} icons_us={} player_us={} ship_us={} rings_us={} total_us={} targeting={}",
             samples, switched || mantis_changed, work.fleet_count, work.panel_count, work.verified, work.player_count,
             work.reused, work.player_count >= 0 ? player_index.matches.size() : 0, work.ship_count,
             mantis ? eligible : -1, mantis ? work.auto_mantis : -1, work.created, widgets.created, widgets.rebound,
-            prepare_us, work.abilities_us, work.icons_us, work.player_us, work.ship_us, work.widgets_us, elapsed);
+            prepare_us, work.abilities_us, work.icons_us, work.player_us, work.ship_us, work.widgets_us, elapsed,
+            targeting);
       }
       if (compare) {
         next_comparison = now + std::chrono::seconds(15);
@@ -578,6 +655,7 @@ struct BuffTracker {
       }
     }
     Status(!ready || !abilities_ready                     ? "widgets_unavailable"
+           : !player_ready                                ? "buff_list_unavailable"
            : ui.hyperthermic_decay_tracker && !amplifiers ? "amplifiers_unavailable"
                                                           : "ready");
   }

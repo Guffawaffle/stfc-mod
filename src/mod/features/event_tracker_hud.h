@@ -252,7 +252,7 @@ public:
         return;
     }
 
-    const bool targeting = TargetVisible(section);
+    const bool targeting = navigation_hud::TargetVisible(section);
     const bool changed   = targeting != owners_.targeting;
     if (changed && diagnostics)
       spdlog::info("[EventTracker] targeting={} keep={} folded={}", targeting, keep_on_target, fold_.collapsed);
@@ -958,18 +958,6 @@ private:
     return PlaceMark(line.divider, marks.divider) && PlaceMark(line.rail, marks.rail)
            && PlaceMark(line.upper_left, marks.upper_left) && PlaceMark(line.upper_right, marks.upper_right)
            && PlaceMark(line.lower_left, marks.lower_left) && PlaceMark(line.lower_right, marks.lower_right);
-  }
-
-  static bool TargetVisible(int32_t section)
-  {
-    if (section != int32_t(SectionID::Navigation_System) && section != int32_t(SectionID::Navigation_Galaxy))
-      return false;
-    auto* navigation = NavigationSectionManager::Instance();
-    auto* manager    = unity::Alive(navigation) ? navigation->NavigationManager() : nullptr;
-    if (!unity::Alive(manager))
-      return false;
-    const auto visible = manager->TryObjectViewerVisible();
-    return visible && visible.value;
   }
 
   std::optional<HudBounds> MeasurePin(unity::RectTransform* host, unity::Rect box, HudViewport viewport)

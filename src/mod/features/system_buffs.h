@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace system_buffs
@@ -42,6 +43,17 @@ constexpr std::optional<size_t> MantisSlot(int64_t id)
       return kAmplifiers + i;
   return std::nullopt;
 }
+
+// HUD slots include all Beam levels. The diagnostic mask starts at the first Actian effect.
+constexpr int32_t MantisBit(size_t slot)
+{
+  static_assert(kMantisEffects.size() < 32);
+  return slot >= kAmplifiers && slot < kSlots ? static_cast<int32_t>(1u << (slot - kAmplifiers)) : 0;
+}
+
+// Zero is an authoritative empty ship list. Only an unreadable list warrants a player lookup.
+constexpr bool NeedsMantisFallback(bool selected, int32_t automaticMask)
+{ return selected && automaticMask < 0; }
 
 // Cache positions only. BuffData can refresh in place, and the selected
 // Mantis may change without an edit to the player's list.
@@ -108,6 +120,47 @@ inline std::string Caption(size_t slot, bool hostile_font)
 
 inline std::string Countdown(int64_t seconds)
 { return std::format("{}:{:02}", seconds / 60, seconds % 60); }
+
+// Observe consecutive ScreenManager.Update intervals, including the one that starts
+// with a tagged sample. Report three frames later so the logger is outside that window.
+struct FrameWindow {
+  using Clock = std::chrono::steady_clock;
+  struct Marker {
+    int32_t          frame{};
+    uint32_t         sample{};
+    std::string_view event;
+  };
+  std::array<int64_t, 6> intervals{};
+  std::array<Marker, 3>  pending{};
+  Clock::time_point      last{};
+  int32_t                frame{-1};
+
+  void Tick(int32_t number, Clock::time_point now, auto report)
+  {
+    if (number == frame)
+      return;
+    if (frame < 0 || int64_t(number) != int64_t(frame) + 1) {
+      // A gap, a scene reload or missing frame ID cannot supply a frame time.
+      pending = {};
+      intervals.fill(-1);
+    } else {
+      std::shift_left(intervals.begin(), intervals.end(), 1);
+      intervals.back() = std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
+      if (!pending.front().event.empty())
+        report(pending.front(), intervals);
+      std::shift_left(pending.begin(), pending.end(), 1);
+      pending.back() = {};
+    }
+    last  = now;
+    frame = number;
+  }
+
+  void Mark(uint32_t sample, std::string_view event)
+  {
+    if (frame >= 0)
+      pending.back() = {frame, sample, event};
+  }
+};
 
 // A matched panel supplies the native order and group. The fleet may supply
 // more types, including ones the client added since the mod was built.
@@ -190,20 +243,22 @@ struct Display {
         entries[i] = rows.entries[i]->observation;
   }
 
+  // Last native entry wins, including an expired duplicate. Never invent a
+  // countdown when the server clock is unavailable.
+  void SetMantis(size_t slot, const Observation& buff)
+  {
+    auto& entry = entries[slot];
+    if (buff.expiryTicks && buff.remainingSeconds && hyperthermic_decay::IsActive(buff))
+      entry = buff;
+    else
+      entry.reset();
+  }
+
   void AddMantis(std::span<const Observation> buffs)
   {
-    for (const auto& buff : buffs) {
-      auto slot = MantisSlot(buff.id);
-      if (!slot)
-        continue;
-      // Last native entry wins, matching the retained widget source. Only
-      // show a timer when we can measure it against the server clock.
-      auto& entry = entries[*slot];
-      if (buff.expiryTicks && buff.remainingSeconds && hyperthermic_decay::IsActive(buff))
-        entry = buff;
-      else
-        entry.reset();
-    }
+    for (const auto& buff : buffs)
+      if (auto slot = MantisSlot(buff.id))
+        SetMantis(*slot, buff);
   }
 };
 } // namespace system_buffs
