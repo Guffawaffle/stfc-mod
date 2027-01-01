@@ -158,7 +158,7 @@ inline bool Approved(const Record& row, const Item& item, const Scope& scope, au
       return false;
     return row.automatic == "always" || row.automatic == PriceApproval(item.terms, item.quantity, checksum);
   }
-  if (item.level)
+  if (item.level || item.upgrade)
     return false;
   // A closed drawer compares against disk before the observed label is saved.
   if (row.label != item.label)
@@ -236,15 +236,21 @@ inline bool CanChoose(const Item& item, const Scope& scope, const History& histo
     return false;
   if (old.label != item.label && (from != to || item.replacement || !SameKeptLabel(old, item.label, item.terms, scope)))
     return false;
-  // Check the exact old and new level evidence even for an unconditional Keep.
-  if (item.level
-      && (!item.replacement || !old.Remembered(scope.client) || old.confirmed != q || old.review_required
-          || history.contains(to)
-          || CompareLevel(old.label, item.Target(), q, item.prior_terms, item.terms) != item.level))
-    return false;
+  // Recheck the old and new terms even for an unconditional Keep.
+  if (item.level || item.upgrade) {
+    if (!item.replacement || !old.Remembered(scope.client) || old.confirmed != q || old.review_required
+        || history.contains(to))
+      return false;
+    if (item.level && CompareLevel(old.label, item.Target(), q, item.prior_terms, item.terms) != item.level)
+      return false;
+    if (item.upgrade
+        && (item.level || item.confirmed_client != scope.client
+            || CompareUpgrade(item.prior_terms, item.terms, q) != item.upgrade))
+      return false;
+  }
   if (item.replacement) {
     if (from == to || (!saved.contains(from) && !old.Remembered(scope.client))
-        || (!item.level && !CompatibleTerms(item.prior_terms, item.terms, q)))
+        || (!item.level && !item.upgrade && !CompatibleTerms(item.prior_terms, item.terms, q)))
       return false;
     if (auto it = history.find(to); it != history.end()
                                     && (it->second.removed || it->second.confirmed || it->second.review_required

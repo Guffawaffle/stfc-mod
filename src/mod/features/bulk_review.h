@@ -19,6 +19,15 @@ struct Delta {
 };
 
 // Review rows own plain data. Only an individually verified replacement can change IDs.
+struct ResourcePrice {
+  int64_t resource{}, previous{}, current{};
+  bool    operator==(const ResourcePrice&) const = default;
+};
+struct Upgrade {
+  ResourcePrice price;
+  size_t        higher{};
+  bool          operator==(const Upgrade&) const = default;
+};
 struct LevelChange {
   Label       target;
   uint32_t    from{}, to{}, research_max{}; // Ship tiers have no research scale.
@@ -43,6 +52,7 @@ struct Item {
   bool    replacement{};
   Json    prior_terms;
   std::optional<LevelChange> level;
+  std::optional<Upgrade>     upgrade;
   std::string               guidance; // Informational discrepancies have no direct write path.
   bool                       changed_offer{};
   bool                       same_terms{};
@@ -210,6 +220,8 @@ inline std::string_view TileCaption(const Item& item)
     return item.level->research_max ? "Research changed" : "Tier changed";
   if (!item.guidance.empty())
     return "Check selection";
+  if (item.upgrade)
+    return "Price increased";
   if (item.replacement)
     return "Review replacement";
   if (item.missing)
@@ -268,7 +280,7 @@ using Draft = std::map<int64_t, Decision>;
 inline bool Original(const Item& item)
 {
   return !item.unavailable && item.id > 0 && item.quantity && item.missing && item.recoverable && !item.possible_offer
-         && !item.replacement && !item.level && item.guidance.empty() && !item.off && !item.selected;
+         && !item.replacement && !item.level && !item.upgrade && item.guidance.empty() && !item.off && !item.selected;
 }
 
 // Store-wide selection must not accept a changed offer, a name match or a quantity inferred from an old capture.
@@ -450,6 +462,14 @@ inline std::string Amount(int64_t n)
   return text;
 }
 
+inline std::string UpgradeSummary(const Upgrade& change)
+{
+  const auto& price = change.price;
+  return fmt::format("Cost {} → {} ({:+.1f}%) · {} {} improved", Amount(price.previous), Amount(price.current),
+                     100. * (double(price.current) / price.previous - 1), change.higher,
+                     change.higher == 1 ? "reward" : "rewards");
+}
+
 // Summarize fixed lines only when their identities still agree. Never
 // count an extra type, a reroll or a duplicate as a quantity increase.
 inline std::string FixedChanges(const Json& past, const Json& now, bool& worse)
@@ -578,30 +598,73 @@ inline bool CompleteTerms(const Json& row)
          && terms.contains("rewards") && terms.at("rewards").is_object() && CompleteValue(terms.at("rewards"));
 }
 
-// Price identity and non-fixed rewards must match exactly. Require the same
-// fixed reward identities in the same order and no smaller quantity.
-inline bool CompatibleTerms(const Json& before, const Json& now, uint32_t q)
+// Compare the selected quantity only. Both sides must pay the same single
+// resource. The native amount field is the narrow copy of amount64.
+inline std::optional<ResourcePrice> ComparePrice(const Json& before, const Json& now, uint32_t q)
 {
-  auto price = Quote(before, q);
-  if (!price.is_array() || !CompleteValue(price) || price != Quote(now, q) || !before.contains("requires")
-      || !before.at("requires").is_array() || !CompleteValue(before.at("requires")) || !now.contains("requires")
-      || before.at("requires") != now.at("requires") || !before.contains("rewards") || !now.contains("rewards"))
-    return false;
+  auto a = Quote(before, q), b = Quote(now, q);
+  if (!a.is_array() || !b.is_array() || a.size() != 1 || b.size() != 1 || !CompleteValue(a) || !CompleteValue(b))
+    return {};
+  ResourcePrice result;
+  auto&         price = a.front();
+  if (price.value("type", "") != "resource" || !Number(price.value("id", ""), result.resource))
+    return {};
+  result.previous = price.at("amount64").get<int64_t>();
+  result.current  = b.front().at("amount64").get<int64_t>();
+  if (result.previous <= 0 || result.current <= 0)
+    return {};
+  price["amount64"] = result.current;
+  price.erase("amount");
+  b.front().erase("amount");
+  if (a != b)
+    return {};
+  return result;
+}
+
+// Requirements and non-fixed rewards must match exactly. Require the same
+// fixed reward identities in the same order and no smaller quantity.
+inline std::optional<size_t> ImprovedRewards(const Json& before, const Json& now)
+{
+  if (!before.contains("requires") || !before.at("requires").is_array() || !CompleteValue(before.at("requires"))
+      || !now.contains("requires") || before.at("requires") != now.at("requires") || !before.contains("rewards")
+      || !now.contains("rewards"))
+    return {};
   auto a = before.at("rewards"), b = now.at("rewards");
   if (!a.is_object() || !b.is_object() || !CompleteValue(a) || !CompleteValue(b) || !a.contains("static")
       || !b.contains("static") || !a["static"].is_array() || a["static"].empty() || !b["static"].is_array()
       || a["static"].size() != b["static"].size())
-    return false;
+    return {};
+  size_t higher{};
   for (size_t i = 0; i < a["static"].size(); ++i) {
     auto& x = a["static"][i];
     auto& y = b["static"][i];
     if (!x.is_object() || !y.is_object() || !x["type"].is_string() || !x["id"].is_string() || x["type"] == ""
         || x["id"] == "" || !x["quantity"].is_number_integer() || !y["quantity"].is_number_integer()
         || x["quantity"] <= 0 || y["quantity"] < x["quantity"])
-      return false;
+      return {};
+    higher += y["quantity"] > x["quantity"];
     x["quantity"] = y["quantity"];
   }
-  return a == b;
+  if (a != b)
+    return {};
+  return higher;
+}
+
+inline bool CompatibleTerms(const Json& before, const Json& now, uint32_t q)
+{
+  auto price = Quote(before, q);
+  return price.is_array() && CompleteValue(price) && price == Quote(now, q) && ImprovedRewards(before, now).has_value();
+}
+
+inline std::optional<Upgrade> CompareUpgrade(const Json& before, const Json& now, uint32_t q)
+{
+  auto price = ComparePrice(before, now, q);
+  if (!price || price->current <= price->previous)
+    return {};
+  auto higher = ImprovedRewards(before, now);
+  if (!higher || !*higher)
+    return {};
+  return Upgrade{*price, *higher};
 }
 inline const Json* Alternative(const Json& doc, const std::string& id, const Json& current, const Json& loaded)
 {
@@ -718,23 +781,10 @@ inline std::optional<LevelChange> CompareLevel(const Label& old, const Label& ne
     return {};
   if (old.category != next.category && !RefinerySuffix(old.category, next.category, prior.at("requires")))
     return {};
-  auto a = Quote(prior, q), b = Quote(current, q);
-  if (!a.is_array() || !b.is_array() || a.size() != 1 || b.size() != 1 || !prior.contains("rewards")
-      || !current.contains("rewards"))
+  auto price = ComparePrice(prior, current, q);
+  if (!price || !prior.contains("rewards") || !current.contains("rewards"))
     return {};
-  LevelChange result{next, from, to, maximum};
-  auto&      price = a.front();
-  if (price.value("type", "") != "resource" || !Number(price.value("id", ""), result.resource))
-    return {};
-  result.previous = price.at("amount64").get<int64_t>();
-  result.current  = b.front().at("amount64").get<int64_t>();
-  if (result.previous <= 0 || result.current <= 0)
-    return {};
-  price["amount64"] = result.current;
-  price.erase("amount");
-  b.front().erase("amount");
-  if (a != b)
-    return {};
+  LevelChange result{next, from, to, maximum, price->resource, price->previous, price->current};
 
   // Match identities, levels, ordering and random reward groups. A pool
   // without probabilities cannot support a total efficiency estimate.
@@ -890,6 +940,26 @@ inline bool ChangedOffer(const Json& prior, const std::string& key, const Json& 
          || (a != b && !(refinery && (RefinerySuffix(a, b, rules) || RefinerySuffix(b, a, rules))));
 }
 
+// Some upgrades keep the same name. Require the observed one-for-one swap
+// as well as a confirmed choice and a unique, still eligible store listing.
+inline bool UniqueUpgrade(const Json& doc, const Json& tracked, const Json& candidate, const std::string& target,
+                          const Item& item)
+{
+  const auto* live   = Entry(doc, "loaded", target);
+  const auto  client = doc.value("client", "");
+  if (!live || tracked.value("confirmed", 0u) != item.quantity || tracked.value("name", "") != item.label.name
+      || tracked.value("category", "") != item.label.category || doc.at("tracked").contains(target) || client.empty()
+      || candidate.value("client", "") != client || candidate.value("type", "") != "virtual"
+      || live->value("bulk_eligible", Json(nullptr)) != true || live->value("name", "") != item.label.name
+      || live->value("category", "") != item.label.category)
+    return false;
+  for (const auto& [key, row] : doc.at("loaded").items())
+    if (key != target && row.is_object() && row.value("name", "") == item.label.name
+        && row.value("category", "") == item.label.category)
+      return false;
+  return true;
+}
+
 inline Items Assess(Json& doc, const Json& prior, const Json& matches)
 {
   Items results;
@@ -976,19 +1046,33 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
                   && !other->value("confirmed", 0u)))
           && candidate->contains("bulk_eligible") && candidate->at("bulk_eligible") == true && CompleteTerms(*candidate)
           && CompleteTerms(*row) && candidate->value("availability", "") != "Quantity unavailable"
-          && !notice.label.category.empty() && !notice.label.name.empty() && CompatibleTerms(past, now, q)) {
-        notice.replacement = true;
-        notice.terms       = now;
-        notice.prior_terms = past;
-        if (notice.warning.empty())
-          notice.warning = "Same price and rewards";
+          && !notice.label.category.empty() && !notice.label.name.empty()) {
+        notice.replacement = CompatibleTerms(past, now, q);
+        if (!notice.replacement && UniqueUpgrade(doc, t, *candidate, altKey, notice)) {
+          notice.upgrade = CompareUpgrade(past, now, q);
+          if (notice.upgrade) {
+            notice.replacement      = true;
+            notice.confirmed_client = doc.at("client").get<std::string>();
+          }
+        }
+        if (notice.replacement) {
+          notice.terms       = now;
+          notice.prior_terms = past;
+          if (notice.warning.empty())
+            notice.warning = "Same price and rewards";
+        }
       }
       if (notice.warning.empty())
         continue;
       notice.price  = "Possible match  ·  " + Price(Quote(candidate->at("details"), q), q);
       notice.signature = NoticeVersion(doc, key, altKey, q, row->at("details"), candidate->at("details"));
       notice.delta     = CompareTerms(row->at("details"), candidate->at("details"), q, false);
-      notice.reason = "Original offer unavailable. Verify this possible match in store.";
+      if (notice.upgrade) {
+        const auto& price = notice.upgrade->price;
+        notice.delta.cost = {"Cost", Amount(price.previous), Amount(price.current), price.resource, true};
+      }
+      if (!notice.replacement)
+        notice.reason = "Original offer unavailable. Verify this possible match in store.";
       results.emplace(id, std::move(notice));
       continue;
     }

@@ -110,6 +110,8 @@ You still choose when to claim.
 - A check means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.
 - Open **Claim Guard** or a marked offer to see what changed. **Always Keep** adds the selection back
   and keeps that quantity on future visits, even if the price changes. It only follows a clear match.
+- Some upgrades keep the same offer name. When Claim Guard can match one replacement with a higher
+  price and better rewards, it shows the old and new costs for your saved quantity.
 - Open the arrow beside **Always Keep** for two other choices. **At This Price** adds it back and keeps
   it while price and currency match, even if the rewards, tier or research level change.
   **Add Back Once** adds it back this time without setting a rule.

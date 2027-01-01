@@ -3416,6 +3416,88 @@ static void ClaimRecovery()
               && !review::Pending({{30, 4}}, saved, [](auto, auto) { return true; }),
           "every saved difference requires native pending evidence");
     {
+      const Scope factions{"main", "A", std::string(Factions)};
+      auto        doc      = sample;
+      doc["store"]         = factions.key;
+      auto& old            = doc["offers"]["10"];
+      auto& next           = doc["offers"]["20"];
+      auto& tracked        = doc["tracked"]["10"];
+      tracked["confirmed"] = 2;
+      tracked["saved"]     = 0;
+      tracked["name"] = old["name"] = next["name"] = "Reliant Mega Claim";
+      tracked["category"] = old["category"] = next["category"] = "factions #2113010081";
+      for (auto* row : {&old, &next}) {
+        const bool current = row == &next;
+        auto&      terms   = (*row)["details"];
+        terms["requires"]  = Json::array({Json{{"id", "2113010081"}, {"type", "faction_standing"}, {"amount64", 0}}});
+        auto cost          = [](int value) {
+          return Json::array(
+              {Json{{"id", "2175506874"}, {"type", "resource"}, {"amount", value}, {"amount64", value}}});
+        };
+        terms["prices"] = Json::array({Json{{"quantity", 1}, {"cost", cost(current ? 20000 : 12000)}},
+                                       Json{{"quantity", 2}, {"cost", cost(current ? 72000 : 44000)}}});
+        auto& rewards   = terms["rewards"]["static"];
+        rewards.clear();
+        for (int i = 1; i <= 12; ++i)
+          rewards.push_back(
+              Json{{"type", "resource"}, {"id", std::to_string(i)}, {"quantity", current && i <= 5 ? 20 : 10}});
+      }
+      doc["loaded"]["20"] = next;
+      auto        choices = review::Assess(doc, {}, {});
+      const auto& change  = choices.at(10);
+      Check(change.Individual() && change.replacement && !change.level && change.upgrade
+                && review::UpgradeSummary(*change.upgrade) == "Cost 44,000 → 72,000 (+63.6%) · 5 rewards improved"
+                && change.delta.cost.icon == 2175506874LL && review::TileCaption(change) == "Price increased"
+                && review::VisibleRestores({&change}, 0, 1).empty(),
+            "a confirmed same-name upgrade shows the price at x2 and stays out of batch restore");
+      History history      = h;
+      auto&   rec          = history.at(10);
+      rec.label            = change.label;
+      rec.confirmed        = 2;
+      rec.confirmed_client = factions.client;
+      rec.present          = false;
+      auto once            = review::Select(change, Once, factions, history, live, live, checksum);
+      auto keep            = review::Select(change, Forever, factions, history, live, saved, checksum);
+      auto price           = review::Select(change, review::Pick::Price, factions, history, live, live, checksum);
+      auto leave           = review::Select(change, Leave, factions, history, live, saved, checksum);
+      Check(once && keep && price && leave && once->history.at(20).automatic.empty()
+                && keep->saved == Choices{{20, 2}, {30, 3}, {40, 1}} && keep->history.at(10).removed
+                && keep->history.at(20).automatic == "always"
+                && price->history.at(20).automatic == review::PriceApproval(change.terms, 2, checksum)
+                && leave->saved == Choices{{30, 3}, {40, 1}} && !leave->history.contains(20),
+            "keep, price, once and remove respect the exact offer pair and preserve pending choices");
+      for (auto rule : {review::PriceApproval(change.prior_terms, 2, checksum),
+                        review::Approval(change.prior_terms, 2, checksum), std::string{}}) {
+        rec.automatic = rule;
+        Check(!review::Select(change, Automatic, factions, history, live, live, checksum),
+              "a higher price requires an explicit choice unless Always Keep was saved");
+      }
+      rec.automatic                                   = "always";
+      auto stale                                      = change;
+      stale.terms["prices"][1]["cost"][0]["amount64"] = 73000;
+      Check(review::Select(change, Automatic, factions, history, live, live, checksum)
+                && !review::Select(stale, Automatic, factions, history, live, live, checksum)
+                && !review::Select(change, Automatic, factions, history, {{20, 1}}, live, checksum),
+            "Always Keep follows a verified upgrade and refuses changed evidence or an already selected offer");
+      auto reject = [&](auto alter) {
+        auto copy = doc;
+        alter(copy, copy["offers"]["20"]["details"]);
+        const auto result = review::Assess(copy, {}, {});
+        Check(!result.contains(10) || !result.at(10).Individual(), "unverified same-name offer stays manual");
+      };
+      reject([](Json& d, Json&) { d["loaded"]["21"] = d["loaded"]["20"]; });
+      reject([](Json& d, Json&) { d["tracked"]["10"]["confirmed"] = 0; });
+      reject([](Json& d, Json&) { d["offers"]["20"]["client"] = "B"; });
+      reject([](Json& d, Json&) { d["offers"]["10"].erase("possible_id"); });
+      reject([](Json& d, Json&) { d["loaded"]["20"]["bulk_eligible"] = false; });
+      reject([](Json&, Json& t) { t["prices"][1]["cost"][0]["id"] = "99"; });
+      reject([](Json&, Json& t) { t["prices"][1]["cost"].push_back(t["prices"][0]["cost"][0]); });
+      reject([](Json&, Json& t) { t["requires"][0]["amount64"] = 1; });
+      reject([](Json&, Json& t) { t["rewards"]["static"][11]["quantity"] = 9; });
+      reject([](Json&, Json& t) { t["rewards"]["static"][0]["id"] = "999"; });
+      reject([&](Json&, Json& t) { t["rewards"] = old["details"]["rewards"]; });
+    }
+    {
       auto  doc            = sample;
       auto& tracked        = doc["tracked"]["10"];
       tracked["confirmed"] = 2;

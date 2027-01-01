@@ -371,6 +371,9 @@ private:
       row.price         = review::Amount(level.current);
       row.reason = fmt::format("{} {} → {}  ·  Cost {} → {}", level.research_max ? "Research" : "Tier", level.from,
                                level.to, review::Amount(level.previous), row.price);
+    } else if (item.upgrade) {
+      row.price  = review::Amount(item.upgrade->price.current);
+      row.reason = review::UpgradeSummary(*item.upgrade);
     } else {
       const auto quote = review::Quote(item.terms, item.quantity);
       if (quote.is_array() && quote.empty())
