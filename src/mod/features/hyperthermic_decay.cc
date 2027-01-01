@@ -67,6 +67,7 @@ struct BuffTracker {
   std::optional<int64_t>                       selected_mantis;
   il2cpp::GcHandle                             selected_fleet;
   std::optional<int64_t>                       selected_ship;
+  system_buffs::AbilityTypes<StatusEffectType> ability_types;
   std::vector<hyperthermic_decay_hud::Ability> abilities;
   std::string                                  last_abilities;
   bool                                         enabled = false, in_system = false;
@@ -179,38 +180,66 @@ struct BuffTracker {
     auto*      panel    = selected ? Timers::FromFleetBar() : nullptr;
     const bool matching = unity::Alive(panel) && panel->Context() == selected;
     bool       readable = true;
-    // Never bind a status borrowed from a recycled panel. Use its display
-    // groups to choose types, then verify each against the current fleet.
-    const auto read = [&](Type type, bool debuff) {
-      if (type == Type::Invalid || type == Type::NoEffect)
-        return false;
-      for (const auto& item : abilities)
-        if (item.type == type)
-          return true;
+    ability_types.entries.clear();
+    size_t listed = 0, displayed = 0;
+    if (matching)
+      readable = panel->VisitDisplayed([&](Type type, bool debuff) {
+        ++displayed;
+        ability_types.Add(type, Type::MirrorUniverseTimer, debuff);
+      });
+    if (selected && !Timers::VisitFleet(selected, [&](Type type) {
+          ++listed;
+          ability_types.Add(type, Type::MirrorUniverseTimer);
+        }))
+      readable = false;
+
+    // Ask the selected fleet for the live object, even if this type was
+    // discovered on the panel. Its record may have changed since binding.
+    decay_binding::AbilitySettings* settings = nullptr;
+    std::string                     skipped;
+    for (const auto& [type, group] : ability_types.entries) {
       il2cpp::GcHandle effect;
       const auto       ticks = selected->TryActiveStatusTicks(type, &effect);
       if (!ticks)
         readable = false;
-      if (!ticks || !effect)
-        return false;
+      if (!effect) {
+        if (logging)
+          skipped += std::format(" {}:{}", static_cast<int>(type), ticks ? "inactive" : "unreadable");
+        continue;
+      }
+      bool debuff = group.value_or(false);
+      if (!group) {
+        if (!settings) {
+          auto* managed = hud.ManageShipTimers();
+          settings      = unity::Alive(managed) ? managed->Settings() : nullptr;
+          if (!unity::Alive(settings) && unity::Alive(panel))
+            settings = panel->Settings();
+        }
+        const auto category = unity::Alive(settings)
+                                  ? settings->Category(type)
+                                  : il2cpp::CallResult<std::optional<decay_binding::AbilityCategory>>{};
+        if (!category)
+          readable = false;
+        if (!category || !category.value) {
+          if (logging)
+            skipped += std::format(" {}:{}", static_cast<int>(type), category ? "no_style" : "settings_unavailable");
+          continue;
+        }
+        debuff = *category.value == decay_binding::AbilityCategory::Debuff;
+      }
       abilities.push_back({type, debuff, system_buffs::AbilitySeconds(ticks.value), std::move(effect)});
-      return true;
-    };
-    if (selected)
-      system_buffs::SelectAbilities(Type::AutoHuntingActivated, Type::TempAutoHuntingActivated,
-                                    Type::MirrorUniverseTimer, read, [&](auto visit) {
-                                      if (matching && !panel->VisitDisplayed(visit))
-                                        readable = false;
-                                    });
+    }
     auto result = hud.ShowAbilities(abilities, panel);
     if (logging) {
       std::string types;
       for (const auto& item : abilities)
         types += std::format("{}{}{}", types.empty() ? "" : ",", item.debuff ? "-" : "+", static_cast<int>(item.type));
-      auto state = std::format(
-          "selected={} panel_match={} readable={} types={} shown={} panel_templates={} missing_templates={}",
-          selected != nullptr, matching, readable, types.empty() ? "none" : types, result.shown, result.from_panel,
-          result.missing);
+      auto state =
+          std::format("selected={} fleet_index={} hull={} panel_match={} panel_count={} fleet_count={} readable={} "
+                      "types={} shown={} panel_templates={} missing_templates={} skipped={}",
+                      selected != nullptr, selected ? selected->Index() : -1, selected ? selected->HullId() : 0,
+                      matching, displayed, listed, readable, types.empty() ? "none" : types, result.shown,
+                      result.from_panel, result.missing, skipped.empty() ? "none" : skipped);
       if (last_abilities != state) {
         spdlog::info("[SystemBuffs] abilities {}", state);
         for (const auto& item : abilities)

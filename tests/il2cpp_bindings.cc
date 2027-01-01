@@ -7,6 +7,7 @@
 #include "game/chat.h"
 #include "game/fleet.h"
 #include "game/galaxy.h"
+#include "game/hyperthermic_decay.h"
 #include "game/navigation.h"
 #include "game/settings.h"
 #include "settings/native_boolean_callback.h"
@@ -2138,6 +2139,73 @@ unity::TimeSpan MirrorFixtureTime(MirrorEffectFixture* effect, const MethodInfo*
   return {effect->ticks};
 }
 
+// Exercise a new status without a bound panel or a catalog entry in the mod.
+void FleetAbilityObservations(FleetPlayerData* fleet, FakeClass& effect_class, FakeClass& kind, Il2CppObject* effect)
+{
+  using namespace hyperthermic_decay_binding;
+  constexpr auto unknown = static_cast<StatusEffectType>(137001);
+  auto&          array   = Define("Digit.PrimeServer.Models", "StatusEffect[]", IL2CPP_TYPE_SZARRAY, &array_class);
+  array.klass.byval_arg.data.type = T(effect_class);
+  auto& list = Define("System.Collections.Generic", "List`1", IL2CPP_TYPE_GENERICINST, &object_class);
+  AddField(list, "_items", array, sizeof(Il2CppObject));
+  auto& settings   = Define("Digit.Prime.Ships", "ActivatedShipAbilitiesSettings", IL2CPP_TYPE_CLASS, &object_class);
+  auto& style      = Define("Digit.Prime.Ships", "VisualStyleContext", IL2CPP_TYPE_CLASS, &object_class);
+  auto& category   = Define("Digit.Prime.Ships", "AbilityEffectCategory", IL2CPP_TYPE_VALUETYPE, nullptr, 4);
+  category.is_enum = true;
+  AddField(category, "value__", int_class, 0);
+  static Il2CppObject  native_list{&list.klass}, native_style{&style.klass};
+  static Il2CppObject* item  = effect;
+  static bool          found = true;
+  static int32_t       count = 1;
+  AddMethod(fleet_data_class, "TryGetActiveStatusEffects",
+            reinterpret_cast<void*>(+[](Il2CppObject* owner, Il2CppObject** out, const MethodInfo*) {
+              Require(RepairRooted(owner) && out && !*out, "fleet query initializes its list out-reference");
+              *out = &native_list;
+              return found;
+            }),
+            T(bool_class), {Ref(list)});
+  AddMethod(list, "get_Count", reinterpret_cast<void*>(+[](Il2CppObject* owner, const MethodInfo*) {
+              Require(RepairRooted(owner), "fleet status list remains rooted while being read");
+              return count;
+            }),
+            T(int_class), {});
+  AddMethod(list, "get_Item", reinterpret_cast<void*>(+[](Il2CppObject*, int32_t index, const MethodInfo*) {
+              Require(index == 0, "bounded status list access");
+              return item;
+            }),
+            T(effect_class), {T(int_class)});
+  AddMethod(effect_class, "get_EffectType",
+            reinterpret_cast<void*>(+[](Il2CppObject*, const MethodInfo*) { return unknown; }), T(kind), {});
+  AddMethod(settings, "TryGetStyleContextByStatusEffect",
+            reinterpret_cast<void*>(+[](Il2CppObject*, StatusEffectType type, Il2CppObject** out, const MethodInfo*) {
+              Require(out && !*out, "style lookup initializes its out-reference");
+              *out = &native_style;
+              return type == unknown;
+            }),
+            T(bool_class), {T(kind), Ref(style)});
+  AddMethod(style, "get_AbilityEffectCategory", reinterpret_cast<void*>(+[](Il2CppObject* owner, const MethodInfo*) {
+              Require(RepairRooted(owner), "native style is retained for the category read");
+              return AbilityCategory::Debuff;
+            }),
+            T(category), {});
+  Il2CppObject native_settings{&settings.klass};
+  auto*        config = reinterpret_cast<AbilitySettings*>(&native_settings);
+  int          seen   = 0;
+  auto         read   = [&](StatusEffectType type) {
+    ++seen;
+    auto group = config->Category(type);
+    Require(type == unknown && group && group.value == AbilityCategory::Debuff,
+            "an unknown fleet status uses the native style without an action panel");
+  };
+  Require(AbilityTimers::VisitFleet(fleet, read) && seen == 1, "fleet status is discovered");
+  auto missing = config->Category(StatusEffectType::Invalid);
+  Require(missing && !missing.value, "failed style match discards its out value");
+  count = 129;
+  Require(!AbilityTimers::VisitFleet(fleet, read) && seen == 1, "bad list size fails closed");
+  found = false;
+  Require(AbilityTimers::VisitFleet(fleet, read) && seen == 1, "no statuses ignores any stale out value");
+}
+
 void MirrorTimerBindingObservations(std::string_view mode)
 {
   auto& effect_class = Define("Digit.PrimeServer.Models", "StatusEffect", IL2CPP_TYPE_CLASS, &object_class);
@@ -2173,6 +2241,8 @@ void MirrorTimerBindingObservations(std::string_view mode)
     auto  fleet_root = il2cpp::GcHandle::Strong(&native_fleet.header);
     auto* fleet      = fleet_root.Get<FleetPlayerData>();
     Require(fleet, "Mirror fixture acquires the fleet owner");
+    if (mode == "mirror-bindings-valid")
+      FleetAbilityObservations(fleet, effect_class, kind, &native_effect.header);
     const auto mirror = fleet->TryIsInMirrorUniverse();
     Require(mirror && mirror.value, "production Mirror getter observes true");
     native_fleet.mirror = false;
@@ -2207,7 +2277,7 @@ void MirrorTimerBindingObservations(std::string_view mode)
         Require(!status->TryRemainingTimespan(), "throwing clock read remains unavailable rather than observed zero");
         mirror_fixture_time_throws = false;
         for (auto type : {StatusEffectType::MirrorUniverseTimer, StatusEffectType::AutoHuntingActivated,
-                          StatusEffectType::TempAutoHuntingActivated}) {
+                          StatusEffectType::TempAutoHuntingActivated, static_cast<StatusEffectType>(137001)}) {
           expected_status     = type;
           native_effect.ticks = 6'590'000'000LL;
           il2cpp::GcHandle bound;

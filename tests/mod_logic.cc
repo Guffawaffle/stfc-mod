@@ -4500,32 +4500,23 @@ static void SystemHudAlerts()
   Check(!waves.Accept(0, 0) && !waves.Accept(14, 4) && waves.Accept(15, 0) && !waves.Accept(15, 1)
             && waves.Accept(16, 1) && !waves.Accept(15, 1),
         "one start per challenge, no later-wave replays");
-  const auto abilities = [](bool regular, bool temporary, bool bound) {
-    std::vector<int> shown;
-    system_buffs::SelectAbilities(
-        83001, 96001, 21,
-        [&](int type, bool debuff) {
-          if ((type == 83001 && !regular) || (type == 96001 && !temporary))
-            return false;
-          shown.push_back(debuff ? -type : type);
-          return true;
-        },
-        [&](auto visit) {
-          if (bound) {
-            visit(83001, false);
-            visit(96001, false);
-            visit(21, false);
-            visit(2, false);
-            visit(3, true);
-          }
-        });
-    return shown;
-  };
-  Check(abilities(true, true, true) == std::vector<int>{83001, 2, -3}
-            && abilities(false, true, true) == std::vector<int>{96001, 2, -3},
-        "one hunting status alongside native buffs and debuffs, without duplicating the Mirror timer");
-  Check(abilities(true, false, false) == std::vector<int>{83001} && abilities(false, false, false).empty(),
-        "direct System entry can show a hunt without using stale effects from another fleet");
+  system_buffs::AbilityTypes<int> abilities;
+  constexpr int                   mirrorClock = 21;
+  // No bound panel, including a status introduced after this build.
+  for (int type : {0, -1, mirrorClock, 83001, 75001, 137001, 137001})
+    abilities.Add(type, mirrorClock);
+  Check(abilities.entries.size() == 3 && abilities.entries[0].type == 83001 && abilities.entries[1].type == 75001
+            && abilities.entries[2].type == 137001 && !abilities.entries[2].debuff.has_value(),
+        "fleet-only statuses include unfamiliar types once and leave the Mirror clock separate");
+  abilities.entries.clear();
+  abilities.Add(2, mirrorClock, false);
+  abilities.Add(3, mirrorClock, true);
+  for (int type : {3, mirrorClock, 2, 96001})
+    abilities.Add(type, mirrorClock);
+  Check(abilities.entries.size() == 3 && abilities.entries[0].type == 2 && abilities.entries[0].debuff == false
+            && abilities.entries[1].type == 3 && abilities.entries[1].debuff == true
+            && abilities.entries[2].type == 96001 && !abilities.entries[2].debuff.has_value(),
+        "matching panel order and debuffs survive overlap with the selected fleet");
   Check(system_buffs::AbilitySeconds(1) == 1 && system_buffs::AbilitySeconds(-5) == 0
             && system_buffs::Countdown(system_buffs::AbilitySeconds(6'590'000'000LL)) == "10:59",
         "native ability countdown rounds up and expires cleanly");

@@ -40,6 +40,16 @@ public:
     return true;
   }
 
+  hyperthermic_decay_binding::AbilityTimers* ManageShipTimers()
+  {
+    // A direct launch to System need not have a loaded Manage Ship section.
+    // Prefer its authored timer template as soon as the game makes it available.
+    using Timers = hyperthermic_decay_binding::AbilityTimers;
+    if (!unity::Alive(management_.Get()))
+      management_ = hyperthermic_decay_binding::LoadedShipManagement();
+    return Timers::FromManageShip(management_.Get<ShipManagementViewController>());
+  }
+
   struct AbilityResult {
     size_t shown{}, from_panel{}, missing{};
   };
@@ -50,12 +60,7 @@ public:
       ClearAbilities();
       return {};
     }
-    // A direct launch to System need not have a loaded Manage Ship section.
-    // Prefer its authored timer template as soon as the game makes it available.
-    using Timers = hyperthermic_decay_binding::AbilityTimers;
-    if (!unity::Alive(management_.Get()))
-      management_ = hyperthermic_decay_binding::LoadedShipManagement();
-    auto* managed = Timers::FromManageShip(management_.Get<ShipManagementViewController>());
+    auto* managed = ManageShipTimers();
     for (size_t i = items.size(); i < abilities_.size(); ++i)
       abilities_[i].Clear();
     abilities_.resize(items.size());

@@ -296,27 +296,97 @@ struct ActiveEffectWidget : Widget<StatusEffect> {
   }
 };
 
+template <typename T> inline bool IsManagedListOf(const il2cpp::Object& object)
+{
+  return il2cpp::detail::Lookup<il2cpp::List<T*>>(object, [](Il2CppClass* klass) {
+    if (!klass || il2cpp_class_is_valuetype(klass)
+        || std::strcmp(il2cpp_class_get_namespace(klass), "System.Collections.Generic")
+        || std::strcmp(il2cpp_class_get_name(klass), "List`1"))
+      return false;
+    auto* field = il2cpp::detail::ResolveField(klass, "_items", il2cpp::detail::SlotOf<il2cpp::ArrayObject*>(), false);
+    const auto* type    = field ? field->type : nullptr;
+    const auto* element = type && !type->byref && type->type == IL2CPP_TYPE_SZARRAY ? type->data.type : nullptr;
+    return element && !element->byref && il2cpp_class_from_type(element) == T::Class::Raw();
+  });
+}
+
+enum class AbilityCategory : int32_t { Utility = 0, Buff = 1, Debuff = 2 };
+
+struct AbilityStyle : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Ships", "VisualStyleContext">;
+};
+
+struct AbilitySettings : il2cpp::Object {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Ships", "ActivatedShipAbilitiesSettings">;
+
+  // A known style is required before creating an icon for a fleet-only status.
+  // Distinguish a missing style from an unavailable lookup.
+  il2cpp::CallResult<std::optional<AbilityCategory>> Category(StatusEffectType type)
+  {
+    AbilityStyle* style = nullptr;
+    const auto    found = TryCall<"TryGetStyleContextByStatusEffect", bool>(type, std::ref(style));
+    if (!found)
+      return {};
+    if (!found.value)
+      return {true, std::nullopt};
+    auto  root    = il2cpp::GcHandle::Strong(style);
+    auto* current = root.Get<AbilityStyle>();
+    if (!current)
+      return {};
+    const auto category = current->TryCall<"get_AbilityEffectCategory", AbilityCategory>();
+    if (!category || category.value < AbilityCategory::Utility || category.value > AbilityCategory::Debuff)
+      return {};
+    return {true, category.value};
+  }
+};
+
 struct AbilityTimers : Widget<il2cpp::Object> {
   using Class   = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Ships", "ActiveAbilityEffectsWidget">;
   using Effects = il2cpp::List<StatusEffect*>;
 
-  // These lists are the game's own choice of effects to display, including
-  // the results of its legacy and activated ability filters. Read only types.
+  AbilitySettings* Settings()
+  { return Field<"_shipAbilitiesSettings", AbilitySettings*>(); }
+
+  static bool VisitTypes(Effects* list, auto visit)
+  {
+    auto  root    = il2cpp::GcHandle::Strong(list);
+    auto* effects = root.Get<Effects>();
+    if (!effects || !IsManagedListOf<StatusEffect>(*effects))
+      return false;
+    const auto count = effects->TryCall<"get_Count", int32_t>();
+    if (!count || count.value < 0 || count.value > 128)
+      return false;
+    for (int32_t i = 0; i < count.value; ++i) {
+      const auto item = effects->TryCall<"get_Item", StatusEffect*>(i);
+      if (!item)
+        return false;
+      if (!item.value)
+        continue;
+      const auto type = item.value->TryCall<"get_EffectType", StatusEffectType>();
+      if (!type)
+        return false;
+      visit(type.value);
+    }
+    return true;
+  }
+
+  // This query works even when the action panel has no data context.
+  static bool VisitFleet(FleetPlayerData* fleet, auto visit)
+  {
+    Effects*   list  = nullptr;
+    const auto found = fleet->TryCall<"TryGetActiveStatusEffects", bool>(std::ref(list));
+    return found && (!found.value || VisitTypes(list, visit));
+  }
+
+  // The matched panel can supply native group and ordering information.
+  // Never transfer a panel's StatusEffect object into our display.
   bool VisitDisplayed(auto visit)
   {
     for (bool debuff : {false, true}) {
       auto* list =
           debuff ? Field<"_debuffEffectDataContexts", Effects*>() : Field<"_buffEffectDataContexts", Effects*>();
-      if (!list)
-        continue;
-      const auto count = list->TryCall<"get_Count", int32_t>();
-      if (!count || count.value < 0 || count.value > 128)
+      if (list && !VisitTypes(list, [&](StatusEffectType type) { visit(type, debuff); }))
         return false;
-      for (int32_t i = 0; i < count.value; ++i) {
-        auto* effect = list->Call<"get_Item", StatusEffect*>(i);
-        if (effect)
-          visit(effect->Call<"get_EffectType", StatusEffectType>(), debuff);
-      }
     }
     return true;
   }
@@ -345,20 +415,6 @@ struct AbilityTimers : Widget<il2cpp::Object> {
 struct Service : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Services", "BuffService">;
 };
-
-inline bool BuffListClass(const il2cpp::Object& object)
-{
-  return il2cpp::detail::Lookup<BuffList>(object, [](Il2CppClass* klass) {
-    if (!klass || il2cpp_class_is_valuetype(klass)
-        || std::strcmp(il2cpp_class_get_namespace(klass), "System.Collections.Generic")
-        || std::strcmp(il2cpp_class_get_name(klass), "List`1"))
-      return false;
-    auto* field = il2cpp::detail::ResolveField(klass, "_items", il2cpp::detail::SlotOf<il2cpp::ArrayObject*>(), false);
-    const auto* type    = field ? field->type : nullptr;
-    const auto* element = type && !type->byref && type->type == IL2CPP_TYPE_SZARRAY ? type->data.type : nullptr;
-    return element && !element->byref && il2cpp_class_from_type(element) == BuffData::Class::Raw();
-  });
-}
 
 struct Manager : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Buffs", "BuffsManager">;
@@ -391,7 +447,7 @@ struct Manager : unity::Behaviour {
   il2cpp::GcHandle ShipBuffs(FleetPlayerData* fleet)
   {
     const auto list = TryCall<"GetActiveAutoBuffs", settings_binding::ReferenceObject*(FleetPlayerData*)>(fleet);
-    if (!list || !list.value || !BuffListClass(*list.value))
+    if (!list || !list.value || !IsManagedListOf<BuffData>(*list.value))
       return {};
     return il2cpp::GcHandle::Strong(list.value);
   }
@@ -412,7 +468,7 @@ struct Manager : unity::Behaviour {
     // The native facade looks up an existing registry service and warms its
     // own cache. It never constructs services or requests server data.
     const auto value = TryCall<"GetAllActiveUserBuffs", settings_binding::ReferenceObject*>();
-    if (!value || !value.value || !BuffListClass(*value.value))
+    if (!value || !value.value || !IsManagedListOf<BuffData>(*value.value))
       return {};
     auto list_root = il2cpp::GcHandle::Strong(value.value);
     if (!list_root)

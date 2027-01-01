@@ -65,21 +65,29 @@ inline std::string Caption(size_t slot, bool hostile_font)
 inline std::string Countdown(int64_t seconds)
 { return std::format("{}:{:02}", seconds / 60, seconds % 60); }
 
-// Preserve the native widget's order and distinction between benefits and
-// penalties. The two hunt variants can briefly coexist. The Mirror clock has
-// its own display and must never be counted as a ship ability.
-template <typename Type, typename Read, typename Enumerate>
-void SelectAbilities(Type regular, Type temporary, Type mirror, Read read, Enumerate enumerate)
-{
-  // A panel can be collapsed, between bindings, or still waiting for metadata.
-  // The ship status itself is authoritative for both forms of Seek and Destroy.
-  if (!read(regular, false))
-    read(temporary, false);
-  enumerate([&](Type type, bool debuff) {
-    if (type != regular && type != temporary && type != mirror)
-      read(type, debuff);
-  });
-}
+// A matched panel supplies the native order and group. The fleet may supply
+// more types, including ones the client added since the mod was built.
+template <typename Type> struct AbilityTypes {
+  struct Entry {
+    Type                type;
+    std::optional<bool> debuff;
+  };
+  std::vector<Entry> entries;
+
+  void Add(Type type, Type mirror, std::optional<bool> debuff = {})
+  {
+    if (static_cast<int32_t>(type) <= 0 || type == mirror)
+      return;
+    for (auto& item : entries) {
+      if (item.type == type) {
+        if (!item.debuff)
+          item.debuff = debuff;
+        return;
+      }
+    }
+    entries.push_back({type, debuff});
+  }
+};
 
 constexpr int64_t AbilitySeconds(int64_t ticks)
 { return ticks > 0 ? 1 + (ticks - 1) / 10'000'000 : 0; }
