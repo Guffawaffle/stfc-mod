@@ -3607,6 +3607,110 @@ static void ClaimRecovery()
               && !review::Select(item, Price, scope, history, live, saved, checksum)
               && !review::PrepareRecovery(scope, history, live, rows, {{10, Restore}}, false, checksum, Once),
           "a variant cannot inherit an old rule, enter a group edit or remove the original");
+    {
+      auto                           first = rows;
+      std::map<int64_t, std::string> comparisons;
+      review::ResolveNotices(first, doc, comparisons, checksum);
+      auto initial = history;
+      initial.at(10).automatic.clear();
+      auto kept = review::Select(first.at(10), Forever, scope, initial, live, saved, checksum);
+      auto once = review::Select(first.at(10), Once, scope, initial, live, saved, checksum);
+      Check(kept && once && once->history.at(10).automatic.empty() && once->history.at(20).automatic.empty()
+                && kept->history.at(10).automatic == review::VersionApproval(10, 2, checksum)
+                && kept->history.at(20).automatic == review::VersionApproval(20, 2, checksum),
+            "only Always Keep Both creates separate x2 permissions for the two reviewed IDs");
+      auto disk             = DecodeHistory(scope, EncodeHistory(scope, kept->history, checksum), checksum);
+      auto back             = doc;
+      back["settled"]       = false;
+      back["tracked"]["20"] = tracked;
+      back["tracked"]["20"]["acknowledged"] = disk->at(20).acknowledged;
+      back["tracked"]["10"]["saved"]        = 0;
+      back["offers"]["20"]["absent"]        = true;
+      back["offers"]["10"].erase("absent");
+      back["offers"]["10"].erase("possible_id");
+      back["loaded"]  = Json{{"10", back["offers"]["10"]}};
+      back["matches"] = Json::array({Json{{"missing", 20}, {"candidates", Json::array({10})}}});
+      auto returned   = [&](Json snapshot) {
+        auto missing = review::Assess(snapshot, {}, {});
+        return review::Rotations(missing, snapshot, checksum);
+      };
+      const auto    rotations = returned(back);
+      const auto&   swap      = rotations.at(20);
+      const Choices pending{{20, 2}, {40, 1}};
+      auto          can = [&](const History& h, const Choices& p) {
+        return review::CanRotate(swap, scope, h, live, kept->saved, p, checksum);
+      };
+      Check(SameReplacement(swap, rotations) && can(*disk, pending) && !can(once->history, pending)
+                && !can(*disk, {{20, 1}, {40, 1}}) && !can(*disk, {{20, 2}})
+                && review::CanRotate(swap, scope, *disk, live, {{30, 3}, {40, 1}}, {{40, 1}}, checksum)
+                && !review::CanRotate(swap, scope, *disk, {}, {}, {}, checksum)
+                && !review::Select(swap, Forever, scope, *disk, live, kept->saved, checksum),
+            "rotate only with verified quantities, even if the game already dropped the outgoing ID");
+      auto plan = review::Select(swap, Automatic, scope, *disk, live, kept->saved, checksum);
+      Check(plan && plan->saved == saved && plan->live == Choices{{10, 2}, {30, 3}}
+                && plan->history.at(10).automatic == disk->at(10).automatic
+                && plan->history.at(20).automatic == disk->at(20).automatic
+                && review::Supplement(live, kept->saved, *plan, 20, 10, 2, true) == Choices{{10, 2}, {40, 1}},
+            "claiming switches the native entry back without losing either rule or unrelated pending entries");
+      auto forward                             = doc;
+      forward["tracked"]["10"]["acknowledged"] = plan->history.at(10).acknowledged;
+      forward["tracked"]["20"]                 = tracked;
+      forward["tracked"]["20"]["saved"]        = 0;
+      forward["matches"] = Json::array({Json{{"missing", 10}, {"candidates", Json::array({20})}}});
+      auto again         = returned(forward);
+      Check(again.contains(10)
+                && review::CanRotate(again.at(10), scope, plan->history, live, saved, {{10, 2}, {40, 1}}, checksum),
+            "the next reversal works from the new comparison receipt");
+      for (auto id : {10, 20}) {
+        auto bad = *disk;
+        bad.at(id).automatic.clear();
+        Check(!can(bad, pending), "a receipt alone cannot grant Always Keep for either version");
+        bad                = *disk;
+        bad.at(id).removed = true;
+        Check(!can(bad, pending), "explicit removal wins even with an intact receipt");
+        bad                         = *disk;
+        bad.at(id).confirmed_client = "B";
+        Check(!can(bad, pending), "both approvals must be current on this client");
+      }
+      auto rejectReturn = [&](auto mutate) {
+        auto changed = back;
+        mutate(changed);
+        Check(returned(changed).empty(), "stale or ambiguous pairs cannot displace a pending ID");
+      };
+      auto otherTab                        = back;
+      otherTab["loaded"]["21"]             = otherTab["loaded"]["10"];
+      otherTab["loaded"]["21"]["category"] = "Other";
+      otherTab["matches"][0]["candidates"].push_back(21);
+      Check(SameReplacement(swap, returned(otherTab)), "another tab's namesake is not a competing version");
+      auto pendingTerms        = back;
+      pendingTerms["at_ms"]    = 1;
+      pendingTerms["progress"] = Json::object();
+      pendingTerms["offers"].erase("20");
+      auto loading                            = pendingTerms;
+      loading["offers"]["10"]["availability"] = "Loading";
+      auto            baseline                = doc;
+      trace::Findings findings;
+      trace::Compare(loading, baseline, findings);
+      auto loadingRows = review::Assess(loading, baseline, {});
+      Check(review::Rotations(loadingRows, loading, checksum).empty(), "no return while the tile is loading");
+      trace::Compare(pendingTerms, loading, findings);
+      auto loadedRows = review::Assess(pendingTerms, loading, {});
+      Check(SameReplacement(swap, review::Rotations(loadedRows, pendingTerms, checksum)),
+            "a temporary loading tile cannot prevent a verified return");
+      auto badQuote                                      = swap;
+      badQuote.terms["prices"][0]["cost"][0]["id"]       = "";
+      badQuote.prior_terms["prices"][0]["cost"][0]["id"] = "";
+      auto noGrant                                       = *disk;
+      noGrant.at(10).automatic.clear();
+      Check(!review::CanRotate(badQuote, scope, noGrant, live, kept->saved, pending, checksum),
+            "an unreadable price cannot match a missing grant");
+      rejectReturn([](Json& d) { d["loaded"]["21"] = d["loaded"]["10"]; });
+      rejectReturn([](Json& d) { d["tracked"]["20"].erase("acknowledged"); });
+      rejectReturn([](Json& d) { d["offers"]["10"]["bulk_eligible"] = false; });
+      rejectReturn([](Json& d) { d["tracked"]["10"]["live"] = d["tracked"]["10"]["saved"] = 2; });
+      rejectReturn([](Json& d) { d["offers"]["20"]["details"]["rewards"]["static"][0]["quantity"] = 1; });
+      rejectReturn([](Json& d) { d["offers"]["10"]["details"]["prices"][0]["cost"][0]["amount64"] = 2500; });
+    }
     for (auto pick : {Forever, Once}) {
       auto plan = review::Select(item, pick, scope, history, live, saved, checksum);
       auto disk = plan ? DecodeHistory(scope, EncodeHistory(scope, plan->history, checksum), checksum) : std::nullopt;

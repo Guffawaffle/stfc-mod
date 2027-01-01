@@ -294,7 +294,7 @@ private:
         || !line(delta.cost, 44) || !line(delta.reward, 69))
       return false;
     if (item.variant && report_.can_choose)
-      return Add(rect, Action::Forever, fmt::format("Always Keep ×{}", item.quantity), 12, 98, 246, true, item.id)
+      return Add(rect, Action::Forever, fmt::format("Always Keep Both ×{}", item.quantity), 12, 98, 246, true, item.id)
              && Add(rect, Action::Once, fmt::format("Add Once ×{}", item.quantity), 266, 98, 248, true, item.id)
              && Add(rect, Action::Later, "Later", 522, 98, 120, true, item.id);
     const bool enabled = review::CanRespond(item, report_.can_review);

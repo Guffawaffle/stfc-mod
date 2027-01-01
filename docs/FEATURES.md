@@ -120,8 +120,9 @@ You still choose when to claim.
 - **Always Keep** adds the selection back and keeps that quantity on future visits, even if the price changes.
   If the bulk list is empty, still loading, or the match is uncertain, you may need to review it yourself.
 - When two versions differ by one fixed reward at the same price, open **Rewards changed** to compare them.
-  **Always Keep ×2** selects the current version and remembers that quantity for this version only.
-  **Add Once ×2** selects it without a new rule. Both keep the previous version’s quantity and rule on this PC.
+  **Always Keep Both ×2** remembers both versions at ×2. If the store switches back, Claim Guard can
+  restore the returning version. Existing price limits still apply. A third version needs its own review.
+  **Add Once ×2** selects the current version without changing the previous version’s rule.
   **Later** leaves the selection alone. These actions never claim the offer or spend currency.
 - Some upgrades keep the same offer name. When Claim Guard can match one replacement with a higher
   price and better rewards, it shows the old and new costs for your saved quantity.

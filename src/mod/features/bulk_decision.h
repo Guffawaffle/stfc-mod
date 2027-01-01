@@ -326,7 +326,7 @@ inline bool CanChoose(const Item& item, const Scope& scope, const History& histo
   if (item.variant)
     return from != to && !item.replacement && !item.level && !item.upgrade && !item.renamed_exchange && !item.off
            && !item.selected && !item.missing && item.confirmed_client == scope.client && old.Remembered(scope.client)
-           && !old.review_required && !history.contains(to)
+           && !old.review_required && (item.return_receipt.empty() ? !history.contains(to) : history.contains(to))
            && VariantReward(item.prior_terms, item.terms, q).has_value();
   // Recheck the old and new terms even for an unconditional Keep.
   if (item.renamed_exchange
@@ -357,6 +357,41 @@ inline bool CanChoose(const Item& item, const Scope& scope, const History& histo
              || (old.present && !old.Remembered(scope.client)))
     return false;
   return true;
+}
+
+// An earlier comparison identifies the pair, never consent. Require a
+// separate current Keep for each ID. Add Once also records a comparison.
+inline bool RotationApproved(const Item& item, const Scope& scope, const History& history, auto checksum)
+{
+  if (!item.variant || !ValidNotice(item.return_receipt) || !ValidNotice(item.signature) || !history.contains(item.id)
+      || !history.contains(Tile(item)))
+    return false;
+  const auto  from = item.id, to = Tile(item);
+  const auto& old  = history.at(from);
+  const auto& next = history.at(to);
+  const auto  q    = item.quantity;
+  if (!KeepRule(old.automatic) || !KeepRule(next.automatic) || !next.Remembered(scope.client) || next.review_required
+      || next.last != q || next.confirmed != q || next.label != item.label)
+    return false;
+  const bool priorVersion = old.automatic == VersionApproval(from, q, checksum);
+  const bool nextVersion  = next.automatic == VersionApproval(to, q, checksum);
+  if (!(priorVersion && old.acknowledged == item.return_receipt)
+      && !(nextVersion && next.acknowledged == item.signature))
+    return false;
+  return (priorVersion || old.automatic == "always" || old.automatic == PriceApproval(item.prior_terms, q, checksum))
+         && (nextVersion || next.automatic == "always" || next.automatic == PriceApproval(item.terms, q, checksum));
+}
+
+inline bool CanRotate(const Item& item, const Scope& scope, const History& history, const Choices& live,
+                      const Choices& saved, const Choices& pending, auto checksum)
+{
+  if (live.empty() || item.return_receipt.empty() || !CanChoose(item, scope, history, live, saved)
+      || !RotationApproved(item, scope, history, checksum))
+    return false;
+  const auto access = SelectionAccess(live, saved, pending);
+  return access == Access::Complete
+         || (access == Access::Individual && (!pending.contains(item.id) || pending.at(item.id) == item.quantity)
+             && !pending.contains(Tile(item)) && KnownPending(pending, saved, history, scope.client));
 }
 
 // The worker may have filled in a label or a backup-only record that has
@@ -408,8 +443,14 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
 {
   const auto from = item.id, to = Tile(item);
   const auto q = item.quantity;
-  if ((item.variant && pick != Pick::Once && pick != Pick::Forever) || !CanChoose(item, scope, history, live, saved)
-      || (pick == Pick::Automatic && !Approved(history.at(from), item, scope, checksum)))
+  if (!CanChoose(item, scope, history, live, saved))
+    return {};
+  const bool rotate = !item.return_receipt.empty();
+  if (rotate) {
+    if (pick != Pick::Automatic || live.empty() || !RotationApproved(item, scope, history, checksum))
+      return {};
+  } else if ((item.variant && pick != Pick::Once && pick != Pick::Forever)
+             || (pick == Pick::Automatic && !Approved(history.at(from), item, scope, checksum)))
     return {};
   Edit plan{live, saved, history};
   RecordChoice(plan.history, scope, item, pick);
@@ -423,13 +464,19 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
     if (pick != Pick::Once) {
       auto& row = plan.history.at(to);
       const auto& prior = history.at(from).automatic;
-      if (pick == Pick::Automatic && KeepRule(prior))
+      if (rotate)
+        row.automatic = history.at(to).automatic;
+      else if (pick == Pick::Automatic && KeepRule(prior))
         row.automatic = prior;
       else if (pick == Pick::Price)
         row.automatic = PriceApproval(item.terms, q, checksum);
-      else if (pick == Pick::Forever)
+      else if (pick == Pick::Forever) {
         row.automatic = ForeverRule(item, history.at(from), checksum);
-      else
+        // The player chose both versions at this quantity. Keep any
+        // existing restriction on the original, including At This Price.
+        if (item.variant && prior.empty())
+          plan.history.at(from).automatic = VersionApproval(from, q, checksum);
+      } else
         row.automatic = Approval(item.terms, q, checksum);
       if (!ValidApproval(row.automatic))
         return {};

@@ -2164,16 +2164,21 @@ namespace
   bool ApplyChoice(State state, review::Item item, review::Pick pick, const History& history,
                    std::string* feedback = nullptr, const CaptureJob* checked = nullptr)
   {
+    const bool rotate = !item.return_receipt.empty();
     if (item.CrossOffer()
         && (!checked || checked->revision != ribbon.refresh.revision || checked->state != state
-            || !SameReplacement(item, checked->result->review_items)))
+            || !SameReplacement(item, rotate ? checked->result->rotations : checked->result->review_items)))
       return false;
     const auto to        = review::Tile(item);
     const auto path      = HistoryPath(state.scope);
     bool       automatic = pick == review::Pick::Automatic;
     if (!state.CanDecide(history) || !observing_edits || ModSessionSuspended() || store_prompt::Active()
         || !state.context->Ready() || !unity::ActiveAndEnabled(Header()) || CurrentContext(Header()) != state.context
-        || (automatic && (!state.Complete() || state.live.empty() || !BatchAllowed(state, history))))
+        || (automatic && (state.live.empty() || !BatchAllowed(state, history) || (!rotate && !state.Complete()))))
+      return false;
+    if (rotate
+        && (!automatic
+            || !review::CanRotate(item, state.scope, history, state.live, state.persisted, state.pending, Checksum)))
       return false;
     if ((state.pending.contains(item.id) && state.pending.at(item.id) != item.quantity)
         || (to != item.id && state.pending.contains(to)))
@@ -2194,7 +2199,7 @@ namespace
     bool add    = pick != review::Pick::Leave;
     bool                   change = plan->saved != state.persisted || state.pending.contains(item.id);
     std::optional<History> guard;
-    const char*            action = ChoiceName(pick);
+    const char*            action = rotate ? "Returning version" : ChoiceName(pick);
     if (change) {
       if (!Context::Class::Method<void()>("ClearBundleSelectionChanges")
           || !Context::Class::Method<void(Bundle*, uint32_t)>("SetBundleQuantityForBulkSelection")
@@ -2324,30 +2329,44 @@ namespace
   {
     auto        sample = work.sample; // Native saves may rebind the header and retire the original capture.
     const auto& data   = *sample;
-    if (!work.state.Complete() || work.state.live.empty() || !data.complete || !data.previous || !observing_edits
+    if (work.state.live.empty() || !data.complete || !data.previous || !work.state.CanDecide(*data.previous)
         || ModSessionSuspended() || !BatchAllowed(work.state, *data.previous))
       return false;
-    // An unchanged ID with its own Keep rule can share one verified native save.
-    // Never mix substitutions or an unsettled store into that batch.
+    // Resolve one approved pair at a time. Each successful save invalidates
+    // the capture, so the next pair must pass a fresh comparison and readback.
     review::Draft       batch;
     const review::Item* first = nullptr;
-    for (const auto& [id, item] : work.result->review_items) {
-      auto old = data.previous->find(id);
-      if (old == data.previous->end() || !review::Approved(old->second, item, work.state.scope, Checksum))
-        continue;
-      if (!first)
+    for (const auto& [id, item] : work.result->rotations) {
+      if (review::OfferFor(work.result->rotations, id, review::Tile(item))
+          && review::CanRotate(item, work.state.scope, *data.previous, work.state.live, work.state.persisted,
+                               work.state.pending, Checksum)) {
         first = &item;
-      if (work.state.Complete() && review::Original(item) && review::KeepRule(old->second.automatic))
-        batch.emplace(id, review::Decision::Restore);
+        break;
+      }
+    }
+    // Ordinary automatic recovery still requires a fully settled store.
+    if (!first && work.state.Complete()) {
+      for (const auto& [id, item] : work.result->review_items) {
+        auto old = data.previous->find(id);
+        if (old == data.previous->end() || !review::Approved(old->second, item, work.state.scope, Checksum))
+          continue;
+        if (!first)
+          first = &item;
+        if (review::Original(item) && review::KeepRule(old->second.automatic))
+          batch.emplace(id, review::Decision::Restore);
+      }
     }
     if (!first)
       return false;
     auto* owner = ribbon.canvas.Get<CanvasController>();
     auto  top   = ScreenManager::TryGetTopCanvas(0, true);
-    // A cached comparison can outlive an overlay. Retry on open only if no write was attempted.
+    // A claim popup can outlive the catalog refresh. For a verified rotation
+    // schedule a bounded fresh read. Never retry an attempted write.
     if (store_prompt::Active() || !unity::Alive(owner) || !owner->Visible() || !top || top.value != owner
         || ShortcutOverlayOpen(true)) {
       work.deferred_keep = true;
+      if (!first->return_receipt.empty() && !ribbon.shown && !ribbon.first_capture && ribbon.capture_retries < 3)
+        ribbon.first_capture = Retry::Clock::now() + std::chrono::seconds(++ribbon.capture_retries);
       return false;
     }
     // A shortcut polled before this write belongs to the old selection.
@@ -2359,8 +2378,10 @@ namespace
         ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
         return true;
       }
-    } else if (ApplyChoice(work.state, *first, review::Pick::Automatic, *data.previous, nullptr, &work))
+    } else if (ApplyChoice(work.state, *first, review::Pick::Automatic, *data.previous, nullptr, &work)) {
+      ribbon.capture_retries = 0;
       return true;
+    }
     spdlog::warn("[BulkSelections] Automatic keep deferred for individual review");
     return false;
   }

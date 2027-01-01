@@ -63,7 +63,8 @@ struct Item {
   bool                       namesake{};
   std::optional<Label>       renamed_exchange;
   bool                       pending_check{}; // Saved locally, still waiting for the store to verify availability.
-  bool                       variant{};       // Separate choice for this offer, never permission to transfer a rule.
+  bool                       variant{};       // Alternating versions keep separate records and rules.
+  std::string                return_receipt;  // Exact prior comparison, only on an automatic return.
   bool                       CrossOffer() const
   { return replacement || variant; }
   bool                       ListOnly() const
@@ -801,6 +802,23 @@ inline bool SameConditionTypes(const Json& before, const Json& now)
   });
 }
 
+// Namesake lists span the store. Only the exact tab can identify a unique candidate.
+inline std::string SameTabCandidate(const Json& doc, const Json& match, const Json& old)
+{
+  std::string target;
+  for (const auto& candidate : match.at("candidates")) {
+    auto  k   = std::to_string(candidate.get<int64_t>());
+    auto* row = Entry(doc, "loaded", k);
+    if (!row || row->value("name", "") != old.value("name", "")
+        || row->value("category", "") != old.value("category", ""))
+      continue;
+    if (!target.empty())
+      return {};
+    target = std::move(k);
+  }
+  return target;
+}
+
 // A removed ID can still have a counterpart on the same tab. Explain the
 // current listing without making it a recovery target or changing history.
 inline AwayNotes ExplainAway(const Json& doc, Choices* alternate_selected = nullptr)
@@ -819,19 +837,7 @@ inline AwayNotes ExplainAway(const Json& doc, Choices* alternate_selected = null
         || old->value("type", "") != "virtual" || old->value("name", "").empty() || old->value("category", "").empty()
         || !match.contains("candidates"))
       continue;
-    std::string target;
-    for (const auto& candidate : match.at("candidates")) {
-      auto  k   = std::to_string(candidate.get<int64_t>());
-      auto* row = Entry(doc, "loaded", k);
-      if (!row || row->value("name", "") != old->value("name", "")
-          || row->value("category", "") != old->value("category", ""))
-        continue;
-      if (!target.empty()) {
-        target.clear();
-        break;
-      }
-      target = std::move(k);
-    }
+    auto  target = SameTabCandidate(doc, match, *old);
     auto* next = Entry(doc, "offers", target);
     if (!next || !CompleteTerms(*next) || next->value("absent", false)
         || next->value("name", "") != old->value("name", "")
@@ -1187,7 +1193,7 @@ inline bool UniqueCandidate(const Json& doc, const Json& tracked, const Json& ca
   const auto* live   = Entry(doc, "loaded", target);
   const auto  client = doc.value("client", "");
   if (!live || tracked.value("confirmed", 0u) != item.quantity || tracked.value("name", "") != item.label.name
-      || tracked.value("category", "") != item.label.category || doc.at("tracked").contains(target) || client.empty()
+      || tracked.value("category", "") != item.label.category || client.empty()
       || candidate.value("client", "") != client || candidate.value("type", "") != "virtual"
       || live->value("bulk_eligible", Json(nullptr)) != true || live->value("name", "") != item.label.name
       || live->value("category", "") != item.label.category)
@@ -1222,9 +1228,12 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
       const auto approved = t.value("confirmed", 0u);
       const bool revised = approved && approved == live && live == saved && priorRow && priorRow->value("confirmed", 0u)
                            && approved != priorRow->value("confirmed", 0u);
+      // A loading sample has no current terms. Compare its last verified
+      // baseline on the next complete read without recording a false change.
       if (!revised
           && ((priorRow && priorRow->value("review_individually", false))
-              || (current && ChangedOffer(prior, key, *current, q, doc.value("store", "") == Refinery))))
+              || (current && !current->contains("last_verified")
+                  && ChangedOffer(prior, key, *current, q, doc.value("store", "") == Refinery))))
         t["review_individually"] = true;
     }
     if (off && (saved || live))
@@ -1290,7 +1299,7 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
           && CompleteTerms(*row) && candidate->value("availability", "") != "Quantity unavailable"
           && !notice.label.category.empty() && !notice.label.name.empty()) {
         notice.replacement = CompatibleTerms(past, now, q);
-        if (!notice.replacement && UniqueCandidate(doc, t, *candidate, altKey, notice)) {
+        if (!notice.replacement && !other && UniqueCandidate(doc, t, *candidate, altKey, notice)) {
           notice.upgrade = CompareUpgrade(past, now, q);
           if (notice.upgrade) {
             notice.replacement      = true;
@@ -1406,5 +1415,54 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     if (i.CrossOffer() && targets[Tile(i)] != 1)
       i.variant = i.replacement = false;
   return results;
+}
+
+// A known version has its own missing row. Keep that row for manual review if
+// we cannot prove the reverse of the player's exact two-offer comparison.
+inline Items Rotations(const Items& items, const Json& doc, auto checksum)
+{
+  Items rotations;
+  if (items.empty() || !doc.value("complete", false) || !doc.contains("matches"))
+    return rotations;
+  for (const auto& match : doc.at("matches")) {
+    const auto  from = match.value("missing", int64_t{});
+    const auto  key  = std::to_string(from);
+    const auto* past = Entry(doc, "offers", key);
+    if (from <= 0 || !past || !match.contains("candidates"))
+      continue;
+    const auto target = SameTabCandidate(doc, match, *past);
+    int64_t    to{};
+    if (!Number(target, to))
+      continue;
+    const auto* row = OfferFor(items, to, to);
+    if (!row || !Original(*row) || row->confirmed_client.empty() || row->changed_offer || !row->warning.empty())
+      continue;
+    const auto* now = Entry(doc, "offers", target);
+    const auto* old = Entry(doc, "tracked", key);
+    if (!old || old->value("removed", false) || old->value("live", 0u) || !now || !past->value("absent", false)
+        || Entry(doc, "loaded", key) || past->value("client", "") != row->confirmed_client
+        || past->value("type", "") != "virtual" || past->value("bulk_eligible", Json(nullptr)) != true
+        || past->value("name", "") != row->label.name || past->value("category", "") != row->label.category
+        || !past->contains("standing") || past->at("standing") != now->value("standing", Json(nullptr))
+        || !CompleteTerms(*past) || !CompleteTerms(*now) || !UniqueCandidate(doc, *old, *now, target, *row))
+      continue;
+    const auto& previous = past->at("details");
+    if (!VariantReward(previous, row->terms, row->quantity))
+      continue;
+    Item swap{from, row->label, row->quantity};
+    swap.possible_offer   = to;
+    swap.variant          = true;
+    swap.confirmed_client = row->confirmed_client;
+    swap.prior_terms      = previous;
+    swap.terms            = row->terms;
+    swap.return_receipt   = checksum(NoticeVersion(doc, target, key, row->quantity, row->terms, previous));
+    swap.signature        = checksum(NoticeVersion(doc, key, target, row->quantity, previous, row->terms));
+    const auto& current   = doc.at("tracked").at(target);
+    if (ValidNotice(swap.signature) && ValidNotice(swap.return_receipt)
+        && (old->value("acknowledged", "") == swap.return_receipt
+            || current.value("acknowledged", "") == swap.signature))
+      rotations.emplace(from, std::move(swap));
+  }
+  return rotations;
 }
 } // namespace bulk_copy::review

@@ -179,7 +179,9 @@ inline bool SameReplacement(const review::Item& expected, const review::Items& r
   return expected.CrossOffer() && item && expected.variant == item->variant && expected.replacement == item->replacement
          && item->Individual() && expected.quantity == item->quantity && expected.label == item->label
          && expected.Target() == item->Target() && expected.terms == item->terms
-         && expected.prior_terms == item->prior_terms && expected.confirmed_client == item->confirmed_client;
+         && expected.prior_terms == item->prior_terms && expected.confirmed_client == item->confirmed_client
+         && expected.return_receipt == item->return_receipt
+         && (expected.return_receipt.empty() || expected.signature == item->signature);
 }
 
 // Category keys match the existing history format, including when the bundle
