@@ -60,9 +60,41 @@ inline std::string ImportImpact(const mirror::Preview& preview)
 
 // Saving a selection can reset the same flag used at startup. Keep the
 // technical reason in the log and let the open review retry in either case.
-inline constexpr char kSavedSelectionWait[] = "Waiting for the saved selection load flag.";
+// An exact three-way match permits exporting or comparing a file even
+// when unresolved IDs prevent a whole-list write.
+inline bool MatchesBackup(const Scope& scope, const History& history, const Choices& live, const Choices& persisted)
+{
+  return scope.Valid() && !live.empty() && live == persisted
+         && SavedList(history, live, scope.client) == ListState::Saved;
+}
 
-// A purchase can leave the native load flag down until the next tab change.
+// A save can leave absent IDs in the game's pending dictionary, even after
+// Confirm drops them from preferences. Only the active list can be exported.
+// This check never authorizes a write or treats a pending ID as removed.
+inline bool MatchesActiveBackup(const Scope& scope, const History& history, const Choices& live,
+                                const Choices& persisted, const Ids& unlisted, bool verified_pending)
+{
+  if (unlisted.empty())
+    return MatchesBackup(scope, history, live, persisted);
+  if (!scope.Valid() || live.empty() || (live != persisted && !verified_pending))
+    return false;
+  const auto memory = CountMemory(history, live, scope.client);
+  if (!memory.OnlyAbsent(unlisted.size()) || memory.total != live.size() + unlisted.size())
+    return false;
+  for (auto id : unlisted) {
+    auto row = history.find(id);
+    if (live.contains(id) || row == history.end() || !row->second.Remembered(scope.client))
+      return false;
+  }
+  for (const auto& [id, q] : live)
+    if (!persisted.contains(id) || persisted.at(id) != q)
+      return false;
+  for (const auto& [id, q] : persisted)
+    if (!live.contains(id) && (!unlisted.contains(id) || history.at(id).confirmed != q))
+      return false;
+  return true;
+}
+
 // Report only what we could read. Equal counts alone never prove a match.
 struct SelectionPreview {
   std::string title, detail;
@@ -70,19 +102,12 @@ struct SelectionPreview {
 inline SelectionPreview DescribeReload(const Choices& live, const Choices& persisted, size_t saved)
 {
   if (live.empty() || live != persisted)
-    return {"Checking selections…", "Switch store tabs to finish checking."};
+    return {"Checking selections…", "Waiting for the game to finish updating your list."};
   return {fmt::format("{} selected in game", live.size()),
-          fmt::format("{} saved on this PC. Switch store tabs for backup options.", saved)};
+          fmt::format("{} saved on this PC. Checking for changes…", saved)};
 }
 
-inline std::string    ReviewWait(std::string_view reason)
-{
-  if (reason == kSavedSelectionWait)
-    return "Reloading selections… Buttons return automatically.";
-  return std::string(reason);
-}
-
-// Back off while the player is editing or the store is reloading.
+// Only an open view can back off and retry an unfinished native operation.
 struct Retry {
   using Clock = std::chrono::steady_clock;
   Clock::time_point         next{};
@@ -90,29 +115,12 @@ struct Retry {
   std::string               reason;
   bool                      Due(Clock::time_point now) const
   { return !reason.empty() && now >= next; }
-  void Resolved()
+  // A View return can refresh the existing header without another load
+  // or resolution. Collapse the burst into one read after native callbacks.
+  void Refreshed(Clock::time_point now)
   {
-    if (reason == kSavedSelectionWait)
-      next = Clock::time_point::min();
-  }
-  void CloseInto(Retry& closed)
-  {
-    if (reason == kSavedSelectionWait)
-      closed = std::move(*this);
-    *this = {};
-  }
-  // A closed review checks only the native flag, then requests one new
-  // comparison. Never recapture the catalog just because time elapsed.
-  bool Reloaded(Clock::time_point now, auto loaded)
-  {
-    if (!Due(now))
-      return false;
-    if (!loaded()) {
-      Schedule(now, kSavedSelectionWait);
-      return false;
-    }
-    *this = {};
-    return true;
+    if (!reason.empty())
+      next = std::min(next, now + std::chrono::milliseconds(100));
   }
   bool Schedule(Clock::time_point now, std::string why)
   {
@@ -130,12 +138,61 @@ struct Retry {
   }
 };
 
+// A header redraw can change the tab and the selection on the same tick.
+// Only a checked read can consume the request. A newer catalog also makes
+// the previous decisions stale, even when the quantities are identical.
+struct StoreRefresh {
+  using Clock = Retry::Clock;
+  std::optional<Clock::time_point> next;
+  uint64_t                         revision{}, displayed{};
+
+  void Request(Clock::time_point now)
+  {
+    if (!next)
+      next = now + std::chrono::milliseconds(100);
+  }
+  bool Due(Clock::time_point now, bool capturing) const
+  { return !capturing && next && now >= *next; }
+  bool NeedAssessment(bool reason_changed, bool same_selection) const
+  { return reason_changed || !same_selection || !Current(); }
+  bool Current() const
+  { return revision == displayed; }
+  void Presented()
+  { displayed = revision; }
+};
+
+// A native file dialog can complete after a new comparison has taken its
+// place. Preserve the original account, binding and exact selection maps.
+template <class State> struct TransferOrigin {
+  State    initial;
+  uint64_t revision;
+  bool     backup_only;
+  bool     Matches(const State& current, uint64_t now, bool read_only) const
+  { return revision == now && backup_only == read_only && initial == current; }
+};
+
+// Approval is specific to both sides of a substitution. A second candidate
+// can invalidate the pairing while the original target itself is unchanged.
+inline bool SameReplacement(const review::Item& expected, const review::Items& reassessed)
+{
+  const auto* item = review::OfferFor(reassessed, expected.id, review::Tile(expected));
+  return expected.CrossOffer() && item && expected.variant == item->variant && expected.replacement == item->replacement
+         && item->Individual() && expected.quantity == item->quantity && expected.label == item->label
+         && expected.Target() == item->Target() && expected.terms == item->terms
+         && expected.prior_terms == item->prior_terms && expected.confirmed_client == item->confirmed_client
+         && expected.return_receipt == item->return_receipt
+         && (expected.return_receipt.empty() || expected.signature == item->signature);
+}
+
 // Category keys match the existing history format, including when the bundle
 // itself is no longer loaded. The friendly title is never an identity.
 struct StoreTab {
   std::string category, title;
   bool        operator==(const StoreTab&) const = default;
 };
+
+// Only the text of unambiguous sidebar rows survives a redraw.
+using TabTitles = std::map<std::string, std::string>;
 
 inline std::string CategoryKey(std::string category, int64_t faction)
 {
@@ -149,6 +206,8 @@ inline std::string CategoryKey(std::string category, int64_t faction)
 
 inline std::string CategoryTitle(std::string category)
 {
+  if (category == "refining emperors vault")
+    return "GS-31";
   if (category == "refining season 1")
     return "Outbreak";
   if (category == "refining nx01 resources")

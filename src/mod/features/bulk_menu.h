@@ -31,7 +31,7 @@ struct Report {
   bool                           can_copy{};
   review::Items                  review_items;
   bool                           only_absent{};
-  Ids                            absent;
+  Ids                             absent, unlisted;
   Choices                        parked;
   std::string                    undo;
   bool                           can_review{};
@@ -45,6 +45,11 @@ struct Report {
   ListState                      list{ListState::Empty};
   std::optional<Snapshot>        snapshot;
   std::optional<SelectionPreview> preview;
+  bool                            backup_only{};
+  review::AwayNotes               away_notes;
+  review::Items                   pending_items;
+  bool                            WithoutUndo(const review::Item& item) const
+  { return can_choose && !batch_history && item.Individual(); }
 };
 
 enum class Action {
@@ -84,8 +89,8 @@ enum class Action {
   TabChanged
 };
 
-// Use the tracker's panel and typography. Bound the number of Unity objects
-// even if a player has years of old IDs. Row labels are never interactive.
+// The toolbar list and the card popup share decision controls and the
+// same input owner. Only the toolbar has pages, groups and backup tools.
 class Menu : public DropdownMenu
 {
   struct Control {
@@ -97,15 +102,17 @@ class Menu : public DropdownMenu
   Report                                report_;
   il2cpp::GcHandle                      body_;
   StoreTab                              tab_;
+  TabTitles                             titles_;
   size_t                                review_page_{};
   bool                                  backup_{}, details_{};
   // Zero is the verified group. Real offer IDs are strictly positive.
   std::optional<int64_t>                options_, removing_;
   Action                                retry_{Action::Refresh};
   int64_t                               retry_id_{};
-  enum class Status { Checking, Quiet, Verified, Failed };
+  enum class Status { Checking, Quiet, Failed };
   Status                                status_{Status::Checking};
-  review::Items                         deferred_, hidden_;
+  review::Items                           deferred_;
+  std::optional<store_input::OfferBounds> anchor_;
   std::optional<mirror::Preview>        mirror_;
   mirror::Preview::Filter               filter_{};
   bool                                  home_{}, busy_{};
@@ -118,7 +125,7 @@ class Menu : public DropdownMenu
   store_input::ClaimLayout              layout_{};
   il2cpp::GcHandle                      host_;
   std::chrono::steady_clock::time_point measure_{};
-  il2cpp::GcHandle                      caption_, verified_mark_;
+  il2cpp::GcHandle                      caption_;
   float                                 button_width_{};
   std::chrono::steady_clock::time_point expires_{};
   using Layout                 = store_input::ClaimLayout;
@@ -166,8 +173,8 @@ class Menu : public DropdownMenu
     left += (width - w) / 2;
     auto* root = panel_.Get<unity::GameObject>();
     if (!panel_) {
-      auto* panel =
-          Part(host, panel_, "CommunityMod_BulkClaims", left, layout_.top, w, height, {.045f, .105f, .14f, 1});
+      auto* panel  = Part(host, panel_, anchor_ ? "CommunityMod_OfferDecision" : "CommunityMod_BulkClaims", left,
+                          layout_.top, w, height, {.045f, .105f, .14f, 1});
       root         = panel_.Get<unity::GameObject>();
       auto* layout = panel ? root->AddComponent<unity::LayoutElement>() : nullptr;
       if (!layout || !layout->ExcludeFromLayout())
@@ -176,7 +183,14 @@ class Menu : public DropdownMenu
     auto* panel = unity::Alive(root) ? root->GetComponent<unity::RectTransform>() : nullptr;
     if (!panel)
       return nullptr;
-    panel->Place({.5f, 1}, {.5f, 1}, {0, 1}, {w, height}, {left, -layout_.top});
+    if (anchor_) {
+      const auto bounds = host->rect();
+      auto       pos    = anchor_->Place(bounds.width, bounds.height, w, height);
+      if (!pos)
+        return nullptr;
+      panel->Place({0, 1}, {0, 1}, {0, 1}, {w, height}, {pos->x, -pos->y});
+    } else
+      panel->Place({.5f, 1}, {.5f, 1}, {0, 1}, {w, height}, {left, -layout_.top});
     Destroy(body_);
     auto* body = unity::CreateUiObject("Results", panel, body_);
     if (body)
@@ -203,7 +217,6 @@ class Menu : public DropdownMenu
   {
     single_ = false;
     deferred_.clear();
-    hidden_.clear();
     boxes_.clear();
     remember_.clear();
     review_error_.clear();
@@ -251,8 +264,16 @@ private:
     if (name.empty())
       return fmt::format("Offer {}", item.id);
     if (item.namesake)
-      return fmt::format("#{} · {} · {}", item.id, Category(item.Target().category), name);
+      return fmt::format("#{} · {}", item.id, name);
     return name;
+  }
+
+  bool OfferHeading(unity::RectTransform* rect, const review::Item& item, std::string_view name, float w, float inset)
+  {
+    const auto  title = Category(review::TabKey(item.Target()));
+    const float space = title.size() <= 10 ? 108.f : 178.f;
+    return Text(rect, name, inset, 1, w - inset - space - 20, 28, 19, Align::Left)
+           && Text(rect, title, w - space - 12, 1, space, 28, 17, Align::Right, kDialogTextColor);
   }
 
   bool ComparisonRow(unity::RectTransform* rect, const review::Item& item)
@@ -265,11 +286,17 @@ private:
              && Text(rect, value.previous, 380, y, 124, 28, 20, Align::Center)
              && Text(rect, value.current, 514, y, 128, 28, 20, Align::Center, value.worse ? kDialogWarningColor : edge);
     };
-    if (!Text(rect, fmt::format("{}  ·  ×{}", ReviewName(item), item.quantity), 12, 2, 364, 30, 20, Align::Left)
-        || !Text(rect, delta.alternate ? "Alternate" : "Previous", 380, 2, 124, 30, 17, Align::Center, kDialogTextColor)
-        || !Text(rect, possible ? "Possible match" : "Current", 514, 2, 128, 30, 17, Align::Center, edge)
-        || !line(delta.cost, 34) || !line(delta.reward, 64))
+    if (!OfferHeading(rect, item, fmt::format("{} ×{}", ReviewName(item), item.quantity), width - 20, 12)
+        || !Text(rect, delta.alternate ? "Alternate" : "Previous", 380, 25, 124, 21, 16, Align::Center,
+                 kDialogTextColor)
+        || !Text(rect, possible && !item.variant ? "Possible match" : "Current", 514, 25, 128, 21, 16, Align::Center,
+                 edge)
+        || !line(delta.cost, 44) || !line(delta.reward, 69))
       return false;
+    if (item.variant && report_.can_choose)
+      return Add(rect, Action::Forever, fmt::format("Always Keep Both ×{}", item.quantity), 12, 98, 246, true, item.id)
+             && Add(rect, Action::Once, fmt::format("Add Once ×{}", item.quantity), 266, 98, 248, true, item.id)
+             && Add(rect, Action::Later, "Later", 522, 98, 120, true, item.id);
     const bool enabled = review::CanRespond(item, report_.can_review);
     if (!enabled)
       return Text(rect, possible ? "To switch, select this offer in the store and press Confirm." : report_.status, 12,
@@ -294,15 +321,19 @@ private:
   std::string Category(std::string_view key) const
   {
     auto category = review::LevelCategory(key);
+    if (auto it = titles_.find(NameKey(std::string(category))); it != titles_.end() && !it->second.empty())
+      return it->second;
     if (NameKey(std::string(category)) == tab_.category && !tab_.title.empty())
       return tab_.title;
     if (category == "factions #2113010081")
       return "Augment";
+    if (category.starts_with("factions #"))
+      return "Faction Store";
     return CategoryTitle(std::string(category));
   }
 
   // The store font doesn't always include a checkmark. Draw one without adding a click target.
-  static bool CreateCheck(unity::RectTransform* parent, il2cpp::GcHandle& mark, float anchor, unity::Vector2 offset)
+  static bool CreateCheck(unity::RectTransform* parent, il2cpp::GcHandle& mark)
   {
     auto* rect   = unity::CreateUiObject("Verified", parent, mark);
     auto  stroke = [rect](unity::Vector2 center, float length, float angle) {
@@ -318,7 +349,7 @@ private:
       Destroy(mark);
       return false;
     }
-    rect->Place({anchor, .5f}, {anchor, .5f}, {.5f, .5f}, {18, 16}, offset);
+    rect->Place({0, .5f}, {0, .5f}, {.5f, .5f}, {18, 16}, {22, 0});
     return true;
   }
 
@@ -329,7 +360,7 @@ private:
     auto*            strip = panel ? Part(panel, band, "Title", 0, 0, w, 46, {.095f, .225f, .29f, 1}) : nullptr;
     if (!strip)
       return false;
-    const bool show = verified && CreateCheck(strip, mark, 0, {22, 0});
+    const bool show = verified && CreateCheck(strip, mark);
     if (show)
       mark.Get<unity::GameObject>()->SetActive(true);
     band.Get<unity::GameObject>()->SetActive(true);
@@ -360,17 +391,20 @@ private:
   {
     RowText row{fmt::format("{} ×{}", ReviewName(item), item.quantity)};
     if (removing_ == item.id)
-      row.reason = "Remove from saved list?";
+      row.reason = item.unavailable ? "Remove this saved choice?" : "Remove from saved list?";
     else if (item.unsupported)
       row.reason = item.reason;
     else if (item.unavailable) {
-      row.reason = "Not in store";
+      row.reason = item.reason.empty() ? "Not in store" : "Not in store · " + item.reason;
       row.quiet  = true;
     } else if (item.level) {
       const auto& level = *item.level;
       row.price         = review::Amount(level.current);
       row.reason = fmt::format("{} {} → {}  ·  Cost {} → {}", level.research_max ? "Research" : "Tier", level.from,
                                level.to, review::Amount(level.previous), row.price);
+    } else if (item.upgrade) {
+      row.price  = review::Amount(item.upgrade->price.current);
+      row.reason = review::UpgradeSummary(*item.upgrade);
     } else {
       const auto quote = review::Quote(item.terms, item.quantity);
       if (quote.is_array() && quote.empty())
@@ -404,34 +438,41 @@ private:
     const bool    menu  = options_ == id;
     auto          row =
         item ? DescribeChoice(*item) : RowText{fmt::format("{} missing selections", matches), "Same price and rewards"};
-    // Never interpret store-supplied markup as part of the title.
-    const bool rich = row.claim.find('<') == row.claim.npos && row.reason.find('<') == row.reason.npos;
-    auto       title =
-        rich ? fmt::format("{}  -  <color={}>{}</color>", row.claim, row.quiet ? "#ABD1E5" : "#FFCA88", row.reason)
-             : row.claim + "  -  " + row.reason;
     // With a single card of headroom, place the two alternatives side by side
     // so expanding the arrow never covers the reason or the next row.
-    const bool  compact = menu && h < 174;
+    const bool  renamed = item && item->renamed_exchange;
+    const bool  compact = menu && h < (renamed ? 190 : 174);
     const float y       = compact ? h - 82 : menu ? h - 118 : h - 44;
     const auto  icon    = item && removing_ != id ? (item->level ? item->level->resource : item->delta.cost.icon) : 0;
     if (icon)
       Icon(rect, icon, (y - 28) / 2);
     const float inset = icon ? 48 : 14;
-    if (!Text(rect, title, inset, 0, w - inset - 14, y, 18, Align::Left, {1, 1, 1, 1}, true, nullptr, rich))
+    // Keep both names visible without letting a long saved name displace the cost.
+    const float reason = !renamed ? 27 : compact ? 43 : 48;
+    if (renamed
+        && !Text(rect, fmt::format("Saved as {}", item->label.name), inset, 25, w - inset - 14, reason - 25,
+                 compact ? 15 : 17, Align::Left, kDialogTextColor))
+      return false;
+    if (!Text(rect, row.reason, inset, reason, w - inset - 14, y - reason - 1, renamed && compact ? 15 : 17,
+              Align::Left, row.quiet ? kDialogTextColor : kDialogWarningColor, true))
+      return false;
+    if (item ? !OfferHeading(rect, *item, row.claim, w, inset)
+             : !Text(rect, row.claim, inset, 1, w - inset - 14, 28, 19, Align::Left))
       return false;
     const float left = (w - 36) * .58f, right = w - 36 - left;
     if (removing_ == id)
-      return Add(rect, Action::Leave, "Remove Selection", 14, y, left, true, id)
+      return Add(rect, Action::Leave, item && item->unavailable ? "Remove saved choice" : "Remove Selection", 14, y,
+                 left, true, id)
              && Add(rect, Action::CancelRemove, "Cancel", 22 + left, y, right, true, id);
     if (item && item->unavailable)
       return Add(rect, Action::Park, "Keep for Later", 14, y, left, true, id)
-             && Add(rect, Action::AskRemove, "Remove", 22 + left, y, right, true, id);
+             && Add(rect, Action::AskRemove, "Remove saved choice", 22 + left, y, right, true, id);
     if (item && item->unsupported)
       return Add(rect, Action::Refresh, "Check Again", 14, y, left, true, id)
-             && Add(rect, Action::AskRemove, "Remove", 22 + left, y, right, report_.batch_history.has_value(), id);
+             && (!report_.batch_history || Add(rect, Action::AskRemove, "Remove", 22 + left, y, right, true, id));
     if (!report_.can_choose)
-      return Text(rect, report_.preview ? "Switch store tabs to review." : "Waiting for the store…", 14, y, w - 28,
-                  36, 18, Align::Left);
+      return Text(rect, report_.status, 14, y, w - 172, 36, 17, Align::Left, kDialogTextColor)
+             && Add(rect, Action::Refresh, "Check Again", w - 150, y, 136);
     if (!Add(rect, Action::Forever, group ? fmt::format("Always Keep {}", matches) : "Always Keep", 14, y, left - 46,
              true, id)
         || !Add(rect, Action::Options, "", 14 + left - 44, y, 44, true, id)
@@ -455,30 +496,36 @@ private:
   {
     body_.Get<unity::GameObject>()->SetActive(true);
     panel_.Get<unity::GameObject>()->SetActive(true);
-    PointUp(true);
+    PointUp(!anchor_);
     return true;
   }
 
   bool DrawHome(unity::RectTransform* parent, const Layout& layout)
   {
     constexpr float w = 396;
-    const bool clear  = report_.batch_history && report_.review_items.empty() && hidden_.empty() && deferred_.empty();
-    const bool safe   = clear && report_.list != ListState::Review;
-    const bool save   = safe && report_.can_copy;
+    const bool      clear =
+        (report_.backup_only || report_.batch_history) && report_.review_items.empty() && deferred_.empty();
+    const bool safe   = clear && (report_.backup_only || report_.list != ListState::Review);
+    const bool save   = safe && report_.can_copy && !report_.backup_only;
     if (backup_) {
-      auto* panel = Prepare(parent, layout.left, 216, w);
+      const bool compare = CanImport();
+      const bool both    = compare && report_.can_copy;
+      auto*      panel   = Prepare(parent, layout.left, save ? 216 : 146, w);
       if (!Header(panel, w, "Manage Backup", true))
         return false;
-      auto info = !message_.empty()
-                      ? message_
-                      : fmt::format("{} saved on this PC  ·  {} selected in game", report_.saved, report_.selected);
+      auto info = message_;
+      if (info.empty())
+        info = report_.backup_only
+                   ? fmt::format("Export saves your {} active selections. Import lets you compare.", report_.selected)
+                   : fmt::format("{} saved on this PC  ·  {} selected in game", report_.saved, report_.selected);
       if (!Text(panel, info, 14, 46, w - 28, 43, 18, Align::Left, edge, true))
         return false;
       if (!busy_
-          && (!Add(panel, Action::Export, "Export", 14, 94, 180, report_.can_copy)
-              || !Add(panel, Action::Import, "Import", 202, 94, 180, CanImport())
-              || !Add(panel, Action::SaveList, report_.saved ? "Replace Saved Selections" : "Keep My Selections", 14,
-                      142, w - 28, save)))
+          && ((report_.can_copy && !Add(panel, Action::Export, "Export", 14, 94, both ? 180 : w - 28))
+              || (compare && !Add(panel, Action::Import, "Import", both ? 202 : 14, 94, both ? 180 : w - 28))
+              || (save
+                  && !Add(panel, Action::SaveList, report_.saved ? "Replace Saved Selections" : "Keep My Selections",
+                          14, 142, w - 28))))
         return false;
       return ShowBody();
     }
@@ -495,7 +542,12 @@ private:
     const bool  healthy = safe && report_.list == ListState::Saved;
     std::string title   = report_.cleared ? "No selections saved" : "No selections saved yet";
     std::string detail  = report_.cleared ? "" : "Choose your claims in the game to get started.";
-    if (report_.postponed && save && !healthy) {
+    if (report_.backup_only && !report_.unlisted.empty()) {
+      title  = fmt::format("{} selected in game", report_.selected);
+      detail = report_.unlisted.size() == 1
+                   ? "1 older selection is still saved on this PC."
+                   : fmt::format("{} older selections are still saved on this PC.", report_.unlisted.size());
+    } else if (report_.postponed && save && !healthy) {
       title  = "Save your selections";
       detail = "Choose Manage Backup to save your current list.";
     } else if (healthy) {
@@ -530,7 +582,11 @@ private:
                                                         : Filter::All;
       review_page_ = 0;
     }
-    const auto outcome        = DescribeImport(changes);
+    const auto missing = changes.unverified.size();
+    const auto outcome =
+        missing ? ImportOutcome{fmt::format("Couldn’t verify {} offer{}.", missing, missing == 1 ? "" : "s"),
+                                "Check the marked offers in the store, then import the file again."}
+                : DescribeImport(changes);
     const auto [begin, limit] = changes.Range(filter_);
     // Fit one row and the full decision even at the smallest supported height.
     constexpr float top = 130, step = 64;
@@ -569,13 +625,16 @@ private:
       return false;
     auto quantity = [](uint32_t q) { return q ? fmt::format("×{}", q) : std::string("—"); };
     for (size_t i = first; i < end; ++i) {
-      const auto& row  = rows[i];
-      float       line = top + float(i - first) * step;
-      auto        detail = Category(row.label.category);
-      if (row.namesake)
+      const auto& row        = rows[i];
+      float       line       = top + float(i - first) * step;
+      const bool  unverified = changes.unverified.contains(row.id);
+      const auto  name       = row.label.name.empty() ? fmt::format("Offer {}", row.id) : row.label.name;
+      auto        detail = unverified ? std::string("Couldn’t verify offer or quantity") : Category(row.label.category);
+      if (!row.label.name.empty() && (row.namesake || unverified))
         detail = fmt::format("Offer {}   ·   {}", row.id, detail);
-      if (!Text(panel, row.label.name, 12, line, 412, 33, 19, Align::Left)
-          || !Text(panel, detail, 12, line + 33, 412, 27, 16, Align::Left, kDialogTextColor)
+      if (!Text(panel, name, 12, line, 412, 33, 19, Align::Left)
+          || !Text(panel, detail, 12, line + 33, 412, 27, 16, Align::Left,
+                   unverified ? kDialogWarningColor : kDialogTextColor)
           || !Text(panel, quantity(row.before), 430, line, 110, 33, 19, Align::Right)
           || !Text(panel, quantity(row.after), 548, line, 110, 33, 19, Align::Right,
                    row.after ? edge : kDialogWarningColor))
@@ -586,8 +645,13 @@ private:
           || !Add(panel, Action::Home, "Back", 558, y + 2, 106))
         return false;
     } else {
-      if (!Add(panel, Action::KeepList, "Cancel", 10, y + 2, 152)
-          || !Add(panel, Action::ReviewChanges, "Replace Saved List", 170, y + 2, 214))
+      if (!Add(panel, Action::KeepList, "Cancel", 10, y + 2, 152))
+        return false;
+      if (report_.backup_only || !changes.CanReplace()) {
+        const auto reason = missing ? "Compare only" : "Compare only while the store updates.";
+        if (!Text(panel, reason, 170, y, 214, 40, 16, Align::Center, kDialogTextColor, true))
+          return false;
+      } else if (!Add(panel, Action::ReviewChanges, "Replace Saved List", 170, y + 2, 214))
         return false;
       if (total > count
           && (!Add(panel, Action::Back, "Previous", 394, y + 2, 96, first != begin)
@@ -596,6 +660,56 @@ private:
               || !Add(panel, Action::Next, "Next", 586, y + 2, 78, end < limit)))
         return false;
     }
+    return ShowBody();
+  }
+
+  static bool Basic(const review::Item* item)
+  { return !item || item->pending_check || item->LocalOnly() || (item->Individual() && !item->variant); }
+
+  static bool Wide(const review::Item* item)
+  { return !Basic(item) || (item && item->renamed_exchange); }
+
+  bool DrawItem(unity::RectTransform* rect, const review::Item* item, size_t matches, float w, float h)
+  {
+    if (item && item->pending_check)
+      return OfferHeading(rect, *item, fmt::format("×{} · {}", item->quantity, ReviewName(*item)), w, 14)
+             && Text(rect, "Saved on this PC. The store hasn’t confirmed this offer yet.", 14, 28, w - 28, h - 30, 17,
+                     Align::Left, kDialogTextColor, true);
+    if (Basic(item))
+      return ChoiceRow(rect, item, matches, w, h);
+    if (item->guidance.empty())
+      return ComparisonRow(rect, *item);
+    return Text(rect, item->warning, 12, 34, 630, 30, 19, Align::Left, kDialogWarningColor)
+           && OfferHeading(rect, *item, ReviewName(*item), w, 12)
+           && Text(rect, item->guidance, 12, 83, 494, 44, 18, Align::Left)
+           && Add(rect, item->forget_only ? Action::Remove : Action::Later, item->forget_only ? "Forget" : "Later", 522,
+                  86, 120, true, item->id);
+  }
+
+  bool DrawOffer(unity::RectTransform* parent)
+  {
+    if (report_.review_items.size() != 1) {
+      const bool checking = report_.status == "Checking selections…";
+      auto*      panel    = Prepare(parent, 0, 112, 420);
+      return Header(panel, 420, "Offer review")
+             && Text(panel, checking ? "Checking this offer…" : report_.status, 14, 48, 392, 54, 18, Align::Left,
+                     kDialogTextColor, true)
+             && ShowBody();
+    }
+    const auto& item  = report_.review_items.begin()->second;
+    const float w     = Wide(&item) ? width : 540.f;
+    const float h     = !Basic(&item) ? Layout::card : options_ == item.id ? 196.f : 120.f;
+    auto*       panel = Prepare(parent, 0, Layout::header + h, w);
+    auto        title = std::string(review::TileCaption(item));
+    if (report_.WithoutUndo(item))
+      title += " · No Undo";
+    if (!Header(panel, w, title))
+      return false;
+    il2cpp::GcHandle row;
+    auto* rect = Part(panel, row, "OfferChoice", 10, Layout::header, w - 20, h - 4, {.075f, .165f, .215f, 1});
+    if (!rect || !DrawItem(rect, &item, 1, w - 20, h - 4))
+      return false;
+    row.Get<unity::GameObject>()->SetActive(true);
     return ShowBody();
   }
 
@@ -614,17 +728,18 @@ private:
     const size_t pages = std::max<size_t>(1, (rows.size() + layout.rows - 1) / layout.rows);
     review_page_       = action == Action::Next ? (review_page_ + 1) % pages : std::min(review_page_, pages - 1);
     const size_t begin = review_page_ * layout.rows, end = std::min(rows.size(), begin + layout.rows);
-    auto         basic   = [](const review::Item* item) { return !item || item->LocalOnly() || item->Individual(); };
-    const bool   wide    = std::any_of(rows.begin() + begin, rows.begin() + end, [&](auto* i) { return !basic(i); });
+    const bool   wide    = std::any_of(rows.begin() + begin, rows.begin() + end, Wide);
     const float  w       = wide ? width : 540;
     const size_t waiting = deferred_.size();
     const float  footer  = Layout::footer;
     const float  budget  = layout.rows * Layout::card;
-    // Reserve one full card for each comparison. Normal rows only use two lines.
+    // Leave room for a store heading and a two-line explanation.
     auto height = [&](const review::Item* item) {
-      if (!basic(item))
+      if (item && item->pending_check)
+        return 80.f;
+      if (!Basic(item))
         return Layout::card;
-      return options_ == (item ? item->id : 0) ? 182.f : 106.f;
+      return options_ == (item ? item->id : 0) ? 196.f : 120.f;
     };
     float used = 0;
     for (auto i = begin; i < end; ++i)
@@ -635,7 +750,7 @@ private:
     const auto  title   = details_ ? fmt::format("{} unchanged selections", matches.size())
                                    : fmt::format("{}   ·   {} saved", report_.title, report_.saved);
     const auto  pager   = pages > 1 ? fmt::format("{} / {}   ›", review_page_ + 1, pages) : std::string{};
-    if (!Header(panel, w, title, details_ || !hidden_.empty(), false, pager))
+    if (!Header(panel, w, title, details_, false, pager))
       return false;
     float y = Layout::header;
     for (auto i = begin; i < end; ++i) {
@@ -643,21 +758,7 @@ private:
       const float      step = height(item) - (options_ == (item ? item->id : 0) ? trim : 0);
       il2cpp::GcHandle part;
       auto*            rect = Part(panel, part, "ReviewChoice", 10, y, w - 20, step - 4, {.075f, .165f, .215f, 1});
-      if (!rect)
-        return false;
-      if (basic(item)) {
-        if (!ChoiceRow(rect, item, matches.size(), w - 20, step - 4))
-          return false;
-      } else if (!item->guidance.empty()) {
-        const auto name = ReviewName(*item);
-        if (!Text(rect, name, 12, 2, 478, 30, 20, Align::Left)
-            || !Text(rect, Category(item->Target().category), 494, 2, 148, 30, 17, Align::Right, edge)
-            || !Text(rect, item->warning, 12, 34, 630, 30, 19, Align::Left, kDialogWarningColor)
-            || !Text(rect, item->guidance, 12, 83, 494, 44, 18, Align::Left)
-            || !Add(rect, item->forget_only ? Action::Remove : Action::Later, item->forget_only ? "Forget" : "Later",
-                    522, 86, 120, true, item->id))
-          return false;
-      } else if (!ComparisonRow(rect, *item))
+      if (!rect || !DrawItem(rect, item, matches.size(), w - 20, step - 4))
         return false;
       part.Get<unity::GameObject>()->SetActive(true);
       y += step;
@@ -668,26 +769,29 @@ private:
         return false;
       y += receipt;
     }
+    const bool no_undo = std::any_of(rows.begin() + begin, rows.begin() + end,
+                                     [&](auto* item) { return item && report_.WithoutUndo(*item); });
     const auto selected =
-        fmt::format("{} in {}", report_.selected, report_.title == "Refinery" ? "Bulk Refine" : "Bulk Claim");
+        no_undo ? "No Undo available"
+                : fmt::format("{} in {}", report_.selected, report_.title == "Refinery" ? "Bulk Refine" : "Bulk Claim");
     const bool shortUndo = !receipt && !report_.undo.empty();
     return (shortUndo ? Add(panel, Action::Undo, "Undo", 14, y + 4, 110)
                       : Text(panel, selected, 14, y, w - 370, 44, 16, Align::Left, kDialogTextColor))
            && (!waiting
                || Add(panel, Action::ShowLater, fmt::format("{} saved for later  ›", waiting), w - 356, y + 4, 164))
-           && Add(panel, Action::Backup, "Manage Backup  ›", w - 188, y + 4, 178) && ShowBody();
+           && (report_.can_copy || CanImport() ? Add(panel, Action::Backup, "Manage Backup  ›", w - 188, y + 4, 178)
+                                               : Add(panel, Action::Refresh, "Check Again", w - 188, y + 4, 178))
+           && ShowBody();
   }
 
   std::string review_error_;
 
 public:
-  bool Caption(std::string_view text, float size, unity::Color color, bool verified = false)
+  bool Caption(std::string_view text, float size, unity::Color color)
   {
     auto* label = caption_.Get<unity::TMP_Text>();
     if (!unity::Alive(label))
       return false;
-    if (auto* mark = verified_mark_.Get<unity::GameObject>(); unity::Alive(mark))
-      mark->SetActive(verified);
     label->SetFontSize(size);
     label->SetColor(color);
     label->SetText(text);
@@ -704,9 +808,7 @@ public:
       Caption(small ? "GUARD ERROR" : "CLAIM GUARD · ERROR", small ? 15.f : 17.f, kDialogWarningColor);
     } else if (alerts_ && status_ != Status::Checking) {
       Caption(fmt::format("CLAIM GUARD ({})", alerts_), TitleSize(), {1, .88f, .56f, 1});
-    } else if (status_ == Status::Verified)
-      Caption("CLAIM GUARD", TitleSize(), {.78f, 1, .89f, 1}, true);
-    else
+    } else
       Caption("CLAIM GUARD", TitleSize(), {1, 1, 1, 1});
   }
 
@@ -716,13 +818,17 @@ public:
     if (expires_ == decltype(expires_){})
       ShowTitle();
   }
-  void Checked(bool verified, bool failed = false)
+  void Checked()
   {
-    status_ = failed ? Status::Failed : verified ? Status::Verified : Status::Quiet;
-    if (failed)
-      expires_ = {};
+    status_ = Status::Quiet;
     if (expires_ == decltype(expires_){})
       ShowTitle();
+  }
+  void CheckFailed()
+  {
+    status_  = Status::Failed;
+    expires_ = {};
+    ShowTitle();
   }
 
   // Preserve the face and chevron while a receipt temporarily replaces the title.
@@ -745,10 +851,26 @@ public:
   { return font_.Get<il2cpp::Object>(); }
   bool Single() const
   { return single_; }
-  void Expand()
+  // The toolbar toggle stays off during card review. Changing tabs or
+  // losing the source card ends the session rather than promoting it to a list.
+  bool Anchor(store_input::OfferBounds bounds)
   {
-    if (Exists())
-      opener_.Get<unity::Toggle>()->SetIsOn(true);
+    if (anchor_ == bounds)
+      return true;
+    anchor_ = bounds;
+    if (!Open())
+      return true;
+    auto* host   = host_.Get<unity::RectTransform>();
+    auto* object = panel_.Get<unity::GameObject>();
+    auto* panel  = unity::Alive(object) ? object->GetComponent<unity::RectTransform>() : nullptr;
+    if (!panel || !unity::Alive(host))
+      return false;
+    auto canvas = host->rect(), r = panel->rect();
+    auto pos = bounds.Place(canvas.width, canvas.height, r.width, r.height);
+    if (!pos)
+      return false;
+    panel->SetAnchoredPosition({pos->x, -pos->y});
+    return true;
   }
   void Alert(size_t count)
   {
@@ -772,8 +894,6 @@ public:
                          dropdown_style::wide.height, .5f, layout_.center, dropdown_style::top, TitleSize(),
                          Finish::Blue, &caption_))
       return false;
-    if (auto* rect = root_.Get<unity::GameObject>()->GetComponent<unity::RectTransform>())
-      CreateCheck(rect, verified_mark_, .1f, {0, 2});
     ShowTitle();
     return true;
   }
@@ -816,14 +936,19 @@ public:
     return Open() ? Draw(parent, Action::None) : Position(next);
   }
 
-  void Close()
+  void Close(bool opening_toolbar = false)
   {
-    Collapse();
+    if (opening_toolbar)
+      Destroy(panel_);
+    else
+      Collapse();
+    anchor_.reset();
     body_.Reset();
     controls_.clear();
     ResetReview();
     report_  = {};
     tab_     = {};
+    titles_.clear();
   }
 
   void Clear()
@@ -831,7 +956,6 @@ public:
     Close();
     alerts_ = 0;
     status_ = Status::Checking;
-    verified_mark_.Reset();
     caption_.Reset();
     host_.Reset();
     expires_ = {};
@@ -862,7 +986,7 @@ public:
         if (!review_error_.empty() || !report_.error.empty()) {
           review_error_.clear();
           report_.error.clear();
-          Checked(false);
+          Checked();
         }
         return c.action;
       }
@@ -875,26 +999,35 @@ public:
     ResetReview();
     home_   = report.overview;
     if (!report.error.empty())
-      Checked(false, true);
+      CheckFailed();
     else if (!report.overview)
       Checking();
     report_ = std::move(report);
   }
-  void SetFindings(review::Items items, int64_t target, int64_t offer, const Scope& scope)
+  void SetFindings(review::Items items, int64_t target, int64_t offer, const Scope& scope, auto resolve)
   {
-    std::erase_if(
-        items, [&](const auto& row) { return !review::Indicators::Show(row.first, row.second, report_.can_choose); });
-    if (report_.batch_history)
-      review::AddUnavailable(items, *report_.batch_history, report_.absent, scope.client);
-    review::MarkNamesakes(items);
-    if (report_.batch_history)
-      review::DeferUnavailable(items, deferred_, report_.parked);
-    if (target || !items.empty() || !deferred_.empty())
-      home_ = false;
-    if (target && !review::FocusOffer(items, hidden_, target, offer)) {
-      Error("This offer changed. Check it again.");
+    review::PrepareRows(items, report_.can_choose, anchor_ ? review::Items{} : std::move(report_.pending_items));
+    if (anchor_) {
+      auto* item = review::OfferFor(items, target, offer);
+      if (!item) {
+        report_.status = target ? "This offer changed. Check the highlighted card again."
+                                : "More than one saved choice matches. Review them in Claim Guard.";
+        return;
+      }
+      single_ = true;
+      report_.review_items.insert(items.extract(target));
       return;
     }
+    if (report_.batch_history)
+      review::AddUnavailable(items, *report_.batch_history, report_.absent, scope.client, report_.away_notes);
+    std::map<std::string, size_t> tabs;
+    for (const auto& [_, item] : items)
+      ++tabs[review::TabKey(item.Target())];
+    titles_ = tabs.empty() ? TabTitles{} : resolve(tabs);
+    review::MarkNamesakes(items);
+    review::DeferUnavailable(items, deferred_, report_.parked);
+    if (!items.empty() || !deferred_.empty())
+      home_ = false;
     single_              = items.size() == 1;
     report_.review_items = std::move(items);
   }
@@ -902,13 +1035,18 @@ public:
   { return report_.batch_history; }
   const Ids& Absent() const
   { return report_.absent; }
+  const Ids& Unlisted() const
+  { return report_.unlisted; }
+  bool BackupOnly() const
+  { return report_.backup_only; }
   bool CanImport() const
   {
+    if (report_.backup_only)
+      return true;
     if (!report_.batch_history || (report_.list == ListState::Review && !report_.only_absent))
       return false;
     auto quiet = [](const auto& p) { return p.second.unavailable; };
-    return std::ranges::all_of(report_.review_items, quiet) && std::ranges::all_of(hidden_, quiet)
-           && std::ranges::all_of(deferred_, quiet);
+    return std::ranges::all_of(report_.review_items, quiet) && std::ranges::all_of(deferred_, quiet);
   }
   void NoticeSaved(const History& before, const History& after)
   {
@@ -928,6 +1066,12 @@ public:
   }
   void PreviewMirror(mirror::Preview preview)
   {
+    // A saved name helps identify an unavailable ID. It never proves compatibility.
+    if (report_.batch_history && !preview.unverified.empty())
+      for (auto& row : preview.rows)
+        if (row.label.name.empty() && preview.unverified.contains(row.id))
+          if (auto it = report_.batch_history->find(row.id); it != report_.batch_history->end())
+            row.label = it->second.label;
     preview.MarkNamesakes();
     filter_      = mirror::Preview::Filter::All;
     review_page_ = 0;
@@ -941,7 +1085,7 @@ public:
     report_.saved         = report_.selected;
     backup_               = false;
     FileStatus("Saved on this PC");
-    Checked(true);
+    Checked();
   }
   const std::optional<Snapshot>& ManualCopy() const
   { return report_.snapshot; }
@@ -955,12 +1099,11 @@ public:
   const review::Items& ItemsToReview() const
   { return report_.review_items; }
   bool GroupChoice() const
-  { return !notice_id_ && !details_ && report_.can_choose && report_.batch_history.has_value(); }
+  { return !anchor_ && !notice_id_ && !details_ && report_.can_choose && report_.batch_history.has_value(); }
   review::Items AllNotices() const
   {
     auto result = report_.review_items;
     result.insert(deferred_.begin(), deferred_.end());
-    result.insert(hidden_.begin(), hidden_.end());
     return result;
   }
   const review::Item* Choice() const
@@ -994,14 +1137,14 @@ public:
     single_ = items.size() <= 1;
     details_ = false;
     removing_.reset();
-    if (items.empty() && deferred_.empty() && hidden_.empty())
+    if (items.empty() && deferred_.empty())
       home_ = true;
   }
   void Error(std::string text, Action retry = Action::Refresh)
   {
     retry_    = retry;
     retry_id_ = notice_id_;
-    Checked(false, true);
+    CheckFailed();
     if (!mirror_ && (home_ || report_.review_items.empty()))
       report_.error = std::move(text);
     else
@@ -1029,13 +1172,14 @@ public:
       removing_ = notice_id_;
     else if (action != Action::None)
       removing_.reset();
+    if (anchor_) {
+      if (!report_.error.empty() || !review_error_.empty())
+        return Failure(parent, !report_.error.empty() ? report_.error : review_error_);
+      return DrawOffer(parent);
+    }
     if (action == Action::Backup)
       backup_ = true;
     if (action == Action::Summary || action == Action::Home) {
-      if (!hidden_.empty()) {
-        report_.review_items.merge(hidden_);
-        single_ = report_.review_items.size() == 1;
-      }
       home_    = report_.overview && report_.review_items.empty() && deferred_.empty();
       details_ = backup_ = false;
       review_page_ = 0;
@@ -1059,7 +1203,7 @@ public:
       return DrawComparison(parent, action);
     if (home_ || backup_)
       return DrawHome(parent, layout_);
-    if (!report_.review_items.empty() || !deferred_.empty() || !hidden_.empty())
+    if (!report_.review_items.empty() || !deferred_.empty())
       return DrawReview(parent, layout_, action);
     if (report_.preview) {
       auto* panel = Prepare(parent, layout_.left, 116, 396);

@@ -280,8 +280,7 @@ inline bool NeedsReview(const History& history, const Choices& live)
   return std::ranges::any_of(history, [&](const auto& pair) { return Interrupted(pair.first, pair.second, live); });
 }
 
-// The native editor can confirm while the initial load flag is false. Do not
-// interpret a pending ID disappearing during the save as a deliberate edit.
+// Confirm can omit unresolved IDs. Only an explicit edit proves a deselection.
 inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& edited, const Choices& live,
                          const Choices& saved, const Ids& removed, std::string_view client)
 {

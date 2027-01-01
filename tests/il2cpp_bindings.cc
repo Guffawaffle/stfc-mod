@@ -10,6 +10,7 @@
 #include "game/hyperthermic_decay.h"
 #include "game/navigation.h"
 #include "game/settings.h"
+#include "game/shop_choices.h"
 #include "settings/native_boolean_callback.h"
 #include <il2cpp/hook.h>
 #include <unity/input.h>

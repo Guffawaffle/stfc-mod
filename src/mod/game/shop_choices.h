@@ -1,13 +1,33 @@
 #pragma once
 #include "game/app.h"
 #include "game/inventory.h"
+#include "game/search_focus.h"
 #include "game/server.h"
 #include <map>
-#include <unity/application.h>
 #include <optional>
+#include <unity/application.h>
 
 namespace shop_choices
 {
+// Saving a bulk preference never buys a bundle. A passive notice above the
+// store is harmless, but another input owner or an uncertain read must block.
+inline const char* SelectionBlocker(CanvasController* owner, int& layer)
+{
+  layer = 0;
+  if (!unity::Alive(owner) || !search_focus::Ready(owner))
+    return "store_not_ready";
+  const auto top = ScreenManager::TryGetTopCanvas(0, true);
+  if (!top || top.value != owner)
+    return top ? "different_screen" : "screen_unknown";
+  const auto modal = GameMessageBox::TryCall<"get_IsMessageBoxVisible", bool()>();
+  if (!modal || modal.value)
+    return modal ? "message_box" : "message_box_unknown";
+  const auto overlay = search_focus::BlockingOverlay(&layer);
+  if (!overlay || overlay.value)
+    return overlay ? "exclusive_overlay" : "overlay_unknown";
+  return nullptr;
+}
+
 // ShopCategory wraps one int. ShopCategoryMask is eight bytes and is a
 // different overload of GetBundlesFromCache.
 struct Category {
@@ -17,6 +37,25 @@ struct Category {
 using Strings = il2cpp::List<Il2CppString*>;
 struct Container : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BulkSelectionContainer">;
+  // During a faction change the old cards outlive the selected tab. Only
+  // visit an existing selection and match the exact bundle within it.
+  uint32_t FactionQuantity(Bundle* bundle)
+  {
+    auto faction = bundle->TryCall<"get_FactionsID", int64_t()>();
+    auto id      = bundle->BundleId();
+    if (!faction || faction.value <= 0 || id <= 0)
+      return 0;
+    auto has = TryCall<"HasSelectionForKey", bool(int64_t)>(faction.value);
+    if (!has || !has.value)
+      return 0;
+    auto choices = TryCall<"GetOrAddBulkSelectionBundlesForKey", il2cpp::Object*(int64_t)>(faction.value);
+    if (!choices || !choices.value)
+      return 0;
+    uint32_t quantity{};
+    auto     found = choices.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, quantity);
+    return found && found.value ? quantity : 0;
+  }
+
   // The context quantity accessor follows the *visible* faction and reads
   // committed values outside edit mode. Check the offer's own bucket instead.
   bool StagedQuantity(Bundle* bundle, bool faction, int64_t id, uint32_t quantity,
@@ -53,23 +92,35 @@ struct Container : il2cpp::Object {
            && value == quantity;
   }
 
-  const char* WaitReason(bool* waiting = nullptr)
+  const char* WaitReason(int32_t* unresolved = nullptr, il2cpp::Object** dictionary = nullptr)
   {
     const auto dirty = TryCall<"HasChanges", bool>();
     if (!dirty)
       return "Cannot read pending edits.";
     if (dirty.value)
       return "Finish editing bulk selections.";
+    return PendingReason(unresolved, dictionary);
+  }
+
+  // A mod-staged edit is expected to be dirty. Its pending dictionary
+  // must still match the original snapshot before any native save.
+  const char* PendingReason(int32_t* unresolved, il2cpp::Object** dictionary)
+  {
     auto pending = TryCall<"get_PendingBundleQuantityDictionary", il2cpp::Object*>();
     if (!pending)
       return "Cannot read pending bundles.";
-    if (!pending.value)
+    if (dictionary)
+      *dictionary = pending.value;
+    if (!pending.value) {
+      if (unresolved)
+        *unresolved = 0;
       return nullptr;
+    }
     auto count = pending.value->TryCall<"get_Count", int32_t>();
-    if (!count)
+    if (!count || count.value < 0)
       return "Cannot count pending bundles.";
-    if (waiting)
-      *waiting = count.value > 0;
+    if (unresolved)
+      *unresolved = count.value;
     return count.value ? "Some saved bundles are still pending." : nullptr;
   }
   bool Ready()

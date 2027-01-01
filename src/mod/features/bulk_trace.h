@@ -33,6 +33,9 @@ struct Findings {
   std::map<int64_t, std::string> lines;
   std::map<int64_t, std::string> comparisons;
   review::Items                  review_items;
+  review::Items                  rotations;
+  review::AwayNotes              away_notes;
+  Choices                        alternate_selected;
   review::Items                  remembered;
   std::atomic<bool>              ready{};
   bool                           failed{};
@@ -319,11 +322,11 @@ inline bool Write(Job& job)
   auto diff  = Compare(doc, prior, *job.result);
   try {
     job.result->review_items = review::Assess(doc, prior, Previous(path("matches.json")));
-    review::ResolveNotices(
-        job.result->review_items, doc, job.result->comparisons,
-        [](std::string_view version) { return data_sync::DestinationFingerprint("claim-notice-1", version); },
-        &job.result->remembered);
+    job.result->away_notes   = review::ExplainAway(doc, &job.result->alternate_selected);
+    auto notice = [](std::string_view version) { return data_sync::DestinationFingerprint("claim-notice-1", version); };
+    review::ResolveNotices(job.result->review_items, doc, job.result->comparisons, notice, &job.result->remembered);
     review::AddSelectionDifferences(job.result->review_items, doc);
+    job.result->rotations = review::Rotations(job.result->review_items, doc, notice);
     spdlog::info(
         "[BulkSelections] {} review={} restorable={} warnings={}", doc.at("store").get<std::string>(),
         job.result->review_items.size(),

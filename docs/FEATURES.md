@@ -91,7 +91,8 @@ you can afford five purchases of three chests. Cooldowns and purchase limits sti
 
 When selected offers share a material, the total beside **Bulk Refine** or **Bulk Claim**
 shows how many full sets that material covers. Select it to see what the next batch costs,
-which offers are in it and how much you’ll have left.
+which offers are in it and how much you’ll have left. In the Faction Store, the totals move
+above the buttons when space is tight. Use the page arrow to see more currencies.
 
 Under **Claims & Confirmations**, **Show pulls left in the Refinery and Faction Store**
 is on by default. Reopen the store after changing it. While enabled, the mod saves local
@@ -103,16 +104,33 @@ An order alone does not establish a cooldown. The mod also checks the refreshed 
 Choose your offers in the game's bulk editor. **Confirm** saves your choices for this account and store on this PC.
 You still choose when to claim.
 
-- Right after a pull, you may see separate counts for the game and your backup.
-  Claim Guard checks again automatically. If you need backup options right away, switch store tabs.
+- Tap a warning like **Price increased** on an offer to review just that offer beside its card.
+  The **Claim Guard** button opens the full list, including offers missing from the store and **Manage Backup**.
+- After a pull or a save, Claim Guard checks the offers and quantities in your bulk list.
+  While the game checks your list, you can see the names and quantities of saved offers it hasn't found yet.
+  You can review verified choices one at a time. Rows still being checked are read-only.
+  Replacing the whole list requires a complete match between the game and its saved selections.
 - If you already have selections, open **Claim Guard** and choose **Keep My Selections**. **Later** skips
   setup for this store until you restart. Opening a store for the first time won’t save a list for you.
-- A check means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.
-- Open **Claim Guard** or a marked offer to see what changed. **Always Keep** adds the selection back
-  and keeps that quantity on future visits, even if the price changes. It only follows a clear match.
+- A check inside the panel means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.
+- The store name beside each offer tells you where to find it. If an item is full, you may
+  need to use some before you can select the offer again. **Keep for Later** saves the old choice.
+- If an exchange drops its grade from the name and the price rises, review the cost and
+  improved rewards before you decide. Claim Guard won’t accept that change automatically.
+- **Always Keep** adds the selection back and keeps that quantity on future visits, even if the price changes.
+  If the bulk list is empty, still loading, or the match is uncertain, you may need to review it yourself.
+- When two versions differ by one fixed reward at the same price, open **Rewards changed** to compare them.
+  **Always Keep Both ×2** remembers both versions at ×2. If the store switches back, Claim Guard can
+  restore the returning version. Existing price limits still apply. A third version needs its own review.
+  **Add Once ×2** selects the current version without changing the previous version’s rule.
+  **Later** leaves the selection alone. These actions never claim the offer or spend currency.
+- Some upgrades keep the same offer name. When Claim Guard can match one replacement with a higher
+  price and better rewards, it shows the old and new costs for your saved quantity.
 - Open the arrow beside **Always Keep** for two other choices. **At This Price** adds it back and keeps
   it while price and currency match, even if the rewards, tier or research level change.
-  **Add Back Once** adds it back this time without setting a rule.
+  **Add Back Once** adds it back this time without setting a rule. If you choose a different version just
+  this once, the original keeps its saved quantity and rule. Choosing **Always Keep** or **At This Price**
+  for the replacement moves your choice to that version.
 - **Always Keep 108** applies to those 108 unchanged selections. The arrow offers the same alternatives
   for the group. **Details** lets you decide one at a time. Changed offers stay separate.
 - **Not in store** means your choice stays saved. **Keep for Later** hides it on this PC until the
@@ -121,9 +139,12 @@ You still choose when to claim.
 - If the store stops offering a quantity or takes an offer out of bulk selection, **Check Again** looks
   for it again. **Remove** forgets just that saved choice after you confirm.
 - **Remove** asks you to confirm before forgetting the choice. **Undo** reverses the last verified
-  change while the panel is open and the list still matches. Edits you confirm in the game take priority.
+  change while the list still matches. After a single offer closes, open **Claim Guard** in the same
+  store to find **Undo**. If other selections are still loading, check for **No Undo** before you decide.
+  Edits you confirm in the game take priority.
 - For an alert on an offer already selected, **Keep** leaves it selected. **Remember my choice** hides
-  that same warning. Check unexpected quantities in the game's bulk editor.
+  that same warning. Removing an already selected offer from this alert has no **Undo**.
+  Check unexpected quantities in the game's bulk editor.
 - If a save was interrupted, Claim Guard may ask about a missing choice. To keep it, select it in the
   game and press **Confirm**. To stop tracking it, choose **Forget** and confirm. Your other choices stay saved.
 - **Manage Backup** lets you save the game's current choices again. Resolve differences first so a missing
@@ -148,9 +169,11 @@ You still choose when to claim.
    installation. Removed choices and changed quantities lose their old rules.
 
 Each export contains the account key, client version, store, time, offer IDs and quantities. Keep it private.
-The comparison uses the selections from the moment you opened the file. It ends when you leave Claim Guard.
+Import and export use the list you saw when you opened the file picker. If that list changes while you
+choose a file or folder, start again. The comparison ends when you leave Claim Guard.
 To undo a replacement, import the dated backup from `bulk-copies/before-mirror` in the same profile and review it the same way.
-If an offer or quantity becomes unavailable, the replacement stops so you can check again later.
+If an offer or quantity is unavailable, you can compare the lists. You can replace the list once the game
+can verify every offer and quantity.
 
 ### Other rewards and interface controls
 

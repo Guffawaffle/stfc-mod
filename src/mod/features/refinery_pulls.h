@@ -150,6 +150,22 @@ inline std::string Stock(int64_t n)
   return digits;
 }
 
+// All distances are in the selection header's local units. Measure to the
+// right of the last native control, including disabled Claim and Confirm.
+struct FactionBar {
+  float                  width{}, bottom{};
+  static constexpr float gap = 12;
+
+  static FactionBar Fit(float available, float height, float free_right)
+  {
+    const float beside = std::min(available * .5f, free_right) - 2 * gap;
+    if (beside >= 330)
+      return {std::min(704.f, beside), 6};
+    // Unknown bounds or a narrow footer. Details open upwards from here.
+    return {std::min(704.f, available - 2 * gap), std::max(64.f, height + 4)};
+  }
+};
+
 // Keep the visible resources in a stable order as cooldowns expire. On a
 // narrow footer or a tab with more resources, page just the material bar.
 struct BarPage {
@@ -225,6 +241,91 @@ inline constexpr std::string_view kChestAtlas = "STFC_PULLS_CHEST";
 // Leave four units clear on either side of the 148-unit Faction Store strip.
 inline bool FitsFactionStrip(float width)
 { return width > 0 && width <= 140; }
+
+// A tab switch can make the visible faction's lookup return zero for a
+// still-bound outgoing card. Only consult that offer's own committed selection
+// for a missing display quantity. A preview of zero is a real deselection.
+inline uint32_t DisplayQuantity(uint32_t quantity, bool faction, bool editing, auto read_offer)
+{ return quantity || !faction || editing ? quantity : read_offer(); }
+
+// The outer callback owns the caption until the game finishes localizing it.
+// Other cards can nest independently. A new bind or release on the same
+// widget retires the previous owner, even inside a standalone setter.
+template <typename Widget> struct QuantityBind {
+  static inline thread_local QuantityBind* current{};
+  Widget*                                  widget;
+  std::optional<uint32_t>                  quantity;
+  bool                                     dirty{};
+  QuantityBind*                            parent;
+
+  explicit QuantityBind(Widget* owner)
+      : widget(owner)
+      , parent(current)
+  {
+    Release(owner);
+    current = this;
+  }
+  ~QuantityBind()
+  { current = parent; }
+  QuantityBind(const QuantityBind&)            = delete;
+  QuantityBind& operator=(const QuantityBind&) = delete;
+
+  static QuantityBind* Find(Widget* owner)
+  {
+    for (auto* bind = current; bind; bind = bind->parent)
+      if (bind->widget == owner)
+        return bind;
+    return nullptr;
+  }
+  static void Release(Widget* owner)
+  {
+    if (auto* bind = Find(owner))
+      bind->widget = nullptr;
+  }
+
+  // A dirty callback during binding can be the only quantity signal.
+  // Delay its live lookup until the game finishes localizing the card.
+  static void Bind(Widget* owner, auto original, auto refresh, auto hide)
+  {
+    std::optional<uint32_t> setter;
+    bool                    dirtyUpdate{};
+    {
+      QuantityBind bind(owner);
+      original();
+      if (!bind.widget)
+        return;
+      setter      = bind.quantity;
+      dirtyUpdate = bind.dirty;
+    }
+    if (setter || dirtyUpdate)
+      refresh(owner, setter);
+    else
+      hide(owner);
+  }
+
+  // Dirty callbacks may call the setter themselves. Keep the last explicit
+  // quantity (including a zero preview), reading live only if none was set.
+  static void Update(Widget* owner, std::optional<uint32_t> setter, auto original, auto refresh)
+  {
+    if (auto* active = Find(owner)) {
+      if (setter)
+        active->quantity = setter;
+      else
+        active->dirty = true;
+      original();
+      return;
+    }
+    {
+      QuantityBind update(owner);
+      update.quantity = setter;
+      original();
+      if (!update.widget)
+        return;
+      setter = update.quantity;
+    }
+    refresh(owner, setter);
+  }
+};
 
 // Faction cards have about 148 canvas units for both counters. Keep the
 // selected tier independent of the localized label and the reward amount.
