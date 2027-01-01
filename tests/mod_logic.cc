@@ -2427,9 +2427,6 @@ static void ClaimCatalog()
             && evidence.native_is_bundle == 1 && evidence.memberships.shared == 2
             && evidence.memberships.simultaneous == 1 && evidence.memberships.mixed_names == 1,
         "absent keys, failed reads and counterexamples remain distinct");
-  Check(ReviewSummary({4, 0}, 0) == "No local alerts." && ReviewSummary({4, 2}, 1).contains("1 unavailable")
-            && ReviewSummary({4, 1}, 0).contains("bulk editor"),
-        "the empty review still reports missing choices without a replacement");
   Check(ReviewWait(kSavedSelectionWait) == "Reloading selections… Buttons return automatically."
             && ReviewWait("Finish editing bulk selections.") == "Finish editing bulk selections.",
         "post-save reload is not a request to edit or manually refresh");
@@ -2499,6 +2496,13 @@ static void ClaimMemory()
     ++changed.at(2);
     Check(!SaveCurrent(scope, again, missing, missing) && !SaveCurrent(scope, again, changed, changed),
           "save cannot overwrite a dropped offer or changed quantity");
+    const auto dropped = CountMemory(again, missing, version);
+    Check(dropped.OnlyAbsent(1) && !dropped.OnlyAbsent(0) && dropped.State(missing.size()) == ListState::Review,
+          "only a choice absent from the catalog can wait quietly, without unlocking replacement");
+    auto mixed = missing;
+    ++mixed.at(2);
+    Check(!CountMemory(again, mixed, version).OnlyAbsent(1),
+          "an unavailable offer cannot hide a changed quantity on another selection");
     Scope updated{scope.owner, "next-client", scope.key};
     auto  migrated = SaveCurrent(updated, again, missing, missing);
     Check(SavedList(again, missing, updated.client) == ListState::First && migrated
@@ -2748,8 +2752,17 @@ static void ClaimRecovery()
   {
     auto doc                          = now;
     doc["tracked"]["10"]["confirmed"] = 2;
-    auto    remembered                = review::Assess(doc, {}, {});
-    auto    flags                     = review::Indicators::From(remembered, true);
+    auto away                         = doc;
+    away["loaded"].erase("10");
+    away["offers"]["10"]["absent"] = true;
+    Check(review::Indicators::From(review::Assess(away, doc, {}), true).count == 0,
+          "a saved offer that left the store needs no review");
+    auto returned = review::Assess(doc, away, {});
+    Check(returned.at(10).Individual() && returned.at(10).quantity == 2
+              && review::Indicators::From(returned, true).count == 1,
+          "a returning offer can be restored at its saved quantity");
+    auto remembered = review::Assess(doc, {}, {});
+    auto flags      = review::Indicators::From(remembered, true);
     Check(flags.count == 1 && flags.categories.at("augment") == 1 && flags.offers.at(10).caption == "Missing choice"
               && !review::Indicators::From(remembered, false).count,
           "only settled, verified missing choices flag a restore");

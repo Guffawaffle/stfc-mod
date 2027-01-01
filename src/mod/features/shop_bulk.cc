@@ -49,7 +49,7 @@ namespace
     History                 history;
     std::set<std::string>   tracked_names;
     Catalog                 catalog;
-    Report                  report;
+    size_t                  absent{};
     probe::Json             offers = probe::Json::object();
     probe::Json             progress;
     uint64_t                elapsed_us{}, max_slice_us{};
@@ -427,8 +427,8 @@ namespace
       ribbon.menu.Checking();
       postponed.erase(HistoryPath(after.scope));
       spdlog::info("[BulkSelections] {} remembered={} missing={}", after.scope.key, counts.total, counts.missing);
-      ribbon.menu.Saved(counts.missing ? fmt::format("{} missing · See list", counts.missing)
-                                       : fmt::format("Saved · {}", counts.total));
+      // Confirm has no catalog yet. The next comparison will flag actionable choices.
+      ribbon.menu.Saved(fmt::format("Saved · {}", counts.total));
     }
     return true;
   }
@@ -737,7 +737,6 @@ namespace
   {
     using probe::Json;
     auto&       doc      = job.data;
-    auto&       report   = state.report;
     const auto& catalog  = state.catalog;
     auto&       history  = state.history;
     const auto& backup   = state.backup;
@@ -752,11 +751,11 @@ namespace
       if (offer != state.offers.end())
         review::ObserveLabel(row, it->second.label, offer->at("details"), state.scope, Checksum);
     }
-    const auto  lists        = Inspect(history, catalog, state.live, backup, state.persisted, state.settled, complete);
-    report.waiting_for_offer = std::ranges::count_if(lists.unseen, [&](const auto& row) {
+    const auto lists = Inspect(history, catalog, state.live, backup, state.persisted, state.settled, complete);
+    state.absent     = std::ranges::count_if(lists.unseen, [&](const auto& row) {
       return !row.selected && history.at(row.id).Remembered(state.scope.client);
     });
-    state.assembled      = true;
+    state.assembled  = true;
     if (state.oversized) {
       spdlog::warn("[BulkSelections] Catalog exceeds diagnostic budget. Skipping claim review.");
       state.catalog.clear();
@@ -1049,46 +1048,29 @@ namespace
 
   Report Present(CaptureJob& work)
   {
-    const auto& state     = work.state;
-    auto&       data      = *work.sample;
-    auto&       history   = data.history;
-    auto&       previous  = data.previous;
-    auto&       report    = data.report;
-    bool        complete  = data.complete;
-    report.title          = state.scope.key == Factions ? "Faction claims" : "Refinery claims";
-    bool stored           = previous && (!state.settled || !complete || WriteHistory(state.scope, *previous, history));
-    report.can_copy       = state.settled && stored && !state.live.empty();
-    report.can_review     = state.settled && stored && complete;
-    report.can_choose     = stored && complete && state.selective && observing_edits;
-    report.batch_allowed  = BatchAllowed(state, history);
+    const auto& state    = work.state;
+    auto&       data     = *work.sample;
+    auto&       history  = data.history;
+    auto&       previous = data.previous;
+    Report      report;
+    bool        complete = data.complete;
+    report.title         = state.scope.key == Factions ? "Faction claims" : "Refinery claims";
+    bool stored          = previous && (!state.settled || !complete || WriteHistory(state.scope, *previous, history));
+    report.can_copy      = state.settled && stored && !state.live.empty();
+    report.can_review    = state.settled && stored && complete;
+    report.can_choose    = stored && complete && state.selective && observing_edits;
+    report.batch_allowed = BatchAllowed(state, history);
     if (report.can_review && report.can_choose && report.batch_allowed)
       report.batch_history = history;
     if (report.can_choose && !state.settled && previous)
       review::PendingChoices(work.result->review_items, state.scope, *previous, state.live, state.persisted);
-    const auto memory = CountMemory(history, state.live, state.scope.client);
-    report.postponed  = postponed.contains(HistoryPath(state.scope));
-    report.saved      = memory.total;
-    report.cleared    = std::ranges::any_of(history, [](const auto& row) { return row.second.removed; });
-    report.list = SavedList(history, state.live, state.scope.client);
-    report.snapshot = data.snapshot;
-    if (memory.missing) {
-      size_t actionable = 0;
-      for (const auto& [id, item] : work.result->review_items)
-        if ((item.Individual() || item.interrupted) && history.contains(id)
-            && history.at(id).Remembered(state.scope.client) && !state.live.contains(id))
-          ++actionable;
-      report.waiting_for_offer = memory.missing - std::min(memory.missing, actionable);
-      if (report.waiting_for_offer == 1) {
-        for (const auto& [id, row] : history) {
-          auto it = work.result->review_items.find(id);
-          if (row.Remembered(state.scope.client) && !state.live.contains(id) && !row.label.name.empty()
-              && (it == work.result->review_items.end() || (!it->second.Individual() && !it->second.interrupted))) {
-            report.waiting_name = fmt::format("{} ×{}", row.label.name, row.confirmed);
-            break;
-          }
-        }
-      }
-    }
+    const auto memory  = CountMemory(history, state.live, state.scope.client);
+    report.postponed   = postponed.contains(HistoryPath(state.scope));
+    report.saved       = memory.total;
+    report.cleared     = std::ranges::any_of(history, [](const auto& row) { return row.second.removed; });
+    report.list        = memory.State(state.live.size());
+    report.snapshot    = data.snapshot;
+    report.only_absent = memory.OnlyAbsent(data.absent);
     if (report.list == ListState::First && report.snapshot)
       report.list = ListState::Partial;
     if (report.list == ListState::Review && !memory.missing)
@@ -1101,7 +1083,7 @@ namespace
       report.status = "Waiting for the store…";
     else if (!report.batch_allowed)
       report.status = "Check your choices in the game.";
-    return std::move(report);
+    return report;
   }
 
   using SelectionRoots = std::map<int64_t, il2cpp::GcHandle>;

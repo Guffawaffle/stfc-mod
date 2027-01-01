@@ -30,7 +30,7 @@ struct Report {
   std::string                    status, title;
   bool                           can_copy{};
   review::Items                  review_items;
-  size_t                         waiting_for_offer{};
+  bool                           only_absent{};
   bool                           can_review{};
   bool                           batch_allowed{};
   std::string                    error;
@@ -38,7 +38,6 @@ struct Report {
   std::optional<History>         batch_history;
   bool                           overview{};
   size_t                         selected{}, saved{};
-  std::string                    waiting_name;
   bool                           cleared{}, postponed{};
   ListState                      list{ListState::Empty};
   std::optional<Snapshot>        snapshot;
@@ -412,10 +411,10 @@ class Menu : public DropdownMenu
 
   bool DrawHome(unity::RectTransform* parent, const Layout& layout)
   {
-    constexpr float w    = 396;
-    const bool      safe = report_.batch_history && report_.list != ListState::Review && !report_.waiting_for_offer
-                           && report_.review_items.empty() && hidden_.empty() && deferred_.empty();
-    const bool      save = safe && report_.can_copy;
+    constexpr float w = 396;
+    const bool clear  = report_.batch_history && report_.review_items.empty() && hidden_.empty() && deferred_.empty();
+    const bool safe   = clear && report_.list != ListState::Review;
+    const bool save   = safe && report_.can_copy;
     if (backup_) {
       auto* panel = Prepare(parent, layout.left, 216, w);
       if (!Header(panel, w, "Manage Backup", true))
@@ -442,33 +441,29 @@ class Menu : public DropdownMenu
              && Add(panel, Action::NotNow, "Later", 260, 110, 122)
              && Add(panel, Action::Backup, "Manage Backup  ›", 192, 163, 190) && ShowBody();
     }
+    // An absent offer needs no retry. Keep the history protected and reserve the checkmark for a full match.
+    const bool  quiet   = clear && report_.only_absent;
     const bool  healthy = safe && report_.list == ListState::Saved;
-    const auto  waiting = report_.waiting_for_offer;
     std::string title   = report_.cleared ? "No selections saved" : "No selections saved yet";
     std::string detail  = report_.cleared ? "" : "Choose your claims in the game to get started.";
     if (report_.postponed && save && !healthy) {
       title  = "Save your selections";
       detail = "Choose Manage Backup to save your current list.";
-    } else if (healthy) {
-      title  = fmt::format("{} selection{} saved", report_.selected, report_.selected == 1 ? "" : "s");
-      detail = "Your saved selections match the game.";
-    } else if (waiting) {
-      title  = waiting == 1 && !report_.waiting_name.empty()
-                   ? report_.waiting_name
-                   : fmt::format("{} unavailable offer{}", waiting, waiting == 1 ? "" : "s");
-      detail = waiting == 1 ? "This offer is unavailable. Kept for later." : "These offers are saved for later.";
+    } else if (healthy || quiet) {
+      title  = fmt::format("{} selection{} saved", report_.saved, report_.saved == 1 ? "" : "s");
+      detail = quiet ? "Your choices stay saved when offers leave the store." : "Your saved selections match the game.";
     } else if (!safe) {
       title  = "Check your selections";
       detail = "Check your choices in the game and confirm any changes.";
     }
-    auto* panel = Prepare(parent, layout.left, 159, w);
+    auto* panel = Prepare(parent, layout.left, quiet ? 110 : 159, w);
     return Header(panel, w, title, false, healthy)
            && (detail.empty()
                || Text(panel, detail, 14, 44, w - 28, 56, 18, Align::Left, healthy ? edge : kDialogTextColor, true))
            && (healthy && !message_.empty() ? Text(panel, message_, 14, 110, 174, 36, 16, Align::Left, kDialogTextColor)
                                             : true)
-           && (safe ? Add(panel, Action::Backup, "Manage Backup  ›", 192, 110, 190)
-                    : Add(panel, Action::Refresh, "Check Again", 222, 110, 160))
+           && (quiet || (safe ? Add(panel, Action::Backup, "Manage Backup  ›", 192, 110, 190)
+                              : Add(panel, Action::Refresh, "Check Again", 222, 110, 160)))
            && ShowBody();
   }
 
@@ -565,15 +560,13 @@ class Menu : public DropdownMenu
       if (!matches.contains(id))
         order.push_back(&item);
     }
-    const auto waiting = hidden_.empty() ? report_.waiting_for_offer : 0;
-    const bool summary = items.size() + waiting > 1;
+    const bool summary = items.size() > 1;
     if (summary && (!details_ || order.empty())) {
       constexpr float w     = 488;
-      const auto      total = items.size() + waiting;
-      auto            title = allMissing ? fmt::format("{} saved selections are missing", total)
+      auto            title = allMissing ? fmt::format("{} saved selections are missing", items.size())
                                          : fmt::format("{} selections to review", items.size());
       const float     step  = layout.rows == 1 ? 62 : 72;
-      const auto      rows  = !matches.empty() + !order.empty() + (waiting != 0);
+      const auto      rows  = !matches.empty() + !order.empty();
       auto*           panel = Prepare(parent, layout.left, 56 + rows * step, w);
       if (!Header(panel, w, title))
         return false;
@@ -584,7 +577,7 @@ class Menu : public DropdownMenu
         auto       line = fmt::format("{} {} offer{}", n, label, n == 1 ? "" : "s");
         const bool ok   = Text(panel, line, 14, y, 303, 29, 20, Align::Left)
                           && Text(panel, detail, 14, y + 29, 303, 27, 17, Align::Left, kDialogTextColor)
-                          && (key == Action::None || Add(panel, key, fmt::format("{} {}", verb, n), 321, y + 10, 153));
+                          && Add(panel, key, fmt::format("{} {}", verb, n), 321, y + 10, 153);
         y += step;
         return ok;
       };
@@ -592,7 +585,7 @@ class Menu : public DropdownMenu
           order, [](const auto* i) { return i->level || i->replacement || i->changed_offer || !i->warning.empty(); });
       return group(matches.size(), "unchanged", "Ready to add back", Action::RestoreMatches, "Keep")
              && group(order.size(), changed ? "changed" : "other", "Review each offer", Action::Details, "Review")
-             && group(waiting, "unavailable", "Kept for later", Action::None, "") && ShowBody();
+             && ShowBody();
     }
     if (order.empty())
       return false;
@@ -875,7 +868,7 @@ public:
   review::Draft Matches() const
   {
     review::Draft matches;
-    if (report_.batch_history && report_.can_choose && (!single_ || (hidden_.empty() && report_.waiting_for_offer)))
+    if (report_.batch_history && report_.can_choose && report_.review_items.size() > 1)
       review::SelectVerified(matches, report_.review_items);
     return matches;
   }

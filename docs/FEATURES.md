@@ -99,7 +99,9 @@ You still choose when to claim.
   **Remove Selection** forgets the saved choice after you confirm. Close the panel to decide later.
   Removing an offer or changing its quantity in the game's editor overrides either rule.
 - **Keep 108** adds back just those 108 unchanged offers and remembers each price. **Review 2** lets
-  you check two other offers separately. Unavailable choices stay saved for later.
+  you check two other offers separately.
+- If an offer leaves the store, your choice stays saved. It won't add to the review count or ask you
+  to check again. When the offer returns, Claim Guard checks your saved choice and any Keep rule.
 - For an alert on an offer already selected, **Keep** leaves it selected. **Remember my choice** hides
   that same warning. Check unexpected quantities in the game's bulk editor.
 - If a save was interrupted, Claim Guard may ask about a missing choice. To keep it, select it in the
