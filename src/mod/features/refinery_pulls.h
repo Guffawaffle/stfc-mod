@@ -255,6 +255,7 @@ template <typename Widget> struct QuantityBind {
   static inline thread_local QuantityBind* current{};
   Widget*                                  widget;
   std::optional<uint32_t>                  quantity;
+  bool                                     dirty{};
   QuantityBind*                            parent;
 
   explicit QuantityBind(Widget* owner)
@@ -282,6 +283,26 @@ template <typename Widget> struct QuantityBind {
       bind->widget = nullptr;
   }
 
+  // A dirty callback during binding can be the only quantity signal.
+  // Delay its live lookup until the game finishes localizing the card.
+  static void Bind(Widget* owner, auto original, auto refresh, auto hide)
+  {
+    std::optional<uint32_t> setter;
+    bool                    dirtyUpdate{};
+    {
+      QuantityBind bind(owner);
+      original();
+      if (!bind.widget)
+        return;
+      setter      = bind.quantity;
+      dirtyUpdate = bind.dirty;
+    }
+    if (setter || dirtyUpdate)
+      refresh(owner, setter);
+    else
+      hide(owner);
+  }
+
   // Dirty callbacks may call the setter themselves. Keep the last explicit
   // quantity (including a zero preview), reading live only if none was set.
   static void Update(Widget* owner, std::optional<uint32_t> setter, auto original, auto refresh)
@@ -289,6 +310,8 @@ template <typename Widget> struct QuantityBind {
     if (auto* active = Find(owner)) {
       if (setter)
         active->quantity = setter;
+      else
+        active->dirty = true;
       original();
       return;
     }

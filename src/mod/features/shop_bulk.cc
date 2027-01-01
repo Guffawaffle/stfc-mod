@@ -285,12 +285,13 @@ namespace
     Ids*           removed{};
     Manager*       purging{};
     const Choices* expected{};
+    const Choices* staged_pending{};
   };
   std::optional<State> Observe(SelectionRead request = {}, std::string* why = nullptr)
   {
-    auto [preview, removed, purging, readback] = request;
+    auto [preview, removed, purging, readback, staged] = request;
     const bool diagnostic                      = preview || removed || purging;
-    if (readback && diagnostic)
+    if ((readback && diagnostic) || (staged && !removed))
       return {};
     auto       fail    = [&](const char* reason) -> std::optional<State> {
       if (why)
@@ -373,10 +374,13 @@ namespace
     int32_t         unresolved{-1};
     il2cpp::Object* dictionary{};
     if (!reason)
-      reason = selection.value->WaitReason(&unresolved, &dictionary);
+      reason = staged ? selection.value->PendingReason(&unresolved, &dictionary)
+                      : selection.value->WaitReason(&unresolved, &dictionary);
     auto pending = unresolved > 0 ? ReadPending(dictionary, unresolved) : std::optional<Choices>{Choices{}};
-    auto access  = unresolved < 0 || !pending ? review::Access::Blocked
-                                              : review::SelectionAccess(*live, *previous, *pending, readback);
+    if (staged && !review::StagedPending(*staged, unresolved, pending))
+      return fail("Pending selections changed during the edit.");
+    auto access = staged || unresolved < 0 || !pending ? review::Access::Blocked
+                                                       : review::SelectionAccess(*live, *previous, *pending, readback);
     if (access == review::Access::Blocked && !reason)
       reason = previous != live ? "Live and saved selections differ." : "Selections differ from the requested choices.";
     if (why && reason && access == review::Access::Blocked)
@@ -1264,7 +1268,7 @@ namespace
                         .succeeded;
         });
       Ids  removed;
-      auto before = ready ? Observe({.removed = &removed}) : std::nullopt;
+      auto before = ready ? Observe({.removed = &removed, .staged_pending = &state.pending}) : std::nullopt;
       staged      = before && state.SameBinding(*before) && mirror::Staged(state.live, before->live, removals, removed)
                     && before->persisted == state.persisted && ReadHistory(state.scope) == history
                     && (!guard || WriteHistory(state.scope, history, *guard, true));
@@ -1987,7 +1991,7 @@ namespace
     try {
       if (context->TryCall<"SetBundleQuantityForBulkSelection", void(Bundle*, uint32_t)>(bundle, 0u)) {
         Ids  removed;
-        auto staged = Observe({.removed = &removed});
+        auto staged = Observe({.removed = &removed, .staged_pending = &state.pending});
         valid       = staged && state.SameBinding(*staged)
                       && review::StagedRemoval(state.live, *expected, staged->live, staged->persisted, removed, item.id)
                       // If native save succeeds but verification is interrupted, even after restart this ID
@@ -2058,8 +2062,8 @@ namespace
                     ? fmt::format("#{} · {} · {}", item->id, CategoryTitle(item->label.category), item->label.name)
                     : item->label.name;
     return store_prompt::Open(title,
-                              fmt::format("{}  ×{}\n\n{} selected → {} selected", name, item->quantity,
-                                          state->live.size(), state->live.size() - 1),
+                              fmt::format("{}  ×{}\n\n{} selected → {} selected\nThis removal cannot be undone.", name,
+                                          item->quantity, state->live.size(), state->live.size() - 1),
                               {{"cancel", "CANCEL"}, {"remove", "REMOVE"}},
                               [before = *state, tab = CurrentTab(*state), history = std::move(*history), item = *item,
                                remember = ribbon.menu.Remember()](std::string_view action) -> std::string {
@@ -2221,7 +2225,7 @@ namespace
           return false;
         step = "staged snapshot";
         Ids  removed;
-        auto staged = Observe({.removed = &removed});
+        auto staged = Observe({.removed = &removed, .staged_pending = &state.pending});
         if (!staged || !state.SameBinding(*staged) || staged->live != state.live || staged->persisted != state.persisted
             || !removed.empty() || ReadHistory(state.scope) != history)
           return false;
@@ -2359,12 +2363,11 @@ namespace
     // Ordinary automatic recovery still requires a fully settled store.
     if (!first && work.state.Complete()) {
       for (const auto& [id, item] : work.result->review_items) {
-        auto old = data.previous->find(id);
-        if (old == data.previous->end() || !review::Approved(old->second, item, work.state.scope, Checksum))
+        if (item.id != id || !review::Approved(*data.previous, item, work.state.scope, Checksum))
           continue;
         if (!first)
           first = &item;
-        if (review::Original(item) && review::KeepRule(old->second.automatic))
+        if (review::Original(item) && review::KeepRule(data.previous->at(id).automatic))
           batch.emplace(id, review::Decision::Restore);
       }
     }

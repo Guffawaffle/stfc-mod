@@ -5,6 +5,9 @@ namespace bulk_copy::review
 {
 enum class Pick { Once, Always, Leave, Automatic, Price, Forever };
 
+inline bool StagedPending(const Choices& before, int32_t count, const std::optional<Choices>& after)
+{ return count >= 0 && size_t(count) == before.size() && after && *after == before; }
+
 // A failed save can leave volatile choices for a later native Confirm. A successful save with an
 // unexpected readback is different: the client may already have committed it.
 inline bool SaveStaged(bool ready, auto save, auto clear)
@@ -37,7 +40,9 @@ inline std::optional<Choices> Pending(const Choices& live, const Choices& saved,
 
 // Call only for the current store's clean main binding. Readback also
 // verifies the exact requested result, never just its size.
-enum class Access { Blocked, Individual, Complete };
+// PendingOnly is evidence for an explicit native deselection. It never
+// authorizes a mod edit, even when the preferences also look empty.
+enum class Access { Blocked, PendingOnly, Individual, Complete };
 
 inline Access SelectionAccess(const Choices& live, const Choices& saved, const Choices& pending,
                               const Choices* expected = nullptr)
@@ -46,7 +51,7 @@ inline Access SelectionAccess(const Choices& live, const Choices& saved, const C
     return Access::Blocked;
   if (pending.empty())
     return live == saved ? Access::Complete : Access::Blocked;
-  if (live.empty() || pending.size() > MaxChoices)
+  if (pending.size() > MaxChoices)
     return Access::Blocked;
   for (const auto& [id, q] : pending)
     if (id <= 0 || !q || live.contains(id))
@@ -55,7 +60,9 @@ inline Access SelectionAccess(const Choices& live, const Choices& saved, const C
   // here. Any extra pending IDs must also be proven against local history.
   auto missing =
       Pending(live, saved, [&](int64_t id, uint32_t q) { return pending.contains(id) && pending.at(id) == q; });
-  return missing ? Access::Individual : Access::Blocked;
+  if (!missing)
+    return Access::Blocked;
+  return live.empty() ? Access::PendingOnly : Access::Individual;
 }
 
 inline bool KnownPending(const Choices& pending, const Choices& saved, const History& history, std::string_view client)
@@ -82,9 +89,19 @@ inline bool ConfirmNative(History& rows, const Choices& before, const Choices& e
 {
   if (access == Access::Complete)
     return pending.empty() && ConfirmEdits(rows, before, edited, live, saved, removed, client);
-  if (access != Access::Individual || SelectionAccess(live, saved, pending) != Access::Individual
+  if (access == Access::Blocked || SelectionAccess(live, saved, pending) != access
       || !KnownPending(pending, before, rows, client))
     return false;
+  if (access == Access::PendingOnly) {
+    if (removed.empty())
+      return false;
+    for (const auto& [id, q] : before)
+      if (!removed.contains(id) && !pending.contains(id))
+        return false;
+    for (const auto& [id, q] : edited)
+      if (!removed.contains(id))
+        return false;
+  }
   auto resolved = saved;
   for (const auto& [id, q] : pending) {
     if (removed.contains(id) || edited.contains(id))
@@ -255,6 +272,23 @@ inline bool Approved(const Record& row, const Item& item, const Scope& scope, au
          && CompatibleTerms(item.prior_terms, item.terms, item.quantity);
 }
 
+// The original in an approved pair may still have its old price or terms
+// restriction. Keep that restriction, but never use it to replace the pair
+// with an unreviewed third ID. A verified return goes through CanRotate.
+inline bool Approved(const History& history, const Item& item, const Scope& scope, auto checksum)
+{
+  auto old = history.find(item.id);
+  if (old == history.end() || !Approved(old->second, item, scope, checksum))
+    return false;
+  if (item.replacement) {
+    for (const auto& [id, row] : history)
+      if (id != item.id && row.label == old->second.label && row.confirmed
+          && row.automatic == VersionApproval(id, row.confirmed, checksum))
+        return false;
+  }
+  return true;
+}
+
 // Retire an existing grant before changing native preferences. If the write
 // is interrupted, the next session must ask again even for a matching offer.
 inline std::optional<History> GuardApprovals(const History& history, const Ids& ids, Pick pick,
@@ -370,16 +404,22 @@ inline bool RotationApproved(const Item& item, const Scope& scope, const History
   const auto& old  = history.at(from);
   const auto& next = history.at(to);
   const auto  q    = item.quantity;
-  if (!KeepRule(old.automatic) || !KeepRule(next.automatic) || !next.Remembered(scope.client) || next.review_required
-      || next.last != q || next.confirmed != q || next.label != item.label)
+  if (!ValidApproval(old.automatic) || !ValidApproval(next.automatic) || !next.Remembered(scope.client)
+      || next.review_required || next.last != q || next.confirmed != q || next.label != item.label)
     return false;
   const bool priorVersion = old.automatic == VersionApproval(from, q, checksum);
   const bool nextVersion  = next.automatic == VersionApproval(to, q, checksum);
   if (!(priorVersion && old.acknowledged == item.return_receipt)
       && !(nextVersion && next.acknowledged == item.signature))
     return false;
-  return (priorVersion || old.automatic == "always" || old.automatic == PriceApproval(item.prior_terms, q, checksum))
-         && (nextVersion || next.automatic == "always" || next.automatic == PriceApproval(item.terms, q, checksum));
+  auto permitted = [&](const Record& row, const Json& terms, bool version) {
+    if (version || row.automatic == "always")
+      return true;
+    // An older exact-terms grant stays exact in either direction.
+    return row.automatic
+           == (row.automatic.starts_with('p') ? PriceApproval(terms, q, checksum) : Approval(terms, q, checksum));
+  };
+  return permitted(old, item.prior_terms, priorVersion) && permitted(next, item.terms, nextVersion);
 }
 
 inline bool CanRotate(const Item& item, const Scope& scope, const History& history, const Choices& live,
@@ -450,7 +490,7 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
     if (pick != Pick::Automatic || live.empty() || !RotationApproved(item, scope, history, checksum))
       return {};
   } else if ((item.variant && pick != Pick::Once && pick != Pick::Forever)
-             || (pick == Pick::Automatic && !Approved(history.at(from), item, scope, checksum)))
+             || (pick == Pick::Automatic && !Approved(history, item, scope, checksum)))
     return {};
   Edit plan{live, saved, history};
   RecordChoice(plan.history, scope, item, pick);
@@ -515,8 +555,7 @@ inline std::optional<Recovery> PrepareRecovery(const Scope& scope, const History
     if (item.variant || (unchanged && !VerifiedMissing(item)) || !CanChoose(item, scope, history, live, live)
         || history.at(id).review_required || (!automatic && history.at(id).present)
         || (automatic
-            && (!Original(item) || !KeepRule(history.at(id).automatic)
-                || !Approved(history.at(id), item, scope, checksum)))
+            && (!Original(item) || !KeepRule(history.at(id).automatic) || !Approved(history, item, scope, checksum)))
         || !Quote(item.terms, item.quantity).is_array() || !plan.targets.emplace(to, id).second
         || (id != to && draft.contains(to)) || !plan.expected.emplace(to, item.quantity).second)
       return {};

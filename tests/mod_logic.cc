@@ -2424,6 +2424,14 @@ static void RefineryPulls()
     };
     Binding::Update(&a, 2, rebind, refresh);
     Check(a == 1 && renders == 3 && !Binding::current, "a returning setter cannot overwrite a recycled card");
+    int  hidden{};
+    auto hide = [&](int*) { ++hidden; };
+    Binding::Bind(&a, [&] { Binding::Update(&a, {}, original, refresh); }, refresh, hide);
+    Check(a == 3 && renders == 4 && live_reads == 2 && !hidden,
+          "dirty inside bind with no setter reads the live quantity once after binding");
+    Binding::Bind(&a, original, refresh, hide);
+    Binding::Bind(&a, [&] { Binding::Release(&a); }, refresh, hide);
+    Check(hidden == 1 && renders == 4 && !Binding::current, "a quiet bind hides stale text and a release cancels it");
   }
 
   auto shared = [&](int ready) {
@@ -3528,6 +3536,23 @@ static void ClaimRecovery()
                 clear)
                 && staged.empty() && saves == 2,
             "staging failure clears the draft without issuing a save");
+      Choices pending;
+      auto    setQuantity = [&] {
+        staged.emplace(22, 3);
+        pending.emplace(40, 2);
+      };
+      setQuantity();
+      Check(!review::SaveStaged(
+                review::StagedPending({}, 1, pending),
+                [&] {
+                  ++saves;
+                  return true;
+                },
+                clear)
+                && staged.empty() && saves == 2 && review::StagedPending({{40, 2}}, 1, pending)
+                && !review::StagedPending({{41, 2}}, 1, pending) && !review::StagedPending({{40, 1}}, 1, pending)
+                && !review::StagedPending({}, -1, Choices{}) && !review::StagedPending({}, 0, std::nullopt),
+            "a setter introducing pending choices stops the global save, even if preferences still match");
       Check(!review::Decide(rows, queue, saved, live) && !review::Decide(rows, {{15, Restore}}, saved, live),
             "an interrupted approval or a replacement cannot enter a queued save");
     }
@@ -3565,8 +3590,13 @@ static void ClaimRecovery()
     tracked["confirmed"] = 2;
     tracked["name"]      = "Charts";
     tracked["category"]  = "Augment";
-    for (auto id : {"10", "20"})
+    for (auto id : {"10", "20"}) {
       doc["offers"][id]["details"]["requires"] = Json::array();
+      // Both versions pay credits. Only one adds charts. A real fixed
+      // baseline also makes an identical third offer a valid replacement.
+      doc["offers"][id]["details"]["rewards"]["static"].push_back(
+          Json{{"id", "12345"}, {"quantity", 1000}, {"type", "resource"}});
+    }
     doc["offers"]["10"]["details"]["conditions"] = Json::array({Json{{"type", "before_timer"}}});
     doc["offers"]["20"]["details"]["conditions"] = Json::array();
     doc["loaded"]["20"]                          = doc["offers"]["20"];
@@ -3661,6 +3691,41 @@ static void ClaimRecovery()
       Check(again.contains(10)
                 && review::CanRotate(again.at(10), scope, plan->history, live, saved, {{10, 2}, {40, 1}}, checksum),
             "the next reversal works from the new comparison receipt");
+      for (const auto& rule : {std::string("always"), review::PriceApproval(item.prior_terms, 2, checksum),
+                               review::Approval(item.prior_terms, 2, checksum)}) {
+        auto preapproved             = history;
+        preapproved.at(10).automatic = rule;
+        auto both                    = review::Select(first.at(10), Forever, scope, preapproved, live, saved, checksum);
+        auto restart =
+            both ? DecodeHistory(scope, EncodeHistory(scope, both->history, checksum), checksum) : std::nullopt;
+        Check(!rule.empty() && restart && can(*restart, pending),
+              "the old rule permits an unchanged return after restart");
+        if (!restart)
+          continue;
+        auto restored = review::Select(swap, Automatic, scope, *restart, live, kept->saved, checksum);
+        Check(
+            restored && restored->history.at(10).automatic == rule
+                && review::CanRotate(again.at(10), scope, restored->history, live, saved, {{10, 2}, {40, 1}}, checksum),
+            "the original rule survives both directions with its restrictions intact");
+        if (!restored)
+          continue;
+        auto third           = item;
+        third.variant        = false;
+        third.replacement    = true;
+        third.possible_offer = 21;
+        third.terms          = third.prior_terms;
+        Check(review::CanChoose(third, scope, restored->history, live, live)
+                  && review::Approved(restored->history.at(10), third, scope, checksum)
+                  && !review::Approved(restored->history, third, scope, checksum)
+                  && !review::Select(third, Automatic, scope, restored->history, live, live, checksum)
+                  && review::Select(third, Once, scope, restored->history, live, live, checksum),
+              "after A to B to A even an otherwise compatible C needs the player's own decision");
+        if (rule != "always") {
+          auto raised                                      = swap;
+          raised.terms["prices"][0]["cost"][0]["amount64"] = 2500;
+          Check(!review::RotationApproved(raised, scope, *restart, checksum), "the original price limit still applies");
+        }
+      }
       for (auto id : {10, 20}) {
         auto bad = *disk;
         bad.at(id).automatic.clear();
@@ -3843,7 +3908,7 @@ static void ClaimRecovery()
         unresolved[id] = 2;
       Check(review::SelectionAccess(active, prefs, unresolved) == Individual
                 && review::SelectionAccess(active, prefs, {}) == Blocked
-                && review::SelectionAccess({}, prefs, prefs) == Blocked
+                && review::SelectionAccess({}, prefs, prefs) == PendingOnly
                 && review::SelectionAccess({}, prefs, {}) == Blocked
                 && review::SelectionAccess(active, prefs, prefs) == Blocked,
             "View return needs every pending quantity and at least one active choice");
@@ -3876,6 +3941,25 @@ static void ClaimRecovery()
         Check(review::ConfirmNative(rows, selected, selected, selected, prefs, {}, scope.client, waiting, Individual)
                   && rows.at(20).removed && rows.at(40).automatic == "always",
               "a repeated Confirm can verify a previously omitted pending quantity from local history");
+      }
+      const Choices last{{10, 2}, {40, 3}};
+      for (const auto& prefs : {waiting, Choices{}}) {
+        auto rows           = history;
+        rows.at(20).present = false;
+        auto access         = review::SelectionAccess({}, prefs, waiting);
+        Check(access == PendingOnly
+                  && review::ConfirmNative(rows, last, selected, {}, prefs, {10}, scope.client, waiting, access),
+              "the last explicit removal can be recorded with retained or omitted pending preferences");
+        auto disk = DecodeHistory(scope, EncodeHistory(scope, rows, checksum), checksum);
+        Check(disk && disk->at(10).removed && disk->at(10).automatic.empty() && disk->at(40).automatic == "always"
+                  && !disk->at(40).present && disk->at(40).confirmed == 3 && disk->at(20) == rows.at(20)
+                  && disk->at(20).automatic == "always",
+              "the removed choice stays forgotten while pending and absent rules survive restart");
+        rows = history;
+        Check(!review::ConfirmNative(rows, last, selected, {}, prefs, {}, scope.client, waiting, access)
+                  && !review::ConfirmNative(rows, before, selected, {}, prefs, {10}, scope.client, waiting, access)
+                  && !review::ConfirmNative(rows, last, selected, {}, prefs, {10}, scope.client, waiting, Blocked),
+              "empty evidence cannot excuse an unexplained loss, unreadable binding or missing removal");
       }
       auto reject = [&](const Choices& prefs, const Choices& pending, review::Access access, const Ids& removed) {
         auto rows = history;

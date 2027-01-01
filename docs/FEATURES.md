@@ -143,7 +143,8 @@ You still choose when to claim.
   store to find **Undo**. If other selections are still loading, check for **No Undo** before you decide.
   Edits you confirm in the game take priority.
 - For an alert on an offer already selected, **Keep** leaves it selected. **Remember my choice** hides
-  that same warning. Check unexpected quantities in the game's bulk editor.
+  that same warning. Removing an already selected offer from this alert has no **Undo**.
+  Check unexpected quantities in the game's bulk editor.
 - If a save was interrupted, Claim Guard may ask about a missing choice. To keep it, select it in the
   game and press **Confirm**. To stop tracking it, choose **Forget** and confirm. Your other choices stay saved.
 - **Manage Backup** lets you save the game's current choices again. Resolve differences first so a missing

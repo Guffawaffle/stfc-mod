@@ -99,6 +99,13 @@ struct Container : il2cpp::Object {
       return "Cannot read pending edits.";
     if (dirty.value)
       return "Finish editing bulk selections.";
+    return PendingReason(unresolved, dictionary);
+  }
+
+  // A mod-staged edit is expected to be dirty. Its pending dictionary
+  // must still match the original snapshot before any native save.
+  const char* PendingReason(int32_t* unresolved, il2cpp::Object** dictionary)
+  {
     auto pending = TryCall<"get_PendingBundleQuantityDictionary", il2cpp::Object*>();
     if (!pending)
       return "Cannot read pending bundles.";

@@ -717,22 +717,12 @@ namespace
 
   void BundleQuantitySelectionWidget_OnDidBindContext_Hook(auto original, QuantityWidget* _this)
   {
-    std::optional<uint32_t> quantity;
-    {
-      CardBind bind(_this);
-      original(_this);
-      if (!bind.widget)
-        return; // A nested release or rebind took ownership of this card.
-      quantity = bind.quantity;
-    }
-    // Both stores localize the info label after the setter. Apply the count
-    // before returning control to Unity, even if the frame tick already ran.
-    if (ModSessionSuspended())
-      return;
-    if (quantity)
-      Refresh(_this, quantity);
-    else
-      Hide(_this);
+    CardBind::Bind(
+        _this, [&] { original(_this); }, Refresh,
+        [](QuantityWidget* widget) {
+          if (!ModSessionSuspended())
+            Hide(widget);
+        });
   }
 
   void BundleQuantitySelectionWidget_SetQuantityTextAndButtons_Hook(auto original, QuantityWidget* _this, uint32_t q)
