@@ -53,7 +53,7 @@ struct Container : il2cpp::Object {
            && value == quantity;
   }
 
-  const char* WaitReason(bool* waiting = nullptr)
+  const char* WaitReason(int32_t* unresolved = nullptr)
   {
     const auto dirty = TryCall<"HasChanges", bool>();
     if (!dirty)
@@ -63,13 +63,16 @@ struct Container : il2cpp::Object {
     auto pending = TryCall<"get_PendingBundleQuantityDictionary", il2cpp::Object*>();
     if (!pending)
       return "Cannot read pending bundles.";
-    if (!pending.value)
+    if (!pending.value) {
+      if (unresolved)
+        *unresolved = 0;
       return nullptr;
+    }
     auto count = pending.value->TryCall<"get_Count", int32_t>();
-    if (!count)
+    if (!count || count.value < 0)
       return "Cannot count pending bundles.";
-    if (waiting)
-      *waiting = count.value > 0;
+    if (unresolved)
+      *unresolved = count.value;
     return count.value ? "Some saved bundles are still pending." : nullptr;
   }
   bool Ready()

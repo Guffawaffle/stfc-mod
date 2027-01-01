@@ -98,6 +98,13 @@ struct Retry {
   std::string               reason;
   bool                      Due(Clock::time_point now) const
   { return !reason.empty() && now >= next; }
+  // A View return can refresh the existing header without another load
+  // or resolution. Collapse the burst into one read after native callbacks.
+  void Refreshed(Clock::time_point now)
+  {
+    if (!reason.empty())
+      next = std::min(next, now + std::chrono::milliseconds(100));
+  }
   void Resolved()
   {
     if (reason == kSavedSelectionWait)
@@ -145,6 +152,32 @@ struct StoreTab {
   bool        operator==(const StoreTab&) const = default;
 };
 
+// Only display data crosses a redraw. Native rows and their order can change
+// while a review is open, so resolve the key again on a click.
+struct TabLink {
+  std::string title;
+  bool        enabled{};
+};
+using TabLinks = std::map<std::string, TabLink>;
+
+struct TabDestination {
+  TabLink link;
+  int     index{-1};
+  bool    seen{};
+  void    Observe(std::string title, int row, bool selectable)
+  {
+    if (seen) {
+      link  = {};
+      index = -1;
+      return;
+    }
+    seen = true;
+    link = {std::move(title), selectable};
+    if (selectable)
+      index = row;
+  }
+};
+
 inline std::string CategoryKey(std::string category, int64_t faction)
 {
   std::ranges::replace(category, '_', ' ');
@@ -157,6 +190,8 @@ inline std::string CategoryKey(std::string category, int64_t faction)
 
 inline std::string CategoryTitle(std::string category)
 {
+  if (category == "refining emperors vault")
+    return "GS-31";
   if (category == "refining season 1")
     return "Outbreak";
   if (category == "refining nx01 resources")

@@ -109,7 +109,8 @@ You still choose when to claim.
   switch store tabs to finish loading.
 - If you already have selections, open **Claim Guard** and choose **Keep My Selections**. **Later** skips
   setup for this store until you restart. Opening a store for the first time won’t save a list for you.
-- A check means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.
+- A check inside the panel means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.
+- Select the offer heading next to a blue store name to open that tab. This leaves your selections alone.
 - Open **Claim Guard** or a marked offer to see what changed. **Always Keep** adds the selection back
   and keeps that quantity on future visits, even if the price changes. It only follows a clear match.
 - Some upgrades keep the same offer name. When Claim Guard can match one replacement with a higher

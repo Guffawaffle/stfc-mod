@@ -229,6 +229,12 @@ inline std::string_view TileCaption(const Item& item)
   return item.delta.rewards_changed ? "Rewards changed" : "Price changed";
 }
 
+inline std::string_view LevelCategory(std::string_view category)
+{ return category.starts_with("refining ") ? category.substr(0, category.find(" #")) : category; }
+
+inline std::string TabKey(const Label& label)
+{ return std::string(LevelCategory(NameKey(label.category))); }
+
 // The store button, affected categories and review use one eligibility rule.
 // In preview a concrete price/reward comparison is still worth looking at.
 // An unresolved selection by itself is never a call to action.
@@ -261,9 +267,7 @@ struct Indicators {
     for (const auto& [id, item] : items) {
       if (!Show(id, item, canChoose))
         continue;
-      auto category = NameKey(item.Target().category);
-      if (category.starts_with("refining "))
-        category = category.substr(0, category.find(" #"));
+      auto category = TabKey(item.Target());
       ++result.categories[category];
       ++result.count;
       // More than one old ID can point to one new tile. Never pick one arbitrarily.
@@ -740,9 +744,6 @@ inline OfferLevel ParseLevel(std::string_view name)
     return {};
   return {stem, value, maximum};
 }
-
-inline std::string_view LevelCategory(std::string_view category)
-{ return category.starts_with("refining ") ? category.substr(0, category.find(" #")) : category; }
 
 // The Refinery may report its faction suffix only after the tab loads.
 // Require one unambiguous standing rule for that exact ID.

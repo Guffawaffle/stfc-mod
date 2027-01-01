@@ -151,33 +151,56 @@ public:
     spdlog::debug("[BulkSelections] Bound marked offer, visible={}", cards_.size());
   }
 
-  void Tabs(unity::GameObject* host, shop_choices::Context* context, bool factions)
+private:
+  // The list and transforms are borrowed for this synchronous visit only.
+  struct Sidebar {
+    SelectableList*                          list{};
+    int                                      count{}, selected{-1}, identified{}, fallback{}, groups{};
+    std::string                              receiver, binding;
+    std::map<std::string, unity::Transform*> anchors;
+    std::map<std::string, TabDestination>    routes;
+  };
+
+  static std::string RowTitle(unity::GameObject* obj)
+  {
+    // The actual sidebar can say "GS-31" for "refining emperors vault".
+    // Ignore count badges. Text is for display only, never for navigation.
+    for (auto* text : il2cpp::Items(obj->GetComponentsInChildren<unity::TMP_Text>(false))) {
+      auto value = text->TryCall<"get_text", Il2CppString*()>();
+      if (value && value.value) {
+        auto title = Clean(il2cpp::ToUtf8(value.value));
+        if (title.find_first_not_of("0123456789+ !") != title.npos)
+          return title;
+      }
+    }
+    return {};
+  }
+
+  static bool Selectable(shop_choices::CategoryRow* element)
+  {
+    if (!unity::ActiveAndEnabled(element) || !shop_choices::CategoryRow::Class::HasField<"_button", unity::Button*>())
+      return false;
+    auto* button = element->Field<"_button", unity::Button*>();
+    return unity::ActiveAndEnabled(button) && button->IsInteractable() && button->gameObject()->activeInHierarchy();
+  }
+
+  static Sidebar Inspect(unity::GameObject* host, shop_choices::Context* context, bool factions,
+                         const std::map<std::string, size_t>& wanted, bool links)
   {
     using namespace shop_choices;
-    Editing(context);
-    ClearTabs();
-    if (!Active() || !context || !unity::Alive(host))
-      return;
-    auto* list   = SidebarList(host, context, factions);
+    Sidebar result;
+    if (wanted.empty() || !context || !unity::Alive(host))
+      return result;
+    auto* list = result.list = SidebarList(host, context, factions);
     auto* rows   = unity::Alive(list) ? list->Get<"Instances", il2cpp::List<il2cpp::Object*>*>() : nullptr;
-    auto  count  = rows ? rows->Get<"Count", int32_t>() : 0;
-    int         groups{};
-    std::string receiver, binding;
-    auto        report = [&](int identified, int fallback) {
-      auto status =
-          fmt::format("{} sidebar={} rows={} identified={} labels={} tab_marks={}/{} model={} receiver={} context={}",
-                      factions ? "Factions" : "Refinery", unity::Alive(list), count, identified, fallback, tabs_.size(),
-                      index_.categories.size(), groups, receiver, binding);
-      if (status != tab_status_)
-        spdlog::info("[BulkSelections] {}", tab_status_ = std::move(status));
-    };
+    auto  count = result.count = rows ? rows->Get<"Count", int32_t>() : 0;
     if (count < 1 || count > 512)
-      return report(0, 0);
+      return result;
     auto*                                    faction_rows = factions ? FactionTabs(context, list, count) : nullptr;
     auto                                     selected     = list->TryCall<"get_SelectedIndex", int32_t()>();
     auto* categories = !factions && selected ? RefineryTabs(context, list, count, selected.value) : nullptr;
-    int                                      identified{}, fallback{};
-    std::map<std::string, unity::Transform*> targets;
+    if (selected && selected.value >= 0 && selected.value < count)
+      result.selected = selected.value;
     // Some skins bind the row receiver to a button context. Prefer the
     // managed category property on the boxed struct, then the active tab.
     for (int i = 0; i < count; ++i) {
@@ -193,15 +216,17 @@ public:
       if (!element)
         element = obj->GetComponentInChildren<CategoryRow>();
       auto* data = unity::Alive(element) ? element->Get<"Context", il2cpp::Object*>() : nullptr;
-      if (receiver.empty()) {
-        receiver = il2cpp::ClassName(row->klass);
-        binding  = data ? il2cpp::ClassName(data->klass) : "none";
+      if (result.receiver.empty()) {
+        result.receiver = il2cpp::ClassName(row->klass);
+        result.binding  = data ? il2cpp::ClassName(data->klass) : "none";
       }
       std::string key;
+      bool        bound{};
       if (factions) {
         auto* faction = data ? data->As<FactionRowData>() : nullptr;
         if (!faction && faction_rows && data && list->DataItem(i) == data)
           faction = il2cpp::At(faction_rows, i);
+        bound = faction != nullptr;
         if (!faction && selected && selected.value == i)
           faction = context->Get<"SelectedFactionData", FactionRowData*>();
         auto id = faction ? faction->Get<"ID", int64_t>() : 0;
@@ -213,8 +238,9 @@ public:
         if (!value && categories) {
           value = categories->Group(i);
           if (value)
-            ++groups;
+            ++result.groups;
         }
+        bound = value.succeeded;
         if (!value && selected && selected.value == i)
           value = context->TryCall<"get_ShopCategory", Category()>();
         if (value)
@@ -223,8 +249,8 @@ public:
           key.clear();
       }
       if (!key.empty())
-        ++identified;
-      else if (!factions) {
+        ++result.identified;
+      else if (!factions && !links) {
         // Display-only fallback for localized/custom button contexts. Reject
         // duplicates and never infer a selection target from visible text.
         for (auto* text : il2cpp::Items(obj->GetComponentsInChildren<unity::TMP_Text>(false))) {
@@ -232,23 +258,75 @@ public:
           if (!value || !value.value)
             continue;
           auto label = NameKey(Clean(il2cpp::ToUtf8(value.value)));
-          for (const auto& [category, _] : index_.categories)
+          for (const auto& [category, _] : wanted)
             if (!label.empty() && NameKey(CategoryTitle(category)) == label)
               key = category;
         }
         if (!key.empty())
-          ++fallback;
+          ++result.fallback;
       }
-      if (index_.categories.contains(key)) {
-        auto [it, unique] = targets.emplace(key, component->transform());
+      if (key.empty() || !wanted.contains(key))
+        continue;
+      if (links) {
+        const bool enabled = bound && result.selected >= 0 && (i == result.selected || Selectable(element));
+        result.routes[key].Observe(RowTitle(obj), i, enabled);
+      } else {
+        auto [it, unique] = result.anchors.emplace(key, component->transform());
         if (!unique)
           it->second = nullptr;
       }
     }
-    for (auto& [key, anchor] : targets)
+    return result;
+  }
+
+public:
+  static TabLinks Links(unity::GameObject* host, shop_choices::Context* context, bool factions,
+                        const std::map<std::string, size_t>& wanted)
+  {
+    TabLinks links;
+    auto     sidebar = Inspect(host, context, factions, wanted, true);
+    for (auto& [key, row] : sidebar.routes)
+      links.emplace(key, std::move(row.link));
+    return links;
+  }
+
+  static bool Navigate(unity::GameObject* host, shop_choices::Context* context, bool factions, const std::string& key)
+  {
+    if (key.empty() || !context || !context->Ready())
+      return false;
+    auto sidebar = Inspect(host, context, factions, {{key, 1}}, true);
+    auto it      = sidebar.routes.find(key);
+    if (it == sidebar.routes.end() || !it->second.link.enabled || !unity::Alive(sidebar.list))
+      return false;
+    const int target = it->second.index;
+    if (target == sidebar.selected)
+      return true;
+    if (!sidebar.list->TryCall<"RequestSelect", void(int32_t, bool)>(target, false))
+      return false;
+    if (!factions) {
+      auto* panel = ScreenManager::RegisteredController<shop_choices::CategorySidebar, shop_choices::Context>(context);
+      if (unity::ActiveAndEnabled(panel))
+        panel->TryCall<"SnapToSelectedElement", void()>();
+    }
+    return true;
+  }
+
+  void Tabs(unity::GameObject* host, shop_choices::Context* context, bool factions)
+  {
+    Editing(context);
+    ClearTabs();
+    if (!Active() || !context || !unity::Alive(host))
+      return;
+    auto sidebar = Inspect(host, context, factions, index_.categories, false);
+    for (auto& [key, anchor] : sidebar.anchors)
       if (anchor)
         Tab(anchor, index_.categories.at(key));
-    report(identified, fallback);
+    auto status = fmt::format(
+        "{} sidebar={} rows={} identified={} labels={} tab_marks={}/{} model={} receiver={} context={}",
+        factions ? "Factions" : "Refinery", unity::Alive(sidebar.list), sidebar.count, sidebar.identified,
+        sidebar.fallback, tabs_.size(), index_.categories.size(), sidebar.groups, sidebar.receiver, sidebar.binding);
+    if (status != tab_status_)
+      spdlog::info("[BulkSelections] {}", tab_status_ = std::move(status));
   }
 
   void Set(review::Indicators index, CanvasController* canvas, shop_choices::Context* context, il2cpp::Object* font,

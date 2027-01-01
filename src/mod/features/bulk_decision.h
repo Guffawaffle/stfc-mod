@@ -35,6 +35,18 @@ inline std::optional<Choices> Pending(const Choices& live, const Choices& saved,
   return waiting;
 }
 
+// Returning from View can clear the load flag even though the container
+// still accounts for the entire saved list. During reload require a resolved
+// entry and an exact pending set. An initial all-pending list is not ready.
+inline bool VerifiedPending(const Choices& live, const Choices& saved, bool reloading, int32_t count, auto check)
+{
+  if (live.size() >= saved.size() || count <= 0)
+    return false;
+  if (reloading && (live.empty() || size_t(count) != saved.size() - live.size()))
+    return false;
+  return Pending(live, saved, check).has_value();
+}
+
 inline std::string Approval(const Json& terms, uint32_t quantity, auto checksum)
 {
   if (!CompatibleTerms(terms, terms, quantity))

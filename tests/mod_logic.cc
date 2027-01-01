@@ -2624,6 +2624,23 @@ static void ClaimCatalog()
   Check(lists.available.size() == 4 && lists.changes.size() == 2 && lists.unseen.size() == 2,
         "full diagnostic catalog kept separately from the review");
   Check(CategoryTitle(CategoryKey("refining_ship_parts", 0)) == "Ship Parts", "refinery label from game category");
+  {
+    auto vault = review::TabKey({"Strongbox", "Refining Emperors Vault #123"});
+    Check(vault == "refining emperors vault" && CategoryTitle(vault) == "GS-31"
+              && review::TabKey({"Same offer", "Factions #123"}) == "factions #123"
+              && review::TabKey({"Same offer", "Factions #456"}) != "factions #123",
+          "refinery links use the category while factions keep their exact ID");
+    TabDestination route;
+    route.Observe("GS-31", 24, true);
+    Check(route.link.enabled && route.index == 24 && route.link.title == "GS-31", "one bound sidebar target");
+    route.Observe("GS-31", 19, true);
+    route.Observe("GS-31", 4, true);
+    Check(!route.link.enabled && route.index < 0, "duplicate targets never resolve to the last row");
+    TabDestination disabled;
+    disabled.Observe("GS-31", 25, false);
+    Check(!disabled.link.enabled && disabled.index < 0 && disabled.link.title == "GS-31",
+          "an unavailable row can name the store without navigating");
+  }
   OfferGroups groups(lists);
   Check(groups.with_store_id == 3 && groups.shared == 1 && groups.simultaneous == 1 && groups.differing_standing == 1
             && groups.standing_rules == 3 && groups.types.at("loot") == 3 && lists.changes.size() == 2,
@@ -2664,6 +2681,19 @@ static void ClaimCatalog()
   auto  now = Retry::Clock::time_point{};
   using namespace std::chrono_literals;
   Retry resolved;
+  {
+    Retry returned;
+    returned.Refreshed(now);
+    Check(!returned.Due(now + 10s), "store refreshes do not start polling an idle drawer");
+    returned.Schedule(now, kSavedSelectionWait);
+    returned.Schedule(now, kSavedSelectionWait);
+    returned.Refreshed(now);
+    returned.Refreshed(now + 60ms);
+    Check(!returned.Due(now + 99ms) && returned.Due(now + 100ms), "View return coalesces the header refresh burst");
+    returned.Schedule(now + 100ms, "");
+    returned.Refreshed(now + 101ms);
+    Check(!returned.Due(now + 10s), "a settled store stops the retry");
+  }
   resolved.Schedule(now, "editing");
   resolved.Resolved();
   Check(!resolved.Due(now), "an unrelated resolution cannot disturb the editing backoff");
@@ -3427,6 +3457,29 @@ static void ClaimRecovery()
               && !review::Pending(live, saved, [](auto id, auto) { return id == 10; })
               && !review::Pending({{30, 4}}, saved, [](auto, auto) { return true; }),
           "every saved difference requires native pending evidence");
+    {
+      Choices active, prefs;
+      for (int64_t id = 1; id <= 194; ++id) {
+        prefs[id] = 2;
+        if (id <= 188)
+          active[id] = 2;
+      }
+      auto remaining = [](auto id, auto q) { return id > 188 && id <= 194 && q == 2; };
+      Check(review::VerifiedPending(active, prefs, true, 6, remaining)
+                && review::VerifiedPending(active, prefs, false, 6, remaining)
+                && !review::MatchesSelection(false, active, prefs),
+            "View and tab return allow a proven single choice, never a global save on a partial load");
+      Check(!review::VerifiedPending(active, prefs, true, 194, remaining)
+                && !review::VerifiedPending(active, prefs, true, 0, remaining)
+                && !review::VerifiedPending({}, prefs, true, 194, [](auto, auto) { return true; })
+                && !review::VerifiedPending(active, prefs, true, 6, [](auto id, auto) { return id != 191; }),
+            "an unresolved initial load, empty dictionary or wrong pending ID cannot authorize recovery");
+      prefs[194] = 1;
+      Check(!review::VerifiedPending(active, prefs, true, 6, remaining), "pending quantity must still match");
+      prefs[194]  = 2;
+      active[100] = 1;
+      Check(!review::VerifiedPending(active, prefs, true, 6, remaining), "a live edit blocks recovery after View");
+    }
     {
       const Scope factions{"main", "A", std::string(Factions)};
       auto        doc      = sample;
