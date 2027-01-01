@@ -52,6 +52,12 @@ constexpr EventTrackerNext NextPosition(EventTrackerStyle style, EventTrackerNex
 constexpr bool IsCardStyle(EventTrackerStyle style)
 { return style == EventTrackerStyle::kCards || IsPhD(style); }
 
+constexpr float CrestSize(EventTrackerStyle style)
+{ return style == EventTrackerStyle::kDetailed ? 100.f : style == EventTrackerStyle::kSlim ? 62.f : 80.f; }
+
+constexpr bool HasCrest(EventTrackerSkin skin, bool artwork)
+{ return skin == EventTrackerSkin::kMjHat && artwork; }
+
 inline constexpr int32_t kPanelPixels = static_cast<int32_t>(kWidth), kPanelSampleHeight = 2 * kCardCap + 2;
 inline constexpr int32_t kMaxPips = event_milestones::Spans{}.size();
 
@@ -597,8 +603,9 @@ struct TrackerPin {
   static constexpr float DrawerRight(float observed, float scale)
   { return std::min(observed, -14.f * scale); }
 
-  constexpr float BuffRight() const
-  { return right - (kDrawerInset + kWidth + 22) * scale; }
+  // Reserve the expanded artwork even while folded so targeting and folding never shift the timers.
+  constexpr float BuffRight(float crest = 0) const
+  { return right - (kDrawerInset + kWidth + crest + 22) * scale; }
 
   constexpr bool Matches(const HudViewport& current) const
   { return scale > 0 && viewport == current; }

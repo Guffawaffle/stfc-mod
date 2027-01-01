@@ -190,7 +190,7 @@ inline bool SectionDictionaryClass(const il2cpp::Object& object)
 // inactive components. Never opens a screen, loads an asset, creates a director,
 // scans scene objects, or refreshes a native list. A cold/unloaded section is
 // unavailable, not proof that its prefab or native buff widget is absent.
-// The returned prefab is borrowed. Root it before retaining or cloning it.
+// Keep the owner alive while obtaining either of its timer templates.
 inline il2cpp::GcHandle LoadedShipManagement()
 {
   static auto* instance = [] {
@@ -281,7 +281,7 @@ struct ActiveEffectWidget : Widget<StatusEffect> {
   }
 
   static il2cpp::Object* Timer(StatusEffect* effect)
-  { return effect->Call<"get_Timer", il2cpp::Object*>(); }
+  { return effect->Call<"get_Timer", settings_binding::ReferenceObject*>(); }
 
   bool HasCountdown()
   {
@@ -347,14 +347,14 @@ struct AbilityTimers : Widget<il2cpp::Object> {
   AbilitySettings* Settings()
   { return Field<"_shipAbilitiesSettings", AbilitySettings*>(); }
 
-  static bool VisitTypes(Effects* list, auto visit)
+  static bool VisitTypes(settings_binding::ReferenceObject* list, auto visit)
   {
     auto  root    = il2cpp::GcHandle::Strong(list);
     auto* effects = root.Get<Effects>();
     if (!effects || !IsManagedListOf<StatusEffect>(*effects))
       return false;
     const auto count = effects->TryCall<"get_Count", int32_t>();
-    if (!count || count.value < 0 || count.value > 128)
+    if (!count || count.value < 0)
       return false;
     for (int32_t i = 0; i < count.value; ++i) {
       const auto item = effects->TryCall<"get_Item", StatusEffect*>(i);
@@ -373,7 +373,7 @@ struct AbilityTimers : Widget<il2cpp::Object> {
   // This query works even when the action panel has no data context.
   static bool VisitFleet(FleetPlayerData* fleet, auto visit)
   {
-    Effects*   list  = nullptr;
+    settings_binding::ReferenceObject* list = nullptr;
     const auto found = fleet->TryCall<"TryGetActiveStatusEffects", bool>(std::ref(list));
     return found && (!found.value || VisitTypes(list, visit));
   }
@@ -383,8 +383,8 @@ struct AbilityTimers : Widget<il2cpp::Object> {
   bool VisitDisplayed(auto visit)
   {
     for (bool debuff : {false, true}) {
-      auto* list =
-          debuff ? Field<"_debuffEffectDataContexts", Effects*>() : Field<"_buffEffectDataContexts", Effects*>();
+      using Reference = settings_binding::ReferenceObject*;
+      auto* list = debuff ? Field<"_debuffEffectDataContexts", Reference>() : Field<"_buffEffectDataContexts", Reference>();
       if (list && !VisitTypes(list, [&](StatusEffectType type) { visit(type, debuff); }))
         return false;
     }

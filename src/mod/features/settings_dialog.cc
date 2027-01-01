@@ -556,8 +556,11 @@ unity::TMP_Text* AddDialogText(unity::Transform* parent, std::string_view name, 
 {
   auto* object = AddDialogPart(parent, name, size, position);
   auto* text   = object ? object->AddComponent<unity::TextMeshProUGUI>() : nullptr;
-  if (!text)
+  if (!text) {
+    if (unity::Alive(object))
+      unity::Destroy(object);
     return nullptr;
+  }
   text->SetFont(font);
   text->SetFontSize(font_size);
   text->SetAlignment(alignment);

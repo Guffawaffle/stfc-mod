@@ -186,17 +186,18 @@ struct BuffTracker {
     return !version || decay_binding::BuffListRevision(list) == version;
   }
 
-  void ReadShipBuffs(FleetPlayerData* selected, bool generic, bool mantis, system_buffs::Display& display,
+  bool ReadShipBuffs(FleetPlayerData* selected, bool generic, bool mantis, system_buffs::Display& display,
                      hyperthermic_decay_hud::BuffRoots& sources, BuffClock& clock, BuffWork& work)
   {
     auto* manager = manager_root.Get<decay_binding::Manager>();
     auto  root    = manager && selected ? manager->ShipBuffs(selected) : il2cpp::GcHandle{};
     auto* list    = root.Get<decay_binding::BuffList>();
     if (!list)
-      return;
+      return false;
     const auto count = list->TryCall<"get_Count", int32_t>();
     if (!count || count.value < 0)
-      return;
+      return false;
+    bool readable = true;
     work.ship_count  = count.value;
     work.auto_mantis = 0;
     const auto version = decay_binding::BuffListRevision(list);
@@ -206,6 +207,7 @@ struct BuffTracker {
       auto*      buff    = element.Get<decay_binding::BuffData>();
       const auto id      = buff ? buff->TryId() : il2cpp::CallResult<int64_t>{};
       if (!id) {
+        readable = false;
         work.auto_mantis = -1;
         continue;
       }
@@ -219,6 +221,8 @@ struct BuffTracker {
       if (!clock.Populate(buff, data) || (slot && (!data.expiryTicks || !data.remainingSeconds))) {
         if (slot)
           work.auto_mantis = -1;
+        else
+          readable = false;
         continue;
       }
       const auto value = buff->TryValue();
@@ -242,7 +246,9 @@ struct BuffTracker {
       work.auto_mantis = -1;
       display.entries.resize(system_buffs::kSlots);
       sources.resize(system_buffs::kSlots);
+      return false;
     }
+    return readable;
   }
 
   bool ShowAbilities(FleetPlayerData* selected, bool logging, BuffWork& work)
@@ -545,9 +551,14 @@ struct BuffTracker {
     const bool targeting      = navigation_hud::TargetVisible(int32_t(SectionID::Navigation_System));
     const bool target_changed = targeting != was_targeting;
     was_targeting             = targeting;
-    if (!hud.Prepare(targeting)) {
-      if (logging && last_status != "hud_unavailable")
-        frames.Mark(samples, "hud_unavailable");
+    const float crest = ui.show_event_tracker && event_tracker::HasCrest(ui.event_tracker_skin, ui.event_tracker_artwork)
+                            ? event_tracker::CrestSize(ui.event_tracker_style)
+                            : 0.f;
+    if (!hud.Prepare(targeting, crest)) {
+      if (logging && last_status != "hud_unavailable") {
+        frames.Mark(++samples, "hud_unavailable");
+        spdlog::info("[SystemBuffs] sample n={} event=hud_unavailable targeting={}", samples, targeting);
+      }
       previous.reset();
       previous_mantis.reset();
       Status("hud_unavailable");
@@ -567,8 +578,9 @@ struct BuffTracker {
     BuffClock clock;
     ResolveManager();
     const auto ship_start = work.Start();
-    if (fleet && instance && (tracked || mantis))
-      ReadShipBuffs(fleet.Get<FleetPlayerData>(), tracked != nullptr, mantis != nullptr, display, sources, clock, work);
+    const bool ship_ready =
+        fleet && instance && (tracked || mantis)
+        && ReadShipBuffs(fleet.Get<FleetPlayerData>(), tracked != nullptr, mantis != nullptr, display, sources, clock, work);
     work.ship_us        = work.Elapsed(ship_start);
     const bool fallback = system_buffs::NeedsMantisFallback(mantis != nullptr, work.auto_mantis);
     if (fallback) {
@@ -655,6 +667,7 @@ struct BuffTracker {
       }
     }
     Status(!ready || !abilities_ready                     ? "widgets_unavailable"
+           : tracked && !ship_ready                       ? "ship_list_unavailable"
            : !player_ready                                ? "buff_list_unavailable"
            : ui.hyperthermic_decay_tracker && !amplifiers ? "amplifiers_unavailable"
                                                           : "ready");

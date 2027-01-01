@@ -229,7 +229,7 @@ public:
     const auto now = Clock::now();
     if (!visible_ && now < next_layout_)
       return;
-    const bool crest    = skin == EventTrackerSkin::kMjHat && artwork;
+    const bool crest    = HasCrest(skin, artwork);
     const bool filled   = style == Style::kPhD && phd_filled;
     const bool restyle  = style_ != style || skin_ != skin || crest_ != crest || filled_ != filled
                           || (IsGrouped(style) && labels_ != labels)
@@ -1091,7 +1091,7 @@ private:
     }
     if (auto* hat = hat_.Get<unity::RectTransform>(); unity::Alive(hat)) {
       // A single Grouped row can lose its clock while its reward is still visible.
-      const float side = count_ == 1 ? normal + 2 * kPadding : CrestSize();
+      const float side = count_ == 1 ? normal + 2 * kPadding : CrestSize(style_);
       hat->Place({0, 1}, {0, 1}, {1, 1}, {side, side}, {4, IsCardStyle(style_) ? -kPadding : 0.f});
     }
     size_t card     = 0;
@@ -1512,9 +1512,6 @@ private:
 
   static unity::Sprite* MjHatSprite();
 
-  float CrestSize() const
-  { return style_ == Style::kDetailed ? 100.f : style_ == Style::kSlim ? 62.f : 80.f; }
-
   // The skin is optional. A missing sprite must never take the tracker down with it.
   void CreateMjHat(unity::RectTransform* panel)
   {
@@ -1576,7 +1573,7 @@ private:
         || !unity::Alive(collapsed))
       return false;
     const float amount = fold_.Amount(now);
-    const auto  frame  = ArrangeFold(amount, Width(), panel_height_, crest_ ? CrestSize() : 0);
+    const auto  frame  = ArrangeFold(amount, Width(), panel_height_, crest_ ? CrestSize(style_) : 0);
     const auto  area   = frame.clip;
     if (!PlaceMark(clip_, area))
       return false;

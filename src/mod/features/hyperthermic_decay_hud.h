@@ -29,7 +29,7 @@ using BuffRoots = std::vector<il2cpp::GcHandle>;
 class Hud
 {
 public:
-  bool Prepare(bool targeting)
+  bool Prepare(bool targeting, float crest)
   {
     const auto now   = Clock::now();
     const bool valid = OwnersValid(targeting);
@@ -48,6 +48,11 @@ public:
     if (!Measure(targeting)) {
       Clear();
       return false;
+    }
+    const float right = pin_.BuffRight(crest);
+    if (right != buff_right_) {
+      buff_right_   = right;
+      layout_valid_ = false;
     }
     return true;
   }
@@ -93,7 +98,7 @@ public:
         icon.Clear();
         continue;
       }
-      if (icon.Show(host_.Get<unity::Transform>(), source, item, font, layout, pin_.BuffRight(),
+      if (icon.Show(host_.Get<unity::Transform>(), source, item, font, layout, buff_right_,
                     pin_.bottom - 4 * pin_.scale, pin_.scale, result.created))
         ++result.shown;
     }
@@ -201,7 +206,7 @@ public:
           {1, 1}, {1, 1}, {1, 1},
           {static_cast<float>(cols) * dot_width_ + static_cast<float>(cols - 1) * gap,
            static_cast<float>(lines) * height + static_cast<float>(lines - 1) * gap},
-          {pin_.BuffRight(), pin_.bottom - (4 + ability_height_) * pin_.scale});
+          {buff_right_, pin_.bottom - (4 + ability_height_) * pin_.scale});
       rect_.Get<unity::RectTransform>()->SetLocalScale({pin_.scale, pin_.scale, 1});
       size_t position = 0;
       for (size_t index = 0; index < dots_.size(); ++index) {
@@ -628,7 +633,7 @@ private:
   il2cpp::GcHandle          host_, staging_, staging_rect_;
   il2cpp::GcHandle          management_;
   std::vector<AbilityIcon>  abilities_;
-  float                     ability_height_{};
+  float                     ability_height_{}, buff_right_{};
   event_tracker::TrackerPin pin_;
   std::vector<Dot>  dots_;
   std::vector<bool> shown_;

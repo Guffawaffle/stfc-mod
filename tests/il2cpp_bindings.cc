@@ -2170,7 +2170,7 @@ void FleetAbilityObservations(FleetPlayerData* fleet, FakeClass& effect_class, F
             }),
             T(int_class), {});
   AddMethod(list, "get_Item", reinterpret_cast<void*>(+[](Il2CppObject*, int32_t index, const MethodInfo*) {
-              Require(index == 0, "bounded status list access");
+              Require(index >= 0 && index < count, "bounded status list access");
               return item;
             }),
             T(effect_class), {T(int_class)});
@@ -2200,10 +2200,20 @@ void FleetAbilityObservations(FleetPlayerData* fleet, FakeClass& effect_class, F
   Require(AbilityTimers::VisitFleet(fleet, read) && seen == 1, "fleet status is discovered");
   auto missing = config->Category(StatusEffectType::Invalid);
   Require(missing && !missing.value, "failed style match discards its out value");
+  count = -1;
+  Require(!AbilityTimers::VisitFleet(fleet, read) && seen == 1, "negative list size fails closed");
   count = 129;
-  Require(!AbilityTimers::VisitFleet(fleet, read) && seen == 1, "bad list size fails closed");
+  seen  = 0;
+  Require(AbilityTimers::VisitFleet(fleet, read) && seen == count, "visit the entire native status list");
   found = false;
-  Require(AbilityTimers::VisitFleet(fleet, read) && seen == 1, "no statuses ignores any stale out value");
+  Require(AbilityTimers::VisitFleet(fleet, read) && seen == count, "no statuses ignores any stale out value");
+  static bool called = false;
+  AddMethod(effect_class, "get_Timer", reinterpret_cast<void*>(+[](Il2CppObject*, const MethodInfo*) {
+              called = true;
+              return uintptr_t{1};
+            }), T(intptr_class), {});
+  Require(!ActiveEffectWidget::Timer(reinterpret_cast<StatusEffect*>(effect)) && !called,
+          "an opaque timer pointer cannot become a managed handle");
 }
 
 void PlayerBuffObservations()
