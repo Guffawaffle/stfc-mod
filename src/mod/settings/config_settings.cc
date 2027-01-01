@@ -70,12 +70,7 @@ namespace
   }
 
   bool Installed(std::string_view name, bool needs_frame = false)
-  {
-    return std::ranges::any_of(FeatureInstallations(), [name, needs_frame](const FeatureInstallation& feature) {
-      return feature.name && name == feature.name && feature.state == InstallState::kInstalled
-             && (!needs_frame || feature.frame_ready);
-    });
-  }
+  { return FeatureInstalled(name, needs_frame); }
   Available Owner(const char* name, bool needs_frame = false)
   {
     return [name, needs_frame] { return Installed(name, needs_frame); };
@@ -1089,9 +1084,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
 
   BOOL("claims", ui, auto_open_bulk_claim_flyout, "Automatically open bulk claims", Owner("GiftsAutoOpen"), Live,
        "Open the bulk-claim drawer on supported screens.");
-  BOOL("claims", ui, show_refinery_pulls, "Show pulls left in the Refinery", Owner("RefineryPulls"), ReopenView,
-       "See how many pulls your stock covers at each selected Bulk Refine quantity. "
-       "Each card uses your full stock. Cooldowns and purchase limits still apply.");
+  BOOL("claims", ui, show_refinery_pulls, "Show pulls left in the Refinery and Faction Store",
+       Owner("RefineryPulls", /*needs_frame=*/true), ReopenView,
+       "Each chest strip shows how many pulls your stock covers for that offer alone. "
+       "Select a shared material to see costs. Saves prices and cooldowns locally for troubleshooting.");
   BOOL("claims", ui, show_alliance_games_research, "Show View Research in stores", Owner("AllianceGamesStore"), Live,
        "Check research materials in Alliance Games, Faction, Holodeck, Alliance Chests, shop lists and shop search. "
        "Materials with no visible projects show No Available Research. Alliance Games currency fixes stay active.");
@@ -1293,13 +1289,13 @@ void RegisterConfigSettings(PageCatalog& catalog)
           "Hide an event from the HUD after you claim its final reward. It stays checked for the next round.", {},
           UnavailableReason::Retry, tracker_off);
   constexpr auto bulk_page = "community_mod.claims.bulk";
-  catalog.AddPage(bulk_page, "Bulk Claim backups", "community_mod.claims");
+  catalog.AddPage(bulk_page, "Claim Guard", "community_mod.claims");
   for (bool faction : {false, true}) {
     for (bool history : {true, false}) {
       auto row = Keep<ActionSetting>();
       row->identity =
           std::string("bulk_claim.") + (faction ? "faction." : "refinery.") + (history ? "history" : "backup");
-      row->label = std::string(faction ? "Faction " : "Refinery ") + (history ? "selection history" : "local backup");
+      row->label = std::string(faction ? "Faction " : "Refinery ") + (history ? "saved selections" : "older local backup");
       row->read  = [label = row->label](size_t) {
         return ActionSetting::Presentation{label, "Clear...", "This account and profile", NativePreviewAvailable()};
       };

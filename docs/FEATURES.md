@@ -83,29 +83,74 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ## Rewards and interface
 
-### Claim Diagnostics (preview)
+### Pulls Ahead
 
-Choose your offers and quantities in the Refinery or Faction Store, then press the game's **Confirm**.
-The mod remembers those choices for that account and store on this PC. Opening the store checks for differences.
-Recovery changes selections only. You still decide when to claim.
+In the Refinery and Faction Store, each chest strip shows how many times you can afford
+the selected quantity for that offer alone. For example, **3 chests | 5 pulls** means
+you can afford five purchases of three chests. Cooldowns and purchase limits still apply.
 
-- Open **Claims** for a store-wide review. **Review 2** means two differences need attention, even when you
-  are on another tab. A marker on an offer opens just that choice. Selecting an offer closes the review.
-  Reopen **Claims** for other changes. If selections are reloading, the buttons return automatically.
-- **Select ×2** adds two to your bulk list. **Always Select ×2** also puts them back if the game drops
-  that choice under the approved terms. **Leave off** drops the remembered choice until you select it again
-  in the game. **Select shown** asks for confirmation and covers only verified original offers on that page.
-- If a verified higher tier replaces a missing choice, compare the old and new costs at your saved quantity.
-  The percentage range shows how each fixed reward changed per unit spent. Random rewards have no estimate.
-  Both selection buttons apply to the new tier at the price shown. Another tier change needs a fresh decision.
-- For an offer that changed, **Keep** leaves the selection as shown. **Remove** asks before taking it off
-  the list. **Remember my choice** silences that exact comparison. **Later** leaves it for another review.
-  If a quantity changed or a removed choice came back, edit the selection in the game and press **Confirm**.
-- **Save local copy** or **Save copy** asks before replacing the manual backup for the whole store. In
-  **Mod Settings → Claims & Confirmations → Bulk Claim backups**, clear history or a backup separately.
-  Clearing history forgets confirmed removals. These files live in `bulk-copies` beside the settings file.
+When selected offers share a material, the total beside **Bulk Refine** or **Bulk Claim**
+shows how many full sets that material covers. Select it to see what the next batch costs,
+which offers are in it and how much you’ll have left.
+
+Under **Claims & Confirmations**, **Show pulls left in the Refinery and Faction Store**
+is on by default. Reopen the store after changing it. While enabled, the mod saves local
+price and cooldown observations in `science/claims/*.cooldowns.jsonl` beside your settings.
+An order alone does not establish a cooldown. The mod also checks the refreshed offer.
+
+### Claim Guard (preview)
+
+Choose your offers in the game's bulk editor. **Confirm** saves your choices for this account and store on this PC.
+You still choose when to claim.
+
+- Right after a pull, you may see separate counts for the game and your backup.
+  Claim Guard checks again automatically. If you need backup options right away, switch store tabs.
+- If you already have selections, open **Claim Guard** and choose **Keep My Selections**. **Later** skips
+  setup for this store until you restart. Opening a store for the first time won’t save a list for you.
+- A check means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.
+- Open **Claim Guard** or a marked offer to see what changed. **Always Keep** adds the selection back
+  and keeps that quantity on future visits, even if the price changes. It only follows a clear match.
+- Open the arrow beside **Always Keep** for two other choices. **At This Price** adds it back and keeps
+  it while price and currency match, even if the rewards, tier or research level change.
+  **Add Back Once** adds it back this time without setting a rule.
+- **Always Keep 108** applies to those 108 unchanged selections. The arrow offers the same alternatives
+  for the group. **Details** lets you decide one at a time. Changed offers stay separate.
+- **Not in store** means your choice stays saved. **Keep for Later** hides it on this PC until the
+  offer returns, even after you restart the game. You can check **saved for later** any time without
+  bringing the reminder back. Claim Guard still shows replacements that need your approval.
+- If the store stops offering a quantity or takes an offer out of bulk selection, **Check Again** looks
+  for it again. **Remove** forgets just that saved choice after you confirm.
+- **Remove** asks you to confirm before forgetting the choice. **Undo** reverses the last verified
+  change while the panel is open and the list still matches. Edits you confirm in the game take priority.
+- For an alert on an offer already selected, **Keep** leaves it selected. **Remember my choice** hides
+  that same warning. Check unexpected quantities in the game's bulk editor.
+- If a save was interrupted, Claim Guard may ask about a missing choice. To keep it, select it in the
+  game and press **Confirm**. To stop tracking it, choose **Forget** and confirm. Your other choices stay saved.
+- **Manage Backup** lets you save the game's current choices again. Resolve differences first so a missing
+  offer can't be erased by mistake. **Mod Settings → Claims & Confirmations → Claim Guard** lets you clear
+  saved selections or an older local backup separately. Clearing saved selections also forgets prior removals.
+  These files live in `bulk-copies` beside the settings file.
 - For troubleshooting, `science/claims` beside your settings keeps the latest catalog, offer changes and
   available claim receipts by account and store. A quoted price does not establish what was spent.
+
+#### Copy selections between installations
+
+1. In the Refinery or Faction Store, open **Claim Guard → Manage Backup → Export**.
+   Choose a folder accessible to both installations or copy the dated .snapshot file.
+2. In the same store on the other installation, open **Claim Guard → Manage Backup → Import**.
+   Both games must use the same in-game account and client version. Windows profiles can differ.
+3. Compare **Here** and **In file**. A dash means the offer is absent from that list. Filters only
+   change what you see. Choose **Cancel** to leave the list alone, or **Done** if the lists match.
+4. Choose **Replace Saved List** and confirm **Replace List** to apply every change. Claim Guard backs
+   up the current nonempty list first. The file covers the current in-game selections.
+   Offers saved for later on this PC stay saved here.
+   Repeat for the other store. Keep rules stay local to each
+   installation. Removed choices and changed quantities lose their old rules.
+
+Each export contains the account key, client version, store, time, offer IDs and quantities. Keep it private.
+The comparison uses the selections from the moment you opened the file. It ends when you leave Claim Guard.
+To undo a replacement, import the dated backup from `bulk-copies/before-mirror` in the same profile and review it the same way.
+If an offer or quantity becomes unavailable, the replacement stops so you can check again later.
 
 ### Other rewards and interface controls
 

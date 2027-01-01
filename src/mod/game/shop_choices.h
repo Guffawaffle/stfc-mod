@@ -2,7 +2,9 @@
 #include "game/app.h"
 #include "game/inventory.h"
 #include "game/server.h"
+#include <map>
 #include <unity/application.h>
+#include <optional>
 
 namespace shop_choices
 {
@@ -17,7 +19,8 @@ struct Container : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BulkSelectionContainer">;
   // The context quantity accessor follows the *visible* faction and reads
   // committed values outside edit mode. Check the offer's own bucket instead.
-  bool StagedAddition(Bundle* bundle, bool faction, int64_t id, uint32_t quantity)
+  bool StagedQuantity(Bundle* bundle, bool faction, int64_t id, uint32_t quantity,
+                      std::map<int64_t, int32_t>* additions = nullptr, uint32_t previous = 0)
   {
     int64_t key{};
     if (faction) {
@@ -40,11 +43,14 @@ struct Container : il2cpp::Object {
       return false;
     auto     before = selected.value->TryCall<"get_Count", int32_t()>();
     auto     after  = staged.value->TryCall<"get_Count", int32_t()>();
-    uint32_t value{};
-    auto     prior = selected.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, value);
+    uint32_t value{}, original{};
+    auto     prior = selected.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, original);
     auto     added = staged.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, value);
-    return before && after && before.value >= 0 && after.value > 0 && after.value - 1 == before.value && prior
-           && !prior.value && added && added.value && value == quantity;
+    // Several choices on different pages can belong to the same native bucket.
+    const auto count = additions ? ((*additions)[key] += previous ? 0 : 1) : 1;
+    return before && after && before.value >= 0 && after.value > 0 && after.value - count == before.value && prior
+           && prior.value == (previous != 0) && (!previous || original == previous) && added && added.value
+           && value == quantity;
   }
 
   const char* WaitReason(bool* waiting = nullptr)
@@ -92,9 +98,6 @@ struct CategorySidebar : unity::Behaviour {
 };
 struct FactionSidebar : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Factions", "FactionsStoreViewController">;
-};
-struct FactionBuffList : unity::Behaviour {
-  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Factions", "FactionBuffListViewController">;
 };
 struct CategoryRow : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "SelectableDisplayElement">;
@@ -186,16 +189,20 @@ struct QuantityWidget : Widget<Bundle> {
 };
 struct Manager : MonoSingleton<Manager> {
   using Class = ::ShopSceneManager;
-  bool InStore(Bundle* item, std::string_view key)
+  il2cpp::CallResult<bool> CheckStore(Bundle* item, std::string_view key)
   {
     auto partition = TryCall<"GetExpectedSelectionPrefsKey", Il2CppString*(Bundle*)>(item);
-    return partition && partition.value && il2cpp::Equals(partition.value, key);
+    if (!partition || !partition.value)
+      return {};
+    return {true, il2cpp::Equals(partition.value, key)};
   }
-  bool Supports(Bundle* item, uint32_t quantity)
+  il2cpp::CallResult<bool> CheckQuantity(Bundle* item, uint32_t quantity)
   {
     auto first = TryCall<"GetBundleNextQuantity", uint32_t(Bundle*, uint32_t)>(item, 0u);
     auto index = TryCall<"IndexOfQuantity", int32_t(Bundle*, uint32_t)>(item, quantity);
-    return first && index && (quantity == first.value || index.value >= 0);
+    if (!first || !index)
+      return {};
+    return {true, quantity == first.value || index.value >= 0};
   }
   // A successful null is the only proof of absence. A failed lookup, a
   // different identity or an unreadable partition cannot authorize a swap.
@@ -208,7 +215,7 @@ struct Manager : MonoSingleton<Manager> {
     if (!item)
       return {true, nullptr};
     auto match = item->TryCall<"get_BundleId", int64_t>();
-    if (!match || match.value != id || !InStore(item, key))
+    if (!match || match.value != id || !CheckStore(item, key).value)
       return {};
     return {true, item};
   }
@@ -223,7 +230,7 @@ struct Manager : MonoSingleton<Manager> {
     if (!loading || loading.value)
       return nullptr;
     const auto allowed = item->TryCall<"get_IsEligibleForBulkSelection", bool>();
-    return allowed && allowed.value && Supports(item, quantity) ? item : nullptr;
+    return allowed && allowed.value && CheckQuantity(item, quantity).value ? item : nullptr;
   }
 
   // Read the native cache, independent of the currently selected tab, search
@@ -289,6 +296,70 @@ struct Manager : MonoSingleton<Manager> {
     return true;
   }
 };
+// The header and BulkClaimSelectionByCategory both ask for the first batch.
+// This is a preview. Never invoke the button, purchase, or selection setters.
+struct BulkTab {
+  il2cpp::Object* offers;
+  il2cpp::Object* quantities;
+  Category        category;
+  int32_t         count, selected;
+
+  static std::optional<BulkTab> Read(Manager* shop, Context* context)
+  {
+    if (!shop || !context || shop->Field<"_mainContext", Context*>() != context || !context->Ready())
+      return {};
+    auto key = context->TryCall<"get_ShopCategory", Category()>();
+    if (!key)
+      return {};
+    // Read the same category (and selected faction) the header just bound.
+    auto* choices = context->Call<"GetOrAddBulkSelectionBundlesInCategory", il2cpp::Object*>(key.value);
+    auto* list    = shop->Call<"GetBundlesFromCache", il2cpp::Object*>(key.value);
+    if (!choices || !list)
+      return {};
+    auto n        = list->TryCall<"get_Count", int32_t()>();
+    auto selected = choices->TryCall<"get_Count", int32_t()>();
+    if (!n || !selected || selected.value < 2 || n.value < selected.value)
+      return {};
+    return BulkTab{list, choices, key.value, n.value, selected.value};
+  }
+
+  Bundle* At(int32_t i) const
+  { return offers->Call<"get_Item", Bundle*>(i); }
+
+  std::optional<uint32_t> Quantity(int64_t id) const
+  {
+    uint32_t q{};
+    auto     found = quantities->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, q);
+    if (!found)
+      return {};
+    return found.value ? q : 0u;
+  }
+
+  il2cpp::Object* FirstBatch(Manager* shop) const
+  { return shop->Call<"GetFirstBatchForCategory", il2cpp::Object*>(category); }
+};
+
+inline std::string MaterialName(ResourceSpec* spec)
+{
+  if (!spec)
+    return {};
+  auto* refs     = spec->Call<"get_IdRefs", IdRefs*>();
+  auto* settings = InventoryItemLocaleSettings::SharedSettings();
+  auto* name     = settings ? settings->Call<"get_ResourceNameLocale", LocaleTextContext*>() : nullptr;
+  if (refs && name && refs->locaId() > 0) {
+    auto       id  = std::to_string(refs->locaId());
+    auto       key = name->Identifier();
+    const auto pos = key.find("{0}");
+    if (pos != std::string::npos) {
+      auto label =
+          LocaleUtilities::Localize(key, name->Category(), reinterpret_cast<Il2CppObject*>(il2cpp::NewString(id)));
+      if (!label.empty() && label != key && label != key.replace(pos, 3, id))
+        return label;
+    }
+  }
+  return il2cpp::ToUtf8(spec->Call<"get_Name", Il2CppString*>());
+}
+
 struct Preferences : MonoSingleton<Preferences> {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.PersistentPrefs", "PersistentPrefsManager">;
 };

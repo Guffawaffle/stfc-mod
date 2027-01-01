@@ -1,16 +1,80 @@
 #pragma once
 
 #include "features/bulk_history.h"
+#include "features/bulk_mirror.h"
 #include <chrono>
+#include <spdlog/fmt/fmt.h>
 
 namespace bulk_copy
 {
-inline std::string SelectCaption(uint32_t quantity, bool always = false)
-{ return (always ? "Always Select ×" : "Select ×") + std::to_string(quantity); }
+// Summarize the whole file. A filtered page must never imply a partial replacement.
+struct ImportOutcome {
+  std::string headline, detail, review;
+  bool        mixed{};
+};
+inline ImportOutcome DescribeImport(const mirror::Preview& preview)
+{
+  const auto n = preview.source.entries.size(), changes = preview.rows.size();
+  if (!changes)
+    return {n == 1 ? "The selection and quantity match." : fmt::format("All {} selections and quantities match.", n),
+            "Nothing needs to change.", "Done"};
+  if (changes == preview.removed.size())
+    return {n == 1 ? "The choice in the file is already selected."
+                   : fmt::format("All {} choices in the file are already selected.", n),
+            changes == 1 ? "Replacing your list would remove this selection."
+                         : fmt::format("Replacing your list would remove these {} selections.", changes),
+            fmt::format("Review {} removal{}", changes, changes == 1 ? "" : "s")};
+  if (changes == preview.added)
+    return {changes == 1 ? "The file adds one selection." : fmt::format("The file adds {} selections.", changes),
+            "No existing selections or quantities would change.",
+            fmt::format("Review {} addition{}", changes, changes == 1 ? "" : "s")};
+  if (changes == preview.changed)
+    return {changes == 1 ? "One quantity would change." : fmt::format("{} quantities would change.", changes),
+            "No selections would be added or removed.",
+            changes == 1 ? "Review 1 quantity" : fmt::format("Review {} quantities", changes)};
+  return {fmt::format("Replacing your list would make {} changes.", changes),
+          {},
+          fmt::format("Review all {}", changes),
+          true};
+}
+
+inline std::string ImportImpact(const mirror::Preview& preview)
+{
+  // The native confirmation is small. Repeat short removal lists by name when they fit.
+  if (preview.rows.size() == preview.removed.size() && preview.rows.size() <= 2) {
+    std::string names;
+    for (const auto& row : preview.rows)
+      names += fmt::format("Remove {} ×{}\n", row.label.name, row.before);
+    if (names.size() <= 100)
+      return names;
+  }
+  std::string impact;
+  if (!preview.removed.empty())
+    impact += fmt::format("Remove {}\n", preview.removed.size());
+  if (preview.changed)
+    impact += preview.changed == 1 ? "Change 1 quantity\n" : fmt::format("Change {} quantities\n", preview.changed);
+  if (preview.added)
+    impact += fmt::format("Add {}\n", preview.added);
+  return impact;
+}
 
 // Saving a selection can reset the same flag used at startup. Keep the
 // technical reason in the log and let the open review retry in either case.
 inline constexpr char kSavedSelectionWait[] = "Waiting for the saved selection load flag.";
+
+// A purchase can leave the native load flag down until the next tab change.
+// Report only what we could read. Equal counts alone never prove a match.
+struct SelectionPreview {
+  std::string title, detail;
+};
+inline SelectionPreview DescribeReload(const Choices& live, const Choices& persisted, size_t saved)
+{
+  if (live.empty() || live != persisted)
+    return {"Checking selections…", "Switch store tabs to finish checking."};
+  return {fmt::format("{} selected in game", live.size()),
+          fmt::format("{} saved on this PC. Switch store tabs for backup options.", saved)};
+}
+
 inline std::string    ReviewWait(std::string_view reason)
 {
   if (reason == kSavedSelectionWait)
@@ -26,6 +90,11 @@ struct Retry {
   std::string               reason;
   bool                      Due(Clock::time_point now) const
   { return !reason.empty() && now >= next; }
+  void Resolved()
+  {
+    if (reason == kSavedSelectionWait)
+      next = Clock::time_point::min();
+  }
   void CloseInto(Retry& closed)
   {
     if (reason == kSavedSelectionWait)
@@ -80,6 +149,8 @@ inline std::string CategoryKey(std::string category, int64_t faction)
 
 inline std::string CategoryTitle(std::string category)
 {
+  if (category == "refining season 1")
+    return "Outbreak";
   if (category == "refining nx01 resources")
     return "NX-01";
   if (category.starts_with("refining "))

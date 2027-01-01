@@ -21,23 +21,15 @@ struct Record {
   Change   change{};
   std::string acknowledged;
   bool        review_required{};
-  // Only a verified native confirmation or a reviewed restoration sets these.
+  // A verified Confirm, Save Selections or an explicit recovery sets these.
   // A passive store refresh can update last, but must never change this pair.
   uint32_t    confirmed{};
   std::string confirmed_client;
 
-  // Approved price, reward and requirement fingerprint for this confirmed quantity.
+  // Local rule for this quantity. Untagged digests still require the original terms.
   std::string automatic;
   bool Remembered(std::string_view client) const
   { return confirmed && !removed && confirmed_client == client; }
-  void ObserveLabel(const Label& current)
-  {
-    if (current.name.empty() && !label.name.empty())
-      return;
-    if (current != label)
-      automatic.clear();
-    label = current;
-  }
   void ForgetChoice()
   {
     automatic.clear();
@@ -81,6 +73,10 @@ inline std::string HistoryHeader(const Scope& s)
 inline bool ValidNotice(std::string_view value)
 { return value.size() == 16 && value.find_first_not_of("0123456789abcdef") == value.npos; }
 
+// Untagged digests are legacy, exact-terms permissions. Never upgrade them on read.
+inline bool ValidApproval(std::string_view value)
+{ return value == "always" || (value.starts_with('p') ? ValidNotice(value.substr(1)) : ValidNotice(value)); }
+
 inline bool ValidClient(std::string_view value)
 {
   return !value.empty() && value.size() <= 80
@@ -107,7 +103,7 @@ inline std::string EncodeHistory(const Scope& scope, const History& rows, auto c
       out += r.acknowledged;
     }
     if (!r.automatic.empty()) {
-      if (r.review_required || !ValidNotice(r.automatic) || !r.confirmed || r.last != r.confirmed)
+      if (r.review_required || !ValidApproval(r.automatic) || !r.confirmed || r.last != r.confirmed)
         return {};
       out += '!' + r.automatic;
     }
@@ -157,7 +153,7 @@ inline std::optional<History> DecodeHistory(const Scope& scope, std::string_view
     }
     if (auto mark = flags.find('!'); mark != flags.npos) {
       auto code = flags.substr(mark + 1);
-      if (!ValidNotice(code) || !r.confirmed || r.confirmed != r.last)
+      if (!ValidApproval(code) || !r.confirmed || r.confirmed != r.last)
         return {};
       r.automatic = code;
       flags       = flags.substr(0, mark);
@@ -276,11 +272,12 @@ inline void Compare(History& rows, const Choices& live, const Choices& before, C
   }
 }
 
+inline bool Interrupted(int64_t id, const Record& row, const Choices& live)
+{ return row.review_required && !row.removed && !live.contains(id); }
+
 inline bool NeedsReview(const History& history, const Choices& live)
 {
-  return std::ranges::any_of(history, [&](const auto& pair) {
-    return pair.second.review_required && !pair.second.removed && !live.contains(pair.first);
-  });
+  return std::ranges::any_of(history, [&](const auto& pair) { return Interrupted(pair.first, pair.second, live); });
 }
 
 // The native editor can confirm while the initial load flag is false. Do not
@@ -352,19 +349,66 @@ inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& ed
   return true;
 }
 
+// Passive observations populate history but never signal a saved list. Saving the current
+// list must not erase missing IDs, change a remembered quantity or revive a removed offer.
+enum class ListState { Empty, First, Partial, Saved, Review };
+
 struct MemoryCounts {
   size_t total{}, missing{};
+  bool   conflict{};
+
+  // A choice absent from the catalog can wait quietly, but it still prevents replacing the saved list.
+  bool OnlyAbsent(size_t absent) const
+  { return absent && missing == absent && !conflict; }
+  ListState State(size_t selected) const
+  {
+    if (conflict || missing)
+      return ListState::Review;
+    if (!selected)
+      return ListState::Empty;
+    if (total == selected)
+      return ListState::Saved;
+    return total ? ListState::Partial : ListState::First;
+  }
 };
-inline MemoryCounts CountMemory(const History& rows, const Choices& live, std::string_view client)
+
+inline MemoryCounts CountMemory(const History& history, const Choices& live, std::string_view client)
 {
   MemoryCounts counts;
-  for (auto& [id, r] : rows)
-    if (r.Remembered(client)) {
-      ++counts.total;
-      if (!live.contains(id))
-        ++counts.missing;
+  for (const auto& [id, row] : history) {
+    auto current = live.find(id);
+    if (row.removed) {
+      if (current != live.end())
+        counts.conflict = true;
+      continue;
     }
+    // History survives client updates, but a prior client's confirmation cannot be reviewed or restored here.
+    if (row.review_required)
+      counts.conflict = true;
+    if (!row.Remembered(client))
+      continue;
+    ++counts.total;
+    if (current == live.end())
+      ++counts.missing;
+    else if (current->second != row.confirmed)
+      counts.conflict = true;
+  }
   return counts;
+}
+
+inline ListState SavedList(const History& history, const Choices& live, std::string_view client)
+{ return CountMemory(history, live, client).State(live.size()); }
+
+inline std::optional<History> SaveCurrent(const Scope& scope, const History& before, const Choices& live,
+                                          const Choices& persisted)
+{
+  if (!scope.Valid() || live.empty() || live != persisted || SavedList(before, live, scope.client) == ListState::Review)
+    return {};
+  History next = before;
+  if (!ConfirmEdits(next, persisted, live, live, persisted, {}, scope.client)
+      || SavedList(next, live, scope.client) != ListState::Saved)
+    return {};
+  return next;
 }
 
 struct OfferFacts {
