@@ -91,7 +91,8 @@ you can afford five purchases of three chests. Cooldowns and purchase limits sti
 
 When selected offers share a material, the total beside **Bulk Refine** or **Bulk Claim**
 shows how many full sets that material covers. Select it to see what the next batch costs,
-which offers are in it and how much you’ll have left.
+which offers are in it and how much you’ll have left. In the Faction Store, the totals move
+above the buttons when space is tight. Use the page arrow to see more currencies.
 
 Under **Claims & Confirmations**, **Show pulls left in the Refinery and Faction Store**
 is on by default. Reopen the store after changing it. While enabled, the mod saves local

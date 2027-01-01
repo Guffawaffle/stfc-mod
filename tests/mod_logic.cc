@@ -2385,6 +2385,18 @@ static void RefineryPulls()
   Check(BarPage::For(704, 0, 0).count == 0 && BarPage::For(329, 1, 0).count == 0 && BarPage::For(704, 2, 0).count == 2
             && BarPage::For(704, 2, 0).pages == 1,
         "show both Outposts resources at once and suppress an empty or undersized bar");
+  {
+    // Section 31 and Maverick have an off-centre Bulk Claim button.
+    const auto faction = FactionBar::Fit(1615, 60, 549);
+    Check(faction.width == 525 && faction.bottom == 6 && 549 - faction.width - FactionBar::gap >= FactionBar::gap
+              && BarPage::For(faction.width, 2, 0).pages == 2 && BarPage::For(faction.width, 3, 0).pages == 3,
+          "keep the button clear and page both two and three currencies in the remaining space");
+    const auto narrow = FactionBar::Fit(1080, 96, 353);
+    Check(narrow.bottom > 96 && BarPage::For(narrow.width, 3, 0).count == 2 && FactionBar::Fit(1080, 96, 0).bottom > 96
+              && FactionBar::Fit(1080, 96, 354).width == 330 && FactionBar::Fit(2000, 60, 800).width == 704
+              && FactionBar::Fit(350, 60, 100).width < 330,
+          "move above narrow or unmeasured controls, cap wide panels and reject unusable footers");
+  }
   for (float width : {330.f, 599.f, 600.f, 675.f, 676.f, 704.f}) {
     for (size_t n = 1; n <= 9; ++n) {
       Expansion state;

@@ -150,6 +150,22 @@ inline std::string Stock(int64_t n)
   return digits;
 }
 
+// All distances are in the selection header's local units. Measure to the
+// right of the last native control, including disabled Claim and Confirm.
+struct FactionBar {
+  float                  width{}, bottom{};
+  static constexpr float gap = 12;
+
+  static FactionBar Fit(float available, float height, float free_right)
+  {
+    const float beside = std::min(available * .5f, free_right) - 2 * gap;
+    if (beside >= 330)
+      return {std::min(704.f, beside), 6};
+    // Unknown bounds or a narrow footer. Details open upwards from here.
+    return {std::min(704.f, available - 2 * gap), std::max(64.f, height + 4)};
+  }
+};
+
 // Keep the visible resources in a stable order as cooldowns expire. On a
 // narrow footer or a tab with more resources, page just the material bar.
 struct BarPage {

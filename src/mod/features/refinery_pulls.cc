@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <iterator>
 #include <utility>
@@ -417,7 +418,30 @@ namespace
     Shared                      groups_;
     Expansion                   expanded_;
     bool                        faction_{};
-    float                       width_{}, height_{};
+    float                                 width_{}, height_{}, bottom_{};
+    float                                 header_width_{}, header_height_{};
+    std::chrono::steady_clock::time_point next_size_check_{};
+
+    // Measure on refresh or interaction, never on every frame. Disabled
+    // buttons still need the same clearance as enabled ones.
+    static float FreeRight(RefineSelectionHeader* header, unity::RectTransform* parent, const unity::Rect& area)
+    {
+      float edge = area.x + area.width / 2;
+      for (auto* control : header->ActionControls()) {
+        auto* object = unity::Alive(control) ? control->gameObject() : nullptr;
+        if (!object || !object->activeInHierarchy())
+          continue;
+        auto*      t      = control->transform();
+        const auto bounds = unity::RectTransformUtility::OwnBounds(parent, t ? t->As<unity::RectTransform>() : nullptr);
+        if (!bounds || !(bounds.value.extents.x > 0))
+          return 0;
+        const float right = bounds.value.center.x + bounds.value.extents.x;
+        if (!std::isfinite(right))
+          return 0;
+        edge = std::max(edge, right);
+      }
+      return edge > area.x + area.width / 2 ? area.x + area.width - edge : 0;
+    }
 
     bool Bar()
     {
@@ -528,6 +552,22 @@ namespace
     bool Attached(RefineSelectionHeader* header) const
     { return header && header_.Get() == header && unity::Alive(root_.Get()); }
 
+    bool Resized(RefineSelectionHeader* header)
+    {
+      if (!faction_)
+        return false;
+      const auto now = std::chrono::steady_clock::now();
+      if (now < next_size_check_)
+        return false;
+      next_size_check_ = now + std::chrono::milliseconds(250);
+      auto* t          = header->transform();
+      auto* rect       = t ? t->As<unity::RectTransform>() : nullptr;
+      if (!rect)
+        return true;
+      const auto area = rect->rect();
+      return area.width != header_width_ || area.height != header_height_;
+    }
+
     // Resource zero is reserved for the next page. Ignore input while the
     // Claim List or another store prompt owns the controls.
     std::optional<int64_t> Clicked()
@@ -558,15 +598,18 @@ namespace
       auto* parent    = transform ? transform->As<unity::RectTransform>() : nullptr;
       if (!parent)
         return false;
-      const float available = parent->rect().width;
-      const float width     = std::min(704.f, faction ? available * .5f - 184.f : available - 32.f);
+      const auto  area  = parent->rect();
+      const auto  bar   = faction ? FactionBar::Fit(area.width, area.height, FreeRight(header, parent, area))
+                                  : FactionBar{std::min(704.f, area.width - 32.f), -5};
+      const float width = bar.width;
       if (!(width >= 330.f))
         return false;
 
       // A rebind wins over an input from the previous tab, even when its
       // material happened to be at the same screen position.
       size_t page = 0;
-      if (Attached(header) && groups == groups_ && faction == faction_ && width == width_) {
+      if (Attached(header) && groups == groups_ && faction == faction_ && width == width_ && bar.bottom == bottom_
+          && (!faction || (header_width_ == area.width && header_height_ == area.height))) {
         if (!click)
           return true;
         if (*click) {
@@ -591,6 +634,9 @@ namespace
       font_          = il2cpp::GcHandle::Strong(label->font());
       width_         = width;
       height_        = faction ? 46.f : 56.f;
+      bottom_        = bar.bottom;
+      header_width_  = area.width;
+      header_height_ = area.height;
       faction_       = faction;
       groups_        = std::move(groups);
       expanded_.page = page;
@@ -600,9 +646,9 @@ namespace
       if (!layout || !layout->ExcludeFromLayout() || !header_ || !font_)
         return false;
       if (faction)
-        rect->Place({1, 0}, {1, 0}, {1, 0}, {width_, height_}, {-12, 6});
+        rect->Place({1, 0}, {1, 0}, {1, 0}, {width_, height_}, {-FactionBar::gap, bottom_});
       else
-        rect->Place({1, 0}, {1, 0}, {1, 1}, {width_, height_}, {-20, -5});
+        rect->Place({1, 0}, {1, 0}, {1, 1}, {width_, height_}, {-20, bottom_});
       return Bar();
     }
   };
@@ -630,7 +676,7 @@ namespace
       dirty = true;
     }
     const auto clicked = line.Visible() ? line.Clicked() : std::nullopt;
-    if (std::exchange(dirty, false) || clicked) {
+    if (std::exchange(dirty, false) || clicked || line.Resized(header)) {
       auto       section = Hub::CurrentSection();
       const bool faction = section == SectionID::Shop_MainFactions;
       if ((!faction && !shop_choices::Refinery(section)) || !line.Draw(header, ReadShared(header), faction, clicked)) {
