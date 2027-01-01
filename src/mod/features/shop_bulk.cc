@@ -35,6 +35,7 @@ namespace
     Manager*  shop{};
     SectionID section{};
     bool      selective{}; // Includes every unresolved ID in this store, independently verified.
+    bool      clean_preview{}; // Read-only. The native load flag is still down.
     bool      operator==(const State&) const = default;
   };
 
@@ -350,7 +351,9 @@ namespace
     bool selective = settled && loaded;
     if (preview && waiting)
       selective = VerifyPending(selection.value, *live, *previous);
-    return State{scope, std::move(*live), std::move(*previous), settled && loaded, context, shop, section, selective};
+    const bool clean_preview = preview && !loaded && context == main && context->Ready() && selection.value->Ready();
+    return State{scope,   std::move(*live), std::move(*previous), settled && loaded, context, shop,
+                 section, selective,        clean_preview};
   }
 
   // Later quiets just this account and store until the client exits.
@@ -1106,6 +1109,16 @@ namespace
     FinishSlice(data, start);
   }
 
+  bool ReadOnlyBackup(const CaptureJob& work)
+  {
+    const auto& state = work.state;
+    const auto& data  = *work.sample;
+    return state.clean_preview && data.complete && data.previous && work.result->review_items.empty()
+           && BatchAllowed(state, *data.previous)
+           && MatchesBackup(state.scope, *data.previous, state.live, state.persisted)
+           && SavedList(data.history, state.live, state.scope.client) == ListState::Saved;
+  }
+
   Report Present(CaptureJob& work)
   {
     const auto& state    = work.state;
@@ -1117,7 +1130,8 @@ namespace
     report.title         = state.scope.key == Factions ? "Factions" : "Refinery";
     report.selected      = state.live.size();
     bool stored          = previous && (!state.settled || !complete || WriteHistory(state.scope, *previous, history));
-    report.can_copy      = state.settled && stored && !state.live.empty();
+    report.backup_only   = ReadOnlyBackup(work);
+    report.can_copy      = report.backup_only || (state.settled && stored && !state.live.empty());
     report.can_review    = state.settled && stored && complete;
     report.can_choose    = stored && complete && state.selective && observing_edits;
     report.batch_allowed = BatchAllowed(state, history);
@@ -1147,7 +1161,7 @@ namespace
       report.error = "Could not check your saved selections.";
     else if (!complete)
       report.error = "Could not check all the offers in this store.";
-    else if (!state.settled)
+    else if (!state.settled && !report.backup_only)
       report.status = "Waiting for the store…";
     else if (!report.batch_allowed)
       report.status = "Check your choices in the game.";
@@ -1540,10 +1554,27 @@ namespace
     return true;
   }
 
+  // The picker can outlive a selection change. Recheck the lists before opening
+  // it and again on completion. Actual replacement still requires Observe().
+  std::optional<State> TransferState()
+  {
+    if (!ribbon.menu.BackupOnly())
+      return Observe();
+    std::string reason;
+    auto        state = Observe(true, nullptr, nullptr, &reason);
+    if (!state || !state->clean_preview || state != ribbon.shown)
+      return {};
+    auto history = ReadHistory(state->scope);
+    if (!history || !BatchAllowed(*state, *history)
+        || !MatchesBackup(state->scope, *history, state->live, state->persisted))
+      return {};
+    return state;
+  }
+
   // A picker belongs to this open drawer. Never carry its result to another player or store.
   void StartTransfer(bool exporting)
   {
-    auto  state = Observe();
+    auto  state = TransferState();
     auto& menu  = ribbon.menu;
     if (!state || state != ribbon.shown || (exporting ? state->live.empty() : !menu.CanImport())) {
       menu.Error("Selections changed. Check the store again.");
@@ -1578,8 +1609,8 @@ namespace
     if (!ready(task.picker) && !ready(task.io))
       return Action::None;
     try {
-      auto state = Observe();
-      if (!state || state != ribbon.shown || !state->settled || !menu.Open() || ModSessionSuspended())
+      auto state = TransferState();
+      if (!state || state != ribbon.shown || !menu.Open() || ModSessionSuspended())
         return fail("Store changed. Try again.");
       if (task.picker.valid()) {
         auto chosen = task.picker.get();
@@ -1620,10 +1651,10 @@ namespace
         return fail("Could not open this backup.");
       // The picker result belongs to this drawer. Confirmation captures the exact preview by value.
       const auto& history = menu.BatchHistory();
-      if (!history || !BatchAllowed(*state, *history) || ReadHistory(state->scope) != history)
+      if (!menu.BackupOnly() && (!history || !BatchAllowed(*state, *history) || ReadHistory(state->scope) != history))
         return fail("Selections changed. Open the backup again.");
       auto preview = mirror::Compare(state->live, std::move(*copy));
-      if (!CheckMirror(*state, preview, nullptr) || Observe() != state)
+      if (!CheckMirror(*state, preview, nullptr) || TransferState() != state)
         return fail("Offer or quantity unavailable. Check the store.");
       menu.FileStatus({});
       menu.PreviewMirror(std::move(preview));
@@ -2158,6 +2189,8 @@ namespace
     const auto& data = *work.sample;
     if (!data.complete || !data.previous)
       return ribbon.menu.Checked(false, true);
+    if (ReadOnlyBackup(work))
+      return ribbon.menu.Checked(true);
     if (!state.settled)
       return ribbon.menu.Checking();
     // A complete comparison includes a lookup for every historical ID. Expire even
@@ -2347,7 +2380,9 @@ namespace
           report.overview = true;
           report.selected = current->live.size();
         }
-        if (!unavailable && why == kSavedSelectionWait && report.error.empty()) {
+        if (report.backup_only) {
+          report.overview = true;
+        } else if (!unavailable && why == kSavedSelectionWait && report.error.empty()) {
           report.preview = DescribeReload(current->live, current->persisted, report.saved);
           report.status  = "Switch store tabs to review.";
         } else if (!why.empty())
@@ -2360,7 +2395,7 @@ namespace
           spdlog::info("[BulkSelections] {} individual={} pending={} actionable={}", current->scope.key,
                        report.can_choose, !current->settled,
                        std::ranges::count_if(ready->review_items, [](const auto& p) { return p.second.Individual(); }));
-        result = unavailable ? "unavailable" : report.overview ? "ready" : "preview";
+        result = unavailable ? "unavailable" : report.backup_only ? "backup" : report.overview ? "ready" : "preview";
         // Only quiet lists qualify. Keep large sets of native lookups on the
         // sliced capture path and keep undo strictly local to the open drawer.
         if (why.empty() && report.overview && report.batch_history && ready->review_items.empty()
@@ -2502,7 +2537,7 @@ namespace
       const auto end = Retry::Clock::now();
       if (timing->first_draw_us < 0)
         timing->first_draw_us = timing->Elapsed(end);
-      if (result && ribbon.retry.reason == kSavedSelectionWait) {
+      if (result && ribbon.retry.reason == kSavedSelectionWait && !ribbon.menu.BackupOnly()) {
         if (timing->preview_us < 0)
           timing->preview_us = timing->Elapsed(end);
       } else if (result)

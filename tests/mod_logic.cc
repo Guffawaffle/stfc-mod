@@ -3478,6 +3478,26 @@ static void ClaimRecovery()
                 && price->history.at(20).automatic == review::PriceApproval(change.terms, 2, checksum)
                 && leave->saved == Choices{{30, 3}, {40, 1}} && !leave->history.contains(20),
             "keep, price, once and remove respect the exact offer pair and preserve pending choices");
+      {
+        auto previous                    = history;
+        previous.at(30).confirmed        = 3;
+        previous.at(30).confirmed_client = factions.client;
+        const auto verified              = review::Select(change, Forever, factions, previous, live, live, checksum);
+        Check(verified && MatchesBackup(factions, verified->history, verified->live, verified->saved)
+                  && !review::MatchesSelection(false, verified->live, verified->saved),
+              "a verified Always Keep replacement permits backup reads while the native write gate stays closed");
+        const Choices replaced{{10, 2}, {30, 3}}, different{{20, 1}, {30, 3}};
+        const Scope   otherClient{"main", "B", std::string(Factions)};
+        Check(verified && !MatchesBackup(factions, verified->history, replaced, replaced)
+                  && !MatchesBackup(factions, verified->history, different, different)
+                  && !MatchesBackup(factions, verified->history, verified->live, different)
+                  && !MatchesBackup(otherClient, verified->history, verified->live, verified->saved)
+                  && !MatchesBackup(factions, {}, verified->live, verified->saved)
+                  && !MatchesBackup(factions, {}, {}, {}),
+              "same counts, stale preferences, another client or missing history cannot unlock a backup");
+        Check(keep && !MatchesBackup(factions, keep->history, keep->live, keep->saved),
+              "a preserved pending choice still blocks the post-save backup");
+      }
       for (auto rule : {review::PriceApproval(change.prior_terms, 2, checksum),
                         review::Approval(change.prior_terms, 2, checksum), std::string{}}) {
         rec.automatic = rule;

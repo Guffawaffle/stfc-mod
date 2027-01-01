@@ -45,6 +45,7 @@ struct Report {
   ListState                      list{ListState::Empty};
   std::optional<Snapshot>        snapshot;
   std::optional<SelectionPreview> preview;
+  bool                            backup_only{};
 };
 
 enum class Action {
@@ -465,11 +466,12 @@ private:
   bool DrawHome(unity::RectTransform* parent, const Layout& layout)
   {
     constexpr float w = 396;
-    const bool clear  = report_.batch_history && report_.review_items.empty() && hidden_.empty() && deferred_.empty();
+    const bool clear = (report_.backup_only || report_.batch_history) && report_.review_items.empty() && hidden_.empty()
+                       && deferred_.empty();
     const bool safe   = clear && report_.list != ListState::Review;
     const bool save   = safe && report_.can_copy;
     if (backup_) {
-      auto* panel = Prepare(parent, layout.left, 216, w);
+      auto* panel = Prepare(parent, layout.left, report_.backup_only ? 146 : 216, w);
       if (!Header(panel, w, "Manage Backup", true))
         return false;
       auto info = !message_.empty()
@@ -480,8 +482,9 @@ private:
       if (!busy_
           && (!Add(panel, Action::Export, "Export", 14, 94, 180, report_.can_copy)
               || !Add(panel, Action::Import, "Import", 202, 94, 180, CanImport())
-              || !Add(panel, Action::SaveList, report_.saved ? "Replace Saved Selections" : "Keep My Selections", 14,
-                      142, w - 28, save)))
+              || (!report_.backup_only
+                  && !Add(panel, Action::SaveList, report_.saved ? "Replace Saved Selections" : "Keep My Selections",
+                          14, 142, w - 28, save))))
         return false;
       return ShowBody();
     }
@@ -589,8 +592,12 @@ private:
           || !Add(panel, Action::Home, "Back", 558, y + 2, 106))
         return false;
     } else {
-      if (!Add(panel, Action::KeepList, "Cancel", 10, y + 2, 152)
-          || !Add(panel, Action::ReviewChanges, "Replace Saved List", 170, y + 2, 214))
+      if (!Add(panel, Action::KeepList, "Cancel", 10, y + 2, 152))
+        return false;
+      if (report_.backup_only) {
+        if (!Text(panel, "Switch store tabs to replace.", 170, y, 214, 40, 16, Align::Center, kDialogTextColor, true))
+          return false;
+      } else if (!Add(panel, Action::ReviewChanges, "Replace Saved List", 170, y + 2, 214))
         return false;
       if (total > count
           && (!Add(panel, Action::Back, "Previous", 394, y + 2, 96, first != begin)
@@ -905,8 +912,12 @@ public:
   { return report_.batch_history; }
   const Ids& Absent() const
   { return report_.absent; }
+  bool BackupOnly() const
+  { return report_.backup_only; }
   bool CanImport() const
   {
+    if (report_.backup_only)
+      return true;
     if (!report_.batch_history || (report_.list == ListState::Review && !report_.only_absent))
       return false;
     auto quiet = [](const auto& p) { return p.second.unavailable; };

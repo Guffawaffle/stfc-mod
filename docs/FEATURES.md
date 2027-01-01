@@ -104,8 +104,9 @@ An order alone does not establish a cooldown. The mod also checks the refreshed 
 Choose your offers in the game's bulk editor. **Confirm** saves your choices for this account and store on this PC.
 You still choose when to claim.
 
-- Right after a pull, you may see separate counts for the game and your backup.
-  Claim Guard checks again automatically. If you need backup options right away, switch store tabs.
+- After a pull or a save, you can still export your list or compare a backup while the store reloads
+  if every selection and quantity matches. If you see separate counts or need to replace your list,
+  switch store tabs to finish loading.
 - If you already have selections, open **Claim Guard** and choose **Keep My Selections**. **Later** skips
   setup for this store until you restart. Opening a store for the first time won’t save a list for you.
 - A check means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.

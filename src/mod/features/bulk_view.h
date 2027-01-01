@@ -62,6 +62,14 @@ inline std::string ImportImpact(const mirror::Preview& preview)
 // technical reason in the log and let the open review retry in either case.
 inline constexpr char kSavedSelectionWait[] = "Waiting for the saved selection load flag.";
 
+// While the game is reloading, an exact three-way match is enough to export
+// or compare a file. It never authorizes changing the game or the local list.
+inline bool MatchesBackup(const Scope& scope, const History& history, const Choices& live, const Choices& persisted)
+{
+  return scope.Valid() && !live.empty() && live == persisted
+         && SavedList(history, live, scope.client) == ListState::Saved;
+}
+
 // A purchase can leave the native load flag down until the next tab change.
 // Report only what we could read. Equal counts alone never prove a match.
 struct SelectionPreview {
