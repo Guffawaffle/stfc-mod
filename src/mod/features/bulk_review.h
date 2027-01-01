@@ -18,7 +18,7 @@ struct Delta {
   bool rewards_changed{};
 };
 
-// Review rows own plain data. Only an individually verified replacement can change IDs.
+// Review rows own plain data. A variant keeps the original choice, unlike a permanent upgrade.
 struct ResourcePrice {
   int64_t resource{}, previous{}, current{};
   bool    operator==(const ResourcePrice&) const = default;
@@ -63,6 +63,9 @@ struct Item {
   bool                       namesake{};
   std::optional<Label>       renamed_exchange;
   bool                       pending_check{}; // Saved locally, still waiting for the store to verify availability.
+  bool                       variant{};       // Separate choice for this offer, never permission to transfer a rule.
+  bool                       CrossOffer() const
+  { return replacement || variant; }
   bool                       ListOnly() const
   { return unavailable || pending_check; }
   bool                       LocalOnly() const
@@ -72,7 +75,7 @@ struct Item {
   bool Individual() const
   {
     return !pending_check && !LocalOnly() && guidance.empty()
-           && (replacement || (missing && recoverable && !possible_offer));
+           && (CrossOffer() || (missing && recoverable && !possible_offer));
   }
 };
 using Items = std::map<int64_t, Item>;
@@ -706,6 +709,73 @@ inline bool CompatibleTerms(const Json& before, const Json& now, uint32_t q)
   return price.is_array() && CompleteValue(price) && price == Quote(now, q) && ImprovedRewards(before, now).has_value();
 }
 
+// A cooldown can disappear between visits. Every other gate must still match.
+inline bool VariantConditions(const Json& before, const Json& now)
+{
+  auto types = [](const Json& terms) -> std::optional<std::vector<std::string_view>> {
+    auto conditions = terms.find("conditions");
+    if (conditions == terms.end() || !conditions->is_array())
+      return {};
+    std::vector<std::string_view> result;
+    for (const auto& condition : *conditions) {
+      auto type = condition.find("type");
+      if (type == condition.end() || !type->is_string() || *type == "")
+        return {};
+      if (*type != "before_timer")
+        result.push_back(type->get_ref<const std::string&>());
+    }
+    return result;
+  };
+  auto old = types(before);
+  return old && old == types(now);
+}
+
+// A single fixed resource can come and go at the same price. Show exactly
+// that difference. A second listing of it in the showcase is not a second payout.
+inline std::optional<Line> VariantReward(const Json& before, const Json& now, uint32_t q)
+{
+  auto price = Quote(before, q);
+  if (!price.is_array() || !CompleteValue(price) || price != Quote(now, q) || !before.contains("requires")
+      || !before.at("requires").is_array() || !CompleteValue(before.at("requires")) || !now.contains("requires")
+      || before.at("requires") != now.at("requires") || !before.contains("rewards") || !now.contains("rewards")
+      || !VariantConditions(before, now))
+    return {};
+  const auto& a = before.at("rewards");
+  const auto& b = now.at("rewards");
+  if (!a.contains("static") || !b.contains("static") || !a.at("static").is_array() || !b.at("static").is_array()
+      || !CompleteValue(a) || !CompleteValue(b))
+    return {};
+  const bool  lost  = a.at("static").size() > b.at("static").size();
+  const auto& fewer = lost ? b : a;
+  auto        more  = lost ? a : b;
+  const auto& base  = fewer.at("static");
+  auto&       fixed = more.at("static");
+  if (fixed.size() != base.size() + 1)
+    return {};
+  auto    extra = std::mismatch(fixed.begin(), fixed.end(), base.begin(), base.end()).first;
+  int64_t resource{};
+  if (!extra->is_object() || extra->value("type", "") != "resource" || !extra->contains("id")
+      || !extra->at("id").is_string() || !Number(extra->value("id", ""), resource) || !extra->contains("quantity")
+      || !extra->at("quantity").is_number_integer() || extra->at("quantity").get<int64_t>() <= 0
+      || std::ranges::any_of(base, [&](const auto& r) {
+           return !r.is_object() || (r.value("type", "") == "resource" && r.value("id", "") == extra->value("id", ""));
+         }))
+    return {};
+  auto label  = Unit(*extra);
+  auto amount = Amount(extra->at("quantity").get<int64_t>());
+  if (more.contains("showcase") && more["showcase"].is_array() && fewer.contains("showcase")
+      && more["showcase"] != fewer.at("showcase")) {
+    auto& show = more["showcase"];
+    if (auto copy = std::find(show.begin(), show.end(), *extra); copy != show.end())
+      show.erase(copy);
+  }
+  fixed.erase(extra);
+  if (more != fewer)
+    return {};
+  return Line{label.empty() ? fmt::format("Resource #{}", resource) : label, lost ? amount : "0", lost ? "0" : amount,
+              resource, lost};
+}
+
 inline std::optional<Upgrade> CompareUpgrade(const Json& before, const Json& now, uint32_t q)
 {
   auto price = ComparePrice(before, now, q);
@@ -733,7 +803,7 @@ inline bool SameConditionTypes(const Json& before, const Json& now)
 
 // A removed ID can still have a counterpart on the same tab. Explain the
 // current listing without making it a recovery target or changing history.
-inline AwayNotes ExplainAway(const Json& doc)
+inline AwayNotes ExplainAway(const Json& doc, Choices* alternate_selected = nullptr)
 {
   AwayNotes notes;
   if (!doc.value("complete", false) || !doc.value("settled", false) || !doc.contains("matches"))
@@ -771,6 +841,17 @@ inline AwayNotes ExplainAway(const Json& doc)
       continue;
     const auto& before = old->at("details");
     const auto& now    = next->at("details");
+    // Keep the absent version accessible in Saved for later while the player
+    // has the alternate selected. Recompute this on each complete comparison.
+    const auto* active   = Entry(doc, "tracked", target);
+    const auto  selected = next->value("selected", 0u);
+    if (alternate_selected && active && selected && next->value("saved", 0u) == selected
+        && active->value("confirmed", 0u) == selected && !active->value("removed", false)
+        && next->value("bulk_eligible", Json(nullptr)) == true && VariantReward(before, now, q)) {
+      alternate_selected->emplace(id, q);
+      notes[id] = fmt::format("Other version selected ×{}", selected);
+      continue;
+    }
     if (before.at("rewards") != now.at("rewards") || !before.contains("requires") || !now.contains("requires")
         || !before.at("requires").is_array() || !CompleteValue(before.at("requires"))
         || before.at("requires") != now.at("requires"))
@@ -1098,10 +1179,10 @@ inline bool ChangedOffer(const Json& prior, const std::string& key, const Json& 
          || (a != b && !(refinery && (RefinerySuffix(a, b, rules) || RefinerySuffix(b, a, rules))));
 }
 
-// Some upgrades keep the same name. Require the observed one-for-one swap
+// Some upgrades and alternating versions keep the same name. Require the observed one-for-one swap
 // as well as a confirmed choice and a unique, still eligible store listing.
-inline bool UniqueUpgrade(const Json& doc, const Json& tracked, const Json& candidate, const std::string& target,
-                          const Item& item)
+inline bool UniqueCandidate(const Json& doc, const Json& tracked, const Json& candidate, const std::string& target,
+                            const Item& item)
 {
   const auto* live   = Entry(doc, "loaded", target);
   const auto  client = doc.value("client", "");
@@ -1190,30 +1271,39 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
           || candidate->at("category") != row->at("category") || candidate->at("type") != row->at("type")
           || candidate->at("standing") != row->at("standing"))
         continue;
+      // A previously chosen or explicitly excluded version owns its own tile and quantity.
+      const auto* other = Entry(doc, "tracked", altKey);
+      if (other
+          && (other->value("confirmed", 0u) || other->value("removed", false) || other->value("saved", 0u)
+              || other->value("live", 0u)))
+        continue;
       Item notice{id, {row->value("name", ""), row->value("category", "")}, q};
       if (!Number(altKey, notice.possible_offer) || notice.possible_offer <= 0 || notice.possible_offer == id)
         continue;
       const auto& past  = row->at("details");
       const auto& now   = candidate->at("details");
       notice.warning    = Warning(past, now, q, false);
-      const auto* other = Entry(doc, "tracked", altKey);
+      notice.delta      = CompareTerms(past, now, q, false);
       if (!live && (!saved || saved == q) && (saved == q || t.value("confirmed", 0u) == q)
           && !doc.at("loaded").contains(key) && !candidate->value("absent", false) && !candidate->value("saved", 0u)
-          && (!other
-              || (!other->value("removed", false) && !other->value("saved", 0u) && !other->value("live", 0u)
-                  && !other->value("confirmed", 0u)))
           && candidate->contains("bulk_eligible") && candidate->at("bulk_eligible") == true && CompleteTerms(*candidate)
           && CompleteTerms(*row) && candidate->value("availability", "") != "Quantity unavailable"
           && !notice.label.category.empty() && !notice.label.name.empty()) {
         notice.replacement = CompatibleTerms(past, now, q);
-        if (!notice.replacement && UniqueUpgrade(doc, t, *candidate, altKey, notice)) {
+        if (!notice.replacement && UniqueCandidate(doc, t, *candidate, altKey, notice)) {
           notice.upgrade = CompareUpgrade(past, now, q);
           if (notice.upgrade) {
             notice.replacement      = true;
-            notice.confirmed_client = doc.at("client").get<std::string>();
+          } else if (row->value("bulk_eligible", Json(nullptr)) == true) {
+            if (auto reward = VariantReward(past, now, q)) {
+              notice.variant      = true;
+              notice.delta.reward = std::move(*reward);
+            }
           }
+          if (notice.CrossOffer())
+            notice.confirmed_client = doc.at("client").get<std::string>();
         }
-        if (notice.replacement) {
+        if (notice.CrossOffer()) {
           notice.terms       = now;
           notice.prior_terms = past;
           if (notice.warning.empty())
@@ -1224,12 +1314,11 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
         continue;
       notice.price  = "Possible match  ·  " + Price(Quote(candidate->at("details"), q), q);
       notice.signature = NoticeVersion(doc, key, altKey, q, row->at("details"), candidate->at("details"));
-      notice.delta     = CompareTerms(row->at("details"), candidate->at("details"), q, false);
       if (notice.upgrade) {
         const auto& price = notice.upgrade->price;
         notice.delta.cost = {"Cost", Amount(price.previous), Amount(price.current), price.resource, true};
       }
-      if (!notice.replacement)
+      if (!notice.CrossOffer())
         notice.reason = "Original offer unavailable. Verify this possible match in store.";
       results.emplace(id, std::move(notice));
       continue;
@@ -1259,7 +1348,7 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
       source = &matches;
       alt = Alternative(matches, key, *row, doc.at("loaded"));
     }
-    if (alt) {
+    if (alt && !Entry(doc, "tracked", source->at("offers").at(key).at("possible_id").get<std::string>())) {
       auto note = Warning(alt->at("details"), current, q, true);
       if (!note.empty() && item.warning.empty()) {
         item.warning = std::move(note);
@@ -1314,8 +1403,8 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     return (pair.second.level || pair.second.renamed_exchange) && targets[Tile(pair.second)] != 1;
   });
   for (auto& [id, i] : results)
-    if (i.replacement && targets[Tile(i)] != 1)
-      i.replacement = false;
+    if (i.CrossOffer() && targets[Tile(i)] != 1)
+      i.variant = i.replacement = false;
   return results;
 }
 } // namespace bulk_copy::review

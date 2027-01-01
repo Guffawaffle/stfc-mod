@@ -289,9 +289,14 @@ private:
     if (!OfferHeading(rect, item, fmt::format("{} ×{}", ReviewName(item), item.quantity), width - 20, 12)
         || !Text(rect, delta.alternate ? "Alternate" : "Previous", 380, 25, 124, 21, 16, Align::Center,
                  kDialogTextColor)
-        || !Text(rect, possible ? "Possible match" : "Current", 514, 25, 128, 21, 16, Align::Center, edge)
+        || !Text(rect, possible && !item.variant ? "Possible match" : "Current", 514, 25, 128, 21, 16, Align::Center,
+                 edge)
         || !line(delta.cost, 44) || !line(delta.reward, 69))
       return false;
+    if (item.variant && report_.can_choose)
+      return Add(rect, Action::Forever, fmt::format("Always Keep ×{}", item.quantity), 12, 98, 246, true, item.id)
+             && Add(rect, Action::Once, fmt::format("Add Once ×{}", item.quantity), 266, 98, 248, true, item.id)
+             && Add(rect, Action::Later, "Later", 522, 98, 120, true, item.id);
     const bool enabled = review::CanRespond(item, report_.can_review);
     if (!enabled)
       return Text(rect, possible ? "To switch, select this offer in the store and press Confirm." : report_.status, 12,
@@ -659,7 +664,7 @@ private:
   }
 
   static bool Basic(const review::Item* item)
-  { return !item || item->pending_check || item->LocalOnly() || item->Individual(); }
+  { return !item || item->pending_check || item->LocalOnly() || (item->Individual() && !item->variant); }
 
   static bool Wide(const review::Item* item)
   { return !Basic(item) || (item && item->renamed_exchange); }

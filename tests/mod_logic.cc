@@ -3556,6 +3556,119 @@ static void ClaimRecovery()
   Check(!possible.at(10).selected && !review::Without(possible.at(10), {{10, 2}}),
         "no removal from a namesake comparison");
   {
+    using enum review::Pick;
+    auto checksum = [](std::string_view bytes) { return fmt::format("{:016x}", std::hash<std::string_view>{}(bytes)); };
+    const Scope scope{"main", "A", std::string(Factions)};
+    auto        doc      = match;
+    doc["store"]         = scope.key;
+    auto& tracked        = doc["tracked"]["10"];
+    tracked["confirmed"] = 2;
+    tracked["name"]      = "Charts";
+    tracked["category"]  = "Augment";
+    for (auto id : {"10", "20"})
+      doc["offers"][id]["details"]["requires"] = Json::array();
+    doc["offers"]["10"]["details"]["conditions"] = Json::array({Json{{"type", "before_timer"}}});
+    doc["offers"]["20"]["details"]["conditions"] = Json::array();
+    doc["loaded"]["20"]                          = doc["offers"]["20"];
+    auto        rows                             = review::Assess(doc, {}, {});
+    const auto& item                             = rows.at(10);
+    Check(item.variant && !item.replacement && item.Individual() && review::Tile(item) == 20
+              && review::TileCaption(item) == "Rewards changed" && item.delta.reward.previous == "0"
+              && item.delta.reward.current == "250" && SameReplacement(item, rows),
+          "a verified alternate keeps the reward comparison and counts a showcase copy only once");
+    auto reverse = review::VariantReward(item.terms, item.prior_terms, 2);
+    Check(reverse && reverse->worse, "a lost fixed reward is shown as a decrease");
+    {
+      auto settled       = doc;
+      settled["settled"] = true;
+      settled["matches"] = Json::array({Json{{"missing", 10}, {"confirmed", 2}, {"candidates", Json::array({20})}}});
+      settled["tracked"]["20"] = tracked;
+      auto& selected           = settled["offers"]["20"];
+      selected["selected"] = selected["saved"] = 2;
+      Choices quiet;
+      auto    notes = review::ExplainAway(settled, &quiet);
+      Check(quiet == Choices{{10, 2}} && notes.at(10).contains("Other version selected"),
+            "the old choice is available under saved for later while its alternate is selected");
+      selected["selected"] = 0;
+      quiet.clear();
+      review::ExplainAway(settled, &quiet);
+      Check(quiet.empty(), "a pending alternate alone cannot hide the old choice");
+    }
+    History       history;
+    const Choices live{{30, 3}}, saved{{10, 2}, {30, 3}, {40, 1}};
+    Remember(history, saved);
+    auto& source            = history.at(10);
+    source.label            = item.label;
+    source.confirmed        = 2;
+    source.confirmed_client = scope.client;
+    source.automatic        = "always";
+    Check(!review::Select(item, Automatic, scope, history, live, saved, checksum)
+              && !review::Select(item, review::Pick::Leave, scope, history, live, saved, checksum)
+              && !review::Select(item, Price, scope, history, live, saved, checksum)
+              && !review::PrepareRecovery(scope, history, live, rows, {{10, Restore}}, false, checksum, Once),
+          "a variant cannot inherit an old rule, enter a group edit or remove the original");
+    for (auto pick : {Forever, Once}) {
+      auto plan = review::Select(item, pick, scope, history, live, saved, checksum);
+      auto disk = plan ? DecodeHistory(scope, EncodeHistory(scope, plan->history, checksum), checksum) : std::nullopt;
+      Check(plan && disk && plan->live == Choices{{20, 2}, {30, 3}} && plan->saved == Choices{{20, 2}, {30, 3}, {40, 1}}
+                && review::Supplement(live, saved, *plan, 10, 20, 2, true) == Choices{{20, 2}, {40, 1}}
+                && disk->at(10).automatic == "always" && review::SavedAway(disk->at(10), scope.client)
+                && disk->at(20).confirmed == 2
+                && disk->at(20).automatic == (pick == Forever ? review::VersionApproval(20, 2, checksum) : "")
+                && disk->at(20).automatic != review::PriceApproval(item.terms, 2, checksum),
+            "the native list gets the current version and both local quantities survive restart independently");
+      if (!disk)
+        continue;
+      Compare(*disk, live, plan->saved, Change::Missing);
+      auto again                      = doc;
+      again["tracked"]["20"]          = tracked;
+      again["tracked"]["20"]["saved"] = 0;
+      auto exact                      = review::Assess(again, doc, {});
+      Check(exact.size() == 1 && exact.contains(20) && exact.at(20).recoverable
+                && review::Select(exact.at(20), Automatic, scope, *disk, live, live, checksum).has_value()
+                       == (pick == Forever),
+            "a known version owns its tile and only its own Always Keep can restore it");
+      auto third           = item;
+      third.id             = 20;
+      third.possible_offer = 21;
+      third.variant        = false;
+      third.replacement    = true;
+      third.prior_terms    = third.terms;
+      Check(!review::Approved(disk->at(20), third, scope, checksum),
+            "the new version's rule cannot follow a third matching ID");
+      if (pick == Forever) {
+        auto restored           = review::Select(exact.at(20), Forever, scope, *disk, live, live, checksum);
+        exact.at(20).same_terms = true;
+        auto group = review::PrepareRecovery(scope, *disk, live, exact, {{20, Restore}}, true, checksum, Forever);
+        Check(restored && group && restored->history.at(20).automatic == disk->at(20).automatic
+                  && group->history.at(20).automatic == disk->at(20).automatic,
+              "repeating Always Keep individually or together cannot widen the version's rule");
+      }
+      again["tracked"]["20"]["removed"] = true;
+      Check(review::Assess(again, doc, {}).empty(), "an excluded version cannot be offered from the original again");
+    }
+    auto reject = [&](auto edit) {
+      auto updated = doc;
+      edit(updated, updated["offers"]["20"]["details"]);
+      auto revised = review::Assess(updated, {}, {});
+      Check(!SameReplacement(item, revised) && (!revised.contains(10) || !revised.at(10).Individual()),
+            "incomplete, ambiguous or changed alternate must not authorize the selection");
+    };
+    reject([](Json& d, Json&) { d["loaded"]["21"] = d["loaded"]["20"]; });
+    reject([](Json& d, Json&) { d["offers"]["20"]["bulk_eligible"] = false; });
+    reject([](Json& d, Json&) { d["offers"]["20"]["client"] = "B"; });
+    reject([](Json& d, Json&) { d["tracked"]["10"]["confirmed"] = 0; });
+    reject([](Json&, Json& t) { t["prices"][0]["quantity"] = 1; });
+    reject([](Json&, Json& t) { t["prices"][0]["cost"][0]["amount64"] = 2600; });
+    reject([](Json&, Json& t) { t["requires"] = nullptr; });
+    reject([](Json&, Json& t) { t["conditions"] = Json::array({Json{{"type", "level"}}}); });
+    reject([](Json&, Json& t) { t["rewards"]["dynamic"] = Json::array(); });
+    reject([](Json&, Json& t) { t["rewards"]["showcase"][0]["quantity"] = 10; });
+    auto revised                                             = rows;
+    revised.at(10).terms["rewards"]["static"][0]["quantity"] = 500;
+    Check(!SameReplacement(item, revised), "the reviewed amount must survive the last catalog check");
+  }
+  {
     auto flags = review::Indicators::From(possible, false);
     Check(flags.count == 1 && flags.offers.at(20).saved == 10 && !flags.offers.contains(10)
               && flags.offers.at(20).caption == "Rewards changed",

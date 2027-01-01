@@ -124,6 +124,18 @@ inline std::string PriceApproval(const Json& terms, uint32_t quantity, auto chec
   return "p" + checksum(Json::array({quantity, costs}).dump());
 }
 
+// Reuse the scoped approval format. Previous readers can load every history
+// row but see an unmatched price, since price inputs always start with a JSON array.
+inline std::string VersionApproval(int64_t id, uint32_t quantity, auto checksum)
+{ return "p" + checksum(fmt::format("offer-version:{}:{}", id, quantity)); }
+
+// Repeating Always Keep on the exact returning offer must not widen its rule.
+inline std::string ForeverRule(const Item& item, const Record& prior, auto checksum)
+{
+  auto version = VersionApproval(Tile(item), item.quantity, checksum);
+  return item.variant || (item.id == Tile(item) && prior.automatic == version) ? version : "always";
+}
+
 inline bool KeepRule(std::string_view code)
 { return code == "always" || (code.starts_with('p') && ValidApproval(code)); }
 
@@ -209,16 +221,20 @@ inline bool CoversSelected(const Record& row, const Item& item, const Scope& sco
          && row.Remembered(scope.client) && !row.review_required && row.confirmed == item.quantity
          && row.last == item.quantity && row.label == item.label && KeepRule(row.automatic)
          && Quote(item.terms, item.quantity).is_array()
-         && (row.automatic == "always" || row.automatic == PriceApproval(item.terms, item.quantity, checksum));
+         && (row.automatic == "always" || row.automatic == VersionApproval(item.id, item.quantity, checksum)
+             || row.automatic == PriceApproval(item.terms, item.quantity, checksum));
 }
 
 inline bool Approved(const Record& row, const Item& item, const Scope& scope, auto checksum)
 {
   // A renamed, more expensive exchange needs its own decision, even if
   // the old offer had an automatic rule.
-  if (item.renamed_exchange || !item.Individual() || !ValidApproval(row.automatic) || !row.Remembered(scope.client)
-      || row.review_required || row.confirmed != item.quantity || row.last != item.quantity)
+  if (item.variant || item.renamed_exchange || !item.Individual() || !ValidApproval(row.automatic)
+      || !row.Remembered(scope.client) || row.review_required || row.confirmed != item.quantity
+      || row.last != item.quantity)
     return false;
+  if (row.automatic.starts_with('p') && row.automatic == VersionApproval(item.id, item.quantity, checksum))
+    return Original(item) && row.label == item.label && Quote(item.terms, item.quantity).is_array();
   if ((item.upgrade || (item.level && item.level->current > item.level->previous))
       && !SameConditionTypes(item.prior_terms, item.terms))
     return false;
@@ -265,7 +281,7 @@ inline std::optional<History> GuardApprovals(const History& history, const Ids& 
 // Recheck the old ID only when we are about to substitute a different one.
 inline bool CanSubstitute(const Item& item, auto lookup)
 {
-  if (!item.replacement)
+  if (!item.CrossOffer())
     return true;
   auto original = lookup(item.id);
   return original.succeeded && original.value == nullptr;
@@ -307,6 +323,11 @@ inline bool CanChoose(const Item& item, const Scope& scope, const History& histo
     return false;
   if (old.label != item.label && (from != to || item.replacement || !SameKeptLabel(old, item.label, item.terms, scope)))
     return false;
+  if (item.variant)
+    return from != to && !item.replacement && !item.level && !item.upgrade && !item.renamed_exchange && !item.off
+           && !item.selected && !item.missing && item.confirmed_client == scope.client && old.Remembered(scope.client)
+           && !old.review_required && !history.contains(to)
+           && VariantReward(item.prior_terms, item.terms, q).has_value();
   // Recheck the old and new terms even for an unconditional Keep.
   if (item.renamed_exchange
       && (scope.key != Refinery || !item.upgrade || item.level || !DroppedGrade(old.label, *item.renamed_exchange)))
@@ -356,7 +377,7 @@ inline void PendingChoices(Items& items, const Scope& scope, const History& hist
 inline void RecordChoice(History& history, const Scope& scope, const Item& item, Pick pick)
 {
   const auto from = item.id, to = Tile(item);
-  if (from != to && pick == Pick::Once) {
+  if (from != to && (pick == Pick::Once || item.variant)) {
     // The native list takes the substitute. Keep the original's exact
     // local intent so the two IDs can return independently.
     auto& prior   = history.at(from);
@@ -387,7 +408,7 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
 {
   const auto from = item.id, to = Tile(item);
   const auto q = item.quantity;
-  if (!CanChoose(item, scope, history, live, saved)
+  if ((item.variant && pick != Pick::Once && pick != Pick::Forever) || !CanChoose(item, scope, history, live, saved)
       || (pick == Pick::Automatic && !Approved(history.at(from), item, scope, checksum)))
     return {};
   Edit plan{live, saved, history};
@@ -407,7 +428,7 @@ inline std::optional<Edit> Select(const Item& item, Pick pick, const Scope& scop
       else if (pick == Pick::Price)
         row.automatic = PriceApproval(item.terms, q, checksum);
       else if (pick == Pick::Forever)
-        row.automatic = "always";
+        row.automatic = ForeverRule(item, history.at(from), checksum);
       else
         row.automatic = Approval(item.terms, q, checksum);
       if (!ValidApproval(row.automatic))
@@ -444,7 +465,7 @@ inline std::optional<Recovery> PrepareRecovery(const Scope& scope, const History
       return {};
     const auto& item = it->second;
     auto to = Tile(item);
-    if ((unchanged && !VerifiedMissing(item)) || !CanChoose(item, scope, history, live, live)
+    if (item.variant || (unchanged && !VerifiedMissing(item)) || !CanChoose(item, scope, history, live, live)
         || history.at(id).review_required || (!automatic && history.at(id).present)
         || (automatic
             && (!Original(item) || !KeepRule(history.at(id).automatic)
@@ -458,7 +479,8 @@ inline std::optional<Recovery> PrepareRecovery(const Scope& scope, const History
       plan.history.at(to).automatic = history.at(id).automatic;
     else if (unchanged && pick != Pick::Once) {
       auto& rule = plan.history.at(to).automatic;
-      rule       = pick == Pick::Forever ? "always" : PriceApproval(item.terms, item.quantity, checksum);
+      rule       = pick == Pick::Forever ? ForeverRule(item, history.at(id), checksum)
+                                         : PriceApproval(item.terms, item.quantity, checksum);
       if (!ValidApproval(rule))
         return {};
     }

@@ -176,8 +176,9 @@ template <class State> struct TransferOrigin {
 inline bool SameReplacement(const review::Item& expected, const review::Items& reassessed)
 {
   const auto* item = review::OfferFor(reassessed, expected.id, review::Tile(expected));
-  return expected.replacement && item && item->replacement && item->Individual() && expected.quantity == item->quantity
-         && expected.label == item->label && expected.Target() == item->Target() && expected.terms == item->terms
+  return expected.CrossOffer() && item && expected.variant == item->variant && expected.replacement == item->replacement
+         && item->Individual() && expected.quantity == item->quantity && expected.label == item->label
+         && expected.Target() == item->Target() && expected.terms == item->terms
          && expected.prior_terms == item->prior_terms && expected.confirmed_client == item->confirmed_client;
 }
 

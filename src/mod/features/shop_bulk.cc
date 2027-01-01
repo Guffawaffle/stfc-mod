@@ -1204,6 +1204,7 @@ namespace
     if (report.batch_history) {
       report.absent = std::move(data.absent);
       report.away_notes = std::move(work.result->away_notes);
+      report.parked     = std::move(work.result->alternate_selected);
       if (ribbon.undo && ribbon.undo->expected == state && ribbon.undo->after == history)
         report.undo = ribbon.undo->receipt;
       else
@@ -1788,7 +1789,7 @@ namespace
   {
     if (report.absent.empty() && report.pending_items.empty())
       return;
-    report.parked = ReadLater(scope);
+    report.parked.merge(ReadLater(scope));
     spdlog::info("[BulkSelections] {} keep_for_later loaded={} absent={}", scope.key, report.parked.size(),
                  report.absent.size());
   }
@@ -2163,7 +2164,7 @@ namespace
   bool ApplyChoice(State state, review::Item item, review::Pick pick, const History& history,
                    std::string* feedback = nullptr, const CaptureJob* checked = nullptr)
   {
-    if (item.replacement
+    if (item.CrossOffer()
         && (!checked || checked->revision != ribbon.refresh.revision || checked->state != state
             || !SameReplacement(item, checked->result->review_items)))
       return false;
@@ -2226,7 +2227,9 @@ namespace
         if (feedback)
           *feedback = "Save unverified. Check your bulk selections before retrying.";
         step  = "revoke approval";
-        guard = review::GuardApprovals(history, {item.id}, pick, item.id != to);
+        // A separate version never revokes the original, even if the native save fails.
+        if (!item.variant)
+          guard = review::GuardApprovals(history, {item.id}, pick, item.id != to);
         if (guard && !WriteHistory(state.scope, history, *guard, true))
           return false;
         step = "store save";
@@ -2673,7 +2676,7 @@ namespace
         } else if (item) {
           if (auto history = ReadHistory(state->scope);
               history && (!ribbon.menu.BatchHistory() || history == ribbon.menu.BatchHistory())) {
-            if (item->replacement && item->Individual()) {
+            if (item->CrossOffer() && item->Individual()) {
               BeginCapture(*state, now);
               ribbon.capture->decision.emplace(*item, pick, std::move(*history));
               ribbon.menu.Set({"Checking selections…", "Claim Guard"});
