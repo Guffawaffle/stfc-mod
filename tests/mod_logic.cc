@@ -4500,18 +4500,40 @@ static void SystemHudAlerts()
   Check(!waves.Accept(0, 0) && !waves.Accept(14, 4) && waves.Accept(15, 0) && !waves.Accept(15, 1)
             && waves.Accept(16, 1) && !waves.Accept(15, 1),
         "one start per challenge, no later-wave replays");
-  int        temporary_reads = 0;
-  const auto temporary       = [&] {
-    ++temporary_reads;
-    return 21'000'000LL;
+  const auto abilities = [](bool regular, bool temporary, bool bound) {
+    std::vector<int> shown;
+    system_buffs::SelectAbilities(
+        83001, 96001, 21,
+        [&](int type, bool debuff) {
+          if ((type == 83001 && !regular) || (type == 96001 && !temporary))
+            return false;
+          shown.push_back(debuff ? -type : type);
+          return true;
+        },
+        [&](auto visit) {
+          if (bound) {
+            visit(83001, false);
+            visit(96001, false);
+            visit(21, false);
+            visit(2, false);
+            visit(3, true);
+          }
+        });
+    return shown;
   };
-  Check(system_buffs::HuntTimer(659LL * 10'000'000, temporary) == system_buffs::Hunt{659, false}
-            && system_buffs::Countdown(659) == "10:59" && temporary_reads == 0,
-        "Seek and Destroy displays the active duration and prefers the regular status");
-  Check(system_buffs::HuntTimer(0, temporary) == system_buffs::Hunt{3, true} && temporary_reads == 1
-            && system_buffs::HuntTimer(1, temporary).seconds == 1
-            && system_buffs::HuntTimer(0, [] { return -1; }) == system_buffs::Hunt{},
-        "temporary hunt rounds up and disappears at expiry or after a switch to an inactive fleet");
+  Check(abilities(true, true, true) == std::vector<int>{83001, 2, -3}
+            && abilities(false, true, true) == std::vector<int>{96001, 2, -3},
+        "one hunting status alongside native buffs and debuffs, without duplicating the Mirror timer");
+  Check(abilities(true, false, false) == std::vector<int>{83001} && abilities(false, false, false).empty(),
+        "direct System entry can show a hunt without using stale effects from another fleet");
+  Check(system_buffs::AbilitySeconds(1) == 1 && system_buffs::AbilitySeconds(-5) == 0
+            && system_buffs::Countdown(system_buffs::AbilitySeconds(6'590'000'000LL)) == "10:59",
+        "native ability countdown rounds up and expires cleanly");
+  system_buffs::AbilityLayout placement;
+  Check(placement.Height() == 0 && placement.Add(48, 70).x == 0 && placement.Add(48, 48).x == 52
+            && placement.Height() == 74 && placement.Add(400, 52).y == 74 && placement.Height() == 130
+            && system_buffs::TimerExtent(0, 80) == 48 && system_buffs::TimerExtent(900, 416) == 416,
+        "empty, adjacent and wide ability timers reserve only their occupied rows above automatic buffs");
   system_buffs::Display buffs;
   Check(buffs.AddShipBuff({777, 0.2, false, 25}) && !buffs.AddShipBuff({777, 0.2, false, 25})
             && !buffs.AddShipBuff({3592496735, 0.2, false, 25}) && !buffs.AddShipBuff({203039085, 1., false, 10})

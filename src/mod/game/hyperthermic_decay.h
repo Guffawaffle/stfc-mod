@@ -1,7 +1,7 @@
 #pragma once
 #include "native_datetime.h"
 
-// Read the game's current automatic buffs. No service creation,
+// Read the game's current automatic buffs and active abilities. No service creation,
 // scene discovery, network requests, or combat-history reconstruction.
 #include "fleet.h"
 #include "settings.h"
@@ -191,7 +191,7 @@ inline bool SectionDictionaryClass(const il2cpp::Object& object)
 // scans scene objects, or refreshes a native list. A cold/unloaded section is
 // unavailable, not proof that its prefab or native buff widget is absent.
 // The returned prefab is borrowed. Root it before retaining or cloning it.
-inline il2cpp::CallResult<AutoBuffTemplate> TryAutoBuffTemplate()
+inline il2cpp::GcHandle LoadedShipManagement()
 {
   static auto* instance = [] {
     auto* klass = SectionRegistry::Class::Raw();
@@ -245,7 +245,12 @@ inline il2cpp::CallResult<AutoBuffTemplate> TryAutoBuffTemplate()
     return {};
   const auto controller =
       loaded_prefab->TryCall<"GetComponentInChildren", ShipManagementViewController*>(owner_type, true);
-  auto  owner_root = il2cpp::GcHandle::Strong(controller ? controller.value : nullptr);
+  return il2cpp::GcHandle::Strong(controller ? controller.value : nullptr);
+}
+
+inline il2cpp::CallResult<AutoBuffTemplate> TryAutoBuffTemplate()
+{
+  auto  owner_root = LoadedShipManagement();
   auto* owner      = owner_root.Get<ShipManagementViewController>();
   if (!unity::Alive(owner))
     return {};
@@ -261,6 +266,81 @@ inline il2cpp::CallResult<AutoBuffTemplate> TryAutoBuffTemplate()
   const auto width       = prefab ? list->TryCall<"get_TemplateWidth", float>() : il2cpp::CallResult<float>{};
   return {true, {prefab, width ? width.value : 0.0f}};
 }
+
+// The active ability lists use StatusEffect, not the BuffData used by
+// ShipAutoBuffWidget. Only individual timer templates may be cloned. The live
+// panel and its lists belong to the game and already have event subscriptions.
+struct ActiveEffectWidget : Widget<StatusEffect> {
+  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Ships", "ActiveEffectWidget">;
+
+  static ActiveEffectWidget* Find(unity::GameObject* source)
+  {
+    auto* type = Class::TypeObject();
+    return type && unity::Alive(source) ? source->Call<"GetComponentInChildren", ActiveEffectWidget*>(type, true)
+                                        : nullptr;
+  }
+
+  static il2cpp::Object* Timer(StatusEffect* effect)
+  { return effect->Call<"get_Timer", il2cpp::Object*>(); }
+
+  bool HasCountdown()
+  {
+    auto* clock = Field<"_simpleTimerWidget", unity::Component*>();
+    return unity::Alive(clock) && unity::ActiveAndEnabled(clock);
+  }
+
+  bool Bind(StatusEffect* effect)
+  {
+    auto* widget = As<UntypedWidget>();
+    return widget && effect && widget->TryBindContext(nullptr, effect) && Context() == effect;
+  }
+};
+
+struct AbilityTimers : Widget<il2cpp::Object> {
+  using Class   = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Ships", "ActiveAbilityEffectsWidget">;
+  using Effects = il2cpp::List<StatusEffect*>;
+
+  // These lists are the game's own choice of effects to display, including
+  // the results of its legacy and activated ability filters. Read only types.
+  bool VisitDisplayed(auto visit)
+  {
+    for (bool debuff : {false, true}) {
+      auto* list =
+          debuff ? Field<"_debuffEffectDataContexts", Effects*>() : Field<"_buffEffectDataContexts", Effects*>();
+      if (!list)
+        continue;
+      const auto count = list->TryCall<"get_Count", int32_t>();
+      if (!count || count.value < 0 || count.value > 128)
+        return false;
+      for (int32_t i = 0; i < count.value; ++i) {
+        auto* effect = list->Call<"get_Item", StatusEffect*>(i);
+        if (effect)
+          visit(effect->Call<"get_EffectType", StatusEffectType>(), debuff);
+      }
+    }
+    return true;
+  }
+
+  unity::GameObject* Template(bool debuff)
+  {
+    auto* list = debuff ? Field<"_debuffTimerList", AutoBuffList*>() : Field<"_buffTimerList", AutoBuffList*>();
+    if (!unity::Alive(list))
+      return nullptr;
+    auto* source = list->Call<"get_Template", unity::GameObject*>();
+    return unity::Alive(ActiveEffectWidget::Find(source)) ? source : nullptr;
+  }
+
+  static AbilityTimers* FromManageShip(ShipManagementViewController* owner)
+  { return unity::Alive(owner) ? owner->Field<"_abilityTimersWidget", AbilityTimers*>() : nullptr; }
+
+  static AbilityTimers* FromFleetBar()
+  {
+    auto* bar     = unity::Newest<FleetBarViewController>();
+    auto* panel   = unity::Alive(bar) ? bar->fleetPanelController() : nullptr;
+    auto* actions = unity::Alive(panel) ? panel->shipActionPanelLocalViewController() : nullptr;
+    return unity::Alive(actions) ? actions->Field<"_activeAbilityEffectsWidget", AbilityTimers*>() : nullptr;
+  }
+};
 
 struct Service : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Services", "BuffService">;

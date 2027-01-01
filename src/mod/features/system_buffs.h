@@ -2,7 +2,9 @@
 
 #include "features/hyperthermic_decay_state.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <format>
 #include <optional>
@@ -63,23 +65,52 @@ inline std::string Caption(size_t slot, bool hostile_font)
 inline std::string Countdown(int64_t seconds)
 { return std::format("{}:{:02}", seconds / 60, seconds % 60); }
 
-// Manage Ship shows active ability timers separately from its automatic buffs.
-// Prefer the regular effect when the game reports both variants during a transition.
-struct Hunt {
-  int64_t seconds{};
-  bool    temporary{};
-  bool    operator==(const Hunt&) const = default;
-};
-
-inline Hunt HuntTimer(int64_t ticks, auto temporaryTicks)
+// Preserve the native widget's order and distinction between benefits and
+// penalties. The two hunt variants can briefly coexist. The Mirror clock has
+// its own display and must never be counted as a ship ability.
+template <typename Type, typename Read, typename Enumerate>
+void SelectAbilities(Type regular, Type temporary, Type mirror, Read read, Enumerate enumerate)
 {
-  const bool temporary = ticks <= 0;
-  if (temporary)
-    ticks = temporaryTicks();
-  if (ticks <= 0)
-    return {};
-  return {1 + (ticks - 1) / 10'000'000, temporary};
+  // A panel can be collapsed, between bindings, or still waiting for metadata.
+  // The ship status itself is authoritative for both forms of Seek and Destroy.
+  if (!read(regular, false))
+    read(temporary, false);
+  enumerate([&](Type type, bool debuff) {
+    if (type != regular && type != temporary && type != mirror)
+      read(type, debuff);
+  });
 }
+
+constexpr int64_t AbilitySeconds(int64_t ticks)
+{ return ticks > 0 ? 1 + (ticks - 1) / 10'000'000 : 0; }
+
+// Right-to-left, wrapping at the width of eight normal HUD icons. A missing
+// template takes no space, and automatic buffs move up when the timers expire.
+constexpr float kAbilityWidth = 416.f;
+
+inline float TimerExtent(float native, float maximum)
+{ return std::isfinite(native) && native > 0 ? std::clamp(native, 40.f, maximum) : 48.f; }
+
+struct AbilityLayout {
+  struct Offset {
+    float x, y;
+  };
+  float x{}, y{}, line{};
+  float Height() const
+  { return y + line; }
+
+  Offset Add(float width, float height)
+  {
+    if (x > 0 && x + width > kAbilityWidth) {
+      y = Height();
+      x = line = 0;
+    }
+    const Offset result{x, y};
+    x += width + 4;
+    line = std::max(line, height + 4);
+    return result;
+  }
+};
 
 // Each sample starts empty. Losing fleet eligibility cannot leave timers
 // from another ship or invalidate the player-wide amplifiers.

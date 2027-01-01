@@ -2210,11 +2210,14 @@ void MirrorTimerBindingObservations(std::string_view mode)
                           StatusEffectType::TempAutoHuntingActivated}) {
           expected_status     = type;
           native_effect.ticks = 6'590'000'000LL;
-          auto ticks          = fleet->TryActiveStatusTicks(type);
+          il2cpp::GcHandle bound;
+          auto             ticks = fleet->TryActiveStatusTicks(type, &bound);
+          Require(bound.Get<StatusEffect>() == status, "the display receives the verified native status");
           Require(ticks && ticks.value == native_effect.ticks, "selected status preserves a 10:59 timer");
           native_effect.active = false;
           const int reads      = mirror_fixture_times;
-          ticks                = fleet->TryActiveStatusTicks(type);
+          ticks                = fleet->TryActiveStatusTicks(type, &bound);
+          Require(!bound, "a previous ship's timer is released on an inactive observation");
           Require(ticks && !ticks.value && mirror_fixture_times == reads, "inactive status ignores a stale clock");
           native_effect.active = true;
           native_effect.ticks  = -1;

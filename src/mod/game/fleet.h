@@ -18,6 +18,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 
 // These retained-course action guards preserve signed scalar identity without changing existing bindings'
 // usual size-compatible integer contract. Lookup and invocation remain the shared IL2CPP implementation.
@@ -370,10 +371,12 @@ struct FleetPlayerData : il2cpp::Object {
     return result;
   }
 
-  // The caller holds this fleet for the sample. Never retain its status object
-  // across fleet switches, expiration or a refresh of the underlying timer.
-  il2cpp::CallResult<int64_t> TryActiveStatusTicks(StatusEffectType type)
+  // Optionally transfer the same verified status to a native timer widget.
+  // A failed or expired read must never leave the previous binding in the output.
+  il2cpp::CallResult<int64_t> TryActiveStatusTicks(StatusEffectType type, il2cpp::GcHandle* source = nullptr)
   {
+    if (source)
+      source->Reset();
     StatusEffect* effect = nullptr;
     const auto    found  = TryGetStatusEffectData(type, effect);
     if (!found)
@@ -392,7 +395,11 @@ struct FleetPlayerData : il2cpp::Object {
     const auto time = status->TryRemainingTimespan();
     if (!time)
       return {};
-    return {true, time.value.ticks > 0 ? time.value.ticks : 0};
+    if (time.value.ticks <= 0)
+      return {true, 0};
+    if (source)
+      *source = std::move(root);
+    return {true, time.value.ticks};
   }
 
   int32_t Index()

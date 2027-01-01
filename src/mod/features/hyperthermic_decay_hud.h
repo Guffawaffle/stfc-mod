@@ -1,7 +1,7 @@
 #pragma once
 
 #include "features/navigation_hud.h"
-#include "features/settings_dialog.h"
+#include "features/ship_ability_timers.h"
 #include "features/system_buffs.h"
 
 #include "game/hyperthermic_decay.h"
@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace hyperthermic_decay_hud
 {
@@ -39,55 +40,51 @@ public:
     return true;
   }
 
-  // This timer belongs to the selected fleet. It can appear before Manage Ship
-  // has loaded the icon prefab, and while the player-wide buff list is unavailable.
-  bool ShowHunt(system_buffs::Hunt sample)
+  struct AbilityResult {
+    size_t shown{}, from_panel{}, missing{};
+  };
+
+  AbilityResult ShowAbilities(const std::vector<Ability>& items, hyperthermic_decay_binding::AbilityTimers* panel)
   {
-    if (!sample.seconds) {
-      ClearHunt();
-      return true;
+    if (items.empty() || !Measure()) {
+      ClearAbilities();
+      return {};
     }
-    if (!Measure()) {
-      ClearHunt();
-      return false;
-    }
-    if (!unity::Alive(hunt_.Get()) || !unity::Alive(hunt_label_.Get()) || !unity::Alive(hunt_rect_.Get())) {
-      ClearHunt();
-      auto* font = AcquireFont();
-      if (!font)
-        return false;
-      auto* mount   = unity::CreateUiObject("CommunityMod_HuntTimer", host_.Get<unity::Transform>(), hunt_);
-      hunt_rect_    = il2cpp::GcHandle::Strong(mount);
-      auto* panel   = hunt_.Get<unity::GameObject>();
-      auto* rounded = navigation_hud::NativeBackgroundSprite(navigation_.Get<HudNavigationViewController>());
-      if (!hunt_rect_ || !panel || !navigation_hud::AddPanelImage(panel, {.12f, .10f, .05f, .92f}, rounded)) {
-        ClearHunt();
-        return false;
+    // A direct launch to System need not have a loaded Manage Ship section.
+    // Prefer its authored timer template as soon as the game makes it available.
+    using Timers = hyperthermic_decay_binding::AbilityTimers;
+    if (!unity::Alive(management_.Get()))
+      management_ = hyperthermic_decay_binding::LoadedShipManagement();
+    auto* managed = Timers::FromManageShip(management_.Get<ShipManagementViewController>());
+    for (size_t i = items.size(); i < abilities_.size(); ++i)
+      abilities_[i].Clear();
+    abilities_.resize(items.size());
+    system_buffs::AbilityLayout layout;
+    AbilityResult               result;
+    auto*                       font = AcquireFont();
+    for (size_t i = 0; i < items.size(); ++i) {
+      auto&       icon   = abilities_[i];
+      const auto& item   = items[i];
+      auto*       source = unity::Alive(managed) ? managed->Template(item.debuff) : nullptr;
+      if (!source && unity::Alive(panel)) {
+        source = panel->Template(item.debuff);
+        if (source)
+          ++result.from_panel;
       }
-      auto* label = AddDialogText(mount, "HuntCountdown", font, 18, {228, 30}, {}, unity::TMP_Text::Alignment::Center);
-      hunt_label_ = il2cpp::GcHandle::Strong(label);
-      if (!hunt_label_) {
-        ClearHunt();
-        return false;
+      if (!source) {
+        ++result.missing;
+        icon.Clear();
+        continue;
       }
-      label->SetColor({1, .86f, .51f, 1});
-      label->SetEnableWordWrapping(false);
+      if (icon.Show(host_.Get<unity::Transform>(), source, item, font, layout, pin_.BuffRight(),
+                    pin_.bottom - 4 * pin_.scale, pin_.scale))
+        ++result.shown;
     }
-    if (!hunt_placed_) {
-      auto* rect = hunt_rect_.Get<unity::RectTransform>();
-      rect->Place({1, 1}, {1, 1}, {1, 1}, {236, 32}, {pin_.BuffRight(), pin_.bottom - 4 * pin_.scale});
-      rect->SetLocalScale({pin_.scale, pin_.scale, 1});
-      hunt_placed_ = true;
+    if (ability_height_ != layout.Height()) {
+      layout_valid_   = false;
+      ability_height_ = layout.Height();
     }
-    if (sample != hunt_shown_) {
-      const auto title = sample.temporary ? "AUTO HUNT" : "SEEK AND DESTROY";
-      hunt_label_.Get<unity::TMP_Text>()->SetText(
-          std::format("{}   {}", title, system_buffs::Countdown(sample.seconds)));
-      if (!hunt_shown_.seconds)
-        hunt_.Get<unity::GameObject>()->SetActive(true);
-      hunt_shown_ = sample;
-    }
-    return true;
+    return result;
   }
 
   bool Show(const system_buffs::Display& rows, const BuffRoots& sources)
@@ -173,7 +170,7 @@ public:
           {1, 1}, {1, 1}, {1, 1},
           {static_cast<float>(cols) * dot_width_ + static_cast<float>(cols - 1) * gap,
            static_cast<float>(lines) * height + static_cast<float>(lines - 1) * gap},
-          {pin_.BuffRight(), pin_.bottom - 40 * pin_.scale});
+          {pin_.BuffRight(), pin_.bottom - (4 + ability_height_) * pin_.scale});
       rect_.Get<unity::RectTransform>()->SetLocalScale({pin_.scale, pin_.scale, 1});
       size_t position = 0;
       for (size_t index = 0; index < dots_.size(); ++index) {
@@ -211,7 +208,7 @@ public:
 
   void Clear()
   {
-    ClearHunt();
+    ClearAbilities();
     ClearDots();
     font_.Reset();
     prefab_.Reset();
@@ -423,19 +420,16 @@ private:
     visible_ = false;
   }
 
-  void ClearHunt()
+  void ClearAbilities()
   {
-    if (!hunt_)
-      return;
-    if (auto* panel = hunt_.Get<unity::GameObject>(); unity::Alive(panel)) {
-      panel->SetActive(false);
-      unity::Destroy(panel);
+    for (auto& icon : abilities_)
+      icon.Clear();
+    abilities_.clear();
+    management_.Reset();
+    if (ability_height_ != 0) {
+      layout_valid_   = false;
+      ability_height_ = 0;
     }
-    hunt_label_.Reset();
-    hunt_rect_.Reset();
-    hunt_.Reset();
-    hunt_shown_  = {};
-    hunt_placed_ = false;
   }
 
   bool Measure()
@@ -447,7 +441,7 @@ private:
     if (pin_.Matches(viewport))
       return true;
     auto* drawer  = parent_.Get<unity::Transform>()->As<unity::RectTransform>();
-    layout_valid_ = hunt_placed_ = false;
+    layout_valid_ = false;
     return drawer && navigation_hud::MeasureAnchor(host, drawer, box, viewport, pin_);
   }
 
@@ -567,9 +561,9 @@ private:
 
   il2cpp::GcHandle navigation_, drawer_, promotion_, chest_, parent_, parent_object_, prefab_, root_, rect_, font_;
   il2cpp::GcHandle          host_;
-  il2cpp::GcHandle          hunt_, hunt_rect_, hunt_label_;
-  system_buffs::Hunt        hunt_shown_;
-  bool                      hunt_placed_{};
+  il2cpp::GcHandle          management_;
+  std::vector<AbilityIcon>  abilities_;
+  float                     ability_height_{};
   event_tracker::TrackerPin pin_;
   std::vector<Dot>  dots_;
   std::vector<bool> shown_;
