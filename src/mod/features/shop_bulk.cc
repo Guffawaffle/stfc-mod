@@ -2553,12 +2553,12 @@ namespace
   void Frame()
   {
     receipts::game_thread = true;
-    if (!cooldowns::Queue().empty() && !ModSessionSuspended()) {
+    if ((!receipts::Active().empty() || !cooldowns::Queue().empty()) && !ModSessionSuspended()) {
       try {
+        receipts::Tick();
         cooldowns::Tick(CurrentScope);
       } catch (...) {
-        cooldowns::Queue().clear();
-        spdlog::warn("[PullCooldown] Unable to read refreshed offers");
+        spdlog::warn("[PullCooldown] Unable to check pending receipts or refreshed offers");
       }
     }
     if (!ribbon.header)

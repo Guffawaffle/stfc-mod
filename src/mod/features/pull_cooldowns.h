@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <map>
 #include <optional>
-#include <set>
 #include <string_view>
 
 #include <nlohmann/json.hpp>
@@ -59,29 +58,49 @@ inline std::string_view Match(const Json& requested, const Json& orders, int64_t
     return "request_time";
   if (!requested.is_array() || !orders.is_array() || requested.empty() || orders.size() != requested.size())
     return "partial";
-  Awards unique;
-  for (const auto& order : orders) {
-    if (!order.is_object() || !order.contains("items") || !order.at("items").is_array() || order.at("items").size() != 1
-        || !order.contains("created_ms") || !order.at("created_ms").is_number_integer())
-      return "order";
-    const auto& item = order.at("items").front();
-    if (!item.is_object() || !item.contains("bundle") || !item.at("bundle").is_number_integer()
-        || !item.contains("version") || !item.at("version").is_number_integer())
-      return "order_item";
-    const auto created = order.at("created_ms").get<int64_t>();
-    if (created <= 0 || created < started - 30000 || created > finished + 30000)
-      return "order_time";
-    const auto id = item.at("bundle").get<int64_t>();
-    if (id <= 0 || !unique.emplace(id, Award{created, item.at("version").get<uint32_t>()}).second)
-      return "duplicate_award";
-  }
-  std::set<int64_t> seen;
+  std::map<int64_t, uint32_t> quantities;
   for (const auto& item : requested) {
     if (!item.is_object() || !item.contains("bundle") || !item.at("bundle").is_number_integer()
-        || !unique.contains(item.at("bundle").get<int64_t>()))
-      return "wrong_offer";
-    if (!seen.insert(item.at("bundle").get<int64_t>()).second)
+        || !item.contains("quantity") || !item.at("quantity").is_number_integer())
+      return "request_item";
+    const auto id  = item.at("bundle").get<int64_t>();
+    const auto qty = item.at("quantity").get<int64_t>();
+    if (id <= 0 || qty <= 0 || qty > UINT32_MAX)
+      return "request_item";
+    if (!quantities.emplace(id, static_cast<uint32_t>(qty)).second)
       return "duplicate_request";
+  }
+  Awards unique;
+  for (const auto& order : orders) {
+    if (!order.is_object() || !order.contains("items") || !order.at("items").is_array() || order.at("items").empty()
+        || !order.contains("created_ms") || !order.at("created_ms").is_number_integer())
+      return "order";
+    const auto created = order.at("created_ms").get<int64_t>();
+    if (created <= 0 || created < started - 30000 || created - finished > 30000)
+      return "order_time";
+    // A two-pull purchase is one order with two copies of the same
+    // bundle/version. Separate orders for that bundle are still ambiguous.
+    int64_t id = 0, version = 0;
+    for (const auto& item : order.at("items")) {
+      if (!item.is_object() || !item.contains("bundle") || !item.at("bundle").is_number_integer()
+          || !item.contains("version") || !item.at("version").is_number_integer())
+        return "order_item";
+      const auto bundle   = item.at("bundle").get<int64_t>();
+      const auto revision = item.at("version").get<int64_t>();
+      if (bundle <= 0 || revision < 0 || revision > UINT32_MAX)
+        return "order_item";
+      if (id && (id != bundle || version != revision))
+        return "mixed_items";
+      id      = bundle;
+      version = revision;
+    }
+    const auto expected = quantities.find(id);
+    if (expected == quantities.end())
+      return "wrong_offer";
+    if (order.at("items").size() != expected->second)
+      return "quantity";
+    if (!unique.emplace(id, Award{created, static_cast<uint32_t>(version)}).second)
+      return "duplicate_award";
   }
   matched = std::move(unique);
   return {};

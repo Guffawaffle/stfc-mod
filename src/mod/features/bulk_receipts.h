@@ -27,16 +27,19 @@ using Container =
 struct Claim : Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Content", "ShopClaimData">;
 };
-using Service = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Content", "ShopClaimsService">;
 enum class Request : int32_t { Succeeded = 2 };
+using Clock = std::chrono::steady_clock;
 struct Receipt {
   il2cpp::GcHandle claim;
   Scope            scope;
   Json             request;
   cooldowns::Capture timers;
+  Clock::time_point  next_check = Clock::now() + std::chrono::milliseconds(200);
+  Clock::time_point  expires    = Clock::now() + std::chrono::seconds(60);
 };
 inline thread_local bool game_thread{};
-// Bounded weak identities, never claim/order IDs or request bodies.
+// Only outstanding timer candidates keep a managed claim alive. Release on
+// completion, timeout, disable or session reset. No IDs or bodies are copied.
 inline auto& Active()
 {
   static auto& active = *new std::vector<Receipt>;
@@ -144,28 +147,60 @@ inline void Start(Claim* claim)
       spdlog::info("[PullCooldown] {} skipped=unreadable_request", scope.key);
     return;
   }
-  if (record)
-    spdlog::info("[PullCooldown] {} requested={} candidates={} other={} unknown={}", scope.key, items.size(),
-                 timers.candidates.size(), timers.other, timers.unknown);
   auto costs  = probe::List<"get_ResourceCosts">(claim, [](Object* entry) -> Json {
     return probe::Child<"get_Cost">(entry, [](Object* resource) -> Json {
       return {{"resource", probe::Value<"get_ID", int64_t>(resource)},
               {"amount", probe::Value<"get_Amount", int64_t>(resource)}};
     });
   });
-  auto handle = il2cpp::GcHandle::Weak(claim);
-  if (!handle)
+  auto handle = timers.candidates.empty() ? il2cpp::GcHandle::Weak(claim) : il2cpp::GcHandle::Strong(claim);
+  if (!handle) {
+    if (record)
+      spdlog::warn("[PullCooldown] {} skipped=claim_handle", scope.key);
     return;
+  }
   auto& active = Active();
   std::erase_if(active, [&](const auto& r) { return !r.claim.Get() || r.claim.Get() == claim; });
-  if (active.size() >= 64)
+  if (active.size() >= 64) {
+    if (!active.front().timers.candidates.empty())
+      spdlog::warn("[PullCooldown] Pending claim limit reached");
     active.erase(active.begin());
+  }
   active.push_back({std::move(handle),
                     std::move(scope),
                     {{"started_ms", started}, {"items", std::move(items)}, {"requested_costs", std::move(costs)}},
                     std::move(timers)});
+  if (record) {
+    const auto& r = active.back();
+    spdlog::info("[PullCooldown] {} requested={} candidates={} other={} unknown={}", r.scope.key,
+                 r.request.at("items").size(), r.timers.candidates.size(), r.timers.other, r.timers.unknown);
+  }
 }
-inline void ObserveResult(Claim* claim, bool finished)
+inline void Publish(Claim* claim, const Receipt& receipt, const Json& state, const Json& grant, bool finished)
+{
+  auto doc                 = receipt.request;
+  doc["event"]             = finished ? "claim_finished" : "claim_request";
+  doc["request_state"]     = state;
+  doc["acquisition_state"] = grant;
+  doc["rewarded_orders"]   = probe::Value<"get_RewardedOrderCount", int32_t>(claim);
+  // Preserve the early request outcome, but collect the nested grants once
+  // at settlement, when both the order and acquisition state are final.
+  if (finished && state == int(Request::Succeeded)) {
+    probe::ReadLimit budget(4096, std::chrono::steady_clock::now() + std::chrono::milliseconds(2));
+    doc["orders"] = Orders(claim);
+    if (budget.truncated) {
+      doc["orders"]           = nullptr;
+      doc["orders_truncated"] = true;
+    }
+  }
+  spdlog::info("[BulkSelections] {} {} items={} request={} acquisition={}", receipt.scope.key,
+               finished ? "finish" : "result", doc.at("items").size(), state.dump(), grant.dump());
+  trace::Event(receipt.scope, std::move(doc));
+}
+
+enum class Signal { kResult, kRemoved, kCheck };
+
+inline void ObserveResult(Claim* claim, Signal signal)
 {
   if (!game_thread || ModSessionSuspended() || !claim)
     return;
@@ -177,36 +212,56 @@ inline void ObserveResult(Claim* claim, bool finished)
     active.erase(it);
     return;
   }
-  auto state               = probe::Value<"get_RequestState", int32_t>(claim);
-  auto grant               = probe::Value<"get_RewardAcquisitionState", int32_t>(claim);
-  auto doc                 = it->request;
-  doc["event"]             = finished ? "claim_finished" : "claim_request";
-  doc["request_state"]     = state;
-  doc["acquisition_state"] = grant;
-  doc["rewarded_orders"]   = probe::Value<"get_RewardedOrderCount", int32_t>(claim);
-  if (finished && !it->timers.candidates.empty() && Config::Get().ui.show_refinery_pulls) {
-    if (cooldowns::Settled(state, grant)) {
-      const auto settled = trace::Time();
-      it->timers.Finish(it->scope, it->request, OrderTimes(claim), settled);
+  const auto state = probe::Value<"get_RequestState", int32_t>(claim);
+  const auto grant = probe::Value<"get_RewardAcquisitionState", int32_t>(claim);
+  if (signal == Signal::kResult) {
+    Publish(claim, *it, state, grant, false);
+    return;
+  }
+  const bool settled = cooldowns::Settled(state, grant);
+  if (signal == Signal::kCheck && !settled)
+    return;
+
+  // A removal callback and the frame check can see the same purchase.
+  // Consume the observation once, keeping the handle until all reads finish.
+  auto receipt = std::move(*it);
+  active.erase(it);
+  if (!receipt.timers.candidates.empty() && Config::Get().ui.show_refinery_pulls) {
+    const auto source = signal == Signal::kRemoved ? "removed" : "frame";
+    if (settled) {
+      const auto finished = trace::Time();
+      const auto orders   = OrderTimes(claim);
+      spdlog::info("[PullCooldown] {} settled={} orders={}", receipt.scope.key, source, orders.size());
+      receipt.timers.Finish(receipt.scope, receipt.request, orders, finished);
     } else
-      spdlog::info("[PullCooldown] {} skipped=unsettled request={} acquisition={}", it->scope.key, state.dump(),
+      spdlog::info("[PullCooldown] {} skipped=unsettled request={} acquisition={}", receipt.scope.key, state.dump(),
                    grant.dump());
   }
-  // Preserve the early request outcome, but collect the nested grants once
-  // at settlement, when both the order and acquisition state are final.
-  if (finished && state == int(Request::Succeeded)) {
-    probe::ReadLimit budget(4096, std::chrono::steady_clock::now() + std::chrono::milliseconds(2));
-    doc["orders"] = Orders(claim);
-    if (budget.truncated) {
-      doc["orders"]           = nullptr;
-      doc["orders_truncated"] = true;
-    }
+  Publish(claim, receipt, state, grant, true);
+}
+
+// An off-thread callback cannot read the store. Check one outstanding
+// candidate on the game thread, independent of the rewards presentation.
+inline void Tick()
+{
+  auto& active = Active();
+  if (active.empty())
+    return;
+  const auto now     = Clock::now();
+  const bool enabled = Config::Get().ui.show_refinery_pulls;
+  std::erase_if(active, [&](const Receipt& r) {
+    const bool watching = !r.timers.candidates.empty();
+    if (watching && enabled && now >= r.expires)
+      spdlog::info("[PullCooldown] {} skipped=receipt_timeout", r.scope.key);
+    return now >= r.expires || (watching && !enabled);
+  });
+  for (auto& r : active) {
+    if (r.timers.candidates.empty() || r.next_check > now)
+      continue;
+    r.next_check = now + std::chrono::milliseconds(250);
+    ObserveResult(r.claim.Get<Claim>(), Signal::kCheck);
+    return;
   }
-  spdlog::info("[BulkSelections] {} {} items={} request={} acquisition={}", it->scope.key,
-               finished ? "finish" : "result", doc.at("items").size(), state.dump(), grant.dump());
-  trace::Event(it->scope, std::move(doc));
-  if (finished)
-    active.erase(it);
 }
 inline bool ShopClaimsDataContainer_TryCreateClaim_Hook(auto original, Object* _this, Claim* claim)
 {
@@ -219,23 +274,27 @@ inline bool ShopClaimsDataContainer_TryCreateClaim_Hook(auto original, Object* _
   }
   return accepted;
 }
-inline void Complete(auto original, Claim* claim, Request state)
+inline bool ShopClaimsDataContainer_TryRecordClaimResult_Hook(auto original, Object* _this, Claim* claim, Request state)
 {
-  original(claim, state);
+  const bool accepted = original(_this, claim, state);
   try {
-    ObserveResult(claim, false);
+    if (accepted)
+      ObserveResult(claim, Signal::kResult);
   } catch (...) {
+    spdlog::warn("[PullCooldown] Unable to read purchase result");
   }
+  return accepted;
 }
-inline bool Finish(auto original, Object* service, Claim* claim)
+inline bool ShopClaimsDataContainer_TryRemoveActiveClaim_Hook(auto original, Object* _this, Claim* claim)
 {
-  const auto finished = original(service, claim);
+  const bool removed = original(_this, claim);
   try {
-    if (finished)
-      ObserveResult(claim, true);
+    if (removed)
+      ObserveResult(claim, Signal::kRemoved);
   } catch (...) {
+    spdlog::warn("[PullCooldown] Unable to read completed purchase");
   }
-  return finished;
+  return removed;
 }
 inline bool Install()
 {
@@ -244,8 +303,12 @@ inline bool Install()
   // property setters such as Initialise may be inlined by the client.
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Container::Method<bool(Claim*)>("TryCreateClaim")),
                   ShopClaimsDataContainer_TryCreateClaim_Hook);
-  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Claim::Class::Method<void(Request)>("MarkRequestCompleted")), Complete);
-  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Service::Method<bool(Claim*)>("TryFinishClaim")), Finish);
+  // The service can remove a successful claim directly, bypassing
+  // TryFinishClaim. Both paths use the same container before cleanup.
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Container::Method<bool(Claim*, Request)>("TryRecordClaimResult")),
+                  ShopClaimsDataContainer_TryRecordClaimResult_Hook);
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Container::Method<bool(Claim*)>("TryRemoveActiveClaim")),
+                  ShopClaimsDataContainer_TryRemoveActiveClaim_Hook);
   return hooks.Commit();
 }
 } // namespace bulk_copy::receipts

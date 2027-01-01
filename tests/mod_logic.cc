@@ -2228,6 +2228,7 @@ static void PullCooldowns()
         "failed, incomplete or unreadable claims cannot arm the timer");
   const auto requested = Json::parse(R"([{"bundle":11,"quantity":1},{"bundle":12,"quantity":2}])");
   Json       orders = Json::parse(R"([{"items":[{"bundle":12,"version":3}]},{"items":[{"bundle":11,"version":4}]}])");
+  orders[0]["items"].push_back(Json{{"bundle", 12}, {"version", 3}});
   orders[0]["created_ms"] = order + 123;
   orders[1]["created_ms"] = order;
   Awards matches;
@@ -2236,7 +2237,7 @@ static void PullCooldowns()
   };
   Check(match(requested, orders).empty() && matches.size() == 2 && matches.at(11).created == order
             && matches.at(12).created == order + 123 && matches.at(11).version == 4,
-        "bulk timestamps follow bundle IDs");
+        "order timestamps follow bundle IDs across reordered single and double pulls");
   const auto cost = Json::parse(R"([{"id":"747099341","amount64":14300}])");
   Purchase   p{11, {1, cost, 0}, matches.at(11), order - 50, order + 2450};
   Window     after{true, true, 0, order + 22 * hour};
@@ -2254,12 +2255,36 @@ static void PullCooldowns()
     return !match(requested, copy).empty() && matches.empty();
   };
   Check(reject([](Json& a) { a.erase(0); }) && reject([](Json& a) { a[1] = a[0]; })
+            && reject([](Json& a) { a[0]["items"].erase(1); })
+            && reject([](Json& a) { a[0]["items"][1]["bundle"] = 11; })
+            && reject([](Json& a) { a[0]["items"][1]["version"] = 4; })
+            && reject([](Json& a) { a[0]["items"][1] = nullptr; }) && reject([](Json& a) { a[1]["items"].clear(); })
+            && reject([](Json& a) { a[1]["items"].push_back(Json{{"bundle", 11}, {"version", 4}}); })
             && reject([](Json& a) { a[1]["items"][0]["bundle"] = 13; })
             && reject([](Json& a) { a[1]["items"].push_back(a[0]["items"][0]); })
             && reject([](Json& a) { a[1]["created_ms"] = nullptr; }) && reject([](Json& a) { a[1]["created_ms"] = 1; })
             && reject([](Json& a) { a[0]["created_ms"] = 1900000000000LL; })
             && !match(Json::array({requested[0], requested[0]}), orders).empty() && matches.empty(),
         "incomplete, duplicated, unrelated or stale orders leave no partial observations");
+  for (const auto& qty : Json::array({0, -1, 2.5, "2", nullptr, 4294967298LL})) {
+    auto bad           = requested;
+    bad[1]["quantity"] = qty;
+    Check(!match(bad, orders).empty() && matches.empty(), "quantity must be a positive uint32");
+  }
+  // G6 Gas, Crystal and Ore from the first live recorder run. Each order
+  // contained two identical lines. The three deadlines differed by one second.
+  Json batch = Json::array(), receipts = Json::array();
+  for (int id : {644386911, 919038407, 1826159559}) {
+    batch.push_back({{"bundle", id}, {"quantity", 2}});
+    const Json line = {{"bundle", id}, {"version", 19}};
+    receipts.push_back({{"items", Json::array({line, line})}, {"created_ms", order + (id == 644386911 ? 0 : 1000)}});
+  }
+  Check(match(batch, receipts).empty() && matches.size() == 3, "three double pulls produce three awards");
+  for (const auto& [id, award] : matches) {
+    const auto deadline = order + 10 * hour + (id == 644386911 ? 0 : 1000);
+    Check(Interval({id, {2, cost, 0}, award, order - 50, order + 2450}, {true, true, 0, deadline}, cost) == 10 * hour,
+          "each repeated line shares its own order's ten hour timer");
+  }
 }
 
 static void RefineryPulls()
