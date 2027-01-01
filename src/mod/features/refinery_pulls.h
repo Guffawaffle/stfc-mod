@@ -242,6 +242,47 @@ inline constexpr std::string_view kChestAtlas = "STFC_PULLS_CHEST";
 inline bool FitsFactionStrip(float width)
 { return width > 0 && width <= 140; }
 
+// A tab switch can make the visible faction's lookup return zero for a
+// still-bound outgoing card. Only consult that offer's own committed selection
+// for a missing display quantity. A preview of zero is a real deselection.
+inline uint32_t DisplayQuantity(uint32_t quantity, bool faction, bool editing, auto read_offer)
+{ return quantity || !faction || editing ? quantity : read_offer(); }
+
+// The setter runs before the game localizes the visible strip. Capture its
+// final quantity only for this synchronous bind, even if a second card binds
+// inside it. Never queue a label write across a frame or a recycled card.
+template <typename Widget> struct QuantityBind {
+  static inline thread_local QuantityBind* current{};
+  Widget*                                  widget;
+  std::optional<uint32_t>                  quantity;
+  QuantityBind*                            parent;
+
+  explicit QuantityBind(Widget* owner)
+      : widget(owner)
+      , parent(current)
+  {
+    Release(owner);
+    current = this;
+  }
+  ~QuantityBind()
+  { current = parent; }
+  QuantityBind(const QuantityBind&)            = delete;
+  QuantityBind& operator=(const QuantityBind&) = delete;
+
+  static QuantityBind* Find(Widget* owner)
+  {
+    for (auto* bind = current; bind; bind = bind->parent)
+      if (bind->widget == owner)
+        return bind;
+    return nullptr;
+  }
+  static void Release(Widget* owner)
+  {
+    if (auto* bind = Find(owner))
+      bind->widget = nullptr;
+  }
+};
+
 // Faction cards have about 148 canvas units for both counters. Keep the
 // selected tier independent of the localized label and the reward amount.
 inline std::string FactionStrip(uint32_t quantity, int64_t count)

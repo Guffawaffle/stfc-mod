@@ -17,6 +17,25 @@ struct Category {
 using Strings = il2cpp::List<Il2CppString*>;
 struct Container : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "BulkSelectionContainer">;
+  // During a faction change the old cards outlive the selected tab. Only
+  // visit an existing selection and match the exact bundle within it.
+  uint32_t FactionQuantity(Bundle* bundle)
+  {
+    auto faction = bundle->TryCall<"get_FactionsID", int64_t()>();
+    auto id      = bundle->BundleId();
+    if (!faction || faction.value <= 0 || id <= 0)
+      return 0;
+    auto has = TryCall<"HasSelectionForKey", bool(int64_t)>(faction.value);
+    if (!has || !has.value)
+      return 0;
+    auto choices = TryCall<"GetOrAddBulkSelectionBundlesForKey", il2cpp::Object*(int64_t)>(faction.value);
+    if (!choices || !choices.value)
+      return 0;
+    uint32_t quantity{};
+    auto     found = choices.value->TryCall<"TryGetValue", bool(int64_t, uint32_t&)>(id, quantity);
+    return found && found.value ? quantity : 0;
+  }
+
   // The context quantity accessor follows the *visible* faction and reads
   // committed values outside edit mode. Check the offer's own bucket instead.
   bool StagedQuantity(Bundle* bundle, bool faction, int64_t id, uint32_t quantity,

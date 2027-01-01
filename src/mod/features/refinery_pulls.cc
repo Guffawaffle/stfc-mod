@@ -137,16 +137,12 @@ namespace
     return unity::Alive(atlas->Get());
   }
 
-  // OnDidBindContext writes the localized chest text after the quantity
-  // setter returns. Coalesce changes until the frame tick. Unbinding cancels
-  // a pending write and restores only our own rendering.
+  // Retain only what is needed to restore the game's own text on release.
   struct Caption {
-    il2cpp::GcHandle       label;
-    Strip                  strip;
-    std::optional<int64_t> pending;
-    uint32_t               faction_quantity{};
+    il2cpp::GcHandle label;
+    Strip            strip;
 
-    void Render(unity::TMP_Text* text, std::optional<int64_t> count)
+    void Render(unity::TMP_Text* text, std::optional<int64_t> count, uint32_t faction_quantity = 0)
     {
       auto value = text->TryCall<"get_text", Il2CppString*()>();
       if (!value || !value.value)
@@ -172,7 +168,6 @@ namespace
     }
   };
   auto& captions = *new std::vector<Caption>;
-  bool  pending_strips{};
 
   void ChestStrip(TextLocalizer* anchor, std::optional<int64_t> count, uint32_t faction_quantity = 0)
   {
@@ -193,22 +188,11 @@ namespace
       auto weak = il2cpp::GcHandle::Weak(label);
       if (!weak)
         return;
-      captions.push_back({std::move(weak), {}, count, faction_quantity});
-    } else {
-      pos->pending          = count;
-      pos->faction_quantity = faction_quantity;
+      std::erase_if(captions, [](const Caption& c) { return !c.label.Get(); });
+      captions.push_back({std::move(weak), {}});
+      pos = std::prev(captions.end());
     }
-    pending_strips = true;
-  }
-
-  void FlushStrips()
-  {
-    pending_strips = false;
-    std::erase_if(captions, [](const Caption& c) { return !unity::Alive(c.label.Get()); });
-    for (auto& c : captions) {
-      if (c.pending)
-        c.Render(c.label.Get<unity::TMP_Text>(), std::exchange(c.pending, std::nullopt));
-    }
+    pos->Render(label, count, faction_quantity);
   }
 
   // In selection mode the chest strip is replaced by +/- controls. Keep
@@ -660,8 +644,6 @@ namespace
   {
     if (ModSessionSuspended())
       return;
-    if (pending_strips)
-      FlushStrips();
     if (!dirty && !line.Visible())
       return;
     auto* header = CurrentBulkSelectionHeader();
@@ -688,10 +670,9 @@ namespace
 
   void Forget()
   {
-    dirty          = false;
-    line           = {};
-    details_input  = {};
-    pending_strips = false;
+    dirty         = false;
+    line          = {};
+    details_input = {};
     captions.clear();
   }
 
@@ -701,7 +682,7 @@ namespace
     Preview(widget->QuantityLabel(true), {});
   }
 
-  void Refresh(QuantityWidget* widget, std::optional<uint32_t> preview)
+  void Refresh(QuantityWidget* widget, std::optional<uint32_t> setter)
   {
     if (ModSessionSuspended())
       return;
@@ -719,19 +700,49 @@ namespace
       Hide(widget);
       return;
     }
+    const bool faction = section == SectionID::Shop_MainFactions;
     // The +/- handlers pass the preview straight to the setter before Confirm.
-    const auto quantity = preview ? *preview : context->Call<"GetBulkSelectionBundleQuantity", uint32_t>(bundle);
+    const auto selected = setter ? *setter : context->Call<"GetBulkSelectionBundleQuantity", uint32_t>(bundle);
+    const auto quantity = DisplayQuantity(selected, faction, editing.value, [&] {
+      auto* choices = context->Get<"BulkSelectionContainer", shop_choices::Container*>();
+      return choices ? choices->FactionQuantity(bundle) : 0u;
+    });
     const auto count    = Funded(bundle, quantity);
-    ChestStrip(widget->QuantityLabel(false), editing.value ? std::nullopt : count,
-               section == SectionID::Shop_MainFactions ? quantity : 0u);
-    if (shop_choices::Refinery(section))
+    ChestStrip(widget->QuantityLabel(false), editing.value ? std::nullopt : count, faction ? quantity : 0u);
+    if (!faction)
       Preview(widget->QuantityLabel(true), editing.value ? count : std::nullopt);
+  }
+
+  using CardBind = QuantityBind<QuantityWidget>;
+
+  void BundleQuantitySelectionWidget_OnDidBindContext_Hook(auto original, QuantityWidget* _this)
+  {
+    std::optional<uint32_t> quantity;
+    {
+      CardBind bind(_this);
+      original(_this);
+      if (!bind.widget)
+        return; // A nested release or rebind took ownership of this card.
+      quantity = bind.quantity;
+    }
+    // Both stores localize the info label after the setter. Apply the count
+    // before returning control to Unity, even if the frame tick already ran.
+    if (ModSessionSuspended())
+      return;
+    if (quantity)
+      Refresh(_this, quantity);
+    else
+      Hide(_this);
   }
 
   void BundleQuantitySelectionWidget_SetQuantityTextAndButtons_Hook(auto original, QuantityWidget* _this, uint32_t q)
   {
+    auto* bind = CardBind::Find(_this);
+    if (bind)
+      bind->quantity = q;
     original(_this, q);
-    Refresh(_this, q);
+    if (!bind)
+      Refresh(_this, q);
   }
 
   void BundleQuantitySelectionWidget_OnRefineryDirtyFlagsChanged_Hook(auto original, QuantityWidget* _this,
@@ -740,12 +751,14 @@ namespace
     original(_this, flags);
     if (NeedsRefresh(flags)) {
       dirty = true;
-      Refresh(_this, {});
+      if (!CardBind::Find(_this))
+        Refresh(_this, {});
     }
   }
 
   void BundleQuantitySelectionWidget_OnAboutToReleaseContext_Hook(auto original, QuantityWidget* _this)
   {
+    CardBind::Release(_this);
     Hide(_this);
     original(_this);
   }
@@ -758,6 +771,8 @@ namespace
       return method && method.Info()->klass == Class::Raw() ? il2cpp::CheckedEntry(method) : nullptr;
     };
     il2cpp::HookSet hooks("RefineryPulls");
+    IL2CPP_STAGE_AT(hooks, entry(Class::Method<void()>("OnDidBindContext")),
+                    BundleQuantitySelectionWidget_OnDidBindContext_Hook);
     IL2CPP_STAGE_AT(hooks, entry(Class::Method<void(uint32_t)>("SetQuantityTextAndButtons")),
                     BundleQuantitySelectionWidget_SetQuantityTextAndButtons_Hook);
     IL2CPP_STAGE_AT(hooks, entry(Class::Method<void(int32_t)>("OnRefineryDirtyFlagsChanged")),

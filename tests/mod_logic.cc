@@ -2342,6 +2342,43 @@ static void RefineryPulls()
             && !FitsFactionStrip(0),
         "preserve exact large counts and reject missing or oversized width measurements");
 
+  int  reads    = 0;
+  auto outgoing = [&] {
+    ++reads;
+    return 2u;
+  };
+  Check(DisplayQuantity(2, true, false, outgoing) == 2 && DisplayQuantity(0, true, true, outgoing) == 0
+            && DisplayQuantity(0, false, false, outgoing) == 0 && reads == 0,
+        "a known tier, an editor deselection and a Refinery card never borrow a faction quantity");
+  const auto returning = DisplayQuantity(0, true, false, outgoing);
+  Check(returning == 2 && reads == 1 && DisplayQuantity(0, true, false, [] { return 0u; }) == 0,
+        "a departing faction card consults its own selection and an unselected offer stays blank");
+  Strip transition;
+  auto  caption = transition.Update("2 CHESTS", 40, 2);
+  Check(transition.Update(caption, 40, returning) == caption && transition.Update(caption, {}) == "2 CHESTS",
+        "a sidebar change leaves the outgoing caption intact until the card is released");
+
+  using Binding = QuantityBind<int>;
+  int a{}, b{};
+  {
+    Binding outer(&a);
+    outer.quantity = 2;
+    {
+      Binding other(&b);
+      Check(Binding::Find(&a) == &outer && Binding::Find(&b) == &other, "nested binds keep distinct cards");
+      other.quantity = 0;
+      Check(other.quantity == 0 && outer.quantity == 2, "a zero quantity belongs to the card whose setter supplied it");
+    }
+    Check(!Binding::Find(&b) && Binding::Find(&a) == &outer && outer.quantity == 2,
+          "finishing a child bind leaves no work for the next frame");
+    Binding recycled(&a);
+    Check(!outer.widget && Binding::Find(&a) == &recycled && !recycled.quantity,
+          "recycling the same widget invalidates an older in-flight caption");
+    Binding::Release(&a);
+    Check(!recycled.widget && !Binding::Find(&a), "releasing a card cancels the current bind");
+  }
+  Check(!Binding::current, "no queued writes survive a bind");
+
   auto shared = [&](int ready) {
     Selection choices;
     int64_t   id = 1;
