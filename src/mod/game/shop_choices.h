@@ -1,13 +1,33 @@
 #pragma once
 #include "game/app.h"
 #include "game/inventory.h"
+#include "game/search_focus.h"
 #include "game/server.h"
 #include <map>
-#include <unity/application.h>
 #include <optional>
+#include <unity/application.h>
 
 namespace shop_choices
 {
+// Saving a bulk preference never buys a bundle. A passive notice above the
+// store is harmless, but another input owner or an uncertain read must block.
+inline const char* SelectionBlocker(CanvasController* owner, int& layer)
+{
+  layer = 0;
+  if (!unity::Alive(owner) || !search_focus::Ready(owner))
+    return "store_not_ready";
+  const auto top = ScreenManager::TryGetTopCanvas(0, true);
+  if (!top || top.value != owner)
+    return top ? "different_screen" : "screen_unknown";
+  const auto modal = GameMessageBox::TryCall<"get_IsMessageBoxVisible", bool()>();
+  if (!modal || modal.value)
+    return modal ? "message_box" : "message_box_unknown";
+  const auto overlay = search_focus::BlockingOverlay(&layer);
+  if (!overlay || overlay.value)
+    return overlay ? "exclusive_overlay" : "overlay_unknown";
+  return nullptr;
+}
+
 // ShopCategory wraps one int. ShopCategoryMask is eight bytes and is a
 // different overload of GetBundlesFromCache.
 struct Category {

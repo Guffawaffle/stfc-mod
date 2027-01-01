@@ -220,6 +220,7 @@ void NavigationSearchCases()
   OfficerHideMaxCases();
   ScreenActionsNativeCases("screen-actions-dispatch", [] {
     static bool changing = false, moving = false, overlay = false, exclusive = false;
+    static bool modal = false, unreadable = false;
     auto&       screen        = Define("Digit.Client.UI", "ScreenManager", IL2CPP_TYPE_CLASS, &unity_object_class);
     auto&       canvas        = Fake(screen_actions_canvas.klass);
     auto&       sections      = Fake(screen_actions_sections.klass);
@@ -231,7 +232,15 @@ void NavigationSearchCases()
     };
     auto busy       = +[](Il2CppObject*, const MethodInfo*) { return changing; };
     auto transition = +[](Il2CppObject*, const MethodInfo*) { return moving; };
-    auto blocking   = +[](Il2CppObject*, const MethodInfo*) { return exclusive; };
+    auto blocking   = +[](Il2CppObject*, const MethodInfo*) {
+      if (unreadable)
+        throw Il2CppExceptionWrapper(&thrown);
+      return exclusive;
+    };
+    auto& message_box = Define("Digit.Client.UI", "MessageBox", IL2CPP_TYPE_CLASS, &unity_object_class);
+    auto  visible     = +[](const MethodInfo*) { return modal; };
+    AddMethod(message_box, "get_IsMessageBoxVisible", reinterpret_cast<void*>(visible), T(bool_class), {},
+              METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
     AddMethod(screen, "GetTopCanvas", reinterpret_cast<void*>(top), T(canvas), {T(int_class), T(bool_class)},
               METHOD_ATTRIBUTE_PUBLIC | METHOD_ATTRIBUTE_STATIC);
     AddMethod(sections, "get_IsSectionChangeInProgress", reinterpret_cast<void*>(busy), T(bool_class), {});
@@ -291,14 +300,28 @@ void NavigationSearchCases()
     changing = true;
     Require(!FocusSearchBox(), "section changes block search focus");
     changing = false;
+    auto* store = reinterpret_cast<CanvasController*>(&screen_actions_canvas);
+    int   layer{};
     moving = true;
+    Require(shop_choices::SelectionBlocker(store, layer), "bulk preferences wait for the store transition");
     Require(!FocusSearchBox(), "a transitioning canvas cannot take focus");
     moving = false;
     overlay = exclusive = true;
+    Require(shop_choices::SelectionBlocker(store, layer) && layer == 2, "a blocking dialog prevents a bulk save");
     Require(!FocusSearchBox(), "an exclusive dialog shields a still-visible inventory");
     exclusive = false;
+    Require(!shop_choices::SelectionBlocker(store, layer) && layer == 2, "a passive notice permits returning offers");
+    unreadable = true;
+    Require(shop_choices::SelectionBlocker(store, layer) && layer == 2, "unknown overlay ownership blocks a bulk save");
+    unreadable = false;
+    modal      = true;
+    Require(shop_choices::SelectionBlocker(store, layer), "a native message box still blocks a bulk save");
+    modal = false;
+    Require(shop_choices::SelectionBlocker(reinterpret_cast<CanvasController*>(&screen_other_canvas), layer),
+            "a covered store cannot write bulk preferences");
     Require(FocusSearchBox() && navigation_ui_focus == 1, "visible inventory search receives native focus once");
     overlay = false;
+    Require(!shop_choices::SelectionBlocker(store, layer) && !layer, "settled store can save without a notice");
     Config::Get().ui.focus_search = false;
     Require(!FocusSearchBox() && navigation_ui_focus == 1, "disabled search does not act");
     Config::Get().ui.focus_search = true;

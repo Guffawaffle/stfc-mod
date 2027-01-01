@@ -6,10 +6,15 @@
 namespace search_focus
 {
 // Passive notifications can be visible above the active screen. Ignore the persistent HUD.
-inline il2cpp::CallResult<CanvasController*> BlockingOverlay()
+// When requested, report the blocking layer, or the last passive layer on success.
+inline il2cpp::CallResult<CanvasController*> BlockingOverlay(int* observed_priority = nullptr)
 {
+  if (observed_priority)
+    *observed_priority = 0;
   for (const auto priority : {6, 5, 4, 3, 2}) { // Debug, Error, Loading, Tutorial, Dialog
     const auto top = ScreenManager::TryGetTopCanvas(priority, true);
+    if (observed_priority && (!top || top.value))
+      *observed_priority = priority;
     if (!top)
       return {};
     if (!top.value)

@@ -2325,6 +2325,18 @@ namespace
     ribbon.menu.Checked();
   }
 
+  bool SelectionForeground(CanvasController* owner)
+  {
+    int layer{};
+    if (const auto* reason = store_prompt::Active() ? "store_prompt" : SelectionBlocker(owner, layer)) {
+      spdlog::info("[BulkSelections] Selection deferred before save reason={} layer={}", reason, layer);
+      return false;
+    }
+    if (layer)
+      spdlog::info("[BulkSelections] Selection allowed with passive overlay layer={}", layer);
+    return true;
+  }
+
   bool TryAutomatic(CaptureJob& work)
   {
     auto        sample = work.sample; // Native saves may rebind the header and retire the original capture.
@@ -2358,12 +2370,9 @@ namespace
     }
     if (!first)
       return false;
-    auto* owner = ribbon.canvas.Get<CanvasController>();
-    auto  top   = ScreenManager::TryGetTopCanvas(0, true);
     // A claim popup can outlive the catalog refresh. For a verified rotation
     // schedule a bounded fresh read. Never retry an attempted write.
-    if (store_prompt::Active() || !unity::Alive(owner) || !owner->Visible() || !top || top.value != owner
-        || ShortcutOverlayOpen(true)) {
+    if (!SelectionForeground(ribbon.canvas.Get<CanvasController>())) {
       work.deferred_keep = true;
       if (!first->return_receipt.empty() && !ribbon.shown && !ribbon.first_capture && ribbon.capture_retries < 3)
         ribbon.first_capture = Retry::Clock::now() + std::chrono::seconds(++ribbon.capture_retries);
@@ -2424,10 +2433,8 @@ namespace
   bool FinishReplacement(const CaptureJob& work, const State& current, CanvasController* owner, std::string& feedback)
   {
     const auto& request = *work.decision;
-    auto        top     = ScreenManager::TryGetTopCanvas(0, true);
-    auto        modal   = GameMessageBox::TryCall<"get_IsMessageBoxVisible", bool()>();
-    if (!top || top.value != owner || !modal || modal.value || ShortcutOverlayOpen(true) || work.result->failed
-        || !work.sample->assembled || !work.sample->complete || work.sample->previous != request.history)
+    if (work.result->failed || !work.sample->assembled || !work.sample->complete
+        || work.sample->previous != request.history || !SelectionForeground(owner))
       return false;
     return ApplyChoice(current, request.item, request.pick, request.history, &feedback, &work);
   }
