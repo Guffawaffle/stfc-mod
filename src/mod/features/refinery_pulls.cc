@@ -373,14 +373,16 @@ namespace
         return false;
       const float half = h * .5f;
       if (!Text(cell, m.name, 56, 0, w - 104, half, 18, Align::Left, kDialogTextColor)
-          || !Text(cell, SetsLabel(m.Sets()), 56, half, w - 104, half, 20, Align::Left) || !Chevron(cell, w, h))
+          || !Text(cell, SetsLabel(m.Sets()), 56, half, w - 104, half, 20, Align::Left))
         return false;
       bulk_copy::Menu::Icon(cell, id, half - 18, 36);
-      auto* tab = arrow_.Get<unity::GameObject>()->GetComponent<unity::RectTransform>();
-      if (!tab)
+      // Keep the material arrow inside the cell so it cannot cover a store card below it.
+      auto* tab = Part(cell, arrow_, "Chevron", w - 44, 0, 44, h, blue);
+      if (!tab || !DrawChevron(tab, false))
         return false;
       // The chevron rotates 180 degrees around its pivot on expansion.
       tab->Place({1, .5f}, {1, .5f}, {.5f, .5f}, {44, h}, {-22, 0});
+      arrow_.Get<unity::GameObject>()->SetActive(true);
       PointUp(faction);
       auto* object = root_.Get<unity::GameObject>();
       opener_      = Button(object);

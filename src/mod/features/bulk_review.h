@@ -46,36 +46,127 @@ struct Item {
   std::string               guidance; // Informational discrepancies have no direct write path.
   bool                       changed_offer{};
   bool                       same_terms{};
-  bool                       interrupted{};
+  bool                       forget_only{};
+  uint32_t                   conflicting_quantity{};
+  bool                       unavailable{}; // Only in the open list, never a tile, alert or recovery candidate.
+  bool                       unsupported{}; // The store withdrew bulk selection or the chosen quantity.
+  bool                       namesake{};
+  bool                       LocalOnly() const
+  { return unavailable || unsupported; }
   const Label&              Target() const
   { return level ? level->target : label; }
   bool    Individual() const
-  { return guidance.empty() && (replacement || (missing && recoverable && !possible_offer)); }
+  { return !LocalOnly() && guidance.empty() && (replacement || (missing && recoverable && !possible_offer)); }
 };
 using Items = std::map<int64_t, Item>;
 
-// A save may have removed this choice before its history was finalized.
-// Never replay it blindly, even if an older snapshot is available.
-inline void AddInterrupted(Items& items, const History& history, const Choices& live)
+// Check the whole review before filtering, paging or opening a single offer.
+inline void MarkNamesakes(Items& items)
+{
+  std::map<std::string_view, Item*> first;
+  for (auto& [id, item] : items) {
+    auto [it, unique] = first.emplace(item.Target().name, &item);
+    if (!unique)
+      it->second->namesake = item.namesake = true;
+  }
+}
+
+// Only a complete, settled store can report an absence. A verified replacement,
+// comparison or interrupted edit already using this ID always takes precedence.
+inline bool SavedAway(const Record& row, std::string_view client)
+{ return row.Remembered(client) && !row.present && !row.review_required && row.last == row.confirmed; }
+
+inline void AddUnavailable(Items& items, const History& history, const Ids& absent, std::string_view client)
+{
+  for (auto id : absent) {
+    auto it = history.find(id);
+    if (it == history.end() || !SavedAway(it->second, client) || items.contains(id))
+      continue;
+    Item item{id, it->second.label, it->second.confirmed};
+    item.unavailable = true;
+    items.emplace(id, std::move(item));
+  }
+}
+
+// Only call after a complete, settled scan of this store, including historical IDs.
+// A returned offer expires the preference even if the player hasn't selected it.
+inline void PruneLater(Choices& later, const History& history, const Ids& absent, std::string_view client)
+{
+  std::erase_if(later, [&](const auto& entry) {
+    auto it = history.find(entry.first);
+    return !absent.contains(entry.first) || it == history.end() || !SavedAway(it->second, client)
+           || it->second.confirmed != entry.second;
+  });
+}
+
+inline void DeferUnavailable(Items& items, Items& deferred, const Choices& later)
+{
+  for (auto [id, quantity] : later) {
+    auto it = items.find(id);
+    if (it != items.end() && it->second.unavailable && it->second.quantity == quantity)
+      deferred.insert(items.extract(it));
+  }
+}
+
+inline bool StillUnavailable(const History& history, const Scope& scope, const Item& item, const Choices& live)
+{
+  auto it = history.find(item.id);
+  return item.LocalOnly() && it != history.end() && !live.contains(item.id) && SavedAway(it->second, scope.client)
+         && it->second.confirmed == item.quantity && it->second.label == item.label;
+}
+
+inline bool ForgetUnavailable(History& history, const Scope& scope, const Item& item, const Choices& live)
+{
+  if (!StillUnavailable(history, scope, item, live))
+    return false;
+  auto& row = history.at(item.id);
+  row.ForgetChoice();
+  row.acknowledged.clear();
+  row.change = Change::Removed;
+  return true;
+}
+
+// After a passive quantity change neither amount is safe to replay. Only
+// offer to forget local intent when both game lists have lost the choice.
+inline bool QuantityConflict(int64_t id, const Record& row, std::string_view client, const Choices& live,
+                             const Choices& persisted)
+{
+  return !row.present && !row.review_required && row.Remembered(client) && row.last && row.last != row.confirmed
+         && !live.contains(id) && !persisted.contains(id);
+}
+
+inline void AddUnresolved(Items& items, const History& history, std::string_view client, const Choices& live,
+                          const Choices& persisted)
 {
   for (const auto& [id, row] : history) {
-    if (!Interrupted(id, row, live))
+    const bool conflict = QuantityConflict(id, row, client, live, persisted);
+    if (!conflict && !Interrupted(id, row, live))
       continue;
-    Item item{id, row.label, row.last};
-    item.interrupted = true;
-    item.warning     = fmt::format("Missing ×{}  ·  The last save was interrupted.", row.last);
+    Item item{id, row.label, conflict ? row.confirmed : row.last};
+    item.forget_only = true;
+    if (conflict) {
+      item.conflicting_quantity = row.last;
+      item.warning              = fmt::format("You saved ×{}. The game last showed ×{}.", row.confirmed, row.last);
+    } else
+      item.warning = fmt::format("Missing ×{}  ·  The last save was interrupted.", row.last);
     item.guidance    = "Select it again in the game or forget this choice.";
     items.insert_or_assign(id, std::move(item));
   }
 }
 
-inline bool ForgetInterrupted(History& history, const Item& item, const Choices& live)
+inline bool ForgetUnresolved(History& history, const Item& item, std::string_view client, const Choices& live,
+                             const Choices& persisted)
 {
   auto it = history.find(item.id);
-  if (!item.interrupted || it == history.end() || !Interrupted(item.id, it->second, live)
-      || it->second.last != item.quantity || it->second.label != item.label)
+  if (!item.forget_only || it == history.end() || it->second.label != item.label)
     return false;
   auto& row = it->second;
+  if (item.conflicting_quantity) {
+    if (!QuantityConflict(item.id, row, client, live, persisted) || row.last != item.conflicting_quantity
+        || row.confirmed != item.quantity)
+      return false;
+  } else if (!Interrupted(item.id, row, live) || row.last != item.quantity)
+    return false;
   row.ForgetChoice();
   row.acknowledged.clear();
   row.review_required = row.present = false;
@@ -87,7 +178,10 @@ inline int64_t Tile(const Item& item)
 { return item.possible_offer ? item.possible_offer : item.id; }
 
 inline bool CanRespond(const Item& item, bool can_review)
-{ return can_review && !item.missing && !item.Individual() && item.guidance.empty() && ValidNotice(item.signature); }
+{
+  return can_review && !item.unavailable && !item.missing && !item.Individual() && item.guidance.empty()
+         && ValidNotice(item.signature);
+}
 
 inline std::string MissingStatus(const Item& item, std::string_view store)
 {
@@ -140,11 +234,13 @@ struct Indicators {
 
   static bool Show(int64_t id, const Item& item, bool canChoose)
   {
-    if (item.interrupted)
+    if (item.unavailable)
+      return false;
+    if (item.forget_only)
       return canChoose && id > 0 && item.id == id;
     if (item.id != id || Tile(item) <= 0 || NameKey(item.Target().category).empty())
       return false;
-    return item.missing ? canChoose && item.recoverable : !item.warning.empty();
+    return item.missing ? canChoose && (item.recoverable || item.unsupported) : !item.warning.empty();
   }
 
   static Indicators From(const Items& items, bool canChoose)
@@ -171,8 +267,8 @@ using Draft = std::map<int64_t, Decision>;
 
 inline bool Original(const Item& item)
 {
-  return item.id > 0 && item.quantity && item.missing && item.recoverable && !item.possible_offer && !item.replacement
-         && !item.level && item.guidance.empty() && !item.off && !item.selected;
+  return !item.unavailable && item.id > 0 && item.quantity && item.missing && item.recoverable && !item.possible_offer
+         && !item.replacement && !item.level && item.guidance.empty() && !item.off && !item.selected;
 }
 
 // Store-wide selection must not accept a changed offer, a name match or a quantity inferred from an old capture.
@@ -824,6 +920,8 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     }
     if (off && (saved || live))
       continue; // A returned selection belongs in Changes.
+    if (!off && !saved && !live && t.contains("confirmed") && t.at("confirmed") != q)
+      continue; // AddUnresolved uses the saved quantity and never offers a restore.
     uint32_t verified = saved;
     if (!verified && known)
       verified = PreviousQuantity(prior, key);
@@ -832,7 +930,25 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     if (verified == q)
       t["verified_quantity"] = verified;
     auto* row = Entry(doc, "offers", key);
-    if (!row || !row->contains("details"))
+    if (!row)
+      continue;
+    // A verified loss of bulk or quantity support can be dismissed even if
+    // prices or rewards failed to load. Never offer recovery on that evidence.
+    if (!off && !live && !saved && t.value("confirmed", 0u) == q && !row->value("absent", false)
+        && doc.at("loaded").contains(key)) {
+      const auto eligible = row->value("bulk_eligible", Json(nullptr));
+      if (eligible == false || (eligible == true && row->value("availability", "") == "Quantity unavailable")) {
+        Item blocked{id, {row->value("name", ""), row->value("category", "")}, q, true};
+        if (!blocked.label.name.empty() && !blocked.label.category.empty()) {
+          blocked.unsupported      = true;
+          blocked.confirmed_client = doc.at("client").get<std::string>();
+          blocked.reason           = eligible == false ? "No longer offered in bulk" : "Quantity no longer offered";
+          results.emplace(id, std::move(blocked));
+        }
+        continue;
+      }
+    }
+    if (!row->contains("details"))
       continue;
     if (row->value("absent", false)) {
       // The observed transition is evidence for a single decision, never a batch restore.

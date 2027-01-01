@@ -349,47 +349,55 @@ inline bool ConfirmEdits(History& rows, const Choices& before, const Choices& ed
   return true;
 }
 
-struct MemoryCounts {
-  size_t total{}, missing{};
-};
-inline MemoryCounts CountMemory(const History& rows, const Choices& live, std::string_view client)
-{
-  MemoryCounts counts;
-  for (auto& [id, r] : rows)
-    if (r.Remembered(client)) {
-      ++counts.total;
-      if (!live.contains(id))
-        ++counts.missing;
-    }
-  return counts;
-}
-
 // Passive observations populate history but never signal a saved list. Saving the current
 // list must not erase missing IDs, change a remembered quantity or revive a removed offer.
 enum class ListState { Empty, First, Partial, Saved, Review };
 
-inline ListState SavedList(const History& history, const Choices& live, std::string_view client)
+struct MemoryCounts {
+  size_t total{}, missing{};
+  bool   conflict{};
+
+  // A choice absent from the catalog can wait quietly, but it still prevents replacing the saved list.
+  bool OnlyAbsent(size_t absent) const
+  { return absent && missing == absent && !conflict; }
+  ListState State(size_t selected) const
+  {
+    if (conflict || missing)
+      return ListState::Review;
+    if (!selected)
+      return ListState::Empty;
+    if (total == selected)
+      return ListState::Saved;
+    return total ? ListState::Partial : ListState::First;
+  }
+};
+
+inline MemoryCounts CountMemory(const History& history, const Choices& live, std::string_view client)
 {
-  size_t confirmed = 0;
+  MemoryCounts counts;
   for (const auto& [id, row] : history) {
     auto current = live.find(id);
     if (row.removed) {
       if (current != live.end())
-        return ListState::Review;
+        counts.conflict = true;
       continue;
     }
     // History survives client updates, but a prior client's confirmation cannot be reviewed or restored here.
-    if (row.review_required || (row.Remembered(client) && (current == live.end() || current->second != row.confirmed)))
-      return ListState::Review;
-    if (current != live.end() && row.Remembered(client))
-      ++confirmed;
+    if (row.review_required)
+      counts.conflict = true;
+    if (!row.Remembered(client))
+      continue;
+    ++counts.total;
+    if (current == live.end())
+      ++counts.missing;
+    else if (current->second != row.confirmed)
+      counts.conflict = true;
   }
-  if (live.empty())
-    return ListState::Empty;
-  if (confirmed == live.size())
-    return ListState::Saved;
-  return confirmed ? ListState::Partial : ListState::First;
+  return counts;
 }
+
+inline ListState SavedList(const History& history, const Choices& live, std::string_view client)
+{ return CountMemory(history, live, client).State(live.size()); }
 
 inline std::optional<History> SaveCurrent(const Scope& scope, const History& before, const Choices& live,
                                           const Choices& persisted)

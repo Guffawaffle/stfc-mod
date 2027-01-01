@@ -17,6 +17,15 @@ struct Preview {
   Ids              removed;
   size_t           added{}, changed{};
 
+  // The game saves the whole list, even though only changed rows are staged.
+  bool CheckUnchanged(const Choices& live, auto compatible) const
+  {
+    for (auto [id, q] : source.entries)
+      if (auto it = live.find(id); it != live.end() && it->second == q && !compatible(id, q))
+        return false;
+    return true;
+  }
+
   // A replacement can remove one ID and add a different one with the very same title.
   void MarkNamesakes()
   {
@@ -86,7 +95,7 @@ struct Records {
   History guard, confirmed;
 };
 inline std::optional<Records> Prepare(const Scope& scope, const Choices& live, const History& history,
-                                      const Preview& preview, auto checksum)
+                                      const Preview& preview, auto checksum, const Ids& absent = {})
 {
   const auto& desired = preview.source.entries;
   if (preview.rows.empty() || !scope.Valid() || Encode(scope, preview.source, checksum).empty())
@@ -122,8 +131,17 @@ inline std::optional<Records> Prepare(const Scope& scope, const Choices& live, c
   // Confirm the entire reviewed list, including unchanged choices on a first import.
   // Only the verified readback may publish these records.
   if (expected != desired || removed != preview.removed
-      || !ConfirmEdits(result.confirmed, live, desired, desired, desired, removed, scope.client)
-      || SavedList(result.confirmed, desired, scope.client) != ListState::Saved)
+      || !ConfirmEdits(result.confirmed, live, desired, desired, desired, removed, scope.client))
+    return {};
+  // The file replaces the in-game list only. An unavailable selection is never part of that edit.
+  for (auto id : absent) {
+    auto it = history.find(id);
+    if (it == history.end() || live.contains(id) || desired.contains(id) || !review::SavedAway(it->second, scope.client)
+        || result.confirmed.at(id) != it->second)
+      return {};
+  }
+  const auto counts = CountMemory(result.confirmed, desired, scope.client);
+  if (counts.conflict || counts.missing != absent.size() || counts.total != desired.size() + absent.size())
     return {};
   // A first import has no prior approvals to suspend. WriteHistory still verifies the unchanged empty history.
   if ((!result.guard.empty() && EncodeHistory(scope, result.guard, checksum).empty())

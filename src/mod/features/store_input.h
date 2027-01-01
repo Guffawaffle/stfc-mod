@@ -114,18 +114,18 @@ inline std::optional<ClaimLayout> ClaimList(float width, float height)
   return L{button, center, left, top, size_t(std::clamp(space / L::card, 1.f, 4.f))};
 }
 
-// The UI may consume a toggle and collapse before shortcut dispatch.
+// A toggle or automatic update can change the list before shortcut dispatch.
 struct DrawerInput {
-  std::optional<int> closed;
+  std::optional<int> blocked_frame;
   bool               Owns(bool open, auto frame)
   {
     if (open)
       return true;
-    if (!closed)
+    if (!blocked_frame)
       return false;
-    if (*closed == frame())
+    if (*blocked_frame == frame())
       return true;
-    closed.reset();
+    blocked_frame.reset();
     return false;
   }
 };
