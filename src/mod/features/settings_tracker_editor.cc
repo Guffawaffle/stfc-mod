@@ -169,7 +169,7 @@ bool event_tracker::Hud::Preview(unity::Transform* parent, il2cpp::Object* font,
   float height = 0;
   if (!PlaceRows(shown.size(), height, available_))
     return false;
-  const float left  = crest ? CrestSize() - 4 : 0;
+  const float left  = crest ? CrestSize(style_) - 4 : 0;
   const float right = kFoldWidth;
   const float scale = std::min(
       {1.f, (kSampleWidth - 12) / (Width() + left + right), (kSampleHeight - 12) / std::max(height, kFoldHeight)});
