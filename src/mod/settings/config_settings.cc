@@ -70,12 +70,7 @@ namespace
   }
 
   bool Installed(std::string_view name, bool needs_frame = false)
-  {
-    return std::ranges::any_of(FeatureInstallations(), [name, needs_frame](const FeatureInstallation& feature) {
-      return feature.name && name == feature.name && feature.state == InstallState::kInstalled
-             && (!needs_frame || feature.frame_ready);
-    });
-  }
+  { return FeatureInstalled(name, needs_frame); }
   Available Owner(const char* name, bool needs_frame = false)
   {
     return [name, needs_frame] { return Installed(name, needs_frame); };

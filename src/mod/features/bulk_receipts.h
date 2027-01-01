@@ -2,6 +2,7 @@
 #include "features/bulk_cooldowns.h"
 #include "features/bulk_probe.h"
 #include "features/bulk_trace.h"
+#include "features/features.h"
 #include "frame.h"
 #include <il2cpp/hook.h>
 
@@ -111,7 +112,9 @@ inline void Start(Claim* claim)
   auto scope = CurrentScope(std::string(section == SectionID::Shop_MainFactions ? Factions : bulk_copy::Refinery));
   if (!scope.Valid())
     return;
-  const bool         record  = Config::Get().ui.show_refinery_pulls;
+  // The receipt hooks can install independently of the quantity widgets.
+  // Never arm a cooldown watch when its in-game switch is unavailable.
+  const bool record = Config::Get().ui.show_refinery_pulls && FeatureInstalled("RefineryPulls", true);
   const auto         started = trace::Time();
   const auto         until   = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
   cooldowns::Capture timers;
